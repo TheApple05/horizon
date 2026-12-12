@@ -55,8 +55,8 @@ fn invalid_name_type(name: &Tag) -> bool {
     !matches!(name, Tag::String(_) | Tag::Compound(_) | Tag::List(_))
 }
 
-/// `TagValueInput.read` reports the original value, including any strings
-/// that survive a partial Tags decode. Read both fields in `Entity.load` order.
+/// `Entity.load` reads CustomName before Tags. Report the original value,
+/// including any strings that survive a partial Tags decode.
 fn entity_data_errors(tag: &Tag) -> Vec<String> {
     let mut errors = Vec::new();
     let mut report = |field: &str, value: &Tag, reason: String| {
