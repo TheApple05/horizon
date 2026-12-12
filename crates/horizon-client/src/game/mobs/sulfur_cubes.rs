@@ -344,12 +344,12 @@ impl Game<'_> {
                 self.mobs[i].extra.point = None;
                 continue;
             };
-            // Mob.aiStep: items within the box grown by (1, 0, 1).
+            // Mob.aiStep: item boxes overlapping the mob's box grown by (1, 0, 1).
             let touch = m
                 .bounds()
                 .inflate(horizon_core::geometry::Vec3::new(1.0, 0.0, 1.0));
             let e = &self.dropped[j];
-            let close = touch.contains(e.position);
+            let close = touch.intersects(e.bounds());
             self.mobs[i].extra.point = Some([e.position.x, e.position.y, e.position.z]);
             if !griefing || !close {
                 continue;
