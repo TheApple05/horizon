@@ -118,6 +118,7 @@ pub fn par_chunks_mut_with<T: Send>(
         let threads: Vec<_> = (0..helpers)
             .filter_map(|_| {
                 horizon_guest_stack::builder()
+                    .name("horizon-helper".into())
                     .spawn_scoped(scope, || {
                         server_core::leave_reserved();
                         work()
@@ -135,6 +136,37 @@ pub fn par_chunks_mut_with<T: Send>(
 #[cfg(test)]
 mod par_chunks_tests {
     use super::par_chunks_mut_with;
+
+    #[test]
+    fn scoped_helpers_have_a_profiler_name() {
+        let caller = std::thread::current().id();
+        let observed = std::sync::Mutex::new(None);
+        let ready = std::sync::Condvar::new();
+        par_chunks_mut_with(
+            &mut [0, 0],
+            1,
+            |_| {
+                if std::thread::current().id() == caller {
+                    let _ = ready
+                        .wait_timeout_while(
+                            observed.lock().unwrap(),
+                            std::time::Duration::from_secs(2),
+                            |name| name.is_none(),
+                        )
+                        .unwrap();
+                } else {
+                    *observed.lock().unwrap() =
+                        Some(std::thread::current().name().unwrap_or_default().to_owned());
+                    ready.notify_one();
+                }
+            },
+            true,
+        );
+        assert_eq!(
+            observed.into_inner().unwrap(),
+            Some("horizon-helper".into())
+        );
+    }
 
     /// Every item is visited exactly once, in parallel and on the caller
     /// alone: each adds one to itself, whatever thread its chunk ran on.
