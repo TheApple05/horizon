@@ -633,6 +633,7 @@ impl Launcher {
                                     })
                                     .unwrap_or_default();
                                 self.crash = Some(Crash {
+                                    home,
                                     report,
                                     summary,
                                     copied: false,

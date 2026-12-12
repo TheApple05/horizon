@@ -335,11 +335,15 @@ fn delete_my_data_in(
 /// Hides the player's account names and UUIDs and their worlds' folder names, besides what
 /// `Scrubber` finds on its own.
 pub fn scrubber() -> Scrubber {
+    scrubber_for_home(&home())
+}
+
+pub fn scrubber_for_home(game_home: &Path) -> Scrubber {
     let mut s = Scrubber::new();
     for account in Accounts::load().accounts {
         s = s.term(account.name).term(account.uuid);
     }
-    let saves = std::fs::read_dir(home().join("saves"))
+    let saves = std::fs::read_dir(game_home.join("saves"))
         .into_iter()
         .flatten()
         .flatten();
@@ -617,6 +621,22 @@ mod tests {
              Details:\n\tServer: <server>\n\tGraphics: Fixture GPU\n\tPlayer: <private>\n\
              -- Last 2 log lines --\n\
              [Render/INFO]: Joining <server> as a 26.3 server"
+        );
+    }
+
+    #[test]
+    fn a_copied_report_hides_worlds_from_the_crashed_instance() {
+        let root = tempfile::tempdir().unwrap();
+        let default = root.path().join("default");
+        let crashed = root.path().join("crashed");
+        std::fs::create_dir_all(default.join("saves/DefaultWorld")).unwrap();
+        std::fs::create_dir_all(crashed.join("saves/FixtureCastle")).unwrap();
+        let report = "Failed to load datapacks for FixtureCastle";
+
+        assert_eq!(report_log(report, &scrubber_for_home(&default)), report);
+        assert_eq!(
+            report_log(report, &scrubber_for_home(&crashed)),
+            "Failed to load datapacks for <private>"
         );
     }
 
