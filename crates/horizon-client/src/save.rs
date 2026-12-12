@@ -4087,7 +4087,7 @@ pub enum DatIssue {
 /// `Data` compound's `version` (`asInt(0)` when absent or not a number —
 /// 19132 for the Region format, 19133 for Anvil), anything else throws
 /// `Unknown data version: <hex>` there.
-fn level_data_version(data: &Tag) -> Option<i32> {
+pub(crate) fn level_data_version(data: &Tag) -> Option<i32> {
     match number(data.get("version")).unwrap_or(0) as i32 {
         version @ (19132 | 19133) => Some(version),
         _ => None,

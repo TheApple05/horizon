@@ -2191,6 +2191,36 @@ pub(super) fn only_world(f: &Fixture) -> WorldEntry {
 }
 
 #[test]
+fn mcregion_world_requires_conversion_before_play() {
+    let mut f = Fixture::new();
+    crate::save::write_dat(
+        &f.title.saves.join("Old/level.dat"),
+        Tag::compound([(
+            "Data",
+            Tag::compound([
+                ("LevelName", Tag::String("Old".into())),
+                ("version", Tag::Int(19132)),
+            ]),
+        )]),
+    )
+    .unwrap();
+    let world = only_world(&f);
+    assert!(!world.corrupted);
+    assert!(!world.can_play());
+    let info = world_info(&world);
+    assert_eq!(info.plain(), "Must be converted!");
+    assert_eq!(info.spans[0].style.color, Some(crate::text::RED));
+    f.title.return_to_list(Some("Old"));
+    let buttons = f.title.buttons(480.0, 262.0);
+    for id in [10, 13, 14, 15] {
+        let button = buttons.iter().find(|b| b.id == id).unwrap();
+        assert_eq!(button.enabled, id == 14, "{}", button.label);
+    }
+    assert_eq!(f.title.play(world), Action::None);
+    assert!(matches!(f.title.mode, Mode::Select { .. }));
+}
+
+#[test]
 fn a_stable_world_opens_at_once() {
     let mut f = Fixture::new();
     f.world("Plain", "Plain");
