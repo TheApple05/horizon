@@ -120,8 +120,10 @@ impl Game<'_> {
     }
 
     /// The live tick snapshot may have moved beyond the cart's owning slot.
-    /// The spot, and the pose the rider takes there (standing, when the
-    /// search beside the cart finds room; unchanged on top of it).
+    /// The spot, and the pose the rider takes there: standing when the
+    /// search beside the cart finds room, standing on top of it too when it
+    /// fits under the ceiling there (`findCeilingFrom`, as the player
+    /// search checks), unchanged when it does not.
     pub(super) fn cart_dismount_point_from(
         &self,
         cart: &super::minecarts::Minecart,
@@ -170,14 +172,20 @@ impl Game<'_> {
                 }
             }
         }
-        Some((
-            Vec3::new(
-                cart.position.x,
-                cart.position.y + super::minecarts::HEIGHT,
-                cart.position.z,
-            ),
-            None,
-        ))
+        // On top of the cart, in the standing pose when it fits under the
+        // ceiling there (`DismountHelper.findCeilingFrom`).
+        let top = cart.position.y + super::minecarts::HEIGHT;
+        let ty = top.floor() as i32;
+        let blocks = (top - f64::from(ty) + stand_height).ceil() as i32;
+        let ceiling = (0..blocks)
+            .find_map(|y| {
+                let shape = self.block_collision_shape([bx, ty + y, bz]);
+                (!shape.is_empty())
+                    .then(|| f64::from(ty + y) + shape.min(horizon_core::geometry::Axis::Y))
+            })
+            .unwrap_or(f64::INFINITY);
+        let pose = (top + stand_height <= ceiling).then_some(crate::pose::Pose::Standing);
+        Some((Vec3::new(cart.position.x, top, cart.position.z), pose))
     }
 
     /// `Entity.teleportCrossDimension` retains its ordered passenger list before

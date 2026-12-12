@@ -706,16 +706,19 @@ pub fn mob_to_nbt(
         );
         // `angry_at` only while there is an anger target: the UUID of the one
         // the level has (`uuid_of`). A mob target read from the save that is
-        // not in the world (`Who::Mob(0)`) keeps the loaded UUID.
-        match m.extra.angry_at {
-            Some(crate::mobs::Who::Mob(0)) => {}
-            target => match target.and_then(|who| who_uuid(who, &mut uuid_of)) {
-                Some(uuid) => put(&mut tag, "angry_at", Tag::IntArray(uuid.to_vec())),
-                None => {
-                    if let Tag::Compound(map) = &mut tag {
-                        map.remove(&"angry_at".into());
+        // not yet resolved in the world keeps the loaded UUID.
+        match m.extra.angry_at_ref {
+            Some(uuid) => put(&mut tag, "angry_at", Tag::IntArray(uuid.to_vec())),
+            None => match m.extra.angry_at {
+                Some(crate::mobs::Who::Mob(0)) => {}
+                target => match target.and_then(|who| who_uuid(who, &mut uuid_of)) {
+                    Some(uuid) => put(&mut tag, "angry_at", Tag::IntArray(uuid.to_vec())),
+                    None => {
+                        if let Tag::Compound(map) = &mut tag {
+                            map.remove(&"angry_at".into());
+                        }
                     }
-                }
+                },
             },
         }
     }
@@ -2003,8 +2006,14 @@ fn mob_from_nbt_at(
     if persistent_anger(m.species()) {
         m.extra.anger_end = number(tag.get("anger_end_time")).unwrap_or(-1);
         // Anger at an entity other than the player is anger at a mob that may
-        // not be here (`EntityReference`): it still is not `isAngryAtAllPlayers`.
-        m.extra.angry_at = match uuid_from_tag(tag.get("angry_at")) {
+        // not be resolved yet (`EntityReference`): kept as its UUID beside
+        // the `Who::Mob(0)` sentinel, and still not `isAngryAtAllPlayers`.
+        let angry_at_uuid = uuid_from_tag(tag.get("angry_at"));
+        m.extra.angry_at_ref = match angry_at_uuid {
+            Some(uuid) if uuid != player_uuid() => Some(uuid),
+            _ => None,
+        };
+        m.extra.angry_at = match angry_at_uuid {
             Some(uuid) if uuid == player_uuid() => Some(crate::mobs::Who::Player),
             Some(_) => Some(crate::mobs::Who::Mob(0)),
             None => None,
@@ -3277,7 +3286,7 @@ pub fn saved_with_chunk(p: &Projectile) -> bool {
         ProjectileKind::Arrow { .. } => p.arrow.is_some(),
         // Not written yet: tridents save from their own list. Wither skulls and
         // bullets are written now.
-        ProjectileKind::Trident => false,
+        ProjectileKind::Trident { .. } => false,
     }
 }
 
@@ -4193,7 +4202,7 @@ mod spell_ticks_nbt_tests;
 #[cfg(test)]
 mod tests;
 
-/// `Brain`'s two measured Warden Unit memories, using actual existing slots.
+/// `Brain`'s measured Warden Unit memories, using actual existing slots.
 fn write_warden_owned_memories(m: &Mob, map: &mut Compound) {
     let brain = map
         .entry("Brain".into())
@@ -4209,6 +4218,10 @@ fn write_warden_owned_memories(m: &Mob, map: &mut Compound) {
     for (key, slot) in [
         ("minecraft:is_emerging", mem.map(|mem| &mem.is_emerging)),
         ("minecraft:dig_cooldown", mem.map(|mem| &mem.dig_cooldown)),
+        (
+            "minecraft:sonic_boom_cooldown",
+            mem.map(|mem| &mem.sonic_boom_cooldown),
+        ),
     ] {
         if let Some(slot) = slot.filter(|slot| slot.present()) {
             let mut entry = Tag::compound([("value", Tag::Compound(Compound::new()))]);
@@ -4230,6 +4243,10 @@ fn restore_warden_owned_memories(m: &mut Mob, tag: &Tag) {
     for (key, slot) in [
         ("minecraft:is_emerging", &mut st.brain.mem.is_emerging),
         ("minecraft:dig_cooldown", &mut st.brain.mem.dig_cooldown),
+        (
+            "minecraft:sonic_boom_cooldown",
+            &mut st.brain.mem.sonic_boom_cooldown,
+        ),
     ] {
         let Some(entry) = memories.and_then(|memories| memories.get(key)) else {
             // Fresh Java read/load: absent entries do not retain finalize's slot.

@@ -97,7 +97,8 @@ impl Game<'_> {
     /// The players the guest `actor` could stab now: in their level, placed,
     /// alive and no spectators (`canBeHitByProjectile`), allowed by
     /// `canHarmPlayer` (the `pvp` game rule and the victim's team), and not
-    /// on the attacker's vehicle.
+    /// sharing the attacker's root vehicle
+    /// (`PiercingWeapon.canHitEntity`'s `isPassengerOfSameVehicle`).
     pub(super) fn stab_players_for(&self, actor: u32) -> Vec<StabPlayer> {
         let Some(host) = self.lan.as_ref() else {
             return Vec::new();
@@ -111,7 +112,7 @@ impl Game<'_> {
             return Vec::new();
         };
         let own_team = board.players_team(&attacker.name);
-        let own_vehicle = attacker.vehicle;
+        let own = (attacker.entity_id as u32, attacker.vehicle);
         host.hub
             .guests
             .iter()
@@ -122,7 +123,11 @@ impl Game<'_> {
                     && g.loaded
                     && !g.dead
                     && !g.spectator()
-                    && (own_vehicle.is_none() || g.vehicle != own_vehicle)
+                    && !super::spear::shares_root_vehicle(
+                        &self.mobs,
+                        own,
+                        (g.entity_id as u32, g.vehicle),
+                    )
                     && horizon_client::scoreboard::teams_allow_damage(
                         board.players_team(&g.name),
                         own_team,

@@ -2013,10 +2013,13 @@ pub(crate) mod client_layout_v1_21_4 {
     pub(crate) fn chunks_biomes_up(payload: &[u8]) -> Result<Vec<u8>> {
         let mut r = Reader::new(payload);
         let mut w = Writer::new();
-        w.i32(r.i32()?);
-        w.i32(r.i32()?);
-        let data = r.byte_array(r.remaining())?;
-        w.byte_array(&sections_up(&data, true)?);
+        let n = r.count(r.remaining())?;
+        w.varint(n as i32);
+        for _ in 0..n {
+            w.i64(r.i64()?);
+            let data = r.byte_array(2_097_152)?;
+            w.byte_array(&sections_up(&data, true)?);
+        }
         w.bytes(r.rest());
         Ok(w.data)
     }

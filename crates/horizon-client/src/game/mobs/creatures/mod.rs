@@ -57,7 +57,8 @@ use horizon_client::{
     items::{ItemStack, Items},
     mesher::Vertex,
     mobs::{
-        Damage, DamageKind, Mob, MobEvent, MobWorld, PlayerView, Seen, SpawnSetup, Species, Who,
+        Damage, DamageKind, HurtWho, Mob, MobEvent, MobWorld, PlayerView, Seen, SpawnSetup,
+        Species, Who,
         ai::{eating_sound, eating_sound_is_bound, feed_animal_with_love_decision, takes_food},
         entity_sounds::full_id,
         finalize::Group,
@@ -276,6 +277,12 @@ pub(super) struct Creatures {
     seen_buf: Vec<Seen>,
     /// Per-tick scratch retained between creature ticks.
     event_buf: Vec<MobEvent>,
+    pub(super) tick_keep: Vec<bool>,
+    pub(super) tick_grid: horizon_client::mobs::seen_grid::SeenGrid,
+    pub(super) tick_index: horizon_client::fast_hash::FxHashMap<u32, u32>,
+    pub(super) tick_villager_slots: Vec<u32>,
+    pub(super) tick_solid_slots: Vec<u32>,
+    pub(super) tick_species_slots: horizon_client::mobs::species_slots::SpeciesSlots,
     pickable_projectile_targets: Vec<(Who, Aabb)>,
     pending: std::collections::HashMap<&'static str, PendingMobBatch>,
     /// The mobs whose own tick ran in the last `tick_creature_entities`:
@@ -488,6 +495,7 @@ impl Game<'_> {
                 p.position.z + w,
             ),
         );
+        let own_id = u32::try_from(p.entity_id).ok();
         Some(PlayerView {
             position: p.position,
             bounds,
@@ -517,7 +525,13 @@ impl Game<'_> {
             spectator: self.spectator(),
             gold_armor: self.wearing_gold(),
             hurt_by: self.player_hurt_by(),
-            last_hurt: self.combat.last_hurt_mob.map(|(id, at)| (Who::Mob(id), at)),
+            last_hurt: self
+                .combat
+                .last_hurt_mob
+                .map(|(id, at)| (self.hurt_mob_who(id, own_id), at)),
+            team: self
+                .player_team()
+                .map(|t| (std::sync::Arc::from(t.name.as_str()), t.allow_friendly_fire)),
             velocity: p.velocity,
             yaw: self.yaw,
             sprinting: p.sprinting,
@@ -554,6 +568,35 @@ impl Game<'_> {
                 })
             }),
         })
+    }
+    /// An entity id as a `HurtWho`: a mob by id, or the player that id
+    /// names (a guest in play, the acting player themself, or the host
+    /// while a guest view has their body swapped out — `guest_view_host`),
+    /// by UUID. Classifying the recorded id itself, never a second record
+    /// raced against it: a hit writes the mob record and the player
+    /// kill-credit at the same tick, and a wolf's hit credits its owner,
+    /// but `getLastHurtByMob` names the wolf.
+    pub(in crate::game) fn hurt_mob_who(&self, id: u32, own_id: Option<u32>) -> HurtWho {
+        if self.mobs.iter().any(|m| m.id == id) {
+            return HurtWho::Mob(id);
+        }
+        if let Some(uuid) = self.lan.as_ref().and_then(|host| {
+            host.hub
+                .guests
+                .find_entity(id as i32, |_| true)
+                .map(|g| g.uuid)
+        }) {
+            return HurtWho::Player(horizon_client::lan::playerdata::uuid_ints(uuid));
+        }
+        if own_id == Some(id) {
+            return HurtWho::Player(self.acting_uuid());
+        }
+        if let Some((uuid, host_id)) = self.guest_view_host
+            && host_id == id
+        {
+            return HurtWho::Player(uuid);
+        }
+        HurtWho::Mob(id)
     }
     /// Biome facts at `level.getBiome(pos)` (zoomed) for finalizeSpawn and variants.
     pub(super) fn biome_facts(&self, x: i32, y: i32, z: i32) -> BiomeFacts {
@@ -1314,6 +1357,7 @@ impl Game<'_> {
         // waiting any more.
         // Resolve saved attacker UUIDs before the mobs run baseTick.
         self.resolve_last_hurt_by_refs();
+        self.resolve_angry_at_refs();
         self.combat.charged_exploders.clear();
         self.combat.exploded.clear();
         self.combat.exploded_kinds.clear();
@@ -1597,6 +1641,15 @@ impl Game<'_> {
         laps.lap("creature_outbox");
         // And for the sizes the ticks changed (a pose, a baby grown, a scale).
         self.native_mob_sizes();
+        // `ServerEntity.sendChanges` runs after every entity tick of the
+        // tick (`ChunkMap.tick`), projectiles included: the dirty-effects
+        // flag update (`LivingEntity.updateInvisibilityStatus`) lands here,
+        // so a goal this tick still read the flag as of the last sync, and
+        // an effect a splash potion applied in the projectile phase above
+        // reaches the next tick's goals and this tick's sync packets.
+        for m in &mut self.mobs {
+            horizon_client::mobs::ai::update_data_before_sync(m);
+        }
         Ok(())
     }
     /// `LivingEntity.makePoofParticles` (entity event 60) about a mob's box.
@@ -1735,13 +1788,47 @@ impl Game<'_> {
             let drawn = horizon_client::mobs::cube::split_count(&mut dying);
             if drawn > 0 {
                 let count = self.mob_split_count(&dying, drawn);
+                // `AbstractCubeMob.remove` captures `getTeam()` into the
+                // `ConversionParams` before the loop; `ConversionType.
+                // convertCommon` adds each child to that team and takes the
+                // parent out of it while it is still the parent's team.
+                self.load_scoreboard();
+                let dying_name = horizon_client::save::uuid_text(self.uuid_for(dying.id));
+                let team = self
+                    .score
+                    .board
+                    .players_team(&dying_name)
+                    .map(|t| t.name.clone());
                 for i in 0..count {
                     self.next_entity += 1;
                     let mut child =
                         Mob::new(self.next_entity, dying.kind.clone(), dying.position, 0.0);
                     horizon_client::mobs::cube::split_child(&mut dying, &mut child, i);
+                    let mut child_name = None;
+                    if let Some(team) = &team {
+                        let name = horizon_client::save::uuid_text(self.uuid_for(child.id));
+                        self.score.board.add_to_team(&name, team);
+                        if self
+                            .score
+                            .board
+                            .players_team(&dying_name)
+                            .is_some_and(|t| &t.name == team)
+                        {
+                            self.score.board.remove_from_team(&dying_name);
+                        }
+                        child_name = Some(name);
+                    }
+                    let child_id = child.id;
                     self.mobs.push(child);
                     self.native_mobs_joined(self.mobs.len() - 1, false);
+                    // A mod canceling the join takes the child back out and
+                    // forgets its UUID, so the destroyed-entity cleanup can
+                    // no longer find its team entry: drop it here instead.
+                    if let Some(name) = child_name
+                        && !self.mobs.iter().any(|m| m.id == child_id)
+                    {
+                        self.score.board.remove_from_team(&name);
+                    }
                 }
             }
         }
@@ -2938,6 +3025,7 @@ impl Game<'_> {
                                 attacker: Some(Who::Mob(attacker)),
                                 from: Some(from),
                                 attacker_species: Some(Species::Warden),
+                                direct: true,
                             };
                             let hurt = self.mob_hits_mob(id, 10.0, source);
                             let resistance = self
@@ -3314,16 +3402,10 @@ impl Game<'_> {
                     // 0 (no setDefaultPickUpDelay).
                     self.spawn_item(horn, at, motion, 0);
                 }
-                MobEvent::DropGift { table, at } => {
-                    let stacks =
-                        self.res
-                            .items()
-                            .loot_table(table, false, None, &mut self.world.random);
-                    for stack in stacks {
-                        // The ItemEntity constructor's motion, from the
-                        // entity's own random (not the level's).
-                        self.spawn_item_own(stack, at, 10);
-                    }
+                MobEvent::DropGift { mob, table, at } => {
+                    // `dropFromGiftLootTable`: the table's own random
+                    // sequence, not the level random.
+                    self.drop_gift_loot(mob, table, at);
                 }
                 // `Level.setBlockAndUpdate`: neighbour and shape updates, so a crop
                 // above trampled farmland breaks and drops.
@@ -4160,12 +4242,14 @@ impl Game<'_> {
             }
             _ => p.kind.id.clone(),
         };
+        // Animal.spawnChildFromBreeding: snapTo(this.position(), 0, 0) faces
+        // the baby south without a level-random draw.
         let mut child = self.create_mob_reason(
             &kind,
             [p.position.x, p.position.y, p.position.z],
             true,
             SpawnSite::Raw,
-            None,
+            Some(0.0),
         )?;
         'offspring: {
             let child = &mut child;
@@ -5202,6 +5286,7 @@ impl Game<'_> {
             attacker: p.owner,
             from: None,
             attacker_species: None,
+            direct: false,
         });
         if let Some(i) = self.boats.iter().position(|b| b.id == id) {
             let kind = self.boats[i].entity_type();
@@ -5312,7 +5397,7 @@ impl Game<'_> {
         let impact = matches!(
             p.kind,
             ProjectileKind::Arrow { .. }
-                | ProjectileKind::Trident
+                | ProjectileKind::Trident { .. }
                 | ProjectileKind::Snowball
                 | ProjectileKind::Thrown(_)
                 | ProjectileKind::Egg
@@ -5375,7 +5460,7 @@ impl Game<'_> {
             // SpeleothemBlock.onProjectileHit (pointed dripstone and sulfur spikes): a
             // thrown trident faster than 0.6 breaks it.
             "minecraft:pointed_dripstone" | "minecraft:sulfur_spike"
-                if matches!(p.kind, ProjectileKind::Trident)
+                if matches!(p.kind, ProjectileKind::Trident { .. })
                     && p.arrow.as_ref().is_some_and(|a| a.hit_speed > 0.6) =>
             {
                 entity = None;
@@ -5861,12 +5946,13 @@ impl Game<'_> {
             attacker: p.owner,
             from: Some([p.previous.x, p.previous.y, p.previous.z]),
             attacker_species,
+            direct: true,
         };
         let aim = self.attacker_aim(source.attacker);
         match (&p.kind, hit) {
             // ThrownTrident.onHitEntity: 8 damage (Impaling on aquatic mobs),
             // dealt whether or not the hurt lands, then it bounces off.
-            (ProjectileKind::Trident, Hit::Entity { who, .. }) => {
+            (ProjectileKind::Trident { .. }, Hit::Entity { who, .. }) => {
                 let mut trident = p.clone();
                 let victim = match who {
                     Who::Mob(id) => self
@@ -5895,7 +5981,7 @@ impl Game<'_> {
                 self.finish_arrow_hit(trident, outcome);
             }
             // AbstractArrow.onHitBlock plays its sound itself (ArrowEvent).
-            (ProjectileKind::Trident, Hit::Block { .. }) => {}
+            (ProjectileKind::Trident { .. }, Hit::Block { .. }) => {}
             // AbstractArrow.onHitEntity on a ghast's fireball or a wind charge:
             // `hurtOrSimulate` fails (`AbstractHurtingProjectile.hurtServer` is
             // false; the projectile turned in `Projectile.onHit`, which already
@@ -6797,11 +6883,19 @@ impl Game<'_> {
             // The id the packet named, under the filters the crosshair pick
             // applies (`mob_hit`): a mob in its death animation is not clicked
             // by either path, so naming one in a packet must not reach the
-            // feed, shear, leash or name paths either.
+            // feed, shear, leash or name paths either. Nor does a mob discarded
+            // earlier this tick (a fish in a bucket): it waits in the list for the
+            // creature pass, but `Entity.discard` takes it out of the level at once.
             Some(t) => Self::named_entity(&self.mobs, t.id, |m| m.id)
                 .filter(|&i| {
                     let m = &self.mobs[i];
-                    named_mob_pickable(m.alive(), m.id, self.riding, self.remote_camera_id())
+                    !m.removed
+                        && named_mob_pickable(
+                            m.alive(),
+                            m.id,
+                            self.riding,
+                            self.remote_camera_id(),
+                        )
                 })
                 .map(|i| (i, 0.0, [0.0; 3])),
             None => self.mob_hit(),
@@ -7857,7 +7951,16 @@ impl Game<'_> {
         let feet = [at.x, at.y, at.z];
         let tool = self.held().cloned();
         let table = "minecraft:brush/armadillo";
-        let mut stacks = self.sequence_loot(table, table, tool.as_ref());
+        // `dropFromEntityInteractLootTable`: the armadillo is the target
+        // entity and the brushing player the interacting entity.
+        let target = horizon_client::mobs::drops::loot_entity(&self.mobs[index], None);
+        let interacting = self.killer_loot_entity(None);
+        let mut stacks = self.sequence_loot_entity_interact(
+            table,
+            tool.as_ref(),
+            Some(&target),
+            Some(&interacting),
+        );
         let kind = super::native_hooks::mob_kind(&self.mobs[index]);
         let player = Some(self.native_acting_id());
         self.native_use_drops(
@@ -8958,7 +9061,7 @@ impl Game<'_> {
                 continue;
             }
             // ThrownTridentRenderer.
-            if matches!(a.kind, ProjectileKind::Trident) {
+            if matches!(a.kind, ProjectileKind::Trident { .. }) {
                 let Some(model) = self.trident_model.as_ref() else {
                     continue;
                 };
@@ -9648,6 +9751,48 @@ mod tests {
         });
     }
 
+    /// `AbstractCubeMob.remove` + `ConversionType.convertCommon`: a dead
+    /// cube's split children join the parent's scoreboard team, and the
+    /// parent leaves it.
+    #[test]
+    #[ignore = "daily"]
+    fn split_cube_children_inherit_the_parents_team() {
+        use horizon_client::{mobs::Mob, save::uuid_text};
+        use horizon_core::geometry::Vec3;
+
+        super::super::native_entity_refs::tests::with_game(|game| {
+            let kind = game.res.mob_types().get("minecraft:slime").unwrap().clone();
+            let mut parent = Mob::new(100, kind, Vec3::ZERO, 0.0);
+            horizon_client::mobs::cube::set_size(&mut parent, 4);
+            game.mobs.push(parent.clone());
+            game.next_entity = 100;
+            let old = uuid_text(game.uuid_for(100));
+            game.load_scoreboard();
+            game.score.board.add_team("test");
+            game.score.board.add_to_team(&old, "test");
+            game.split_dead_cube(parent);
+            let children: Vec<u32> = game
+                .mobs
+                .iter()
+                .filter(|m| m.id != 100)
+                .map(|m| m.id)
+                .collect();
+            assert!(children.len() >= 2, "a size-4 slime splits: {children:?}");
+            for id in &children {
+                let name = uuid_text(game.uuid_for(*id));
+                assert_eq!(
+                    game.score.board.players_team(&name).unwrap().name,
+                    "test",
+                    "split child {id} keeps the parent's team"
+                );
+            }
+            assert!(
+                game.score.board.players_team(&old).is_none(),
+                "the dead parent leaves the team"
+            );
+        });
+    }
+
     #[test]
     #[ignore = "daily"]
     fn wolf_owner_rejoining_receives_the_kill_statistic() {
@@ -10088,6 +10233,8 @@ mod shulker_arrow_tests {
 }
 
 #[cfg(test)]
+mod armadillo_brush_tests;
+#[cfg(test)]
 mod breeding_tests;
 #[cfg(test)]
 mod entity_sound_source_tests;
@@ -10219,6 +10366,7 @@ mod damage_type_tests {
                     attacker,
                     from: None,
                     attacker_species: None,
+                    direct: false,
                 }),
                 "example:fan_fire"
             );
@@ -10241,6 +10389,7 @@ mod damage_type_tests {
                     attacker: None,
                     from: None,
                     attacker_species: None,
+                    direct: false,
                 }),
                 ty
             );
@@ -10269,6 +10418,7 @@ mod damage_type_tests {
                         attacker: None,
                         from,
                         attacker_species: None,
+                        direct: false,
                     },
                 ));
                 assert_eq!(mob.health, 8.0, "the source still bypasses armor");
@@ -10360,6 +10510,7 @@ mod damage_type_tests {
             attacker,
             from: Some([0.0; 3]),
             attacker_species: None,
+            direct: false,
         };
         let creeper = blast(Some(Who::Mob(7)));
         assert_eq!(source_damage_type(creeper), "minecraft:player_explosion");
@@ -10732,6 +10883,75 @@ mod living_drops_tests {
 }
 
 #[cfg(test)]
+mod cat_gift_loot_tests {
+    use super::*;
+
+    /// `CatRelaxOnOwnerGoal.giveMorningGift` drops through
+    /// `LivingEntity.dropFromGiftLootTable`: the gift is rolled from the
+    /// `cat_morning_gift` table's declared random sequence (the level random
+    /// is not drawn from, and the sequence stream advances to hold the roll).
+    #[test]
+    #[ignore = "daily"]
+    fn a_cats_morning_gift_is_rolled_from_the_tables_random_sequence() {
+        use horizon_core::random::RandomSource;
+        use horizon_world::loot::EntityLootParams;
+        super::super::native_entity_refs::tests::with_game(|game| {
+            game.load_server_loot();
+            let loot = game.server_loot.get().unwrap().clone();
+            let table = "minecraft:gameplay/cat_morning_gift";
+            let sequence = loot
+                .random_sequence(table)
+                .expect("the vanilla table declares its random sequence")
+                .to_owned();
+            assert!(loot.has_table(table));
+            let cat_type = game.res.mob_types().get("minecraft:cat").unwrap().clone();
+            game.next_entity += 1;
+            let cat_id = game.next_entity;
+            let cat = Mob::new(cat_id, cat_type, Vec3::new(0.5, 64.0, 0.5), 0.0);
+            let params = EntityLootParams {
+                this: game.mob_loot_entity(&cat),
+                ..EntityLootParams::default()
+            };
+            game.mobs.push(cat);
+            game.level.seed = 2077;
+            game.world.random.set_seed(2077);
+            game.rand_sequences = Default::default();
+            // The gift the sequence stream gives from its start.
+            let mut fresh = crate::random_sequences::RandomSequences::default();
+            let expected: Vec<String> = loot
+                .roll_entity(table, fresh.get(&sequence, 2077), &params)
+                .iter()
+                .filter(|s| !s.is_empty())
+                .map(|s| s.item.clone())
+                .collect();
+            assert!(!expected.is_empty(), "the gift table rolls an item");
+            let mut level_random = game.world.random.clone();
+            let dropped_before = game.dropped.len();
+            game.handle_mob_events(vec![MobEvent::DropGift {
+                mob: cat_id,
+                table,
+                at: [0.5, 64.0, 0.5],
+            }])
+            .unwrap();
+            assert_eq!(
+                game.world.random.next_long(),
+                level_random.next_long(),
+                "the gift roll does not draw from the level random"
+            );
+            assert!(
+                game.rand_sequences.ids().iter().any(|id| id == &sequence),
+                "the table's sequence stream was drawn from"
+            );
+            let dropped: Vec<String> = game.dropped[dropped_before..]
+                .iter()
+                .map(|d| d.stack.item.to_string())
+                .collect();
+            assert_eq!(dropped, expected);
+        });
+    }
+}
+
+#[cfg(test)]
 mod armor_destroy_tests;
 
 #[cfg(test)]
@@ -11016,7 +11236,7 @@ mod enchanted_block_loot_breaker_tests {
                 assert_eq!(take(), [Some(78)]);
 
                 place(game, "minecraft:pointed_dripstone");
-                let mut trident = projectile(ProjectileKind::Trident, 79);
+                let mut trident = projectile(ProjectileKind::Trident { critical: false }, 79);
                 trident.arrow.as_mut().unwrap().hit_speed = 1.0;
                 game.projectile_breaks_block(&trident, POS);
                 assert_eq!(take(), [None]);

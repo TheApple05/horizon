@@ -874,6 +874,14 @@ impl PlayerSender {
                     self.packet_counts.add_body(body);
                 }
             }
+            // A body of a watched id starts staging, as the one-body send does.
+            if super::outgoing_watch::any()
+                && held[start..]
+                    .iter()
+                    .any(|body| super::outgoing_watch::watched_body(body))
+            {
+                self.set_staging(true);
+            }
             return;
         }
         // A sum the budget does not take: reserve body by body, so the connection closes at the same body and
@@ -3110,6 +3118,9 @@ fn play(
         session.closed();
         return;
     }
+    // From here a duplicate login may kick this session (see `Shared::playing`): marking it
+    // only after the `Joined` above queued puts any such kick behind it in the hub's events.
+    shared.mark_playing(parts.uuid);
     let report = before_play
         .as_ref()
         .and_then(|before_play| shared.reached_play(before_play));
@@ -6309,6 +6320,28 @@ mod outgoing_budget_tests {
         assert_eq!(s.held_bodies(), [vec![0u8], vec![1]]);
         assert_eq!(s.pending.load(Ordering::Relaxed), io_pool::MAX_PENDING - 1);
         assert!(!outbox(&s).alive(), "past the budget the connection closes");
+    }
+
+    /// A held `send_many` with a body of a watched id starts staging, as one body at a time does; one
+    /// without does not.
+    #[test]
+    fn a_held_send_many_of_a_watched_id_stages_in_bulk() {
+        let _watch = crate::lan::outgoing_watch::test_lock();
+        let run = |bodies: &[Vec<u8>]| {
+            let s = sender(Framing::Network(None));
+            let _hold = Holding::start();
+            s.send_many(bodies.iter().cloned());
+            (s.staging(), s.held_bodies())
+        };
+        let watched = [vec![1u8], vec![119, 5], vec![3]];
+        let plain = [vec![1u8], vec![118, 5], vec![3]];
+        crate::lan::outgoing_watch::watch_for("send-many-test", &[119], true);
+        let (staged, held) = run(&watched);
+        let (unstaged, _) = run(&plain);
+        crate::lan::outgoing_watch::watch_for("send-many-test", &[119], false);
+        assert!(staged, "a watched body stages");
+        assert!(!unstaged, "nothing watched, nothing staged");
+        assert_eq!(held, watched);
     }
 }
 

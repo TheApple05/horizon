@@ -3678,10 +3678,11 @@ mod tests {
             s.writing.store(to_u8(State::Play), Ordering::Release);
             s.clientbound(&login.encode()).unwrap();
             s.clientbound(&add.encode()).unwrap();
-            // main hand 18 (byte), skin parts 17 (byte), absorption 15 (float 4.0), score 16 (VarInt); the
-            // shoulders (19, 20) are dropped.
+            // main hand 18 (byte), skin parts 17 (byte), absorption 15 (float 4.0), score 16 (VarInt); then the
+            // shoulders (19, 20), which carry no parrot: serializer 16 and an empty compound (0x0a, its end 0).
             let tail = [
-                18, 0, 1, 17, 0, 0x7f, 15, 3, 0x40, 0x80, 0, 0, 16, 1, 5, 0xff,
+                18, 0, 1, 17, 0, 0x7f, 15, 3, 0x40, 0x80, 0, 0, 16, 1, 5, 19, 16, 0x0a, 0, 20, 16,
+                0x0a, 0, 0xff,
             ];
             for id in [7u8, 9] {
                 let sent = s

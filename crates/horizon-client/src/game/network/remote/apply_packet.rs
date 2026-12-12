@@ -266,10 +266,21 @@ impl Game<'_> {
             C::ForgetLevelChunk(p) => {
                 self.forget_remote_columns(&mut [(p.pos[0], p.pos[1])].into_iter().collect(), true);
             }
-            C::ChunkBatchFinished(_) => {
-                // ChunkBatchSizeCalculator's ceiling; meshing runs on workers.
+            // ClientPacketListener.handleChunkBatchStart.
+            C::ChunkBatchStart(_) => {
+                if let Some(r) = self.remote.as_mut() {
+                    r.chunk_batch.on_batch_start();
+                }
+            }
+            // ClientPacketListener.handleChunkBatchFinished: fold the batch
+            // in and answer with the calculator's desired rate.
+            C::ChunkBatchFinished(p) => {
+                let chunks_per_tick = self
+                    .remote
+                    .as_mut()
+                    .map_or(64.0, |r| r.chunk_batch.on_batch_finished(p.size));
                 self.send(S::ChunkBatchReceived(play::ChunkBatchReceived {
-                    chunks_per_tick: 64.0,
+                    chunks_per_tick,
                 }));
             }
             C::BlockUpdate(p) => self.server_block(p.pos, p.state),
@@ -1414,6 +1425,9 @@ impl Game<'_> {
                     self.capture(false);
                 }
             }
+            // ClientPacketListener.handlePlayerCombatEnter /
+            // handlePlayerCombatEnd: empty handlers.
+            C::PlayerCombatEnter(_) | C::PlayerCombatEnd(_) => {}
             C::PlayerCombatKill(p) => {
                 // The component resolves in the client's current language, as
                 // the chat line does, not in the language the session joined
@@ -1784,7 +1798,7 @@ impl Game<'_> {
                         "Received player chat packet for unknown player with ID: {:032x}",
                         p.sender
                     );
-                    self.handle_chat_message_error(&p.chat_type, signature.as_ref());
+                    self.handle_chat_message_error(&p.chat_type, signature.as_ref(), p.sender);
                     return Ok(());
                 }
                 let now = std::time::SystemTime::now()
@@ -1804,7 +1818,7 @@ impl Game<'_> {
                     filter: &p.filter,
                 };
                 let Some(validated) = r.validate_chat(&incoming, now) else {
-                    self.handle_chat_message_error(&p.chat_type, signature.as_ref());
+                    self.handle_chat_message_error(&p.chat_type, signature.as_ref(), p.sender);
                     return Ok(());
                 };
                 let signature = signature.filter(|_| validated == secure_chat::Validated::Signed);
@@ -1833,7 +1847,9 @@ impl Game<'_> {
                     p.unsigned_content.as_ref(),
                     &line,
                 );
-                // A hidden or fully filtered message counts as processed, not shown.
+                // A fully filtered message counts as processed, not shown.
+                // (Blocked and friend-restricted senders are dropped when
+                // the message shows, in `player_chat_line_body`.)
                 let Some((line, narration)) = self.shown_player_chat(&p, line, narration) else {
                     if let Some(signature) = &signature {
                         self.mark_message_processed(signature, false);
@@ -1894,18 +1910,27 @@ impl Game<'_> {
                                 });
                                 if let Some(t) = e.properties.iter().find(|p| p.name == "textures")
                                 {
-                                    // Without the services' profile property keys a
-                                    // signature can't be checked; a signed property
-                                    // counts as genuine.
+                                    // The raw property travels with the
+                                    // unpacked textures: `signed` is settled
+                                    // against the services' profile-property
+                                    // keys (`Remote::settle_skin_signatures`),
+                                    // never from the signature's presence.
                                     use horizon_client::skins::{self, Signature};
-                                    let signature = if t.signature.is_some() {
-                                        Signature::Signed
-                                    } else {
-                                        Signature::Unsigned
-                                    };
-                                    let textures =
-                                        skins::unpack(&t.value, signature, skins::texture_uris());
-                                    r.skin_textures.entry(e.uuid).or_insert(textures);
+                                    let textures = skins::unpack(
+                                        &t.value,
+                                        Signature::Unsigned,
+                                        skins::texture_uris(),
+                                    );
+                                    r.skin_textures
+                                        .entry(e.uuid)
+                                        .or_insert(super::StoredTextures {
+                                            textures,
+                                            property: Some((
+                                                t.value.clone(),
+                                                t.signature.clone(),
+                                            )),
+                                            verified: false,
+                                        });
                                 }
                             }
                         }

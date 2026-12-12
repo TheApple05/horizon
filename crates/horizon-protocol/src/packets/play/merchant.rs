@@ -1,6 +1,7 @@
 //! A villager's or wandering trader's trades: `ClientboundMerchantOffersPacket`.
 use crate::{
     Error, Result,
+    adapter::{ids, pinned_ids::item::BARRIER},
     buf::{Bool, Codec, Reader, VarInt, Writer},
     item::{Component, Slot, Stack},
     packet,
@@ -91,18 +92,29 @@ impl Codec<Vec<NetOffer>> for Offers {
     }
     fn write(v: &Vec<NetOffer>, w: &mut Writer) {
         fn cost(c: &NetCost, w: &mut Writer) {
-            w.varint(c.item);
+            // Written for an older client, the item and the component types are its own ids, as a slot's are;
+            // a component type it lacks is left out, as a stack's patch leaves it out.
+            let older = matches!(ids::active(), Some((_, ids::Way::Down)));
+            let components: Vec<_> = c
+                .components
+                .iter()
+                .filter(|(kind, _)| !older || ids::component(*kind) >= 0)
+                .collect();
+            w.varint(if older { older_item(c.item) } else { c.item });
             w.varint(c.count);
-            w.varint(c.components.len() as i32);
-            for (kind, value) in &c.components {
-                w.varint(*kind);
-                value.write(*kind, w);
+            w.varint(components.len() as i32);
+            for (kind, value) in components {
+                w.varint(if older { ids::component(*kind) } else { *kind });
+                crate::item::write_value(*kind, value, w);
+                if crate::item::has_tooltip_flag(*kind) {
+                    w.bool(true);
+                }
             }
         }
         w.varint(v.len() as i32);
         for o in v {
             cost(&o.cost_a, w);
-            Slot::write(&Some(o.result.clone()), w);
+            Slot::write(&Some(older_result(&o.result)), w);
             w.bool(o.cost_b.is_some());
             if let Some(b) = &o.cost_b {
                 cost(b, w);
@@ -115,6 +127,24 @@ impl Codec<Vec<NetOffer>> for Offers {
             w.f32(o.price_multiplier);
             w.i32(o.demand);
         }
+    }
+}
+/// The item id of a trade's cost as an older client reads it: its own id, or the barrier's when it has none.
+/// The server makes the trade itself, so the stand-in only shows; the id -1 is no item for the client.
+fn older_item(item: i32) -> i32 {
+    match ids::item(item) {
+        id if id >= 0 => id,
+        _ => ids::item(BARRIER),
+    }
+}
+/// A trade's result as an older client is sent it: the stack, or a barrier of the same count when that client
+/// has no id for the item. An empty result is refused ("Empty ItemStack not allowed"), see [`older_item`].
+fn older_result(result: &Stack) -> Stack {
+    let lacks = matches!(ids::active(), Some((_, ids::Way::Down))) && ids::item(result.item) < 0;
+    if lacks {
+        Stack::new(BARRIER, result.count)
+    } else {
+        result.clone()
     }
 }
 packet!(

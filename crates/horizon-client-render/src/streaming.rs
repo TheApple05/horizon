@@ -1338,6 +1338,27 @@ impl<G: ChunkGenerator> Source for Jobs<G> {
             Rank::new(class, q.priority)
         })
     }
+    fn queued(&self) -> usize {
+        if self
+            .shared
+            .aborted
+            .load(std::sync::atomic::Ordering::Relaxed)
+        {
+            // Only saves run while aborted, one worker per save: reporting
+            // two when two are pending lets the first save's worker wake a
+            // peer instead of running both saves in series.
+            return self
+                .shared
+                .queue
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|q| matches!(q.job, Job::Save(..)))
+                .take(2)
+                .count();
+        }
+        self.shared.queue.lock().unwrap().len()
+    }
     fn run(&self, worker: usize) -> bool {
         let Some(job) = self.shared.queue.lock().unwrap().pop() else {
             return false;
