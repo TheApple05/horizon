@@ -517,9 +517,11 @@ impl Stage<'_> {
                 continue;
             }
             if sampler.is_some()
-                && calls
-                    .last()
-                    .is_some_and(|&(callee, _, arg)| arg == 0 && paged_call(callee).is_some())
+                && calls.last().is_some_and(|&(callee, _, arg)| {
+                    arg == 0
+                        && paged_call(callee).is_some()
+                        && (callee != "textureSize2D" || !own_size.contains(&callee))
+                })
                 && prev(i).is_some_and(|j| self.tokens[j] == "(")
                 && next(i).is_some_and(|j| self.tokens[j] == ",")
                 && paged(i, &params, &hidden)
@@ -608,6 +610,7 @@ impl Stage<'_> {
             }
             if called
                 && let Some(helper) = paged_call(t)
+                && (t != "textureSize2D" || legacy_size_call)
                 && let Some(a) = next(i).and_then(next)
                 && next(a).is_some_and(|j| self.tokens[j] == ",")
                 && paged(a, &params, &hidden)
@@ -1070,8 +1073,8 @@ fn paged_call(callee: &str) -> Option<&'static str> {
     match callee {
         "texture2D" | "texture" | "texture2DLod" | "texture2DLodARB" | "textureLod"
         | "texture2DGrad" | "texture2DGradARB" | "textureGrad" => Some("hz_pagedTexture"),
-        "texelFetch" => Some("hz_pagedFetch"),
-        "textureSize" => Some("hz_pagedSize"),
+        "texelFetch" | "texelFetch2D" => Some("hz_pagedFetch"),
+        "textureSize" | "textureSize2D" => Some("hz_pagedSize"),
         _ => None,
     }
 }
