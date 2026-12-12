@@ -7,16 +7,9 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 WRAPPER = ROOT / "tools/ci/with_xvfb.py"
-sys.path.insert(0, str(WRAPPER.parent))
-try:
-    import with_xvfb
-finally:
-    sys.path.pop(0)
-
 # An unauthenticated local X11 setup request: the success byte means the server
 # accepted the connection, not merely that a stale socket or DISPLAY exists.
 CONNECT = """
@@ -30,28 +23,6 @@ print(json.dumps({'display': number, 'wayland': os.getenv('WAYLAND_DISPLAY'),
                   'authority': os.getenv('XAUTHORITY')}), flush=True)
 sys.exit(int(sys.argv[1]))
 """
-
-
-class XvfbShutdownTests(unittest.TestCase):
-    def test_stalled_server_is_killed_without_losing_command_status(self):
-        server = mock.Mock(spec=subprocess.Popen)
-
-        def wait(timeout=None):
-            if timeout is None and not server.kill.called:
-                self.fail("wait would hang on a server that ignores terminate")
-            if not server.kill.called:
-                raise subprocess.TimeoutExpired("Xvfb", timeout)
-            return -9
-
-        server.wait.side_effect = wait
-        with (mock.patch.object(with_xvfb, "taken", return_value=False),
-              mock.patch.object(with_xvfb, "start", return_value=(server, "90")),
-              mock.patch.object(with_xvfb.subprocess, "run", return_value=subprocess.CompletedProcess([], 7))):
-            self.assertEqual(with_xvfb.run(["fixture"]), 7)
-
-        server.terminate.assert_called_once()
-        server.kill.assert_called_once()
-        self.assertEqual(server.wait.call_count, 2)
 
 
 @unittest.skipIf(os.name == "nt", "the wrapper passes a file descriptor to Xvfb, for Linux CI")
@@ -82,6 +53,11 @@ class XvfbTests(unittest.TestCase):
     def test_display_held_only_by_an_xwayland_path_socket_is_skipped(self):
         # A desktop's Xwayland can hold a display through the path socket `X<n>_` alone. Xvfb's own
         # -displayfd search took such a display, replaced the session's socket and deleted it on exit.
+        sys.path.insert(0, str(WRAPPER.parent))
+        try:
+            import with_xvfb
+        finally:
+            sys.path.pop(0)
         first = next(n for n in range(with_xvfb.FIRST, with_xvfb.FIRST + 1000) if not with_xvfb.taken(n))
         os.makedirs("/tmp/.X11-unix", exist_ok=True)
         held = Path(f"/tmp/.X11-unix/X{first}_")
@@ -110,6 +86,29 @@ class XvfbTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertNotEqual(asked.read_text(), f":{first}")
             self.assertEqual(result.stdout.strip(), asked.read_text())
+
+    def test_server_ignoring_termination_is_reaped_and_command_status_survives(self):
+        with tempfile.TemporaryDirectory() as directory:
+            server = Path(directory) / "Xvfb"
+            server.write_text(
+                f"#!{sys.executable}\n"
+                "import os, signal, sys\n"
+                "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+                "signal.alarm(15)\n"  # Bound the fixture's lifetime even if cleanup regresses.
+                "print(os.getpid(), flush=True)\n"
+                "fd = int(sys.argv[sys.argv.index('-displayfd') + 1])\n"
+                "os.write(fd, sys.argv[1][1:].encode() + b'\\n')\n"
+                "signal.pause()\n"
+            )
+            server.chmod(0o755)
+            result = subprocess.run(
+                [sys.executable, WRAPPER, sys.executable, "-c", "import sys; sys.exit(7)"],
+                env=dict(os.environ, PATH=directory + os.pathsep + os.environ["PATH"]),
+                text=True, capture_output=True, timeout=10,
+            )
+            self.assertEqual(result.returncode, 7, result.stderr)
+            with self.assertRaises(ProcessLookupError):
+                os.kill(int(result.stdout), 0)
 
     def test_failed_server_never_runs_the_command(self):
         with tempfile.TemporaryDirectory() as directory:
