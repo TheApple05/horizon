@@ -6,7 +6,8 @@
 them. `minecraft:map_cloning` is a `crafting_transmute` recipe whose `material_count` runs from 1 to 8:
 `TransmuteRecipe.display()` gives it eight shapeless displays. A `crafting_dye` recipe shows the
 `minecraft:dyed` slot demo and a `crafting_imbue` recipe a 3×3 `with_any_potion` display; both have
-their own grant and removal steps here.
+their own grant and removal steps here. Two datapack transmute recipes use
+explicit item lists to exercise both a fixed result and one result per input item.
 
 A real network player (LocatorBarClient) joins a dedicated server (vanilla, then Horizon) with the
 menu recorder on: every recipe book Add and Remove packet is kept with its raw payload and its fields as
@@ -27,9 +28,20 @@ import zipfile
 
 import anvil_dump as nbt
 import test_locator_bar_parity as net
+from test_command_exec_parity import install_datapack_fixtures
 from test_disconnect_crafting_parity import generate, wait_new
 
 PLAYER = 'Bob'
+LIST_RECIPE = {
+    'type': 'minecraft:crafting_transmute',
+    'input': ['minecraft:raw_copper', 'minecraft:redstone_ore'],
+    'material': ['minecraft:redstone', 'minecraft:arrow'],
+    'material_count': {'min': 1, 'max': 1},
+}
+DATAPACK_RECIPES = {
+    'recipe_test:fixed': {**LIST_RECIPE, 'result': {'id': 'minecraft:copper_ingot'}},
+    'recipe_test:inherited': {**LIST_RECIPE, 'result': {'count': 2}},
+}
 STEPS = [
     ('take-all', 'recipe take Bob *'),
     ('give-ordinary', 'recipe give Bob minecraft:crafting_table'),
@@ -40,13 +52,19 @@ STEPS = [
     ('take-dye', 'recipe take Bob minecraft:leather_helmet_dyed'),
     ('give-imbue', 'recipe give Bob minecraft:tipped_arrow'),
     ('take-imbue', 'recipe take Bob minecraft:tipped_arrow'),
+    ('give-fixed', 'recipe give Bob recipe_test:fixed'),
+    ('take-fixed', 'recipe take Bob recipe_test:fixed'),
+    ('give-inherited', 'recipe give Bob recipe_test:inherited'),
+    ('take-inherited', 'recipe take Bob recipe_test:inherited'),
 ]
-TARGET = {'give-transmute', 'take-transmute', 'give-dye', 'take-dye', 'give-imbue', 'take-imbue'}
+VARIANTS = ('transmute', 'dye', 'imbue', 'fixed', 'inherited')
+TARGET = {f'{action}-{kind}' for action in ('give', 'take') for kind in VARIANTS}
 
 
-def run(label, command, client_command, build, world):
+def run(label, command, client_command, build, world, jar):
     directory = build / label
     port = net.server_dir(directory, world)
+    install_datapack_fixtures(directory / 'world', {}, {}, jar, recipes=DATAPACK_RECIPES)
     server = net.Server(command, directory, label)
     wire = build / f'{label}-wire.txt'
     log = (build / f'{label}-client.log').open('w')
@@ -132,7 +150,7 @@ def facts(proof, steps):
         out[f'{step}/book/recipes'] = sorted(book.get('recipes', []))
         out[f'{step}/book/toBeDisplayed'] = sorted(book.get('toBeDisplayed', []))
     # The ids a grant added are the ids its removal takes back.
-    for kind in ('transmute', 'dye', 'imbue'):
+    for kind in VARIANTS:
         give = out[f'target-give-{kind}/add/ids']
         out[f'target-take-{kind}/remove-matches-add'] = (
             sorted(give) == sorted(out[f'target-take-{kind}/remove/ids']))
@@ -169,8 +187,11 @@ def main():
     reference = json.loads(args.reference.read_text()) if args.reference else None
     for side in sides:
         label = args.label or side
-        proof, steps = run(label, java if side == 'java' else native, client, build, world)
+        proof, steps = run(label, java if side == 'java' else native, client, build, world, jars['server'])
         actual = facts(proof, steps)
+        if side == 'java':
+            for kind in ('fixed', 'inherited'):
+                assert actual[f'target-give-{kind}/add/count'] == [1], f'Java did not advertise {kind}'
         (build / f'{label}-facts.json').write_text(json.dumps(actual, indent=2, sort_keys=True) + '\n')
         if reference is None:
             reference = actual
