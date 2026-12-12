@@ -353,7 +353,7 @@ pub fn scrubber() -> Scrubber {
 const SERVER: &str = "<server>";
 
 /// The text around server addresses in game logs. An empty suffix hides through the end of the line.
-const ADDRESS_LINES: [(&str, &str); 7] = [
+const ADDRESS_LINES: [(&str, &str); 8] = [
     ("Connecting to ", ", "),
     ("Joining ", " as a "),
     ("reconnecting to ", " in "),
@@ -364,6 +364,8 @@ const ADDRESS_LINES: [(&str, &str); 7] = [
     // A resource-pack URL can carry access credentials, and the HTTP error can repeat the URL.
     ("Horizon: failed to download ", ""),
     ("Horizon: failed to log download of ", ""),
+    // The structured field written in a crash report's System Details.
+    ("\tServer: ", ""),
 ];
 
 /// `text` with the server addresses of [`ADDRESS_LINES`] replaced; the lines stay.
@@ -389,8 +391,7 @@ fn hide_server_addresses(text: &str) -> String {
     out
 }
 
-/// A game log as a bug report carries it: without chat, the server addresses and everything
-/// `scrubber` knows hidden.
+/// A game log or copied crash report with chat removed and server addresses and private terms hidden.
 pub fn report_log(text: &str, scrubber: &Scrubber) -> String {
     let kept: Vec<&str> = text.lines().filter(|l| !l.contains("[CHAT]")).collect();
     scrubber.scrub(&hide_server_addresses(&kept.join("\n")))
@@ -596,6 +597,27 @@ mod tests {
                 "{field} missing from {json}"
             );
         }
+    }
+
+    #[test]
+    fn a_copied_crash_report_keeps_diagnostics_and_hides_private_details() {
+        let report = "---- Horizon Crash Report ----\n\
+            Description: Render thread failed\n\
+            -- System Details --\n\
+            Details:\n\tServer: private.example.invalid:25565\n\tGraphics: Fixture GPU\n\tPlayer: FixturePlayer\n\
+            -- Last 2 log lines --\n\
+            [Render/INFO]: [CHAT] FixturePlayer wrote a message\n\
+            [Render/INFO]: Joining private.example.invalid:25565 as a 26.3 server";
+
+        assert_eq!(
+            report_log(report, &Scrubber::bare().term("FixturePlayer")),
+            "---- Horizon Crash Report ----\n\
+             Description: Render thread failed\n\
+             -- System Details --\n\
+             Details:\n\tServer: <server>\n\tGraphics: Fixture GPU\n\tPlayer: <private>\n\
+             -- Last 2 log lines --\n\
+             [Render/INFO]: Joining <server> as a 26.3 server"
+        );
     }
 
     #[test]
