@@ -107,7 +107,7 @@ def process_snapshot(proc, pid, ticks):
         runtime, delay, slices = schedstat(read(task / "schedstat"))
         fields = values(read(task / "sched"), ":")
         try:
-            extra_runtime = round(float(fields["se.exec_runtime"]) * 1_000_000)
+            extra_runtime = round(float(fields["se.sum_exec_runtime"]) * 1_000_000)
         except (KeyError, ValueError, OverflowError):
             extra_runtime = None
         # Read stat again to reject rows assembled across a TID reuse.
@@ -120,7 +120,7 @@ def process_snapshot(proc, pid, ticks):
         if cpu_ns is None:
             cpu_ns = task_ticks * 1_000_000_000 // ticks
         rows[tid, start] = Snapshot(name, dict(zip(THREAD_METRICS, (
-            cpu_ns, delay, slices, integer(fields.get("nr_switches")), integer(fields.get("nr_migrations")),
+            cpu_ns, delay, slices, integer(fields.get("nr_switches")), integer(fields.get("se.nr_migrations")),
         ))))
     try:
         if stat_row(read(folder / "stat"))[1] != started:

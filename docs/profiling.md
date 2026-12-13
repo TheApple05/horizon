@@ -10,7 +10,7 @@ standard output. A spawned command's output goes to standard error.
 mkdir -p .local/profiles
 python3 tools/thread_probe.py inventory
 python3 tools/thread_probe.py run --pid 12345 --duration 30 > .local/profiles/attached.json
-python3 tools/thread_probe.py run -- ./target/fast/horizon-client --offscreen > .local/profiles/spawned.json
+python3 tools/thread_probe.py run -- ./target/fast/horizon-client --offscreen --frames 600 > .local/profiles/spawned.json
 python3 tools/thread_probe.py summarize --comm horizon-helper .local/profiles/attached.json
 python3 tools/thread_probe.py compare --before .local/profiles/base-*.json --after .local/profiles/head-*.json
 ```

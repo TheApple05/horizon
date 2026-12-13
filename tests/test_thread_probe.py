@@ -28,7 +28,7 @@ class ThreadProbeTests(unittest.TestCase):
             (proc / "10/stat").write_text(stat("game (debug)", 12, 15, 4), encoding="utf-8")
             (task / "stat").write_text(stat("tick ) helper", 17, 2, 3), encoding="utf-8")
             (task / "schedstat").write_text("7000000 90000 12\n", encoding="utf-8")
-            (task / "sched").write_text("nr_switches : 19\nnr_migrations : 2\n", encoding="utf-8")
+            (task / "sched").write_text("nr_switches : 19\nse.nr_migrations : 2\n", encoding="utf-8")
 
             start, comm, ticks, rows = probe.process_snapshot(proc, 10, 100)
             self.assertEqual((start, comm, ticks), (12, "game (debug)", 19))
@@ -38,7 +38,7 @@ class ThreadProbeTests(unittest.TestCase):
                 "switches": 19, "migrations": 2,
             })
             (task / "schedstat").unlink()
-            (task / "sched").write_text("se.exec_runtime : 4.125000\n", encoding="utf-8")
+            (task / "sched").write_text("se.sum_exec_runtime : 4.125000\n", encoding="utf-8")
             _, _, _, rows = probe.process_snapshot(proc, 10, 100)
             self.assertEqual(rows[21, 17].counters["cpu_ns"], 4_125_000)
             self.assertIsNone(rows[21, 17].counters["run_delay_ns"])
