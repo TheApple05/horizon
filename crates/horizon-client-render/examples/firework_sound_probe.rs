@@ -48,7 +48,7 @@ fn main() {
                         audio.play_distance_delayed(name, at, volume, pitch, camera);
                     }
                 }
-                let capture = audio.capture.unwrap();
+                let capture = audio.capture.as_ref().unwrap();
                 assert_eq!(capture.len(), 2);
                 for sound in capture {
                     let source = SOUND_SOURCES[sound.source];
