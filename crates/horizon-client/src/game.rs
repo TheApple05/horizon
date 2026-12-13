@@ -9321,8 +9321,7 @@ impl Game<'_> {
         let panorama = self.shows_panorama();
         let draw_outline =
             block_outline_drawn(self.ui.hide_gui, entity_targeted, can_build, panorama);
-        let read_selection = !title
-            && !entity_targeted
+        let read_selection = !entity_targeted
             && !panorama
             && self
                 .renderer
