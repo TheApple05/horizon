@@ -1097,6 +1097,27 @@ fn reset_frames_register_focus_and_dispatch_through_the_title() {
     .unwrap();
 }
 
+#[test]
+fn upload_picker_excludes_mcregion_but_keeps_anvil() {
+    use horizon_core::nbt::Tag;
+    let saves = tempfile::tempdir().unwrap();
+    for (folder, version) in [("Old", 19132), ("Anvil", 19133)] {
+        crate::save::write_dat(
+            &saves.path().join(folder).join("level.dat"),
+            Tag::compound([("Data", Tag::compound([("version", Tag::Int(version))]))]),
+        )
+        .unwrap();
+    }
+    let mut screen = listed(vec![server(7, None)]);
+    screen.saves = Some(saves.path().to_owned());
+    screen.open_upload_select(server(7, None), 1, ResetKind::Reset, None);
+    let SubScreen::UploadSelect { worlds, .. } = screen.subscreen else {
+        panic!("expected upload picker");
+    };
+    assert_eq!(worlds.len(), 1);
+    assert_eq!(worlds[0].folder, "Anvil");
+}
+
 /// `RealmsCreateWorldFlow.createTemporaryWorldFolder`: level.dat without
 /// `singleplayer_uuid`, the world generation and game rules, and no player file or
 /// weather/clocks (the Realm's server makes those on its own).
@@ -1347,25 +1368,4 @@ fn transfer_captions_round_decimal_midpoints_half_up() {
     assert_eq!(human_readable(512), "512 B");
     assert_eq!(human_readable(2560), "3 KB");
     assert_eq!(human_readable(1_342_177_280), "1.3 GB");
-}
-
-#[test]
-fn upload_picker_excludes_mcregion_but_keeps_anvil() {
-    use horizon_core::nbt::Tag;
-    let saves = tempfile::tempdir().unwrap();
-    for (folder, version) in [("Old", 19132), ("Anvil", 19133)] {
-        crate::save::write_dat(
-            &saves.path().join(folder).join("level.dat"),
-            Tag::compound([("Data", Tag::compound([("version", Tag::Int(version))]))]),
-        )
-        .unwrap();
-    }
-    let mut screen = listed(vec![server(7, None)]);
-    screen.saves = Some(saves.path().to_owned());
-    screen.open_upload_select(server(7, None), 1, ResetKind::Reset, None);
-    let SubScreen::UploadSelect { worlds, .. } = screen.subscreen else {
-        panic!("expected upload picker");
-    };
-    assert_eq!(worlds.len(), 1);
-    assert_eq!(worlds[0].folder, "Anvil");
 }
