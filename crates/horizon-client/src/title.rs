@@ -1691,10 +1691,19 @@ impl Title {
         }
         // openWorldLoadLevelData: a level.dat that does not read opens
         // RecoverWorldDataScreen instead of the world.
-        let issues = recover_issues(&self.saves.join(&world.folder));
-        if issues[0].is_some() {
-            self.set_mode(Mode::Recover { world, issues });
-            return Action::None;
+        let dir = self.saves.join(&world.folder);
+        match crate::save::level_dat_version(&dir, false) {
+            Err(issue) => {
+                let issues = [Some(issue), crate::save::level_dat_issue(&dir, true)];
+                self.set_mode(Mode::Recover { world, issues });
+                return Action::None;
+            }
+            // Continue still carries the corrupted entry from before level.dat_old was restored.
+            Ok(19132) => {
+                self.back_from_world(&world.folder);
+                return Action::None;
+            }
+            Ok(_) => {}
         }
         // openWorldCheckVersionCompatibility: a world from another series is an AlertScreen.
         if let Some(version) = crate::save::incompatible_version(&self.saves.join(&world.folder)) {
