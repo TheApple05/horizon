@@ -15,7 +15,9 @@ class BlockHighlightHookTests(unittest.TestCase):
         call = source.index("self.native_block_highlight(")
         start = source.rindex(".filter(|h| {", 0, call)
         end = source.index(".map(|h| {", call)
-        self.assertLess(source.index("let outline = if block_outline_drawn("), start)
+        gate = source.index("let draw_outline =")
+        self.assertLess(gate, source.index("block_outline_drawn(", gate))
+        self.assertLess(source.index("let outline = if draw_outline {"), start)
         # The allowed filter (its predicate lives in hand.rs) runs before the cancel
         # filter below, so the hook only ever sees outlines vanilla would draw.
         self.assertLess(source.index(".filter(|h| self.block_outline_allowed(h))"), start)
