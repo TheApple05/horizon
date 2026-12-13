@@ -9321,13 +9321,7 @@ impl Game<'_> {
         let panorama = self.shows_panorama();
         let draw_outline =
             block_outline_drawn(self.ui.hide_gui, entity_targeted, can_build, panorama);
-        let read_selection = !entity_targeted
-            && !panorama
-            && self
-                .renderer
-                .as_ref()
-                .is_some_and(|r| r.native_pack_name().is_some());
-        let block_hit = if draw_outline || read_selection {
+        let block_hit = if draw_outline {
             spectator_hit.or_else(|| self.pick())
         } else {
             None
@@ -9544,8 +9538,20 @@ impl Game<'_> {
         } else {
             self.shader_pack_inputs(camera, alpha as f32, &sky)
         };
-        if read_selection {
-            pack_inputs.selected_block = block_hit.map(|hit| {
+        // Building the frame inputs can install a native pack on this frame.
+        if !entity_targeted
+            && !panorama
+            && self
+                .renderer
+                .as_ref()
+                .is_some_and(|r| r.native_pack_name().is_some())
+        {
+            let selected_hit = if draw_outline {
+                block_hit
+            } else {
+                spectator_hit.or_else(|| self.pick())
+            };
+            pack_inputs.selected_block = selected_hit.map(|hit| {
                 let [x, y, z] = hit.pos;
                 let state = self.world.block(x, y, z);
                 (hit.pos, Self::block_particle_layer(&self.pack, state))

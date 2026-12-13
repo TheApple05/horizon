@@ -13,17 +13,14 @@ class BlockHighlightHookTests(unittest.TestCase):
     def test_cancel_filters_only_the_target_outline(self):
         source = (ROOT / "crates/horizon-client/src/game.rs").read_text()
         call = source.index("self.native_block_highlight(")
-        start = source.rindex(".filter(|h| {", 0, call)
-        end = source.index(".map(|h| {", call)
         gate = source.index("let draw_outline =")
-        self.assertLess(gate, source.index("block_outline_drawn(", gate))
-        self.assertLess(source.index("let outline = if draw_outline {"), start)
-        # The allowed filter (its predicate lives in hand.rs) runs before the cancel
-        # filter below, so the hook only ever sees outlines vanilla would draw.
-        self.assertLess(source.index(".filter(|h| self.block_outline_allowed(h))"), start)
+        end = source.index(".map(|h| {", call)
+        hud = (ROOT / "crates/horizon-client/src/game/interface/hud_render.rs").read_text()
+        gate_helper = hud.index("pub(super) fn block_outline_drawn(")
+        gate_helper_end = hud.index("\n}", gate_helper) + 2
         self.assertLess(
             source.index("spectator_hit.is_some_and(|h| self.block_outline_allowed(&h))"),
-            start,
+            gate,
         )
         hand = (
             ROOT / "crates/horizon-client/src/game/items/hand.rs"
@@ -44,25 +41,43 @@ struct Hit { pos: [i32; 3] }
 struct BlockStateId(u32);
 struct World;
 impl World { fn block(&self, x: i32, y: i32, z: i32) -> BlockStateId { assert_eq!([x,y,z], [1,2,3]); BlockStateId(42) } }
-struct Game { world: World, cancel: bool, calls: Cell<usize> }
+struct Ui { hide_gui: bool }
+struct Game { world: World, ui: Ui, hit: Option<Hit>, cancel: bool, calls: Cell<usize> }
+HUD_GATE
 impl Game {
     fn native_block_highlight(&self, pos: [i32; 3], state: BlockStateId, partial: f32, canceled: &mut bool) {
         assert_eq!(pos, [1,2,3]); assert_eq!(state, BlockStateId(42)); assert_eq!(partial, 0.5);
         self.calls.set(self.calls.get()+1); *canceled = self.cancel;
     }
-    fn filter(&self, hit: Option<Hit>) -> Option<Hit> { let alpha = 0.5; hit FILTER }
-}
-#[test]
-fn cancelled_default_and_missing_target() {
-    for cancel in [false, true] {
-        let game = Game { world: World, cancel, calls: Cell::new(0) };
-        let hit = Hit { pos: [1,2,3] };
-        assert_eq!(game.filter(Some(hit)), if cancel { None } else { Some(hit) });
-        assert_eq!(game.filter(None), None);
-        assert_eq!(game.calls.get(), 1);
+    fn pick(&self) -> Option<Hit> { self.hit }
+    fn block_outline_allowed(&self, _: &Hit) -> bool { true }
+    fn filter(&self) -> Option<Hit> {
+        let (alpha, spectator_hit, entity_targeted, can_build, panorama) =
+            (0.5, None, false, true, false);
+        OUTLINE_FILTER.copied()
+        } else {
+            None
+        };
+        outline
     }
 }
-""".replace("FILTER", source[start:end])
+#[test]
+fn hidden_hud_missing_target_and_cancel_gate_the_outline() {
+    let hit = Hit { pos: [1,2,3] };
+    for (hide_gui, target, cancel, expected, calls) in [
+        (false, Some(hit), false, Some(hit), 1),
+        (false, Some(hit), true, None, 1),
+        (true, Some(hit), false, None, 0),
+        (false, None, false, None, 0),
+    ] {
+        let game = Game { world: World, ui: Ui { hide_gui }, hit: target, cancel, calls: Cell::new(0) };
+        assert_eq!(game.filter(), expected);
+        assert_eq!(game.calls.get(), calls);
+    }
+}
+""".replace("HUD_GATE", hud[gate_helper:gate_helper_end].replace("pub(super) ", "")).replace(
+            "OUTLINE_FILTER", source[gate:end]
+        )
         with tempfile.TemporaryDirectory() as folder:
             src, exe = Path(folder) / "outline.rs", Path(folder) / "outline.exe"
             src.write_text(fixture)
