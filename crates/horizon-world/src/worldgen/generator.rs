@@ -2254,7 +2254,12 @@ trait SeededPipeline: Send + Sync {
         pieces: &[serde_json::Value],
     ) -> Result<(), String>;
     fn forget_structure_starts(&self);
-    fn ring_positions(&self, worker: &mut WorkerState, set: &str) -> Option<Vec<ChunkPos>>;
+    fn ring_positions(
+        &self,
+        worker: &mut WorkerState,
+        set: &str,
+        keep_searching: &dyn Fn() -> bool,
+    ) -> Option<Vec<ChunkPos>>;
     /// The structures whose random-spread set may start in `chunk`, each with whether a
     /// search's start check lets it start there.
     #[cfg(test)]
@@ -2513,7 +2518,12 @@ where
             None => Vec::new(),
         }
     }
-    fn ring_positions(&self, worker: &mut WorkerState, set: &str) -> Option<Vec<ChunkPos>> {
+    fn ring_positions(
+        &self,
+        worker: &mut WorkerState,
+        set: &str,
+        keep_searching: &dyn Fn() -> bool,
+    ) -> Option<Vec<ChunkPos>> {
         self.structures.as_ref()?.ring_positions(
             &mut StructureQueries {
                 pipeline: self,
@@ -2521,6 +2531,7 @@ where
                 valid: BTreeSet::new(),
             },
             set,
+            keep_searching,
         )
     }
     fn region_random(&self, center: ChunkPos) -> Box<dyn super::structure::legacy::PieceRandom> {
@@ -3690,7 +3701,18 @@ impl GeneratorWorker {
     /// ConcentricRingsStructurePlacement chunks of a structure set (such as
     /// `minecraft:strongholds`), searched for now if nothing needed them yet.
     pub fn ring_positions(&mut self, set: &str) -> Option<Vec<ChunkPos>> {
-        self.pipeline.ring_positions(&mut self.state, set)
+        self.ring_positions_while(set, &|| true)
+    }
+
+    /// Like ring_positions, but an idle worker may stop between searches
+    /// when the world closes. No partial table is returned.
+    pub fn ring_positions_while(
+        &mut self,
+        set: &str,
+        keep_searching: &dyn Fn() -> bool,
+    ) -> Option<Vec<ChunkPos>> {
+        self.pipeline
+            .ring_positions(&mut self.state, set, keep_searching)
     }
     /// STRUCTURE_STARTS: the structure starts owned by a chunk (cached).
     pub fn structure_starts(
@@ -4956,9 +4978,19 @@ mod tests {
     #[ignore = "daily"]
     fn stronghold_rings_match_vanilla() {
         let data = prepared_data();
-        let generator = OverworldGenerator::new(data, 1234).expect("generator");
-        let rings = generator
-            .worker()
+        let generator = OverworldGenerator::new(data.clone(), 1234).expect("generator");
+        let mut worker = generator.worker();
+        // Generating one known stronghold must not force the entire table.
+        let first = ChunkPos::new(-100, -125);
+        let has_stronghold = |worker: &mut GeneratorWorker| {
+            worker
+                .structure_starts(first)
+                .iter()
+                .any(|s| s.name == "minecraft:stronghold")
+        };
+        assert!(has_stronghold(&mut worker));
+        assert!(data.ring_cache.lock().unwrap()[0].1.get().is_none());
+        let rings = worker
             .ring_positions("minecraft:strongholds")
             .expect("ring positions");
         assert_eq!(rings.len(), 128);
@@ -4970,6 +5002,8 @@ mod tests {
         ] {
             assert_eq!(rings[i], ChunkPos::new(x, z), "stronghold {i}");
         }
+        worker.forget_structure_starts();
+        assert!(has_stronghold(&mut worker));
     }
 
     /// Seed 8675309's giant ruined portal starts in chunk (-26, 23) and lies
