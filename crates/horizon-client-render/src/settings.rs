@@ -69,19 +69,17 @@ pub fn sound_source(event: &str) -> usize {
         // Monster's common hurt/death (e.g. Giant) and other shared sounds.
         "hostile",
     ];
+    // PotentSulfurBlock.animateTick and FireworkParticles.Starter.tick use AMBIENT.
     if matches!(
         e,
-        "entity.firework_rocket.blast"
+        "block.potent_sulfur.noxious_gas"
+            | "entity.firework_rocket.blast"
             | "entity.firework_rocket.blast_far"
             | "entity.firework_rocket.large_blast"
             | "entity.firework_rocket.large_blast_far"
             | "entity.firework_rocket.twinkle"
             | "entity.firework_rocket.twinkle_far"
     ) {
-        // FireworkParticles.Starter.tick plays both the burst and the twinkle on AMBIENT.
-        index("ambient")
-    } else if e == "block.potent_sulfur.noxious_gas" {
-        // PotentSulfurBlock.animateTick, its only caller, plays it as AMBIENT.
         index("ambient")
     } else if e == "item.bottle.fill_dragonbreath" {
         // BottleItem.use: SoundSource.NEUTRAL, even though the id starts with `item.`.
