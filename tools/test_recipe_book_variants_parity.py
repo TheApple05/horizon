@@ -16,9 +16,8 @@ emptied, the player is given `minecraft:crafting_table` (an ordinary shaped reci
 `minecraft:map_cloning`, then both are taken back, map cloning first. After each step the player's
 `recipeBook` is read through command storage.
 
-Primary slice, declared before any fixed capture: `target-` keys are the map cloning grant's Add entries
-and its Remove ids. `diag-` keys are recorded diagnostics (the join packets, absolute ids). Every other key is
-a setup admission or a control.
+`target-` keys cover the variant recipes' Add entries and Remove ids. `diag-` keys record packet timing,
+join packets and raw payloads. Every other key is a setup admission or a control.
 """
 import argparse
 import hashlib
@@ -204,8 +203,11 @@ def main():
         strict = [k for k in reference if not k.startswith('diag-')]
         report = {'records': len(strict), 'passed': len(strict) - len(differences), 'differences': differences,
                   'diagnostic_differences': [d['label'] for d in all_differences if d['label'].startswith('diag-')]}
-        (build / f'{label}-report.json').write_text(json.dumps(report, indent=2) + '\n')
+        report_path = build / f'{label}-report.json'
+        report_path.write_text(json.dumps(report, indent=2) + '\n')
         print(label, report['passed'], '/', report['records'])
+        if differences:
+            raise SystemExit(f'{len(differences)} recipe book mismatches; see {report_path}')
 
 
 if __name__ == '__main__':
