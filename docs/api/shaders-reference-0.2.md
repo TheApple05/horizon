@@ -899,6 +899,8 @@ The frame, as `frame` in every stage. Positions and directions are in world axes
 | `logical_height` | `i32` | 904 | How tall the dimension is for portals and chorus fruit (vanilla's `logical_height`). |
 | `end_flash_direction` | `vec3<f32>` | 912 | Unit world-space direction toward the End flash, or zero while there is no flash. |
 | `end_flash` | `f32` | 924 | The End flash's strength, from 0 to 1. Zero while there is no flash. |
+| `selected_block` | `vec4<f32>` | 928 | The selected block's corner relative to the camera, in world axes. `w` is 1 when a block is selected, and the entire vector is zero otherwise. |
+| `selected_block_material` | `u32` | 944 | The pack's material ID for the selected block's particle sprite, or 0 if unassigned or no block is selected. |
 
 ## Anti-aliasing
 

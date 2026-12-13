@@ -9317,14 +9317,25 @@ impl Game<'_> {
         let can_build = self.may_build()
             || adventure
             || spectator_hit.is_some_and(|h| self.block_outline_allowed(&h));
-        let outline = if block_outline_drawn(
-            self.ui.hide_gui,
-            self.entity_targeted(),
-            can_build,
-            self.shows_panorama(),
-        ) {
-            spectator_hit
-                .or_else(|| self.pick())
+        let entity_targeted = self.entity_targeted();
+        let panorama = self.shows_panorama();
+        let draw_outline =
+            block_outline_drawn(self.ui.hide_gui, entity_targeted, can_build, panorama);
+        let read_selection = !title
+            && !entity_targeted
+            && !panorama
+            && self
+                .renderer
+                .as_ref()
+                .is_some_and(|r| r.native_pack_name().is_some());
+        let block_hit = if draw_outline || read_selection {
+            spectator_hit.or_else(|| self.pick())
+        } else {
+            None
+        };
+        let outline = if draw_outline {
+            block_hit
+                .as_ref()
                 .filter(|h| self.block_outline_allowed(h))
                 .filter(|h| {
                     let state = self.world.block(h.pos[0], h.pos[1], h.pos[2]);
@@ -9534,6 +9545,13 @@ impl Game<'_> {
         } else {
             self.shader_pack_inputs(camera, alpha as f32, &sky)
         };
+        if read_selection {
+            pack_inputs.selected_block = block_hit.map(|hit| {
+                let [x, y, z] = hit.pos;
+                let state = self.world.block(x, y, z);
+                (hit.pos, Self::block_particle_layer(&self.pack, state))
+            });
+        }
         if !title {
             let (built, static_sections, visible_static_sections, static_stats) =
                 spans::time("entity_geometry", || {

@@ -420,6 +420,7 @@ pub struct NativeFrame {
     pub(super) ray_distance: Option<f32>,
     /// `frame.full_lightmap`, set before `write` from this frame's lightmap (`full_lightmap`).
     pub(super) full_lightmap: [f32; 3],
+    pub(super) sprite_materials: std::collections::HashMap<u32, u32>,
     /// `frame.jitter`, set before `write` from the world's jitter this frame.
     pub(super) jitter: [f32; 2],
     /// The lens the world is drawn with this frame (`FrameStart::projection`), set before
@@ -690,6 +691,7 @@ impl NativeFrame {
             eye: [f32::NAN; 4],
             ray_distance: None,
             full_lightmap: [0.0; 3],
+            sprite_materials: Default::default(),
             jitter: [0.0; 2],
             lens: Mat4::IDENTITY,
             epochs: None,
@@ -1010,6 +1012,12 @@ impl NativeFrame {
         let mut inputs = frame_inputs(frame, size, self.lens, seconds, index, shadow, sky);
         inputs.wetness = self.wetness.0;
         inputs.full_lightmap = self.full_lightmap;
+        inputs.selected_block_material = frame
+            .pack
+            .selected_block
+            .and_then(|(_, layer)| layer)
+            .and_then(|layer| self.sprite_materials.get(&layer).copied())
+            .unwrap_or(0);
         inputs.jitter = self.jitter;
         if let Some(distance) = self.ray_distance {
             (inputs.has_ray_tracing, inputs.ray_distance) = (1, distance);
@@ -1964,6 +1972,14 @@ pub fn frame_inputs(
             [0.0; 3]
         },
         end_flash: pack.end_flash,
+        selected_block: pack.selected_block.map_or([0.0; 4], |(position, _)| {
+            (glam::IVec3::from_array(position).as_dvec3() - frame.camera)
+                .as_vec3()
+                .extend(1.0)
+                .to_array()
+        }),
+        selected_block_material: 0,
+        selected_block_padding: [0; 3],
     }
 }
 
@@ -2244,6 +2260,21 @@ mod tests {
         assert_eq!(inputs.logical_height, 256);
         assert_eq!(inputs.has_skylight, 1);
         assert_eq!(inputs.has_ceiling, 0);
+    }
+
+    #[test]
+    fn selected_block_is_camera_relative_and_clears_when_the_hit_is_lost() {
+        let hud = crate::hud::HudBatch::scratch([4, 4]);
+        let mut frame = crate::gfx::pack_uniforms::initial_history_tests::frame(&hud);
+        frame.camera = glam::DVec3::new(20_000_000.25, 65.5, -10.5);
+        frame.pack.selected_block = Some(([20_000_002, 64, -13], Some(7)));
+        let inputs = super::frame_inputs(&frame, [4, 4], Mat4::IDENTITY, 0.0, 0, None, (0.0, None));
+        assert_eq!(inputs.selected_block, [1.75, -1.5, -2.5, 1.0]);
+
+        frame.pack.selected_block = None;
+        let inputs = super::frame_inputs(&frame, [4, 4], Mat4::IDENTITY, 0.0, 0, None, (0.0, None));
+        assert_eq!(inputs.selected_block, [0.0; 4]);
+        assert_eq!(inputs.selected_block_material, 0);
     }
 
     #[test]

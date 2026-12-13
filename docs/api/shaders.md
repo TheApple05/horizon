@@ -320,6 +320,9 @@ no shadow into a pack's shadow map yet, and the first-person hand has no stage.
 
 ## Changelog
 
+- 2026-12-13: API 0.2 (addition, experimental): `frame.selected_block.xyz` is the selected block's corner
+  relative to the camera, in world axes. `w` is 1 when a block is selected. `frame.selected_block_material` is
+  the pack's material ID for that block's particle sprite. Both fields clear to zero when there is no selection.
 - 2026-12-11: API 0.2 (addition, experimental): `frame.end_flash` is the End sky flash's strength (0 to 1).
   `frame.end_flash_direction` is a unit world-space vector toward the flash, for lighting surfaces that face it.
   Both are zero while no flash is visible. A pack that names either field gets both. Horizon's existing sky and
