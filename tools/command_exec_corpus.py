@@ -5655,6 +5655,14 @@ def sulfur_cube_pickup_reach():
             f'/summon minecraft:item {x + gap:.2f} 210 {z:.2f} '
             f'{{NoGravity:1b,PickupDelay:0s,Item:{{id:"minecraft:white_wool",count:1}},Tags:["pickup_wool_{tag}"]}}',
         ))
+    # The edge cube has a closer item above its pickup box. The near
+    # cube has a second, closer item that comes later in the query.
+    ops += setup(
+        '/summon minecraft:item 2.5 211.25 3.5 '
+        '{NoGravity:1b,PickupDelay:0s,Item:{id:"minecraft:red_wool",count:1},Tags:["pickup_above"]}',
+        '/summon minecraft:item 2.75 210 10.5 '
+        '{NoGravity:1b,PickupDelay:0s,Item:{id:"minecraft:red_wool",count:1},Tags:["pickup_later"]}',
+    )
     ops.append({'op': 'tick', 'n': 5})
     for tag, _, _, _, swallowed in cases:
         body = 'if' if swallowed else 'unless'
@@ -5665,6 +5673,10 @@ def sulfur_cube_pickup_reach():
             cmd(f'/execute {item} entity @e[type=minecraft:item,tag=pickup_wool_{tag}]',
                 expect_result=1),
         ]
+    ops += [
+        cmd('/execute if entity @e[type=minecraft:item,tag=pickup_above]', expect_result=1),
+        cmd('/execute if entity @e[type=minecraft:item,tag=pickup_later]', expect_result=1),
+    ]
     ops += setup('/fill 0 209 0 15 209 15 minecraft:air', '/forceload remove 0 0 15 15')
     return ops
 
