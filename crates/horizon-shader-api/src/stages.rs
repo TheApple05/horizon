@@ -1757,7 +1757,7 @@ impl StageKind {
         );
         self.prelude_rays(
             tracing, rays, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, false, false,
+            false, false, false, false, false, false, false,
         )
     }
 
@@ -1798,6 +1798,7 @@ impl StageKind {
         world: bool,
         end_flash: bool,
         lightning: bool,
+        dynamic_lights: bool,
         lit: bool,
         looks: bool,
         lights: bool,
@@ -1820,7 +1821,7 @@ impl StageKind {
             full_lightmap,
             jitter,
             world,
-            [end_flash, lightning],
+            [end_flash, lightning, dynamic_lights],
         );
         if kept {
             out += &crate::kept::reasons_wgsl();
@@ -2541,6 +2542,7 @@ pub(crate) fn compose_traced(
     let world = names_world(pack);
     let end_flash = files_name(pack, &["end_flash", "end_flash_direction"]);
     let lightning = files_name(pack, &["lightning"]);
+    let dynamic_lights = files_name(pack, &["dynamic_lights", "dynamic_light_count"]);
     let lit = names_lit_tint(pack);
     // Only the stages whose own files name them: a pass that doesn't has no binding 80.
     let lights = rays && lights_on(pack) && names_lights(files.iter().map(source));
@@ -2564,6 +2566,7 @@ pub(crate) fn compose_traced(
         world,
         end_flash,
         lightning,
+        dynamic_lights,
         lit,
         looks,
         lights,

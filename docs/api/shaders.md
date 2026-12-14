@@ -320,6 +320,10 @@ no shadow into a pack's shadow map yet, and the first-person hand has no stage.
 
 ## Changelog
 
+- 2026-12-14: API 0.2 (addition, experimental): `frame.dynamic_lights` holds the 16 nearest light-giving items
+  held or dropped and burning entities while Horizon's dynamic lights are on: xyz camera-relative position, w the
+  light's level 1..15, nearest first. `frame.dynamic_light_count` is how many entries are set (0..16, and 0
+  while dynamic lights are off). A pack that names either field gets both.
 - 2026-12-12: API 0.2 (addition, experimental): `frame.lightning.xyz` is the nearest active lightning bolt's foot
   relative to the camera, in world axes. `frame.lightning.w` is 1 while a bolt is present. All components are
   zero when there are no bolts. Packs that name the field can use it to light surfaces facing the bolt.
