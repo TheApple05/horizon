@@ -1974,6 +1974,8 @@ pub fn frame_inputs(
             .map_or([0.0; 4], |(_, offset)| {
                 offset.as_vec3().extend(1.0).to_array()
             }),
+        biome_key: pack.biome_key,
+        biome_key_padding: [0; 3],
     }
 }
 

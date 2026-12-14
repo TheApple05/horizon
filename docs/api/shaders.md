@@ -139,6 +139,10 @@ particles = ["firefly"]    # names, `firefly` or `minecraft:firefly`; the first 
 color = [0.8, 0.9, 0.4]    # each channel 0 to 1; the particle's alpha is its intensity
 reach = 4.0                # blocks, 0.25 to 16; the 16 nearest lights shine, read by MaterialInput.colored_light
 
+[[biomes]]                 # frame.biome_key: the first entry naming the camera's biome wins
+key = 1                    # 1 to 65535; 0 when no entry names the biome or its chunk isn't loaded
+biomes = ["swamp", "*_peaks"]   # biome names (`minecraft:` by default), any number of * each
+
 [[tags]]                   # 32 at most: bit i of MaterialInput.tags (and RayHit.tags) is the i-th tag
 id = "glass"
 sprites = ["block/glass", "block/*_stained_glass"]   # sprite names, at most one * each
@@ -320,6 +324,10 @@ no shadow into a pack's shadow map yet, and the first-person hand has no stage.
 
 ## Changelog
 
+- 2026-12-14: API 0.2 (addition, experimental): `[[biomes]]` tables give a pack `frame.biome_key`: the `key`
+  (1..65535) of the first entry naming the camera's biome (names default to the `minecraft` namespace, `*`
+  matches any run of characters), 0 when none matches or the camera's chunk isn't loaded. A pack without
+  `[[biomes]]` doesn't get the field.
 - 2026-12-12: API 0.2 (addition, experimental): `frame.lightning.xyz` is the nearest active lightning bolt's foot
   relative to the camera, in world axes. `frame.lightning.w` is 1 while a bolt is present. All components are
   zero when there are no bolts. Packs that name the field can use it to light surfaces facing the bolt.

@@ -310,6 +310,11 @@ uniform! {
         /// The nearest active lightning bolt's foot relative to the camera, in world axes.
         /// `w` is 1 while a bolt is present. All four components are zero without a bolt.
         lightning: [f32; 4],
+        /// The pack's key for the biome at the camera (`[[biomes]]`): the `key` of the first
+        /// entry naming that biome, 0 when none matches or the camera's chunk isn't loaded. Only
+        /// a pack with `[[biomes]]` has this field.
+        biome_key: u32,
+        @pad biome_key_padding: [u32; 3],
     }
 }
 
@@ -341,13 +346,19 @@ impl Frame {
     /// End flash direction and strength share one 16-byte slot after the world fields.
     pub const END_FLASH_FIELDS: std::ops::Range<usize> = 74..76;
 
-    /// The lightning vector occupies the next 16-byte slot.
+    /// The lightning vector occupies the next 16-byte slot, and `biome_key` the 16 after it.
     pub const LIGHTNING_FIELDS: std::ops::Range<usize> = 76..77;
+
+    /// The pack's biome key sits after the lightning slot, on 16 bytes of its own, so no
+    /// earlier field moves.
+    pub const BIOME_KEY_FIELDS: std::ops::Range<usize> = 77..78;
 
     /// The fields the prelude declares, by index, for a pack that asks for the scene
     /// (`[ray_tracing]`) or not, keeps resources (`[[resource]]`) or not, and whose files name
     /// `moon_phase` or not, `full_lightmap`/`darkness_factor` or not, the jitter's
-    /// (`JITTER_FIELDS`) or not, the world's (`WORLD_FIELDS`) or not, and the sky effects or not.
+    /// (`JITTER_FIELDS`) or not, the world's (`WORLD_FIELDS`) or not, the sky effects or not,
+    /// and declares `[[biomes]]` or not.
+    #[allow(clippy::too_many_arguments)]
     fn declared_at(
         ray_tracing: bool,
         kept: bool,
@@ -356,6 +367,7 @@ impl Frame {
         jitter: bool,
         world: bool,
         [end_flash, lightning]: [bool; 2],
+        biome_key: bool,
     ) -> Vec<usize> {
         let skipped = |i: usize| {
             (!ray_tracing && Self::RAY_FIELDS.contains(&i))
@@ -366,6 +378,7 @@ impl Frame {
                 || (!world && Self::WORLD_FIELDS.contains(&i))
                 || (!end_flash && Self::END_FLASH_FIELDS.contains(&i))
                 || (!lightning && Self::LIGHTNING_FIELDS.contains(&i))
+                || (!biome_key && Self::BIOME_KEY_FIELDS.contains(&i))
         };
         (0..Self::WGSL.fields.len())
             .filter(|&i| !skipped(i))
@@ -389,6 +402,7 @@ impl Frame {
             jitter,
             world,
             [false; 2],
+            false,
         );
         let at = at.into_iter();
         at.map(|i| Self::WGSL.fields[i]).collect()
@@ -414,10 +428,13 @@ impl Frame {
             jitter,
             world,
             [false; 2],
+            false,
         )
     }
 
-    /// The frame layout with optional sky effects, in End flash and lightning order.
+    /// The frame layout with optional sky effects (in End flash and lightning order), and
+    /// `biome_key` for a pack with `[[biomes]]`.
+    #[allow(clippy::too_many_arguments)]
     pub fn declared_pack_wgsl(
         ray_tracing: bool,
         kept: bool,
@@ -426,6 +443,7 @@ impl Frame {
         jitter: bool,
         world: bool,
         sky_effects: [bool; 2],
+        biome_key: bool,
     ) -> String {
         let mut out = format!("struct {} {{\n", Self::WGSL.name);
         let at = Self::declared_at(
@@ -436,6 +454,7 @@ impl Frame {
             jitter,
             world,
             sky_effects,
+            biome_key,
         );
         for (n, &i) in at.iter().enumerate() {
             let f = Self::WGSL.fields[i];
@@ -773,19 +792,20 @@ mod tests {
     #[test]
     fn frame_fields_carry_their_docs() {
         let wgsl = Frame::WGSL;
-        assert_eq!(wgsl.fields.len(), 77);
+        assert_eq!(wgsl.fields.len(), 78);
         assert!(wgsl.fields.iter().all(|f| !f.doc.trim().is_empty()));
         // `luminance` is a `vec3`, on the next 16 bytes, the epochs after it, then the fog's
         // two pairs and the moon's phase and day count, to the end of the next 16; the full
         // light's colour and `darkness_factor` on the 16 after them, the two jitters on the 16
-        // after that, and the world/camera fields on the 48 after that.
+        // after that, the world/camera fields on the 48 after that, the End flash and lightning
+        // on the next 32, and `biome_key` on 16 more.
         let size = std::mem::size_of::<Frame>();
-        assert_eq!(size, 944);
+        assert_eq!(size, 960);
         assert_eq!(
             Frame::OFFSETS[55..],
             [
                 784, 796, 800, 804, 808, 816, 824, 828, 832, 844, 848, 856, 864, 876, 880, 892,
-                896, 900, 904, 912, 924, 928
+                896, 900, 904, 912, 924, 928, 944
             ]
         );
         // The scene's two fields are only a `[ray_tracing]` pack's, the epochs only a

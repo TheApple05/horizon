@@ -113,6 +113,8 @@ pub struct Metadata {
     pub light_colors: Vec<horizon_shader_api::manifest::LightColor>,
     /// `[[entity_materials]]`, for `EntityInput.entity_material`.
     pub entity_materials: Vec<horizon_shader_api::manifest::EntityMaterial>,
+    /// `[[biomes]]`, for `frame.biome_key`.
+    pub biomes: Vec<horizon_shader_api::manifest::BiomeEntry>,
 }
 
 impl Metadata {
@@ -122,6 +124,7 @@ impl Metadata {
             particle_lights: report.manifest.particle_lights.clone(),
             light_colors: report.manifest.lights.clone(),
             entity_materials: report.manifest.entity_materials.clone(),
+            biomes: report.manifest.biomes.clone(),
         }
     }
 }

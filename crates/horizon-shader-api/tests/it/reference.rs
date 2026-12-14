@@ -220,6 +220,7 @@ fn frame_layout(
     jitter: bool,
     world: bool,
     sky_effects: [bool; 2],
+    biome_key: bool,
 ) -> (Vec<(String, usize)>, usize) {
     let module = validate(&Frame::declared_pack_wgsl(
         ray_tracing,
@@ -229,6 +230,7 @@ fn frame_layout(
         jitter,
         world,
         sky_effects,
+        biome_key,
     ));
     let (_, ty) = module
         .types
@@ -256,7 +258,7 @@ fn the_frame_s_wgsl_layout_is_the_uploaded_struct_s() {
     let size = std::mem::size_of::<Frame>();
     // Every field a pack may declare sits where the uploaded struct has it, whichever of the
     // keys bringing fields it sets: a field it doesn't declare is a gap, or the end.
-    for keys in 0..256u16 {
+    for keys in 0..512u16 {
         let [
             ray_tracing,
             kept,
@@ -266,10 +268,12 @@ fn the_frame_s_wgsl_layout_is_the_uploaded_struct_s() {
             world,
             end_flash,
             lightning,
-        ] = [0, 1, 2, 3, 4, 5, 6, 7].map(|b| keys & (1 << b) != 0);
+            biome_key,
+        ] = [0, 1, 2, 3, 4, 5, 6, 7, 8].map(|b| keys & (1u16 << b) != 0);
         let mut want = rust.clone();
         let left = |range: std::ops::Range<usize>, on: bool| (!on).then_some(range);
         for range in [
+            left(Frame::BIOME_KEY_FIELDS, biome_key),
             left(Frame::LIGHTNING_FIELDS, lightning),
             left(Frame::END_FLASH_FIELDS, end_flash),
             left(Frame::WORLD_FIELDS, world),
@@ -286,7 +290,8 @@ fn the_frame_s_wgsl_layout_is_the_uploaded_struct_s() {
         }
         let keys = format!(
             "ray tracing {ray_tracing}, kept {kept}, moon phase {moon_phase}, \
-             full lightmap {full_lightmap}, jitter {jitter}, world {world}, End flash {end_flash}, lightning {lightning}"
+             full lightmap {full_lightmap}, jitter {jitter}, world {world}, End flash {end_flash}, \
+             lightning {lightning}, biome key {biome_key}"
         );
         let (wgsl, span) = frame_layout(
             ray_tracing,
@@ -296,15 +301,24 @@ fn the_frame_s_wgsl_layout_is_the_uploaded_struct_s() {
             jitter,
             world,
             [end_flash, lightning],
+            biome_key,
         );
         assert_eq!(wgsl, want, "{keys}");
-        let end = match (full_lightmap, jitter, world, end_flash, lightning) {
-            (_, _, _, _, true) => size,
-            (_, _, _, true, false) => size - 16,
-            (_, _, true, false, false) => size - 32,
-            (_, true, false, false, false) => size - 80,
-            (true, false, false, false, false) => size - 96,
-            (false, false, false, false, false) => size - 112,
+        let end = match (
+            full_lightmap,
+            jitter,
+            world,
+            end_flash,
+            lightning,
+            biome_key,
+        ) {
+            (_, _, _, _, _, true) => size,
+            (_, _, _, _, true, false) => size - 16,
+            (_, _, _, true, false, false) => size - 32,
+            (_, _, true, false, false, false) => size - 48,
+            (_, true, false, false, false, false) => size - 96,
+            (true, false, false, false, false, false) => size - 112,
+            (false, false, false, false, false, false) => size - 128,
         };
         assert_eq!(span, end, "{keys}");
     }

@@ -758,6 +758,10 @@ impl Game<'_> {
         let status = self.pack_player_status();
         let (end_flash, end_flash_direction) = self.end_flash_for_pack(partial);
         let info = biome.map(|b| world_biomes!(self).get(b));
+        let biome_key = match (info, self.renderer.as_ref()) {
+            (Some(b), Some(renderer)) => renderer.biome_key(&b.name),
+            _ => 0,
+        };
         let dimension = self.remote.as_ref().map(|r| &r.dimension);
         PackInputs {
             // `Level.getDefaultClockTime`: 0 in a dimension type with no default clock (the
@@ -784,6 +788,7 @@ impl Game<'_> {
                 horizon_shaders::biome_pack_id(&b.name, names)
             }),
             biome_known: biome.is_some(),
+            biome_key,
             biome_category: info.map_or(0, |b| horizon_shaders::biome_category(&b.name)),
             biome_precipitation: info.map_or(0, |b| {
                 horizon_shaders::biome_precipitation(b.precipitation, b.temperature)
