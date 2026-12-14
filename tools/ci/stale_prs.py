@@ -47,6 +47,7 @@ WRITE_PAUSE_S = 1
 MERGEABLE_WAIT_S = 150
 READ_ATTEMPTS = 4
 READ_RETRY_S = 5
+TRUNCATED_RESPONSE = "unexpected end of JSON input"
 GUIDE = "https://github.com/{repo}/blob/main/docs/release-flow.md#stale-pull-requests"
 
 # A review counts as a comment: a reply in a review thread is a review of its own.
@@ -328,6 +329,14 @@ def gh(*args: str) -> str:
     return r.stdout.strip()
 
 
+def _retryable_read(error: RuntimeError) -> bool:
+    message = str(error)
+    if any(f"HTTP {code}" in message for code in (500, 502, 503, 504)):
+        return True
+    _command, sep, diagnostic = message.partition(": ")
+    return bool(sep) and diagnostic == TRUNCATED_RESPONSE
+
+
 class Api:
     def __init__(self, repo: str, apply: bool):
         self.repo = repo
@@ -335,12 +344,13 @@ class Api:
         self.owner, self.name = repo.split("/")
 
     def _read(self, *args: str) -> str:
-        # GitHub answers a heavy list now and then with a 5xx. Only reads repeat: a repeated comment is a second one.
+        # GitHub answers a heavy list now and then with a 5xx or a truncated body. Only reads repeat: a repeated
+        # comment is a second one.
         for attempt in range(1, READ_ATTEMPTS + 1):
             try:
                 return gh(*args)
             except RuntimeError as e:
-                if attempt == READ_ATTEMPTS or not any(f"HTTP {c}" in str(e) for c in (500, 502, 503, 504)):
+                if attempt == READ_ATTEMPTS or not _retryable_read(e):
                     raise
                 time.sleep(attempt * READ_RETRY_S)
         raise AssertionError

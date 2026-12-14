@@ -475,5 +475,88 @@ class SweepTests(unittest.TestCase):
         sweep(FakeApi([pr(1)], apply=False, labels=()))  # a dry run doesn't need it
 
 
+class ReadRetryTests(unittest.TestCase):
+    RESPONSE = '{"data": {"repository": {"ok": true}}}'
+
+    def test_a_truncated_graphql_response_is_retried_with_the_existing_backoff(self):
+        calls, sleeps = [], []
+
+        def fake_gh(*args):
+            calls.append(args)
+            if len(calls) < 3:
+                raise RuntimeError("gh api graphql: unexpected end of JSON input")
+            return self.RESPONSE
+
+        with mock.patch.object(sp, "gh", fake_gh), mock.patch.object(sp.time, "sleep", sleeps.append):
+            self.assertEqual(sp.Api("o/r", apply=True)._graphql("query {}"), {"ok": True})
+        self.assertEqual(len(calls), 3)
+        self.assertEqual(sleeps, [sp.READ_RETRY_S, 2 * sp.READ_RETRY_S])
+
+    def test_a_truncated_graphql_response_stops_after_the_read_attempt_limit(self):
+        calls, sleeps = [], []
+
+        def fake_gh(*args):
+            calls.append(args)
+            raise RuntimeError("gh api graphql: unexpected end of JSON input")
+
+        with mock.patch.object(sp, "gh", fake_gh), mock.patch.object(sp.time, "sleep", sleeps.append):
+            with self.assertRaisesRegex(RuntimeError, "unexpected end of JSON input"):
+                sp.Api("o/r", apply=True)._graphql("query {}")
+        self.assertEqual(len(calls), sp.READ_ATTEMPTS)
+        self.assertEqual(sleeps, [i * sp.READ_RETRY_S for i in range(1, sp.READ_ATTEMPTS)])
+
+    def test_http_5xx_reads_are_still_retried(self):
+        calls, sleeps = [], []
+
+        def fake_gh(*args):
+            calls.append(args)
+            if len(calls) < 3:
+                raise RuntimeError("gh api graphql: HTTP 502: Bad Gateway")
+            return self.RESPONSE
+
+        with mock.patch.object(sp, "gh", fake_gh), mock.patch.object(sp.time, "sleep", sleeps.append):
+            self.assertEqual(sp.Api("o/r", apply=True)._graphql("query {}"), {"ok": True})
+        self.assertEqual(len(calls), 3)
+        self.assertEqual(sleeps, [sp.READ_RETRY_S, 2 * sp.READ_RETRY_S])
+
+    def test_an_authorization_failure_is_not_retried(self):
+        calls, sleeps = [], []
+
+        def fake_gh(*args):
+            calls.append(args)
+            raise RuntimeError("gh api graphql: HTTP 401: Bad credentials")
+
+        with mock.patch.object(sp, "gh", fake_gh), mock.patch.object(sp.time, "sleep", sleeps.append):
+            with self.assertRaisesRegex(RuntimeError, "HTTP 401"):
+                sp.Api("o/r", apply=True)._graphql("query {}")
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(sleeps, [])
+
+    def test_only_the_exact_truncated_response_diagnostic_is_retried(self):
+        for message in ("gh api graphql: HTTP 401: unexpected end of JSON input",
+                        "gh api graphql: unexpected end of JSON input (HTTP 422)"):
+            calls, sleeps = [], []
+
+            def fake_gh(*args):
+                calls.append(args)
+                raise RuntimeError(message)
+
+            with mock.patch.object(sp, "gh", fake_gh), mock.patch.object(sp.time, "sleep", sleeps.append):
+                with self.assertRaises(RuntimeError):
+                    sp.Api("o/r", apply=True)._graphql("query {}")
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(sleeps, [])
+
+    def test_writes_are_not_retried_on_a_truncated_response(self):
+        sleeps = []
+        error = RuntimeError("gh api repos/o/r/issues/1/comments: unexpected end of JSON input")
+        with mock.patch.object(sp, "gh", side_effect=error) as gh_mock, \
+                mock.patch.object(sp.time, "sleep", sleeps.append):
+            with self.assertRaises(RuntimeError):
+                sp.Api("o/r", apply=True).comment(1, "hi")
+        self.assertEqual(gh_mock.call_count, 1)
+        self.assertEqual(sleeps, [])
+
+
 if __name__ == "__main__":
     unittest.main()
