@@ -2196,6 +2196,8 @@ pub struct Renderer {
     /// Per-frame scratch, kept to avoid allocating every frame.
     visible: Vec<resident::Visible>,
     visible_lods: Vec<lod::Visible>,
+    /// Far tiles the shadow camera's box sees, for the shadow pass's solid list.
+    shadow_lods: Vec<lod::Visible>,
     /// The sections a shader pack's shadow camera sees (`external::ShadowView`).
     shadow_visible: Vec<resident::Visible>,
     /// The external shader pipeline world frames call (`external`); `None` draws vanilla's way.
@@ -5588,6 +5590,7 @@ impl Renderer {
             multi_draw_limit,
             visible: Vec::new(),
             visible_lods: Vec::new(),
+            shadow_lods: Vec::new(),
             shadow_visible: Vec::new(),
             translucent_draws: Vec::new(),
             origins: Vec::new(),
@@ -7085,6 +7088,8 @@ impl Renderer {
         self.visible.shrink_to_fit();
         self.visible_lods.clear();
         self.visible_lods.shrink_to_fit();
+        self.shadow_lods.clear();
+        self.shadow_lods.shrink_to_fit();
         self.shadow_visible.clear();
         self.shadow_visible.shrink_to_fit();
         self.translucent_draws.clear();
@@ -10185,6 +10190,8 @@ impl Renderer {
         }
         let mut shadow_visible = std::mem::take(&mut self.shadow_visible);
         shadow_visible.clear();
+        let mut shadow_lods = std::mem::take(&mut self.shadow_lods);
+        shadow_lods.clear();
         if let Some(v) = &shadow_view {
             let radius = (frame.detail_distance / 16.0) as i32;
             // Shadow terrain is drawn bent as the view's is: its culls bend each box first too.
@@ -10239,6 +10246,13 @@ impl Renderer {
             for v in &shadow_visible {
                 self.sort_unseen(&mut encoder, v.slot, v.key, camera);
             }
+            // Far tiles cast within the shadow camera's box (the pack's map distance).
+            shadow_lods.extend(
+                self.lods
+                    .iter()
+                    .filter_map(|(&key, tile)| tile.shadow_caster(key, camera, &light, now)),
+            );
+            shadow_lods.sort_unstable_by_key(|v| v.key);
         }
         crate::spans::time("world view visibility", || {
             self.walk_world_views(&mut encoder, frame, radius)
@@ -10285,7 +10299,7 @@ impl Renderer {
                                 1_u64 << (layer % u64::BITS as usize);
                         }
                     }
-                    for v in &visible_lods {
+                    for v in visible_lods.iter().chain(shadow_lods.iter()) {
                         if let Some(tile) = self.lods.get(&v.key) {
                             for &layer in &*tile.drawn().animated_layers {
                                 let layer = layer as usize;
@@ -10320,7 +10334,9 @@ impl Renderer {
             }
         }
         let listed = visible.len() + visible_lods.len();
-        let viewed = listed + shadow_visible.len();
+        let shadow_lod_base = listed;
+        let shadow_base = listed + shadow_lods.len();
+        let viewed = shadow_base + shadow_visible.len();
         let instances = viewed + self.world_views.sections.sections().count();
         // A buffer a frame grows keeps the old one until the new one is made (#13624): without
         // the room for it, the frame is given up and nothing is recorded with what failed.
@@ -10366,6 +10382,7 @@ impl Renderer {
         self.origins.reserve(
             visible.len()
                 + visible_lods.len()
+                + shadow_lods.len()
                 + shadow_visible.len()
                 + self.world_views.sections.sections().size_hint().0,
         );
@@ -10374,6 +10391,9 @@ impl Renderer {
                 self.origins.push(section_instance(v.origin, 0, 1.0));
             }
             for v in &visible_lods {
+                self.origins.push(lod::instance(v.origin, v.fade));
+            }
+            for v in &shadow_lods {
                 self.origins.push(lod::instance(v.origin, v.fade));
             }
             for v in &shadow_visible {
@@ -10389,6 +10409,9 @@ impl Renderer {
                     .push(section_instance(v.origin, code, visibility(v.key)));
             }
             for v in &visible_lods {
+                self.origins.push(lod::instance(v.origin, v.fade));
+            }
+            for v in &shadow_lods {
                 self.origins.push(lod::instance(v.origin, v.fade));
             }
             for v in &shadow_visible {
@@ -10952,7 +10975,7 @@ impl Renderer {
         shadow_translucent.clear();
         self.shadow_runs.clear();
         if let Some(view) = &shadow_view {
-            let base = listed;
+            let base = shadow_base;
             // How far below the nearest section to the light (squared, as bits, as `PageRuns`
             // takes distances): each band's draws go by page, a call per page and band.
             let height = |v: &resident::Visible| glam::Vec3::from(v.origin).dot(view.light);
@@ -10984,6 +11007,21 @@ impl Renderer {
                         (page, Some(index_page)),
                     ));
                 }
+            }
+            for (j, v) in shadow_lods.iter().enumerate() {
+                let s = self.lods[&v.key].drawn();
+                let instance = (shadow_lod_base + j) as u32;
+                let height = glam::Vec3::from(v.origin).dot(view.light);
+                let depth = f64::from(top - height).max(0.0);
+                let distance = (depth * depth).to_bits();
+                let before = self.draws.len();
+                shadow_runs(&s.sides, view, v.origin, |first, quads| {
+                    let start = s.solid_base() + first * 4;
+                    self.draws.push([quads * 6, 1, 0, start, instance]);
+                    self.draw_pages.push((s.page, None));
+                });
+                let len = self.draws.len() - before;
+                self.shadow_runs.push(distance, s.page, before, len, [0; 3]);
             }
         }
         let shadow_solid = self.draws.len() as u32 - shadow_first;
@@ -12071,6 +12109,10 @@ impl Renderer {
                                 ))
                             })
                             .chain(visible_lods.iter().filter_map(|v| {
+                                let id = lods[&v.key].drawn().flat_id?;
+                                Some((id, lod::instance(v.origin, v.fade)))
+                            }))
+                            .chain(shadow_lods.iter().filter_map(|v| {
                                 let id = lods[&v.key].drawn().flat_id?;
                                 Some((id, lod::instance(v.origin, v.fade)))
                             })),
@@ -14605,6 +14647,7 @@ impl Renderer {
             world: Some(DrawnWorld {
                 visible,
                 visible_lods,
+                shadow_lods,
                 shadow_visible,
                 culling,
                 gpu_stats: gpu_frame.then_some((serial, cpu)),
@@ -14997,6 +15040,7 @@ impl Renderer {
         if let Some(world) = world {
             self.visible = world.visible;
             self.visible_lods = world.visible_lods;
+            self.shadow_lods = world.shadow_lods;
             self.shadow_visible = world.shadow_visible;
         }
     }
@@ -15506,6 +15550,7 @@ struct PresentFrame<'frame, 'data> {
 struct DrawnWorld {
     visible: Vec<resident::Visible>,
     visible_lods: Vec<lod::Visible>,
+    shadow_lods: Vec<lod::Visible>,
     shadow_visible: Vec<resident::Visible>,
     culling: bool,
     gpu_stats: Option<(u64, [usize; 3])>,
