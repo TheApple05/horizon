@@ -1972,6 +1972,16 @@ pub fn frame_inputs(
             [0.0; 3]
         },
         end_flash: pack.end_flash,
+        lightning: frame
+            .lightning
+            .bolts
+            .iter()
+            .map(|bolt| glam::DVec3::from_array(bolt.at) - frame.camera)
+            .map(|offset| (offset.length_squared(), offset))
+            .min_by(|(a, _), (b, _)| a.total_cmp(b))
+            .map_or([0.0; 4], |(_, offset)| {
+                offset.as_vec3().extend(1.0).to_array()
+            }),
         selected_block: pack.selected_block.map_or([0.0; 4], |(position, _)| {
             (glam::IVec3::from_array(position).as_dvec3() - frame.camera)
                 .as_vec3()
@@ -2275,6 +2285,31 @@ mod tests {
         let inputs = super::frame_inputs(&frame, [4, 4], Mat4::IDENTITY, 0.0, 0, None, (0.0, None));
         assert_eq!(inputs.selected_block, [0.0; 4]);
         assert_eq!(inputs.selected_block_material, 0);
+    }
+
+    #[test]
+    fn lightning_frame_input_selects_the_nearest_bolt_foot_in_world_axes() {
+        let bolts = [
+            crate::gfx::lightning::Bolt {
+                at: [20_000_001.25, 120.0, -10.0],
+                seed: 0,
+            },
+            crate::gfx::lightning::Bolt {
+                at: [20_000_004.25, 64.0, -13.0],
+                seed: 1,
+            },
+        ];
+        let hud = crate::hud::HudBatch::scratch([4, 4]);
+        let mut frame = crate::gfx::pack_uniforms::initial_history_tests::frame(&hud);
+        frame.camera = glam::DVec3::new(20_000_000.5, 65.5, -10.5);
+        frame.yaw = 45.0;
+        frame.lightning.bolts = &bolts;
+        let inputs = super::frame_inputs(&frame, [4, 4], Mat4::IDENTITY, 0.0, 0, None, (0.0, None));
+        assert_eq!(inputs.lightning, [3.75, -1.5, -2.5, 1.0]);
+
+        frame.lightning.bolts = &[];
+        let inputs = super::frame_inputs(&frame, [4, 4], Mat4::IDENTITY, 0.0, 0, None, (0.0, None));
+        assert_eq!(inputs.lightning, [0.0; 4]);
     }
 
     #[test]

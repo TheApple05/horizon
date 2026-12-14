@@ -1757,7 +1757,7 @@ impl StageKind {
         );
         self.prelude_rays(
             tracing, rays, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, false, false,
+            false, false, false, false, false, false, false,
         )
     }
 
@@ -1775,6 +1775,8 @@ impl StageKind {
     /// whose files name one of them (`names_jitter`). `world`: the frame's `WORLD_FIELDS` (the
     /// camera's block, the world's heights, skylight and ceiling), for a pack whose files name
     /// one of them (`names_world`). `end_flash`: the flash fields, when a file names either one.
+    /// `lightning`: the nearest bolt, when a file names it.
+    /// `selection`: the selected block and its material, when a file names either one.
     /// `looks`: a terrain hit reads its quad's look (`RAY_LOOKS`), for a stage that
     /// reads one (`check::RAY_LOOK_FIELDS`). With `lights` (the pack's files name the light
     /// functions, `names_lights`) the light sources are there. With `step` (the pack has
@@ -1796,6 +1798,7 @@ impl StageKind {
         jitter: bool,
         world: bool,
         end_flash: bool,
+        lightning: bool,
         selection: bool,
         lit: bool,
         looks: bool,
@@ -1819,7 +1822,7 @@ impl StageKind {
             full_lightmap,
             jitter,
             world,
-            [end_flash, selection],
+            [end_flash, lightning, selection],
         );
         if kept {
             out += &crate::kept::reasons_wgsl();
@@ -2539,6 +2542,7 @@ pub(crate) fn compose_traced(
     let jitter = names_jitter(pack);
     let world = names_world(pack);
     let end_flash = files_name(pack, &["end_flash", "end_flash_direction"]);
+    let lightning = files_name(pack, &["lightning"]);
     let selection = files_name(pack, &["selected_block", "selected_block_material"]);
     let lit = names_lit_tint(pack);
     // Only the stages whose own files name them: a pass that doesn't has no binding 80.
@@ -2562,6 +2566,7 @@ pub(crate) fn compose_traced(
         jitter,
         world,
         end_flash,
+        lightning,
         selection,
         lit,
         looks,
