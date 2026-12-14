@@ -149,6 +149,7 @@ impl Game<'_> {
             valid_fov_modifier(modifier, base)
         });
         let target = self.zoomed_fov_target(target);
+        let snap_eye_height = self.settings.extras.pvp.tweaks.sneak_snap;
         // A server's spectator camera on another entity: its eye height,
         // and its own field-of-view modifier when it is a player (vanilla's
         // `AbstractClientPlayer` branch), else 1; the zoom extra still
@@ -160,8 +161,11 @@ impl Game<'_> {
                 .map_or(1.0, |player| {
                     field_of_view_modifier(&player, first_person, effect)
                 });
-            self.view
-                .tick(Some(e.eye_height), self.zoomed_fov_target(target));
+            self.view.tick_with_eye_height(
+                Some(e.eye_height),
+                self.zoomed_fov_target(target),
+                snap_eye_height,
+            );
             return;
         }
         let eye = self.player.as_ref().map(|p| {
@@ -171,7 +175,7 @@ impl Game<'_> {
                 p.dimensions.eye_height
             }
         });
-        self.view.tick(eye, target);
+        self.view.tick_with_eye_height(eye, target, snap_eye_height);
     }
     /// The player's `deathTime` while dead or dying: whole ticks counted by
     /// `LivingEntity.tickDeath`, so `deathTime + partialTicks` in
