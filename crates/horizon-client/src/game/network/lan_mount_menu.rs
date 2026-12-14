@@ -32,6 +32,7 @@ impl GuestMount {
             window,
             mob,
             columns: 0,
+            replaced: false,
             state: 0,
             sent: None,
         }
