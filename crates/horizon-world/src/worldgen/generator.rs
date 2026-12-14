@@ -5776,6 +5776,101 @@ mod tests {
         assert_ne!(normal, surface("minecraft:large_biomes"));
     }
 
+    /// A datapack-ready `worldgen/world_preset` record with its own noise settings
+    /// is a loadable world preset: summit_peaks carries all three vanilla stems
+    /// and reaches amplified-style heights through the pack's own settings id.
+    #[test]
+    #[ignore = "daily"]
+    fn pack_world_preset_loads_its_own_noise_settings() {
+        let root = crate::test_prepared::mandatory_prepared_root("worldgen/world_presets.json");
+        let dir = root.join("worldgen");
+        let settings: BTreeMap<String, String> = serde_json::from_str(
+            &std::fs::read_to_string(dir.join("settings.json")).expect("settings bundle"),
+        )
+        .expect("settings JSON");
+        let amplified = settings["minecraft:amplified"].clone();
+        let mut ov = WorldgenOverrides::default();
+        assert_eq!(
+            ov.add_file(
+                "file/summit-peaks",
+                "data/horizonwow/worldgen/noise_settings/summit_peaks.json",
+                || Some(amplified),
+            ),
+            overrides::PackFile::Read
+        );
+        let preset = serde_json::json!({
+            "dimensions": {
+                "minecraft:overworld": {
+                    "type": "minecraft:overworld",
+                    "generator": {
+                        "type": "minecraft:noise",
+                        "biome_source": {
+                            "type": "minecraft:multi_noise",
+                            "preset": "minecraft:overworld"
+                        },
+                        "settings": "horizonwow:summit_peaks"
+                    }
+                },
+                "minecraft:the_nether": {
+                    "type": "minecraft:the_nether",
+                    "generator": {
+                        "type": "minecraft:noise",
+                        "biome_source": {
+                            "type": "minecraft:multi_noise",
+                            "preset": "minecraft:nether"
+                        },
+                        "settings": "minecraft:nether"
+                    }
+                },
+                "minecraft:the_end": {
+                    "type": "minecraft:the_end",
+                    "generator": {
+                        "type": "minecraft:noise",
+                        "biome_source": {"type": "minecraft:the_end"},
+                        "settings": "minecraft:end"
+                    }
+                }
+            }
+        });
+        assert_eq!(
+            ov.add_file(
+                "file/summit-peaks",
+                "data/horizonwow/worldgen/world_preset/summit_peaks.json",
+                || Some(preset.to_string()),
+            ),
+            overrides::PackFile::Read
+        );
+        let warnings = ov.finish(|_| true);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let data = GeneratorData::load_with(&dir, &TEST_REGISTRY, &ov)
+            .expect("worldgen data with the pack preset");
+        assert!(data.world_presets.contains_key("horizonwow:summit_peaks"));
+        let surface = |preset: &str| {
+            let generator = OverworldGenerator::for_world(
+                data.clone(),
+                1234,
+                preset,
+                "minecraft:overworld",
+                false,
+            )
+            .expect("generator");
+            let mut worker = generator.worker();
+            (0..32)
+                .map(|i| {
+                    worker
+                        .surface_sample(i * 137, i * 91)
+                        .expect("surface")
+                        .height
+                })
+                .collect::<Vec<_>>()
+        };
+        let packed = surface("horizonwow:summit_peaks");
+        let amplified = surface("minecraft:amplified");
+        let normal = surface("minecraft:normal");
+        assert_eq!(packed, amplified);
+        assert_ne!(packed, normal);
+    }
+
     struct ProtoSnapshot {
         position: ChunkPos,
         stage: PreLightChunkStage,

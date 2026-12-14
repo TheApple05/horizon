@@ -17,10 +17,14 @@ pub const DIMENSIONS: &str = "dimensions";
 pub const DIMENSION_TYPES: &str = "dimension_types";
 /// The bundle of `worldgen/noise_settings/<id>.json` noise generator settings.
 pub const NOISE_SETTINGS: &str = "settings";
+/// The bundle of `worldgen/world_preset/<id>.json` world presets.
+pub const WORLD_PRESETS: &str = "world_presets";
+/// The pack folder of world preset files.
+pub const WORLD_PRESET_FOLDER: &str = "worldgen/world_preset";
 
 /// Pack folders (`data/<ns>/<kind>/`) the chunk generator reads, and the
 /// bundle each joins.
-const KINDS: [(&str, &str); 16] = [
+const KINDS: [(&str, &str); 17] = [
     ("dimension", DIMENSIONS),
     ("dimension_type", DIMENSION_TYPES),
     ("worldgen/biome", "biomes"),
@@ -38,6 +42,7 @@ const KINDS: [(&str, &str); 16] = [
     ("worldgen/structure", "structures"),
     ("worldgen/structure_set", "structure_sets"),
     ("worldgen/template_pool", "template_pools"),
+    (WORLD_PRESET_FOLDER, WORLD_PRESETS),
 ];
 /// Tag folders the chunk generator reads, and the tag bundle each joins.
 const TAG_KINDS: [(&str, &str); 4] = [
@@ -655,7 +660,7 @@ mod tests {
         );
         assert_eq!(
             add("data/minecraft/worldgen/world_preset/normal.json", "{}"),
-            PackFile::NotRead("worldgen/world_preset".into())
+            PackFile::Read
         );
         assert_eq!(add("data/p/function/f.mcfunction", ""), PackFile::Other);
         assert_eq!(
@@ -671,8 +676,46 @@ mod tests {
         assert_eq!(get("carvers"), [("minecraft:cave", "6")]);
         assert_eq!(get("features"), [("minecraft:water_delta", "7")]);
         assert_eq!(get("state_providers"), [("p:stony_cliffs", "8")]);
+        assert_eq!(get(WORLD_PRESETS), [("minecraft:normal", "{}")]);
         assert_eq!(get("structures"), []);
         assert_eq!(o.tags("biome_tags").count(), 1);
+    }
+
+    #[test]
+    fn pack_world_presets_replace_or_join_the_bundled_presets_in_pack_order() {
+        let mut o = WorldgenOverrides::default();
+        let add = |o: &mut WorldgenOverrides, pack: &str, file: &str, json: &str| {
+            let json = json.to_owned();
+            o.add_file(pack, file, move || Some(json))
+        };
+        assert_eq!(
+            add(
+                &mut o,
+                "file/lower",
+                "data/horizonwow/worldgen/world_preset/summit_peaks.json",
+                r#"{"dimensions":{"minecraft:overworld":{"type":"minecraft:overworld"}}}"#
+            ),
+            PackFile::Read
+        );
+        assert_eq!(
+            add(
+                &mut o,
+                "file/higher",
+                "data/horizonwow/worldgen/world_preset/summit_peaks.json",
+                r#"{"dimensions":{"minecraft:overworld":{"type":"minecraft:overworld","generator":{"type":"minecraft:debug"}}}}"#
+            ),
+            PackFile::Read
+        );
+        let bundled = BTreeMap::from([(
+            "minecraft:normal".to_owned(),
+            r#"{"dimensions":{}}"#.to_owned(),
+        )]);
+        let merged = o.apply(WORLD_PRESETS, bundled);
+        assert_eq!(merged["minecraft:normal"], r#"{"dimensions":{}}"#);
+        assert_eq!(
+            merged["horizonwow:summit_peaks"],
+            r#"{"dimensions":{"minecraft:overworld":{"type":"minecraft:overworld","generator":{"type":"minecraft:debug"}}}}"#
+        );
     }
 
     #[test]
@@ -927,6 +970,8 @@ mod level_facts_tests {
         o.set(NOISE_SETTINGS, "test:kept", "{}".into());
         o.set(DIMENSIONS, "test:hidden", "{}".into());
         o.set(DIMENSION_TYPES, "test:hidden", "{}".into());
+        o.set(WORLD_PRESETS, "test:hidden", "{}".into());
+        o.set(WORLD_PRESETS, "test:kept", "{}".into());
         o.add_tag("biome_tags", "test:hidden", "file/a", "{}".into());
         o.add_tag("biome_tags", "test:kept", "file/a", "{}".into());
 
@@ -938,6 +983,7 @@ mod level_facts_tests {
                         {"namespace": "^test$", "path": "^worldgen/noise_settings/hidden\\.json$"},
                         {"namespace": "^test$", "path": "^dimension/hidden\\.json$"},
                         {"namespace": "^test$", "path": "^dimension_type/hidden\\.json$"},
+                        {"namespace": "^test$", "path": "^worldgen/world_preset/hidden\\.json$"},
                         {"namespace": "^test$", "path": "^tags/worldgen/biome/hidden\\.json$"}
                     ]
                 }
@@ -952,6 +998,10 @@ mod level_facts_tests {
         );
         assert_eq!(o.entries(DIMENSIONS).count(), 0);
         assert_eq!(o.entries(DIMENSION_TYPES).count(), 0);
+        assert_eq!(
+            o.entries(WORLD_PRESETS).collect::<Vec<_>>(),
+            [("test:kept", "{}")]
+        );
         assert_eq!(
             o.tags("biome_tags").collect::<Vec<_>>(),
             [("test:kept", "file/a", "{}")]
