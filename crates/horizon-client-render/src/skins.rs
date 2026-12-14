@@ -373,10 +373,75 @@ pub fn profile_skin_url_nbt(profile: &horizon_core::nbt::Tag) -> Option<String> 
     unpack(&value, Signature::Unsigned, texture_uris()).skin
 }
 
+/// `PlayerSkin.Patch` decoded from a profile (`ResolvableProfile.skinPatch`):
+/// the `texture`/`cape`/`elytra` ids and the `model` (`PlayerModelType`:
+/// `true` is `slim`, `false` is `wide`).
+///
+/// Vanilla decodes the patch field by field (`Patch.MAP_CODEC`,
+/// `optionalFieldOf` per field): a present-but-malformed field drops only
+/// itself, because DFU's decode error carries a partial patch holding the
+/// fields that did decode, and the readers that matter here
+/// (`TagValueInput.read` behind `SkullBlockEntity`'s profile, a JSON
+/// component read) yield that partial — the valid sibling fields and the
+/// rest of the profile survive. Each texture is a
+/// `ClientAsset.ResourceTexture`, whose codec is `Identifier.CODEC`
+/// (`Identifier.parse`: namespace `[a-z0-9_.-]` and not `..`, path
+/// `[a-z0-9/._-]`, a bare path naming `minecraft:`), and `model` must be
+/// exactly `slim` or `wide` (the legacy services id `default` is not a codec
+/// name). A non-string field drops the same way.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ProfilePatch {
+    pub texture: Option<String>,
+    pub cape: Option<String>,
+    pub elytra: Option<String>,
+    pub slim: Option<bool>,
+}
+
+/// One patch texture field, normalized to `namespace:path`; a malformed
+/// identifier (or a missing/non-string field) drops the field.
+fn patch_texture(text: Option<&str>) -> Option<String> {
+    text.and_then(|t| horizon_core::identifier::Identifier::parse(t).ok())
+        .map(|id| id.to_string())
+}
+
+/// The patch `model` field: exactly `slim` or `wide`, as
+/// `PlayerModelType.CODEC` (a `StringRepresentable` enum codec) reads it.
+fn patch_model(text: Option<&str>) -> Option<bool> {
+    match text {
+        Some("slim") => Some(true),
+        Some("wide") => Some(false),
+        _ => None,
+    }
+}
+
+/// `PlayerSkin.Patch.MAP_CODEC` on a skull's `profile` NBT.
+pub fn profile_patch_nbt(profile: &horizon_core::nbt::Tag) -> ProfilePatch {
+    let field = |key: &str| patch_texture(nbt_text(profile.get(key)).as_deref());
+    ProfilePatch {
+        texture: field("texture"),
+        cape: field("cape"),
+        elytra: field("elytra"),
+        slim: patch_model(nbt_text(profile.get("model")).as_deref()),
+    }
+}
+
+/// `PlayerSkin.Patch.MAP_CODEC` on a head profile's JSON form (an item's
+/// `minecraft:profile` component, an equipment profile). A bare player-name
+/// string is `createUnresolved`: its patch is empty.
+pub fn profile_patch_json(profile: &serde_json::Value) -> ProfilePatch {
+    let field = |key: &str| patch_texture(profile.get(key).and_then(|v| v.as_str()));
+    ProfilePatch {
+        texture: field("texture"),
+        cape: field("cape"),
+        elytra: field("elytra"),
+        slim: patch_model(profile.get("model").and_then(|v| v.as_str())),
+    }
+}
+
 /// `ResolvableProfile.skinPatch().body()` of a skull's `profile` NBT: the
-/// `texture` id that replaces its skin.
+/// `texture` id that replaces its skin, when it is a vanilla identifier.
 pub fn profile_texture_nbt(profile: &horizon_core::nbt::Tag) -> Option<String> {
-    nbt_text(profile.get("texture"))
+    profile_patch_nbt(profile).texture
 }
 
 /// The profile's uuid as u128: `id` as an int array (block entity NBT) or a
@@ -829,8 +894,11 @@ pub fn head_skin(
     downloads: &mut Downloader,
     atlas: impl Fn(&str) -> bool,
 ) -> String {
-    if let Some(texture) = profile.get("texture").and_then(|t| t.as_str())
-        && let Some(sprite) = patch_skin(texture, downloads, &atlas)
+    // The profile's skin patch, decoded once: a malformed `texture` drops
+    // that field (and falls through to the profile's own skin below), as
+    // `Patch.MAP_CODEC`'s partial value does in vanilla.
+    if let Some(texture) = profile_patch_json(profile).texture
+        && let Some(sprite) = patch_skin(&texture, downloads, &atlas)
     {
         return sprite;
     }
@@ -1105,8 +1173,53 @@ pub enum Kind {
 pub fn lookup(
     textures: &Textures,
     require_secure: bool,
-    mut download: impl FnMut(Kind, &str) -> Download,
+    download: impl FnMut(Kind, &str) -> Download,
 ) -> Option<Option<String>> {
+    lookup_with(
+        textures,
+        require_secure,
+        download,
+        debug_default_skin_override(),
+    )
+}
+
+/// `SharedConstants.DEBUG_DEFAULT_SKIN_OVERRIDE` as the launcher's process environment
+/// carries the JVM system properties vanilla reads: `MC_DEBUG_ENABLED` gates
+/// `MC_DEBUG_DEFAULT_SKIN_OVERRIDE`. Read once, as vanilla's static final is.
+pub fn debug_default_skin_override() -> bool {
+    static OVERRIDE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *OVERRIDE.get_or_init(|| {
+        debug_flag(
+            std::env::var("MC_DEBUG_ENABLED").ok().as_deref(),
+            std::env::var("MC_DEBUG_DEFAULT_SKIN_OVERRIDE")
+                .ok()
+                .as_deref(),
+        )
+    })
+}
+
+/// `SharedConstants.debugFlag` over `booleanProperty`: debug must be enabled, and the
+/// flag's property is present and (empty or `true`), as Java's `Boolean.parseBoolean`.
+fn debug_flag(enabled: Option<&str>, flag: Option<&str>) -> bool {
+    fn boolean_property(value: Option<&str>) -> bool {
+        value.is_some_and(|v| v.is_empty() || v.eq_ignore_ascii_case("true"))
+    }
+    boolean_property(enabled) && boolean_property(flag)
+}
+
+fn lookup_with(
+    textures: &Textures,
+    require_secure: bool,
+    mut download: impl FnMut(Kind, &str) -> Download,
+    default_override: bool,
+) -> Option<Option<String>> {
+    // `SkinManager.createLookup`'s and `SkinManager.get`'s early return under
+    // `DEBUG_DEFAULT_SKIN_OVERRIDE`: the profile's whole default skin, no download of
+    // its skin, cape or elytra consulted. `None` is that path here: callers show the
+    // default `PlayerSkin` whole for it.
+    if default_override {
+        return None;
+    }
     let mut skin = None;
     let mut state = Download::Ready;
     let urls = [
@@ -2542,6 +2655,116 @@ mod tests {
         );
     }
 
+    /// `PlayerSkin.Patch.MAP_CODEC` on NBT: each field decodes on its own
+    /// (`Identifier.CODEC` for the textures, exactly `slim`/`wide` for the
+    /// model), and a malformed field drops without taking its valid
+    /// siblings — or the rest of the profile — with it.
+    #[test]
+    fn a_malformed_patch_field_drops_only_itself_in_nbt() {
+        use horizon_core::nbt::Tag;
+        let string = |s: &str| Tag::String(s.into());
+        let valid = Tag::compound([
+            ("texture", string("entity/player/steve")),
+            ("cape", string("minecraft:cape/hero")),
+            ("elytra", string("mod:elytra/wing")),
+            ("model", string("slim")),
+        ]);
+        assert_eq!(
+            super::profile_patch_nbt(&valid),
+            super::ProfilePatch {
+                texture: Some("minecraft:entity/player/steve".into()),
+                cape: Some("minecraft:cape/hero".into()),
+                elytra: Some("mod:elytra/wing".into()),
+                slim: Some(true),
+            }
+        );
+        assert_eq!(
+            super::profile_texture_nbt(&valid).as_deref(),
+            Some("minecraft:entity/player/steve")
+        );
+        // An uppercase path, a space in the cape and an unknown model each
+        // drop alone; the valid elytra survives.
+        let mixed = Tag::compound([
+            ("texture", string("minecraft:Path")),
+            ("cape", string("minecraft:bad cape")),
+            ("elytra", string("mod:elytra/wing")),
+            ("model", string("bogus")),
+        ]);
+        assert_eq!(
+            super::profile_patch_nbt(&mixed),
+            super::ProfilePatch {
+                texture: None,
+                cape: None,
+                elytra: Some("mod:elytra/wing".into()),
+                slim: None,
+            }
+        );
+        assert_eq!(super::profile_texture_nbt(&mixed), None);
+        // The `..` namespace, a second colon and non-string fields are
+        // malformed; `wide` still decodes beside a bad texture, and the
+        // legacy services id `default` is not a model codec name.
+        let bad = Tag::compound([
+            ("texture", string("..:x")),
+            ("cape", string("ns:path:extra")),
+            ("elytra", Tag::Int(3)),
+            ("model", string("wide")),
+        ]);
+        assert_eq!(
+            super::profile_patch_nbt(&bad),
+            super::ProfilePatch {
+                texture: None,
+                cape: None,
+                elytra: None,
+                slim: Some(false),
+            }
+        );
+        for model in ["default", "SLIM"] {
+            let profile = Tag::compound([("model", string(model))]);
+            assert_eq!(super::profile_patch_nbt(&profile).slim, None, "{model}");
+        }
+        let numeric_model = Tag::compound([("model", Tag::Int(0))]);
+        assert_eq!(super::profile_patch_nbt(&numeric_model).slim, None);
+    }
+
+    /// The JSON head-profile form decodes the same patch, and `head_skin`
+    /// applies it per field: a bad model never stops a good texture, and a
+    /// malformed texture falls back to the profile's default skin.
+    #[test]
+    fn a_malformed_patch_field_drops_only_itself_in_json() {
+        assert_eq!(
+            super::profile_patch_json(&serde_json::json!({
+                "texture": "dloppi:companion",
+                "cape": "BAD!!:cape",
+                "model": "default",
+            })),
+            super::ProfilePatch {
+                texture: Some("dloppi:companion".into()),
+                cape: None,
+                elytra: None,
+                slim: None,
+            }
+        );
+        assert_eq!(
+            super::profile_patch_json(&serde_json::Value::String("Notch".into())),
+            super::ProfilePatch::default()
+        );
+        let mut resolver = super::Resolver::new();
+        let mut downloads = super::Downloader::new(std::env::temp_dir().join("horizon-test-skins"));
+        let profile =
+            serde_json::json!({"texture": "minecraft:entity/player/steve", "model": "bogus"});
+        assert_eq!(
+            super::head_skin(&profile, &mut resolver, &mut downloads, |location| {
+                location == "entity/player/steve"
+            }),
+            "entity/player/steve"
+        );
+        let profile = serde_json::json!({"texture": "minecraft:Bad Path"});
+        assert_eq!(
+            super::head_skin(&profile, &mut resolver, &mut downloads, |_| true),
+            crate::tab_list::default_skin(0)
+        );
+    }
+
     #[test]
     fn sha1_and_base64() {
         let hex: String = sha1(b"abc").iter().map(|b| format!("{b:02x}")).collect();
@@ -2588,6 +2811,35 @@ mod tests {
         assert_eq!(
             super::lookup(&bad_cape_url, true, |_, _| super::Download::Ready),
             None
+        );
+    }
+
+    /// `SharedConstants.DEBUG_DEFAULT_SKIN_OVERRIDE`: gated on debug being enabled
+    /// (`MC_DEBUG_ENABLED`), the flag property present and empty or `true` as
+    /// `Boolean.parseBoolean` reads it; under it the lookup shows the whole default
+    /// skin even with every download ready.
+    #[test]
+    fn the_debug_default_skin_override_forces_the_default_skin() {
+        assert!(!super::debug_flag(None, Some("true")));
+        assert!(!super::debug_flag(Some("false"), Some("true")));
+        assert!(super::debug_flag(Some("true"), Some("")));
+        assert!(super::debug_flag(Some("TRUE"), Some("True")));
+        assert!(!super::debug_flag(Some("true"), Some("false")));
+        assert!(!super::debug_flag(Some("true"), None));
+        let textures = super::Textures {
+            skin: Some("https://textures.minecraft.net/texture/skin1".into()),
+            cape: Some("https://textures.minecraft.net/texture/cape1".into()),
+            signed: true,
+            slim: false,
+            ..Default::default()
+        };
+        assert_eq!(
+            super::lookup_with(&textures, true, |_, _| super::Download::Ready, true),
+            None
+        );
+        assert_eq!(
+            super::lookup_with(&textures, true, |_, _| super::Download::Ready, false),
+            Some(Some(super::skin_location("skin1")))
         );
     }
 
