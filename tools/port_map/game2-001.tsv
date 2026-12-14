@@ -132,7 +132,7 @@ Cushion.wouldSurviveAt	port	crates/horizon-client/src/cushion.rs::survives
 Cushion.hasAnchorBelow	inline	crates/horizon-client/src/cushion.rs::survives	anchor scan under the box
 Cushion.isCoveredBySuffocatingBlocks	inline	crates/horizon-client/src/cushion.rs::survives	per-block suffocating test through PlacementWorld::suffocating
 Cushion.readAdditionalSaveData	port	crates/horizon-client/src/entity_nbt.rs::cushion_from_nbt	color tag read
-Cushion.get	port	crates/horizon-client/src/game/entities/pick_entity.rs::Game::entity_pick_result	the pick gives the cushion item in its colour
+Cushion.get	port	crates/horizon-client/src/game/entities/pick_entity.rs::Game::pick_result_of	the pick gives the cushion item in its colour
 Cushion.applyImplicitComponent	port	crates/horizon-client/src/game/entities/cushions.rs::Game::place_cushion	colour from the stack's cushion colour data
 HangingEntity.onSyncedDataUpdated	skip:other		client resync of the facing; Horizon keeps the facing as a field
 HangingEntity.setDirection	skip:other		facing field write; bounds are derived on demand from the facing
@@ -140,5 +140,5 @@ HangingEntity.recalculateBoundingBox	skip:other		bounds are derived on demand fr
 HangingEntity.calculateSupportBox	inline	crates/horizon-client/src/game/entities/paintings.rs::Game::painting_survives	support box moved half a block into the wall
 HangingEntity.canCoexist	port	crates/horizon-client/src/game/entities/paintings.rs::Game::painting_survives	painting_coexists: an overlapping other painting of any facing, or an item frame of the same facing, conflicts
 HangingEntity.hasLevelCollision	port	crates/horizon-client/src/game/entities/paintings.rs::Game::painting_survives	block collision of the box
-WitherBoss.customServerAiStep	port	crates/horizon-client/src/mobs/wither.rs::custom_server_ai_step	side heads pick targets with line of sight
+WitherBoss.customServerAiStep	port	crates/horizon-client/src/mobs/wither.rs::custom_server_ai_step	side heads pick targets with line of sight; gap: minor: the break_block event is pushed at volume 1.0 (wither.rs:495-500) where the client level-event table spells 1022 at 2.0 (game.rs:3836)
 HappyGhast.canBreatheUnderwater	port	crates/horizon-client/src/mobs/ai.rs::can_breathe_under_water	a baby answers true, an adult takes the entity-type can_breathe_under_water tag (moved from ai/air.rs)
