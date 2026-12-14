@@ -19,10 +19,11 @@ use horizon_core::{density::Beardifier, geometry::Direction, position::ChunkPos}
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::{
+    borrow::Cow,
     collections::{BTreeSet, HashMap},
     sync::{
         Arc, Condvar, Mutex, OnceLock, RwLock, TryLockError,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicU8, Ordering},
     },
 };
 
@@ -64,8 +65,9 @@ pub(super) struct StructureState {
 /// generateRingPositions' biome searches, shared out. Vanilla runs each as
 /// its own task on its worker pool; here every thread that needs the rings
 /// before they exist takes searches until none are left, then waits for the
-/// ones others took. Done by the first thread alone, the 128 stronghold
-/// searches kept every other worker blocked for seconds after each world load.
+/// ones others took. A chunk only runs the searches that can affect it; a
+/// full ring lookup later finishes the rest and returns every position in
+/// vanilla's order.
 struct RingWork {
     /// The biome source is a `FixedBiomeSource`, which has its own horizontal search.
     fixed: bool,
@@ -73,11 +75,15 @@ struct RingWork {
     sets: Vec<usize>,
     /// Set index and search, sets in `possible_sets` order.
     searches: Vec<(usize, RingSearch)>,
-    next: AtomicUsize,
+    /// Per search: unstarted, running or done.
+    state: Vec<AtomicU8>,
     found: Vec<OnceLock<ChunkPos>>,
-    left: Mutex<usize>,
-    finished: Condvar,
+    finished: Mutex<()>,
+    wake: Condvar,
 }
+const PENDING: u8 = 0;
+const RUNNING: u8 = 1;
+const DONE: u8 = 2;
 impl RingWork {
     fn new(sets: Vec<(usize, Vec<RingSearch>)>) -> Self {
         let indices = sets.iter().map(|(set, _)| *set).collect();
@@ -85,54 +91,87 @@ impl RingWork {
             .into_iter()
             .flat_map(|(set, searches)| searches.into_iter().map(move |s| (set, s)))
             .collect();
+        let count = searches.len();
         Self {
             fixed: false,
             sets: indices,
-            next: AtomicUsize::new(0),
-            found: (0..searches.len()).map(|_| OnceLock::new()).collect(),
-            left: Mutex::new(searches.len()),
-            finished: Condvar::new(),
+            state: (0..count).map(|_| AtomicU8::new(PENDING)).collect(),
+            found: (0..count).map(|_| OnceLock::new()).collect(),
+            finished: Mutex::new(()),
+            wake: Condvar::new(),
             searches,
         }
     }
-    /// Run searches until none are left to take, then wait for the rest.
+    /// Run searches in `indices` that no thread has taken yet, then wait for
+    /// the rest of them.
+    fn help_indices<'a>(
+        &self,
+        indices: &[usize],
+        preferred: impl Fn(usize) -> &'a BTreeSet<BiomeId>,
+        biomes: &mut dyn FnMut(&[[i32; 3]]) -> Vec<BiomeId>,
+    ) {
+        for &i in indices {
+            if self.state[i]
+                .compare_exchange(PENDING, RUNNING, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+            {
+                self.run(i, &preferred, biomes);
+            }
+        }
+        let mut guard = self.finished.lock().unwrap();
+        while indices
+            .iter()
+            .any(|&i| self.state[i].load(Ordering::Acquire) != DONE)
+        {
+            guard = self.wake.wait(guard).unwrap();
+        }
+    }
+    fn run<'a>(
+        &self,
+        i: usize,
+        preferred: &impl Fn(usize) -> &'a BTreeSet<BiomeId>,
+        biomes: &mut dyn FnMut(&[[i32; 3]]) -> Vec<BiomeId>,
+    ) {
+        let (set, search) = &self.searches[i];
+        let found = if self.fixed {
+            search.find_fixed(preferred(*set), biomes)
+        } else {
+            search.find(preferred(*set), biomes)
+        };
+        let _ = self.found[i].set(found);
+        self.state[i].store(DONE, Ordering::Release);
+        let _guard = self.finished.lock().unwrap();
+        self.wake.notify_all();
+    }
+    /// Run every search not yet taken and wait for all of them.
     fn help<'a>(
         &self,
         preferred: impl Fn(usize) -> &'a BTreeSet<BiomeId>,
         biomes: &mut dyn FnMut(&[[i32; 3]]) -> Vec<BiomeId>,
     ) {
-        loop {
-            let i = self.next.fetch_add(1, Ordering::Relaxed);
-            let Some((set, search)) = self.searches.get(i) else {
-                break;
-            };
-            let found = if self.fixed {
-                search.find_fixed(preferred(*set), biomes)
-            } else {
-                search.find(preferred(*set), biomes)
-            };
-            let _ = self.found[i].set(found);
-            let mut left = self.left.lock().unwrap();
-            *left -= 1;
-            if *left == 0 {
-                self.finished.notify_all();
-            }
-        }
-        let mut left = self.left.lock().unwrap();
-        while *left > 0 {
-            left = self.finished.wait(left).unwrap();
-        }
+        let indices: Vec<usize> = (0..self.searches.len()).collect();
+        self.help_indices(&indices, preferred, biomes);
     }
     /// The positions by set name, once every search is done.
     fn rings(&self, name: impl Fn(usize) -> String) -> Rings {
+        self.rings_of(0..self.searches.len(), name)
+    }
+    /// The positions of the finished searches in `indices`, by set name,
+    /// keeping vanilla's search order.
+    fn rings_of(
+        &self,
+        indices: impl IntoIterator<Item = usize>,
+        name: impl Fn(usize) -> String,
+    ) -> Rings {
         let mut rings: Rings = self
             .sets
             .iter()
             .map(|&set| (name(set), Vec::new()))
             .collect();
-        for ((set, _), found) in self.searches.iter().zip(&self.found) {
+        for i in indices {
+            let (set, _) = &self.searches[i];
             if let Some(positions) = rings.get_mut(&name(*set)) {
-                positions.push(*found.get().expect("every search finished"));
+                positions.push(*self.found[i].get().expect("every included search finished"));
             }
         }
         rings
@@ -441,18 +480,35 @@ impl StructureState {
     /// is decided without them: no ring chunk is near it, which is what the
     /// rings would say. Strongholds lie 1,400 blocks out or more, so a new
     /// world's first chunks don't wait for the 128 biome searches (seconds
-    /// on four threads); they run when a chunk near a ring needs them.
-    fn rings_for(&self, context: &mut impl StartContext, chunk: ChunkPos) -> &Rings {
+    /// on four threads); a chunk near a ring runs only the searches that can
+    /// affect it. A later full lookup completes the rest in vanilla order.
+    fn rings_for<'a>(&'a self, context: &mut impl StartContext, chunk: ChunkPos) -> Cow<'a, Rings> {
         static NONE: Rings = Rings::new();
         if let Some(rings) = self.rings.get() {
-            return rings;
+            return Cow::Borrowed(rings);
         }
-        let near = self
-            .ring_work(context)
+        let work = self.ring_work(context);
+        let needed: Vec<usize> = work
             .searches
             .iter()
-            .any(|(_, search)| search.may_land_near(chunk.x, chunk.z, self.zone_reach));
-        if near { self.rings(context) } else { &NONE }
+            .enumerate()
+            .filter_map(|(i, (_, search))| {
+                search
+                    .may_land_near(chunk.x, chunk.z, self.zone_reach)
+                    .then_some(i)
+            })
+            .collect();
+        if needed.is_empty() {
+            return Cow::Borrowed(&NONE);
+        }
+        let registry = &self.registry;
+        work.help_indices(&needed, |set| registry.ring_biomes(set), &mut |quarts| {
+            context.noise_biomes(quarts)
+        });
+        if let Some(rings) = self.rings.get() {
+            return Cow::Borrowed(rings);
+        }
+        Cow::Owned(work.rings_of(needed, |set| registry.sets[set].name.clone()))
     }
     /// The structures of the random-spread sets whose start chunk is `chunk`, each with
     /// [`may_start`]'s answer, for tests.
@@ -463,7 +519,7 @@ impl StructureState {
         chunk: ChunkPos,
     ) -> Vec<(String, bool)> {
         let seed = context.seed();
-        let rings = self.rings_for(context, chunk).clone();
+        let rings = self.rings_for(context, chunk).into_owned();
         let mut checks = Vec::new();
         for &si in &self.possible_sets {
             let set = &self.registry.sets[si];
@@ -585,7 +641,7 @@ impl StructureState {
                             &self.bindings,
                             context,
                             &self.possible_sets,
-                            rings,
+                            rings.as_ref(),
                             chunk,
                         ))
                         .into_iter()
@@ -760,7 +816,7 @@ impl StructureState {
         let rings = if new {
             self.rings_for(context, chunk)
         } else {
-            &NONE
+            Cow::Borrowed(&NONE)
         };
         let possible: &[usize] = if new { &self.possible_sets } else { &[] };
         let work = self.start_work.at((chunk.x, chunk.z));
@@ -802,7 +858,7 @@ impl StructureState {
             &self.bindings,
             context,
             possible,
-            rings,
+            rings.as_ref(),
             chunk,
             saved,
             |start| self.trimmed(vec![start]).pop(),
@@ -2324,6 +2380,329 @@ mod tests {
                 serial(seed.wrapping_add(1), 20, 5, 40, &preferred)
             );
         }
+    }
+
+    /// One 112-block search square in quarts (radius 28, step 1).
+    const RING_SQUARE_QUARTS: usize = (2 * 28 + 1) * (2 * 28 + 1);
+
+    fn ring_test_biome(q: [i32; 3]) -> BiomeId {
+        BiomeId((q[0].wrapping_mul(31) ^ q[2].wrapping_mul(17)).rem_euclid(2) as u32)
+    }
+
+    fn ring_test_biomes(quarts: &[[i32; 3]]) -> Vec<BiomeId> {
+        quarts.iter().map(|&q| ring_test_biome(q)).collect()
+    }
+
+    struct RingContext {
+        seed: i64,
+        samples: usize,
+    }
+    impl crate::worldgen::structure::jigsaw::JigsawContext for RingContext {
+        fn min_y(&self) -> i32 {
+            -64
+        }
+        fn max_y(&self) -> i32 {
+            320
+        }
+        fn base_height(&mut self, _: i32, _: i32, _: crate::heightmap::HeightmapType) -> i32 {
+            63
+        }
+        fn column_has_valid_biome(&mut self, _: i32, _: i32, _: i32, _: i32) -> bool {
+            true
+        }
+    }
+    impl StartContext for RingContext {
+        fn seed(&self) -> i64 {
+            self.seed
+        }
+        fn sea_level(&self) -> i32 {
+            63
+        }
+        fn base_column(&mut self, _: i32, _: i32, _: crate::heightmap::HeightmapType) -> Vec<bool> {
+            unimplemented!("only ring searches run")
+        }
+        fn base_columns_by(
+            &mut self,
+            _: i32,
+            _: i32,
+            _: usize,
+            _: &dyn Fn(usize) -> crate::heightmap::HeightmapType,
+        ) -> Vec<Vec<bool>> {
+            unimplemented!("only ring searches run")
+        }
+        fn noise_column_into(
+            &mut self,
+            _: i32,
+            _: i32,
+            _: &mut dyn crate::worldgen::structure::start::NoiseColumnTarget,
+        ) {
+            unimplemented!("only ring searches run")
+        }
+        fn cold_enough_to_snow(&mut self, _: BiomeId, _: [i32; 3]) -> bool {
+            false
+        }
+        fn generation(&self) -> crate::worldgen::anchor::WorldGenerationContext {
+            crate::worldgen::anchor::WorldGenerationContext::new(-64, 384, 63)
+        }
+        fn noise_biome(&mut self, quart: [i32; 3]) -> BiomeId {
+            ring_test_biome(quart)
+        }
+        fn noise_biomes(&mut self, quarts: &[[i32; 3]]) -> Vec<BiomeId> {
+            self.samples += quarts.len();
+            ring_test_biomes(quarts)
+        }
+        fn set_valid_biomes(&mut self, _: Option<&BTreeSet<BiomeId>>) {}
+    }
+
+    fn ring_registry(
+        sets: Vec<(&str, Value)>,
+        structures: Vec<(&str, Value)>,
+    ) -> StructureRegistry {
+        let structures = structures
+            .into_iter()
+            .map(|(name, json)| (name.to_owned(), json.to_string()))
+            .collect();
+        let sets = sets
+            .into_iter()
+            .map(|(name, json)| (name.to_owned(), json.to_string()))
+            .collect();
+        let biome_set = |_: &Value| -> Result<BTreeSet<BiomeId>, crate::worldgen::DecodeError> {
+            Ok(BTreeSet::from([BiomeId(0)]))
+        };
+        StructureRegistry::new(
+            &structures,
+            &sets,
+            BTreeMap::new(),
+            &biome_set,
+            crate::worldgen::structure::mod_types::mod_structure_types(),
+        )
+        .unwrap()
+    }
+
+    fn ring_state(registry: StructureRegistry, possible_sets: Vec<usize>) -> StructureState {
+        use crate::registry::BlockRegistry;
+        use crate::worldgen::structure::StateTransforms;
+        use horizon_core::nbt::Tag;
+        let (mut tag, _) = horizon_core::nbt::parse_snbt(
+            r#"{DataVersion:0,states:[{id:"minecraft:air"},{id:"minecraft:cave_air"},
+            {id:"minecraft:void_air"},{id:"minecraft:water",properties:{level:"0"}},
+            {id:"minecraft:prismarine"},{id:"minecraft:prismarine_bricks"},
+            {id:"minecraft:dark_prismarine"},{id:"minecraft:sea_lantern"}],defaults:{
+            "minecraft:air":0,"minecraft:cave_air":1,"minecraft:void_air":2,
+            "minecraft:water":3,"minecraft:prismarine":4,
+            "minecraft:prismarine_bricks":5,"minecraft:dark_prismarine":6,
+            "minecraft:sea_lantern":7}}"#,
+        )
+        .unwrap();
+        *tag.get_mut("DataVersion").unwrap() = Tag::Int(crate::DATA_VERSION);
+        let blocks: &'static _ = Box::leak(Box::new(BlockRegistry::from_nbt(&tag).unwrap()));
+        let resources = StructureResources::new(
+            blocks,
+            StateTransforms::default(),
+            std::path::Path::new("unused"),
+            BTreeMap::new(),
+            &BTreeMap::new(),
+        );
+        let bindings = FeatureBlockBindings::new(blocks, BTreeSet::new()).unwrap();
+        let zone_reach = registry.zone_reach();
+        StructureState {
+            registry,
+            resources: Arc::new(resources),
+            bindings,
+            possible_sets,
+            by_step: vec![Vec::new(); crate::worldgen::structure::start::STEPS.len()],
+            starts: StartCache::new(),
+            saved: OnceLock::new(),
+            start_work: ChunkWork::new(),
+            rings: Arc::new(OnceLock::new()),
+            ring_work: OnceLock::new(),
+            ring_seed: None,
+            fixed_biome: false,
+            piece_filter: OnceLock::new(),
+            zone_reach,
+            biome_names: crate::worldgen::structure_terrain::BiomeNames::new(&[]),
+        }
+    }
+
+    fn stronghold_set_json(count: i32) -> Value {
+        serde_json::json!({
+            "structures": [{"structure": "minecraft:stronghold", "weight": 1}],
+            "placement": {
+                "type": "minecraft:concentric_rings",
+                "distance": 32, "spread": 3, "count": count,
+                "preferred_biomes": "minecraft:plains"
+            }
+        })
+    }
+
+    /// A chunk near one ring candidate runs only the searches that can land
+    /// near it (counted in sampled quarts); a later full lookup finishes the
+    /// rest and returns every position in vanilla order.
+    #[test]
+    fn a_chunk_near_a_stronghold_runs_only_the_nearby_ring_search() {
+        let seed = 3996_i64;
+        let preferred: BTreeSet<BiomeId> = [BiomeId(0)].into();
+        let searches = ring_searches(seed, 32, 3, 128);
+        let chosen = 7usize;
+        let chunk = searches[chosen].find(&preferred, &mut { ring_test_biomes });
+        let needed: Vec<usize> = searches
+            .iter()
+            .enumerate()
+            .filter(|(_, search)| search.may_land_near(chunk.x, chunk.z, 0))
+            .map(|(i, _)| i)
+            .collect();
+        assert!(needed.contains(&chosen));
+        assert!(needed.len() < 128);
+
+        let registry = ring_registry(
+            vec![("minecraft:strongholds", stronghold_set_json(128))],
+            vec![(
+                "minecraft:stronghold",
+                serde_json::json!({"type": "minecraft:stronghold", "biomes": "minecraft:plains"}),
+            )],
+        );
+        let state = ring_state(registry, vec![0]);
+        let mut context = RingContext { seed, samples: 0 };
+        let partial = state.rings_for(&mut context, chunk).into_owned();
+        assert_eq!(context.samples, needed.len() * RING_SQUARE_QUARTS);
+        assert!(context.samples < 128 * RING_SQUARE_QUARTS);
+        assert!(state.rings.get().is_none(), "full rings stay uncomputed");
+        let positions = &partial["minecraft:strongholds"];
+        assert_eq!(positions.len(), needed.len());
+        assert!(positions.contains(&chunk));
+
+        let full = state
+            .ring_positions(&mut context, "minecraft:strongholds")
+            .expect("ring set");
+        let expected = ring_positions(seed, 32, 3, 128, &preferred, &mut { ring_test_biomes });
+        assert_eq!(full, expected);
+        assert_eq!(context.samples, 128 * RING_SQUARE_QUARTS);
+        assert!(state.rings.get().is_some());
+    }
+
+    /// A chunk excluded by a ring set needs the nearby ring search even
+    /// though the chunk itself belongs to a random-spread set, and gets the
+    /// same exclusion decision as the complete ring table.
+    #[test]
+    fn an_indirect_ring_exclusion_runs_only_the_nearby_ring_search() {
+        let seed = 3996_i64;
+        let preferred: BTreeSet<BiomeId> = [BiomeId(0)].into();
+        let searches = ring_searches(seed, 32, 3, 128);
+        let chosen = 7usize;
+        let chunk = searches[chosen].find(&preferred, &mut { ring_test_biomes });
+        let margin = 16;
+        let needed: Vec<usize> = searches
+            .iter()
+            .enumerate()
+            .filter(|(_, search)| search.may_land_near(chunk.x, chunk.z, margin))
+            .map(|(i, _)| i)
+            .collect();
+        assert!(needed.contains(&chosen));
+        assert!(needed.len() < 128);
+
+        let registry = ring_registry(
+            vec![
+                ("a:rings", stronghold_set_json(128)),
+                (
+                    "b:spread",
+                    serde_json::json!({
+                        "structures": [{"structure": "minecraft:stronghold", "weight": 1}],
+                        "placement": {
+                            "type": "minecraft:random_spread",
+                            "spacing": 1, "separation": 0, "salt": 1,
+                            "exclusion_zone": {"other_set": "a:rings", "chunk_count": margin}
+                        }
+                    }),
+                ),
+            ],
+            vec![(
+                "minecraft:stronghold",
+                serde_json::json!({"type": "minecraft:stronghold", "biomes": "minecraft:plains"}),
+            )],
+        );
+        let state = ring_state(registry, vec![0, 1]);
+        assert_eq!(state.zone_reach, margin);
+        let mut context = RingContext { seed, samples: 0 };
+        let partial = state.rings_for(&mut context, chunk).into_owned();
+        assert_eq!(context.samples, needed.len() * RING_SQUARE_QUARTS);
+        assert!(context.samples < 128 * RING_SQUARE_QUARTS);
+        assert!(state.rings.get().is_none());
+
+        let rings_set = state
+            .registry
+            .sets
+            .iter()
+            .find(|set| set.name == "a:rings")
+            .unwrap();
+        let spread_set = state
+            .registry
+            .sets
+            .iter()
+            .find(|set| set.name == "b:spread")
+            .unwrap();
+        assert!(state.registry.is_structure_chunk(
+            spread_set,
+            seed,
+            chunk.x,
+            chunk.z,
+            &Rings::new()
+        ));
+        assert!(
+            !state
+                .registry
+                .is_structure_chunk(spread_set, seed, chunk.x, chunk.z, &partial)
+        );
+        assert!(
+            state
+                .registry
+                .is_structure_chunk(rings_set, seed, chunk.x, chunk.z, &partial)
+        );
+        let expected = ring_positions(seed, 32, 3, 128, &preferred, &mut { ring_test_biomes });
+        let mut full = Rings::new();
+        full.insert("a:rings".to_owned(), expected);
+        assert!(
+            !state
+                .registry
+                .is_structure_chunk(spread_set, seed, chunk.x, chunk.z, &full)
+        );
+        assert!(
+            state
+                .registry
+                .is_structure_chunk(rings_set, seed, chunk.x, chunk.z, &full)
+        );
+    }
+
+    /// A partial search leaves the other searches undone; a full lookup that
+    /// overlaps another worker's generation returns every position in order.
+    #[test]
+    fn ring_work_partial_search_then_overlapping_full_lookup_keep_order() {
+        let seed = 3996_i64;
+        let preferred: BTreeSet<BiomeId> = [BiomeId(0)].into();
+        let biomes = ring_test_biomes;
+        let expected = ring_positions(seed, 32, 3, 128, &preferred, &mut { biomes });
+        let work = RingWork::new(vec![(0, ring_searches(seed, 32, 3, 128))]);
+        let sets = [&preferred];
+        let some = 11usize;
+        let mut samples = 0;
+        work.help_indices(&[some], |set| sets[set], &mut |quarts| {
+            samples += quarts.len();
+            ring_test_biomes(quarts)
+        });
+        assert_eq!(samples, RING_SQUARE_QUARTS, "one search sampled");
+        let partial = work.rings_of([some], |set| format!("set{set}"));
+        assert_eq!(partial["set0"], vec![expected[some]]);
+
+        let other = 73usize;
+        let barrier = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                barrier.wait();
+                work.help(|set| sets[set], &mut { biomes });
+            });
+            barrier.wait();
+            work.help_indices(&[other], |set| sets[set], &mut { biomes });
+        });
+        assert_eq!(work.rings(|set| format!("set{set}"))["set0"], expected);
     }
 
     /// When one or more chunks in the 17×17 reference window are being built by
