@@ -9,9 +9,7 @@ use horizon_client::gfx::pack_uniforms::{PackInputs, PlayerStatus};
 use horizon_client::mod_list::ModList;
 use horizon_client::shader_options::ShaderOptions;
 use horizon_client::text::Text;
-use horizon_shaders::{
-    BlockIds, Macros, Pack, PlainIds, Properties, dimension_folder_named,
-};
+use horizon_shaders::{BlockIds, Macros, Pack, PlainIds, Properties, dimension_folder_named};
 
 use super::native_shaders::{fingerprint, outcome, refused, remember};
 use super::{Dim, Game};
@@ -864,10 +862,9 @@ impl Game<'_> {
         let status = self.pack_player_status();
         let (end_flash, end_flash_direction) = self.end_flash_for_pack(partial);
         let info = biome.map(|b| world_biomes!(self).get(b));
-        let biome_key = match (info, self.renderer.as_ref()) {
-            (Some(b), Some(renderer)) => renderer.biome_key(&b.name),
-            _ => 0,
-        };
+        let biome_key = self.renderer.as_mut().map_or(0, |renderer| {
+            renderer.biome_key(info.map(|b| b.name.as_str()))
+        });
         let dimension = self.remote.as_ref().map(|r| &r.dimension);
         PackInputs {
             // `Level.getDefaultClockTime`: 0 in a dimension type with no default clock (the
