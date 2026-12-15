@@ -1186,6 +1186,11 @@ impl Mob {
             mod_effect_ticks: self.mod_effect_ticks,
         }
     }
+    /// Clears the cached dry own-box fluid measure: a remote fluid state is
+    /// not a local measurement of this world.
+    pub fn clear_fluid_measure(&mut self) {
+        self.fluid_measure = None;
+    }
     /// Whether the dry fluid measure of the mob's own box is still current:
     /// the last `update_fluids` measured that box dry at the same world
     /// revision with no mod effect tick since, the mob is not mounted, and
