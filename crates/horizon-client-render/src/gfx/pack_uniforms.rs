@@ -2050,11 +2050,11 @@ pub(super) mod initial_history_tests {
         let mut u = FrameUniforms::default();
 
         // Both world positions round to the same f32 at this distance.
-        f.camera.x = -3_073_535.9375;
+        f.camera.x = -3_073_535.937_5;
         u.update(&f, &PackInputs::default(), [800, 450]);
         assert_eq!(float(&u, "cameraPosition")[0], -1535.9375);
 
-        f.camera.x = -3_073_536.0625;
+        f.camera.x = -3_073_536.062_5;
         u.update(&f, &PackInputs::default(), [800, 450]);
         let camera = float(&u, "cameraPosition")[0];
         let previous = float(&u, "previousCameraPosition")[0];
