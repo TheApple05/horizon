@@ -22,7 +22,7 @@ use std::collections::BTreeMap;
 use std::{
     collections::{BTreeSet, HashMap},
     sync::{
-        Arc, OnceLock, RwLock, TryLockError,
+        Arc, Mutex, OnceLock, RwLock, TryLockError,
         atomic::{AtomicUsize, Ordering},
     },
 };
@@ -74,6 +74,8 @@ struct RingWork {
     searches: Vec<(usize, RingSearch)>,
     next: AtomicUsize,
     found: Vec<OnceLock<ChunkPos>>,
+    /// A terrain provider can supply different biome sources to different chunks.
+    provider: Mutex<()>,
 }
 impl RingWork {
     fn new(sets: Vec<(usize, Vec<RingSearch>)>) -> Self {
@@ -87,6 +89,7 @@ impl RingWork {
             sets: indices,
             next: AtomicUsize::new(0),
             found: (0..searches.len()).map(|_| OnceLock::new()).collect(),
+            provider: Mutex::new(()),
             searches,
         }
     }
@@ -439,18 +442,19 @@ impl StructureState {
     ) -> Option<Vec<ChunkPos>> {
         self.rings(context, keep_searching)?.get(set).cloned()
     }
-    fn ring_work(&self, context: &impl StartContext) -> &RingWork {
-        self.ring_work.get_or_init(|| {
-            let mut work = RingWork::new(self.registry.ring_searches(
-                &self.possible_sets,
-                self.ring_seed.unwrap_or_else(|| context.seed()),
-            ));
-            work.fixed = self.fixed_biome;
-            work
-        })
+    fn new_ring_work(&self, context: &impl StartContext) -> RingWork {
+        let mut work = RingWork::new(self.registry.ring_searches(
+            &self.possible_sets,
+            self.ring_seed.unwrap_or_else(|| context.seed()),
+        ));
+        work.fixed = self.fixed_biome;
+        work
     }
-    /// Publish only complete tables. A later caller can finish an
-    /// interrupted warmup using the same per-search results.
+    fn ring_work(&self, context: &impl StartContext) -> &RingWork {
+        self.ring_work.get_or_init(|| self.new_ring_work(context))
+    }
+    /// Publish only complete tables. With one biome source a later caller
+    /// can finish an interrupted warmup using the same per-search results.
     fn rings(
         &self,
         context: &mut impl StartContext,
@@ -460,6 +464,24 @@ impl StructureState {
             return Some(rings);
         }
         let work = self.ring_work(context);
+        if super::structure_terrain::any_registered() {
+            // One provider answer must supply every search. Discard a cancelled
+            // warmup's private results instead of mixing them with another chunk.
+            let _guard = work.provider.lock().unwrap();
+            if let Some(rings) = self.rings.get() {
+                return Some(rings);
+            }
+            return self.finish_rings(&self.new_ring_work(context), context, keep_searching);
+        }
+        self.finish_rings(work, context, keep_searching)
+    }
+
+    fn finish_rings(
+        &self,
+        work: &RingWork,
+        context: &mut impl StartContext,
+        keep_searching: &dyn Fn() -> bool,
+    ) -> Option<&Rings> {
         let registry = &self.registry;
         if !work.help(
             |set| registry.ring_biomes(set),
@@ -481,7 +503,21 @@ impl StructureState {
             return Cow::Borrowed(rings);
         }
         let registry = &self.registry;
-        Cow::Owned(self.ring_work(context).nearby(
+        let work = self.ring_work(context);
+        if super::structure_terrain::any_registered() {
+            // Keep the original trigger, including the full exclusion margin:
+            // changing which chunk triggers the search can change its terrain.
+            let reach = registry.zone_reach();
+            if work
+                .searches
+                .iter()
+                .any(|(_, search)| search.may_land_near(chunk.x, chunk.z, reach))
+            {
+                return Cow::Borrowed(self.rings(context, &|| true).expect("uninterrupted search"));
+            }
+            return Cow::Owned(Rings::new());
+        }
+        Cow::Owned(work.nearby(
             chunk,
             self.ring_zone_reach.unwrap_or(0),
             |set| registry.sets[set].name.clone(),
@@ -933,6 +969,11 @@ impl StructureState {
         skip: &dyn Fn(&str, ChunkPos) -> bool,
     ) -> Option<(String, [i32; 3])> {
         let seed = context.seed();
+        // A locate used to fix the biome source before any candidate chunk
+        // asked a terrain provider, even when locating a random-spread set.
+        if super::structure_terrain::any_registered() {
+            self.rings(context, &|| true)?;
+        }
         let wanted = |s: usize| names.iter().any(|n| *n == self.registry.structures[s].name);
         let dist = |p: [i32; 3]| {
             let (dx, dz) = (f64::from(p[0] - from[0]), f64::from(p[2] - from[2]));
@@ -1348,7 +1389,6 @@ pub(crate) fn tag_json(tag: &horizon_core::nbt::Tag) -> Value {
 mod tests {
     use super::*;
     use crate::worldgen::structure::stronghold::{ring_positions, ring_searches};
-    use std::sync::Mutex;
 
     #[test]
     fn structure_biome_plain_lists_and_scalar_fields_keep_their_leniency() {
