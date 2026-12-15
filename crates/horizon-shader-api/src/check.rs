@@ -1240,6 +1240,7 @@ fn constructions(module: &naga::Module, own: &Composed) -> Vec<Problem> {
             DISPLACEMENT_INPUT.name,
             COMPUTE_INPUT.name,
             "SurfaceData",
+            "AlbedoData",
             RAY_HIT.name,
             "RayLight",
             CANDIDATE,

@@ -963,6 +963,57 @@ fn the_entity_surface_key_is_read() {
     assert!(surface("surface = true\n"));
 }
 
+/// `[material] surface_material` and `surface_albedo`: off unless the material stage sets
+/// them, and keys of `[material]` only.
+#[test]
+fn the_material_surface_keys_are_read() {
+    let material = |keys: &str| {
+        let text = format!("{SMALLEST}[material]\nfile = \"m.wgsl\"\n{keys}");
+        Manifest::parse(&text).unwrap()
+    };
+    assert!(!Manifest::parse(SMALLEST).unwrap().surface_material);
+    assert!(!Manifest::parse(SMALLEST).unwrap().surface_albedo);
+    for (keys, packed, albedo) in [
+        ("", false, false),
+        ("surface_material = false\n", false, false),
+        ("surface_material = true\n", true, false),
+        ("surface_albedo = true\n", false, true),
+        (
+            "surface_material = true\nsurface_albedo = true\n",
+            true,
+            true,
+        ),
+    ] {
+        let m = material(keys);
+        assert_eq!(
+            (m.surface_material, m.surface_albedo),
+            (packed, albedo),
+            "{keys:?}"
+        );
+    }
+    for (text, needle) in [
+        (
+            format!("{SMALLEST}[entity]\nfile = \"e.wgsl\"\nsurface_material = true\n"),
+            "`surface_material` is a key of [material] only",
+        ),
+        (
+            format!("{SMALLEST}[[post]]\nfile = \"b.wgsl\"\nsurface_material = true\n"),
+            "`surface_material` is a key of [material] only",
+        ),
+        (
+            format!("{SMALLEST}[entity]\nfile = \"e.wgsl\"\nsurface_albedo = true\n"),
+            "`surface_albedo` is a key of [material] only",
+        ),
+        (
+            format!("{SMALLEST}[[post]]\nfile = \"b.wgsl\"\nsurface_albedo = false\n"),
+            "`surface_albedo` is a key of [material] only",
+        ),
+    ] {
+        let e = Manifest::parse(&text).unwrap_err().to_string();
+        assert!(e.contains(needle), "{needle:?} not in {e:?}");
+    }
+}
+
 #[test]
 fn the_frame_tonemap_and_entity_keys_are_checked() {
     let cases = [

@@ -33,8 +33,9 @@ the frame stores gamma (`[frame] blend`, below).
 ## Room to grow
 
 `Frame`, the stage inputs (`SkyInput`, `VertexInput`, `MaterialInput`, `DisplacementInput`, `WeatherInput`,
-`PostInput`, `TonemapInput`, `EntityInput`), `surface_at`'s `SurfaceData`, `trace`'s `RayHit` and `trace_step`'s
-`RayCandidate` may gain fields in later releases. Read their fields and pass them along, but don't construct them:
+`PostInput`, `TonemapInput`, `EntityInput`), `surface_at`'s `SurfaceData`, `albedo_at`'s `AlbedoData`, `trace`'s
+`RayHit` and `trace_step`'s `RayCandidate` may gain fields in later releases. Read their fields and pass them along,
+but don't construct them:
 `horizon-shader check` refuses `PostInput(...)` and the like. `Surface` is yours to construct and keeps its one field;
 later material outputs come as helpers.
 
@@ -134,6 +135,38 @@ dissolve masks, back-face culling and the rest of Horizon's cuts stay Horizon's.
 ignored, and `entity`, and every function it calls, may not `discard`: the check refuses it. A pack that cuts or
 fades entities itself sets `coverage = "pack"`: the returned alpha is then cut below 0.1 and blends, and the stage
 may `discard`. Horizon's own cuts run under either.
+
+## `[material] surface_material`
+
+`surface_material = true` (off by default) gives the material stage `set_surface_material` and packs the
+`Rgba32Uint` surface target (`scene_surface`, 16 bytes a pixel) as:
+
+- `x`: the normal as two snorm16 (octahedral, unchanged).
+- `y`: `smoothness` (low byte), `reflectance`, `porosity` and `emission` as four unorm8 (0..1).
+- `z`: `data` as bfloat16 in the low 16 bits (round to nearest even, NaNs quiet) and the 16-bit `id` in the high 16
+  bits.
+- `w`: the fragment's depth (unchanged).
+
+`set_surface` keeps its signature and preserves the fields `set_surface_material` wrote, and vice versa; the last
+call that sets a field's value wins. `SurfaceData` adds `reflectance`, `porosity`, `emission` and `id` after `data`.
+Under `[entity] surface = true` entities write the same layout with 0 for the new fields. A pack without the key
+keeps the previous layout: `set_surface_material` is not in its prelude and no WGSL changes.
+
+## `[material] surface_albedo`
+
+`surface_albedo = true` (off by default) adds the opt-in 64-bit `Rg32Uint` albedo target (8 bytes a pixel), gives the
+material stage `set_surface_albedo(albedo: vec3<f32>, light: vec2<f32>, ao: f32)`, and gives post and compute passes
+`scene_albedo` (group 3, binding 12), `AlbedoData` and `albedo_at(texel: vec2<i32>) -> AlbedoData`. The target holds:
+
+- `x`: `albedo.r`, `albedo.g`, `albedo.b` and `ao` as four unorm8 (linear light for rgb, 0..1 for ao).
+- `y`: `light.x` (block light), `light.y` (sky light), `0`, and the present flag `255` as four unorm8 (0..1 for light).
+
+`albedo_at` returns `present` false and zero fields where nothing wrote the target (the sky, or a draw that stores no
+albedo). Under `[entity] surface = true`, entities also write their texture times tint albedo, their light and
+`ao = 1.0`. Because 4x MSAA on `Rg32Uint` is not guaranteed across devices, terrain draws single-sampled under
+`surface_albedo = true`. A pack without the key gets no `set_surface_albedo`, `albedo_at`, `AlbedoData` or
+`scene_albedo`, receives byte-identical WGSL, allocates no albedo target (binding 12 stays a 1x1 placeholder), and
+keeps MSAA support.
 
 ## `[entity] surface`
 
@@ -296,6 +329,8 @@ Helpers:
 - `fn block_normal_map_level(uv: vec2<f32>, lod: f32) -> vec4<f32>`, `fn block_specular_map_level(uv: vec2<f32>, lod: f32) -> vec4<f32>`: the same at the block texture's mip level `lod`.
 - `fn block_pbr_size() -> vec2<f32>`: the LabPBR maps' size in texels.
 - `fn set_surface(normal: vec3<f32>, smoothness: f32, data: f32)`: what the post stage's `surface_at` reads for this point of solid terrain (`data` the pack's own; the face's normal and 0, 0 unset).
+- `fn set_surface_material(reflectance: f32, porosity: f32, emission: f32, id: u32)`, under `[material] surface_material = true` only: the LabPBR-style `reflectance`, `porosity` and `emission` (0..1) and the 16-bit `id` `surface_at` reads beside the smoothness and data of `set_surface`, which it preserves; unset they are 0.
+- `fn set_surface_albedo(albedo: vec3<f32>, light: vec2<f32>, ao: f32)`, under `[material] surface_albedo = true` only: the pre-lit albedo (linear light), block and sky light and ambient occlusion (0..1) `albedo_at` reads at this point of solid terrain.
 - `fn shadow_position(position: vec3<f32>) -> vec3<f32>`: where the camera-relative point `position` is
   stored in the shadow map, for `textureSampleCompareLevel`.
 - `fn shadow_distort(xy: vec2<f32>) -> vec2<f32>`: the map's distortion of a point at shadow clip `xy`.
@@ -382,7 +417,8 @@ Helpers:
   ```
 
   An orthographic projection has no finite optical origin (`optical_h.w == 0.0`); do not divide by zero.
-- `fn surface_at(texel: vec2<i32>) -> SurfaceData`: the solid terrain's surface at a pixel, as the material stage's `set_surface` left it, and under `[entity] surface = true` an entity's, as the entity stage's left it: `present` (false where the sky, water, glass, a particle or an entity without the key shows instead), `normal` (world axes), `smoothness` and `data`.
+- `fn surface_at(texel: vec2<i32>) -> SurfaceData`: the solid terrain's surface at a pixel, as the material stage's `set_surface` left it, and under `[entity] surface = true` an entity's, as the entity stage's left it: `present` (false where the sky, water, glass, a particle or an entity without the key shows instead), `normal` (world axes), `smoothness` and `data`; under `[material] surface_material = true` also `reflectance`, `porosity`, `emission` and `id`.
+- `fn albedo_at(texel: vec2<i32>) -> AlbedoData`, under `[material] surface_albedo = true` only: the pre-lit surface at a pixel, from `scene_albedo` (group 3, binding 12): `present`, `albedo` (linear light), `light` (block and sky light, 0..1) and `ao` (0..1). `present` is false and the fields zero where nothing wrote the albedo target.
 - `fn shadow_position(position: vec3<f32>) -> vec3<f32>`: where the camera-relative point `position` is
   stored in the shadow map, for `textureSampleCompareLevel`.
 - `fn shadow_distort(xy: vec2<f32>) -> vec2<f32>`: the map's distortion of a point at shadow clip `xy`.

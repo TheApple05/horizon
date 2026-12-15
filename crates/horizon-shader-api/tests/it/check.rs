@@ -399,6 +399,27 @@ fn material(input: MaterialInput) -> Surface {
         .to_vec(),
     );
     assert!(calls(&Pack::from_files(files).unwrap()));
+    // `set_surface_material` alone (with its key) needs the same target.
+    let mut files = sample().files;
+    let manifest = String::from_utf8(files[MANIFEST].clone())
+        .unwrap()
+        .replacen(
+            "file = \"material.wgsl\"",
+            "file = \"material.wgsl\"\nsurface_material = true",
+            1,
+        );
+    files.insert(MANIFEST.into(), manifest.into_bytes());
+    files.insert(
+        "material.wgsl".into(),
+        b"override reflections: bool = true;
+fn material(input: MaterialInput) -> Surface {
+    set_surface_material(0.25, 0.5, 0.75, 9u);
+    return Surface(input.albedo);
+}
+"
+        .to_vec(),
+    );
+    assert!(calls(&Pack::from_files(files).unwrap()));
 }
 
 /// The sample with `[displacement]` added to its manifest and `material.wgsl` replaced.

@@ -363,6 +363,63 @@ fn set_surface(normal: vec3<f32>, smoothness: f32, data: f32) {
     };
 }
 
+/// `set_surface` in the packed layout of `[material] surface_material = true`: x the normal's
+/// two snorm16, y smoothness, reflectance, porosity and emission as four unorm8, z the data as
+/// bfloat16 low 16 bits and a 16-bit id high, w the fragment's depth. The post stage's
+/// `surface_at` decodes it (`POST_SURFACE_PACKED`).
+macro_rules! set_surface_packed {
+    () => {
+        "\
+var<private> horizon_surface: vec4<f32>;
+// `data` as bfloat16's low 16 bits (round to nearest even; NaNs quiet).
+fn horizon_surface_bfloat16(data: f32) -> u32 {
+    let bits = bitcast<u32>(data);
+    if (bits & 0x7fffffffu) > 0x7f800000u {
+        return ((bits >> 16u) & 0xffffu) | 0x0040u;
+    }
+    return ((bits + 0x7fffu + ((bits >> 16u) & 1u)) >> 16u) & 0xffffu;
+}
+fn set_surface(normal: vec3<f32>, smoothness: f32, data: f32) {
+    // Octahedral, y up: the upper half folds onto xz, the lower half unfolds around it.
+    let n = normal / (abs(normal.x) + abs(normal.y) + abs(normal.z));
+    var e = n.xz;
+    if n.y < 0.0 {
+        e = (1.0 - abs(n.zx)) * select(vec2<f32>(-1.0), vec2<f32>(1.0), n.xz >= vec2<f32>(0.0));
+    }
+    let y = (bitcast<u32>(horizon_surface.y) & 0xffffff00u)
+        | pack4x8unorm(vec4<f32>(smoothness, 0.0, 0.0, 0.0));
+    let z = (bitcast<u32>(horizon_surface.z) & 0xffff0000u) | horizon_surface_bfloat16(data);
+    horizon_surface = vec4<f32>(bitcast<f32>(pack2x16snorm(e)), bitcast<f32>(y), bitcast<f32>(z), 1.0);
+}
+"
+    };
+}
+
+/// `set_surface_material`, under `[material] surface_material = true` only: sets the packed
+/// LabPBR fields and id, preserving normal, smoothness and data written by `set_surface`.
+const SET_SURFACE_MATERIAL: &str = "\
+fn set_surface_material(reflectance: f32, porosity: f32, emission: f32, id: u32) {
+    let y = (bitcast<u32>(horizon_surface.y) & 0x000000ffu)
+        | (pack4x8unorm(vec4<f32>(0.0, reflectance, porosity, emission)) & 0xffffff00u);
+    let z = (bitcast<u32>(horizon_surface.z) & 0x0000ffffu) | ((id & 0xffffu) << 16u);
+    horizon_surface = vec4<f32>(horizon_surface.x, bitcast<f32>(y), bitcast<f32>(z), horizon_surface.w);
+}
+";
+
+/// `set_surface_albedo`, under `[material] surface_albedo = true` only: the pre-lit albedo,
+/// light and ambient occlusion the post stage's `albedo_at` reads. x packs albedo rgb and ao
+/// as four unorm8; y packs block and sky light and the present flag, 255, in its top byte.
+const SURFACE_ALBEDO: &str = "\
+// The pre-lit surface target's bytes: x albedo.r, albedo.g, albedo.b and ao as four unorm8;
+// y block light, sky light, 0 and the present flag, 255, as four unorm8.
+var<private> horizon_surface_albedo: vec2<u32>;
+fn set_surface_albedo(albedo: vec3<f32>, light: vec2<f32>, ao: f32) {
+    horizon_surface_albedo = vec2<u32>(
+        pack4x8unorm(vec4<f32>(albedo, ao)),
+        pack4x8unorm(vec4<f32>(light, 0.0, 1.0)));
+}
+";
+
 /// The entity prelude's `set_surface`, under `[entity] surface = true`.
 const ENTITY_SURFACE: &str = concat!(
     "\
@@ -372,6 +429,18 @@ const ENTITY_SURFACE: &str = concat!(
 // both; translucent entities store their frontmost point.
 ",
     set_surface!()
+);
+
+/// The entity prelude's `set_surface` in the packed layout, for a pack whose
+/// `[material] surface_material = true`: entities write 0 for the new fields.
+const ENTITY_SURFACE_PACKED: &str = concat!(
+    "\
+// What the post stage's `surface_at` reads for this point of an entity: its `normal` (a unit
+// vector in world axes), `smoothness` (0..1, say for reflections) and `data`, a value of the
+// pack's own passed through. Unset, the point keeps the normal its triangle faces and 0 for
+// both; translucent entities store their frontmost point.
+",
+    set_surface_packed!()
 );
 
 /// The entity prelude's helpers: the coloured-light grid, and the normal its entries give.
@@ -488,6 +557,43 @@ fn horizon_material_tangent(position: vec3<f32>, uv: vec2<f32>, normal: vec3<f32
 "
 );
 
+/// The material prelude's helpers, with the packed surface layout and `set_surface_material`
+/// when `packed` (`[material] surface_material = true`) and `set_surface_albedo` when `albedo`
+/// (`[material] surface_albedo = true`). Without either, the text is `MATERIAL_HELPERS`.
+fn material_helpers(packed: bool, albedo: bool) -> String {
+    let mut out = if packed {
+        let old = concat!(
+            "\
+// What the post stage's `surface_at` reads for this point of solid terrain: its `normal` (a
+// unit vector in world axes), `smoothness` (0..1, say for reflections) and `data`, a value of
+// the pack's own passed through. Unset, the point keeps the face's own normal and 0 for both;
+// translucent terrain stores none.
+",
+            set_surface!()
+        );
+        let new = concat!(
+            "\
+// What the post stage's `surface_at` reads for this point of solid terrain: its `normal` (a
+// unit vector in world axes), `smoothness` (0..1, say for reflections), `data`, a value of the
+// pack's own passed through, and the fields `set_surface_material` writes: `reflectance`
+// (0..1), `porosity` (0..1), `emission` (0..1) and a 16-bit `id` (all 0 unset). Unset, the
+// point keeps the face's own normal and 0 for all; translucent terrain stores none.
+",
+            set_surface_packed!()
+        );
+        MATERIAL_HELPERS.replacen(old, new, 1)
+    } else {
+        MATERIAL_HELPERS.to_owned()
+    };
+    if packed {
+        out += SET_SURFACE_MATERIAL;
+    }
+    if albedo {
+        out += SURFACE_ALBEDO;
+    }
+    out
+}
+
 /// The post prelude's `surface_at`, for the post helpers' end.
 const POST_SURFACE: &str = "\
 // The solid terrain's surface at a pixel, as the material stage's `set_surface` left it.
@@ -519,6 +625,84 @@ fn surface_at(texel: vec2<i32>) -> SurfaceData {
         select(0.0, s.y, present), select(0.0, s.z, present));
 }
 ";
+
+/// The post prelude's `surface_at` in the packed layout of `[material] surface_material = true`:
+/// y smoothness, reflectance, porosity and emission as four unorm8, z bfloat16 data low and a
+/// 16-bit id high.
+const POST_SURFACE_PACKED: &str = "\
+// The solid terrain's surface at a pixel, as the material stage's `set_surface` and
+// `set_surface_material` left it.
+struct SurfaceData {
+    // False where the sky, an entity, water, glass or a particle shows instead.
+    present: bool,
+    // A unit vector in world axes.
+    normal: vec3<f32>,
+    smoothness: f32,
+    // The pack's own value, passed through.
+    data: f32,
+    // `set_surface_material`'s LabPBR fields, 0 unset.
+    reflectance: f32,
+    porosity: f32,
+    emission: f32,
+    // `set_surface_material`'s 16-bit id, 0 unset.
+    id: u32,
+}
+fn surface_at(texel: vec2<i32>) -> SurfaceData {
+    let size = vec2<i32>(textureDimensions(scene_surface));
+    let t = clamp(texel, vec2<i32>(0), size - 1);
+    let s = bitcast<vec4<f32>>(textureLoad(scene_surface, t, 0));
+    let depth_size = vec2<i32>(textureDimensions(scene_depth));
+    let depth = textureLoad(scene_depth, clamp(texel, vec2<i32>(0), depth_size - 1), 0);
+    // The terrain's own depth is stored with it: anything drawn nearer since hides it. The
+    // tolerance holds the entity pipeline's depth bias (128 steps of a 24-bit mantissa, up to
+    // 2^-16 of the depth), which the depth buffer keeps and the stored depth may not.
+    let present = s.w > 0.0 && abs(s.w - depth) <= s.w * 2e-5;
+    let e = unpack2x16snorm(bitcast<u32>(s.x));
+    var n = vec3<f32>(e.x, 1.0 - abs(e.x) - abs(e.y), e.y);
+    if n.y < 0.0 {
+        n = vec3<f32>((1.0 - abs(n.z)) * sign(n.x), n.y, (1.0 - abs(n.x)) * sign(n.z));
+    }
+    let y = unpack4x8unorm(bitcast<u32>(s.y));
+    let z = bitcast<u32>(s.z);
+    return SurfaceData(present, select(vec3<f32>(0.0), normalize(n), present),
+        select(0.0, y.x, present), select(0.0, bitcast<f32>(z << 16u), present),
+        select(0.0, y.y, present), select(0.0, y.z, present), select(0.0, y.w, present),
+        select(0u, z >> 16u, present));
+}
+";
+
+/// The post and compute preludes' albedo target and reader, under `[material] surface_albedo =
+/// true`: `scene_albedo` at binding 12, `AlbedoData` and `albedo_at`.
+const POST_ALBEDO: &str = "\
+// The pre-lit surface target at each pixel, unfiltered (`textureLoad`; read it through `albedo_at`).
+@group(3) @binding(12) var scene_albedo: texture_2d<u32>;
+// The solid terrain's (or an entity's, under `[entity] surface = true`) pre-lit values at a
+// pixel, as `set_surface_albedo` or the entity stage left them.
+struct AlbedoData {
+    // False where the sky or a draw that stores no albedo shows instead.
+    present: bool,
+    // The surface's albedo before lighting: linear light.
+    albedo: vec3<f32>,
+    // Block and sky light, 0..1.
+    light: vec2<f32>,
+    // Ambient occlusion, 0..1 (1 none; entities store 1).
+    ao: f32,
+}
+fn albedo_at(texel: vec2<i32>) -> AlbedoData {
+    let size = vec2<i32>(textureDimensions(scene_albedo));
+    let t = clamp(texel, vec2<i32>(0), size - 1);
+    let a = textureLoad(scene_albedo, t, 0);
+    let base = unpack4x8unorm(a.x);
+    let light = unpack4x8unorm(a.y);
+    let present = ((a.y >> 24u) & 0xffu) == 0xffu;
+    return AlbedoData(present, select(vec3<f32>(0.0), base.rgb, present),
+        select(vec2<f32>(0.0), light.xy, present), select(0.0, base.a, present));
+}
+";
+
+/// The albedo target's binding in group 3, in the post and compute passes of a pack with
+/// `[material] surface_albedo = true`.
+pub const ALBEDO_BINDING: u32 = 12;
 
 /// What a pack's prelude holds of the scene rays are traced through (`[ray_tracing]`, 0.2).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1757,7 +1941,7 @@ impl StageKind {
         );
         self.prelude_rays(
             tracing, rays, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false,
         )
     }
 
@@ -1802,6 +1986,8 @@ impl StageKind {
         looks: bool,
         lights: bool,
         step: bool,
+        surface_material: bool,
+        surface_albedo: bool,
     ) -> String {
         let rays = rays && tracing != Tracing::None;
         let mut out = match tracing {
@@ -1851,11 +2037,18 @@ impl StageKind {
         match self {
             StageKind::Post | StageKind::Compute => {
                 out += POST_HELPERS;
-                out += POST_SURFACE;
+                out += if surface_material {
+                    POST_SURFACE_PACKED
+                } else {
+                    POST_SURFACE
+                };
+                if surface_albedo {
+                    out += POST_ALBEDO;
+                }
                 out += SHADOW_HELPERS;
             }
             StageKind::Material => {
-                out += MATERIAL_HELPERS;
+                out += &material_helpers(surface_material, surface_albedo);
                 out += SHADOW_HELPERS;
             }
             StageKind::Vertex | StageKind::BeforeWorld => out += SHADOW_HELPERS,
@@ -2568,6 +2761,8 @@ pub(crate) fn compose_traced(
         looks,
         lights,
         step,
+        m.surface_material,
+        m.surface_albedo,
     ) + &texture_declarations(&pack.manifest.textures);
     if matches!(kind, StageKind::Post | StageKind::Compute) {
         prelude += &post_target_declarations(&pack.manifest);
@@ -2590,7 +2785,11 @@ pub(crate) fn compose_traced(
         prelude += MOTION;
     }
     if kind == StageKind::Entity && pack.manifest.entity_surface {
-        prelude += ENTITY_SURFACE;
+        prelude += if m.surface_material {
+            ENTITY_SURFACE_PACKED
+        } else {
+            ENTITY_SURFACE
+        };
     }
     if let Some(stage) = stage {
         prelude += &kept_declarations(m, stage);
@@ -2620,9 +2819,13 @@ pub(crate) fn compose_traced(
     composed
 }
 
-/// Whether a material stage's `source` (with its prelude) calls `set_surface` itself, and so
-/// needs the surface target, which a pack without it doesn't pay for.
+/// Whether a material stage's `source` (with its prelude) calls `set_surface` or
+/// `set_surface_material` itself, and so needs the surface target, which a pack without either
+/// doesn't pay for.
 pub fn calls_set_surface(source: &str) -> bool {
-    let call = "set_surface(";
-    source.matches(call).count() > MATERIAL_HELPERS.matches(call).count()
+    if source.matches("set_surface(").count() > 1 {
+        return true;
+    }
+    source.contains("fn set_surface_material(")
+        && source.matches("set_surface_material(").count() > 1
 }
