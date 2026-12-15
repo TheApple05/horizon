@@ -348,6 +348,11 @@ no shadow into a pack's shadow map yet, and the first-person hand has no stage.
   albedo rgb and ao, y block light, sky light and present flag), `set_surface_albedo`, and post/compute `scene_albedo`
   (binding 12) with `albedo_at` and `AlbedoData`; the check takes it, but **the game doesn't draw the albedo target
   yet**. A pack without either key receives byte-identical WGSL and names it may already use (#21393).
+- 2026-12-14: API 0.2 (addition, experimental): `Frame` gets the player's state for screen effects (#21389):
+  `health`, `food`, `air`, `armor` (0..1, -1 in creative and spectator), `max_health` (-1 in creative and
+  spectator), `mood` (cave mood, 0..1), and the `u32` flags `is_hurt`, `is_burning`, `is_sneaking`,
+  `is_sprinting`, `is_swimming`, `is_gliding`, `is_spectator`, `is_invisible`, `is_riding`, `is_on_ground`,
+  `right_handed` and `first_person`. Only a pack whose files name one of them gets the group.
 - 2026-12-14: API 0.2 (addition, experimental): `frame.dynamic_lights` holds the 16 nearest light-giving items
   held or dropped and burning entities while Horizon's dynamic lights are on: xyz camera-relative position, w the
   light's level 1..15, nearest first. `frame.dynamic_light_count` is how many entries are set (0..16, and 0

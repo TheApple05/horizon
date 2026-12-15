@@ -750,6 +750,7 @@ impl Game<'_> {
                     b.yaw = yaw;
                     b.previous_yaw = yaw;
                     b.pitch = entity_nbt::rotation(&tag)[1];
+                    b.previous_pitch = b.pitch;
                     b.no_gravity = entity_nbt::flag(&tag, "NoGravity");
                     b.on_ground = entity_nbt::flag(&tag, "OnGround");
                     b.fire_ticks = crate::game::boats::saved_fire(&tag);
@@ -1010,6 +1011,9 @@ impl Game<'_> {
                             p.owner_uuid = fresh.owner_uuid;
                         }
                         p.needs_sync = true;
+                        // `Projectile.readAdditionalSaveData`'s `can_break`
+                        // (on the projectile itself, not the arrow state).
+                        p.can_break = fresh.can_break.clone();
                         if let (Some(a), Some(fa)) = (p.arrow.as_mut(), fresh.arrow.as_deref()) {
                             // `AbstractArrow.readAdditionalSaveData` (+ the
                             // spectral `Duration`): every saved arrow field.
@@ -1034,9 +1038,6 @@ impl Game<'_> {
                             a.fire_ticks = fa.fire_ticks;
                             a.fall_distance = fa.fall_distance;
                             a.has_been_shot = fa.has_been_shot;
-                            // `Projectile.readAdditionalSaveData`'s can_break
-                            // (the predicate lives on the projectile).
-                            p.can_break.clone_from(&fresh.can_break);
                         }
                     });
                 } else {
