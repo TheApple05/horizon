@@ -211,9 +211,7 @@ impl SamplerContext {
     /// sampler has not filled the column yet.
     pub fn cached_probe_column(&mut self, key: usize, build: impl FnOnce() -> Vec<f32>) -> &[f32] {
         let batch = self.probe_batch.as_mut().expect("probe column");
-        if !batch.values.contains_key(&key) {
-            batch.values.insert(key, build());
-        }
+        batch.values.entry(key).or_insert_with(build);
         &batch.values[&key]
     }
     /// Run `probe` with `column` as the active probe column, restoring the previous one
