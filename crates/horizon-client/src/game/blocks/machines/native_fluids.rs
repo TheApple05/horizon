@@ -1126,6 +1126,7 @@ mod tests {
                 table.inputs = vec![0, 1];
                 table.outputs = vec![0, 1];
                 table.faces = std::array::from_fn(|_| vec![1, 0]);
+                table.filters = vec![Vec::new(), vec!["minecraft:water".into()]];
                 game.world
                     .block_entities
                     .set_mod_fluids(FxHashMap::from_iter([(block.0, Arc::new(table))]));
@@ -1154,6 +1155,56 @@ mod tests {
                     1,
                 ));
                 assert_eq!(source.owner(), "the game");
+                // The bottom face exposes [1, 0]: the filtered tank comes first.
+                let bottom = BlockSide {
+                    level,
+                    pos: from,
+                    side: Some(Direction::Down),
+                };
+                let chocolate_fill = chocolate.to_stack(500);
+                assert_eq!(
+                    game.transaction(|game, tx| Ok::<_, ()>(game.fluid_tank_insert(
+                        bottom,
+                        0,
+                        chocolate_fill.clone(),
+                        tx
+                    ))),
+                    Ok(Some(chocolate_fill.clone()))
+                );
+                assert_eq!(
+                    game.tank_state(from, 2),
+                    Some(tanks(&[(None, 0), (None, 0)]))
+                );
+                assert_eq!(
+                    game.transaction(|game, tx| Ok::<_, ()>(game.fluid_tank_insert(
+                        bottom,
+                        0,
+                        water.to_stack(4500),
+                        tx
+                    ))),
+                    Ok(Some(water.to_stack(500)))
+                );
+                assert_eq!(
+                    game.tank_state(from, 2),
+                    Some(tanks(&[(None, 0), (Some("minecraft:water"), 4000)]))
+                );
+                assert_eq!(
+                    game.transaction(|game, tx| Ok::<_, ()>(game.fluid_tank_insert(
+                        bottom,
+                        1,
+                        chocolate_fill,
+                        tx
+                    ))),
+                    Ok(None)
+                );
+                assert_eq!(
+                    game.tank_state(from, 2),
+                    Some(tanks(&[
+                        (Some("fluid_filter_test:chocolate"), 500),
+                        (Some("minecraft:water"), 4000),
+                    ]))
+                );
+                game.set_tank_state(from, &tanks(&[(None, 0), (None, 0)]));
                 let empty = FluidResource::of(&FluidStack::new(
                     mod_api::__private::fluid_key("minecraft:empty").unwrap(),
                     1000,
