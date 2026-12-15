@@ -16,6 +16,7 @@ fn combat_decay_and_alert_pacing_count_wall_clock_not_server_ticks() {
     config.combat.setback = 2.0;
     config.combat.kick = 0.0;
     hub.set_anticheat(config);
+    hub.anticheat.as_mut().unwrap().test_now_ms = Some(0.0);
 
     let mut events = Vec::new();
     hub.flag(0, Check::Combat, 2.5, "test", &mut events);
@@ -28,6 +29,7 @@ fn combat_decay_and_alert_pacing_count_wall_clock_not_server_ticks() {
     // 50 ms each would make them a full second: the alert would repeat and the 2.5 level would
     // fall by 1.0 below the 2.0 setback.
     hub.ticks += 20;
+    hub.anticheat.as_mut().unwrap().test_now_ms = Some(200.0);
     events.clear();
     hub.flag(0, Check::Combat, 0.0, "test", &mut events);
     assert!(
@@ -35,9 +37,23 @@ fn combat_decay_and_alert_pacing_count_wall_clock_not_server_ticks() {
         "alerts are paced a second of the wall clock apart"
     );
 
+    hub.anticheat.as_mut().unwrap().test_now_ms = Some(400.0);
     hub.anticheat_swing(0);
     assert!(
         hub.anticheat_attack(0, 7, &mut events),
         "the level has barely decayed and still drops attacks at setback"
+    );
+
+    // Advance only the clock. A legal attack now falls below the setback threshold.
+    hub.anticheat.as_mut().unwrap().test_now_ms = Some(600.0);
+    hub.anticheat_swing(0);
+    assert!(!hub.anticheat_attack(0, 7, &mut events));
+    assert!(events.is_empty());
+
+    hub.anticheat.as_mut().unwrap().test_now_ms = Some(1_000.0);
+    hub.flag(0, Check::Combat, 0.0, "test", &mut events);
+    assert!(
+        !events.is_empty(),
+        "the one-second alert cooldown has elapsed"
     );
 }

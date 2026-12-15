@@ -46,6 +46,8 @@ pub struct Anticheat {
     /// however fast or slow server ticks run. Shared with resident regions' anticheats so a
     /// player keeps one clock when it moves between hubs.
     started: Instant,
+    #[cfg(test)]
+    pub(crate) test_now_ms: Option<f64>,
     /// The hub tick up to which the timer flags nothing: a server tick over [`STALL`] has just
     /// handed the client's ticks of the stall in a heap.
     stalled_until: u64,
@@ -75,6 +77,8 @@ impl Anticheat {
             lag_credits: Arc::default(),
             last_tick: None,
             started: Instant::now(),
+            #[cfg(test)]
+            test_now_ms: None,
             stalled_until: 0,
             tick_rate: 20.0,
         }
@@ -82,7 +86,11 @@ impl Anticheat {
 
     /// Milliseconds of the server's wall clock since this anticheat's origin: the time violation
     /// levels decay and alerts are paced on, independent of the server's tick rate.
-    pub(super) fn now_ms(&self) -> f64 {
+    pub(crate) fn now_ms(&self) -> f64 {
+        #[cfg(test)]
+        if let Some(now) = self.test_now_ms {
+            return now;
+        }
         self.started.elapsed().as_secs_f64() * 1000.0
     }
 
@@ -99,6 +107,8 @@ impl Anticheat {
             // Stall state is this hub's own ticking: a region's ticks are its own.
             last_tick: None,
             started: self.started,
+            #[cfg(test)]
+            test_now_ms: self.test_now_ms,
             stalled_until: 0,
             // One recorder per server, in the server hub's anticheat (main's AC-4): a region's
             // flags are not windowed, and its turns fall back to each guest's own record
