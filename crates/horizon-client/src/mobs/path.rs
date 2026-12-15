@@ -132,31 +132,9 @@ impl MobWorld<'_> {
     /// saturates: a finite coordinate at `i32::MIN` or `i32::MAX` is never
     /// refused, and never overflows a checked build either (arismoko/horizon#4443).
     ///
-    /// With no positional hooks and the vanilla `#minecraft:fire` tag the
-    /// answer is memoized on the world: it depends only on this block, the
-    /// one below, and the 24 neighbours `check_neighbours` scans, and
-    /// each actual write clears the cube around the changed block.
-    /// A hook or a custom fire tag keeps the direct computation, so mod
-    /// answers are asked exactly as before.
+    /// Keep raw lookups in vanilla order, including after silent writes
+    /// followed by eviction. Only the final neighbour scan is memoized.
     pub fn path_type_static(&self, x: i32, y: i32, z: i32) -> PathType {
-        if self.caches_walk_path_type(&FireTag::of(self.block_tags)) {
-            return self
-                .world
-                .cached_static_path_type(BlockPos::new(x, y, z), || {
-                    self.compute_static_path_type(x, y, z)
-                });
-        }
-        self.compute_static_path_type(x, y, z)
-    }
-    /// Whether the static walk type depends only on blocks (no positional
-    /// path-type hooks and the exact vanilla `#minecraft:fire` tag).
-    fn caches_walk_path_type(&self, fire_tag: &FireTag<'_>) -> bool {
-        matches!(fire_tag, FireTag::Vanilla)
-            && !self
-                .mob_hooks
-                .is_some_and(|hooks| hooks.positional_path_type_hooks())
-    }
-    fn compute_static_path_type(&self, x: i32, y: i32, z: i32) -> PathType {
         let t = self.path_type_from_state(x, y, z);
         if t == PathType::Open && y > self.world.bottom_y() {
             match self.path_type_from_state(x, y.saturating_sub(1), z) {
@@ -169,11 +147,24 @@ impl MobWorld<'_> {
                 PathType::PowderSnow => PathType::OnTopOfPowderSnow,
                 PathType::DamageCautious => PathType::DamageCautious,
                 PathType::Trapdoor => PathType::OnTopOfTrapdoor,
+                _ if self.caches_walk_path_type(&FireTag::of(self.block_tags)) => self
+                    .world
+                    .cached_static_path_type(BlockPos::new(x, y, z), || {
+                        self.check_neighbours(x, y, z, PathType::Walkable)
+                    }),
                 _ => self.check_neighbours(x, y, z, PathType::Walkable),
             }
         } else {
             t
         }
+    }
+    /// Whether the static walk type depends only on blocks (no positional
+    /// path-type hooks and the exact vanilla `#minecraft:fire` tag).
+    fn caches_walk_path_type(&self, fire_tag: &FireTag<'_>) -> bool {
+        matches!(fire_tag, FireTag::Vanilla)
+            && !self
+                .mob_hooks
+                .is_some_and(|hooks| hooks.positional_path_type_hooks())
     }
     /// WalkNodeEvaluator.checkNeighbourBlocks: the first neighbour that gives a node a type
     /// (`getAdjacentBlockPathType`) decides it. The neighbour step saturates, so a
@@ -871,17 +862,6 @@ impl<'a, 'w> Finder<'a, 'w> {
         distance > MAX_DISTANCE_TO_HOME_SQ && distance >= dist_sqr(self.mob.block_position())
     }
     pub fn walk_path_type(&self, x: i32, y: i32, z: i32) -> PathType {
-        if self.w.caches_walk_path_type(&self.fire_tag) {
-            return self
-                .w
-                .world
-                .cached_static_path_type(BlockPos::new(x, y, z), || {
-                    self.compute_walk_path_type(x, y, z)
-                });
-        }
-        self.compute_walk_path_type(x, y, z)
-    }
-    fn compute_walk_path_type(&self, x: i32, y: i32, z: i32) -> PathType {
         let t = self.type_from_state(x, y, z);
         if t == PathType::Open && y > self.w.world.bottom_y() {
             match self.type_from_state(x, y.saturating_sub(1), z) {
@@ -894,6 +874,12 @@ impl<'a, 'w> Finder<'a, 'w> {
                 PathType::PowderSnow => PathType::OnTopOfPowderSnow,
                 PathType::DamageCautious => PathType::DamageCautious,
                 PathType::Trapdoor => PathType::OnTopOfTrapdoor,
+                _ if self.w.caches_walk_path_type(&self.fire_tag) => self
+                    .w
+                    .world
+                    .cached_static_path_type(BlockPos::new(x, y, z), || {
+                        self.check_neighbours(x, y, z, PathType::Walkable)
+                    }),
                 _ => self.check_neighbours(x, y, z, PathType::Walkable),
             }
         } else {
