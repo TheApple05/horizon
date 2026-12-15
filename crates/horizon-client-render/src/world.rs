@@ -768,9 +768,9 @@ impl World {
         self.layout().max_y()
     }
     /// Writes the stored state at a resident position and nothing else: no remesh, relight,
-    /// block log, path or watched write, and no block entity change. A transaction's tentative
-    /// write, which `set` makes real at the root commit or which this takes back on an abort,
-    /// so nothing outside sees it. False outside the resident chunks or the world's height.
+    /// block log, path notification or watched write, and no block entity change. The composed
+    /// path cache follows the stored blocks through tentative writes and rollbacks. False
+    /// outside the resident chunks or the world's height.
     pub fn set_stored(&mut self, x: i32, y: i32, z: i32, state: BlockStateId) -> bool {
         let Some(previous) = self
             .chunks
@@ -782,6 +782,9 @@ impl World {
         else {
             return false;
         };
+        if previous != state.0 {
+            self.invalidate_static_path_types(horizon_core::position::BlockPos::new(x, y, z));
+        }
         // Players move against the stored blocks, so the anticheat's recorder hears it; the
         // commit's `set` then finds the state already there and adds nothing.
         if previous != state.0

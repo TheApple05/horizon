@@ -379,6 +379,10 @@ mod tests {
             world.cached_path_type(changed, || PathType::Blocked),
             PathType::Open
         );
+        assert!(world.set_stored(10, 65, 10, BlockStateId(0)));
+        assert_eq!(read(&world), PathType::Walkable);
+        assert!(world.set_stored(10, 65, 10, BlockStateId(1)));
+        assert_eq!(read(&world), PathType::Blocked);
     }
     /// A static walk type reads the block below and the 24 neighbours, so a
     /// block update clears the cached static types of the whole cube around
