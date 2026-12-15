@@ -53,7 +53,7 @@ pub(super) struct StructureState {
     pub(super) ring_seed: Option<i64>,
     /// The biome source is a `FixedBiomeSource` (a single-biome world, a superflat one).
     pub(super) fixed_biome: bool,
-    /// None when no exclusion rule refers to a concentric set.
+    /// Original full-table trigger distance if an exclusion targets rings.
     ring_zone_reach: Option<i32>,
     /// The biome registry by name, for a `structure_terrain` provider's terrain.
     biome_names: super::structure_terrain::BiomeNames,
@@ -109,24 +109,22 @@ impl RingWork {
         })
     }
 
-    /// A start only sees positions within the reach of its exclusions.
-    /// Each skipped search saves a 57 x 57 biome scan on normal terrain.
-    /// The full lookup can reuse the results, never the partial map.
+    /// Without ring exclusions, only this exact start chunk matters.
+    /// A later full lookup can reuse each result, never the partial map.
     fn nearby<'a>(
         &self,
         chunk: ChunkPos,
-        reach: i32,
         name: impl Fn(usize) -> String,
         preferred: impl Fn(usize) -> &'a BTreeSet<BiomeId>,
         biomes: &mut dyn FnMut(&[[i32; 3]]) -> Vec<BiomeId>,
     ) -> Rings {
         let mut rings = Rings::new();
         for (index, (set, search)) in self.searches.iter().enumerate() {
-            if !search.may_land_near(chunk.x, chunk.z, reach) {
+            if !search.may_land_near(chunk.x, chunk.z, 0) {
                 continue;
             }
             let pos = self.resolve(index, preferred(*set), biomes);
-            if (pos.x - chunk.x).abs() <= reach && (pos.z - chunk.z).abs() <= reach {
+            if pos == chunk {
                 rings.entry(name(*set)).or_default().push(pos);
             }
         }
@@ -496,18 +494,24 @@ impl StructureState {
         )
     }
 
+    /// A recursive exclusion can revisit a set beyond the sum of the
+    /// margins. Keep that sum as the original trigger, never as a cutoff
+    /// on the ordered list. Providers also depend on which chunk goes first.
+    fn full_ring_margin(&self) -> Option<i32> {
+        self.ring_zone_reach.or_else(|| {
+            super::structure_terrain::any_registered().then(|| self.registry.zone_reach())
+        })
+    }
+
     /// Use a completed table when one exists. Otherwise resolve only the
-    /// searches whose vanilla search squares overlap this chunk's reach.
+    /// searches whose vanilla search squares can reach the chunk, where safe.
     fn rings_for(&self, context: &mut impl StartContext, chunk: ChunkPos) -> Cow<'_, Rings> {
         if let Some(rings) = self.rings.get() {
             return Cow::Borrowed(rings);
         }
         let registry = &self.registry;
         let work = self.ring_work(context);
-        if super::structure_terrain::any_registered() {
-            // Keep the original trigger, including the full exclusion margin:
-            // changing which chunk triggers the search can change its terrain.
-            let reach = registry.zone_reach();
+        if let Some(reach) = self.full_ring_margin() {
             if work
                 .searches
                 .iter()
@@ -519,7 +523,6 @@ impl StructureState {
         }
         Cow::Owned(work.nearby(
             chunk,
-            self.ring_zone_reach.unwrap_or(0),
             |set| registry.sets[set].name.clone(),
             |set| registry.ring_biomes(set),
             &mut |quarts| context.noise_biomes(quarts),
@@ -969,11 +972,14 @@ impl StructureState {
         skip: &dyn Fn(&str, ChunkPos) -> bool,
     ) -> Option<(String, [i32; 3])> {
         let seed = context.seed();
-        // A locate used to fix the biome source before any candidate chunk
-        // asked a terrain provider, even when locating a random-spread set.
-        if super::structure_terrain::any_registered() {
-            self.rings(context, &|| true)?;
-        }
+        // Preserve lookup order for providers and give recursive exclusion
+        // checks every candidate. Other random-spread sets cannot read rings.
+        static NONE: Rings = Rings::new();
+        let spread_rings = if self.full_ring_margin().is_some() {
+            self.rings(context, &|| true)?
+        } else {
+            &NONE
+        };
         let wanted = |s: usize| names.iter().any(|n| *n == self.registry.structures[s].name);
         let dist = |p: [i32; 3]| {
             let (dx, dz) = (f64::from(p[0] - from[0]), f64::from(p[2] - from[2]));
@@ -1065,16 +1071,9 @@ impl StructureState {
                             else {
                                 continue;
                             };
-                            // A random-spread candidate can only consult a
-                            // ring through an exclusion, even at radius zero.
-                            let rings = if self.ring_zone_reach.is_some() {
-                                self.rings_for(context, c)
-                            } else {
-                                Cow::Owned(Rings::new())
-                            };
                             if !self
                                 .registry
-                                .is_structure_chunk(set, seed, c.x, c.z, &rings)
+                                .is_structure_chunk(set, seed, c.x, c.z, spread_rings)
                             {
                                 continue;
                             }
@@ -2380,21 +2379,17 @@ mod tests {
             samples.fetch_add(quarts.len(), Ordering::Relaxed);
             vec![BiomeId(0); quarts.len()]
         };
-        let near = |x, reach| {
-            work.nearby(ChunkPos::new(x, 739), reach, name, |_| &preferred, &mut {
-                sample
-            })
-        };
+        let near = |x| work.nearby(ChunkPos::new(x, 739), name, |_| &preferred, &mut { sample });
 
-        assert!(near(534, 0).is_empty());
+        assert!(near(534).is_empty());
         assert_eq!(samples.load(Ordering::Relaxed), 0);
         let position = ChunkPos::new(501, 739);
         std::thread::scope(|scope| {
             for _ in 0..4 {
                 scope.spawn(|| {
-                    assert_eq!(near(501, 0)["strongholds"], [position]);
-                    assert_eq!(near(511, 10)["strongholds"], [position]);
-                    assert!(near(511, 9).is_empty());
+                    assert_eq!(near(501)["strongholds"], [position]);
+                    assert!(near(509).is_empty());
+                    assert!(near(510).is_empty());
                 });
             }
         });
@@ -2403,7 +2398,7 @@ mod tests {
         std::thread::scope(|scope| {
             scope.spawn(|| work.help(|_| &preferred, &mut { sample }, &|| true));
             scope.spawn(|| work.help(|_| &preferred, &mut { sample }, &|| true));
-            scope.spawn(|| assert_eq!(near(501, 0)["strongholds"], [position]));
+            scope.spawn(|| assert_eq!(near(501)["strongholds"], [position]));
         });
         let all = work.rings(name);
         let serial = ring_positions(3996, 32, 3, 128, &preferred, &mut |qs| {

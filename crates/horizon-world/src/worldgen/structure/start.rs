@@ -638,9 +638,8 @@ impl StructureRegistry {
             })
             .collect()
     }
-    /// Bound how far another start can consult a ring through exclusion
-    /// zones. Vanilla's outpost-to-village rule cannot reach a stronghold.
-    /// If any rule targets a ring, keep the bound for the entire chain.
+    /// Keep the original full search trigger when a rule targets a ring.
+    /// Vanilla's outpost-to-village exclusion cannot reach a stronghold.
     pub(crate) fn ring_zone_reach(&self) -> Option<i32> {
         let is_ring = |name: &str| {
             self.sets.iter().any(|set| {
@@ -663,7 +662,7 @@ impl StructureRegistry {
 
     /// How far from a chunk, in chunks, deciding its starts can look at
     /// other sets' start chunks through exclusion zones: every set's zones
-    /// summed, a bound on any chain of them.
+    /// summed, a bound on chains that never revisit a set.
     pub fn zone_reach(&self) -> i32 {
         self.sets
             .iter()

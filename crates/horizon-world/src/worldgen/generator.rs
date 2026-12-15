@@ -4970,6 +4970,51 @@ mod tests {
         assert_eq!(column.iter().rposition(|&opaque| opaque), Some(330));
     }
 
+    /// A recursive exclusion can visit the same set more than once.
+    /// Its ordered scan needs the whole table, even for a single start.
+    #[test]
+    #[ignore = "daily"]
+    fn mutually_excluding_rings_keep_all_candidates() {
+        let mut data = prepared_data();
+        let raw = Arc::get_mut(&mut data)
+            .unwrap()
+            .structure_resources
+            .as_mut()
+            .unwrap();
+        let set = |distance: i32, other: &str| {
+            serde_json::json!({
+                "structures": [{"structure": "minecraft:stronghold", "weight": 1}],
+                "placement": {
+                    "type": "minecraft:concentric_rings", "distance": distance,
+                    "spread": 3, "count": 3, "salt": 0, "preferred_biomes": [],
+                    "exclusion_zone": {"other_set": other, "chunk_count": 2}
+                }
+            })
+            .to_string()
+        };
+        raw.sets = BTreeMap::from([
+            ("test:inner".into(), set(32, "test:outer")),
+            ("test:outer".into(), set(64, "test:inner")),
+        ]);
+        let generator = OverworldGenerator::new(data, 1234).expect("generator");
+        let mut worker = generator.worker();
+        // With no preferred biomes the positions stay at the ring centres.
+        let first = ChunkPos::new(-99, -131);
+        worker.structure_starts(first);
+        let inner = worker
+            .ring_positions_while("test:inner", &|| false)
+            .expect("all candidates available without another search");
+        assert_eq!(inner[0], first);
+        assert_eq!(inner[1], ChunkPos::new(124, -16));
+        assert_eq!(
+            worker
+                .ring_positions_while("test:outer", &|| false)
+                .unwrap()
+                .len(),
+            3
+        );
+    }
+
     /// Seed 1234's strongholds where vanilla 26.3 puts them
     /// (VanillaStructureStartOracle with HORIZON_RINGS). Each search sampled
     /// its quarts through fresh resolvers, which broke climate ties their own
