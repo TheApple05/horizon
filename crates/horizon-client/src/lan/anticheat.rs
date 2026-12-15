@@ -42,6 +42,10 @@ pub struct Anticheat {
     lag_credits: Arc<Mutex<HashMap<u128, (LagCredit, u64)>>>,
     /// When the previous server tick started, for the timer's balance.
     pub(super) last_tick: Option<Instant>,
+    /// Origin of the server's wall clock, which violation levels decay and alerts are paced on,
+    /// however fast or slow server ticks run. Shared with resident regions' anticheats so a
+    /// player keeps one clock when it moves between hubs.
+    started: Instant,
     /// The hub tick up to which the timer flags nothing: a server tick over [`STALL`] has just
     /// handed the client's ticks of the stall in a heap.
     stalled_until: u64,
@@ -70,9 +74,16 @@ impl Anticheat {
             kick_cooldowns: Arc::default(),
             lag_credits: Arc::default(),
             last_tick: None,
+            started: Instant::now(),
             stalled_until: 0,
             tick_rate: 20.0,
         }
+    }
+
+    /// Milliseconds of the server's wall clock since this anticheat's origin: the time violation
+    /// levels decay and alerts are paced on, independent of the server's tick rate.
+    fn now_ms(&self) -> f64 {
+        self.started.elapsed().as_secs_f64() * 1000.0
     }
 
     /// The anticheat of a resident region's hub (`game/runtime/regions.rs`), whose players' packets it
@@ -87,6 +98,7 @@ impl Anticheat {
             lag_credits: Arc::clone(&self.lag_credits),
             // Stall state is this hub's own ticking: a region's ticks are its own.
             last_tick: None,
+            started: self.started,
             stalled_until: 0,
             // One recorder per server, in the server hub's anticheat (main's AC-4): a region's
             // flags are not windowed, and its turns fall back to each guest's own record
@@ -482,10 +494,11 @@ impl Hub {
             return false;
         };
         let setback = ac.config.combat.setback;
+        let now = ac.now_ms();
         setback > 0.0
             && self
                 .guests
-                .update(i, |g| g.anticheat.vl(&ac.config, Check::Combat, self.ticks))
+                .update(i, |g| g.anticheat.vl_at(&ac.config, Check::Combat, now))
                 >= setback
     }
 
@@ -808,9 +821,10 @@ impl Hub {
         if !self.guests[i].left_reason.is_empty() {
             return true;
         }
+        let now = ac.now_ms();
         let (v, uuid, name) = self.guests.update(i, |g| {
             (
-                g.anticheat.flag(&ac.config, check, weight, ticks),
+                g.anticheat.flag_at(&ac.config, check, weight, now),
                 g.uuid,
                 g.name.clone(),
             )

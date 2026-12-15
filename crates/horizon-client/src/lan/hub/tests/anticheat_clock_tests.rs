@@ -1,0 +1,43 @@
+//! Violation-level decay and alert pacing in the hub count milliseconds of the server's wall
+//! clock, not server ticks assumed to be 50 ms each.
+use super::*;
+use horizon_anticheat::{Check, Config};
+
+#[test]
+fn combat_decay_and_alert_pacing_count_wall_clock_not_server_ticks() {
+    let (mut hub, _rx) = hub_with_a_guest();
+    let mut config = Config {
+        log: String::new(),
+        strikes: String::new(),
+        ..Config::default()
+    };
+    config.combat.decay = 1.0;
+    config.combat.alert = 1.0;
+    config.combat.setback = 2.0;
+    config.combat.kick = 0.0;
+    hub.set_anticheat(config);
+
+    let mut events = Vec::new();
+    hub.flag(0, Check::Combat, 2.5, "test", &mut events);
+    assert!(
+        !events.is_empty(),
+        "the first flag reaches the alert threshold"
+    );
+
+    // At 100 ticks a second, 20 server ticks are only 0.2 s of wall time. Counting ticks as
+    // 50 ms each would make them a full second: the alert would repeat and the 2.5 level would
+    // fall by 1.0 below the 2.0 setback.
+    hub.ticks += 20;
+    events.clear();
+    hub.flag(0, Check::Combat, 0.0, "test", &mut events);
+    assert!(
+        events.is_empty(),
+        "alerts are paced a second of the wall clock apart"
+    );
+
+    hub.anticheat_swing(0);
+    assert!(
+        hub.anticheat_attack(0, 7, &mut events),
+        "the level has barely decayed and still drops attacks at setback"
+    );
+}
