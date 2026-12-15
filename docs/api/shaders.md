@@ -95,6 +95,7 @@ file = "post/grade.wgsl"
 name = "Colour grade"      # optional: the GPU time overlay's label
 output = "bloom"           # optional, not on the last pass: writes this target, read by name in later passes
 scale = 0.5                # optional, with output: 1, 0.5 or 0.25 of the world's size
+when = "bloom_on"          # optional, not on the last pass: runs only while this option is not 0
 
 [[options]]                # 64 at most; `id` is the WGSL `override` it sets
 id = "saturation"
@@ -237,6 +238,12 @@ keeps drawing. What a pack works with:
   it in `frame.jitter` and `frame.previous_jitter`, for a temporal pass of the pack's own; Horizon adds no resolve,
   history or upscaling for it. Under a pack the renderer resolves it changes nothing
   ([reference](shaders-reference-0.2.md#frame-jitter)).
+- **`when = "<option>"`**: on `[[post]]`, `[[before_world]]` and `[[resource]]` entries, the entry runs only while
+  that option is not 0 (a bool on, a number other than 0). The option does not need a WGSL `override`, and the last
+  `[[post]]` entry cannot have one. A raster post pass left out is omitted from the chain and its `output` stays
+  zeroed; a compute or `[[before_world]]` pass left out skips its dispatch; a `[[resource]]` texture left out is
+  allocated as a 1×1 placeholder in its format, and `[material]`/`[entity]`/`[sky]` reads still bind it. Changing
+  the option rebuilds the pack.
 - **`[frame] fog`**: `"engine"` (the default) or `"pack"`, which fogs what its stages draw itself. Under `"pack"`
   Horizon skips its fog on what `material` and `entity` return, and every stage gets `vanilla_fog(position)`,
   vanilla's fog at a point, with the frame's two fog distances it reads (`fog_environment`, `fog_render`), so a pack
@@ -320,6 +327,11 @@ no shadow into a pack's shadow map yet, and the first-person hand has no stage.
 
 ## Changelog
 
+- 2026-12-14: API 0.2 (addition, experimental): `when = "<option>"` on `[[post]]`, `[[before_world]]` and `[[resource]]`
+  entries skips the entry at build time while the option is 0: a raster post pass is left out of the chain (its
+  `output` stays zeroed), a compute or before-world pass skips its dispatch, and a resource texture is a 1×1
+  placeholder; the kept store is recreated when the option changes. The option needs no `override`, and the last
+  `[[post]]` entry cannot be conditional (#21394).
 - 2026-12-12: API 0.2 (addition, experimental): `frame.lightning.xyz` is the nearest active lightning bolt's foot
   relative to the camera, in world axes. `frame.lightning.w` is 1 while a bolt is present. All components are
   zero when there are no bolts. Packs that name the field can use it to light surfaces facing the bolt.

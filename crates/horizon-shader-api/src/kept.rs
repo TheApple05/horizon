@@ -176,6 +176,9 @@ pub struct Resource {
     pub name: String,
     pub shape: Shape,
     pub keep: Keep,
+    /// 0.2: the option that must not be 0 for the resource to be allocated at its shape; while
+    /// it is 0 a texture is a 1├ù1 placeholder (`switched`).
+    pub when: Option<String>,
 }
 
 impl Resource {
@@ -245,6 +248,7 @@ pub(crate) struct RawResource {
     size: Option<[u32; 2]>,
     scale: Option<f32>,
     keep: String,
+    when: Option<String>,
 }
 
 fn keep(value: &str) -> Result<Keep, String> {
@@ -335,7 +339,21 @@ fn resource(
         name: r.name,
         shape,
         keep,
+        when: r.when,
     })
+}
+
+/// The shape `r` is allocated with while its `when` option is `on` (not 0): a texture whose
+/// option is off is a 1├ù1 placeholder of its format, so its bindings still fit and it takes
+/// almost no video memory; a buffer keeps its shape.
+pub fn switched(r: &Resource, on: bool) -> Shape {
+    match r.shape {
+        Shape::Fixed { format, .. } | Shape::Scaled { format, .. } if !on => Shape::Fixed {
+            format,
+            size: [1, 1],
+        },
+        shape => shape,
+    }
 }
 
 /// The invocations a compute entry of a valid shape runs, as whole workgroups (every invocation

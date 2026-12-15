@@ -8,8 +8,9 @@
 use horizon_shader_api::check::{CheckedStage, Report};
 use horizon_shader_api::kept::{self, Dispatch, Format, Keep, Kept, Shape};
 use horizon_shader_api::stages::{GROUP, KeptAccess, KeptBinding, kept_bindings};
-use horizon_shader_api::{Manifest, StageKind};
+use horizon_shader_api::{Manifest, Stage, StageKind};
 
+use super::super::native_pack::option_on;
 use super::{NativePost, Writes};
 
 /// One resource: a buffer, or a texture's two versions, which swap each frame.
@@ -27,6 +28,8 @@ pub(super) struct ComputePass {
     pipeline: wgpu::ComputePipeline,
     workgroup: [u32; 3],
     dispatch: Dispatch,
+    /// Whether its `when` option is on: off, its dispatch is skipped.
+    pub(super) on: bool,
     pub(super) scene: Option<naga::Module>,
 }
 
@@ -254,10 +257,12 @@ pub(super) fn chain_cancellable(
 ) -> Result<(Vec<CheckedStage>, Option<KeptStore>), super::super::native_pack::BuildError> {
     use super::super::native_pack::BuildError;
     use std::sync::atomic::Ordering;
+    let switched = with_switched(manifest, constants);
+    let manifest = &switched;
     let kept = &manifest.kept;
-    let computing = |s: &CheckedStage| s.kind != StageKind::Post;
     if kept.resources.is_empty() {
-        return Ok((stages.into_iter().filter(|s| !computing(s)).collect(), None));
+        let (ordinary, _) = split_stages(stages, manifest, constants);
+        return Ok((ordinary, None));
     }
     if cancel.load(Ordering::Relaxed) {
         return Err(BuildError::Cancelled);
@@ -265,11 +270,14 @@ pub(super) fn chain_cancellable(
     if let Some(why) = unmet(device, manifest, &stages, shared) {
         return Err(BuildError::Refused(why));
     }
-    let (computes, ordinary): (Vec<_>, Vec<_>) = stages.into_iter().partition(computing);
+    let (ordinary, computes) = split_stages(stages, manifest, constants);
     let mut store = KeptStore::declared(kept, [1, 1]);
     // The ordinary passes' layouts first, so a pass's index is its index in the chain.
     let (plain, compute): (Vec<_>, Vec<_>) = manifest.post.iter().partition(|p| !p.compute);
-    let plain = plain.into_iter().map(|p| (p, false));
+    let plain = plain
+        .into_iter()
+        .filter(|p| option_on(constants, p.when.as_ref()))
+        .map(|p| (p, false));
     let compute = compute.into_iter().map(|p| (p, false));
     let world = kept.before_world.iter().map(|p| (p, true));
     store.passes = (plain.chain(compute).chain(world))
@@ -311,8 +319,12 @@ pub(super) fn chain_cancellable(
         (computes.into_iter()).partition(|s| s.kind == StageKind::BeforeWorld);
     let mut at = 0;
     let post = (manifest.post.iter()).filter_map(|entry| {
-        at += usize::from(!entry.compute);
-        entry.compute.then_some((entry, Some(at)))
+        if entry.compute {
+            Some((entry, Some(at)))
+        } else {
+            at += usize::from(option_on(constants, entry.when.as_ref()));
+            None
+        }
     });
     let world = kept.before_world.iter().map(|entry| (entry, None));
     let (mut computes, mut worlds) = (computes.into_iter(), worlds.into_iter());
@@ -344,6 +356,7 @@ pub(super) fn chain_cancellable(
             pipeline,
             workgroup: entry.workgroup.unwrap_or([1, 1, 1]),
             dispatch: entry.dispatch.unwrap_or(Dispatch::Pixels),
+            on: option_on(constants, entry.when.as_ref()),
             scene: stage.scene,
         });
     }
@@ -425,6 +438,9 @@ fn record(
     size: [u32; 2],
     timing: Option<&mut crate::gfx::pack_timing::PassTiming>,
 ) {
+    if !p.on {
+        return;
+    }
     let cells = match p.dispatch {
         Dispatch::Cells(cells) => cells,
         Dispatch::Pixels => [size[0], size[1], 1],
@@ -440,16 +456,59 @@ fn record(
 }
 
 /// Where each ordinary `[[post]]` entry's `output` draws: one of the pack's `targets`
-/// (`Manifest::post_targets`), a kept texture, or nowhere of its own (the chain).
-pub(super) fn outputs(manifest: &Manifest, targets: &[(&str, f32)]) -> Vec<Option<Writes>> {
+/// (`Manifest::post_targets`), a kept texture, or nowhere of its own (the chain). Ordinary
+/// passes whose `when` option is off are left out, as their outputs stay zeroed.
+pub(super) fn outputs(
+    manifest: &Manifest,
+    targets: &[(&str, f32)],
+    constants: &[(String, f64)],
+) -> Vec<Option<Writes>> {
     let kept = |name| (manifest.kept.resources.iter()).position(|r| r.name == name);
-    (manifest.post.iter().filter(|p| !p.compute))
-        .map(|p| {
-            let name = p.output.as_deref()?;
-            let target = targets.iter().position(|t| t.0 == name).map(Writes::Target);
-            target.or_else(|| kept(name).map(Writes::Kept))
-        })
-        .collect()
+    (manifest
+        .post
+        .iter()
+        .filter(|p| !p.compute && option_on(constants, p.when.as_ref())))
+    .map(|p| {
+        let name = p.output.as_deref()?;
+        let target = targets.iter().position(|t| t.0 == name).map(Writes::Target);
+        target.or_else(|| kept(name).map(Writes::Kept))
+    })
+    .collect()
+}
+
+/// The stages split into the ordinary `[[post]]` passes whose `when` option is on and the rest
+/// (compute `[[post]]` and `[[before_world]]` entries, which skip their dispatch when off).
+fn split_stages(
+    stages: Vec<CheckedStage>,
+    manifest: &Manifest,
+    constants: &[(String, f64)],
+) -> (Vec<CheckedStage>, Vec<CheckedStage>) {
+    let plain: Vec<&Stage> = manifest.post.iter().filter(|p| !p.compute).collect();
+    let (mut ordinary, mut computes, mut at) = (Vec::new(), Vec::new(), 0);
+    for s in stages {
+        if s.kind == StageKind::Post {
+            let on = plain
+                .get(at)
+                .is_some_and(|p| option_on(constants, p.when.as_ref()));
+            at += 1;
+            if on {
+                ordinary.push(s);
+            }
+        } else {
+            computes.push(s);
+        }
+    }
+    (ordinary, computes)
+}
+
+/// `manifest` with each `[[resource]]` texture whose `when` option is 0 switched to its 1├ù1
+/// placeholder (`horizon_shader_api::kept::switched`).
+fn with_switched(manifest: &Manifest, constants: &[(String, f64)]) -> Manifest {
+    let mut out = manifest.clone();
+    for r in &mut out.kept.resources {
+        r.shape = kept::switched(r, option_on(constants, r.when.as_ref()));
+    }
+    out
 }
 
 /// The format a pass that `writes` off the screen draws in: a kept texture's own, else the
@@ -878,7 +937,34 @@ impl Signature {
             return None;
         }
         let mut hasher = std::hash::DefaultHasher::new();
-        format!("{kept:?}").hash(&mut hasher);
+        let mut declaration = report.manifest.kept.clone();
+        for r in &mut declaration.resources {
+            r.shape = horizon_shader_api::kept::switched(r, option_on(constants, r.when.as_ref()));
+        }
+        format!("{declaration:?}").hash(&mut hasher);
+        // Which conditional entries run is part of the declaration too: toggling a `when` option
+        // changes the chain and compute dispatches, so it must not carry the old passes over.
+        let whens = report
+            .manifest
+            .post
+            .iter()
+            .chain(&report.manifest.kept.before_world)
+            .filter_map(|s| s.when.as_deref())
+            .chain(
+                report
+                    .manifest
+                    .kept
+                    .resources
+                    .iter()
+                    .filter_map(|r| r.when.as_deref()),
+            );
+        for id in whens {
+            let value = constants
+                .iter()
+                .find(|(k, _)| k == id)
+                .map_or(1.0, |(_, v)| *v);
+            (id, value.to_bits()).hash(&mut hasher);
+        }
         for s in &report.stages {
             (format!("{:?}", s.kind), &s.file, &s.source, &s.scene_source).hash(&mut hasher);
         }

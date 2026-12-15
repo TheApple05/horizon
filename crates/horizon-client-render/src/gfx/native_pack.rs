@@ -127,7 +127,7 @@ impl Metadata {
 }
 
 /// Whether the option `id` (a bool, or a number above 0) is on, or there is none to ask.
-fn option_on(constants: &[(String, f64)], id: Option<&String>) -> bool {
+pub(super) fn option_on(constants: &[(String, f64)], id: Option<&String>) -> bool {
     id.is_none_or(|id| {
         constants
             .iter()

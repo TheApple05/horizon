@@ -345,7 +345,12 @@ fn kept() -> String {
          or `scale`, isn't the last entry and doesn't advance `previous`. An ordinary pass lists what it `reads`, and its\n  \
          `output` may name a kept texture, which it draws at that texture's size.\n\
          - An option's `resets = \"view\"` clears the view's kept resources when the player changes it, `\"world\"` all\n  \
-         of them.\n\n\
+         of them.\n\
+         - `when = \"<option>\"` on `[[post]]`, `[[before_world]]` and `[[resource]]`: the entry runs only while that\n  \
+         option is not 0. A raster `[[post]]` pass left out is omitted from the chain and its `output` stays zeroed; a\n  \
+         compute pass or `[[before_world]]` pass left out skips its dispatch; a `[[resource]]` texture left out is a\n  \
+         1x1 placeholder in its format (a buffer keeps its shape). The last `[[post]]` entry cannot have `when`, and the\n  \
+         option named by `when` needs no WGSL `override`.\n\n\
          A pass lists every resource it uses: in `reads` this frame's `x` or last frame's `x_previous`, in `writes` (a\n\
          compute pass's) `x`, once. An `output` is its pass's write. Its prelude declares only what it lists, so a name\n\
          it doesn't list is the file's own, and using such a resource is refused as unlisted. The check also refuses a\n\
@@ -734,8 +739,9 @@ pub fn markdown() -> String {
          A pack runs only after it passes `horizon_shader_api::check` (the game when it loads a pack, the launcher before it\n\
          installs one, the registry's CI): each stage is parsed and validated by naga, checked against its signature and\n\
          the rules above, and translated for Vulkan (SPIR-V), Metal and DirectX 12 (HLSL) with its options at their\n\
-         defaults, minimums and maximums. Every option must be an `override` of its type in some stage; an `override`\n\
-         that is no option needs a default.\n\n\
+         defaults, minimums and maximums. Every option must be an `override` of its type in some stage, unless a\n\
+         manifest key (such as `[shadow]`, `[sky]` or `when`) reads it; an `override` that is no option\n\
+         needs a default.\n\n\
          ## Tables and constants\n\n\
          On Vulkan, a read of a module-level `const` array with an index known only at run time first stores the whole array\n\
          to a temporary, again on each turn of a loop, which can cost milliseconds a frame. Declare such a table\n\

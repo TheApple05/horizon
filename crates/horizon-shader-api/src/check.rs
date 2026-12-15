@@ -490,7 +490,7 @@ fn decode_png_within(
 }
 
 /// Checks every stage of `pack`, and that each option is an `override` of
-/// its type in some stage, or one `[shadow]` sizes its map by. Returns every problem
+/// its type in some stage, or one `[shadow]`, `[sky]` or `when` reads. Returns every problem
 /// found, not just the first.
 pub fn check(pack: &Pack) -> Result<Report, Vec<Problem>> {
     let m = &pack.manifest;
@@ -532,6 +532,9 @@ pub fn check(pack: &Pack) -> Result<Report, Vec<Problem>> {
         .flat_map(|s| s.resolution_option.iter().chain(&s.distance_option))
         .chain(m.sky.iter().flat_map(|s| &s.moon_period_option))
         .chain(m.sky.iter().flat_map(|s| &s.sun_path_rotation_option))
+        .chain(m.post.iter().filter_map(|s| s.when.as_ref()))
+        .chain(m.kept.before_world.iter().filter_map(|s| s.when.as_ref()))
+        .chain(m.kept.resources.iter().filter_map(|r| r.when.as_ref()))
         .collect();
     if problems.is_empty() {
         for option in m.options.iter().filter(|o| !sizes.contains(&&o.id)) {
