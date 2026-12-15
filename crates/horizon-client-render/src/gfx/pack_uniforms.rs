@@ -2043,6 +2043,30 @@ pub(super) mod initial_history_tests {
         assert!((camera - previous - 0.25).abs() < 0.0005);
     }
 
+    #[test]
+    fn reverse_camera_crossing_preserves_history_at_a_far_negative_wrap() {
+        let hud = HudBatch::scratch([800, 450]);
+        let mut f = frame(&hud);
+        let mut u = FrameUniforms::default();
+
+        // Both world positions round to the same f32 at this distance.
+        f.camera.x = -3_073_535.9375;
+        u.update(&f, &PackInputs::default(), [800, 450]);
+        assert_eq!(float(&u, "cameraPosition")[0], -1535.9375);
+
+        f.camera.x = -3_073_536.0625;
+        u.update(&f, &PackInputs::default(), [800, 450]);
+        let camera = float(&u, "cameraPosition")[0];
+        let previous = float(&u, "previousCameraPosition")[0];
+        assert_eq!(camera, 1535.9375);
+        assert_eq!(previous, 1536.0625);
+        assert_eq!(camera - previous, -0.125);
+        assert_eq!(int3(&u, "cameraPositionInt")[0], -3_073_537);
+        assert_eq!(int3(&u, "previousCameraPositionInt")[0], -3_073_536);
+        assert_eq!(float(&u, "cameraPositionFract")[0], 0.9375);
+        assert_eq!(float(&u, "previousCameraPositionFract")[0], 0.0625);
+    }
+
     /// Iris 1.11.7 (probe pack, a world saved at game time 5073 and loaded about ten seconds
     /// before): `cloudTime` read 157.98, 160.56 and 163.11, four seconds apart. That is the
     /// clouds' drift at 0.03 blocks a tick, 5266 ticks in.
