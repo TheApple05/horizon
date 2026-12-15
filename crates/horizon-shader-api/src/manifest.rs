@@ -169,9 +169,9 @@ pub struct Manifest {
     /// the surface target packs smoothness, reflectance, porosity, emission, data and a 16-bit
     /// id into the same 128 bits (`docs/api/shaders-reference-0.2.md`).
     pub surface_material: bool,
-    /// 0.2, `[material] surface_albedo`: the material stage gets `set_surface_albedo`, post and
-    /// compute passes get `scene_albedo` and `albedo_at`, and the renderer allocates the
-    /// opt-in `Rg32Uint` albedo target.
+    /// 0.2, `[material] surface_albedo`: the material stage gets `set_surface_albedo`, and post
+    /// and compute passes get `scene_albedo` and `albedo_at` for the opt-in `Rg32Uint` albedo
+    /// target (the check takes it; the game doesn't draw the target yet).
     pub surface_albedo: bool,
     /// `[frame] fog`.
     pub fog: Fog,

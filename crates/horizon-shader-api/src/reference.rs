@@ -75,8 +75,8 @@ pub const PATH: &str = "docs/api/shaders-reference-0.2.md";
 /// The line's rules, after the introduction.
 const RULES: &str = "\
 **Preview** ([stability.md](stability.md)), final: `horizon-shader check` takes 0.2 packs, the registry lists them and
-the game draws them. The game alone refuses two keys for now, which a later Horizon draws: `[frame] primaries =
-\"bt2020\"` and `[motion]`. What this page says stays; a change that breaks a 0.2 pack only comes with a new line
+the game draws them. The game alone refuses three keys for now, which a later Horizon draws: `[frame] primaries =
+\"bt2020\"`, `[motion]` and `[material] surface_albedo`. What this page says stays; a change that breaks a 0.2 pack only comes with a new line
 (0.3), after a deprecation.
 The design: [hdr-linear-light.md](../design/hdr-linear-light.md).
 
@@ -461,19 +461,21 @@ keeps the previous layout: `set_surface_material` is not in its prelude and no W
 
 ## `[material] surface_albedo`
 
-`surface_albedo = true` (off by default) adds the opt-in 64-bit `Rg32Uint` albedo target (8 bytes a pixel), gives the
-material stage `set_surface_albedo(albedo: vec3<f32>, light: vec2<f32>, ao: f32)`, and gives post and compute passes
-`scene_albedo` (group 3, binding 12), `AlbedoData` and `albedo_at(texel: vec2<i32>) -> AlbedoData`. The target holds:
+`surface_albedo = true` (off by default) declares the opt-in 64-bit `Rg32Uint` albedo target (8 bytes a pixel), gives
+the material stage `set_surface_albedo(albedo: vec3<f32>, light: vec2<f32>, ao: f32)`, and gives post and compute
+passes `scene_albedo` (group 3, binding 12), `AlbedoData` and `albedo_at(texel: vec2<i32>) -> AlbedoData`. The target
+holds:
 
 - `x`: `albedo.r`, `albedo.g`, `albedo.b` and `ao` as four unorm8 (linear light for rgb, 0..1 for ao).
 - `y`: `light.x` (block light), `light.y` (sky light), `0`, and the present flag `255` as four unorm8 (0..1 for light).
 
 `albedo_at` returns `present` false and zero fields where nothing wrote the target (the sky, or a draw that stores no
 albedo). Under `[entity] surface = true`, entities also write their texture times tint albedo, their light and
-`ao = 1.0`. Because 4x MSAA on `Rg32Uint` is not guaranteed across devices, terrain draws single-sampled under
-`surface_albedo = true`. A pack without the key gets no `set_surface_albedo`, `albedo_at`, `AlbedoData` or
-`scene_albedo`, receives byte-identical WGSL, allocates no albedo target (binding 12 stays a 1x1 placeholder), and
-keeps MSAA support.
+`ao = 1.0`, and terrain draws single-sampled under `surface_albedo = true` because 4x MSAA on `Rg32Uint` is not
+guaranteed across devices. `horizon-shader check` takes the key, but **the game doesn't draw the albedo target yet**:
+the renderer still needs to allocate it, bind `scene_albedo`, write it from terrain and entities, and drop MSAA for it.
+A pack without the key gets no `set_surface_albedo`, `albedo_at`, `AlbedoData` or `scene_albedo`, and byte-identical
+WGSL.
 
 ## `[entity] surface`
 
