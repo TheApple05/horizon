@@ -1307,6 +1307,13 @@ fn pinned_file(
 /// Downloads one build the operation's list offers (or a snapshot named by its tag, signed for
 /// it by the current release keys), checks it and unpacks it; `progress` gets the fraction done.
 pub fn install(release: &Release, progress: impl Fn(f32)) -> Result<(), String> {
+    crate::launcher_log::info("Install: resolving the game build");
+    let result = install_release(release, progress);
+    crate::launcher_log::outcome("Install game build", result.is_ok());
+    result
+}
+
+fn install_release(release: &Release, progress: impl Fn(f32)) -> Result<(), String> {
     let tag = release.tag.as_str();
     let settings = Settings::load();
     let assets = game_assets_for(
@@ -3264,6 +3271,13 @@ fn tail_of(file: &Path, lines: usize) -> Result<String, String> {
     Ok(all[all.len().saturating_sub(lines)..].join("\n") + "\n")
 }
 
+/// `logs --launcher`: the local launcher log only, never included in a game bug report.
+pub fn read_launcher_log(lines: usize) -> Result<(PathBuf, String), String> {
+    let path = crate::launcher_log::path();
+    let text = tail_of(&path, lines.max(1))?;
+    Ok((path, text))
+}
+
 /// `logs`: the end of the game's latest.log, or with `crash` its newest crash report. The path
 /// read comes first.
 pub fn read_logs(lines: usize, crash: bool) -> Result<(PathBuf, String), String> {
@@ -4538,7 +4552,7 @@ fn replace_bundle(new: &Path, app: &Path) -> Result<(), String> {
 }
 
 /// Retired macOS launchers are removed only once their executable is no longer in use.
-/// Run for every entry point (GUI, CLI and MCP), before a command can return or exec.
+/// The GUI runs this on a worker after its first frame; CLI and MCP run it before their command.
 pub fn cleanup_launcher_updates() {
     #[cfg(target_os = "macos")]
     if let Some(app) = app_bundle(exe_path()) {

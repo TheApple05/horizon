@@ -365,6 +365,12 @@ impl Split<'_> {
         guest.game.set_screen(crate::game::Screen::Playing);
         settings.extras.agent_control &= guest.game.options.control.is_some();
         guest.game.settings = settings;
+        // The profile's own touch layout, not the `.joining` scratch one the
+        // guest started with. Not `touch_settings_path()`: it reads the
+        // `OPTIONS` thread-local, which is set only around `start_guest`.
+        guest.game.touch_settings = horizon_client_render::touch::Settings::load(
+            &guest.options.with_file_name("horizon-touch.json"),
+        );
         guest.game.options.player_name = Some(name.clone());
         guest.game.apply_settings();
         let joined = match via {
@@ -623,6 +629,8 @@ impl Split<'_> {
             self.turn(0);
         }
         let guest = self.guests.remove(k);
+        // Its seat's look goes back to vanilla's, so the next player on the seat starts clean.
+        horizon_hooks::look::engine::reset(guest.seat - 1);
         // Gone before it got into the world: a pad P1 gave up goes back to P1.
         if !guest.entered
             && let Some(id) = guest.pad

@@ -8,7 +8,7 @@ use std::{
     fs::{self, File, OpenOptions},
     io::{self, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU32, Ordering},
+    sync::atomic::{AtomicBool, AtomicU32, Ordering},
 };
 use {
     crate::compression::{Compression, invalid},
@@ -19,12 +19,27 @@ use {
 };
 
 const SECTOR: usize = 4096;
+/// Zero padding for a chunk's last sector: streamed from this instead of a resized Vec.
+const ZERO_PAD: [u8; SECTOR] = [0; SECTOR];
 const HEADER: usize = SECTOR * 2;
 const MAX_COMPRESSED: usize = 64 * 1024 * 1024;
 
 thread_local! {
     /// Decompression storage retained by each region-reading worker.
     static NBT_DECODE_BUFFER: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Whether `sync_data()` calls are skipped in `RegionFile::sync()`.
+/// Set once at server startup from `ServerProperties.sync_chunk_writes`.
+/// When false, `sync_data()` is skipped: writes occur in order but without
+/// durability guarantees (crash may lose recent chunks without header
+/// corruption). When true or unset, keep current two-sync behaviour.
+static SYNC_CHUNK_WRITES: AtomicBool = AtomicBool::new(true);
+
+/// Set the `sync_chunk_writes` value from server properties.
+/// Must be called once before any `RegionFile::sync()` calls.
+pub fn set_sync_chunk_writes(writes: bool) {
+    SYNC_CHUNK_WRITES.store(writes, Ordering::SeqCst);
 }
 
 /// The most decode buffer a region-reading worker retains between chunks: a
@@ -679,7 +694,6 @@ impl RegionFile {
         let directory = self.path.parent().unwrap_or(Path::new(".")).to_owned();
         let external_file = external_path(&directory, chunk);
         let temporary = directory.join(format!(".c.{}.{}.mcc.tmp", chunk.x, chunk.z));
-        let mut data = Vec::with_capacity(sectors * SECTOR);
         if external {
             // A link at the temporary's name is replaced, never written through; the rename
             // then replaces a link at the `.mcc`'s own name.
@@ -690,28 +704,34 @@ impl RegionFile {
                 self.free(start, sectors);
                 return Err(e);
             }
-            data.extend_from_slice(&1u32.to_be_bytes());
-            data.push(record.compression as u8 | 128);
-        } else {
-            data.extend_from_slice(&(record.compressed.len() as u32 + 1).to_be_bytes());
-            data.push(record.compression as u8);
-            data.extend_from_slice(&record.compressed);
         }
-        data.resize(sectors * SECTOR, 0);
         // The sectors first, then the `.mcc`: until the rename the chunk's
         // stub in memory still names the `.mcc` it had, so a step that fails
-        // leaves the two matched.
-        let written = self
-            .file
-            .seek(SeekFrom::Start((start * SECTOR) as u64))
-            .and_then(|_| self.file.write_all(&data))
-            .and_then(|_| {
-                if external {
-                    fs::rename(&temporary, &external_file)
-                } else {
-                    Ok(())
-                }
-            });
+        // leaves the two matched. Payload streams to the file in fixed pieces
+        // (length+codec head, the compressed bytes, zero pad under one sector)
+        // instead of one sectors-sized Vec copy.
+        let written = (|| {
+            self.file.seek(SeekFrom::Start((start * SECTOR) as u64))?;
+            let mut head = [0u8; 5];
+            if external {
+                head[..4].copy_from_slice(&1u32.to_be_bytes());
+                head[4] = record.compression as u8 | 128;
+                self.file.write_all(&head)?;
+                self.file.write_all(&ZERO_PAD[..SECTOR - 5])?;
+            } else {
+                head[..4].copy_from_slice(&(record.compressed.len() as u32 + 1).to_be_bytes());
+                head[4] = record.compression as u8;
+                self.file.write_all(&head)?;
+                self.file.write_all(&record.compressed)?;
+                let pad = sectors * SECTOR - (5 + record.compressed.len());
+                self.file.write_all(&ZERO_PAD[..pad])?;
+            }
+            if external {
+                fs::rename(&temporary, &external_file)
+            } else {
+                Ok(())
+            }
+        })();
         if let Err(e) = written {
             if external {
                 let _ = fs::remove_file(&temporary);
@@ -800,14 +820,21 @@ impl RegionFile {
     /// chunks. Sectors that could not be synced drop the batch
     /// ([`discard_staged`](Self::discard_staged)) rather than being synced
     /// again.
+    ///
+    /// When `sync_chunk_writes` is false, `sync_data()` calls are skipped
+    /// so writes go through the page cache: order is kept but a crash can
+    /// lose recent chunks without corrupting the header's view.
     pub fn sync(&mut self) -> io::Result<()> {
+        let writes = SYNC_CHUNK_WRITES.load(Ordering::SeqCst);
         if !self.header_staged {
-            self.file.sync_data()?;
+            if writes {
+                self.file.sync_data()?;
+            }
             self.sync_folder()?;
             return self.remove_unused_externals();
         }
         if self.sectors_written {
-            if let Err(e) = self.file.sync_data() {
+            if writes && let Err(e) = self.file.sync_data() {
                 // A retried sync could report written pages the kernel
                 // dropped after this failure as on the disk, and the header
                 // would then name sectors that are not there.
@@ -821,7 +848,9 @@ impl RegionFile {
         self.sync_folder()?;
         self.commit_unfinished = Some(Commit::Sync);
         self.write_header()?;
-        self.file.sync_data()?;
+        if writes {
+            self.file.sync_data()?;
+        }
         self.header_written();
         self.remove_unused_externals()
     }

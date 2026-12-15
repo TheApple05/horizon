@@ -722,6 +722,7 @@ impl Game<'_> {
             loaded.yaw = stand.yaw;
             loaded.previous_yaw = stand.previous_yaw;
             loaded.pitch = 0.0;
+            loaded.previous_pitch = 0.0;
             loaded.previous = loaded.position;
             stand = loaded;
         }
@@ -767,8 +768,8 @@ impl Game<'_> {
         let reach: f64 = self.entity_reach;
         let mut best: Option<(usize, f64, [f64; 3])> = None;
         for (i, a) in self.armor_stands.iter().enumerate() {
-            // Minecraft.pick never hits the camera entity it looks from.
-            if a.marker || self.remote_camera_id() == Some(a.id) {
+            // Minecraft.pick never hits the camera entity or its vehicle chain.
+            if a.marker || self.same_camera_vehicle_chain(a.id) {
                 continue;
             }
             let b = a.bounds();
@@ -1013,6 +1014,10 @@ impl Game<'_> {
         if !self.before_block(d) || self.mob_hit().is_some_and(|m| m.1 < d) {
             return false;
         }
+        self.strike_armor_stand(i)
+    }
+
+    pub(super) fn strike_armor_stand(&mut self, i: usize) -> bool {
         // Quarantine keeps a held stack on the stand, which a second punch would break.
         let mut worn = self.armor_stands[i].equipment.iter().flatten();
         if worn.any(|stack| self.quarantine_holds(stack)) {
@@ -1472,6 +1477,7 @@ impl Game<'_> {
                     let a = &mut self.armor_stands[i];
                     a.previous = a.position;
                     a.previous_yaw = a.yaw;
+                    a.previous_pitch = a.pitch;
                     a.speed_instance = true;
                 }
             }
@@ -1485,6 +1491,7 @@ impl Game<'_> {
         let a = &mut self.armor_stands[i];
         a.previous = a.position;
         a.previous_yaw = a.yaw;
+        a.previous_pitch = a.pitch;
         // aiStep's freezing step (removeFrost) makes the speed instance.
         a.speed_instance = true;
         // LivingEntity.aiStep -> EntityEquipment.tick, before movement.
