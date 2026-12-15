@@ -243,6 +243,25 @@ fn combine_sky_and_block(sky: &[u8], block: &[u8]) -> Box<[u8; 4096]> {
     out
 }
 
+/// The wire-biome to client-biome table a recording without kept registry data decodes with:
+/// the game's biomes in `RegistryDataLoader`'s network order (the resource file keys,
+/// `<path>.json` then namespace), mapped to their ids in the client's own table.
+pub(super) fn default_biome_map(biomes: &horizon_client::biome::Biomes) -> Vec<u16> {
+    let mut entries: Vec<(String, &str, u16)> = biomes
+        .list
+        .iter()
+        .map(|biome| {
+            let (ns, path) = biome
+                .name
+                .split_once(':')
+                .unwrap_or(("minecraft", biome.name.as_str()));
+            (format!("{path}.json"), ns, biomes.id(biome.name.as_str()))
+        })
+        .collect();
+    entries.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(b.1)));
+    entries.into_iter().map(|(_, _, id)| id).collect()
+}
+
 impl ChunkFormat {
     pub(super) fn new(dimension: &DimensionType, biome_map: Vec<u16>, biome_bits: u8) -> Self {
         Self {
@@ -1255,6 +1274,59 @@ mod tests {
             },
             light: none,
         }))
+    }
+
+    /// A recording without registry data still decodes its chunks' wire biome ids with the
+    /// game's network registry order, not with every id folded onto biome 0.
+    #[test]
+    fn a_replay_without_registry_data_maps_biomes_in_network_order() {
+        use horizon_client::biome::Biomes;
+        struct Scratch(std::path::PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let root =
+            std::env::temp_dir().join(format!("horizon-replay-biomes-{}", std::process::id()));
+        let _scratch = Scratch(root.clone());
+        let maps = root.join("assets/minecraft/textures/colormap");
+        let biome_dir = root.join("data/minecraft/worldgen/biome");
+        std::fs::create_dir_all(&maps).unwrap();
+        std::fs::create_dir_all(&biome_dir).unwrap();
+        std::fs::write(root.join("registries.json"), "{}").unwrap();
+        std::fs::write(root.join("items.json"), "{}").unwrap();
+        for name in ["grass", "foliage", "dry_foliage"] {
+            let mut bytes = Vec::new();
+            let mut encoder = png::Encoder::new(&mut bytes, 1, 1);
+            encoder.set_color(png::ColorType::Rgb);
+            encoder.set_depth(png::BitDepth::Eight);
+            encoder
+                .write_header()
+                .unwrap()
+                .write_image_data(&[1, 2, 3])
+                .unwrap();
+            std::fs::write(maps.join(format!("{name}.png")), bytes).unwrap();
+        }
+        std::fs::write(biome_dir.join("plains.json"), "{}").unwrap();
+        // A content mod's biome follows the built-ins in the client's own id order, while
+        // the network registry sorts every entry by identifier.
+        std::fs::write(root.join("worldgen/biomes.json"), r#"{"demo:aaa":"{}"}"#).unwrap();
+        let biomes = Biomes::load(&horizon_assets::resource_source::ResourceRoot::directory(
+            root,
+        ))
+        .unwrap();
+        assert_eq!(biomes.id("minecraft:plains"), 0);
+        assert_eq!(biomes.id("demo:aaa"), 1);
+        assert_eq!(
+            biomes.registry_order(),
+            vec!["demo:aaa", "minecraft:plains"]
+        );
+        let map = default_biome_map(&biomes);
+        assert_eq!(map, [1, 0]);
+        let format = ChunkFormat::new(&DimensionType::vanilla("minecraft:overworld"), map, 1);
+        assert_eq!(format.map_biome(0), 1, "wire 0 is demo:aaa, not biome 0");
+        assert_eq!(format.map_biome(1), 0);
     }
 
     /// `SimpleBitStorage` longs for one heightmap of the Overworld dimension (384 high,
