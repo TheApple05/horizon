@@ -301,6 +301,10 @@ impl BlockRegistry {
     pub fn default_state(&self, name: &str) -> Option<BlockStateId> {
         self.data.defaults.get(name).copied()
     }
+    /// Every registered block id (`minecraft:stone`, ...).
+    pub fn block_names(&self) -> impl Iterator<Item = &str> {
+        self.data.defaults.keys().map(String::as_str)
+    }
 
     /// Resolve `name` with a supplied property set the way vanilla 26.3's
     /// tolerant block-state readers do (`NbtUtils.readBlockState` and
@@ -408,21 +412,27 @@ impl BlockRegistry {
         let default = self
             .default_state(&descriptor.name)
             .ok_or_else(|| invalid("unknown block name"))?;
-        let default_state = self.state(default).unwrap();
-        let mut properties: Vec<(&str, &str)> = default_state
+        let default = self.state(default).unwrap();
+        for key in descriptor.properties.keys() {
+            if !default.properties.contains_key(key) {
+                return Err(invalid("unknown block property"));
+            }
+        }
+        // The default's pairs with the descriptor's supplied values borrowed in: no
+        // clone of the default state (name, map and per-property strings) per entry.
+        let properties: Vec<(&str, &str)> = default
             .properties
             .iter()
-            .map(|(key, value)| (key.as_str(), value.as_str()))
+            .map(|(key, value)| {
+                (
+                    key.as_str(),
+                    descriptor
+                        .properties
+                        .get(key)
+                        .map_or(value.as_str(), String::as_str),
+                )
+            })
             .collect();
-        for (key, value) in &descriptor.properties {
-            let Some(slot) = properties
-                .iter()
-                .position(|(known, _)| *known == key.as_str())
-            else {
-                return Err(invalid("unknown block property"));
-            };
-            properties[slot].1 = value.as_str();
-        }
         self.id_by_properties(&descriptor.name, &properties)
             .ok_or_else(|| invalid("invalid block property value"))
     }
