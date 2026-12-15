@@ -253,6 +253,7 @@ impl Game<'_> {
                 let was = m.fluids.in_water;
                 let first = m.first_tick;
                 m.fluids = fluids;
+                m.fluid_measure = None;
                 // Entity.doWaterSplashEffect on the client copy. Particles
                 // only: ClientLevel draws addParticle, and playSeededSound
                 // drops Entity.playSound (the server broadcasts that).
