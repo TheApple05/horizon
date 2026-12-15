@@ -196,13 +196,13 @@ pub struct BlockEntities {
     /// set), so the level's tick checks those alone instead of every sign.
     sign_editors: FxHashSet<Pos>,
     asleep: FxHashSet<Pos>,
-    /// A region's lent set records the slots it makes (true) and frees (false), for [`BlockEntities::take_back`].
-    journal: Option<Vec<(Pos, bool)>>,
+    /// A region's lent set records the net ticker slot changes per position for [`BlockEntities::take_back`].
+    journal: Option<TickerJournal>,
     /// The level's set: positions whose block entity a region holds (lent out). Its slots stay in the ticking
     /// list, and a sweep must not take them for slots of removed block entities.
     lent: FxHashSet<Pos>,
     /// A region's set: the positions lent to it, for [`BlockEntities::take_back`] to release.
-    borrowed: Vec<Pos>,
+    borrowed: FxHashSet<Pos>,
     /// Cached awake subset of `tickers` with monotonic order keys, invalidated on change.
     awake_tickers: Option<Arc<Vec<(Pos, u32, u64)>>>,
     /// Monotonic counter bumped whenever any sleeping entity wakes so active loops pick it up.
@@ -218,6 +218,65 @@ pub struct BlockEntities {
     client_snapshots: FxHashMap<Pos, ClientSnapshot>,
     /// Bumped whenever any [`BlockEntity::Sign`] in `map` may have changed.
     sign_revision: SignRevision,
+}
+
+/// Net ticker slot change for one position in a region's [`TickerJournal`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum JournalOp {
+    /// Ticker was added without a preceding cancel since lend.
+    Add,
+    /// Ticker was cancelled and not re-added.
+    Cancel,
+    /// Ticker was cancelled and then re-added (needs cancel before add on [`BlockEntities::take_back`]).
+    CancelThenAdd,
+}
+
+/// Deduplicated, deterministic per-position ticker journal for a lent region.
+#[derive(Default)]
+struct TickerJournal {
+    seq: u64,
+    ops: FxHashMap<Pos, (u64, JournalOp)>,
+}
+
+impl TickerJournal {
+    fn next_seq(&mut self) -> u64 {
+        let s = self.seq;
+        self.seq = self.seq.wrapping_add(1);
+        s
+    }
+
+    fn record_add(&mut self, pos: Pos) {
+        let seq = self.next_seq();
+        match self.ops.get_mut(&pos) {
+            Some((_, JournalOp::Add | JournalOp::CancelThenAdd)) => {}
+            Some((s, op @ JournalOp::Cancel)) => {
+                *s = seq;
+                *op = JournalOp::CancelThenAdd;
+            }
+            None => {
+                self.ops.insert(pos, (seq, JournalOp::Add));
+            }
+        }
+    }
+
+    fn record_cancel(&mut self, pos: Pos, borrowed: bool) {
+        if borrowed {
+            let seq = self.next_seq();
+            self.ops.insert(pos, (seq, JournalOp::Cancel));
+        } else {
+            self.ops.remove(&pos);
+        }
+    }
+
+    fn into_ordered(self) -> Vec<(Pos, JournalOp)> {
+        let mut entries: Vec<(u64, Pos, JournalOp)> = self
+            .ops
+            .into_iter()
+            .map(|(pos, (seq, op))| (seq, pos, op))
+            .collect();
+        entries.sort_unstable_by_key(|&(seq, _, _)| seq);
+        entries.into_iter().map(|(_, pos, op)| (pos, op)).collect()
+    }
 }
 
 /// A removed block entity held for the `block_drops` event of its break: its position, the
@@ -294,9 +353,11 @@ pub enum Listed {
     Spawner,
     TrialSpawner,
     PotentSulfur,
+    /// End gateways: the server's per-tick entity sweep looks for one of these blocks.
+    EndGateway,
 }
 
-const LISTED_KINDS: usize = 8;
+const LISTED_KINDS: usize = 9;
 
 fn listed_kind(entity: &BlockEntity) -> Option<Listed> {
     match entity {
@@ -308,6 +369,7 @@ fn listed_kind(entity: &BlockEntity) -> Option<Listed> {
         BlockEntity::Spawner(_) => Some(Listed::Spawner),
         BlockEntity::TrialSpawner(_) => Some(Listed::TrialSpawner),
         BlockEntity::PotentSulfur(_) => Some(Listed::PotentSulfur),
+        BlockEntity::EndGateway(_) => Some(Listed::EndGateway),
         _ => None,
     }
 }
@@ -591,7 +653,7 @@ impl BlockEntities {
     /// at the next promotion.
     fn add(&mut self, pos: Pos) {
         if let Some(journal) = self.journal.as_mut() {
-            journal.push((pos, true));
+            journal.record_add(pos);
         }
         let token = self.next();
         let joined = horizon_core::ticker_seq::next();
@@ -614,7 +676,7 @@ impl BlockEntities {
     /// `removeBlockEntityTicker`: no slot, made or pending.
     fn cancel(&mut self, pos: &Pos) {
         if let Some(journal) = self.journal.as_mut() {
-            journal.push((*pos, false));
+            journal.record_cancel(*pos, self.borrowed.contains(pos));
         }
         self.wake(pos);
         if let Some(slot) = self.live.remove(pos) {
@@ -649,7 +711,7 @@ impl BlockEntities {
                 part.on_load_enabled = self.on_load_enabled;
                 part.alias = self.alias.clone();
                 part.next_slot = self.next_slot;
-                part.journal = Some(Vec::new());
+                part.journal = Some(TickerJournal::default());
                 part
             })
             .collect();
@@ -710,7 +772,7 @@ impl BlockEntities {
                 continue;
             };
             let r = region_of(pos).expect("extracted for its region");
-            out[r].borrowed.push(pos);
+            out[r].borrowed.insert(pos);
             self.lent.insert(pos);
             if let Some(&slot) = self.live.get(&pos) {
                 out[r].live.insert(pos, slot);
@@ -805,9 +867,9 @@ impl BlockEntities {
     /// none here: a region's slots from its own lend are in no journal.
     pub fn take_back(&mut self, mut region: BlockEntities) {
         let taker_is_region = self.journal.is_some();
-        for pos in region.borrowed.drain(..) {
+        for pos in region.borrowed.drain() {
             if !self.lent.remove(&pos) && taker_is_region {
-                self.borrowed.push(pos);
+                self.borrowed.insert(pos);
             }
         }
         let ticking: Vec<Pos> = region.live.keys().copied().collect();
@@ -833,12 +895,16 @@ impl BlockEntities {
         for (chunk, set) in region.mods.drain() {
             self.mods.entry(chunk).or_default().extend(set);
         }
-        let journal = region.journal.take();
-        for (pos, made) in journal.unwrap_or_default() {
-            if made {
-                self.add(pos);
-            } else {
-                self.cancel(&pos);
+        if let Some(journal) = region.journal.take() {
+            for (pos, op) in journal.into_ordered() {
+                match op {
+                    JournalOp::Add => self.add(pos),
+                    JournalOp::Cancel => self.cancel(&pos),
+                    JournalOp::CancelThenAdd => {
+                        self.cancel(&pos);
+                        self.add(pos);
+                    }
+                }
             }
         }
         // What ticked there and has no slot or pending one here (a part lent by another region, then absorbed, or
@@ -1715,7 +1781,7 @@ impl BlockEntities {
             tickers_changed = true;
             // A region's slot made here is made in the level's set too when the region goes home.
             if let Some(journal) = self.journal.as_mut() {
-                journal.push((pos, true));
+                journal.record_add(pos);
             }
         }
         for pos in std::mem::take(&mut self.replaced) {
@@ -2074,6 +2140,72 @@ mod tests {
                 .iter()
                 .all(|t| level.is_live(*t))
         );
+    }
+
+    /// Repeated chunk churn and region merges keep the per-region ticker journal bounded to active/borrowed
+    /// positions while preserving every live block entity accurately on landing.
+    #[test]
+    fn repeated_merges_and_churn_keep_block_entity_journal_bounded() {
+        let (borrowed_a, borrowed_b) = ((1, 64, 1), (17, 64, 1));
+        let mut states: HashMap<Pos, u32> =
+            [(borrowed_a, 1), (borrowed_b, 1)].into_iter().collect();
+        let mut level = level();
+        level.insert(borrowed_a, hopper());
+        level.insert(borrowed_b, hopper());
+        assert_eq!(order(&mut level, &states).len(), 2);
+
+        let mut parts = level.lend(2, |p| Some((p.0 >> 4) as usize), None);
+        let mut absorber = parts.remove(0);
+        let mut absorbed = parts.remove(0);
+
+        // Churn 50 non-borrowed block entities in each region (simulating chunks streaming in and out).
+        for i in 0..50 {
+            let p0 = (32 + i, 64, 0);
+            states.insert(p0, 1);
+            absorber.insert(p0, hopper());
+            let _ = absorber.tickers(|p| states.get(&p).copied().unwrap_or(0));
+            absorber.remove(&p0);
+
+            let p1 = (128 + i, 64, 0);
+            states.insert(p1, 1);
+            absorbed.insert(p1, hopper());
+            let _ = absorbed.tickers(|p| states.get(&p).copied().unwrap_or(0));
+            absorbed.remove(&p1);
+        }
+
+        // Keep one new live block entity in `absorbed` and replace `borrowed_a` in `absorber`.
+        let kept_new = (200, 64, 0);
+        states.insert(kept_new, 1);
+        absorbed.insert(kept_new, hopper());
+        let _ = absorbed.tickers(|p| states.get(&p).copied().unwrap_or(0));
+
+        absorber.remove(&borrowed_a);
+        absorber.insert(borrowed_a, hopper());
+
+        // Merge `absorbed` into `absorber`, then split and re-merge repeatedly.
+        absorber.take_back(absorbed);
+        for _ in 0..10 {
+            let mut split = absorber.lend(1, |p| (p.0 >= 16).then_some(0), None);
+            let mut sub = split.remove(0);
+            let transient = (300, 64, 0);
+            states.insert(transient, 1);
+            sub.insert(transient, hopper());
+            sub.remove(&transient);
+            absorber.take_back(sub);
+        }
+
+        let journal_len = absorber.journal.as_ref().map_or(0, |j| j.ops.len());
+        assert!(
+            journal_len <= 3,
+            "expected bounded journal (<= 3 active/borrowed entries), got {journal_len}"
+        );
+
+        // Landing back on the level preserves all three active block entities with live slots.
+        level.take_back(absorber);
+        assert!(level.lent.is_empty(), "no position stays lent");
+        let mut got = order(&mut level, &states);
+        got.sort();
+        assert_eq!(got, vec![borrowed_a, borrowed_b, kept_new]);
     }
 
     /// A lend scoped to some chunks finds their block entities by chunk and lends what the whole walk would.
@@ -2730,6 +2862,34 @@ mod tests {
         assert_eq!(both, scanned(&b));
         b.clear();
         assert!(b.listed.iter().all(FxHashSet::is_empty));
+    }
+
+    #[test]
+    fn an_end_gateway_is_listed_exactly_while_its_block_entity_is_stored() {
+        let listed = |b: &BlockEntities| {
+            let mut v: Vec<Pos> = b.listed(Listed::EndGateway).map(|(p, _)| *p).collect();
+            v.sort();
+            v
+        };
+        let mut b = level();
+        let p = (4, 64, -9);
+        let gateway = || BlockEntity::for_block("minecraft:end_gateway").expect("a gateway");
+        b.insert(p, gateway());
+        assert_eq!(listed(&b), [p]);
+        let (lease, taken) = b.take(&p).unwrap();
+        assert_eq!(listed(&b), []);
+        b.put(lease, taken);
+        assert_eq!(listed(&b), [p]);
+        b.insert(p, hopper());
+        assert_eq!(listed(&b), []);
+        b.remove(&p);
+        assert_eq!(listed(&b), []);
+        b.load_chunk(vec![(p, gateway())]);
+        assert_eq!(listed(&b), [p]);
+        b.replace(p, BlockEntity::for_block("minecraft:end_gateway").unwrap());
+        assert_eq!(listed(&b), [p]);
+        b.retain(|pos, _| *pos != p);
+        assert_eq!(listed(&b), []);
     }
 
     const HOPPERS: i32 = 8000;
