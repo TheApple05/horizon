@@ -665,7 +665,9 @@ impl NativePack {
         let lights = frame.ray_lights.as_ref().map(|l| l.buffer.clone());
         let scenes: Vec<(String, naga::Module)> = (post.iter_mut())
             .filter(|s| s.kind == StageKind::Post)
-            .filter_map(|s| Some((s.label.clone(), s.scene.take()?)))
+            .zip(report.manifest.post.iter().filter(|p| !p.compute))
+            .filter(|(_, p)| option_on(constants, p.option.as_ref()))
+            .filter_map(|(s, _)| Some((s.label.clone(), s.scene.take()?)))
             .collect();
         let manifest = &report.manifest;
         let mut post = NativePost::new_cancellable(

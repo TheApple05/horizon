@@ -178,7 +178,7 @@ pub struct Resource {
     pub keep: Keep,
     /// 0.2: the option that must not be 0 for the resource to be allocated at its shape; while
     /// it is 0 a texture is a 1├ù1 placeholder (`switched`).
-    pub when: Option<String>,
+    pub option: Option<String>,
 }
 
 impl Resource {
@@ -248,7 +248,7 @@ pub(crate) struct RawResource {
     size: Option<[u32; 2]>,
     scale: Option<f32>,
     keep: String,
-    when: Option<String>,
+    option: Option<String>,
 }
 
 fn keep(value: &str) -> Result<Keep, String> {
@@ -339,20 +339,20 @@ fn resource(
         name: r.name,
         shape,
         keep,
-        when: r.when,
+        option: r.option,
     })
 }
 
-/// The shape `r` is allocated with while its `when` option is `on` (not 0): a texture whose
-/// option is off is a 1├ù1 placeholder of its format, so its bindings still fit and it takes
-/// almost no video memory; a buffer keeps its shape.
+/// Inactive resources keep their binding slot, but have no backing allocation.
+/// A zero-byte buffer is reserved for this runtime state.
 pub fn switched(r: &Resource, on: bool) -> Shape {
-    match r.shape {
-        Shape::Fixed { format, .. } | Shape::Scaled { format, .. } if !on => Shape::Fixed {
-            format,
-            size: [1, 1],
-        },
-        shape => shape,
+    if on {
+        r.shape
+    } else {
+        Shape::Buffer {
+            element: Element::U32,
+            bytes: 0,
+        }
     }
 }
 
@@ -467,6 +467,20 @@ fn access(s: &Stage, resources: &[Resource]) -> Result<(), String> {
              the output is its write",
             s.file
         ));
+    }
+    for r in resources {
+        if let Some(option) = &r.option
+            && s.option.as_ref() != Some(option)
+            && (s.reads.contains(&r.name)
+                || r.is_texture() && s.reads.contains(&format!("{}_previous", r.name))
+                || s.writes.contains(&r.name)
+                || s.output.as_ref() == Some(&r.name))
+        {
+            return Err(format!(
+                "{}: resource {:?} requires the pass to use option {option:?}",
+                s.file, r.name
+            ));
+        }
     }
     Ok(())
 }

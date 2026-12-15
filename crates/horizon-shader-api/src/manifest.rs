@@ -592,7 +592,7 @@ pub struct Stage {
     /// 0.2, a `[[post]]` or `[[before_world]]` entry only: the option that must not be 0 for the
     /// pass to run.
     #[serde(default)]
-    pub when: Option<String>,
+    pub option: Option<String>,
 }
 
 /// The scales a post pass may draw at.
@@ -1056,10 +1056,10 @@ impl Manifest {
             .chain(&raw.weather)
             .chain(&raw.tonemap)
             .chain(&raw.entity)
-            .any(|s| s.when.is_some())
+            .any(|s| s.option.is_some())
         {
             return Err(err(
-                "`when` is a key of [[post]], [[before_world]] and [[resource]] only".into(),
+                "`option` is a key of [[post]], [[before_world]] and [[resource]] only".into(),
             ));
         }
         // `[sky] scale`: the sky is drawn at that share of the world's size and stretched over it.
@@ -1210,33 +1210,33 @@ impl Manifest {
             }
             options.push(option);
         }
-        // `when` names a declared option; the last `[[post]]` entry always draws the picture.
+        // `option` names a declared option; the last `[[post]]` entry always draws the picture.
         let declared = |id: &str| options.iter().any(|o| o.id == id);
         for (i, p) in raw.post.iter().enumerate() {
-            let Some(id) = &p.when else { continue };
+            let Some(id) = &p.option else { continue };
             if !declared(id) {
-                return Err(err(format!("{}: when: `{id}` is no option", p.file)));
+                return Err(err(format!("{}: option: `{id}` is no option", p.file)));
             }
             if i + 1 == raw.post.len() {
                 return Err(err(format!(
-                    "{}: the last [[post]] pass draws the picture: no `when`",
+                    "{}: the last [[post]] pass draws the picture: no `option`",
                     p.file
                 )));
             }
         }
         for p in &kept.before_world {
-            if let Some(id) = &p.when
+            if let Some(id) = &p.option
                 && !declared(id)
             {
-                return Err(err(format!("{}: when: `{id}` is no option", p.file)));
+                return Err(err(format!("{}: option: `{id}` is no option", p.file)));
             }
         }
         for r in &kept.resources {
-            if let Some(id) = &r.when
+            if let Some(id) = &r.option
                 && !declared(id)
             {
                 return Err(err(format!(
-                    "resource {:?}: when: `{id}` is no option",
+                    "resource {:?}: option: `{id}` is no option",
                     r.name
                 )));
             }
