@@ -135,7 +135,7 @@ impl MobWorld<'_> {
     /// With no positional hooks and the vanilla `#minecraft:fire` tag the
     /// answer is memoized on the world: it depends only on this block, the
     /// one below, and the 24 neighbours `check_neighbours` scans, and
-    /// `path_type_block_updated` clears the cube around a changed block.
+    /// each actual write clears the cube around the changed block.
     /// A hook or a custom fire tag keeps the direct computation, so mod
     /// answers are asked exactly as before.
     pub fn path_type_static(&self, x: i32, y: i32, z: i32) -> PathType {

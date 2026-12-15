@@ -193,7 +193,7 @@ impl World {
     /// an open block the type below it and the neighbour scan, all of which a
     /// hit skips. Callers gate this to the vanilla fire tag with no positional
     /// hooks, whose answers the raw cache above already memoizes the same way;
-    /// `path_type_block_updated` clears every position this can depend on.
+    /// actual writes and block notifications both clear the affected cube.
     ///
     /// The cache is bypassed (neither read nor written) when `pos` is outside
     /// `BlockPos::pack`'s signed 26/12/26-bit domain, where the packed key
@@ -242,6 +242,9 @@ impl World {
         if let Some(cache) = self.path_type_cache.get() {
             cache.invalidate(pos);
         }
+        self.invalidate_static_path_types(pos);
+    }
+    pub(super) fn invalidate_static_path_types(&self, pos: BlockPos) {
         if let Some(cache) = self.static_path_type_cache.get() {
             // A static type reads its own block, the block below, and the 24
             // neighbours around it, so the changed block can be part of any
@@ -345,6 +348,36 @@ mod tests {
         assert_eq!(
             world.cached_path_type(pos, || PathType::Blocked),
             PathType::Blocked
+        );
+    }
+    #[test]
+    fn a_silent_write_invalidates_composed_types_but_keeps_the_raw_entry() {
+        let mut world = World::new(BlockStateId(0), 0);
+        world.chunks.insert(
+            (0, 0),
+            std::sync::Arc::new(crate::chunk::Chunk::empty(0, 0)),
+        );
+        world.enable_path_type_cache();
+        let changed = BlockPos::new(10, 65, 10);
+        let beside = BlockPos::new(9, 65, 10);
+        let read = |w: &World| {
+            w.cached_static_path_type(beside, || {
+                if w.block(10, 65, 10) == BlockStateId(0) {
+                    PathType::Walkable
+                } else {
+                    PathType::Blocked
+                }
+            })
+        };
+        assert_eq!(read(&world), PathType::Walkable);
+        world.cached_path_type(changed, || PathType::Open);
+        world
+            .set_with_notification(10, 65, 10, BlockStateId(1), false)
+            .unwrap();
+        assert_eq!(read(&world), PathType::Blocked);
+        assert_eq!(
+            world.cached_path_type(changed, || PathType::Blocked),
+            PathType::Open
         );
     }
     /// A static walk type reads the block below and the 24 neighbours, so a
