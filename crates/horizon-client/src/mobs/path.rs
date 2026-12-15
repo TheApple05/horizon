@@ -139,7 +139,7 @@ impl MobWorld<'_> {
     /// A hook or a custom fire tag keeps the direct computation, so mod
     /// answers are asked exactly as before.
     pub fn path_type_static(&self, x: i32, y: i32, z: i32) -> PathType {
-        if self.caches_walk_path_type(FireTag::of(self.block_tags)) {
+        if self.caches_walk_path_type(&FireTag::of(self.block_tags)) {
             return self
                 .world
                 .cached_static_path_type(BlockPos::new(x, y, z), || {
@@ -150,7 +150,7 @@ impl MobWorld<'_> {
     }
     /// Whether the static walk type depends only on blocks (no positional
     /// path-type hooks and the exact vanilla `#minecraft:fire` tag).
-    fn caches_walk_path_type(&self, fire_tag: FireTag<'_>) -> bool {
+    fn caches_walk_path_type(&self, fire_tag: &FireTag<'_>) -> bool {
         matches!(fire_tag, FireTag::Vanilla)
             && !self
                 .mob_hooks
@@ -871,7 +871,7 @@ impl<'a, 'w> Finder<'a, 'w> {
         distance > MAX_DISTANCE_TO_HOME_SQ && distance >= dist_sqr(self.mob.block_position())
     }
     pub fn walk_path_type(&self, x: i32, y: i32, z: i32) -> PathType {
-        if self.w.caches_walk_path_type(self.fire_tag) {
+        if self.w.caches_walk_path_type(&self.fire_tag) {
             return self
                 .w
                 .world
