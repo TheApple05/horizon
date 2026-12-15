@@ -399,9 +399,11 @@ impl Game<'_> {
             level.dimension() == Dim::End.key(),
         ))
     }
-    /// Whether it rains (`Level.isRaining`: a rain level above 0.2).
+    /// Whether it rains (`Level.isRaining`: a rain level above 0.2). Reads any open
+    /// server level or the client's current synchronized level; None for a stale
+    /// handle, an unavailable level or a client not logged in.
     pub(super) fn level_is_raining(&self, level: LevelRef) -> Option<bool> {
-        let world = self.native_level_world(level)?;
+        let world = self.native_level_read_world(level)?;
         Some(
             weather_flags(weather_for_world(
                 world,
@@ -439,9 +441,11 @@ impl Game<'_> {
         self.native_level_world(level)?;
         Some(FeatureFlags::new(self.enabled_feature_ids().clone()))
     }
-    /// Whether it thunders (`Level.isThundering`: a thunder level above 0.9).
+    /// Whether it thunders (`Level.isThundering`: a thunder level above 0.9). Reads any open
+    /// server level or the client's current synchronized level; None for a stale
+    /// handle, an unavailable level or a client not logged in.
     pub(super) fn level_is_thundering(&self, level: LevelRef) -> Option<bool> {
-        let world = self.native_level_world(level)?;
+        let world = self.native_level_read_world(level)?;
         Some(
             weather_flags(weather_for_world(
                 world,
@@ -975,35 +979,58 @@ mod tests {
             game.world.weather.rain_level = (0.0, 0.5);
             game.world.weather.thunder_level = (0.0, 0.75);
             assert_eq!(level.weather(game), Some((0.5, 0.375)));
+            assert_eq!(level.is_raining(game), Some(true));
+            assert_eq!(level.is_thundering(game), Some(false));
             let stale = LevelRef::new(WorldEpoch::new(level.epoch().get() + 1), level.dimension());
             assert_eq!(stale.weather(game), None);
+            assert_eq!(stale.is_raining(game), None);
+            assert_eq!(stale.is_thundering(game), None);
             let absent = LevelRef::new(
                 level.epoch(),
                 mod_api::__private::dimension_key("missing:level"),
             );
             assert_eq!(absent.weather(game), None);
+            assert_eq!(absent.is_raining(game), None);
+            assert_eq!(absent.is_thundering(game), None);
             // The current world's dimension type, not its id alone, gates weather.
             game.world.shape.has_ceiling = true;
             assert_eq!(level.weather(game), Some((0.0, 0.0)));
+            assert_eq!(level.is_raining(game), Some(false));
+            assert_eq!(level.is_thundering(game), Some(false));
             game.options.execution_role = ExecutionRole::Client;
             assert_eq!(level.weather(game), None, "no logged-in remote level");
+            assert_eq!(level.is_raining(game), None, "no logged-in remote level");
+            assert_eq!(level.is_thundering(game), None, "no logged-in remote level");
             let (client, _server) = horizon_protocol::connection::Pipe::pair();
             game.connect_local(client, "WeatherTest").unwrap();
             assert_eq!(level.weather(game), None, "login has not completed");
+            assert_eq!(level.is_raining(game), None, "login has not completed");
+            assert_eq!(level.is_thundering(game), None, "login has not completed");
             game.remote.as_mut().unwrap().logged_in = true;
-            game.world.weather.rain_level = (0.0, 0.5);
-            game.world.weather.thunder_level = (0.0, 0.75);
-            assert_eq!(level.weather(game), Some((0.5, 0.375)));
+            game.world.weather.rain_level = (0.0, 1.0);
+            game.world.weather.thunder_level = (0.0, 0.95);
+            assert_eq!(level.weather(game), Some((1.0, 0.95)));
+            assert_eq!(level.is_raining(game), Some(true));
+            assert_eq!(level.is_thundering(game), Some(true));
             let other = LevelRef::new(level.epoch(), mod_api::DimensionKey::NETHER);
             assert_eq!(
                 other.weather(game),
                 None,
                 "client shows only its current level"
             );
+            assert_eq!(
+                other.is_raining(game),
+                None,
+                "client shows only its current level"
+            );
+            assert_eq!(
+                other.is_thundering(game),
+                None,
+                "client shows only its current level"
+            );
             assert_eq!(stale.weather(game), None);
-            // Only the weather pair is a both-side read; the server queries keep their guard.
-            assert_eq!(game.level_is_raining(level), None);
-            assert_eq!(game.level_is_thundering(level), None);
+            assert_eq!(stale.is_raining(game), None);
+            assert_eq!(stale.is_thundering(game), None);
         });
     }
 
