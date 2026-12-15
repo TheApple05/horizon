@@ -125,13 +125,13 @@ impl Fluids {
             && self.lava.to_bits() == 0
     }
 }
-/// The inputs `update_fluids` measured the mob's own box from: the deflated
-/// cell range and eye column, the original box bottom and eye height bits, and
-/// the world revisions that version the blocks [`MobWorld::fluids_from`] read.
+/// The deflated box can change inside a cell, notably when a mod makes
+/// an entity thinner than twice the deflation. Fluid surfaces are compared
+/// with its exact lower bound.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct FluidMeasureStamp {
-    cells: ([i32; 3], [i32; 3]),
-    eye_column: (i32, i32),
+    lo_bits: [u64; 3],
+    hi_bits: [u64; 3],
     bottom_bits: u64,
     eye_y_bits: u64,
     world_revision: u64,
@@ -887,6 +887,8 @@ impl Mob {
         // Entity.setOnGroundWithMovement's checkSupportingBlock, before
         // checkFallDamage reads the landing block (getOnPosLegacy).
         self.supporting = self.supporting_block(w, moved);
+        // Only the base tick and its paired landing share a measurement.
+        self.fluid_measure = None;
         // Strider.checkFallDamage: lava breaks any fall, and the fluid state
         // waits for the next baseTick; Bat and Bee.checkFallDamage do nothing.
         if self.kind.flags.lava_walker && self.fluids.in_lava {
@@ -1075,6 +1077,8 @@ impl Mob {
         if !self.fluids.in_water && !self.can_skip_fluid_measure(w) {
             self.update_fluids(w, events);
         }
+        // Only the base tick and its paired landing share a measurement.
+        self.fluid_measure = None;
         // Strider.checkFallDamage: in lava the fall is reset and the base never
         // runs, so a strider that drops into a lava sea lands with no damage and
         // no dust, and walks out of it owing nothing.
@@ -1160,25 +1164,9 @@ impl Mob {
         let bounds = self.bounds();
         let b = bounds.deflate(Vec3::new(0.001, 0.001, 0.001));
         let (lo, hi) = (b.min_position(), b.max_position());
-        let eye_column = (
-            ((lo.x + hi.x) / 2.0).floor_i32(),
-            ((lo.z + hi.z) / 2.0).floor_i32(),
-        );
-        let cells = (
-            [
-                lo.x.floor_i32().min(eye_column.0),
-                lo.y.floor_i32(),
-                lo.z.floor_i32().min(eye_column.1),
-            ],
-            [
-                (hi.x.ceil_i32() - 1).max(eye_column.0),
-                hi.y.ceil_i32() - 1,
-                (hi.z.ceil_i32() - 1).max(eye_column.1),
-            ],
-        );
         FluidMeasureStamp {
-            cells,
-            eye_column,
+            lo_bits: [lo.x.to_bits(), lo.y.to_bits(), lo.z.to_bits()],
+            hi_bits: [hi.x.to_bits(), hi.y.to_bits(), hi.z.to_bits()],
             bottom_bits: bounds.min_position().y.to_bits(),
             eye_y_bits: self.eye_y().to_bits(),
             world_revision: w.world.revision,
