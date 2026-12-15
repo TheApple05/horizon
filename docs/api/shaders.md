@@ -323,6 +323,10 @@ no shadow into a pack's shadow map yet, and the first-person hand has no stage.
 
 ## Changelog
 
+- 2026-12-15: API 0.2 (addition, experimental): `frame.held_item` (`vec2<u32>`) holds the
+  `[[entity_materials]]` ids of the items in the main hand (x) and off hand (y), 1..65535, from
+  the pack's first entry whose `items` name them; 0 where a hand is empty or no entry names its
+  item. Only a pack whose files name `held_item` has the field (#21385).
 - 2026-12-14: API 0.2 (addition, experimental): `frame.dynamic_lights` holds the 16 nearest light-giving items
   held or dropped and burning entities while Horizon's dynamic lights are on: xyz camera-relative position, w the
   light's level 1..15, nearest first. `frame.dynamic_light_count` is how many entries are set (0..16, and 0

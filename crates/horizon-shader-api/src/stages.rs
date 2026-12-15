@@ -1791,8 +1791,9 @@ impl StageKind {
     /// camera's block, the world's heights, skylight and ceiling), for a pack whose files name
     /// one of them (`names_world`). `optional`: the `Frame`'s optional trailing fields
     /// (`OptionalFrameFields`): the flash fields, when a file names either one, the nearest
-    /// bolt, when a file names it, the dynamic lights, when a file names either one, and the
-    /// boss bar field, when a file names `boss_battle`.
+    /// bolt, when a file names it, the dynamic lights, when a file names either one, the
+    /// boss bar field, when a file names `boss_battle`, and the held item ids, when a file
+    /// names `held_item`.
     /// `looks`: a terrain hit reads its quad's look (`RAY_LOOKS`), for a stage that
     /// reads one (`check::RAY_LOOK_FIELDS`). With `lights` (the pack's files name the light
     /// functions, `names_lights`) the light sources are there. With `step` (the pack has
@@ -2559,6 +2560,7 @@ pub(crate) fn compose_traced(
     let lightning = files_name(pack, &["lightning"]);
     let dynamic_lights = files_name(pack, &["dynamic_lights", "dynamic_light_count"]);
     let boss_battle = files_name(pack, &["boss_battle"]);
+    let held_item = files_name(pack, &["held_item"]);
     let lit = names_lit_tint(pack);
     // Only the stages whose own files name them: a pass that doesn't has no binding 80.
     let lights = rays && lights_on(pack) && names_lights(files.iter().map(source));
@@ -2585,6 +2587,7 @@ pub(crate) fn compose_traced(
             lightning,
             boss_battle,
             dynamic_lights,
+            held_item,
         },
         lit,
         looks,

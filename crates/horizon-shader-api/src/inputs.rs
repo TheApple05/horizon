@@ -48,6 +48,7 @@ wgsl_types! {
     u32 => "u32",
     i32 => "i32",
     [f32; 2] => "vec2<f32>",
+    [u32; 2] => "vec2<u32>",
     [f32; 3] => "vec3<f32>",
     [i32; 3] => "vec3<i32>",
     [f32; 4] => "vec4<f32>",
@@ -329,11 +330,18 @@ uniform! {
         /// wither over raid over other). Only a pack whose files name `boss_battle` has this field.
         boss_battle: u32,
         @pad boss_battle_padding: [u32; 3],
+        /// The `[[entity_materials]]` ids of the items held in the main hand (x) and off hand
+        /// (y), 1..65535, from the pack's first entry whose `items` name them; 0 where a hand
+        /// is empty or no entry names its item. Only a pack whose files name `held_item` has
+        /// this field.
+        held_item: [u32; 2],
+        @pad held_item_padding: [u32; 2],
     }
 }
 
 /// Which of the `Frame`'s optional trailing fields a pack's files name, in declaration order:
-/// the End flash's, the nearest lightning bolt, the dynamic lights, and `boss_battle`.
+/// the End flash's, the nearest lightning bolt, the dynamic lights, `boss_battle` and
+/// `held_item`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct OptionalFrameFields {
     /// The End flash fields (`END_FLASH_FIELDS`), when a file names either one.
@@ -344,6 +352,8 @@ pub struct OptionalFrameFields {
     pub boss_battle: bool,
     /// The dynamic light list and count (`DYNAMIC_LIGHT_FIELDS`), when a file names either one.
     pub dynamic_lights: bool,
+    /// The held item ids (`HELD_ITEM_FIELDS`), when a file names `held_item`.
+    pub held_item: bool,
 }
 
 impl Frame {
@@ -384,6 +394,9 @@ impl Frame {
     /// `boss_battle` sits in its own 16-byte slot after the dynamic light list and count.
     pub const BOSS_BATTLE_FIELDS: std::ops::Range<usize> = 79..80;
 
+    /// `held_item` sits in its own 16-byte slot after `boss_battle`.
+    pub const HELD_ITEM_FIELDS: std::ops::Range<usize> = 80..81;
+
     /// The fields the prelude declares, by index, for a pack that asks for the scene
     /// (`[ray_tracing]`) or not, keeps resources (`[[resource]]`) or not, and whose files name
     /// `moon_phase` or not, `full_lightmap`/`darkness_factor` or not, the jitter's
@@ -403,6 +416,7 @@ impl Frame {
             lightning,
             boss_battle,
             dynamic_lights,
+            held_item,
         } = optional;
         let skipped = |i: usize| {
             (!ray_tracing && Self::RAY_FIELDS.contains(&i))
@@ -415,6 +429,7 @@ impl Frame {
                 || (!lightning && Self::LIGHTNING_FIELDS.contains(&i))
                 || (!dynamic_lights && Self::DYNAMIC_LIGHT_FIELDS.contains(&i))
                 || (!boss_battle && Self::BOSS_BATTLE_FIELDS.contains(&i))
+                || (!held_item && Self::HELD_ITEM_FIELDS.contains(&i))
         };
         (0..Self::WGSL.fields.len())
             .filter(|&i| !skipped(i))
@@ -507,7 +522,7 @@ impl Frame {
 fn layout(ty: &str) -> (usize, usize) {
     match ty {
         "f32" | "u32" | "i32" => (4, 4),
-        "vec2<f32>" => (8, 8),
+        "vec2<f32>" | "vec2<u32>" => (8, 8),
         "vec3<f32>" | "vec3<i32>" => (12, 16),
         "vec4<f32>" => (16, 16),
         "mat4x4<f32>" => (64, 16),
@@ -823,21 +838,21 @@ mod tests {
     #[test]
     fn frame_fields_carry_their_docs() {
         let wgsl = Frame::WGSL;
-        assert_eq!(wgsl.fields.len(), 80);
+        assert_eq!(wgsl.fields.len(), 81);
         assert!(wgsl.fields.iter().all(|f| !f.doc.trim().is_empty()));
         // `luminance` is a `vec3`, on the next 16 bytes, the epochs after it, then the fog's
         // two pairs and the moon's phase and day count, to the end of the next 16; the full
         // light's colour and `darkness_factor` on the 16 after them, the two jitters on the 16
         // after that, the world/camera fields on the 48 after that, the End flash and lightning
-        // on the next 32, the dynamic light list and count on 272 more, and `boss_battle` on
-        // the 16 after that.
+        // on the next 32, the dynamic light list and count on 272 more, `boss_battle` on the 16
+        // after that, and `held_item` on the 16 after that.
         let size = std::mem::size_of::<Frame>();
-        assert_eq!(size, 1232);
+        assert_eq!(size, 1248);
         assert_eq!(
             Frame::OFFSETS[55..],
             [
                 784, 796, 800, 804, 808, 816, 824, 828, 832, 844, 848, 856, 864, 876, 880, 892,
-                896, 900, 904, 912, 924, 928, 944, 1200, 1216
+                896, 900, 904, 912, 924, 928, 944, 1200, 1216, 1232
             ]
         );
         // The scene's two fields are only a `[ray_tracing]` pack's, the epochs only a
