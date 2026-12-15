@@ -61,6 +61,9 @@ claim: `setback = 0` makes it log only); from `alert` on, the console, the log a
 are told (at most once a second per player and check); from `kick` on, the player is disconnected with
 "Kicked by the server's anticheat". A threshold at 0 turns that action off.
 
+Violation decay and the alert interval use elapsed time on the server. Changing the tick rate or
+running a tick sprint leaves both intervals unchanged. The recorder still labels events by server tick.
+
 A check's kicks are counted for each player, across sessions and restarts (`strikes`,
 `anticheat-strikes.json`). The kick that reaches the check's `ban_after` bans instead: the player goes
 into `banned-players.json` as `/ban` puts them, with "Horizon anticheat" as the source and "Horizon

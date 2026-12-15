@@ -50,6 +50,13 @@ fn combat_decay_and_alert_pacing_count_wall_clock_not_server_ticks() {
     assert!(!hub.anticheat_attack(0, 7, &mut events));
     assert!(events.is_empty());
 
+    hub.anticheat.as_mut().unwrap().set_test_clock_ms(999.0);
+    hub.flag(0, Check::Combat, 0.0, "test", &mut events);
+    assert!(
+        events.is_empty(),
+        "the alert interval is still open at 999 ms"
+    );
+
     hub.anticheat.as_mut().unwrap().set_test_clock_ms(1_000.0);
     hub.flag(0, Check::Combat, 0.0, "test", &mut events);
     assert!(
