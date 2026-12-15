@@ -221,13 +221,13 @@ fn anisotropic_filtering_switches_the_shader_pack_atlas_sampler() {
         nearest.iter().all(|p| p[0] == 0 || p[0] == 255),
         "nearest texels pick a checker square: {nearest:?}"
     );
-    post.set_atlas_anisotropy(&gpu.device, 4);
+    post.set_texture_filtering(&gpu.device, 2, 4);
     let filtered = gpu.render(&mut post, [2, 2]);
     assert!(
         filtered.iter().all(|p| p[0].abs_diff(128) <= 2),
         "anisotropic filtering blends texels linearly: {filtered:?}"
     );
-    post.set_atlas_anisotropy(&gpu.device, 1);
+    post.set_texture_filtering(&gpu.device, 0, 1);
     let nearest_again = gpu.render(&mut post, [2, 2]);
     assert!(
         nearest_again.iter().all(|p| p[0] == 0 || p[0] == 255),
