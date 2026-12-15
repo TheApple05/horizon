@@ -1563,7 +1563,7 @@ pub(super) mod initial_history_tests {
             _ => panic!("float uniform expected"),
         }
     }
-    fn int(u: &FrameUniforms, name: &str) -> [i32; 3] {
+    fn int3(u: &FrameUniforms, name: &str) -> [i32; 3] {
         match u.values[index(name).unwrap()] {
             Value::I(v) => v,
             _ => panic!("integer uniform expected"),
@@ -1997,9 +1997,9 @@ pub(super) mod initial_history_tests {
         u.update(&f, &PackInputs::default(), [800, 450]);
         let camera = float(&u, "cameraPosition");
         assert_eq!(camera[..3], [-1375.75, 64.5, -1168.125]);
-        assert_eq!(int(&u, "cameraPositionInt")[..3], [100_000, 64, -250_001]);
+        assert_eq!(int3(&u, "cameraPositionInt")[..3], [100_000, 64, -250_001]);
         assert_eq!(
-            int(&u, "previousCameraPositionInt")[..3],
+            int3(&u, "previousCameraPositionInt")[..3],
             [100_000, 64, -250_001]
         );
         let eye = float(&u, "eyePosition");
