@@ -214,8 +214,14 @@ impl Settings {
     /// Takes the selection (`selected`, `following`) as `saved` has it: what the command line,
     /// or another window, saved meanwhile.
     pub fn selection_from(&mut self, saved: &Settings) {
-        self.selected = saved.selected.clone();
-        self.following = saved.following.clone();
+        // Unchanged is the usual case (a poll that found the same file): don't free and
+        // re-copy strings that already hold the saved value.
+        if self.selected != saved.selected {
+            self.selected = saved.selected.clone();
+        }
+        if self.following != saved.following {
+            self.following = saved.following.clone();
+        }
     }
 
     /// Remember an explicit approval; merely finding an installed toolchain never grants it.
@@ -257,12 +263,7 @@ impl Settings {
                     .as_secs(),
             );
         }
-        for (id, digest) in mods {
-            self.native_mod_consents
-                .entry(id.clone())
-                .or_default()
-                .insert(digest.clone());
-        }
+        self.record_consents(mods);
         self.native_consents_migrated = true;
         self.save()
     }
@@ -272,14 +273,28 @@ impl Settings {
     /// already granted. Marks the migration done either way; the caller saves.
     pub fn grandfather_native_mods(&mut self, mods: &[(String, String)]) {
         if self.native_mods_allowed_at.is_some() {
-            for (id, digest) in mods {
-                self.native_mod_consents
-                    .entry(id.clone())
-                    .or_default()
-                    .insert(digest.clone());
-            }
+            self.record_consents(mods);
         }
         self.native_consents_migrated = true;
+    }
+
+    /// Records consent to each of `mods` (`id`, file digest) as it now stands, in memory
+    /// only. An id already recorded -- a second digest for one mod, or a re-run over the
+    /// same mods -- keeps its key: only a new id's string is copied.
+    fn record_consents(&mut self, mods: &[(String, String)]) {
+        for (id, digest) in mods {
+            match self.native_mod_consents.get_mut(id.as_str()) {
+                Some(digests) => {
+                    digests.insert(digest.clone());
+                }
+                None => {
+                    self.native_mod_consents.insert(
+                        id.clone(),
+                        std::collections::BTreeSet::from([digest.clone()]),
+                    );
+                }
+            }
+        }
     }
 
     /// The saved settings. Only reads: a file from before `following` is migrated in memory
@@ -332,10 +347,61 @@ impl Settings {
             // A fresh launcher has no global pick to absorb.
             settings.instance_versions_migrated = true;
         }
-        let legacy = serde_json::from_str::<serde_json::Value>(text)
-            .ok()
-            .and_then(|v| v.as_object().map(|o| !o.contains_key("following")))
-            .unwrap_or(false);
+        // Only whether `following` is there matters (`"following": null` was written, so it
+        // counts as present), so a presence-only probe reads the file skipping every other
+        // value instead of retaining a second, whole `Value` tree -- a map node and a string
+        // per leaf, consent digests included -- beside the settings just parsed. A duplicate
+        // `following` key fails the probe, as the old tree's `contains_key` also answered
+        // present; a non-object or unreadable file fails it too, likewise not legacy.
+        #[derive(Default)]
+        enum Following {
+            #[default]
+            Missing,
+            Present,
+        }
+        // Map-only on purpose: a derived probe struct also reads a JSON
+        // array positionally, so `[]` would probe as "field missing"
+        // (legacy) where the old tree answered not-legacy for every
+        // non-object. Values are skipped unseen (a written `null` counts
+        // as present, like any other value).
+        impl<'de> serde::Deserialize<'de> for Following {
+            fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+            where
+                D: serde::Deserializer<'de>,
+            {
+                struct PresenceMap;
+                impl<'de> serde::de::Visitor<'de> for PresenceMap {
+                    type Value = Following;
+
+                    fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                        f.write_str("a settings object")
+                    }
+
+                    fn visit_map<A: serde::de::MapAccess<'de>>(
+                        self,
+                        mut map: A,
+                    ) -> Result<Following, A::Error> {
+                        let mut found = Following::Missing;
+                        while let Some(key) = map.next_key::<String>()? {
+                            let is_following = key == "following";
+                            map.next_value::<serde::de::IgnoredAny>()?;
+                            if is_following {
+                                if matches!(found, Following::Present) {
+                                    return Err(serde::de::Error::duplicate_field("following"));
+                                }
+                                found = Following::Present;
+                            }
+                        }
+                        Ok(found)
+                    }
+                }
+                deserializer.deserialize_map(PresenceMap)
+            }
+        }
+        let legacy = matches!(
+            serde_json::from_str::<Following>(text),
+            Ok(Following::Missing)
+        );
         if legacy
             && settings
                 .selected
@@ -438,6 +504,65 @@ impl Settings {
                 }
             }
             look_settings::tidy(fields);
+            // The rest of the fields, each dropped alone when it isn't what it says, for the
+            // same reason: one mistyped value must not lose every setting at the next save.
+            fn drop_bad<T: serde::de::DeserializeOwned>(
+                fields: &mut serde_json::Map<String, serde_json::Value>,
+                key: &str,
+            ) {
+                if fields
+                    .get(key)
+                    .is_some_and(|v| serde_json::from_value::<T>(v.clone()).is_err())
+                {
+                    fields.remove(key);
+                }
+            }
+            drop_bad::<Option<String>>(fields, "selected");
+            drop_bad::<Option<String>>(fields, "following");
+            drop_bad::<bool>(fields, "instance_versions_migrated");
+            drop_bad::<Option<String>>(fields, "instance");
+            drop_bad::<std::path::PathBuf>(fields, "minecraft_dir");
+            drop_bad::<std::path::PathBuf>(fields, "server_dir");
+            drop_bad::<Option<bool>>(fields, "install_new_versions");
+            drop_bad::<Option<bool>>(fields, "prune_old_versions");
+            drop_bad::<Option<usize>>(fields, "keep_versions");
+            drop_bad::<Option<bool>>(fields, "desktop_entry");
+            drop_bad::<String>(fields, "game_args");
+            drop_bad::<Option<String>>(fields, "proxy");
+            drop_bad::<bool>(fields, "ping_notice_seen");
+            drop_bad::<bool>(fields, "ping_off");
+            drop_bad::<bool>(fields, "welcomed");
+            drop_bad::<bool>(fields, "owner_notice_seen");
+            drop_bad::<u64>(fields, "partner_seen_secs");
+            drop_bad::<bool>(fields, "partner_hidden");
+            drop_bad::<Option<String>>(fields, "theme");
+            drop_bad::<Option<bool>>(fields, "performance");
+            drop_bad::<Option<String>>(fields, "background");
+            drop_bad::<Option<bool>>(fields, "mods_auto_update");
+            drop_bad::<Option<u64>>(fields, "native_mods_allowed_at");
+            // A malformed migration flag counts as migrated: dropping it would re-run the
+            // migration and grant consent to enabled mods the player never approved.
+            if fields
+                .get("native_consents_migrated")
+                .is_some_and(|v| !v.is_boolean())
+            {
+                fields.insert(
+                    "native_consents_migrated".into(),
+                    serde_json::Value::Bool(true),
+                );
+            }
+            drop_bad::<Option<u64>>(fields, "cache_limit_gib");
+            // Consents keep the entries that are digest lists; a map that isn't one goes whole.
+            match fields.get_mut("native_mod_consents") {
+                Some(serde_json::Value::Object(consents)) => consents.retain(|_, digests| {
+                    serde_json::from_value::<std::collections::BTreeSet<String>>(digests.clone())
+                        .is_ok()
+                }),
+                Some(_) => {
+                    fields.remove("native_mod_consents");
+                }
+                None => {}
+            }
             // A language this launcher doesn't have yet follows the system's.
             if fields.get("language").is_some_and(|l| {
                 serde_json::from_value::<Option<crate::i18n::Language>>(l.clone()).is_err()
@@ -533,6 +658,31 @@ mod tests {
         }
     }
 
+    /// One mistyped field loses only itself: the rest of the settings (and the good
+    /// consent entries) survive to the next save.
+    #[test]
+    fn mistyped_fields_drop_alone() {
+        let s = Settings::parse(
+            r##"{"game_args":"--x","proxy":42,"keep_versions":"many","ping_off":"no",
+                "partner_seen_secs":-3,"minecraft_dir":7,
+                "native_mod_consents":{"maps":["aaa"],"hud":"bbb"},"theme":"nord"}"##,
+        );
+        assert_eq!(s.game_args, "--x");
+        assert_eq!(s.proxy, None);
+        assert_eq!(s.keep_versions, None);
+        assert!(!s.ping_off);
+        assert_eq!(s.partner_seen_secs, 0);
+        assert_eq!(s.minecraft_dir, None);
+        assert_eq!(s.theme.as_deref(), Some("nord"));
+        assert_eq!(s.native_mod_consents.len(), 1);
+        assert!(s.native_mod_consents["maps"].contains("aaa"));
+        // A mistyped migration flag counts as migrated, never as not-yet-migrated.
+        let s =
+            Settings::parse(r##"{"native_mods_allowed_at":1,"native_consents_migrated":"true"}"##);
+        assert!(s.native_consents_migrated);
+        assert_eq!(s.native_mods_allowed_at, Some(1));
+    }
+
     #[test]
     fn consent_binds_to_the_mod_as_it_now_stands() {
         let settings = with_consents(true, &[("maps", "aaa"), ("hud", "bbb")]);
@@ -553,6 +703,38 @@ mod tests {
         // And with no global permission at all, even a recorded digest alone is not
         // consent to build: recording is what grants, and these checks read it directly.
         assert!(!with_consents(false, &[]).native_mod_consented("maps", "aaa"));
+    }
+
+    /// Legacy detection is by presence, not by value: a `following` written as `null`
+    /// (however the key is spelled) is a new-style file and adopts nothing, while a
+    /// missing one is judged against what is installed.
+    #[test]
+    fn legacy_detection_counts_null_and_escaped_following_as_present() {
+        let tag = "nightly-2026-10-01";
+        let (s, legacy) = Settings::from_saved(r#"{"selected": "nightly-2026-10-01"}"#, || {
+            vec![tag.to_string()]
+        });
+        assert!(legacy);
+        assert_eq!(s.following.as_deref(), Some(tag));
+        for text in [
+            r#"{"selected": "nightly-2026-10-01", "following": null}"#,
+            r#"{"selected": "nightly-2026-10-01", "\u0066ollowing": null}"#,
+            r#"{"selected": "nightly-2026-10-01", "following": "nightly-2026-10-01"}"#,
+        ] {
+            let (s, legacy) = Settings::from_saved(text, || vec![tag.to_string()]);
+            assert!(!legacy, "{text}");
+            assert_eq!(
+                s.following.is_some(),
+                text.contains("\"nightly-2026-10-01\"}"),
+                "{text}"
+            );
+        }
+        for text in ["[]", "[1, 2]", "123", "\"x\"", "{", ""] {
+            assert!(
+                !Settings::from_saved(text, || vec![tag.to_string()]).1,
+                "{text}"
+            );
+        }
     }
 
     #[test]
