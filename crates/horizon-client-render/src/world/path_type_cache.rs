@@ -194,15 +194,45 @@ impl World {
     /// hit skips. Callers gate this to the vanilla fire tag with no positional
     /// hooks, whose answers the raw cache above already memoizes the same way;
     /// `path_type_block_updated` clears every position this can depend on.
+    ///
+    /// The cache is bypassed (neither read nor written) when `pos` is outside
+    /// `BlockPos::pack`'s signed 26/12/26-bit domain, where the packed key
+    /// aliases another position, and when any chunk column the type reads
+    /// (the position's own and its neighbours') is not resident: a neighbour
+    /// read as air while its chunk is absent must not outlive that chunk's
+    /// arrival, which no block update announces.
     pub fn cached_static_path_type(
         &self,
         pos: BlockPos,
         compute: impl FnOnce() -> PathType,
     ) -> PathType {
         match self.static_path_type_cache.get() {
-            Some(cache) => cache.get_or_compute(pos, compute),
-            None => compute(),
+            Some(cache) if self.static_cacheable(pos) => cache.get_or_compute(pos, compute),
+            _ => compute(),
         }
+    }
+    fn static_cacheable(&self, pos: BlockPos) -> bool {
+        if !(-33_554_432..=33_554_431).contains(&pos.x)
+            || !(-33_554_432..=33_554_431).contains(&pos.z)
+            || !(-2048..=2047).contains(&pos.y)
+        {
+            return false;
+        }
+        let (cx, cz) = (pos.x >> 4, pos.z >> 4);
+        let west = pos.x.saturating_sub(1) >> 4;
+        let east = pos.x.saturating_add(1) >> 4;
+        let north = pos.z.saturating_sub(1) >> 4;
+        let south = pos.z.saturating_add(1) >> 4;
+        for chunk_x in [west, cx, east] {
+            for chunk_z in [north, cz, south] {
+                if (chunk_x != cx || chunk_z != cz)
+                    && !self.chunks.contains_key(&(chunk_x, chunk_z))
+                {
+                    return false;
+                }
+            }
+        }
+        self.chunks.contains_key(&(cx, cz))
     }
     /// The cache side of sendBlockUpdated, independent of optional client logs.
     /// Ordinary writes call this only after their actual-change, UPDATE_CLIENTS
@@ -322,7 +352,11 @@ mod tests {
     /// the changed block, and no others: a far update leaves a hit intact.
     #[test]
     fn static_cache_clears_the_cube_around_an_updated_block() {
-        let world = World::new(BlockStateId(0), 0);
+        let mut world = World::new(BlockStateId(0), 0);
+        world.chunks.insert(
+            (0, 0),
+            std::sync::Arc::new(crate::chunk::Chunk::empty(0, 0)),
+        );
         world.enable_path_type_cache();
         let at = BlockPos::new(10, 65, 10);
         let calls = Cell::new(0);
@@ -353,22 +387,93 @@ mod tests {
     }
     #[test]
     fn raw_worlds_do_not_cache_static_walk_types() {
-        let world = World::new(BlockStateId(0), 0);
-        let at = BlockPos::new(0, 64, 0);
+        let mut world = World::new(BlockStateId(0), 0);
+        let at = BlockPos::new(8, 64, 8);
         let calls = Cell::new(0);
-        let read = || {
+        let read = |world: &World| {
             world.cached_static_path_type(at, || {
                 calls.set(calls.get() + 1);
                 PathType::Open
             })
         };
-        assert_eq!(read(), PathType::Open);
-        assert_eq!(read(), PathType::Open);
+        assert_eq!(read(&world), PathType::Open);
+        assert_eq!(read(&world), PathType::Open);
         assert_eq!(calls.get(), 2);
+        world.chunks.insert(
+            (0, 0),
+            std::sync::Arc::new(crate::chunk::Chunk::empty(0, 0)),
+        );
         world.enable_path_type_cache();
-        assert_eq!(read(), PathType::Open);
-        assert_eq!(read(), PathType::Open);
+        assert_eq!(read(&world), PathType::Open);
+        assert_eq!(read(&world), PathType::Open);
         assert_eq!(calls.get(), 3);
+    }
+    /// A static type whose neighbour column is absent reads that neighbour
+    /// as air; caching it would outlive the chunk's arrival, which no block
+    /// update announces. The cache is bypassed while a dependency column is
+    /// missing (on either side of the load) and serves hits once resident.
+    #[test]
+    fn static_cache_bypasses_absent_neighbour_chunks() {
+        let mut world = World::new(BlockStateId(0), 0);
+        world.chunks.insert(
+            (0, 0),
+            std::sync::Arc::new(crate::chunk::Chunk::empty(0, 0)),
+        );
+        world.enable_path_type_cache();
+        let at = BlockPos::new(15, 65, 8);
+        let calls = Cell::new(0);
+        let read = |world: &World, pos: BlockPos| {
+            world.cached_static_path_type(pos, || {
+                calls.set(calls.get() + 1);
+                PathType::Walkable
+            })
+        };
+        assert_eq!(read(&world, at), PathType::Walkable);
+        assert_eq!(read(&world, at), PathType::Walkable);
+        assert_eq!(calls.get(), 2, "east neighbour chunk absent: no caching");
+        world.chunks.insert(
+            (1, 0),
+            std::sync::Arc::new(crate::chunk::Chunk::empty(1, 0)),
+        );
+        assert_eq!(read(&world, at), PathType::Walkable);
+        assert_eq!(read(&world, at), PathType::Walkable);
+        assert_eq!(
+            calls.get(),
+            3,
+            "both columns resident: the second read hits"
+        );
+        world.chunks.remove(&(1, 0));
+        assert_eq!(read(&world, at), PathType::Walkable);
+        assert_eq!(calls.get(), 4, "the column left again: bypassed");
+    }
+    /// Positions outside `BlockPos::pack`'s domain alias an in-domain key;
+    /// they bypass the cache instead of taking its hit (and skip the height
+    /// guard a fresh computation runs).
+    #[test]
+    fn static_cache_bypasses_positions_outside_the_packed_domain() {
+        let mut world = World::new(BlockStateId(0), 0);
+        world.chunks.insert(
+            (0, 0),
+            std::sync::Arc::new(crate::chunk::Chunk::empty(0, 0)),
+        );
+        world.enable_path_type_cache();
+        let at = BlockPos::new(8, 65, 8);
+        assert_eq!(
+            world.cached_static_path_type(at, || PathType::Walkable),
+            PathType::Walkable
+        );
+        assert_eq!(
+            world.cached_static_path_type(at, || panic!("expected a static-cache hit")),
+            PathType::Walkable
+        );
+        // (8, -4031, 8) packs to the same key as `at` (y is 12 bits).
+        let aliased = BlockPos::new(8, -4031, 8);
+        assert_eq!(aliased.pack(), at.pack());
+        assert_eq!(
+            world.cached_static_path_type(aliased, || PathType::Open),
+            PathType::Open,
+            "the aliased position computes fresh instead of hitting"
+        );
     }
     #[test]
     fn seqlock_slot_size_and_all_path_types_round_trip() {
