@@ -537,7 +537,8 @@ impl Bench {
     /// One server tick, and what it sent the client put on its way.
     pub(super) fn server_tick(&mut self, game: &mut Game<'_>) {
         let anticheat = game.lan.as_mut().unwrap().hub.anticheat.as_mut().unwrap();
-        anticheat.test_now_ms = Some(self.server_ticks as f64 * 50.0);
+        let now = self.server_ticks as f64 * 50.0;
+        anticheat.set_test_clock_ms(now);
         game.tick_lan(false);
         self.server_ticks += 1;
         let bodies: Vec<Vec<u8>> = self
@@ -570,7 +571,6 @@ impl Bench {
                 .as_deref()
                 .is_some_and(|m| m.auto_spin_attack_ticks > 0),
         );
-        let now = host.hub.anticheat.as_ref().unwrap().now_ms();
         let vl = (
             g.anticheat
                 .vl_at(&self.config, horizon_anticheat::Check::Prediction, now),

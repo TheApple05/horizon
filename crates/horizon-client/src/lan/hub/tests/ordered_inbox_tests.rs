@@ -733,7 +733,7 @@ fn a_players_anticheat_state_follows_them_across_hubs() {
     use horizon_anticheat::Check;
     let (mut hub, _out) = hub_with_a_guest();
     hub.set_anticheat(horizon_anticheat::Config::default());
-    hub.anticheat.as_mut().unwrap().test_now_ms = Some(5_000.0);
+    hub.anticheat.as_mut().unwrap().set_test_clock_ms(5_000.0);
     let config = hub.anticheat.as_ref().unwrap().config.clone();
     let mut first = hub.region_shell();
     first.copy_region_settings(&hub);
