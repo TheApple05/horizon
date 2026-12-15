@@ -82,7 +82,7 @@ impl Anticheat {
 
     /// Milliseconds of the server's wall clock since this anticheat's origin: the time violation
     /// levels decay and alerts are paced on, independent of the server's tick rate.
-    fn now_ms(&self) -> f64 {
+    pub(super) fn now_ms(&self) -> f64 {
         self.started.elapsed().as_secs_f64() * 1000.0
     }
 
