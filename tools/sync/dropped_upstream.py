@@ -75,8 +75,10 @@ def rows(merge: str) -> tuple[list[tuple[str, str, str, str, int, int, list[str]
         if not longer or not path.endswith(".rs"):
             return None
         crate = "/".join(path.split("/")[:2]) + "/" if path.count("/") >= 2 else ""
-        out = subprocess.run(["git", "grep", "-c", "-F", *[arg for line in longer for arg in ("-e", line)],
-                              merge, "--", crate + "**.rs"], capture_output=True, text=True).stdout
+        # Patterns go through stdin (`-f -`, which git reads from stdin on every
+        # platform): `-e` arguments could exceed the Windows command-line limit.
+        out = subprocess.run(["git", "grep", "-c", "-F", "-f", "-", merge, "--", crate + "**.rs"],
+                             input="\n".join(longer), capture_output=True, text=True).stdout
         hits = [(int(row.rsplit(":", 1)[1]), row.split(":", 1)[1].rsplit(":", 1)[0]) for row in out.splitlines()]
         best = max(hits, default=(0, None))
         return best[1] if best[0] * 3 >= len(longer) else None
