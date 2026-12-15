@@ -140,7 +140,9 @@ pub fn clone_tag(root: &Tag) -> Tag {
     enum Work<'a> {
         Enter(&'a Tag),
         List(usize),
-        Compound(Vec<JavaString>),
+        // The source compound, kept so its keys can be cloned in order at
+        // the end instead of in a temporary key vector per compound.
+        Compound(&'a Compound),
     }
     let mut work = vec![Work::Enter(root)];
     let mut done = Vec::new();
@@ -151,7 +153,7 @@ pub fn clone_tag(root: &Tag) -> Tag {
                 work.extend(values.iter().rev().map(Work::Enter));
             }
             Work::Enter(Tag::Compound(values)) => {
-                work.push(Work::Compound(values.keys().cloned().collect()));
+                work.push(Work::Compound(values));
                 work.extend(values.values().rev().map(Work::Enter));
             }
             Work::Enter(
@@ -171,9 +173,13 @@ pub fn clone_tag(root: &Tag) -> Tag {
                 let values = done.split_off(done.len() - len);
                 done.push(Tag::List(values));
             }
-            Work::Compound(keys) => {
-                let values = done.split_off(done.len() - keys.len());
-                done.push(Tag::Compound(keys.into_iter().zip(values).collect()));
+            Work::Compound(source) => {
+                // Drain the finished values straight into the map built over
+                // the source's keys (the same order they were entered in):
+                // no temporary values vector per compound.
+                let start = done.len() - source.len();
+                let map: Compound = source.keys().cloned().zip(done.drain(start..)).collect();
+                done.push(Tag::Compound(map));
             }
         }
     }
@@ -522,17 +528,22 @@ impl<'a> Reader<'a, '_> {
         if matches!(id, 9 | 10) && depth >= self.limits.max_depth {
             return Err(self.error("depth limit exceeded"));
         }
-        self.charge(match id {
-            0 => 8,
-            1 => 9,
-            2 => 10,
-            3 | 5 => 12,
-            4 | 6 => 16,
-            7 | 11 | 12 => 24,
-            8 | 9 => 36,
-            10 => 48,
-            _ => 0,
-        })?;
+        // `charge` is a no-op without a heap quota (every disk reader), so
+        // skip the per-tag size match there instead of computing it only to
+        // discard it; with a quota the charge, and its error, are unchanged.
+        if self.heap.is_some() {
+            self.charge(match id {
+                0 => 8,
+                1 => 9,
+                2 => 10,
+                3 | 5 => 12,
+                4 | 6 => 16,
+                7 | 11 | 12 => 24,
+                8 | 9 => 36,
+                10 => 48,
+                _ => 0,
+            })?;
+        }
         Ok(())
     }
     fn list_header(&mut self) -> Result<(u8, usize), Error> {
