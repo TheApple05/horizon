@@ -168,6 +168,26 @@ struct Binding {
     atlas_map: bool,
 }
 
+/// The block atlas's sampler: nearest texels, blended between the two nearest levels, and
+/// anisotropic filtering when `anisotropy` is above 1 (wgpu then needs linear minification and
+/// mip filtering).
+fn atlas_sampler_descriptor(anisotropy: u16) -> wgpu::SamplerDescriptor<'static> {
+    wgpu::SamplerDescriptor {
+        label: Some("Shader pack atlas"),
+        address_mode_u: wgpu::AddressMode::Repeat,
+        address_mode_v: wgpu::AddressMode::Repeat,
+        mag_filter: wgpu::FilterMode::Nearest,
+        min_filter: if anisotropy > 1 {
+            wgpu::FilterMode::Linear
+        } else {
+            wgpu::FilterMode::Nearest
+        },
+        mipmap_filter: wgpu::MipmapFilterMode::Linear,
+        anisotropy_clamp: anisotropy,
+        ..Default::default()
+    }
+}
+
 /// The sampler objects a pass binds, one slot per kind it uses.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum SamplerKind {
@@ -842,6 +862,8 @@ pub struct PackPost {
     repeat: wgpu::Sampler,
     nearest_repeat: wgpu::Sampler,
     atlas_sampler: wgpu::Sampler,
+    /// The atlas sampler's anisotropy clamp: 1 unless anisotropic filtering is on.
+    atlas_anisotropy: u16,
     /// colortex buffers' (`SamplerKind::Buffer`).
     buffer_sampler: wgpu::Sampler,
     /// None when it would write nothing: colortex0 holds integers and there is no depth to copy
@@ -2578,6 +2600,19 @@ impl PackPost {
         self.paged_maps = maps;
     }
 
+    /// The renderer's anisotropic clamp for the block atlas's sampler (`1` when anisotropic
+    /// filtering is off). Bind groups cached with the old sampler are dropped so the next frame
+    /// binds the new one.
+    pub fn set_atlas_anisotropy(&mut self, device: &wgpu::Device, anisotropy: u16) {
+        let anisotropy = anisotropy.clamp(1, 16).next_power_of_two().min(16);
+        if anisotropy == self.atlas_anisotropy {
+            return;
+        }
+        self.atlas_anisotropy = anisotropy;
+        self.atlas_sampler = device.create_sampler(&atlas_sampler_descriptor(anisotropy));
+        self.forget_groups();
+    }
+
     /// Builds the pipelines of `post` for a screen of `screen` format. An error when the pack
     /// can't show anything on the screen: the game turns it off, as a pack that fails to load.
     ///
@@ -3726,13 +3761,8 @@ impl PackPost {
             ),
             repeat: sampler(device, wgpu::FilterMode::Linear, wgpu::AddressMode::Repeat),
             nearest_repeat: sampler(device, wgpu::FilterMode::Nearest, wgpu::AddressMode::Repeat),
-            atlas_sampler: device.create_sampler(&wgpu::SamplerDescriptor {
-                label: Some("Shader pack atlas"),
-                address_mode_u: wgpu::AddressMode::Repeat,
-                address_mode_v: wgpu::AddressMode::Repeat,
-                mipmap_filter: wgpu::MipmapFilterMode::Linear,
-                ..Default::default()
-            }),
+            atlas_sampler: device.create_sampler(&atlas_sampler_descriptor(1)),
+            atlas_anisotropy: 1,
             buffer_sampler: device.create_sampler(&wgpu::SamplerDescriptor {
                 label: Some("Shader pack buffers"),
                 mag_filter: wgpu::FilterMode::Linear,
