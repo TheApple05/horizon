@@ -173,6 +173,9 @@ pub struct Manifest {
     /// and compute passes get `scene_albedo` and `albedo_at` for the opt-in `Rg32Uint` albedo
     /// target (the check takes it; the game doesn't draw the target yet).
     pub surface_albedo: bool,
+    /// 0.2, `[entity] entity_maps`: the entity stage gets `entity_normal_map` and
+    /// `entity_specular_map`, reading the shared atlas's LabPBR maps.
+    pub entity_maps: bool,
     /// `[frame] fog`.
     pub fog: Fog,
     /// `[frame] jitter`.
@@ -537,6 +540,10 @@ pub struct Stage {
     /// `Manifest::surface_albedo`.
     #[serde(default)]
     pub surface_albedo: Option<bool>,
+    /// 0.2, the entity stage only: whether it gets `entity_normal_map` and `entity_specular_map`
+    /// to the shared atlas's LabPBR maps (false when absent), `Manifest::entity_maps`.
+    #[serde(default)]
+    pub entity_maps: Option<bool>,
     /// The sky stage only: whether Minecraft's clouds still draw (true when absent); false for
     /// a pack whose sky draws its own.
     #[serde(default)]
@@ -1054,6 +1061,20 @@ impl Manifest {
         }
         let surface_material = raw.material.as_ref().and_then(|s| s.surface_material) == Some(true);
         let surface_albedo = raw.material.as_ref().and_then(|s| s.surface_albedo) == Some(true);
+        if raw
+            .sky
+            .iter()
+            .chain(&raw.material)
+            .chain(&raw.vertex)
+            .chain(&raw.weather)
+            .chain(&raw.post)
+            .chain(&raw.tonemap)
+            .chain(&raw.before_world)
+            .any(|s| s.entity_maps.is_some())
+        {
+            return Err(err("`entity_maps` is a key of [entity] only".into()));
+        }
+        let entity_maps = raw.entity.as_ref().and_then(|s| s.entity_maps) == Some(true);
         if raw
             .material
             .iter()
@@ -1593,6 +1614,7 @@ impl Manifest {
             entity_surface,
             surface_material,
             surface_albedo,
+            entity_maps,
             fog,
             jitter,
             options,
