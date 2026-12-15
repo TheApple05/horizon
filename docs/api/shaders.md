@@ -226,20 +226,6 @@ keeps drawing. What a pack works with:
 - **`[motion]`** (no keys, needs `[[post]]`): every post pass gets `fn motion_at(texel: vec2<i32>) -> MotionData`, how
   each pixel's surface moved since last frame, for temporal passes. The check takes it, but **the game doesn't draw
   it yet** and refuses a pack that has it.
-- **`[material] surface_material`**: `false` (the default) or `true`: the material stage gets
-  `set_surface_material(reflectance, porosity, emission, id)` and the existing `Rgba32Uint` surface target is packed as
-  x normal (two snorm16), y smoothness, reflectance, porosity and emission (four unorm8), z data (bfloat16 low 16) and
-  id (16-bit high), w depth. `set_surface` keeps its signature and preserves the fields `set_surface_material` wrote,
-  and vice versa; post `surface_at` returns the new `reflectance`, `porosity`, `emission` and `id` fields. Entities
-  under `[entity] surface = true` write 0 for the new fields. A pack without the key keeps the previous layout and
-  WGSL unchanged.
-- **`[material] surface_albedo`**: `false` (the default) or `true`: declares the opt-in 64-bit `Rg32Uint` albedo
-  target (x albedo rgb + ao as four unorm8, y block light, sky light, 0 and present flag 255 as four unorm8), the
-  material stage's `set_surface_albedo(albedo, light, ao)` and post/compute passes' `scene_albedo` (group 3 binding
-  12), `AlbedoData` and `albedo_at`. A pack without the key gets byte-identical WGSL and none of those names. The
-  check takes the key, but **the game doesn't draw the albedo target yet**: the renderer still needs to allocate it,
-  bind `scene_albedo`, write it from terrain and entities (entities' texture × tint albedo, light and `ao = 1.0`) and
-  draw terrain single-sampled for it (4x MSAA on `Rg32Uint` is not guaranteed across devices).
 - **`[material] coverage`**: `"engine"` (the default) or `"pack"`, whose alpha decides which points of terrain are
   drawn. Under `"engine"` solid and cutout terrain keep Horizon's alpha test on the texture's alpha and ignore the
   returned alpha, translucent terrain is cut on the texture's alpha too and takes the returned alpha as its opacity,
@@ -267,8 +253,6 @@ file = "tonemap.wgsl"
 [material]
 file = "material.wgsl"
 coverage = "engine"        # optional: engine (default) or pack, when the material cuts its own holes
-surface_material = false   # optional, default false: `set_surface_material`; packs smoothness, reflectance, porosity, emission, data and id into the surface target
-surface_albedo = false     # optional, default false: `set_surface_albedo` and post/compute `scene_albedo` and `albedo_at` (the game doesn't draw the target yet)
 
 [entity]                   # optional: the colour of entities, block entities, items and particles (the first-person hand later)
 file = "entity.wgsl"
@@ -339,15 +323,6 @@ no shadow into a pack's shadow map yet, and the first-person hand has no stage.
 
 ## Changelog
 
-- 2026-12-14: API 0.2 (addition, experimental): `[material] surface_material = true` gives the material stage
-  `set_surface_material(reflectance, porosity, emission, id)` and packs `smoothness`, `reflectance`, `porosity`,
-  `emission`, `data` and `id` into the existing 128-bit `Rgba32Uint` surface target with no extra memory or
-  attachments: y is four unorm8, z is bfloat16 data (low 16) and a 16-bit id (high 16), x the normal and w the depth
-  unchanged. `set_surface` and `set_surface_material` preserve each other's fields; `SurfaceData` gains `reflectance`,
-  `porosity`, `emission` and `id`. `[material] surface_albedo = true` declares the opt-in `Rg32Uint` albedo target (x
-  albedo rgb and ao, y block light, sky light and present flag), `set_surface_albedo`, and post/compute `scene_albedo`
-  (binding 12) with `albedo_at` and `AlbedoData`; the check takes it, but **the game doesn't draw the albedo target
-  yet**. A pack without either key receives byte-identical WGSL and names it may already use (#21393).
 - 2026-12-14: API 0.2 (addition, experimental): `Frame` gets the player's state for screen effects (#21389):
   `health`, `food`, `air`, `armor` (0..1, -1 in creative and spectator), `max_health` (-1 in creative and
   spectator), `mood` (cave mood, 0..1), and the `u32` flags `is_hurt`, `is_burning`, `is_sneaking`,

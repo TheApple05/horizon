@@ -495,38 +495,28 @@ fn only_a_material_that_calls_set_surface_needs_its_target() {
     let pack = Pack::from_files(files.clone()).unwrap();
     assert!(!calls(&pack));
     let material = pack.manifest.material.as_ref().unwrap().file.clone();
-    files.insert(
-        material,
-        b"override reflections: bool = true;
-fn material(input: MaterialInput) -> Surface {
-    set_surface(input.normal, 0.5, 7.0);
+    for (statement, expected) in [
+        ("set_surface(input.normal, 0.5, 7.0);", true),
+        ("set_surface (input.normal, 0.5, 7.0);", true),
+        ("set_surface /* note */ (input.normal, 0.5, 7.0);", true),
+        ("// set_surface(input.normal, 0.5, 7.0);", false),
+        ("/* set_surface(input.normal, 0.5, 7.0); */", false),
+    ] {
+        let source = format!(
+            "override reflections: bool = true;
+fn material(input: MaterialInput) -> Surface {{
+    {statement}
     return Surface(input.albedo);
-}
+}}
 "
-        .to_vec(),
-    );
-    assert!(calls(&Pack::from_files(files).unwrap()));
-    // `set_surface_material` alone (with its key) needs the same target.
-    let mut files = sample().files;
-    let manifest = String::from_utf8(files[MANIFEST].clone())
-        .unwrap()
-        .replacen(
-            "file = \"material.wgsl\"",
-            "file = \"material.wgsl\"\nsurface_material = true",
-            1,
         );
-    files.insert(MANIFEST.into(), manifest.into_bytes());
-    files.insert(
-        "material.wgsl".into(),
-        b"override reflections: bool = true;
-fn material(input: MaterialInput) -> Surface {
-    set_surface_material(0.25, 0.5, 0.75, 9u);
-    return Surface(input.albedo);
-}
-"
-        .to_vec(),
-    );
-    assert!(calls(&Pack::from_files(files).unwrap()));
+        files.insert(material.clone(), source.into_bytes());
+        assert_eq!(
+            calls(&Pack::from_files(files.clone()).unwrap()),
+            expected,
+            "{statement}"
+        );
+    }
 }
 
 /// The sample with `[displacement]` added to its manifest and `material.wgsl` replaced.

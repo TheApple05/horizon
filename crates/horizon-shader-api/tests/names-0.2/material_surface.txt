@@ -1,3 +1,0 @@
-# `[material] surface_material = true`'s names: the material prelude of a pack with the key gets
-# them, on top of material.txt's, and a pack without it none (2026-12-14).
-set_surface_material

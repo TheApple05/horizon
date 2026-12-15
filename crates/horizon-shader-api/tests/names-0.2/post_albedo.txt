@@ -1,5 +1,0 @@
-# `[material] surface_albedo = true`'s names: the post and compute preludes of a pack with the
-# key get them, on top of post.txt's (or compute.txt's), and a pack without it none (2026-12-14).
-AlbedoData
-albedo_at
-scene_albedo
