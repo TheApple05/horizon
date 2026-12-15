@@ -273,6 +273,11 @@ impl ChunkFormat {
             biome_bits,
         }
     }
+    /// Until a replay supplies its registry, local biomes only map ids. A zero
+    /// minimum lets each direct container use its recorded bits per entry.
+    pub(super) fn for_replay(biome_map: Vec<u16>) -> Self {
+        Self::new(&DimensionType::vanilla("minecraft:overworld"), biome_map, 0)
+    }
     /// Decodes into chunks of `column`.
     pub(super) fn in_column(self, column: ColumnLayout) -> Self {
         Self { column, ..self }
@@ -1305,6 +1310,36 @@ mod tests {
         }))
     }
 
+    #[test]
+    fn replay_local_biomes_do_not_widen_consecutive_direct_sections() {
+        // 257 local entries would need nine bits, but the recording uses seven.
+        let mut map: Vec<u16> = (0..257).collect();
+        map.swap(0, 64);
+        let mut format = ChunkFormat::for_replay(map);
+        format.sections = 2;
+        let sections = [0, 64].map(|base| {
+            let ids: [i32; 64] = std::array::from_fn(|i| base + i as i32);
+            let biomes = Paletted::from_values(&ids, Wiring::Biomes, 7);
+            assert_eq!(biomes.bits, 7);
+            Wire {
+                non_empty: 4096,
+                fluids: 0,
+                states: Paletted::from_values(&[1; 4096], Wiring::Blocks, 16),
+                biomes,
+            }
+        });
+        let mut boxed = packet(0, 1);
+        let C::LevelChunkWithLight(p) = &mut *boxed else {
+            panic!("not a chunk packet");
+        };
+        p.chunk.buffer = ChunkData::from_sections(&sections);
+        let chunk = format.column(p).unwrap();
+        assert_eq!(chunk.sections[0].biomes.get(0), 64);
+        assert_eq!(chunk.sections[0].biomes.get(63), 63);
+        assert_eq!(chunk.sections[1].biomes.get(0), 0);
+        assert_eq!(chunk.sections[1].biomes.get(63), 127);
+    }
+
     /// A recording without registry data still decodes its chunks' wire biome ids with the
     /// game's network registry order, not with every id folded onto biome 0.
     #[test]
@@ -1354,7 +1389,7 @@ mod tests {
         );
         let map = default_biome_map(&biomes);
         assert_eq!(map, [1, 0]);
-        let format = ChunkFormat::new(&DimensionType::vanilla("minecraft:overworld"), map, 1);
+        let format = ChunkFormat::for_replay(map);
         assert_eq!(format.map_biome(0), 1, "wire 0 is demo:aaa, not biome 0");
         assert_eq!(format.map_biome(1), 0);
     }
