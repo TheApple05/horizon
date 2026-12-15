@@ -3376,17 +3376,26 @@ impl Hub {
             self.handle_net_event(event, credit, ctx, &mut events, &mut credits);
         }
         // keepConnectionAlive's timeout: close a kicked client still unread a second later.
+        // The singleplayer owner answers no keep-alives, so it reads its kick reason instead.
         if self.ticks.is_multiple_of(20) {
             for g in &self.guests {
-                if g.participates_online() && !g.left_reason.is_empty() && g.sender.timed_out() {
+                if g.participates_online()
+                    && !g.left_reason.is_empty()
+                    && self.singleplayer_owner != Some(g.uuid)
+                    && g.sender.timed_out()
+                {
                     g.sender.close();
                 }
             }
             let silent: Vec<u32> = self
                 .guests
                 .iter()
+                // keepConnectionAlive never times out the singleplayer owner (`!isSingleplayerOwner()`).
                 .filter(|g| {
-                    g.participates_online() && g.left_reason.is_empty() && g.sender.timed_out()
+                    g.participates_online()
+                        && g.left_reason.is_empty()
+                        && self.singleplayer_owner != Some(g.uuid)
+                        && g.sender.timed_out()
                 })
                 .map(|g| g.conn)
                 .collect();
@@ -5688,12 +5697,11 @@ impl Hub {
             .grant_tick(state.progress, grant, task.now_millis)
     }
 
-    /// Apply a completion's rewards after the hook, using the live progress.
+    /// Apply rewards for the grant that completed the advancement, after its hook returns.
     pub fn reward_native_tick(
         &mut self,
         task: &TickGrants,
         grant: &super::advancements::CriterionGrant,
-        was_done: bool,
         owners: &mut AdvancementOwners<'_>,
     ) {
         let Some(i) = self.advancement_task_guest(task) else {
@@ -5702,13 +5710,12 @@ impl Hub {
         let Some(state) = owners.state(&mut self.guests, i) else {
             return;
         };
-        if let Some(add) = task.sync.advancements.reward_tick(
-            &task.sync,
-            state.progress,
-            state.book,
-            grant,
-            was_done,
-        ) {
+        // The caller admits only the completing grant that survived its listeners.
+        if let Some(add) =
+            task.sync
+                .advancements
+                .reward_tick(&task.sync, state.progress, state.book, grant)
+        {
             self.guests[i].send(&raw(ids::RECIPE_BOOK_ADD, add));
         }
     }

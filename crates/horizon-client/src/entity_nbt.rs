@@ -1655,10 +1655,31 @@ pub fn mob_to_nbt(
             .iter()
             .any(|t| text(t.get("id")).as_deref() == Some(attr_id.as_str()))
         {
-            list.push(Tag::compound([
-                ("id", string(&attr_id)),
-                ("base", Tag::Double(base.to_bits())),
-            ]));
+            // `AttributeMap.pack`'s order for the instances construction
+            // makes: in `Attr::ALL` order among the known attributes
+            // (movement_speed before armor), not appended after them.
+            let made = crate::mobs::finalize::Attr::ALL
+                .iter()
+                .position(|a| *a == attr)
+                .unwrap_or(usize::MAX);
+            let at = list
+                .iter()
+                .position(|t| {
+                    let name = text(t.get("id")).unwrap_or_default();
+                    let name = name.strip_prefix("minecraft:").unwrap_or(&name);
+                    crate::mobs::finalize::Attr::ALL
+                        .iter()
+                        .position(|a| a.name() == name)
+                        .is_some_and(|i| i > made)
+                })
+                .unwrap_or(list.len());
+            list.insert(
+                at,
+                Tag::compound([
+                    ("id", string(&attr_id)),
+                    ("base", Tag::Double(base.to_bits())),
+                ]),
+            );
         }
         map.insert("attributes".into(), Tag::List(list));
     }
@@ -3879,6 +3900,12 @@ pub fn firework_rocket_to_nbt(r: &RocketSave, uuid: [i32; 4], raw: Option<&Tag>)
         fall_distance: r.fall_distance,
     }
     .tag(raw);
+    if let Tag::Compound(map) = &mut tag {
+        map.remove(&"can_break".into());
+    }
+    if let Some(predicate) = r.can_break {
+        put(&mut tag, "can_break", predicate.clone());
+    }
     for (key, value) in [
         ("Life", Tag::Int(r.life)),
         ("LifeTime", Tag::Int(r.lifetime)),
@@ -3891,14 +3918,6 @@ pub fn firework_rocket_to_nbt(r: &RocketSave, uuid: [i32; 4], raw: Option<&Tag>)
     }
     if r.left_owner {
         put(&mut tag, "LeftOwner", Tag::Byte(1));
-    }
-    // `Projectile.addAdditionalSaveData`: can_break only when set, never a
-    // stale key from the loaded compound.
-    if let Tag::Compound(map) = &mut tag {
-        map.remove(&"can_break".into());
-    }
-    if let Some(predicate) = r.can_break {
-        put(&mut tag, "can_break", predicate.clone());
     }
     if let Some(owner) = r.owner {
         put(&mut tag, "Owner", Tag::IntArray(owner.to_vec()));
@@ -4256,6 +4275,7 @@ pub fn armor_stand_from_nbt(tag: &Tag, id: u32) -> Option<ArmorStand> {
     let rot = rotation(tag);
     let mut a = ArmorStand::new(id, position(tag)?, rot[0]);
     a.pitch = normalize_pitch(rot[1]);
+    a.previous_pitch = a.pitch;
     a.enchantment_fall_distance = float(tag.get("fall_distance")).unwrap_or(0.0);
     // AttributeMap.load makes an instance for each saved attribute.
     a.speed_instance = matches!(tag.get("attributes"), Some(Tag::List(list))

@@ -233,12 +233,20 @@ name = "resource_memory"
 path = "../horizon-client/examples/resource_memory.rs"
 
 [[example]]
+name = "autosave_bench"
+path = "../horizon-client/examples/autosave_bench.rs"
+
+[[example]]
 name = "save_batch_bench"
 path = "../horizon-client/examples/save_batch_bench.rs"
 
 [[example]]
 name = "save_codec_bench"
 path = "../horizon-client/examples/save_codec_bench.rs"
+
+[[example]]
+name = "section_pack_bench"
+path = "../horizon-client/examples/section_pack_bench.rs"
 
 [[example]]
 name = "shared_json_startup_profile"
