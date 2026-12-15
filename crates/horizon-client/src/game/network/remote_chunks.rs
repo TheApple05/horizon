@@ -1323,6 +1323,7 @@ mod tests {
         let biome_dir = root.join("data/minecraft/worldgen/biome");
         std::fs::create_dir_all(&maps).unwrap();
         std::fs::create_dir_all(&biome_dir).unwrap();
+        std::fs::create_dir_all(root.join("worldgen")).unwrap();
         std::fs::write(root.join("registries.json"), "{}").unwrap();
         std::fs::write(root.join("items.json"), "{}").unwrap();
         for name in ["grass", "foliage", "dry_foliage"] {

@@ -631,7 +631,7 @@ impl Game<'_> {
         self.replay.connection = self.replay.connections;
         // A recording without kept registry data still names biomes by the network registry ids
         // its server used; assume the game's own registry order rather than mapping every id to 0.
-        let replay_biomes = super::super::remote_chunks::default_biome_map(&self.res.biomes());
+        let replay_biomes = super::super::remote_chunks::default_biome_map(self.res.biomes());
         let replay_biome_bits = ceil_log2(replay_biomes.len());
         self.remote = Some(Remote {
             selector_metadata_supported: true,
