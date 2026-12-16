@@ -56,12 +56,8 @@ pub struct Anticheat {
     lag_credits: Arc<Mutex<HashMap<u128, (LagCredit, u64)>>>,
     /// When the previous server tick started, for the timer's balance.
     pub(super) last_tick: Option<Instant>,
-    /// Origin of the server's wall clock, which violation levels decay and alerts are paced on,
-    /// however fast or slow server ticks run. Shared with resident regions' anticheats so a
-    /// player keeps one clock when it moves between hubs.
-    started: Instant,
     #[cfg(any(test, feature = "test-anticheat-clock"))]
-    test_now_ms: Option<f64>,
+    pub(super) test_now_ms: Option<f64>,
     /// Number of ticks this hub's anticheat has observed via [`Hub::anticheat_tick`].
     /// Tracked per-hub so post-stall grace expires on resident regions too, where `Hub::ticks`
     /// does not advance via `Hub::poll`.
@@ -99,7 +95,6 @@ impl Anticheat {
             kick_cooldowns: Arc::default(),
             lag_credits: Arc::default(),
             last_tick: None,
-            started: Instant::now(),
             #[cfg(any(test, feature = "test-anticheat-clock"))]
             test_now_ms: None,
             ticks: 0,
@@ -111,14 +106,17 @@ impl Anticheat {
         }
     }
 
-    /// Milliseconds of the server's wall clock since this anticheat's origin: the time violation
+    /// Milliseconds on a process-wide monotonic clock: the time violation
     /// levels decay and alerts are paced on, independent of the server's tick rate.
     pub(super) fn now_ms(&self) -> f64 {
         #[cfg(any(test, feature = "test-anticheat-clock"))]
         if let Some(now) = self.test_now_ms {
             return now;
         }
-        self.started.elapsed().as_secs_f64() * 1000.0
+        // Guest state outlives a settings reload and moves between regions.
+        // Replacing an anticheat must never reset timestamps on that state.
+        static STARTED: std::sync::LazyLock<Instant> = std::sync::LazyLock::new(Instant::now);
+        STARTED.elapsed().as_secs_f64() * 1000.0
     }
 
     /// Supply the elapsed time used by flags and violation-level reads in a test fixture.
@@ -139,7 +137,6 @@ impl Anticheat {
             lag_credits: Arc::clone(&self.lag_credits),
             // Stall and MSPT state are this hub's own ticking: a region's ticks are its own.
             last_tick: None,
-            started: self.started,
             #[cfg(any(test, feature = "test-anticheat-clock"))]
             test_now_ms: self.test_now_ms,
             ticks: 0,
@@ -465,7 +462,13 @@ fn text(s: &str, color: &str) -> Tag {
 impl Hub {
     /// Turn the anticheat on with these settings, or off (`config.enabled` false).
     pub fn set_anticheat(&mut self, config: Config) {
+        #[cfg(any(test, feature = "test-anticheat-clock"))]
+        let clock = self.anticheat.as_ref().and_then(|ac| ac.test_now_ms);
         self.anticheat = config.enabled.then(|| Box::new(Anticheat::new(config)));
+        #[cfg(any(test, feature = "test-anticheat-clock"))]
+        if let Some(ac) = self.anticheat.as_mut() {
+            ac.test_now_ms = clock;
+        }
     }
 
     /// The start of a server tick (or of a resident region's, `game/runtime/regions.rs`): the time since each
@@ -876,16 +879,16 @@ impl Hub {
     /// Blatant's shadow score ([`horizon_anticheat::shadow`]): guest `i`'s `ticks` gross ticks,
     /// weighing `weight`. A would-be kick is a line in the log and nothing else.
     pub(super) fn blatant_shadow(&mut self, i: usize, ticks: u32, weight: f32) {
-        let now = self.ticks;
         let Some(ac) = self.anticheat.as_deref_mut() else {
             return;
         };
         if !self.guests[i].left_reason.is_empty() {
             return;
         }
+        let now = ac.now_ms();
         let config = &ac.config.blatant;
         let Some((would, name)) = self.guests.update(i, |g| {
-            let would = g.anticheat.shadow.add(config, ticks, weight, now);
+            let would = g.anticheat.shadow.add_at(config, ticks, weight, now);
             would.map(|would| (would, g.name.clone()))
         }) else {
             return;

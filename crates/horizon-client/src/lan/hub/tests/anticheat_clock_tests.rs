@@ -64,3 +64,27 @@ fn combat_decay_and_alert_pacing_count_wall_clock_not_server_ticks() {
         "the one-second alert cooldown has elapsed"
     );
 }
+
+#[test]
+fn changing_settings_keeps_the_clock_shared_with_existing_regions() {
+    let (mut hub, _rx) = hub_with_a_guest();
+    let mut config = Config::default();
+    hub.set_anticheat(config.clone());
+    let mut region = hub.region_shell();
+    hub.anticheat
+        .as_mut()
+        .unwrap()
+        .set_test_clock_ms(3_600_000.0);
+    config.combat.decay = 1.5;
+    hub.set_anticheat(config);
+    region.copy_region_settings(&hub);
+    for h in [&hub, &region] {
+        assert_eq!(h.anticheat.as_ref().unwrap().now_ms(), 3_600_000.0);
+    }
+    hub.anticheat
+        .as_mut()
+        .unwrap()
+        .set_test_clock_ms(3_601_000.0);
+    region.copy_region_settings(&hub);
+    assert_eq!(region.anticheat.as_ref().unwrap().now_ms(), 3_601_000.0);
+}
