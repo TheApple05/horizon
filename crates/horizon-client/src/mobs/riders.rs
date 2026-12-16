@@ -259,7 +259,7 @@ pub fn seat(attachment: [f64; 3], rider_offset: f64, at: Vec3, yaw: f32) -> Vec3
 /// `EntitySelector.notRiding(mob)`: whether the player the mobs see is the
 /// mob's rider, through any chain of vehicles (`isPassenger`).
 pub fn player_rides(m: &Mob, w: &MobWorld) -> bool {
-    let mut up = w.player.as_ref().and_then(|p| p.riding_vehicle);
+    let mut up = w.selected_player().and_then(|p| p.riding_vehicle);
     while let Some(id) = up {
         if id == m.id {
             return true;
@@ -718,11 +718,17 @@ pub fn drive(m: &mut Mob, w: &MobWorld) {
     let Some((seen, t)) = rider.and_then(|r| {
         r.target
             .and_then(|target| w.target_info(target))
-            .filter(|t| t.alive && !(t.is_player && t.creative))
             .map(|t| (r, t))
     }) else {
         return;
     };
+    if t.is_player && !t.can_be_seen_as_enemy {
+        m.nav_stop();
+        return;
+    }
+    if !t.alive || (t.is_player && t.creative) {
+        return;
+    }
     m.look_at_speed([t.position.x, t.eye_y, t.position.z], 30.0, 30.0);
     let close =
         ranged(seen.species) && m.distance_sqr(t.position) < RANGED_DISTANCE * RANGED_DISTANCE;

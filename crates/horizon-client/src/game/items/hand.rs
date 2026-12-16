@@ -45,7 +45,7 @@ const OFFHAND: usize = usize::MAX;
 
 /// `AttackRange.effectiveMinRange`, `effectiveMaxRange` (for a player) and
 /// `hitboxMargin` of an `attack_range` component.
-fn attack_reach(range: &serde_json::Value, creative: bool) -> (f32, f32, f32) {
+pub(super) fn attack_reach(range: &serde_json::Value, creative: bool) -> (f32, f32, f32) {
     let value = |key: &str, default: f32| range[key].as_f64().map_or(default, |v| v as f32);
     let (min, max) = if creative {
         (
@@ -159,7 +159,7 @@ impl Game<'_> {
 
     /// A stack's `minecraft:attack_range` component, falling back to the spear's
     /// default reach (`spear::REACH`) for spear items unless explicitly removed.
-    fn attack_range_component(&self, stack: &ItemStack) -> Option<serde_json::Value> {
+    pub(super) fn attack_range_component(&self, stack: &ItemStack) -> Option<serde_json::Value> {
         let view_stack = horizon_client::item_render::stack_view_shared(stack);
         let view = self.pack.item_renderer.models.components_view(&view_stack);
         if let Some(val) = view.get("minecraft:attack_range") {
@@ -827,6 +827,7 @@ impl Game<'_> {
             self.apply_equipment();
         }
         self.attack_item = main.as_ref().map(|s| s.item.clone());
+        self.attack_item_broken = main.as_ref().is_some_and(|s| self.stack_broken(s));
         let next = [(self.selected, main), (OFFHAND, self.offhand.clone())];
         let mut changed = [false; 2];
         for h in 0..2 {
@@ -1081,6 +1082,7 @@ impl Game<'_> {
                 .computed_value_of("minecraft:attack_speed")
                 .ok()
         }) && (self.remote.is_some()
+            || self.equipment_modifiers_applied
             || !self.applied_modifiers.is_empty()
             || !self.potions.applied.is_empty())
         {
