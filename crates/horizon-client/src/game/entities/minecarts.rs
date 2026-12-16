@@ -1696,6 +1696,7 @@ impl Game<'_> {
 
     /// Every cart but the ridden one (which ticks with its rider).
     pub(super) fn tick_carts(&mut self) {
+        self.native_cart_sizes();
         self.vehicles_ticking(true);
         self.tick_carts_now();
         self.vehicles_ticking(false);
@@ -1725,13 +1726,15 @@ impl Game<'_> {
             };
             hint = i + 1;
             let p = self.carts[i].position;
-            if Some(id) == self.riding
-                || ridden.contains(&id)
-                || !ticking(p.x.floor() as i32, p.z.floor() as i32)
-            {
+            let (bx, bz) = (
+                horizon_core::jmath::floor_i32(p.x),
+                horizon_core::jmath::floor_i32(p.z),
+            );
+            if Some(id) == self.riding || ridden.contains(&id) || !ticking(bx, bz) {
                 continue;
             }
             let kind = self.carts[i].kind.id();
+            horizon_threads::work::set_chunk(bx >> 4, bz >> 4);
             horizon_threads::work::set_entity(horizon_threads::work::entity_id(kind));
             if !self.native_tick_pre_one(&mut round, id, kind) {
                 continue;
@@ -1763,7 +1766,15 @@ impl Game<'_> {
             if let Some(i) = cart_at(&self.carts, id, hint) {
                 hint = i + 1;
                 let p = self.carts[i].position;
-                if ticking(p.x.floor() as i32, p.z.floor() as i32) {
+                let (bx, bz) = (
+                    horizon_core::jmath::floor_i32(p.x),
+                    horizon_core::jmath::floor_i32(p.z),
+                );
+                if ticking(bx, bz) {
+                    horizon_threads::work::set_chunk(bx >> 4, bz >> 4);
+                    horizon_threads::work::set_entity(horizon_threads::work::entity_id(
+                        self.carts[i].kind.id(),
+                    ));
                     // `Entity.isInLava` is false while `firstTick` stands.
                     // The tick recorded whether it was the cart's first
                     // (`first_tick_now`), on the server and rider paths
@@ -1775,6 +1786,7 @@ impl Game<'_> {
                 }
             }
         }
+        horizon_threads::work::clear_work();
     }
     /// `lavaHurt` twice a tick in lava: from `LavaFluid.entityInside` in the
     /// behaviour's `applyEffectsFromBlocks`, then from `AbstractMinecart.tick`'s
@@ -1792,7 +1804,7 @@ impl Game<'_> {
         let hits = self.carts[i].lava_cauldron_hits;
         if hits != 0 {
             self.carts.update(i, |c| c.lava_cauldron_hits = 0);
-            self.ignite_cart(id, 300);
+            self.ignite_cart(id, i, 300);
             let c = &self.carts[i];
             if c.in_water || self.in_rain(c.position, c.position.y + HEIGHT) {
                 self.clear_cart_fire(id);
@@ -3390,6 +3402,45 @@ mod container_drop_tests {
                 .insert(1, horizon_core::nbt::Tag::Compound(tag));
             game.cart_fire_tick(1, 0);
             assert_eq!(game.carts[0].damage, 0.0);
+            let fire_ticks = game.persist.raw[&1]
+                .get("Fire")
+                .and_then(horizon_client::nbt_path::int_value);
+            assert_eq!(fire_ticks, Some(160));
+        });
+    }
+
+    /// Powder snow counts a cart's freeze up (`InsideBlockEffectType.FREEZE`);
+    /// fire then lights it, and `Entity.igniteForTicks`' `clearFreeze`
+    /// resets the count.
+    #[test]
+    #[ignore = "daily"]
+    fn fire_ignition_clears_a_carts_powder_snow_freeze() {
+        crate::game::native_entity_refs::tests::with_game(|game| {
+            game.world.chunks.insert(
+                (0, 0),
+                std::sync::Arc::new(horizon_client::chunk::Chunk::empty(0, 0)),
+            );
+            let snow = game
+                .pack
+                .assets
+                .registry
+                .default_state("minecraft:powder_snow")
+                .unwrap();
+            game.world.set(8, 64, 8, snow).unwrap();
+            let mut cart = Minecart::new(1, CartKind::Rideable, Vec3::new(8.5, 64.0, 8.5));
+            game.cart_block_effects(&mut cart, None);
+            assert_eq!(cart.ticks_frozen, 1, "powder snow froze the cart once");
+            cart.ticks_frozen = 37;
+            game.carts.push(cart);
+            let fire = game
+                .pack
+                .assets
+                .registry
+                .default_state("minecraft:fire")
+                .unwrap();
+            game.world.set(8, 64, 8, fire).unwrap();
+            game.cart_fire_tick(1, 0);
+            assert_eq!(game.carts[0].ticks_frozen, 0, "ignition clears the freeze");
             let fire_ticks = game.persist.raw[&1]
                 .get("Fire")
                 .and_then(horizon_client::nbt_path::int_value);
