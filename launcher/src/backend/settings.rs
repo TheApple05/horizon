@@ -85,6 +85,11 @@ pub struct Settings {
     /// (`prune_old_versions`). Only a player who turned it off has `false` here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prune_old_versions: Option<bool>,
+    /// Whether Versions and Instance Settings list older, unsupported Minecraft versions.
+    /// Off by default so only the current Minecraft version (plus any already-installed or
+    /// pinned older version) is shown unless the player opts in.
+    #[serde(default)]
+    pub show_outdated_versions: bool,
     /// How many of the newest release versions pruning keeps. Unset means [`KEEP_NEWEST`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keep_versions: Option<usize>,
@@ -471,30 +476,65 @@ impl Settings {
     }
 
     fn parse_checked(text: &str) -> serde_json::Result<Self> {
+        // The common case is a file this launcher wrote: every field already the type it
+        // declares, so it reads straight into the struct in one pass. The tolerant path
+        // below used to be the only one, and it costs a whole `Value` tree (a map node and
+        // a string allocation per leaf) plus a second traversal to convert it, for every
+        // start. Anything the direct read rejects -- a bad appearance, a non-boolean
+        // effect flag, a non-numeric `glass` -- is exactly what the tolerant
+        // path salvages field by field, so a direct failure falls through to it unchanged
+        // rather than losing the rest. A direct success needs no tidying: every field it
+        // accepted is one the tolerant path would have kept as it stands -- with one
+        // exception. serde reads a struct from a JSON array by position, so the direct
+        // read accepts `"effects": [false, false, false]` as three flags off, where the
+        // tolerant path drops a non-object `effects` and keeps the default (all on). The
+        // forms can only disagree when the direct read turned something off, so a probe
+        // that reads only `effects` as a `Value` runs just then (however the key is
+        // spelled) and sends the array form through the tolerant path as before; an
+        // array that reads to all-on matches the default either way.
+        fn effects_is_array(text: &str) -> bool {
+            #[derive(serde::Deserialize)]
+            struct EffectsForm {
+                effects: Option<serde_json::Value>,
+            }
+            serde_json::from_str::<EffectsForm>(text)
+                .ok()
+                .and_then(|probe| probe.effects)
+                .is_some_and(|v| v.is_array())
+        }
+        if let Ok(mut settings) = serde_json::from_str::<Self>(text) {
+            if settings.effects == crate::effects::Effects::ALL || !effects_is_array(text) {
+                look_settings::settle(&mut settings);
+                return Ok(settings);
+            }
+        }
         let mut value = serde_json::from_str::<serde_json::Value>(text)?;
         if let Some(fields) = value.as_object_mut() {
+            // Borrowed, not cloned: the checks only ask whether the value reads as the type.
+            use serde::Deserialize as _;
             // An appearance from a newer launcher is Dark, not a reason to lose every setting.
             if fields
                 .get("appearance")
-                .is_some_and(|a| serde_json::from_value::<Appearance>(a.clone()).is_err())
+                .is_some_and(|a| Appearance::deserialize(a).is_err())
             {
                 fields.remove("appearance");
             }
             if fields
                 .get("while_playing")
-                .is_some_and(|w| serde_json::from_value::<WhilePlaying>(w.clone()).is_err())
+                .is_some_and(|w| WhilePlaying::deserialize(w).is_err())
             {
                 fields.remove("while_playing");
             }
             if fields
                 .get("game_architecture")
-                .is_some_and(|a| serde_json::from_value::<GameArchitecture>(a.clone()).is_err())
+                .is_some_and(|a| GameArchitecture::deserialize(a).is_err())
             {
                 fields.remove("game_architecture");
             }
-            if fields.get("accent").is_some_and(|a| {
-                serde_json::from_value::<crate::themes::Accent>(a.clone()).is_err()
-            }) {
+            if fields
+                .get("accent")
+                .is_some_and(|a| crate::themes::Accent::deserialize(a).is_err())
+            {
                 fields.remove("accent");
             }
             // A glass or blur that isn't a number is the default, not a reason to lose the rest.
@@ -525,6 +565,7 @@ impl Settings {
             drop_bad::<std::path::PathBuf>(fields, "server_dir");
             drop_bad::<Option<bool>>(fields, "install_new_versions");
             drop_bad::<Option<bool>>(fields, "prune_old_versions");
+            drop_bad::<bool>(fields, "show_outdated_versions");
             drop_bad::<Option<usize>>(fields, "keep_versions");
             drop_bad::<Option<bool>>(fields, "desktop_entry");
             drop_bad::<String>(fields, "game_args");
@@ -564,9 +605,10 @@ impl Settings {
                 None => {}
             }
             // A language this launcher doesn't have yet follows the system's.
-            if fields.get("language").is_some_and(|l| {
-                serde_json::from_value::<Option<crate::i18n::Language>>(l.clone()).is_err()
-            }) {
+            if fields
+                .get("language")
+                .is_some_and(|l| Option::<crate::i18n::Language>::deserialize(l).is_err())
+            {
                 fields.remove("language");
             }
         }
@@ -765,6 +807,30 @@ mod tests {
         assert!(!never.native_mod_consented("maps", "aaa"));
     }
 
+    /// A file this launcher wrote reads straight in and settles as the tolerant path
+    /// settled it; a duplicate key, which the direct read rejects, still falls back to
+    /// that path and keeps the last value.
+    #[test]
+    fn well_formed_settings_round_trip_and_duplicates_fall_back() {
+        let mut settings = with_consents(true, &[("maps", "aaa"), ("hud", "bbb")]);
+        settings.appearance = Appearance::Light;
+        settings
+            .theme_accents
+            .insert("horizon".to_string(), crate::themes::Accent::TEAL);
+        let text = serde_json::to_string(&settings).unwrap();
+        let parsed = Settings::parse(&text);
+        assert_eq!(parsed.appearance, Appearance::Dark);
+        assert_eq!(
+            parsed.theme.as_deref(),
+            Some(crate::themes::TAIGA.id),
+            "a light appearance still settles onto Taiga"
+        );
+        assert_eq!(parsed.native_mod_consents, settings.native_mod_consents);
+        assert_eq!(parsed.theme_accents, settings.theme_accents);
+        let dup = Settings::parse(r#"{"game_args": "--first", "game_args": "--second"}"#);
+        assert_eq!(dup.game_args, "--second");
+    }
+
     /// `save` renames its temporary file over `settings.json`: the renamed file, proxy
     /// credentials included, must be owner-only on Unix, not just the temporary. Re-executes
     /// itself with a scratch data folder, as the other env-driven tests do, because `save`
@@ -804,5 +870,17 @@ mod tests {
             "{}",
             path.display()
         );
+    }
+
+    #[test]
+    fn show_outdated_versions_defaults_off_and_drops_malformed_values() {
+        assert!(!Settings::default().show_outdated_versions);
+        assert!(!Settings::parse("{}").show_outdated_versions);
+        assert!(Settings::parse(r#"{"show_outdated_versions": true}"#).show_outdated_versions);
+        assert!(!Settings::parse(r#"{"show_outdated_versions": false}"#).show_outdated_versions);
+        let parsed =
+            Settings::parse(r#"{"show_outdated_versions": "yes", "install_new_versions": false}"#);
+        assert!(!parsed.show_outdated_versions);
+        assert!(!parsed.auto_install());
     }
 }

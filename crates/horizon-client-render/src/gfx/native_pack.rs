@@ -652,7 +652,8 @@ impl NativePack {
                 let kept = StageReads::new(device, manifest, listed, &frame);
                 let shape = super::native_post::trace::TraceShape::of(terrain, false, None);
                 let stage = (stage, kept, &shape);
-                NativeEntity::new(device, format, groups, &frame, stage, constants, manifest)
+                let formats = [format, terrain.overlay];
+                NativeEntity::new(device, formats, groups, &frame, stage, constants, manifest)
             })
             .transpose()?;
         check_cancelled(cancel)?;
@@ -1692,6 +1693,7 @@ file = \"material.wgsl\"
             sprite_views: &[],
             format: wgpu::TextureFormat::Rgba8Unorm,
             linear: false,
+            overlay: wgpu::TextureFormat::Rgba8Unorm,
             msaa: false,
             sprite_tags: &[],
             sprite_materials: &[],
@@ -2312,6 +2314,7 @@ file = \"material.wgsl\"
             sprite_views: &views,
             format: wgpu::TextureFormat::Rgba16Float,
             linear: true,
+            overlay: wgpu::TextureFormat::Rgba8Unorm,
             msaa: false,
             sprite_tags: &[],
             sprite_materials: &[],

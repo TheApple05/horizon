@@ -420,6 +420,8 @@ pub enum Row {
     Slider { label: &'static str, value: f32, text: Label },   // value in 0..=1
     Button { label: &'static str, active: bool, half: bool, footer: bool },  // Row::button(..).half()...
     Key { label: &'static str, key: String },                 // a binding: `key.keyboard.z`
+    PadBind { label: &'static str, action: &'static str },   // Row::pad_bind(..): a controller binding, by action
+    Read { label: &'static str, value: Label },               // Row::read(..): a value to read, nothing acts on it
     Text { text: String, quiet: bool, groups: bool },         // Row::text(..): white or grey, wrapped
     Space(u8),                                                // GUI pixels, on a page drawn as a screen
     Field { label: &'static str, text: String, max: usize },  // Row::field(..).max(n): an EditBox, on a page drawn as a screen
@@ -437,6 +439,9 @@ pub fn connect(address: impl Into<String>);                   // from a Title pa
   button, `.half()` puts two side by side, `.footer()` sets one beside Done on a page drawn as its own screen,
   `.quiet()` greys text, `.groups()` breaks it only between `-`-separated groups (an invite code). In the options
   shell, text is notes and space is nothing.
+- `Row::pad_bind` shows a gameplay action's controller button; a press waits for the next controller button,
+  as the controller settings do, and the game binds it. `Row::read` shows a value beside its label and nothing
+  acts on it.
 - `Title` is the title screen's Friends icon slot (vanilla's `CommonButtons.friends`), not a new row: the icon
   keeps its place and look at every GUI scale, and opens the first page registered there as a form drawn as Join a
   Friend is (`multiplayer/page.rs`): the title, the rows from y 53 (a field's grey label, its 200-wide box 11
@@ -782,7 +787,7 @@ mechanical steps (checks, M1–M4) continue meanwhile. M5 and M6 started on 2026
 | M5 | Horizon's in-game parts (extras, cosmetics, emotes, Discord, Friends, ping, benchmark upload, official server) leave `horizon-client` for Horizon crates linked into the official build through platform hooks | client, client-lib → cosmetics, friends, telemetry, bench | started 2026-11-09 |
 | M6 | The engine crates stop depending on platform crates: the renderer's shader-pack, pack-format, HDR and theme code moves behind engine extension points; the mod host and agent control move to platform crates; controllers, splitscreen, replay recording and the UI page API move to platform crates on the engine's input-source, compositor and screen hooks; the launcher and `horizon-server` reach the engine through platform API (done, #13905) | the engine → platform and Horizon → engine exceptions | started 2026-11-09; HDR's part with NikitaMGrimm, below |
 | P | Optional, longer: gameplay into the portable crates. `Game` holds the world and its presentation (renderer, screens, particles, sound): split its state module by module, turn gameplay's direct particle and sound calls into level events as vanilla's server sends them, then move each clean module into `horizon-gameplay` (server side) or `horizon-client-gameplay` (client only) | | any time, small PRs |
-| R | The Horizon layer moves to its own repository and ships in every official download (the table above) | | after the split, Ludovic's call |
+| R | The Horizon layer moves to its own repository and ships in every official download (the table above) | | after the split, the council's call |
 
 HDR in M6: moving HDR behind engine extension points moves the frame pipeline (float targets, tone mapping,
 present). NikitaMGrimm leads HDR, so that part is planned with them and comes after HDR's step 5 (float targets on

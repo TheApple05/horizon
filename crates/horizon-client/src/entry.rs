@@ -111,7 +111,6 @@ pub fn start<G>(
     } = startup;
     runtime_environment::capture(&launch);
     horizon_threads::configure_allocator();
-    horizon_chat_filter::install();
     // OptiFine's and Polytone's pack formats (platform, docs/layers.md), before any pack loads.
     horizon_client::pack_formats::install();
     // The controller glyphs' provider: Horizon's own, until a platform crate registers its own.
@@ -224,6 +223,7 @@ pub fn start<G>(
         horizon_world::native_worldgen_hooks::NativeWorldgenHooks {
             alter_ground: crate::game::api_values::alter_ground,
             on_tree_grow: crate::game::native_tree_grow::on_tree_grow,
+            mirror: crate::game::native_mirror::mirror,
             rotate: crate::game::native_rotate::rotate,
             can_survive: crate::game::native_survival::can_survive_v2,
             may_place_on: crate::game::native_survival::may_place_on_v2,

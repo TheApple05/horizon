@@ -2462,7 +2462,7 @@ fn configure(
                     if silent {
                         payloads.accept_from_silent_server(accepted)
                     } else {
-                        payloads.accept(accepted)
+                        payloads.accept_negotiated(accepted, false)
                     }
                     .map_err(Reason::plain)?;
                 }
@@ -4669,7 +4669,17 @@ mod tests {
             [false],
             "configuring turned before the acknowledgement"
         );
-        assert!(play.configuring.load(Ordering::Acquire));
+        // The loop turns `configuring` after the acknowledgement is queued, so the
+        // store can land just after the reply reaches this side: wait for it instead
+        // of racing it (a loaded machine runs the two out of order).
+        let deadline = std::time::Instant::now() + WAIT;
+        while !play.configuring.load(Ordering::Acquire) && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(
+            play.configuring.load(Ordering::Acquire),
+            "configuring never turned after the acknowledgement"
+        );
         play.server
             .send(&cfg::Clientbound::KeepAlive(cfg::KeepAlive { id: 5 }).encode())
             .unwrap();
