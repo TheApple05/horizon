@@ -2727,17 +2727,67 @@ pub(crate) fn compose_traced(
     composed
 }
 
+/// Count calls to `set_surface` in WGSL `text`: occurrences followed by `(` (across whitespace
+/// and comments) and not immediately preceded by `fn`.
+fn count_set_surface_calls(text: &str) -> usize {
+    let idents = identifiers(text);
+    idents
+        .iter()
+        .enumerate()
+        .filter(|&(i, &(at, name))| {
+            name == "set_surface"
+                && text[skip_trivia(text, at + name.len())..].starts_with('(')
+                && !i.checked_sub(1).is_some_and(|prev| {
+                    let (prev_at, prev_name) = idents[prev];
+                    prev_name == "fn" && skip_trivia(text, prev_at + prev_name.len()) == at
+                })
+        })
+        .count()
+}
+
 /// Whether a material stage's `source` (with its prelude) calls `set_surface` itself, and so
 /// needs the surface target, which a pack without it doesn't pay for.
 pub fn calls_set_surface(source: &str) -> bool {
-    // Count the prelude declaration and an actual call. A field with the
-    // same name can be declared and read without invoking the helper.
-    identifiers(source)
-        .into_iter()
-        .filter(|(at, name)| {
-            *name == "set_surface"
-                && source[skip_trivia(source, *at + name.len())..].starts_with('(')
-        })
-        .nth(1)
-        .is_some()
+    count_set_surface_calls(source) > count_set_surface_calls(MATERIAL_HELPERS)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn calls_set_surface_ignores_fields_locals_and_definitions() {
+        let with_prelude = |body: &str| format!("{MATERIAL_HELPERS}\n{body}");
+
+        // Field and local accesses named `set_surface` must not trigger the surface target.
+        assert!(!calls_set_surface(&with_prelude(
+            "struct Flags { set_surface: f32 }\nfn m(flags: Flags) -> f32 { let set_surface = flags.set_surface; return set_surface; }"
+        )));
+        // Function definitions named `set_surface` must not trigger the surface target.
+        assert!(!calls_set_surface("fn set_surface(a: f32) {}"));
+        assert!(!calls_set_surface(
+            "fn /* note */ set_surface /* args */ (a: f32) {}"
+        ));
+        assert!(!calls_set_surface(&with_prelude(
+            "fn set_surface(a: f32) {}"
+        )));
+        // Commented-out calls must not trigger the surface target.
+        assert!(!calls_set_surface(&with_prelude(
+            "// set_surface(n, 0.5, 1.0);\n/* set_surface(n, 0.5, 1.0); */"
+        )));
+    }
+
+    #[test]
+    fn calls_set_surface_detects_spaced_and_commented_calls() {
+        let with_prelude = |body: &str| format!("{MATERIAL_HELPERS}\n{body}");
+
+        for call in [
+            "set_surface(n, 0.5, 1.0);",
+            "set_surface (n, 0.5, 1.0);",
+            "set_surface /* c */ (n, 0.5, 1.0);",
+            "set_surface /* outer /* nested */ */ // line\n(n, 0.5, 1.0);",
+        ] {
+            assert!(calls_set_surface(&with_prelude(call)), "{call}");
+        }
+    }
 }
