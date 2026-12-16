@@ -2446,6 +2446,53 @@ mod tests {
     }
 
     #[test]
+    fn selected_block_material_uses_the_built_packs_sprite_table() {
+        use crate::gfx::native_pack::{
+            NativePack,
+            tests::{terrain_layouts, terrain_shape},
+        };
+        let _gpu = crate::gfx::test_gpu::lock();
+        let Some((device, queue)) = device(true) else {
+            return;
+        };
+        let (globals, empty) = terrain_layouts(&device);
+        let mut terrain = terrain_shape(&globals, &empty);
+        terrain.sprite_materials = &[(17, 7), (42, 9)];
+        let manifest = r#"schema = 1
+id = "selection"
+name = "Selection"
+version = "1"
+api = "0.2"
+[[post]]
+file = "selection.wgsl"
+"#;
+        let post = "fn post(input: PostInput) -> vec4<f32> {
+            return vec4<f32>(f32(frame.selected_block_material) / 255.0);
+        }";
+        let files = [(MANIFEST, manifest), ("selection.wgsl", post)]
+            .map(|(name, text)| (name.to_owned(), text.as_bytes().to_vec()))
+            .into();
+        let report = check(&Pack::from_files(files).unwrap()).unwrap();
+        let (mut pack, _) =
+            NativePack::new(&device, &queue, &terrain, report, &[], Default::default()).unwrap();
+        let hud = crate::hud::HudBatch::scratch([4, 4]);
+        let mut frame = crate::gfx::pack_uniforms::initial_history_tests::frame(&hud);
+        let pos = [3, 64, 5];
+        for (hit, material) in [
+            (Some((pos, Some(17))), 7),
+            (Some((pos, Some(42))), 9),
+            (Some((pos, Some(9))), 0),
+            (Some((pos, None)), 0),
+            (Some((pos, Some(42))), 9),
+            (None, 0),
+        ] {
+            frame.pack.selected_block = hit;
+            let inputs = pack.frame.next_inputs(&frame, [4, 4], SDR);
+            assert_eq!(inputs.selected_block_material, material, "{hit:?}");
+        }
+    }
+
+    #[test]
     fn lightning_frame_input_selects_the_nearest_bolt_foot_in_world_axes() {
         let bolts = [
             crate::gfx::lightning::Bolt {
