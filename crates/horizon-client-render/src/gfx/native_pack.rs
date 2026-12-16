@@ -1507,7 +1507,8 @@ reads = ["hits"]
     }
 
     /// `[sky] moon = false` reaches the renderer as `hides_moon`, and the celestial pass then
-    /// draws the sun's quad without the moon's; the same sky without the key keeps both.
+    /// draws the sun's quad without the moon's; the same sky without the key keeps both. A
+    /// dimension's mod-owned visibility flags are applied by the outer renderer fallback.
     #[test]
     fn a_pack_sky_without_minecraft_s_moon_leaves_it_out_of_the_celestial_pass() {
         use crate::mesher::{LOW, VERY_BRIGHT, Vertex};
@@ -2049,11 +2050,27 @@ reads = ["hits"]
             label: None,
             entries: &super::super::entity_binding_entries(),
         });
+        // And the retained block entities' draw, their place (the renderer's static entity
+        // group 1).
+        let retained = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: None,
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            }],
+        });
         let shape = TerrainShape {
             pbr: Some(&pbr),
             entity_maps: [None, None],
             looks: Some(&looks),
             entities: &entities,
+            retained_entities: &retained,
             ..terrain_shape(&globals, &empty)
         };
         let report = pack("[material]\nfile = \"material.wgsl\"\n[shadow]\n[displacement]\n");

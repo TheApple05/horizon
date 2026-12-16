@@ -323,14 +323,20 @@ when 0.2 went on by default ([hdr-linear-light.md](../design/hdr-linear-light.md
 
 ## Not there yet
 
-An overlay showing what each pass draws (F3 already shows what each costs). Block entities kept on the GPU (chests, banners) cast
-no shadow into a pack's shadow map yet.
+An overlay showing what each pass draws (F3 already shows what each costs).
 
 ## Changelog
 
+- 2026-12-16: API 0.2 (fix): block entities kept on the GPU (chests, signs, banners, shulker boxes and the
+  other cached ones) cast into a pack's `shadow_map` like the rest of the entities, in view or not (#24899, step 5 of #14583).
+  No WGSL name changes.
 - 2026-12-16: API 0.2 (addition): `[shadow] entities_option`: a bool option entities cast into the shadow map
   while it is on (#24891). While it is off the map holds the terrain alone and entities draw vanilla's round
   shadows, as without a map. Like the size options it needs no `override`.
+- 2026-12-15: API 0.2 (addition, experimental): `frame.held_item` (`vec2<u32>`) holds the
+  `[[entity_materials]]` ids of the items in the main hand (x) and off hand (y), 1..65535, from
+  the pack's first entry whose `items` name them; 0 where a hand is empty or no entry names its
+  item. Only a pack whose files name `held_item` has the field (#21385).
 - 2026-12-14: API 0.2 (addition, experimental): `option = "<option>"` on `[[post]]`, `[[before_world]]` and `[[resource]]`
   entries skips the entry at build time while the option is 0: a raster post pass is left out of the chain (its
   `output` stays zeroed), compute and before-world passes create no pipeline, and disabled resources have no GPU

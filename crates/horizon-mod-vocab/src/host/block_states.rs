@@ -32,6 +32,24 @@ pub trait BlockStatesHost {
     #[access(Metadata)]
     fn block_state_string(&self, state: BlockState) -> Option<String>;
     /// Side: both.
+    /// The NBT a block state is saved as (`NbtUtils.writeBlockState`): `Name`, the
+    /// block's id, and `Properties`, each property's serialized value, for a state with
+    /// properties (air has none). This is the shape a structure or schematic file stores
+    /// and the one `upgrade_block_state_nbt` takes. None for an unknown key or local
+    /// ordinal.
+    #[access(Metadata)]
+    fn block_state_nbt(&self, state: BlockState) -> Option<Compound>;
+    /// Side: both.
+    /// The state saved block state NBT names (`NbtUtils.readBlockState`): `Name` with
+    /// `Properties`, as `block_state_nbt` writes them, or the modern `id` with
+    /// `properties` a chunk's palette holds. Read tolerantly, as vanilla's reader is: a
+    /// missing property keeps its default, an unknown property is ignored, and a value the
+    /// block does not accept keeps that property's default. None without a block name, or
+    /// for a block this build does not know. A bare block name (a string palette entry) is
+    /// [`block_state_id`](Self::block_state_id)'s.
+    #[access(Metadata)]
+    fn block_state_from_nbt(&self, nbt: &Compound) -> Option<BlockState>;
+    /// Side: both.
     /// The default state of the resolved `block` key:
     /// `Block.defaultBlockState`, the one a block takes when nothing else
     /// says. None for an unknown block.
@@ -181,6 +199,35 @@ pub trait BlockStatesBackend {
     /// The properties of a resolved block, copied for the mod as plain data.
     #[access(Metadata)]
     fn block_state_definition(&self, block: BlockKey) -> Option<Vec<StateProperty>>;
+    /// Side: both.
+    /// `state` turned by `rotation` about the vertical axis, as a structure template turns each
+    /// state it places at `pos` (`BlockState.rotate`; NeoForge's `IBlockExtension.rotate` with
+    /// the position): each block answers for its own properties, so facings and axes turn, stair
+    /// and rail shapes and a sign's or banner's 16-step `rotation` remap, and fences and walls
+    /// swap their sides. A mod block whose parts answer the `rotate` hook is asked, with `pos`;
+    /// any other mod block turns as the vanilla block it was declared from does (its states copy
+    /// that template's rows), and keeps its state only where that row leaves it unchanged. None
+    /// for an unknown state or a rotation this game doesn't know.
+    #[access(Metadata)]
+    fn block_state_rotated(
+        &self,
+        state: BlockState,
+        pos: [i32; 3],
+        rotation: StructureRotation,
+    ) -> Option<BlockState>;
+    /// Side: both.
+    /// `state` mirrored by `mirror`, as a structure template mirrors each state it places
+    /// at `pos` (`BlockState.mirror`): the game's own blocks swap their facings, shapes and
+    /// sides; a mod block's `mirror` parts are asked, and a mod block without them mirrors as the
+    /// vanilla block it was declared from does (its states copy that template's rows). None for
+    /// an unknown state or a mirror this game doesn't know.
+    #[access(Metadata)]
+    fn block_state_mirrored(
+        &self,
+        state: BlockState,
+        pos: [i32; 3],
+        mirror: StructureMirror,
+    ) -> Option<BlockState>;
     /// Side: both.
     /// Match against the existing command registry definitions without allocating on the call.
     #[access(Metadata)]

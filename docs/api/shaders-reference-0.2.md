@@ -934,6 +934,7 @@ The frame, as `frame` in every stage. Positions and directions are in world axes
 | `is_on_ground` | `u32` | 1292 | 1 while the player is on the ground, else 0. |
 | `right_handed` | `u32` | 1296 | 1 when the Main Hand option is right, else 0. |
 | `first_person` | `u32` | 1300 | 1 in the first-person camera view, else 0. |
+| `held_item` | `vec2<u32>` | 1312 | The `[[entity_materials]]` ids of the items held in the main hand (x) and off hand (y), 1..65535, from the pack's first entry whose `items` name them; 0 where a hand is empty or no entry names its item. Only a pack whose files name `held_item` has this field. |
 
 ## Anti-aliasing
 
@@ -993,9 +994,10 @@ Each `[[options]]` entry sets the WGSL `override` of the same name when the pipe
 A pack runs only after it passes `horizon_shader_api::check` (the game when it loads a pack, the launcher before it
 installs one, the registry's CI): each stage is parsed and validated by naga, checked against its signature and
 the rules above, and translated for Vulkan (SPIR-V), Metal and DirectX 12 (HLSL) with its options at their
-defaults, minimums and maximums. Every option must be an `override` of its type in some stage, unless a
-manifest key (such as `[shadow]`, `[sky]` or `option`) reads it; an `override` that is no option
-needs a default.
+defaults, minimums and maximums. Every option must be an `override` of its type in some stage unless it is read by
+`[shadow]`'s `resolution_option`, `distance_option` or `entities_option`, `[sky]`'s `moon_period_option` or
+`sun_path_rotation_option`, or the `option` of a `[[post]]`, `[[before_world]]` or `[[resource]]` entry.
+An `override` without a matching option needs a default.
 
 ## Tables and constants
 
