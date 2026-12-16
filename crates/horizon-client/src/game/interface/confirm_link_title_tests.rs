@@ -107,6 +107,7 @@ fn a_title_confirmation_click_answers_it_and_returns_to_options() {
 #[test]
 #[ignore = "daily"]
 fn escape_answers_the_title_confirmation_back_to_options() {
+    mod_platform::__private::initialize().expect("window key dispatch requires the mod runtime");
     with_client_game(|game| {
         for (page, event) in [
             (Page::Mods, Event::OpenLink(URL.to_owned())),
