@@ -165,6 +165,15 @@ fn reads_opaque(stages: &[CheckedStage], post_opaque: bool) -> bool {
         })
 }
 
+/// Whether any stage reads the block light colour grid (`block_light_colors`) or its placement
+/// (`block_light_grid`), directly or through the prelude's `block_light_color`: a pack whose
+/// lights are only ray lights never reads them, so `BlockLight::update` can skip the grid.
+fn reads_block_light(stages: &[CheckedStage]) -> bool {
+    stages
+        .iter()
+        .any(|s| s.reads("block_light_colors") || s.reads("block_light_grid"))
+}
+
 /// `[displacement]`'s cells: the value of its `cells_option`, if any.
 fn chosen_cells(
     d: &horizon_shader_api::manifest::Displacement,
@@ -455,6 +464,9 @@ impl NativePack {
             terrain.pbr,
             terrain.linear,
         )?;
+        frame
+            .block_light
+            .set_used(reads_block_light(&report.stages));
         // The shared atlas's LabPBR maps, for a pack that sets `[entity] entity_maps`: only
         // then does every stage's layout bind them.
         if (report.stages.iter()).any(|s| s.kind == StageKind::Entity && s.entity_maps()) {
@@ -973,7 +985,8 @@ fn turned<'a>(turn: Mat4, bodies: &'a [Vertex], scratch: &'a mut Vec<Vertex>) ->
 #[cfg(test)]
 pub(in crate::gfx) mod tests {
     use super::{
-        Capabilities, NativePack, TerrainShape, chosen_shadow, reads_opaque, sky_turn, turned,
+        Capabilities, NativePack, TerrainShape, chosen_shadow, reads_block_light, reads_opaque,
+        sky_turn, turned,
     };
     use horizon_shader_api::manifest::{OptionKind, PackOption, Shadow};
 
@@ -1043,6 +1056,47 @@ file = \"material.wgsl\"
         };
         assert!(!post_reads("return input.color;"));
         assert!(post_reads("return vec4<f32>(behind());"));
+    }
+
+    /// The block light colour grid is rebuilt and uploaded only for a pack that reads it:
+    /// through `block_light_color`, its helpers, or the texture and uniform directly.
+    #[test]
+    fn the_block_light_grid_is_updated_only_for_a_pack_that_reads_it() {
+        let _gpu = crate::gfx::test_gpu::lock();
+        use horizon_shader_api::{MANIFEST, Pack, check};
+        let reads = |material: &str| {
+            let manifest = "schema = 1
+id = \"t\"
+name = \"T\"
+version = \"1\"
+api = \"0.2\"
+[material]
+file = \"material.wgsl\"
+";
+            let text = format!(
+                "fn material(input: MaterialInput) -> Surface {{
+    {material}
+}}
+fn behind(position: vec3<f32>) -> vec4<f32> {{ return block_light_color(position); }}
+"
+            );
+            let files = [(MANIFEST, manifest), ("material.wgsl", text.as_str())]
+                .map(|(n, t)| (n.to_owned(), t.as_bytes().to_vec()))
+                .into();
+            reads_block_light(&check(&Pack::from_files(files).unwrap()).unwrap().stages)
+        };
+        let plain = "return Surface(input.albedo);";
+        assert!(!reads(plain), "a helper nothing calls reads nothing");
+        assert!(reads(
+            "return Surface(input.albedo + block_light_color(input.position));"
+        ));
+        assert!(reads(
+            "return Surface(input.albedo + behind(input.position));"
+        ));
+        assert!(reads("return Surface(input.albedo * block_light_grid.x);"));
+        assert!(reads(
+            "let c = textureSampleLevel(block_light_colors, block_light_sampler, vec3<f32>(0.5, 0.5, 0.5), 0.0); return Surface(input.albedo * c);"
+        ));
     }
 
     /// Without a pack the sky is not turned and the sun and moon go up as they are; a turn
