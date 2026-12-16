@@ -2270,19 +2270,16 @@ pub fn entry<'a>(
     }
 }
 
-/// The names in WGSL `text` outside its comments (block comments nest), each with its byte
-/// offset, in order.
-pub(crate) fn identifiers(text: &str) -> Vec<(usize, &str)> {
-    let bytes = text.as_bytes();
-    let word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
-    let mut names = Vec::new();
-    let mut at = 0;
-    while at < bytes.len() {
-        if text[at..].starts_with("//") {
-            at += text[at..].find('\n').unwrap_or(text.len() - at);
+/// Advance over whitespace and WGSL comments, including nested block comments.
+fn skip_trivia(text: &str, mut at: usize) -> usize {
+    while at < text.len() {
+        let rest = text[at..].trim_start();
+        at = text.len() - rest.len();
+        if rest.starts_with("//") {
+            at += text[at..].find(['\n', '\r']).unwrap_or(text.len() - at);
         } else if text[at..].starts_with("/*") {
             let mut depth = 0;
-            while at < bytes.len() {
+            while at < text.len() {
                 let (opens, closes) = (text[at..].starts_with("/*"), text[at..].starts_with("*/"));
                 depth += i32::from(opens) - i32::from(closes);
                 // A character of any width: `at` stays on a boundary.
@@ -2294,7 +2291,26 @@ pub(crate) fn identifiers(text: &str) -> Vec<(usize, &str)> {
                     break;
                 }
             }
-        } else if word(bytes[at]) {
+        } else {
+            break;
+        }
+    }
+    at
+}
+
+/// The names in WGSL `text` outside its comments (block comments nest), each with its byte
+/// offset, in order.
+pub(crate) fn identifiers(text: &str) -> Vec<(usize, &str)> {
+    let bytes = text.as_bytes();
+    let word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    let mut names = Vec::new();
+    let mut at = 0;
+    while at < bytes.len() {
+        at = skip_trivia(text, at);
+        if at == bytes.len() {
+            break;
+        }
+        if word(bytes[at]) {
             let end = at + bytes[at..].iter().take_while(|b| word(**b)).count();
             names.push((at, &text[at..end]));
             at = end;
@@ -2714,11 +2730,14 @@ pub(crate) fn compose_traced(
 /// Whether a material stage's `source` (with its prelude) calls `set_surface` itself, and so
 /// needs the surface target, which a pack without it doesn't pay for.
 pub fn calls_set_surface(source: &str) -> bool {
-    // The prelude declares the helper once. In checked WGSL a second
-    // reference may have whitespace or a comment before the parenthesis.
+    // Count the prelude declaration and an actual call. A field with the
+    // same name can be declared and read without invoking the helper.
     identifiers(source)
         .into_iter()
-        .filter(|(_, name)| *name == "set_surface")
+        .filter(|(at, name)| {
+            *name == "set_surface"
+                && source[skip_trivia(source, *at + name.len())..].starts_with('(')
+        })
         .nth(1)
         .is_some()
 }

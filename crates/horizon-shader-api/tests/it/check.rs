@@ -499,11 +499,20 @@ fn only_a_material_that_calls_set_surface_needs_its_target() {
         ("set_surface(input.normal, 0.5, 7.0);", true),
         ("set_surface (input.normal, 0.5, 7.0);", true),
         ("set_surface /* note */ (input.normal, 0.5, 7.0);", true),
+        (
+            "set_surface /* outer /* nested */ end */ // args\n(input.normal, 0.5, 7.0);",
+            true,
+        ),
+        (
+            "let flags = Flags(1.0); let value = flags.set_surface;",
+            false,
+        ),
         ("// set_surface(input.normal, 0.5, 7.0);", false),
         ("/* set_surface(input.normal, 0.5, 7.0); */", false),
     ] {
         let source = format!(
             "override reflections: bool = true;
+struct Flags {{ set_surface: f32 }}
 fn material(input: MaterialInput) -> Surface {{
     {statement}
     return Surface(input.albedo);
