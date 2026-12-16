@@ -34,24 +34,29 @@ use super::Frame;
 
 /// Classic pack camera origin (shader-packs-spec OQ-10). Walk up to 30,000 blocks on
 /// each horizontal axis before moving its origin. After a horizontal teleport of more
-/// than 1,000 blocks, start a fresh range at the destination block. Never shift altitude.
+/// than 1,000 blocks on an axis, snap that axis's origin to a whole multiple of 30,000
+/// so world-anchored pack patterns stay aligned. Never shift altitude.
 fn camera_wrap_offset(origin: DVec3, camera: DVec3, previous: DVec3) -> DVec3 {
     const RANGE: f64 = 30_000.0;
     const TELEPORT: f64 = 1_000.0;
-    let step = camera - previous;
-    if step.x * step.x + step.z * step.z > TELEPORT * TELEPORT {
-        return DVec3::new(camera.x.floor(), 0.0, camera.z.floor());
-    }
-    let axis = |value: f64, offset: f64| {
-        let local = value - offset;
-        if local.abs() >= RANGE {
-            // A first frame can start many ranges away from the world origin.
-            offset + (local / RANGE).trunc() * RANGE
+    let axis = |value: f64, prev: f64, offset: f64| {
+        if (value - prev).abs() > TELEPORT {
+            value - value.rem_euclid(RANGE)
         } else {
-            offset
+            let local = value - offset;
+            if local.abs() >= RANGE {
+                // A first frame can start many ranges away from the world origin.
+                offset + (local / RANGE).trunc() * RANGE
+            } else {
+                offset
+            }
         }
     };
-    DVec3::new(axis(camera.x, origin.x), 0.0, axis(camera.z, origin.z))
+    DVec3::new(
+        axis(camera.x, previous.x, origin.x),
+        0.0,
+        axis(camera.z, previous.z, origin.z),
+    )
 }
 
 /// What the game passes for the pack's uniforms, beyond what `Frame` carries.
@@ -2111,34 +2116,68 @@ pub(super) mod initial_history_tests {
     }
 
     #[test]
-    fn only_horizontal_teleports_over_a_thousand_blocks_restart_the_walk_range() {
+    fn only_per_axis_horizontal_teleports_over_a_thousand_blocks_snap_to_wrap_multiples() {
         let hud = HudBatch::scratch([800, 450]);
         let mut f = frame(&hud);
         let mut u = FrameUniforms::default();
-        f.camera = DVec3::new(10.25, 1600.0, -10.5);
+        // Walk across +30,000 on X so X's origin sits at 30,000 while Z's stays at 0.
+        f.camera = DVec3::new(29_999.75, 1600.0, -10.5);
         u.update(&f, &PackInputs::default(), [800, 450]);
-
-        // Exactly 1000 horizontally, despite a large vertical move.
-        f.camera += DVec3::new(600.0, -3600.0, -800.0);
+        f.camera.x = 30_000.25;
         u.update(&f, &PackInputs::default(), [800, 450]);
-        assert_eq!(float(&u, "cameraPosition")[..3], [610.25, -2000.0, -810.5]);
+        assert_eq!(float(&u, "cameraPosition")[..3], [0.25, 1600.0, -10.5]);
 
-        f.camera += DVec3::new(600.0, 0.0, -800.25);
+        // Exactly 1,000 on both horizontal axes (diagonal > 1,000) and a large vertical move:
+        // neither axis exceeds 1,000, so both origins stay put.
+        f.camera += DVec3::new(-1_000.0, -3600.0, -1_000.0);
+        u.update(&f, &PackInputs::default(), [800, 450]);
+        assert_eq!(
+            float(&u, "cameraPosition")[..3],
+            [-999.75, -2000.0, -1_010.5]
+        );
+
+        // Teleport > 1,000 on X only: X snaps back to a whole multiple of 30,000 (0), while Z
+        // moves <= 1,000 and keeps its origin.
+        f.camera += DVec3::new(-1_000.25, 0.0, -500.0);
         f.eye = f.camera + DVec3::new(0.5, 1.0, -0.5);
         u.update(&f, &PackInputs::default(), [800, 450]);
-        assert_eq!(float(&u, "cameraPosition")[..3], [0.25, -2000.0, 0.25]);
+        assert_eq!(
+            float(&u, "cameraPosition")[..3],
+            [28_000.0, -2000.0, -1_510.5]
+        );
         assert_eq!(
             float(&u, "previousCameraPosition")[..3],
-            [-599.75, -2000.0, 800.5]
+            [29_000.25, -2000.0, -1_010.5]
         );
-        assert_eq!(float(&u, "eyePosition")[..3], [0.75, -1999.0, -0.25]);
-        assert_eq!(int3(&u, "cameraPositionInt"), [1210, -2000, -1611]);
-        assert_eq!(int3(&u, "previousCameraPositionInt"), [610, -2000, -811]);
+        assert_eq!(float(&u, "eyePosition")[..3], [28_000.5, -1999.0, -1_511.0]);
+
+        // Teleport > 1,000 on both axes: each snaps to `v - v.rem_euclid(30_000)`, keeping
+        // world-anchored pack patterns aligned to the 30,000-block grid.
+        f.camera = DVec3::new(61_210.25, -2000.0, -2_610.75);
+        f.eye = f.camera + DVec3::new(0.5, 1.0, -0.5);
+        u.update(&f, &PackInputs::default(), [800, 450]);
+        assert_eq!(
+            float(&u, "cameraPosition")[..3],
+            [1_210.25, -2000.0, 27_389.25]
+        );
+        assert_eq!(
+            float(&u, "previousCameraPosition")[..3],
+            [-32_000.0, -2000.0, 28_489.5]
+        );
+        assert_eq!(
+            float(&u, "eyePosition")[..3],
+            [1_210.75, -1999.0, 27_388.75]
+        );
+        assert_eq!(int3(&u, "cameraPositionInt"), [61_210, -2000, -2_611]);
+        assert_eq!(
+            int3(&u, "previousCameraPositionInt"),
+            [28_000, -2000, -1_511]
+        );
 
         f.camera.x += 0.125;
         u.update(&f, &PackInputs::default(), [800, 450]);
-        assert_eq!(float(&u, "cameraPosition")[0], 0.375);
-        assert_eq!(float(&u, "previousCameraPosition")[0], 0.25);
+        assert_eq!(float(&u, "cameraPosition")[0], 1_210.375);
+        assert_eq!(float(&u, "previousCameraPosition")[0], 1_210.25);
 
         u.reset_history();
         f.camera = DVec3::new(10.25, 64.0, -10.5);
