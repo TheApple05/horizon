@@ -635,6 +635,20 @@ impl Game<'_> {
             }
             Target::Mob(id) => self.mob_command_name(id),
             Target::Dragon(id) => self.dragon_command_name(id),
+            Target::General(id) => {
+                if let Some(name) = self
+                    .resident_entities
+                    .general
+                    .rows
+                    .iter()
+                    .find(|row| row.id == id)
+                    .and_then(|row| row.custom_name.as_ref())
+                {
+                    return name.clone();
+                }
+                let ty = self.target_type(Target::General(id));
+                Text::translate(&format!("entity.{}", ty.replace(':', ".")), &[])
+            }
             other => {
                 // Entity.getDisplayName: the CustomName component, else the type.
                 // An ominous item spawner keeps its compound in its own `raw`.
@@ -1362,54 +1376,19 @@ impl Game<'_> {
         }
     }
     /// `ItemStack.getHoverName` as `Text`: the custom name, a part's
-    /// `item_name`, else vanilla's hover name (potion contents, lodestone
-    /// compass, `item_name` component, written book title, shield color,
-    /// player head, ominous banner, or the item's translated name).
+    /// `item_name`, else vanilla's hover name (see
+    /// `stations::hover_name_text` for the vanilla order).
     pub(in crate::game) fn stack_hover_name_text(&self, s: &ItemStack) -> Text {
-        let item = &*s.item;
-        if let Some(c) = s.data().and_then(|data| data.custom_name.as_ref()) {
-            return horizon_client::component::name_text(c);
-        }
-        if let Some(name) = self.part_item_name(s) {
+        // A part's `item_name` sits between the custom name and vanilla's
+        // hover chain; `hover_name_text` itself reads the custom name first.
+        if s.data()
+            .and_then(|data| data.custom_name.as_ref())
+            .is_none()
+            && let Some(name) = self.part_item_name(s)
+        {
             return name;
         }
-        if let Some(key) = horizon_client::brewing::contents_name_key(s) {
-            // A potion's or tipped arrow's own name, over its `item_name`.
-            Text::translate(&key, &[])
-        } else if item == "minecraft:compass"
-            && s.data()
-                .is_some_and(|d| d.other("minecraft:lodestone_tracker").is_some())
-        {
-            // `CompassItem.getName`: a lodestone tracker names it, over `item_name`.
-            Text::translate("item.minecraft.lodestone_compass", &[])
-        } else if let Some(name) = s.item_name_text() {
-            // `ItemStack.getItemName`: the `item_name` component wins over the
-            // item's own name (`Item.getName`), so a datapack's or a server's
-            // renaming shows here as it does on the tooltip's first line, and
-            // a content mod's default name for its item as well.
-            name
-        } else if s
-            .data()
-            .is_some_and(|d| d.other("!minecraft:item_name").is_some())
-        {
-            Text::empty()
-        } else if let Some(title) = s
-            .data()
-            .and_then(|d| d.written.as_ref())
-            .map(|w| w.title.clone())
-            .filter(|t| !horizon_core::java_character::is_blank(t))
-        {
-            Text::literal(title)
-        } else if item == "minecraft:shield"
-            && let Some(color) = s.data().and_then(|d| d.base_color.as_deref())
-        {
-            // `ShieldItem.getName`: the banner's base colour names the shield.
-            Text::translate(&format!("item.minecraft.shield.{color}"), &[])
-        } else if let Some(head) = horizon_client::item_tooltip::player_head_name(s) {
-            head.text()
-        } else {
-            Text::translate(&self.item_description_key(item), &[])
-        }
+        horizon_client::stations::hover_name_text(&self.pack.names, s)
     }
     /// `ItemStack.getDisplayName`: the hover name (custom name in italics,
     /// a part's `item_name`, a written book's title, a potion's effect name,
@@ -3159,6 +3138,7 @@ impl Game<'_> {
             .then(|| horizon_client::save::PendingContainerLoot::from_tag(tag))
             .flatten();
         let mut changed = false;
+        let key = self.world.block_entities.stored(key);
         self.world.with_chunk_extras(key, |extras| {
             changed = extras.pending_loot.get(&key) != pending.as_ref();
             extras.pending_loot.remove(&key);
@@ -3172,6 +3152,8 @@ impl Game<'_> {
         key: (i32, i32, i32),
         tag: &mut horizon_core::nbt::Tag,
     ) {
+        // Pending loot is kept at the stored position (`take_loot_table`).
+        let key = world.block_entities.stored(key);
         if !matches!(
             world.block_entities.get(&key),
             Some(horizon_client::containers::BlockEntity::Chest(_))
@@ -4366,14 +4348,81 @@ impl Game<'_> {
         out
     }
     /// ListPlayersCommand: every online player in join order (a single-player
-    /// owner is one of them), with the count and the max.
-    fn cmd_list(&mut self, ctx: &Context) -> R<i32> {
-        let players: Vec<(u128, String)> = self
-            .lan
-            .iter()
-            .flat_map(|h| h.hub.online_players())
-            .map(|g| (g.uuid, g.name.clone()))
-            .collect();
+    /// owner is one of them), including players held by worker regions, with the
+    /// count and the max. Non-privileged player callers do not see vanished
+    /// players they lack permission to see.
+    pub(in crate::game) fn cmd_list(&mut self, ctx: &Context) -> R<i32> {
+        self.sync_shared_player_visibility();
+        let source_is_player = self
+            .command_source
+            .map_or(self.lan_acting.is_some() || self.player.is_some(), |s| {
+                s.origin_player
+            });
+        let players: Vec<(u128, String)> = if source_is_player
+            && let Some(acting) = self.lan_acting
+        {
+            self.lan
+                .as_ref()
+                .and_then(|h| {
+                    h.hub
+                        .guest(acting)
+                        .map(|viewer| h.hub.visible_online_players(Some(viewer)))
+                })
+                .unwrap_or_default()
+        } else if let Some((remote_conn, permission)) = self
+            .regions
+            .remote_source
+            .as_ref()
+            .and_then(|s| s.conn.map(|conn| (conn, s.permission)))
+        {
+            let candidates = self
+                .lan
+                .as_ref()
+                .map(|h| h.hub.visible_online_players(None))
+                .unwrap_or_default();
+            let viewer_uuid = self.lan.as_ref().and_then(|h| {
+                h.hub.guest(remote_conn).map(|g| g.uuid).or_else(|| {
+                    h.hub
+                        .far_players()
+                        .into_iter()
+                        .find(|f| f.conn == remote_conn)
+                        .map(|f| f.uuid)
+                })
+            });
+            let mut visible = Vec::with_capacity(candidates.len());
+            for (uuid, name) in candidates {
+                let can_see = if viewer_uuid == Some(uuid)
+                    || self
+                        .lan
+                        .as_ref()
+                        .is_some_and(|h| h.hub.sees(permission, uuid))
+                {
+                    true
+                } else if let Some(viewer) = viewer_uuid
+                    && let Some(node) = self
+                        .lan
+                        .as_ref()
+                        .and_then(|h| h.hub.node_hidden.get(&uuid).cloned())
+                {
+                    self.kept_node_answer(&node, viewer)
+                        && !self
+                            .lan
+                            .as_ref()
+                            .is_some_and(|h| h.hub.is_refreshing(uuid))
+                } else {
+                    false
+                };
+                if can_see {
+                    visible.push((uuid, name));
+                }
+            }
+            visible
+        } else {
+            self.lan
+                .as_ref()
+                .map(|h| h.hub.visible_online_players(None))
+                .unwrap_or_default()
+        };
         let max = self
             .lan
             .as_ref()

@@ -45,7 +45,7 @@ const OFFHAND: usize = usize::MAX;
 
 /// `AttackRange.effectiveMinRange`, `effectiveMaxRange` (for a player) and
 /// `hitboxMargin` of an `attack_range` component.
-fn attack_reach(range: &serde_json::Value, creative: bool) -> (f32, f32, f32) {
+pub(super) fn attack_reach(range: &serde_json::Value, creative: bool) -> (f32, f32, f32) {
     let value = |key: &str, default: f32| range[key].as_f64().map_or(default, |v| v as f32);
     let (min, max) = if creative {
         (
@@ -159,7 +159,7 @@ impl Game<'_> {
 
     /// A stack's `minecraft:attack_range` component, falling back to the spear's
     /// default reach (`spear::REACH`) for spear items unless explicitly removed.
-    fn attack_range_component(&self, stack: &ItemStack) -> Option<serde_json::Value> {
+    pub(super) fn attack_range_component(&self, stack: &ItemStack) -> Option<serde_json::Value> {
         let view_stack = horizon_client::item_render::stack_view_shared(stack);
         let view = self.pack.item_renderer.models.components_view(&view_stack);
         if let Some(val) = view.get("minecraft:attack_range") {
@@ -311,6 +311,9 @@ impl Game<'_> {
     }
     /// `swing(hand)` for the hand that acts, with the default animation.
     pub(super) fn swing_arm(&mut self) {
+        if self.fake_action.suppress_swing() {
+            return;
+        }
         self.swing_hand(self.hand, SwingAnimation::DEFAULT);
     }
     /// `swing_arm` for a use whose result is `SwingSource.PREDICTED`: the
@@ -414,9 +417,20 @@ impl Game<'_> {
         let eye = v3(self.eye_position()?);
         let look = v3(super::view_vector(self.yaw, self.pitch));
         let reach = attack_reach(range, self.creative);
-        let camera = self.remote_camera_id();
+        // The camera root vehicle and the passenger links are resolved once
+        // for the whole filter, not once per mob.
+        let parents = self.vehicle_parents();
+        let camera_root = self.camera_root_vehicle();
         let boxes: Vec<(usize, Aabb)> = (self.mobs.iter().enumerate())
-            .filter(|(_, m)| !m.removed && Some(m.id) != self.riding && Some(m.id) != camera)
+            .filter(|(_, m)| {
+                !m.removed
+                    && !m.extra.spectator
+                    && !camera_root.is_some_and(|root| {
+                        super::pick_entity::root_with_parents(m.id, &|id| {
+                            parents.get(&id).copied()
+                        }) == root
+                    })
+            })
             .map(|(i, m)| (i, m.bounds()))
             .collect();
         let clip = |from: Vec3, to: Vec3| {
@@ -741,6 +755,7 @@ impl Game<'_> {
             // The local world's dragon (`dragon_hit`) is not among the server's entities.
             || before(self.dragon_hit().map(|h| h.1))
             || before(self.primed_tnt_hit(far).map(|(_, d)| d))
+            || before(self.falling_block_hit(far).map(|(_, d)| d))
             || before(self.mob_hit_within(far).map(|h| h.1))
     }
     /// `LocalPlayer.isHandsBusy`: paddling a boat this player controls
@@ -812,6 +827,7 @@ impl Game<'_> {
             self.apply_equipment();
         }
         self.attack_item = main.as_ref().map(|s| s.item.clone());
+        self.attack_item_broken = main.as_ref().is_some_and(|s| self.stack_broken(s));
         let next = [(self.selected, main), (OFFHAND, self.offhand.clone())];
         let mut changed = [false; 2];
         for h in 0..2 {
@@ -906,6 +922,7 @@ impl Game<'_> {
             self.cart_hit().map(|h| h.1),
             self.dragon_hit().map(|h| h.1),
             self.primed_tnt_hit(self.entity_reach).map(|(_, d)| d),
+            self.falling_block_hit(self.entity_reach).map(|(_, d)| d),
         ]);
         let active = self
             .using
@@ -963,9 +980,11 @@ impl Game<'_> {
             self.painting_hit().map(|h| h.1),
             self.frame_hit().map(|h| h.1),
             self.dragon_hit().map(|h| h.1),
-            // A nearer TNT outside the entity reach becomes a miss after
-            // `LocalPlayer.pick` filters it, hiding a block menu behind it too.
+            // A nearer TNT or falling block outside the entity reach becomes a miss
+            // after `LocalPlayer.pick` filters it, hiding a block menu behind it too.
             self.primed_tnt_hit(self.block_reach.max(self.entity_reach))
+                .map(|(_, d)| d),
+            self.falling_block_hit(self.block_reach.max(self.entity_reach))
                 .map(|(_, d)| d),
         ];
         let nearest = cart
@@ -1063,6 +1082,7 @@ impl Game<'_> {
                 .computed_value_of("minecraft:attack_speed")
                 .ok()
         }) && (self.remote.is_some()
+            || self.equipment_modifiers_applied
             || !self.applied_modifiers.is_empty()
             || !self.potions.applied.is_empty())
         {

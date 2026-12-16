@@ -539,6 +539,11 @@ impl Game<'_> {
                     .professions
                     .state_index(&new.extra.profession)
                     .is_none();
+                // `LivingEntity.readAdditionalSaveData` reads the player-hurt
+                // pair the merged compound carries; the live AI restored
+                // below would otherwise discard a merge that sets them.
+                // Applied to the credit map after the slot borrow ends.
+                let mut merged_player_hurt: Option<(Option<[i32; 4]>, i32)> = None;
                 if let Some(slot) = self.mobs.iter_mut().find(|m| m.id == id) {
                     // LivingEntity.readAdditionalSaveData only replaces a decoded
                     // Brain. Keep the Allay's modeled LIKED_PLAYER when the
@@ -606,7 +611,12 @@ impl Game<'_> {
                     if slot.species() == horizon_client::mobs::Species::Shulker {
                         horizon_client::mobs::shulker::keep_eased_peek(slot, &old);
                     }
+                    let merged_ref = slot.ai.last_hurt_by_player_ref;
+                    let merged_memory = slot.ai.last_hurt_by_player;
                     slot.ai = old.ai;
+                    slot.ai.last_hurt_by_player_ref = merged_ref;
+                    slot.ai.last_hurt_by_player = merged_memory;
+                    merged_player_hurt = Some((merged_ref, merged_memory));
                     // Mob.readAdditionalSaveData updates persistent home fields,
                     // while retaining the rest of the live AI/runtime state.
                     entity_nbt::read_mob_home(slot, &tag);
@@ -624,6 +634,20 @@ impl Game<'_> {
                         // `readPersistentAngerSaveData` set the end time as written.
                         slot.extra.anger_stamp = Some((slot.extra.anger, slot.age));
                     }
+                }
+                // Keep the credit map naming the restored reference while
+                // its memory stands, as a load does (`resolve_last_hurt_by_refs`).
+                if let Some((Some(uuid), memory)) = merged_player_hurt
+                    && memory > 0
+                {
+                    self.last_hurt_by_player.insert(
+                        id,
+                        crate::game::combat::PlayerCredit(
+                            horizon_client::lan::playerdata::ints_uuid(uuid),
+                        ),
+                    );
+                } else if merged_player_hurt.is_some() {
+                    self.last_hurt_by_player.remove(&id);
                 }
                 if replaces_mount_inventory {
                     self.invalidate_mount_windows(id);
@@ -750,6 +774,7 @@ impl Game<'_> {
                     b.yaw = yaw;
                     b.previous_yaw = yaw;
                     b.pitch = entity_nbt::rotation(&tag)[1];
+                    b.previous_pitch = b.pitch;
                     b.no_gravity = entity_nbt::flag(&tag, "NoGravity");
                     b.on_ground = entity_nbt::flag(&tag, "OnGround");
                     b.fire_ticks = crate::game::boats::saved_fire(&tag);
@@ -1010,6 +1035,9 @@ impl Game<'_> {
                             p.owner_uuid = fresh.owner_uuid;
                         }
                         p.needs_sync = true;
+                        // `Projectile.readAdditionalSaveData`'s `can_break`
+                        // (on the projectile itself, not the arrow state).
+                        p.can_break = fresh.can_break.clone();
                         if let (Some(a), Some(fa)) = (p.arrow.as_mut(), fresh.arrow.as_deref()) {
                             // `AbstractArrow.readAdditionalSaveData` (+ the
                             // spectral `Duration`): every saved arrow field.
@@ -1034,9 +1062,6 @@ impl Game<'_> {
                             a.fire_ticks = fa.fire_ticks;
                             a.fall_distance = fa.fall_distance;
                             a.has_been_shot = fa.has_been_shot;
-                            // `Projectile.readAdditionalSaveData`'s can_break
-                            // (the predicate lives on the projectile).
-                            p.can_break.clone_from(&fresh.can_break);
                         }
                     });
                 } else {
@@ -1159,8 +1184,13 @@ impl Game<'_> {
         let name_changed = self.load_block_name(key, &new, &tag);
         let cooldown_changed = if name == "minecraft:hopper" {
             let state = super::super::machines::HopperState::load(&tag);
-            let changed = self.hoppers.get(&key).map_or(-1, |s| s.cooldown) != state.cooldown;
-            self.hoppers.insert(key, state);
+            let changed = self
+                .hoppers
+                .get(&self.world.block_entities.stored(key))
+                .map_or(-1, |s| s.cooldown)
+                != state.cooldown;
+            self.hoppers
+                .insert(self.world.block_entities.stored(key), state);
             changed
         } else {
             false
@@ -1482,7 +1512,7 @@ impl Game<'_> {
                 Tag::Int(self.hopper_cooldown(key)),
             );
         }
-        if let (Some(custom), Tag::Compound(map)) = (self.world.block_names.get(&key), &mut tag) {
+        if let (Some(custom), Tag::Compound(map)) = (self.world.block_name(key), &mut tag) {
             map.entry("CustomName".into())
                 .or_insert_with(|| custom.clone());
         }
@@ -1532,8 +1562,10 @@ impl Game<'_> {
                 if let Some((_, mut new)) = self.decode_block_entity_at(key, &tag) {
                     let was_auto = self.command_block_auto(key);
                     if self.data_block_name(*p) == "minecraft:hopper" {
-                        self.hoppers
-                            .insert(key, super::super::machines::HopperState::load(&tag));
+                        self.hoppers.insert(
+                            self.world.block_entities.stored(key),
+                            super::super::machines::HopperState::load(&tag),
+                        );
                     }
                     self.take_loot_table(key, &tag, &mut new);
                     self.load_block_name(key, &new, &tag);
@@ -1854,10 +1886,7 @@ impl Game<'_> {
         if !matches!(tag, Tag::Compound(_)) {
             return Err(err("argument.nbt.expected.compound", &[]));
         }
-        // SummonCommand.createEntity with an NBT argument passes
-        // `finalize = false`: the mob is what its compound says, and the
-        // `horizon:finalize` marker worldgen leaves on a structure mob is not
-        // the player's to set.
+        // SummonCommand.createEntity with NBT: `finalize = false`, strip worldgen marker.
         strip_finalize_tree(&mut tag);
         set_key(&mut tag, "id", Tag::String(kind.into()));
         // Turtle.readAdditionalSaveData chooses its home before SummonCommand's snapTo.
@@ -1871,9 +1900,10 @@ impl Game<'_> {
             set_key(&mut tag, "home_pos", Tag::IntArray(home.to_vec()));
         }
         place_summoned(&mut tag, pos);
-        // ServerLevel.tryAddFreshEntityWithPassengers: a UUID of the tree that
-        // an entity in the level holds refuses the whole tree, before any of
-        // it joins (players are not looked at here).
+        if self.ui.difficulty == 0 {
+            self.prune_peaceful_passengers(&mut tag);
+        }
+        // ServerLevel.tryAddFreshEntityWithPassengers: UUIDs already in the level refuse the tree.
         if self.summon_tree_uuids(&tag).into_iter().any(|u| {
             self.target_with_uuid(u).is_some_and(|t| t != Target::Player)
                 // A live bolt holds its summon UUID too, though no command

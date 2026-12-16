@@ -215,6 +215,59 @@ fn native_world_missing_guard_or_old_candidate_refuses_recovery() {
     assert!(!path.join("level.dat").exists());
 }
 
+#[test]
+fn conversion_journal_refuses_open_save_recovery_and_migration() {
+    use super::*;
+    let world = tempfile::tempdir().unwrap();
+    let path = world.path();
+    let mut level = Level::default();
+    level.write(path).unwrap();
+    level.write(path).unwrap();
+    assert!(path.join("level.dat_old").exists());
+
+    fs::write(path.join(CONVERT_JOURNAL), b"native\n").unwrap();
+    assert!(has_conversion_journal(path));
+    assert_eq!(
+        conversion_journal_target(path).unwrap().as_deref(),
+        Some("native")
+    );
+    assert!(
+        require_no_conversion_journal(path)
+            .unwrap_err()
+            .to_string()
+            .contains("re-run the conversion")
+    );
+    assert!(dedicated_world_needs_creation(path).is_err());
+    assert!(prepare_world_storage(path, &mut level, true, true).is_err());
+    assert!(SaveDir::for_world(path, "minecraft:overworld", LevelShape::OVERWORLD).is_err());
+    assert!(level.write(path).is_err());
+    assert!(write_level_dat(path, Tag::compound([("Data", Tag::Int(0))])).is_err());
+    assert!(matches!(
+        level_data_needs_recovery(path),
+        Some(DatIssue::Unreadable(msg)) if msg.contains("re-run the conversion")
+    ));
+    assert!(!fall_back_to_level_dat_old(path));
+    assert!(!restore_level_data_from_old(path));
+    assert!(migrate_legacy(path).is_err());
+    assert!(upgrade_older_world(path).is_err());
+    assert!(write_world_seed(path, 99).is_err());
+    assert!(write_world_gen_settings(path, 99, WorldGen::default()).is_err());
+    assert!(biome_regions::choose(path, true, true).is_err());
+    assert!(biome_regions::create(path).is_err());
+    assert!(biome_regions::open(path).is_err());
+    assert!(horizon_world::datafix::files::adopt_dimension_saved_data(path).is_err());
+    assert!(horizon_world::world_storage::require_anvil(path, "upgrade").is_err());
+
+    // Corrupt and non-file journals are also refused.
+    fs::write(path.join(CONVERT_JOURNAL), b"invalid\n").unwrap();
+    assert!(require_no_conversion_journal(path).is_err());
+    fs::remove_file(path.join(CONVERT_JOURNAL)).unwrap();
+    fs::create_dir(path.join(CONVERT_JOURNAL)).unwrap();
+    assert!(require_no_conversion_journal(path).is_err());
+    fs::remove_dir(path.join(CONVERT_JOURNAL)).unwrap();
+    assert!(require_no_conversion_journal(path).is_ok());
+}
+
 /// A bare file name lives in the working directory: syncing its folder syncs `.`, not the
 /// empty path, so a durable write there that renamed its file into place also succeeds.
 #[test]
@@ -307,6 +360,84 @@ fn a_dat_file_past_the_cap_is_refused_unread() {
         super::read_dat_bytes(&dir.path().join("missing.dat"), 8).unwrap_err(),
         DatIssue::Missing
     );
+}
+
+#[test]
+fn initial_spawn_search_centers_are_signed_and_scoped_to_each_world() {
+    use super::*;
+    let root = tempfile::tempdir().unwrap();
+    let first = root.path().join("first");
+    let second = root.path().join("second");
+    write_world_gen_settings(&first, 8675309, WorldGen::default()).unwrap();
+    write_world_gen_settings(&second, 8675309, WorldGen::default()).unwrap();
+
+    set_initial_spawn_search_center(&first, Some([2298, -6656])).unwrap();
+    set_initial_spawn_search_center(&second, Some([-91, 347])).unwrap();
+    assert_eq!(initial_spawn_search_center(&first), Some([2298, -6656]));
+    assert_eq!(initial_spawn_search_center(&second), Some([-91, 347]));
+
+    // Old worlds and worlds without the optional key keep the default.
+    let old = root.path().join("old");
+    write_world_gen_settings(&old, -9223372036854775767, WorldGen::default()).unwrap();
+    assert_eq!(initial_spawn_search_center(&old), None);
+    set_initial_spawn_search_center(&first, None).unwrap();
+    assert_eq!(initial_spawn_search_center(&first), None);
+
+    // The widest center the ±5-chunk search can test is accepted, and one
+    // block past it is refused by the setter and ignored by the getter.
+    set_initial_spawn_search_center(&first, Some([2147483551, -2147483568])).unwrap();
+    assert_eq!(
+        initial_spawn_search_center(&first),
+        Some([2147483551, -2147483568])
+    );
+    assert!(set_initial_spawn_search_center(&first, Some([2147483552, 0])).is_err());
+    assert!(set_initial_spawn_search_center(&first, Some([-2147483569, 0])).is_err());
+    assert!(set_initial_spawn_search_center(&first, Some([i32::MAX, 0])).is_err());
+    assert_eq!(
+        initial_spawn_search_center(&first),
+        Some([2147483551, -2147483568])
+    );
+
+    // Hand-edited malformed or out-of-bounds values read as no center.
+    let mut settings = world_gen_settings(&first).unwrap();
+    for bad in [
+        Tag::IntArray(vec![i32::MAX, 0]),
+        Tag::IntArray(vec![1]),
+        Tag::IntArray(vec![1, 2, 3]),
+        Tag::Int(7),
+    ] {
+        let Tag::Compound(map) = &mut settings else {
+            panic!("settings are a compound");
+        };
+        map.insert("horizon:initial_spawn_search_center".into(), bad);
+        write_saved_data(&first, "world_gen_settings", settings.clone());
+        assert_eq!(initial_spawn_search_center(&first), None);
+    }
+}
+
+#[test]
+fn setting_a_spawn_center_in_a_pre_4772_world_is_an_error() {
+    use super::*;
+    let dir = tempfile::tempdir().unwrap();
+    let world = dir.path().join("legacy");
+    write_world_gen_settings(&world, 7, WorldGen::default()).unwrap();
+    let settings = world_gen_settings(&world).unwrap();
+    // 26.3 layout moved back to the old one: settings in level.dat, no saved data file.
+    fs::remove_file(saved_data_path(&world, "world_gen_settings")).unwrap();
+    write_dat(
+        &world.join("level.dat"),
+        Tag::compound([(
+            "Data",
+            Tag::compound([
+                ("DataVersion", Tag::Int(4700)),
+                ("WorldGenSettings", settings),
+            ]),
+        )]),
+    )
+    .unwrap();
+    assert!(set_initial_spawn_search_center(&world, Some([16, 16])).is_err());
+    assert_eq!(initial_spawn_search_center(&world), None);
+    assert!(!saved_data_path(&world, "world_gen_settings").exists());
 }
 
 #[test]
@@ -6376,4 +6507,77 @@ fn a_failed_upgrade_leaves_the_tag_as_read() {
     let before = tag.clone();
     super::upgrade_tag(&mut tag, -1, "player file", |_| panic!("fix failed"));
     assert_eq!(tag, before);
+}
+
+/// `try_load_entities` distinguishes a genuinely absent record (`Ok(vec![])`) from a corrupt or
+/// unreadable stored record (`Err`), keeps the corrupt record protected in `failed_entity_reads`,
+/// and clears the failure mark once a subsequent read succeeds.
+#[test]
+fn try_load_entities_distinguishes_missing_from_read_failure() {
+    let tmp = tempfile::tempdir().unwrap();
+    let save = SaveDir::new(tmp.path().to_path_buf(), LevelShape::OVERWORLD);
+
+    // Absent chunk in a separate region file returns Ok(empty).
+    assert!(save.try_load_entities(32, 0).unwrap().is_empty());
+
+    // Write a corrupt entity region file for chunk (0, 0) before reading r.0.0.mca: valid
+    // location header pointing to sector 2 with invalid zlib payload.
+    let entities_dir = tmp.path().join("entities");
+    std::fs::create_dir_all(&entities_dir).unwrap();
+    let region_path = entities_dir.join("r.0.0.mca");
+    let mut corrupt = vec![0u8; 3 * 4096];
+    // Chunk (0, 0) at offset 2 sectors, length 1 sector.
+    corrupt[0..4].copy_from_slice(&((2u32 << 8) | 1u32).to_be_bytes());
+    // Sector 2: length 16 bytes, compression type 2 (zlib), invalid zlib payload.
+    let s2 = 2 * 4096;
+    corrupt[s2..s2 + 4].copy_from_slice(&16u32.to_be_bytes());
+    corrupt[s2 + 4] = 2;
+    corrupt[s2 + 5..s2 + 20].fill(0xFF);
+    std::fs::write(&region_path, &corrupt).unwrap();
+
+    assert!(
+        save.try_load_entities(0, 0).is_err(),
+        "corrupt entity record must return Err, not Ok(empty)"
+    );
+    // Writing an empty list must not clobber the protected corrupt file.
+    save.save_entities(vec![((0, 0), Vec::new())]).unwrap();
+    assert_eq!(std::fs::read(&region_path).unwrap(), corrupt);
+
+    // Once the corrupt file is removed and its cached handle evicted, a fresh read succeeds
+    // and clears `failed_entity_reads`, allowing subsequent writes to persist.
+    std::fs::remove_file(&region_path).unwrap();
+    save.entity_regions.lock().unwrap().regions.clear();
+    assert!(save.try_load_entities(0, 0).unwrap().is_empty());
+    let cow = Tag::compound([
+        ("id", Tag::String("minecraft:cow".into())),
+        ("UUID", Tag::IntArray(vec![7, 7, 7, 7])),
+    ]);
+    save.save_entities(vec![((0, 0), vec![cow.clone()])])
+        .unwrap();
+    assert_eq!(save.try_load_entities(0, 0).unwrap(), vec![cow]);
+}
+
+#[test]
+fn write_dat_fenced_aborts_before_rename_and_cleans_staged_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("ender_dragon_fight.dat");
+    let newer = Tag::compound([("dragon_killed", Tag::Byte(1))]);
+    let stale = Tag::compound([("dragon_killed", Tag::Byte(0))]);
+    write_dat(&path, newer.clone()).unwrap();
+
+    // First check passes (staging runs), second check right before rename rejects.
+    let calls = std::cell::Cell::new(0usize);
+    let committed = write_dat_fenced(&path, stale, || {
+        let n = calls.get();
+        calls.set(n + 1);
+        n == 0
+    })
+    .unwrap();
+    assert!(!committed);
+    assert_eq!(calls.get(), 2);
+    assert_eq!(read_saved_dat(&path), Some(newer));
+    assert!(
+        !tmp.path().join("ender_dragon_fight.dat_new").exists(),
+        "rejected fenced commit must remove its staged temporary file"
+    );
 }
