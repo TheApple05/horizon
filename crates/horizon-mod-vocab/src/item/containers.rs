@@ -239,8 +239,12 @@ pub struct ModFluidTanks {
     pub inputs: Vec<usize>,
     /// The tanks a drain may take from (`canTakeItemThroughFace`).
     pub outputs: Vec<usize>,
-    /// Each tank's accepted fluid ids (`namespace:path`, or a bare vanilla id),
-    /// in tank order. A tank with an empty list, or with no entry here, takes
+    /// Each tank's accepted fluid ids and tags (e.g. `example:steam`, `water`,
+    /// `#minecraft:water`), in tank order. Bare names use the minecraft namespace.
+    /// Any matching entry permits a fill. Capacity and insertion check the world's
+    /// current fluid tags. Unavailable tags match nothing. The game warns about
+    /// unknown ids, missing tags in loaded tables and excess filter lists when
+    /// building the block tables. A tank with an empty list, or with no entry, takes
     /// any fluid the block's tanks take: one without components, including an
     /// unresolved saved identity moved between tanks. A non-empty list limits
     /// the tank to the fluids it names, so any other fluid answers capacity 0

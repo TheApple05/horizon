@@ -5,6 +5,7 @@
 use super::Game;
 use super::cauldron_contents::{self, CauldronContent, CauldronContents, EMPTY_CAULDRON};
 use horizon_client::containers::{BlockEntity, ModFluidTanks};
+use horizon_client::items::{Items, TagRegistry};
 use horizon_core::geometry::Direction;
 use horizon_core::nbt::{Compound, JavaString, Tag};
 use mod_api::{BlockSide, FluidStack, Transaction};
@@ -86,10 +87,44 @@ fn side_tanks(tanks: &ModFluidTanks, side: Option<Direction>) -> impl Iterator<I
     })
 }
 
-/// The real tank `tank` of those `side` reaches that a fill of `fluid` may go into: an input
-/// tank whose filter (`ModFluidTanks::filters`) is empty or names `fluid`. None otherwise.
+/// Check each block's declaration once, after tank counts are clamped. Keep unknown
+/// entries: removing the last one would turn a restricted tank into an unrestricted one.
+pub(in crate::game) fn check_filters(
+    tanks: &mut ModFluidTanks,
+    items: Option<&Items>,
+    mut warn: impl FnMut(String),
+) {
+    let n = tanks.tanks.len();
+    if tanks.filters.len() > n {
+        warn(format!(
+            "{} filters for {n} tanks, ignoring excess filters",
+            tanks.filters.len()
+        ));
+        tanks.filters.truncate(n);
+    }
+    for (tank, filter) in tanks.filters.iter().enumerate() {
+        for entry in filter {
+            if let Some(tag) = entry.strip_prefix('#') {
+                if tag.is_empty()
+                    || items.is_some_and(|items| {
+                        let tag = horizon_client::command::args::normalized(tag);
+                        items.tag_members(TagRegistry::Fluid, &tag).is_none()
+                    })
+                {
+                    warn(format!("tank {tank} names unknown fluid tag {entry:?}"));
+                }
+            } else if mod_api::__private::fluid_key(entry).is_none() {
+                warn(format!("tank {tank} names unknown fluid id {entry:?}"));
+            }
+        }
+    }
+}
+
+/// A reachable input tank whose filter accepts this fluid. Resolve tags against
+/// the current world on every capacity query and insert, including after a reload.
 fn fillable_tank(
     tanks: &ModFluidTanks,
+    items: Option<&Items>,
     side: Option<Direction>,
     tank: usize,
     fluid: &FluidStack,
@@ -102,9 +137,15 @@ fn fillable_tank(
     };
     let named = |id: &str| {
         filter.iter().any(|allowed| {
-            allowed == id
-                || (!allowed.contains(':')
-                    && id.strip_prefix("minecraft:") == Some(allowed.as_str()))
+            if let Some(tag) = allowed.strip_prefix('#') {
+                items.is_some_and(|items| {
+                    crate::game::native_world_read::fluid_in_tag(items, id, tag)
+                })
+            } else {
+                allowed == id
+                    || (!allowed.contains(':')
+                        && id.strip_prefix("minecraft:") == Some(allowed.as_str()))
+            }
         })
     };
     let allowed = match fluid.key() {
@@ -118,11 +159,12 @@ fn fillable_tank(
 /// `fillable_tank` takes it, 0 otherwise.
 fn mod_tank_capacity(
     tanks: &ModFluidTanks,
+    items: Option<&Items>,
     side: Option<Direction>,
     tank: usize,
     fluid: &FluidStack,
 ) -> u32 {
-    fillable_tank(tanks, side, tank, fluid)
+    fillable_tank(tanks, items, side, tank, fluid)
         .map_or(0, |real| tanks.tanks[real].max(0).unsigned_abs())
 }
 
@@ -371,7 +413,9 @@ impl Game<'_> {
     ) -> u32 {
         match self.capability_tanks(at) {
             Some(at) if !game_holds(fluid, &at) => 0,
-            Some(FluidAt::Mod(tanks)) => mod_tank_capacity(&tanks, at.side, tank, fluid),
+            Some(FluidAt::Mod(tanks)) => {
+                mod_tank_capacity(&tanks, self.native_tag_items(), at.side, tank, fluid)
+            }
             Some(FluidAt::Cauldron(cauldron)) if tank == 0 => fluid
                 .key()
                 .and_then(mod_api::__private::fluid_id)
@@ -402,7 +446,9 @@ impl Game<'_> {
         let took = match self.capability_tanks(at) {
             Some(at) if !game_holds(&fluid, &at) => 0,
             Some(FluidAt::Mod(tanks)) => {
-                let Some(real) = fillable_tank(&tanks, at.side, tank, &fluid) else {
+                let Some(real) =
+                    fillable_tank(&tanks, self.native_tag_items(), at.side, tank, &fluid)
+                else {
                     return Some(fluid);
                 };
                 let Some((held, current)) = self.tank_entry(at.pos, real) else {
@@ -921,11 +967,56 @@ mod tests {
         let water = stack("minecraft:water");
         let lava = stack("minecraft:lava");
         // A listed tank takes its listed fluid at capacity and refuses any other.
-        assert_eq!(mod_tank_capacity(&tanks, None, 0, &water), 1000);
-        assert_eq!(mod_tank_capacity(&tanks, None, 0, &lava), 0);
+        assert_eq!(mod_tank_capacity(&tanks, None, None, 0, &water), 1000);
+        assert_eq!(mod_tank_capacity(&tanks, None, None, 0, &lava), 0);
         // A tank with an empty filter (or no entry) still takes any fluid.
-        assert_eq!(mod_tank_capacity(&tanks, None, 1, &lava), 4000);
-        assert_eq!(mod_tank_capacity(&tanks, None, 1, &water), 4000);
+        assert_eq!(mod_tank_capacity(&tanks, None, None, 1, &lava), 4000);
+        assert_eq!(mod_tank_capacity(&tanks, None, None, 1, &water), 4000);
+    }
+
+    #[test]
+    fn tank_filters_follow_reloaded_fluid_tags_and_keep_unknown_entries_restrictive() {
+        mod_platform::__private::part_tests::game_thread();
+        let mut tanks = ModFluidTanks::default();
+        tanks.tanks = vec![1000, 4000];
+        tanks.inputs = vec![0, 1];
+        tanks.filters = vec![
+            vec!["#test:coolant".into(), "lava".into()],
+            vec!["minecraft:watre".into(), "#test:typo".into()],
+            vec![],
+        ];
+        let mut items = Items::empty();
+        let set_coolant = |items: &mut Items, fluid: &str| {
+            items.set_tags(
+                TagRegistry::Fluid,
+                [("test:coolant".into(), vec![fluid.to_owned()])].into(),
+            );
+        };
+        set_coolant(&mut items, "minecraft:water");
+        let mut warnings = Vec::new();
+        check_filters(&mut tanks, Some(&items), |message| warnings.push(message));
+        assert_eq!(tanks.filters.len(), 2);
+        assert_eq!(warnings.len(), 3);
+        assert!(warnings[0].contains("3 filters for 2 tanks"));
+        assert!(warnings[1].contains("minecraft:watre"));
+        assert!(warnings[2].contains("#test:typo"));
+
+        let stack = |id: &str| FluidStack::new(mod_api::__private::fluid_key(id).unwrap(), 100);
+        let water = stack("water");
+        let lava = stack("lava");
+        assert_eq!(mod_tank_capacity(&tanks, None, None, 0, &water), 0);
+        assert_eq!(mod_tank_capacity(&tanks, None, None, 0, &lava), 1000);
+        assert_eq!(
+            mod_tank_capacity(&tanks, Some(&items), None, 0, &water),
+            1000
+        );
+        assert_eq!(mod_tank_capacity(&tanks, Some(&items), None, 1, &water), 0);
+        set_coolant(&mut items, "minecraft:flowing_water");
+        assert_eq!(mod_tank_capacity(&tanks, Some(&items), None, 0, &water), 0);
+        assert_eq!(
+            mod_tank_capacity(&tanks, Some(&items), None, 0, &stack("flowing_water")),
+            1000
+        );
     }
 
     /// A scoped provider using the block entity's saved tanks. Capacity describes the
@@ -1109,8 +1200,12 @@ mod tests {
                 .unwrap()
                 .prepared()
                 .to_path_buf();
+            let world = tempfile::tempdir().unwrap();
             with_game_at(root, |game| {
                 game.options.dedicated = Some(Vec::new());
+                // The host exposes the world's merged fluid tags after it acquires the lock.
+                game.session_lock =
+                    Some(horizon_client::save::SessionLock::acquire(world.path()).unwrap());
                 game.world
                     .chunks
                     .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
@@ -1126,7 +1221,7 @@ mod tests {
                 table.inputs = vec![0, 1];
                 table.outputs = vec![0, 1];
                 table.faces = std::array::from_fn(|_| vec![1, 0]);
-                table.filters = vec![Vec::new(), vec!["minecraft:water".into()]];
+                table.filters = vec![Vec::new(), vec!["#minecraft:water".into()]];
                 game.world
                     .block_entities
                     .set_mod_fluids(FxHashMap::from_iter([(block.0, Arc::new(table))]));
@@ -1162,6 +1257,11 @@ mod tests {
                     side: Some(Direction::Down),
                 };
                 let chocolate_fill = chocolate.to_stack(500);
+                assert_eq!(game.fluid_tank_capacity(bottom, 0, &chocolate_fill), 0);
+                assert_eq!(
+                    game.fluid_tank_capacity(bottom, 0, &water.to_stack(1)),
+                    4000
+                );
                 assert_eq!(
                     game.transaction(|game, tx| Ok::<_, ()>(game.fluid_tank_insert(
                         bottom,
