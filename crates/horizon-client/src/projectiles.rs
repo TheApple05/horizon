@@ -2733,6 +2733,21 @@ mod tests {
             );
         }
     }
+    /// A server-ticked pearl is pushed by its bubble column once per tick:
+    /// `Projectile.tick`'s `applyEffectsFromBlocks` is the only push, so the
+    /// pearl loop must collect surfaces without pushing again.
+    #[test]
+    fn a_server_pearl_in_a_bubble_column_is_pushed_once_per_tick() {
+        let drag = f64::from(0.8_f32);
+        let mut p = resting_pearl();
+        let column = Column {
+            drag: false,
+            surface: true,
+        };
+        p.tick(&column);
+        assert_eq!(p.velocity.y, -0.03 * drag + 0.1);
+        assert_eq!(p.bubble_surfaces, vec![[0, 100, 0]]);
+    }
     #[test]
     fn a_new_pearl_takes_its_first_bubble_column_push_before_gravity() {
         // ThrowableProjectile.handleFirstTickBubbleColumn on the first tick,

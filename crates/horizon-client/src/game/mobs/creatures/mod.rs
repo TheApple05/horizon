@@ -5478,10 +5478,13 @@ impl Game<'_> {
                     if super::remote_projectiles::has_smoke_trail(&p.kind) {
                         trails.push(p.position);
                     }
-                    // ThrownEnderpearl.onAboveBubbleColumn / onInsideBubbleColumn.
+                    // ThrownEnderpearl.onAboveBubbleColumn: the particles of
+                    // the column it is in. Its push already came from
+                    // `Projectile::tick`'s `applyEffectsFromBlocks`, so the
+                    // surface scan only collects positions.
                     if keep && hit == Hit::None && matches!(p.kind, ProjectileKind::EnderPearl) {
                         let (at, h) = (p.position, 0.125);
-                        horizon_client::motion::bubble_column_push_over(
+                        bubble_tops.extend(horizon_client::motion::bubble_column_surfaces(
                             w.world,
                             w.registry,
                             w.facts,
@@ -5490,9 +5493,7 @@ impl Game<'_> {
                                 Vec3::new(at.x - h, at.y, at.z - h),
                                 Vec3::new(at.x + h, at.y + 2.0 * h, at.z + h),
                             ),
-                            &mut p.velocity,
-                            |pos| bubble_tops.push(pos),
-                        );
+                        ));
                     }
                     let events_from = arrow_events.len();
                     if let Some(a) = p.arrow.as_mut() {
