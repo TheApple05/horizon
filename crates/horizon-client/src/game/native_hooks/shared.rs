@@ -452,7 +452,7 @@ impl Game<'_> {
             return;
         };
         title.gated = gated;
-        let Some(mode) = title.take_requested() else {
+        let Some((mode, pending)) = title.take_requested() else {
             return;
         };
         let (current, id) = (title.mode.id(), mode.id());
@@ -465,16 +465,17 @@ impl Game<'_> {
             let to = screen_view_with_id(&none, id);
             self.decide_screen(&from, &to, true)
         };
-        let accepted = matches!(decision, ScreenDecision::Open);
         if let ScreenDecision::Keep = decision {
+            // Vetoed: the requested screen drops, and so does its pending
+            // side effect — a Realms-create request it carried is restored
+            // to the form still on screen, nothing is started or removed.
+            if let Some(title) = self.title.as_mut() {
+                title.reject_requested(pending);
+            }
             return;
         }
         if let Some(title) = self.title.as_mut() {
-            if accepted {
-                title.apply_accepted_mode(mode);
-            } else {
-                title.mode = mode;
-            }
+            title.apply_requested(mode, pending);
             title.clear_removed_children();
         }
         self.build_screen();
@@ -934,10 +935,10 @@ impl Game<'_> {
         // joined first): its social properties apply from here too, not only
         // while a title exists to poll them.
         crate::title::apply_fetched_account_properties();
-        let held = self.toasts_held();
+        let blocked = self.toasts_held() || self.toast_slots_used() & 1 != 0;
         let pending = self.title.as_mut().and_then(|title| {
             title.poll_backup();
-            (!held).then(|| title.take_pending_toast()).flatten()
+            (!blocked).then(|| title.take_pending_toast()).flatten()
         });
         if let Some(toast) = pending.and_then(|toast| self.add_system_toast(toast))
             && let Some(title) = self.title.as_mut()
@@ -1956,8 +1957,9 @@ pub(super) fn level_sound_playable(at: [f64; 3], volume: f32, pitch: f32) -> boo
 }
 
 /// Whether a native mod's particles can be sent. Block particle types need
-/// a known state (`state_ok`), item particles a validated stack; trail and vibration
-/// aren't supported by the network dispatch. A mod's own type must be namespaced.
+/// a known state (`state_ok`); item, trail and vibration particles need the
+/// option fields the network dispatch encodes (a stack, a target, a
+/// destination). A mod's own type must be namespaced.
 pub(super) fn mod_particles_ok(
     options: &ParticleOptions,
     state: Option<BlockStateId>,
@@ -2092,7 +2094,8 @@ impl GameLevel<'_> {
     /// Queue particles in this authoritative level. A zero count sends one
     /// directional particle. The return value means accepted, not delivered.
     /// Block particle types require their block state; item, trail and
-    /// vibration particles are not supported by the current network dispatch.
+    /// vibration particles require their option fields (stack, target,
+    /// destination).
     /// `ParticleOptions::named("mymod:spark")` sends a mod's own type
     ///: Horizon clients draw it from the sprite
     /// set in the mod's `assets/<namespace>/particles/<path>.json`, a client
@@ -3272,60 +3275,106 @@ impl Game<'_> {
     ) -> Option<BlockEntity> {
         self.with_level(|_, level, _| level.new_block_entity_for_state(state))
     }
-    /// The containers of the mod blocks' block entities, by block state
-    /// (`native_block_entity_container`), checked.
-    pub(super) fn native_containers(&self) -> FxHashMap<u32, Arc<ModContainer>> {
+    /// The tables of the mod blocks' block entities of one kind, by block state: `table` of each
+    /// mod block, made once, shared by its states. A table naming a `facing` property (written
+    /// for the block facing north) is turned for each state by that property's value
+    /// (`machines::turned_faces`); a block whose states don't all give a direction there has
+    /// none, with a warning.
+    fn mod_tables_by_state<T>(
+        &self,
+        kind: &str,
+        mut table: impl FnMut(&str) -> Option<T>,
+        facing: impl Fn(&T) -> Option<&str>,
+        turn: impl Fn(&T, Direction) -> T,
+    ) -> FxHashMap<u32, Arc<T>> {
+        use crate::game::machines::dir_from_name;
         let registry = self.pack.assets.registry;
-        let mut by_block: FxHashMap<String, Option<Arc<ModContainer>>> = FxHashMap::default();
-        let mut out = FxHashMap::default();
+        let mut states: FxHashMap<&str, Vec<(u32, &horizon_world::chunk::BlockProperties)>> =
+            FxHashMap::default();
         for i in 0..registry.len() as u32 {
             let Some(state) = registry.state(horizon_world::registry::BlockStateId(i)) else {
                 continue;
             };
-            if state.name.starts_with("minecraft:") {
-                continue;
+            if !state.name.starts_with("minecraft:") {
+                let block = states.entry(state.name.as_str()).or_default();
+                block.push((i, &state.properties));
             }
-            let container = by_block.entry(state.name.clone()).or_insert_with(|| {
-                let mut container = None;
-                self.native_block_entity_container(&state.name, &mut container);
-                // A content mod's block names its menu in `block/<name>.json`;
-                // no native hook answers for it.
-                if container.is_none() {
-                    container = content_container(&state.name);
-                }
-                container
-                    .and_then(|c| checked_block_container(&state.name, c))
-                    .map(Arc::new)
-            });
-            if let Some(c) = container {
-                out.insert(i, Arc::clone(c));
+        }
+        let mut out = FxHashMap::default();
+        for (block, states) in states {
+            let Some(base) = table(block) else {
+                continue;
+            };
+            let Some(property) = facing(&base) else {
+                let base = Arc::new(base);
+                out.extend(states.iter().map(|&(i, _)| (i, Arc::clone(&base))));
+                continue;
+            };
+            let faced: Option<Vec<(u32, Direction)>> = states
+                .iter()
+                .map(|&(i, properties)| {
+                    let value = properties.get(property)?;
+                    Some((i, dir_from_name(value)?))
+                })
+                .collect();
+            let Some(faced) = faced else {
+                // Kept, unturned: refusing the declaration would also cost the block the game's
+                // own handling of what it stores, such as scattering its items when it is broken.
+                log::warn!(
+                    "mod block {kind} for {block} keep faces fixed to the world: they turn with \
+                     the property `{property}`, which not all of its states give as a direction",
+                );
+                let base = Arc::new(base);
+                out.extend(states.iter().map(|&(i, _)| (i, Arc::clone(&base))));
+                continue;
+            };
+            let mut turned: FxHashMap<Direction, Arc<T>> = FxHashMap::default();
+            for (i, toward) in faced {
+                let table = turned
+                    .entry(toward)
+                    .or_insert_with(|| Arc::new(turn(&base, toward)));
+                out.insert(i, Arc::clone(table));
             }
         }
         out
     }
+    /// The containers of the mod blocks' block entities, by block state
+    /// (`native_block_entity_container`), checked; turned by their `facing`.
+    pub(super) fn native_containers(&self) -> FxHashMap<u32, Arc<ModContainer>> {
+        self.mod_tables_by_state(
+            "item slots",
+            |block| {
+                let mut container = None;
+                self.native_block_entity_container(block, &mut container);
+                // A content mod's block names its menu in `block/<name>.json`;
+                // no native hook answers for it.
+                if container.is_none() {
+                    container = content_container(block);
+                }
+                container.and_then(|c| checked_block_container(block, c))
+            },
+            |c| c.facing.as_deref(),
+            |c, toward| ModContainer {
+                faces: crate::game::machines::turned_faces(&c.faces, toward),
+                ..c.clone()
+            },
+        )
+    }
     /// The fluid tanks of the mod blocks' block entities, by block state
-    /// (`native_block_entity_fluids`), checked as the containers are.
+    /// (`native_block_entity_fluids`), checked as the containers are; turned by their `facing`.
     pub(super) fn native_fluid_tables(&self) -> FxHashMap<u32, Arc<ModFluidTanks>> {
-        let registry = self.pack.assets.registry;
-        let mut by_block: FxHashMap<String, Option<Arc<ModFluidTanks>>> = FxHashMap::default();
-        let mut out = FxHashMap::default();
-        for i in 0..registry.len() as u32 {
-            let Some(state) = registry.state(horizon_world::registry::BlockStateId(i)) else {
-                continue;
-            };
-            if state.name.starts_with("minecraft:") {
-                continue;
-            }
-            let tanks = by_block.entry(state.name.clone()).or_insert_with(|| {
+        self.mod_tables_by_state(
+            "fluid tanks",
+            |block| {
                 let mut fluids = None;
-                self.native_block_entity_fluids(&state.name, &mut fluids);
+                self.native_block_entity_fluids(block, &mut fluids);
                 fluids.map(|mut f| {
                     f.tanks.truncate(16);
                     super::machines::native_fluids::check_filters(
                         &mut f,
                         self.native_tag_items(),
                         |problem| {
-                            log::warn!("mod block {} fluid filters: {problem}", state.name);
+                            log::warn!("mod block {} fluid filters: {problem}", block);
                         },
                     );
                     // Clamped, not dropped: the face and fill lists name
@@ -3337,42 +3386,38 @@ impl Game<'_> {
                     for list in f.faces.iter_mut().chain([&mut f.inputs, &mut f.outputs]) {
                         list.retain(|&t| t < n);
                     }
-                    Arc::new(f)
+                    f
                 })
-            });
-            if let Some(t) = tanks {
-                out.insert(i, Arc::clone(t));
-            }
-        }
-        out
+            },
+            |f| f.facing.as_deref(),
+            |f, toward| {
+                let mut turned = f.clone();
+                turned.faces = crate::game::machines::turned_faces(&f.faces, toward);
+                turned
+            },
+        )
     }
     /// The energy buffers of the mod blocks' block entities, by block state
-    /// (`native_block_entity_energy`), checked as the containers are.
+    /// (`native_block_entity_energy`), checked as the containers are; turned by their `facing`.
     pub(super) fn native_energy_tables(&self) -> FxHashMap<u32, Arc<ModEnergyBuffer>> {
-        let registry = self.pack.assets.registry;
-        let mut by_block: FxHashMap<String, Option<Arc<ModEnergyBuffer>>> = FxHashMap::default();
-        let mut out = FxHashMap::default();
-        for i in 0..registry.len() as u32 {
-            let Some(state) = registry.state(horizon_world::registry::BlockStateId(i)) else {
-                continue;
-            };
-            if state.name.starts_with("minecraft:") {
-                continue;
-            }
-            let buffer = by_block.entry(state.name.clone()).or_insert_with(|| {
+        self.mod_tables_by_state(
+            "energy faces",
+            |block| {
                 let mut energy = None;
-                self.native_block_entity_energy(&state.name, &mut energy);
+                self.native_block_entity_energy(block, &mut energy);
                 energy.filter(|e| e.capacity >= 1).map(|mut e| {
                     e.max_insert = e.max_insert.clamp(0, e.capacity);
                     e.max_extract = e.max_extract.clamp(0, e.capacity);
-                    Arc::new(e)
+                    e
                 })
-            });
-            if let Some(b) = buffer {
-                out.insert(i, Arc::clone(b));
-            }
-        }
-        out
+            },
+            |e| e.facing.as_deref(),
+            |e, toward| ModEnergyBuffer {
+                insert_faces: crate::game::machines::turned_faces(&e.insert_faces, toward),
+                extract_faces: crate::game::machines::turned_faces(&e.extract_faces, toward),
+                ..e.clone()
+            },
+        )
     }
     /// Whether a native mod's block `name` has a ticking block entity.
     pub(in crate::game) fn native_ticks(&self, name: &str) -> bool {
@@ -3996,6 +4041,7 @@ fn content_container(block: &str) -> Option<ModContainer> {
         inputs: Vec::new(),
         outputs: Vec::new(),
         menu: Some(id.to_owned()),
+        facing: None,
     })
 }
 

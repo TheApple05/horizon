@@ -29,6 +29,7 @@ pub mod conversion;
 pub mod copper_golem;
 pub mod creaking;
 pub mod creaking_heart;
+mod crouch_pose;
 pub mod cube;
 pub mod dab;
 pub mod data;
@@ -1768,6 +1769,12 @@ pub struct Mob {
     pub ai: Box<ai::Ai>,
     pub extra: Extra,
     pub fluids: living::Fluids,
+    /// The dry own-box fluid measure `update_fluids` last took, for
+    /// `check_fall_damage` to reuse when the inputs and revision still match.
+    pub(crate) fluid_measure: Option<living::FluidMeasureStamp>,
+    /// Monotonic count of mod effect ticks run on this mob; a fluid measure
+    /// is not reused once one has run between the measures.
+    pub(crate) mod_effect_ticks: u64,
     /// Entity.wasEyeInWater: the eyes were in water before this tick's fluid
     /// update (`isUnderWater` reads it).
     pub was_eye_in_water: bool,
@@ -1841,6 +1848,10 @@ pub struct Mob {
     /// Tenths of damage this mob's Resistance took off a player's hit, which the attack
     /// awards as `Stats.DAMAGE_DEALT_RESISTED` the same way (`getDamageAfterMagicAbsorb`).
     pub dealt_resisted: i32,
+    /// Whether the last `hurt_server` reached the `LivingEntity.hurtServer`
+    /// tail (past every early return, the sulfur cube's included): the one
+    /// place `PLAYER_HURT_ENTITY` may fire for a player's hit.
+    pub hurt_tail_ran: bool,
     pub last_damage: Option<(Damage, i64)>,
     pub accepted_hit: Option<std::sync::Arc<crate::health::AcceptedHit>>,
     pub death_canceled: bool,
@@ -4230,6 +4241,8 @@ impl Mob {
             ai: Box::default(),
             extra: Extra::default(),
             fluids: living::Fluids::default(),
+            fluid_measure: None,
+            mod_effect_ticks: 0,
             was_eye_in_water: false,
             first_tick: true,
             no_gravity: false,
@@ -4258,6 +4271,7 @@ impl Mob {
             absorption: 0.0,
             dealt_absorbed: 0,
             dealt_resisted: 0,
+            hurt_tail_ran: false,
             last_damage: None,
             accepted_hit: None,
             death_canceled: false,
@@ -4513,6 +4527,7 @@ impl Mob {
         armor_effectiveness: Option<&mut dyn FnMut(f32, &mut LegacyRandom) -> f32>,
         passed_invulnerability: &mut bool,
     ) -> bool {
+        self.hurt_tail_ran = false;
         axolotl::before_damage(self, amount, &source);
         raider::note_hurt(self);
         // SulfurCube.hurtServer: the priming and a block's immune knockback
@@ -4905,6 +4920,9 @@ impl Mob {
         }
         // Squid.hurtServer (also GlowSquid's result): parent health damage has
         // happened, but without a last living attacker the subclass returns false.
+        // The `LivingEntity.hurtServer` tail ran: past this point every early
+        // return above is behind us, so `PLAYER_HURT_ENTITY` may fire.
+        self.hurt_tail_ran = true;
         success
             && (!matches!(self.species(), Species::Squid | Species::GlowSquid)
                 || self.ai.last_hurt_by.is_some())
