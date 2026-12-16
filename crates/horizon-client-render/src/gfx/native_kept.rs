@@ -242,6 +242,25 @@ fn before_world_binds(e: &wgpu::BindGroupLayoutEntry) -> bool {
         || (TEXTURE_BINDING..POST_TARGET_BINDING).contains(&e.binding)
 }
 
+/// Match checked stages to their declarations in order within each kind. A file may
+/// appear more than once with different options. Use the same selection for the
+/// frame's inputs and the pipelines that consume them.
+pub(in crate::gfx) fn active_stage<'a>(
+    manifest: &'a Manifest,
+    constants: &'a [(String, f64)],
+) -> impl FnMut(&CheckedStage) -> bool + 'a {
+    let mut ordinary = manifest.post.iter().filter(|p| !p.compute);
+    let mut computes = manifest.post.iter().filter(|p| p.compute);
+    let mut before = manifest.kept.before_world.iter();
+    let enabled = move |p: &Stage| option_on(constants, p.option.as_ref());
+    move |stage| match stage.kind {
+        StageKind::Post => ordinary.next().is_some_and(enabled),
+        StageKind::Compute => computes.next().is_some_and(enabled),
+        StageKind::BeforeWorld => before.next().is_some_and(enabled),
+        _ => true,
+    }
+}
+
 /// The kept resources and compute passes of the post chain `stages` (the `[[post]]` entries of
 /// `manifest`, in order, then its `[[before_world]]` ones), and its ordinary passes: each pass's
 /// layouts hold the group's `shared` entries (a `[[before_world]]` pass's of them, as
@@ -251,7 +270,7 @@ fn before_world_binds(e: &wgpu::BindGroupLayoutEntry) -> bool {
 pub(super) fn chain_cancellable(
     device: &wgpu::Device,
     manifest: &Manifest,
-    stages: Vec<CheckedStage>,
+    mut stages: Vec<CheckedStage>,
     shared: &[wgpu::BindGroupLayoutEntry],
     constants: &[(String, f64)],
     cancel: &std::sync::atomic::AtomicBool,
@@ -259,19 +278,8 @@ pub(super) fn chain_cancellable(
     use super::super::native_pack::BuildError;
     use std::sync::atomic::Ordering;
     let mut active = with_switched(manifest, constants);
-    let mut ordinary = manifest.post.iter().filter(|p| !p.compute);
-    let mut computes = manifest.post.iter().filter(|p| p.compute);
-    let mut before = manifest.kept.before_world.iter();
+    stages.retain(active_stage(manifest, constants));
     let enabled = |p: &Stage| option_on(constants, p.option.as_ref());
-    let stages: Vec<_> = stages
-        .into_iter()
-        .filter(|stage| match stage.kind {
-            StageKind::Post => ordinary.next().is_some_and(enabled),
-            StageKind::Compute => computes.next().is_some_and(enabled),
-            StageKind::BeforeWorld => before.next().is_some_and(enabled),
-            _ => true,
-        })
-        .collect();
     active.post.retain(enabled);
     active.kept.before_world.retain(enabled);
     let manifest = &active;

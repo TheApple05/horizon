@@ -90,8 +90,8 @@ pub struct CheckedStage {
 }
 
 impl CheckedStage {
-    /// Whether the stage against the scene reads the entity layer too: its pack's files name
-    /// `RAY_ENTITY` (`names_ray_entity`), so the renderer binds the layer for it.
+    /// Whether the stage against the scene binds the entity layer. Terrain-only
+    /// passes can share the pack's `RayHit` type without those bindings.
     pub fn traces_entities(&self) -> bool {
         self.scene.as_ref().is_some_and(|module| {
             module.global_variables.iter().any(|(_, g)| {
