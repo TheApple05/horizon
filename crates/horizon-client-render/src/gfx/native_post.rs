@@ -2128,6 +2128,8 @@ pub fn frame_inputs(
         right_handed: u32::from(pack.right_handed),
         first_person: u32::from(frame.first_person),
         player_padding: [0; 2],
+        held_item: pack.held_item,
+        held_item_padding: [0; 2],
         selected_block: pack.selected_block.map_or([0.0; 4], |(position, _)| {
             (glam::IVec3::from_array(position).as_dvec3() - frame.camera)
                 .as_vec3()
@@ -2568,6 +2570,21 @@ file = "selection.wgsl"
                 super::frame_inputs(&frame, [4, 4], Mat4::IDENTITY, 0.0, 0, None, (0.0, None));
             assert_eq!(inputs.boss_battle, expected, "iris bossBattle={iris}");
         }
+    }
+
+    #[test]
+    fn held_item_frame_inputs_copy_the_hands_material_ids() {
+        let hud = crate::hud::HudBatch::scratch([4, 4]);
+        let mut frame = crate::gfx::pack_uniforms::initial_history_tests::frame(&hud);
+        frame.pack.held_item = [12, 0];
+        let inputs = super::frame_inputs(&frame, [4, 4], Mat4::IDENTITY, 0.0, 0, None, (0.0, None));
+        assert_eq!(inputs.held_item, [12, 0]);
+        frame.pack.held_item = [0, 65535];
+        let inputs = super::frame_inputs(&frame, [4, 4], Mat4::IDENTITY, 0.0, 0, None, (0.0, None));
+        assert_eq!(inputs.held_item, [0, 65535]);
+        frame.pack.held_item = [0, 0];
+        let inputs = super::frame_inputs(&frame, [4, 4], Mat4::IDENTITY, 0.0, 0, None, (0.0, None));
+        assert_eq!(inputs.held_item, [0, 0]);
     }
 
     #[test]

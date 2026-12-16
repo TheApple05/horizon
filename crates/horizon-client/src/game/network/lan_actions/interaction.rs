@@ -724,30 +724,60 @@ impl Game<'_> {
         }
     }
 
+    /// What a guest's menu gives back when it closes (`Player.drop(stack, false)`): each stack is thrown
+    /// as the guest, so a mod's `item_toss` hears it.
     pub(in crate::game) fn drop_guest_items(&mut self, gi: usize, stacks: Vec<ItemStack>) {
-        self.drop_guest_items_reporting(gi, stacks, |_, _| {});
+        self.drop_guest_items_reporting(gi, stacks, false, |_, _| {});
     }
 
+    /// What a click of the guest's menu threw out (a click outside the window, a throw key over a
+    /// slot): `Player.drop(stack, true)`.
+    pub(in crate::game) fn drop_guest_items_thrown(&mut self, gi: usize, stacks: Vec<ItemStack>) {
+        self.drop_guest_items_reporting(gi, stacks, true, |_, _| {});
+    }
+
+    /// Throws each stack as the guest `gi`, the way the host's own drops go: through `Player.drop`, so the
+    /// `item_toss` hook hears it, a cancel with `return_on_cancel` gives the stack back and the item entity
+    /// has the guest as its thrower. `thrown_from_hand` is `Player.drop(stack, true)`, a click outside the
+    /// window and a menu's throw; `false` is what a menu hands back when it closes. `spawned` hears each
+    /// item's id (none for a toss a mod canceled).
     pub(super) fn drop_guest_items_reporting(
         &mut self,
         gi: usize,
         stacks: Vec<ItemStack>,
+        thrown_from_hand: bool,
         mut spawned: impl FnMut(&mut Self, Option<u32>),
     ) {
         let Some(host) = self.lan.as_ref() else {
             return;
         };
         let g = &host.hub.guests[gi];
+        let conn = g.conn;
         let eye = [
             g.position[0],
             g.position[1] + g.eye_height() - f64::from(0.3f32),
             g.position[2],
         ];
         let (yaw, pitch) = (g.yaw, g.pitch);
-        let mut r = horizon_client::random_source::entity(); // the guest's Entity.random
         for stack in stacks {
-            let v = horizon_client::entities::drop_motion(&mut r, yaw, pitch, false);
-            let id = self.spawn_item(stack, eye, v, 40);
+            let kept = stack.clone();
+            let thrown = self.as_guest_here(conn, |game| {
+                if thrown_from_hand {
+                    game.player_drop(stack)
+                } else {
+                    game.drop_stack_from_eyes(stack, false)
+                }
+            });
+            let id = match thrown {
+                Some(id) => id,
+                // The guest could not be put in place (another turn is running): the stack is thrown
+                // from where the guest stands, as before, rather than lost.
+                None => {
+                    let mut r = horizon_client::random_source::entity();
+                    let v = horizon_client::entities::drop_motion(&mut r, yaw, pitch, false);
+                    self.spawn_item(kept, eye, v, 40)
+                }
+            };
             spawned(self, id);
         }
     }
@@ -3014,6 +3044,85 @@ mod display_provenance_tests {
                 }),
                 "genuine closed-transaction inflation must still alert: {alerts:?}"
             );
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn provenance_hooked_grindstone_quick_move_does_not_inflate_count() {
+        use crate::game::stations::Kind as StationKind;
+        use horizon_protocol::packets::play;
+        let dir = tempfile::tempdir().unwrap();
+        let Loaded::Active(sink) =
+            horizon_antidupe::load_from_server_toml("[antidupe]\nenabled=true\nlog=''", dir.path())
+        else {
+            panic!("expected ledger")
+        };
+        crate::game::native_guest_turn_tests::with_guests(|game| {
+            game.lan
+                .as_mut()
+                .unwrap()
+                .hub
+                .set_provenance(Some(sink.clone()));
+            let mut enchanted_book = ItemStack::new("minecraft:enchanted_book", 1);
+            enchanted_book
+                .data_mut()
+                .stored_enchantments
+                .push(("minecraft:sharpness".into(), 1));
+            let window = game
+                .lan_open_station_at(
+                    12,
+                    StationKind::Grindstone,
+                    [0, 64, 0],
+                    vec![Some(enchanted_book)],
+                )
+                .expect("guests use grindstones")
+                .expect("grindstone window opened");
+            // Simulate a loaded native mod deferring Grindstone onTake until after menu.click().
+            game.lan
+                .as_mut()
+                .unwrap()
+                .menus
+                .get_mut(&12)
+                .unwrap()
+                .station
+                .as_mut()
+                .unwrap()
+                .menu
+                .grind_hook = true;
+            let mut alerts = Vec::new();
+            sink.alerts(&mut alerts);
+            assert!(alerts.is_empty(), "{alerts:?}");
+
+            // QUICK_MOVE (mode 1) on the grindstone result slot (slot 2) disenchants
+            // `enchanted_book` into `minecraft:book`.
+            let click = play::ContainerClick {
+                container: window,
+                state: 0,
+                slot: 2,
+                button: 0,
+                input: 1,
+                changed: Vec::new(),
+                carried: None,
+            };
+            assert!(game.lan_station_click(12, &click));
+            sink.alerts(&mut alerts);
+            assert!(
+                alerts.is_empty(),
+                "hooked grindstone QUICK_MOVE result take must not trigger CountInflation: {alerts:?}"
+            );
+            let has_book = game
+                .lan
+                .as_ref()
+                .unwrap()
+                .hub
+                .guest(12)
+                .unwrap()
+                .inventory
+                .iter()
+                .flatten()
+                .any(|stack| stack.item.as_ref() == "minecraft:book");
+            assert!(has_book, "player should receive the disenchanted book");
         });
     }
 }

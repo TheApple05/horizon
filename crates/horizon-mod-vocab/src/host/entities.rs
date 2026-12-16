@@ -285,6 +285,14 @@ pub trait EntitiesBackend {
     #[access(WorldOnly)]
     fn entity_invulnerable_time(&self, entity: EntityRef) -> Option<i32>;
     /// Side: both.
+    /// `LivingEntity.hurtTime`: ticks left of the red hurt flash (10 after
+    /// a hit), counted down by the base tick. Mobs, players, the ender
+    /// dragon and armor stands keep one; on a client, reads the local
+    /// player or a tracked entity Horizon simulates. None for a stale,
+    /// untracked, or unsupported handle.
+    #[access(WorldOnly)]
+    fn entity_hurt_time(&self, entity: EntityRef) -> Option<i32>;
+    /// Side: both.
     /// `LivingEntity.damageCooldownTime`: 20 after a hit, counting down;
     /// while it is above 10 a hit does only what it deals beyond the last
     /// one. Mobs and players; on a client, reads the local player or a tracked
@@ -842,8 +850,10 @@ pub trait EntitiesBackendMut {
     /// entries every type shares (flags, air, custom name and its visibility, silent, no gravity,
     /// pose, frozen ticks); the type's own entries, the attributes and the equipment are not
     /// sent. The server's entity is untouched: its type, hitbox, AI, saved data and every
-    /// `entity_*` read stay the real ones. A client that tracks the entity is sent it again at
-    /// once (removed, then added as `kind`), so mods hear its tracking stop and start. A
+    /// `entity_*` read stay the real ones. A client that tracks the entity is sent it again on
+    /// the next tracking pass (removed, then added as `kind`), so mods hear its tracking stop and start; a camera a
+    /// mod pointed at the entity with `player_set_camera_entity` is pointed at it again once it is shown as `kind`
+    /// (a spectator's own click on an entity is not remembered, so that view goes back to its player). A
     /// disguised entity is shown the same way to every client, including ones that start
     /// tracking it later, until a mod clears the disguise, so a mod that removes the entity
     /// clears it first. A `kind` that needs entries of its own (an item
@@ -997,6 +1007,15 @@ pub trait EntitiesBackendMut {
     /// no such field.
     #[access(WorldOnly)]
     fn entity_set_invulnerable_time(&mut self, entity: EntityRef, ticks: i32) -> bool;
+    /// Side: server.
+    /// Sets `LivingEntity.hurtTime`, the write side of `entity_hurt_time`:
+    /// how long the red hurt flash and the hurt animation it drives run. It
+    /// does not set a player's separate camera-tilt timer
+    /// (`hurt_animation_time`). A negative count is 0, as vanilla's
+    /// countdown only runs above 0. False where the entity is gone or keeps
+    /// no such timer, and on a client.
+    #[access(WorldOnly)]
+    fn entity_set_hurt_time(&mut self, entity: EntityRef, ticks: i32) -> bool;
     /// `Entity.hurtServer(level, source, amount)` of `amount` from a source
     /// of `damage_type` (`minecraft:generic`'s shape), `direct` the entity
     /// that dealt it (a shot arrow) and `causing` the one responsible for it

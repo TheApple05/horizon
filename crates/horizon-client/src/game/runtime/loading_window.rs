@@ -203,10 +203,7 @@ pub(super) fn loading_renderer(
             ray_tracing,
             ..Default::default()
         },
-        horizon_client::gfx::FrameRequest {
-            ray_tracing: rays,
-            ..Default::default()
-        },
+        horizon_client::gfx::FrameRequest::new().with_ray_tracing(rays),
         previous.map(|r| r.display_reading()).unwrap_or_default(),
     ))?;
     if let Some(atlas) = atlas {
@@ -233,6 +230,7 @@ pub(super) fn loading_frame(hud: &HudBatch) -> Frame<'_> {
         bob: glam::Mat4::IDENTITY,
         spin: glam::Mat4::IDENTITY,
         sky: horizon_client::environment::Sky::default(),
+        celestial_visibility: Default::default(),
         shadow_scene_revision: (0, 0),
         shadow_cache: false,
         distance: 12.0,

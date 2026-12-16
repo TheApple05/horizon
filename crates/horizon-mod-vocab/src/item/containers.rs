@@ -216,6 +216,14 @@ pub struct ModContainer {
     pub inputs: Vec<usize>,
     pub outputs: Vec<usize>,
     pub menu: Option<String>,
+    /// The block-state property `faces` turn with (`facing`, `horizontal_facing`, a mod's own
+    /// direction-valued property), or none for faces fixed to the world. When set, the faces
+    /// are written for the block facing north, the reference blockstate model rotations use,
+    /// and each state reads them turned as its model would be: `east`, `south` and `west` by
+    /// `y` 90, 180 and 270, `up` and `down` by `x` 270 and 90 (vanilla's observer). A property
+    /// the block's states don't all have, or with a value that isn't a direction, keeps the
+    /// declaration with its faces fixed to the world, with a warning.
+    pub facing: Option<String>,
 }
 
 impl ModContainer {
@@ -223,10 +231,11 @@ impl ModContainer {
     pub const MAX_SLOTS: usize = 256;
 }
 /// The fluid tanks of a mod block's block entity, in the container's shape:
-/// each tank's capacity in millibuckets, the tanks each face reaches, and
-/// the tanks a fill may reach and a drain may take. The tanks' contents are
-/// not here: they live in the entity's saved compound, under `fluids`, so
-/// they survive restarts and the block's own tick reads them.
+/// each tank's capacity in millibuckets, the fluid ids each tank takes, the
+/// tanks each face reaches, and the tanks a fill may reach and a drain may
+/// take. The tanks' contents are not here: they live in the entity's saved
+/// compound, under `fluids`, so they survive restarts and the block's own tick
+/// reads them.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 #[derive(horizon_mod_api_macros::Wire)]
@@ -238,6 +247,25 @@ pub struct ModFluidTanks {
     pub inputs: Vec<usize>,
     /// The tanks a drain may take from (`canTakeItemThroughFace`).
     pub outputs: Vec<usize>,
+    /// Each tank's accepted fluid ids and tags (e.g. `example:steam`, `water`,
+    /// `#minecraft:water`), in tank order. Bare names use the minecraft namespace.
+    /// Any matching entry permits a fill. Capacity and insertion check the world's
+    /// current fluid tags. Unavailable tags match nothing. The game warns about
+    /// unknown ids, missing tags in loaded tables and excess filter lists when
+    /// building the block tables. A tank with an empty list, or with no entry, takes
+    /// any fluid the block's tanks take: one without components, including an
+    /// unresolved saved identity moved between tanks. A non-empty list limits
+    /// the tank to the fluids it names, so any other fluid answers capacity 0
+    /// and inserts nothing. Contents already in the tank stay drainable.
+    pub filters: Vec<Vec<String>>,
+    /// The block-state property `faces` turn with (`facing`, `horizontal_facing`, a mod's own
+    /// direction-valued property), or none for faces fixed to the world. When set, the faces
+    /// are written for the block facing north, the reference blockstate model rotations use,
+    /// and each state reads them turned as its model would be: `east`, `south` and `west` by
+    /// `y` 90, 180 and 270, `up` and `down` by `x` 270 and 90 (vanilla's observer). A property
+    /// the block's states don't all have, or with a value that isn't a direction, keeps the
+    /// declaration with its faces fixed to the world, with a warning.
+    pub facing: Option<String>,
 }
 /// The energy buffer of a mod block's block entity (NeoForge's
 /// `SimpleEnergyHandler`): its capacity, the most one insert and one extract
@@ -257,6 +285,15 @@ pub struct ModEnergyBuffer {
     pub insert_faces: [bool; 6],
     /// The faces a drain may leave by.
     pub extract_faces: [bool; 6],
+    /// The block-state property `insert_faces` and `extract_faces` turn with (`facing`,
+    /// `horizontal_facing`, a mod's own direction-valued property), or none for faces fixed
+    /// to the world. When set, they are written for the block facing north, the reference
+    /// blockstate model rotations use, and each state reads them turned as its model would
+    /// be: `east`, `south` and `west` by `y` 90, 180 and 270, `up` and `down` by `x` 270 and
+    /// 90 (vanilla's observer). A property the block's states don't all have, or with a value
+    /// that isn't a direction, keeps the declaration with its faces fixed to the world, with a
+    /// warning.
+    pub facing: Option<String>,
 }
 
 #[cfg(test)]
