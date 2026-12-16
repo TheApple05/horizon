@@ -243,23 +243,13 @@ fn combine_sky_and_block(sky: &[u8], block: &[u8]) -> Box<[u8; 4096]> {
     out
 }
 
-/// The wire-biome to client-biome table a recording without kept registry data decodes with:
-/// the game's biomes in `RegistryDataLoader`'s network order (the resource file keys,
-/// `<path>.json` then namespace), mapped to their ids in the client's own table.
+/// Map wire ids to local biome ids when a recording lacks registry data.
 pub(super) fn default_biome_map(biomes: &horizon_client::biome::Biomes) -> Vec<u16> {
-    let mut entries: Vec<(String, &str, u16)> = biomes
-        .list
-        .iter()
-        .map(|biome| {
-            let (ns, path) = biome
-                .name
-                .split_once(':')
-                .unwrap_or(("minecraft", biome.name.as_str()));
-            (format!("{path}.json"), ns, biomes.id(biome.name.as_str()))
-        })
-        .collect();
-    entries.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(b.1)));
-    entries.into_iter().map(|(_, _, id)| id).collect()
+    biomes
+        .registry_order()
+        .into_iter()
+        .map(|name| biomes.id(name))
+        .collect()
 }
 
 impl ChunkFormat {
@@ -1374,24 +1364,25 @@ mod tests {
             std::fs::write(maps.join(format!("{name}.png")), bytes).unwrap();
         }
         std::fs::write(biome_dir.join("plains.json"), "{}").unwrap();
-        // A content mod's biome follows the built-ins in the client's own id order, while
-        // the network registry sorts every entry by identifier.
-        std::fs::write(root.join("worldgen/biomes.json"), r#"{"demo:aaa":"{}"}"#).unwrap();
+        // Content ids follow the built-ins in bare identifier order. The wire
+        // sorts file paths including the extension, then breaks ties by namespace.
+        std::fs::write(
+            root.join("worldgen/biomes.json"),
+            r#"{"z:a":"{}","demo:a.b":"{}","demo:a":"{}","demo:a-b":"{}"}"#,
+        )
+        .unwrap();
         let biomes = Biomes::load(&horizon_assets::resource_source::ResourceRoot::directory(
             root,
         ))
         .unwrap();
-        assert_eq!(biomes.id("minecraft:plains"), 0);
-        assert_eq!(biomes.id("demo:aaa"), 1);
+        // Vanilla 26.3 FileToIdConverter.json("worldgen/biome") and Identifier.compareTo.
+        let wire = ["demo:a-b", "demo:a.b", "demo:a", "z:a", "minecraft:plains"];
+        assert_eq!(biomes.registry_order(), wire);
+        let format = ChunkFormat::for_replay(default_biome_map(&biomes));
         assert_eq!(
-            biomes.registry_order(),
-            vec!["demo:aaa", "minecraft:plains"]
+            [0, 1, 2, 3, 4].map(|id| format.map_biome(id)),
+            [3, 4, 1, 2, 0]
         );
-        let map = default_biome_map(&biomes);
-        assert_eq!(map, [1, 0]);
-        let format = ChunkFormat::for_replay(map);
-        assert_eq!(format.map_biome(0), 1, "wire 0 is demo:aaa, not biome 0");
-        assert_eq!(format.map_biome(1), 0);
     }
 
     /// Hold a frame's real decoder results until the tick submits the bundled
