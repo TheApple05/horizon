@@ -11,13 +11,15 @@ mkdir -p .local/profiles
 python3 tools/thread_probe.py inventory
 python3 tools/thread_probe.py run --pid 12345 --duration 30 > .local/profiles/attached.json
 python3 tools/thread_probe.py run -- ./target/fast/horizon-client --offscreen --frames 600 > .local/profiles/spawned.json
-python3 tools/thread_probe.py summarize --comm horizon-helper .local/profiles/attached.json
+python3 tools/thread_probe.py summarize --comm tick-helper-0 .local/profiles/attached.json
 python3 tools/thread_probe.py compare --before .local/profiles/base-*.json --after .local/profiles/head-*.json
 ```
 
 Use `summarize --check-thread-names` to flag non-leader threads still named
-like the process. `horizon-helper` identifies the scoped workers in parallel
-tick work. The machine passport records kernel and CPU-affinity information,
+like the process. The parallel tick pool names its workers `tick-helper-0`,
+`tick-helper-1` and so on. The example selects the first worker by exact
+name. Omit `--comm` to see every name in the capture, or repeat it to
+include multiple workers. The machine passport records kernel and CPU-affinity information,
 and whether CPU steal, pressure and RAPL counters are present.
 
 Thread rows retain the last observation when a thread exits. A thread that
