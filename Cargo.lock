@@ -3114,6 +3114,7 @@ dependencies = [
  "horizon-mod-api-gen",
  "horizon-mod-api-macros",
  "horizon-mod-package",
+ "horizon-mod-render",
  "horizon-mod-runtime",
  "horizon-threads",
  "horizon-world",
