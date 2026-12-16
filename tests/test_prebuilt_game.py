@@ -1209,5 +1209,25 @@ class PublicationInventoryTests(unittest.TestCase):
                     prebuilt_game.validate_release(dist, commit)
 
 
+class SdkModuleTests(unittest.TestCase):
+    def test_direct_run_includes_smoke_and_publication_with_an_empty_git_setting(self):
+        # The gate patches the environment before the inventory test starts Git. On
+        # Windows, restoring the process environment could drop an empty config value.
+        env = os.environ.copy()
+        index = int(env.get("GIT_CONFIG_COUNT", "0"))
+        env["GIT_CONFIG_COUNT"] = str(index + 1)
+        env[f"GIT_CONFIG_KEY_{index}"] = "sdk.fixture"
+        env[f"GIT_CONFIG_VALUE_{index}"] = ""
+
+        cases = (SmokeStartTests, PublicationGateTests, PublicationInventoryTests)
+        filters = [arg for case in cases for arg in ("-k", case.__name__)]
+        result = subprocess.run([sys.executable, "-m", "tests.test_prebuilt_game", "-v", *filters],
+                                cwd=prebuilt_game.ROOT, env=env, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for case in cases:
+            for name in unittest.defaultTestLoader.getTestCaseNames(case):
+                self.assertIn(name, result.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()
