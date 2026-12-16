@@ -719,6 +719,12 @@ impl ChunkMap {
     }
     /// The chunks [`ChunkMap::lend`] lent, back (a region's tick never loads or drops a chunk).
     pub fn take_back(&mut self, mut lent: ChunkMap) {
+        // Lending moves columns directly, so the region starts with an empty
+        // touch log. Region writes invalidate the region's own path cache,
+        // but the lending world's cached neighbour scans also depend on them.
+        if !lent.touched.is_empty() || lent.touched_base != 0 || lent.touched_all != 0 {
+            self.resident_revision = next_revision();
+        }
         if lent.touched_all != 0 || lent.touched_base != 0 {
             self.touch_all();
         } else {

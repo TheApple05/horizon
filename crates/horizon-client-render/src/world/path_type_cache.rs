@@ -519,6 +519,43 @@ mod tests {
             "an in-place replacement also drops the old hazard"
         );
     }
+    #[test]
+    fn a_region_write_invalidates_the_lenders_neighbour_scan() {
+        let mut world = World::new(BlockStateId(0), 0);
+        for x in 0..2 {
+            world.chunks.insert(
+                (x, 0),
+                std::sync::Arc::new(crate::chunk::Chunk::empty(x, 0)),
+            );
+        }
+        world.enable_path_type_cache();
+        let at = BlockPos::new(15, 65, 8);
+        let read = |w: &World| {
+            w.cached_static_path_type(at, || {
+                if w.block(16, 65, 8) == BlockStateId(0) {
+                    PathType::Walkable
+                } else {
+                    PathType::FireInNeighbor
+                }
+            })
+        };
+        assert_eq!(read(&world), PathType::Walkable);
+        let region = world.lend(1, |_| Some(0), &[0], None).pop().unwrap();
+        world.take_back(region);
+        assert_eq!(
+            world.cached_static_path_type(at, || panic!("unchanged loan")),
+            PathType::Walkable
+        );
+        let mut region = world
+            .lend(1, |_| Some(0), &[0], Some(&[(0, 0), (1, 0)]))
+            .pop()
+            .unwrap();
+        region
+            .set_with_notification(16, 65, 8, BlockStateId(1), true)
+            .unwrap();
+        world.take_back(region);
+        assert_eq!(read(&world), PathType::FireInNeighbor);
+    }
     /// Positions outside `BlockPos::pack`'s domain alias an in-domain key;
     /// they bypass the cache instead of taking its hit (and skip the height
     /// guard a fresh computation runs).
