@@ -47,6 +47,7 @@ pub(crate) mod loading_overlay;
 // hidden: a module of game-side types; mods use their re-exports
 #[doc(hidden)]
 pub mod mesher;
+pub(crate) mod mod_post_effect;
 pub(crate) mod model_instance;
 pub(crate) mod model_layers;
 pub(crate) mod model_loader;
@@ -66,12 +67,14 @@ pub mod particles;
 #[doc(hidden)]
 pub mod player_chat;
 pub(crate) mod posed_parts;
+pub(crate) mod recipe_view;
 pub(crate) mod recording;
 pub(crate) mod recordings;
 pub(crate) mod render_pipeline;
 pub(crate) mod replay;
 pub(crate) mod scene;
 pub(crate) mod screen;
+pub(crate) mod screen_slot_refusal;
 pub(crate) mod screenshot;
 pub(crate) mod skull_models;
 pub(crate) mod special_model_renderers;
@@ -87,3 +90,4 @@ pub(crate) mod world_request;
 pub(crate) mod spectator_shader;
 
 pub(crate) mod arm_pose;
+pub(crate) mod audio_stream;

@@ -157,12 +157,7 @@ impl Game<'_> {
         }
         self.tick_subtitles();
         self.tick_client_load();
-        // A passenger collects obstacles after its vehicle's travel.
-        let entity_collisions = if self.riding.is_some() {
-            Vec::new()
-        } else {
-            self.player_entity_collisions()
-        };
+
         // Those added before it tick before it: their pushes reach this move.
         let pushed = pushed_after.add_vector(self.remote_pushes(true));
         let sprint_window = self.settings.sprint_window;
@@ -186,6 +181,12 @@ impl Game<'_> {
         if let Some(player) = player {
             self.native_player_tick_pre(mod_api::__private::PlayerTickPreCall { player });
         }
+        // A passenger collects obstacles after its vehicle's travel.
+        let entity_collisions = if self.riding.is_some() {
+            Vec::new()
+        } else {
+            self.player_entity_collisions()
+        };
         let result = horizon_client::block_contact::in_client_level(self.dim.id(), || {
             self.tick_local_player(entity_collisions, pushed, sprint_window, pre_hook_gliding)
         });
@@ -347,29 +348,37 @@ impl Game<'_> {
                 );
             }
             self.with_client_motion_random(|game| {
-                let mut motion = MotionWorld {
-                    entities: &entity_collisions,
-                    player: game.player.as_mut().unwrap(),
-                    scene: &mut game.world,
-                    assets: &game.pack.assets,
-                    collision_binding: game.collision,
-                    resources: game.motion,
-                    health: &game.health_resources,
-                    loop_context: &game.loop_context,
-                    damage_hooks: &game.damage_hooks,
-                    tag_items: None,
-                    block_registries: None,
-                };
-                if bypass_square_movement {
-                    motion.controlled_simulation_tick_with_linear_stick(keys, sprint_window)
-                } else {
-                    motion.controlled_simulation_tick_with_sprint_window(keys, sprint_window)
-                }
+                game.with_local_player_section_observer(|game| -> Result<()> {
+                    let Some(player) = game.player.as_mut() else {
+                        return Ok(());
+                    };
+                    let mut motion = MotionWorld {
+                        entities: &entity_collisions,
+                        player,
+                        scene: &mut game.world,
+                        assets: &game.pack.assets,
+                        collision_binding: game.collision,
+                        resources: game.motion,
+                        health: &game.health_resources,
+                        loop_context: &game.loop_context,
+                        damage_hooks: &game.damage_hooks,
+                        tag_items: None,
+                        block_registries: None,
+                    };
+                    if bypass_square_movement {
+                        motion.controlled_simulation_tick_with_linear_stick(keys, sprint_window)?;
+                    } else {
+                        motion.controlled_simulation_tick_with_sprint_window(keys, sprint_window)?;
+                    }
+                    Ok(())
+                })
             })?;
         } else if dead {
             player.health.advance_clock();
         }
-        let player = self.player.as_mut().unwrap();
+        let Some(player) = self.player.as_mut() else {
+            return Ok(());
+        };
         // Player.tick holds the player at the world's edge after the move: X
         // and Z clamp, Y does not (Player.java:264-265). A passenger is left
         // alone: Entity.rideTick runs Player.tick and only then seats the rider
@@ -394,6 +403,8 @@ impl Game<'_> {
         // server (ServerboundPlayerCommandPacket START_FALL_FLYING).
         let started_gliding = player.fall_flying && !was_gliding;
         let events = std::mem::take(&mut player.events);
+        let sneaking = player.pose == horizon_client::pose::Pose::Crouching;
+        let swimming = player.swimming;
         self.previous_eye = self.eye;
         self.eye += (player.dimensions.eye_height - self.eye) * 0.5;
         for event in events {
@@ -411,7 +422,26 @@ impl Game<'_> {
                     } else {
                         (sounds.volume * 0.15, sounds.pitch)
                     };
-                    self.play_client_player_sound(&sounds.step, volume, pitch);
+                    // `entity_footstep`: a mod may take the step over.
+                    let mut canceled = false;
+                    if mod_api::__private::listened(mod_api::HookId::EntityFootstep) {
+                        self.native_entity_footstep(mod_api::__private::EntityFootstepCall {
+                            entity: self.own_entity_id() as u32,
+                            kind: "minecraft:player",
+                            pos: position,
+                            state: mod_api::BlockStateId(state.0),
+                            sound: &sounds.step,
+                            volume,
+                            pitch,
+                            muffled,
+                            sneaking,
+                            swimming,
+                            canceled: &mut canceled,
+                        });
+                    }
+                    if !canceled {
+                        self.play_client_player_sound(&sounds.step, volume, pitch);
+                    }
                 }
                 horizon_client::motion::MotionEvent::Swim { volume, pitch } => {
                     self.play_client_player_sound("minecraft:entity.player.swim", volume, pitch);
