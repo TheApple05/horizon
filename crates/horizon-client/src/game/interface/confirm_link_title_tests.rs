@@ -12,7 +12,7 @@ use horizon_client::{
 use winit::{
     event::{DeviceId, ElementState, MouseButton, WindowEvent},
     event_loop::ControlFlow,
-    keyboard::KeyCode,
+    keyboard::{KeyCode, PhysicalKey},
 };
 
 const FRAME: [u32; 2] = [1280, 720];
@@ -113,14 +113,14 @@ fn escape_answers_the_title_confirmation_back_to_options() {
             (Page::Accessibility, Event::AccessibilityHelp),
         ] {
             title_confirmation(game, page, event);
-            // The window dispatch checks the title before forwarding the physical key.
-            assert!(
-                !game.title_input_active(),
-                "the title must not take Escape over {page:?}"
-            );
-            game.mapped_key_event(KeyCode::Escape, true, false).unwrap();
-            game.mapped_key_event(KeyCode::Escape, false, false)
-                .unwrap();
+            // winit owns the private platform fields of KeyEvent. Dispatch its
+            // physical fields through the same title guard and mapping as the window.
+            for state in [ElementState::Pressed, ElementState::Released] {
+                let title_press = game
+                    .dispatch_window_key(PhysicalKey::Code(KeyCode::Escape), state, false)
+                    .unwrap();
+                assert!(!title_press, "the title took Escape over {page:?}");
+            }
             assert_eq!(game.screen, Screen::Options, "Escape over {page:?}");
             assert_eq!(game.ui.options.page(), page);
             assert!(game.title.is_some());
