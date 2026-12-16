@@ -200,13 +200,17 @@ impl Game<'_> {
     /// drunk, a spyglass lowered, anything else given back) with its use
     /// cooldown, then `LivingEntityUseItemEvent.Finish`.
     pub(super) fn complete_using_item(&mut self, slot: usize, stack: &ItemStack, info: &ItemInfo) {
+        let hand = self.hand;
         // a potion is drunk (no last tick of its own: a mod's tick ran it out).
         if self.finish_drinking(slot, stack) {
+            self.use_start = Default::default();
             self.use_item_finished(stack);
             self.use_vibration(stack, "minecraft:item_interact_finish");
+            self.stopped_using(stack, None, hand, 0);
             return;
         }
         self.using = None;
+        self.use_start = Default::default();
         self.send_use_item_complete();
         self.apply_use_cooldown(stack);
         if let Some(consumable) = self.consumable(stack) {
@@ -217,6 +221,7 @@ impl Game<'_> {
         self.use_item_finished(stack);
         // `LivingEntity.completeUsingItem` ends with `stopUsingItem`.
         self.use_vibration(stack, "minecraft:item_interact_finish");
+        self.stopped_using(stack, None, hand, 0);
     }
     /// `LivingEntityUseItemEvent.Finish` after `finishUsingItem` of `stack`
     /// (no ticks left): the hand holds what a mod made the result.
@@ -250,6 +255,7 @@ impl Game<'_> {
         let before = self.creative_stacks();
         *self.stack_in_mut(slot) = result.filter(|s| s.count > 0);
         self.remote_synced_since(&before);
+        self.stopped_using(stack, None, hand, 0);
     }
     /// What `Item.finishUsingItem` leaves in the hand on a server's client: a
     /// stack that is not a consumable stays as it is (a spyglass); a
@@ -340,7 +346,8 @@ impl Game<'_> {
                 return true;
             };
             if game.quarantine_holds(&stack) {
-                game.stop_using_item(&stack);
+                let time_left = ticks_left(game.use_duration, ticks);
+                game.finish_stop_using_item(&stack, hand, time_left);
                 return false;
             }
             // `releaseUsing` only for the same item; `stopUsingItem` always,
@@ -373,14 +380,19 @@ impl Game<'_> {
         })
     }
     /// The stack in the hand of mob `id`.
-    fn mob_hand_stack(&self, id: u32, off_hand: bool) -> Option<ItemStack> {
+    pub(in crate::game) fn mob_hand_stack(&self, id: u32, off_hand: bool) -> Option<ItemStack> {
         use horizon_items::equipment::{MAINHAND, OFFHAND};
         let slot = if off_hand { OFFHAND } else { MAINHAND };
         let mob = self.mobs.iter().find(|m| m.id == id)?;
         mob.extra.slot_stack(slot).cloned()
     }
     /// `ItemStack.causeUseVibration` for `stack` used by mob `id`.
-    fn mob_use_vibration(&mut self, id: u32, stack: &ItemStack, event: &'static str) {
+    pub(in crate::game) fn mob_use_vibration(
+        &mut self,
+        id: u32,
+        stack: &ItemStack,
+        event: &'static str,
+    ) {
         if !self.use_vibrates(stack) {
             return;
         }
@@ -490,6 +502,7 @@ impl Game<'_> {
             self.native_release_using(&stack, entity, remaining, &mut false);
         }
         self.mob_use_vibration(id, &stack, "minecraft:item_interact_finish");
+        self.stopped_using(&stack, entity, hand, remaining);
         true
     }
     /// The resident player whose eating eligibility `can_eat_with_player` asks about: the
