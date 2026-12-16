@@ -176,8 +176,8 @@ pub struct Resource {
     pub name: String,
     pub shape: Shape,
     pub keep: Keep,
-    /// 0.2: the option that must not be 0 for the resource to be allocated at its shape; while
-    /// it is 0 a texture is a 1├ù1 placeholder (`switched`).
+    /// 0.2: the option that must not be 0 for the resource to be allocated; while it is 0
+    /// the resource keeps its binding slot with no backing GPU allocation (`switched`).
     pub option: Option<String>,
 }
 

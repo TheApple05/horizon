@@ -89,6 +89,7 @@ solid_materials = [10]     # optional: [[materials]] ids drawn into the map whol
 option = "shadows"         # optional: drawn while this option is not 0 (else always); off, there is no shadow pass
 resolution_option = "shadow_resolution"   # optional: an int, or a choice of numbers, whose value replaces resolution
 distance_option = "shadow_distance"       # optional: the same for distance
+entities_option = "mob_shadows"           # optional: a bool option entities cast into the map while it is on (else always); off, they keep vanilla's round shadows
 # With the Shadow Cache option on and neither [vertex] nor [displacement], the terrain's map is kept while the light,
 # the scene and the camera hold still, and only entities draw again; frame.light_direction and shadow_view_proj then
 # move in steps of 0.25 degrees of the sky's angle, so a running day keeps it for about 0.8 s at a time.
@@ -327,6 +328,9 @@ no shadow into a pack's shadow map yet.
 
 ## Changelog
 
+- 2026-12-16: API 0.2 (addition): `[shadow] entities_option`: a bool option entities cast into the shadow map
+  while it is on (#24891). While it is off the map holds the terrain alone and entities draw vanilla's round
+  shadows, as without a map. Like the size options it needs no `override`.
 - 2026-12-14: API 0.2 (addition, experimental): `option = "<option>"` on `[[post]]`, `[[before_world]]` and `[[resource]]`
   entries skips the entry at build time while the option is 0: a raster post pass is left out of the chain (its
   `output` stays zeroed), compute and before-world passes create no pipeline, and disabled resources have no GPU
