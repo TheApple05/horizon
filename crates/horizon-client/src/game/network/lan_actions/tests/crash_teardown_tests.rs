@@ -191,18 +191,21 @@ fn a_stop_saves_a_crafting_grid_item_in_the_inventory() {
     with_guests(|game| {
         world(game);
         game.options.execution_role = ExecutionRole::IntegratedServer;
-        assert!(game.run_command("item replace entity guest12 hotbar.0 with diamond 1"));
         game.save_game().unwrap();
-        assert_eq!(on_disk(game), (1, 0, 0));
+        assert_eq!(
+            on_disk(game),
+            (0, 0, 0),
+            "the previous save is diamond-free"
+        );
         game.lan
             .as_mut()
             .unwrap()
             .hub
-            .guests
-            .update(GUEST, |guest| {
+            .update_guest(GUEST, |guest| {
                 guest.inventory.fill(None);
                 guest.craft_grid[0] = Some(ItemStack::new("minecraft:diamond", 1));
-            });
+            })
+            .expect("guest 12 remains connected");
         assert_eq!(live(game), (0, 0), "the diamond is in the open 2x2 grid");
         let result = game.run_server_lifecycle(false, |_, began| {
             *began = true;
