@@ -2,14 +2,14 @@
 //! `components/launcher/launcher-ui.tsx` and its shell (`launcher-app.tsx`), at its sizes. White
 //! text and fills at a few opacities over [`glass`](crate::glass) plates; Geist throughout.
 use crate::{
-    Kind, hover_fade, hover_is, keyboard, note_hover, theme::Theme, track_hover, track_press,
+    hover_fade, hover_is, keyboard, note_hover, theme::Theme, track_hover, track_press, Kind,
 };
 use gpui::{
-    AnimationExt, AnyElement, App, ClickEvent, Div, ElementId, FontWeight, Hsla, Pixels,
-    SharedString, Stateful, Svg, TextRun, Window, canvas, div, prelude::*, px, rgb, rgba, svg,
+    canvas, div, prelude::*, px, rgb, rgba, svg, AnimationExt, AnyElement, App, ClickEvent, Div,
+    ElementId, FontWeight, Hsla, Pixels, SharedString, Stateful, Svg, TextRun, Window,
 };
 use horizon_launcher::effects::Effects;
-use horizon_theme::glass::{Glass, fill, ink, radius};
+use horizon_theme::glass::{fill, ink, radius, Glass};
 use std::cell::Cell;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -49,12 +49,20 @@ pub fn light() -> bool {
 
 /// A solid control's fill (`SOLID`'s white, the sliders' knob): white, or the ink in light.
 pub fn paper() -> Hsla {
-    if light() { color(INK) } else { gpui::white() }
+    if light() {
+        color(INK)
+    } else {
+        gpui::white()
+    }
 }
 
 /// Text on [`paper`].
 pub fn on_paper() -> Hsla {
-    if light() { gpui::white() } else { color(INK) }
+    if light() {
+        gpui::white()
+    } else {
+        color(INK)
+    }
 }
 
 /// The look's green (`--live`): darker in light, to read on white plates.
@@ -1473,7 +1481,7 @@ pub fn button(id: SharedString, label: SharedString, kind: Kind, t: &Theme) -> S
 
 #[cfg(test)]
 mod button_paint_tests {
-    use super::{Kind, button_paint, edge, fill};
+    use super::{button_paint, edge, fill, Kind};
 
     #[test]
     fn hovering_a_glass_button_changes_only_paint() {
@@ -1849,7 +1857,7 @@ mod hover_back_tests {
 mod tabular_shaping_tests {
     use super::tabular_nums;
     use gpui::{
-        Font, FontFeatures, FontWeight, SharedString, TextRun, TextSystem, WindowTextSystem, px,
+        px, Font, FontFeatures, FontWeight, SharedString, TextRun, TextSystem, WindowTextSystem,
     };
     use std::borrow::Cow;
     use std::sync::Arc;

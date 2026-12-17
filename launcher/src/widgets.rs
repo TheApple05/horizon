@@ -152,16 +152,9 @@ pub(crate) fn hover_move(
     el.into_any_element()
 }
 
-/// A button's press state and when it last changed.
-#[derive(Clone, Copy)]
-struct PressState {
-    down: bool,
-    changed: Instant,
-}
-
 thread_local! {
-    /// Each pressed button's last state, so its sink eases in and out instead of snapping.
-    static PRESSES: std::cell::RefCell<std::collections::HashMap<SharedString, PressState>> =
+    /// The press transition for each button that has been clicked.
+    static PRESSES: std::cell::RefCell<std::collections::HashMap<SharedString, motion::PressState>> =
         std::cell::RefCell::new(std::collections::HashMap::new());
 }
 
@@ -185,17 +178,13 @@ pub(crate) fn track_press(el: Stateful<Div>, id: SharedString) -> Stateful<Div> 
 fn note_press(id: &SharedString, down: bool, window: &mut Window) {
     let now = Instant::now();
     let changed = PRESSES.with_borrow_mut(|presses| {
-        let entry = presses.entry(id.clone()).or_insert(PressState {
-            down: false,
-            changed: now,
-        });
-        if entry.down != down {
-            entry.down = down;
-            entry.changed = now;
-            true
-        } else {
-            false
-        }
+        let Some(state) =
+            motion::PressState::transition(presses.get(id).copied(), down, now, motion::still())
+        else {
+            return false;
+        };
+        presses.insert(id.clone(), state);
+        true
     });
     if changed {
         window.refresh();
@@ -214,32 +203,30 @@ pub(crate) fn press_fade(
     let Some(state) = state else {
         return el.into_any_element();
     };
-    if motion::still() {
-        return if state.down {
-            paint(el, 1.).into_any_element()
-        } else {
-            el.into_any_element()
-        };
-    }
     let now = Instant::now();
-    // Each press gets its own animation id, from when it started, so it plays once.
-    static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
-    let start = *START.get_or_init(Instant::now);
-    let key = |dir: &str, at: Instant| {
-        ElementId::named_usize(
-            format!("{id}-press-{dir}"),
-            (at - start).as_micros() as usize,
-        )
-    };
-    let ease = move || motion::eased(horizon_theme::QUICK);
-    match motion::press_anim(state.down, state.changed, now, false) {
-        Some(motion::PressAnim::Down { since }) => el
-            .with_animation(key("down", since), ease(), paint)
-            .into_any_element(),
-        Some(motion::PressAnim::Up { since }) => el
-            .with_animation(key("up", since), ease(), move |d, t| paint(d, 1. - t))
-            .into_any_element(),
-        None => el.into_any_element(),
+    let still = motion::still();
+    if !still && state.is_animating(now) {
+        // GPUI schedules frames. Use elapsed time from the input event for painting and
+        // reversing so the two paths agree even if the first repaint is delayed.
+        static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+        let start = *START.get_or_init(|| state.changed);
+        let key = ElementId::named_usize(
+            format!("{id}-press"),
+            state.changed.saturating_duration_since(start).as_nanos() as usize,
+        );
+        return el
+            .with_animation(
+                key,
+                gpui::Animation::new(horizon_theme::QUICK.duration()),
+                move |d, _| paint(d, state.strength_at(Instant::now(), false)),
+            )
+            .into_any_element();
+    }
+    let strength = state.strength_at(now, still);
+    if strength == 0. {
+        el.into_any_element()
+    } else {
+        paint(el, strength).into_any_element()
     }
 }
 
