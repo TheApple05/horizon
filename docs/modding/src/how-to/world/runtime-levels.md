@@ -2,7 +2,8 @@
 
 A mod opens a level of its own while the server runs and closes it again: an instanced dungeon, a
 minigame arena, a pocket dimension per player. `host.runtime_levels()` has `open`, `unload`, `delete`,
-`is_open`, `unload_world` and `reset_vanilla`, the same on a native and a wasm mod.
+and `is_open` for native and Wasm mods. Only native mods can call `unload_world` and `reset_vanilla`.
+They require the respective `level_unload` and `level_reset` permissions in the manifest's `[native]` section.
 
 ```rust,ignore
 fn run_mod_command(&self, host: &mut dyn ServerHost, event: &mut RunModCommandEvent<'_>) -> Flow {

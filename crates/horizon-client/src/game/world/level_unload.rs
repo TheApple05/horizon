@@ -79,6 +79,8 @@ impl Game<'_> {
         if self.levels.parked.contains_key(&dim) {
             self.close_parked_level(dim)?;
         }
+        // The close saved this level. A queued save would otherwise open it again next tick.
+        self.levels.cancel_requested_save(dim);
         Ok(())
     }
 }

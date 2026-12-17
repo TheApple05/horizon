@@ -1452,6 +1452,8 @@ fn a_world_level_unload_saves_closes_and_reopens_the_vanilla_level() {
         game.enter_level(hold).unwrap();
         assert!(game.levels.parked.contains_key(&overworld));
         let unloads_before = seen.unloads.lock().unwrap().len();
+        game.levels.request_save(overworld);
+        assert!(game.levels.save_pending(overworld));
         assert_eq!(
             game.check_world_unload(Some("uwl2"), "minecraft:overworld", true),
             Ok(())
@@ -1461,6 +1463,10 @@ fn a_world_level_unload_saves_closes_and_reopens_the_vanilla_level() {
             "still open until the queue is applied"
         );
         game.apply_runtime_levels();
+        assert!(
+            !game.levels.save_pending(overworld),
+            "saving and closing satisfies the queued save"
+        );
         assert!(!game.levels.parked.contains_key(&overworld));
         assert_eq!(game.dim, hold);
         {
@@ -1489,11 +1495,17 @@ fn a_world_level_unload_saves_closes_and_reopens_the_vanilla_level() {
         assert!(!game.levels.parked.contains_key(&overworld));
         // A level that is not loaded is already unloaded: the request changes nothing.
         let unloads_before = seen.unloads.lock().unwrap().len();
+        game.levels.request_save(overworld);
+        assert!(game.levels.save_pending(overworld));
         assert_eq!(
             game.check_world_unload(Some("uwl2"), "minecraft:overworld", true),
             Ok(())
         );
         game.apply_runtime_levels();
+        assert!(
+            !game.levels.save_pending(overworld),
+            "a redundant unload does not leave a request that would reopen the level"
+        );
         assert_eq!(game.dim, hold);
         assert_eq!(seen.unloads.lock().unwrap().len(), unloads_before);
     });
