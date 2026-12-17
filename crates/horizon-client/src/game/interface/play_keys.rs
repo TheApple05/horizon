@@ -49,7 +49,7 @@ impl Game<'_> {
         }
         match key {
             KeyCode::Escape => match self.screen {
-                Screen::EmoteWheel => self.close_emote_wheel(None),
+                Screen::Overlay(overlay) => overlay.screen().finish(self, None),
                 Screen::Options => self.options_key(KeyCode::Escape, None)?,
                 Screen::Playing => {
                     if self.replay.playing() && self.captured {
@@ -180,11 +180,20 @@ impl Game<'_> {
                 self.release_use_for_keybind_screen();
             }
             KeyCode::KeyL if self.screen == Screen::Advancements => self.close_advancements(),
-            // key.emote (Horizon's): the emote wheel, a tap again closes it.
-            KeyCode::KeyB if self.screen == Screen::Playing && super::cosmetics::enabled() => {
-                self.open_emote_wheel();
+            // A registered overlay's trigger action: opens it from play, or closes it again.
+            key if self.screen == Screen::Playing
+                && super::overlays::find_for_key(key).is_some() =>
+            {
+                self.show_overlay(super::overlays::find_for_key(key).expect("checked above"));
             }
-            KeyCode::KeyB if self.screen == Screen::EmoteWheel => self.close_emote_wheel(None),
+            key if self.open_overlay_screen().is_some_and(|overlay| {
+                super::overlays::trigger_key(overlay.screen()) == Some(key)
+            }) =>
+            {
+                if let Screen::Overlay(overlay) = self.screen {
+                    overlay.screen().finish(self, None);
+                }
+            }
             KeyCode::Digit1
             | KeyCode::Digit2
             | KeyCode::Digit3
@@ -193,10 +202,13 @@ impl Game<'_> {
             | KeyCode::Digit6
             | KeyCode::Digit7
             | KeyCode::Digit8
-                if self.screen == Screen::EmoteWheel =>
+                if matches!(self.screen, Screen::Overlay(_)) =>
             {
+                let Screen::Overlay(overlay) = self.screen else {
+                    unreachable!();
+                };
                 let slot = (key as u32).wrapping_sub(KeyCode::Digit1 as u32) as usize;
-                self.close_emote_wheel(Some(slot));
+                overlay.screen().finish(self, Some(slot));
             }
             // key.quickActions: only open if a datapack provides dialog actions.
             KeyCode::KeyG if self.screen == Screen::Playing => {

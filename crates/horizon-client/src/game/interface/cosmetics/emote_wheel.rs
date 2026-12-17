@@ -3,11 +3,12 @@
 //! number; Escape or the key again closes it. The game doesn't pause and nothing is sent to the
 //! game server.
 
+use crate::game::overlays::{self, OverlayScreen};
 use crate::game::{Game, Screen};
 use horizon_client::{hud::HudBatch, text::Text};
 use std::time::{Duration, Instant};
 use winit::event::{ElementState, MouseButton, WindowEvent};
-use winit::keyboard::{KeyCode, PhysicalKey};
+use winit::keyboard::PhysicalKey;
 
 /// Emotes on the wheel.
 pub(in crate::game) const SLOTS: usize = 8;
@@ -51,7 +52,6 @@ impl Game<'_> {
             opened: Some(Instant::now()),
             hovered: None,
         };
-        self.screen = Screen::EmoteWheel;
         self.keys.clear();
         self.left = false;
         self.right = false;
@@ -90,7 +90,8 @@ impl Game<'_> {
             WindowEvent::KeyboardInput { event, .. }
                 if event.state == ElementState::Released
                     && matches!(event.physical_key, PhysicalKey::Code(key)
-                        if self.settings.keys.translate(key) == Some(Ok(KeyCode::KeyB))) =>
+                        if overlays::trigger_key(&EMOTE_WHEEL)
+                            .is_some_and(|trigger| self.settings.keys.translate(key) == Some(Ok(trigger)))) =>
             {
                 self.emote_wheel_released();
                 true
@@ -114,7 +115,10 @@ impl Game<'_> {
 
     pub(in crate::game) fn draw_emote_wheel(&mut self, batch: &mut HudBatch) {
         horizon_client::widgets::begin_screen(|| {
-            horizon_client::widgets::ScreenInfo::new("emote_wheel", "horizon.emote_wheel.title")
+            horizon_client::widgets::ScreenInfo::new(
+                OverlayScreen::id(&EMOTE_WHEEL),
+                OverlayScreen::title(&EMOTE_WHEEL),
+            )
         });
         let ids: Vec<String> = self
             .owned_emotes()
@@ -195,9 +199,51 @@ impl Game<'_> {
     }
 }
 
+/// The emote wheel's registered overlay screen.
+pub(in crate::game) struct EmoteWheelOverlay;
+impl OverlayScreen for EmoteWheelOverlay {
+    fn id(&self) -> &'static str {
+        "emote_wheel"
+    }
+    fn state_name(&self) -> &'static str {
+        "emote-wheel"
+    }
+    fn title(&self) -> &'static str {
+        "horizon.emote_wheel.title"
+    }
+    fn trigger_action(&self) -> Option<&'static str> {
+        Some("key.emote")
+    }
+    fn open(&self, game: &mut Game<'_>) {
+        game.open_emote_wheel();
+    }
+    fn finish(&self, game: &mut Game<'_>, choice: Option<usize>) {
+        game.close_emote_wheel(choice);
+    }
+    fn event(&self, game: &mut Game<'_>, event: &WindowEvent) -> bool {
+        game.emote_wheel_event(event)
+    }
+    fn draw(&self, game: &mut Game<'_>, batch: &mut HudBatch) {
+        game.draw_emote_wheel(batch);
+    }
+}
+
+pub(in crate::game) static EMOTE_WHEEL: EmoteWheelOverlay = EmoteWheelOverlay;
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use winit::keyboard::KeyCode;
+
+    #[test]
+    fn the_emote_wheel_registers_the_stable_ids_and_its_key_action() {
+        let screen: &dyn OverlayScreen = &EMOTE_WHEEL;
+        assert_eq!(screen.id(), "emote_wheel");
+        assert_eq!(screen.state_name(), "emote-wheel");
+        assert_eq!(screen.title(), "horizon.emote_wheel.title");
+        assert_eq!(screen.trigger_action(), Some("key.emote"));
+        assert_eq!(overlays::trigger_key(screen), Some(KeyCode::KeyB));
+    }
 
     #[test]
     fn slices_go_clockwise_from_the_top_with_a_dead_middle() {

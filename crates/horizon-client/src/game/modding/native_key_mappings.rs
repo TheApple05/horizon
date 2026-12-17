@@ -162,8 +162,8 @@ mod tests {
                 false,
                 0,
             );
-            game.open_emote_wheel();
-            game.close_emote_wheel(None);
+            game.show_overlay(crate::game::overlays::test_overlay());
+            game.close_overlay();
             assert!(!game.consume_click("test", "pending"));
         });
     }
