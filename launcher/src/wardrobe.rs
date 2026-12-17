@@ -381,8 +381,25 @@ impl Saved {
         use std::io::Write as _;
         tmp.write_all(&serde_json::to_vec(self).map_err(std::io::Error::other)?)?;
         tmp.as_file().sync_all()?;
-        tmp.persist(&path).map(drop).map_err(|e| e.error)?;
-        Ok(())
+        // On Windows, replacing a file that another thread is replacing at the
+        // same moment can transiently fail with access denied; retry a bounded
+        // number of times with growing pauses, keeping the same temp file.
+        let mut wait = std::time::Duration::from_millis(2);
+        for attempt in 0..10 {
+            match tmp.persist(&path) {
+                Ok(file) => {
+                    drop(file);
+                    return Ok(());
+                }
+                Err(e) if e.error.kind() == std::io::ErrorKind::PermissionDenied && attempt < 9 => {
+                    tmp = e.file;
+                    std::thread::sleep(wait);
+                    wait = (wait * 2).min(std::time::Duration::from_millis(50));
+                }
+                Err(e) => return Err(e.error),
+            }
+        }
+        unreachable!("last attempt returns or errors")
     }
 
     /// Keeps the changes made after the trip started (`started_with` was already
