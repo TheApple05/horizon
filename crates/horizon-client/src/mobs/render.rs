@@ -1992,9 +1992,15 @@ pub fn render_with_hidden(
 /// frame across the mob render loop to avoid repeated `RwLock::read` atomics.
 pub struct RenderPacks<'a> {
     cem: std::sync::RwLockReadGuard<'a, std::sync::Arc<super::cem::CemModels>>,
-    random: std::sync::RwLockReadGuard<'a, horizon_optifine::random_textures::RandomTextures>,
-    blinks: std::sync::RwLockReadGuard<'a, horizon_optifine::blink::Blinks>,
-    emissive: std::sync::RwLockReadGuard<'a, std::sync::Arc<horizon_optifine::emissive::Emissive>>,
+    random: std::sync::RwLockReadGuard<
+        'a,
+        horizon_client_render::horizon_optifine::random_textures::RandomTextures,
+    >,
+    blinks: std::sync::RwLockReadGuard<'a, horizon_client_render::horizon_optifine::blink::Blinks>,
+    emissive: std::sync::RwLockReadGuard<
+        'a,
+        std::sync::Arc<horizon_client_render::horizon_optifine::emissive::Emissive>,
+    >,
 }
 impl RenderPacks<'_> {
     #[inline]
@@ -5415,7 +5421,9 @@ mod scroll_tests {
 mod emissive_tests {
     use super::*;
     use crate::mobs::{Polygon, Species};
-    use horizon_optifine::{blink::Blinks, emissive::Emissive, random_textures::RandomTextures};
+    use horizon_client_render::horizon_optifine::{
+        blink::Blinks, emissive::Emissive, random_textures::RandomTextures,
+    };
     use std::sync::{Arc, RwLock};
 
     /// A silverfish (drawn with its type's texture) whose model is one quad.
@@ -5687,7 +5695,7 @@ mod emissive_tests {
             blocks: Vec::new(),
             moon_phase: 0,
             day_time: 0,
-            weather: horizon_optifine::random::Weather::Clear,
+            weather: horizon_client_render::horizon_optifine::random::Weather::Clear,
         };
         let props = format!("{RANDOM}/silverfish.properties");
         let variant = format!("{RANDOM}/silverfish2.png");
@@ -5883,7 +5891,7 @@ mod emissive_tests {
             blocks: Vec::new(),
             moon_phase: 0,
             day_time: 0,
-            weather: horizon_optifine::random::Weather::Clear,
+            weather: horizon_client_render::horizon_optifine::random::Weather::Clear,
         };
         {
             let textures = mob_data.random_textures.read().unwrap();
@@ -5938,7 +5946,7 @@ mod emissive_tests {
 mod random_texture_tests {
     use super::*;
     use crate::mobs::{Polygon, Species};
-    use horizon_optifine::random_textures::RandomTextures;
+    use horizon_client_render::horizon_optifine::random_textures::RandomTextures;
     use std::sync::{Arc, RwLock};
 
     /// A silverfish (drawn with its type's texture) whose model is one quad.
@@ -6025,7 +6033,7 @@ mod random_texture_tests {
                 blocks: Vec::new(),
                 moon_phase: 0,
                 day_time: 0,
-                weather: horizon_optifine::random::Weather::Clear,
+                weather: horizon_client_render::horizon_optifine::random::Weather::Clear,
             };
             crate::mobs::random_textures::choose(
                 &mut m,

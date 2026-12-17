@@ -830,7 +830,7 @@ mod tests {
         use crate::cit_glint::Global;
         use crate::hud::Blend;
         use crate::hud::cit_glint::Slot;
-        use horizon_optifine::Properties;
+        use horizon_client_render::horizon_optifine::Properties;
         let rule = |name: &str, text: &str| {
             let path = format!("assets/minecraft/optifine/cit/{name}.properties");
             let text = format!("type=enchantment\ntexture=glint\n{text}");

@@ -5,8 +5,8 @@
 use super::Game;
 use crate::game::armor_stands::worn_equipment_layers;
 use horizon_client::mobs::random_textures::{Seen, choose, seed};
+use horizon_client_render::horizon_optifine::random::Weather;
 use horizon_core::geometry::Vec3;
-use horizon_optifine::random::Weather;
 
 impl Game<'_> {
     pub(super) fn tick_random_textures(&mut self) {

@@ -18,6 +18,16 @@ pub trait Lightmaps: Send + Sync {
     ) -> Option<[[f32; 3]; 32]>;
 }
 
+/// The packs' entity-texture tables: OptiFine's random entity textures, ETF's blinking textures
+/// and the emissive overlays, paired beside the variants and blink frames. The renderer reads the
+/// tables per frame; the platform fills them when the packs load.
+#[derive(Debug, Default)]
+pub struct MobPackTextures {
+    pub random: horizon_optifine::random_textures::RandomTextures,
+    pub blinks: horizon_optifine::blink::Blinks,
+    pub emissive: Arc<horizon_optifine::emissive::Emissive>,
+}
+
 /// What the pack formats beyond vanilla's add to a pack. Each method reads one overlay of a pack
 /// (its folder at `root`); the default is "nothing in this format".
 pub trait PackFormats: Send + Sync {
@@ -48,6 +58,11 @@ pub trait PackFormats: Send + Sync {
     /// The durability bar colours the overlay sets by item, if any.
     fn item_bars(&self, _root: &ResourceSource) -> Option<Arc<dyn crate::pack_palette::ItemBars>> {
         None
+    }
+
+    /// The packs' entity-texture tables (random textures, blinks, emissive overlays).
+    fn mob_textures(&self, _root: &ResourceSource) -> MobPackTextures {
+        MobPackTextures::default()
     }
 }
 
