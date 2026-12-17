@@ -40,6 +40,41 @@ the sign's block position and whether its front side is being edited. It returns
 editor open, or outside a world. A close of the sign editor always sends the sign update, however it
 closes; there is no close that skips it, because the vanilla client never omits that packet.
 
+## Adding buttons to vanilla and title screens
+
+A client mod can add clickable buttons to any vanilla or title screen without replacing it.
+`screen_widgets` receives the open `screen` and collects `ScreenWidget` buttons; the game draws
+them with its own button art over the screen, highlights the one under the mouse, and routes a
+left click on one to the owning mod's `screen_widget_click`:
+
+```rust,ignore
+#[mod_api::__subscriptions]
+impl Hooks for AuthButton {
+    fn screen_widgets(&self, _: &dyn ClientHost, event: &mut ScreenWidgetsEvent<'_>) {
+        if matches!(event.screen.id, "multiplayer" | "title") {
+            event.widgets.push(ScreenWidget::button(
+                "auth",
+                Text::translate("authme.button", &[]),
+                [8.0, 8.0, 100.0, 20.0],
+            ));
+        }
+    }
+
+    fn screen_widget_click(
+        &self,
+        _: &dyn ClientHost,
+        event: &mut ScreenWidgetClickEvent<'_>,
+    ) -> Option<bool> {
+        (event.id == "auth").then_some(true)
+    }
+}
+```
+
+`rect` is `[x, y, width, height]` in GUI pixels; widgets with non-finite coordinates or
+non-positive size are ignored. Inactive widgets are greyed out and take no click. `owner` on the
+click event is always the mod whose `screen_widgets` added the widget, and only that mod is called.
+Return `Some(true)` to consume the press so the screen below does not act on it.
+
 ## The mouse cursor over a mod's controls
 
 The game shows a pointing hand over its buttons and an I-beam over its text fields. A mod that draws its own

@@ -1248,3 +1248,106 @@ fn title_and_pause_init_post_list_and_remove_own_controls() {
         assert!(game.screen_state.removed_children.is_empty());
     });
 }
+
+/// A mod adds a widget in `screen_widgets`; the game routes a left click on it
+/// only to that mod's `screen_widget_click`, with the widget's id and owner.
+#[test]
+fn screen_widgets_route_clicks_to_their_owner() {
+    use mod_api::{ScreenWidget, ScreenWidgetClickEvent, ScreenWidgetsEvent};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct WidgetMod {
+        active: bool,
+        clicks: Arc<AtomicUsize>,
+        seen: Arc<Mutex<Vec<(String, String, String)>>>,
+    }
+    #[mod_api::__subscriptions]
+    impl Hooks for WidgetMod {
+        fn screen_widgets(&self, _: &dyn ClientHost, event: &mut ScreenWidgetsEvent<'_>) {
+            if event.screen.id == "multiplayer" {
+                let mut widget = ScreenWidget::button(
+                    "auth",
+                    mod_api::Text::literal("Sign in"),
+                    [10.0, 10.0, 50.0, 20.0],
+                );
+                widget.active = self.active;
+                event.widgets.push(widget);
+            }
+        }
+        fn screen_widget_click(
+            &self,
+            _: &dyn ClientHost,
+            event: &mut ScreenWidgetClickEvent<'_>,
+        ) -> Option<bool> {
+            self.clicks.fetch_add(1, Ordering::Relaxed);
+            self.seen.lock().unwrap().push((
+                event.screen.id.to_owned(),
+                event.owner.to_owned(),
+                event.id.to_owned(),
+            ));
+            Some(true)
+        }
+    }
+
+    let (alpha_clicks, beta_clicks) =
+        (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let mods = vec![
+        ModEntry::new(
+            "alpha",
+            Box::new(WidgetMod {
+                active: true,
+                clicks: alpha_clicks.clone(),
+                seen: seen.clone(),
+            }),
+        ),
+        ModEntry::new(
+            "beta",
+            Box::new(WidgetMod {
+                active: true,
+                clicks: beta_clicks.clone(),
+                seen: seen.clone(),
+            }),
+        ),
+    ]
+    .into();
+    with_game_of(mods, |game| {
+        let at = |x, y| {
+            ScreenView::from(mod_api::__private::built::ScreenView {
+                id: "multiplayer",
+                menu: None,
+                title: None,
+                rect: [0.0, 0.0, 640.0, 480.0],
+                slots: 0,
+                mouse: [x, y],
+                partial_tick: 0.0,
+            })
+        };
+        assert!(game.click_screen_widget(&at(20.0, 15.0), 0));
+        assert_eq!(alpha_clicks.load(Ordering::Relaxed), 1);
+        assert_eq!(beta_clicks.load(Ordering::Relaxed), 0);
+        assert_eq!(
+            seen.lock().unwrap().clone(),
+            [(
+                "multiplayer".to_owned(),
+                "alpha".to_owned(),
+                "auth".to_owned()
+            )]
+        );
+        assert!(!game.click_screen_widget(&at(100.0, 100.0), 0));
+        assert!(!game.click_screen_widget(&at(20.0, 15.0), 1));
+        assert_eq!(alpha_clicks.load(Ordering::Relaxed), 1);
+        // Another screen gets no widgets from these mods.
+        let other = ScreenView::from(mod_api::__private::built::ScreenView {
+            id: "title",
+            menu: None,
+            title: None,
+            rect: [0.0, 0.0, 640.0, 480.0],
+            slots: 0,
+            mouse: [20.0, 15.0],
+            partial_tick: 0.0,
+        });
+        assert!(!game.click_screen_widget(&other, 0));
+        assert_eq!(alpha_clicks.load(Ordering::Relaxed), 1);
+    });
+}

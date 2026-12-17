@@ -9943,6 +9943,11 @@ impl Game<'_> {
                 if canceled {
                     return Ok(());
                 }
+                if *state == ElementState::Pressed
+                    && self.click_screen_widget(&screen, button)
+                {
+                    return Ok(());
+                }
                 mouse_post = Some(native_hooks::ScreenMousePost::Button {
                     button,
                     pressed: *state == ElementState::Pressed,
