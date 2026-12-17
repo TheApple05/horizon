@@ -381,7 +381,27 @@ impl Saved {
         use std::io::Write as _;
         tmp.write_all(&serde_json::to_vec(self).map_err(std::io::Error::other)?)?;
         tmp.as_file().sync_all()?;
-        tmp.persist(&path).map(drop).map_err(|e| e.error)?;
+        // On Windows, replacing the destination can transiently fail with
+        // `PermissionDenied` when another save is renaming onto the same
+        // account at the same time. Retry only that error, with a short
+        // bounded backoff, and keep the temporary file between attempts so
+        // the replace stays atomic.
+        let mut attempt = 0u32;
+        loop {
+            match tmp.persist(&path) {
+                Ok(_) => break,
+                Err(err)
+                    if err.error.kind() == std::io::ErrorKind::PermissionDenied && attempt < 10 =>
+                {
+                    tmp = err.file;
+                    attempt += 1;
+                    std::thread::sleep(std::time::Duration::from_millis(
+                        (attempt * 2).min(50) as u64,
+                    ));
+                }
+                Err(err) => return Err(err.error),
+            }
+        }
         Ok(())
     }
 
