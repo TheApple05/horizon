@@ -730,12 +730,16 @@ async fn open_backend(
         let others = instance.enumerate_adapters(wgpu::Backends::all()).await;
         let choices: Vec<_> = others
             .iter()
-            .map(|other| AdapterChoice {
-                kind: other.get_info().device_type,
-                presents: surface
-                    .as_ref()
-                    .is_none_or(|s| !s.get_capabilities(other).formats.is_empty()),
-                tried: tried.contains(&other.get_info()),
+            .map(|other| {
+                let info = other.get_info();
+                AdapterChoice {
+                    kind: info.device_type,
+                    presents: surface
+                        .as_ref()
+                        .is_none_or(|s| !s.get_capabilities(other).formats.is_empty()),
+                    tried: tried.contains(&info)
+                        || skip_vulkan_for_old_nvidia(policy_api, std::env::consts::OS, &info),
+                }
             })
             .collect();
         let next = (tried.len() < others.len())
