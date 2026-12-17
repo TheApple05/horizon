@@ -1,7 +1,6 @@
-//! The emote wheel's geometry and state: which slice a point is over, where a slice's label goes,
-//! and how long the wheel has been open.
+//! Geometry and timing for the emote wheel.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// Emotes on the wheel.
 pub const SLOTS: usize = 8;
@@ -11,12 +10,6 @@ pub const OUTER: f32 = 92.0;
 /// Held at least this long, releasing the key plays what is hovered (or closes); a tap leaves the
 /// wheel open.
 pub const HOLD: Duration = Duration::from_millis(250);
-
-#[derive(Default)]
-pub struct Wheel {
-    pub opened: Option<Instant>,
-    pub hovered: Option<usize>,
-}
 
 /// The slice under a point `(dx, dy)` from the middle (GUI pixels, y down) of a wheel of `n`:
 /// slice 0 is straight up, then clockwise. None in the dead middle or past the ring.

@@ -6,9 +6,10 @@
 
 use crate::game::Game;
 use horizon_client::mobs::Mob;
+use horizon_client::mobs::anim::BodyPose;
 use horizon_cosmetics::account::OwnedEmote;
 use horizon_cosmetics::{Item, Playing, Slot};
-pub(in crate::game) use horizon_cosmetics::{pose_playing, set_model_playing};
+use horizon_hooks::players::PlayerModels;
 use mod_api::CameraType;
 use std::sync::Arc;
 
@@ -49,9 +50,50 @@ impl Emotes {
     }
 }
 
+/// An emote on a player's model: the engine's pose hook (`Mob::emote`), which names no cosmetics
+/// type.
+#[derive(Debug)]
+struct EmotePose(Playing);
+
+impl BodyPose for EmotePose {
+    fn pose(&self, age: f32, at_rest: &[[f32; 9]; 6], poses: &mut [[f32; 9]; 6]) -> bool {
+        horizon_cosmetics::apply_pose(&self.0, age, at_rest, poses)
+    }
+}
+
+/// The emote a model's pose plays, if it is one.
+pub(in crate::game) fn pose_playing(pose: Option<&Arc<dyn BodyPose>>) -> Option<&Playing> {
+    let any: &dyn std::any::Any = &**pose?;
+    any.downcast_ref::<EmotePose>().map(|e| &e.0)
+}
+
+/// The pose that plays `next` where `now` is laid, unless it plays that already (None: keep
+/// it; a new one allocates).
+fn replaced(
+    now: Option<&Arc<dyn BodyPose>>,
+    next: Option<Playing>,
+) -> Option<Option<Arc<dyn BodyPose>>> {
+    horizon_cosmetics::replacement(pose_playing(now), next).map(|replacement| {
+        replacement.map(|playing| Arc::new(EmotePose(playing)) as Arc<dyn BodyPose>)
+    })
+}
+
 /// Makes `m` play `next`, unless it plays that already.
 pub(in crate::game) fn set_playing(m: &mut Mob, next: Option<Playing>) {
-    horizon_cosmetics::set_emote_playing(&mut m.emote, next);
+    if let Some(pose) = replaced(m.emote.as_ref(), next) {
+        m.emote = pose;
+    }
+}
+
+/// Makes model `id` play `next`, unless it plays that already.
+pub(in crate::game) fn set_model_playing(
+    models: &mut dyn PlayerModels,
+    id: u32,
+    next: Option<Playing>,
+) {
+    if let Some(pose) = replaced(models.body_pose(id), next) {
+        models.set_body_pose(id, pose);
+    }
 }
 
 /// The emotes among a folder's item files, by id.

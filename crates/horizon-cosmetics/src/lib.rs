@@ -29,7 +29,7 @@ pub use emote::{
     BODY, Ease, Emote, Key, MAX_ALL_KEYS, MAX_KEYS, MAX_LENGTH, MAX_MOVE, MAX_ROOT_MOVE,
     MAX_ROOT_TURN, MAX_TRACKS, MAX_TURN, Playing, Sample, Target, Track,
 };
-pub use emote_pose::{pose_playing, set_emote_playing, set_model_playing};
+pub use emote_pose::{apply_pose, replacement};
 pub use feed::{Feed, POLL, Seen};
 pub use fetch::{BATCH, Clock, Cosmetics, Frame, Http, Local, Transport, Worn};
 pub use fx::{

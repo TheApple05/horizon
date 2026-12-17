@@ -8,7 +8,6 @@ description = "Cosmetic items drawn on players by Horizon clients: the item form
 
 [dependencies]
 horizon-addresses = { path = "../horizon-addresses" }
-horizon-platform = { path = "../horizon-platform" }
 base64 = "0.22"
 glam = "0.30"
 png = "0.18"

@@ -516,6 +516,10 @@ pub struct HumanoidRenderState<'a> {
     pub main_arm_pose: ArmPose,
     /// Selected off-hand pose before any hook answers.
     pub off_arm_pose: ArmPose,
+    /// Whether the entity is currently swinging (`LivingEntity.isSwinging`), not the
+    /// interpolated animation; both hands see the same flag from the first tick of
+    /// a swing.
+    pub is_swinging: bool,
 }
 
 // no wire: borrowed call-scoped view; transport uses owned snapshots rather than serializing references.
@@ -757,83 +761,6 @@ pub enum SoundAttenuation {
     Linear,
 }
 
-/// A sound about to play, for `play_sound` (`SoundInstance`'s own settings:
-/// vanilla's `getIdentifier`, `getSource`, `getVolume`, `getPitch`, `getX/Y/Z`,
-/// `isLooping`, `getDelay`, `getAttenuation` and `isRelative`).
-#[derive(Clone, Debug, PartialEq)]
-#[non_exhaustive]
-#[derive(horizon_mod_api_macros::Wire)]
-pub struct SoundPlay {
-    /// The sound event (`minecraft:entity.pig.ambient`).
-    pub identifier: String,
-    /// The mixer group it plays on.
-    pub source: SoundSource,
-    /// Its own volume, before the source's and the master's.
-    pub volume: f32,
-    /// Its pitch, 1.0 unchanged.
-    pub pitch: f32,
-    /// Where it plays, in blocks; meaningless when `relative`.
-    pub position: [f64; 3],
-    /// It restarts when it ends.
-    pub looping: bool,
-    /// Ticks between a looping sound's repeats (`SoundInstance.getDelay`): 0 loops it
-    /// seamlessly, more plays it again that many ticks after it ends.
-    pub delay: i32,
-    /// How it fades with distance.
-    pub attenuation: SoundAttenuation,
-    /// It plays at the listener, wherever they move.
-    pub relative: bool,
-}
-
-impl SoundPlay {
-    /// Sound event `identifier` at the listener, not fading with distance, on the interface
-    /// source at volume and pitch 1 (`SimpleSoundInstance.forUI`).
-    pub fn ui(identifier: &str) -> Self {
-        Self {
-            identifier: identifier.to_owned(),
-            source: SoundSource::Ui,
-            volume: 1.0,
-            pitch: 1.0,
-            position: [0.0; 3],
-            looping: false,
-            delay: 0,
-            attenuation: SoundAttenuation::None,
-            relative: true,
-        }
-    }
-    /// Sound event `identifier` at `position` on `source`, fading with distance, at volume
-    /// and pitch 1 (`SimpleSoundInstance`'s positioned constructor).
-    pub fn at(identifier: &str, source: SoundSource, position: [f64; 3]) -> Self {
-        Self {
-            identifier: identifier.to_owned(),
-            source,
-            volume: 1.0,
-            pitch: 1.0,
-            position,
-            looping: false,
-            delay: 0,
-            attenuation: SoundAttenuation::Linear,
-            relative: false,
-        }
-    }
-    /// The same sound at `volume`.
-    pub fn with_volume(self, volume: f32) -> Self {
-        Self { volume, ..self }
-    }
-    /// The same sound at `pitch`.
-    pub fn with_pitch(self, pitch: f32) -> Self {
-        Self { pitch, ..self }
-    }
-    /// The same sound looping, `delay` ticks between its repeats.
-    pub fn looping(self, delay: i32) -> Self {
-        Self {
-            looping: true,
-            delay,
-            ..self
-        }
-    }
-}
-
 /// A sound a client mod started with `play_local_sound`, to follow and control: `state`, `stop`
 /// and `fade`. Each handle names one play and is never reused. Once the sound has ended, been
 /// stopped or been cleared (leaving or changing levels stops every sound), the handle is stale: it
@@ -910,6 +837,43 @@ pub struct Answered<T> {
     pub mod_id: &'static str,
 }
 
+/// A vanilla screen that a mod can open from `screen_opening`
+/// ([`ScreenOpening::Vanilla`]).
+/// Title targets select the named screen directly: `WorldSelect` shows even
+/// an empty list, `WorldCreate` opens without the preparing screen, and
+/// multiplayer targets skip the multiplayer warning. A replacement cannot
+/// displace an active overlay or cover a server menu as a mod sub-screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+#[derive(horizon_mod_api_macros::Wire)]
+pub enum ScreenTarget {
+    /// The in-game pause menu (`paused`). World only.
+    Pause,
+    /// The options screen (`options`). World or title.
+    Options,
+    /// The player's inventory or creative inventory (`inventory` / `creative`). World only.
+    Inventory,
+    /// The advancements screen (`advancements`). World only. Returns to the
+    /// pause menu when opened from there.
+    Advancements,
+    /// The statistics screen (`stats`). World only.
+    Stats,
+    /// The chat input screen (`chat`). World only.
+    Chat,
+    /// The main title screen (`title`). Title only.
+    Title,
+    /// The singleplayer world selection screen (`world_select`). Title only.
+    WorldSelect,
+    /// The Create New World screen (`world_create`). Title only.
+    WorldCreate,
+    /// The multiplayer server list (`multiplayer`). Title only.
+    Multiplayer,
+    /// The Add Server screen (`add_server`). Title only.
+    AddServer,
+    /// The Direct Connection screen (`direct_connect`). Title only.
+    DirectConnect,
+}
+
 /// What a mod answers to `screen_opening` (`ScreenEvent.Opening`): the screen
 /// that was about to open does not. The first mod to answer wins.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -919,10 +883,14 @@ pub enum ScreenOpening {
     /// `Opening.setCanceled(true)`: the current screen stays open.
     Cancel,
     /// `Opening.setNewScreen(..)`: the answering mod's own screen
-    /// (`Host::mod_screen_open`) opens instead, if it can open there (not over
-    /// the title screen, a book, a prompt or while a world loads; the
-    /// screen that was about to open does then).
+    /// (`Host::mod_screen_open`) opens instead, if it can open there (in a
+    /// world or over the title screen, not over a book, a prompt or while a
+    /// world loads; the screen that was about to open does then).
     ModScreen,
+    /// `Opening.setNewScreen(..)`: another vanilla screen opens instead, if
+    /// it can open in the current context; otherwise a warning naming the mod
+    /// is logged and the screen that was about to open does.
+    Vanilla(ScreenTarget),
 }
 
 /// The stable identifier reported by screen hooks for an observed screen.
