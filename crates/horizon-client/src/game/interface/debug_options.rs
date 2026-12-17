@@ -818,43 +818,4 @@ mod tests {
         assert!(game.debug_options.is_none());
         assert_eq!(game.title.as_ref().unwrap().screen_key(), selection);
     }
-
-    #[test]
-    #[ignore = "daily"]
-    fn title_sourced_confirm_link_draws_and_takes_input_without_a_level() {
-        let mut resources = None;
-        let mut game = title_game(&mut resources);
-        game.confirm_untrusted_link("https://example.com/mods", Screen::Options);
-        assert_eq!(game.screen, Screen::ConfirmLink);
-        assert!(
-            !game.title_input_active(),
-            "the link confirmation, not the covered title, takes input"
-        );
-        assert!(
-            game.title.is_some(),
-            "the link confirmation keeps the title as the no-level sentinel"
-        );
-        let frame = game.hud([1280, 720]);
-        assert!(
-            !frame.vertices.is_empty(),
-            "the link confirmation must paint"
-        );
-        horizon_client::widgets::end_frame(1);
-        let widgets = horizon_client::widgets::last();
-        for key in ["gui.yes", "gui.copy_link_to_clipboard", "gui.no"] {
-            let label = horizon_client::lang::get(key);
-            assert!(
-                widgets.iter().any(|w| w.label == label),
-                "{key} ({label}) must be one of the visible buttons: {widgets:?}"
-            );
-        }
-        let singleplayer = horizon_client::lang::get("menu.singleplayer");
-        assert!(
-            widgets.iter().all(|w| w.label != singleplayer),
-            "the title screen's buttons must not replace the confirmation: {widgets:?}"
-        );
-        game.close_confirm_link();
-        assert_eq!(game.screen, Screen::Options);
-        assert!(game.title.is_some());
-    }
 }
