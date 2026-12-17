@@ -16,6 +16,7 @@ import time
 import unittest
 from unittest import mock
 
+from tests.process_env import patch_environ
 from tools import lab, pr_ready
 
 PACKAGES = {"horizon-core": "crates/horizon-core", "horizon-client": "crates/horizon-client",
@@ -209,7 +210,7 @@ class PrReadyTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory, \
                 mock.patch.object(pr_ready, "ROOT", Path(directory) / "checkout/repo"), \
                 mock.patch.object(pr_ready, "git", side_effect=lambda *args: "a" * 40 if args[0] == "rev-parse" else ""), \
-                mock.patch.dict(os.environ):
+                patch_environ():
             os.environ.pop("HORIZON_TEST_RESOURCES", None)
             step = pr_ready.Step("content root tests", summary=pr_ready.tests_passed)
             step.output = "test result: ok. 3 passed; 0 failed; 0 ignored"
@@ -240,7 +241,7 @@ class PrReadyTests(unittest.TestCase):
             "CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-4} cargo test --manifest-path a/Cargo.toml --locked",
         )
         with mock.patch.object(pr_ready.process_tree, "popen") as popen, \
-                mock.patch.object(pr_ready, "finish"), mock.patch.dict(os.environ):
+                mock.patch.object(pr_ready, "finish"), patch_environ():
             os.environ.pop("CARGO_BUILD_JOBS", None)
             process = popen.return_value.__enter__.return_value
             process.stdout = []
@@ -435,7 +436,7 @@ class PrReadyTests(unittest.TestCase):
             (launcher / "src/main.rs").write_text(
                 'fn main() {}\n#[test]\nfn binary_fails() { panic!("launcher binary test ran"); }\n')
             with mock.patch.object(pr_ready, "ROOT", root), \
-                    mock.patch.dict(os.environ, {"CARGO_TARGET_DIR": str(root / "target")}):
+                    patch_environ({"CARGO_TARGET_DIR": str(root / "target")}):
                 subprocess.run(["cargo", "generate-lockfile", "--offline"], cwd=launcher, check=True,
                                capture_output=True)
                 step = pr_ready.Step("launcher tests", "cargo test --locked --lib --bins")
@@ -459,7 +460,7 @@ class PrReadyTests(unittest.TestCase):
                 '        println!("{name}={}", std::env::var(name).unwrap_or_default());\n'
                 '    }\n    panic!("printed");\n}\n')
             with mock.patch.object(pr_ready, "ROOT", root), \
-                    mock.patch.dict(os.environ, {"CARGO_TARGET_DIR": str(root / "target")}):
+                    patch_environ({"CARGO_TARGET_DIR": str(root / "target")}):
                 subprocess.run(["cargo", "generate-lockfile", "--offline"], cwd=launcher, check=True,
                                capture_output=True)
                 step = pr_ready.Step("launcher tests", "cargo test --locked --lib --bins")
@@ -528,7 +529,7 @@ class PrReadyTests(unittest.TestCase):
                            (os.path.abspath(os.sep + "pr-ready John Doe"), public),
                            (os.path.abspath(os.sep + "pr-ready-Кирилл"), public)):
             with self.subTest(temp=temp), mock.patch.object(pr_ready.tempfile, "gettempdir", return_value=temp), \
-                    mock.patch.dict(os.environ, {"ProgramData": public}):
+                    patch_environ({"ProgramData": public}):
                 self.assertEqual(pr_ready.launcher_test_base(), base or temp)
 
     def launcher_step_arguments(self, command, uname, metal, cargo=FAKE_CARGO, fakes=None):

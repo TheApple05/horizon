@@ -7,6 +7,7 @@ import tempfile
 import unittest
 from unittest import mock
 
+from tests.process_env import patch_environ
 from tools import check_addresses, merge_base
 
 
@@ -126,11 +127,9 @@ class UpstreamRestorationTests(unittest.TestCase):
         self.git("add", "fork")
         self.git("commit", "-q", "-m", "fork")
         self.git("merge", "-q", "--no-edit", "upstream")
-        for patch in (mock.patch.object(check_addresses, "ROOT", self.root),
-                      mock.patch.object(merge_base, "ROOT", self.root),
-                      mock.patch.dict(os.environ, {"HORIZON_UPSTREAM_URL": str(remote)})):
-            patch.start()
-            self.addCleanup(patch.stop)
+        self.enterContext(mock.patch.object(check_addresses, "ROOT", self.root))
+        self.enterContext(mock.patch.object(merge_base, "ROOT", self.root))
+        self.enterContext(patch_environ({"HORIZON_UPSTREAM_URL": str(remote)}))
 
     def git(self, *args):
         return subprocess.run(["git", *args], cwd=self.root, check=True,
