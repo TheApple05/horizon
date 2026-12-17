@@ -214,7 +214,7 @@ pub(super) struct Parked {
     closing: bool,
     /// The level's own world border (`ServerLevel.getWorldBorder`), and what its players were
     /// last told of it (`LanHost::border_sent`).
-    border: horizon_client::worldborder::WorldBorder,
+    pub(super) border: horizon_client::worldborder::WorldBorder,
     border_sent: Option<horizon_client::lan::border::Sent>,
     /// The level's own `SleepStatus` counts at its last announcement (`Game::sleep_seen`).
     sleep_seen: (i64, i64),
@@ -352,6 +352,15 @@ impl Game<'_> {
     /// Whether `target` counts as removed in the level in place: a mod removed it, or an open
     /// transaction did and its root commit has not run the removal yet.
     pub(in crate::game) fn target_removed(&self, target: &Target) -> bool {
+        // The selector's candidate walk asks this of every entity in the
+        // level; with nothing removed or removing, every answer is false
+        // and no set is hashed.
+        if self.persist.removals.is_empty()
+            && self.persist.destroying_vehicles.is_empty()
+            && self.no_removal_pending()
+        {
+            return false;
+        }
         self.persist.removals.contains(target)
             || self.persist.destroying_vehicles.contains(target)
             || self.removal_pending(target)
@@ -754,10 +763,14 @@ impl Levels {
     pub(super) fn install_mob_map_snapshots(
         &self,
         snapshot: &Arc<horizon_client::neoforge_mob_maps::NeoForgeMobMaps>,
+        registries: Option<&Arc<horizon_client::mobs::finalize::SpawnRegistries>>,
     ) {
         for level in self.parked.values() {
             if let Some(terrain) = &level.locator {
                 terrain.set_mob_maps(snapshot);
+                if let Some(registries) = registries {
+                    terrain.set_spawn_registries(registries);
+                }
             }
         }
     }
@@ -848,7 +861,15 @@ impl Levels {
                 + l.cushions.len()
                 + l.tridents.len()
                 + l.rockets.len()
-                + l.tnts.len(),
+                + l.tnts.len()
+                + l.crystals.len()
+                + l.breath_clouds.len()
+                + l.ominous_spawners.len()
+                + l.others.len()
+                + l.bolts.len()
+                + l.fangs.list.len()
+                + usize::from(l.dragon.as_ref().is_some())
+                + l.knots.len(),
         )
     }
 
@@ -912,6 +933,19 @@ impl Levels {
 }
 
 impl Game<'_> {
+    /// `dim`'s world border (`ServerLevel.getWorldBorder`): the active level, a parked level, or
+    /// the border synced into a region worker from the server.
+    pub(super) fn border_of(&self, dim: Dim) -> &horizon_client::worldborder::WorldBorder {
+        if dim == self.dim {
+            &self.border
+        } else {
+            self.levels
+                .parked_border(dim)
+                .or_else(|| self.regions.dim_borders.get(&dim))
+                .unwrap_or(&self.border)
+        }
+    }
+
     /// A new level for `dim`, opened from the save (`MinecraftServer.createLevels`).
     pub(super) fn open_level(&self, dim: Dim) -> Result<Parked> {
         // A level a mod opened has the seed and generator it asked for.
@@ -939,6 +973,9 @@ impl Game<'_> {
         self.share_emergency(&streaming);
         if let Some(terrain) = &locator {
             terrain.set_mob_maps(self.mob_map_snapshot());
+            if let Some(registries) = self.spawn_registry_snapshot() {
+                terrain.set_spawn_registries(registries);
+            }
         }
         let mut world = Game::world_for_mods(self.res.facts().air, seed);
         world.attachments = save.load_attachments();

@@ -475,6 +475,8 @@ pub(super) type Skinned = Option<((usize, usize, u32), Option<(glam::Vec3, glam:
 /// (`FishingHook.onHitBlock` calls `Projectile.onHitBlock` too).
 #[derive(Clone, Copy, Debug)]
 pub(super) struct ProjectileHitter {
+    /// Its entity id.
+    pub(super) id: u32,
     /// `Projectile.getOwner`.
     pub(super) owner: Option<Who>,
     /// On a server, the guest (by connection) who owns it.
@@ -488,6 +490,7 @@ pub(super) struct ProjectileHitter {
 impl ProjectileHitter {
     pub(super) fn of(p: &Projectile) -> Self {
         Self {
+            id: p.id,
             owner: p.owner,
             guest: p.guest,
             arrow: p.arrow.is_some(),
@@ -584,7 +587,7 @@ impl Game<'_> {
             last_hurt: self
                 .combat
                 .last_hurt_mob
-                .map(|(id, at)| (self.hurt_mob_who(id, own_id), at)),
+                .map(|(id, at)| (self.hurt_mob_who(id, own_id), i64::from(at))),
             team: self
                 .player_team()
                 .map(|t| (std::sync::Arc::from(t.name.as_str()), t.allow_friendly_fire)),
@@ -1883,6 +1886,34 @@ impl Game<'_> {
             // The body may be gone already.
             self.set_bed_occupied(bed, false);
         }
+        // `LivingEntity.die` calls `stopUsingItem` before anything is dropped:
+        // the synced use ends, with its interact-finish vibration.
+        let using_off_hand = self
+            .mobs
+            .iter()
+            .find(|body| body.id == m.id)
+            .filter(|body| horizon_client::mobs::spear_use::is_using_item(body))
+            .map(|body| body.extra.using_off_hand);
+        if let Some(off_hand) = using_off_hand {
+            // The use ends before the finish vibration (vanilla clears the
+            // using flag first): a listener the vibration runs synchronously
+            // must find no active use to release a second time.
+            let stack = self.mob_hand_stack(m.id, off_hand);
+            if let Some(body) = self.mobs.iter_mut().find(|body| body.id == m.id) {
+                horizon_client::mobs::spear_use::stop_using_item(body);
+            }
+            if let Some(stack) = stack {
+                self.mob_use_vibration(m.id, &stack, "minecraft:item_interact_finish");
+            }
+        }
+        // `LivingEntity.die`: a named entity's death reaches the server log.
+        if !m.removed && (m.custom_name.is_some() || m.custom_name_text.is_some()) {
+            let message = self.mob_death_message(m, killer).plain();
+            ::log::info!(
+                "{}",
+                crate::game::combat::named_death_line(m, &self.level.name, &message)
+            );
+        }
         // LivingEntity.die leaves `lastHurtByPlayer` intact while the body
         // stays in the world; it expires with the memory timer or body removal.
         // TamableAnimal.die, before the rest of LivingEntity.die.
@@ -2535,6 +2566,20 @@ impl Game<'_> {
                 None => None,
             };
         }
+        // `ShulkerBullet`'s target reference: `EntityReference.of(target)`,
+        // the UUID its save keeps until a tick fails to resolve it (resolved
+        // in `tick_projectiles_now`, where a miss latches it away). A loaded
+        // bullet already carries the UUID it was saved with.
+        if p.target_uuid.is_none()
+            && let ProjectileKind::ShulkerBullet {
+                target: Some(who), ..
+            } = &p.kind
+        {
+            p.target_uuid = Some(match who {
+                Who::Player => self.acting_player_uuid(),
+                Who::Mob(id) => self.uuid_for(*id),
+            });
+        }
         let player = (p.owner == Some(Who::Player))
             .then(|| horizon_client::lan::playerdata::ints_uuid(self.acting_player_uuid()));
         let name = if player.is_some() {
@@ -2666,6 +2711,8 @@ impl Game<'_> {
             let actor = frame.actor;
             let broke = &mut frame.broke;
             match e {
+                // The mob ticks' routing takes it out; one left over does nothing.
+                MobEvent::SeePlayer { .. } => {}
                 MobEvent::ForPlayer { conn, event } => {
                     let mut event = *event;
                     // An alert carries its player itself rather than running as a guest.
@@ -2926,8 +2973,22 @@ impl Game<'_> {
                     self.combat.post_attack = attack;
                     // The landed hit of this blow, as `AttackPlayer` records
                     // it: what follows it in the batch (`IgniteIfHit`, a
-                    // spear stab's Fire Aspect) runs only if it hurt.
+                    // spear stab's Fire Aspect, `RememberHurtTarget`) runs only
+                    // if it hurt.
                     self.combat.hit_landed = self.mob_hits_player(amount, from, kind);
+                }
+                MobEvent::RememberHurtTarget {
+                    attacker,
+                    target,
+                    require_damage,
+                } => {
+                    if !require_damage || self.combat.hit_landed {
+                        let id = match target {
+                            Who::Mob(id) => id,
+                            Who::Player => self.own_entity_id() as u32,
+                        };
+                        self.set_mob_hurt_target(attacker, Some(id));
+                    }
                 }
                 MobEvent::ElderCurse { at, silent } => self.elder_curse(at, silent),
                 MobEvent::SetVelocity { target, velocity } => {
@@ -4949,31 +5010,40 @@ impl Game<'_> {
         // LivingEntity.hurtServer: ENTITY_HURT_PLAYER, unless it returned
         // early (invulnerable, or inside the hurt cooldown).
         // A hit a native mod canceled records no damage (hurtServer never ran).
+        // The view is stashed for `record_combat` to fire when the hurt's
+        // Criterion event drains: environmental hurts fire from there too,
+        // and no hurt fires twice.
         self.combat.forget_noted(outcome.canceled);
         if outcome.hurt || outcome.sound {
             let source = attacker
                 .or(owner)
                 .and_then(|id| self.mob_index.get(&self.mobs, id))
                 .map(|m| self.mob_entity(m));
-            self.trigger_entity_hurt_player(&horizon_client::advancements::DamageView {
-                kind: damage_type.to_owned(),
-                // Arrows and the like name no direct entity here; a
-                // rocket's burst names the rocket.
-                direct: if rocket {
-                    Some(horizon_client::advancements::EntityView {
-                        kind: "minecraft:firework_rocket".to_owned(),
-                        position: from.unwrap_or_default(),
-                        ..Default::default()
-                    })
-                } else {
-                    source.clone().filter(|_| !projectile)
+            self.combat.criterion_views.push((
+                horizon_client::advancements::DamageView {
+                    kind: damage_type.to_owned(),
+                    // Arrows and the like name no direct entity here; a
+                    // rocket's burst names the rocket.
+                    direct: if rocket {
+                        Some(horizon_client::advancements::EntityView {
+                            kind: "minecraft:firework_rocket".to_owned(),
+                            position: from.unwrap_or_default(),
+                            ..Default::default()
+                        })
+                    } else {
+                        source.clone().filter(|_| !projectile)
+                    },
+                    is_direct: !projectile,
+                    source,
+                    original: amount,
+                    actual: outcome.dealt,
+                    blocked: outcome.blocked > 0.0,
                 },
-                is_direct: !projectile,
-                source,
-                original: amount,
-                actual: outcome.dealt,
-                blocked: outcome.blocked > 0.0,
-            });
+                // The player's effects at the hurt, before any the hit
+                // applies afterwards (a shulker bullet's levitation): the
+                // trigger reads these, not the drain-time effects.
+                self.player_effect_views(),
+            ));
         }
         if raised {
             let source = HurtSource {
@@ -5117,6 +5187,48 @@ impl Game<'_> {
         // tick's entity pass (a mob's shot) first ticks on the next one; a
         // player's or a dispenser's, which join before the pass, tick now.
         let (mut round, has_each) = self.native_projectile_pre_batch(&ticking);
+        // `ShulkerBullet.tick`: the bullet resolves its `EntityReference`
+        // (`Target`) at the top of its tick, and a lookup that answers
+        // nothing latches — `finalTarget` stays null for good, the bullet
+        // falls, and its save writes no `Target`. Only a bullet that ticks
+        // this pass resolves (past the joined-after-the-cutoff and
+        // no-ticking-ticket skips the loop below makes): one that has not
+        // ticked yet keeps its UUID, so a bullet saved before its first
+        // tick — loaded with its target away, say — still saves its
+        // `Target`, and only bullets carrying a retained UUID take part (a
+        // summoned or remote one keeps the `Who` it was spawned with).
+        // Runs after the native pre-batch, so the indices below still
+        // match the list as the pre-batch left it (it can mutate it).
+        let mut bullet_targets: Vec<(usize, Option<Who>)> = Vec::new();
+        for (i, p) in self.creatures.projectiles.iter().enumerate() {
+            let Some(uuid) = p.target_uuid else {
+                continue;
+            };
+            if !matches!(p.kind, ProjectileKind::ShulkerBullet { .. })
+                || self.entity_joined_this_pass(p.id)
+                || !ticking(p.position.x.floor() as i32, p.position.z.floor() as i32)
+            {
+                continue;
+            }
+            bullet_targets.push((i, self.bullet_target_who(uuid)));
+        }
+        if !bullet_targets.is_empty() {
+            let mut bullet_targets = bullet_targets.into_iter().peekable();
+            let mut i = 0;
+            self.creatures.projectiles.for_each_mut(|p| {
+                if bullet_targets.peek().is_some_and(|(at, _)| *at == i)
+                    && let Some((_, who)) = bullet_targets.next()
+                    && let ProjectileKind::ShulkerBullet { target, .. } = &mut p.kind
+                {
+                    *target = who;
+                    if who.is_none() {
+                        // Latched: the reference is gone, as vanilla's is.
+                        p.target_uuid = None;
+                    }
+                }
+                i += 1;
+            });
+        }
         let mut projectiles = self.creatures.projectiles.lift();
         let mut proj_ids: Vec<u32> = if has_each {
             projectiles.iter().map(|p| p.id).collect()
@@ -6243,6 +6355,32 @@ impl Game<'_> {
         });
     }
 
+    /// `LivingEntity.setLastHurtMob` for a mob's own attack or projectile.
+    fn set_mob_hurt_target(&mut self, attacker: u32, target: Option<u32>) {
+        if let Some(m) = self.mobs.iter_mut().find(|m| m.id == attacker && !m.removed) {
+            m.last_hurt_mob = target.map(|id| (id, m.age as i32));
+        }
+    }
+
+    /// `LivingEntity.setLastHurtMob` for a projectile's living owner.
+    /// The player in place on impact may be the victim, not the shooter.
+    pub(super) fn remember_projectile_target(&mut self, p: &Projectile, target: Option<u32>) {
+        match p.owner {
+            Some(Who::Mob(id)) => self.set_mob_hurt_target(id, target),
+            Some(Who::Player) if p.guest == self.lan_acting => self.set_player_hurt_target(target),
+            Some(Who::Player) => {
+                if let Some(conn) = p.guest
+                    && let Some(shooter) = self.lan.as_ref().and_then(|h| h.hub.guest(conn))
+                    && let Some(body) = shooter.motion.as_ref()
+                {
+                    self.guest_combat.entry(conn).or_default().last_hurt_mob =
+                        target.map(|id| (id, body.health.tick_count));
+                }
+            }
+            None => {}
+        }
+    }
+
     /// A projectile's hit, landed in the attack of its owner.
     pub(super) fn projectile_hit(&mut self, p: &Projectile, hit: Hit) -> Result<()> {
         let attack = self.projectile_attack(p);
@@ -6295,6 +6433,28 @@ impl Game<'_> {
             && self.lan_projectile_hit(p, id, at)
         {
             return Ok(());
+        }
+        // AbstractArrow.onHitEntity and AbstractWindCharge.onHitEntity
+        // record contact before asking the victim to take damage. A trident
+        // overrides the former, even though it also carries arrow state.
+        if let Hit::Entity { who, .. } = hit
+            && p.owner.is_some()
+            && matches!(
+                p.kind,
+                ProjectileKind::Arrow { .. }
+                    | ProjectileKind::WindCharge
+                    | ProjectileKind::BreezeWindCharge
+            )
+        {
+            let target = match who {
+                Who::Player => Some(self.own_entity_id() as u32),
+                Who::Mob(id) => matches!(
+                    self.level_entity(id as i32),
+                    Some(super::commands::Target::Mob(_) | super::commands::Target::Stand(_))
+                )
+                .then_some(id),
+            };
+            self.remember_projectile_target(p, target);
         }
         // An armor stand or an item frame (`projectile_targets.rs`).
         if let Hit::Entity {
@@ -7948,6 +8108,11 @@ impl Game<'_> {
                     && !(is_food && takes_food(m)) =>
             {
                 m.extra.sitting = !m.extra.sitting;
+                // The goal's stop normally clears the pose, but a goal that
+                // never started (a loaded pose) has no stop to run.
+                if !m.extra.sitting {
+                    m.extra.sitting_pose = false;
+                }
                 m.ai.jumping = false;
                 m.nav_stop();
                 clear_wolf_target = true;
@@ -8023,6 +8188,10 @@ impl Game<'_> {
                 if m.extra.tame && m.extra.owner == Some(acting) && !(is_food && takes_food(m)) =>
             {
                 m.extra.sitting = !m.extra.sitting;
+                // A loaded pose has no goal stop to clear it.
+                if !m.extra.sitting {
+                    m.extra.sitting_pose = false;
+                }
                 self.world.mark_dirty((
                     m.position.x.floor() as i32 >> 4,
                     m.position.z.floor() as i32 >> 4,
@@ -8037,6 +8206,10 @@ impl Game<'_> {
                     && !parrot_poisonous =>
             {
                 m.extra.sitting = !m.extra.sitting;
+                // A loaded pose has no goal stop to clear it.
+                if !m.extra.sitting {
+                    m.extra.sitting_pose = false;
+                }
                 self.world.mark_dirty((
                     m.position.x.floor() as i32 >> 4,
                     m.position.z.floor() as i32 >> 4,
@@ -11739,6 +11912,13 @@ mod living_drops_tests {
                         &mut golem,
                         Some(ItemStack::new("minecraft:diamond", 1)),
                     );
+                    // `TransportItemsBetweenContainers.pickUpItems`:
+                    // `setGuaranteedDrop(MAINHAND)`, so the held stack is preserved.
+                    horizon_client::mobs::finalize::set_drop_chance(
+                        &mut golem,
+                        horizon_items::equipment::MAINHAND,
+                        2.0,
+                    );
                     golem.health = 0.0;
                     golem
                 };
@@ -12514,9 +12694,7 @@ mod loaded_mob_arrow_permission_tests {
                 let x = 7;
                 let z = 1 + 4 * ((n - 11) % 3);
                 assert!(game.run_command(&format!("setblock {x} 199 {z} end_stone")));
-                assert!(game.run_command(&format!(
-                    "setblock {x} 200 {z} chorus_flower[age=0]"
-                )));
+                assert!(game.run_command(&format!("setblock {x} 200 {z} chorus_flower[age=0]")));
                 let field = predicate.map_or(String::new(), |p| {
                     format!(",can_break:{{blocks:\"minecraft:{p}\"}}")
                 });
