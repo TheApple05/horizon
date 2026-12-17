@@ -8,7 +8,6 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest import mock
 from tests.environment import patched_environment
 
 ROOT = Path(__file__).resolve().parents[1]

@@ -239,8 +239,7 @@ class RunTests(unittest.TestCase):
                    mock.patch.object(bt, "machine_info", return_value={"os": "linux", "cpu": "Test CPU", "cpu_threads": 8,
                                                                        "ram_mb": 16384, "os_version": "x", "arch": "x86_64"})]
         for p in patches:
-            p.start()
-            self.addCleanup(p.stop)
+            self.enterContext(p)
         for key in ("CARGO_BUILD_JOBS", "CARGO_TARGET_DIR", "CARGO_BUILD_TARGET_DIR", "RUSTC_WRAPPER", "CARGO_INCREMENTAL"):
             os.environ.pop(key, None)
 

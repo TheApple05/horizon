@@ -4,7 +4,6 @@ import tempfile
 from pathlib import Path
 import sys
 import unittest
-from unittest import mock
 from tests.environment import patched_environment
 
 ROOT = Path(__file__).resolve().parents[1]

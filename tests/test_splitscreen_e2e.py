@@ -112,9 +112,7 @@ class Runner(unittest.TestCase):
         self.addCleanup(shutil.rmtree, folder, ignore_errors=True)
         given = {}
         # Whatever this process was started with stays as it was.
-        kept = patched_environment(HORIZON_ACCOUNT_SESSIONS='[]')
-        kept.start()
-        self.addCleanup(kept.stop)
+        self.enterContext(patched_environment(HORIZON_ACCOUNT_SESSIONS='[]'))
 
         def game(*args, **env):
             given.update(env)

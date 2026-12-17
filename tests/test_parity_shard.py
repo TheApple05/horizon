@@ -1,7 +1,6 @@
 """Regression for parity_shard.label()'s output-directory name when PARITY_SHARD is empty or unset."""
 import os
 import unittest
-from unittest import mock
 
 from tools import parity_shard
 from tests.environment import patched_environment

@@ -17,7 +17,6 @@ import sys
 import tempfile
 import time
 import unittest
-from unittest import mock
 from pathlib import Path
 from tests.environment import patched_environment
 

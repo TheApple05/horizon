@@ -28,15 +28,44 @@ class PatchedEnvironmentTests(unittest.TestCase):
         with patched_environment({"HORIZON_TEST_ENVIRONMENT": "inside"}):
             self.assertEqual(self.child_environment(), "inside")
         self.assertEqual(os.environ.get("HORIZON_TEST_ENVIRONMENT"), original)
+        self.assertEqual(self.child_environment(), str(original))
 
-        os.environ["HORIZON_REMOVED_BY_CLEAR"] = "present"
+        key = "HORIZON_REMOVED_BY_CLEAR"
+        previous = os.environ.get(key)
+        os.environ[key] = "present"
         try:
             with patched_environment({"ONLY": "kept"}, clear=True):
                 self.assertEqual(self.child_environment("ONLY"), "kept")
-                self.assertEqual(self.child_environment("HORIZON_REMOVED_BY_CLEAR"), "None")
+                self.assertEqual(self.child_environment(key), "None")
+            self.assertEqual(self.child_environment(key), "present")
         finally:
-            os.environ.pop("HORIZON_REMOVED_BY_CLEAR", None)
-        self.assertEqual(self.child_environment("HORIZON_REMOVED_BY_CLEAR"), "None")
+            if previous is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = previous
+
+    def test_clear_hides_and_restores_an_empty_variable_in_children(self):
+        key = "HORIZON_EMPTY_FOR_CLEAR"
+        with patched_environment({key: ""}):
+            self.assertEqual(self.child_environment(key), "")
+            with patched_environment(clear=True):
+                self.assertEqual(self.child_environment(key), "None")
+            self.assertEqual(self.child_environment(key), "")
+
+    def test_nested_edits_reach_children_and_unwind_on_error(self):
+        with patched_environment(HORIZON_TEST_ENVIRONMENT="outer"):
+            with self.assertRaisesRegex(ValueError, "inside"):
+                with patched_environment(HORIZON_TEST_ENVIRONMENT="nested"):
+                    self.assertEqual(self.child_environment(), "nested")
+                    os.environ.pop("HORIZON_TEST_ENVIRONMENT")
+                    self.assertEqual(self.child_environment(), "None")
+                    raise ValueError("inside")
+            self.assertEqual(self.child_environment(), "outer")
+
+    @unittest.skipUnless(os.name == "nt", "Windows environment names are case insensitive")
+    def test_preserves_mixed_case_lookup(self):
+        with patched_environment({"PROGRAMDATA": "fixture"}):
+            self.assertEqual(os.environ["ProgramData"], "fixture")
 
     def test_empty_inherited_git_setting_still_reaches_later_git_commands(self):
         env = os.environ.copy()
@@ -52,14 +81,17 @@ class PatchedEnvironmentTests(unittest.TestCase):
             import tempfile
             from tests.environment import patched_environment
 
-            for clear in (False, True):
-                with patched_environment({"HORIZON_TEST_ENVIRONMENT": "inside"}, clear=clear):
+            for clear, values in ((False, {}), (True, os.environ.copy()), (True, {})):
+                with patched_environment(values, clear=clear, HORIZON_TEST_ENVIRONMENT="inside"):
                     assert os.environ["HORIZON_TEST_ENVIRONMENT"] == "inside"
                     assert subprocess.run(
                         [sys.executable, "-c", "import os; print(os.environ.get('HORIZON_TEST_ENVIRONMENT'))"],
                         capture_output=True, text=True, check=True).stdout.strip() == "inside"
                 with tempfile.TemporaryDirectory() as folder:
                     subprocess.run(["git", "init", "-q"], cwd=folder, check=True)
+                    value = subprocess.check_output(["git", "config", "--get", "horizon.fixture"],
+                                                    cwd=folder, text=True)
+                    assert value == "\\n"
         """)
         result = subprocess.run([sys.executable, "-c", script], cwd=ROOT, env=env, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)

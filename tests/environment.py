@@ -1,61 +1,47 @@
+"""Process environment overrides for tests that run child processes."""
+from contextlib import contextmanager
 import os
-from unittest import mock
-
-_ABSENT = object()
 
 
-class patched_environment:
-    """Patch the Python environment and native child environment without dropping empty inherited values.
+def _empty_variable(key, value):
+    # The Windows CRT treats an empty assignment as deletion. Keep the process
+    # environment that children inherit in sync even when the CRT has lost a key.
+    import ctypes
 
-    mock.patch.dict(os.environ, ...) restores os.environ by clearing it and re-adding every saved item.
-    On Windows, restoring an empty inherited value such as GIT_CONFIG_VALUE_0 drops it from the native
-    environment, so later Git commands see the matching GIT_CONFIG_COUNT and GIT_CONFIG_KEY_0 without a
-    value and fail. Change only the keys being patched, and swap the Python mapping so the native
-    environment keeps every untouched empty value.
+    set_variable = ctypes.WinDLL("kernel32", use_last_error=True).SetEnvironmentVariableW
+    set_variable.argtypes = (ctypes.c_wchar_p, ctypes.c_wchar_p)
+    if not set_variable(key, value):
+        error = ctypes.get_last_error()
+        if value is not None or error != 203:  # ERROR_ENVVAR_NOT_FOUND on a second deletion
+            raise ctypes.WinError(error)
+
+
+def _apply(values, clear):
+    if clear:
+        for key in os.environ.keys() - values.keys():
+            old = os.environ.pop(key)
+            if os.name == "nt" and old == "":
+                _empty_variable(key, None)
+    for key, value in values.items():
+        if os.environ.get(key) != value:
+            os.environ[key] = value
+            if os.name == "nt" and value == "":
+                _empty_variable(key, "")
+
+
+@contextmanager
+def patched_environment(values=None, clear=False, **overrides):
+    """Patch the real environment so nested edits and removals reach children.
+
+    Restore only changed entries. Rewriting an untouched empty GIT_CONFIG_VALUE_n
+    with patch.dict can break the next Git command on Windows.
     """
-
-    def __init__(self, values=None, clear=False, **overrides):
-        self.values = dict(values or {})
-        self.values.update(overrides)
-        self.clear = clear
-        self.patch = None
-        self.original = None
-        self.saved = {}
-        self.removed = {}
-
-    def start(self):
-        self.original = os.environ
-        if self.clear:
-            replacement = dict(self.values)
-            for key in list(self.original):
-                if key not in self.values and self.original[key] != "":
-                    self.removed[key] = self.original[key]
-                    del self.original[key]
-        else:
-            replacement = {**self.original, **self.values}
-        for key, value in self.values.items():
-            self.saved[key] = self.original.get(key, _ABSENT)
-            self.original[key] = value
-        self.patch = mock.patch.object(os, "environ", replacement)
-        self.patch.start()
-        return replacement
-
-    def stop(self):
-        if self.patch is None:
-            return
-        self.patch.stop()
-        for key in self.removed:
-            self.original[key] = self.removed[key]
-        for key, original in self.saved.items():
-            if original is _ABSENT:
-                self.original.pop(key, None)
-            else:
-                self.original[key] = original
-        self.patch = None
-
-    def __enter__(self):
-        return self.start()
-
-    def __exit__(self, *exc_info):
-        self.stop()
-        return False
+    changes = {**(values or {}), **overrides}
+    if os.name == "nt":
+        changes = {key.upper(): value for key, value in changes.items()}
+    original = os.environ.copy()
+    try:
+        _apply(changes, clear)
+        yield os.environ
+    finally:
+        _apply(original, clear=True)

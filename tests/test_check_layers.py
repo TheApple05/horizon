@@ -434,8 +434,7 @@ class UpstreamLayerRestorationTests(unittest.TestCase):
         self.git("merge", "-q", "--no-edit", "upstream")
         for patch in (mock.patch.object(merge_base, "ROOT", self.root),
                       patched_environment({"HORIZON_UPSTREAM_URL": str(remote)})):
-            patch.start()
-            self.addCleanup(patch.stop)
+            self.enterContext(patch)
 
     def git(self, *args):
         return subprocess.run(["git", *args], cwd=self.root, check=True,

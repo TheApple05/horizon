@@ -10,7 +10,6 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
-from unittest import mock
 
 from tools import check_security_review as review
 from tests.environment import patched_environment
@@ -24,9 +23,7 @@ class ReplacementRefTests(unittest.TestCase):
         # replacements, even when its value is "0" (or "1"). An inherited value
         # would mask the baseline failure and let the fixed test pass vacuously,
         # so make the caller environment hermetic before building the fixture.
-        environment = patched_environment()
-        environment.start()
-        self.addCleanup(environment.stop)
+        self.enterContext(patched_environment())
         os.environ.pop("GIT_NO_REPLACE_OBJECTS", None)
         self.root = Path(temporary.name)
         self.env = dict(

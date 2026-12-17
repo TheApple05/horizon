@@ -2,7 +2,6 @@
 import contextlib
 import datetime as dt
 import json
-import os
 from pathlib import Path
 import subprocess
 import tempfile

@@ -29,9 +29,7 @@ class DatafixPaths(unittest.TestCase):
         self.stack = mock.patch.multiple(datafix_paths, ROOT=self.checkout, READ_ONLY=self.shared)
         self.stack.start()
         self.addCleanup(self.stack.stop)
-        env = patched_environment({}, clear=True)
-        env.start()
-        self.addCleanup(env.stop)
+        self.enterContext(patched_environment({}, clear=True))
 
     def test_minecraft_input_does_not_select_output(self):
         (self.checkout / '.local').mkdir()

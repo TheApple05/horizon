@@ -1,4 +1,3 @@
-import os
 import tempfile
 import tomllib
 import unittest
