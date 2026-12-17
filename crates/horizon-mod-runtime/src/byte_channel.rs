@@ -2,13 +2,13 @@
 //! blocking consumer sharing a byte budget.
 //!
 //! Charge each value's owned heap allocations (for a `Vec`, its capacity, not length).
-//! The channel adds inline value and queue-node storage to that charge. Allocator
-//! metadata is not included, but both allocated bytes and node count are bounded.
+//! The channel adds inline value and queue-slot storage to that charge. Allocator
+//! metadata is not included, but both allocated bytes and queued entries are bounded.
 //! Values held before sending or after ordinary receiving are outside the budget.
 //! Owned receiving transfers the original charge to a lease retained by the consumer.
 //! One control value at a time ([`Sender::reserve_over_budget`]) is charged to its own
 //! allowance beside the budget, so it never narrows the room ordinary values have.
-use std::collections::LinkedList;
+use std::collections::VecDeque;
 use std::sync::mpsc::{RecvError, RecvTimeoutError, TryRecvError};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -94,7 +94,7 @@ impl<T> Drop for ReceiveLease<T> {
 struct State<T> {
     pending_bytes: usize,
     held_bytes: usize,
-    queue: LinkedList<(T, Charge)>,
+    queue: VecDeque<(T, Charge)>,
     stats: Stats,
     senders: usize,
     receiver_alive: bool,
@@ -136,7 +136,7 @@ pub struct Sender<T>(Arc<Shared<T>>);
 /// Single consumer; queued values are freed when it is dropped.
 pub struct Receiver<T>(Arc<Shared<T>>);
 
-/// Fixed per-message charge, including list links, inline value and byte charge.
+/// Fixed per-message charge, including queue storage, inline value and byte charge.
 /// This is nonzero even for zero-sized values and empty payloads.
 pub const fn message_overhead<T>() -> usize {
     size_of::<((T, Charge), [usize; 2])>()
@@ -152,7 +152,7 @@ pub fn channel<T>(capacity: usize) -> Result<(Sender<T>, Receiver<T>), InvalidCa
         state: Mutex::new(State {
             pending_bytes: 0,
             held_bytes: 0,
-            queue: LinkedList::new(),
+            queue: VecDeque::new(),
             stats: Stats {
                 reserved_bytes: 0,
                 peak_reserved_bytes: 0,
