@@ -7,6 +7,7 @@ from unittest import mock
 
 from tools import pr_ready
 from tools.ci import pr_labels as pl
+from tests.environment import patched_environment
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -198,7 +199,7 @@ class SizeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             path = Path(d, "event.json")
             path.write_text(json.dumps(ev))
-            with mock.patch.dict(os.environ, {"GITHUB_EVENT_PATH": str(path)}), mock.patch("builtins.print"):
+            with patched_environment({"GITHUB_EVENT_PATH": str(path)}), mock.patch("builtins.print"):
                 pl.event(api)
 
     def test_event_reads_the_labels_now(self):

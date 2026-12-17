@@ -17,6 +17,7 @@ from tools.save_load_bench import (
     primary_key,
     resolve_provenance,
 )
+from tests.environment import patched_environment
 
 
 class PrimaryKeyTests(unittest.TestCase):
@@ -99,11 +100,11 @@ class ResolveProvenanceTests(unittest.TestCase):
 class DefaultResourcesTests(unittest.TestCase):
     def test_env_override_wins_when_it_exists(self):
         with tempfile.TemporaryDirectory() as folder:
-            with mock.patch.dict(os.environ, {"HORIZON_TEST_RESOURCES": folder}):
+            with patched_environment({"HORIZON_TEST_RESOURCES": folder}):
                 self.assertEqual(bench.default_resources_src(), folder)
 
     def test_no_hardcoded_maintainer_home(self):
-        with mock.patch.dict(os.environ, {}, clear=True):
+        with patched_environment({}, clear=True):
             result = bench.default_resources_src()
         if str(Path.home()) != "/home/bob":
             self.assertNotIn("/home/bob/", result)

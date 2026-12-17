@@ -14,6 +14,7 @@ import zipfile
 
 from tools import datafix_paths, pr_ready
 from tests.symlinks import symlink_or_skip
+from tests.environment import patched_environment
 
 
 class DatafixPaths(unittest.TestCase):
@@ -28,7 +29,7 @@ class DatafixPaths(unittest.TestCase):
         self.stack = mock.patch.multiple(datafix_paths, ROOT=self.checkout, READ_ONLY=self.shared)
         self.stack.start()
         self.addCleanup(self.stack.stop)
-        env = mock.patch.dict(os.environ, {}, clear=True)
+        env = patched_environment({}, clear=True)
         env.start()
         self.addCleanup(env.stop)
 
