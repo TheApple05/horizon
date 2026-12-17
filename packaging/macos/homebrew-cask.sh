@@ -82,9 +82,10 @@ trap cleanup EXIT
 
 # Commits Casks/horizon.rb to the tap repository, or leaves it alone when it already matches.
 update() {
-  local version=$1 sums=$2 repo branch path content info sha remote existing=()
+  local version=$1 sums=$2 repo branch path content info sha remote
   repo=${TAP_REPOSITORY:-horizon-rust/homebrew-tap}
   branch=${TAP_BRANCH:-main}
+  local fields=(-f "branch=$branch")
   path=Casks/horizon.rb
   if [[ -z "${GH_TOKEN:-}" ]]; then
     echo "HOMEBREW_TAP_TOKEN is not set; skipping the Homebrew tap update"
@@ -102,11 +103,11 @@ update() {
       echo "$repo $path is already Horizon $version"
       return 0
     fi
-    existing=(-f "sha=$sha")
+    fields+=(-f "sha=$sha")
   fi
 
   gh api -X PUT "repos/$repo/contents/$path" \
-    -f "message=Horizon $version" -f "content=$content" -f "branch=$branch" "${existing[@]}" \
+    -f "message=Horizon $version" -f "content=$content" "${fields[@]}" \
     --jq '.commit.html_url'
   echo "Updated $repo $path to Horizon $version"
 }
