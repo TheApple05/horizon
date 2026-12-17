@@ -5,7 +5,7 @@
 //! `move` ([`GLIDE`], [`crate::glide`]). Under reduced motion
 //! ([`crate::sky::motion`]) nothing moves: everything is drawn where it ends. Menus open at once:
 //! an animation inside a `deferred` menu kept its first frame (invisible) under GPUI Fast.
-use gpui::{px, Animation, AnimationExt, AnyElement, Div, ElementId, IntoElement, Styled};
+use gpui::{Animation, AnimationExt, AnyElement, Div, ElementId, IntoElement, Styled, px};
 use horizon_theme as tokens;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -138,6 +138,34 @@ pub fn enter(key: impl Into<ElementId>, order: usize, el: Div) -> AnyElement {
         .into_any_element()
 }
 
+/// A button easing into its pressed look, or back out after a short press.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PressAnim {
+    Down { since: Instant },
+    Up { since: Instant },
+}
+
+/// How a button's press should play: a press eases down over QUICK; a release only eases back
+/// out if it happens before the press finished, so a button held long is simply at rest again.
+/// Under reduced motion nothing animates.
+pub(crate) fn press_anim(
+    down: bool,
+    changed: Instant,
+    now: Instant,
+    still: bool,
+) -> Option<PressAnim> {
+    if still {
+        return None;
+    }
+    if down {
+        return Some(PressAnim::Down { since: changed });
+    }
+    if now.saturating_duration_since(changed) < tokens::QUICK.duration() {
+        return Some(PressAnim::Up { since: changed });
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -150,6 +178,36 @@ mod tests {
         let moving = eased_as(PAGE, false);
         assert_eq!((moving.easing)(0.), 0.);
         assert!(((moving.easing)(1.) - 1.).abs() < 1e-3);
+    }
+
+    #[test]
+    fn a_button_press_eases_in_and_out_but_not_under_reduced_motion() {
+        let t0 = Instant::now();
+        let held = t0 + Duration::from_millis(300);
+        assert_eq!(
+            press_anim(true, t0, t0, false),
+            Some(PressAnim::Down { since: t0 })
+        );
+        assert_eq!(
+            press_anim(true, t0, held, false),
+            Some(PressAnim::Down { since: t0 }),
+            "still held after the press finished"
+        );
+        assert_eq!(
+            press_anim(false, held, held + Duration::from_millis(100), false),
+            Some(PressAnim::Up { since: held }),
+            "released during QUICK eases back out"
+        );
+        assert_eq!(
+            press_anim(false, held, held + Duration::from_millis(150), false),
+            None,
+            "released after QUICK is already at rest"
+        );
+        assert_eq!(
+            press_anim(true, t0, t0, true),
+            None,
+            "reduced motion draws the pressed look at once"
+        );
     }
 
     #[test]

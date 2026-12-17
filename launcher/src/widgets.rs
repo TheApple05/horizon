@@ -152,6 +152,97 @@ pub(crate) fn hover_move(
     el.into_any_element()
 }
 
+/// A button's press state and when it last changed.
+#[derive(Clone, Copy)]
+struct PressState {
+    down: bool,
+    changed: Instant,
+}
+
+thread_local! {
+    /// Each pressed button's last state, so its sink eases in and out instead of snapping.
+    static PRESSES: std::cell::RefCell<std::collections::HashMap<SharedString, PressState>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+/// Records left-button presses on `el` for [`press_fade`]. Mouse down and up are discrete input
+/// events, unlike hover, so this does not ride the hover tracking that buttons avoid (#23838).
+pub(crate) fn track_press(el: Stateful<Div>, id: SharedString) -> Stateful<Div> {
+    let down = id.clone();
+    let up = id.clone();
+    let out = id;
+    el.on_mouse_down(gpui::MouseButton::Left, move |_, window, _| {
+        note_press(&down, true, window)
+    })
+    .on_mouse_up(gpui::MouseButton::Left, move |_, window, _| {
+        note_press(&up, false, window)
+    })
+    .on_mouse_up_out(gpui::MouseButton::Left, move |_, window, _| {
+        note_press(&out, false, window)
+    })
+}
+
+fn note_press(id: &SharedString, down: bool, window: &mut Window) {
+    let now = Instant::now();
+    let changed = PRESSES.with_borrow_mut(|presses| {
+        let entry = presses.entry(id.clone()).or_insert(PressState {
+            down: false,
+            changed: now,
+        });
+        if entry.down != down {
+            entry.down = down;
+            entry.changed = now;
+            true
+        } else {
+            false
+        }
+    });
+    if changed {
+        window.refresh();
+    }
+}
+
+/// The button's face `el` eased between its rest look and its pressed look: `paint` draws it at
+/// a strength from 0 (rest) to 1 (pressed) on QUICK, and back out when released. Under reduced
+/// motion the pressed look is drawn at once while down.
+pub(crate) fn press_fade(
+    id: &SharedString,
+    el: Div,
+    paint: impl Fn(Div, f32) -> Div + 'static,
+) -> AnyElement {
+    let state = PRESSES.with_borrow(|presses| presses.get(id).copied());
+    let Some(state) = state else {
+        return el.into_any_element();
+    };
+    if motion::still() {
+        return if state.down {
+            paint(el, 1.).into_any_element()
+        } else {
+            el.into_any_element()
+        };
+    }
+    let now = Instant::now();
+    // Each press gets its own animation id, from when it started, so it plays once.
+    static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    let start = *START.get_or_init(Instant::now);
+    let key = |dir: &str, at: Instant| {
+        ElementId::named_usize(
+            format!("{id}-press-{dir}"),
+            (at - start).as_micros() as usize,
+        )
+    };
+    let ease = move || motion::eased(horizon_theme::QUICK);
+    match motion::press_anim(state.down, state.changed, now, false) {
+        Some(motion::PressAnim::Down { since }) => el
+            .with_animation(key("down", since), ease(), paint)
+            .into_any_element(),
+        Some(motion::PressAnim::Up { since }) => el
+            .with_animation(key("up", since), ease(), move |d, t| paint(d, 1. - t))
+            .into_any_element(),
+        None => el.into_any_element(),
+    }
+}
+
 /// Text set in one step of the type scale: headings (heading, title, display) in the pixel face.
 pub(crate) fn text(step: theme::Step) -> Div {
     let d = div().text_size(px(step.px)).line_height(px(step.line_px()));
@@ -299,8 +390,9 @@ pub(crate) fn button(
         Kind::Secondary => t.button.blend(hover.opacity(hover.a)),
         Kind::Ghost => hover.opacity(hover.a),
     };
-    let base = div()
-        .id(id.clone())
+    // The face moves inside the stateful button, so the press can ease it down and back without
+    // changing the button's layout or the element callers attach `on_click` to.
+    let face = div()
         .relative()
         .flex()
         .flex_none()
@@ -310,29 +402,28 @@ pub(crate) fn button(
         .px(px(14.))
         .font_family(theme::PIXEL)
         .text_size(px(15.))
-        .font_weight(FontWeight::MEDIUM)
-        .cursor_pointer();
-    let base = match kind {
-        Kind::Primary => base
+        .font_weight(FontWeight::MEDIUM);
+    let face = match kind {
+        Kind::Primary => face
             .border_2()
             .border_color(t.outline)
             .children(blocks::edges(t.face_bevel, t.face_lip, theme::LIP))
             .bg(t.face)
             .hover(move |s| s.bg(hover_bg))
             .text_color(t.on_face),
-        Kind::Secondary => base
+        Kind::Secondary => face
             .border_2()
             .border_color(t.outline)
             .children(blocks::edges(t.button_bevel, t.lip, theme::LIP))
             .bg(t.button)
             .hover(move |s| s.bg(hover_bg))
             .text_color(t.ink),
-        Kind::Ghost => base
+        Kind::Ghost => face
             .text_color(t.muted)
             .hover(move |s| s.bg(hover_bg).text_color(t.ink)),
     };
     // The label sits on the block's face, above its lip; pressing pushes it down.
-    let base = base.child(
+    let face = face.child(
         div()
             .relative()
             .flex()
@@ -341,7 +432,18 @@ pub(crate) fn button(
             .pb(px(if kind == Kind::Ghost { 0. } else { 2. }))
             .child(label),
     );
-    keyboard(track_hover(base, id), &t).active(|s| s.opacity(theme::PRESSED).top(px(1.)))
+    let face = press_fade(&id, face, move |d, p| {
+        d.top(px(motion::PRESS * p))
+            .opacity(1. - (1. - theme::PRESSED) * p)
+    });
+    let base = div()
+        .id(id.clone())
+        .relative()
+        .flex()
+        .flex_none()
+        .cursor_pointer()
+        .child(face);
+    keyboard(track_hover(track_press(base, id.clone()), id), &t)
 }
 
 /// Bytes of a copied single line shown whole in a confirmation toast; a longer line is cut
