@@ -165,13 +165,22 @@ fn reads_opaque(stages: &[CheckedStage], post_opaque: bool) -> bool {
         })
 }
 
-/// Whether any stage reads the block light colour grid (`block_light_colors`) or its placement
-/// (`block_light_grid`), directly or through the prelude's `block_light_color`: a pack whose
-/// lights are only ray lights never reads them, so `BlockLight::update` can skip the grid.
+/// Whether a shader entry point reads the block light colour grid, directly or through a helper.
+/// The material module includes the displacement entry point as well as the material entry points.
 fn reads_block_light(stages: &[CheckedStage]) -> bool {
-    stages
-        .iter()
-        .any(|s| s.reads("block_light_colors") || s.reads("block_light_grid"))
+    stages.iter().any(|stage| {
+        stage
+            .module
+            .global_variables
+            .iter()
+            .any(|(global, variable)| {
+                matches!(
+                    variable.name.as_deref(),
+                    Some("block_light_colors" | "block_light_grid")
+                ) && (0..stage.module.entry_points.len())
+                    .any(|entry| !stage.info.get_entry_point(entry)[global].is_empty())
+            })
+    })
 }
 
 /// `[displacement]`'s cells: the value of its `cells_option`, if any.
@@ -1064,7 +1073,7 @@ file = \"material.wgsl\"
     fn the_block_light_grid_is_updated_only_for_a_pack_that_reads_it() {
         let _gpu = crate::gfx::test_gpu::lock();
         use horizon_shader_api::{MANIFEST, Pack, check};
-        let reads = |material: &str| {
+        let reads = |material: &str, displacement: &str| {
             let manifest = "schema = 1
 id = \"t\"
 name = \"T\"
@@ -1072,10 +1081,14 @@ version = \"1\"
 api = \"0.2\"
 [material]
 file = \"material.wgsl\"
+[displacement]
 ";
             let text = format!(
                 "fn material(input: MaterialInput) -> Surface {{
     {material}
+}}
+fn displacement(input: DisplacementInput) -> f32 {{
+    {displacement}
 }}
 fn behind(position: vec3<f32>) -> vec4<f32> {{ return block_light_color(position); }}
 "
@@ -1086,17 +1099,25 @@ fn behind(position: vec3<f32>) -> vec4<f32> {{ return block_light_color(position
             reads_block_light(&check(&Pack::from_files(files).unwrap()).unwrap().stages)
         };
         let plain = "return Surface(input.albedo);";
-        assert!(!reads(plain), "a helper nothing calls reads nothing");
+        let flat = "return 0.0;";
+        assert!(!reads(plain, flat), "a helper nothing calls reads nothing");
         assert!(reads(
-            "return Surface(input.albedo + block_light_color(input.position));"
+            "return Surface(input.albedo + block_light_color(input.position));",
+            flat,
         ));
         assert!(reads(
-            "return Surface(input.albedo + behind(input.position));"
+            "return Surface(input.albedo + behind(input.position));",
+            flat,
         ));
-        assert!(reads("return Surface(input.albedo * block_light_grid.x);"));
         assert!(reads(
-            "let c = textureSampleLevel(block_light_colors, block_light_sampler, vec3<f32>(0.5, 0.5, 0.5), 0.0); return Surface(input.albedo * c);"
+            "return Surface(input.albedo * block_light_grid.x);",
+            flat
         ));
+        assert!(reads(
+            "let c = textureSampleLevel(block_light_colors, reflection_sampler, vec3<f32>(0.5, 0.5, 0.5), 0.0); return Surface(input.albedo * c);",
+            flat,
+        ));
+        assert!(reads(plain, "return block_light_grid.w;"));
     }
 
     /// Without a pack the sky is not turned and the sun and moon go up as they are; a turn
