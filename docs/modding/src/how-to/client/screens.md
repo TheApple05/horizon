@@ -42,7 +42,7 @@ closes; there is no close that skips it, because the vanilla client never omits 
 
 ## Adding buttons to vanilla and title screens
 
-A client mod can add clickable buttons to any vanilla or title screen without replacing it.
+A client mod can add clickable buttons to vanilla and title screens covered by `screen_render_post`.
 `screen_widgets` receives the open `screen` and collects `ScreenWidget` buttons; the game draws
 them with its own button art over the screen, highlights the one under the mouse, and routes a
 left click on one to the owning mod's `screen_widget_click`:
@@ -54,7 +54,7 @@ impl Hooks for AuthButton {
         if matches!(event.screen.id, "multiplayer" | "title") {
             event.widgets.push(ScreenWidget::button(
                 "auth",
-                Text::translate("authme.button", &[]),
+                Text::translate("authme.button", Vec::new()),
                 [8.0, 8.0, 100.0, 20.0],
             ));
         }
@@ -73,7 +73,31 @@ impl Hooks for AuthButton {
 `rect` is `[x, y, width, height]` in GUI pixels; widgets with non-finite coordinates or
 non-positive size are ignored. Inactive widgets are greyed out and take no click. `owner` on the
 click event is always the mod whose `screen_widgets` added the widget, and only that mod is called.
-Return `Some(true)` to consume the press so the screen below does not act on it.
+Clicks use the last drawn positions. Return `Some(true)` to consume the press so the screen below does not act on it.
+
+## Replacing a built-in screen
+
+Answering `ScreenOpening::ModScreen` in `screen_opening` opens the answering mod's own screen instead
+of the stock screen that was about to open. The first mod to answer wins, in load order, and no later
+listener is asked, so two mods that both replace the same screen resolve by load order alone. Where a
+mod's screen cannot open, the requested stock screen opens instead. The player's Allow Mod Screen
+Replacement option governs these answers only: with it off, a `ModScreen` answer falls back to the
+requested stock screen, while a mod opening its own screen over the world is unaffected.
+
+`ClientHost::replaced_screen()` reports the stock screen a mod screen replaced, or the container
+screen a mod screen covers when it opens over a server menu with `mod_screen_open_over_menu`. It
+returns the same `ScreenIdentity` shape as `current_screen()`, with `menu` tracking the live menu type
+where one can be derived. It is `None` for a mod screen opened over the world, and it clears when the
+mod screen closes, another screen replaces it, the covered server menu closes, or the player
+disconnects.
+
+While a mod screen covers a container screen, the menu stays operable through the replacement:
+`screen_menu()` answers the covered menu, slot holds and gives reads answer for it, and `menu_click()`
+and `menu_close()` act on it through the usual prediction and container packets. The stock screen's
+slot boxes and hovered-slot layout do not follow the replacement; a replacing mod lays out its own
+slots. Pause follows the replaced screen: replacing the pause menu, options, or statistics pauses a
+single-player game, replacing the inventory, chat, or creative screen does not, and a mod screen over
+the world does not pause.
 
 ## The mouse cursor over a mod's controls
 
@@ -484,3 +508,46 @@ resource-pack and Create New World screens continues to run unchanged. Paths are
 OS `PathBuf`s without UTF-8 conversion; the engine reads no dropped file and sends no packet.
 Nothing is collected when no mod listens, and drops while no screen is open (or on connect,
 loading, or modal prompt screens) fire nothing.
+
+## Opening a link or folder
+
+A client mod's screen or button can ask to open a web link or a folder on the player's computer
+without needing `&mut dyn ClientHost` — both methods take `&self`, so they can be called directly
+from screen input hooks such as `screen_mouse_button_pressed_pre`:
+
+```rust,ignore
+fn screen_mouse_button_pressed_pre(
+    &self,
+    host: &dyn ClientHost,
+    event: &mut ScreenMouseButtonPressedPreEvent<'_>,
+) -> Flow {
+    if host.mod_screen() != Some(ID) || event.button != 0 {
+        return Flow::Continue;
+    }
+    if self.wiki_button.contains(event.screen.mouse) {
+        host.open_url("https://example.com/wiki");
+        return Flow::Cancel;
+    }
+    if self.config_button.contains(event.screen.mouse) {
+        host.open_folder(ClientFolder::Config);
+        return Flow::Cancel;
+    }
+    Flow::Continue
+}
+```
+
+- **`ClientHost::open_url(url)`** shows vanilla's untrusted link confirmation screen
+  (`ConfirmLinkScreen`) over the current screen before anything opens: the player chooses **Yes**
+  to open it in the system browser, **Copy to Clipboard**, or **No** / Escape to return to the
+  screen underneath. Only `http://` and `https://` URLs with a non-empty host and no whitespace or
+  control characters are accepted. Returns `false` for any other URL, while another link
+  confirmation prompt is already open or queued, on a server, for a splitscreen guest, or in
+  headless mode.
+- **`ClientHost::open_folder(folder)`** opens one of three allowed folders in the desktop's file
+  manager (`Blaze3D.openPath`), creating the folder first if it does not exist:
+  - `ClientFolder::Config`: the calling mod's own `config/<mod id>/` folder
+  - `ClientFolder::Data`: the calling mod's own `horizon-mod-data/<mod id>/` folder
+  - `ClientFolder::Screenshots`: the player's `screenshots/` folder
+  `ClientFolder` is `#[non_exhaustive]`. Returns `false` on a server, for a splitscreen guest, in
+  headless mode, outside a mod call (for `Config` and `Data`), or if creating or opening the
+  folder fails.

@@ -476,10 +476,20 @@ impl Mob {
     pub fn vanilla_dims(&self) -> [f32; 3] {
         dims_array(self.dims_in_pose(self.pose()))
     }
-    /// The pose this mob is in (`Entity.getPose`): the stance its species
-    /// keeps in its own fields — a villager's bed, a camel's sit flag, an
-    /// avatar's stance — else the synced pose id.
+    /// The pose this mob is in (`Entity.getPose`): for a client copy, its
+    /// synched `DATA_POSE` (a player's or mannequin's `synced_pose`, any other
+    /// mob's `pose`); on the server, the stance its species keeps in its own
+    /// fields — a villager's bed, a camel's sit flag, an avatar's stance — else
+    /// the pose id.
     pub fn pose(&self) -> mod_api::Pose {
+        if self.client_copy {
+            let id = if matches!(&*self.kind.id, "minecraft:player" | "minecraft:mannequin") {
+                self.extra.synced_pose
+            } else {
+                self.extra.pose
+            };
+            return mod_api::Pose::from_id(i32::from(id));
+        }
         if super::villager::sleeping(self) {
             return mod_api::Pose::Sleeping;
         }
@@ -2982,6 +2992,10 @@ mod tests {
                 teams: Default::default(),
                 professions: crate::mobs::villager::profession_table(),
                 loop_context: crate::test_resources::server_loop_context(),
+                behaviours: None,
+                block_registries: None,
+                enabled_features: None,
+                api_level: None,
                 world: &world,
                 registry,
                 facts: &facts,
@@ -3121,6 +3135,10 @@ mod tests {
                 teams: Default::default(),
                 professions: crate::mobs::villager::profession_table(),
                 loop_context: crate::test_resources::server_loop_context(),
+                behaviours: None,
+                block_registries: None,
+                enabled_features: None,
+                api_level: None,
                 world: &world,
                 registry,
                 facts: &facts,
@@ -3261,6 +3279,10 @@ mod tests {
             teams: Default::default(),
             professions: crate::mobs::villager::profession_table(),
             loop_context: crate::test_resources::server_loop_context(),
+            behaviours: None,
+            block_registries: None,
+            enabled_features: None,
+            api_level: None,
             world: &world,
             registry,
             facts: &facts,
@@ -3403,6 +3425,10 @@ mod tests {
                 mob_maps: horizon_client::neoforge_mob_maps::NeoForgeMobMaps::vanilla(),
                 professions: crate::mobs::villager::profession_table(),
                 loop_context: crate::test_resources::server_loop_context(),
+                behaviours: None,
+                block_registries: None,
+                enabled_features: None,
+                api_level: None,
                 attributes: &motion.attributes,
                 player_identity: None,
                 player_selection: None,

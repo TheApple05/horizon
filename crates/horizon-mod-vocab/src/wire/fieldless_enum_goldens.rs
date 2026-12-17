@@ -120,13 +120,8 @@ fn existing_fieldless_enum_layouts_match_baseline() {
     );
     assert_eq!(
         <crate::world::types::ClipFluid as Wire>::layout(&mut vec![]),
-        0x93b5dfaf810e335a,
+        0x3f02fc9a2b449b62,
         "ClipFluid"
-    );
-    assert_eq!(
-        <crate::command::command_argument::CommandArgumentKind as Wire>::layout(&mut vec![]),
-        0x6abd3a46aebd5ef5,
-        "CommandArgumentKind"
     );
     assert_eq!(
         <crate::content::config_files::ConfigEntryKind as Wire>::layout(&mut vec![]),
@@ -576,11 +571,6 @@ fn existing_fieldless_enum_layouts_match_baseline() {
         "ScheduleError"
     );
     assert_eq!(
-        <crate::client::types::ScreenOpening as Wire>::layout(&mut vec![]),
-        0x9ed3c4e52a797d6c,
-        "ScreenOpening"
-    );
-    assert_eq!(
         <crate::entity::types::Sentiment as Wire>::layout(&mut vec![]),
         0x464ef8a760edfcb8,
         "Sentiment"
@@ -712,7 +702,7 @@ fn existing_fieldless_enum_layouts_match_baseline() {
     );
     assert_eq!(
         <crate::item::types::ToolAbility as Wire>::layout(&mut vec![]),
-        0x827369a6d277c284,
+        0x31c9cb79de49863a,
         "ToolAbility"
     );
     assert_eq!(

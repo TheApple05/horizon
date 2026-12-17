@@ -671,7 +671,9 @@ fails when:
   after one it brings in, as long as they keep their order. A handler trait (a mod's object the game calls back,
   `Arc<dyn Trait>`) that an added call takes may add its own view line and its methods' dispatch arms. A new
   method on an existing held object must add both its named import and the matching dispatch arm with a fresh
-  id for that receiver and method. Every existing view, forwarder and dispatch arm stays as it was.
+  id for that receiver and method. A global hook can add an `ItemPart` override under the same `HookId`
+  (`part = "item"`): only the dispatch id and receiver of the new arm may differ from the global arm. The
+  global arm and every other existing view, forwarder and dispatch arm stay as they were.
 
 A generated registration line for a new `crates/horizon-mod-api/src/parts/<name>.rs` module is accepted with that new source file.
 
@@ -679,7 +681,9 @@ An additive API change may correct existing generated prose if `tools/mod_api_ho
 exact revision: `OLD_SHA256 NEW_SHA256 #ISSUE ## Heading`. Hash each section's UTF-8 text as returned by the
 checker's `note_sections` (include its heading but not trailing newline characters). The preamble, heading and
 order still have to match; new sections still require a new hook. The list does not exempt any catalog or guest
-dispatch changes.
+dispatch changes. A hook a new change note names (`hook:<name>` or `method:Hooks::<name>` under
+`crates/horizon-mod-vocab/changes/`) may change its own dispatch arm under that note — the surface gate
+judges whether the change is breaking — but every other hook's arm must still match the base.
 
 The removal list is the only way an internal may go: one line per path, as `internals.json` writes it, then the issue
 (`horizon_mod_package::manifest::inject::Inject  #19576`). To retire some of a path's entries, name their kind, their

@@ -341,9 +341,7 @@ impl DrawContext for GameDrawContext<'_, '_> {
     }
     fn widget_text_field(&mut self, field: &TextFieldView) -> TextFieldLayout {
         let rect = self.translated_rect(field.rect);
-        let inside_clip = self
-            .clips
-            .contains([self.game.cursor.0, self.game.cursor.1]);
+        let inside_clip = self.clips.contains(self.game.cursor.pixel().into());
         self.game
             .native_widget_text_field(&mut *self.surface, field, rect, inside_clip)
     }
@@ -460,6 +458,16 @@ impl BlockEntityDrawContext for GameBlockEntityDrawContext<'_, '_> {
         self.game
             .native_draw_quad(&mut *self.surface, sprite, corners, uv, tint)
     }
+    fn textured_quad(
+        &mut self,
+        render_type: RenderTypeRef,
+        corners: [[f32; 3]; 4],
+        uv: [[f32; 2]; 4],
+        tint: u32,
+    ) -> bool {
+        self.game
+            .native_draw_textured_quad(&mut *self.surface, render_type, corners, uv, tint)
+    }
     fn cube(
         &mut self,
         from: [f32; 3],
@@ -497,6 +505,29 @@ impl BlockEntityDrawContext for GameBlockEntityDrawContext<'_, '_> {
         self.game
             .native_draw_item(&mut *self.surface, &stack, display, owner_yaw, seed)
     }
+    fn item_tinted(
+        &mut self,
+        stack: &ItemStack,
+        display: ItemDisplayContext,
+        owner_yaw: Option<f32>,
+        seed: i32,
+        argb: u32,
+    ) -> bool {
+        let Ok(stack) = crate::game::api_values::stack_value(stack) else {
+            return false;
+        };
+        let Ok(display) = display.try_into_engine(self.game.items()) else {
+            return false;
+        };
+        self.game.native_draw_item_tinted(
+            &mut *self.surface,
+            &stack,
+            display,
+            owner_yaw,
+            seed,
+            argb,
+        )
+    }
     fn spin(&mut self, axis: [f32; 3], pivot: [f32; 3], degrees_per_tick: f32, phase: f32) {
         self.game
             .native_draw_spin(&mut *self.surface, axis, pivot, degrees_per_tick, phase)
@@ -525,8 +556,16 @@ impl BlockEntityDrawContext for GameBlockEntityDrawContext<'_, '_> {
         model: ModelRef,
         options: TerrainModelOptions<'_>,
     ) -> Result<(), TerrainModelError> {
+        self.terrain_model_colored(model, options, u32::MAX)
+    }
+    fn terrain_model_colored(
+        &mut self,
+        model: ModelRef,
+        options: TerrainModelOptions<'_>,
+        color: u32,
+    ) -> Result<(), TerrainModelError> {
         self.game
-            .native_draw_terrain_model(&mut *self.surface, model, options)
+            .native_draw_terrain_model(&mut *self.surface, model, options, color)
     }
     fn text_width(&self, text: &Text) -> Result<f32, mod_api::text::TextFormError> {
         let text = text.try_into_engine(&())?;

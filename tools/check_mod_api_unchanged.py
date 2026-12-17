@@ -11,9 +11,10 @@ the hook catalog (catalog.json, hook-notes.md) and the guest's generated hook di
   (`cargo horizon-mod update` reports signature-hash changes for declared internals);
 - a path a native mod could declare without a kind that gains a second kind (E_INTERNAL_AMBIGUOUS), always;
 - any other difference in the generated files, except an added hook's own catalog, note sections and dispatch,
-  or an added host call's guest forwarder and generated numbering, with --allow-added. A version-bumped hook
-  named by a new surface change note in crates/horizon-mod-vocab/changes/ may change its own dispatch arm
-  (the surface report checks its breaking change is noted); every other arm must still match. An additive change
+  a new ItemPart arm sharing an unchanged global hook, or an added host call's guest forwarder and generated
+  numbering, with --allow-added. A version-bumped hook named by a new surface change note in
+  crates/horizon-mod-vocab/changes/ may change its own dispatch arm (the surface report checks its breaking
+  change is noted); every other arm must still match. An additive change
   may also make an exact prose revision listed in tools/mod_api_hook_notes_updates.txt.
 The injection points' outputs (points.json, points_generated.rs) are never compared: `[[inject]]` and its points are
 removed (#19576), and a base that still writes them compares without them. The mod API's types and calls are the surface report's
@@ -109,6 +110,7 @@ NATIVE_ONLY_CFG = '#[cfg(not(target_arch = "wasm32"))]'
 
 # The guest implementation of an area trait begins on its own line and each forwarder occupies one line.
 GUEST_HOST_IMPL = re.compile(r"^impl (?:\w+\s*::\s*)*\w+ for Guest \{\n", re.MULTILINE)
+GUEST_VIEW = re.compile(r"fn (\w+)\(&self\) -> crate::(\w+)<'_> \{ crate::\2::of\(self\) \}\n")
 # A handler trait's generated places: the line that turns the guest's `Arc<dyn Trait>` into a handler,
 # its held-object forwarding impl and one dispatch arm per method, beside the hooks' arms.
 GUEST_HANDLER_VIEW = re.compile(r"^if value\.is::<std::sync::Arc<dyn crate :: (\w+)>>\(\) \{.*\n", re.MULTILINE)
@@ -189,6 +191,46 @@ def hook_records(path):
             for spans in intervals.values()):
         raise ValueError(f"{NATIVE_HOOK_RECORDS} has invalid index ranges")
     return intervals
+
+
+def guest_wire_without_shared_items(guest, base):
+    """A global cancel hook can gain an ItemPart override under the same HookId. The arm is new, not the
+    catalog name. Only its numeric id and receiver may differ from the global arm: even the record numbers
+    must match within this build. The caller still compares the entire retained dispatch against the base."""
+    existing, globals_before = set(), set()
+    for arm in GUEST_ARM.finditer(base, max(base.find(GUEST_DISPATCH), 0)):
+        if GUEST_HOOK_ARM.match(arm[0]) and (call := GUEST_HOOK_CALL.search(arm[0])):
+            if not (handler := GUEST_HANDLER_ARM.match(arm[0])):
+                globals_before.add(call[1])
+            elif handler[1] == "ItemPart":
+                existing.add(call[1])
+    eligible = globals_before - existing
+    if not eligible:
+        return guest, set()
+
+    ids, globals_now, candidates = set(), {}, {}
+    for arm in GUEST_ARM.finditer(guest, max(guest.find(GUEST_DISPATCH), 0)):
+        number = int(arm[0].split(" ", 1)[0])
+        if number in ids:
+            return guest, set()
+        ids.add(number)
+        receiver = GUEST_HOOK_ARM.match(arm[0])
+        if not receiver or not (call := GUEST_HOOK_CALL.search(arm[0])) or call[1] not in eligible:
+            continue
+        name = call[1]
+        if not (handler := GUEST_HANDLER_ARM.match(arm[0])):
+            globals_now[name] = arm[0][receiver.end():]
+        elif handler[1] == "ItemPart":
+            if name in candidates:
+                return guest, set()
+            candidates[name] = (arm, arm[0][receiver.end():])
+
+    added = set()
+    for name, (arm, body) in reversed(candidates.items()):
+        if body == globals_now.get(name):
+            guest = guest[:arm.start()] + guest[arm.end():]
+            added.add(name)
+    return guest, added
 
 
 def guest_wire_without_hooks(guest, hooks, base, *, added_calls=False, native_records=None):
@@ -424,8 +466,20 @@ def guest_wire_without_calls(guest, base):
     A wasm guest links a host call by its name, which carries the call's signature hash (`Area::method#hash`); the
     number beside it is the generator's position of the call among all imports, used only by a native guest built
     with the game. An added call takes a position, so every later import's number moves by one. A changed or removed
-    call loses its base name, and the base's forwarder for it is then missing from the head."""
+    call loses its base name, and the base's forwarder for it is then missing from the head.
+
+    A guest view constructor has no import. Accept only the generator's exact `View::of(self)`
+    form in a guest impl, and never strip a view the base already exposed."""
     known = set(HOST_IMPORT.findall(base))
+    known_views = set()
+    impl = None
+    for line in base.splitlines(keepends=True):
+        if GUEST_HOST_IMPL.fullmatch(line):
+            impl = line
+        elif line == "}\n":
+            impl = None
+        elif impl and (view := GUEST_VIEW.fullmatch(line)):
+            known_views.add((impl, view[1]))
     known_unsupported = {
         match.group(1)
         for line in base.splitlines(keepends=True)
@@ -434,8 +488,10 @@ def guest_wire_without_calls(guest, base):
     known_impls = set(GUEST_HOST_IMPL.findall(base))
     kept, added = [], set()
     new_impl, removed_forwarder = None, False
+    current_impl = None
     for line in guest.splitlines(keepends=True):
         if GUEST_HOST_IMPL.fullmatch(line):
+            current_impl = line
             new_impl = len(kept) if line not in known_impls else None
             removed_forwarder = False
         names = HOST_IMPORT.findall(line)
@@ -458,6 +514,14 @@ def guest_wire_without_calls(guest, base):
             if new_impl is not None:
                 removed_forwarder = True
             continue
+        if current_impl and (view := GUEST_VIEW.fullmatch(line)) and (current_impl, view[1]) not in known_views:
+            trait = current_impl.split(" for Guest")[0].split("::")[-1].strip().removeprefix("impl ")
+            added.add(f"{trait}::{view[1]}")
+            if new_impl is not None:
+                removed_forwarder = True
+            continue
+        if line == "}\n":
+            current_impl = None
         if line == "}\n" and new_impl is not None:
             # A new area with only added forwarders leaves its empty impl after stripping.
             omit = removed_forwarder and len(kept) == new_impl + 1
@@ -575,8 +639,12 @@ def noted_bumped_hooks(base_dir, head_dir, base_root, head_root, base_revision=N
         except (OSError, tomllib.TOMLDecodeError):
             continue
         for entry in note.get("ids", []):
-            if isinstance(entry, str) and entry.startswith("hook:"):
+            if not isinstance(entry, str):
+                continue
+            if entry.startswith("hook:"):
                 named.add(entry[len("hook:"):].split(".", 1)[0])
+            elif entry.startswith("method:Hooks::"):
+                named.add(entry[len("method:Hooks::"):].split(".", 1)[0])
     return named & before & after
 
 
@@ -619,10 +687,10 @@ def added_parts_modules(base_root, head_root, diff, base_revision=None):
 
 
 def explained_additions(base_dir, head_dir, diffs, base_root, head_root, base_revision=None):
-    """The catalog hooks, host calls, handler traits, parts modules and change-noted version-bumped hooks
-    the head adds or bumps, when they explain every generated difference, and whether a listed exact
-    hook-notes revision was used; empty sets and False when they don't."""
-    nothing = set(), set(), set(), set(), set(), False
+    """The catalog hooks, host calls, handler traits, parts modules, change-noted version-bumped hooks and
+    shared item overrides the head adds or bumps, when they explain every generated difference, and whether
+    a listed exact hook-notes revision was used; empty sets and False when they don't."""
+    nothing = set(), set(), set(), set(), set(), set(), False
     changed = {name for name, _ in diffs}
     if not changed or changed - HOOK_FILES - {PARTS_REGISTRATION}:
         return nothing
@@ -648,7 +716,7 @@ def explained_additions(base_dir, head_dir, diffs, base_root, head_root, base_re
         # A listed exact revision (tools/mod_api_hook_notes_updates.txt) is itself the explanation
         # for a prose-only change, such as a hook version bump with no new hook or call.
         notes_revised = len(revisions) < before
-    calls, handlers = set(), set()
+    calls, handlers, shared = set(), set(), set()
     explained_bumped = set()
     if GUEST_WIRE in changed:
         base = read_text(base_dir / GUEST_WIRE, [base_root] if base_root else [])
@@ -661,6 +729,7 @@ def explained_additions(base_dir, head_dir, diffs, base_root, head_root, base_re
         if head is None:
             return nothing
         head, handlers = guest_wire_without_handlers(head, base, handlers_taken_by_calls(full, calls))
+        head, shared = guest_wire_without_shared_items(head, base)
         calls.update(held_calls)
         if hooks:
             try:
@@ -683,13 +752,13 @@ def explained_additions(base_dir, head_dir, diffs, base_root, head_root, base_re
             else:
                 explained = None
         else:
-            explained = None
+            explained = head if shared else None
         if explained != base:
             if explained is not None:
                 print(f"{GUEST_WIRE} differs after the added or version-bumped hooks and host calls, first at: "
                       + first_difference(explained, base)[:300])
             return nothing
-    return hooks, calls, handlers, parts, explained_bumped, notes_revised
+    return hooks, calls, handlers, parts, explained_bumped, shared, notes_revised
 
 
 def internal_entries(text):
@@ -912,7 +981,7 @@ def compare(base_dir, head_dir, allow_added=False, base_root=None, head_root=Non
     # A new named hook or host call changes its generated files; nothing else may.
     if allow_added and not files_added and not files_removed:
         (hook_additions, call_additions, handler_additions, parts_additions,
-         bumped_hooks, notes_revised) = explained_additions(
+         bumped_hooks, shared, notes_revised) = explained_additions(
             base_dir, head_dir, diffs, base_root, head_root, base_revision)
         if hook_additions:
             print("Catalog hooks added (accepted): " + ", ".join(sorted(hook_additions)))
@@ -925,9 +994,13 @@ def compare(base_dir, head_dir, allow_added=False, base_root=None, head_root=Non
             print("Handler traits added with them (accepted): " + ", ".join(sorted(handler_additions)))
         if parts_additions:
             print("Parts modules added (accepted): " + ", ".join(sorted(parts_additions)))
+        if shared:
+            print("ItemPart overrides sharing global hooks (accepted): " + ", ".join(sorted(shared)))
         if notes_revised:
             print(f"Hook notes revised under a listed exact revision (accepted): {NOTE_UPDATES}")
-        explained = bool(hook_additions or bumped_hooks or call_additions or parts_additions or notes_revised)
+        explained = bool(
+            hook_additions or bumped_hooks or call_additions or parts_additions or shared or notes_revised
+        )
     status = verdict(files_added, files_removed, diffs, explained, allow_added, internals, failing + ambiguous, stale)
     lines = summary(files_added, files_removed, diffs, internals=internals, accepted=accepted, stale=stale,
                     ambiguous=ambiguous)
