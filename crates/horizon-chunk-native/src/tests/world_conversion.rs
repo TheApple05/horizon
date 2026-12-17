@@ -17,7 +17,7 @@ use horizon_chunk_store::sim::Rng;
 use horizon_client_lib::{
     chunk::{Chunk, LevelShape, LevelShapes, SavedProto},
     containers::BlockEntity,
-    save::{self, BackendChunk, BackendContext, SaveDir, SessionLock},
+    save::{self, BackendChunk, BackendContext, SessionLock},
 };
 use horizon_core::{
     nbt::{JavaString, Limits, NamedTag, Tag},
@@ -678,7 +678,7 @@ fn assert_vanilla_and_horizon_crash_invariants(
             "{label}: prepare_world_storage allowed write"
         );
         assert!(
-            SaveDir::for_world(world, "minecraft:overworld", LevelShape::OVERWORLD).is_err(),
+            save::SaveDir::for_world(world, "minecraft:overworld", LevelShape::OVERWORLD).is_err(),
             "{label}: SaveDir::for_world allowed open"
         );
         assert!(
