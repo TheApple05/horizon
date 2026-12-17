@@ -605,6 +605,7 @@ fn any_dimension_is_native_or_switching(world: &Path) -> bool {
     })
 }
 
+#[cfg(unix)]
 fn assert_vanilla_and_horizon_crash_invariants(
     world: &Path,
     into: Format,
