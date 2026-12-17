@@ -1,7 +1,7 @@
 //! An emote on a player model: the engine's pose hook (`BodyPose`), which names no cosmetics
 //! type, and keeping it on a model's bones without replacing an emote already playing there.
 
-use crate::{Item, Playing};
+use crate::Playing;
 use horizon_platform::hooks::{BodyPose, PlayerModels};
 use std::sync::Arc;
 
@@ -59,6 +59,7 @@ pub fn set_model_playing(models: &mut dyn PlayerModels, id: u32, next: Option<Pl
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Item;
 
     #[test]
     fn an_emote_poses_the_body_over_the_animation_until_it_ends() {

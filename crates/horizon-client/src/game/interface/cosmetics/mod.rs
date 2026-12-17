@@ -34,7 +34,7 @@ pub(super) struct Cosmetics {
     /// Emotes: those the wheel offers and the one playing (`cosmetics/emotes.rs`).
     emotes: emotes::Emotes,
     /// The emote wheel (`cosmetics/emote_wheel.rs`).
-    wheel: emote_wheel::Wheel,
+    wheel: horizon_cosmetics::emote_wheel::Wheel,
 }
 
 /// The emote the player plays, told to the service: the last wish sent (`Some(None)`: stopped),
