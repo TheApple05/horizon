@@ -108,7 +108,7 @@ impl GameCpuResources {
             let creative_screen = named_scope(scope, "game_cpu.creative", move || {
                 let mut creative = Creative::load(root).map_err(|error| error.to_string())?;
                 let tab_modifiers =
-                    horizon_client::polytone_creative_tabs::TabModifier::read_all(root);
+                    horizon_client::pack_hooks::formats().creative_tab_modifiers(root);
                 creative.set_pack_modifiers(tab_modifiers);
                 Ok::<_, String>(creative)
             });
@@ -188,7 +188,11 @@ pub(super) struct Loaded {
 /// What the background loader publishes: the menu bundle as soon as it is
 /// ready, then the core bundle with a handle to the rest worker.
 pub(super) enum LoaderMsg {
-    Ui(UiResources, PathBuf, horizon_assets::resource_source::ResourceSource),
+    Ui(
+        UiResources,
+        PathBuf,
+        horizon_assets::resource_source::ResourceSource,
+    ),
     Done(std::result::Result<Loaded, String>),
 }
 

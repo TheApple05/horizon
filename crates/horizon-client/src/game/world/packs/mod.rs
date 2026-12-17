@@ -500,7 +500,7 @@ impl Game<'_> {
         } = staged;
         let loop_context = self.prepare_loop_context(&root)?;
         // Refresh modifiers from the newly staged packs, including removals.
-        let tab_modifiers = horizon_client::polytone_creative_tabs::TabModifier::read_all(&root);
+        let tab_modifiers = horizon_client::pack_hooks::formats().creative_tab_modifiers(&root);
         self.creative_screen.set_pack_modifiers(tab_modifiers);
         let standalone_geometry =
             super::native_block_entity_draw::StandaloneGeometry::new(&pack, &gui);

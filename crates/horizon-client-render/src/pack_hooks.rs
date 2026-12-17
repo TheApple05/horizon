@@ -5,6 +5,7 @@
 //! packs load as vanilla reads them.
 
 use crate::resource_source::ResourceSource;
+use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
 /// Light contributions for sky levels 0..15 and block levels 0..15, in RGB byte units.
@@ -49,6 +50,27 @@ pub trait PackFormats: Send + Sync {
     fn item_bars(&self, _root: &ResourceSource) -> Option<Arc<dyn crate::pack_palette::ItemBars>> {
         None
     }
+
+    /// The creative tab modifiers of the packs merged at `root`, in load order.
+    fn creative_tab_modifiers(&self, _root: &Path) -> Vec<Box<dyn TabModifier>> {
+        Vec::new()
+    }
+}
+
+/// A pack's change to creative tabs: items removed and added, another icon or name.
+pub trait TabModifier: Send + Sync {
+    /// Whether it changes the tab `id` (`minecraft:building_blocks`).
+    fn aims_at(&self, tab: &str) -> bool;
+
+    /// The tab's item ids after its removals and additions. `in_tag(item, tag)`: whether an
+    /// item is in an item tag.
+    fn apply(&self, items: &mut Vec<String>, in_tag: &dyn Fn(&str, &str) -> bool);
+
+    /// The tab's new icon, an item id.
+    fn icon(&self) -> Option<&str>;
+
+    /// The tab's new name, a text component.
+    fn name(&self) -> Option<&serde_json::Value>;
 }
 
 /// No format beyond vanilla's.
