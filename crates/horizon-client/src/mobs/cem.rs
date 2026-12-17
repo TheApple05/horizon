@@ -29,12 +29,12 @@
 
 use super::{Mob, MobType, Part, Polygon, Species};
 use horizon_assets::resource_source::ResourceSource;
-use horizon_client_render::horizon_optifine::cem::{
+use horizon_optifine::cem::{
     files::{atlas_name, jem_files, load_jem},
     model::{Bone, EntityModel, MAX_BYTES},
 };
-use horizon_client_render::horizon_optifine::properties::Properties;
-use horizon_client_render::horizon_optifine::random::{MAX_INDEX, Rules};
+use horizon_optifine::properties::Properties;
+use horizon_optifine::random::{MAX_INDEX, Rules};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     sync::Arc,
@@ -1379,7 +1379,7 @@ mod tests {
 
         assert!(models.has_variants());
         let rules = models.model_rules("creeper#main").expect("the rules");
-        let swamp = horizon_client_render::horizon_optifine::random::Facts {
+        let swamp = horizon_optifine::random::Facts {
             biome: Some("minecraft:swamp"),
             ..Default::default()
         };
@@ -1834,8 +1834,8 @@ mod tests {
         sprites: &[&str],
         custom: bool,
         worn: &super::super::render::WornArmor,
-        random: horizon_client_render::horizon_optifine::random_textures::RandomTextures,
-        emissive: horizon_client_render::horizon_optifine::emissive::Emissive,
+        random: horizon_optifine::random_textures::RandomTextures,
+        emissive: horizon_optifine::emissive::Emissive,
     ) -> Vec<usize> {
         let data = super::super::MobData {
             states: Vec::new(),
@@ -1872,7 +1872,7 @@ mod tests {
                 blocks: Vec::new(),
                 moon_phase: 0,
                 day_time: 1000,
-                weather: horizon_client_render::horizon_optifine::random::Weather::Clear,
+                weather: horizon_optifine::random::Weather::Clear,
             }),
             0,
             &|_| None,
@@ -1938,10 +1938,8 @@ mod tests {
             ],
         );
         let source = ResourceSource::directory(root.clone());
-        let random =
-            horizon_client_render::horizon_optifine::random_textures::RandomTextures::scan(&source);
-        let emissive =
-            horizon_client_render::horizon_optifine::emissive::Emissive::scan(&source, &random);
+        let random = horizon_optifine::random_textures::RandomTextures::scan(&source);
+        let emissive = horizon_optifine::emissive::Emissive::scan(&source, &random);
         fs::remove_dir_all(&root).unwrap();
         let texture = "entity/sheep/sheep";
         let mut mob = Mob::new(

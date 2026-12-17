@@ -1,5 +1,5 @@
 //! OptiFine random entity textures on mobs: which variant of each of its textures a mob wears
-//! (`horizon_client_render::horizon_optifine::random_textures` finds them in the packs).
+//! (`horizon_optifine::random_textures` finds them in the packs).
 //!
 //! [`choose`] runs when the client first sees a mob, about once a second after that, and on the
 //! next tick when the mob draws a texture with rules it hasn't chosen for (a wolf just tamed;
@@ -20,8 +20,8 @@
 
 use super::render::DYE_NAMES;
 use super::{Mob, MobData, Species};
-use horizon_client_render::horizon_optifine::random::{self, Block, Facts, Weather};
-use horizon_client_render::horizon_optifine::random_textures::RandomTextures;
+use horizon_optifine::random::{self, Block, Facts, Weather};
+use horizon_optifine::random_textures::RandomTextures;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Where the mob was when the client first saw it.

@@ -68,8 +68,6 @@ mod jei_sprites;
 pub mod jigsaw_block;
 pub mod keypad;
 pub mod terrain_model;
-// The pack-format types the renderer exposes to gameplay crates (`pack_hooks` and the mob tables).
-pub use horizon_optifine;
 pub use horizon_polytone::creative_tabs as polytone_creative_tabs;
 pub use horizon_world::json_folder;
 pub mod dimension_transition;

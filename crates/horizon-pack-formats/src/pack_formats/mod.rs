@@ -8,7 +8,6 @@ mod item_bars;
 #[cfg(test)]
 mod lightmap_tests;
 mod lightmaps;
-mod mob_formats;
 
 use horizon_client_render::resource_source::ResourceSource;
 use std::sync::Arc;
@@ -55,8 +54,8 @@ impl PackFormats for Formats {
     fn mob_textures(
         &self,
         root: &ResourceSource,
-    ) -> horizon_client_render::pack_hooks::MobPackTextures {
-        mob_formats::scan(root)
+    ) -> Option<horizon_client_render::pack_hooks::MobPackTextures> {
+        Some(horizon_optifine::mob_textures::scan(root).into())
     }
 }
 

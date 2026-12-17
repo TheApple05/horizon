@@ -736,7 +736,7 @@ mod tests {
     }
 
     fn armor_rules(text: &str) -> CitRules {
-        let props = horizon_client_render::horizon_optifine::Properties::parse_equals_first(text);
+        let props = horizon_optifine::Properties::parse_equals_first(text);
         let path = "assets/minecraft/optifine/cit/worn.properties";
         CitRules::new(vec![
             crate::cit::Rule::parse(path, &props, |_| true).unwrap(),
