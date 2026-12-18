@@ -1236,7 +1236,7 @@ mod tests {
             Screen::GameModeSwitcher,
             Screen::Social,
             Screen::Playing,
-            Screen::Overlay(super::overlays::test_overlay()),
+            Screen::Overlay(crate::game::overlays::test_overlay()),
             Screen::Mod,
             Screen::Studio,
             Screen::Win,
