@@ -36,7 +36,6 @@ CHAIN_CASES = ('copassenger', 'root', 'unrelated')
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--fixture', type=Path, help='An already-built horizon-client library test executable')
     parser.add_argument('--resources', type=Path,
                         default=Path(os.environ.get('HORIZON_TEST_RESOURCES', lab.RESOURCES)))
     parser.add_argument('--output', type=Path, default=lab.LOCAL / 'primed-tnt-crosshair-parity')
@@ -48,8 +47,9 @@ def main():
     lock, jars, _ = base.verify_artifacts()
     classes, dependencies, oracle = harness.compile_oracle(
         build, ORACLE, jars, baking.client_libraries(), lock['minecraft']['java_major'])
-    sources = [Path(__file__), oracle, *(
-        lab.ROOT / 'crates/horizon-client/src/game' / source for source in [
+    client = lab.ROOT / 'crates/horizon-client/src'
+    sources = [Path(__file__), oracle, client / 'game.rs', client / 'spear.rs', *(
+        client / 'game' / source for source in [
             'network/remote_vehicles.rs', 'network/remote/interaction_actions.rs',
             'network/remote/interaction_prediction.rs', 'network/remote/primed_tnt_crosshair_tests.rs',
             'entities/tnt.rs', 'entities/pick_entity.rs', 'items/hand.rs', 'items/spear.rs',
@@ -61,10 +61,9 @@ def main():
     harness.java_run(build, classes, dependencies, ORACLE, [expected], 'java')
 
     with (build / 'rust.log').open('w', encoding='utf-8') as log:
-        command = ([args.fixture.resolve()] if args.fixture else
-                   ['cargo', 'test', '--locked', '-p', 'horizon-client', '--lib', '--'])
         for test in (TEST, SPEAR_TEST):
-            subprocess.run([*command, test, '--exact', '--ignored', '--nocapture'],
+            subprocess.run(['cargo', 'test', '--locked', '-p', 'horizon-client', '--lib',
+                            test, '--', '--exact', '--ignored', '--nocapture'],
                            cwd=lab.ROOT, env=lab.game_env(HORIZON_TEST_RESOURCES=args.resources.resolve()),
                            stdout=log, stderr=subprocess.STDOUT, check=True, timeout=3600)
     output = (build / 'rust.log').read_text(encoding='utf-8')
