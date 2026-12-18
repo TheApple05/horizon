@@ -8,13 +8,11 @@ fn combat_decay_and_alert_pacing_count_wall_clock_not_server_ticks() {
     let (mut hub, _rx) = hub_with_a_guest();
     let mut config = Config {
         log: String::new(),
-        strikes: String::new(),
         ..Config::default()
     };
     config.combat.decay = 1.0;
     config.combat.alert = 1.0;
-    config.combat.setback = 2.0;
-    config.combat.kick = 0.0;
+    config.combat.min_samples = 1;
     hub.set_anticheat(config);
     hub.anticheat.as_mut().unwrap().set_test_clock_ms(0.0);
 
@@ -26,39 +24,34 @@ fn combat_decay_and_alert_pacing_count_wall_clock_not_server_ticks() {
     );
 
     // At 100 ticks a second, 20 server ticks are only 0.2 s of wall time. Counting ticks as
-    // 50 ms each would make them a full second: the alert would repeat and the 2.5 level would
-    // fall by 1.0 below the 2.0 setback.
+    // 50 ms each would make them a full second: the alert would repeat.
     hub.ticks += 20;
     hub.anticheat.as_mut().unwrap().set_test_clock_ms(200.0);
     events.clear();
-    hub.flag(0, Check::Combat, 0.0, "test", &mut events);
+    hub.flag(0, Check::Combat, 0.5, "test", &mut events);
     assert!(
         events.is_empty(),
         "alerts are paced a second of the wall clock apart"
     );
 
-    hub.anticheat.as_mut().unwrap().set_test_clock_ms(400.0);
-    hub.anticheat_swing(0);
-    assert!(
-        hub.anticheat_attack(0, 7, &mut events),
-        "the level has barely decayed and still drops attacks at setback"
-    );
-
-    // Advance only the clock. A legal attack now falls below the setback threshold.
-    hub.anticheat.as_mut().unwrap().set_test_clock_ms(600.0);
-    hub.anticheat_swing(0);
-    assert!(!hub.anticheat_attack(0, 7, &mut events));
-    assert!(events.is_empty());
+    // Decay is 1.0 a second: 2.5 + 0.5 flagged at 200 ms, less 0.4 s of decay at 600 ms.
+    let level = |hub: &Hub, now: f64| {
+        let ac = hub.anticheat.as_ref().unwrap();
+        hub.guests[0]
+            .anticheat
+            .vl_at(&ac.config, Check::Combat, now)
+    };
+    assert!((level(&hub, 600.0) - (2.5 - 0.2 + 0.5 - 0.4)).abs() < 1e-3);
 
     hub.anticheat.as_mut().unwrap().set_test_clock_ms(999.0);
-    hub.flag(0, Check::Combat, 0.0, "test", &mut events);
+    hub.flag(0, Check::Combat, 0.5, "test", &mut events);
     assert!(
         events.is_empty(),
         "the alert interval is still open at 999 ms"
     );
 
     hub.anticheat.as_mut().unwrap().set_test_clock_ms(1_000.0);
-    hub.flag(0, Check::Combat, 0.0, "test", &mut events);
+    hub.flag(0, Check::Combat, 0.5, "test", &mut events);
     assert!(
         !events.is_empty(),
         "the one-second alert cooldown has elapsed"
@@ -79,12 +72,12 @@ fn changing_settings_keeps_the_clock_shared_with_existing_regions() {
     hub.set_anticheat(config);
     region.copy_region_settings(&hub);
     for h in [&hub, &region] {
-        assert_eq!(h.anticheat.as_ref().unwrap().now_ms(), 3_600_000.0);
+        assert_eq!(h.anticheat.as_ref().unwrap().now_ms(0), 3_600_000.0);
     }
     hub.anticheat
         .as_mut()
         .unwrap()
         .set_test_clock_ms(3_601_000.0);
     region.copy_region_settings(&hub);
-    assert_eq!(region.anticheat.as_ref().unwrap().now_ms(), 3_601_000.0);
+    assert_eq!(region.anticheat.as_ref().unwrap().now_ms(0), 3_601_000.0);
 }

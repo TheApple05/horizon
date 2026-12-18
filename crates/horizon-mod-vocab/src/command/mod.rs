@@ -67,6 +67,8 @@ pub enum CommandArgumentValue {
     String(String),
     /// A signed `integer` argument.
     Integer(i32),
+    /// A signed 64-bit `long` argument.
+    Long(i64),
     /// A finite double-precision `number` argument.
     Number(f64),
     /// A `boolean` argument.
@@ -125,6 +127,10 @@ pub enum CommandArgumentValue {
         /// The canonical identifier, without any leading `#`.
         id: Identifier,
     },
+    /// A `vec2` or `vec2_uncentered` argument resolved against the source: `~` offsets
+    /// applied to its `x` and `z` position. `vec2` centres whole numbers on their block
+    /// (`5` is `5.5`); `vec2_uncentered` keeps them as written. Resolution does not load chunks.
+    Vec2([f64; 2]),
 }
 
 /// An argument's registered name and its validated value.

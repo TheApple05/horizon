@@ -641,9 +641,7 @@ pub(crate) fn legacy_mob_owner_uuid(name: &str) -> Option<u128> {
         // No cache is installed before the dedicated server starts it: the
         // offline player of the lower-cased name, as the resolver's
         // unknown-profile answer.
-        None => Some(horizon_protocol::crypto::offline_uuid(
-            &name.to_lowercase(),
-        )),
+        None => Some(horizon_protocol::crypto::offline_uuid(&name.to_lowercase())),
     }
 }
 
@@ -967,7 +965,7 @@ fn parse_exploits(
     }
 }
 
-/// `server.toml`'s `[exploits]` (docs/server.md): opt-in toggles to patch vanilla item-duplication
+/// `server.toml`'s `[exploits]` (docs/server.md): opt-in toggles to patch vanilla duplication
 /// exploits. All default to `false` (1:1 vanilla 26.3 parity) without the file or section, and
 /// (with an error logged) when the section is invalid.
 fn load_exploits() -> horizon_server_files::exploits::Exploits {
@@ -981,10 +979,11 @@ fn load_exploits() -> horizon_server_files::exploits::Exploits {
                 log(
                     "INFO",
                     &format!(
-                        "Exploit toggles active (server.toml [exploits]): disable_rail_duplication={}, disable_carpet_duplication={}, disable_gravity_block_duplication={}",
+                        "Exploit toggles active (server.toml [exploits]): disable_rail_duplication={}, disable_carpet_duplication={}, disable_gravity_block_duplication={}, disable_tnt_duplication={}",
                         exploits.disable_rail_duplication,
                         exploits.disable_carpet_duplication,
                         exploits.disable_gravity_block_duplication,
+                        exploits.disable_tnt_duplication,
                     ),
                 );
             }
@@ -1127,7 +1126,9 @@ fn load_entities() {
                 false,
                 horizon_client::mobs::villager::lobotomy::DEFAULT_INTERVAL,
             );
-            horizon_client::mobs::spawn_tuning::configure_spawn_limits(mod_api::SpawnLimits::VANILLA);
+            horizon_client::mobs::spawn_tuning::configure_spawn_limits(
+                mod_api::SpawnLimits::VANILLA,
+            );
             horizon_client::mobs::spawn_tuning::configure_despawn_ranges(None, None);
         }
     }
@@ -1209,7 +1210,7 @@ fn idles_out(idle_ticks: u64, minutes: i32, won_game: bool) -> bool {
 }
 
 /// Log4j's console pattern: `[HH:mm:ss] [thread/LEVEL]: message`.
-pub(super) fn log(level: &str, message: &str) {
+pub(in crate::game) fn log(level: &str, message: &str) {
     log_from("Server thread", level, message);
 }
 
@@ -1657,16 +1658,6 @@ pub(super) fn ip_ban(ip_bans: &mut IpBanList, ip: std::net::IpAddr) -> Option<Ba
         .max_by_key(|ban| (ban.expires.is_none(), ban.expires))
 }
 
-/// DedicatedServerProperties.LEGACY_PRESET_NAMES: the old `level-type`
-/// names, before the presets had their own ids.
-const LEGACY_PRESET_NAMES: [(&str, horizon_client::save::WorldPreset); 2] = [
-    ("default", horizon_client::save::WorldPreset::Normal),
-    (
-        "largebiomes",
-        horizon_client::save::WorldPreset::LargeBiomes,
-    ),
-];
-
 /// server.properties' line for `server.toml`'s `max_view_distance` (horizon-server writes it).
 const FAR_PROPERTY: &str = "horizon-max-view-distance";
 /// A tick slower than this, in milliseconds, enters the slow ring (five ticks' worth, a stall players feel) unless `HORIZON_SPIKES` names another.
@@ -1676,51 +1667,389 @@ pub(super) const SLOW_TICK_MS: f32 = 250.0;
 const OVERLOAD_WARNING_INTERVAL: Duration = Duration::from_secs(15);
 /// server.properties' line for `server.toml`'s `admin_feedback_to_ops` (horizon-server writes it).
 const ADMIN_FEEDBACK_PROPERTY: &str = "horizon-admin-feedback-to-ops";
+/// Optional 64-bit salt mixed into placed-feature decoration seeding (`0` / unset = vanilla).
+const FEATURE_SEED_SALT_PROPERTY: &str = "horizon-feature-seed-salt";
 
-/// Identifier.tryParse: `namespace:path`, or a path in `minecraft`.
-fn parse_identifier(text: &str) -> Option<String> {
-    let (namespace, path) = text.split_once(':').unwrap_or(("minecraft", text));
-    let valid = |s: &str, extra: &[char]| {
-        s.chars()
-            .all(|c| matches!(c, 'a'..='z' | '0'..='9' | '_' | '.' | '-') || extra.contains(&c))
+fn parse_feature_seed_salt(raw: Option<&str>) -> std::result::Result<i64, &'static str> {
+    let Some(text) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(0);
     };
-    (valid(namespace, &[]) && valid(path, &['/'])).then(|| format!("{namespace}:{path}"))
+    if let Some(hex) = text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")) {
+        return u64::from_str_radix(hex, 16)
+            .map(|v| v as i64)
+            .map_err(|_| "invalid hex 64-bit integer");
+    }
+    text.parse::<i64>()
+        .or_else(|_| text.parse::<u64>().map(|v| v as i64))
+        .map_err(|_| "invalid 64-bit integer")
+}
+
+/// The saved stems use qualified registry ids, like `LevelStem.CODEC`'s output.
+fn preset_dimensions(json: &str) -> Result<Tag> {
+    use horizon_core::identifier::parse_or_keep;
+    use serde_json::Value;
+
+    let mut preset: Value = serde_json::from_str(json)?;
+    let Some(stems) = preset.get_mut("dimensions").and_then(Value::as_object_mut) else {
+        return Err("missing world preset dimensions".into());
+    };
+    let qualify = |value: Option<&mut Value>| {
+        if let Some(Value::String(id)) = value
+            && (!id.contains(':') || id.starts_with(':'))
+        {
+            *id = parse_or_keep(id);
+        }
+    };
+    let dimensions = std::mem::take(stems)
+        .into_iter()
+        .map(|(id, mut stem)| {
+            qualify(stem.get_mut("type"));
+            if let Some(generator) = stem.get_mut("generator") {
+                qualify(generator.get_mut("type"));
+                if let Some(biome_source) = generator.get_mut("biome_source") {
+                    qualify(biome_source.get_mut("type"));
+                    qualify(biome_source.get_mut("preset"));
+                    if let Some(preset) = biome_source
+                        .get_mut("preset")
+                        .and_then(Value::as_object_mut)
+                    {
+                        qualify(preset.get_mut("preset"));
+                    }
+                    qualify(biome_source.get_mut("biome"));
+                    if let Some(Value::Array(biomes)) = biome_source.get_mut("biomes") {
+                        for biome in biomes {
+                            match biome {
+                                Value::Object(entry) => qualify(entry.get_mut("biome")),
+                                entry => qualify(Some(entry)),
+                            }
+                        }
+                    }
+                }
+                match generator.get_mut("settings") {
+                    Some(settings @ Value::String(_)) => qualify(Some(settings)),
+                    Some(Value::Object(settings)) => {
+                        qualify(settings.get_mut("biome"));
+                        if let Some(Value::Array(layers)) = settings.get_mut("layers") {
+                            for layer in layers {
+                                qualify(layer.get_mut("block"));
+                            }
+                        }
+                        match settings.get_mut("structure_overrides") {
+                            Some(Value::Array(overrides)) => {
+                                for entry in overrides {
+                                    qualify(Some(entry));
+                                }
+                            }
+                            Some(Value::String(id)) => {
+                                if let Some(tag) = id.strip_prefix('#') {
+                                    if !tag.contains(':') || tag.starts_with(':') {
+                                        *id = format!("#{}", parse_or_keep(tag));
+                                    }
+                                } else if !id.contains(':') || id.starts_with(':') {
+                                    *id = parse_or_keep(id);
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let id = if id.contains(':') && !id.starts_with(':') {
+                id
+            } else {
+                parse_or_keep(&id)
+            };
+            (
+                id.as_str().into(),
+                horizon_client::scoreboard::json_to_tag(&stem),
+            )
+        })
+        .collect();
+    Ok(Tag::Compound(dimensions))
+}
+
+#[cfg(test)]
+mod preset_dimensions_tests {
+    use super::preset_dimensions;
+    use horizon_core::nbt::Tag;
+
+    fn at<'a>(tag: &'a Tag, path: &[&str]) -> Option<&'a Tag> {
+        path.iter().try_fold(tag, |tag, key| tag.get(key))
+    }
+
+    fn first(tag: &Tag) -> Option<&Tag> {
+        match tag {
+            Tag::List(entries) => entries.first(),
+            _ => None,
+        }
+    }
+
+    /// Shorthand ids `Identifier.CODEC` accepts in a preset (a bare path is
+    /// `minecraft:`'s) come out of `LevelStem.CODEC` qualified, in the
+    /// biome source as much as in the flat settings.
+    #[test]
+    fn shorthand_biome_source_and_structure_ids_are_qualified() {
+        let dimensions = preset_dimensions(
+            r##"{"dimensions":{
+                "minecraft:overworld":{"type":"level_stem","generator":{"type":"noise","settings":"overworld","biome_source":{"type":"multi_noise","preset":"nether"}}},
+                "minecraft:the_nether":{"type":"level_stem","generator":{"type":"noise","settings":"nether","biome_source":{"type":"fixed","biome":"basalt_deltas"}}},
+                "custom:inline":{"type":"level_stem","generator":{"type":"noise","settings":"overworld","biome_source":{"type":"multi_noise","biomes":[{"parameters":{},"biome":"plains"}]}}},
+                "custom:checker":{"type":"level_stem","generator":{"type":"noise","settings":"overworld","biome_source":{"type":"checkerboard","biomes":["desert"]}}},
+                "flat":{"type":"level_stem","generator":{"type":"flat","settings":{"biome":"plains","layers":[{"block":"stone","height":1}],"structure_overrides":["villages"]}}},
+                "flat_single":{"type":"level_stem","generator":{"type":"flat","settings":{"biome":"plains","layers":[{"block":"stone","height":1}],"structure_overrides":"villages"}}},
+                "flat_tag":{"type":"level_stem","generator":{"type":"flat","settings":{"biome":"plains","layers":[{"block":"stone","height":1}],"structure_overrides":"#villages"}}}
+            }}"##,
+        )
+        .unwrap();
+        let text = |stem: &str, path: &[&str]| {
+            at(&dimensions, &[stem, "generator"])
+                .and_then(|generator| at(generator, path))
+                .cloned()
+        };
+        let id = |name: &str| Some(Tag::String(format!("minecraft:{name}").as_str().into()));
+        assert_eq!(
+            text("minecraft:overworld", &["biome_source", "type"]),
+            id("multi_noise")
+        );
+        assert_eq!(
+            text("minecraft:overworld", &["biome_source", "preset"]),
+            id("nether")
+        );
+        assert_eq!(
+            text("minecraft:the_nether", &["biome_source", "biome"]),
+            id("basalt_deltas")
+        );
+        let inline_path = ["custom:inline", "generator", "biome_source", "biomes"];
+        let inline = at(&dimensions, &inline_path)
+            .and_then(first)
+            .and_then(|entry| entry.get("biome"))
+            .cloned();
+        assert_eq!(inline, id("plains"));
+        let checker_path = ["custom:checker", "generator", "biome_source", "biomes"];
+        let checker = at(&dimensions, &checker_path).and_then(first).cloned();
+        assert_eq!(checker, id("desert"));
+        assert_eq!(text("minecraft:flat", &["settings", "biome"]), id("plains"));
+        let flat = ["minecraft:flat", "generator", "settings"];
+        let flat_settings = at(&dimensions, &flat);
+        let layers = flat_settings
+            .and_then(|settings| settings.get("layers"))
+            .and_then(first)
+            .and_then(|layer| layer.get("block"))
+            .cloned();
+        assert_eq!(layers, id("stone"));
+        let overrides = flat_settings
+            .and_then(|settings| settings.get("structure_overrides"))
+            .and_then(first)
+            .cloned();
+        assert_eq!(overrides, id("villages"));
+        assert_eq!(
+            text(
+                "minecraft:flat_single",
+                &["settings", "structure_overrides"]
+            ),
+            id("villages")
+        );
+        assert_eq!(
+            text("minecraft:flat_tag", &["settings", "structure_overrides"]),
+            Some(Tag::String("#minecraft:villages".into()))
+        );
+    }
+
+    #[test]
+    fn higher_pack_filter_hides_lower_world_preset() {
+        let dir =
+            std::env::temp_dir().join(format!("hz-dedicated-preset-filter-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let write = |pack: &str, rel: &str, text: &str| {
+            let path = dir.join("datapacks").join(pack).join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        write("a", "pack.mcmeta", r#"{"pack":{"description":"a"}}"#);
+        write(
+            "a",
+            "data/fixture/worldgen/world_preset/terraces.json",
+            r#"{"dimensions":{}}"#,
+        );
+        write(
+            "b",
+            "pack.mcmeta",
+            r#"{"pack":{"description":"b"},"filter":{"block":[{"namespace":"fixture","path":"worldgen/world_preset/terraces\\.json"}]}}"#,
+        );
+        let packs = horizon_client::datapack::discover(&dir);
+        let selection = vec!["vanilla".into(), "file/a".into(), "file/b".into()];
+        let mut bundled = std::collections::BTreeMap::from([(
+            "minecraft:normal".to_owned(),
+            r#"{"dimensions":{}}"#.to_owned(),
+        )]);
+        let overrides = super::load_world_presets(&selection, &packs, &mut bundled).unwrap();
+        let (preset, _, fallback) = overrides
+            .resolve_world_preset(&bundled, "fixture:terraces")
+            .unwrap();
+        assert_eq!(preset, "minecraft:normal");
+        assert!(fallback);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn safe_mode_initial_packs_skips_non_vanilla_presets_and_features() {
+        let dir = std::env::temp_dir().join(format!(
+            "hz-dedicated-preset-safe-mode-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let write = |pack: &str, rel: &str, text: &str| {
+            let path = dir.join("datapacks").join(pack).join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        write(
+            "fixture",
+            "pack.mcmeta",
+            r#"{"pack":{"description":"fixture"},"features":{"enabled":["minecraft:trade_rebalance"]}}"#,
+        );
+        write(
+            "fixture",
+            "data/fixture/worldgen/world_preset/terraces.json",
+            r#"{"dimensions":{}}"#,
+        );
+        let packs = horizon_client::datapack::discover(&dir);
+        let selection =
+            super::initial_dedicated_packs(&dir, &packs, &["vanilla".into()], &[], true);
+        assert_eq!(selection.enabled, ["vanilla"]);
+        assert_eq!(selection.disabled, ["file/fixture"]);
+        assert_eq!(selection.features, ["minecraft:vanilla"]);
+        let mut bundled = std::collections::BTreeMap::from([(
+            "minecraft:normal".to_owned(),
+            r#"{"dimensions":{}}"#.to_owned(),
+        )]);
+        let overrides =
+            super::load_world_presets(&selection.enabled, &packs, &mut bundled).unwrap();
+        let (preset, _, fallback) = overrides
+            .resolve_world_preset(&bundled, "fixture:terraces")
+            .unwrap();
+        assert_eq!(preset, "minecraft:normal");
+        assert!(fallback);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+fn initial_dedicated_packs(
+    dir: &std::path::Path,
+    packs: &[horizon_client::datapack::DataPack],
+    enabled: &[String],
+    disabled: &[String],
+    safe_mode: bool,
+) -> horizon_client::datapack::InitialPackSelection {
+    use horizon_client::datapack;
+
+    if safe_mode {
+        let all_disabled: Vec<String> = packs.iter().map(|p| p.id.clone()).collect();
+        datapack::initial_pack_selection(None, packs, &[], &all_disabled)
+    } else {
+        datapack::initial_pack_selection(
+            datapack::legacy_selection(dir).as_ref(),
+            packs,
+            enabled,
+            disabled,
+        )
+    }
+}
+
+fn load_world_presets(
+    selection: &[String],
+    packs: &[horizon_client::datapack::DataPack],
+    bundled: &mut std::collections::BTreeMap<String, String>,
+) -> Result<horizon_world::worldgen::overrides::WorldgenOverrides> {
+    use horizon_world::worldgen::overrides::{PackFile, WORLD_PRESET_FOLDER, WorldgenOverrides};
+
+    let mut overrides = WorldgenOverrides::default();
+    let mut seen_vanilla = false;
+    for id in selection {
+        if id == "vanilla" {
+            seen_vanilla = true;
+            continue;
+        }
+        let Some(pack) = packs.iter().find(|p| &p.id == id) else {
+            continue;
+        };
+        if let Some(filter) = pack.filter() {
+            overrides.hide_lower(&filter);
+            if seen_vanilla {
+                bundled.retain(|preset_id, _| {
+                    !filter.hides_resource(WORLD_PRESET_FOLDER, preset_id, ".json")
+                });
+            }
+        }
+        for file in pack.list_folder(WORLD_PRESET_FOLDER) {
+            if overrides.add_file(&pack.id, &file, || {
+                String::from_utf8(pack.read(&file)?).ok()
+            }) == PackFile::Unreadable
+            {
+                return Err(format!("{}: {file}: unreadable world preset", pack.id).into());
+            }
+        }
+    }
+    Ok(overrides)
 }
 
 impl Game<'_> {
-    /// DedicatedServerProperties.createDimensions for a world that doesn't
-    /// exist yet: `level-type`'s preset, a flat world's `generator-settings`
-    /// and `generate-structures`, written before the world opens so that
-    /// streaming reads them. `Main.createNewWorldData`: `--bonusChest` sets the
-    /// world's `bonus_chest` (`WorldOptions.withBonusChest`), hardcore or not.
+    /// `DedicatedServerProperties.createDimensions`: resolve `level-type`
+    /// against the new world's selected registry, and save the stems before
+    /// the world opens so streaming reads them. `Main.createNewWorldData`:
+    /// `--bonusChest` sets the world's `bonus_chest`
+    /// (`WorldOptions.withBonusChest`), hardcore or not.
     fn write_world_gen(
         &self,
         dir: &std::path::Path,
         props: &ServerProperties,
         bonus_chest: bool,
-    ) -> Result<()> {
+        safe_mode: bool,
+    ) -> Result<horizon_client::datapack::InitialPackSelection> {
+        use horizon_client::datapack;
+        use horizon_world::worldgen::overrides::WORLD_PRESETS;
+
+        let packs = super::pack_finders::data_repository(
+            dir,
+            &self.options.resources,
+            &self.pack.additional_data,
+        );
+        let selection = initial_dedicated_packs(
+            dir,
+            &packs,
+            &props.initial_enabled_packs,
+            &props.initial_disabled_packs,
+            safe_mode,
+        );
+        let mut bundled = if selection.enabled.iter().any(|id| id == "vanilla") {
+            let path = self
+                .options
+                .resources
+                .join("worldgen")
+                .join(format!("{WORLD_PRESETS}.json"));
+            let bytes = std::fs::read(&path).map_err(|err| format!("{}: {err}", path.display()))?;
+            serde_json::from_slice(&bytes).map_err(|err| format!("{}: {err}", path.display()))?
+        } else {
+            Default::default()
+        };
+        // Read only the preset registry here; world opening loads the other
+        // registries, including the noise settings the saved stems refer to.
+        let overrides = load_world_presets(&selection.enabled, &packs, &mut bundled)?;
         let level_type = &props.level_type;
-        let preset = parse_identifier(level_type)
-            .as_deref()
-            .and_then(horizon_client::save::WorldPreset::of_id)
-            .or_else(|| {
-                LEGACY_PRESET_NAMES
-                    .iter()
-                    .find(|(name, _)| *name == level_type)
-                    .map(|(_, preset)| *preset)
-            })
-            .unwrap_or_else(|| {
-                log_from(
-                    "Worker-Main-1",
-                    "WARN",
-                    &format!(
-                        "Failed to parse level-type {level_type}, defaulting to minecraft:normal"
-                    ),
-                );
-                horizon_client::save::WorldPreset::Normal
-            });
-        let flat = preset == horizon_client::save::WorldPreset::Flat;
-        let settings = if flat {
+        let (preset, json, fallback) = overrides
+            .resolve_world_preset(&bundled, level_type)
+            .ok_or("Invalid datapack contents: can't find default preset")?;
+        if fallback {
+            log_from(
+                "Worker-Main-1",
+                "WARN",
+                &format!("Failed to parse level-type {level_type}, defaulting to {preset}"),
+            );
+        }
+        let mut dimensions = preset_dimensions(json)
+            .map_err(|err| format!("Invalid world preset {preset}: {err}"))?;
+        if preset == "minecraft:flat" {
             let biomes = world_biomes!(self);
             let (settings, errors) = horizon_client::flatgen::settings_from_json(
                 &props.generator_settings,
@@ -1730,18 +2059,35 @@ impl Game<'_> {
             for e in errors {
                 log_from("Worker-Main-1", "ERROR", &e);
             }
-            settings
-        } else {
-            None
-        };
+            if let Some(settings) = settings
+                && let Some(Tag::Compound(overworld)) = dimensions.get_mut("minecraft:overworld")
+            {
+                overworld.insert(
+                    "generator".into(),
+                    Tag::compound([
+                        ("type", Tag::String("minecraft:flat".into())),
+                        ("settings", settings),
+                    ]),
+                );
+            }
+        }
         let options = horizon_client::save::WorldGen {
-            preset,
             structures: props.generate_structures,
             bonus_chest,
+            ..horizon_client::save::WorldGen::default()
         };
         horizon_client::save::write_world_gen_settings_with(
-            dir, props.seed, options, settings, None, None,
-        )
+            dir,
+            props.seed,
+            options,
+            None,
+            None,
+            Some(dimensions),
+        )?;
+        if !safe_mode {
+            datapack::write_selection(dir, &selection.enabled, &selection.disabled)?;
+        }
+        Ok(selection)
     }
 }
 
@@ -2000,6 +2346,16 @@ impl Game<'_> {
         drop(finished);
         self.emergency_save = None;
         drop(registered);
+        // `Main.main` returns normally on a refused data load. Preserve the
+        // failure through lifecycle teardown, but don't report a game crash.
+        if let Err(error) = &result
+            && matches!(
+                error.downcast_ref::<mod_api::__private::reload::ReloadStageError>(),
+                Some(mod_api::__private::reload::ReloadStageError::DataSource(_))
+            )
+        {
+            return Ok(());
+        }
         result
     }
 
@@ -2019,6 +2375,53 @@ impl Game<'_> {
     pub(super) fn share_emergency(&self, streaming: &horizon_client::streaming::Streaming) {
         if let Some(emergency) = &self.emergency_save {
             streaming.register_emergency(emergency.stop.clone());
+        }
+    }
+
+    /// `MinecraftServer.logFullTickTime` into `DedicatedServer`'s
+    /// `tickTimeLogger`, a `RemoteSampleLogger`: `useSample` broadcasts the
+    /// tick-time sample (`ClientboundDebugSamplePacket`) to the connections
+    /// subscribed to `dedicated_server_tick_time`, permission gate included,
+    /// and only while someone is subscribed (`isTickTimeLoggingEnabled`).
+    /// The integrated server's logger is the local one, so this never runs
+    /// there. `started`/`method` are the tick's start and its measured
+    /// duration, logged exactly as the integrated loop logs into the same
+    /// chart logger.
+    pub(in crate::game) fn emit_dedicated_tick_sample(
+        &mut self,
+        started: Instant,
+        method: Duration,
+    ) {
+        if !self.is_dedicated_server() {
+            return;
+        }
+        let conns = match self.lan.as_ref() {
+            Some(host) => host.hub.debug_subscriber_conns(
+                horizon_protocol::packets::play::debug_subscription::DEDICATED_SERVER_TICK_TIME,
+            ),
+            None => Vec::new(),
+        };
+        if conns.is_empty() {
+            // Logging is disabled, but vanilla still advances the full-tick
+            // clock (`logFullTickTime`'s `lastTickNanos`), so the next
+            // subscribed sample does not span the whole unsubscribed gap.
+            self.debug_charts.note_tick(started);
+            return;
+        }
+        self.debug_charts.log_tick(started, method);
+        let Some(sample) = self.debug_charts.tick_times.latest_sample() else {
+            return;
+        };
+        let packet = horizon_protocol::packets::play::Clientbound::DebugSample(
+            horizon_protocol::packets::play::DebugSample {
+                sample: sample.to_vec(),
+                kind: horizon_protocol::packets::play::remote_debug_sample_type::TICK_TIME,
+            },
+        );
+        if let Some(host) = self.lan.as_ref() {
+            for conn in conns {
+                host.hub.send_to(conn, &packet);
+            }
         }
     }
 
@@ -2062,11 +2465,16 @@ impl Game<'_> {
             .transpose()?;
         // A native world has no `level.dat_old` recovery to run: its guard and
         // stores are validated read-only first, and only a genuinely new world
-        // gets fresh generator settings written.
+        // gets fresh generator settings written. A new world's pack selection
+        // rides into world creation (`initial_packs`).
+        let captured_packs: std::cell::RefCell<
+            Option<horizon_client::datapack::InitialPackSelection>,
+        > = std::cell::RefCell::new(None);
         let new_world = if horizon_client::save::is_native_world(&world_dir) {
             let new_world = horizon_client::save::dedicated_world_needs_creation(&world_dir)?;
             if new_world {
-                self.write_world_gen(&world_dir, &props, bonus_chest)?;
+                *captured_packs.borrow_mut() =
+                    Some(self.write_world_gen(&world_dir, &props, bonus_chest, safe_mode)?);
             } else {
                 // Before anything writes the world: a refusal leaves it as it was saved.
                 self.check_missing_mods(&world_dir, allow_missing_mods)?;
@@ -2077,10 +2485,15 @@ impl Game<'_> {
                 self,
                 &world_dir,
                 &level_name,
-                |g| g.write_world_gen(&world_dir, &props, bonus_chest),
+                |g| {
+                    *captured_packs.borrow_mut() =
+                        Some(g.write_world_gen(&world_dir, &props, bonus_chest, safe_mode)?);
+                    Ok(())
+                },
                 |g| g.check_missing_mods(&world_dir, allow_missing_mods),
             )?
         };
+        let initial_packs = captured_packs.into_inner();
         if let Some((upgrade, lock)) = upgrade.filter(|_| !new_world) {
             force_upgrade_existing_world(&world_dir, upgrade, lock)?;
         }
@@ -2225,19 +2638,35 @@ impl Game<'_> {
         // `max-world-size` limits every level's border (`MinecraftServer.createLevels`): set before
         // the world's levels read their borders.
         self.levels.set_absolute_max_size(props.max_world_size);
+        let feature_seed_salt = parse_feature_seed_salt(props.raw.get(FEATURE_SEED_SALT_PROPERTY))
+            .map_err(|why| {
+                format!(
+                    "{FEATURE_SEED_SALT_PROPERTY}: {why}; use a decimal or 0x-prefixed hexadecimal 64-bit integer, or remove the line"
+                )
+            })?;
+        self.levels.set_feature_seed_salt(feature_seed_salt);
+        if feature_seed_salt != 0 {
+            log(
+                "INFO",
+                "Feature decoration seed salting enabled (horizon-feature-seed-salt)",
+            );
+        }
         // The registries the server sends are read on a helper thread while the world prepares, as
         // single player's server thread does (`integrated::serve`): they need only the item data.
         // `adopt` keeps them only for a world without data packs of its own.
         let sync = super::lan::sync::preload_sync_data(&self.res.core.item_data);
         let startup_control = self.control.take().map(StartupControl::start).transpose()?;
-        let prepared = self.prepare_world_and_rules(WorldRequest::new(
+        let mut request = WorldRequest::new(
             &folder,
             Some(&level_name),
             Some(props.seed),
             game_mode == 1,
             None,
             Arc::new(crate::game::api_values::game_rule_registry()),
-        )?)?;
+        )?
+        .with_feature_seed_salt(feature_seed_salt);
+        request.initial_packs = initial_packs;
+        let prepared = self.prepare_world_and_rules(request)?;
         *startup_began = true;
         self.native_server_about_to_start(true);
         self.gather_permission_nodes(&props.permission_handler);
@@ -2674,7 +3103,10 @@ impl Game<'_> {
                         state.pause_when_empty_seconds
                     ),
                 );
-                self.save_game_if_storage_healthy(true)?;
+                // The pause transition is an autosave, not a forced /save-all.
+                if auto_save(&state) {
+                    self.save_game_if_storage_healthy(true)?;
+                }
             }
             if !paused && !auto_save(&state) {
                 // `MinecraftServer.autoSave` keeps its schedule while every level's
@@ -2684,7 +3116,8 @@ impl Game<'_> {
                     self.ticks_until_autosave = self.next_autosave_interval() + 1;
                 }
             }
-            // MinecraftServer.tickServer: while paused only the connections run.
+            // `MinecraftServer.tickServer`: a pause keeps connections running.
+            // Horizon also collects outstanding chunk work without simulation.
             // `MinecraftServer.runServer` catches what the tick throws, writes the crash
             // report and still stops the server (saves). A panic here does the same.
             let prelude_span = stretch.span("server_prelude");
@@ -2726,6 +3159,10 @@ impl Game<'_> {
                     break;
                 }
             }
+            // The tick method's measured span, for the tick-time sample
+            // logged at the end of the turn below (logFullTickTime's
+            // partials are read off the same span in vanilla).
+            let tick_method = began.elapsed();
             if !paused {
                 // Parallel Tick's Auto decides here, between ticks, how the next one runs, as it
                 // does on the integrated server. A paused tick does no work to measure, so it feeds
@@ -2764,6 +3201,9 @@ impl Game<'_> {
             // MinecraftServer.tickServer records each tick's time, for /tick query (and the status).
             let took = tick_start.elapsed();
             self.clock.record(took);
+            // logFullTickTime: the tick-time sample goes to the connections
+            // subscribed to it, as RemoteSampleLogger.useSample sends it.
+            self.emit_dedicated_tick_sample(began, tick_method);
             super::health::record_tick(took);
             if let Some(host) = self.lan.as_mut() {
                 host.hub.anticheat_record_tick_duration(took);
@@ -2817,6 +3257,10 @@ impl Game<'_> {
         let deadline = Instant::now() + Duration::from_secs(600);
         if self.is_dedicated_server() {
             if self.level.spawn.is_none() {
+                // `setInitialSpawn`'s `PREPARE_GLOBAL_SPAWN` start, as
+                // `LoggingLevelLoadListener` logs it (a dedicated server has
+                // no load view to hear the stage).
+                log("INFO", "Selecting global world spawn...");
                 let [x, y, z] = loop {
                     if self.stopped_by_a_crash() {
                         return Err("a worker panicked while the world was loading".into());
@@ -2835,16 +3279,21 @@ impl Game<'_> {
                 self.level.world_spawn.get_or_insert([x, y, z]);
                 // setInitialSpawn's bonus chest, by the spawn just found, from the
                 // world's saved `bonus_chest`. Its chunk loads first (getChunk(FULL)),
-                // and so do the four beside it: a side torch's support can lie there,
-                // and vanilla's level loads that chunk when the torch reads it.
+                // and so does the 3x3 around it: a side torch's support can lie in a
+                // neighbouring chunk, and a data-pack replacement for the
+                // `bonus_chest` feature — placed through the live sim, which drops
+                // writes to unloaded chunks — can reach a diagonal one, where
+                // vanilla's level loads the chunk on read/write.
                 let bonus_chest = self
                     .level
                     .world_gen(&self.world_root)
                     .is_some_and(|g| g.bonus_chest);
                 if !self.spawn_hook_cancelled && bonus_chest {
-                    for [dx, dz] in [[0, 0], [-1, 0], [1, 0], [0, -1], [0, 1]] {
-                        let key = ((x >> 4) + dx, (z >> 4) + dz);
-                        self.streaming.load_full_chunk(&mut self.world, key);
+                    for dx in -1..=1 {
+                        for dz in -1..=1 {
+                            let key = ((x >> 4) + dx, (z >> 4) + dz);
+                            self.streaming.load_full_chunk(&mut self.world, key);
+                        }
                     }
                     self.place_bonus_chest([x, y, z])?;
                 }
@@ -3645,56 +4094,6 @@ impl Game<'_> {
         self.server_lists_changed();
     }
 
-    /// The anticheat bans a player (`HostEvent::Ban`): `banned-players.json` gets it as `/ban` adds it,
-    /// with the anticheat as its source, and the player is sent away with the ban's message.
-    pub(super) fn anticheat_ban(&mut self, uuid: u128, name: &str, reason: &str) {
-        let Some(host) = self.lan.as_mut() else {
-            return;
-        };
-        let hub = &mut host.hub;
-        let Some(lists) = &self.server_lists else {
-            // No ban list to add to: the anticheat's kick, so a flagged cheater still doesn't stay.
-            log(
-                "WARN",
-                &format!("Can't ban {name} ({reason}): no ban list; kicked"),
-            );
-            let check = reason
-                .strip_prefix("Horizon anticheat: ")
-                .and_then(horizon_anticheat::Check::from_name);
-            let conns: Vec<u32> = hub
-                .guests
-                .iter()
-                .filter(|g| g.uuid == uuid)
-                .map(|g| g.conn)
-                .collect();
-            for conn in conns {
-                hub.anticheat_kick(conn, check);
-            }
-            return;
-        };
-        let user = NameAndId {
-            id: uuid,
-            name: name.to_owned(),
-        };
-        lists.lock().unwrap().bans.add(BanEntry::new(
-            user,
-            Some("Horizon anticheat".into()),
-            None,
-            Some(reason.to_owned()),
-        ));
-        log("INFO", &format!("Banned {name}: {reason}"));
-        let conns: Vec<u32> = hub
-            .guests
-            .iter()
-            .filter(|g| g.uuid == uuid)
-            .map(|g| g.conn)
-            .collect();
-        for conn in conns {
-            hub.kick(conn, translatable("multiplayer.disconnect.banned", &[]));
-        }
-        events::record("ban", name, uuid, serde_json::json!({ "reason": reason }));
-    }
-
     /// Kicks the player `uuid` wherever the server holds them: here, or in the region that holds them, which a
     /// task asks at its next tick (region_players.rs).
     pub(super) fn kick_uuid(&mut self, uuid: u128, reason: Tag) {
@@ -4059,8 +4458,8 @@ mod tests {
     /// even offline, and on an online-mode server an unanswered name is
     /// nobody.
     #[test]
-    fn a_legacy_owner_name_on_an_offline_dedicated_server_converts_to_the_lowercased_offline_player(
-    ) {
+    fn a_legacy_owner_name_on_an_offline_dedicated_server_converts_to_the_lowercased_offline_player()
+     {
         let dir = std::env::temp_dir().join(format!(
             "horizon-legacy-owner-offline-{}",
             std::process::id()
@@ -4093,9 +4492,7 @@ mod tests {
         assert_eq!(cache.find_by_name("steve").unwrap().id, profile.id);
         // Online mode, nobody answers: nobody, and nothing cached.
         cache.resolve_offline_users = false;
-        assert!(
-            super::legacy_mob_owner_uuid_with(&mut cache, "NobodyHere", |_| None).is_none()
-        );
+        assert!(super::legacy_mob_owner_uuid_with(&mut cache, "NobodyHere", |_| None).is_none());
         assert!(cache.find_by_name("nobodyhere").is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -4287,7 +4684,7 @@ mod tests {
 
     #[test]
     fn entering_unpopulated_dimension_keeps_dedicated_streaming_radius_disabled_with_overworld_guests()
-    {
+     {
         let (mut hub, _rx_near, _rx_far) =
             crate::game::lan_particles::tests::test_hub("ded-radius", Vec::new(), None);
         let radius_for = |hub: &horizon_client::lan::hub::Hub| {
@@ -4655,16 +5052,18 @@ mod tests {
                 disable_rail_duplication: true,
                 disable_carpet_duplication: false,
                 disable_gravity_block_duplication: false,
+                disable_tnt_duplication: false,
             })
         );
         assert_eq!(
             parse_exploits(
-                "[exploits]\ndisable_rail_duplication = true\ndisable_carpet_duplication = true\ndisable_gravity_block_duplication = true\n"
+                "[exploits]\ndisable_rail_duplication = true\ndisable_carpet_duplication = true\ndisable_gravity_block_duplication = true\ndisable_tnt_duplication = true\n"
             ),
             Ok(Exploits {
                 disable_rail_duplication: true,
                 disable_carpet_duplication: true,
                 disable_gravity_block_duplication: true,
+                disable_tnt_duplication: true,
             })
         );
         for bad in [
@@ -4680,10 +5079,7 @@ mod tests {
     #[test]
     fn a_bypass_player_is_not_kicked_as_unlisted() {
         use super::{Lists, NameAndId};
-        let dir = std::env::temp_dir().join(format!(
-            "horizon-kick-bypass-{}",
-            std::process::id()
-        ));
+        let dir = std::env::temp_dir().join(format!("horizon-kick-bypass-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         let lists = Lists {
             ops: super::OpList::new(dir.join("ops.json")),
@@ -4707,7 +5103,10 @@ mod tests {
             name: "Plain".into(),
         };
         assert!(lists.whitelisted(&bridge), "login admits by bypass");
-        assert!(lists.listed_for_kick(&bridge), "the kick spares the same player");
+        assert!(
+            lists.listed_for_kick(&bridge),
+            "the kick spares the same player"
+        );
         assert!(!lists.whitelisted(&plain));
         assert!(!lists.listed_for_kick(&plain));
         let _ = fs::remove_dir_all(&dir);
@@ -4719,10 +5118,8 @@ mod tests {
     #[ignore = "daily"]
     fn enforce_whitelist_kick_spares_bypass_guests() {
         crate::game::native_guest_turn_tests::with_guests(|game| {
-            let dir = std::env::temp_dir().join(format!(
-                "horizon-kick-bypass-path-{}",
-                std::process::id()
-            ));
+            let dir = std::env::temp_dir()
+                .join(format!("horizon-kick-bypass-path-{}", std::process::id()));
             fs::create_dir_all(&dir).unwrap();
             let lists = super::Lists {
                 ops: super::OpList::new(dir.join("ops.json")),
@@ -5638,5 +6035,22 @@ mod force_upgrade_tests {
             error.to_string().contains("native Horizon chunk storage"),
             "{error}"
         );
+    }
+
+    #[test]
+    fn feature_seed_salt_property_parses_decimal_hex_and_rejects_garbage() {
+        use super::parse_feature_seed_salt;
+        assert_eq!(parse_feature_seed_salt(None), Ok(0));
+        assert_eq!(parse_feature_seed_salt(Some("   ")), Ok(0));
+        assert_eq!(parse_feature_seed_salt(Some("-42")), Ok(-42));
+        assert_eq!(
+            parse_feature_seed_salt(Some("0x5A17BEEF12345678")),
+            Ok(0x5A17_BEEF_1234_5678_u64 as i64)
+        );
+        assert_eq!(
+            parse_feature_seed_salt(Some("18446744073709551615")),
+            Ok(-1)
+        );
+        assert!(parse_feature_seed_salt(Some("not-a-salt")).is_err());
     }
 }

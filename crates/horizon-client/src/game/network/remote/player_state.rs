@@ -83,6 +83,9 @@ impl Game<'_> {
     /// vehicle and sprint, or `sendPosition`'s sprint and move. The held slot is not sent here:
     /// `MultiPlayerGameMode.tick` sends it at the start of the next tick (`remote_handle_input`).
     pub(super) fn remote_send_state_body(&mut self, input: u8) {
+        if self.local_player_removed() {
+            return;
+        }
         let Some(p) = self.player.as_ref() else {
             return;
         };
@@ -260,6 +263,28 @@ impl Game<'_> {
         let mut changed = Vec::new();
         for (i, stack) in stacks.into_iter().enumerate() {
             if stack != r.synced[i] {
+                r.synced[i] = stack.clone();
+                changed.push((creative_sync_slot(i), stack));
+            }
+        }
+        for (slot, stack) in changed {
+            self.send_creative_slot(slot, stack);
+        }
+    }
+    /// `send_creative_slots_body` for only the slots changed since `before`: a creative give
+    /// syncs every slot it filled (even if it restores the stack last synced before a pending
+    /// menu prediction) without flushing unrelated slots a menu click predicted.
+    pub(super) fn send_creative_slots_since_body(&mut self, before: &[Option<ItemStack>]) {
+        if !self.creative {
+            return;
+        }
+        let stacks = self.creative_stacks();
+        let Some(r) = self.remote.as_mut() else {
+            return;
+        };
+        let mut changed = Vec::new();
+        for (i, stack) in stacks.into_iter().enumerate() {
+            if before.get(i) != Some(&stack) {
                 r.synced[i] = stack.clone();
                 changed.push((creative_sync_slot(i), stack));
             }
