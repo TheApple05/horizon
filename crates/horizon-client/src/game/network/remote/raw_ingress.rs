@@ -272,7 +272,9 @@ impl Game<'_> {
                     name,
                     uuid,
                 } => {
-                    self.set_registries(registries);
+                    if let Err(why) = self.set_registries(registries) {
+                        return self.packet_error(&why.to_string());
+                    }
                     self.last_server.joined();
                     self.close_dialogs();
                     if let Some(r) = self.remote.as_mut() {
@@ -362,6 +364,9 @@ impl Game<'_> {
                     }
                 }
                 Event::Reconfigured(epoch, registries) => {
+                    if let Err(why) = self.set_registries(registries) {
+                        return self.packet_error(&why.to_string());
+                    }
                     if let Some(r) = self.remote.as_ref() {
                         r.session.set_client_play_epoch(epoch);
                     }
@@ -382,6 +387,7 @@ impl Game<'_> {
                     self.clear_waypoints();
                     if let Some(r) = self.remote.as_mut() {
                         r.attachments.clear();
+                        r.general_entities.clear();
                         r.players.clear();
                         r.tab_players.clear();
                         r.listed.clear();
@@ -392,7 +398,6 @@ impl Game<'_> {
                         r.custom_completions.clear();
                     }
                     self.ui.registries.custom_completions.clear();
-                    self.set_registries(registries);
                 }
                 // handleTransfer: "Cannot transfer to server from
                 // singleplayer" (no ServerData), so the world just closes.

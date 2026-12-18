@@ -60,19 +60,18 @@ enum Target {
 }
 
 impl Game<'_> {
-    /// `Item.use` of a kinetic weapon: `startUsingItem` with a new
-    /// `recentKineticEnemies`, and `KineticWeapon.makeSound` at the user.
+    /// `Item.use` of a kinetic weapon: `startUsingItem` (which starts with
+    /// a new `recentKineticEnemies` for a stack carrying one), and
+    /// `KineticWeapon.makeSound` at the user.
     pub(super) fn use_spear(&mut self, stack: &ItemStack) -> bool {
         let Some(kinetic) = Kinetic::of(&stack.item) else {
             return false;
         };
-        if self.start_using_item() {
-            let actor = self.lan_acting;
-            self.stabbed.retain(|(who, _), _| *who != actor);
-            if let Some(p) = &self.player {
-                let at = [p.position.x, p.position.y, p.position.z];
-                self.audio.play(kinetic.sound, Some(at), 1.0, 1.0);
-            }
+        if self.start_using_item()
+            && let Some(p) = &self.player
+        {
+            let at = [p.position.x, p.position.y, p.position.z];
+            self.audio.play(kinetic.sound, Some(at), 1.0, 1.0);
         }
         true
     }
@@ -161,11 +160,7 @@ impl Game<'_> {
             .filter(|(_, m)| {
                 m.alive()
                     && !m.removed
-                    && !shares_root_vehicle(
-                        &self.mobs,
-                        (own, self.riding),
-                        (m.id, m.extra.mount),
-                    )
+                    && !shares_root_vehicle(&self.mobs, (own, self.riding), (m.id, m.extra.mount))
             })
             .map(|(i, m)| (i, m.bounds()))
             .collect()
@@ -187,7 +182,7 @@ impl Game<'_> {
         let reach = self
             .attack_range_component(stack)
             .map(|range| super::hand::attack_reach(&range, self.creative))
-            .unwrap_or((0.0, self.entity_reach as f32, 0.0));
+            .unwrap_or((0.0, self.entity_interaction_range() as f32, 0.0));
         let clip = |from, to| self.clip_collider(from, to);
         let mobs = self.mobs.len();
         let mut boxes = self.hittable_mob_boxes();
@@ -358,11 +353,8 @@ impl Game<'_> {
             let level = crate::game::entity::damage_level_of!(self, &attack);
             self.mobs[index].knockback_full(level, 0.4, xd, zd, &source, total, false);
             let victim = self.mobs[index].position;
-            let (strength, _) = self.extra_knockback(
-                &kind,
-                Some([victim.x, victim.y, victim.z]),
-                0.0,
-            );
+            let (strength, _) =
+                self.extra_knockback(&kind, Some([victim.x, victim.y, victim.z]), 0.0);
             if strength > 0.0 {
                 let level = crate::game::entity::damage_level_of!(self, &attack);
                 self.mobs[index].knockback_full(
@@ -398,13 +390,13 @@ impl Game<'_> {
         if magic_boost > 0.0 {
             self.critical_hit(self.lan_acting, id as i32, feet, width, height, true);
         }
-        self.combat.last_hurt_mob = Some((id, self.world.game_time));
+        self.set_player_hurt_target(Some(id));
         // itemAttackInteraction: hurtEnemy (statistic, wear), and the
         // post-attack enchantments when the target was hurt.
         if let Some(stack) = self.held().cloned() {
             self.award_stat("used", &stack.item, 1);
             if hurt {
-                self.post_attack(index);
+                self.post_attack(index, Some(&stack), "minecraft:spear");
             }
             self.weapon_wear(&stack);
         }
