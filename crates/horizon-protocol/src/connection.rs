@@ -1045,7 +1045,15 @@ impl ConnWriter {
                 }
                 Ok(n) => IoSlice::advance_slices(&mut bufs, n),
                 Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-                Err(e) => return Err(e.into()),
+                Err(e) => {
+                    // A Winsock send timeout leaves the stream indeterminate. A
+                    // keep-alive writer may be the only one to see this error.
+                    #[cfg(windows)]
+                    if self.write_limit.is_some() && e.kind() == std::io::ErrorKind::TimedOut {
+                        self.shutdown();
+                    }
+                    return Err(e.into());
+                }
             }
         }
         Ok(())
