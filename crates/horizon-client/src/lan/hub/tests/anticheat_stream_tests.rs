@@ -513,9 +513,11 @@ impl<'a> Bench<'a> {
 
     fn level(&self, check: Check) -> f32 {
         let anticheat = self.hub.anticheat.as_deref().unwrap();
-        self.hub.guests[0]
-            .anticheat
-            .vl_at(&anticheat.config, check, anticheat.now_ms(self.hub.ticks))
+        self.hub.guests[0].anticheat.vl_at(
+            &anticheat.config,
+            check,
+            anticheat.now_ms(self.hub.ticks),
+        )
     }
 
     /// One client tick and the server's tick that hears it. Returns whether the client was on the
