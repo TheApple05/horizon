@@ -1080,6 +1080,7 @@ mod tests {
                     woods: Default::default(),
                     sign_texts: Default::default(),
                     experience: Default::default(),
+                    contacts: Default::default(),
                 };
 
                 let encode_shape = |shape: &VoxelShape| {
@@ -1295,6 +1296,10 @@ mod tests {
                 block_tags: &r.block_tags,
                 landing: &r.landing,
                 biomes: &r.biomes,
+                behaviours: None,
+                block_registries: None,
+                enabled_features: None,
+                api_level: None,
                 mob_griefing: true,
                 universal_anger: false,
                 pvp: false,

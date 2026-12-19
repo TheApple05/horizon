@@ -1,11 +1,13 @@
+import io
 import json
-import os
 import tempfile
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
 from unittest import mock
 
 from tools import parity, parity_differences as differences
+from tests.environment import patched_environment
 
 # The pre-registry lists (tools/parity_hosts.json's known_failing/known_flaky at the base), as independent
 # expected values: the migration must reproduce them entry for entry, reasons verbatim.
@@ -15,9 +17,9 @@ KNOWN_FAILING = {
     "datafix": "#18133: runner's .local resolves into shared-local, so every shard refuses its default root",
     "dragon_render": "#18133: dragon tests exit 101; Rust log not in the artifact",
     "portal_cooldown": "#18133: cooldown test fails; Rust log not in the artifact",
+    "run_coordinate_feedback": "#25417: after the nether scene, Horizon answers 'That position is not loaded' for the forceloaded overworld chunk 0 0 where vanilla finds the test instance block",
     "save_roundtrip": "#18133: level.dat gains fml and horizon keys",
     "seed_sync": "#18133: summoned armor stand gets a different UUID",
-    "server_resource_pack": "#18133: extra config custom_payload horizon:payloads",
 }
 KNOWN_FLAKY = {
     "world_reopen": "counted 4 minecarts instead of 3 once on a loaded Mac mini runner, then passed at the same head (10-26)",
@@ -40,8 +42,8 @@ def entry(**overrides):
 class RegistryTests(unittest.TestCase):
     def test_the_registry_holds_one_entry_per_migrated_case_with_verbatim_reasons(self):
         entries = differences.load()
-        self.assertEqual(len(entries), 14)
-        self.assertEqual({e["kind"] for e in entries}, {"deliberate", "known-failing", "known-flaky"})
+        self.assertEqual(len(entries), 15)
+        self.assertEqual({e["kind"] for e in entries}, {"deliberate", "quarantine", "known-failing", "known-flaky"})
         self.assertEqual(differences.harness_reasons("known-failing", entries=entries), KNOWN_FAILING)
         self.assertEqual(differences.harness_reasons("known-flaky", entries=entries), KNOWN_FLAKY)
         self.assertEqual(parity.known_failing(parity.host_config()), KNOWN_FAILING)
@@ -194,15 +196,16 @@ class FlakyStaleTests(unittest.TestCase):
         flaky = parity.known_flaky(parity.host_config())
         with tempfile.TemporaryDirectory() as tmp:
             summary = Path(tmp) / "summary.md"
-            with mock.patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": str(summary)}), \
-                    mock.patch("builtins.print") as shown:
+            out = io.StringIO()
+            with patched_environment({"GITHUB_STEP_SUMMARY": str(summary)}), \
+                    redirect_stdout(out):
                 passed = parity.report_flaky_passed(results, flaky)
             text = summary.read_text()
         self.assertEqual(passed, ["lunge_motion"])
         self.assertIn("KNOWN FLAKY lunge_motion passed here without a retry: stale", text)
         self.assertNotIn("world_reopen", text)
         self.assertNotIn("server_wool_vibration", text)
-        self.assertTrue(any("KNOWN FLAKY lunge_motion" in str(call) for call in shown.call_args_list))
+        self.assertIn("KNOWN FLAKY lunge_motion", out.getvalue())
 
     def test_a_flaky_harness_with_a_retried_shard_is_not_reported_as_passing_without_a_retry(self):
         # One shard passed outright, another only on its retry: the harness did need a retry.
@@ -212,7 +215,7 @@ class FlakyStaleTests(unittest.TestCase):
         flaky = parity.known_flaky(parity.host_config())
         with tempfile.TemporaryDirectory() as tmp:
             summary = Path(tmp) / "summary.md"
-            with mock.patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": str(summary)}), \
+            with patched_environment({"GITHUB_STEP_SUMMARY": str(summary)}), \
                     mock.patch("builtins.print"):
                 passed = parity.report_flaky_passed(results, flaky)
             text = summary.read_text()
@@ -233,7 +236,7 @@ class CliTests(unittest.TestCase):
                 code = differences.main(["--results", str(results)])
         text = out.getvalue()
         self.assertEqual(code, 0)
-        self.assertEqual(sum(line.startswith("ENTRY ") for line in text.splitlines()), 14)
+        self.assertEqual(sum(line.startswith("ENTRY ") for line in text.splitlines()), 15)
         self.assertIn("STALE known-failing-crafter:", text)
         self.assertNotIn("STALE known-failing-datafix:", text)
 

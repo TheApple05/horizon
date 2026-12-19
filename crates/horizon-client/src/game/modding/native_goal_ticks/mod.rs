@@ -44,6 +44,19 @@ pub(super) struct GoalCx<'a, 'w> {
     host: &'a dyn Host,
 }
 
+impl Game<'_> {
+    /// [`mod_api::GoalContext::set_target`] for a caller outside a goal: the
+    /// same target rules, events and refusals, over the mob's tick.
+    pub(in crate::game) fn set_mob_target(
+        &self,
+        m: &mut Mob,
+        w: &MobWorld<'_>,
+        target: Option<LivingRef>,
+    ) -> bool {
+        GoalCx { m, w, host: self }.set_target(target)
+    }
+}
+
 /// What a handle names in the goal view: the ticking mob itself, the player
 /// the tick sees, another mob in the snapshot, or the separately simulated
 /// dragon. The ticking mob's own id never consults the taken list — the
@@ -612,6 +625,10 @@ impl mobs::part_goals::GoalHost for Game<'_> {
         self.native_lifecycle.epoch()
     }
 
+    fn last_hurt_mob_record(&self, living: LivingRef) -> Option<(u32, i32)> {
+        self.native_last_hurt_mob(living)
+    }
+
     fn merchant_is_live(&self, mob: &Mob) -> bool {
         self.is_logical_server() && !mob.removed
     }
@@ -666,6 +683,7 @@ impl mobs::part_goals::GoalHost for Game<'_> {
         level: mod_api::LevelRef,
         from: [f64; 3],
         to: [f64; 3],
+        fluids: mod_api::ClipFluid,
     ) -> Option<mod_api::ClipHit> {
         let (context, subject) = mob.clip_context();
         let outcome = self.clip_with_context(
@@ -673,7 +691,7 @@ impl mobs::part_goals::GoalHost for Game<'_> {
             from,
             to,
             mod_api::ClipBlock::Outline,
-            mod_api::ClipFluid::None,
+            fluids,
             (context, Some(subject)),
         );
         Self::clip_outcome_to_legacy_hit(outcome, from, to)

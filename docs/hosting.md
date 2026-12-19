@@ -63,9 +63,25 @@ without it. It never asks for sudo or administrator rights. It installs:
 - `horizon-server` and `horizon-prepare` in `~/.local/bin` (Windows: added to your PATH);
 - a `game-files` folder for the files you prepare, kept across updates.
 
-Options: `--version vX.Y.Z`, `--dir FOLDER`, `--bin FOLDER` (Windows: `-Version`, `-Dir`). Other systems,
-such as Linux on ARM, build from source: `cargo build --release -p horizon-game --bin horizon-client -p
-horizon-server` and keep both programs in one folder.
+Options: `--version vX.Y.Z`, `--dir FOLDER`, `--bin FOLDER` (Windows: `-Version`, `-Dir`).
+
+On a Linux host without a release archive (for example, ARM64), build from a Git checkout.
+Run these commands at the repository root with Rust installed. The headless engine skips audio
+and controller support, so you don't need the ALSA or udev development packages.
+
+```sh
+cargo build --release --locked -p horizon-server -p horizon-prepare
+cargo build --release --locked -p horizon-game --no-default-features --bin horizon-client
+mkdir -p server-bin
+cp target/release/horizon-server target/release/horizon-prepare server-bin/
+cp target/release/horizon-client server-bin/horizon-engine
+./server-bin/horizon-server version
+./server-bin/horizon-engine --help
+```
+
+Keep these three programs together. If you unpacked a source archive without Git metadata,
+set `HORIZON_GAME_BUILD_ID` to the full commit hash of that archive before building.
+You still need the prepared game files in step 2.
 
 On Nix and NixOS, the repository's flake builds `horizon-server` from source and has a
 `services.horizon-server` module: [nix.md](nix.md).
@@ -248,6 +264,12 @@ The defaults are vanilla 26.3's. Unknown keys and values vanilla would refuse ar
 start instead of being ignored. When the game changes a setting itself (`/whitelist on`), the change is copied
 back into `server.toml` when it stops, and your comments are kept. Changes to the file apply at the next
 restart: there is no live reload yet.
+
+For a new world, put a data pack in `<world>/datapacks/` and set `level-type = "example:skylands"` under
+`[properties]` to select its `data/example/worldgen/world_preset/skylands.json`. Use `initial-enabled-packs`
+to set pack order (later packs win) and `initial-disabled-packs` to leave packs out, unless the world
+already has a `datapacks.json` selection. A missing preset falls back to `minecraft:normal` when vanilla
+is enabled. Changing `level-type` does not change an existing world's generator.
 
 ### Operators' commands: `admin_feedback_to_ops`
 
@@ -553,8 +575,18 @@ A running server takes the difficulty, the default game mode, the whitelist, the
 player limit and the backup settings at once; the rest applies at its next start, and `config set` says which. `--json` prints that as `saved`, `applied`
 and `restart`.
 
-**`/restart`** saves and stops the game as `/stop` does, and the server starts it again: from in game, the console,
-RCON and `horizon-server cmd restart`, for owners (the permission `/stop` needs). The command exists only on a
+**`/restart [reason]`** starts a one-minute countdown. An optional reason appears in the first
+warning only, e.g. `/restart to fix mob targeting`. Players get chat and action bar warnings at 60, 30 and 10
+seconds, then a title and sound each second for the last five seconds. Repeating the command keeps the
+original deadline. The server saves and restarts the game when the countdown ends.
+
+Players online at the handoff who return within the first minute of the new session get 15 seconds of
+damage protection. Their first movement or action starts a final one-second grace period. Reconnecting
+shares the original timer. The server consumes the world’s `horizon-restart-players` file once on startup
+and ignores entries older than three minutes.
+
+Owners (the permission `/stop` needs) can use `/restart` in game, on the console, through RCON or via
+`horizon-server cmd restart`. The command exists only on a
 server `horizon-server` runs, so vanilla's command tree is unchanged elsewhere; a game started by hand answers on its
 console that nothing would start it again, and does nothing. The game program is looked up again at every start, so a
 new engine put in place beforehand (`engine.path`, or the release `current` points at) runs after the restart. Put it
@@ -1036,6 +1068,11 @@ never waits for one. A region whose ticks take longer falls behind alone, as a w
 can't keep up (more than two seconds behind, it skips the ticks it missed), and the other regions and the server
 thread keep their 20 ticks a second. `/tps` shows each region's own ticks a second. `deadline_ms`, how long a tick
 waited for its regions, is gone: a `server.toml` that still sets it loads and ignores it.
+
+For a CPU investigation, start the server with `HORIZON_REGION_PROFILE=1`. The 200-tick region log then
+includes elapsed time alongside worker CPU, missed deadlines, start lag and topology counters.
+See [Profiling region ticks](performance/server-benchmarks.md#profiling-region-ticks) for the measurements
+and how to compare runs with the same players.
 
 A watchdog looks after each region alone. A region whose tick panics, or runs for longer than a minute
 (`HORIZON_REGION_WATCHDOG_MS`), is let go: its players are disconnected (their files stay as the last save left

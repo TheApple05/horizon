@@ -54,8 +54,9 @@ pub use horizon_client_render::{
     resource_source, screen_draw, screen_effects, sculk, section_mask, server_terrain, settings,
     shader_options, shader_pack_list, signs, skins, social, sound_engine, sound_events,
     sound_preview, spans, split_layout, split_map, split_profiles, sprites, spyglass_polar_look,
-    streaming, structure_block, tab_list, terrain_model, test_block, test_instance_block, testgen,
-    title_edition, trims, ui, vault, weather, widgets, world, worldborder, zip,
+    streaming, structure_block, tab_list, terrain_model, terrain_tiers, test_block,
+    test_instance_block, testgen, title_edition, trims, ui, vault, weather, widgets, world,
+    worldborder, zip,
 };
 pub mod attack_strength;
 pub mod attribute_updates;
@@ -88,6 +89,7 @@ pub mod debug_chart;
 pub mod debug_entries;
 pub mod debug_keys;
 pub mod debug_overlay;
+pub mod debug_subscriber;
 pub mod debugworld;
 pub mod desktop;
 pub mod dialog;
@@ -116,7 +118,6 @@ pub mod gui_layers;
 pub mod health;
 pub mod hotbar;
 pub mod hunger;
-pub mod inv_sort;
 pub mod item_activation;
 pub mod item_attributes;
 pub mod item_render;
@@ -234,6 +235,7 @@ pub use horizon_client_core::snbt;
 pub use horizon_client_core::text;
 pub use horizon_client_input::actions;
 pub use horizon_client_input::clipboard;
+pub use horizon_client_input::flickstick;
 pub use horizon_client_input::gamepad;
 pub use horizon_client_input::gameplay_guide;
 pub use horizon_client_input::held;

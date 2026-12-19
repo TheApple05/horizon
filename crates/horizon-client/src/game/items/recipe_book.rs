@@ -98,7 +98,10 @@ pub(super) struct RecipeUi {
     /// Ticks, for the ghost and button cycling (`RecipeBookComponent.time`).
     time: f32,
     ghost: Vec<Ghost>,
-    last_placed: Option<String>,
+    /// `lastPlacedRecipe`: the placed recipe's id and display id (the display
+    /// alone is the vanilla identity; the id keeps entries whose display is
+    /// not numbered yet distinct).
+    last_placed: Option<(String, i32)>,
     overlay: Option<Overlay>,
     /// A press landed in the search box, so a drag selects text in it.
     search_drag: bool,
@@ -441,9 +444,12 @@ impl Game<'_> {
     }
     /// The items the book counts (`RecipeBookComponent.updateStackedContents`):
     /// the inventory and the menu's crafting slots, as the menu engine counts them.
-    fn book_available(&mut self, _book: BookType) -> Stacked {
-        if self.remote.is_some() {
-            // A server's menu: the slots it last sent, counted the same way.
+    fn book_available(&mut self, book: BookType) -> Stacked {
+        if self.remote.is_some() && book == BookType::Crafting {
+            // A server's crafting or inventory menu: the slots it last sent,
+            // counted the same way. A server's furnace menu has a furnace
+            // container (and so a furnace book), so it falls through to
+            // `menu_session`, which counts its 300+ slots instead.
             use horizon_client::menu::{Env, Kind, Menu};
             let table = self.craft_size == 3;
             let grid: Vec<_> = (0..self.craft_size * self.craft_size)
@@ -876,7 +882,7 @@ impl Game<'_> {
             return false;
         };
         self.ensure_book();
-        let cursor = self.cursor;
+        let cursor = self.cursor.input();
         let (ox, _) = self.inventory_origin(&batch);
         // Clicking a crafting slot drops the ghost recipe (`slotClicked`).
         if let Some(slot) = self.slot_at(&batch, cursor.0, cursor.1)
@@ -919,10 +925,11 @@ impl Game<'_> {
                 let y = overlay.y + 5.0 + 25.0 * (n / maxrow) as f32;
                 if !right && inside(cursor, x, y, 24.0, 24.0) {
                     let shift = self.shift_down();
-                    if self.try_place(*entry, shift) {
-                        self.remember_click(*entry);
-                        self.close_narrow_book(book_type, &batch);
+                    if !self.try_place(*entry, shift) {
+                        return false;
                     }
+                    self.remember_click(*entry);
+                    self.close_narrow_book(book_type, &batch);
                     return true;
                 }
             }
@@ -963,10 +970,11 @@ impl Game<'_> {
                 let step = self.swap_index();
                 let (entry, _) = button.entries[step % button.entries.len()];
                 let shift = self.shift_down();
-                if self.try_place(entry, shift) {
-                    self.remember_click(entry);
-                    self.close_narrow_book(book_type, &batch);
+                if !self.try_place(entry, shift) {
+                    return false;
                 }
+                self.remember_click(entry);
+                self.close_narrow_book(book_type, &batch);
             }
             return true;
         }
@@ -1064,7 +1072,7 @@ impl Game<'_> {
         {
             return;
         }
-        let x = self.cursor.0;
+        let x = self.cursor.input().0;
         if let Some(search) = self.recipe_ui.search.as_mut()
             && search.focused
         {
@@ -1130,7 +1138,7 @@ impl Game<'_> {
         if !self.book_open(book_type) || self.spectator() {
             return None;
         }
-        let cursor = self.cursor;
+        let cursor = self.cursor.input();
         if let Some(overlay) = &self.recipe_ui.overlay {
             let maxrow = if overlay.entries.len() <= 16 { 4 } else { 5 };
             return overlay.entries.iter().enumerate().find_map(|(n, e)| {
@@ -1160,7 +1168,7 @@ impl Game<'_> {
         let first = self.recipe_ui.page * 20;
         (0..20).any(|n| {
             let (x, y) = Self::button_pos(xo, yo, n);
-            inside(self.cursor, x, y, 25.0, 25.0)
+            inside(self.cursor.input(), x, y, 25.0, 25.0)
                 && self
                     .recipe_ui
                     .view
@@ -1173,7 +1181,7 @@ impl Game<'_> {
     pub(super) fn recipe_book_under_pointer(&self) -> bool {
         self.recipe_book_targets().iter().any(|t| {
             let [x, y, w, h] = t.rect;
-            inside(self.cursor, x, y, w, h)
+            inside(self.cursor.input(), x, y, w, h)
         })
     }
     /// The stock the open menu offers the book's craftable test.
@@ -1192,7 +1200,7 @@ impl Game<'_> {
             .book
             .as_ref()
             .and_then(|b| b.entries.get(entry_index))
-            .map(|e| e.id.clone());
+            .map(|e| (e.id.clone(), e.display_id));
         self.recipe_ui.ghost.clear();
         self.recipe_ui.overlay = None;
         self.place_book_recipe(BookType::Crafting, entry_index, false);
@@ -1285,7 +1293,7 @@ impl Game<'_> {
         let selected = self.recipe_ui.tab.unwrap_or(Tab::Search);
         let hovered = tabs.iter().position(|t| *t == selected).is_some_and(|n| {
             let (x, y) = self.tab_pos(xo, yo, n);
-            inside(self.cursor, x, y, 35.0, 27.0)
+            inside(self.cursor.input(), x, y, 35.0, 27.0)
         });
         Some((true, hovered))
     }
@@ -1338,19 +1346,30 @@ impl Game<'_> {
         true
     }
     /// `RecipeBookComponent.tryPlaceRecipe`: false when the click is refused.
+    /// A recipe that cannot be crafted any more is refused when it is the one
+    /// last placed (`!isCraftable && recipe == lastPlacedRecipe`): nothing is
+    /// placed or sent, and the caller leaves the click (and a narrow book)
+    /// alone. Craftable is the view's own test (`selected && canCraft`).
     fn try_place(&mut self, entry_index: usize, use_max: bool) -> bool {
         let Some(book_type) = self.active_book() else {
             return false;
         };
-        let Some(id) = self
-            .recipe_ui
-            .book
-            .as_ref()
-            .and_then(|b| b.entries.get(entry_index))
-            .map(|e| e.id.clone())
-        else {
+        let available = self.book_available(book_type);
+        let (gw, gh) = self.book_grid();
+        let Some((id, craftable)) = self.recipe_ui.book.as_ref().and_then(|b| {
+            b.entries.get(entry_index).map(|e| {
+                (
+                    (e.id.clone(), e.display_id),
+                    (book_type != BookType::Crafting || e.fits(gw, gh))
+                        && b.can_craft(e, &available),
+                )
+            })
+        }) else {
             return false;
         };
+        if !craftable && self.recipe_ui.last_placed.as_ref() == Some(&id) {
+            return false;
+        }
         self.recipe_ui.last_placed = Some(id);
         self.recipe_ui.ghost.clear();
         self.place_book_recipe(book_type, entry_index, use_max);
@@ -1874,10 +1893,18 @@ impl Game<'_> {
         if p.container != open {
             return;
         }
-        let entry = self.recipe_ui.last_placed.as_ref().and_then(|id| {
-            let book = self.recipe_ui.book.as_ref()?;
-            book.entry(id).cloned()
-        });
+        let entry = self
+            .recipe_ui
+            .last_placed
+            .as_ref()
+            .and_then(|(id, display)| {
+                let book = self.recipe_ui.book.as_ref()?;
+                book.entries
+                    .iter()
+                    .find(|e| &e.id == id && (*display < 0 || e.display_id == *display))
+                    .or_else(|| book.entry(id))
+                    .cloned()
+            });
         if let Some(entry) = entry {
             self.recipe_ui.ghost.clear();
             self.fill_ghost(book_type, &entry);
@@ -1928,7 +1955,7 @@ impl Game<'_> {
             self.recipe_ui.time += self.clock.game_time_delta_ticks();
         }
         let (ox, _) = self.inventory_origin(batch);
-        let cursor = self.cursor;
+        let cursor = self.cursor.pixel();
         let (bx, by) = self.book_button_pos(book_type, ox, batch);
         let hover = inside(cursor, bx, by, 20.0, 18.0);
         draw_book_button(batch, &self.gui.atlas, bx, by, hover);
@@ -2091,7 +2118,7 @@ impl Game<'_> {
         book_type: BookType,
     ) -> Option<Vec<(Text, u32)>> {
         let (xo, yo) = self.book_origin(batch);
-        let cursor = self.cursor;
+        let cursor = self.cursor.pixel();
         let atlas = &self.gui.atlas;
         let search = match self.recipe_ui.search.as_mut() {
             Some(edit) => {

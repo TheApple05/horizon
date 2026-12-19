@@ -139,7 +139,8 @@ exposes. Ports to consoles and handhelds need them, and other projects can build
   in M6. Until then the pad code stays in its own modules, so that move is a pure file move.
 - **Splitscreen:** more local players, each its own `Game` joined to P1's server thread through memory; which
   device drives which player; the setup screen, window layouts and profiles. Today in `game/split.rs` and
-  `game/split/`, `split_layout.rs`, `split_map.rs`, `split_profiles.rs`, `split_ui.rs`. It draws through the
+  `game/split/`, `split_profiles.rs`, `split_ui.rs`, and `horizon-splitscreen` (`split_layout.rs`,
+  `split_map.rs`, still under the engine crates until the rest moves). It draws through the
   engine's compositor (see [Engine](#engine)), and its input comes through the input hooks above, one input
   source per player.
 
@@ -158,8 +159,10 @@ exposes. Ports to consoles and handhelds need them, and other projects can build
   API). Horizon Settings, the controller pages and the PvP & HUD page all become clients of it.
 - **PvP & HUD:** the HUD widget framework (placing, sizing and toggling HUD elements: `hud_kit.rs` and `hud_kit/`,
   `extras_hud.rs`, `game/hud_room.rs`, `game/hud_editor.rs`) is platform. `hud_layout.rs` is vanilla's `Hud` as draw
-  calls, which the parity fixture compares with the vanilla client: engine, like `hud_overlays.rs`. The PvP presets and Horizon's own widgets (keystrokes, CPS, reach readout, `pvp.rs`, `pvp_hud.rs`)
-  are Horizon extras, and candidates to become native mods.
+  calls, which the parity fixture compares with the vanilla client: engine, like `hud_overlays.rs`. The PvP presets
+  and Horizon's own widgets (keystrokes, CPS, reach readout, `pvp.rs`) are Horizon extras, and candidates to become
+  native mods. The widgets' model (`pvp_hud.rs`: their lines, sizes, keys and places) is in `horizon-pvp-hud`,
+  engine-classified until the renderer stops consuming it; `horizon-client-render` re-exports it as `pvp_hud`.
 
 ## Horizon
 
@@ -664,12 +667,18 @@ fails when:
   `cargo horizon-mod update` already reports signature-hash changes for declared internals;
 - any other generated file differs. With `--allow-added`, a new catalog hook may add its own guest dispatch and update
   the catalog and its own new hook-notes sections; existing guest dispatch must match after accounting for the new
-  hook and generated helper numbering. A new host call may add its own guest forwarder: a wasm guest links a call
+  hook and generated helper numbering. A version-bumped hook named by a new surface change note in
+  `crates/horizon-mod-vocab/changes/` may change its own guest dispatch arm; every other arm must still match (by
+  record rank), and the surface report checks that the bump's breaking change is noted. A new host call may add its own guest forwarder: a wasm guest links a call
   by its name and signature hash, so the import positions after it may move, as may the record numbers of the types
   after one it brings in, as long as they keep their order. A handler trait (a mod's object the game calls back,
-  `Arc<dyn Trait>`) that an added call takes may add its own view line and its methods' dispatch arms. A new
+  `Arc<dyn Trait>`) that an added call takes may add its own view line and its methods' dispatch arms; so may one
+  the vocabulary newly registers with `handler!` (a new capability's handler), with its provider-generic codec
+  lines, held impls and arms. A new
   method on an existing held object must add both its named import and the matching dispatch arm with a fresh
-  id for that receiver and method. Every existing view, forwarder and dispatch arm stays as it was.
+  id for that receiver and method. A global hook can add an `ItemPart` override under the same `HookId`
+  (`part = "item"`): only the dispatch id and receiver of the new arm may differ from the global arm. The
+  global arm and every other existing view, forwarder and dispatch arm stay as they were.
 
 A generated registration line for a new `crates/horizon-mod-api/src/parts/<name>.rs` module is accepted with that new source file.
 
@@ -677,7 +686,9 @@ An additive API change may correct existing generated prose if `tools/mod_api_ho
 exact revision: `OLD_SHA256 NEW_SHA256 #ISSUE ## Heading`. Hash each section's UTF-8 text as returned by the
 checker's `note_sections` (include its heading but not trailing newline characters). The preamble, heading and
 order still have to match; new sections still require a new hook. The list does not exempt any catalog or guest
-dispatch changes.
+dispatch changes. A hook a new change note names (`hook:<name>` or `method:Hooks::<name>` under
+`crates/horizon-mod-vocab/changes/`) may change its own dispatch arm under that note — the surface gate
+judges whether the change is breaking — but every other hook's arm must still match the base.
 
 The removal list is the only way an internal may go: one line per path, as `internals.json` writes it, then the issue
 (`horizon_mod_package::manifest::inject::Inject  #19576`). To retire some of a path's entries, name their kind, their

@@ -1,6 +1,10 @@
 //! Modrinth's public API (api.modrinth.com/v2): no key, files with SHA-512 and SHA-1.
-use super::{details, FileRef, Kind, Project, Query, SearchPage, Source, SourceId, Version, GAME};
+use super::{
+    details::{self, Dependency, DependencyKind},
+    FileRef, Kind, Project, Query, SearchPage, Source, SourceId, Version, GAME,
+};
 use serde_json::Value;
+use std::collections::HashMap;
 
 const API: &str = "https://api.modrinth.com/v2";
 const SITE: &str = "https://modrinth.com";
@@ -235,6 +239,38 @@ pub(super) fn parse_project(p: &Value) -> Option<Project> {
     })
 }
 
+pub(super) fn parse_dependencies(list: &Value) -> Vec<Dependency> {
+    let mut out = Vec::new();
+    for d in list.as_array().into_iter().flatten() {
+        let kind = match d["dependency_type"].as_str() {
+            Some("required") => DependencyKind::Required,
+            Some("optional") => DependencyKind::Optional,
+            Some("incompatible") => DependencyKind::Incompatible,
+            _ => continue,
+        };
+        // Without a project id there is no project to name or install: a version id or
+        // file name is opaque, and showing it as one would mislead.
+        let Some(id) = d["project_id"].as_str().filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        // Modrinth's `version_id` names one version by an opaque id, not a version
+        // requirement a player can read, so it is not shown as one.
+        let version_req = None;
+        if !out
+            .iter()
+            .any(|existing: &Dependency| existing.id == id && existing.kind == kind)
+        {
+            out.push(Dependency {
+                id: id.to_owned(),
+                name: None,
+                kind,
+                version_req,
+            });
+        }
+    }
+    out
+}
+
 pub(super) fn parse_version(v: &Value) -> Option<Version> {
     let files_arr = v["files"].as_array()?;
     let mut files = Vec::with_capacity(files_arr.len());
@@ -249,6 +285,7 @@ pub(super) fn parse_version(v: &Value) -> Option<Version> {
             primary: f["primary"].as_bool().unwrap_or(false),
         })
     }));
+    let structured_deps = parse_dependencies(&v["dependencies"]);
     let dependencies = v["dependencies"].as_array().into_iter().flatten();
     let required = dependencies
         .clone()
@@ -293,6 +330,7 @@ pub(super) fn parse_version(v: &Value) -> Option<Version> {
         files,
         required,
         optional,
+        dependencies: structured_deps,
         blocked,
     })
 }
@@ -337,6 +375,34 @@ impl OptionalDependency {
     }
 }
 
+/// Projects' titles in one request (`GET /projects?ids=[…]`, at most 100 ids): id → title, for
+/// resolving dependency display names.
+fn project_titles(ids: &[String]) -> HashMap<String, String> {
+    if ids.is_empty() {
+        return HashMap::new();
+    }
+    let ids = &ids[..ids.len().min(100)];
+    let Ok(list) = serde_json::to_string(ids) else {
+        return HashMap::new();
+    };
+    let Ok(v) = get(&format!("{API}/projects?ids={}", encode(&list))) else {
+        return HashMap::new();
+    };
+    v.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|p| {
+            let id = text(&p["id"]);
+            let title = p["title"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .or_else(|| p["slug"].as_str().filter(|s| !s.is_empty()))?
+                .to_owned();
+            (!id.is_empty()).then_some((id, title))
+        })
+        .collect()
+}
+
 /// Projects' icons (`GET /projects?ids=[…]`, at most 100 ids per request —
 /// chunked here so every id is actually asked for): id → icon URL, for those
 /// that have one.
@@ -379,11 +445,11 @@ fn parse_search_page(found: &Value, query: &Query) -> Result<SearchPage, String>
     let hits = found["hits"]
         .as_array()
         .ok_or_else(|| crate::i18n::tr("The search didn't go through.").to_string())?;
+    let total = found["total_hits"]
+        .as_u64()
+        .and_then(|n| usize::try_from(n).ok());
     let offset = query.offset + hits.len();
-    let more = hits.len() == query.limit.clamp(1, 100)
-        && found["total_hits"]
-            .as_u64()
-            .is_none_or(|total| (offset as u64) < total);
+    let more = hits.len() == query.limit.clamp(1, 100) && total.is_none_or(|total| offset < total);
     // Sized to the page: a `Project` is hundreds of bytes, so collect's doubling
     // overshoot (800 results into a 1024-capacity vec) is retained RAM too.
     let mut projects = Vec::with_capacity(hits.len());
@@ -398,6 +464,7 @@ fn parse_search_page(found: &Value, query: &Query) -> Result<SearchPage, String>
     Ok(SearchPage {
         projects,
         next_offset: more.then_some(offset),
+        total,
     })
 }
 
@@ -456,7 +523,22 @@ impl Source for Modrinth {
         let id = encode(&project.id);
         let p = get(&format!("{API}/project/{id}"))?;
         let members = get(&format!("{API}/project/{id}/members")).unwrap_or_default();
-        Ok(details::modrinth_details(&p, &members))
+        let mut out = details::modrinth_details(&p, &members);
+        if let Ok(versions) = self.versions(project) {
+            let picked = super::pick(project.kind, &versions, true).or_else(|| versions.first());
+            if let Some(version) = picked {
+                let mut deps = version.dependencies.clone();
+                let dep_ids: Vec<String> = deps.iter().map(|d| d.id.clone()).collect();
+                let titles = project_titles(&dep_ids);
+                for dep in &mut deps {
+                    if dep.name.is_none() {
+                        dep.name = titles.get(&dep.id).cloned();
+                    }
+                }
+                out.dependencies = deps;
+            }
+        }
+        Ok(out)
     }
 
     fn tags(&self, kind: Kind) -> Result<details::Tags, String> {
@@ -541,6 +623,7 @@ mod search_page_tests {
         )
         .unwrap();
         assert!(page.projects.is_empty());
+        assert_eq!(page.total, Some(3));
         query.offset = page.next_offset.unwrap();
         assert_eq!(query.offset, 2);
         let last = parse_search_page(
@@ -553,7 +636,43 @@ mod search_page_tests {
         .unwrap();
         assert_eq!(last.projects[0].id, "does-fit");
         assert_eq!(last.next_offset, None);
+        assert_eq!(last.total, Some(3));
         assert!(parse_search_page(&json!({}), &query).is_err());
+    }
+
+    #[test]
+    fn parses_required_optional_and_incompatible_dependencies() {
+        let deps = parse_dependencies(&json!([
+            {"project_id": "fabric-api", "dependency_type": "required"},
+            {"project_id": "modmenu", "version_id": "v1.2.3", "dependency_type": "optional"},
+            {"project_id": "optifabric", "dependency_type": "incompatible"},
+            {"project_id": "bundled-lib", "dependency_type": "embedded"},
+            {"version_id": "opaque-version-id", "dependency_type": "required"},
+            {"project_id": "fabric-api", "dependency_type": "required"}
+        ]));
+        assert_eq!(
+            deps,
+            vec![
+                Dependency {
+                    id: "fabric-api".into(),
+                    name: None,
+                    kind: DependencyKind::Required,
+                    version_req: None,
+                },
+                Dependency {
+                    id: "modmenu".into(),
+                    name: None,
+                    kind: DependencyKind::Optional,
+                    version_req: None,
+                },
+                Dependency {
+                    id: "optifabric".into(),
+                    name: None,
+                    kind: DependencyKind::Incompatible,
+                    version_req: None,
+                },
+            ]
+        );
     }
 
     #[test]

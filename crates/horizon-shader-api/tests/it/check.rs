@@ -175,6 +175,53 @@ fn sky(input: SkyInput) -> vec4<f32> {
 }
 
 #[test]
+fn reflection_scale_option_needs_no_override() {
+    let manifest = |keys: &str, opt: &str| {
+        format!(
+            "schema = 1\nid = \"mirror_scale\"\nname = \"Mirror scale\"\nversion = \"1\"\n\
+             api = \"0.2\"\n[material]\nfile = \"m.wgsl\"\n[reflection]\n{keys}\n{opt}"
+        )
+    };
+    let material = "fn material(input: MaterialInput) -> Surface {\n    \
+                    return Surface(textureSampleLevel(reflection, reflection_sampler, input.screen, 0.0));\n}\n";
+    let bool_opt = "[[options]]\nid = \"hi_mirror\"\nname = \"Sharp mirror\"\ntype = \"bool\"\n\
+                    default = false\n";
+    let choice_opt = "[[options]]\nid = \"mirror_res\"\nname = \"Mirror scale\"\ntype = \"choice\"\n\
+                      values = [\"0.5\", \"1\"]\ndefault = \"0.5\"\n";
+
+    for (keys, opt, expected_id) in [
+        ("scale_option = \"hi_mirror\"\n", bool_opt, "hi_mirror"),
+        ("scale_option = \"mirror_res\"\n", choice_opt, "mirror_res"),
+    ] {
+        let files = [
+            (MANIFEST.to_owned(), manifest(keys, opt).into_bytes()),
+            ("m.wgsl".to_owned(), material.as_bytes().to_vec()),
+        ]
+        .into();
+        let report = check(&Pack::from_files(files).unwrap()).unwrap();
+        assert_eq!(
+            report.reflection.unwrap().scale_option.as_deref(),
+            Some(expected_id)
+        );
+    }
+
+    // Without `scale_option`, the unreferenced option is still rejected for missing an override.
+    let files = [
+        (MANIFEST.to_owned(), manifest("", bool_opt).into_bytes()),
+        ("m.wgsl".to_owned(), material.as_bytes().to_vec()),
+    ]
+    .into();
+    let errs = check(&Pack::from_files(files).unwrap()).unwrap_err();
+    assert!(
+        errs.iter().any(|p| {
+            p.message
+                .contains("option \"hi_mirror\": no stage declares `override hi_mirror: bool`")
+        }),
+        "{errs:?}"
+    );
+}
+
+#[test]
 fn world_and_darkness_frame_fields_compile_when_named() {
     let manifest = "\
 schema = 1
@@ -223,6 +270,33 @@ file = "post.wgsl"
             horizon_shader_api::stages::compose(&pack, StageKind::Post, "post.wgsl").text;
         assert!(composed.contains("end_flash: f32"));
         assert!(composed.contains("end_flash_direction: vec3<f32>"));
+    }
+}
+
+#[test]
+fn naming_either_block_selection_field_declares_both() {
+    let manifest = r#"
+schema = 1
+id = "selection"
+name = "Selection"
+version = "1"
+api = "0.2"
+[[post]]
+file = "post.wgsl"
+"#;
+    for expression in [
+        "frame.selected_block",
+        "vec4<f32>(f32(frame.selected_block_material))",
+    ] {
+        let post = format!("fn post(input: PostInput) -> vec4<f32> {{ return {expression}; }}");
+        let files = [(MANIFEST, manifest), ("post.wgsl", post.as_str())]
+            .map(|(k, v)| (k.to_owned(), v.as_bytes().to_vec()))
+            .into();
+        let pack = Pack::from_files(files).unwrap();
+        check(&pack).unwrap();
+        let composed = horizon_shader_api::compose(&pack, StageKind::Post, "post.wgsl").text;
+        assert!(composed.contains("selected_block: vec4<f32>"));
+        assert!(composed.contains("selected_block_material: u32"));
     }
 }
 
@@ -325,6 +399,53 @@ file = "post.wgsl"
     let composed = horizon_shader_api::compose(&pack, StageKind::Post, "post.wgsl").text;
     assert!(composed.contains("lightning: vec4<f32>"));
     assert!(!composed.contains("end_flash: f32"));
+}
+
+#[test]
+fn a_pack_with_biomes_reads_frame_biome_key() {
+    let manifest = r#"
+schema = 1
+id = "biomes"
+name = "Biomes"
+version = "1"
+api = "0.2"
+[[biomes]]
+key = 1
+biomes = ["swamp", "mangrove_swamp"]
+[[post]]
+file = "post.wgsl"
+"#;
+    let post = "fn post(input: PostInput) -> vec4<f32> {\
+        return vec4<f32>(f32(frame.biome_key) / 255.0);\
+    }";
+    let files = [(MANIFEST, manifest), ("post.wgsl", post)]
+        .map(|(k, v)| (k.to_owned(), v.as_bytes().to_vec()))
+        .into();
+    let pack = Pack::from_files(files).unwrap();
+    check(&pack).unwrap();
+    let composed = horizon_shader_api::compose(&pack, StageKind::Post, "post.wgsl").text;
+    assert!(composed.contains("biome_key: u32"));
+}
+
+#[test]
+fn biome_key_is_the_first_entry_naming_the_biome() {
+    use horizon_shader_api::manifest::{BiomeEntry, biome_key};
+    let entries = [
+        BiomeEntry {
+            key: 2,
+            biomes: vec!["*_peaks".into(), "minecraft:cherry_grove".into()],
+        },
+        BiomeEntry {
+            key: 1,
+            biomes: vec!["swamp".into(), "minecraft:*".into()],
+        },
+    ];
+    // The first matching entry wins whichever patterns it lists, and a pattern without a
+    // namespace is in `minecraft`.
+    assert_eq!(biome_key(&entries, "minecraft:jagged_peaks"), 2);
+    assert_eq!(biome_key(&entries, "minecraft:cherry_grove"), 2);
+    assert_eq!(biome_key(&entries, "minecraft:mangrove_swamp"), 1);
+    assert_eq!(biome_key(&entries, "mod:custom"), 0);
 }
 
 #[test]
@@ -728,11 +849,11 @@ fn a_pack_constructs_no_struct_horizon_hands_it() {
         [("tonemap.wgsl".into(), 2)],
         "{p:#?}"
     );
-    let fields: Vec<String> = horizon_shader_api::Frame::WGSL
-        .fields
-        .iter()
-        .map(|f| format!("{}()", f.ty))
-        .collect();
+    let fields: Vec<String> =
+        horizon_shader_api::Frame::declared(false, false, false, false, false, false)
+            .into_iter()
+            .map(|f| format!("{}()", f.ty))
+            .collect();
     let tonemap = format!(
         "const still = Frame({});\n\
          fn tonemap(input: TonemapInput) -> vec3<f32> {{ return input.color * still.headroom; }}\n",
@@ -742,7 +863,7 @@ fn a_pack_constructs_no_struct_horizon_hands_it() {
     assert_eq!(refused(&p, "Frame"), [("tonemap.wgsl".into(), 1)], "{p:#?}");
 
     let material = "fn material(input: MaterialInput) -> Surface {\n    \
-                    let again = MaterialInput(input.albedo, input.tint, input.light, input.lightmap, \
+                    let again = MaterialInput(input.albedo, input.tint, input.shade, input.ao, input.light, input.lightmap, \
                     input.position, input.uv, input.translucent, input.tags, input.material, input.screen, \
                     input.face, input.fluid, input.emission, input.normal, input.tangent, input.colored_light, \
                     input.displaced);\n    \
@@ -756,7 +877,7 @@ fn a_pack_constructs_no_struct_horizon_hands_it() {
 
     // `surface_at`'s result: Horizon's helper builds it, the pack doesn't.
     let post = "fn post(input: PostInput) -> vec4<f32> {\n    \
-                let s = SurfaceData(true, vec3<f32>(0.0, 1.0, 0.0), 0.5, 0.0);\n    \
+                let s = SurfaceData(true, vec3<f32>(0.0, 1.0, 0.0), 0.5, 0.0, 0.0, 0.0, 0.0, 0u);\n    \
                 return input.color * s.smoothness * surface_at(vec2<i32>(input.pixel)).smoothness;\n}\n";
     let p = post_pack(post, TONEMAP, "").expect_err("should fail");
     assert_eq!(

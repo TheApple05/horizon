@@ -509,6 +509,7 @@ struct Pass {
     /// (`RenderTypes.beaconBeam(true)`); the opaque core keeps the program's own pipeline. The
     /// block program's also blends, for banner patterns (`ExtraPipeline::TranslucentPart`).
     no_depth_write: Option<Slot<wgpu::RenderPipeline>>,
+    text_offset: Option<Slot<wgpu::RenderPipeline>>,
     layout: wgpu::BindGroupLayout,
     ubo: wgpu::Buffer,
     block: Vec<u8>,
@@ -1083,6 +1084,7 @@ fn texture(
         format: wgpu::TextureFormat::Rgba8Unorm,
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     queue.write_texture(
         tex.as_image_copy(),
@@ -1320,7 +1322,15 @@ fn attach(
 /// camera's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum TerrainList {
+    /// All of the camera's solid draws, for a pack that draws solid terrain in one pass.
     Solid,
+    /// The camera's solid draws that hold quads over opaque texels (`mesher::Part::Opaque`),
+    /// for a pack that draws solid and cutout terrain with programs of their own
+    /// (`PackPost::split_terrain`); quads of the other part among them are left out by the
+    /// program (`pack_atlas::game_terrain`).
+    SolidOpaque,
+    /// The camera's solid draws that hold cutout quads (`mesher::Part::Cutout`), for the same.
+    SolidCutout,
     Translucent,
     ShadowSolid,
     ShadowTranslucent,
@@ -1329,6 +1339,12 @@ pub(super) enum TerrainList {
 impl TerrainList {
     fn translucent(self) -> bool {
         matches!(self, Self::Translucent | Self::ShadowTranslucent)
+    }
+
+    /// Whether the list draws the camera's solid terrain, whole or one of its parts.
+    #[cfg(test)]
+    pub(super) fn solid(self) -> bool {
+        matches!(self, Self::Solid | Self::SolidOpaque | Self::SolidCutout)
     }
 }
 
@@ -2346,15 +2362,34 @@ fn build_pass(
                 },
             )
         });
+        // `gbuffers_block` writes GL depth, so the offset is negative. Keep every
+        // attachment, blend and discard of the original program.
+        let text_offset = (extra == ExtraPipeline::TranslucentPart).then(|| {
+            pack.render_pipeline(
+                device,
+                RenderJob {
+                    depth_stencil: job.depth_stencil.clone().map(|d| wgpu::DepthStencilState {
+                        bias: wgpu::DepthBiasState {
+                            constant: -10,
+                            slope_scale: -1.0,
+                            clamp: 0.0,
+                        },
+                        ..d
+                    }),
+                    ..job.clone()
+                },
+            )
+        });
         (
             layout,
             pack.render_pipeline(device, job),
             sky_parts,
             water_mask,
             no_depth_write,
+            text_offset,
         )
     });
-    let (layout, pipeline, sky_parts, water_mask, no_depth_write) = match created {
+    let (layout, pipeline, sky_parts, water_mask, no_depth_write, text_offset) = match created {
         Ok(created) => created,
         Err(e) => {
             notes.push(format!("{}: skipped: {e}", p.name));
@@ -2397,6 +2432,7 @@ fn build_pass(
         sky_parts,
         water_mask,
         no_depth_write,
+        text_offset,
         layout,
         samplers,
         writes,
@@ -2548,6 +2584,7 @@ fn build_compute(
         sky_parts: None,
         water_mask: None,
         no_depth_write: None,
+        text_offset: None,
         layout,
         samplers,
         writes: Vec::new(),
@@ -3753,6 +3790,7 @@ impl PackPost {
                     format: wgpu::TextureFormat::Rgba8Unorm,
                     usage: wgpu::TextureUsages::TEXTURE_BINDING,
                     view_formats: &[],
+                    texture_binding_view_dimension: None,
                 })
                 .create_view(&Default::default()),
             dummy_1d: device
@@ -3769,6 +3807,7 @@ impl PackPost {
                     format: wgpu::TextureFormat::Rgba8Unorm,
                     usage: wgpu::TextureUsages::TEXTURE_BINDING,
                     view_formats: &[],
+                    texture_binding_view_dimension: None,
                 })
                 .create_view(&Default::default()),
             textures,
@@ -4313,7 +4352,7 @@ impl PackPost {
 
     /// Terrain (or, `translucent`, translucent terrain) with the pack's program; `draw` issues
     /// the game's draws. Solid terrain in two parts (a pack's `gbuffers_terrain_solid` and
-    /// `_cutout`) has its cutout part drawn second, from the same draws.
+    /// `_cutout`) draws each part's own draws with its program, the opaque part first.
     fn draw_terrain(
         &mut self,
         device: &wgpu::Device,
@@ -4323,24 +4362,34 @@ impl PackPost {
         list: TerrainList,
         draw: &mut TerrainDraw<'_>,
     ) {
-        self.draw_terrain_part(device, queue, encoder, size, list, false, draw);
-        if list == TerrainList::Solid {
-            self.draw_terrain_part(device, queue, encoder, size, list, true, draw);
+        if list == TerrainList::Solid && self.split_terrain() {
+            for part in [TerrainList::SolidOpaque, TerrainList::SolidCutout] {
+                self.draw_terrain_part(device, queue, encoder, size, part, draw);
+            }
+        } else {
+            self.draw_terrain_part(device, queue, encoder, size, list, draw);
         }
     }
 
-    /// The pass that draws `list`, or the cutout part of the solid list.
-    fn terrain_slot(&mut self, list: TerrainList, cutout: bool) -> &mut Option<Pass> {
+    /// Whether solid terrain draws in two parts, each with a program of its own that leaves out
+    /// the other part's quads: the game then gives each part's program only that part's draws
+    /// (`TerrainList::SolidOpaque`, `TerrainList::SolidCutout`), instead of every solid draw to
+    /// both.
+    pub fn split_terrain(&self) -> bool {
+        self.terrain_cutout.is_some()
+    }
+
+    /// The pass that draws `list`.
+    fn terrain_slot(&mut self, list: TerrainList) -> &mut Option<Pass> {
         match list {
-            TerrainList::Solid if cutout => &mut self.terrain_cutout,
-            TerrainList::Solid => &mut self.terrain,
+            TerrainList::Solid | TerrainList::SolidOpaque => &mut self.terrain,
+            TerrainList::SolidCutout => &mut self.terrain_cutout,
             TerrainList::Translucent => &mut self.water,
             TerrainList::ShadowSolid => &mut self.shadow_terrain,
             TerrainList::ShadowTranslucent => &mut self.shadow_water,
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn draw_terrain_part(
         &mut self,
         device: &wgpu::Device,
@@ -4348,10 +4397,9 @@ impl PackPost {
         encoder: &mut wgpu::CommandEncoder,
         size: [u32; 2],
         list: TerrainList,
-        cutout: bool,
         draw: &mut TerrainDraw<'_>,
     ) {
-        let Some(mut pass) = self.terrain_slot(list, cutout).take() else {
+        let Some(mut pass) = self.terrain_slot(list).take() else {
             return;
         };
         let translucent = list.translucent();
@@ -4389,7 +4437,7 @@ impl PackPost {
         if !pass.group.shadow() {
             self.mips_valid &= !pass.written;
         }
-        *self.terrain_slot(list, cutout) = Some(pass);
+        *self.terrain_slot(list) = Some(pass);
     }
 
     fn entity_in_phase(program: usize, late: bool, phase: EntityPhase) -> bool {
@@ -4464,8 +4512,19 @@ impl PackPost {
                 rp.set_bind_group(1, &geometry.table_group, &[]);
                 rp.set_vertex_buffer(0, geometry.vertices());
                 rp.set_index_buffer(geometry.indices.slice(..), wgpu::IndexFormat::Uint32);
+                let mut on_offset = false;
                 let mut on_portal = false;
                 for d in draws {
+                    if let Some(offset) = &pass.text_offset
+                        && d.text_offset != on_offset
+                    {
+                        rp.set_pipeline(if d.text_offset {
+                            offset.get().expect("compiled block text")
+                        } else {
+                            pass.render()
+                        });
+                        on_offset = d.text_offset;
+                    }
                     if let Some(portal) = &portal_group
                         && d.portal != on_portal
                     {
@@ -6513,8 +6572,7 @@ mod tests {
     #[test]
     fn a_composite_program_blends_onto_its_buffer() {
         let _gpu = crate::gfx::test_gpu::lock();
-        let instance = crate::gfx::test_gpu::instance();
-        let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
+        let Some(adapter) = crate::gfx::test_gpu::adapter() else {
             return;
         };
         // A pass's pipeline layout has six bind group slots.
@@ -6522,7 +6580,7 @@ mod tests {
             required_limits: adapter.limits(),
             ..Default::default()
         };
-        let Ok((device, queue)) = pollster::block_on(adapter.request_device(&desc)) else {
+        let Some((device, queue)) = crate::gfx::test_gpu::request_device(&adapter, &desc) else {
             return;
         };
         let dir = std::env::temp_dir().join(format!("hz-composite-blend-{}", std::process::id()));
@@ -6606,6 +6664,7 @@ mod tests {
             format: T::Rgba8Unorm,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let view = texture.create_view(&Default::default());
         let head = [64.0f32, 1.0, 1.0 / 64.0, 1.0];
@@ -6901,6 +6960,7 @@ mod tests {
                 format: wgpu::TextureFormat::Rgba8Unorm,
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             });
             let depth = device.create_texture(&wgpu::TextureDescriptor {
                 label: None,
@@ -6915,6 +6975,7 @@ mod tests {
                 format: wgpu::TextureFormat::Depth32Float,
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             });
             let readback = device.create_buffer(&wgpu::BufferDescriptor {
                 label: None,

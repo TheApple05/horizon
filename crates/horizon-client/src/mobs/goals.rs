@@ -127,6 +127,12 @@ impl GoalSelector {
             running: false,
         });
     }
+    /// Room for `additional` more goals in one allocation, for a selector a
+    /// registration is about to fill (a mob's construction): the pushes that
+    /// follow then neither reallocate nor copy what is already there.
+    pub fn reserve(&mut self, additional: usize) {
+        self.goals.reserve(additional);
+    }
     /// `Goal::set_start_delay` of the goal of this name.
     pub fn set_start_delay(&mut self, name: &str, ticks: i32) {
         for g in &mut self.goals {
@@ -1264,6 +1270,9 @@ impl Goal for Panic {
         m.ai.panicking = false;
     }
 }
+#[cfg(test)]
+#[path = "melee_timing_tests.rs"]
+mod melee_timing_tests;
 #[path = "goals/stroll.rs"]
 mod stroll;
 pub use stroll::Stroll;
@@ -1473,6 +1482,54 @@ pub struct MeleeAttack {
     pub baby_interval: Option<i32>,
     /// The sound played after each strike (a fox's bite).
     pub bite: Option<&'static str>,
+    /// A strike counter with a delay and a hit tick instead of a cooldown
+    /// (`AnimationAttackGoal`); see [`MeleeTiming`].
+    pub timing: Option<MeleeTiming>,
+    /// `AnimationAttackGoal.counter`: 0 idle, else the tick of the swing.
+    counter: i32,
+    /// `AnimationAttackGoal.timeout`: ticks the target has been out of reach.
+    timeout: i32,
+}
+/// A melee strike that lands at a tick of an attack animation, as a mod's
+/// `AnimationAttackGoal(mob, speed, followUnseen, attackDelay, attackTick)`:
+/// a target within `reach_sqr` starts a counter at 1, the counter runs
+/// until it reaches `delay` and then goes back to 0, and the hit is dealt on
+/// the tick the counter equals `hit_tick` (while the target is in reach). A
+/// `hit_tick` of `delay` or more never hits, as in the original.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MeleeTiming {
+    /// `attackDelay`: ticks of one swing.
+    pub delay: i32,
+    /// `attackTick`: the tick of the swing that deals the hit.
+    pub hit_tick: i32,
+    /// Squared distance between the two positions that counts as in reach
+    /// (`getMeleeAttackRangeSqr`).
+    pub reach_sqr: f64,
+}
+/// The goal stops continuing after this many ticks out of reach.
+const TIMED_MELEE_GIVE_UP: i32 = 60;
+impl MeleeTiming {
+    /// One tick of `AnimationAttackGoal`'s counter. `near` is whether the
+    /// target is within reach. Returns whether the hit lands this tick.
+    pub fn step(&self, counter: &mut i32, timeout: &mut i32, near: bool) -> bool {
+        let mut hit = false;
+        if near {
+            if *counter == 0 {
+                *counter += 1;
+            }
+            hit = *counter == self.hit_tick && self.hit_tick < self.delay;
+            *timeout = 0;
+        } else {
+            *timeout += 1;
+        }
+        if *counter != 0 {
+            *counter += 1;
+        }
+        if *counter >= self.delay {
+            *counter = 0;
+        }
+        hit
+    }
 }
 impl MeleeAttack {
     pub fn new(speed: f64, follow_unseen: bool) -> Self {
@@ -1489,7 +1546,16 @@ impl MeleeAttack {
             interval: 20,
             baby_interval: None,
             bite: None,
+            timing: None,
+            counter: 0,
+            timeout: 0,
         }
+    }
+    /// `AnimationAttackGoal`: the hit comes at `timing.hit_tick` of a swing
+    /// that lasts `timing.delay` ticks, not from a cooldown.
+    pub fn timed(mut self, timing: MeleeTiming) -> Self {
+        self.timing = Some(timing);
+        self
     }
     pub fn zombie(mut self) -> Self {
         self.zombie = true;
@@ -1543,6 +1609,9 @@ impl Goal for MeleeAttack {
         if !t.alive {
             return false;
         }
+        if self.timing.is_some() && self.timeout >= TIMED_MELEE_GIVE_UP {
+            return false;
+        }
         if !self.follow_unseen {
             return !m.ai.nav.is_done();
         }
@@ -1571,6 +1640,7 @@ impl Goal for MeleeAttack {
         self.recalc = 0;
         self.until_attack = 0;
         self.raise_arm = 0;
+        self.timeout = 0;
     }
     fn stop(&mut self, m: &mut Mob, cx: &mut Cx) {
         if let Some(t) = m.target_info(cx.w)
@@ -1617,7 +1687,12 @@ impl Goal for MeleeAttack {
             self.recalc = adjusted(true, self.recalc);
         }
         self.until_attack = (self.until_attack - 1).max(0);
-        if self.polar_bear {
+        if let Some(timing) = self.timing {
+            let near = m.distance_sqr(t.position) < timing.reach_sqr;
+            if timing.step(&mut self.counter, &mut self.timeout, near) {
+                super::ai::do_hurt_target(m, who, cx);
+            }
+        } else if self.polar_bear {
             let cooldown = adjusted(true, self.interval);
             super::polar_bear::check_and_perform_attack(
                 &mut self.until_attack,
@@ -2494,6 +2569,13 @@ impl Goal for Breed {
             return false;
         }
         let species = m.species();
+        // `AnimalMakeLove` only starts while `BREED_TARGET` is absent (a
+        // hoglin already walking to a remembered partner does not restart
+        // for another, and a hit erasing the memory is what lets it start
+        // again).
+        if species == Species::Hoglin && m.extra.piglin.breed_target.is_some() {
+            return false;
+        }
         // Wolf.canMate and Cat.canMate: both tame. The sitting pose sits on the
         // partner side only, and only for a wolf (`wolf.isInSittingPose()`), so
         // a tamed mob ordered to sit still walks off to breed.
@@ -2555,14 +2637,31 @@ impl Goal for Breed {
             .map(|s| s.id);
         self.partner.is_some()
     }
-    fn can_continue(&mut self, _: &mut Mob, cx: &mut Cx) -> bool {
+    fn start(&mut self, m: &mut Mob, _: &mut Cx) {
+        // `AnimalMakeLove.start`: the partner becomes the hoglin's
+        // `BREED_TARGET`, the memory its walk then keys on.
+        if m.species() == Species::Hoglin {
+            m.extra.piglin.breed_target = self.partner;
+        }
+    }
+    fn can_continue(&mut self, m: &mut Mob, cx: &mut Cx) -> bool {
         self.partner
             .and_then(|p| cx.w.seen(p))
             // BreedGoal.canContinueToUse: `!this.partner.isPanicking()`.
             .is_some_and(|s| s.alive && s.in_love && !s.panicking)
             && self.love_time < 60
+            // `AnimalMakeLove.canStillUse`: a hoglin's `BREED_TARGET` must
+            // still name this partner, so a hit erasing it stops the walk
+            // here even though the love timer runs on.
+            && (m.species() != Species::Hoglin
+                || m.extra.piglin.breed_target == self.partner)
     }
-    fn stop(&mut self, _: &mut Mob, _: &mut Cx) {
+    fn stop(&mut self, m: &mut Mob, _: &mut Cx) {
+        // `AnimalMakeLove.stop` erases its own `BREED_TARGET` and its walk.
+        if m.species() == Species::Hoglin {
+            m.extra.piglin.breed_target = None;
+            m.nav_stop();
+        }
         self.partner = None;
         self.love_time = 0;
     }
@@ -4742,6 +4841,58 @@ mod breed_continue_tests {
             (Some(true), Some(true)),
             "the breed goal starts for a calm partner and stops when it panics"
         );
+    }
+
+    /// `HoglinAi.wasHurtBy` / `setAttackTarget` erase `BREED_TARGET`: a
+    /// running hoglin breed walk cannot continue at the erasure even though
+    /// the hoglin (and its partner) stay in love. (The goal runner may start
+    /// the walk again once the hoglin is idle again, as `AnimalMakeLove`
+    /// does in vanilla; what the erasure guarantees is the stop.)
+    #[test]
+    #[ignore = "daily"]
+    fn a_hoglin_breed_goal_stops_when_its_breed_target_is_erased() {
+        let mut kind = None;
+        if !with_test_world(&[], |_, types| {
+            kind = Some(Arc::new(types.types["minecraft:hoglin"].clone()));
+        }) {
+            return;
+        }
+        let Some(kind) = kind else { return };
+        let mut partner = Mob::new(2, kind.clone(), Vec3::new(2.5, 64.0, 0.5), 0.0);
+        partner.extra.in_love = 600;
+        let mut m = Mob::new(1, kind, Vec3::new(0.5, 64.0, 0.5), 0.0);
+        m.extra.in_love = 600;
+        let seen = [partner.seen(None, &crate::items::Items::empty())];
+        let mut continued = None;
+        if !with_test_world(&seen, |w, _| {
+            let mut damage = crate::health::TestLevel::new(0);
+            let mut events = Vec::new();
+            let mut cx = Cx {
+                w,
+                level: &mut damage.level(),
+                events: &mut events,
+            };
+            let mut goal = Breed {
+                speed: 1.0,
+                partner: Some(2),
+                love_time: 0,
+            };
+            goal.start(&mut m, &mut cx);
+            let walking = goal.can_continue(&mut m, &mut cx);
+            crate::mobs::piglin::forget_breed_target(&mut m);
+            let erased = goal.can_continue(&mut m, &mut cx);
+            goal.stop(&mut m, &mut cx);
+            continued = Some((walking, erased));
+        }) {
+            return;
+        }
+        assert_eq!(
+            continued,
+            Some((true, false)),
+            "the walk continues while its breed target stands and stops at the erasure"
+        );
+        assert_eq!(m.extra.in_love, 600, "the love timer survives the erasure");
+        assert_eq!(m.extra.piglin.breed_target, None);
     }
 }
 
