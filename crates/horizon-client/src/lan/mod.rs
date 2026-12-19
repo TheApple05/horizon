@@ -18,6 +18,7 @@ mod body;
 pub mod border;
 pub mod box_memo;
 pub mod brake;
+pub mod carried_sync;
 pub mod chunk_cache;
 pub mod chunk_watch;
 pub mod chunks;
@@ -62,11 +63,13 @@ pub mod recipes;
 pub mod recorder;
 mod recording;
 mod registry_names;
+mod restart;
 pub mod scoreboard;
 mod sound_order;
 mod terrain_view;
 pub mod tracking;
 pub mod viewed_levels;
+pub mod virtual_op;
 pub mod waypoints;
 
 pub use body::{Body, OneOrMany};
@@ -510,6 +513,7 @@ pub struct Shared {
     /// Every placed player's tab list entry and way to reach them, whichever hub holds them (the server's or a
     /// resident region's), so a join, a leave or a change reaches the lists of the players in other hubs too.
     roster: Mutex<Vec<RosterEntry>>,
+    restart: Mutex<restart::Restart>,
     /// The names and hides native mods set, for every hub ([`SharedNames`]), and its revision.
     names: Mutex<SharedNames>,
     names_revision: AtomicU64,
@@ -1343,6 +1347,7 @@ impl Lan {
             accepts_transfers: AtomicBool::new(config.accepts_transfers),
             online: Mutex::new(Vec::new()),
             roster: Mutex::new(Vec::new()),
+            restart: Mutex::default(),
             names: Mutex::new(SharedNames::default()),
             names_revision: AtomicU64::new(0),
             next_hub: AtomicU64::new(1),

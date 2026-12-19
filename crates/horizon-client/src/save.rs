@@ -1612,14 +1612,8 @@ pub fn client_heightmaps_in(
 }
 /// Vanilla light layer (nibbles, index y<<8|z<<4|x, low nibble first).
 fn nibbles(light: &Light, sky: bool) -> Vec<u8> {
-    let mut out = vec![0u8; 2048];
-    for (i, byte) in out.iter_mut().enumerate() {
-        let value = |j: usize| {
-            let v = light.get(j);
-            if sky { v >> 4 } else { v & 15 }
-        };
-        *byte = value(2 * i) | value(2 * i + 1) << 4;
-    }
+    let mut out = Vec::with_capacity(2048);
+    light.extend_layer(sky, &mut out);
     out
 }
 
@@ -2698,9 +2692,7 @@ pub fn load_light(tag: &Tag, chunk: &mut Chunk, sky_light: bool) {
             .then_some(first & 15)
     };
     let copy_layer = |layer: &[u8]| {
-        let mut out = Box::new([0u8; 2048]);
-        out.copy_from_slice(layer);
-        out
+        crate::chunk::NibbleRows::from_layer(layer.try_into().expect("a 2048-byte layer"))
     };
     let mut above = [if sky_light { 15 } else { 0 }; 256];
     for (si, (sky, block)) in layers.into_iter().enumerate().rev() {
@@ -2727,7 +2719,7 @@ pub fn load_light(tag: &Tag, chunk: &mut Chunk, sky_light: bool) {
                     // No stored sky: the same 256-byte bottom row over and
                     // over, which is exactly `Light::packed`'s layer here.
                     None => {
-                        let mut layer = Box::new([0u8; 2048]);
+                        let mut layer = [0u8; 2048];
                         for row in layer.as_chunks_mut::<128>().0 {
                             for (out, v) in
                                 row.iter_mut().zip(above.as_chunks::<2>().0.iter().cycle())
@@ -2735,7 +2727,7 @@ pub fn load_light(tag: &Tag, chunk: &mut Chunk, sky_light: bool) {
                                 *out = v[0] | v[1] << 4;
                             }
                         }
-                        layer
+                        crate::chunk::NibbleRows::from_layer(&layer)
                     }
                 };
                 Light::Sky(layer, block_first)
@@ -2765,7 +2757,7 @@ pub fn load_light(tag: &Tag, chunk: &mut Chunk, sky_light: bool) {
                     }
                     _ => unreachable!("both light kinds vary"),
                 }
-                Light::Full(data)
+                Light::full(&data)
             }
         };
         if let Some(sky) = sky {
@@ -3255,6 +3247,10 @@ pub trait Backend: Send + Sync {
     }
     /// Chunk coordinates saved in region `rx rz`.
     fn region_chunks(&self, rx: i32, rz: i32) -> Result<Vec<(i32, i32)>>;
+    /// Every chunk coordinate persisted in this dimension store (for one-time frontier snapshots).
+    fn saved_chunk_positions(&self) -> Result<Vec<(i32, i32)>> {
+        Err("dimension backend cannot enumerate saved chunks".into())
+    }
 }
 
 /// Chooses a dimension folder's [`Backend`]: `Ok(None)` keeps its region files. An error
@@ -3270,6 +3266,20 @@ static BACKEND_FACTORY: OnceLock<BackendFactory> = OnceLock::new();
 /// Register the factory used by [`SaveDir::for_world`]. It can be set once before a world opens.
 pub fn set_backend_factory(factory: BackendFactory) -> bool {
     BACKEND_FACTORY.set(factory).is_ok()
+}
+
+/// A platform can select an alternate placement seed from the saved dimension.
+pub type SpreadSeedFactory =
+    fn(
+        &SaveDir,
+        &Path,
+        &str,
+        i64,
+    ) -> Result<Arc<dyn horizon_world::worldgen::structure::start::SpreadSeed>>;
+static SPREAD_SEED_FACTORY: OnceLock<SpreadSeedFactory> = OnceLock::new();
+
+pub fn set_spread_seed_factory(factory: SpreadSeedFactory) -> bool {
+    SPREAD_SEED_FACTORY.set(factory).is_ok()
 }
 
 /// Target format for the installed offline world converter.
@@ -4137,6 +4147,67 @@ impl SaveDir {
     fn region_path(&self, folder: &str, rx: i32, rz: i32) -> PathBuf {
         region_path(&self.root, folder, rx, rz)
     }
+    /// Resolve the platform selector before generation starts.
+    pub fn structure_seed_selector(
+        &self,
+        world: &Path,
+        dimension: &str,
+        salt: i64,
+    ) -> Result<Arc<dyn horizon_world::worldgen::structure::start::SpreadSeed>> {
+        let factory = SPREAD_SEED_FACTORY
+            .get()
+            .ok_or("no structure seed selector installed")?;
+        factory(self, world, dimension, salt)
+    }
+
+    /// Every chunk coordinate already persisted on disk for this dimension.
+    /// Reads only the 4 KiB Anvil location header per region file,
+    /// or queries the native chunk store index when a backend is active.
+    pub fn saved_chunk_positions(&self) -> Result<Vec<ChunkPos>> {
+        if let Some(backend) = &self.backend {
+            return Ok(backend
+                .saved_chunk_positions()?
+                .into_iter()
+                .map(|(x, z)| ChunkPos::new(x, z))
+                .collect());
+        }
+        let region_dir = self.root.join("region");
+        let entries = match fs::read_dir(&region_dir) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(e.into()),
+        };
+        let mut out = Vec::new();
+        let mut header = [0u8; 4096];
+        for entry in entries {
+            let entry = entry?;
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else {
+                continue;
+            };
+            let Some(rest) = name.strip_prefix("r.").and_then(|s| s.strip_suffix(".mca")) else {
+                continue;
+            };
+            let Some((rx_s, rz_s)) = rest.split_once('.') else {
+                continue;
+            };
+            let (Ok(rx), Ok(rz)) = (rx_s.parse::<i32>(), rz_s.parse::<i32>()) else {
+                continue;
+            };
+            let mut file = fs::File::open(entry.path())?;
+            std::io::Read::read_exact(&mut file, &mut header)?;
+            for (slot, &chunk_bytes) in header.as_chunks::<4>().0.iter().enumerate() {
+                if u32::from_be_bytes(chunk_bytes) != 0 {
+                    let lx = (slot & 31) as i32;
+                    let lz = (slot >> 5) as i32;
+                    let x = rx.checked_mul(32).ok_or("region x out of range")?;
+                    let z = rz.checked_mul(32).ok_or("region z out of range")?;
+                    out.push(ChunkPos::new(x + lx, z + lz));
+                }
+            }
+        }
+        Ok(out)
+    }
     /// The chunks of a region file that an older version generated, as
     /// `IOWorker.createOldDataForRegion` finds them (bit `x + z * 32`): saved
     /// before DataVersion 4997, or with `blending_data`.
@@ -4878,10 +4949,20 @@ impl SaveDir {
     ) -> Result<()> {
         self.write_entities(chunks, wait, fence)
     }
-    fn write_entities(
+    /// Wait for the census columns even when every empty record was elided.
+    pub fn save_entities_for_census(
         &self,
         chunks: Vec<((i32, i32), Vec<Tag>)>,
-        wait: bool,
+        keys: &HashSet<(i32, i32)>,
+        fence: Option<&std::sync::atomic::AtomicBool>,
+    ) -> Result<()> {
+        let columns: Vec<_> = keys.iter().copied().collect();
+        self.write_entities(chunks, writes::Wait::Columns(&columns), fence)
+    }
+    fn write_entities<'a>(
+        &self,
+        chunks: Vec<((i32, i32), Vec<Tag>)>,
+        wait: impl Into<writes::Wait<'a>>,
         fence: Option<&std::sync::atomic::AtomicBool>,
     ) -> Result<()> {
         // A chunk whose entity read failed keeps its stored record: writing
@@ -6070,11 +6151,13 @@ pub(crate) fn uuid_from_tag(tag: Option<&Tag>) -> Option<[i32; 4]> {
 /// The players this process has seen join, by name as the user cache
 /// compares them (lower-cased): `PlayerList.placeNewPlayer`'s cache add, kept
 /// for the process. Vanilla checks its name-to-id cache before every other
-/// branch of `convertMobOwnerIfNecessary`, single player included; this is
-/// that cache where no usercache.json is loaded (single player loads none
-/// here, so a name known only from an earlier session's file still misses
-/// and converts offline). A dedicated server answers from its own cache
-/// instead (see `LEGACY_OWNER_RESOLVER`).
+/// branch of `convertMobOwnerIfNecessary`, single player included, and a
+/// join is added to that same cache; this list is the session's adds to it,
+/// ahead of the cache `LEGACY_OWNER_CACHE` reads (the integrated server's
+/// usercache.json, loaded before any chunk loads, so a name known only
+/// from an earlier session's file converts to its cached UUID). A
+/// dedicated server answers from its own cache instead (see
+/// `LEGACY_OWNER_RESOLVER`).
 static KNOWN_PLAYERS: Mutex<Vec<(String, u128)>> = Mutex::new(Vec::new());
 
 /// `PlayerList.placeNewPlayer`'s cache add for a joined player, remembered
@@ -6101,14 +6184,30 @@ fn known_player_uuid(name: &str) -> Option<u128> {
 }
 /// How a legacy owner name becomes its player's UUID when nothing installed
 /// knows better: the known player's UUID if one joined under this name,
-/// else the offline player — vanilla's cache-first order (this session's
-/// joins), then its singleplayer branch. The integrated server's
-/// usercache.json load and the profile-service lookup vanilla's cache
-/// makes are not consulted here (gaps: `rest-019`). A dedicated server
-/// installs its resolver at startup
+/// else the installed user cache's entry for it (the integrated server's
+/// usercache.json, `LEGACY_OWNER_CACHE`), else the offline player —
+/// vanilla's cache-first order (this session's joins are adds to that
+/// cache, so they stand ahead of the file's earlier entries), then its
+/// singleplayer branch. The profile-service lookup vanilla's cache makes
+/// on a miss is not consulted off a dedicated server (gap: `rest-019`).
+/// A dedicated server installs its resolver at startup
 /// (`OldUsersConverter.convertMobOwnerIfNecessary` over its user cache and
 /// the profile service).
 static LEGACY_OWNER_RESOLVER: Mutex<Option<fn(&str) -> Option<u128>>> = Mutex::new(None);
+
+/// The integrated server's name-to-id cache by name, for legacy owners:
+/// `convertMobOwnerIfNecessary`'s cache check, over the usercache.json
+/// `load_integrated_user_cache` loaded (and its joins keep filling).
+/// Read live, so an expired entry misses here as vanilla's cache drops
+/// it. Consulted only when no dedicated resolver is installed.
+static LEGACY_OWNER_CACHE: Mutex<Option<fn(&str) -> Option<u128>>> = Mutex::new(None);
+
+/// `Services.create`'s integrated name-to-id cache, for legacy owner names.
+pub fn install_legacy_owner_cache(cache: fn(&str) -> Option<u128>) {
+    *LEGACY_OWNER_CACHE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(cache);
+}
 
 /// `DedicatedServer.initServer`'s installation of the legacy-owner resolver.
 pub fn install_legacy_owner_resolver(resolver: fn(&str) -> Option<u128>) {
@@ -6125,9 +6224,17 @@ fn legacy_owner_uuid(name: &str) -> Option<u128> {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     match resolver {
         Some(resolve) => resolve(name),
-        None => Some(
-            known_player_uuid(name).unwrap_or_else(|| horizon_protocol::crypto::offline_uuid(name)),
-        ),
+        None => {
+            // Copied out like the resolver, for the same reason.
+            let cache = *LEGACY_OWNER_CACHE
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            Some(
+                known_player_uuid(name)
+                    .or_else(|| cache.and_then(|find| find(name)))
+                    .unwrap_or_else(|| horizon_protocol::crypto::offline_uuid(name)),
+            )
+        }
     }
 }
 /// `EntityReference.readWithOldOwnerConversion` for a `TamableAnimal` or
@@ -8065,6 +8172,8 @@ fn effect_details(e: &crate::effects::SavedEffect) -> Vec<(&'static str, Tag)> {
 
 #[cfg(test)]
 mod backend_tests;
+#[cfg(test)]
+mod cross_file_tests;
 #[cfg(test)]
 mod tests;
 

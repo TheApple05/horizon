@@ -2504,6 +2504,19 @@ pub enum MobEvent {
         target: Who,
         player: Option<u32>,
     },
+    /// `PiglinAi.broadcastAngerTarget` for one recipient: `mob` is offered
+    /// `target`; for a `Who::Player` target, `player` is the connection the
+    /// alerting mob saw as it sent the event (its tick fills it in), as for
+    /// [`Self::SetTarget`]. Unlike that alert, delivery rechecks the offer
+    /// against the recipient's live `ANGRY_AT` (`setAngerTargetIfCloserThanCurrent`):
+    /// two broadcasts in one tick both pass the snapshot test against the
+    /// anger held then, and the farther second offer must not displace the
+    /// nearer first.
+    PiglinAngerTarget {
+        mob: u32,
+        target: Who,
+        player: Option<u32>,
+    },
     /// `StartHuntingHoglin`: nearby adult hunters first receive the anger
     /// target. The separate wait goes to visible adults after the broadcast.
     HuntHoglin {
@@ -3032,7 +3045,8 @@ impl MobEvent {
             | Self::IgniteIfHit(target, _)
             | Self::IronGolemHit { target, .. }
             | Self::HoglinAttackTarget { target, .. }
-            | Self::SetTarget { target, .. } => *target == Who::Player,
+            | Self::SetTarget { target, .. }
+            | Self::PiglinAngerTarget { target, .. } => *target == Who::Player,
             Self::Projectile(projectile) => matches!(
                 &projectile.kind,
                 crate::projectiles::ProjectileKind::ShulkerBullet {
@@ -3363,6 +3377,10 @@ impl Mob {
             hurt_recently: m.species() == Species::Piglin && m.extra.piglin.hurt,
             huntable: m.species() == Species::Hoglin && !m.is_baby() && !m.extra.cannot_be_hunted,
             cannot_hunt: m.extra.piglin.cannot_hunt,
+            angry_at: (matches!(m.species(), Species::Piglin | Species::PiglinBrute)
+                && m.extra.anger > 0)
+                .then_some(m.extra.piglin.angry_at)
+                .flatten(),
             follow_range: m.attrs.follow_range,
         }
     }
@@ -3533,14 +3551,14 @@ mod pending_push_tests {
 /// `ServerLevel.sendBlockUpdated`: for each write that changed a block's collision
 /// shape, a mob whose path runs near it re-paths (`PathNavigation.shouldRecomputePath`).
 /// The writes whose shape changed are found once per tick ([`collision_changes`]).
-pub fn blocks_changed(m: &mut Mob, changed: &[[i32; 3]]) {
+/// Apply them before goals run: a goal can stop the new path on this tick.
+pub fn blocks_changed(m: &mut Mob, w: &MobWorld, changed: &[([i32; 3], i64)]) {
     if m.ai.nav.is_done() {
         return;
     }
-    for &at in changed {
+    for &(at, time) in changed {
         if m.should_recompute_path(at) {
-            m.queue_path_recompute();
-            return;
+            m.recompute_path_at(w, time);
         }
     }
 }
@@ -3550,10 +3568,13 @@ pub fn blocks_changed(m: &mut Mob, changed: &[[i32; 3]]) {
 /// difference, so a shape change whose bounds stay the same (a stair turning
 /// round) still asks for a recompute. A shape that cannot be resolved (or a
 /// join that overflows) falls back to the bounds compare.
-pub fn collision_changes(w: &MobWorld, writes: &[((i32, i32, i32), u32, u32)]) -> Vec<[i32; 3]> {
+pub fn collision_changes(
+    w: &MobWorld,
+    writes: &[((i32, i32, i32), u32, u32, i64)],
+) -> Vec<([i32; 3], i64)> {
     writes
         .iter()
-        .filter_map(|&((x, y, z), old, new)| {
+        .filter_map(|&((x, y, z), old, new, time)| {
             let at = [x, y, z];
             let old_state = horizon_world::registry::BlockStateId(old);
             let new_state = horizon_world::registry::BlockStateId(new);
@@ -3566,7 +3587,7 @@ pub fn collision_changes(w: &MobWorld, writes: &[((i32, i32, i32), u32, u32)]) -
                     .unwrap_or_else(|_| old_shape.bounds() != new_shape.bounds()),
                 _ => w.collision_bounds_of(old_state, at) != w.collision_bounds_of(new_state, at),
             };
-            changed.then_some(at)
+            changed.then_some((at, time))
         })
         .collect()
 }
@@ -3614,12 +3635,15 @@ mod collision_shape_tests {
                     "opposite stairs share bounds",
                 );
                 let writes = [
-                    ((0, 0, 0), north, south),
-                    ((1, 0, 0), north, north),
-                    ((2, 0, 0), north, stone_north),
-                    ((3, 0, 0), stone, air),
+                    ((0, 0, 0), north, south, 20),
+                    ((1, 0, 0), north, north, 21),
+                    ((2, 0, 0), north, stone_north, 22),
+                    ((3, 0, 0), stone, air, 23),
                 ];
-                assert_eq!(collision_changes(world, &writes), [[0, 0, 0], [3, 0, 0]]);
+                assert_eq!(
+                    collision_changes(world, &writes),
+                    [([0, 0, 0], 20), ([3, 0, 0], 23)]
+                );
             },
         ));
     }
@@ -3770,6 +3794,11 @@ pub struct PlayerView {
     /// which `asValidTarget` refuses a target by (arismoko/horizon#1175, arismoko/horizon#916): a
     /// valid-target rule a goal tick's view asks.
     pub invulnerable: bool,
+    /// `Entity.isInvulnerable()`: the permanent flag or the temporary
+    /// window (`invulnerableTime > 0`), without the ability above. Vanilla
+    /// `Warden.canTargetEntity` asks this one; the `canBeSeenAsEnemy`
+    /// consumers ask the ability-inclusive `invulnerable`.
+    pub entity_invulnerable: bool,
     pub creative: bool,
     pub sneaking: bool,
     /// `Entity.isSwimming`.

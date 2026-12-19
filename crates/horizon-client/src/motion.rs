@@ -1891,7 +1891,10 @@ impl MotionWorld<'_, '_, '_> {
         // (arismoko/horizon#2414): whichever travel branch runs, `move_self` arms the gate it
         // receives here.
         let mut gate = MoveGate::new();
-        if self.player.swimming {
+        // `Player.travel`: a passenger takes the living travel only — no
+        // swim steering and no flying keep below.
+        let passenger = self.player.is_passenger;
+        if !passenger && self.player.swimming {
             let look_y =
                 horizon_world::view_direction::view_vector(self.player.pitch, self.player.yaw).y;
             let near_surface = BlockPos::containing(Vec3::new(
@@ -1907,7 +1910,7 @@ impl MotionWorld<'_, '_, '_> {
                 self.player.velocity.y += (look_y - self.player.velocity.y) * blend;
             }
         }
-        let flying_y = self.player.flying.then_some(self.player.velocity.y);
+        let flying_y = (!passenger && self.player.flying).then_some(self.player.velocity.y);
         self.living_travel(&mut gate, input)?;
         if let Some(y) = flying_y {
             self.player.velocity.y = y * 0.6;
@@ -1949,15 +1952,23 @@ impl MotionWorld<'_, '_, '_> {
         }
         let p = &mut *self.player;
         let (position, ground, collision) = (p.position, p.ground, p.collision);
-        let (history, fall_distance, steps) =
-            (std::mem::take(&mut p.history), p.fall_distance, p.steps);
+        // The travel starts from an empty history and its records are dropped after:
+        // a kept empty one (cleared, its capacity stays) saves a regrow every tick.
+        let (history, fall_distance, steps) = (
+            std::mem::replace(&mut p.history, SERVER_TRAVEL_HISTORY.take()),
+            p.fall_distance,
+            p.steps,
+        );
         let events = p.events.len();
         p.server_copy = true;
         let travelled = self.player_travel(Vec3::ZERO);
         let p = &mut *self.player;
         p.server_copy = false;
         (p.position, p.ground, p.collision) = (position, ground, collision);
-        (p.history, p.fall_distance, p.steps) = (history, fall_distance, steps);
+        let mut scratch = std::mem::replace(&mut p.history, history);
+        scratch.clear();
+        SERVER_TRAVEL_HISTORY.set(scratch);
+        (p.fall_distance, p.steps) = (fall_distance, steps);
         // The wall hit is the server's own: its sound and damage events stay.
         let kept: Vec<_> = p
             .wall_hit_events
@@ -4084,6 +4095,13 @@ impl crate::block_contact::InsideWalk for PlayerInside<'_, '_, '_, '_> {
         }
         Ok(())
     }
+}
+
+thread_local! {
+    /// The empty movement history `server_travel` runs its copy of the body on, kept between
+    /// ticks so its records do not allocate afresh each time.
+    static SERVER_TRAVEL_HISTORY: std::cell::Cell<MovementHistory> =
+        const { std::cell::Cell::new(MovementHistory::new()) };
 }
 
 #[cfg(test)]
