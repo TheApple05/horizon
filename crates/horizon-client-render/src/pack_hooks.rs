@@ -5,6 +5,10 @@
 //! packs load as vanilla reads them.
 
 use crate::resource_source::ResourceSource;
+use horizon_optifine::{
+    blink::Blinks, emissive::Emissive, mob_textures::ScannedMobTextures,
+    random_textures::RandomTextures,
+};
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
@@ -17,6 +21,23 @@ pub trait Lightmaps: Send + Sync {
         flicker: f32,
         night_vision: bool,
     ) -> Option<[[f32; 3]; 32]>;
+}
+
+/// Tables loaded once per pack and read by the mob renderer during drawing.
+pub struct MobPackTextures {
+    pub random: RandomTextures,
+    pub blinks: Blinks,
+    pub emissive: Arc<Emissive>,
+}
+
+impl From<ScannedMobTextures> for MobPackTextures {
+    fn from(scanned: ScannedMobTextures) -> Self {
+        Self {
+            random: scanned.random,
+            blinks: scanned.blinks,
+            emissive: Arc::new(scanned.emissive),
+        }
+    }
 }
 
 /// What the pack formats beyond vanilla's add to a pack. Each method reads one overlay of a pack
@@ -51,6 +72,11 @@ pub trait PackFormats: Send + Sync {
         None
     }
 
+    /// The packs' entity-texture tables, if this provider handles the format.
+    fn mob_textures(&self, _root: &ResourceSource) -> Option<MobPackTextures> {
+        None
+    }
+
     /// The creative tab modifiers of the packs merged at `root`, in load order.
     fn creative_tab_modifiers(&self, _root: &Path) -> Vec<Box<dyn TabModifier>> {
         Vec::new()
@@ -59,7 +85,7 @@ pub trait PackFormats: Send + Sync {
 
 /// A pack's change to creative tabs: items removed and added, another icon or name.
 pub trait TabModifier: Send + Sync {
-    /// Whether it changes the tab `id` (`minecraft:building_blocks`).
+    /// Whether this modifier targets the given tab id (`minecraft:building_blocks`).
     fn aims_at(&self, tab: &str) -> bool;
 
     /// The tab's item ids after its removals and additions. `in_tag(item, tag)`: whether an

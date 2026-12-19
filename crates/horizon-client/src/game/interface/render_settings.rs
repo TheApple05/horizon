@@ -164,8 +164,7 @@ impl Game<'_> {
     pub(super) fn apply_settings(&mut self) {
         self.bind_mod_mappings();
         // LocalPlayer.refreshChatAbilities: the chat shows what the Chat option allows.
-        let abilities = self.chat_abilities();
-        self.ui.chat.set_abilities(&self.gui.atlas.font, abilities);
+        self.refresh_chat_abilities();
         let old_radius = self.streaming.radius;
         // The streaming sweep and LOD plan resize their views around resident terrain.
         // An empty dedicated-server level keeps no circle around `(0, 0)` (vanilla has
@@ -315,8 +314,6 @@ impl Game<'_> {
         self.text_patches.get_mut().clear();
         self.prepared_world_texts.borrow_mut().clear();
         self.kept_block_entities.get_mut().clear();
-        // Mods' dynamic textures keep their names: only their pixels go up again.
-        self.dynamic_textures.forget_uploads();
         horizon_client::title_edition::reset_live_uploads();
         horizon_client::ui_theme::reset_atlas();
     }
@@ -360,6 +357,8 @@ impl Game<'_> {
         }
         // And has no wall for the world border.
         self.border_renderer.invalidate();
+        self.dynamic_textures
+            .set_max_side(renderer.max_texture_side());
         self.renderer = Some(renderer);
         self.forget_atlas_slots();
         if !world_kept {

@@ -36,6 +36,11 @@ fn route_player_events(
             player,
             ..
         }
+        | MobEvent::PiglinAngerTarget {
+            target: Who::Player,
+            player,
+            ..
+        }
         | MobEvent::SetTarget {
             target: Who::Player,
             player,
@@ -89,7 +94,7 @@ pub(super) struct BorrowedMobTick<'a> {
     pub(super) guest_events: &'a mut Vec<(u32, u32, MobEvent)>,
     pub(super) player_credit:
         &'a mut std::collections::HashMap<u32, super::super::combat::PlayerCredit>,
-    pub(super) path_writes: &'a mut Vec<((i32, i32, i32), u32, u32)>,
+    pub(super) path_writes: &'a mut Vec<((i32, i32, i32), u32, u32, i64)>,
     pub(super) gone: &'a mut Vec<(u32, Vec3, f64, f64, Option<Mob>)>,
     pub(super) lent: horizon_client::health::LentLevel,
     pub(super) laps: &'a mut horizon_client::spans::Laps,
@@ -186,14 +191,24 @@ impl Game<'_> {
                 villager_slots.push(i as u32);
             }
         }
+        enum TickPause {
+            Breathing(horizon_client::mobs::ai::BreathingPause, usize),
+            Consumption(horizon_client::mobs::fox::Consumption),
+        }
         let mut cursor = 0;
+        let mut retained_through = 0;
         let mut resuming = false;
+        let mut processed_writes = 0;
         // An invalid removed vehicle is retried once at this rider's own
         // eligible entity tick, never from the later global positioning pass.
         let mut retried_rider = None;
         let mut resume_from = 0;
         let mut resume_credit_expiring = false;
         let mut resume_was_on_fire = false;
+        let mut resume_breathing: Option<(
+            horizon_client::mobs::ai::BreathingPause,
+            Option<horizon_client::breathing::Breath>,
+        )> = None;
         let mut resume_sampled = None;
         let mut resume_guest = None;
         // The paused mob's selection: whether its player was pinned, and the
@@ -205,7 +220,7 @@ impl Game<'_> {
         // subscribed resolves nothing, and a vanilla type never hears it.
         let mut template_ticks = super::template_tick::TemplateTicks::resolve();
         loop {
-            let mut pause = None;
+            let mut pause: Option<TickPause> = None;
             let mut retry_rider = None;
             let mut tick_pre_each: Option<(u32, Arc<horizon_client::mobs::MobType>)> = None;
             let mut tick_post_each: Option<(u32, Arc<horizon_client::mobs::MobType>)> = None;
@@ -313,6 +328,7 @@ impl Game<'_> {
                                 // tick view must answer a removed handle with nothing.
                                 snapshot[slot].removed = true;
                                 resuming = false;
+                                resume_breathing = None;
                                 resume_sampled = None;
                                 cursor += 1;
                                 continue;
@@ -351,6 +367,7 @@ impl Game<'_> {
                     if blocked.contains(&m.id) {
                         cursor += 1;
                         resuming = false;
+                        resume_breathing = None;
                         continue;
                     }
                     if m.removed && !resuming {
@@ -397,6 +414,7 @@ impl Game<'_> {
                                 [m.width().to_bits(), m.height().to_bits()],
                             ))
                         && !mod_api::__private::listened(mod_api::HookId::LivingChangeTarget)
+                        && !mod_api::__private::listened(mod_api::HookId::LivingBreathe)
                     {
                         if !base.world.loaded(bx, bz) || !ticking(bx, bz) {
                             keep[slot] = true;
@@ -642,7 +660,30 @@ impl Game<'_> {
                         continue;
                     }
                     horizon_client::mobs::apply_mob_pushes(m, &mut pushes);
-                    horizon_client::mobs::blocks_changed(m, &path_changes);
+                    if !resuming
+                        && let Some((id, _)) = mobs[i].last_hurt_mob
+                    {
+                        // LivingEntity.baseTick: lastHurtMob is a live object,
+                        // not the selected opponent or the last damage source.
+                        // Check the live mob list rather than the tick-start
+                        // snapshot so a target killed earlier in this pass is
+                        // forgotten before this attacker's goal tick.
+                        let alive = if let Some(target_i) = match &positions {
+                            Some(pos) => pos.get(&id).copied(),
+                            None => index.get(&id).map(|&slot| slot as usize),
+                        } {
+                            let kept = index.get(&id).is_none_or(|&slot| keep[slot as usize]);
+                            kept && mobs[target_i].alive() && !mobs[target_i].removed
+                        } else if index.contains_key(&id) {
+                            false
+                        } else {
+                            self.hurt_target_alive(id)
+                        };
+                        if !alive {
+                            mobs[i].last_hurt_mob = None;
+                        }
+                    }
+                    let m = &mut mobs[i];
                     if !resuming {
                         // LivingEntity.aiStep -> EntityEquipment.tick, before movement.
                         super::super::inventory_tick::equipment_inventory_tick(
@@ -672,6 +713,10 @@ impl Game<'_> {
                     };
                     // The pass's views of every player, starting with this mob's
                     // own; a resumed tick keeps the player a goal switched it to.
+                    // The pass builds them whenever the level holds two players
+                    // or more, which also carries a mob leashed to a mob holder:
+                    // its holder's known movement is the holder's rider's, who
+                    // need not be the player this tick lent.
                     let tick_selection = match (&selection, active_identity) {
                         (Some(selection), Some((_, entity_id)))
                             if selection.reset(entity_id, pinned) =>
@@ -703,6 +748,14 @@ impl Game<'_> {
                     };
                     w.section_writer = live_section_observer.clone();
                     w.controlling_player_movement = controlling_player_movement;
+                    if resuming {
+                        // Only writes made during the pause are new to this mob.
+                        let writes = &path_writes[processed_writes..];
+                        let changes = horizon_client::mobs::collision_changes(&w, writes);
+                        horizon_client::mobs::blocks_changed(m, &w, &changes);
+                    } else {
+                        horizon_client::mobs::blocks_changed(m, &w, &path_changes);
+                    }
                     let credit_expiring = if resuming {
                         resume_credit_expiring
                     } else {
@@ -726,16 +779,28 @@ impl Game<'_> {
                     let run_tick = || {
                         if resuming {
                             resuming = false;
-                            horizon_client::mobs::ai::TickProgress::Complete(
-                                horizon_client::mobs::riders::resume_after_consumption(
+                            if let Some((breathing, answer)) = resume_breathing.take() {
+                                horizon_client::mobs::riders::resume_after_breathing(
                                     &mut mobs,
                                     i,
                                     &w,
                                     &mut level,
-                                    resume_was_on_fire,
+                                    breathing,
+                                    answer,
                                     &mut events,
-                                ),
-                            )
+                                )
+                            } else {
+                                horizon_client::mobs::ai::TickProgress::Complete(
+                                    horizon_client::mobs::riders::resume_after_consumption(
+                                        &mut mobs,
+                                        i,
+                                        &w,
+                                        &mut level,
+                                        resume_was_on_fire,
+                                        &mut events,
+                                    ),
+                                )
+                            }
                         } else {
                             horizon_client::mobs::riders::tick_until_consumption(
                                 &mut mobs,
@@ -777,6 +842,28 @@ impl Game<'_> {
                         };
                     let kept = match progress {
                         horizon_client::mobs::ai::TickProgress::Complete(kept) => kept,
+                        horizon_client::mobs::ai::TickProgress::Breathing(breathing) => {
+                            // Return every player loan before ending the world borrow.
+                            if seen_guest.is_none() {
+                                base.player = w.player;
+                            } else if let Some(k) = lent
+                                && let Some(player) = w.player
+                            {
+                                guests[k].1 = player;
+                            }
+                            resume_from = from;
+                            resume_credit_expiring = credit_expiring;
+                            resume_sampled = sampled;
+                            resume_guest = seen_guest;
+                            resume_pinned = pinned;
+                            resume_selected = tick_selection
+                                .filter(|s| s.has_switched())
+                                .and_then(|s| s.selected())
+                                .map(|p| p.entity_id);
+                            pause = Some(TickPause::Breathing(breathing, i));
+                            horizon_threads::work::clear_work();
+                            break;
+                        }
                         horizon_client::mobs::ai::TickProgress::Consumption {
                             decision,
                             was_on_fire,
@@ -799,7 +886,7 @@ impl Game<'_> {
                                 .filter(|s| s.has_switched())
                                 .and_then(|s| s.selected())
                                 .map(|p| p.entity_id);
-                            pause = Some(decision);
+                            pause = Some(TickPause::Consumption(decision));
                             horizon_threads::work::clear_work();
                             break;
                         }
@@ -855,8 +942,17 @@ impl Game<'_> {
                         spare = w.player.map(|v| std::mem::replace(&mut guests[k].1, v));
                     }
                     // A killed mob's body is removed: its effects that act on
-                    // death run (`LivingEntity.remove` with KILLED).
-                    if !kept && !m.alive() && !m.removed && !m.extra.effects.is_empty() {
+                    // death run (`LivingEntity.remove` with KILLED). A sulfur
+                    // cube whose fuse ran out is discarded the same tick
+                    // (`removed`), which vanilla still runs through
+                    // `triggerOnDeathMobEffects(KILLED)` and `dropLeash`
+                    // before the discard, so it joins the corpses with its
+                    // effects or its lead.
+                    if !kept
+                        && ((!m.alive() && !m.removed && !m.extra.effects.is_empty())
+                            || (m.extra.fuse_discarded
+                                && (!m.extra.effects.is_empty() || m.extra.leash.is_some())))
+                    {
                         corpses.push(m.clone());
                     }
                     horizon_client::mobs::take_mob_pushes(&mut events, from, &mut pushes);
@@ -952,20 +1048,32 @@ impl Game<'_> {
             // Earlier mobs' pushes become visible before a real pause callback
             // can read or replace another actor's velocity. A section-only
             // yield must not change the normal end-of-pass push ordering.
-            if pause.is_some() || retry_rider.is_some() {
-                for m in &mut mobs {
-                    horizon_client::mobs::apply_mob_pushes(m, &mut pushes);
-                }
+            if (pause.is_some() || retry_rider.is_some()) && !pushes.is_empty() {
+                pushes.apply_indexed(
+                    &mut mobs,
+                    |id| match &positions {
+                        Some(current) => current.get(&id).copied(),
+                        None => index.get(&id).map(|&slot| slot as usize),
+                    },
+                    |m| snapshot[index[&m.id] as usize].velocity = m.velocity,
+                );
             }
-            mobs.retain(|m| {
-                index
-                    .get(&m.id)
-                    .and_then(|&slot| keep.get(slot as usize))
-                    .copied()
-                    .unwrap_or(true)
-            });
+            // Only completed slots can have left since the previous yield.
+            let compact = keep[retained_through..cursor].contains(&false);
+            retained_through = cursor;
+            if compact {
+                mobs.retain(|m| {
+                    index
+                        .get(&m.id)
+                        .and_then(|&slot| keep.get(slot as usize))
+                        .copied()
+                        .unwrap_or(true)
+                });
+            }
+            let stable_slots = !compact && self.mobs.is_empty();
             self.mobs
                 .restore(mobs, horizon_client::join_seq::RestoreOrder::SpawnsFirst);
+            let before_callback = self.mobs.stamp();
             std::mem::swap(&mut self.last_hurt_by_player, &mut player_credit);
             std::mem::swap(&mut self.died, &mut died);
             std::mem::swap(&mut self.creatures.ticked, &mut ticked);
@@ -983,8 +1091,23 @@ impl Game<'_> {
                 }
                 if let Some(id) = retry_rider {
                     self.dismount_mob(id);
-                } else if let Some(decision) = pause.as_ref() {
-                    self.apply_fox_consumption(decision);
+                } else if let Some(tick_pause) = pause.as_ref() {
+                    match tick_pause {
+                        TickPause::Breathing(breathing, i) => {
+                            let actor = if stable_slots {
+                                Some(*i)
+                            } else {
+                                self.mobs.iter().position(|m| m.id == breathing.mob)
+                            };
+                            let answer = actor.and_then(|i| {
+                                self.fire_mob_breathing(i, breathing.mob, breathing.decision.step)
+                            });
+                            resume_breathing = Some((*breathing, answer));
+                        }
+                        TickPause::Consumption(decision) => {
+                            self.apply_fox_consumption(decision);
+                        }
+                    }
                 } else if let Some((id, kind)) = tick_pre_each.take() {
                     let mut canceled = false;
                     self.native_entity_tick_pre(self.dim.id(), id, &kind.id, &mut canceled);
@@ -1011,6 +1134,7 @@ impl Game<'_> {
             if retry_rider.is_some() {
                 blocked = std::borrow::Cow::Owned(self.mobs_below_off_level());
             }
+            let unchanged = stable_slots && self.mobs.stamp() == before_callback;
             mobs = self.mobs.lift();
             std::mem::swap(&mut self.last_hurt_by_player, &mut player_credit);
             std::mem::swap(&mut self.died, &mut died);
@@ -1036,6 +1160,23 @@ impl Game<'_> {
                 })
                 .unwrap_or_default();
             spare = guests.first().map(|g| g.1.clone());
+            processed_writes = path_writes.len();
+            if let Some(writes) = self.world.path_writes.as_mut() {
+                path_writes.append(writes);
+            }
+            lent = horizon_client::health::LentLevel::take(&mut self.world);
+            resuming = pause.is_some() && retry_rider.is_none() && !section_yield;
+            retried_rider = retry_rider;
+            // A passive breathing listener changes no rows. The paused mob
+            // itself has advanced through the first half of baseTick; refresh
+            // just its view. Any untracked mutable loan invalidates the stamp.
+            if unchanged && let Some(TickPause::Breathing(_, i)) = pause {
+                let fresh = seen(&mobs[i], uuid, world_items!(self));
+                village.mark(cursor, &snapshot[cursor], &fresh);
+                grid.update(cursor, fresh.bounds);
+                snapshot[cursor] = fresh;
+                continue;
+            }
             let current: horizon_client::fast_hash::FxHashMap<u32, usize> =
                 mobs.iter().enumerate().map(|(i, m)| (m.id, i)).collect();
             for (slot, s) in snapshot.iter_mut().enumerate() {
@@ -1069,14 +1210,6 @@ impl Game<'_> {
             }
             grid.rebuild(snapshot.iter().map(|s| s.bounds));
             positions = Some(current);
-            if let Some(writes) = self.world.path_writes.as_mut() {
-                path_writes.append(writes);
-            }
-            lent = horizon_client::health::LentLevel::take(&mut self.world);
-            // Only a consumption pause stopped a mob mid-tick: a per-entity Pre yields
-            // before the mob's tick starts and a Post after it ends, so neither resumes.
-            resuming = pause.is_some() && retry_rider.is_none() && !section_yield;
-            retried_rider = retry_rider;
         }
         laps.lap("creature_loop");
         if dispatch_panic.is_none() {
@@ -1298,6 +1431,33 @@ mod hoglin_routing_tests {
             }];
             route_player_events(&mut events, 0, seen_guest, &[], &mut Vec::new(), 9000);
             assert!(matches!(events[0], MobEvent::HoglinAttackTarget {
+                player, ..
+            } if player == expected));
+        }
+    }
+
+    #[test]
+    fn piglin_anger_broadcast_keeps_source_player_connection() {
+        for (seen_guest, tag, expected) in [
+            (Some(12), None, Some(12)),
+            (None, None, None),
+            (Some(12), Some(Some(13)), Some(13)),
+            (Some(12), Some(None), None),
+        ] {
+            let event = MobEvent::PiglinAngerTarget {
+                mob: 9001,
+                target: Who::Player,
+                player: None,
+            };
+            let mut events = vec![match tag {
+                Some(conn) => MobEvent::ForPlayer {
+                    conn,
+                    event: Box::new(event),
+                },
+                None => event,
+            }];
+            route_player_events(&mut events, 0, seen_guest, &[], &mut Vec::new(), 9000);
+            assert!(matches!(events[0], MobEvent::PiglinAngerTarget {
                 player, ..
             } if player == expected));
         }

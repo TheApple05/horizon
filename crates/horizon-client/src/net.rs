@@ -1167,17 +1167,29 @@ const READ_TIMEOUT: Duration = Duration::from_secs(30);
 /// ([`READ_TIMEOUT`]) on every read. The friends relay supplies a concrete
 /// endpoint, not a Minecraft hostname, so it skips the SRV lookup. Returns the
 /// resolved host and port for `ConnectScreen`'s login handshake.
+/// Opens a multiplayer connection, returning the address selected for login.
+/// Relay endpoints skip SRV; status callers keep their original handshake address.
+#[horizon_mod_api_macros::replaceable]
+fn open_server_socket(
+    host: &str,
+    port: u16,
+    timeout: Duration,
+    relayed: bool,
+) -> horizon_protocol::Result<(Connection, String, u16)> {
+    if relayed {
+        Connection::connect(host, port, timeout).map(|c| (c, host.to_owned(), port))
+    } else {
+        Connection::connect_server_with_address(host, port, timeout)
+    }
+}
+
 fn connect_tcp(
     host: &str,
     port: u16,
     relayed: bool,
     read_timeout: Duration,
 ) -> horizon_protocol::Result<(Connection, String, u16)> {
-    let (c, host, port) = if relayed {
-        Connection::connect(host, port, Duration::from_secs(10)).map(|c| (c, host.to_owned(), port))
-    } else {
-        Connection::connect_server_with_address(host, port, Duration::from_secs(10))
-    }?;
+    let (c, host, port) = open_server_socket(host, port, Duration::from_secs(10), relayed)?;
     c.reader.set_read_timeout(Some(read_timeout))?;
     Ok((c, host, port))
 }
@@ -2489,6 +2501,9 @@ fn configure(
                         Ok(())
                     })
                     .map_err(|text| lost.take().unwrap_or_else(|| Reason::plain(text)))?;
+                // Configuration succeeded: the renderers draw each mob variant
+                // with its entry's textures and model.
+                crate::mobs::pack_variants::install_synced_looks(&registries);
                 return Ok(registries);
             }
             _ => {}
@@ -2687,7 +2702,7 @@ pub fn ping(
     use horizon_protocol::packets::status;
     let (host, port) =
         parse_address(address).ok_or_else(|| horizon_protocol::Error::new("Invalid address"))?;
-    let mut c = Connection::connect_server(&host, port, timeout)?;
+    let (mut c, _, _) = open_server_socket(&host, port, timeout, false)?;
     c.reader.set_read_timeout(Some(timeout))?;
     c.send(
         &handshake::Serverbound::Intention(handshake::Intention {
@@ -2768,7 +2783,8 @@ fn legacy_ping_request(host: &str, port: u16) -> Vec<u8> {
 /// the status handshake with the pre-1.7 ping.
 pub fn ping_legacy(address: &str, timeout: Duration) -> Result<LegacyStatus, String> {
     let (host, port) = parse_address(address).ok_or("Invalid address")?;
-    let mut c = Connection::connect_server(&host, port, timeout).map_err(|e| e.to_string())?;
+    let (mut c, _, _) =
+        open_server_socket(&host, port, timeout, false).map_err(|e| e.to_string())?;
     c.reader
         .set_read_timeout(Some(timeout))
         .map_err(|e| e.to_string())?;
@@ -3187,6 +3203,9 @@ mod tests {
     /// #17892: a Horizon server from before the negotiation never sends on horizon:payloads.
     #[test]
     fn a_horizon_server_that_never_negotiates_is_joined_with_nothing_negotiated() {
+        // Finishing configuration reinstalls the process-global synced looks
+        // (on the configure thread): keep it out of the looks tests' assertions.
+        let _looks = crate::mobs::pack_variants::looks_test_guard();
         let (result, endpoint, send) = configure_with_horizon_server("raw-protocol-silent", &[]);
         if let Err(error) = result {
             panic!("older Horizon server refused: {}", error.text);
@@ -3217,6 +3236,9 @@ mod tests {
     /// server sends the brand again on reconfiguration and then nothing is refused.
     #[test]
     fn a_negotiated_connection_that_reconfigures_silently_is_refused() {
+        // The first configuration completes and reinstalls the process-global
+        // synced looks: keep it out of the looks tests' assertions.
+        let _looks = crate::mobs::pack_variants::looks_test_guard();
         use horizon_protocol::payload_negotiation::{Control, Manifest};
         let payloads =
             crate::raw_payloads::Transport::capture(crate::raw_payloads::Side::Client).unwrap();
@@ -3281,6 +3303,9 @@ mod tests {
 
     #[test]
     fn a_horizon_server_that_answers_keeps_every_check() {
+        // The answering server completes configuration and reinstalls the
+        // process-global synced looks: keep it out of the looks tests.
+        let _looks = crate::mobs::pack_variants::looks_test_guard();
         use horizon_protocol::payload_negotiation::{Control, Manifest, RAW_PROTOCOL};
         let (result, ..) = configure_with_horizon_server(
             "raw-protocol-wrong-version",
@@ -3442,6 +3467,9 @@ mod tests {
 
     #[test]
     fn configuration_keeps_mod_lists_private_until_the_server_identifies_as_horizon() {
+        // Each brand's configuration completes and reinstalls the
+        // process-global synced looks: keep it out of the looks tests.
+        let _looks = crate::mobs::pack_variants::looks_test_guard();
         for (server_brand, expected_mods) in [
             ("vanilla", false),
             ("vanilla (Velocity)", false),
@@ -4109,6 +4137,9 @@ mod tests {
     /// acknowledgement, that it views two levels besides its own.
     #[test]
     fn configuration_answers_the_viewed_levels_query_with_its_cap() {
+        // Configuration completes and reinstalls the process-global synced
+        // looks: keep it out of the looks tests' assertions.
+        let _looks = crate::mobs::pack_variants::looks_test_guard();
         let (root, data) = empty_item_data("viewed-levels");
         let (client, server) = horizon_protocol::connection::Pipe::pair();
         let (mut reader, writer) = Connection::local(client).split();
@@ -4157,6 +4188,9 @@ mod tests {
     /// in configuration, and keeps it for play (a server that never asked serves the legacy layout).
     #[test]
     fn configuration_answers_the_menu_extra_revision_query() {
+        // Configuration completes and reinstalls the process-global synced
+        // looks: keep it out of the looks tests' assertions.
+        let _looks = crate::mobs::pack_variants::looks_test_guard();
         let (root, data) = empty_item_data("menu-extra-revision");
         let (client, server) = horizon_protocol::connection::Pipe::pair();
         let (mut reader, writer) = Connection::local(client).split();
@@ -4209,6 +4243,9 @@ mod tests {
 
     #[test]
     fn configuration_answers_the_content_identity_challenge() {
+        // Configuration completes and reinstalls the process-global synced
+        // looks: keep it out of the looks tests' assertions.
+        let _looks = crate::mobs::pack_variants::looks_test_guard();
         let root =
             std::env::temp_dir().join(format!("horizon-content-identity-{}", std::process::id()));
         std::fs::create_dir_all(&root).unwrap();
@@ -4350,6 +4387,10 @@ mod tests {
 
     #[test]
     fn export_fences_order_local_play_traffic_in_both_directions() {
+        // The session completes configuration against the LAN server and
+        // reinstalls the process-global synced looks: keep it out of the
+        // looks tests' assertions.
+        let _looks = crate::mobs::pack_variants::looks_test_guard();
         use crate::lan::{Lan, NetConfig, NetEvent, data::SyncData};
         use horizon_protocol::packets::play::{Clientbound as C, Serverbound as S};
         use std::time::Instant;

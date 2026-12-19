@@ -62,6 +62,8 @@ fn camera_wrap_offset(origin: DVec3, camera: DVec3, previous: DVec3) -> DVec3 {
 /// What the game passes for the pack's uniforms, beyond what `Frame` carries.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct PackInputs {
+    /// Crosshair block corner and its particle sprite's atlas layer.
+    pub selected_block: Option<([i32; 3], Option<u32>)>,
     /// `Level.getDayTime`.
     pub day_time: i64,
     /// The interpolated rain and thunder levels, 0..1.
@@ -83,6 +85,9 @@ pub struct PackInputs {
     pub rainfall: f32,
     /// Whether the biome at the camera is known (its chunk is loaded).
     pub biome_known: bool,
+    /// The running native pack's `frame.biome_key` for the biome at the camera: the first
+    /// `[[biomes]]` entry naming it, 0 when none does or the chunk isn't loaded.
+    pub biome_key: u32,
     /// `heldItemId`, `heldItemId2` (item.properties, 5.3) and `heldBlockLightValue(2)`.
     pub held_items: [i32; 2],
     pub held_light: [i32; 2],
@@ -2400,11 +2405,15 @@ pub(super) mod initial_history_tests {
     #[ignore = "requires a host GPU; run with --ignored --nocapture"]
     fn core_matrix_inputs_render_provider_values() {
         let _gpu = crate::gfx::test_gpu::lock();
-        let instance = crate::gfx::test_gpu::instance();
-        let adapter = pollster::block_on(instance.request_adapter(&Default::default())).unwrap();
+        let Some(adapter) = crate::gfx::test_gpu::adapter() else {
+            return;
+        };
         eprintln!("Core matrix GPU: {:?}", adapter.get_info());
-        let (device, queue) =
-            pollster::block_on(adapter.request_device(&Default::default())).unwrap();
+        let Some((device, queue)) =
+            crate::gfx::test_gpu::request_device(&adapter, &Default::default())
+        else {
+            return;
+        };
         let hud = HudBatch::scratch([800, 400]);
         let mut f = frame(&hud);
         f.camera = DVec3::new(1024.25, 100.5, -2048.75);
@@ -2478,11 +2487,15 @@ pub(super) mod initial_history_tests {
     #[ignore = "daily"]
     fn core_normal_matrix_renders_the_view_rotation() {
         let _gpu = crate::gfx::test_gpu::lock();
-        let instance = crate::gfx::test_gpu::instance();
-        let adapter = pollster::block_on(instance.request_adapter(&Default::default())).unwrap();
+        let Some(adapter) = crate::gfx::test_gpu::adapter() else {
+            return;
+        };
         eprintln!("Normal matrix GPU: {:?}", adapter.get_info());
-        let (device, queue) =
-            pollster::block_on(adapter.request_device(&Default::default())).unwrap();
+        let Some((device, queue)) =
+            crate::gfx::test_gpu::request_device(&adapter, &Default::default())
+        else {
+            return;
+        };
         let hud = HudBatch::scratch([800, 400]);
         let mut f = frame(&hud);
         // Facing west (-X), level: view space looks down -Z with +X to the right (north).
@@ -2620,6 +2633,7 @@ pub(super) mod initial_history_tests {
             format: wgpu::TextureFormat::Rgba8Unorm,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let view = texture.create_view(&Default::default());
         let read = device.create_buffer(&wgpu::BufferDescriptor {

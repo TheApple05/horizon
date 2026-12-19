@@ -10,9 +10,7 @@ use horizon_client::mobs::{
     phantom, raider, sniffer, species::can_be_a_baby, sync, tame, witch, zombie_villager,
 };
 use horizon_client::particles::{ParticleOptions, ParticleType};
-use horizon_protocol::entity_data::{
-    Particle, ParticleData, Value, decode_optional_unsigned_int,
-};
+use horizon_protocol::entity_data::{Particle, ParticleData, Value, decode_optional_unsigned_int};
 use horizon_protocol::registry::{Builtin, Dynamic};
 use horizon_world::registry::BlockStateId;
 
@@ -471,6 +469,9 @@ fn apply_registry_data(
             // Wolf.DATA_ANGER_END_TIME: the angry texture while it lies ahead.
             (Species::Wolf, 22, Value::Long(end)) => {
                 m.extra.anger = (end - game_time).clamp(0, i64::from(i32::MAX)) as i32;
+                // The server's end time replaces any legacy `AngerTime` a
+                // loaded copy still carries unsettled, as a bee's does.
+                m.extra.anger_time = None;
                 continue;
             }
             _ => continue,
@@ -636,6 +637,7 @@ mod tests {
             armor_toughness: 0.0,
             knockback_resistance: 0.0,
             jump_strength: 0.42,
+            spawn_reinforcements: 0.0,
             attributes: Arc::default(),
             item_stack_limits: Arc::default(),
             attribute_bounds: Default::default(),
@@ -751,6 +753,8 @@ mod tests {
                         spectator: false,
                         permission: 0,
                         horizon: i == 0,
+                        head_sync: false,
+                        general_entity: false,
                         moved: false,
                         position: [0.0; 3],
                         view_distance: 10,
@@ -938,6 +942,8 @@ mod tests {
                     spectator: false,
                     permission: 0,
                     horizon: true,
+                    head_sync: false,
+                    general_entity: false,
                     moved: true,
                     position: [0.0; 3],
                     view_distance: 10,
@@ -1102,6 +1108,8 @@ mod tests {
                     spectator: false,
                     permission: 0,
                     horizon: true,
+                    head_sync: false,
+                    general_entity: false,
                     moved: true,
                     position: [0.0; 3],
                     view_distance: 10,
@@ -1972,6 +1980,10 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "remote_mob_data/no_gravity_tests.rs"]
+mod no_gravity_tests;
 
 #[cfg(test)]
 #[path = "remote_mob_data/pet_pose_meta_tests.rs"]

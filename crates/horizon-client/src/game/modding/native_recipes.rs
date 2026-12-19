@@ -52,7 +52,19 @@ pub(super) struct RecipeTables {
     received: Option<Vec<String>>,
     /// A recipe book change that was requested while the player was absent;
     /// fire once player exists on retry.
-    changed_pending: bool,
+    pub(in crate::game) changed_pending: bool,
+}
+
+impl RecipeTables {
+    /// Drops server-synced recipes on world close without arming `changed_pending` (#19332).
+    pub(in crate::game) fn clear_synced(&mut self) {
+        self.synced = None;
+        self.synced_index = None;
+        self.incoming = Vec::new();
+        self.received = None;
+        self.tables = None;
+        self.changed_pending = false;
+    }
 }
 
 #[cfg(test)]
@@ -191,10 +203,13 @@ impl Game<'_> {
                     recipes.recipe(id),
                     Some(horizon_client::crafting::Recipe::Mod(_))
                 ) {
-                    recipes
-                        .mod_remainders_rect(id, grid, size, w, h, &|s| self.crafting_remainder(s))
+                    recipes.mod_remainders_rect(&self.loop_context, id, grid, (size, w, h), &|s| {
+                        self.crafting_remainder(s)
+                    })
                 } else {
-                    recipes.remainders(id, grid, size, &|s| self.crafting_remainder(s))
+                    recipes.remainders(&self.loop_context, id, grid, size, &|s| {
+                        self.crafting_remainder(s)
+                    })
                 };
                 let remainders = (0..w * h)
                     .map(|i| placed[at(i)].take().try_into_api().map_err(|_| InvalidItem))
@@ -267,6 +282,19 @@ impl Game<'_> {
                 };
                 make(id, &output, vec![None; 3], 0.0, 0)
             }
+            "brewing" => {
+                let RecipeInput::Brewing { input, reagent } = inputs else {
+                    return Err(InvalidInput);
+                };
+                let input = read_stack(input)?;
+                let reagent = read_stack(reagent)?;
+                // `BrewingRecipe.matches(BrewingInput)`: both potion
+                // ingredients test their stack; `assemble` is the output.
+                let Some(recipe) = self.stations().brewing.find(&input, &reagent) else {
+                    return Ok(None);
+                };
+                make(&recipe.id, &recipe.output, vec![None; 2], 0.0, 0)
+            }
             _ => Err(NotMatchable),
         }
     }
@@ -287,17 +315,55 @@ impl Game<'_> {
     /// `give`: `count` of `item`, refused outside a world, unless
     /// creative and for an item the game doesn't have.
     pub(super) fn recipe_give(&mut self, item: &str, count: u32) -> Result<(), String> {
-        if self.player.is_none() || self.res.rest.get().is_none() {
+        if self.is_logical_server() || self.player.is_none() || self.res.rest.get().is_none() {
             return Err("not in a world".into());
         }
         if !self.creative {
             return Err("only in creative mode".into());
         }
-        if self.res.items().get(item).is_none() {
+        let Some(max) = self.items().get(item).map(|i| i.max_stack) else {
             return Err(format!("no item {item}"));
-        }
-        self.mod_give(item, count.clamp(1, 99), "");
+        };
+        let stack = ItemStack::new(item, count.clamp(1, 99).min(max));
+        let _ = self.creative_give_engine_stack(stack);
         Ok(())
+    }
+    /// `give_stack`: gives `stack` on a creative client, preserving components, damage, and the
+    /// stack's own `max_stack_size`, syncing changed slots immediately on a remote client, and
+    /// returning any remainder that did not fit.
+    pub(super) fn creative_give_stack(
+        &mut self,
+        stack: &mod_api::ItemStack,
+    ) -> Result<Option<mod_api::ItemStack>, mod_api::CreativeGiveError> {
+        use super::api_values::{TryIntoApi, TryIntoEngine};
+        if self.is_logical_server() || self.player.is_none() || self.res.rest.get().is_none() {
+            return Err(mod_api::CreativeGiveError::Unavailable);
+        }
+        if !self.creative {
+            return Err(mod_api::CreativeGiveError::NotCreative);
+        }
+        let stack = stack.try_into_engine(self.items())?;
+        let remainder = self.creative_give_engine_stack(stack);
+        remainder
+            .as_ref()
+            .map(|left| left.try_into_api().map_err(|e| e.into_write_error().into()))
+            .transpose()
+    }
+    /// Inserts an already-admitted creative stack using its own `max_stack_size` and syncs the
+    /// slots it changed immediately on a remote client.
+    fn creative_give_engine_stack(&mut self, stack: ItemStack) -> Option<ItemStack> {
+        let stacks_before = self.creative_stacks();
+        let before = stack.count;
+        // Pass `instabuild = false` so a damaged stack with no free slot is returned as a
+        // remainder instead of silently voided by `Inventory.add`.
+        let remainder = self.add_stack_to_inventory_with_instabuild(stack, false);
+        let added = remainder
+            .as_ref()
+            .map_or(before, |left| before - left.count);
+        if added > 0 {
+            self.send_creative_slots_since(&stacks_before);
+        }
+        remainder
     }
     /// `place_recipe`: refused as `recipes.place` refuses it.
     pub(super) fn recipe_place(&mut self, book_id: i32, all: bool) -> Result<(), String> {
@@ -311,29 +377,6 @@ impl Game<'_> {
         }
         self.mod_place_recipe(book_id, all);
         Ok(())
-    }
-    /// `recipes.give`: a creative player takes the stack as from the
-    /// creative inventory; a server hears it as `SetCreativeModeSlot`
-    /// through the inventory's sync, and refuses it unless creative.
-    pub(super) fn mod_give(&mut self, item: &str, count: u32, components: &str) {
-        let Some(max) = self.items().get(item).map(|i| i.max_stack) else {
-            return;
-        };
-        if !self.creative {
-            return;
-        }
-        let (damage, extra) = horizon_client::item_data::command_components(components)
-            .map_or((0, None), |tag| {
-                horizon_client::item_data::decode_components(Some(&tag))
-            });
-        let _ = self.add_stack_to_inventory(ItemStack {
-            stack_id: horizon_core::provenance::StackId::NONE,
-            item: item.into(),
-            // One stack at most, as the creative inventory hands out.
-            count: count.min(max),
-            damage,
-            extra,
-        });
     }
     /// The tables, made on the first call; none while the world resources
     /// they come from are still loading behind the title on a slow start.
@@ -588,6 +631,13 @@ impl Game<'_> {
         self.recipe_tables.tables = None;
         self.forget_book();
         self.recipe_book_changed_now();
+    }
+    /// World close / disconnect: drop server-synced recipes without triggering
+    /// `recipe_book_changed_now()`, which would arm `changed_pending = true` once
+    /// `self.player` is `None` and fire a spurious event on the next world join (#19332).
+    pub(in crate::game) fn clear_synced_recipes(&mut self) {
+        self.recipe_tables.clear_synced();
+        self.forget_book();
     }
     /// The client's recipe book entries have changed (added, replaced, removed, or renumbered),
     /// including on join, on recipe reload, and when recipes arrive from the server.
@@ -1097,6 +1147,61 @@ mod tests {
                     mod_api::__private::item_key("minecraft:mossy_stone_brick_slab").unwrap()
                 );
                 assert_eq!(cut.output.count(), 2);
+                // Brewing: a water bottle and nether wart make an awkward potion.
+                let mut water = stack("potion").unwrap();
+                let mut contents = mod_api::Compound::default();
+                contents.insert(
+                    "potion".into(),
+                    mod_api::Tag::String("minecraft:water".into()),
+                );
+                let mut patch = mod_api::Compound::default();
+                patch.insert(
+                    "minecraft:potion_contents".into(),
+                    mod_api::Tag::Compound(contents),
+                );
+                water.set_components(patch).unwrap();
+                let brewed = level
+                    .recipe_for(
+                        game,
+                        &kind("minecraft:brewing"),
+                        &RecipeInput::Brewing {
+                            input: water,
+                            reagent: stack("nether_wart").unwrap(),
+                        },
+                    )
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(
+                    brewed.recipe,
+                    kind("minecraft:brewing/potion_water_nether_wart")
+                );
+                assert_eq!(
+                    brewed.output.item(),
+                    mod_api::__private::item_key("minecraft:potion").unwrap()
+                );
+                assert_eq!(brewed.output.count(), 1);
+                assert_eq!(brewed.remainders, vec![None, None]);
+                // A bottle with no contents matches no brewing recipe, and
+                // the brewing kind refuses a single-slot input.
+                assert_eq!(
+                    level.recipe_for(
+                        game,
+                        &kind("minecraft:brewing"),
+                        &RecipeInput::Brewing {
+                            input: stack("potion").unwrap(),
+                            reagent: stack("nether_wart").unwrap(),
+                        },
+                    ),
+                    Ok(None)
+                );
+                assert_eq!(
+                    level.recipe_for(
+                        game,
+                        &kind("minecraft:brewing"),
+                        &RecipeInput::Single(stack("potion").unwrap()),
+                    ),
+                    Err(RecipeLookupError::InvalidInput)
+                );
                 // Same resolved source path as a world's merged data packs, with a vanilla type.
                 let recipes = horizon_client::crafting::Recipes::from_sources(
                     &game.options.resources,
@@ -1246,5 +1351,23 @@ mod tests {
                 );
             }
         });
+    }
+
+    #[test]
+    fn clear_synced_resets_changed_pending_and_incoming() {
+        let mut tables = super::RecipeTables {
+            incoming: vec![("minecraft:test".into(), serde_json::json!({}))],
+            received: Some(vec!["minecraft:crafting".into()]),
+            changed_pending: true,
+            ..Default::default()
+        };
+        tables.clear_synced();
+        assert!(!tables.changed_pending);
+        assert!(tables.incoming.is_empty());
+        assert_eq!(tables.incoming.capacity(), 0);
+        assert!(tables.received.is_none());
+        assert!(tables.synced.is_none());
+        assert!(tables.synced_index.is_none());
+        assert!(tables.tables.is_none());
     }
 }

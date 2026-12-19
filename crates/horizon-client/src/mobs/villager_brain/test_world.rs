@@ -147,6 +147,7 @@ fn shared() -> &'static Shared {
             woods: Default::default(),
             sign_texts: Default::default(),
             experience: Default::default(),
+            contacts: Default::default(),
         };
         let empty_shape = shape_tag(&VoxelShape::empty());
         let full_shape = shape_tag(&VoxelShape::block());
@@ -376,6 +377,10 @@ impl Fixture {
             block_tags: &s.block_tags,
             landing: &s.landing,
             biomes: &s.biomes,
+            behaviours: None,
+            block_registries: None,
+            enabled_features: None,
+            api_level: None,
             mob_griefing: true,
             universal_anger: false,
             pvp: false,

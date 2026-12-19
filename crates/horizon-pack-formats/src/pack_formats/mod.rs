@@ -53,6 +53,13 @@ impl PackFormats for Formats {
         item_bars::read(root)
     }
 
+    fn mob_textures(
+        &self,
+        root: &ResourceSource,
+    ) -> Option<horizon_client_render::pack_hooks::MobPackTextures> {
+        Some(horizon_optifine::mob_textures::scan(root).into())
+    }
+
     fn creative_tab_modifiers(
         &self,
         root: &Path,

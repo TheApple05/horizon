@@ -15,7 +15,7 @@ use horizon_client::{
     particles::{ParticleOptions, ParticleType},
     text::{ClickEvent, Style, Text},
 };
-use horizon_core::random::RandomSource;
+use horizon_core::{geometry::Aabb, random::RandomSource};
 
 /// `EntityEvent.DROWN_PARTICLES`: broadcast with the drowning damage.
 pub(super) const DROWN_EVENT: i8 = 67;
@@ -127,8 +127,8 @@ pub(super) struct CombatTracker {
     last_hurt_by_uuid: Option<[i32; 4]>,
     /// `LivingEntity.lastHurtByPlayer` and its timestamp.
     last_hurt_by_player: Option<(PlayerCredit, i64)>,
-    /// The mob the player last hurt (`getLastHurtMob`) and when.
-    pub(super) last_hurt_mob: Option<(u32, i64)>,
+    /// `LivingEntity.getLastHurtMob` and the player's own tickCount.
+    pub(super) last_hurt_mob: Option<(u32, i32)>,
     /// The attack the hits on the player land in now: who attacks and what they hold. Set only
     /// by [`Game::with_attack`], which restores the previous one on return.
     attack: Attack,
@@ -211,6 +211,10 @@ pub(super) struct CombatTracker {
     /// blast leaves it out (`getEntities(source, box)`). A source guessed
     /// from the mobs near the centre is still hurt: it may be a bystander.
     pub(super) explosion_source_named: bool,
+    /// `explosion_source`'s bounds, carried from its `ExplosionSource`
+    /// event: the mob may be out of the list by blast time, and the blast
+    /// event's border check (`Warden.canTargetEntity`) still reads them.
+    pub(super) explosion_source_bounds: Option<Aabb>,
     /// The entity list a listening `explosion_detonate` left behind, in the
     /// order the blast visits it: the listeners took the spared entities out
     /// and may have added others. `None` when no mod listened, and the walks
@@ -513,6 +517,38 @@ impl Game<'_> {
             None => Text::translate(&format!("entity.{}", m.kind.id.replace(':', ".")), &[]),
         })
     }
+    /// `LivingEntity.setLastHurtMob`: an attack, not a damage attribution.
+    /// A nonliving target replaces the previous living target with nothing.
+    pub(super) fn set_player_hurt_target(&mut self, target: Option<u32>) {
+        self.combat.last_hurt_mob = target.zip(self.own_tick_count());
+    }
+
+    /// `LivingEntity.baseTick`: forget dead targets, without the 100-tick
+    /// timeout of the opposite (hurt-by) record. Guest checks run with the
+    /// hub in place, before swapping out a player's body.
+    pub(super) fn tick_player_hurt_target(&mut self, guest: Option<u32>) {
+        let record = match guest {
+            Some(conn) => self.guest_combat.get(&conn).and_then(|c| c.last_hurt_mob),
+            None => self.combat.last_hurt_mob,
+        };
+        if let Some((id, _)) = record
+            && !self.hurt_target_alive(id)
+        {
+            match guest {
+                Some(conn) => self.guest_combat.get_mut(&conn).unwrap().last_hurt_mob = None,
+                None => self.combat.last_hurt_mob = None,
+            }
+        }
+    }
+
+    /// The mob pass uses its own indexed snapshot for lent mobs. All
+    /// other living targets still resolve in the server's resident table.
+    pub(super) fn hurt_target_alive(&self, id: u32) -> bool {
+        use horizon_client::join_seq::residency::table::EntityLookup;
+        matches!(self.server_resident_entity(id), EntityLookup::Found { value, .. }
+            if self.target_alive(value))
+    }
+
     /// `getLastHurtByMob`: who hurt the player last, for 100 ticks. The
     /// recorded entity id is classified itself (mob, guest, acting player
     /// or host — `hurt_mob_who`), never raced against the
@@ -1484,14 +1520,17 @@ impl Game<'_> {
         amount: f32,
         source: horizon_client::mobs::Damage,
     ) -> bool {
+        let weapon = match source.attacker {
+            Some(Who::Mob(id)) => self.mob_weapon_snapshot(id),
+            _ => None,
+        };
         let hurt = self.mob_hits_mob(target, amount, source);
         if hurt {
-            self.mob_post_attack(
-                target,
-                source.attacker,
-                None,
-                Some(super::creatures::damage_type(source.kind, false)),
-            );
+            let damage_type = super::creatures::damage_type(source.kind, false);
+            self.mob_post_attack(target, source.attacker, None, Some(damage_type));
+            if let Some(attacker) = weapon {
+                self.mob_weapon_post_attack_on_mob(attacker, target, damage_type);
+            }
         }
         hurt
     }
@@ -1815,6 +1854,7 @@ mod guest_hit_tests {
             let from = [1.5, 100.0, 0.5];
             let hits = [
                 MobEvent::AttackPlayerWithEffect {
+                    attacker: 5,
                     amount: 2.0,
                     from,
                     effect: "minecraft:poison",

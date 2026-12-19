@@ -234,10 +234,9 @@ pub struct EntityMemory {
     pub(super) destroying_vehicles: HashSet<super::commands::Target>,
     /// Synched entity-data entries dirtied by forced writes since the last sync.
     pub(super) forced_meta: HashMap<u32, [u64; 4]>,
-    /// `Entity.noPhysics` a native mod wrote for a kind whose own struct keeps
-    /// no field for it (the dragon, an area-effect cloud, an ominous item
-    /// spawner, a shulker bullet): the value replaces the kind's constructor
-    /// default and is never saved.
+    /// Per-tick movement for entities without a piston field; never saved.
+    pub(super) piston_deltas: super::piston_push::PistonDeltas,
+    /// Unsaved `Entity.noPhysics` overrides for kinds without their own field.
     pub(super) no_physics: HashMap<u32, bool>,
     /// The entities a mod kept out of the saves (`entity_set_saved`), by id;
     /// forgotten with the entity.
@@ -1293,7 +1292,9 @@ impl Game<'_> {
         // Painting.readAdditionalSaveData: a `variant` that does not resolve
         // leaves Painting.defineSynchedData's VariantUtils.getAny in place.
         if let Some((pos, facing, variant)) = entity_nbt::painting_from_nbt(&tag)
-            && let Some(v) = self.painting_variants.saved_or_default(variant.as_deref())
+            && let Some(v) = self
+                .painting_variants()
+                .saved_or_default(variant.as_deref())
         {
             self.next_entity += 1;
             let id = self.next_entity;
@@ -1458,6 +1459,9 @@ impl Game<'_> {
             self.persist.raw.insert(id, original);
         }
         self.others.push(other);
+        // `TextDisplay.readAdditionalSaveData`: a loaded text display's
+        // saved text resolves once, against the display itself.
+        self.resolve_loaded_text_display(id, kind);
         Some(id)
     }
     /// The compound of an entity Horizon does not simulate, with its current
@@ -2501,6 +2505,7 @@ impl Game<'_> {
                                 | super::commands::Target::Boat(_)
                                 | super::commands::Target::Cart(_)
                                 | super::commands::Target::Tnt(_)
+                                | super::commands::Target::General(_)
                         )
                     )
                 {
@@ -2553,8 +2558,12 @@ impl Game<'_> {
             }
             self.prune_entity_memory();
             let fence = self.regions.abandoned.as_deref();
-            self.save
-                .save_entities_fenced(chunks, wait || census.is_some(), fence)?;
+            if !wait && census.is_some() {
+                self.save
+                    .save_entities_for_census(chunks, &held_keys, fence)?;
+            } else {
+                self.save.save_entities_fenced(chunks, wait, fence)?;
+            }
             if let Some(census) = census {
                 self.publish_provenance_census(horizon_core::provenance::Pass::Save, &census);
             }
@@ -2654,8 +2663,11 @@ impl Game<'_> {
         }
         self.prune_entity_memory();
         let fence = self.regions.abandoned.as_deref();
-        self.save
-            .save_entities_fenced(chunks, wait || census.is_some(), fence)?;
+        if !wait && census.is_some() {
+            self.save.save_entities_for_census(chunks, &keys, fence)?;
+        } else {
+            self.save.save_entities_fenced(chunks, wait, fence)?;
+        }
         if let Some(census) = census {
             self.publish_provenance_census(horizon_core::provenance::Pass::Save, &census);
         }
@@ -2837,7 +2849,7 @@ impl Game<'_> {
             .map(|(key, entities)| (*key, entities.len()))
             .collect();
         let saved = if census.is_some() {
-            self.save.save_entities(chunks)
+            self.save.save_entities_for_census(chunks, &keys, None)
         } else {
             self.save.save_entities_later(chunks)
         };
@@ -2928,7 +2940,17 @@ impl Game<'_> {
     /// for its own save. A player's is left to the callers that write it.
     pub(in crate::game) fn projectile_owner_uuid(&mut self, i: usize) -> Option<[i32; 4]> {
         let p = &self.creatures.projectiles[i];
-        match (p.owner_uuid, p.owner) {
+        let (owner_uuid, owner) = (p.owner_uuid, p.owner);
+        self.projectile_owner_uuid_of(owner_uuid, owner)
+    }
+    /// [`Self::projectile_owner_uuid`] of a projectile out of the list (one
+    /// landing its hit).
+    pub(in crate::game) fn projectile_owner_uuid_of(
+        &mut self,
+        owner_uuid: Option<[i32; 4]>,
+        owner: Option<Who>,
+    ) -> Option<[i32; 4]> {
+        match (owner_uuid, owner) {
             (Some(uuid), _) => Some(uuid),
             (None, Some(Who::Mob(id))) => Some(self.uuid_for(id)),
             _ => None,

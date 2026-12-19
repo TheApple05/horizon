@@ -450,9 +450,16 @@ fn free_meshes(pool: &Mutex<MeshPool>, meshes: Vec<((i32, i32, i32), SectionMesh
 #[inline]
 fn section_distance_sq(origin: ((i32, i32), i32), key: (i32, i32, i32)) -> u32 {
     let ((cx, cz), cam_y) = origin;
-    let dx = u64::from(key.0.abs_diff(cx));
-    let dy = u64::from(key.1.abs_diff(cam_y));
-    let dz = u64::from(key.2.abs_diff(cz));
+    let dx = (i64::from(key.0) - i64::from(cx)).unsigned_abs();
+    let dy = (i64::from(key.1) - i64::from(cam_y)).unsigned_abs();
+    let dz = (i64::from(key.2) - i64::from(cz)).unsigned_abs();
+    // Queued sections sit within a few thousand chunks of the centre, so
+    // their squares and sum fit a u64 with room to spare and only the final
+    // narrowing can saturate. The unchecked path stays exact; offsets past
+    // it (only extreme coordinates reach it) take the saturating one.
+    if dx < 65536 && dy < 65536 && dz < 65536 {
+        return ((dx * dx + dy * dy + dz * dz).min(u64::from(u32::MAX))) as u32;
+    }
     let dist_sq = dx
         .saturating_mul(dx)
         .saturating_add(dy.saturating_mul(dy))
@@ -616,21 +623,48 @@ impl PendingUploads {
         spent: &mut Vec<((i32, i32, i32), SectionMesh)>,
     ) {
         let origin_changed = self.origin != Some(origin);
-        if (prune_existing || origin_changed) && !self.meshes.is_empty() {
-            spent.extend(self.meshes.extract_if(|k, _| !loaded(k)));
-        }
         if origin_changed {
+            // Pruning and rebuilding both scan every queued mesh; collect the
+            // survivors' heap entries during the prune scan (and the batch's
+            // new keys as they land) instead of scanning the map a second
+            // time to rebuild the heap.
+            let mut entries = std::mem::take(&mut self.heap).into_vec();
+            entries.clear();
+            if entries.capacity() > 4096 && entries.capacity() > self.meshes.len().saturating_mul(4)
+            {
+                entries.shrink_to(self.meshes.len().max(256));
+            }
+            entries.reserve(self.meshes.len());
+            if !self.meshes.is_empty() {
+                let entries_ref = &mut entries;
+                spent.extend(self.meshes.extract_if(|k, _| {
+                    let live = loaded(k);
+                    if live {
+                        entries_ref.push(std::cmp::Reverse((section_distance_sq(origin, *k), *k)));
+                    }
+                    !live
+                }));
+            }
             for (key, mesh) in uploads {
                 if loaded(&key) {
-                    if let Some(old) = self.meshes.insert(key, mesh) {
-                        spent.push((key, old));
+                    match self.meshes.insert(key, mesh) {
+                        Some(old) => spent.push((key, old)),
+                        None => {
+                            entries.push(std::cmp::Reverse((section_distance_sq(origin, key), key)))
+                        }
                     }
                 } else {
                     spent.push((key, mesh));
                 }
             }
-            self.rebuild_heap(origin);
-        } else {
+            self.origin = Some(origin);
+            self.heap = BinaryHeap::from(entries);
+            return;
+        }
+        if prune_existing && !self.meshes.is_empty() {
+            spent.extend(self.meshes.extract_if(|k, _| !loaded(k)));
+        }
+        {
             for (key, mesh) in uploads {
                 if loaded(&key) {
                     if let Some(old) = self.meshes.insert(key, mesh) {
@@ -651,8 +685,8 @@ impl PendingUploads {
     /// discarding any stale tombstones at the top of the heap.
     pub fn peek_nearest(&mut self) -> Option<((i32, i32, i32), &SectionMesh)> {
         while let Some(&std::cmp::Reverse((_, key))) = self.heap.peek() {
-            if self.meshes.contains_key(&key) {
-                return self.meshes.get(&key).map(|mesh| (key, mesh));
+            if let Some(mesh) = self.meshes.get(&key) {
+                return Some((key, mesh));
             }
             self.heap.pop();
         }
@@ -959,6 +993,19 @@ pub struct StreamingUpdate {
     paused: bool,
 }
 
+impl StreamingUpdate {
+    /// Live columns this sweep will remove at commit. Save them while the
+    /// world still owns their chunk state, light and capability generations.
+    pub fn planned_unloads(&self) -> &[(i32, i32)] {
+        &self.far
+    }
+
+    /// A refused save postpones just the dirty columns until another sweep.
+    pub fn defer_dirty_unloads(&mut self, world: &World) {
+        self.far.retain(|key| !world.modified.contains(key));
+    }
+}
+
 /// Result of processing generation results, pausing before a late full save.
 pub enum PlanStep {
     Ready(StreamingUpdate),
@@ -986,6 +1033,42 @@ pub struct StreamingCommit {
     uploads: Vec<((i32, i32, i32), SectionMesh)>,
     removed: Vec<Arc<Chunk>>,
     paused: bool,
+}
+
+/// What `complete_commit`'s `decorated` cleanup looked at last: the cleanup runs again only when
+/// this differs, a mark was added or a keeper left (`dirty`).
+#[derive(Default)]
+struct DecoratedScan {
+    seen: Option<DecoratedSeen>,
+    dirty: bool,
+}
+
+/// The sets that keep a `decorated` mark, as far as a change shows in a count: the world's
+/// membership (identity and revision), the lent columns and the sizes of the protos and finishing
+/// jobs.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct DecoratedSeen {
+    chunks: (u64, u64),
+    lent: (usize, usize),
+    protos: usize,
+    finishing: usize,
+}
+
+impl DecoratedSeen {
+    fn of(s: &Streaming, world: &World) -> Self {
+        Self {
+            chunks: (
+                world.chunks.touch_cursor().0,
+                world.chunks.membership_revision(),
+            ),
+            lent: s
+                .lent
+                .as_ref()
+                .map_or((0, 0), |l| (Arc::as_ptr(l) as usize, l.len())),
+            protos: s.protos.len(),
+            finishing: s.finishing.len(),
+        }
+    }
 }
 
 pub struct Streaming {
@@ -1042,6 +1125,9 @@ pub struct Streaming {
     /// the proto is checked out, replaced or removed.
     light_views: FxHashMap<(i32, i32), Arc<Chunk>>,
     decorated: FxHashSet<(i32, i32)>,
+    /// What the last `decorated` cleanup in `complete_commit` saw, and whether a mark was added or a
+    /// keeper left since.
+    decorated_scan: DecoratedScan,
     decorating: usize,
     /// The final chunks a running decoration writes into: another one that
     /// reaches them waits, as vanilla's features run one after the other and
@@ -1271,6 +1357,15 @@ impl GenerationScan {
         self.forced.clone_from(ranges.forced);
         self.band = ranges.band.copied();
         self.chunk_revision = world.chunks.membership_revision();
+    }
+    fn shrink_to_fit(&mut self) {
+        if self.exhausted {
+            self.plan.clear();
+            self.next = 0;
+        }
+        self.plan.shrink_to_fit();
+        self.extra.shrink_to_fit();
+        self.forced.shrink_to_fit();
     }
 }
 struct GenerationInputs<'a> {
@@ -1795,6 +1890,7 @@ impl Streaming {
             protos: Default::default(),
             light_views: Default::default(),
             decorated: Default::default(),
+            decorated_scan: DecoratedScan::default(),
             dropped_new: Default::default(),
             decorating: 0,
             decorating_finals: HashSet::new(),
@@ -1923,6 +2019,7 @@ impl Streaming {
             self.dropped_new.remove(&key);
             self.failed.remove(&key);
             self.decorated.insert(key);
+            self.decorated_scan.dirty = true;
             self.protos.remove(&key);
             self.light_views.remove(&key);
             self.generating.remove(&key);
@@ -2186,6 +2283,7 @@ impl Streaming {
         // around it wait for the failed one, which is asked for again later.
         if failed.is_empty() {
             self.decorated.insert((x, z));
+            self.decorated_scan.dirty = true;
         }
         if world.chunks.contains_key(&(x, z)) {
             return;
@@ -2235,6 +2333,7 @@ impl Streaming {
                 .and_then(|proto| proto.as_ref())
                 .is_some_and(|proto| !self.generated(proto));
             if failed {
+                self.decorated_scan.dirty = true;
                 self.protos.remove(&pos);
                 self.light_views.remove(&pos);
                 self.written.remove(&pos);
@@ -2258,6 +2357,7 @@ impl Streaming {
         let key = (chunk.x, chunk.z);
         self.generating.remove(&key);
         self.finishing.remove(&key);
+        self.decorated_scan.dirty = true;
         // A column adopted into this world (e.g., on region merge) while an
         // earlier load/finish job was in flight is already live: drop the
         // stale result so it cannot overwrite the live chunk, its block
@@ -2476,6 +2576,17 @@ impl Streaming {
             || !self.meshing.is_empty()
             || self.pending() != 0
     }
+    /// Columns a parked server must sweep and work still to collect after its
+    /// last full column leaves. A proto checked out to a save comes back on
+    /// completion; a late light result can outlive its column.
+    pub fn has_parked_work(&self, world: &World) -> bool {
+        !world.chunks.is_empty()
+            || !self.protos.is_empty()
+            || self.saving != 0
+            || self.chunks_in_flight()
+            || !self.deferred.is_empty()
+            || self.shared.done.try_lock().is_some_and(|q| !q.is_empty())
+    }
     /// Whether the near terrain is still coming in: chunks generating,
     /// decorating, finishing or being lit (or their neighbours' light views),
     /// or sections meshing for the first time. Each of those is counted from
@@ -2654,6 +2765,7 @@ impl Streaming {
                         self.light_views.remove(&(x, z));
                         self.protos.insert((x, z), Some(proto));
                         if decorated || !self.decorates {
+                            self.decorated_scan.dirty = true;
                             self.decorated.insert((x, z));
                         }
                     }
@@ -2834,6 +2946,7 @@ impl Streaming {
                     .collect();
                 if !far.is_empty() {
                     self.generation_scan.invalidate();
+                    self.decorated_scan.dirty = true;
                     // Those decoration wrote to are saved first (see
                     // `ChunkGenerator::save_protos`), and dropped once back.
                     let written = drop_unsaved_protos(
@@ -2889,7 +3002,15 @@ impl Streaming {
         let mut columns = std::mem::take(&mut self.mesh_columns_scratch);
         columns.clear();
         let mut hz_laps = crate::spans::laps();
-        if !self.protos.is_empty() || !removed.is_empty() {
+        // The marks only lose a column when what keeps it (a proto, a finishing job, a resident or lent
+        // chunk) goes: with none of those seen and no mark added since, the pass finds nothing.
+        let seen = DecoratedSeen::of(self, world);
+        if self.decorated_scan.dirty
+            || self.decorated_scan.seen != Some(seen)
+            || !removed.is_empty()
+        {
+            self.decorated_scan.dirty = false;
+            self.decorated_scan.seen = Some(seen);
             let (protos, finishing) = (&self.protos, &self.finishing);
             let lent = self.lent.as_deref();
             self.decorated.retain(|k| {
@@ -3057,6 +3178,7 @@ impl Streaming {
                     let has_final = keys.iter().any(|k| world.chunks.contains_key(k));
                     if has_final && !self.saves_beside_final {
                         self.decorated.insert((x, z));
+                        self.decorated_scan.dirty = true;
                         waiting.borrow_mut().insert((x, z), false);
                         continue;
                     }
@@ -3510,6 +3632,7 @@ impl Streaming {
         self.decorating = 0;
         self.decorating_finals.clear();
         self.finishing.clear();
+        self.decorated_scan.dirty = true;
         self.viewing.clear();
         self.waiting.clear();
         self.edge_since = None;
@@ -3556,7 +3679,12 @@ impl Streaming {
         self.gone_scratch.shrink_to_fit();
         self.mesh_candidates_scratch.shrink_to_fit();
         self.mesh_columns_scratch.shrink_to_fit();
+        self.mesh_jobs_scratch.shrink_to_fit();
         self.light_log.shrink_to_fit();
+        self.foreign.shrink_to_fit();
+        self.failed.shrink_to_fit();
+        self.generation_scan.shrink_to_fit();
+        self.decoration_order.shrink_to_fit();
     }
     /// Save what generation holds outside the world: the proto chunks
     /// decoration wrote to. With `wait`, the decorations, columns and saves
@@ -8789,5 +8917,107 @@ mod reload_tests {
         );
         assert!(!streaming.light_views.contains_key(&(1, 0)));
         assert!(!streaming.generating.contains(&(1, 0)));
+    }
+
+    #[test]
+    fn shrink_to_fit_releases_generation_plan_foreign_and_failed() {
+        struct NoopGen;
+        impl ChunkGenerator for NoopGen {
+            type Worker = ();
+            fn worker(&self) {}
+            fn proto(&self, _: &mut (), x: i32, z: i32) -> Proto {
+                Box::new((x, z))
+            }
+            fn finish(&self, proto: Proto) -> Chunk {
+                let (x, z) = *proto.downcast::<(i32, i32)>().unwrap();
+                Chunk::empty(x, z)
+            }
+        }
+
+        let (_scratch, assets, render, tables, biomes) = crate::mesher::source_tests::fixture();
+        let context = Arc::new(WorkerContext {
+            assets: Arc::new(assets),
+            render: Arc::new(render),
+            tables: Arc::new(tables),
+            biomes: Arc::new(biomes),
+            light: Arc::new(crate::light::tests::tables()),
+            hidden_states: Arc::from([]),
+            part_tables: Default::default(),
+        });
+        let mut streaming = Streaming::new(Arc::new(NoopGen), context, 1);
+
+        for i in 0..1024 {
+            streaming.generation_scan.plan.push((i64::from(i), i, 0));
+            streaming.foreign.insert((i, 0));
+            streaming.failed.insert((i, 1));
+        }
+        streaming.generation_scan.exhausted = true;
+        streaming.foreign.clear();
+        streaming.failed.clear();
+        streaming
+            .decoration_order
+            .reassign((0, 0), 16, |_, _| false);
+        streaming.decoration_order.retain(|_, _| false);
+
+        let plan_cap = streaming.generation_scan.plan.capacity();
+        let foreign_cap = streaming.foreign.capacity();
+        let failed_cap = streaming.failed.capacity();
+        assert!(plan_cap >= 1024);
+        assert!(foreign_cap >= 1024);
+        assert!(failed_cap >= 1024);
+
+        streaming.shrink_to_fit();
+
+        assert_eq!(streaming.generation_scan.plan.capacity(), 0);
+        assert_eq!(streaming.generation_scan.next, 0);
+        assert!(streaming.foreign.capacity() < foreign_cap);
+        assert!(streaming.failed.capacity() < failed_cap);
+    }
+
+    #[test]
+    fn decorated_mark_of_a_column_that_left_the_world_is_dropped_on_the_next_update() {
+        use horizon_world::registry::BlockStateId;
+        struct NoopGen;
+        impl ChunkGenerator for NoopGen {
+            type Worker = ();
+            fn worker(&self) {}
+            fn proto(&self, _: &mut (), x: i32, z: i32) -> Proto {
+                Box::new((x, z))
+            }
+            fn finish(&self, proto: Proto) -> Chunk {
+                let (x, z) = *proto.downcast::<(i32, i32)>().unwrap();
+                Chunk::empty(x, z)
+            }
+        }
+        let (_scratch, assets, render, tables, biomes) = crate::mesher::source_tests::fixture();
+        let context = Arc::new(WorkerContext {
+            assets: Arc::new(assets),
+            render: Arc::new(render),
+            tables: Arc::new(tables),
+            biomes: Arc::new(biomes),
+            light: Arc::new(crate::light::tests::tables()),
+            hidden_states: Arc::from([]),
+            part_tables: Default::default(),
+        });
+        let mut streaming = Streaming::new(Arc::new(NoopGen), context, 1);
+        streaming.mesh = false;
+        streaming.radius = -1;
+        streaming.center = (0, 0);
+        streaming.extra = vec![((40, 40), 0)];
+        let mut world = World::new(BlockStateId(0), 0);
+        world
+            .chunks
+            .insert((40, 40), Arc::new(Chunk::empty(40, 40)));
+        streaming.decorated.insert((40, 40));
+        // Several quiet updates: the column is resident, so its mark stays.
+        for _ in 0..3 {
+            let _ = streaming.update(&mut world);
+            assert!(streaming.decorated.contains(&(40, 40)));
+        }
+        // The column leaves the world without the streamer being told.
+        streaming.extra.clear();
+        world.chunks.remove(&(40, 40));
+        let _ = streaming.update(&mut world);
+        assert!(!streaming.decorated.contains(&(40, 40)));
     }
 }

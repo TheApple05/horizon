@@ -420,10 +420,13 @@ impl Game<'_> {
     /// biome ids, dimension types and tags mean what they meant when it was made. Run after
     /// each fresh synthetic remote (open and standalone seek); a recording from before its
     /// registries were kept leaves the vanilla ones.
-    fn apply_replay_registries(&mut self) {
+    fn apply_replay_registries(&mut self) -> std::io::Result<()> {
         if let Some(registries) = self.replay.registries.clone() {
-            self.set_registries(registries);
+            self.set_registries(registries).map_err(|why| {
+                std::io::Error::new(std::io::ErrorKind::InvalidData, why.to_string())
+            })?;
         }
+        Ok(())
     }
 
     /// Bring replay state to a target timestamp. A seek forward plays on: only the packets
@@ -462,7 +465,8 @@ impl Game<'_> {
                     });
                     match rebuilt {
                         Ok(packets) => {
-                            self.apply_replay_registries();
+                            self.apply_replay_registries()
+                                .map_err(|why| self.fail_studio_replay(why))?;
                             self.reset_replay_world_extras();
                             packets
                         }
@@ -511,6 +515,14 @@ impl Game<'_> {
         error
     }
 
+    /// A fresh ClientLevel starts at Difficulty.NORMAL; a recording changes it only when
+    /// ChangeDifficulty is replayed (`ClientPacketListener.java:507,1864`).
+    fn reset_replay_difficulty(&mut self) {
+        self.ui.difficulty = 2;
+        self.level.difficulty_locked = false;
+        self.remote_world_options_difficulty(self.ui.difficulty, self.level.difficulty_locked);
+    }
+
     /// What the recording's packets set on the game outside the replay's session (which
     /// `init_remote_for_replay` makes anew), back as a fresh open has it, so the world rebuilt
     /// from the start shows only what the packets replayed set.
@@ -538,9 +550,7 @@ impl Game<'_> {
         self.cooldowns = Default::default();
         self.sleeping = None;
         self.sleep_timer = 0;
-        self.ui.difficulty = 0;
-        self.level.difficulty_locked = false;
-        self.remote_world_options_difficulty(self.ui.difficulty, self.level.difficulty_locked);
+        self.reset_replay_difficulty();
         self.remote_close_local();
         self.close_dialogs();
         self.link_prompt = None;
@@ -1028,7 +1038,16 @@ impl Game<'_> {
             self.replay.registries =
                 horizon_client::studio::configuration::registries(driver.configuration())
                     .map(std::sync::Arc::new);
-            self.apply_replay_registries();
+            if let Err(why) = self.apply_replay_registries() {
+                self.replay.registries = None;
+                if kept_standalone {
+                    return Err(self.fail_studio_replay(why).into());
+                }
+                if let Some(mut remote) = self.remote.take() {
+                    remote.session.disconnect();
+                }
+                return Ok(json!({ "ok": false, "error": why.to_string() }));
+            }
         } else {
             // A replay in a live world plays on that session's registries.
             self.replay.registries = None;
@@ -1067,6 +1086,11 @@ impl Game<'_> {
         self.audio.resume();
         self.capture(false);
         self.dragging = false;
+        // A standalone replay is a fresh ClientLevel; one opened over another already reset
+        // this, and an in-world replay keeps its world's difficulty.
+        if standalone {
+            self.reset_replay_difficulty();
+        }
         // After the resets: a screen the snapshot opens (a workstation's) stays open.
         self.dispatch_studio_replay_packets(opening);
         // Apply timestamp-zero login, player pose, and chunk packets before the first rendered

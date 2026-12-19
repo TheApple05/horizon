@@ -739,6 +739,13 @@ impl VanillaTerrain {
         let worker = worker.get_or_insert_with(|| self.generator.worker());
         worker.structure_starts(ChunkPos::new(x, z))
     }
+    /// Install optional random-spread seed selection before workers run.
+    pub fn set_spread_seed(
+        &self,
+        selector: std::sync::Arc<dyn horizon_world::worldgen::structure::start::SpreadSeed>,
+    ) {
+        self.generator.set_spread_seed(selector);
+    }
     /// The structure starts a chunk owns when the generator holds them already, else None:
     /// nothing is read from the save and nothing is built.
     pub fn cached_starts_at(
@@ -774,6 +781,10 @@ impl VanillaTerrain {
     /// (`Blender.of`).
     pub fn set_old_world(&self, world: Arc<dyn horizon_world::worldgen::blending::OldWorld>) {
         self.generator.set_old_world(world);
+    }
+    /// Mix a server-side salt into placed-feature decoration seeding (`0` = vanilla).
+    pub fn set_feature_seed_salt(&self, salt: i64) {
+        self.generator.set_feature_seed_salt(salt);
     }
     /// The generator's resources, for what reads saved chunks the way it does.
     pub fn generator_data(&self) -> &Arc<GeneratorData> {
