@@ -531,7 +531,7 @@ fn the_debug_crash_is_reported_as_vanillas() {
     let error: Box<dyn std::error::Error> = DebugCrash::new().into();
     assert_eq!(error.to_string(), "Manually triggered debug crash");
     let debug = error.downcast_ref::<DebugCrash>().unwrap();
-    // The stack starts where the crash was raised (DebugCrash::new, in this file).
+    // The stack starts where the crash was raised (DebugCrash::new, in crash.rs).
     let first = debug.stack.lines().next().unwrap();
     assert!(first.contains("crash.rs"), "{}", debug.stack);
 }
@@ -581,10 +581,10 @@ fn a_panic_becomes_a_report() {
     let report = reports.pop().unwrap();
     assert!(!report.error.contains("native mod"));
     assert!(report.error.contains("the test crash"));
-    assert!(report.error.contains("crash.rs"));
+    assert!(report.error.contains(file!()));
     // The first frame is the test's own code, not the panic machinery.
     let first = report.stack.lines().next().unwrap();
-    assert!(first.contains("crash.rs"), "{}", report.stack);
+    assert!(first.contains("crash/tests.rs"), "{}", report.stack);
     let text = report.text();
     assert!(text.contains("Description: Unexpected error"));
     assert!(text.contains(&format!(
