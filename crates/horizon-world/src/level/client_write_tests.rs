@@ -183,6 +183,35 @@ fn repeater_keeps_the_server_lock_but_still_checks_support() {
 
 #[test]
 #[ignore = "daily"]
+fn tripwire_entity_inside_runs_only_on_the_server() {
+    use horizon_core::geometry::{Aabb, Vec3};
+    let pos = BlockPos::new(0, 1, 0);
+    for client in [true, false] {
+        let mut w = World::new(fixture());
+        w.level.client_side = client;
+        let wire = w.id("tripwire", &[]);
+        w.put(pos, wire);
+        w.level.entity_boxes.push(Aabb::new(
+            Vec3::new(0.25, 1.0, 0.25),
+            Vec3::new(0.75, 1.4, 0.75),
+        ));
+        let b = w.b();
+        b.entity_inside(&mut w.level, &mut w.ticks, pos);
+        assert_eq!(
+            b.table.bool(w.get(pos), b.props.powered),
+            !client,
+            "TripWireBlock.entityInside returns on a client"
+        );
+        assert_eq!(
+            w.ticks.has_block_tick(pos, b.block(wire)),
+            !client,
+            "only the server schedules the 10-tick recheck"
+        );
+    }
+}
+
+#[test]
+#[ignore = "daily"]
 fn wet_scaffolding_only_schedules_water_on_the_client() {
     let pos = BlockPos::new(0, 1, 0);
     for client in [true, false] {

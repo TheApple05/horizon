@@ -622,6 +622,11 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
     }
     /// `entityInside` for entity-sensing blocks.
     pub(crate) fn entity_inside(&mut self, pos: BlockPos) {
+        // Every vanilla override (pressure plate, detector rail, button, tripwire)
+        // returns at once on a client; only the server changes the block.
+        if self.level.is_client_side() {
+            return;
+        }
         let b = self.b;
         let state = self.state(pos);
         if self.level.template_suppressed(state) {
