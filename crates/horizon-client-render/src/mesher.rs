@@ -1604,7 +1604,6 @@ impl MeshTables {
     /// whose dirt crumbs stay untinted. `None` when the state has no source.
     /// `region[dz][dx]` are the chunks around `pos`'s chunk (centre 1,1); `nether_shading` is
     /// the level's `CardinalLighting.NETHER`, for a mod's source that reads it.
-    #[allow(clippy::too_many_arguments)]
     pub fn terrain_particle_tint(
         &self,
         state: BlockStateId,
@@ -1645,7 +1644,6 @@ impl MeshTables {
     /// chunk mesher tints them (grass blocks included): `None` for an
     /// untinted (-1) layer. For block models drawn outside the chunk mesh; `nether_shading` as
     /// for [`MeshTables::terrain_particle_tint`].
-    #[allow(clippy::too_many_arguments)]
     pub fn block_tints(
         &self,
         state: BlockStateId,
@@ -3145,7 +3143,7 @@ impl Mesher<'_> {
         out.finish_sprite_layers();
         out
     }
-    #[allow(dead_code, clippy::too_many_arguments)]
+    #[allow(dead_code)]
     fn face(
         &self,
         pad: &Padded,
@@ -3176,7 +3174,6 @@ impl Mesher<'_> {
             None,
         );
     }
-    #[allow(clippy::too_many_arguments)]
     fn face_with_tint(
         &self,
         pad: &Padded,
@@ -3492,7 +3489,6 @@ impl Mesher<'_> {
     /// [`Mesher::quad`], with the sprite's own translucency (`translucent_layers`) counted only
     /// when `by_sprite`: an overlay's pass is its rule's. `tint`: what its grey levels were
     /// multiplied by, for the compact layout (`packed`). `look`: kept while `looks`.
-    #[allow(clippy::too_many_arguments)]
     fn quad_as(
         &self,
         out: &mut SectionMesh,

@@ -1474,7 +1474,6 @@ impl NativePost {
         })
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn new_cancellable(
         device: &wgpu::Device,
         stages: Vec<CheckedStage>,
@@ -1936,7 +1935,6 @@ impl NativePost {
     /// The whole post stage in one call: `run_chain`, then `run_display` onto `screen`, of the
     /// window's size.
     #[cfg(test)]
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn run(
         &mut self,
         device: &wgpu::Device,
@@ -1963,7 +1961,6 @@ impl NativePost {
     /// `scene`, the terrain's scene and the camera (`trace` said this frame's `frame` has it),
     /// the passes built against it draw. Without passes the world, or the world resolved at
     /// `display` (`WorldPost::display`), is decoded in `run_display`.
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn run_chain(
         &mut self,
         device: &wgpu::Device,

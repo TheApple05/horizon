@@ -1303,7 +1303,6 @@ impl MeshSectionStore {
 
     /// Uploads dirty resident meshlets once per page revision, resets `seen_bits` on page revision
     /// changes or camera teleports, and executes Phase 1 compute culling + 4-band compaction.
-    #[allow(clippy::too_many_arguments)]
     pub fn prepare_gpu_cull_pages<'a>(
         &mut self,
         device: &wgpu::Device,
@@ -1627,7 +1626,6 @@ fn create_page_bind_group(
     })
 }
 
-#[allow(clippy::too_many_arguments)]
 fn create_cull_bind_group(
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
@@ -1856,7 +1854,6 @@ pub(in crate::gfx) fn create_mesh_terrain_pipeline(
     )
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(in crate::gfx) fn create_mesh_terrain_pipeline_cached(
     device: &wgpu::Device,
     layout: Option<&wgpu::PipelineLayout>,
@@ -1891,7 +1888,6 @@ pub(in crate::gfx) fn create_mesh_terrain_pipeline_cached(
 /// Builds a direct mesh-only (`task: None`) pipeline with caller-specified color targets,
 /// depth compare/write state, and multisample state (shared by vanilla terrain, visbuffer,
 /// and future MRT / MSAA / v0.2 material pipelines).
-#[allow(clippy::too_many_arguments)]
 pub(in crate::gfx) fn create_mesh_terrain_pipeline_with(
     device: &wgpu::Device,
     label: Option<&str>,
@@ -1992,7 +1988,6 @@ impl MeshTerrain {
     /// Also returns the measured [`TerrainBackend`] recommendation so `Renderer::new` can apply
     /// `Auto (Flat)` / `Auto (MDI)` on the default path even when mesh shaders are not chosen
     /// or not offered by the adapter.
-    #[allow(clippy::too_many_arguments)]
     pub fn new_autotuned(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
@@ -2084,7 +2079,6 @@ impl MeshTerrain {
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(in crate::gfx) fn new_with_config(
         device: &wgpu::Device,
         group0: &wgpu::BindGroupLayout,
@@ -2251,7 +2245,6 @@ impl MeshTerrain {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub fn prepare_gpu_cull_frame(
         &mut self,
         device: &wgpu::Device,
