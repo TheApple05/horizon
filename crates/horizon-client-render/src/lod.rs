@@ -1594,13 +1594,8 @@ fn unpack_section_light<'a>(
     light: &'a crate::chunk::Light,
     buf: &'a mut [u8; 4096],
 ) -> &'a [u8; 4096] {
-    match light {
-        crate::chunk::Light::Full(a) => a,
-        other => {
-            other.copy_run(0, buf);
-            buf
-        }
-    }
+    light.copy_run(0, buf);
+    buf
 }
 
 #[inline]
@@ -1614,7 +1609,6 @@ fn below_boundary<'a>(
     } else {
         match &sections[sy - 1].light {
             crate::chunk::Light::Uniform(v) => BoundaryLight::Uniform(*v),
-            crate::chunk::Light::Full(a) => BoundaryLight::Slice(&a.as_chunks::<256>().0[15]),
             light => {
                 light.copy_run(15 << 8, buf);
                 BoundaryLight::Slice(buf)
@@ -1634,7 +1628,6 @@ fn above_boundary<'a>(
     } else {
         match &sections[sy + 1].light {
             crate::chunk::Light::Uniform(v) => BoundaryLight::Uniform(*v),
-            crate::chunk::Light::Full(a) => BoundaryLight::Slice(&a.as_chunks::<256>().0[0]),
             light => {
                 light.copy_run(0, buf);
                 BoundaryLight::Slice(buf)
@@ -1653,13 +1646,8 @@ fn below_light_slice<'a>(
         buf.fill(0);
         buf
     } else {
-        match &sections[sy - 1].light {
-            crate::chunk::Light::Full(a) => &a.as_chunks::<256>().0[15],
-            light => {
-                light.copy_run(15 << 8, buf);
-                buf
-            }
-        }
+        sections[sy - 1].light.copy_run(15 << 8, buf);
+        buf
     }
 }
 
@@ -1673,13 +1661,8 @@ fn above_light_slice<'a>(
         buf.fill(0xF0);
         buf
     } else {
-        match &sections[sy + 1].light {
-            crate::chunk::Light::Full(a) => &a.as_chunks::<256>().0[0],
-            light => {
-                light.copy_run(0, buf);
-                buf
-            }
-        }
+        sections[sy + 1].light.copy_run(0, buf);
+        buf
     }
 }
 
@@ -1826,7 +1809,7 @@ fn summarize_global_section(
     let mut below_buf = [0u8; 256];
     let mut above_buf = [0u8; 256];
     section.blocks.unpack(&mut blocks);
-    section.biomes.unpack(&mut biomes);
+    section.quart_biomes(&mut biomes);
     let block_layers = blocks.as_chunks::<256>().0;
     if let crate::chunk::Light::Uniform(v) = section.light {
         let below = below_boundary(sections, sy, &mut below_buf);
@@ -1977,7 +1960,7 @@ fn summarize_sections(min_y: i32, sections: &[Arc<Section>], kinds: &[u8]) -> Ar
                             }
                         }
                     } else {
-                        section.biomes.unpack(&mut biomes);
+                        section.quart_biomes(&mut biomes);
                         for (col, column) in columns.iter_mut().enumerate() {
                             let l0 = pack_span_light(max_light(v, below.get(col)), emission);
                             let l15 = pack_span_light(max_light(v, above.get(col)), emission);
@@ -2007,7 +1990,7 @@ fn summarize_sections(min_y: i32, sections: &[Arc<Section>], kinds: &[u8]) -> Ar
                         }
                     }
                 } else {
-                    section.biomes.unpack(&mut biomes);
+                    section.quart_biomes(&mut biomes);
                     let light_slice = unpack_section_light(&section.light, &mut light_buf);
                     let below = below_light_slice(sections, sy, &mut below_buf);
                     let above = above_light_slice(sections, sy, &mut above_buf);
@@ -2024,7 +2007,7 @@ fn summarize_sections(min_y: i32, sections: &[Arc<Section>], kinds: &[u8]) -> Ar
             }
             SectionBlocks::Paletted => {
                 section.blocks.unpack_ids_mapped(&mut ids, &IDENTITY_256);
-                section.biomes.unpack(&mut biomes);
+                section.quart_biomes(&mut biomes);
                 let id_layers = ids.as_chunks::<256>().0;
                 if let crate::chunk::Light::Uniform(v) = section.light {
                     let below = below_boundary(sections, sy, &mut below_buf);
@@ -3069,6 +3052,7 @@ fn summarize_observed(
 /// bounded set of visited summaries are retained.
 pub struct Lod {
     shared: Arc<Shared>,
+    source: Option<Arc<dyn LodSource>>,
     thread: Option<thread::JoinHandle<()>>,
     mesh_threads: Vec<thread::JoinHandle<()>>,
     results: mpsc::Receiver<Done>,
@@ -3201,6 +3185,16 @@ impl Lod {
     pub fn new(source: Arc<dyn LodSource>, context: Arc<WorkerContext>) -> Self {
         Self::assemble(Some(source), Some(context), true)
     }
+    pub fn source_invalidated(&self) -> bool {
+        self.source
+            .as_ref()
+            .is_some_and(|source| source.invalidated())
+    }
+    pub fn source_validation_accepted(&self) -> bool {
+        self.source
+            .as_ref()
+            .is_some_and(|source| source.validation_accepted())
+    }
     /// Scheduler-only instance for tests: no worker threads, so a test can
     /// pop the jobs it queued and finish samples itself.
     #[cfg(test)]
@@ -3215,6 +3209,7 @@ impl Lod {
         let keeps_observed = source
             .as_ref()
             .is_some_and(|source| source.keeps_observed());
+        let source_for_status = source.clone();
         let cores = horizon_threads::worker_count();
         let waiting = source.as_ref().and_then(|source| source.waiting_samplers());
         let sampler_threads = sampler_threads(cores, waiting);
@@ -3457,6 +3452,7 @@ impl Lod {
 
         Self {
             shared,
+            source: source_for_status,
             thread: handle,
             mesh_threads,
             results,
@@ -5752,6 +5748,7 @@ mod tests {
     fn no_block_facts() -> BlockFacts {
         BlockFacts {
             states: Vec::new(),
+            contacts: Default::default(),
             air: BlockStateId(0),
             woods: Default::default(),
             sign_texts: Default::default(),

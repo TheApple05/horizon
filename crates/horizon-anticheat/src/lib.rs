@@ -14,10 +14,16 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 pub mod combat;
+pub mod fp_guard;
+pub mod packets;
 pub mod recorder;
 pub mod shadow;
 pub mod timer;
 
+pub use fp_guard::{
+    BreakerTrip, CircuitBreaker, CircuitBreakerConfig, GraceConfig, GraceReason, GraceState,
+    JitterConfig, RuledOutFactors, SignalKind, SkipMetrics,
+};
 pub use recorder::RecorderConfig;
 
 #[cfg(test)]
@@ -56,6 +62,32 @@ impl CheckMode {
     pub fn allows_restrictions(self) -> bool {
         matches!(self, Self::FlagAndTemporaryRestriction)
     }
+
+    /// Whether flags in this mode are recorded into moderator review cases
+    /// (consumed by the moderator case store introduced in the stacked case-review PR).
+    pub fn records_case(self) -> bool {
+        matches!(self, Self::FlagOnly | Self::FlagAndTemporaryRestriction)
+    }
+
+    /// Whether this mode allows optional, manually-enabled auto-kick.
+    pub fn allows_kick(self) -> bool {
+        matches!(self, Self::FlagAndTemporaryRestriction)
+    }
+}
+
+/// Extensible punishment policy (`[anticheat.punishment]`).
+///
+/// Auto-ban is intentionally absent: all permanent punishments are issued manually by moderators.
+/// Auto-kick is disabled by default (`allow_auto_kick = false`) and requires explicit opt-in both
+/// here and on the individual check.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PunishmentConfig {
+    /// Master switch for optional auto-kick (default: `false`).
+    pub allow_auto_kick: bool,
+    /// Player-facing kick message when an opt-in check triggers auto-kick.
+    /// Empty uses the translatable `multiplayer.disconnect.kicked` key.
+    pub kick_reason: String,
 }
 
 /// Severity classification attached to a flag for moderator triage.
@@ -130,6 +162,14 @@ pub struct Actions {
     pub restrict_duration_ms: u32,
     /// Minimum samples within the observation window before alerting or restricting.
     pub min_samples: u8,
+    /// Optional per-check opt-in auto-kick (requires `[anticheat.punishment] allow_auto_kick = true`).
+    pub auto_kick: bool,
+    /// VL threshold for optional auto-kick (0.0 = disabled).
+    pub kick_vl: f32,
+    /// Minimum confidence in `[0.0, 1.0]` required for optional auto-kick.
+    pub kick_min_confidence: f32,
+    /// Minimum independent signals required for optional auto-kick.
+    pub kick_min_signals: u8,
 }
 
 /// Per-tick CPU budget for expensive anticheat work (such as movement replay).
@@ -189,6 +229,10 @@ macro_rules! checks {
                 pub decay: f32,
                 pub restrict_duration_ms: u32,
                 pub min_samples: u8,
+                pub auto_kick: bool,
+                pub kick_vl: f32,
+                pub kick_min_confidence: f32,
+                pub kick_min_signals: u8,
                 $( $(#[$xdoc])* pub $extra: $ty, )*
             }
 
@@ -202,6 +246,10 @@ macro_rules! checks {
                         decay: $decay,
                         restrict_duration_ms: $dur_ms,
                         min_samples: $min_samples,
+                        auto_kick: false,
+                        kick_vl: 0.0,
+                        kick_min_confidence: 0.9,
+                        kick_min_signals: 2,
                         $($extra: $default,)*
                     }
                 }
@@ -224,6 +272,16 @@ macro_rules! checks {
             pub lenient_floating: bool,
             /// `[anticheat.budget]`: per-tick CPU budget for anticheat replay.
             pub budget: BudgetConfig,
+            /// `[anticheat.punishment]`: extensible punishment policy (auto-kick default off, no auto-ban).
+            pub punishment: PunishmentConfig,
+            /// `[anticheat.grace]`: per-transition mute/grace windows.
+            pub grace: GraceConfig,
+            /// `[anticheat.jitter]`: dynamic jitter tolerance and unstable-connection skip settings.
+            pub jitter: JitterConfig,
+            /// `[anticheat.circuit_breaker]`: automatic FP circuit breaker.
+            pub circuit_breaker: CircuitBreakerConfig,
+            /// Sliding observation window duration in milliseconds (default: 5000.0).
+            pub observation_window_ms: f64,
             $(pub $field: $Config,)*
             /// `[anticheat.recorder]`: windows of play around each flag, written to files.
             pub recorder: RecorderConfig,
@@ -238,6 +296,11 @@ macro_rules! checks {
                     log: "logs/anticheat.log".into(),
                     lenient_floating: false,
                     budget: BudgetConfig::default(),
+                    punishment: PunishmentConfig::default(),
+                    grace: GraceConfig::default(),
+                    jitter: JitterConfig::default(),
+                    circuit_breaker: CircuitBreakerConfig::default(),
+                    observation_window_ms: OBSERVATION_WINDOW_MS,
                     $($field: $Config::default(),)*
                     recorder: RecorderConfig::default(),
                 }
@@ -264,6 +327,10 @@ macro_rules! checks {
                             decay: c.decay,
                             restrict_duration_ms: c.restrict_duration_ms,
                             min_samples: c.min_samples,
+                            auto_kick: c.auto_kick,
+                            kick_vl: c.kick_vl,
+                            kick_min_confidence: c.kick_min_confidence,
+                            kick_min_signals: c.kick_min_signals,
                         }
                     })*
                 }
@@ -320,6 +387,27 @@ checks! {
         /// Extra ticks of swing grace across packet-coalescing boundaries.
         swing_grace_ticks: u8 = 1,
     }
+
+    /// Packets: packets an unmodified client cannot send (an impossible pitch, hotbar slot, key, sprint,
+    /// sequence or tick order, a pong nobody asked for). One flag is enough; flags only, never drops
+    /// or restricts.
+    packets: Packets => PacketsConfig [CheckMode::LogOnly, 1.0, 1.0, 0.05, 0, 1] {
+    }
+
+    /// Reach: server-side PvP attack distance validation with fast-path and latency margin.
+    /// Logs only by default; silently skipped when target position is unavailable.
+    reach: Reach => ReachConfig [CheckMode::LogOnly, 5.0, 8.0, 0.5, 0, 3] {
+        /// Base survival attack reach in blocks.
+        survival_reach: f64 = 3.0,
+        /// Base creative attack reach in blocks.
+        creative_reach: f64 = 5.0,
+        /// Base margin (blocks) for movement interpolation / hitbox edge.
+        base_margin: f64 = 0.35,
+        /// Extra margin (blocks) per 100 ms of player ping.
+        latency_margin_per_100ms: f64 = 0.25,
+        /// Maximum latency margin (blocks) granted regardless of ping.
+        max_latency_margin: f64 = 0.75,
+    }
 }
 
 /// How many checks there are.
@@ -361,9 +449,27 @@ impl Config {
                     c.name()
                 ));
             }
-            if a.min_samples == 0 {
+            if a.min_samples == 0 || usize::from(a.min_samples) > WINDOW_SAMPLES {
                 return Err(format!(
-                    "anticheat.{}: min_samples must be at least 1",
+                    "anticheat.{}: min_samples must be between 1 and {WINDOW_SAMPLES}",
+                    c.name()
+                ));
+            }
+            if !a.kick_vl.is_finite() || a.kick_vl < 0.0 {
+                return Err(format!(
+                    "anticheat.{}: kick_vl must be a number from 0 up",
+                    c.name()
+                ));
+            }
+            if !a.kick_min_confidence.is_finite() || !(0.0..=1.0).contains(&a.kick_min_confidence) {
+                return Err(format!(
+                    "anticheat.{}: kick_min_confidence must be in 0..=1",
+                    c.name()
+                ));
+            }
+            if a.kick_min_signals == 0 {
+                return Err(format!(
+                    "anticheat.{}: kick_min_signals must be at least 1",
                     c.name()
                 ));
             }
@@ -404,11 +510,29 @@ impl Config {
                 "anticheat.blatant: shadow_kick and shadow_decay are numbers from 0 up".into(),
             );
         }
+        if [
+            self.reach.survival_reach,
+            self.reach.creative_reach,
+            self.reach.base_margin,
+            self.reach.latency_margin_per_100ms,
+            self.reach.max_latency_margin,
+        ]
+        .iter()
+        .any(|v| !v.is_finite() || *v < 0.0)
+        {
+            return Err("anticheat.reach: reach and margin settings must be >= 0".into());
+        }
+        self.grace.check()?;
+        self.jitter.check()?;
+        self.circuit_breaker.check()?;
+        if !self.observation_window_ms.is_finite() || self.observation_window_ms <= 0.0 {
+            return Err("anticheat: observation_window_ms must be > 0".into());
+        }
         self.recorder.check()
     }
 }
 
-/// What a flag leads to. Never kicks or bans.
+/// What a flag leads to. Never auto-bans; optional auto-kick is off by default.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Verdict {
     /// The check's violation level after the flag.
@@ -423,10 +547,15 @@ pub struct Verdict {
     pub alert: bool,
     /// Apply temporary action restriction (e.g. drop hit or ground claim).
     pub restrict: bool,
+    /// Apply optional kick (only when explicitly enabled in both `[anticheat.punishment]` and check config).
+    pub kick: bool,
 }
 
+/// Sliding observation window capacity per check.
+const WINDOW_SAMPLES: usize = 16;
+
 /// One player's bounded anticheat state. Clean players cost nothing and allocate nothing.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct Player {
     vl: [f32; CHECKS],
     /// When each check last flagged, in milliseconds of the server's clock.
@@ -435,10 +564,12 @@ pub struct Player {
     alerted: [Option<f64>; CHECKS],
     /// Wall-clock timestamp (ms) until which a temporary restriction remains active.
     restricted_until: [f64; CHECKS],
-    /// Observation window sample count per check.
-    window_counts: [u8; CHECKS],
-    /// Observation window start timestamp (ms) per check.
-    window_start: [f64; CHECKS],
+    /// Sliding observation window timestamps (ms) per check (`f64::NEG_INFINITY` = empty).
+    window_ts: [[f64; WINDOW_SAMPLES]; CHECKS],
+    /// Independent signal bitmask paired with each observation window entry.
+    window_sig: [[u16; WINDOW_SAMPLES]; CHECKS],
+    /// Per-player grace/mute expiration timestamps.
+    pub grace: GraceState,
     pub timer: timer::Balance,
     /// When `timer` was last given the time that passed.
     pub timer_at: Option<std::time::Instant>,
@@ -448,8 +579,31 @@ pub struct Player {
     pub ground_refused: Option<[f64; 3]>,
     /// The attacks of the client tick being heard.
     pub attacks: combat::Attacks,
+    /// What the client sent last, for `packets`.
+    pub packets: packets::Packets,
     /// Blatant's shadow score.
     pub shadow: shadow::Shadow,
+}
+
+impl Default for Player {
+    fn default() -> Self {
+        Self {
+            vl: [0.0; CHECKS],
+            flagged: [0.0; CHECKS],
+            alerted: [None; CHECKS],
+            restricted_until: [0.0; CHECKS],
+            window_ts: [[f64::NEG_INFINITY; WINDOW_SAMPLES]; CHECKS],
+            window_sig: [[0; WINDOW_SAMPLES]; CHECKS],
+            grace: GraceState::default(),
+            timer: timer::Balance::default(),
+            timer_at: None,
+            ground: None,
+            ground_refused: None,
+            attacks: combat::Attacks::default(),
+            packets: packets::Packets::default(),
+            shadow: shadow::Shadow::default(),
+        }
+    }
 }
 
 /// What [`Player::vl`] and [`Player::flag`] count a server tick as, in milliseconds.
@@ -497,12 +651,61 @@ impl Player {
 
     /// `check` failed with `weight` at `now` (wall-clock ms).
     pub fn flag_at(&mut self, config: &Config, check: Check, weight: f32, now: f64) -> Verdict {
+        self.flag_with_signals(config, check, weight, now, 1)
+    }
+
+    /// `check` failed with `weight` at `now` (wall-clock ms) for `signal`, accumulating distinct
+    /// independent signals in the sliding observation window.
+    pub fn flag_with_signal(
+        &mut self,
+        config: &Config,
+        check: Check,
+        weight: f32,
+        now: f64,
+        signal: SignalKind,
+    ) -> Verdict {
+        self.flag_inner(config, check, weight, now, Some(signal as u16), 1)
+    }
+
+    /// `check` failed with `weight` at `now` (wall-clock ms) with `independent_signals` corroborating it.
+    pub fn flag_with_signals(
+        &mut self,
+        config: &Config,
+        check: Check,
+        weight: f32,
+        now: f64,
+        independent_signals: u8,
+    ) -> Verdict {
+        self.flag_inner(config, check, weight, now, None, independent_signals)
+    }
+
+    fn flag_inner(
+        &mut self,
+        config: &Config,
+        check: Check,
+        weight: f32,
+        now: f64,
+        signal_bits: Option<u16>,
+        explicit_signals: u8,
+    ) -> Verdict {
         let a = config.actions(check);
         if !config.enabled || !a.mode.is_enabled() || !now.is_finite() {
             return Verdict::default();
         }
+        if self.grace.active_for(check, now).is_some() {
+            return Verdict {
+                vl: self.vl_at(config, check, now),
+                ..Verdict::default()
+            };
+        }
         let i = check as usize;
-        let cap = MAX_VL.max(a.restrict).max(a.alert);
+        let cap = MAX_VL.max(a.restrict).max(a.alert).max(
+            if config.punishment.allow_auto_kick && a.auto_kick {
+                a.kick_vl
+            } else {
+                0.0
+            },
+        );
         let weight = if weight.is_finite() && weight > 0.0 {
             weight
         } else {
@@ -519,16 +722,49 @@ impl Player {
         self.vl[i] = vl;
         self.flagged[i] = now;
 
-        // Observation window tracking: reset if window elapsed, otherwise increment bounded count.
-        if now - self.window_start[i] > OBSERVATION_WINDOW_MS || self.window_counts[i] == 0 {
-            self.window_start[i] = now;
-            self.window_counts[i] = 1;
-        } else {
-            self.window_counts[i] = self.window_counts[i].saturating_add(1);
+        // Sliding observation window tracking: evict expired entries and record `(now, signal)`.
+        let win = config.observation_window_ms.max(1.0);
+        let sig = signal_bits.unwrap_or(0);
+        let mut inserted = false;
+        let mut oldest_idx = 0usize;
+        let mut oldest_ts = f64::INFINITY;
+        for idx in 0..WINDOW_SAMPLES {
+            let slot = &mut self.window_ts[i][idx];
+            if slot.is_finite() && (now - *slot > win || now < *slot) {
+                *slot = f64::NEG_INFINITY;
+                self.window_sig[i][idx] = 0;
+            }
+            if !slot.is_finite() && !inserted {
+                *slot = now;
+                self.window_sig[i][idx] = sig;
+                inserted = true;
+            }
+            if *slot < oldest_ts {
+                oldest_ts = *slot;
+                oldest_idx = idx;
+            }
         }
+        if !inserted {
+            self.window_ts[i][oldest_idx] = now;
+            self.window_sig[i][oldest_idx] = sig;
+        }
+        let mut window_count = 0u8;
+        let mut active_sig_mask = 0u16;
+        for idx in 0..WINDOW_SAMPLES {
+            let ts = self.window_ts[i][idx];
+            if ts.is_finite() && now >= ts && now - ts <= win {
+                window_count = window_count.saturating_add(1);
+                active_sig_mask |= self.window_sig[i][idx];
+            }
+        }
+        let independent_signals = if signal_bits.is_some() {
+            active_sig_mask.count_ones().max(1).min(u32::from(u8::MAX)) as u8
+        } else {
+            explicit_signals
+        };
 
         let min_samples = a.min_samples.max(1);
-        let sample_ratio = (f32::from(self.window_counts[i]) / f32::from(min_samples)).min(1.0);
+        let sample_ratio = (f32::from(window_count) / f32::from(min_samples)).min(1.0);
         let vl_ratio = if a.restrict > 0.0 {
             (vl / a.restrict).min(1.0)
         } else if a.alert > 0.0 {
@@ -536,18 +772,21 @@ impl Player {
         } else {
             (vl / 10.0).min(1.0)
         };
-        let confidence = (0.5 * sample_ratio + 0.5 * vl_ratio).clamp(0.0, 1.0);
-        let severity = if confidence >= 0.9 && vl >= a.alert.max(a.restrict).max(1.0) * 1.5 {
+        let raw_confidence = (0.5 * sample_ratio + 0.5 * vl_ratio).clamp(0.0, 1.0);
+        let raw_severity = if raw_confidence >= 0.9 && vl >= a.alert.max(a.restrict).max(1.0) * 1.5
+        {
             Severity::Critical
-        } else if confidence >= 0.75 && (a.alert > 0.0 && vl >= a.alert) {
+        } else if raw_confidence >= 0.75 && (a.alert > 0.0 && vl >= a.alert) {
             Severity::High
-        } else if confidence >= 0.5 {
+        } else if raw_confidence >= 0.5 {
             Severity::Medium
         } else {
             Severity::Low
         };
+        let (confidence, severity) =
+            fp_guard::cap_by_signals(raw_confidence, raw_severity, independent_signals);
 
-        let samples_met = self.window_counts[i] >= min_samples;
+        let samples_met = window_count >= min_samples;
         let reached = |threshold: f32| threshold > 0.0 && vl >= threshold;
 
         let alert = a.mode.allows_alerts()
@@ -563,6 +802,13 @@ impl Player {
             self.restricted_until[i] =
                 self.restricted_until[i].max(now + f64::from(a.restrict_duration_ms));
         }
+        let kick = config.punishment.allow_auto_kick
+            && a.auto_kick
+            && a.mode.allows_kick()
+            && samples_met
+            && reached(a.kick_vl)
+            && confidence >= a.kick_min_confidence
+            && independent_signals >= a.kick_min_signals;
 
         Verdict {
             vl,
@@ -571,6 +817,7 @@ impl Player {
             log: true,
             alert,
             restrict,
+            kick,
         }
     }
 }
@@ -585,9 +832,9 @@ mod tests {
 
     #[test]
     fn player_state_is_bounded_and_compact() {
-        // Keep per-player anticheat state compact and free of unbounded growth.
+        // Keep per-player anticheat state compact (<= 1.625 KiB) and free of heap allocations.
         assert!(
-            std::mem::size_of::<Player>() <= 512,
+            std::mem::size_of::<Player>() <= 1664,
             "Player size grew to {} bytes",
             std::mem::size_of::<Player>()
         );
@@ -933,5 +1180,131 @@ mod tests {
         let p2 = Player::default();
         assert_eq!(p2.vl_at(&cfg, Check::Combat, 1200.0), 0.0);
         assert!(!p2.is_restricted(&cfg, Check::Combat, 1200.0));
+    }
+
+    #[test]
+    fn reach_check_fast_path_and_latency_compensation() {
+        let cfg = Config::default();
+        // Close hit: fast-path returns None.
+        let close = combat::ReachInput {
+            attacker_eye: [0.0, 1.62, 0.0],
+            target_pos: [1.5, 0.0, 0.0],
+            target_half_width: 0.3,
+            target_height: 1.8,
+            creative: false,
+            ping_ms: 50,
+        };
+        assert_eq!(combat::check_reach(close, &cfg.reach), None);
+
+        // 3.6 blocks at 200ms ping: within 3.0 + 0.35 + 0.50 = 3.85 margin -> clean.
+        let laggy_legit = combat::ReachInput {
+            attacker_eye: [0.0, 1.62, 0.0],
+            target_pos: [4.0, 0.0, 0.0],
+            target_half_width: 0.3,
+            target_height: 1.8,
+            creative: false,
+            ping_ms: 200,
+        };
+        assert_eq!(combat::check_reach(laggy_legit, &cfg.reach), None);
+
+        // 5.2 blocks in survival: clearly exceeds max allowed -> flagged.
+        let cheat = combat::ReachInput {
+            attacker_eye: [0.0, 1.62, 0.0],
+            target_pos: [5.6, 0.0, 0.0],
+            target_half_width: 0.3,
+            target_height: 1.8,
+            creative: false,
+            ping_ms: 50,
+        };
+        let foul = combat::check_reach(cheat, &cfg.reach).expect("reach foul");
+        assert!(foul.observed > foul.allowed);
+
+        // Missing/NaN target data is silently skipped.
+        let bad = combat::ReachInput {
+            target_pos: [f64::NAN, 0.0, 0.0],
+            ..cheat
+        };
+        assert_eq!(combat::check_reach(bad, &cfg.reach), None);
+    }
+
+    #[test]
+    fn alert_only_vs_flag_only_semantics_and_default_no_auto_kick() {
+        assert!(!CheckMode::Disabled.records_case());
+        assert!(!CheckMode::LogOnly.records_case());
+        assert!(!CheckMode::AlertOnly.records_case());
+        assert!(CheckMode::FlagOnly.records_case());
+        assert!(CheckMode::FlagAndTemporaryRestriction.records_case());
+
+        let mut cfg = Config::default();
+        assert!(!cfg.punishment.allow_auto_kick);
+        cfg.combat.min_samples = 1;
+        cfg.combat.kick_vl = 1.0;
+        cfg.combat.kick_min_confidence = 0.1;
+        cfg.combat.kick_min_signals = 1;
+
+        let mut p = Player::default();
+        // Default allow_auto_kick = false AND combat.auto_kick = false -> never kicks.
+        let v = p.flag_with_signals(&cfg, Check::Combat, 50.0, 1000.0, 3);
+        assert!(!v.kick);
+
+        // Even with allow_auto_kick = true, per-check auto_kick = false -> never kicks.
+        cfg.punishment.allow_auto_kick = true;
+        let v2 = p.flag_with_signals(&cfg, Check::Combat, 50.0, 2000.0, 3);
+        assert!(!v2.kick);
+
+        // With both enabled, still requires kick_min_signals and kick_min_confidence.
+        cfg.combat.auto_kick = true;
+        cfg.combat.kick_min_signals = 2;
+        let v3 = p.flag_with_signals(&cfg, Check::Combat, 50.0, 3000.0, 1);
+        assert!(!v3.kick);
+
+        let v4 = p.flag_with_signals(&cfg, Check::Combat, 50.0, 4000.0, 2);
+        assert!(v4.kick);
+    }
+
+    #[test]
+    fn refuses_invalid_kick_policy_bounds() {
+        assert!(Config::from_server_toml("[anticheat.combat]\nkick_vl = -1\n").is_err());
+        assert!(
+            Config::from_server_toml("[anticheat.combat]\nkick_min_confidence = 1.5\n").is_err()
+        );
+        assert!(Config::from_server_toml("[anticheat.combat]\nkick_min_signals = 0\n").is_err());
+    }
+
+    #[test]
+    fn sliding_window_and_single_signal_cap_work_structurally() {
+        let mut cfg = Config::default();
+        cfg.reach.mode = CheckMode::FlagOnly;
+        cfg.reach.alert = 2.0;
+        cfg.reach.min_samples = 2;
+
+        let mut p = Player::default();
+        // Single signal within window: confidence capped <= 0.65, severity <= Medium.
+        let v1 = p.flag_with_signal(&cfg, Check::Reach, 5.0, 1000.0, SignalKind::ReachDistance);
+        let v2 = p.flag_with_signal(&cfg, Check::Reach, 5.0, 2000.0, SignalKind::ReachDistance);
+        assert!(!v1.alert);
+        assert!(v2.alert);
+        assert!(
+            v2.confidence <= 0.65,
+            "single signal confidence={}",
+            v2.confidence
+        );
+        assert!(
+            v2.severity <= Severity::Medium,
+            "single signal sev={:?}",
+            v2.severity
+        );
+
+        // Second independent signal in the same sliding window unlocks High/Critical.
+        let v3 = p.flag_with_signal(&cfg, Check::Reach, 5.0, 3000.0, SignalKind::HitboxAngle);
+        assert!(v3.confidence > 0.65);
+        assert!(v3.severity >= Severity::High);
+
+        // Grace window mutes flagging cleanly without raising VL.
+        let vl_before = p.vl_at(&cfg, Check::Reach, 3500.0);
+        p.grace.grant(GraceReason::Teleport, 3500.0, &cfg.grace);
+        let muted = p.flag_with_signal(&cfg, Check::Reach, 10.0, 4000.0, SignalKind::ReachDistance);
+        assert!(!muted.log && !muted.alert && !muted.restrict);
+        assert!(p.vl_at(&cfg, Check::Reach, 4000.0) <= vl_before);
     }
 }

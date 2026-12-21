@@ -415,6 +415,7 @@ impl Game<'_> {
                 in_water: false,
                 owner: None,
                 guest: None,
+                primer: None,
                 // PrimedTnt.readAdditionalSaveData: 4 by default,
                 // kept to 0..128.
                 power: entity_nbt::tnt_power(&tag),
@@ -1029,6 +1030,7 @@ impl Game<'_> {
             |other| self.persist.uuid_of(other),
         );
         self.put_last_hurt_by_mob(self.mob_at(object), &mut tag);
+        self.put_angry_at_guest(self.mob_at(object), &mut tag);
         if horizon_client::mobs::camel::is_camel(self.mob_at(object).species())
             && let Tag::Compound(c) = &mut tag
         {

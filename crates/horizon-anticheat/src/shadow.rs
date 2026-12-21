@@ -53,9 +53,21 @@ impl Shadow {
         weight: f32,
         now: f64,
     ) -> Option<WouldKick> {
+        if !self.level.is_finite() || self.level < 0.0 {
+            self.level = 0.0;
+        }
         let seconds = ((now - self.at) / crate::SECOND_MS).max(0.0) as f32;
-        let weight = if weight > 0.0 { weight } else { 0.0 };
-        self.level = (self.level - config.shadow_decay * seconds).max(0.0) + weight;
+        let weight = if weight.is_finite() && weight > 0.0 {
+            weight
+        } else {
+            0.0
+        };
+        let decay = if config.shadow_decay.is_finite() && config.shadow_decay >= 0.0 {
+            config.shadow_decay
+        } else {
+            0.0
+        };
+        self.level = (self.level - decay * seconds).max(0.0) + weight;
         self.at = now;
         let window = f64::from(config.shadow_window_s) * crate::SECOND_MS;
         while self.recent.front().is_some_and(|&t| now - t >= window) {
@@ -154,5 +166,15 @@ mod tests {
         };
         let mut s = Shadow::default();
         assert!((0..1000).all(|i| s.add(&c, 10, 50.0, i).is_none()));
+    }
+
+    #[test]
+    fn non_finite_weight_never_poisons_shadow_level() {
+        let c = config();
+        let mut s = Shadow::default();
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -5.0] {
+            assert_eq!(s.add(&c, 1, bad, 10), None);
+        }
+        assert_eq!(s.add(&c, 1, 5.0, 20), None);
     }
 }

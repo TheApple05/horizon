@@ -262,7 +262,7 @@ const MATERIAL_RESOURCES: [Resource; 11] = [
         binding: 1,
         name: "reflection",
         ty: "var reflection: texture_2d<f32>",
-        doc: "The water mirror: the world as a camera mirrored about the horizontal water plane around the camera (`frame.water_plane`) sees it, at half resolution, mapped like the world's picture, so water samples it at `input.screen`. Solid terrain, cut away below the plane, over the vanilla sky gradient: not the pack's `sky` stage, nor the sun, moon and stars. Alpha is 1 where terrain shows and 0 where only sky shows, so a pack may put its own sky there; the colour is the same either way. Drawn only for a pack whose material reads it, while `frame.has_reflection` is 1; else a 1×1 blank.",
+        doc: "The water mirror: the world as a camera mirrored about the horizontal water plane around the camera (`frame.water_plane`) sees it, at half resolution by default (or full resolution under `[reflection] scale = 1`), mapped like the world's picture, so water samples it at `input.screen`. Solid terrain, cut away below the plane, over the vanilla sky gradient: not the pack's `sky` stage, nor the sun, moon and stars. Alpha is 1 where terrain shows and 0 where only sky shows, so a pack may put its own sky there; the colour is the same either way. Drawn only for a pack whose material reads it, while `frame.has_reflection` is 1; else a 1×1 blank.",
     },
     Resource {
         binding: 2,
@@ -1979,7 +1979,6 @@ impl StageKind {
     /// functions, `names_lights`) the light sources are there. With `step` (the pack has
     /// `[ray_tracing] step = true` and the stage's files name one of `STEP_NAMES`, `names_step`)
     /// so is `trace_step` with its names.
-    #[allow(clippy::too_many_arguments)]
     fn prelude_rays(
         self,
         tracing: Tracing,
@@ -2216,6 +2215,9 @@ pub const POST_OPAQUE_COLOR_BINDING: u32 = 15;
 /// The solid terrain's albedo in post and compute stages under `[material] surface_albedo`.
 pub const POST_ALBEDO_BINDING: u32 = 12;
 
+/// Where the first-person hand drew in post and compute stages under `[entity] hand = "scene"`.
+pub const POST_HAND_MASK_BINDING: u32 = 64;
+
 /// The motion guide's declarations, at `MOTION_BINDING`. The raw texture holds the engine's
 /// objects (`frame_gen/motion.wgsl`): z 1 a matched one with xy its delta, w 1 one with nothing
 /// to match. At depth 0 the engine writes the sky's camera motion from its unposed view (no bob
@@ -2272,7 +2274,7 @@ fn motion_at(texel: vec2<i32>) -> MotionData {
 ";
 
 /// The binding of a pack's first `[[resource]]` in group 3, a texture's last-frame version the
-/// next; the others after, two each: 96 to 127 for `kept::MAX_RESOURCES`, past the ray scene's
+/// next; the others after, two each: 96 to 159 for `kept::MAX_RESOURCES`, past the ray scene's
 /// lights and looks (`RAY_LIGHTS_BINDING`, `RAY_LOOKS_BINDING`).
 pub const KEPT_BINDING: u32 = 96;
 
@@ -2848,6 +2850,11 @@ pub(crate) fn compose_traced(
         if m.surface_albedo {
             prelude += &format!(
                 "@group({GROUP}) @binding({POST_ALBEDO_BINDING}) var scene_albedo: texture_2d<u32>;\n"
+            );
+        }
+        if m.entity_hand == crate::manifest::Hand::Scene {
+            prelude += &format!(
+                "@group({GROUP}) @binding({POST_HAND_MASK_BINDING}) var hand_mask: texture_2d<f32>;\n"
             );
         }
         // `horizon_` is reserved. Unchanged stages that don't use the helper keep the old WGSL.

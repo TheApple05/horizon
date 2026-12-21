@@ -4,15 +4,17 @@ use crate::manifest::{POST_SCALES, Stage};
 use serde::Deserialize;
 
 /// `[[resource]]` entries a pack may declare.
-pub const MAX_RESOURCES: usize = 16;
-/// `[[before_world]]` entries a pack may declare.
-pub const MAX_BEFORE_WORLD: usize = 4;
+pub const MAX_RESOURCES: usize = 32;
+/// `[[before_world]]` entries a pack may declare: as many as compute `[[post]]` entries.
+pub const MAX_BEFORE_WORLD: usize = 8;
 /// `[[post]]` entries with `compute = true` a pack may declare.
 pub const MAX_COMPUTE_POST: usize = 8;
-/// The bytes of every buffer of a pack together, per view.
-pub const MAX_BUFFER_BYTES: u64 = 32 << 20;
-/// The bytes of every fixed-size kept texture of a pack together, both versions counted: as
-/// much as its buffers, so a trail, a cache or a lookup table can be a texture, not a buffer.
+/// The bytes of every buffer of a pack together, per view: a fixed number, since the manifest
+/// is checked without a device. The game refuses a buffer past the device's largest storage
+/// binding, and a pack whose resources don't fit in video memory, when it loads the pack.
+pub const MAX_BUFFER_BYTES: u64 = 256 << 20;
+/// The bytes of every fixed-size kept texture of a pack together, both versions counted: enough
+/// that a trail, a cache or a lookup table can be a texture, not a buffer.
 pub const MAX_FIXED_TEXTURE_BYTES: u64 = 32 << 20;
 /// A workgroup's largest size along each axis, and its invocations: wgpu's default limits,
 /// which every device with compute has.
@@ -265,14 +267,21 @@ fn resource(
     motion: bool,
     surface_material: bool,
     surface_albedo: bool,
+    hand_mask: bool,
 ) -> Result<Resource, String> {
     let name = &r.name;
     let previous = format!("{name}_previous");
     // WGSL's own functions and types too: a global by such a name hides them from the prelude.
     let builtin = |n: &str| naga::keywords::wgsl::BUILTIN_IDENTIFIERS.contains(&n);
     let free = |n: &str| {
-        !crate::manifest::taken(n, ray_tracing, motion, surface_material, surface_albedo)
-            && !builtin(n)
+        !crate::manifest::taken(
+            n,
+            ray_tracing,
+            motion,
+            surface_material,
+            surface_albedo,
+            hand_mask,
+        ) && !builtin(n)
     };
     if !crate::manifest::target_name(name) || !free(name) || !free(&previous) {
         return Err(format!(
@@ -537,6 +546,7 @@ pub(crate) fn check(
     motion: bool,
     surface_material: bool,
     surface_albedo: bool,
+    hand_mask: bool,
     resets: Vec<(String, String)>,
 ) -> Result<Kept, String> {
     if raw.len() > MAX_RESOURCES {
@@ -547,7 +557,14 @@ pub(crate) fn check(
     }
     let mut resources: Vec<Resource> = Vec::new();
     for r in raw {
-        let r = resource(r, ray_tracing, motion, surface_material, surface_albedo)?;
+        let r = resource(
+            r,
+            ray_tracing,
+            motion,
+            surface_material,
+            surface_albedo,
+            hand_mask,
+        )?;
         let clash = |o: &Resource| {
             [&o.name, &format!("{}_previous", o.name)].contains(&&r.name)
                 || format!("{}_previous", r.name) == o.name

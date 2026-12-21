@@ -199,7 +199,6 @@ impl Game<'_> {
     /// Plays sound event `sound` at `at` with an explicit `seed`, leaving out
     /// `except` if given (`ServerLevel.playSeededSound(except, x, y, z, ...)`).
     /// Does not advance the sound-seed stream.
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn level_play_seeded_sound(
         &mut self,
         level: LevelRef,
@@ -270,7 +269,6 @@ impl Game<'_> {
     /// and optionally bound to `binding.entity`, drawing from the sound-seed
     /// stream only when `seed` is `None` (`Level.playSeededSound` passes one):
     /// false when it can't be sent.
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn native_queue_sound(
         &mut self,
         level: LevelRef,
@@ -838,7 +836,7 @@ mod tests {
                 game.lan_global_events,
                 [("minecraft:overworld", 1023, [1, 64, 2], 0)]
             );
-            assert_eq!(game.lan_entity_events, [(10, 3)]);
+            assert_eq!(game.queued_entity_packets(), [(10, 3)]);
 
             let sent = packets(&rx);
             assert_eq!(sent.len(), 2);
