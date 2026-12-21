@@ -83,6 +83,7 @@ pub trait PieceWorld {
     fn center_sturdy(&mut self, pos: [i32; 3], face: Direction) -> Result<bool>;
     /// WorldGenLevel.getBiome (zoomed).
     fn biome(&mut self, pos: [i32; 3]) -> Result<BiomeId>;
+    #[allow(clippy::too_many_arguments)]
     fn place_template(
         &mut self,
         resources: &StructureResources,
@@ -158,6 +159,7 @@ impl<W: FeatureWorld + PlacementContext> PieceWorld for W {
     fn biome(&mut self, pos: [i32; 3]) -> Result<BiomeId> {
         self.biome_identity(pos)
     }
+    #[allow(clippy::too_many_arguments)]
     fn place_template(
         &mut self,
         resources: &StructureResources,

@@ -863,6 +863,7 @@ pub trait LevelAccess: BlockEntityNeighbors {
     /// `new` is the result, and the block's own `updateShape` doesn't run;
     /// the level may schedule ticks through `ticks`, as that would. The
     /// default does nothing.
+    #[allow(clippy::too_many_arguments)]
     fn before_update_shape(
         &self,
         _ticks: &mut Ticks,
