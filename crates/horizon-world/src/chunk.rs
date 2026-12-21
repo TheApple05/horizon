@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use std::io;
 use {
     crate::{
-        DATA_VERSION,
+        WORLD_DATA_VERSION,
         compression::invalid,
         registry::{BlockRegistry, BlockStateId},
         tick_data,
@@ -507,9 +507,9 @@ impl ChunkData {
         let Some(Tag::Int(version)) = root.tag.get("DataVersion") else {
             return Err(invalid("chunk is missing DataVersion"));
         };
-        if *version != DATA_VERSION {
+        if *version != WORLD_DATA_VERSION {
             return Err(invalid(format!(
-                "expected DataVersion {DATA_VERSION}, got {version}; data fixing is not implemented"
+                "expected DataVersion {WORLD_DATA_VERSION}, got {version}; data fixing is not implemented"
             )));
         }
         // `SerializableChunkData.parse` reads `getListOrEmpty("sections")`, so a
@@ -920,6 +920,13 @@ impl<'r> BlockSection<'r> {
     #[inline]
     pub(crate) fn uniform_state(&self) -> Option<BlockStateId> {
         self.storage.is_none().then(|| self.palette[0])
+    }
+    /// Raw packed storage (`bits`, `words`) plus palette and live counts for a
+    /// non-uniform section, or `None` when the section is uniform.
+    #[inline]
+    pub(crate) fn packed_palette(&self) -> Option<(u8, &[u64], &[BlockStateId], &[u16])> {
+        let storage = self.storage.as_deref()?;
+        Some((storage.bits(), storage.words(), &self.palette, &self.counts))
     }
     // Keep the 16 KiB scratch buffer off the common single-block write path.
     #[inline(never)]

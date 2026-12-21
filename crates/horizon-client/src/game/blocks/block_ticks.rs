@@ -194,7 +194,10 @@ impl Game<'_> {
         self.with_level(|b, level, ticks| {
             // LilyPadBlock.entityInside: a boat inside a lily pad breaks it.
             scratch.boat_cells.clear();
-            for bounds in level.boat_trigger_boxes() {
+            for (at, bounds) in level.boat_trigger_boxes_with_positions() {
+                if !entity_ticking(at.x.floor() as i32, at.z.floor() as i32) {
+                    continue;
+                }
                 let (lo, hi) = (bounds.min_position(), bounds.max_position());
                 for x in (lo.x + 1e-7).floor_i32()..=(hi.x - 1e-7).floor_i32() {
                     for y in (lo.y + 1e-7).floor_i32()..=(hi.y - 1e-7).floor_i32() {
@@ -679,20 +682,25 @@ impl Game<'_> {
     /// the side effects of each (a shrieker summoning a warden, drops, game
     /// events) happen before the next tick runs, as they do inline in vanilla.
     pub(super) fn tick_scheduled(&mut self) -> Result<()> {
-        for fluids in [false, true] {
-            let mut laps = horizon_client::spans::laps();
-            let name = if fluids { "tb_fluids" } else { "tb_scheduled" };
-            if !self.with_level(|b, level, ticks| b.scheduled_begin(level, ticks, fluids)) {
-                laps.lap(name);
-                continue;
-            }
+        let mut laps = horizon_client::spans::laps();
+        // An empty collection would build three level views (begin, step,
+        // finish), each listing the players. Keep the normal path if
+        // flushing pending work could run callbacks.
+        if self.block_ticks.blocks.can_skip_tick(self.world.game_time)
+            && self.level_events.is_empty()
+            && self.spill.is_empty()
+            && self.creatures.lan_particles.is_empty()
+            && self.creatures.lan_sounds.is_empty()
+        {
+            self.skip_level_call();
+        } else if self.with_level(|b, level, ticks| b.scheduled_begin(level, ticks, false)) {
             loop {
                 // Due ticks run against one level while each leaves nothing for
                 // the game to apply (level events, spilled items or orbs): the
                 // next one would see the same level built again.
                 let more = self.with_level(|b, level, ticks| {
                     loop {
-                        let more = b.scheduled_step(level, ticks, fluids);
+                        let more = b.scheduled_step(level, ticks, false);
                         if !more || !level.events.is_empty() || !level.spill.is_empty() {
                             break more;
                         }
@@ -705,9 +713,11 @@ impl Game<'_> {
                     break;
                 }
             }
-            self.with_level(|b, _, ticks| b.scheduled_finish(ticks, fluids));
-            laps.lap(name);
+            self.with_level(|b, _, ticks| b.scheduled_finish(ticks, false));
         }
+        laps.lap("tb_scheduled");
+        self.tick_scheduled_fluids()?;
+        laps.lap("tb_fluids");
         self.sync_dirty_tick_chunks();
         Ok(())
     }
@@ -735,7 +745,6 @@ impl Game<'_> {
 /// the sweeps ask about neighbouring blocks of one entity after another, and
 /// nothing is written between the asks of one sweep, so a memoised chunk
 /// cannot have changed under it.
-#[allow(clippy::too_many_arguments)]
 fn block_may_hold(
     cache: &mut horizon_client::portal_sections::PortalSections,
     chunks: &horizon_client::chunk_map::ChunkMap,
@@ -855,3 +864,7 @@ mod tests {
         });
     }
 }
+
+#[cfg(test)]
+#[path = "tests/entity_inside_tests.rs"]
+mod entity_inside_tests;

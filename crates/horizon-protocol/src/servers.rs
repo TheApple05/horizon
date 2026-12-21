@@ -230,7 +230,9 @@ fn write(path: &Path, root: &NamedTag) -> std::io::Result<()> {
 /// validated and replayed as typed, otherwise the address is unchanged.
 fn split_address_query(text: &str) -> Option<(String, String)> {
     use crate::packets::handshake;
-    let (mut base, typed_query) = match text.split_once('?') {
+    // 26.4's parseString splits off `?query` properties (last '?') and a `user@`
+    // id (first '@') before HostAndPort.fromString sees the rest.
+    let (mut base, typed_query) = match text.rsplit_once('?') {
         Some((base, query)) => (base, Some(query)),
         None => (text, None),
     };
@@ -238,11 +240,11 @@ fn split_address_query(text: &str) -> Option<(String, String)> {
         handshake::parse_host_query(query).ok()?;
     }
     let mut shorthand = None;
-    if let Some((id, host)) = base.rsplit_once('@') {
-        if id.is_empty() || host.is_empty() || id.chars().any(char::is_control) {
+    if let Some((id, host)) = base.split_once('@') {
+        if id.chars().any(char::is_control) {
             return None;
         }
-        shorthand = Some(id.to_owned());
+        shorthand = (!id.is_empty()).then(|| id.to_owned());
         base = host;
     }
     let mut query = typed_query.unwrap_or_default().to_owned();
@@ -296,7 +298,9 @@ fn parse_address_parts(text: &str) -> Option<(String, u16)> {
         return None;
     }
     if let Some(rest) = text.strip_prefix('[') {
-        let (host, tail) = rest.rsplit_once(']')?;
+        // Guava's bracketed host ends at the first ']'; anything after it but a
+        // `:port` (or nothing) is unparseable.
+        let (host, tail) = rest.split_once(']')?;
         // HostAndPort requires a colon inside a bracketed host; it does not
         // accept a bracketed DNS name as an IPv6-style address.
         if !host.contains(':') {
@@ -970,7 +974,26 @@ mod tests {
         assert!(is_valid_address("panel@play.example"));
         assert!(is_valid_address("play.example?_id=panel"));
         assert!(!is_valid_address("play.example?_id=%zz"));
-        assert!(!is_valid_address("@play.example"));
+    }
+
+    #[test]
+    fn query_and_user_parts_are_stripped_like_parse_string() {
+        // 26.4's parseString drops everything from the last '?' (its query
+        // properties) and everything through the first '@' (its user id).
+        for (input, host, port) in [
+            ("user@example.com:25570", "example.com", 25570),
+            ("@example.com:25570", "example.com", 25570),
+            ("example.com:25570?foo=bar", "example.com", 25570),
+            ("user@example.com?foo=bar", "example.com", 25565),
+            ("example.com?foo=bar:99999", "example.com", 25565),
+            ("[::1]:1234?foo=bar", "::1", 1234),
+        ] {
+            assert_eq!(parse_address(input), Some((host.into(), port)), "{input}");
+            assert!(is_valid_address(input), "{input}");
+        }
+        assert_eq!(parse_address("user@"), None);
+        assert_eq!(parse_address("?foo=bar"), None);
+        assert!(!is_valid_address("user@"));
     }
 
     #[test]
@@ -997,6 +1020,8 @@ mod tests {
             "[example.com]",
             "[example.com]:",
             "[::1]junk",
+            "[::1]]:",
+            "[[::1]]:",
             "example.com:+25565",
             "[::1]:+25565",
             "[::1]:-0",

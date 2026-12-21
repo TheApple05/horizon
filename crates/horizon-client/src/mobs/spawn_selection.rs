@@ -186,6 +186,7 @@ fn walk_target(s: Species) -> WalkTarget {
         S::Zombie
         | S::Husk
         | S::Drowned
+        | S::Frostbite
         | S::ZombieVillager
         | S::ZombifiedPiglin
         | S::Skeleton
@@ -847,11 +848,12 @@ fn vanilla_mobs_at<L: NaturalLevel>(
     let structures = l.structures_at(x, y, z, &|id| {
         (monster && id == "minecraft:fortress") || overrides.get(id, category.name()).is_some()
     });
-    if category == Category::Monster
-        && name_at(l, x, y - 1, z) == "minecraft:nether_bricks"
+    // Only a fortress can make the block below affect the list.
+    if monster
         && structures
             .iter()
             .any(|s| s.id == "minecraft:fortress" && s.in_bounds)
+        && name_at(l, x, y - 1, z) == "minecraft:nether_bricks"
     {
         return fortress_enemies();
     }
@@ -1335,7 +1337,6 @@ pub struct Spawned {
 }
 
 /// `NaturalSpawner.spawnForChunk` for the categories already filtered.
-#[allow(clippy::too_many_arguments)]
 pub fn spawn_for_chunk<L: NaturalLevel, R: RandomSource>(
     l: &L,
     random: &mut R,
@@ -1376,7 +1377,6 @@ pub fn spawn_category_for_chunk<L: NaturalLevel, R: RandomSource>(
 }
 /// `NaturalSpawner.spawnCategoryForPosition` with the spawn state's
 /// `canSpawn` and `afterSpawn`.
-#[allow(clippy::too_many_arguments)]
 pub fn spawn_category_for_position<L: NaturalLevel, R: RandomSource>(
     l: &L,
     random: &mut R,
@@ -1535,6 +1535,11 @@ impl Nearest {
             return None;
         }
         let distance = |p: &[f64; 3]| (p[0] - x).powi(2) + (p[1] - y).powi(2) + (p[2] - z).powi(2);
+        // A lone player is already the nearest. Avoid copying and filtering
+        // the list for every start in a single-player region.
+        if let [player] = all {
+            return Some(distance(player));
+        }
         let (sx, sz) = self.start;
         if (x - sx).abs() > Self::MARGIN || (z - sz).abs() > Self::MARGIN {
             return all.iter().map(distance).reduce(f64::min);
@@ -1626,7 +1631,6 @@ fn right_distance<L: NaturalLevel>(l: &L, chunk: (i32, i32), pos: [i32; 3], dist
 }
 /// `isValidSpawnPostitionForType`, for the entry's type (`mob_type`).
 /// `listed`: the position is where the entry was picked from `mobsAt`.
-#[allow(clippy::too_many_arguments)]
 fn valid_position_for_type<L: NaturalLevel, R: RandomSource>(
     l: &L,
     random: &mut R,
@@ -1691,7 +1695,6 @@ pub enum GenEvent {
 /// `NaturalSpawner.spawnMobsForChunkGeneration`: creature packs placed on
 /// the chunk's surface. `rules` is the region's random, which the spawn
 /// predicates and `spawn` (finalizeSpawn) draw from.
-#[allow(clippy::too_many_arguments)]
 pub fn spawn_mobs_for_chunk_generation<L: NaturalLevel, R: RandomSource, Q: RandomSource>(
     l: &L,
     source: [i32; 3],
