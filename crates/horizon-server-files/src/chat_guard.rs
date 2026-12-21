@@ -97,6 +97,7 @@ pub trait ChatGuard: Send + Sync {
     /// Lifts a player's mute, by name; the name as muted, if they were.
     fn unmute(&mut self, name: &str) -> Option<String>;
     /// Writes a refused text to the filter's own log, when it keeps one; `Err` says why it couldn't.
+    #[allow(clippy::too_many_arguments)]
     fn log(
         &mut self,
         now: i64,
