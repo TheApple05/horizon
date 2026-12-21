@@ -83,7 +83,6 @@ pub trait PieceWorld {
     fn center_sturdy(&mut self, pos: [i32; 3], face: Direction) -> Result<bool>;
     /// WorldGenLevel.getBiome (zoomed).
     fn biome(&mut self, pos: [i32; 3]) -> Result<BiomeId>;
-    #[allow(clippy::too_many_arguments)]
     fn place_template(
         &mut self,
         resources: &StructureResources,
@@ -159,7 +158,6 @@ impl<W: FeatureWorld + PlacementContext> PieceWorld for W {
     fn biome(&mut self, pos: [i32; 3]) -> Result<BiomeId> {
         self.biome_identity(pos)
     }
-    #[allow(clippy::too_many_arguments)]
     fn place_template(
         &mut self,
         resources: &StructureResources,
@@ -551,7 +549,6 @@ impl PieceFrame {
             < c.world
                 .height(HeightmapType::OceanFloorWg, pos[0], pos[2])?)
     }
-    #[allow(clippy::too_many_arguments)]
     pub fn generate_box(
         &self,
         c: &mut PieceContext<'_>,
@@ -603,7 +600,6 @@ impl PieceFrame {
         }
         Ok(())
     }
-    #[allow(clippy::too_many_arguments)]
     pub fn generate_maybe_box(
         &self,
         c: &mut PieceContext<'_>,
@@ -637,7 +633,6 @@ impl PieceFrame {
         }
         Ok(())
     }
-    #[allow(clippy::too_many_arguments)]
     pub fn maybe_block(
         &self,
         c: &mut PieceContext<'_>,
@@ -652,7 +647,6 @@ impl PieceFrame {
         }
         Ok(())
     }
-    #[allow(clippy::too_many_arguments)]
     pub fn upper_half_sphere(
         &self,
         c: &mut PieceContext<'_>,
@@ -727,7 +721,6 @@ impl PieceFrame {
         let pos = self.world_pos(x, y, z);
         create_chest(c, pos, table, None)
     }
-    #[allow(clippy::too_many_arguments)]
     pub fn create_dispenser(
         &self,
         c: &mut PieceContext<'_>,
@@ -947,7 +940,6 @@ pub enum TemplateHandler {
     Plain,
 }
 impl TemplatePiece {
-    #[allow(clippy::too_many_arguments)]
     pub fn new(
         type_name: &'static str,
         template_name: &str,
