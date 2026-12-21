@@ -268,7 +268,6 @@ horizon_client::game::Game<'_>::location_armor  kind=field  #21822
 horizon_client::game::enchant_effects::armor_changes  kind=fn  #21822
 horizon_items::primary_items::PrimaryAnswerTable  #22848
 horizon_items::primary_items::PrimaryAnswers  #22848
-horizon_client::game::world_entry::Game<'_>::resolve_parts  kind=method  #22848
 horizon_client_render::gfx::Frame<'_>::pvp  kind=field  #15379
 horizon_client_render::pvp::Frame  kind=struct  #15379
 horizon_client::game::load_conditions::Game<'_>::condition_root_needs_reload  #19801
@@ -617,6 +616,7 @@ horizon_client_lib::lan::anticheat::StrikeStore  kind=struct  #25176
 horizon_client_lib::lan::hub::HostEvent::Ban::name  kind=field  #25176
 horizon_client_lib::lan::hub::HostEvent::Ban::reason  kind=field  #25176
 horizon_client_lib::lan::hub::HostEvent::Ban::uuid  kind=field  #25176
+horizon_client::game::lan_actions::eye_columns  #16643
 
 # The server permission service moved from horizon-client into horizon-gameplay (#25480).
 horizon_client::game::permission_service  kind=mod  #25480
@@ -653,3 +653,10 @@ horizon_client::game::permission_service::PermissionService::register_node  kind
 horizon_client::game::permission_service::PermissionService::set_level_source  kind=method  #25480
 horizon_client::game::permission_service::PermissionService::unanswered  kind=method  #25480
 horizon_client::game::permission_service::check_default  kind=fn  #25480
+
+# Creative now stores pack_hooks::TabModifier trait objects. The Polytone layouts
+# behind that hook are no longer reachable from the game's internals.
+horizon_polytone::creative_tabs::Addition  kind=struct  #15370
+horizon_polytone::creative_tabs::ItemPredicate  kind=enum  #15370
+horizon_polytone::creative_tabs::TabModifier  kind=struct  #15370
+horizon_client_lib::multiplayer::valid_icon  kind=fn  #18759
