@@ -594,10 +594,11 @@ impl<V: Clone, const LIMIT: usize> PositionCache<V, LIMIT> {
     }
     fn insert(&self, key: (i32, i32), value: V) {
         let mut shard = self.0[shard_of(key, CACHE_SHARDS)].write().unwrap();
-        if shard.len() >= (LIMIT / CACHE_SHARDS).max(1) {
-            shard.clear();
-        }
-        shard.insert(key, value);
+        let evicted =
+            (shard.len() >= (LIMIT / CACHE_SHARDS).max(1)).then(|| std::mem::take(&mut *shard));
+        let replaced = shard.insert(key, value);
+        drop(shard);
+        drop((evicted, replaced));
     }
     fn clear(&self) {
         let mut dropped = Vec::with_capacity(CACHE_SHARDS);
