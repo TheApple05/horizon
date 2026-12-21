@@ -52,6 +52,10 @@ fn fixed(jobs: &[(Rank, &'static str)], ran: mpsc::Sender<&'static str>) -> Arc<
         hold: None,
     })
 }
+fn open_gate(gate: &(Mutex<bool>, Condvar)) {
+    *gate.0.lock().unwrap() = true;
+    gate.1.notify_all();
+}
 fn recv_n(rx: &mpsc::Receiver<&'static str>, n: usize) -> Vec<&'static str> {
     (0..n)
         .map(|_| rx.recv_timeout(Duration::from_secs(10)).unwrap())
@@ -86,8 +90,7 @@ fn one_worker_runs_every_source_in_rank_order() {
     );
     let _a = pool.register(a);
     let _b = pool.register(b);
-    *gate.0.lock().unwrap() = true;
-    gate.1.notify_all();
+    open_gate(&gate);
     assert_eq!(
         recv_n(&rx, 5),
         ["gate", "urgent9", "near1", "near5", "far0"]
@@ -110,9 +113,10 @@ fn far_work_leaves_a_worker_for_near_work() {
     let near = fixed(&[(Rank::new(Class::Near, 0), "near")], tx);
     let near_reg = pool.register(near);
     near_reg.notify();
-    assert_eq!(rx.recv_timeout(Duration::from_secs(10)).unwrap(), "near");
-    *gate.0.lock().unwrap() = true;
-    gate.1.notify_all();
+    let near_result = rx.recv_timeout(Duration::from_secs(10));
+    // Dropping the registration waits for the blocked workers, even on timeout.
+    open_gate(&gate);
+    assert_eq!(near_result.unwrap(), "near");
     assert_eq!(recv_n(&rx, 6), ["far"; 6]);
 }
 
@@ -325,18 +329,17 @@ fn dropping_a_registration_waits_for_its_running_job() {
     // `drop(reg)` below always has a running job to wait for.
     let picked = Instant::now();
     while lock(&held.jobs).len() > 1 {
-        assert!(
-            picked.elapsed() < Duration::from_secs(10),
-            "no worker picked the job up"
-        );
+        if picked.elapsed() >= Duration::from_secs(10) {
+            open_gate(&gate);
+            panic!("no worker picked the job up");
+        }
         std::thread::sleep(Duration::from_millis(1));
     }
     let opener = {
         let gate = gate.clone();
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(200));
-            *gate.0.lock().unwrap() = true;
-            gate.1.notify_all();
+            open_gate(&gate);
         })
     };
     let began = Instant::now();
