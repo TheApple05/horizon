@@ -116,9 +116,9 @@ impl Game<'_> {
             remote.session.cancel_far_terrain();
         }
         self.lod = None;
-        if self.lod_request.take().is_some() {
-            // Discard edits held for the cancelled lookup before entering another level.
-            drop(horizon_client::lan::handoff::take_changed());
+        if let Some(request) = self.lod_request.take() {
+            // The server may already have published edits for the next level.
+            drop(horizon_client::lan::handoff::take_changed(request.dim.id()));
         }
         self.lod_source_attempted = false;
         self.lod_observe.clear();
@@ -336,8 +336,10 @@ impl Game<'_> {
     /// bounded handoff while waiting for the source. These columns aren't
     /// resident, so the initial replay of loaded chunks can't recover them.
     fn apply_handoff_lod_edits(&mut self) {
-        if self.remote.is_some() && self.lod_request.is_none() {
-            let changed = horizon_client::lan::handoff::take_changed();
+        // Only the owner has the integrated server. A split-screen guest
+        // updates in the same process while the owner's lookup is pending.
+        if self.integrated.is_some() && self.remote.is_some() && self.lod_request.is_none() {
+            let changed = horizon_client::lan::handoff::take_changed(self.dim.id());
             if let Some(lod) = &mut self.lod {
                 for chunk in changed {
                     let column = (chunk.x, chunk.z);

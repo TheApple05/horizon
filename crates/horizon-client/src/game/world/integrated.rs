@@ -191,7 +191,7 @@ type FarSource = Arc<dyn horizon_client::streaming::LodSource>;
 /// A single lookup for this visit to a level. A busy server may answer
 /// after CALL_TIMEOUT. Keep the receiver until it answers or we leave.
 pub(super) struct LodRequest {
-    dim: Dim,
+    pub(super) dim: Dim,
     reply: Receiver<Option<FarSource>>,
     retry_at: Instant,
 }
@@ -1853,6 +1853,34 @@ pub(super) mod tests {
             LodRequest::poll(&mut pending, dim, later, |_| panic!("lost reply")).unwrap();
         assert!(Arc::ptr_eq(&received, &source));
         assert!(pending.is_none());
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn a_split_guest_cannot_drain_edits_while_the_owner_waits_for_its_lod_source() {
+        use horizon_client::{chunk::Chunk, lan::handoff};
+        use horizon_core::LevelName;
+
+        super::super::native_entity_refs::tests::with_client_game(|guest| {
+            let _pipe = super::super::native_client_session::tests::logged_client(guest);
+            guest.options.split_guest = true;
+            let dim = Dim::Overworld;
+            let mut pending = None;
+            let mut reply = None;
+            let now = Instant::now();
+            assert!(LodRequest::poll(&mut pending, dim, now, |tx| reply = Some(tx)).is_none());
+            let edit = Arc::new(Chunk::empty(31, 19));
+            handoff::changed(LevelName::OVERWORLD, &edit);
+            guest.update_world();
+            assert!(guest.remote.is_some());
+            reply
+                .unwrap()
+                .send(Some(guest.streaming.lod_source()))
+                .unwrap();
+            assert!(LodRequest::poll(&mut pending, dim, now, |_| panic!("lost reply")).is_some());
+            let edits = handoff::take_changed(dim.id());
+            assert!(edits.iter().any(|chunk| Arc::ptr_eq(chunk, &edit)));
+        });
     }
 
     #[test]
