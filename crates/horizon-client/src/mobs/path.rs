@@ -1324,7 +1324,6 @@ impl<'a, 'w> Finder<'a, 'w> {
         }
         true
     }
-    #[allow(clippy::too_many_arguments)]
     fn find_accepted(
         &mut self,
         x: i32,
@@ -1374,7 +1373,6 @@ impl<'a, 'w> Finder<'a, 'w> {
         }
         best
     }
-    #[allow(clippy::too_many_arguments)]
     fn try_jump_on(
         &mut self,
         x: i32,
