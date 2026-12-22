@@ -45,7 +45,7 @@ MOD_API_GEN = [
     "crates/horizon-mod-api", "crates/horizon-mod-api-macros", "crates/horizon-mod-package/src",
     "crates/horizon-mod-render", "crates/horizon-mod-runtime/src", "crates/horizon-mod-vocab/behaviours",
     "crates/horizon-mod-vocab/src", "crates/horizon-world", "packaging/executable_link.rs",
-    "tools/layering/mod_vocab_state.json",
+    "tools/layering/mod_vocab_state.json", "crates/horizon-mod-surface/compatible-codecs.txt",
 ]
 READERS = {
     "cargo-horizon-mod": [
@@ -109,6 +109,8 @@ READERS = {
     ],
     "horizon-server-launch": ["docs/hosting.md"],
     "horizon-shader-api": ["docs/api/shaders-reference-0.2.md", "tools/fixtures/shaderpacks"],
+    # The preset-pack catalog test reads the packs under tools/fixtures.
+    "horizon-world": ["tools/fixtures/worldgen_preset_packs"],
     # Commands (tokens, icons, package), not tests: listed so the scan finds nothing unexplained.
     "xtask": [
         "LICENSES/GPL-3.0.txt", "crates/horizon-client/src", "crates/horizon-mod-vocab/src/hooks",

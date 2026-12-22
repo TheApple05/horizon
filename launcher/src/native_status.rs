@@ -202,7 +202,7 @@ pub fn migrate_native_consents(settings: &mut backend::Settings) -> bool {
     if settings.native_consents_migrated {
         return false;
     }
-    let mut homes: Vec<PathBuf> = crate::instances::list()
+    let mut homes: Vec<PathBuf> = crate::instances::list_with_removed()
         .into_iter()
         .map(|instance| instance.home)
         .collect();
@@ -267,8 +267,9 @@ pub fn unconsented_enabled(settings: &backend::Settings, home: &Path) -> Vec<Str
 /// (`native_mods::stage_installed`).
 fn enabled_entries(home: &Path) -> Vec<(Mod, String)> {
     // The home page asks on every frame (`developer_offline::selected` resolves the selected
-    // instance's version, which asks whether any native mod is on). Reading and hashing every
-    // bundle each time made the window slower with each native mod installed (8 fps with nine),
+    // instance's version when developer-offline is opted in, which asks whether any native mod
+    // is on). Reading and hashing every bundle each time made the window slower with each native
+    // mod installed (8 fps with nine),
     // so the answer is kept while what it was read from stays the same ([`fingerprint`]).
     type Memo = Vec<(PathBuf, String, Vec<(Mod, String)>)>;
     static MEMO: Mutex<Memo> = Mutex::new(Vec::new());
@@ -803,7 +804,7 @@ fn wasm_hmods(home: &Path) -> Vec<std::path::PathBuf> {
     paths
 }
 
-fn hmods(home: &Path) -> Vec<std::path::PathBuf> {
+pub(crate) fn hmods(home: &Path) -> Vec<std::path::PathBuf> {
     native_files(home, &["hmod"])
 }
 
@@ -1111,6 +1112,7 @@ mod tests {
                 skipped: vec![],
                 namespaces: vec![],
                 required_deps: vec![],
+                pinned_deps: Default::default(),
             }],
         }
         .save(&home)

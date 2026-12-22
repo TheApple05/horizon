@@ -1980,7 +1980,6 @@ impl MeshTerrain {
         group0: &wgpu::BindGroupLayout,
         group1: &wgpu::BindGroupLayout,
         mdi_pipeline: Option<&wgpu::RenderPipeline>,
-        flat_pipeline: Option<&wgpu::RenderPipeline>,
         multi_draw: bool,
         mut cull: Option<&mut crate::gfx::cull::Cull>,
         color_cfg: (wgpu::TextureFormat, bool),
@@ -1999,7 +1998,6 @@ impl MeshTerrain {
             group0,
             group1,
             mdi_pipeline,
-            flat_pipeline,
             multi_draw,
             cull.as_deref_mut(),
             color_cfg,
@@ -2009,20 +2007,16 @@ impl MeshTerrain {
         ) else {
             return (None, None);
         };
-        if !on(device) {
-            return (None, Some(outcome.recommended_backend));
-        }
         if mode == Switch::Auto
             && outcome.recommended_backend != super::mesh_autotune::TerrainBackend::Mesh
         {
             log::info!(
-                "Horizon terrain autotune: Auto selected {} for {} ({:?}; mdi={:?}ns, flat={:?}ns); \
+                "Horizon terrain autotune: Auto selected {} for {} ({:?}; mdi={:?}ns); \
                  keeping non-mesh terrain pipeline",
                 outcome.recommended_backend.as_str(),
                 info.name,
                 info.backend,
                 outcome.mdi_baseline_ns,
-                outcome.flat_baseline_ns,
             );
             return (None, Some(outcome.recommended_backend));
         }
@@ -2743,37 +2737,29 @@ mod tests {
 
     #[test]
     fn direct_mesh_vis_and_cull_shaders_validate_for_16_and_32_slices() {
+        use naga::ShaderStage::{Compute, Fragment, Mesh, Task};
+        let has_entry = |module: &naga::Module, name: &str, stage| {
+            module
+                .entry_points
+                .iter()
+                .any(|ep| ep.name == name && ep.stage == stage)
+        };
         for slice_quads in [16u32, 32u32] {
             let cfg = MeshShaderConfig::new(slice_quads);
             let mesh_mod = validate_wgsl("terrain_mesh", &shader_with(cfg));
-            let stages: Vec<_> = mesh_mod
-                .entry_points
-                .iter()
-                .map(|ep| (ep.name.as_str(), ep.stage))
-                .collect();
             assert!(
-                !stages.iter().any(|(_, s)| *s == naga::ShaderStage::Task),
+                !mesh_mod.entry_points.iter().any(|ep| ep.stage == Task),
                 "direct mesh pipeline must have no task stage"
             );
-            assert!(stages.contains(&("ms_terrain", naga::ShaderStage::Mesh)));
+            assert!(has_entry(&mesh_mod, "ms_terrain", Mesh));
 
             let vis_mod = validate_wgsl("terrain_vis_mesh", &vis_shader_with(cfg));
-            let vis_stages: Vec<_> = vis_mod
-                .entry_points
-                .iter()
-                .map(|ep| (ep.name.as_str(), ep.stage))
-                .collect();
-            assert!(vis_stages.contains(&("ms_vis_opaque", naga::ShaderStage::Mesh)));
-            assert!(vis_stages.contains(&("ms_vis_cutout", naga::ShaderStage::Mesh)));
-            assert!(vis_stages.contains(&("fs_vis_mesh_id", naga::ShaderStage::Fragment)));
-            assert!(vis_stages.contains(&("fs_vis_mesh_cutout", naga::ShaderStage::Fragment)));
+            assert!(has_entry(&vis_mod, "ms_vis_opaque", Mesh));
+            assert!(has_entry(&vis_mod, "ms_vis_cutout", Mesh));
+            assert!(has_entry(&vis_mod, "fs_vis_mesh_id", Fragment));
+            assert!(has_entry(&vis_mod, "fs_vis_mesh_cutout", Fragment));
 
             let cull_mod = validate_wgsl("terrain_mesh_cull", &cull_shader_with(cfg));
-            let cull_eps: Vec<_> = cull_mod
-                .entry_points
-                .iter()
-                .map(|ep| (ep.name.as_str(), ep.stage))
-                .collect();
             for ep in [
                 "cs_cull_meshlets_phase1",
                 "cs_finalize_meshlets",
@@ -2784,7 +2770,7 @@ mod tests {
                 "cs_hiz_test_meshlets",
             ] {
                 assert!(
-                    cull_eps.contains(&(ep, naga::ShaderStage::Compute)),
+                    has_entry(&cull_mod, ep, Compute),
                     "missing compute entry point {ep}"
                 );
             }
@@ -5386,6 +5372,7 @@ mod tests {
             msaa: false,
             sprite_tags: &[],
             sprite_materials: &[],
+            sprite_textures: &[],
             entities: &empty_layout,
             retained_entities: &empty_layout,
             weather_groups: [&empty_layout, &empty_layout],

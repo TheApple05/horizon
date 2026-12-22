@@ -10,6 +10,7 @@
 //!   the load-phase access the game checks before serving it ([`access_checks`]), mixed with
 //!   the `Wire` layout of every owned type it reaches, which the generator can't see. The game
 //!   compares the mod's table with its own when the mod loads.
+use super::codecs::Codecs;
 use super::ty::{BorrowedShape, Ty, Types};
 use super::{Method, exports};
 use std::fmt::Write as _;
@@ -137,6 +138,11 @@ fn canon(types: &Types<'_>, ty: &Ty, out: &mut String, seen: &mut Vec<usize>) {
 /// and type in order (two swapped arguments of one type mean another call), its answer type,
 /// and the generated shape of each borrowing type among them.
 pub(super) fn signature(types: &Types<'_>, m: &Method) -> u64 {
+    fnv(&carried(types, m))
+}
+
+/// What [`signature`] hashes.
+pub(super) fn carried(types: &Types<'_>, m: &Method) -> String {
     let mut text = format!("receiver:{:?};", m.receiver);
     let mut seen = Vec::new();
     for (name, ty) in &m.params {
@@ -146,7 +152,7 @@ pub(super) fn signature(types: &Types<'_>, m: &Method) -> u64 {
     }
     text.push_str("->");
     canon(types, &m.ret, &mut text, &mut seen);
-    fnv(&text)
+    text
 }
 
 /// The accessor that hands `m`'s trait over (`REACHED`): the generated host checks its access
@@ -179,10 +185,31 @@ pub(super) fn root_access<'a>(
         .unwrap_or("WorldOnly")
 }
 
+/// The access levels that allow no phase `level` doesn't (`mod_vocab`'s `access_allowed`; a test
+/// compares the two). A mod built when a call had one of them can make it wherever it could before.
+pub fn no_wider_than(level: &str) -> &'static [&'static str] {
+    match level {
+        "ClientSetup" => &["WorldOnly"],
+        "Metadata" => &["WorldOnly", "ClientSetup", "PublishedResources"],
+        "PublishedResources" => &["WorldOnly", "ClientSetup", "Metadata"],
+        _ => &[],
+    }
+}
+
 /// Every load-phase access check the generated host makes before serving `m`, in order: each
 /// file root's for `ConfigFiles`, the accessor's that hands its trait over, then its own. A
-/// mod built before one changed would call into a phase that now refuses it.
+/// mod built before one was narrowed would call into a phase that now refuses it.
 pub(super) fn access_checks(m: &Method, methods: &[Method], dropped: &[Method]) -> String {
+    checks_with(m, methods, dropped, |checked| checked.access.as_deref())
+}
+
+/// [`access_checks`] with the accessor's and `m`'s own level as `level` gives it.
+fn checks_with<'a>(
+    m: &'a Method,
+    methods: &[Method],
+    dropped: &'a [Method],
+    level: impl Fn(&'a Method) -> Option<&'a str>,
+) -> String {
     let mut text = String::new();
     if m.owner == "ConfigFiles" {
         for (root, source, accessor) in super::FILE_ROOTS {
@@ -191,7 +218,8 @@ pub(super) fn access_checks(m: &Method, methods: &[Method], dropped: &[Method]) 
         }
     }
     for checked in frame_accessor_of(m, dropped).into_iter().chain([m]) {
-        write!(text, "{}:{:?};", checked.name, checked.access).unwrap();
+        let level = level(checked);
+        write!(text, "{}:{level:?};", checked.name).unwrap();
     }
     text
 }
@@ -199,11 +227,41 @@ pub(super) fn access_checks(m: &Method, methods: &[Method], dropped: &[Method]) 
 /// `m`'s [`signature`] with its [`access_checks`]: its hash in [`layouts`] before the layouts of
 /// the types it reaches.
 fn checked_signature(types: &Types<'_>, m: &Method, methods: &[Method], dropped: &[Method]) -> u64 {
-    fnv(&format!(
-        "{:016x}:{}",
-        signature(types, m),
-        access_checks(m, methods, dropped)
-    ))
+    signature_with(types, m, &access_checks(m, methods, dropped))
+}
+
+fn signature_with(types: &Types<'_>, m: &Method, checks: &str) -> u64 {
+    fnv(&format!("{:016x}:{checks}", signature(types, m)))
+}
+
+/// [`checked_signature`] as it was while `m`, or the accessor that hands its trait over, had a
+/// narrower access: a mod built then loads.
+fn narrower_signatures(
+    types: &Types<'_>,
+    m: &Method,
+    methods: &[Method],
+    dropped: &[Method],
+) -> Vec<u64> {
+    let checked = frame_accessor_of(m, dropped).into_iter().chain([m]);
+    let mut found: Vec<u64> = checked
+        .flat_map(|wide| {
+            let level = wide.access.as_deref().unwrap_or_default();
+            no_wider_than(level).iter().map(move |was| (wide, *was))
+        })
+        .map(|(wide, was)| {
+            let checks = checks_with(m, methods, dropped, |checked| {
+                if std::ptr::eq(checked, wide) {
+                    Some(was)
+                } else {
+                    checked.access.as_deref()
+                }
+            });
+            signature_with(types, m, &checks)
+        })
+        .collect();
+    found.sort_unstable();
+    found.dedup();
+    found
 }
 
 /// The call's key in [`layouts`] and in its import name: `owner::name`, with `held-` before a
@@ -328,13 +386,26 @@ fn answer_crossing(m: &Method) -> Option<&'static str> {
     })
 }
 
-/// Every call both sides know, as `(key, signature hash, owned types reached, export)`: the
-/// imports, the methods of held handlers and the exports.
+/// A call both sides know.
+pub(super) struct Call {
+    pub key: String,
+    pub signature: u64,
+    /// Its signatures while its access was narrower ([`narrower_signatures`]).
+    pub narrower: Vec<u64>,
+    /// The owned types it reaches, by name.
+    pub owned: Vec<usize>,
+    /// The hash of the hand-written codecs it reaches ([`Codecs::reached`]), 0 for none.
+    pub codecs: u64,
+    pub export: bool,
+}
+
+/// Every call both sides know: the imports, the methods of held handlers and the exports.
 pub(super) fn calls(
     types: &Types<'_>,
     methods: &[Method],
     dropped: &[Method],
-) -> Vec<(String, u64, Vec<usize>, bool)> {
+    codecs: &Codecs,
+) -> Vec<Call> {
     let imports = super::calls::imports(methods)
         .into_iter()
         .map(|m| (m, false, false));
@@ -361,27 +432,52 @@ pub(super) fn calls(
             } else {
                 signature
             };
-            (key(m, held), signature, found, export)
+            Call {
+                key: key(m, held),
+                signature,
+                // No export has an access.
+                narrower: narrower_signatures(types, m, methods, dropped),
+                owned: found,
+                codecs: codecs.reached(&carried(types, m)),
+                export,
+            }
         })
         .collect()
 }
 
 /// `call_layouts()`, for the crate that defines `Wire`: each call's key and its whole hash, the
 /// signature hash mixed with the run-time layout of each owned type it reaches in name order.
-/// Each type's layout is computed once.
-pub(super) fn layouts(types: &Types<'_>, methods: &[Method], dropped: &[Method]) -> String {
-    let calls = calls(types, methods, dropped);
+/// Each type's layout is computed once. `call_layouts` also mixes in the codecs it reaches, which
+/// the mods of the SDKs before them don't: the game compares those with `call_layouts_before_codecs`.
+pub(super) fn layouts(
+    types: &Types<'_>,
+    methods: &[Method],
+    dropped: &[Method],
+    codecs: &Codecs,
+) -> String {
+    let calls = calls(types, methods, dropped, codecs);
     let mut used: Vec<usize> = calls
         .iter()
-        .flat_map(|(_, _, d, _)| d.iter().copied())
+        .flat_map(|call| call.owned.iter().copied())
         .collect();
     used.sort_unstable();
     used.dedup();
     let slot = |def: usize| used.binary_search(&def).unwrap();
     let mut code = String::from(
-        "/// Every call of this build by its name, with its signature and the wire layout of each\n/// owned type it reaches, and whether it is an export: what the game compares with a mod's own\n/// when it loads.\n#[doc(hidden)]\npub fn call_layouts() -> ::std::vec::Vec<(&'static str, u64, bool)> {\nlet d: [u64; ",
+        "/// Every call of this build by its name, with its signature, the wire layout of each owned\n/// type and the hand-written codecs it reaches, and whether it is an export: what the game\n/// compares with a mod's own when it loads.\n#[doc(hidden)]\npub fn call_layouts() -> ::std::vec::Vec<(&'static str, u64, bool)> {\nlet mut calls = call_layouts_before_codecs();\nfor (call, codecs) in calls.iter_mut().zip([",
     );
-    write!(code, "{}] = [", used.len()).unwrap();
+    for call in &calls {
+        write!(code, "{:#x},", call.codecs).unwrap();
+    }
+    code.push_str(
+        "]) {\nif codecs != 0 { call.1 = crate::wire::layout_mix(call.1, codecs); }\n}\ncalls\n}\n",
+    );
+    write!(
+        code,
+        "/// The run-time layout of each owned type a call reaches.\nfn owned_layouts() -> [u64; {}] {{\n[",
+        used.len()
+    )
+    .unwrap();
     for def in &used {
         write!(
             code,
@@ -390,13 +486,22 @@ pub(super) fn layouts(types: &Types<'_>, methods: &[Method], dropped: &[Method])
         )
         .unwrap();
     }
-    code.push_str("];\nlet m = crate::wire::layout_mix;\nvec![\n");
+    code.push_str("]\n}\n/// [`call_layouts`] without the codecs, as the SDKs before them answer.\n#[doc(hidden)]\npub fn call_layouts_before_codecs() -> ::std::vec::Vec<(&'static str, u64, bool)> {\nlet d = owned_layouts();\nlet m = crate::wire::layout_mix;\nvec![\n");
+    let mut narrower = String::new();
     let crossing: std::collections::HashMap<String, &str> = methods
         .iter()
         .filter_map(|m| Some((key(m, false), answer_crossing(m)?)))
         .collect();
-    for (key, signature, found, export) in &calls {
-        let reached: String = found
+    for Call {
+        key,
+        signature,
+        owned,
+        export,
+        narrower: before,
+        codecs,
+    } in &calls
+    {
+        let reached: String = owned
             .iter()
             .map(|def| format!("d[{}],", slot(*def)))
             .collect();
@@ -409,8 +514,19 @@ pub(super) fn layouts(types: &Types<'_>, methods: &[Method], dropped: &[Method])
             "({key:?},[{reached}{answer}].into_iter().fold({signature:#x},m),{export}),"
         )
         .unwrap();
+        for signature in before {
+            writeln!(
+                narrower,
+                "({key:?},[{reached}].into_iter().fold({signature:#x},m),{codecs:#x}),"
+            )
+            .unwrap();
+        }
     }
-    code.push_str("]\n}\n");
+    writeln!(
+        code,
+        "]\n}}\n/// The hashes calls had while their access was narrower, one a line: the call's key, its hash\n/// without the codecs it reaches, and those codecs' (0 for none).\n#[doc(hidden)]\npub fn call_layouts_of_narrower_access() -> ::std::vec::Vec<(&'static str, u64, u64)> {{\nlet d = owned_layouts();\nlet m = crate::wire::layout_mix;\nvec![\n{narrower}]\n}}"
+    )
+    .unwrap();
     code
 }
 
@@ -498,29 +614,30 @@ mod tests {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let types = Types::new(crate::index::Index::new(&root, &[])).unwrap();
         let started = method("Hooks", "server_started", i32());
-        let (_, hash, _, export) = calls(&types, std::slice::from_ref(&started), &[])
+        let codecs = Codecs::read(&root, &types.index).unwrap();
+        let call = calls(&types, std::slice::from_ref(&started), &[], &codecs)
             .into_iter()
-            .find(|(key, ..)| key == "Hooks::server_started")
+            .find(|call| call.key == "Hooks::server_started")
             .unwrap();
         let id = export_id("Hooks", "server_started");
-        assert!(export);
+        assert!(call.export);
         let signature = checked_signature(&types, &started, &[], &[]);
-        assert_eq!(hash, export_hash(signature, id));
-        assert_ne!(hash, export_hash(signature, id ^ 1));
+        assert_eq!(call.signature, export_hash(signature, id));
+        assert_ne!(call.signature, export_hash(signature, id ^ 1));
     }
 
     /// A subscription export is hashed by the names it sends, not by `HookId`'s layout, which
     /// a hook added to the game changes.
     #[test]
     fn subscriptions_hash_what_they_send() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let types = Types::new(crate::index::Index::new(&root, &[])).unwrap();
+        let codecs = Codecs::read(&root, &types.index).unwrap();
         let code = layouts(
-            &Types::new(crate::index::Index::new(
-                &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."),
-                &[],
-            ))
-            .unwrap(),
+            &types,
             &[method("Hooks", "subscribed", i32())],
             &[],
+            &codecs,
         );
         assert!(code.contains("crate::wire::SubscribedAnswer as crate::wire::Wire"));
     }
@@ -533,6 +650,7 @@ mod tests {
     fn a_calls_access_is_part_of_its_hash() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let types = Types::new(crate::index::Index::new(&root, &[])).unwrap();
+        let codecs = Codecs::read(&root, &types.index).unwrap();
         let build = |own: &str, accessor: &str| {
             let mut value = method("Host", "data_map_value", i32());
             value.access = Some(own.to_owned());
@@ -548,10 +666,11 @@ mod tests {
             (methods, vec![levels])
         };
         let hashes = |(methods, dropped): (Vec<Method>, Vec<Method>)| {
-            let table: std::collections::HashMap<String, u64> = calls(&types, &methods, &dropped)
-                .into_iter()
-                .map(|(key, hash, ..)| (key, hash))
-                .collect();
+            let table: std::collections::HashMap<String, u64> =
+                calls(&types, &methods, &dropped, &codecs)
+                    .into_iter()
+                    .map(|call| (call.key, call.signature))
+                    .collect();
             let names: Vec<String> = methods
                 .iter()
                 .map(|m| import_name(&types, m, false))
@@ -566,7 +685,27 @@ mod tests {
         assert_ne!(before[0], own[0]);
         assert_eq!(before[1..], own[1..]);
         assert_eq!(names, own_names);
+        // A mod built while the access was narrower loads; one built while it was wider doesn't.
+        let narrower = |(methods, dropped): (Vec<Method>, Vec<Method>), key: &str| {
+            calls(&types, &methods, &dropped, &codecs)
+                .into_iter()
+                .find(|call| call.key == key)
+                .unwrap()
+                .narrower
+        };
+        let widened = narrower(
+            build("PublishedResources", "WorldOnly"),
+            "Host::data_map_value",
+        );
+        assert!(widened.contains(&own[0]) && !widened.contains(&before[0]));
+        let narrowed = narrower(build("WorldOnly", "WorldOnly"), "Host::data_map_value");
+        assert!(narrowed.is_empty());
         let (reached, _) = hashes(build("PublishedResources", "PublishedResources"));
+        let through = narrower(
+            build("PublishedResources", "PublishedResources"),
+            "Levels::level_time",
+        );
+        assert!(through.contains(&before[2]) && !through.contains(&reached[2]));
         assert_eq!(before[..2], reached[..2]);
         assert_ne!(before[2], reached[2]);
     }

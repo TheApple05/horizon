@@ -187,7 +187,7 @@ solid_materials = [10]   # these cast whole shadows: their cutouts are ignored i
 ## Textures
 
 Each `[[textures]]` entry is a PNG in the pack that every stage reads under the name of its `id`, with a sampler named
-`<id>_sampler`. Eight at most, without mipmaps; `filter` is `linear` (the default) or `nearest`, `wrap` is `repeat` (the
+`<id>_sampler`. Eight at most, a PNG without mipmaps; `filter` is `linear` (the default) or `nearest`, `wrap` is `repeat` (the
 default) or `clamp`:
 
 ```toml
@@ -199,6 +199,37 @@ file = "noise.png"
 ```wgsl
 let n = textureSample(noise, noise_sampler, input.uv);
 ```
+
+An entry may list block sprites instead of a PNG, so a pack can read the player's own textures once and derive data from
+them (slopes, frost). It is a `texture_2d_array<f32>`: layer *i* is the *i*-th name's sprite.
+
+```toml
+[[textures]]
+id = "glass_sprites"
+sprites = ["block/ice", "block/slime_block", "block/honey_block_top"]
+```
+
+```wgsl
+let ice = textureLoad(glass_sprites, texel, 0, 2);   // layer 0, mip level 2
+```
+
+- An entry has `file` or `sprites`, never both; `depth` goes with `file` only. 1 to 64 names, `minecraft:` unless a
+  namespace is written, no `*`, none twice. `filter` and `wrap` work as for a PNG; `linear` also blends mip levels.
+- It counts as one of the 8 entries and takes one texture binding, whatever the number of names, in every stage that
+  reads `[[textures]]`.
+- Texels are copied as stored (data, no colour decoding) at the size the game stores its block sprites, the same for
+  every layer, with every mip level it holds, whatever the player's Mipmap Levels option is (a sprite 128 texels wide is
+  16 wide at level 3; read `textureDimensions` for the size).
+- A name no sprite has gives a transparent black layer and one warning in the log with the pack, entry and name.
+  The pack still loads.
+- Count the layers by the names you listed, not with `textureNumLayers`: on OpenGL, one name or a multiple of six gives
+  one more layer, which is empty.
+- An animated sprite gives one frame: the one its layer shows when the pack is built. The game rewrites an animated
+  layer each tick only while something draws it (on some devices, always), so a sprite out of view gives the frame it
+  last showed, and its first frame if it never has been drawn.
+- A resource pack change makes the game's textures and the pack again, so the entry has the new sprites. What a pack
+  keeps in a `[[resource]]` is dropped then, and when the entry's `sprites` change; an option or a saved file keeps it
+  as before.
 
 ## Coloured block light
 
@@ -404,7 +435,8 @@ if input.translucent && frame.has_ray_tracing == 1u {
 - **Where a ray is paid.** A ray in `material` is paid for every terrain fragment drawn, hidden ones included where
   the depth test hasn't rejected them yet; a ray in a post pass once a pixel. But a post pass knows only the solid
   terrain's surface (`surface_at` isn't `present` behind water or glass, nor on entities without
-  `[entity] surface = true`) and has no albedo, so direct light that must be right there is traced in `material`. With `[material] reads`, a pack can also trace in a compute or
+  `[entity] surface = true`; `[material] translucent_surface` adds the frontmost water or glass as
+  `translucent_surface_at`) and has no albedo, so direct light that must be right there is traced in `material`. With `[material] reads`, a pack can also trace in a compute or
   `[[before_world]]` pass and apply the result in `material`.
 - **Only `material` itself traces.** `displacement` and the `[vertex]` file run in vertex shaders: the check refuses a
   pack whose `displacement` or `vertex` reaches a trace function.
@@ -533,6 +565,23 @@ reads = ["cache", "trail_previous"]
 file = "entity.wgsl"
 reads = ["cache"]
 ```
+
+### Blocks around the camera
+
+A pass that needs to know which block is where (a voxel light flood, caustics under glass, the depth of water
+below a point) sets `blocks = true` at the manifest root and calls `block_at` from a `[[post]]` (raster or compute) or
+`[[before_world]]` file:
+
+```wgsl
+let b = block_at(block_cell(position - vec3<f32>(0.0, 1.0, 0.0)));
+if b.fluid == BLOCK_FLUID_WATER { depth += f32(b.fluid_level) / 8.0; }
+if b.material == 12u { /* the pack's glass, by its [[materials]] id */ }
+```
+
+The grid is 128 blocks a side around the camera, in 16-block steps, and lags block edits by a frame or two (it is
+rebuilt off the render thread at most every 100 ms). Outside it, and in chunks not loaded, `block_at` reads air.
+Only the passes whose files name one of its names bind it. The full list is in the
+[reference](api/shaders-reference-0.2.md#blocks-around-the-camera).
 
 ## Options
 
