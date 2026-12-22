@@ -3015,18 +3015,7 @@ impl<R: RandomSource> LootContext<'_, R> {
                     return false;
                 };
                 if weight > 0 {
-                    out.push((
-                        weight,
-                        ItemStack {
-                            stack_id: horizon_core::provenance::StackId::NONE,
-                            item: Arc::from(name),
-                            count: 1,
-                            damage: 0,
-                            extra: None,
-                        },
-                        e["modifier"].clone(),
-                        true,
-                    ));
+                    out.push((weight, ItemStack::new(name, 1), e["modifier"].clone(), true));
                 }
                 true
             }
@@ -3058,16 +3047,10 @@ impl<R: RandomSource> LootContext<'_, R> {
                 if weight > 0 {
                     out.push((
                         weight,
-                        ItemStack {
-                            stack_id: horizon_core::provenance::StackId::NONE,
-                            item: Arc::from(format!(
-                                "{DYNAMIC}{}",
-                                e["name"].as_str().unwrap_or("")
-                            )),
-                            count: 1,
-                            damage: 0,
-                            extra: None,
-                        },
+                        ItemStack::new_arc(
+                            Arc::from(format!("{DYNAMIC}{}", e["name"].as_str().unwrap_or(""))),
+                            1,
+                        ),
                         Value::Null,
                         false,
                     ));
@@ -3078,18 +3061,7 @@ impl<R: RandomSource> LootContext<'_, R> {
             // then rolls its table (an id or inline) and applies its functions.
             "minecraft:loot_table" => {
                 if weight > 0 {
-                    out.push((
-                        weight,
-                        ItemStack {
-                            stack_id: horizon_core::provenance::StackId::NONE,
-                            item: Arc::from(NESTED),
-                            count: 1,
-                            damage: 0,
-                            extra: None,
-                        },
-                        e.clone(),
-                        true,
-                    ));
+                    out.push((weight, ItemStack::new(NESTED, 1), e.clone(), true));
                 }
                 true
             }
@@ -3097,13 +3069,7 @@ impl<R: RandomSource> LootContext<'_, R> {
                 if weight > 0 {
                     out.push((
                         weight,
-                        ItemStack {
-                            stack_id: horizon_core::provenance::StackId::NONE,
-                            item: Arc::from("minecraft:air"),
-                            count: 0,
-                            damage: 0,
-                            extra: None,
-                        },
+                        ItemStack::new("minecraft:air", 0),
                         Value::Null,
                         false,
                     ));
@@ -3118,31 +3084,14 @@ impl<R: RandomSource> LootContext<'_, R> {
                         for item in self.tag_items(&e["items"]) {
                             out.push((
                                 weight,
-                                ItemStack {
-                                    stack_id: horizon_core::provenance::StackId::NONE,
-                                    item: Arc::from(item),
-                                    count: 1,
-                                    damage: 0,
-                                    extra: None,
-                                },
+                                ItemStack::new_arc(Arc::from(item), 1),
                                 e["modifier"].clone(),
                                 true,
                             ));
                         }
                     }
                 } else if weight > 0 {
-                    out.push((
-                        weight,
-                        ItemStack {
-                            stack_id: horizon_core::provenance::StackId::NONE,
-                            item: Arc::from(TAG),
-                            count: 1,
-                            damage: 0,
-                            extra: None,
-                        },
-                        e.clone(),
-                        true,
-                    ));
+                    out.push((weight, ItemStack::new(TAG, 1), e.clone(), true));
                 }
                 true
             }
@@ -3221,13 +3170,7 @@ impl<R: RandomSource> LootContext<'_, R> {
         }
         if &*stack.item == TAG {
             for item in self.tag_items(&modifiers["items"]) {
-                let mut stack = ItemStack {
-                    stack_id: horizon_core::provenance::StackId::NONE,
-                    item: Arc::from(item),
-                    count: 1,
-                    damage: 0,
-                    extra: None,
-                };
+                let mut stack = ItemStack::new_arc(Arc::from(item), 1);
                 if self.modifiers(&modifiers["modifier"], &mut stack, random) {
                     return true;
                 }
