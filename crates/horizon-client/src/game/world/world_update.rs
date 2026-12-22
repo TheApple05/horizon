@@ -142,7 +142,21 @@ impl Game<'_> {
         self.lod_cache_invalidated = false;
         self.lod_cache_validated = false;
     }
+    pub(super) fn service_integrated_lod_eviction(&mut self) {
+        let Some(target) = self
+            .integrated
+            .as_ref()
+            .and_then(super::integrated::Integrated::pending_lod_eviction)
+        else {
+            return;
+        };
+        self.clear_lod();
+        if let Some(server) = &self.integrated {
+            server.ack_lod_eviction(target);
+        }
+    }
     pub(super) fn prepare_lod(&mut self) {
+        self.service_integrated_lod_eviction();
         let in_world = self.renderer.is_some() && self.player.is_some() && self.title.is_none();
         let enabled = in_world && self.far_terrain_choice().0 > 0;
         if !enabled {
@@ -295,6 +309,14 @@ impl Game<'_> {
         self.observe_lod_unloaded(&uploads, &unloaded);
         self.unload_chunk_contents(&unloaded);
         self.present_chunks(uploads, &unloaded);
+    }
+    /// The server's part of `update_world`: what the workers finished taken in and the next jobs
+    /// handed out, with nothing a client draws.
+    pub(in crate::game) fn pump_chunk_lifecycle(&mut self) {
+        let (_, unloaded) = self.advance_chunk_streaming();
+        self.finish_loaded_chunks();
+        self.persist_unloaded_chunks(&unloaded);
+        self.unload_chunk_contents(&unloaded);
     }
     /// Network ingress for this frame or tick: what a server sent, in order
     /// (a no-op on the server's own `Game`, which has no `remote`), and a

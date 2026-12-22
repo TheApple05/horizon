@@ -457,6 +457,8 @@ pub struct Font {
     region: (u32, u32),
     metrics_only: bool,
     cache: RefCell<Cache>,
+    /// A metrics font that nothing has measured with yet: its sets are still to be read.
+    unread: std::cell::Cell<bool>,
     pages: RefCell<Option<Box<PageFonts>>>,
     /// Set anew for each font and each `reset_cache` (see `epoch`).
     generation: std::cell::Cell<u64>,
@@ -903,7 +905,6 @@ fn load_bitmap(
         }
         return out;
     }
-    let rows: Vec<Vec<char>> = row_strs.iter().map(|r| r.chars().collect()).collect();
     let scale = height / cell_h as f32;
     let origin = in_atlas.map_or((0, 0), |rect| {
         (
@@ -916,7 +917,8 @@ fn load_bitmap(
         .saturating_mul(4);
     let chunk_cols = (SHEET_CHUNK_RAW_BYTES / cell_bytes.max(1)).clamp(1, SHEET_CHUNK_MAX_CELLS);
     let mut sheet_info: Option<Arc<SheetInfo>> = None;
-    for (r, row) in rows.iter().enumerate() {
+    for (r, text) in row_strs.into_iter().enumerate() {
+        let row: Vec<_> = text.chars().collect();
         // Horizontal cell chunks per row: large cells stay single-cell strips so
         // cold lookups never decompress a whole row, while smaller cells batch up
         // to `SHEET_CHUNK_MAX_CELLS` (<= `SHEET_CHUNK_RAW_BYTES`) for LZ4 ratio.
@@ -1542,23 +1544,38 @@ impl Font {
                 // `Font.random`: `RandomSource.create()`.
                 random: crate::random_source::create(),
             }),
+            unread: std::cell::Cell::new(metrics_only),
             pages: RefCell::new(None),
             generation: std::cell::Cell::new(next_generation()),
             uniform: false,
             japanese: false,
         };
-        // FontManager.prepare: every font definition of the resources.
-        let mut ids = font_ids(source);
+        // A server's region games each have a metrics font, and most never measure
+        // any text: theirs is read on first use.
+        if !metrics_only {
+            font.load_sets(pixels);
+        }
+        font
+    }
+    /// `FontManager.prepare`: every font definition of the resources.
+    fn load_sets(&self, pixels: &[u8]) {
+        let mut ids = font_ids(&self.source);
         ids.sort_by_key(|id| id != DEFAULT);
         let sets = ids
             .into_iter()
             .map(|id| {
-                let set = font.load_set(&id, pixels);
+                let set = self.load_set(&id, pixels);
                 (id, set)
             })
             .collect();
-        font.cache.borrow_mut().sets = sets;
-        font
+        self.cache.borrow_mut().sets = sets;
+    }
+    /// The cache with the font's sets in it.
+    fn loaded(&self) -> std::cell::RefMut<'_, Cache> {
+        if self.unread.replace(false) {
+            self.load_sets(&[]);
+        }
+        self.cache.borrow_mut()
     }
     /// `FontManager`: a font's providers with references expanded.
     fn load_set(&self, id: &str, pixels: &[u8]) -> FontSet {
@@ -1659,6 +1676,16 @@ impl Font {
     pub fn epoch(&self) -> u64 {
         self.generation.get() << 2 | u64::from(self.uniform) << 1 | u64::from(self.japanese)
     }
+    /// Whether the resources define the default font with any provider: a pack's font to draw
+    /// in, whatever characters it covers. None before a pack loads (the boot atlas) or where the
+    /// resources are missing.
+    pub fn has_default(&self) -> bool {
+        self.cache
+            .borrow()
+            .sets
+            .iter()
+            .any(|(id, set)| id == DEFAULT && !set.providers.is_empty())
+    }
     /// The glyph for a character in the default font (FontSet.getGlyph).
     pub fn glyph(&self, c: char) -> Glyph {
         self.glyph_of(DEFAULT, c)
@@ -1705,7 +1732,7 @@ impl Font {
     ) -> Option<T> {
         let mut pages = self.pages.borrow_mut();
         let pages = pages.as_mut()?;
-        let mut cache = self.cache.borrow_mut();
+        let mut cache = self.loaded();
         if !pages.sets.contains_key(id) && cache.sets.iter().any(|(key, _)| key == id) {
             // The shared HUD atlas may hold a cropped or animated sprite.
             // Read the original provider image on first use.
@@ -1771,7 +1798,7 @@ impl Font {
     }
     /// The first active provider's glyph, else the missing glyph.
     fn glyph_of(&self, id: &str, c: char) -> Glyph {
-        let mut cache = self.cache.borrow_mut();
+        let mut cache = self.loaded();
         let Cache {
             sets,
             region,
@@ -1808,7 +1835,7 @@ impl Font {
         if !fishy_advance(any.advance) {
             return any;
         }
-        let mut cache = self.cache.borrow_mut();
+        let mut cache = self.loaded();
         let Cache {
             sets,
             region,
@@ -1981,7 +2008,7 @@ impl Font {
     fn pick_obfuscated(&self, id: &str, advance: f32) -> Option<char> {
         use horizon_core::random::RandomSource;
         let width = advance.ceil() as i32;
-        let mut cache = self.cache.borrow_mut();
+        let mut cache = self.loaded();
         let Cache {
             sets,
             unihex,

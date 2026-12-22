@@ -668,6 +668,8 @@ impl Game<'_> {
             }
         };
         for (key, old, new) in writes {
+            // The index holds stored positions (`sculk_listeners_near`).
+            let key = self.world.block_entities.stored(key);
             let (old_kind, new_kind) = (self.kind_of_state(old), self.kind_of_state(new));
             if old_kind == new_kind {
                 continue;
@@ -694,6 +696,34 @@ impl Game<'_> {
                 self.sculk.index.insert(key);
             }
         }
+    }
+    /// The listeners within `radius` of `at`, each at its alias nearest `at`. The index holds
+    /// stored positions; with a chunk alias an event at an alias, or near an aliased edge, is
+    /// looked up around its stored position and its aliases beside the stored chunks.
+    fn sculk_listeners_near(&self, at: [i32; 3], radius: i32) -> Vec<(i32, i32, i32)> {
+        let alias = self.world.chunks.alias();
+        if !alias.is_some() {
+            return self.sculk.index.within(at, radius);
+        }
+        let (sx, sz) = alias.block(at[0], at[2]);
+        let mut images = vec![[sx, at[1], sz]];
+        alias.aliases_near(sx >> 4, sz >> 4, 1, |(cx, cz)| {
+            images.push([
+                sx + ((cx - (sx >> 4)) << 4),
+                at[1],
+                sz + ((cz - (sz >> 4)) << 4),
+            ]);
+        });
+        let mut near = Vec::new();
+        for image in images {
+            for key in self.sculk.index.within(image, radius) {
+                let key = (key.0 + at[0] - image[0], key.1, key.2 + at[2] - image[2]);
+                if !near.contains(&key) {
+                    near.push(key);
+                }
+            }
+        }
+        near
     }
     fn sculk_scan_chunk(&mut self, key: (i32, i32)) {
         let Some(chunk) = self.world.chunks.get(&key).cloned() else {
@@ -751,6 +781,20 @@ impl Game<'_> {
     fn state_dampens(&self, state: Option<BlockStateId>) -> bool {
         state.is_some_and(|s| self.state_is(&self.sculk.tables.dampens, s))
     }
+    fn current_sculk_player_uuid(&self) -> Option<u128> {
+        self.lan_acting_uuid.or_else(|| {
+            self.level
+                .player_uuid
+                .map(horizon_client::lan::playerdata::ints_uuid)
+        })
+    }
+
+    /// During a guest turn the level still carries the host's UUID.
+    pub(super) fn current_staff_vanished(&self) -> bool {
+        self.current_sculk_player_uuid()
+            .is_some_and(|uuid| self.staff_vanished(uuid))
+    }
+
     /// `GameEvent.Context.of(player, state)`.
     pub(super) fn player_context(&self, state: Option<BlockStateId>) -> Context {
         let (dead, creative) = self
@@ -758,12 +802,7 @@ impl Game<'_> {
             .as_ref()
             .map_or((true, true), |p| (p.health.dead_or_dying(), self.creative));
         let hidden = self.lan.as_ref().is_some_and(|host| {
-            self.lan_acting_uuid
-                .or_else(|| {
-                    self.level
-                        .player_uuid
-                        .map(horizon_client::lan::playerdata::ints_uuid)
-                })
+            self.current_sculk_player_uuid()
                 .is_some_and(|uuid| host.hub.hidden.contains_key(&uuid))
         });
         Context {
@@ -1006,7 +1045,7 @@ impl Game<'_> {
         }
         let at = block_of(pos);
         let radius = sculk::notification_radius(event).min(16);
-        let near = self.sculk.index.within(at, radius);
+        let near = self.sculk_listeners_near(at, radius);
         // The wardens and allays that may hear it, in the mobs' order, while
         // the slots taken for the mobs' events hold; else every mob is asked.
         let mobs = self.sculk.mob_slots.as_ref().and_then(|s| {
@@ -1029,6 +1068,28 @@ impl Game<'_> {
             return;
         }
         let ctx = ctx.unwrap_or_else(|| make_ctx(self));
+        // Keep tracking motion through vanish so revealing a stationary player
+        // cannot replay a landing or step from their last visible position.
+        if ctx.source == Some(EventSource::Player)
+            && matches!(
+                event,
+                "minecraft:step"
+                    | "minecraft:swim"
+                    | "minecraft:splash"
+                    | "minecraft:hit_ground"
+                    | "minecraft:bounce"
+                    | "minecraft:elytra_glide"
+                    | "minecraft:entity_mount"
+                    | "minecraft:entity_dismount"
+            )
+            && ctx
+                .source_uuid
+                .map(horizon_client::lan::playerdata::ints_uuid)
+                .or_else(|| self.current_sculk_player_uuid())
+                .is_some_and(|uuid| self.staff_vanished(uuid))
+        {
+            return;
+        }
         let ctx = self.with_vibration_uuids(ctx);
         for key in near {
             self.sculk_listen(key, event, pos, &ctx);
@@ -1207,7 +1268,21 @@ impl Game<'_> {
             self.state_is(&self.sculk.tables.occludes, self.world.block(p.x, p.y, p.z))
         })
     }
+    fn vibration_event(
+        &self,
+        listener: sculk::Listener,
+        event: &'static str,
+    ) -> sculk::VibrationEvent {
+        listener.bind(
+            event,
+            self.world_tables
+                .as_ref()
+                .and_then(|tables| tables.pack_tags.get("game_event")),
+        )
+    }
     /// `VibrationSystem.Listener.handleGameEvent` for a sculk block.
+    /// A tag match still has to pass `SculkSensorBlockEntity.VibrationUser.canReceiveVibration`
+    /// (own placement, frequency and sensor state).
     fn sculk_listen(
         &mut self,
         key: (i32, i32, i32),
@@ -1216,7 +1291,8 @@ impl Game<'_> {
         ctx: &Context,
     ) {
         let Some(entity) = self.sculk_entity(key) else {
-            self.sculk.index.remove(&key);
+            let stored = self.world.block_entities.stored(key);
+            self.sculk.index.remove(&stored);
             return;
         };
         let (kind, radius, busy) = (
@@ -1231,23 +1307,18 @@ impl Game<'_> {
         if dist_sqr(source_block, key) > i64::from(radius * radius) {
             return;
         }
-        let listens = match kind {
-            SculkKind::Shrieker => sculk::shrieker_can_listen(event),
-            _ => sculk::is_vibration(event),
+        let listener = match kind {
+            SculkKind::Shrieker => sculk::Listener::Shrieker,
+            _ => sculk::Listener::Sensor,
         };
+        let vibration = self.vibration_event(listener, event);
         // VibrationSystem.User.isValidVibration: a player sneaking past a
         // sensor, whose step it ignores, is AVOID_VIBRATION (sensors only;
         // a shrieker cannot trigger it).
-        if listens
-            && matches!(kind, SculkKind::Sensor | SculkKind::Calibrated)
-            && ctx.source == Some(Who::Player.into())
-            && !ctx.spectator
-            && ctx.stepping_carefully
-            && sculk::ignored_when_sneaking(event)
-        {
+        if matches!(listener, sculk::Listener::Sensor) && vibration.avoided(ctx) {
             self.trigger_player("minecraft:avoid_vibration");
         }
-        if !sculk::valid_vibration(listens, event, ctx) {
+        if !vibration.valid(ctx) {
             return;
         }
         let state = self.world.block(key.0, key.1, key.2);
@@ -1280,6 +1351,14 @@ impl Game<'_> {
             (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt() as f32
         };
         let time = self.world.game_time;
+        // Kept in the listener's stored frame, where it is received: heard through an alias, the
+        // source moves by the same whole chunks the listener does.
+        let stored = self.world.block_entities.stored(key);
+        let pos = [
+            pos[0] + f64::from(stored.0 - key.0),
+            pos[1],
+            pos[2] + f64::from(stored.2 - key.2),
+        ];
         if let Some(entity) = self.sculk_entity(key) {
             entity.vibration.schedule(
                 Info {
@@ -1354,10 +1433,11 @@ impl Game<'_> {
             source_in_border,
         );
         let (occludes, world) = (&self.sculk.tables.occludes, &self.world);
+        let vibration = self.vibration_event(sculk::Listener::Warden, event);
         let avoided = warden::listen(
             &mut self.mobs[index],
             now,
-            event,
+            vibration,
             pos,
             &ctx,
             Some(geometry),
@@ -1379,10 +1459,11 @@ impl Game<'_> {
         let now = self.world.game_time;
         let (occludes, world) = (&self.sculk.tables.occludes, &self.world);
         let dimension = self.dim.id();
+        let vibration = self.vibration_event(sculk::Listener::Allay, event);
         allay::listen(
             &mut self.mobs[index],
             now,
-            event,
+            vibration,
             pos,
             ctx,
             dimension,
@@ -1449,10 +1530,7 @@ impl Game<'_> {
     /// first appears between ticks. A remote copy keeps its tracking, as
     /// its events are not posted from here.
     pub(super) fn sculk_prime_if_listening(&mut self) {
-        if self.remote.is_none()
-            && !self.sculk.trackers_primed
-            && !self.sculk_no_listeners()
-        {
+        if self.remote.is_none() && !self.sculk.trackers_primed && !self.sculk_no_listeners() {
             self.sculk_prime_entity_trackers();
             self.sculk.trackers_primed = true;
         }
@@ -1488,7 +1566,7 @@ impl Game<'_> {
             )
         });
         if let Some((at, on_ground, health)) = player {
-            if on_ground && !self.spectator() {
+            if on_ground && !self.spectator() && !self.current_staff_vanished() {
                 let crouch = self.keys.held(Action::Sneak);
                 self.step_on_redstone_ore(at, crouch, true);
             }
@@ -1683,7 +1761,8 @@ impl Game<'_> {
         }
         let time = self.world.game_time;
         let Some(entity) = self.sculk_entity(key) else {
-            self.sculk.index.remove(&key);
+            let stored = self.world.block_entities.stored(key);
+            self.sculk.index.remove(&stored);
             return Ok(());
         };
         match entity.kind {
@@ -1984,7 +2063,7 @@ impl Game<'_> {
     /// `stepOn` for the player in place: the host, or a guest swapped in
     /// (`guest_server_tick`), as a server has no player of its own.
     pub(super) fn sculk_step_on_player(&mut self) {
-        if self.sculk.index.set.is_empty() {
+        if self.sculk.index.set.is_empty() || self.current_staff_vanished() {
             return;
         }
         if let Some(p) = self.player.as_ref()
@@ -2002,7 +2081,8 @@ impl Game<'_> {
         } in standing
         {
             let key = (step.x, step.y, step.z);
-            if !self.sculk.index.contains(&key) {
+            // The listener index is kept by stored position; `key` is where the entity stands.
+            if !self.sculk.index.contains(&self.world.block_entities.stored(key)) {
                 continue;
             }
             let state = self.world.block(key.0, key.1, key.2);
@@ -2465,9 +2545,13 @@ impl Game<'_> {
         // order they were visited in: chunk x, chunk z, section y, then the
         // order they registered in. The first one takes the experience.
         let source = block_of(at);
+        let alias = self.world.chunks.alias().clone();
         let mut candidates: Vec<(f64, (i32, i32, i32), usize, (i32, i32, i32))> = Vec::new();
         for (order, key) in self.sculk.index.iter().copied().enumerate() {
-            if dist_sqr(source, key) > 64 {
+            // The catalyst at its alias nearest the death: the index keeps stored positions.
+            let (nx, nz) = alias.nearest_block(key.0, key.2, &[[at[0], at[2]]]);
+            let near = (nx, key.1, nz);
+            if dist_sqr(source, near) > 64 {
                 continue;
             }
             let is_catalyst = matches!(
@@ -2475,9 +2559,9 @@ impl Game<'_> {
                 Some(BlockEntity::Sculk(e)) if e.kind == SculkKind::Catalyst
             );
             if is_catalyst {
-                let c = center(key);
+                let c = center(near);
                 let d = (at[0] - c[0]).powi(2) + (at[1] - c[1]).powi(2) + (at[2] - c[2]).powi(2);
-                candidates.push((d, (key.0 >> 4, key.2 >> 4, key.1 >> 4), order, key));
+                candidates.push((d, (near.0 >> 4, near.2 >> 4, near.1 >> 4), order, key));
             }
         }
         candidates.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
@@ -2980,7 +3064,7 @@ impl Game<'_> {
         });
         if let Some((at, on_ground, health, flying)) = player {
             let crouch = self.keys.held(Action::Sneak);
-            if on_ground && !self.spectator() {
+            if on_ground && !self.spectator() && !self.current_staff_vanished() {
                 self.step_on_redstone_ore(at, crouch, true);
             }
             self.mount_events(Who::Player, self.riding, true);
@@ -2996,6 +3080,7 @@ impl Game<'_> {
             );
             if let Some(last) = self.sculk.last_health
                 && health < last
+                && !self.current_staff_vanished()
             {
                 self.post_entity_event("minecraft:entity_damage", Who::Player);
             }
@@ -3739,6 +3824,52 @@ mod tests {
     use super::*;
 
     #[test]
+    #[ignore = "daily"]
+    fn vanished_guest_moves_silently_and_can_stand_on_a_sensor() {
+        use crate::game::lan_mobs::view_tests::game_of;
+
+        let mut resources = None;
+        let (mut game, _received) = game_of(&mut resources, &[(2, "Staff", 8.5)]);
+        game.tick_guests();
+        let registry = game.pack.assets.registry;
+        let sensor = registry.default_state("minecraft:sculk_sensor").unwrap();
+        let ore = registry.default_state("minecraft:redstone_ore").unwrap();
+        game.sculk_prepare();
+        game.world.set(10, 99, 8, sensor).unwrap();
+        game.world.set(8, 99, 8, ore).unwrap();
+        game.sculk_sync_index();
+        let node = mod_api::PermissionNode::new(
+            "staff-tools.vanish.see",
+            mod_api::PermissionValueType::Boolean,
+        );
+        let hub = &mut game.lan.as_mut().unwrap().hub;
+        assert!(hub.set_node_hidden(2, Some(node)));
+        let heard = |game: &mut Game<'_>| {
+            game.sculk_entity((10, 99, 8))
+                .unwrap()
+                .vibration
+                .selector
+                .current
+                .map(|(info, _)| info.event)
+        };
+        game.as_guest(2, |game| {
+            game.player.as_mut().unwrap().ground.on_ground = true;
+            game.tick_player_sculk_events();
+            assert_eq!(game.world.block(8, 99, 8), ore);
+            game.player.as_mut().unwrap().position.x = 10.5;
+            game.tick_player_sculk_events();
+            game.sculk_step_on_player();
+            assert_eq!(heard(game), None);
+            assert!(game.lan.as_mut().unwrap().hub.set_node_hidden(2, None));
+            game.tick_player_sculk_events();
+            assert_eq!(heard(game), None);
+            game.sculk_step_on_player();
+        })
+        .unwrap();
+        assert_eq!(heard(&mut game), Some("minecraft:step"));
+    }
+
+    #[test]
     fn game_event_cause_uses_acting_guest() {
         assert_eq!(event_cause(Some(Who::Player.into()), Some(42), None), Some(42));
         assert_eq!(event_cause(Some(Who::Player.into()), None, None), None);
@@ -3841,6 +3972,139 @@ mod tests {
 
     #[test]
     #[ignore = "daily"]
+    fn world_tag_reload_changes_sensor_events_and_loot_membership() {
+        use horizon_client::chunk::Chunk;
+        use horizon_world::loot::{LootData, LootTags};
+        use serde_json::json;
+        use std::{fs, sync::Arc};
+
+        crate::game::native_entity_refs::tests::with_game(|game| {
+            let temp = tempfile::tempdir().unwrap();
+            game.options.dedicated = Some(Vec::new());
+            game.world_root = temp.path().to_owned();
+            let write = |path: &str, value: serde_json::Value| {
+                let file = temp.path().join(path);
+                fs::create_dir_all(file.parent().unwrap()).unwrap();
+                fs::write(file, value.to_string()).unwrap();
+            };
+            for pack in ["base", "upper"] {
+                write(
+                    &format!("datapacks/{pack}/pack.mcmeta"),
+                    json!({"pack":{"description":"tag fixture"}}),
+                );
+            }
+            write(
+                "datapacks.json",
+                json!({"enabled":["file/base", "file/upper"],"disabled":[]}),
+            );
+            let loot_kinds = [
+                ("block", "stone", "dirt"),
+                ("fluid", "water", "lava"),
+                ("entity_type", "pig", "parrot"),
+                ("enchantment", "silk_touch", "sharpness"),
+                ("instrument", "sing_goat_horn", "ponder_goat_horn"),
+                ("damage_type", "cramming", "drown"),
+                ("worldgen/biome", "desert", "plains"),
+                ("worldgen/structure", "fortress", "stronghold"),
+                ("item", "apple", "stick"),
+            ];
+            for (kind, removed, kept) in
+                loot_kinds
+                    .into_iter()
+                    .chain([("game_event", "step", "swim")])
+            {
+                let tag = if kind == "game_event" {
+                    "vibrations"
+                } else {
+                    "sample"
+                };
+                write(
+                    &format!("datapacks/base/data/minecraft/tags/{kind}/{tag}.json"),
+                    json!({"replace":true,"values":[removed,"#fixture:nested"]}),
+                );
+                write(
+                    &format!("datapacks/base/data/fixture/tags/{kind}/nested.json"),
+                    json!({"values":[{"id":kept,"required":false},{"id":"fixture:unknown","required":false}]}),
+                );
+                write(
+                    &format!("datapacks/upper/data/minecraft/tags/{kind}/{tag}.json"),
+                    json!({"remove":[removed],"values":[{"id":"#fixture:missing","required":false}]}),
+                );
+                write(
+                    &format!("datapacks/upper/data/fixture/tags/{kind}/broken.json"),
+                    json!({"values":[kept,"#fixture:missing"]}),
+                );
+            }
+            game.open_world_datapacks(&[]).unwrap();
+            let loot = LootData::load(
+                &game.options.resources,
+                &game.pack_files(),
+                game.res.item_defaults(),
+            )
+            .unwrap();
+            for (kind, _, kept) in loot_kinds {
+                assert_eq!(
+                    loot.members(kind, "minecraft:sample"),
+                    [format!("minecraft:{kept}")],
+                    "{kind}"
+                );
+                assert!(loot.members(kind, "fixture:broken").is_empty(), "{kind}");
+            }
+            game.sculk_prepare();
+            game.world
+                .chunks
+                .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
+            let sensor = game
+                .pack
+                .assets
+                .registry
+                .default_state("minecraft:sculk_sensor")
+                .unwrap();
+            game.world.set(1, 64, 1, sensor).unwrap();
+            game.sculk_sync_index();
+            let pos = [3.5, 64.0, 1.5];
+            for event in ["minecraft:step", "minecraft:block_place"] {
+                game.post_game_event(event, pos, Context::default());
+                assert!(
+                    game.sculk_entity((1, 64, 1))
+                        .unwrap()
+                        .vibration
+                        .selector
+                        .current
+                        .is_none()
+                );
+            }
+            game.post_game_event("minecraft:swim", pos, Context::default());
+            let selected = &mut game
+                .sculk_entity((1, 64, 1))
+                .unwrap()
+                .vibration
+                .selector
+                .current;
+            assert_eq!(selected.take().unwrap().0.event, "minecraft:swim");
+            write(
+                "datapacks/upper/data/minecraft/tags/game_event/vibrations.json",
+                json!({"replace":true,"values":["step"]}),
+            );
+            game.reload_datapacks(true, &[]).unwrap();
+            game.post_game_event("minecraft:step", pos, Context::default());
+            assert_eq!(
+                game.sculk_entity((1, 64, 1))
+                    .unwrap()
+                    .vibration
+                    .selector
+                    .current
+                    .as_ref()
+                    .unwrap()
+                    .0
+                    .event,
+                "minecraft:step"
+            );
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
     fn dropped_wool_dampens_its_own_vibrations() {
         use crate::game::native_entity_refs::tests::with_game;
         use horizon_client::{chunk::Chunk, items::ItemStack};
@@ -3930,10 +4194,11 @@ mod tests {
             game.score.board.add_team("red");
             let player_name = game.acting_player_name().to_owned();
             assert!(game.score.board.add_to_team(&player_name, "red"));
-            assert!(game
-                .score
-                .board
-                .add_to_team(&crate::save::uuid_text(words), "red"));
+            assert!(
+                game.score
+                    .board
+                    .add_to_team(&crate::save::uuid_text(words), "red")
+            );
             let at = [0.5, 64.0, 0.5];
             game.apply_darkness(at, 20.0, Some(77));
             assert!(
@@ -4134,8 +4399,9 @@ mod tests {
             let mut other = SculkState::default();
             for tick in 0..10 {
                 game.sculk_prime_if_listening();
-                game.carts
-                    .update(0, |c| c.position = Vec3::new(0.5 + 0.4 * f64::from(tick), 64.0625, 1.5));
+                game.carts.update(0, |c| {
+                    c.position = Vec3::new(0.5 + 0.4 * f64::from(tick), 64.0625, 1.5)
+                });
                 game.tick_entity_events();
                 game.sculk.swap_level(&mut other);
                 game.sculk_prime_if_listening();
@@ -4330,7 +4596,8 @@ mod tests {
             game.sculk_prime_if_listening();
             assert!(game.sculk.trackers_primed, "activation primes the trackers");
             assert_eq!(
-                game.sculk.steps[&Who::Mob(1)].move_dist, 0.9,
+                game.sculk.steps[&Who::Mob(1)].move_dist,
+                0.9,
                 "primed from the pig's own counter, before it moves"
             );
             assert_eq!(
@@ -4399,8 +4666,14 @@ mod tests {
             let mut pig = Mob::new(1, pig_kind, Vec3::new(2.5, 65.0, 2.5), 0.0);
             pig.on_ground = true;
             game.mobs.push(pig);
-            assert!(game.sculk.index.set.is_empty(), "no sculk listener anywhere");
-            assert_eq!(game.state_property(game.world.block(2, 64, 2), "lit"), Some("false"));
+            assert!(
+                game.sculk.index.set.is_empty(),
+                "no sculk listener anywhere"
+            );
+            assert_eq!(
+                game.state_property(game.world.block(2, 64, 2), "lit"),
+                Some("false")
+            );
 
             game.tick_sculk_entities();
             assert_eq!(
@@ -4815,7 +5088,6 @@ thread_local! {
 #[cfg(test)]
 mod command_damage_listener_tests {
     use super::*;
-    use crate::game::{Audio, Options, Progress, Settings, load_resources};
     use horizon_client::chunk::Chunk;
     use horizon_core::position::ChunkPos;
     use std::sync::Arc;
@@ -4833,35 +5105,12 @@ mod command_damage_listener_tests {
         let root = std::path::PathBuf::from(
             std::env::var_os("HORIZON_TEST_RESOURCES").expect("prepared resources required"),
         );
-        let settings = Settings::default();
-        let loaded = load_resources(
-            horizon_assets::resource_source::ResourceRoot::directory(root.clone()),
-            Vec::new(),
-            None,
-            &root,
-            &settings,
-            std::time::Instant::now(),
-            false,
+        let mut resources = None;
+        let mut game = crate::game::game_tests::tests::loaded_game(
+            &mut resources,
+            root,
             crate::game::execution_role::ExecutionRole::IntegratedServer,
-            &Progress::new(),
-            &mut |_, _| unreachable!(),
-        )
-        .unwrap();
-        let mut options = Options::parse(std::iter::empty()).unwrap().unwrap();
-        options.resources = root.clone();
-        options.execution_role = crate::game::execution_role::ExecutionRole::IntegratedServer;
-        let mut game = Game::new(
-            &loaded.resources,
-            loaded.pack,
-            loaded.gui.unwrap(),
-            options,
-            settings,
-            Audio::silent(&horizon_assets::resource_source::ResourceSource::directory(
-                root.clone(),
-            )),
-            None,
-        )
-        .unwrap();
+        );
         game.build_registries();
         game.set_allow_commands(true);
         for x in 0..=2 {
@@ -4952,7 +5201,6 @@ mod command_damage_listener_tests {
 #[cfg(test)]
 mod shriek_capture_tests {
     use super::*;
-    use crate::game::{Audio, Options, Progress, Settings, load_resources};
     use horizon_client::chunk::Chunk;
     use horizon_core::{position::ChunkPos, random::LegacyRandom};
     use horizon_world::level::LevelEvent;
@@ -4964,35 +5212,12 @@ mod shriek_capture_tests {
         let root = std::path::PathBuf::from(
             std::env::var_os("HORIZON_TEST_RESOURCES").expect("prepared resources required"),
         );
-        let settings = Settings::default();
-        let loaded = load_resources(
-            horizon_assets::resource_source::ResourceRoot::directory(root.clone()),
-            Vec::new(),
-            None,
-            &root,
-            &settings,
-            std::time::Instant::now(),
-            false,
+        let mut resources = None;
+        let mut game = crate::game::game_tests::tests::loaded_game(
+            &mut resources,
+            root,
             crate::game::execution_role::ExecutionRole::IntegratedServer,
-            &Progress::new(),
-            &mut |_, _| unreachable!(),
-        )
-        .unwrap();
-        let mut options = Options::parse(std::iter::empty()).unwrap().unwrap();
-        options.resources = root.clone();
-        options.execution_role = crate::game::execution_role::ExecutionRole::IntegratedServer;
-        let mut game = Game::new(
-            &loaded.resources,
-            loaded.pack,
-            loaded.gui.unwrap(),
-            options,
-            settings,
-            Audio::silent(&horizon_assets::resource_source::ResourceSource::directory(
-                root.clone(),
-            )),
-            None,
-        )
-        .unwrap();
+        );
         game.build_registries();
         game.set_allow_commands(true);
         game.world

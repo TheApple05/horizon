@@ -396,10 +396,8 @@ mod inside_walk_tests {
                     effects_from_blocks(&mut mob, w, &mut level.level(), &mut events);
                 });
                 let contacts = CONTACTS.lock().unwrap().clone();
-                let x_first: Vec<_> = contacts.iter().filter(|p| p[2] == 1).collect();
-                let z_last: Vec<_> = contacts.iter().filter(|p| p[2] == 2).collect();
                 assert_eq!(
-                    x_first.len(),
+                    contacts.iter().filter(|p| p[2] == 1).count(),
                     2,
                     "the x cells of the move come first: {contacts:?}"
                 );
@@ -408,7 +406,6 @@ mod inside_walk_tests {
                         > contacts.iter().rposition(|p| p[2] == 1),
                     "the z cell the box enters comes after the x cells: {contacts:?}"
                 );
-                let _ = z_last;
             },
         );
         assert!(ran, "the vanilla test resources must be available");
@@ -489,6 +486,9 @@ pub struct Ai {
     pub zza: f32,
     pub speed: f32,
     pub target: Option<Who>,
+    /// Last guest lent to this mob. Only used to reconnect the same combat
+    /// binding when a player returns on a new connection.
+    pub guest_identity: Option<(u32, [i32; 4])>,
     pub last_hurt_by: Option<Who>,
     pub last_hurt_by_time: i32,
     /// The bare UUID of an unresolved `lastHurtByMob` (see `hurt_by`).
@@ -1118,6 +1118,12 @@ pub fn hostile_species(s: Species) -> bool {
 /// invulnerable ability is off stays its target (the sweep goal keeps its own
 /// creative check in `canContinueToUse`).
 pub(super) fn drop_invalid_player_target(m: &mut Mob, w: &MobWorld) {
+    // A group alert can assign a target with no target goal running to
+    // release it. Leave persistent anger and kill credit to their own timers.
+    if m.ai.target == Some(Who::Player) && w.selected_player().is_none_or(|p| !p.alive) {
+        m.set_ai_target(w, None);
+        return;
+    }
     let phantom = m.species() == Species::Phantom;
     if m.ai.target == Some(Who::Player)
         && w.selected_player().is_some_and(|p| {
@@ -1225,6 +1231,9 @@ pub fn tick_until_consumption(
         m.ai.last_hurt_by_player_ref = None;
     }
     drop_invalid_player_target(m, w);
+    if m.species() == Species::ZombifiedPiglin {
+        super::undead::validate_piglin_anger(m, w);
+    }
     // Mob.tick pre-update hooks (Creeper.tick swells before super.tick).
     pre_tick(m, w, events);
     if m.removed {
@@ -1401,7 +1410,7 @@ fn ai_and_finish_tick(
         drop_tiny_motion(m);
         let ridden = m.alive() && !m.ai.ai_paused && super::equine::controlled(m);
         if ridden {
-            super::equine::ridden_step(m, w.loop_context);
+            super::equine::ridden_step(m, w.loop_context, Some(w));
         }
         // A mod asked this mob's navigation and move control to run on (`BehaviourFlags::
         // navigation_ticks`): what `serverAiStep` does after the decisions, then the jump and
@@ -2919,7 +2928,6 @@ pub(super) fn play_ambient(m: &mut Mob, w: &MobWorld, events: &mut Vec<MobEvent>
         Species::Zoglin if m.ai.target.is_some() => "entity.zoglin.angry",
         _ => super::entity_sounds::voices(m)[0],
     };
-    let _ = w;
     if !sound.is_empty() {
         m.voice(sound, events);
     }
@@ -3695,7 +3703,7 @@ pub(super) fn server_ai_step(
     }
     // A saddled mount follows its rider instead of its goals.
     if super::equine::controlled(m) {
-        super::equine::ridden_step(m, w.loop_context);
+        super::equine::ridden_step(m, w.loop_context, Some(w));
         return;
     }
     // React to hits and dead targets before the selectors can replace them,
@@ -3931,9 +3939,22 @@ pub fn requires_custom_persistence(m: &Mob) -> bool {
 }
 /// Mob.checkDespawn, before the tick. Returns false when the mob is discarded.
 fn check_despawn(m: &mut Mob, w: &MobWorld) -> bool {
-    check_despawn_at(m, w.difficulty.effective == 0.0, w.nearest_player)
+    let mut distance = w.nearest_player.map(|p| m.distance_sqr(p));
+    // A loader block counts as a player for how far a monster is: for the idle roll as for the
+    // hard distance. AI still sees only real players.
+    if m.kind.category == "monster"
+        && let Some(loader) = w.loader_distance_sqr(m.position)
+    {
+        distance = Some(distance.map_or(loader, |d| d.min(loader)));
+    }
+    check_despawn_distance(m, w.difficulty.effective == 0.0, distance)
 }
+#[cfg(test)]
 pub(super) fn check_despawn_at(m: &mut Mob, peaceful: bool, nearest_player: Option<Vec3>) -> bool {
+    check_despawn_distance(m, peaceful, nearest_player.map(|p| m.distance_sqr(p)))
+}
+
+fn check_despawn_distance(m: &mut Mob, peaceful: bool, distance: Option<f64>) -> bool {
     // A mannequin is a LivingEntity, which never despawns.
     if m.species() == Species::Mannequin {
         return true;
@@ -3948,10 +3969,9 @@ pub(super) fn check_despawn_at(m: &mut Mob, peaceful: bool, nearest_player: Opti
     if peaceful && !m.kind.allowed_in_peaceful() {
         return false;
     }
-    let Some(p) = nearest_player else {
+    let Some(d) = distance else {
         return true;
     };
-    let d = m.distance_sqr(p);
     let persistent = m.persistent || requires_custom_persistence(m);
     // removeWhenFarAway: animals, villagers, golems, patrols and raiders,
     // zombie villagers being cured and ridden mobs stay, bar the two felines.
@@ -5277,7 +5297,6 @@ mod poison_effect_tests {
     /// shield, and a weaker one still tops it up to its own level (#11386).
     #[test]
     fn absorption_refills_on_every_accepted_add() {
-        use std::sync::Arc;
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../.local/horizon-client")
             .join(horizon_core::VANILLA_VERSION);
@@ -5304,7 +5323,6 @@ mod poison_effect_tests {
     /// `<<` does (#11386).
     #[test]
     fn instant_effects_shift_like_java_on_mobs() {
-        use std::sync::Arc;
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../.local/horizon-client")
             .join(horizon_core::VANILLA_VERSION);
@@ -5334,7 +5352,6 @@ mod poison_effect_tests {
     fn mob_effects_heal_harm_resist_absorb_and_slow_the_fall() {
         let mut test_level = crate::health::TestLevel::new(0);
         let level = &mut test_level.level();
-        use std::sync::Arc;
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../.local/horizon-client")
             .join(horizon_core::VANILLA_VERSION);
@@ -8598,7 +8615,7 @@ mod allay_healing_tests {
                     mob.persistent = true;
                     mob.health = initial;
                     mob.extra.ints[2] = 37;
-                    mob.extra.allay.get_or_insert_with(Default::default);
+                    mob.extra.allay.get_or_insert_default();
                     super::super::allay::set_pickup_cooldown(&mut mob, Some(41));
                     mob.extra.egg_time = 30;
                     assert_eq!(mob.attrs.max_health, 20.0);
