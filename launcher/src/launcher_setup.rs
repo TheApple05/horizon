@@ -134,6 +134,7 @@ impl Launcher {
             behind: Page::Play,
             switches: 0,
             content_scroll: Scrollbar::default(),
+            rubber: glide::Rubber::default(),
             sheet_scroll: Scrollbar::default(),
             nav_strip: nav_strip::NavStrip::default(),
             settings_pane: gpui::ScrollHandle::new(),
@@ -254,6 +255,18 @@ impl Launcher {
             ),
             proxy_focused: false,
             proxy_focus: cx.focus_handle(),
+            cert_input: line_edit::LineEdit::new(
+                settings.custom_cert_path.clone().unwrap_or_default(),
+                256,
+                44,
+            ),
+            cert_focused: false,
+            cert_error: settings.custom_cert_path.as_ref().and_then(|path| {
+                horizon_launcher::proxy::validate_cert_file(path)
+                    .err()
+                    .map(|err| tr(&err).to_string())
+            }),
+            cert_focus: cx.focus_handle(),
             settings,
             settings_save_error: migration_error,
             links: backend::Links::default(),
@@ -274,6 +287,7 @@ impl Launcher {
             internet: internet::Internet::new(),
             root_focus: cx.focus_handle(),
             palette: None,
+            palette_leaving: None,
             toast_seen: None,
             accounts: Accounts::load(),
             auth_status: HashMap::new(),
@@ -543,6 +557,8 @@ impl Launcher {
             self.page = page;
             self.switches += 1;
             self.content_scroll = Scrollbar::default();
+            // A bounce on the page left behind isn't carried to the new one.
+            self.rubber = glide::Rubber::default();
             self.long_list = cull::Cull::default();
             self.mods_sticky.reset();
             if page == Page::Mods {
@@ -607,8 +623,9 @@ impl Launcher {
     }
 
     /// The periodic check: as at startup, the release list (which Stable reads) is refreshed with
-    /// the updates, but a failed read keeps the list shown.
-    pub(crate) fn check_updates(&mut self) {
+    /// the updates, but a failed read keeps the list shown. `fresh` (a button the player pressed):
+    /// the list is asked of the bases now, even if it was read minutes ago.
+    pub(crate) fn check_updates(&mut self, fresh: bool) {
         // One check at a time: a second start would let the first answer
         // clear `checking_updates` while this one is still running.
         if self.checking_updates {
@@ -626,7 +643,8 @@ impl Launcher {
             {
                 let _ = tx.send(Msg::ReleasesFromNetwork(list));
             }
-            let updates = backend::releases_and_updates(|releases| {
+            // A failed Stable's read above was already the network's.
+            let updates = backend::releases_and_updates(fresh && !failed, |releases| {
                 if releases.is_ok() {
                     let _ = tx.send(Msg::Releases(releases));
                 }
@@ -782,7 +800,7 @@ impl Launcher {
         self.checking_updates = true;
         let tx = self.tx.clone();
         std::thread::spawn(move || {
-            let updates = backend::releases_and_updates(|releases| {
+            let updates = backend::releases_and_updates(false, |releases| {
                 let _ = tx.send(Msg::Releases(releases));
             });
             let _ = tx.send(Msg::Updates(updates.map(Box::new)));
