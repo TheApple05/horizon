@@ -2805,7 +2805,7 @@ fn mods(action: ModsCmd, as_json: bool) -> Result<(), String> {
                     continue;
                 };
                 let newer = match &java {
-                    Some(target) => java_instance::update_for(&*source, target, e)?,
+                    Some(target) => java_instance::update_for(&*source, target, &home, e)?,
                     None => installed::update_for(&*source, e)?,
                 };
                 match newer {
@@ -2870,10 +2870,11 @@ fn mods(action: ModsCmd, as_json: bool) -> Result<(), String> {
                     continue;
                 }
                 println!(
-                    "{}: {} is available (now {}).",
-                    o.id,
-                    latest.label(),
-                    o.label()
+                    "{}",
+                    trf(
+                        "Found {source}. Availability for {id} is unverified (installed {installed}).",
+                        &[("source", &latest.label()), ("id", &o.id), ("installed", &o.label())],
+                    )
                 );
                 if !check {
                     github_native(&home, false, &latest, Some(&o.id), false, trust_native_code)?;
