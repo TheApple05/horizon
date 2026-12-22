@@ -4418,13 +4418,8 @@ impl Game<'_> {
                     }
                     PlayerEffect::Sleep => self.try_sleep([pos.x, pos.y, pos.z]),
                     PlayerEffect::GiveItem(item) => {
-                        if let Some(rest) = self.add_stack_to_inventory(ItemStack {
-                            stack_id: horizon_core::provenance::StackId::NONE,
-                            item,
-                            count: 1,
-                            damage: 0,
-                            extra: None,
-                        }) {
+                        if let Some(rest) = self.add_stack_to_inventory(ItemStack::new_arc(item, 1))
+                        {
                             self.pop_resource([pos.x, pos.y, pos.z], rest);
                         }
                     }
@@ -6583,13 +6578,7 @@ impl Game<'_> {
             .iter()
             .enumerate()
             {
-                inventory[i] = Some(ItemStack {
-                    stack_id: horizon_core::provenance::StackId::NONE,
-                    item: Arc::from(*name),
-                    count: 1,
-                    damage: 0,
-                    extra: None,
-                });
+                inventory[i] = Some(ItemStack::new(name, 1));
             }
         }
         let (yaw, pitch) = self
