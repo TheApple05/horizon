@@ -5,7 +5,7 @@
 //! turns what they send into events for the gameplay code. It runs on the
 //! game thread inside the tick, only when the world is open to the network.
 use super::{
-    Lan, NetEvent,
+    Lan, NetEvent, SystemLine,
     chunk_watch::{ChunkWatchKind, ChunkWatchLog},
     chunks::ChunkEncoder,
     data::SyncData,
@@ -52,6 +52,7 @@ pub(super) mod ghost_blocks;
 mod heard_packet;
 mod item_particles;
 mod joined;
+pub(super) mod mob_flow;
 mod move_collision;
 mod moves;
 pub mod passage_cross;
@@ -82,6 +83,57 @@ pub mod game_event {
     pub const IMMEDIATE_RESPAWN: u8 = 11;
     pub const LIMITED_CRAFTING: u8 = 12;
     pub const LEVEL_CHUNKS_LOAD_START: u8 = 13;
+}
+
+/// User-space outbound backlog at which chunk batches pause completely.
+const CHUNK_BACKPRESSURE_BYTES: usize = 256 << 10;
+/// User-space outbound backlog at which chunk batches throttle to small single-batch steps.
+const CHUNK_THROTTLE_BYTES: usize = 64 << 10;
+/// Excess unanswered per-tick pings (above the connection's observed RTT floor) at which chunk
+/// batches pause so the end-to-end TCP/proxy buffer can drain.
+const CHUNK_BACKPRESSURE_PINGS: u64 = 12;
+/// Excess unanswered per-tick pings at which chunk batches throttle to one small batch in flight.
+const CHUNK_THROTTLE_PINGS: u64 = 6;
+/// Maximum chunks per batch while a network link shows moderate queue buildup.
+const CHUNK_THROTTLE_BATCH: usize = 4;
+/// Chebyshev chunk-distance jump treated as a teleport / view reset for chunk pacing.
+const CHUNK_TELEPORT_JUMP_DISTANCE: i32 = 4;
+/// Vanilla initial chunks-per-tick ceiling before ACK-driven slow-start ramps up.
+const CHUNK_INITIAL_PER_TICK: f32 = 9.0;
+/// Maximum multiplicative step per `ChunkBatchReceived` ACK on network links so a single small
+/// batch cannot jump immediately from 9 to 64 chunks in one tick.
+const CHUNK_MAX_RATE_GROWTH: f32 = 2.0;
+
+fn chunk_excess_pings(g: &Guest) -> u64 {
+    let unanswered = g.record.as_deref().map_or(0, |r| r.unanswered());
+    unanswered.saturating_sub(g.chunk_baseline_pings.unwrap_or(0))
+}
+
+fn chunk_is_throttled(g: &Guest) -> bool {
+    g.address != super::conn::MEMORY_ADDRESS
+        && (g.sender.pending.load(std::sync::atomic::Ordering::Relaxed) >= CHUNK_THROTTLE_BYTES
+            || chunk_excess_pings(g) >= CHUNK_THROTTLE_PINGS)
+}
+
+/// Maximum number of chunks the next batch may carry for `g`, or `None` when outbound congestion
+/// (user-space queue depth or end-to-end unanswered ping backlog above the link's RTT floor)
+/// should pause sending another batch. Memory connections are never throttled.
+pub(super) fn chunk_pacing_cap(g: &Guest) -> Option<usize> {
+    if g.address == super::conn::MEMORY_ADDRESS {
+        return Some(usize::MAX);
+    }
+    let pending = g.sender.pending.load(std::sync::atomic::Ordering::Relaxed);
+    let excess = chunk_excess_pings(g);
+    if pending >= CHUNK_BACKPRESSURE_BYTES || excess >= CHUNK_BACKPRESSURE_PINGS {
+        return None;
+    }
+    if pending >= CHUNK_THROTTLE_BYTES || excess >= CHUNK_THROTTLE_PINGS {
+        if g.unacknowledged >= 1 {
+            return None;
+        }
+        return Some(CHUNK_THROTTLE_BATCH);
+    }
+    Some(usize::MAX)
 }
 
 fn initial_recipe_book_packets(sync: &SyncData, book: &crate::recipe_book::Settings) -> [C; 2] {
@@ -1115,10 +1167,15 @@ impl Hub {
             self.anticheat = from.anticheat.as_ref().map(|a| Box::new(a.for_region()));
         } else if let (Some(own), Some(server)) =
             (self.anticheat.as_deref_mut(), from.anticheat.as_deref())
-            && own.config != server.config
         {
+            #[cfg(any(test, feature = "test-anticheat-clock"))]
+            {
+                own.test_now_ms = server.test_now_ms;
+            }
             // A live change of the settings reaches the players of every region.
-            own.config = server.config.clone();
+            if own.config != server.config {
+                own.config = server.config.clone();
+            }
         }
     }
 
@@ -1999,6 +2056,19 @@ impl Hub {
     /// `actor` (`sees_from` locally, `sees` across regions) in addition to `hears`. When `actor`
     /// is not hidden, identical to [`Self::system_message_to`].
     pub fn system_message_about(&self, actor: u128, content: Tag, hears: impl Fn(&str) -> bool) {
+        self.system_line_about(actor, None, content, hears);
+    }
+    /// [`Self::system_message_about`] for a `line` (a death or an advancement): a player who asked not to be sent
+    /// that line (`player_hide_messages`) is not sent it.
+    pub fn system_line_about(
+        &self,
+        actor: u128,
+        line: Option<SystemLine>,
+        content: Tag,
+        hears: impl Fn(&str) -> bool,
+    ) {
+        let kept =
+            |uuid: u128| uuid == actor || line.is_none_or(|l| !self.lan.shared.hides_line(uuid, l));
         if self.hidden.contains_key(&actor) {
             self.system_message_to_guests(
                 content,
@@ -2006,14 +2076,20 @@ impl Hub {
                     g.participates_online()
                         && (g.uuid == actor || self.sees_from(g, actor))
                         && hears(&g.name)
+                        && kept(g.uuid)
                 },
                 |e| {
                     (e.uuid == actor || self.sees(e.permission, actor))
                         && e.info.name.as_deref().is_some_and(&hears)
+                        && kept(e.uuid)
                 },
             );
         } else {
-            self.system_message_to(content, hears);
+            self.system_message_to_guests(
+                content,
+                |g| g.participates_online() && hears(&g.name) && kept(g.uuid),
+                |e| e.info.name.as_deref().is_some_and(&hears) && kept(e.uuid),
+            );
         }
     }
     /// `ServerPlayer.sendSystemMessage` to the guest with `uuid`, in any dimension.
@@ -2726,12 +2802,15 @@ impl Hub {
                 .iter()
                 .filter(|g| g.placed && g.conn != conn && g.participates_online())
             {
-                if self.sees_from(g, uuid) {
+                if self.sees_from(g, uuid) && !self.lan.shared.hides_line(g.uuid, SystemLine::Join)
+                {
                     g.sender.send(joined.clone());
                 }
             }
             for e in self.lan.shared.roster_others(|c| self.guest(c).is_some()) {
-                if self.sees(e.permission, uuid) {
+                if self.sees(e.permission, uuid)
+                    && !self.lan.shared.hides_line(e.uuid, SystemLine::Join)
+                {
                     e.sender.send(joined.clone());
                 }
             }
@@ -2921,7 +3000,8 @@ impl Hub {
                 .iter()
                 .filter(|g| g.placed && g.participates_online() && g.conn != conn)
             {
-                if self.sees_from(g, uuid) {
+                if self.sees_from(g, uuid) && !self.lan.shared.hides_line(g.uuid, SystemLine::Join)
+                {
                     g.sender.send(joined.clone());
                 }
             }
@@ -3230,6 +3310,9 @@ impl Hub {
                         sink.alert_level().max(1),
                         self.quarantine_enabled(),
                     );
+                }
+                if let Some(level) = self.anticheat_command_level() {
+                    super::commands::with_anticheat_tools(&mut extra, level);
                 }
                 tree.packet_with_features(
                     permission,
@@ -4133,7 +4216,10 @@ impl Hub {
             .collect();
         self.guests.update_all(|o| {
             o.tab_hidden.remove(&g.uuid);
-            if told.contains(&o.conn) && !g.quiet_leave {
+            if told.contains(&o.conn)
+                && !g.quiet_leave
+                && !self.lan.shared.hides_line(o.uuid, SystemLine::Leave)
+            {
                 o.sender.send(left.clone());
             }
         });
@@ -4141,7 +4227,9 @@ impl Hub {
         // is their own region's to handle.
         if !g.quiet_leave {
             for e in self.lan.shared.roster_others(|c| self.guest(c).is_some()) {
-                if self.sees(e.permission, g.uuid) {
+                if self.sees(e.permission, g.uuid)
+                    && !self.lan.shared.hides_line(e.uuid, SystemLine::Leave)
+                {
                     e.sender.send(left.clone());
                 }
             }
@@ -4191,12 +4279,17 @@ impl Hub {
             })
             .encode();
             self.guests.update_all(|o| {
-                if o.placed && !o.tab_hidden.remove(&uuid) {
+                if o.placed
+                    && !o.tab_hidden.remove(&uuid)
+                    && !self.lan.shared.hides_line(o.uuid, SystemLine::Leave)
+                {
                     o.sender.send(left.clone());
                 }
             });
             for e in self.lan.shared.roster_others(|c| self.guest(c).is_some()) {
-                if self.sees(e.permission, uuid) {
+                if self.sees(e.permission, uuid)
+                    && !self.lan.shared.hides_line(e.uuid, SystemLine::Leave)
+                {
                     e.sender.send(left.clone());
                 }
             }
@@ -4625,6 +4718,7 @@ impl Hub {
                     g.send(&C::ChunkBatchFinished(play::ChunkBatchFinished {
                         size: size as i32,
                     }));
+                    g.first_batch_sent = true;
                     g.unacknowledged += 1;
                 }
                 if !overlays.is_empty() {
@@ -4686,10 +4780,26 @@ impl Hub {
             );
         }
         self.guests.update(i, |g| {
-            if g.center == Some((cx, cz)) {
+            let old_center = g.center;
+            if old_center == Some((cx, cz)) {
                 return;
             }
             g.center = Some((cx, cz));
+            // A teleport or dimension change queues a fresh view of hundreds of chunks.
+            // Reset network guests back to ACK-paced slow-start instead of blasting
+            // `max_unacknowledged * chunks_per_tick` (up to 640 chunks) unacknowledged.
+            let jumped = match old_center {
+                Some((ox, oz)) => {
+                    (cx - ox).abs().max((cz - oz).abs()) > CHUNK_TELEPORT_JUMP_DISTANCE
+                }
+                None => g.first_batch_sent,
+            };
+            if jumped && g.address != super::conn::MEMORY_ADDRESS {
+                g.max_unacknowledged = g.max_unacknowledged.min(1);
+                g.chunks_per_tick = g.chunks_per_tick.min(CHUNK_INITIAL_PER_TICK);
+                g.batch_quota = g.batch_quota.min(CHUNK_INITIAL_PER_TICK);
+                g.stale_batches = g.unacknowledged;
+            }
             if g.center_sent.take() != Some((cx, cz)) {
                 g.send(&C::SetChunkCacheCenter(play::SetChunkCacheCenter {
                     x: cx,
@@ -4762,11 +4872,12 @@ impl Hub {
             if self.ticks <= g.placed_at + 1 || g.unacknowledged >= g.max_unacknowledged {
                 return None;
             }
+            let pace_cap = chunk_pacing_cap(g)?;
             g.batch_quota = (g.batch_quota + g.chunks_per_tick).min(g.chunks_per_tick.max(1.0));
             if g.batch_quota < 1.0 || (g.chunk_queue.is_empty() && g.far_queue.is_empty()) {
                 return None;
             }
-            Some(g.batch_quota.floor() as usize)
+            Some((g.batch_quota.floor() as usize).min(pace_cap))
         })?;
         let g = &self.guests[i];
         // The integrated server's own player, still on the loading screen.
@@ -4827,6 +4938,12 @@ impl Hub {
             // What the view left of the vanilla quota. A first-view burst can take more than that.
             let mut left = budget.saturating_sub(near.len());
             let len = g.far_queue.len();
+            ring.serve(g.conn);
+            // The columns not sent yet that the next batches need are looked for, unless the view
+            // filled this one.
+            let window = ring.window(if near.len() < budget { budget } else { 0 });
+            let looks = super::far::LOOKS.max(2 * window);
+            let mut pending = 0;
             // Walk from the first waiting column, including reads that could not join
             // the full queue. Reserve half the scan for advancing past stalled reads.
             // Offsets from the retry point keep both ranges disjoint across a wrap.
@@ -4839,11 +4956,15 @@ impl Hub {
             let revisit = if g.far_retry_deferred {
                 0
             } else {
-                forward.min(super::far::LOOKS / 2)
+                forward.min(looks / 2)
             };
             let mut next = 0;
-            for offset in (0..revisit).chain(forward..len).take(super::far::LOOKS) {
-                if left == 0 {
+            // Where the scan stood when the batch filled: the cursor goes no further for
+            // what is only read ahead.
+            let mut filled = (left == 0).then_some(0);
+            for offset in (0..revisit).chain(forward..len).take(looks) {
+                // A batch with quota left scans on whatever is waiting.
+                if left == 0 && pending >= window {
                     break;
                 }
                 if next < offset {
@@ -4855,6 +4976,7 @@ impl Hub {
                 if !tracked(cx, cz, ring.limit(), x, z) {
                     continue;
                 }
+                ring.ahead = left == 0;
                 let column = match world.chunks.get(&(x, z)) {
                     // Far columns carry all their own saved light layers. They need no
                     // neighbour views, including at the edge of the level's loading buffer.
@@ -4862,9 +4984,10 @@ impl Hub {
                     // A protected resident column may still need light or a worker's
                     // filtered body. Keep its place just like a pending disk read.
                     Some(_) if rules.is_some() => {
-                        if len > super::far::LOOKS {
+                        if len > looks || window > 0 {
                             retry.get_or_insert(idx);
                         }
+                        pending += 1;
                         continue;
                     }
                     _ => match if let Some(rules) = &rules {
@@ -4875,20 +4998,30 @@ impl Hub {
                         super::far::Saved::Body(body) => Column::Saved(body),
                         super::far::Saved::Missing => continue,
                         super::far::Saved::Waiting => {
-                            if len > super::far::LOOKS {
+                            if len > looks || window > 0 {
                                 retry.get_or_insert(idx);
                             }
+                            pending += 1;
                             continue;
                         }
                     },
                 };
+                if left == 0 {
+                    // Read ahead: it waits for the next batch, which starts here.
+                    retry.get_or_insert(idx);
+                    pending += 1;
+                    continue;
+                }
                 left -= 1;
+                if left == 0 {
+                    filled = Some(next);
+                }
                 far.push((idx, column));
             }
             if next < forward {
                 retry.get_or_insert((start + next) % len);
             }
-            cursor = (start + next.max(forward)) % len.max(1);
+            cursor = (start + filled.unwrap_or(next).max(forward)) % len.max(1);
             // Keep delivery and batch removal in queue order even when the scan wrapped.
             far.sort_unstable_by_key(|(idx, _)| *idx);
         }
@@ -5618,16 +5751,51 @@ impl Hub {
             }
         }
         drop(viewers);
+        const MOB_BACKPRESSURE_LOW_BYTES: usize = 64 << 10;
+        const MOB_BACKPRESSURE_HIGH_BYTES: usize = 256 << 10;
+        const MOB_BACKPRESSURE_LOW_PINGS: u64 = 15;
+        const MOB_BACKPRESSURE_HIGH_PINGS: u64 = 40;
+        let any_congested = self.guests.iter().filter(|g| here(g)).any(|g| {
+            g.address != super::conn::MEMORY_ADDRESS
+                && (g.sender.pending.load(std::sync::atomic::Ordering::Relaxed)
+                    >= MOB_BACKPRESSURE_LOW_BYTES
+                    || g.record
+                        .as_deref()
+                        .is_some_and(|r| r.unanswered() >= MOB_BACKPRESSURE_LOW_PINGS))
+        });
+        let throttlable_mobs: Option<crate::fast_hash::FxHashSet<i32>> = any_congested.then(|| {
+            entities
+                .iter()
+                .filter(|e| e.stepped && e.kind != "minecraft:player")
+                .map(|e| e.id)
+                .collect()
+        });
         for (g, out) in self.guests.iter().filter(|g| here(g)).zip(outs.iter_mut()) {
             self.hold_sound_removals(g.conn, out);
-            g.sender.send_many(out.drain(..));
         }
         let ticks = self.ticks;
+        let mut rows = outs.iter_mut();
         let mut gone_rows = gone.iter_mut();
         self.guests.update_all(|g| {
             if !here(g) {
                 return;
             }
+            let out = rows.next().expect("one output per visible guest");
+            let pressure = throttlable_mobs.as_ref().and_then(|mobs| {
+                let pending = g.sender.pending.load(Ordering::Relaxed);
+                let lag = g.record.as_deref().map_or(0, |r| r.unanswered());
+                let severe =
+                    pending >= MOB_BACKPRESSURE_HIGH_BYTES || lag >= MOB_BACKPRESSURE_HIGH_PINGS;
+                (g.address != super::conn::MEMORY_ADDRESS
+                    && (pending >= MOB_BACKPRESSURE_LOW_BYTES || lag >= MOB_BACKPRESSURE_LOW_PINGS))
+                    .then_some((mobs, severe))
+            });
+            if let Some((mobs, severe)) = pressure {
+                mob_flow::pace(&mut g.tracker, out, mobs, ticks, severe);
+            } else {
+                mob_flow::flush(&mut g.tracker, out);
+            }
+            g.sender.send_many(out.drain(..));
             let gone = gone_rows.next().expect("one output per visible guest");
             let slack = super::prediction::slack(std::array::from_fn(|i| {
                 g.position[i] - g.previous_position[i]
@@ -5789,9 +5957,14 @@ impl Hub {
                 if now.1.to_bits() != g.sent_air.1.to_bits() {
                     values.push((17, serializer::FLOAT, Value::Float(now.1)));
                 }
+                // Entity.DATA_NO_GRAVITY_ID (5): the player's own client stops falling too.
+                if m.no_gravity != g.sent_no_gravity {
+                    values.push((5, serializer::BOOLEAN, Value::Bool(m.no_gravity)));
+                }
                 if !values.is_empty() {
                     g.sent_air = now;
                     g.sent_frozen = frozen;
+                    g.sent_no_gravity = m.no_gravity;
                     g.send(&C::SetEntityData(play::SetEntityData {
                         id: g.entity_id,
                         values,
@@ -5878,6 +6051,8 @@ impl Hub {
                 g.sent_health = Some(health);
             }
         });
+        let conn = self.guests[i].conn;
+        self.record_guest_vitals(conn);
         let xp = {
             let g = &self.guests[i];
             (g.xp_progress, g.xp_level, g.xp_total)
@@ -6349,6 +6524,7 @@ impl Hub {
                         self.guests.update(i, |g| {
                             g.position = at;
                             g.awaiting_teleport = None;
+                            g.teleport_barrier_ping = None;
                             // The prediction's replay starts again where the client now is.
                             if recording {
                                 let kept = g.awaiting_keeps_motion;
@@ -6424,21 +6600,78 @@ impl Hub {
                         // Worker decoding can put a batch's start and finish on different
                         // frames. Keep the in-process owner at the usual cap so waiting
                         // for a frame cannot throttle delivery to one column per tick.
-                        g.chunks_per_tick = if g.address == super::conn::MEMORY_ADDRESS {
-                            MAX_CHUNKS_PER_TICK
-                        } else if p.chunks_per_tick.is_nan() {
+                        if g.address == super::conn::MEMORY_ADDRESS {
+                            g.chunks_per_tick = MAX_CHUNKS_PER_TICK;
+                            if g.unacknowledged == 0 {
+                                g.batch_quota = 1.0;
+                            }
+                            g.max_unacknowledged = 10;
+                            return;
+                        }
+                        if g.stale_batches > 0 {
+                            g.stale_batches -= 1;
+                            if g.unacknowledged == 0 {
+                                g.batch_quota = 1.0;
+                            }
+                            return;
+                        }
+                        let requested = if p.chunks_per_tick.is_nan() {
                             0.01
                         } else {
                             p.chunks_per_tick.clamp(0.01, MAX_CHUNKS_PER_TICK)
                         };
+                        let congested = chunk_is_throttled(g);
+                        if congested {
+                            let damped = (g.chunks_per_tick * 0.5).max(CHUNK_THROTTLE_BATCH as f32);
+                            g.chunks_per_tick = requested.min(damped);
+                            g.max_unacknowledged = g.max_unacknowledged.saturating_sub(1).max(1);
+                        } else {
+                            let growth_cap = (g.chunks_per_tick * CHUNK_MAX_RATE_GROWTH)
+                                .max(CHUNK_INITIAL_PER_TICK);
+                            g.chunks_per_tick = requested.min(growth_cap);
+                            g.max_unacknowledged = (g.max_unacknowledged + 1).min(10);
+                        }
                         if g.unacknowledged == 0 {
                             g.batch_quota = 1.0;
                         }
-                        g.max_unacknowledged = 10;
                     });
                 }
                 S::Pong(p) => {
-                    self.anticheat_pong(i, p.id);
+                    let heard = self.anticheat_pong(i, p.id);
+                    let ticks = self.ticks;
+                    self.guests.update(i, |g| {
+                        // The pings still out when this one was answered, by tick
+                        // distance: the record's own count misses those sent before
+                        // the first pong made it, and would seed the baseline at 0.
+                        // A mod's ping has its own id, which says nothing of the queue.
+                        if let Some(last) = g
+                            .record
+                            .as_deref()
+                            .and_then(|r| r.last_pinged())
+                            .filter(|_| heard)
+                        {
+                            let unanswered = last.saturating_sub(u64::from(p.id as u32));
+                            match g.chunk_baseline_pings {
+                                None => {
+                                    g.chunk_baseline_pings = Some(unanswered);
+                                    g.chunk_baseline_tick = ticks;
+                                }
+                                Some(base) if unanswered < base => {
+                                    g.chunk_baseline_pings = Some(unanswered);
+                                    g.chunk_baseline_tick = ticks;
+                                }
+                                Some(base)
+                                    if unanswered > base
+                                        && g.unacknowledged == 0
+                                        && ticks.saturating_sub(g.chunk_baseline_tick) >= 100 =>
+                                {
+                                    g.chunk_baseline_pings = Some(base + 1);
+                                    g.chunk_baseline_tick = ticks;
+                                }
+                                _ => {}
+                            }
+                        }
+                    });
                     // The event only tells the mods, and only of an answer to a ping the server
                     // sent (used up by it): nothing is queued for the rest, or with no listener.
                     // Without a listener the ledger is still kept, so one listening later is not
@@ -6462,6 +6695,8 @@ impl Hub {
                     if !self.anticheat_attack(i, p.id, events) {
                         events.push(HostEvent::Packet(conn, Box::new(S::Attack(p))));
                         *held = self.move_queued(i);
+                    } else {
+                        self.record_rejected_attack(i, p.id);
                     }
                 }
                 S::Punch(p) => {
@@ -6816,8 +7051,10 @@ impl Hub {
         }
         // updateAwaitingTeleport: moves wait for the client to accept the
         // teleport, which is sent again after 20 ticks without an answer.
+        // Never rotate `teleport_counter` while a causal post-teleport ping barrier
+        // or congestion/RTT fallback shows the prior teleport has not round-tripped yet.
         if let Some((_, at)) = g.awaiting_teleport {
-            if self.ticks.saturating_sub(g.teleport_tick) > 20 {
+            if self.teleport_resend_due(g) {
                 let claim = pos.unwrap_or(g.position);
                 self.note_pullback(i, Cause::Unanswered, at, claim, ctx);
                 self.resend_teleport(i, Some(at));
@@ -6827,6 +7064,50 @@ impl Hub {
         let to = pos.unwrap_or(g.position);
         let rot = rot.unwrap_or((g.yaw, g.pitch));
         self.position_change(i, to, rot, flags, shape, Hearing::Heard, ctx, events);
+    }
+
+    /// Whether an unanswered `awaiting_teleport` should be resent with a new id.
+    ///
+    /// Vanilla resends after 20 ticks, which assumes low latency. Over FIFO TCP, rotating
+    /// `teleport_counter` before the client has processed the prior `PlayerPosition` drops its
+    /// eventual `AcceptTeleportation` and livelocks the player frozen in place.
+    fn teleport_resend_due(&self, g: &Guest) -> bool {
+        let elapsed = self.ticks.saturating_sub(g.teleport_tick);
+        if elapsed <= 20 {
+            return false;
+        }
+        // Causal FIFO TCP barrier: when tick-end pings are active, `teleport_barrier_ping` is
+        // the first `Ping` queued strictly after the pending `PlayerPosition`. Both vanilla and
+        // Horizon clients answer `Ping` on the main thread in packet order after `PlayerPosition`:
+        // - If the client has not answered that ping yet, the teleport is still in transit/queued.
+        // - Once the client has answered at or past `barrier` without confirming the teleport,
+        //   vanilla's 20-tick resend fires normally.
+        if let Some(barrier) = g.teleport_barrier_ping
+            && let Some(record) = g.record.as_deref()
+            && record.last_pinged().is_some_and(|p| p >= barrier)
+        {
+            return record.seen().is_some_and(|seen| seen >= barrier);
+        }
+        // Fallback when no post-teleport ping barrier is active (anticheat/recording disabled,
+        // region clock handover, or tests driving `Record` directly): extend the 20-tick timer
+        // to cover observed unanswered-ping backlog, measured KeepAlive RTT, and queued outbound
+        // bytes without a low cap that would re-trigger livelock during multi-second stalls.
+        let unanswered = g.record.as_deref().map_or(0, |r| r.unanswered());
+        let pending = g.sender.pending.load(std::sync::atomic::Ordering::Relaxed);
+        let rtt_ms = g.latency.load(std::sync::atomic::Ordering::Relaxed).max(0) as u64;
+        let mut wait = 20u64;
+        if unanswered > 10 {
+            wait = wait.max(unanswered.saturating_add(15));
+        }
+        if rtt_ms > 500 {
+            let rtt_ticks = rtt_ms.saturating_add(49) / 50;
+            wait = wait.max(rtt_ticks.saturating_mul(2).saturating_add(20));
+        }
+        if pending >= 64 << 10 {
+            let drain_ticks = (pending as u64 / 800).max(60);
+            wait = wait.max(drain_ticks);
+        }
+        elapsed > wait
     }
 
     /// `handleMovePlayer` while a teleport awaits its accept (`updateAwaitingTeleport`): the move's
@@ -7940,6 +8221,7 @@ impl Hub {
     fn begin_landing(g: &mut Guest) {
         g.landing = true;
         g.awaiting_teleport = None;
+        g.teleport_barrier_ping = None;
         g.teleport_counter = g.teleport_counter.wrapping_add(1) & 0x7FFF_FFFF;
     }
 
@@ -8333,6 +8615,7 @@ impl Hub {
             g.sent_score = 0;
             g.sent_air = (300, 0.0);
             g.sent_frozen = 0;
+            g.sent_no_gravity = false;
             // Respawn KEEP_ALL_DATA copies the old player's tracked values,
             // including shared flags. Preserve the publication baseline so a
             // flag cleared after the level change is still sent to that client.
