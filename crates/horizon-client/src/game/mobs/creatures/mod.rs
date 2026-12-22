@@ -12219,7 +12219,6 @@ mod armor_destroy_tests;
 
 #[cfg(test)]
 mod conversion_tag_tests {
-    use super::*;
     use crate::game::commands::Target;
     use horizon_core::nbt::Tag;
 
