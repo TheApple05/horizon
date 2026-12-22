@@ -2017,11 +2017,16 @@ impl Game<'_> {
         } else {
             None
         };
+        if let Some(why) = interrupted
+            && matches!(
+                kind,
+                TaskKind::Move { .. } | TaskKind::Jump { .. } | TaskKind::Goto(_)
+            )
+        {
+            return Some(json!({ "error": why, "position": self.position() }));
+        }
         match kind {
             TaskKind::Move { keys, until, from } => {
-                if let Some(why) = interrupted {
-                    return Some(json!({ "error": why, "position": self.position() }));
-                }
                 for &k in keys.iter() {
                     self.keys.press(k, Source::Agent);
                 }
@@ -2061,9 +2066,6 @@ impl Game<'_> {
                 None
             }
             TaskKind::Goto(goto) => {
-                if let Some(why) = interrupted {
-                    return Some(json!({ "error": why, "position": self.position() }));
-                }
                 if self.screen != Screen::Playing {
                     return Some(
                         json!({ "error": format!("the {} screen opened", self.screen_label()), "position": self.position() }),
@@ -2450,6 +2452,21 @@ mod tests {
     fn whole_goto_coordinates_name_a_block() {
         assert!(whole("8") && whole("-12"));
         assert!(!whole("8.0") && !whole("8.25") && !whole("1e2"));
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn closing_the_world_interrupts_a_jump_even_at_the_deadline() {
+        crate::game::native_entity_refs::tests::with_game(|game| {
+            game.player = None;
+            let mut jump = TaskKind::Jump {
+                release_tick: game.ticks + 3,
+                from_y: 64.0,
+            };
+            let reply = game.step_task(&mut jump, true).unwrap();
+            assert_eq!(reply["error"], "the world closed");
+            assert!(reply.get("ok").is_none());
+        });
     }
 
     #[test]
