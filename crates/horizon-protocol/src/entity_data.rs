@@ -167,11 +167,19 @@ pub enum ParticleData {
     /// Horizon extension: a native mod's own particle type, by its namespaced
     /// name (`mymod:spark`). Vanilla has no id for it; see `MOD_PARTICLE_ID`.
     Mod(String),
+    /// Horizon extension: a native mod particle with four numbers of its own
+    /// (`ParticleOptions::data`), the name then four `f32`s. Sent only to a peer that
+    /// negotiated `horizon:mod_particle_data`; see `MOD_PARTICLE_DATA_ID`.
+    ModData(String, [f32; 4]),
 }
 /// Horizon extension for a native mod's particle type. Vanilla's
 /// `minecraft:particle_type` ids are registry ids and never negative, so this
 /// one cannot collide with a vanilla type.
 pub const MOD_PARTICLE_ID: i32 = -1;
+/// A native mod particle with data (`ParticleData::ModData`). It is a layout of its own, so
+/// the name-only `MOD_PARTICLE_ID` entry that an older Horizon peer reads is unchanged; a
+/// server sends this one only to a peer that negotiated `horizon:mod_particle_data`.
+pub const MOD_PARTICLE_DATA_ID: i32 = -4;
 /// Adapter markers: pre-1.20.5 spell providers take their RGB from the spawn velocity.
 pub const LEGACY_ENTITY_EFFECT_PARTICLE_ID: i32 = -2;
 pub const LEGACY_AMBIENT_ENTITY_EFFECT_PARTICLE_ID: i32 = -3;
@@ -187,7 +195,10 @@ impl Particle {
     /// Vanilla reads the id with `IdMap.byIdOrThrow`, which throws on -1 and
     /// drops the connection, so such a particle may only go to Horizon clients.
     pub fn horizon_only(&self) -> bool {
-        matches!(self.data, Some(ParticleData::Mod(_)))
+        matches!(
+            self.data,
+            Some(ParticleData::Mod(_) | ParticleData::ModData(..))
+        )
     }
     /// A pinned particle as a client through 1.21.8 knows it: `effect`, `instant_effect`, `dragon_breath` and
     /// `flash` have no options there (1.21.9 added them), so they carry none.
@@ -219,6 +230,7 @@ impl Particle {
         let id = if matches!(
             id,
             MOD_PARTICLE_ID
+                | MOD_PARTICLE_DATA_ID
                 | LEGACY_ENTITY_EFFECT_PARTICLE_ID
                 | LEGACY_AMBIENT_ENTITY_EFFECT_PARTICLE_ID
         ) {
@@ -246,6 +258,16 @@ impl Particle {
             return Ok(Particle {
                 id,
                 data: Some(ParticleData::Mod(r.string(32767)?)),
+            });
+        }
+        if id == MOD_PARTICLE_DATA_ID {
+            let name = r.string(32767)?;
+            return Ok(Particle {
+                id,
+                data: Some(ParticleData::ModData(
+                    name,
+                    [r.f32()?, r.f32()?, r.f32()?, r.f32()?],
+                )),
             });
         }
         // `minecraft:particle_type` registry order as of 26.4.
@@ -389,6 +411,12 @@ impl Particle {
             }
             ParticleData::Item(s) => Template::write(s, w),
             ParticleData::Mod(name) => w.string(name),
+            ParticleData::ModData(name, data) => {
+                w.string(name);
+                for v in data {
+                    w.f32(*v);
+                }
+            }
             ParticleData::Vibration { source, ticks } => {
                 // Before 1.20.3 the source kind is a resource identifier, not a VarInt
                 // (`vibration_source_identifier` quirk, the read side's mirror).
@@ -575,6 +603,22 @@ fn read_value(kind: i32, r: &mut Reader) -> Result<Option<Value>> {
         _ => return Ok(None),
     }))
 }
+/// The length, in bytes, of the entity data value that starts at `bytes[0]`.
+///
+/// `kind` is a serializer id from [`serializer`], the kind [`EntityData::read`] yields for an entry
+/// after the version's id mapping. The value is decoded by the same reader [`EntityData::read`]
+/// uses, so the length includes the version quirks active on this thread. Bytes after the value are
+/// ignored.
+///
+/// Returns `None` when `bytes` ends before the value does, when the value is malformed, and when
+/// `kind` is a serializer this reader does not decode. The cases are not told apart.
+pub fn value_len(kind: i32, bytes: &[u8]) -> Option<usize> {
+    let mut r = Reader::new(bytes);
+    match read_value(kind, &mut r) {
+        Ok(Some(_)) => Some(r.position()),
+        _ => None,
+    }
+}
 /// A text component as written on this thread: as JSON before 1.20.3
 /// (`components_as_json`, the read side's mirror), as NBT otherwise. A tag
 /// with no JSON form goes as an empty component.
@@ -617,7 +661,7 @@ fn style_flags_to_bools(value: &mut serde_json::Value) {
     }
 }
 
-fn write_value(kind: i32, v: &Value, w: &mut Writer) {
+fn write_value(v: &Value, w: &mut Writer) {
     match v {
         Value::Byte(b) => w.i8(*b),
         Value::Int(i) | Value::Id(i) => w.varint(*i),
@@ -662,7 +706,6 @@ fn write_value(kind: i32, v: &Value, w: &mut Writer) {
         }
         Value::Profile(p) => write_profile(p, w),
     }
-    let _ = kind;
 }
 
 /// `EntityDataSerializers.OPTIONAL_UNSIGNED_INT_CODEC.encode`: Java writes
@@ -752,7 +795,7 @@ impl Codec<Vec<(u8, i32, Value)>> for EntityData {
             };
             w.u8(*index);
             w.varint(wire);
-            write_value(*kind, value, w);
+            write_value(value, w);
         }
         w.u8(0xFF);
     }
@@ -924,7 +967,7 @@ impl crate::retained::OwnedHeap for ParticleData {
             Self::Vibration { source, ticks } => 0usize
                 .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(source))
                 .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(ticks)),
-            Self::Mod(field_0) => {
+            Self::Mod(field_0) | Self::ModData(field_0, _) => {
                 0usize.saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(field_0))
             }
         }
@@ -1181,7 +1224,7 @@ mod tests {
         let mut w = Writer::new();
         {
             let _down = ids::renumbering(old, Way::Down);
-            write_value(serializer::COMPONENT, &Value::Text(tag.clone()), &mut w);
+            write_value(&Value::Text(tag.clone()), &mut w);
         }
         let mut r = Reader::new(&w.data);
         let text = r.string(32767).unwrap();
@@ -1559,6 +1602,14 @@ mod tests {
                 MOD_PARTICLE_ID,
                 Some(ParticleData::Mod("mymod:spark".to_owned())),
             ),
+            // The same with its four numbers: a layout of its own, past the name-only one.
+            (
+                MOD_PARTICLE_DATA_ID,
+                Some(ParticleData::ModData(
+                    "mymod:spark".to_owned(),
+                    [0.25, -1.5, 3.0, 0.0],
+                )),
+            ),
             (
                 59,
                 Some(ParticleData::Vibration {
@@ -1663,5 +1714,89 @@ mod tests {
         assert_eq!(colour([1.0, 0.5, 0.0]) as u32, 0xFFFF_7F00);
         // 2.0 * 255 = 510 = 0x1FE: only 0xFE stays in red; -0.5 floors to -128 = 0x80 in green.
         assert_eq!(colour([2.0, -0.5, 0.0]) as u32, 0xFFFE_8000);
+    }
+
+    /// Every serializer the reader decodes reports the exact bytes of its value, and ignores what
+    /// follows it.
+    #[test]
+    fn value_len_matches_each_serializer_layout() {
+        use serializer::*;
+        // (kind, value bytes followed by one trailing byte, length of the value)
+        let cases: &[(i32, &[u8], usize)] = &[
+            (BYTE, &[0x7F, 0xEE], 1),
+            (INT, &[0xAC, 0x02, 0xEE], 2),  // VarInt 300
+            (LONG, &[0xAC, 0x02, 0xEE], 2), // VarLong 300
+            (FLOAT, &[0, 0, 0, 0, 0xEE], 4),
+            (STRING, &[3, b'a', b'b', b'c', 0xEE], 4),
+            (COMPONENT, &[8, 0, 2, b'h', b'i', 0xEE], 5), // TAG_String "hi", no root name
+            (OPTIONAL_COMPONENT, &[0, 0xEE], 1),
+            (ITEM_STACK, &[0, 0xEE], 1), // empty slot
+            (BOOLEAN, &[1, 0xEE], 1),
+            (ROTATIONS, &[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xEE], 12),
+            (BLOCK_POS, &[0, 0, 0, 0, 0, 0, 0, 0, 0xEE], 8),
+            (OPTIONAL_BLOCK_POS, &[0, 0xEE], 1),
+            (OPTIONAL_BLOCK_POS, &[1, 0, 0, 0, 0, 0, 0, 0, 0, 0xEE], 9),
+            (DIRECTION, &[2, 0xEE], 1),
+            (OPTIONAL_LIVING_ENTITY_REFERENCE, &[0, 0xEE], 1),
+            (
+                OPTIONAL_LIVING_ENTITY_REFERENCE,
+                &[1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xEE],
+                17,
+            ),
+            (BLOCK_STATE, &[0xAC, 0x02, 0xEE], 2),
+            (OPTIONAL_BLOCK_STATE, &[0, 0xEE], 1),
+            (PARTICLE, &[0, 0xEE], 1), // ambient_entity_effect, no data
+            (PARTICLES, &[0, 0xEE], 1),
+            (PARTICLES, &[1, 0, 0xEE], 2),
+            (VILLAGER_DATA, &[1, 2, 3, 0xEE], 3),
+            (OPTIONAL_UNSIGNED_INT, &[5, 0xEE], 1),
+            (POSE, &[5, 0xEE], 1),
+            (CAT_VARIANT, &[5, 0xEE], 1),
+            (CAT_SOUND_VARIANT, &[5, 0xEE], 1),
+            (COW_VARIANT, &[5, 0xEE], 1),
+            (COW_SOUND_VARIANT, &[5, 0xEE], 1),
+            (WOLF_VARIANT, &[5, 0xEE], 1),
+            (WOLF_SOUND_VARIANT, &[5, 0xEE], 1),
+            (FROG_VARIANT, &[5, 0xEE], 1),
+            (PIG_VARIANT, &[5, 0xEE], 1),
+            (PIG_SOUND_VARIANT, &[5, 0xEE], 1),
+            (CHICKEN_VARIANT, &[5, 0xEE], 1),
+            (CHICKEN_SOUND_VARIANT, &[5, 0xEE], 1),
+            (ZOMBIE_NAUTILUS_VARIANT, &[5, 0xEE], 1),
+            (OPTIONAL_GLOBAL_POS, &[0, 0xEE], 1),
+            (PAINTING_VARIANT, &[5, 0xEE], 1),
+            (SNIFFER_STATE, &[5, 0xEE], 1),
+            (ARMADILLO_STATE, &[5, 0xEE], 1),
+            (COPPER_GOLEM_STATE, &[5, 0xEE], 1),
+            (WEATHERING_COPPER_STATE, &[5, 0xEE], 1),
+            (VECTOR3, &[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xEE], 12),
+            (
+                QUATERNION,
+                &[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xEE],
+                16,
+            ),
+            (RESOLVABLE_PROFILE, &[0, 0, 0, 0, 0, 0, 0, 0, 0xEE], 8),
+            (HUMANOID_ARM, &[5, 0xEE], 1),
+            (DYE_COLOR, &[5, 0xEE], 1),
+        ];
+        for &(kind, bytes, expected) in cases {
+            assert_eq!(value_len(kind, bytes), Some(expected), "kind {kind}");
+        }
+    }
+
+    /// An empty payload, a truncated value, a malformed value and an unknown serializer all give
+    /// `None`.
+    #[test]
+    fn value_len_is_none_for_truncated_malformed_or_unknown_values() {
+        use serializer::*;
+        assert_eq!(value_len(FLOAT, &[]), None);
+        assert_eq!(value_len(FLOAT, &[0; 3]), None);
+        assert_eq!(value_len(INT, &[0xAC]), None);
+        assert_eq!(value_len(STRING, &[3, b'a', b'b']), None);
+        assert_eq!(value_len(COMPONENT, &[8]), None);
+        assert_eq!(value_len(OPTIONAL_GLOBAL_POS, &[1]), None);
+        assert_eq!(value_len(RESOLVABLE_PROFILE, &[1; 8]), None);
+        assert_eq!(value_len(200, &[0; 8]), None);
+        assert_eq!(value_len(-1, &[0; 8]), None);
     }
 }

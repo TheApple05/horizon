@@ -168,6 +168,25 @@ impl Game<'_> {
 
     /// A packet from a guest that the hub does not handle itself.
     pub(in crate::game) fn lan_guest_packet(&mut self, conn: u32, packet: S) {
+        let used = match &packet {
+            S::UseItemOn(p) => Some(p.sequence),
+            S::UseItem(p) => Some(p.sequence),
+            _ => None,
+        };
+        self.handle_guest_packet(conn, packet);
+        // However it was handled, dropped or refused, the prediction waits for it no longer.
+        if let Some(sequence) = used
+            && let Some(host) = self.lan.as_mut()
+        {
+            let _ = host.hub.update_guest(conn, |g| {
+                if let Some(record) = g.record.as_deref_mut() {
+                    record.dismiss(sequence);
+                }
+            });
+        }
+    }
+
+    fn handle_guest_packet(&mut self, conn: u32, packet: S) {
         // A crossing the hub's move check passed; a dead player's is refused, not dropped.
         if let S::CustomPayload(p) = &packet
             && p.channel == horizon_protocol::passage_sync::CROSS_CHANNEL
@@ -571,6 +590,10 @@ impl Game<'_> {
                         Some((old_off, old_main)) => (old_off.as_ref(), old_main.as_ref()),
                         None => (main.as_ref(), offhand.as_ref()),
                     };
+                    host.hub.record_guest_equip(
+                        conn,
+                        horizon_client::lan::prediction::window::EquipSwapCause::SwapOffhand,
+                    );
                     self.as_guest(conn, |g| {
                         g.player_on_equip("offhand", old_off, offhand.as_ref());
                         g.player_on_equip("mainhand", old_main, main.as_ref());
@@ -713,7 +736,10 @@ impl Game<'_> {
                 let hand = if p.hand == 1 { Hand::Off } else { Hand::Main };
                 // An item put in a decorated pot: the ledger sees the hand and the pot.
                 let observation = self.provenance_pot_before(conn, hit.pos);
+                let using = self.guest_using(conn);
                 let _ = self.guest_use_item_on(conn, gi, hit, hand);
+                // A use this packet started (food that plants, a brush), for the prediction.
+                self.guest_block_use_judged(conn, p.sequence, hand, using);
                 if let Some(host) = self.lan.as_mut() {
                     host.hub.guests.update(gi, |g| g.use_on_waiting = None);
                 }
@@ -856,6 +882,12 @@ impl Game<'_> {
                     _ => None,
                 };
                 if let Some(equipment) = equipment {
+                    if let Some(host) = self.lan.as_mut() {
+                        host.hub.record_guest_equip(
+                            conn,
+                            horizon_client::lan::prediction::window::EquipSwapCause::CreativeSlot,
+                        );
+                    }
                     self.as_guest(conn, |g| {
                         g.player_on_equip(equipment, old.as_ref(), item.as_ref());
                     });
@@ -931,11 +963,9 @@ impl Game<'_> {
             }
             S::SetBeacon(p) => self.lan_station_beacon(conn, p.primary, p.secondary),
             S::SelectTrade(p) => self.lan_select_trade(conn, p.item),
-            S::ContainerClose(p) if self.lan_merchant_closed(conn, Some(p.container)) => {
-                self.guest_carried_back(gi);
-            }
             S::ContainerClose(p)
-                if self.lan_crafting_closed(conn, Some(p.container))
+                if self.lan_merchant_closed(conn, Some(p.container))
+                    || self.lan_crafting_closed(conn, Some(p.container))
                     || self.lan_station_closed(conn, Some(p.container))
                     || self.lan_mount_closed(conn, Some(p.container)) =>
             {
@@ -983,6 +1013,12 @@ impl Game<'_> {
                     || self.lan_lectern_click(conn, &p)
                     || self.lan_mount_click(conn, &p)
                 {
+                    if let Some(host) = self.lan.as_mut() {
+                        host.hub.record_guest_equip(
+                            conn,
+                            horizon_client::lan::prediction::window::EquipSwapCause::ContainerClick,
+                        );
+                    }
                     return;
                 }
                 let Some(host) = self.lan.as_mut() else {
@@ -1019,6 +1055,12 @@ impl Game<'_> {
                     }
                 } else {
                     self.drop_guest_items_reporting(gi, drops, true, |_, _| {});
+                }
+                if let Some(host) = self.lan.as_mut() {
+                    host.hub.record_guest_equip(
+                        conn,
+                        horizon_client::lan::prediction::window::EquipSwapCause::ContainerClick,
+                    );
                 }
             }
             S::ContainerClose(p) => {
@@ -1058,6 +1100,9 @@ impl Game<'_> {
                 }
             }
             S::ChatCommand(c) => self.guest_chat_command(conn, &c.command),
+            S::CustomPayload(p) if p.channel == horizon_protocol::menu_extra::CHANNEL => {
+                self.inventory_extra_slot_pickup(conn, &p.data);
+            }
             S::CustomPayload(p) if p.channel == horizon_protocol::quiet::CHANNEL => {
                 self.guest_quiet_commands(conn, &p.data)
             }

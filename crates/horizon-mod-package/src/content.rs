@@ -212,6 +212,9 @@ pub struct BlockProperties {
     /// `true`: hide faces against another state of the same block (`same_block`); `false`:
     /// disable same-block face skipping (`never`); unset inherits the template's render rule.
     pub skip_same_block_faces: Option<bool>,
+    /// Whether this block conducts redstone power (`BlockBehaviour.Properties.isRedstoneConductor`);
+    /// unset inherits the template.
+    pub redstone_conductor: Option<bool>,
 }
 
 /// Vanilla's `NoteBlockInstrument`, by its constant's name.
@@ -1085,6 +1088,7 @@ struct ItemFile {
     crafting_remainder: Option<String>,
     block: Option<String>,
     arm_pose: Option<ArmPose>,
+    shrink_after_ticks: Option<std::num::NonZeroU16>,
 }
 
 /// An item the mod adds: a vanilla template item's components under a new
@@ -1106,6 +1110,8 @@ pub struct Item {
     pub block: Option<String>,
     /// The arm pose a humanoid takes holding it, in place of vanilla's (`ArmPose`).
     pub arm_pose: Option<ArmPose>,
+    /// Shrink by one on the logical server after this many uninterrupted use ticks.
+    pub shrink_after_ticks: Option<std::num::NonZeroU16>,
 }
 
 /// `MobEffectCategory`.
@@ -1904,6 +1910,7 @@ impl Content {
                 crafting_remainder: file.crafting_remainder,
                 block: file.block,
                 arm_pose: file.arm_pose,
+                shrink_after_ticks: file.shrink_after_ticks,
             };
             check_item(&item).map_err(|e| format!("{name}: {e}"))?;
             if !ids.insert(item.id.clone()) {
@@ -2364,6 +2371,17 @@ fn check_item(item: &Item) -> Result<(), String> {
                 && !vanilla_id(block))
     {
         return Err("block is a vanilla block or a block in this item's namespace".into());
+    }
+    // Carry emits the action on an inert template. Inheriting a consumable
+    // or adding another use component would give the item two finish paths.
+    if item.shrink_after_ticks.is_some()
+        && (item.template != "minecraft:stick"
+            || item.block.is_some()
+            || !item.components.is_empty())
+    {
+        return Err(
+            "shrink_after_ticks requires minecraft:stick without a block or component patch".into(),
+        );
     }
     check_components(&item.components, &["max_stack_size", "rarity"])
 }
@@ -3306,6 +3324,23 @@ capabilities = ["registries"]
     }
 
     #[test]
+    fn timed_shrink_has_one_use_path() {
+        let item = |text: &str| {
+            let files: &[(&str, &[u8])] = &[("data/ruby/horizon/item/a.json", text.as_bytes())];
+            hmod("timed-shrink", MANIFEST_TEXT, files)
+        };
+        let plain = item(r#"{"template":"minecraft:stick","shrink_after_ticks":20}"#).unwrap();
+        assert_eq!(plain.items[0].shrink_after_ticks.unwrap().get(), 20);
+        for bad in [
+            r#"{"template":"minecraft:apple","shrink_after_ticks":20}"#,
+            r#"{"template":"minecraft:stick","shrink_after_ticks":20,"components":{"minecraft:consumable":{}}}"#,
+            r#"{"template":"minecraft:stick","shrink_after_ticks":0}"#,
+        ] {
+            assert!(item(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
     fn items_name_an_arm_pose() {
         let item = |pose: &str| {
             let text = format!(r#"{{"template": "minecraft:stick", "arm_pose": "{pose}"}}"#);
@@ -4052,7 +4087,7 @@ capabilities = ["registries"]
         for expected in NoteInstrument::ALL {
             let name = expected.name();
             let text = format!(
-                r#"{{"template":"minecraft:stone","properties":{{"instrument":"{name}","ignited_by_lava":true,"replaceable":true,"skip_same_block_faces":true}}}}"#
+                r#"{{"template":"minecraft:stone","properties":{{"instrument":"{name}","ignited_by_lava":true,"replaceable":true,"skip_same_block_faces":true,"redstone_conductor":false}}}}"#
             );
             let files: &[(&str, &[u8])] = &[("data/ruby/horizon/block/tone.json", text.as_bytes())];
             let content = hmod("instrument", MANIFEST_TEXT, files).unwrap();
@@ -4062,6 +4097,7 @@ capabilities = ["registries"]
             assert_eq!(props.ignited_by_lava, Some(true));
             assert_eq!(props.replaceable, Some(true));
             assert_eq!(props.skip_same_block_faces, Some(true));
+            assert_eq!(props.redstone_conductor, Some(false));
         }
     }
 

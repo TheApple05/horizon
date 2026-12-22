@@ -5134,8 +5134,18 @@ impl Game<'_> {
     pub(in crate::game) fn screen_title(&self) -> Option<String> {
         self.remote_menu_title().map(|t| t.plain())
     }
-    /// Where the mouse is, in GUI pixels.
+    /// Where the mouse is, in GUI pixels: where a mod moves it (`set_pointer`) from the call on.
     pub(in crate::game) fn cursor(&self) -> [f32; 2] {
+        let (x, y) = self
+            .pointer_request
+            .get()
+            .unwrap_or_else(|| self.cursor.input());
+        [x, y]
+    }
+    /// Where the screens hear the mouse, in GUI pixels (`MouseHandler.xpos`, `ypos`): a mod's
+    /// `set_pointer` moves it when the move is made, as the cursor callback moves vanilla's, so a
+    /// press and the slot it lands on agree.
+    pub(in crate::game) fn screen_mouse(&self) -> [f32; 2] {
         self.cursor.input().into()
     }
     /// A line of text at `(x, y)` in GUI pixels, in `argb` as vanilla's `GuiGraphics` takes it
@@ -5359,6 +5369,27 @@ impl Game<'_> {
             .collect();
         Ok((ingredient.items.is_empty() || !known.is_empty()).then(|| Ingredient::of(known)))
     }
+    /// A fluid ingredient from recipe-file JSON text: a fluid, a `#tag`, a list
+    /// of them, or the standard shapes (`neoforge:compound`,
+    /// `neoforge:intersection`, `neoforge:difference`), resolved against the
+    /// current fluid registry and published fluid tags (including after
+    /// reload). Invalid JSON is refused with `RecipeJsonError::InvalidJson`;
+    /// unsupported or empty shapes, missing tags, unknown fluids, and calls
+    /// outside a world return `Ok(None)`.
+    pub(in crate::game) fn recipe_fluid_ingredient(
+        &self,
+        json: &str,
+    ) -> Result<Option<mod_api::FluidIngredient>, mod_api::RecipeJsonError> {
+        if self.outside_world() {
+            return Ok(None);
+        }
+        // The server's tags on a client; none published yet leaves every tag missing.
+        let none = Default::default();
+        let tags = self
+            .native_tag_items()
+            .map_or(&none, |items| &items.fluid_tag_order);
+        parse_recipe_fluid_ingredient(json, tags)
+    }
     /// A stack as a recipe's `result` names it: `id` (a bare one as
     /// `minecraft:`), `count` (1 by default, up to 99) and `components`. None
     /// without an `id`, for an item the game doesn't know or a count outside
@@ -5441,6 +5472,22 @@ const OPTIONS_PAGE_NAMES: &[(horizon_client::options_ui::Page, &str)] = {
         (Page::ShaderPacks, "shader_packs"),
     ]
 };
+
+/// Parse a fluid recipe ingredient JSON string against the current fluid
+/// registry and published fluid tags.
+pub(in crate::game) fn parse_recipe_fluid_ingredient(
+    json: &str,
+    fluid_tag_order: &std::collections::HashMap<String, Vec<String>>,
+) -> Result<Option<mod_api::FluidIngredient>, mod_api::RecipeJsonError> {
+    let value: serde_json::Value =
+        serde_json::from_str(json).map_err(|_| mod_api::RecipeJsonError::InvalidJson)?;
+    Ok(mod_api::__private::parse_fluid_ingredient(
+        &value,
+        fluid_tag_order,
+        &mod_api::__private::fluid_key,
+    )
+    .ok())
+}
 
 fn options_page_name(screen: Screen, page: horizon_client::options_ui::Page) -> Option<String> {
     if screen != Screen::Options {

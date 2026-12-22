@@ -1066,6 +1066,7 @@ struct NewItem {
     crafting_remainder: Option<String>,
     block: Option<String>,
     arm_pose: Option<horizon_mod_package::content::ArmPose>,
+    shrink_after_ticks: Option<std::num::NonZeroU16>,
     /// Explicit standing/wall placement: wall block, attachment direction, hanging sign.
     wall_pair: Option<(String, &'static str, bool)>,
     /// Own mod block id for a generated `BlockItem`, so `block-behaviours.json`
@@ -1829,6 +1830,7 @@ impl<'a> Plan<'a> {
                     crafting_remainder: None,
                     block: None,
                     arm_pose: None,
+                    shrink_after_ticks: None,
                     wall_pair: b.decl.wall_block.as_ref().map(|wall| {
                         let hanging_sign = b.decl.template.ends_with("_hanging_sign");
                         let attachment = if hanging_sign
@@ -1863,6 +1865,7 @@ impl<'a> Plan<'a> {
                     crafting_remainder: i.crafting_remainder.clone(),
                     block: i.block.clone(),
                     arm_pose: i.arm_pose,
+                    shrink_after_ticks: i.shrink_after_ticks,
                     wall_pair: None,
                     generated_block: None,
                     template: i.block.is_none().then(|| i.template.clone()),
@@ -3389,7 +3392,8 @@ impl Overlay<'_> {
             if rel == Path::new(horizon_core::prepared_files::FILE_NAME) {
                 continue;
             }
-            link(&self.base.join(&rel), &self.out.join(&rel))?;
+            let target = self.base.join(&rel);
+            link(target.as_path(), self.out.join(rel).as_path())?;
         }
         Ok(())
     }
@@ -3441,9 +3445,7 @@ fn out_path(overlay: &Overlay<'_>, rel: &str) -> PathBuf {
     overlay.out.join(rel)
 }
 #[cfg(unix)]
-fn link(target: &Path, at: &Path) -> std::io::Result<()> {
-    std::os::unix::fs::symlink(target, at)
-}
+use std::os::unix::fs::symlink as link;
 #[cfg(not(unix))]
 fn link(target: &Path, at: &Path) -> std::io::Result<()> {
     if target.is_dir() {

@@ -2,6 +2,7 @@
 //! (`crates/horizon-mod-package/tests/index/`), its files served from disk.
 use super::*;
 use crate::game_shader_api::tests::with_game;
+use crate::test_lock::poison_lock;
 
 fn fixtures() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../crates/horizon-mod-package/tests/index")
@@ -210,7 +211,7 @@ fn searches_by_kind_and_words() {
     let order: Vec<(&str, u64)> = first.iter().map(|p| (p.id.as_str(), p.downloads)).collect();
     assert_eq!(order, [("zoom", 12_345), ("coords_hud", 80)]);
     // Newest orders by the day a project's first version came out, Updated by its latest.
-    let mut dated = counted.clone();
+    let mut dated = counted;
     let base = dated.projects[0].versions[0].clone();
     let version_on = |day: &str| index::Version {
         native_binaries: Vec::new(),
@@ -2223,20 +2224,6 @@ fn a_warm_index_follows_the_store_at_the_next_operation() {
     assert!(index::record::read(home, None).is_err());
 }
 
-/// Poisons `lock` with a scoped thread that panics holding it, as a panicking launcher thread would.
-fn poison_lock<T: Send>(lock: &std::sync::Mutex<T>) {
-    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        std::thread::scope(|scope| {
-            let thread = scope.spawn(|| {
-                let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-                panic!("deliberately poisoned lock");
-            });
-            let _ = thread.join();
-        });
-    }));
-    assert!(lock.lock().is_err(), "the lock is poisoned");
-}
-
 #[test]
 fn a_poisoned_index_slot_recovers_for_the_next_operation() {
     let slot = Mutex::new(None);
@@ -2580,6 +2567,7 @@ fn plan_install_resolves_transitively_skips_installed_handles_cycles_and_enforce
             skipped: Vec::new(),
             namespaces: Vec::new(),
             required_deps: Vec::new(),
+            pinned_deps: Default::default(),
         }],
     };
     let planned: Vec<(String, bool)> = {
@@ -2627,7 +2615,7 @@ fn plan_install_resolves_transitively_skips_installed_handles_cycles_and_enforce
     let mut right = make_mod("right", "Right", &["core"]);
     right.versions[0].requires[0].version = "2.0.0".into();
     let app_conflict = make_mod("app", "App", &["left", "right"]);
-    let mut conflict_index = base.clone();
+    let mut conflict_index = base;
     conflict_index.projects = vec![app_conflict, left, right, core_multi];
     let err = {
         let app = conflict_index.project("app").unwrap();
@@ -2735,6 +2723,7 @@ fn plan_install_honours_a_mods_version_requirement() {
         skipped: Vec::new(),
         namespaces: Vec::new(),
         required_deps: Vec::new(),
+        pinned_deps: Default::default(),
     };
     let with_core_file = |home: &Path| {
         let f = home.join("horizon-mods/core.hmod");
@@ -3042,62 +3031,7 @@ fn version_picker_skips_incompatible_wasm_and_install_checks_legacy_index_downlo
     let dir = scratch("wasm-legacy-index-install");
     let home = dir.join("home");
     fs::create_dir_all(&home).unwrap();
-    // Minimal valid Wasm module importing `ClientHost::clipboard_text#00000000000000ff`.
-    let module: Vec<u8> = {
-        let mut out = vec![0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00];
-        let mut section = |id: u8, body: &[u8]| {
-            out.push(id);
-            let mut len = body.len();
-            loop {
-                let mut byte = (len & 0x7f) as u8;
-                len >>= 7;
-                if len != 0 {
-                    byte |= 0x80;
-                }
-                out.push(byte);
-                if len == 0 {
-                    break;
-                }
-            }
-            out.extend_from_slice(body);
-        };
-        let encode_str = |s: &str, buf: &mut Vec<u8>| {
-            buf.push(s.len() as u8);
-            buf.extend_from_slice(s.as_bytes());
-        };
-        // Custom section `dylink.0` with MemInfo(0, 0, 0, 0).
-        let mut dylink = Vec::new();
-        encode_str("dylink.0", &mut dylink);
-        dylink.extend_from_slice(&[1, 4, 0, 0, 0, 0]);
-        section(0, &dylink);
-        // Type section: 1 func type `() -> ()`.
-        section(1, &[1, 0x60, 0, 0]);
-        // Import section: `env::memory` (memory 1) + `horizon::ClientHost::clipboard_text#00000000000000ff` (func 0).
-        let mut imports = vec![2];
-        encode_str("env", &mut imports);
-        encode_str("memory", &mut imports);
-        imports.extend_from_slice(&[0x02, 0x00, 0x01]);
-        encode_str("horizon", &mut imports);
-        encode_str("ClientHost::clipboard_text#00000000000000ff", &mut imports);
-        imports.extend_from_slice(&[0x00, 0x00]);
-        section(2, &imports);
-        // Function section: 3 functions of type 0.
-        section(3, &[3, 0, 0, 0]);
-        // Export section: `horizon_layout` (1), `horizon_in` (2), `horizon_hook` (3).
-        let mut exports = vec![3];
-        for (idx, name) in [
-            (1u8, "horizon_layout"),
-            (2, "horizon_in"),
-            (3, "horizon_hook"),
-        ] {
-            encode_str(name, &mut exports);
-            exports.extend_from_slice(&[0x00, idx]);
-        }
-        section(7, &exports);
-        // Code section: 3 empty bodies.
-        section(10, &[3, 2, 0, 0x0b, 2, 0, 0x0b, 2, 0, 0x0b]);
-        out
-    };
+    let module = wasm_importing("ClientHost::clipboard_text#00000000000000ff");
     let manifest = format!(
         "id = \"bad_wasm\"\nname = \"Bad Wasm\"\nversion = \"1.0.0\"\napi = \"0.2\"\n\
          capabilities = [\"registries\"]\n[wasm]\nsha512 = \"{}\"\ntoolchain = \"1.99.1\"\n\
@@ -3168,4 +3102,264 @@ fn version_picker_skips_incompatible_wasm_and_install_checks_legacy_index_downlo
         "reused incompatible Wasm mod must not be re-enabled"
     );
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn staged_install_activates_mod_with_dependency_or_leaves_previous_set_untouched() {
+    let dir = scratch("staged-mod-deps");
+    let home = dir.join("home");
+    let files_dir = dir.join("files");
+    fs::create_dir_all(&home).unwrap();
+    fs::create_dir_all(&files_dir).unwrap();
+
+    let build_hmod = |id: &str, name: &str, version: &str, deps: &[(&str, &str)]| {
+        let mut manifest = format!(
+            "id = \"{id}\"\nname = \"{name}\"\nversion = \"{version}\"\napi = \"{}\"\ncapabilities = [\"registries\"]\n",
+            horizon_platform::mod_package::manifest::API
+        );
+        if !deps.is_empty() {
+            manifest.push_str("[dependencies]\n");
+            for (dep_id, dep_ver) in deps {
+                manifest.push_str(&format!("{dep_id} = \"{dep_ver}\"\n"));
+            }
+        }
+        let bytes = horizon_platform::mod_package::Package::write_files(&manifest, &[]).unwrap();
+        let path = files_dir.join(format!("{id}-{version}.hmod"));
+        fs::write(&path, &bytes).unwrap();
+        (path, bytes)
+    };
+
+    let (core_v1_path, core_v1_bytes) = build_hmod("core_lib", "Core Lib", "1.0.0", &[]);
+    let (core_v2_path, core_v2_bytes) = build_hmod("core_lib", "Core Lib", "2.0.0", &[]);
+    let (app_path, app_bytes) = build_hmod("app_mod", "App Mod", "1.0.0", &[("core_lib", "^2")]);
+
+    let template = sample().project("coords_hud").unwrap().clone();
+    let make_version = |ver: &str, path: &Path, bytes: &[u8], deps: Vec<index::Requirement>| {
+        let mut v = template.versions[0].clone();
+        v.version = ver.into();
+        v.api = horizon_platform::mod_package::manifest::API.into();
+        v.side = Some(mod_vocab::Side::Client);
+        v.capabilities = vec![horizon_platform::mod_package::Capability::Registries].into();
+        v.game = GAME.into();
+        v.requires.clear();
+        v.dependencies = deps;
+        v.wasm = None;
+        v.file = index::File {
+            name: path.file_name().unwrap().to_string_lossy().into_owned(),
+            url: format!("file://{}", path.display()),
+            size: bytes.len() as u64,
+            sha256: index::sha256(bytes),
+            signature: None,
+        };
+        v
+    };
+
+    let mut core_proj = template.clone();
+    core_proj.id = "core_lib".into();
+    core_proj.name = "Core Lib".into();
+    core_proj.key = None;
+    core_proj.versions = vec![
+        make_version("2.0.0", &core_v2_path, &core_v2_bytes, vec![]),
+        make_version("1.0.0", &core_v1_path, &core_v1_bytes, vec![]),
+    ];
+
+    let app_dep = vec![index::Requirement {
+        id: "core_lib".into(),
+        version: "^2".into(),
+        sha256: String::new(),
+    }];
+    let mut app_proj = template.clone();
+    app_proj.id = "app_mod".into();
+    app_proj.name = "App Mod".into();
+    app_proj.key = None;
+    app_proj.versions = vec![make_version("1.0.0", &app_path, &app_bytes, app_dep)];
+
+    // 1. Fresh install where `app_mod` fails verification after `core_lib` succeeds:
+    // neither mod may be written, enabled, or recorded in mod-browser.json.
+    let mut bad_app_proj = app_proj.clone();
+    let bad_path = files_dir.join("app_mod-bad.hmod");
+    fs::write(&bad_path, b"corrupted-zip-bytes").unwrap();
+    bad_app_proj.versions[0].file.url = format!("file://{}", bad_path.display());
+
+    let mut failing_index = sample();
+    failing_index.projects = vec![bad_app_proj.clone(), core_proj.clone()];
+    let app_browser = project_of(&failing_index, &failing_index.projects[0]).unwrap();
+    assert!(install_from(
+        &failing_index,
+        &Files::LOCAL,
+        &app_browser,
+        &home,
+        &|_, _| {}
+    )
+    .is_err());
+    assert!(!home.join("horizon-mods/core_lib.hmod").exists());
+    assert!(!home.join("horizon-mods/app_mod.hmod").exists());
+    assert!(!java::is_enabled(&home, "core_lib"));
+    assert!(!java::is_enabled(&home, "app_mod"));
+    assert!(installed::Installed::load(&home)
+        .unwrap()
+        .entries
+        .is_empty());
+
+    // 2. Existing working set (`core_lib` 1.0.0): installing `app_mod` (which needs
+    // upgrading `core_lib` to 2.0.0) fails when `app_mod` fails verification, leaving
+    // `core_lib` 1.0.0 completely untouched.
+    let mut core_v1_only = core_proj.clone();
+    core_v1_only.versions = vec![core_proj.versions[1].clone()];
+    let mut v1_index = sample();
+    v1_index.projects = vec![core_v1_only];
+    let core_browser = project_of(&v1_index, &v1_index.projects[0]).unwrap();
+    install_from(&v1_index, &Files::LOCAL, &core_browser, &home, &|_, _| {}).unwrap();
+    assert_eq!(
+        fs::read(home.join("horizon-mods/core_lib.hmod")).unwrap(),
+        core_v1_bytes
+    );
+
+    assert!(install_from(
+        &failing_index,
+        &Files::LOCAL,
+        &app_browser,
+        &home,
+        &|_, _| {}
+    )
+    .is_err());
+    assert_eq!(
+        fs::read(home.join("horizon-mods/core_lib.hmod")).unwrap(),
+        core_v1_bytes,
+        "failed staged install must not replace previously installed dependency"
+    );
+    assert!(!home.join("horizon-mods/app_mod.hmod").exists());
+    assert!(java::is_enabled(&home, "core_lib"));
+    assert!(!java::is_enabled(&home, "app_mod"));
+    let after_fail = installed::Installed::load(&home).unwrap();
+    assert_eq!(after_fail.entries.len(), 1);
+    assert_eq!(after_fail.entries[0].version, "1.0.0");
+
+    // 3. Valid staged install activates both `core_lib` 2.0.0 and `app_mod` 1.0.0 together.
+    let mut ok_index = sample();
+    ok_index.projects = vec![app_proj, core_proj];
+    let app_browser = project_of(&ok_index, &ok_index.projects[0]).unwrap();
+    let done = install_from(&ok_index, &Files::LOCAL, &app_browser, &home, &|_, _| {}).unwrap();
+    assert_eq!(done.len(), 2);
+    assert_eq!(
+        fs::read(home.join("horizon-mods/core_lib.hmod")).unwrap(),
+        core_v2_bytes
+    );
+    assert_eq!(
+        fs::read(home.join("horizon-mods/app_mod.hmod")).unwrap(),
+        app_bytes
+    );
+    assert!(java::is_enabled(&home, "core_lib"));
+    assert!(java::is_enabled(&home, "app_mod"));
+    let after_ok = installed::Installed::load(&home).unwrap();
+    assert_eq!(
+        after_ok
+            .find(SourceId::Horizon, "core_lib")
+            .unwrap()
+            .version,
+        "2.0.0"
+    );
+    assert_eq!(
+        after_ok.find(SourceId::Horizon, "app_mod").unwrap().version,
+        "1.0.0"
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn plan_install_accepts_dependency_targeting_previous_game() {
+    let Some(&(prev_game, _)) = index::PREVIOUS_GAMES.iter().find(|&&(_, to)| to == GAME) else {
+        return;
+    };
+    let mut index = sample();
+    let template = index.project("coords_hud").unwrap().clone();
+    let mut core = template.clone();
+    core.id = "core_prev".into();
+    core.name = "Core Prev".into();
+    core.versions[0].version = "1.2.0".into();
+    core.versions[0].game = prev_game.into();
+    core.versions[0].api = horizon_platform::mod_package::manifest::API.into();
+
+    let mut app = template;
+    app.id = "app_curr".into();
+    app.name = "App Curr".into();
+    app.versions[0].version = "1.0.0".into();
+    app.versions[0].game = GAME.into();
+    app.versions[0].dependencies = vec![index::Requirement {
+        id: "core_prev".into(),
+        version: "^1".into(),
+        sha256: String::new(),
+    }];
+    index.projects = vec![app, core];
+
+    let home = scratch("dep-prev-game");
+    let empty = installed::Installed::default();
+    let app_ref = index.project("app_curr").unwrap();
+    let mut planner = InstallPlanner::new(&index, &home, &empty);
+    planner
+        .add(app_ref, &app_ref.versions[0], false, 0)
+        .unwrap();
+    let ids: Vec<&str> = planner
+        .steps
+        .iter()
+        .map(|s| s.project.id.as_str())
+        .collect();
+    assert_eq!(ids, ["core_prev", "app_curr"]);
+    let _ = fs::remove_dir_all(&home);
+}
+
+pub(super) fn wasm_importing(import: &str) -> Vec<u8> {
+    let mut out = vec![0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00];
+    let mut section = |id: u8, body: &[u8]| {
+        out.push(id);
+        let mut len = body.len();
+        loop {
+            let mut byte = (len & 0x7f) as u8;
+            len >>= 7;
+            if len != 0 {
+                byte |= 0x80;
+            }
+            out.push(byte);
+            if len == 0 {
+                break;
+            }
+        }
+        out.extend_from_slice(body);
+    };
+    let encode_str = |s: &str, buf: &mut Vec<u8>| {
+        buf.push(s.len() as u8);
+        buf.extend_from_slice(s.as_bytes());
+    };
+    // Custom section `dylink.0` with MemInfo(0, 0, 0, 0).
+    let mut dylink = Vec::new();
+    encode_str("dylink.0", &mut dylink);
+    dylink.extend_from_slice(&[1, 4, 0, 0, 0, 0]);
+    section(0, &dylink);
+    // Type section: 1 func type `() -> ()`.
+    section(1, &[1, 0x60, 0, 0]);
+    // Import section: `env::memory` (memory 1) + `the named Horizon import` (func 0).
+    let mut imports = vec![2];
+    encode_str("env", &mut imports);
+    encode_str("memory", &mut imports);
+    imports.extend_from_slice(&[0x02, 0x00, 0x01]);
+    encode_str("horizon", &mut imports);
+    encode_str(import, &mut imports);
+    imports.extend_from_slice(&[0x00, 0x00]);
+    section(2, &imports);
+    // Function section: 3 functions of type 0.
+    section(3, &[3, 0, 0, 0]);
+    // Export section: `horizon_layout` (1), `horizon_in` (2), `horizon_hook` (3).
+    let mut exports = vec![3];
+    for (idx, name) in [
+        (1u8, "horizon_layout"),
+        (2, "horizon_in"),
+        (3, "horizon_hook"),
+    ] {
+        encode_str(name, &mut exports);
+        exports.extend_from_slice(&[0x00, idx]);
+    }
+    section(7, &exports);
+    // Code section: 3 empty bodies.
+    section(10, &[3, 2, 0, 0x0b, 2, 0, 0x0b, 2, 0, 0x0b]);
+    out
 }

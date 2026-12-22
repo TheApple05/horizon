@@ -1479,7 +1479,7 @@ impl Game<'_> {
         // Vanilla's spawning and raids run before ChunkMap.tick.
         use crate::game::region_profile::{Phase, lap};
         lap(Phase::Mobs);
-        self.tick_spawners();
+        horizon_client::spans::time("tick_spawners", || self.tick_spawners());
         lap(Phase::Spawning);
         let ticked =
             horizon_client::spans::time("tick_creature_entities", || self.tick_creature_entities());
@@ -1651,7 +1651,7 @@ impl Game<'_> {
         // its tick (see `lent` below).
         let mut spare = guests.first().map(|g| g.1.clone());
         let mut bindings = match self.lan.as_mut() {
-            Some(host) if !guests.is_empty() => std::mem::take(&mut host.mob_players),
+            Some(host) => std::mem::take(&mut host.mob_players),
             _ => Default::default(),
         };
         // The guests' entity ids by connection, for the shulker bullets fired
@@ -1714,7 +1714,7 @@ impl Game<'_> {
         lent.give_back(&mut self.world);
         self.last_hurt_by_player = player_credit;
         if let Some(host) = self.lan.as_mut()
-            && !guests.is_empty()
+            && (!guests.is_empty() || !bindings.is_empty())
         {
             // A set: a scan of every mob for each binding is quadratic, and a
             // server's loaded mobs run into the thousands.
@@ -2179,6 +2179,8 @@ impl Game<'_> {
                         Some(horizon_client::advancements::EntityView {
                             kind: kind.clone(),
                             position: d.from.unwrap_or_default(),
+                            // `/damage … by` a projectile: the compound its attack lent.
+                            nbt: m.last_direct_nbt.as_deref().cloned(),
                             ..Default::default()
                         })
                     };
@@ -2190,6 +2192,14 @@ impl Game<'_> {
                     view.is_direct = view.source.is_none();
                 }
             }
+        }
+        // KilledTrigger reads the projectile `die` was given as it hit: the one
+        // behind `last_damage`, since kept on the mob.
+        if m.last_direct.is_none()
+            && projectile_entity(d.kind).is_some()
+            && let Some(direct) = view.direct.as_mut()
+        {
+            direct.nbt = m.last_direct_nbt.as_deref().cloned();
         }
         Some(view)
     }
@@ -3639,6 +3649,9 @@ impl Game<'_> {
                     // player target is the one the alerting mob saw when it sent this, not
                     // the receiver's nearest, nor whom an earlier alert in the batch rebound
                     // the alerting mob to.
+                    if !self.accepts_mob_alert(mob, target, player) {
+                        continue;
+                    }
                     let previous_angry = self.mobs.iter().find(|m| m.id == mob).and_then(|m| {
                         (m.extra.anger > 0)
                             .then_some(m.extra.piglin.angry_at)
@@ -3808,17 +3821,7 @@ impl Game<'_> {
                     // own random (not the level's), so spawnAtLocation drops
                     // (a fox's berries, a panda's held food, a goat's horn)
                     // land apart.
-                    self.spawn_item_own(
-                        ItemStack {
-                            stack_id: horizon_core::provenance::StackId::NONE,
-                            item,
-                            count,
-                            damage: 0,
-                            extra: None,
-                        },
-                        at,
-                        10,
-                    );
+                    self.spawn_item_own(ItemStack::new_arc(item, count), at, 10);
                 }
                 MobEvent::DropGoatHorn {
                     mob,
@@ -5206,6 +5209,26 @@ impl Game<'_> {
     ) {
         self.give_mob_effect(effect, ticks, amplifier, false);
     }
+    /// An `entity_inside` part's `EntityWrite::AddEffect` for the player:
+    /// `LivingEntity.addEffect` (a mod block's `entityInside` calls
+    /// `entity.addEffect` itself), through `add_player_effect_by`, so the
+    /// `mob_effect_applicable` hook, the effect's status, sound and absorption
+    /// and the added-effect hooks run as for any other add. Unlike
+    /// [`Self::give_player_effect`], creative players get it too (a spectator
+    /// never reaches here: `isAffectedByBlocks`); only the wither rose's own
+    /// contact skips them.
+    pub(in crate::game) fn give_inside_effect(
+        &mut self,
+        effect: &'static str,
+        ticks: i32,
+        amplifier: i32,
+    ) {
+        if let Some(instance) = mob_effect_instance(effect, ticks, amplifier, false, false) {
+            // Paper's `EntityPotionEffectEvent.Cause.UNKNOWN`: a mod block has no
+            // cause of its own.
+            self.add_player_effect_by(instance, "unknown");
+        }
+    }
     /// A mob's effect on the player. Creative and spectator players shrug off
     /// the damaging effects here, but the nautilus's ambient Breath is plain
     /// `addEffect` and lands in every game mode.
@@ -5710,6 +5733,14 @@ impl Game<'_> {
                     }
                 });
             }
+            // `AbstractHurtingProjectile.tick` ignites a fireball every tick, and
+            // `Entity.igniteForTicks` clears its freeze.
+            if projectiles[i].kind.is_item_fireball()
+                && let Some(horizon_core::nbt::Tag::Compound(raw)) =
+                    self.persist.raw.get_mut(&current_id)
+            {
+                raw.remove(&"TicksFrozen".into());
+            }
             if let Some((j, (owner, owner_uuid, guest))) = redirect {
                 let look = self.owner_look(owner, guest);
                 projectiles.update(j, |wind| {
@@ -5815,11 +5846,6 @@ impl Game<'_> {
             if round.canceled(projectiles[i].id) {
                 continue;
             }
-            let mut swept = None;
-            projectiles.update(i, |p| {
-                swept = Some((p.previous, p.position));
-            });
-            let _ = swept;
             projectiles.update(i, |p| self.sweep_projectile_inside(p));
         }
         self.creatures.projectiles.restore(
@@ -6035,9 +6061,10 @@ impl Game<'_> {
             }
         }
     }
-    /// `EnchantmentHelper.doPostAttackEffects` after the player's shot `p`
-    /// (its `direct` entity, a hit of `damage_type`) hurt the mob `who`: the
-    /// victim's own post-attack enchantments answer the player (Thorns).
+    /// `EnchantmentHelper.doPostAttackEffectsWithItemSource` after the shot
+    /// `p` (its `direct` entity, a hit of `damage_type`) hurt `who`: the
+    /// victim's own post-attack enchantments answer the shooter (Thorns),
+    /// then the firing weapon's attacker effects land on the victim.
     pub(super) fn shot_post_attack(
         &mut self,
         p: &Projectile,
@@ -6047,6 +6074,25 @@ impl Game<'_> {
     ) {
         if let Who::Mob(id) = who {
             self.mob_post_attack(id, p.owner, Some(direct), Some(damage_type));
+        }
+        // `AbstractArrow.getWeaponStack`: the bow or crossbow an arrow was
+        // shot from, a thrown trident's own stack. A projectile with no
+        // weapon stack (a fireball, a spit) has no attacker loop. A generic
+        // trident on a mob is the exception: its caller runs the trident
+        // item's own loop (`item_post_attack`, with ownerless/gone-owner
+        // and burst handling this loop lacks), so running it here too
+        // would apply the weapon loop twice; on a player victim that
+        // caller loop returns without running, so it runs here instead.
+        let weapon = match p.kind {
+            ProjectileKind::Trident { .. } if matches!(who, Who::Mob(_)) => None,
+            ProjectileKind::Trident { .. } => p.arrow.as_ref().map(|a| a.pickup_item.clone()),
+            _ => p
+                .arrow
+                .as_ref()
+                .and_then(|a| a.fired_from_weapon.clone()),
+        };
+        if let Some(weapon) = weapon {
+            self.projectile_weapon_post_attack(p.owner, &weapon, who, direct, damage_type);
         }
     }
     /// A projectile's hurt of `amount` on the boat or minecart `id`
@@ -6345,6 +6391,25 @@ impl Game<'_> {
                     let _ = self.level_set([pos.x, pos.y, pos.z], lit);
                 }
             },
+            // `AbstractArrow.hitBlockEnchantmentEffects`: the weapon's
+            // datapack hit-block effects where the arrow stuck.
+            ArrowEvent::HitBlock {
+                pos,
+                location,
+                weapon,
+                projectile,
+                owner,
+                guest,
+            } => {
+                self.hit_block_enchantment_effects(
+                    &weapon,
+                    pos,
+                    location,
+                    projectile,
+                    owner,
+                    guest,
+                );
+            }
             ArrowEvent::SplashEvent => {
                 self.projectile_event("minecraft:splash", None, [at.x, at.y, at.z]);
             }
@@ -6554,7 +6619,10 @@ impl Game<'_> {
 
     /// A projectile's hit, landed in the attack of its owner.
     pub(super) fn projectile_hit(&mut self, p: &Projectile, hit: Hit) -> Result<()> {
-        let attack = self.projectile_attack(p);
+        let mut attack = self.projectile_attack(p);
+        if matches!(hit, Hit::Entity { .. }) {
+            attack.direct_nbt = self.projectile_attack_nbt(p);
+        }
         let result = self.with_attack(attack, |g| g.projectile_hit_landed(p, hit));
         // The resisted and absorbed damage go to the shooter: a guest's arrow credits
         // that guest, not the player whose turn it is.
@@ -6595,7 +6663,10 @@ impl Game<'_> {
         if let Hit::Block { pos, face, .. } = hit
             && face != [0; 3]
         {
-            self.target_block_hit(&ProjectileHitter::of(p), Some(p), pos, at, face);
+            // AbstractArrow.onHitBlock sticks the arrow only after the block saw it.
+            let struck = horizon_client::arrows::before_block_hit(p);
+            let hitter = ProjectileHitter::of(&struck);
+            self.target_block_hit(&hitter, |g| g.projectile_nbt(&struck), pos, at, face);
         }
         if let Hit::Entity {
             who: Who::Mob(id),
@@ -6933,6 +7004,14 @@ impl Game<'_> {
                     }
                     Who::Mob(id) => {
                         let hurt = self.damage_projectile_with_weapon(p, id, amount, source, aim);
+                        // AbstractArrow.onHitEntity: a hit that hurt leaves a
+                        // non-piercing arrow stuck in the body, as it does a
+                        // player's.
+                        if hurt && p.arrow.as_ref().is_some_and(|a| (a.pierce as i8) <= 0)
+                            && let Some(m) = self.mobs.iter_mut().find(|m| m.id == id)
+                        {
+                            m.extra.stuck.add_arrow();
+                        }
                         dodged = !hurt
                             && self.mobs.iter().find(|m| m.id == id).is_some_and(|m| {
                                 m.species() == Species::Enderman
@@ -8702,13 +8781,7 @@ impl Game<'_> {
             }
         }
         if let Some(g) = give {
-            let mut stack = ItemStack {
-                stack_id: horizon_core::provenance::StackId::NONE,
-                item: g.into(),
-                count: 1,
-                damage: 0,
-                extra: None,
-            };
+            let mut stack = ItemStack::new(g, 1);
             if let Some(effects) = give_stew {
                 stack.data_mut().stew_effects = effects;
             }
@@ -9487,6 +9560,7 @@ impl Game<'_> {
         alpha: f64,
         precheck: bool,
     ) -> impl FnMut(&Mob, &mut Vec<Vertex>) + '_ {
+        use super::entity::RenderEntityBounds as _;
         let atlas = &self.gui.atlas;
         let lookup = move |name: &str| atlas.sprites.get(name).map(|r| [r.u0, r.v0, r.u1, r.v1]);
         let scale = self.view_scale();
@@ -9495,6 +9569,10 @@ impl Game<'_> {
         self.rendered_mobs.set(0);
         let (skinning, hooks) = (self.skinning(), self.mob_render_listened());
         let mob_data = self.res.mob_data();
+        // Mobs the cave-culling graph proves out of sight are left out before their model is
+        // built, as those out of the view frustum are: they get no render hooks either.
+        let section_precheck = !self.occlusion.shadow_casters.0
+            && self.entity_culling_mode() != EntityCullingMode::Off;
         let mob_packs = horizon_client::mobs::render::packs(mob_data);
         // What custom entity model animations read of the frame (only when CEM packs are loaded).
         if mob_packs.has_cem() {
@@ -9605,6 +9683,25 @@ impl Game<'_> {
                 && beam.is_none()
             {
                 self.entity_cull_decision(mob, alpha)
+            } else if !precheck
+                && sight.camera
+                && outline.is_none()
+                && !is_player
+                && mob.kind.id.starts_with("minecraft:")
+                && mob.extra.equipment.is_empty()
+                && beam.is_none()
+                && section_precheck
+                && super::native_entity_renderers::living_renderer(mob).is_none()
+                && !mob.render_glowing(self)
+                && self.terrain_sections_occlude(
+                    mob.render_bounds(alpha)
+                        .inflate(horizon_core::geometry::Vec3::new(1.0e-4, 1.0e-4, 1.0e-4)),
+                )
+            {
+                // In sections the cave-culling graph cannot reach: no terrain is drawn there, so
+                // no model needs building. Works while the camera moves and with mods loaded
+                // (the occlusion queries below need a still camera and no mods).
+                EntityCullDecision::Hidden
             } else {
                 EntityCullDecision::CheckVertices
             };
@@ -12611,6 +12708,9 @@ mod rabbit_colour_tests;
 
 #[cfg(test)]
 mod chorus_projectile_drop_tests;
+
+#[cfg(test)]
+mod projectile_hit_effect_tests;
 
 #[cfg(test)]
 mod hurting_projectile_discard_tests;

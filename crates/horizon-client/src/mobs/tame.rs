@@ -1811,8 +1811,10 @@ fn can_sit_on(w: &MobWorld, p: [i32; 3]) -> bool {
         // and the copper golems' own count.
         "minecraft:chest" => {
             let key = (p[0], p[1], p[2]);
+            // The golems' openers are kept at the chest's stored position.
+            let stored = w.world.block_entities.stored(key);
             !w.lid_openers.contains_key(&key)
-                && w.world.chest_openers.get(&key).is_none_or(|o| o.0 < 1)
+                && w.world.chest_openers.get(&stored).is_none_or(|o| o.0 < 1)
         }
         // A bed's foot only (`BedBlock.PART != HEAD`).
         _ => w.prop(p[0], p[1], p[2], "part") != Some("head"),
@@ -2080,14 +2082,13 @@ pub fn feline(p: &mut Poses, s: &State, st: &Feline) {
         if !baby {
             p.xrot("body", PI / 2.0);
         }
+        p.xrot("left_hind_leg", (pos * 0.6662).mcos() * sp);
         if sprinting {
-            p.xrot("left_hind_leg", (pos * 0.6662).mcos() * sp);
             p.xrot("right_hind_leg", (pos * 0.6662 + 0.3).mcos() * sp);
             p.xrot("left_front_leg", (pos * 0.6662 + PI + 0.3).mcos() * sp);
             p.xrot("right_front_leg", (pos * 0.6662 + PI).mcos() * sp);
             p.xrot("tail2", 1.727_876_1 + PI / 10.0 * pos.mcos() * sp);
         } else {
-            p.xrot("left_hind_leg", (pos * 0.6662).mcos() * sp);
             p.xrot("right_hind_leg", (pos * 0.6662 + PI).mcos() * sp);
             p.xrot("left_front_leg", (pos * 0.6662 + PI).mcos() * sp);
             p.xrot("right_front_leg", (pos * 0.6662).mcos() * sp);

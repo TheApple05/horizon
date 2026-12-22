@@ -437,39 +437,23 @@ impl Component {
                 Self::AttackRange(values)
             }
             PROFILE => {
-                fn properties(r: &mut Reader) -> Result<Vec<(String, String, Option<String>)>> {
-                    let n = r.count(1024)?;
-                    let mut out = r.vec_for(n)?;
-                    for _ in 0..n {
-                        let name = r.string(32767)?;
-                        let value = r.string(32767)?;
-                        let signature = if r.bool()? {
-                            Some(r.string(32767)?)
-                        } else {
-                            None
-                        };
-                        Reader::grow_charged(&mut out, n);
-                        out.push((name, value, signature));
-                    }
-                    Ok(out)
-                }
                 // Either<GameProfile, Partial>: the partial form carries
                 // optional fields, the resolved one a UUID, a name and the
                 // properties.
-                let (name, id, properties) = if r.u8()? == 0 {
+                let (name, id) = if r.u8()? == 0 {
                     let name = if r.bool()? { Some(r.string(64)?) } else { None };
                     let id = if r.bool()? { Some(r.uuid()?) } else { None };
-                    (name, id, properties(r)?)
+                    (name, id)
                 } else {
                     let id = Some(r.uuid()?);
                     let name = Some(r.string(64)?);
-                    (name, id, properties(r)?)
+                    (name, id)
                 };
                 // PlayerSkin.Patch: three texture ids and the model type.
                 Self::Profile(Profile {
                     name,
                     id,
-                    properties,
+                    properties: read_profile_properties(r, 1024, 32767)?,
                     skin: SkinPatch::read(r)?,
                 })
             }
@@ -746,23 +730,7 @@ impl Component {
                     return;
                 }
                 w.u8(0);
-                w.bool(p.name.is_some());
-                if let Some(name) = &p.name {
-                    w.string(name);
-                }
-                w.bool(p.id.is_some());
-                if let Some(id) = p.id {
-                    w.uuid(id);
-                }
-                w.varint(p.properties.len() as i32);
-                for (name, value, signature) in &p.properties {
-                    w.string(name);
-                    w.string(value);
-                    w.bool(signature.is_some());
-                    if let Some(signature) = signature {
-                        w.string(signature);
-                    }
-                }
+                write_optional_profile(p, w);
                 p.skin.write(w);
             }
             Self::CustomModelData {
@@ -866,26 +834,34 @@ impl Component {
     }
 }
 
-fn read_optional_profile(r: &mut Reader) -> Result<Profile> {
-    let name = if r.bool()? { Some(r.string(16)?) } else { None };
-    let id = if r.bool()? { Some(r.uuid()?) } else { None };
-    let n = r.count(16)?;
-    let mut properties = r.vec_for(n)?;
+fn read_profile_properties(
+    r: &mut Reader,
+    count_limit: usize,
+    name_limit: usize,
+) -> Result<Vec<(String, String, Option<String>)>> {
+    let n = r.count(count_limit)?;
+    let mut out = r.vec_for(n)?;
     for _ in 0..n {
-        let name = r.string(64)?;
+        let name = r.string(name_limit)?;
         let value = r.string(32767)?;
         let signature = if r.bool()? {
             Some(r.string(32767)?)
         } else {
             None
         };
-        Reader::grow_charged(&mut properties, n);
-        properties.push((name, value, signature));
+        Reader::grow_charged(&mut out, n);
+        out.push((name, value, signature));
     }
+    Ok(out)
+}
+
+fn read_optional_profile(r: &mut Reader) -> Result<Profile> {
+    let name = if r.bool()? { Some(r.string(16)?) } else { None };
+    let id = if r.bool()? { Some(r.uuid()?) } else { None };
     Ok(Profile {
         name,
         id,
-        properties,
+        properties: read_profile_properties(r, 16, 64)?,
         skin: SkinPatch::default(),
     })
 }
@@ -1686,7 +1662,7 @@ impl PartialEq for WirePatch {
 }
 
 /// A non-empty item stack.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct Stack {
     pub item: i32,
     pub count: i32,
@@ -1695,6 +1671,25 @@ pub struct Stack {
     /// The patch as it was read; [`DelimitedSlot`] writes it in place of
     /// `added` and `removed` when set. Only for a stack nobody has edited.
     pub wire: WirePatch,
+}
+/// The derive's equality, but `removed` element by element: `Vec`'s is a
+/// `memcmp`, which on two empty lists (nearly every stack, compared each tick
+/// it is tracked) costs AVX-512 CPUs a suppressed fault each time.
+impl PartialEq for Stack {
+    fn eq(&self, other: &Self) -> bool {
+        let Self {
+            item,
+            count,
+            added,
+            removed,
+            wire,
+        } = self;
+        *item == other.item
+            && *count == other.count
+            && *added == other.added
+            && removed.iter().eq(&other.removed)
+            && *wire == other.wire
+    }
 }
 impl Stack {
     pub fn new(item: i32, count: i32) -> Self {

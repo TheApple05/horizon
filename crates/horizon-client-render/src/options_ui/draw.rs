@@ -204,7 +204,9 @@ impl OptionsUi {
                     screen.bind_icons(&mut draws, atlas, &mut batch.patches);
                     draws
                 } else {
+                    let mouse_input = self.mouse_input;
                     let screen = self.packs(atlas, size);
+                    screen.mouse_input = mouse_input;
                     let mut draws = screen.draw(&m, mouse, blink, crate::hud_overlays::now_ms());
                     screen.bind_icons(&mut draws, atlas, &mut batch.patches);
                     draws
@@ -492,10 +494,8 @@ impl OptionsUi {
                     // never run. A press on it is a click `OptionsUi::click`
                     // focuses, with no activation.
                     crate::widgets::target_as(rect, crate::widgets::Kind::Button);
-                    // `hover` carries both focus paths: this screen's own
-                    // Tab sets `is_focused`, the shared keyboard/pad focus
-                    // moves the pointer onto the target instead.
-                    if hover {
+                    // focus only, the mouse alone draws no box
+                    if is_focused || self.nav_focus == Some(rect) {
                         batch.fill(atlas, rect[0], rect[1], rect[2], rect[3], u32::MAX);
                         batch.fill(
                             atlas,

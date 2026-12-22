@@ -349,8 +349,6 @@ impl Launcher {
             .relative()
             .w_full()
             .h(px(20.))
-            .border_2()
-            .border_color(t.outline)
             .bg(t.well)
             .cursor_pointer()
             .child(
@@ -829,6 +827,7 @@ impl Launcher {
                     Some(
                         ui::toggle(
                             SharedString::from(format!("hook-{label}")),
+                            tr(label),
                             on,
                             self.look.accent,
                             self.look.on_accent,

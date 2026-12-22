@@ -2,6 +2,7 @@
 //! dialog that makes one (empty, or a copy of the selected one) or changes its name, group and
 //! icon.
 use super::*;
+use crate::a11y::A11yName;
 use gpui::RenderImage;
 use horizon_launcher::instances::{self, Icon, Instance, Kind as InstanceKind};
 use servers_page::Field;
@@ -74,6 +75,8 @@ pub(super) struct InstanceDialog {
 pub(super) struct Instances {
     pub(super) list: Vec<Instance>,
     pub(super) dialog: Option<InstanceDialog>,
+    /// A new-instance dialog just closed, drawn on while it eases out ([`Instances::close_dialog`]).
+    pub(super) leaving: Option<InstanceDialog>,
     /// The instance whose Delete is waiting for its confirmation, and why the last one failed.
     confirm_delete: Option<String>,
     delete_error: Option<String>,
@@ -84,6 +87,16 @@ pub(super) struct Instances {
 }
 
 impl Instances {
+    /// Closes the dialog. A new instance's dialog is kept a moment, to ease out as it came in;
+    /// the instance sheet (editing) closes at once.
+    pub(super) fn close_dialog(&mut self) {
+        if let Some(d) = self.dialog.take() {
+            if d.editing.is_none() {
+                self.leaving = Some(d);
+            }
+        }
+    }
+
     pub(super) fn location_busy(&self) -> bool {
         self.dialog.as_ref().is_some_and(|d| d.busy)
     }
@@ -160,8 +173,6 @@ impl Launcher {
                 .items_center()
                 .justify_center()
                 .size(px(size))
-                .border_2()
-                .border_color(t.outline)
         };
         match &instance.icon {
             Some(Icon::Colour(hex)) => {
@@ -384,7 +395,7 @@ impl Launcher {
             if changed {
                 d.discarding = true;
             } else {
-                self.instances.dialog = None;
+                self.instances.close_dialog();
             }
         }
     }
@@ -593,7 +604,7 @@ impl Launcher {
                         let typed_meanwhile = edited && this.sheet_changed();
                         match (typed_meanwhile, &mut this.instances.dialog) {
                             (true, Some(d)) => d.busy = false,
-                            _ => this.instances.dialog = None,
+                            _ => this.instances.close_dialog(),
                         }
                         // Play shows the download's progress; Versions shows it too.
                         if let Some(release) = download {
@@ -622,6 +633,8 @@ impl Launcher {
         if t.glass {
             return self.glass_instance_dialog(cx);
         }
+        // The blocky look's dialog closes at once.
+        self.instances.leaving = None;
         let d = self.instances.dialog.as_ref()?;
         let editing_id = d.editing.clone();
         let chosen = d
@@ -722,10 +735,9 @@ impl Launcher {
                 .items_center()
                 .justify_center()
                 .size(px(40.))
-                .border_2()
-                .border_color(if chosen { t.accent } else { t.rule })
+                .rounded(px(theme::RADIUS))
+                .when(chosen, |d| d.bg(t.accent.opacity(0.18)))
                 .cursor_pointer()
-                .hover(move |s| s.border_color(t.outline))
         };
         let instance =
             editing_id.and_then(|id| self.instances.list.iter().find(|i| i.id == id).cloned());
@@ -773,7 +785,9 @@ impl Launcher {
             let chosen = !pictured && icon == Some(Icon::Texture(name.into()));
             tiles.push(
                 tile(format!("instance-icon-{name}"), chosen)
-                    .bg(t.well)
+                    // The well under the picture, unless it is the chosen one: the tile's tint
+                    // marks it.
+                    .when(!chosen, |d| d.bg(t.well))
                     .child(gpui::img(image).size(px(28.)))
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         if let Some(d) = &mut this.instances.dialog {
@@ -802,6 +816,7 @@ impl Launcher {
             );
         }
         let choose = shell::action("instance-picture", shell::Action::Quiet, &t)
+            .a11y_name(tr("Choose image…"))
             .child(shell::label(tr("Choose image…").to_string()))
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                 this.choose_instance_picture(cx);
@@ -833,6 +848,7 @@ impl Launcher {
             body = body.child(text(theme::CAPTION).text_color(t.danger).child(e));
         }
         let cancel = shell::action("instance-cancel", shell::Action::Quiet, &t)
+            .a11y_name(tr("Cancel"))
             .child(shell::label(tr("Cancel").to_string()));
         let label = match (editing, busy, copy) {
             (_, true, true) if !java => "Copying…",
@@ -842,14 +858,16 @@ impl Launcher {
         let save = shell::action("instance-save", shell::Action::Main, &t)
             .h(px(theme::CONTROL + 6.))
             .text_size(px(theme::night::UI.px))
+            .a11y_name(tr(label))
             .child(shell::label(tr(label).to_string()));
         // A modpack becomes an instance by being imported, on the Mods page.
         let import = (!editing && !busy).then(|| {
             shell::action("instance-import", shell::Action::Quiet, &t)
+                .a11y_name(tr("Import a modpack…"))
                 .child(shell::label(tr("Import a modpack…").to_string()))
                 .mr_auto()
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    this.instances.dialog = None;
+                    this.instances.close_dialog();
                     this.show_modpack(None);
                     cx.notify();
                 }))
@@ -861,15 +879,13 @@ impl Launcher {
             .gap(px(8.))
             .px(px(28.))
             .py(px(16.))
-            .border_t_1()
-            .border_color(plate::alpha(n.stroke, n.rule_alpha))
             .items_center()
             .children(import);
         let foot = if busy {
             foot.child(disabled(cancel)).child(disabled(save))
         } else {
             foot.child(cancel.on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                this.instances.dialog = None;
+                this.instances.close_dialog();
                 cx.notify();
             })))
             .child(save.on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
@@ -882,7 +898,6 @@ impl Launcher {
             theme::night::PIXEL_CORNER,
             2,
             Some(plate::alpha(n.card, 0.98)),
-            Some((plate::alpha(n.stroke, 2. * n.stroke_alpha), 1.)),
         )
         .flex()
         .flex_col()

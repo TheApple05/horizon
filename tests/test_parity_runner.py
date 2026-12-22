@@ -1104,7 +1104,7 @@ class ParityRunnerTests(unittest.TestCase):
         # With no list of a caller's own, the differences registry's known-failing entries are the list.
         self.assertEqual(set(parity.known_failing({})),
                          {"block_removal", "crafter", "datafix", "dragon_render", "portal_cooldown",
-                          "run_coordinate_feedback", "save_roundtrip", "seed_sync"})
+                          "save_roundtrip", "seed_sync"})
 
     def test_named_only_harnesses_are_listed_from_the_host_config(self):
         self.assertEqual(parity.named_only({"named_only": {"lan_integration": "slow"}}), {"lan_integration": "slow"})
@@ -2512,6 +2512,7 @@ class KnownFlakyTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             summary = Path(tmp) / "summary.md"
             with patched_environment({"GITHUB_STEP_SUMMARY": str(summary)}), \
+                    mock.patch.object(parity, "STATE_DIR", Path(tmp) / "light"), \
                     mock.patch("builtins.print"):
                 parity.report_retries(
                     {"dedicated_server": {"status": "fail", "retried": "known flaky", "retry_status": "pass"},
@@ -2524,7 +2525,7 @@ class KnownFlakyTests(unittest.TestCase):
                       "known flaky: timer", text)
         self.assertIn("RETRIED food: failed, then passed on its diagnostic rerun (counts as failed; "
                       "its first run reused oracle results; it no longer reuses them)", text)
-        self.assertNotIn("light", text)
+        self.assertNotIn("\n- RETRIED light:", text)
 
     def test_the_known_flaky_list_has_a_reason_per_harness(self):
         flaky = parity.known_flaky(parity.host_config())

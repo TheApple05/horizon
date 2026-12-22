@@ -2573,7 +2573,10 @@ impl Game<'_> {
         let Some(host) = &self.lan else {
             return false;
         };
-        if host.hub.provenance_on() && line.split_whitespace().next() == Some("antidupe") {
+        let root = line.split_whitespace().next();
+        if (host.hub.provenance_on() && root == Some("antidupe"))
+            || (host.hub.anticheat_command_level().is_some() && root == Some("anticheat"))
+        {
             return false;
         }
         if self
@@ -2621,6 +2624,11 @@ impl Game<'_> {
         if self.lan.is_none()
             || self.native_commands.level(line).is_none()
             || (self.provenance_on() && line.split_whitespace().next() == Some("antidupe"))
+            || (self
+                .lan
+                .as_ref()
+                .is_some_and(|h| h.hub.anticheat_command_level().is_some())
+                && line.split_whitespace().next() == Some("anticheat"))
         {
             return false;
         }
@@ -3216,13 +3224,7 @@ mod tests {
     }
 
     fn stack(item: &str, count: u32) -> Option<ItemStack> {
-        Some(ItemStack {
-            stack_id: horizon_core::provenance::StackId::NONE,
-            item: item.into(),
-            count,
-            damage: 0,
-            extra: None,
-        })
+        Some(ItemStack::new(item, count))
     }
 
     #[test]

@@ -1544,13 +1544,12 @@ impl SyncData {
                 overlay,
                 conventions,
             );
-            if definitions.definitions().is_empty() {
-                continue;
-            }
             let Some(names) = Self::registry_names(builtin, dynamic, key) else {
                 continue;
             };
             let tags = definitions.build_resources(|id| names.get(id).copied());
+            // `TagNetworkSerialization.serializeTagsToNetwork` leaves out a registry
+            // without tags, also on a reload that removed its last one.
             if !tags.is_empty() {
                 registries.push(RegistryTags {
                     registry: key.clone(),
@@ -1900,6 +1899,39 @@ mod tests {
         };
         assert_eq!(sent("minecraft:mineable/pickaxe"), None);
         assert_eq!(sent("minecraft:climbable"), Some(vec![1]));
+    }
+
+    /// A registry with no tags is not in the packet, as in vanilla's
+    /// `TagNetworkSerialization.serializeTagsToNetwork`.
+    #[test]
+    fn a_registry_without_tags_is_not_sent() {
+        let root = tempfile::tempdir().unwrap();
+        let entity = root.path().join("data/minecraft/tags/entity_type");
+        std::fs::create_dir_all(&entity).unwrap();
+        std::fs::write(
+            entity.join("undead.json"),
+            br#"{"values":["minecraft:zombie"]}"#,
+        )
+        .unwrap();
+        let ids = |name: &str| horizon_protocol::registry::Ids::from_names(vec![name.into()]);
+        let builtin = Builtin {
+            registries: HashMap::from([
+                ("minecraft:menu".to_owned(), ids("minecraft:furnace")),
+                ("minecraft:entity_type".to_owned(), ids("minecraft:zombie")),
+            ]),
+        };
+        let tags = SyncData::load_tags(
+            root.path(),
+            &builtin,
+            &Dynamic::default(),
+            &horizon_world::loot::PackOverlay::NONE,
+        );
+        let sent: Vec<&str> = tags
+            .registries
+            .iter()
+            .map(|r| r.registry.as_str())
+            .collect();
+        assert_eq!(sent, ["minecraft:entity_type"]);
     }
 
     #[test]
