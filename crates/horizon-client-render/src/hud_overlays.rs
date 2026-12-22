@@ -1474,9 +1474,9 @@ mod text_position_tests {
 }
 
 #[cfg(test)]
-mod boss_bar_room_tests;
-#[cfg(test)]
 mod backdrop_tests;
+#[cfg(test)]
+mod boss_bar_room_tests;
 
 #[cfg(test)]
 mod effect_order_tests;
