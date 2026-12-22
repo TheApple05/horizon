@@ -679,7 +679,9 @@ impl ServerEntity {
         }
         let passengers = riding.passengers(e.id);
         let held: &[i32] = self.passengers.as_ref().map_or(&[], |p| p.as_slice());
-        if passengers != held {
+        // Not `!=`: that is a `memcmp`, which on two empty slices (nearly every
+        // entity) costs AVX-512 CPUs a suppressed fault each time.
+        if !passengers.iter().eq(held) {
             out.push(riding.set_passengers(e.id));
             self.passengers
                 .get_or_insert_with(|| Box::new(Vec::new()))
@@ -1062,6 +1064,9 @@ pub struct TrackEvent {
 /// the events.
 #[derive(Default)]
 pub struct Tracker {
+    pub(super) held_moves: crate::fast_hash::FxHashMap<i32, super::hub::mob_flow::Pending>,
+    /// The newest motion and rotation packet held back per mob and packet id.
+    pub(super) held_latest: crate::fast_hash::FxHashMap<(i32, i32), super::hub::mob_flow::Latest>,
     seen: crate::fast_hash::FxHashMap<i32, Arc<Tracked>>,
     /// A failed initial general-entity snapshot is retried on its next change,
     /// only for this tracking lifetime and connection.
@@ -1183,6 +1188,8 @@ impl Tracker {
     pub fn clear(&mut self) {
         self.verified.clear();
         self.hide_added.clear();
+        self.held_moves.clear();
+        self.held_latest.clear();
         self.pending_general_snapshots.clear();
         let events = &mut self.events;
         events.extend(self.seen.drain().map(|(entity, tracked)| TrackEvent {
@@ -1206,6 +1213,8 @@ impl Tracker {
             return false;
         };
         self.verified.clear();
+        self.held_moves.remove(&id);
+        super::hub::mob_flow::forget(&mut self.held_latest, id);
         self.pending_general_snapshots.remove(&(id as u32));
         self.events.push(TrackEvent {
             start: false,
@@ -2092,6 +2101,16 @@ impl Entities {
                         });
                     }
                     if !removed.is_empty() {
+                        if !v.tracker.held_moves.is_empty() {
+                            for id in &removed {
+                                v.tracker.held_moves.remove(id);
+                            }
+                        }
+                        if !v.tracker.held_latest.is_empty() {
+                            for &id in &removed {
+                                super::hub::mob_flow::forget(&mut v.tracker.held_latest, id);
+                            }
+                        }
                         if !v.tracker.pending_general_snapshots.is_empty() {
                             for &id in &removed {
                                 v.tracker.pending_general_snapshots.remove(&(id as u32));
