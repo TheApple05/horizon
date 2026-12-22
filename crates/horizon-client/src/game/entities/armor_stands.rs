@@ -3954,9 +3954,26 @@ mod pumpkin_equippable_use_tests {
 }
 
 #[cfg(test)]
-mod stand_water_fall_tests {
+fn loaded_stand_game<'a>(
+    resources: &'a mut Option<std::sync::Arc<crate::game::Resources>>,
+) -> crate::game::Game<'a> {
     use horizon_client::motion::PlayerMotion;
     use horizon_core::{geometry::Vec3, position::BlockPos};
+
+    let mut game = crate::game::game_tests::tests::server_game(resources);
+    game.build_registries();
+    game.set_allow_commands(true);
+    game.player = Some(PlayerMotion::new(game.motion, Vec3::new(14.5, 200.0, 14.5)).unwrap());
+    game.block_ticks
+        .add_empty_chunk(BlockPos::new(0, 0, 0).chunk())
+        .unwrap();
+    assert!(game.run_command("forceload add 0 0"));
+    game
+}
+
+#[cfg(test)]
+mod stand_water_fall_tests {
+    use horizon_core::geometry::Vec3;
 
     /// `Entity.checkFallDamage`: an entity not yet in water looks again after its move
     /// (`updateInWaterStateAndDoWaterCurrentPushing`), so the tick a falling stand enters
@@ -3966,14 +3983,7 @@ mod stand_water_fall_tests {
     #[ignore = "daily"]
     fn a_falling_stand_entering_water_has_its_fall_reset_that_tick() {
         let mut resources = None;
-        let mut game = crate::game::game_tests::tests::server_game(&mut resources);
-        game.build_registries();
-        game.set_allow_commands(true);
-        game.player = Some(PlayerMotion::new(game.motion, Vec3::new(14.5, 200.0, 14.5)).unwrap());
-        game.block_ticks
-            .add_empty_chunk(BlockPos::new(0, 0, 0).chunk())
-            .unwrap();
-        assert!(game.run_command("forceload add 0 0"));
+        let mut game = super::loaded_stand_game(&mut resources);
         assert!(game.run_command("fill 0 189 0 15 189 15 stone"));
         assert!(game.run_command("setblock 4 190 4 water"));
         assert!(game.run_command(
@@ -4001,14 +4011,7 @@ mod stand_water_fall_tests {
     fn floored_game<'a>(
         resources: &'a mut Option<std::sync::Arc<crate::game::Resources>>,
     ) -> crate::game::Game<'a> {
-        let mut game = crate::game::game_tests::tests::server_game(resources);
-        game.build_registries();
-        game.set_allow_commands(true);
-        game.player = Some(PlayerMotion::new(game.motion, Vec3::new(14.5, 200.0, 14.5)).unwrap());
-        game.block_ticks
-            .add_empty_chunk(BlockPos::new(0, 0, 0).chunk())
-            .unwrap();
-        assert!(game.run_command("forceload add 0 0"));
+        let mut game = super::loaded_stand_game(resources);
         assert!(game.run_command("fill 0 189 0 15 189 15 stone"));
         game
     }
@@ -4096,8 +4099,7 @@ mod stand_water_fall_tests {
 
 #[cfg(test)]
 mod stand_stuck_tests {
-    use horizon_client::motion::PlayerMotion;
-    use horizon_core::{geometry::Vec3, position::BlockPos};
+    use horizon_core::geometry::Vec3;
 
     /// One particle-engine tick: queued spawns go live (`particlesToAdd`).
     fn tick_particles(game: &mut crate::game::Game<'_>) {
@@ -4118,14 +4120,7 @@ mod stand_stuck_tests {
         setup: &str,
         y: f64,
     ) -> crate::game::Game<'a> {
-        let mut game = crate::game::game_tests::tests::server_game(resources);
-        game.build_registries();
-        game.set_allow_commands(true);
-        game.player = Some(PlayerMotion::new(game.motion, Vec3::new(14.5, 200.0, 14.5)).unwrap());
-        game.block_ticks
-            .add_empty_chunk(BlockPos::new(0, 0, 0).chunk())
-            .unwrap();
-        assert!(game.run_command("forceload add 0 0"));
+        let mut game = super::loaded_stand_game(resources);
         assert!(game.run_command("fill 0 189 0 15 189 15 stone"));
         assert!(game.run_command(setup));
         assert!(game.run_command(&format!(
@@ -4620,9 +4615,6 @@ mod postbaseline_lodestone_controls {
 
 #[cfg(test)]
 mod stand_shulker_join_order_tests {
-    use horizon_client::motion::PlayerMotion;
-    use horizon_core::{geometry::Vec3, position::BlockPos};
-
     /// A shulker hanging from a ceiling block opens its lid downward onto an
     /// armor stand falling toward the floor under it, the stand having joined
     /// the level after the shulker. The fall step (0.026) alone does not
@@ -4636,14 +4628,7 @@ mod stand_shulker_join_order_tests {
     #[ignore = "daily"]
     fn a_later_stand_stays_grounded_when_a_shulker_lid_push_is_stopped_by_the_floor() {
         let mut resources = None;
-        let mut game = crate::game::game_tests::tests::server_game(&mut resources);
-        game.build_registries();
-        game.set_allow_commands(true);
-        game.player = Some(PlayerMotion::new(game.motion, Vec3::new(14.5, 200.0, 14.5)).unwrap());
-        game.block_ticks
-            .add_empty_chunk(BlockPos::new(0, 0, 0).chunk())
-            .unwrap();
-        assert!(game.run_command("forceload add 0 0"));
+        let mut game = super::loaded_stand_game(&mut resources);
         assert!(game.run_command("fill 0 199 0 15 199 15 stone"));
         assert!(game.run_command("setblock 8 203 8 stone"));
         // The shulker joins first, hanging lid-down from the ceiling block.
@@ -4696,14 +4681,7 @@ mod stand_shulker_join_order_tests {
     #[ignore = "daily"]
     fn a_stand_joined_before_its_shulker_ticks_ahead_of_the_push_despite_an_earlier_shulker() {
         let mut resources = None;
-        let mut game = crate::game::game_tests::tests::server_game(&mut resources);
-        game.build_registries();
-        game.set_allow_commands(true);
-        game.player = Some(PlayerMotion::new(game.motion, Vec3::new(14.5, 200.0, 14.5)).unwrap());
-        game.block_ticks
-            .add_empty_chunk(BlockPos::new(0, 0, 0).chunk())
-            .unwrap();
-        assert!(game.run_command("forceload add 0 0"));
+        let mut game = super::loaded_stand_game(&mut resources);
         assert!(game.run_command("fill 0 199 0 15 199 15 stone"));
         assert!(game.run_command("setblock 8 203 8 stone"));
         // An unrelated shulker joins first, far from the stand to come.
@@ -4761,14 +4739,7 @@ mod stand_shulker_join_order_tests {
     #[ignore = "daily"]
     fn a_rider_sits_on_its_stand_the_same_tick_the_stand_ticks_after_an_earlier_shulker() {
         let mut resources = None;
-        let mut game = crate::game::game_tests::tests::server_game(&mut resources);
-        game.build_registries();
-        game.set_allow_commands(true);
-        game.player = Some(PlayerMotion::new(game.motion, Vec3::new(14.5, 200.0, 14.5)).unwrap());
-        game.block_ticks
-            .add_empty_chunk(BlockPos::new(0, 0, 0).chunk())
-            .unwrap();
-        assert!(game.run_command("forceload add 0 0"));
+        let mut game = super::loaded_stand_game(&mut resources);
         assert!(game.run_command("fill 0 199 0 15 199 15 stone"));
         assert!(game.run_command("setblock 6 200 8 stone"));
         // A west wall shulker joins first; its lid opens east, over where
@@ -4826,14 +4797,7 @@ mod stand_shulker_join_order_tests {
     #[ignore = "daily"]
     fn reseating_a_moved_stand_leaves_a_turning_boats_rider_head_alone() {
         let mut resources = None;
-        let mut game = crate::game::game_tests::tests::server_game(&mut resources);
-        game.build_registries();
-        game.set_allow_commands(true);
-        game.player = Some(PlayerMotion::new(game.motion, Vec3::new(14.5, 200.0, 14.5)).unwrap());
-        game.block_ticks
-            .add_empty_chunk(BlockPos::new(0, 0, 0).chunk())
-            .unwrap();
-        assert!(game.run_command("forceload add 0 0"));
+        let mut game = super::loaded_stand_game(&mut resources);
         assert!(game.run_command("summon minecraft:oak_boat 2.5 200.0 2.5"));
         assert!(game.run_command("summon minecraft:cow 2.5 201.0 2.5"));
         assert!(game.run_command("summon minecraft:armor_stand 8.5 200.0 8.5"));
@@ -4881,14 +4845,7 @@ mod stand_shulker_join_order_tests {
     #[ignore = "daily"]
     fn a_stand_sliding_into_a_shulkers_lid_reach_ticks_behind_it() {
         let mut resources = None;
-        let mut game = crate::game::game_tests::tests::server_game(&mut resources);
-        game.build_registries();
-        game.set_allow_commands(true);
-        game.player = Some(PlayerMotion::new(game.motion, Vec3::new(14.5, 200.0, 14.5)).unwrap());
-        game.block_ticks
-            .add_empty_chunk(BlockPos::new(0, 0, 0).chunk())
-            .unwrap();
-        assert!(game.run_command("forceload add 0 0"));
+        let mut game = super::loaded_stand_game(&mut resources);
         assert!(game.run_command("fill 0 198 0 15 198 15 stone"));
         assert!(game.run_command("setblock 8 203 8 stone"));
         // The shulker joins first, hanging lid-down from the ceiling block,
