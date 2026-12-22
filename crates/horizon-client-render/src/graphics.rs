@@ -795,8 +795,8 @@ pub fn gpu_culling_lost() -> bool {
 /// Applies at the next start (`HORIZON_MESH_SHADER` overrides when set).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum TerrainPipelineMode {
-    /// Benchmarked on-device at startup: picks the fastest solid-terrain backend for this GPU
-    /// across MDI, Flat, and (when offered) Mesh Shaders, and caches the profile on disk.
+    /// MDI, or Mesh Shaders where the adapter has them and a startup benchmark (cached on disk)
+    /// finds them faster. Never `Flat` for every frame.
     #[default]
     Auto,
     /// Standard per-section multi-draw indirect (MDI) terrain pipeline.
@@ -808,7 +808,7 @@ pub enum TerrainPipelineMode {
 }
 impl TerrainPipelineMode {
     pub const ALL: [Self; 4] = [Self::Auto, Self::Mdi, Self::Flat, Self::Mesh];
-    /// Choices offered on adapters without hardware mesh shaders (still supports Auto MDI vs Flat).
+    /// Choices offered on adapters without hardware mesh shaders (Auto is then MDI).
     pub const WITHOUT_MESH: [Self; 3] = [Self::Auto, Self::Mdi, Self::Flat];
     /// Choices offered on adapters with mesh shaders but without Flat storage-buffer support.
     pub const WITHOUT_FLAT: [Self; 3] = [Self::Auto, Self::Mdi, Self::Mesh];
@@ -977,6 +977,9 @@ pub struct Graphics {
     pub leaf_culling: LeafCullingMode,
     /// Draw regular ice opaque in the solid pass, without its see-through texture.
     pub opaque_ice: bool,
+    /// Opt-in coplanar greedy meshing for near terrain (effective only when Smooth Lighting
+    /// is Off and Biome Blend is 0).
+    pub greedy_meshing: bool,
     /// Cache settled shulker-box models.
     pub cache_shulker_boxes: bool,
     /// Cache sign-text geometry.
@@ -1115,6 +1118,7 @@ impl Default for Graphics {
             particle_culling: ParticleCullingMode::Off,
             leaf_culling: LeafCullingMode::Off,
             opaque_ice: false,
+            greedy_meshing: false,
             cache_shulker_boxes: false,
             // Sign text has used its renderer cache independently of the new model caches.
             cache_signs: true,
@@ -1267,6 +1271,7 @@ impl Graphics {
                 "particleCulling" => g.particle_culling = ParticleCullingMode::parse(value),
                 "leafCulling" => g.leaf_culling = LeafCullingMode::parse(value),
                 "opaqueIce" => g.opaque_ice = flag(g.opaque_ice),
+                "greedyMeshing" => g.greedy_meshing = flag(g.greedy_meshing),
                 "parallelTick" => g.parallel_tick = ParallelTickMode::parse(value),
                 "blockEntityCache" => {
                     let enabled = flag(false);
@@ -1384,9 +1389,14 @@ impl Graphics {
         }
         g
     }
+    /// Whether near-terrain greedy meshing is active: requires opt-in (`greedy_meshing`),
+    /// Smooth Lighting off, and Biome Blend 0.
+    pub fn greedy_meshing_effective(&self, smooth_lighting: bool, biome_blend: i32) -> bool {
+        self.greedy_meshing && !smooth_lighting && biome_blend == 0
+    }
     pub fn serialize(&self) -> String {
         let mut text = format!(
-            "preset:{}\nlodDistance:{}\nfarDetail:{}\ncaveCulling:{}\nentityCulling:{}\nentityCullingPrecheck:{}\nparticleCulling:{}\nleafCulling:{}\nopaqueIce:{}\nblockEntityCacheShulkerBoxes:{}\nblockEntityCacheSigns:{}\nblockEntityCacheDecoratedPots:{}\nblockEntityCacheBells:{}\nblockEntityCacheChests:{}\nblockEntityCacheBanners:{}\nblockEntityCacheCopperGolemStatues:{}\nchunkUpdates:{}\nuploadBudgetKiB:{}\ntextureBudgetMiB:{}\npbrBudgetMiB:{}\nsky:{}\nfog:{}\nweather:{}\nanimatedTextures:{}\nditherCutoutMips:{}\npresentMode:{}\nframePacing:{}\nworkers:{}\noverlay:{}\nresolutionScale:{}\ndynamicResolution:{}\ntargetFps:{}\nfxaa:{}\ntaa:{}\nupscaling:{}\nupscalingSharpness:{}\nscreenshotQuality:{}\nframeGeneration:{}\nhdr:{}\nhdrPaperWhite:{}\nhdrPeak:{}\nhdrBlackLevel:{}\nhdrUiNits:{}\nhdrColorBoost:{}\nhdrLook:{}\nbatteryMode:{}\nshadowCache:{}\nrayTracing:{}\ngraphicsApi:{}\npickedShaderPack:{}\nbatchTranslucent:{}\ngpuCulling:{}\nparallelTick:{}\n",
+            "preset:{}\nlodDistance:{}\nfarDetail:{}\ncaveCulling:{}\nentityCulling:{}\nentityCullingPrecheck:{}\nparticleCulling:{}\nleafCulling:{}\nopaqueIce:{}\ngreedyMeshing:{}\nblockEntityCacheShulkerBoxes:{}\nblockEntityCacheSigns:{}\nblockEntityCacheDecoratedPots:{}\nblockEntityCacheBells:{}\nblockEntityCacheChests:{}\nblockEntityCacheBanners:{}\nblockEntityCacheCopperGolemStatues:{}\nchunkUpdates:{}\nuploadBudgetKiB:{}\ntextureBudgetMiB:{}\npbrBudgetMiB:{}\nsky:{}\nfog:{}\nweather:{}\nanimatedTextures:{}\nditherCutoutMips:{}\npresentMode:{}\nframePacing:{}\nworkers:{}\noverlay:{}\nresolutionScale:{}\ndynamicResolution:{}\ntargetFps:{}\nfxaa:{}\ntaa:{}\nupscaling:{}\nupscalingSharpness:{}\nscreenshotQuality:{}\nframeGeneration:{}\nhdr:{}\nhdrPaperWhite:{}\nhdrPeak:{}\nhdrBlackLevel:{}\nhdrUiNits:{}\nhdrColorBoost:{}\nhdrLook:{}\nbatteryMode:{}\nshadowCache:{}\nrayTracing:{}\ngraphicsApi:{}\npickedShaderPack:{}\nbatchTranslucent:{}\ngpuCulling:{}\nparallelTick:{}\n",
             self.preset.name(),
             self.lod_distance,
             self.far_detail.name(),
@@ -1396,6 +1406,7 @@ impl Graphics {
             self.particle_culling.name(),
             self.leaf_culling.name(),
             bool_text(self.opaque_ice),
+            bool_text(self.greedy_meshing),
             bool_text(self.cache_shulker_boxes),
             bool_text(self.cache_signs),
             bool_text(self.cache_decorated_pots),
@@ -1805,6 +1816,7 @@ mod tests {
             particle_culling: ParticleCullingMode::Asynchronous,
             leaf_culling: LeafCullingMode::SolidAggressive,
             opaque_ice: true,
+            greedy_meshing: true,
             cache_shulker_boxes: true,
             cache_signs: true,
             cache_decorated_pots: true,

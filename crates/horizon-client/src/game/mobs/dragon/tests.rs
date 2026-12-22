@@ -1,6 +1,43 @@
 use super::*;
 
 #[test]
+#[ignore = "daily"]
+fn vanished_staff_are_excluded_from_the_arena_ticket() {
+    use horizon_client::lan::guest::SPECTATOR;
+    use mod_api::{PermissionNode, PermissionValueType};
+
+    crate::game::native_guest_turn_tests::with_guests(|game| {
+        let hub = &mut game.lan.as_mut().unwrap().hub;
+        hub.guests.remove(1);
+        hub.update_guest(12, |g| g.loaded = true).unwrap();
+        let node = PermissionNode::new("staff-tools.vanish.see", PermissionValueType::Boolean);
+        hub.set_node_hidden(12, Some(node));
+        game.update_chunk_tickets();
+        assert!(!game.fight_has_players());
+        assert!(game.fight_players().is_empty());
+        assert!(!game.tickets.levels().entity_ticking(0, 0));
+        game.lan
+            .as_mut()
+            .unwrap()
+            .hub
+            .update_guest(12, |g| g.game_mode = SPECTATOR)
+            .unwrap();
+        game.update_chunk_tickets();
+        assert!(!game.fight_has_players());
+        assert!(!game.tickets.levels().entity_ticking(0, 0));
+        let other = PermissionNode::new("other.vanish.see", PermissionValueType::Boolean);
+        game.lan
+            .as_mut()
+            .unwrap()
+            .hub
+            .set_node_hidden(12, Some(other));
+        game.update_chunk_tickets();
+        assert!(game.fight_has_players());
+        assert!(game.tickets.levels().entity_ticking(0, 0));
+    });
+}
+
+#[test]
 fn strafe_fireball_uses_the_float_dot_at_the_edge_of_its_arc() {
     // At 9.5 degrees the biased angle rounds to 9.99999F, not 10.
     assert!(within_strafe_angle(0.0, 0.16734260908141957, -1.0));
@@ -618,15 +655,14 @@ fn dragon(phase: Phase) -> Dragon {
 fn a_perched_dragons_damage_survives_the_chunk_save() {
     let mut d = dragon(Phase::Flaming { ticks: 0 });
     d.sitting_damage = 12.5;
-    let tag = d.to_nbt([1, 2, 3, 4], None);
+    let mut tag = d.to_nbt([1, 2, 3, 4], None);
     let back = Dragon::from_nbt(&tag, 0).unwrap();
     assert_eq!(back.sitting_damage, 12.5);
     // No key at all reads as no damage accumulated.
-    let mut bare = tag.clone();
-    if let horizon_core::nbt::Tag::Compound(fields) = &mut bare {
+    if let horizon_core::nbt::Tag::Compound(fields) = &mut tag {
         fields.remove(&"sitting_damage_received".into());
     }
-    assert_eq!(Dragon::from_nbt(&bare, 0).unwrap().sitting_damage, 0.0);
+    assert_eq!(Dragon::from_nbt(&tag, 0).unwrap().sitting_damage, 0.0);
 }
 fn flying() -> Phase {
     Phase::Holding {
@@ -1787,9 +1823,7 @@ fn a_crystal_destroyed_by_the_player_carries_them_into_its_blast() {
         game.creative = false;
         game.ui.difficulty = 2;
         game.build_registries();
-        game.player = Some(
-            PlayerMotion::new(game.motion, Vec3::new(10.5, 64.0, 8.5)).unwrap(),
-        );
+        game.player = Some(PlayerMotion::new(game.motion, Vec3::new(10.5, 64.0, 8.5)).unwrap());
         game.crystals.clear();
         game.crystals
             .push(Crystal::new(9000, Vec3::new(8.5, 64.0, 8.5), false, 0));

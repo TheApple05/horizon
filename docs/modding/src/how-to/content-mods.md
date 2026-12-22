@@ -6,10 +6,7 @@ Create a project, edit its JSON files, then build and run it.
 ## Create and package your mod
 
 ```sh
-# A prebuilt binary for Linux x86_64/aarch64, macOS x86_64/arm64 or Windows x86_64:
-cargo binstall --git https://github.com/horizon-rust/horizon cargo-horizon-mod
-# Or build it from source, without cargo-binstall:
-cargo install --git https://github.com/horizon-rust/horizon cargo-horizon-mod
+cargo install --locked --git https://github.com/horizon-rust/horizon cargo-horizon-mod
 cargo horizon-mod new my-mod        # a content mod: manifest, one block with its model, loot and recipe
 cd my-mod
 cargo horizon-mod run               # build my-mod.hmod, then start the game with it turned on
@@ -325,6 +322,10 @@ worldgen/feature block-property checks; unset inherits the template. The held-ow
 `same_block` (hiding faces between states of the same block, as glass does), `false` sets it to `never`, and unset
 inherits the template's rule. Setting the field replaces the template's rule outright (even a leaves or bars
 rule), so leaf and ice graphics modes then follow the declared rule instead of the template class.
+
+`redstone_conductor` sets `BlockBehaviour.Properties.isRedstoneConductor` (`true` or `false`) in both the block
+behaviour flags (redstone simulation, block-state queries, chests, minecarts) and mob data flags; unset inherits the
+template.
 
 `dynamic_light: true` makes a block's light depend on where it is, not only on its state
 (`IBlockExtension.hasDynamicLightEmission`): a lamp that glows only on a powered rail, a crystal brighter deeper
@@ -1347,6 +1348,15 @@ smallest group above its largest, a spawn cost that is not finite, a climate num
 0xFFFFFF and a temperature modifier other than `none` or `frozen` refuse the mods at startup, naming the mod.
 Declared modifiers apply when the world loads, through the same content loader as file modifiers, to both the
 generator and the game's biome table, including when no data pack is enabled.
+
+A declared modifier may also carry a `selector: Some(BiomeSelector { include, exclude, all })` beside its
+`biomes` list (`biomes` may then be empty). A biome matches when it is in `biomes`, in `include`, or `all` is
+set, and it is not in `exclude`; exclusion by id or tag wins over every inclusion, including `all`. The
+selector resolves against the world's final biomes and merged tags when the tables build, so biomes other mods
+and packs add are matched without being listed. An included biome or tag the world lacks is skipped with a log
+line, an excluded one the world lacks is inert, and a selector matching nothing logs that it resolved empty. A defined
+exclusion tag that cannot fully expand skips the whole modifier with a log line instead of applying it more broadly. The
+selector is code-declared only: a data file naming `horizon:biome_selector` is skipped with a warning.
 
 A modifier changes a biome that already generates. To add a mod's own biomes to the Overworld or the Nether, a code mod
 declares a **biome region** instead: `Registrar::declare_biome_region(path, region)` takes a `BiomeRegion` (its
