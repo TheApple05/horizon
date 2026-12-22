@@ -1135,4 +1135,5 @@ pub mod shared {
 }
 
 #[cfg(test)]
+#[path = "cache/tests.rs"]
 mod tests;
