@@ -2173,20 +2173,11 @@ fn mob_from_nbt_at(
             // A mount's rolled health and speed stay attribute bases, which the server syncs.
             let equine = crate::mobs::equine::is_equine(m.species());
             match id.as_str() {
-                "minecraft:max_health" if equine => crate::mobs::finalize::set_base(
-                    &mut m,
-                    crate::mobs::finalize::Attr::MaxHealth,
-                    v,
-                ),
-                "minecraft:movement_speed" if equine => crate::mobs::finalize::set_base(
-                    &mut m,
-                    crate::mobs::finalize::Attr::MovementSpeed,
-                    v,
-                ),
                 // A saved base other than the type's default is the
                 // attribute's base, which `/attribute ... base get` reads.
                 "minecraft:max_health"
-                    if cube
+                    if equine
+                        || cube
                         || crate::mobs::finalize::default_value(
                             &m,
                             crate::mobs::finalize::Attr::MaxHealth,
@@ -2206,7 +2197,8 @@ fn mob_from_nbt_at(
                     m.attrs.max_health = v as f32
                 }
                 "minecraft:movement_speed"
-                    if cube
+                    if equine
+                        || cube
                         || crate::mobs::finalize::default_value(
                             &m,
                             crate::mobs::finalize::Attr::MovementSpeed,
