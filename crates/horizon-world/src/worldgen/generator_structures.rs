@@ -1837,9 +1837,6 @@ mod tests {
         }
     }
 
-    use crate::heightmap::HeightmapType;
-    use crate::worldgen::anchor::WorldGenerationContext;
-    use crate::worldgen::structure::{jigsaw::JigsawContext, start::NoiseColumnTarget};
     use crate::worldgen::structure_terrain::Provider;
 
     /// The seed [`Silent`] answers `NoStructures` for.
