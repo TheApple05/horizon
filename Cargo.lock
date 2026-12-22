@@ -2642,6 +2642,7 @@ dependencies = [
  "horizon-client-core",
  "horizon-client-input",
  "horizon-command",
+ "horizon-controllers",
  "horizon-core",
  "horizon-engine-slots",
  "horizon-guest-stack",
@@ -2662,6 +2663,7 @@ dependencies = [
  "horizon-pvp-hud",
  "horizon-shader-api",
  "horizon-shaders",
+ "horizon-simd",
  "horizon-splitscreen",
  "horizon-system",
  "horizon-theme",
@@ -2701,6 +2703,10 @@ dependencies = [
  "horizon-world",
  "serde_json",
 ]
+
+[[package]]
+name = "horizon-controllers"
+version = "0.1.0"
 
 [[package]]
 name = "horizon-core"
@@ -3519,6 +3525,7 @@ dependencies = [
  "horizon-core",
  "naga",
  "png",
+ "spirv",
  "zip",
 ]
 
@@ -3596,6 +3603,7 @@ dependencies = [
  "horizon-assets",
  "horizon-core",
  "horizon-mod-api-macros",
+ "horizon-simd",
  "horizon-threads",
  "indexmap",
  "libm",

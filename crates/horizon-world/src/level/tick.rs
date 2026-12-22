@@ -340,22 +340,6 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
         }
     }
 
-    /// A due fluid tick from the queue.
-    fn run_due_fluid_tick(&mut self, tick: ScheduledTick) {
-        let state = self.state(tick.pos);
-        horizon_threads::work::set_chunk(tick.pos.x >> 4, tick.pos.z >> 4);
-        horizon_threads::work::set_block(self.b.block(state).0);
-        if TickTypeId(self.b.fluid(state).kind().tick_type_id()) == tick.kind {
-            let deferred = super::change_cause::scope(
-                || super::change_cause::ChangeCause::Fluid,
-                || self.fluid_tick(tick.pos),
-            );
-            if deferred {
-                self.ticks.fluids.defer(tick);
-            }
-        }
-    }
-
     /// `BlockState.randomTick` followed by the fluid's random tick.
     pub fn random_tick_at(&mut self, pos: BlockPos) {
         if super::change_cause::active() {
@@ -1891,6 +1875,31 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
         let block = b.table.block_by_name(&name)?;
         Some(b.table.with_properties_of(block, state))
     }
+    /// Whether the block of `state` weathers (`instanceof WeatheringCopper`): a weathering copper
+    /// class, or a block of the world's `neoforge:oxidizables` map, so a mod's own chain
+    /// (Create's shingles and tiles) is cleaned as vanilla's copper is.
+    fn weathers(&self, state: BlockStateId, pos: BlockPos) -> bool {
+        let b = self.b;
+        if b.data(state)
+            .implements(super::classes::Interface::WeatheringCopper)
+        {
+            return true;
+        }
+        // A block the map alone names is replaced by its earlier stage, which drops the block
+        // entity: leave a stateful one as it is rather than discard its data.
+        if b.has_flag(state, super::data::state_flags::BLOCK_ENTITY)
+            || self.level.has_mod_block_entity(pos)
+            || self.level.has_native_block_entity(state)
+        {
+            return false;
+        }
+        b.read_block_maps(|maps| {
+            let name = &*b.table.info(b.block(state)).name;
+            (maps.previous_oxidation(name).is_some() || maps.next_oxidation(name).is_some())
+                .then_some(())
+        })
+        .is_some()
+    }
     /// `LightningBolt.clearCopperOnLightningStrike`: the struck copper goes
     /// back to unoxidized, then 3 to 5 random walks of up to 8 steps each
     /// scrape one step of oxidation off the weathering copper they land on.
@@ -1898,9 +1907,7 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
     pub(crate) fn lightning_clear_copper(&mut self, struck: BlockPos) {
         let b = self.b;
         let state = self.state(struck);
-        let weathering = b
-            .data(state)
-            .implements(super::classes::Interface::WeatheringCopper);
+        let weathering = self.weathers(state, struck);
         let waxed = b.table.name(state).starts_with("minecraft:waxed_");
         if !(weathering || waxed) {
             return;
@@ -1920,9 +1927,7 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
                     let z = at.z - 1 + self.rand_int(3);
                     let candidate = BlockPos::new(x, y, z);
                     let state = self.state(candidate);
-                    if b.data(state)
-                        .implements(super::classes::Interface::WeatheringCopper)
-                    {
+                    if self.weathers(state, candidate) {
                         if let Some(previous) = self.copper_stepped(state, false) {
                             self.set_block_and_update(candidate, previous);
                         }
@@ -2012,7 +2017,9 @@ impl Behaviours {
             }
         }
         while let Ok(Some(tick)) = ticks.fluids.next_tick() {
-            self.sim(level, ticks).run_due_fluid_tick(tick);
+            self.dispatch_due_fluid_tick(level, ticks, tick, |b, level, ticks, pos, _| {
+                b.sim(level, ticks).fluid_tick(pos)
+            });
         }
         let _ = ticks.fluids.finish_tick();
     }
@@ -2053,7 +2060,9 @@ impl Behaviours {
             let Ok(Some(tick)) = ticks.fluids.next_tick() else {
                 return false;
             };
-            self.sim(level, ticks).run_due_fluid_tick(tick);
+            self.dispatch_due_fluid_tick(level, ticks, tick, |b, level, ticks, pos, _| {
+                b.sim(level, ticks).fluid_tick(pos)
+            });
         } else {
             let Ok(Some(tick)) = ticks.blocks.next_tick() else {
                 return false;
@@ -2062,10 +2071,11 @@ impl Behaviours {
         }
         true
     }
-    /// End a `scheduled_begin` phase.
+    /// End a `scheduled_begin` phase. Fluid ticks a published loop's slot stopped before stay due
+    /// for the next one.
     pub fn scheduled_finish(&self, ticks: &mut Ticks, fluids: bool) {
         let _ = if fluids {
-            ticks.fluids.finish_tick()
+            ticks.fluids.stop_tick()
         } else {
             ticks.blocks.finish_tick()
         };
@@ -2231,6 +2241,44 @@ impl Behaviours {
         let state = sim.state(pos);
         sim.tick_block(state, pos);
     }
+    /// Run the next due fluid tick through `run` when its block still holds the
+    /// scheduled fluid; returns `false` when no due fluid tick is left. When
+    /// `run` returns `true`, the tick is deferred (e.g. suppressed by an off
+    /// mod).
+    pub fn scheduled_fluid_step_with<L: LevelAccess + ?Sized>(
+        &self,
+        level: &mut L,
+        ticks: &mut Ticks,
+        run: impl FnOnce(&Behaviours, &mut L, &mut Ticks, BlockPos, crate::fluid::FluidState) -> bool,
+    ) -> bool {
+        let Ok(Some(tick)) = ticks.fluids.next_tick() else {
+            return false;
+        };
+        self.dispatch_due_fluid_tick(level, ticks, tick, run);
+        true
+    }
+    /// Execute a dequeued fluid tick if its block still holds the scheduled fluid.
+    fn dispatch_due_fluid_tick<L: LevelAccess + ?Sized>(
+        &self,
+        level: &mut L,
+        ticks: &mut Ticks,
+        tick: ScheduledTick,
+        run: impl FnOnce(&Behaviours, &mut L, &mut Ticks, BlockPos, crate::fluid::FluidState) -> bool,
+    ) {
+        let state = level.block_state(tick.pos);
+        horizon_threads::work::set_chunk(tick.pos.x >> 4, tick.pos.z >> 4);
+        horizon_threads::work::set_block(self.block(state).0);
+        let fluid = self.fluid(state);
+        if TickTypeId(fluid.kind().tick_type_id()) == tick.kind {
+            let deferred = super::change_cause::scope(
+                || super::change_cause::ChangeCause::Fluid,
+                || run(self, level, ticks, tick.pos, fluid),
+            );
+            if deferred {
+                ticks.fluids.defer(tick);
+            }
+        }
+    }
     /// Run one scheduled fluid tick at `pos` immediately.
     pub fn scheduled_fluid_tick<L: LevelAccess + ?Sized>(
         &self,
@@ -2239,6 +2287,16 @@ impl Behaviours {
         pos: BlockPos,
     ) {
         let _ = self.sim(level, ticks).fluid_tick(pos);
+    }
+    /// Run one due scheduled fluid tick at `pos`, returning `true` when it was
+    /// suppressed by an off mod and should be deferred.
+    pub fn run_fluid_tick<L: LevelAccess + ?Sized>(
+        &self,
+        level: &mut L,
+        ticks: &mut Ticks,
+        pos: BlockPos,
+    ) -> bool {
+        self.sim(level, ticks).fluid_tick(pos)
     }
 }
 
