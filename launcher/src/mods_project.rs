@@ -688,8 +688,7 @@ impl Launcher {
                     on,
                 )
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    let v = value.clone();
-                    this.mods_filter(|f| f.loader = if on { None } else { Some(v) });
+                    this.mods_filter(|f| f.loader = (!on).then(|| value.clone()));
                     cx.notify();
                 })),
             );
@@ -703,8 +702,7 @@ impl Launcher {
             let value = v.clone();
             versions = versions.child(chip(format!("mods-version-{v}"), v.clone(), on).on_click(
                 cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    let v = value.clone();
-                    this.mods_filter(|f| f.game_version = if on { None } else { Some(v) });
+                    this.mods_filter(|f| f.game_version = (!on).then(|| value.clone()));
                     cx.notify();
                 }),
             ));
@@ -715,7 +713,7 @@ impl Launcher {
             environment = environment.child(
                 chip(format!("mods-env-{}", e.label()), e.label().into(), on).on_click(
                     cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.mods_filter(|f| f.environment = if on { None } else { Some(e) });
+                        this.mods_filter(|f| f.environment = (!on).then_some(e));
                         cx.notify();
                     }),
                 ),
