@@ -312,6 +312,16 @@ struct Run<'a> {
     acknowledged: BTreeSet<Key>,
 }
 
+#[cfg(test)]
+fn test_run(report: &mut FaultReport, vfs: Arc<SimVfs>) -> Run<'_> {
+    Run {
+        seed: 0,
+        report,
+        vfs,
+        acknowledged: BTreeSet::new(),
+    }
+}
+
 impl Run<'_> {
     /// Run a store operation, account for the faults inside it.
     fn op<T>(
@@ -685,16 +695,6 @@ impl Run<'_> {
         let keys: Vec<_> = history.versions.keys().copied().collect();
         self.observe(store, history, &keys, what);
         outcome
-    }
-}
-
-#[cfg(test)]
-fn test_run(report: &mut FaultReport, vfs: Arc<SimVfs>) -> Run<'_> {
-    Run {
-        seed: 0,
-        report,
-        vfs,
-        acknowledged: BTreeSet::new(),
     }
 }
 
