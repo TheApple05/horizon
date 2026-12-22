@@ -146,7 +146,7 @@ pub(super) enum Event {
         batch_id: u64,
         result: Result<Applied, Problem>,
     },
-    Pvp(Option<bool>),
+    Pvp(PathBuf, Option<bool>),
     UpdateCheck(Result<Value, Problem>),
     Failed(String),
 }
@@ -679,10 +679,7 @@ impl Launcher {
                     true
                 }
             },
-            Event::Pvp(on) => {
-                s.pvp = on;
-                true
-            }
+            Event::Pvp(dir, on) => s.on_pvp(&dir, on),
             Event::UpdateCheck(result) => {
                 s.checking = false;
                 match result {
@@ -718,7 +715,7 @@ impl Launcher {
                         None
                     }
                 });
-            let _ = tx.send(Event::Pvp(on));
+            let _ = tx.send(Event::Pvp(dir, on));
         });
     }
 

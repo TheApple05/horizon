@@ -260,6 +260,14 @@ impl Servers {
         true
     }
 
+    pub(super) fn on_pvp(&mut self, dir: &Path, on: Option<bool>) -> bool {
+        if self.open.as_deref() != Some(dir) {
+            return false;
+        }
+        self.pvp = on;
+        true
+    }
+
     pub(super) fn on_polled(
         &mut self,
         dir: PathBuf,
@@ -270,15 +278,13 @@ impl Servers {
         self.polling = false;
         let mut changed = false;
         let prev = self.statuses.get(&dir).cloned();
-        let became_running = prev.as_ref().map(|st| st.phase.as_str()) != Some("running")
-            && status.phase == "running";
-        if became_running {
+        let running = self.open.as_ref() == Some(&dir) && status.phase == "running";
+        if running && prev.as_ref().is_none_or(|st| st.phase != "running") {
             self.pvp = None;
             changed = true;
         }
-        let restarted = self.open.as_deref() == Some(dir.as_path())
+        let restarted = running
             && seq > self.sync.restart_needed_seq
-            && status.phase == "running"
             && prev.as_ref().is_some_and(|old| {
                 old.phase != "running"
                     || old
@@ -307,7 +313,7 @@ impl Servers {
             }
             self.log_next = next;
         }
-        let read_pvp = status.phase == "running" && self.pvp.is_none();
+        let read_pvp = running && self.pvp.is_none();
         if self.statuses.get(&dir) != Some(&status) {
             self.statuses.insert(dir, status);
             changed = true;
@@ -338,6 +344,24 @@ mod tests {
             uptime: Some(uptime),
             ..Status::default()
         }
+    }
+
+    #[test]
+    fn late_pvp_and_status_replies_do_not_change_another_servers_rule() {
+        let previous = PathBuf::from("previous");
+        let current = PathBuf::from("current");
+        let mut s = Servers::new();
+        s.open = Some(current.clone());
+
+        assert!(!s.on_pvp(&previous, Some(true)));
+        assert!(s.pvp.is_none());
+        assert!(s.on_polled(current.clone(), 1, running_status(10), None).1);
+        assert!(s.on_pvp(&current, Some(false)));
+
+        assert!(!s.on_polled(previous.clone(), 2, running_status(20), None).1);
+        assert!(!s.on_pvp(&previous, None));
+        assert!(!s.on_pvp(&previous, Some(true)));
+        assert_eq!(s.pvp, Some(false));
     }
 
     #[test]
