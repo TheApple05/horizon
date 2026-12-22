@@ -306,6 +306,12 @@ impl Hub {
                     .map(|g| g.conn)
             })
         });
+        // What a vanished player makes is heard by no one else.
+        let maker = sound.except_entity.or(sound.entity);
+        // Also when the maker is the one left out, as with a goat horn: that only spares it.
+        if maker.is_some_and(|id| self.vanished_entity(id)) {
+            return;
+        }
         let seed = self.next_sound_seed();
         let (packet, range) = captured_sound_packet(
             sound,
@@ -1002,14 +1008,9 @@ impl Hub {
         if !window_ok {
             return None;
         }
-        if self.guests[i].spectator() {
-            // A spectator's click changes nothing, and sendAllDataToRemote
-            // takes back what its client predicted.
-            self.resend_menu(conn, p.container, world);
-            return None;
-        }
-        // A native mod's menu: the click is the mod's to answer, and the
-        // whole menu and the cursor go back as they were.
+        // A native mod's menu: the click is the mod's to answer (a spectator's too: the menu
+        // is the mod's own UI, not a container), and the whole menu and the cursor go back as
+        // they were.
         if in_menu && self.guests[i].menu.as_ref().map(|m| m.slots) == Some(Slots::Native) {
             self.native_menu_events.push(NativeMenuEvent::Click {
                 uuid: self.guests[i].uuid,
@@ -1018,6 +1019,12 @@ impl Hub {
                 button: i32::from(p.button),
                 mode: p.input,
             });
+            self.resend_menu(conn, p.container, world);
+            return None;
+        }
+        if self.guests[i].spectator() {
+            // A spectator's click changes nothing, and sendAllDataToRemote
+            // takes back what its client predicted.
             self.resend_menu(conn, p.container, world);
             return None;
         }

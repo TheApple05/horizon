@@ -86,7 +86,7 @@ pub(crate) fn ensure_slices(
         }
     }
     let base = Base::from_env();
-    let trust = Trust::read(&base, false)?;
+    let trust = Trust::read_for(&base, build)?;
     ensure_slices_from(
         &base,
         &trust,
@@ -242,7 +242,7 @@ pub(crate) fn ensure_sdk(project: &Path) -> Result<PinnedSdk, String> {
 fn ensure_sdk_from(base: &Base, project: &Path) -> Result<PinnedSdk, String> {
     let build = pin(project)?;
     let dir = project.join(DIR);
-    fetch(base, &Trust::read(base, false)?, &build, &dir, true)
+    fetch(base, &Trust::read_for(base, &build)?, &build, &dir, true)
 }
 
 /// The SDK the project at `project` pins, already prepared in its `.horizon/sdk/`: verified
@@ -381,37 +381,51 @@ pub(crate) fn pin(project: &Path) -> Result<String, String> {
     Ok(build)
 }
 
-/// Pins the project at `project` to `build`, a full sha, and drops the SDK of the old pin: the
-/// next command fetches the new one.
+/// Pins the wasm mod at `project` to `build`, a full sha, in its `Cargo.toml`, and drops the old
+/// pin's SDK.
 pub(crate) fn repin(project: &Path, build: &str) -> Result<(), String> {
+    let path = project.join("Cargo.toml");
+    let text = fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut doc: toml_edit::DocumentMut = text
+        .parse()
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    let item = &mut doc["package"]["metadata"]["horizon"]["sdk"];
     // The pin's own comment and spacing stay: only its value changes.
-    let edit = |name: &str, pin: &dyn Fn(&mut toml_edit::DocumentMut) -> &mut toml_edit::Item| {
-        let path = project.join(name);
-        let text = fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let mut doc: toml_edit::DocumentMut = text
-            .parse()
-            .map_err(|e| format!("{}: {e}", path.display()))?;
-        let item = pin(&mut doc);
-        match item.as_value_mut() {
-            Some(value) => crate::internals::set_string(value, build),
-            None => *item = toml_edit::value(build),
-        }
-        fs::write(&path, doc.to_string()).map_err(|e| format!("{}: {e}", path.display()))
-    };
-    let manifest = Manifest::parse(
-        &fs::read_to_string(project.join(MANIFEST)).map_err(|e| format!("{MANIFEST}: {e}"))?,
-    )?;
-    if manifest.native.is_some() {
-        edit(MANIFEST, &|doc| &mut doc["native"]["horizon"])?;
-    } else {
-        edit("Cargo.toml", &|doc| {
-            &mut doc["package"]["metadata"]["horizon"]["sdk"]
-        })?;
+    match item.as_value_mut() {
+        Some(value) => crate::internals::set_string(value, build),
+        None => *item = toml_edit::value(build),
     }
+    crate::internals::atomic_write_manifest(&path, doc.to_string())?;
+    drop_sdk(project)
+}
+
+/// Drops the SDK of the project's old pin: the next command fetches the new one.
+pub(crate) fn drop_sdk(project: &Path) -> Result<(), String> {
     match fs::remove_dir_all(project.join(DIR)) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("{DIR}: {e}")),
         _ => Ok(()),
     }
+}
+
+/// The verified index of the SDK of the build `text` names ([`resolve`]): what a new mod's pins
+/// come from. Only `sdk.json` is read, and nothing is kept.
+pub(crate) fn release_index(text: &str) -> Result<Index, String> {
+    let base = Base::from_env();
+    let trust = Trust::read(&base, !horizon_mod_package::manifest::revision(text))?;
+    release_index_from(&base, &trust, text)
+}
+
+fn release_index_from(base: &Base, trust: &Trust, text: &str) -> Result<Index, String> {
+    let build = resolve(base, trust, text)?;
+    let trust = trust.refreshed_if_missing(base, &build)?;
+    Ok(verified_index(base, &trust, &build)?.1)
+}
+
+/// The index a fetch verified and left in `sdk`'s folder.
+pub(crate) fn index_of(sdk: &PinnedSdk) -> Result<Index, String> {
+    let path = sdk.dir.join(sdk::INDEX);
+    let bytes = fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    Index::read(&bytes, &sdk.build).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// The build id `text` names: a full sha as written; `nightly` or `nightly-<date>` through the newest
@@ -609,6 +623,29 @@ impl Trust {
         )?))
     }
 
+    /// [`Trust::read`] for `build`'s SDK: when the stored releases list does not name it (a pin
+    /// newer than the list, #25144), the lists are read again first, so the fetch and every
+    /// download it authorizes (slices, build data) check against the current pins and keys
+    /// instead of falling back to a by-name signature check the release was not signed with.
+    /// Offline, the stored trust stays. Callers that already refreshed (a Nightly name) keep
+    /// theirs: their list names the build, so nothing is read again.
+    pub(crate) fn read_for(base: &Base, build: &str) -> Result<Self, String> {
+        Ok(Self::read(base, false)?.or_refreshed(build, || Self::read(base, true)))
+    }
+
+    /// `self` when its list names `build`'s SDK, else what `refresh` gives, else `self`.
+    fn or_refreshed(self, build: &str, refresh: impl FnOnce() -> Result<Self, String>) -> Self {
+        let tag = format!("sdk-{build}");
+        if self
+            .list
+            .as_ref()
+            .is_some_and(|list| list.tag(&tag).is_some())
+        {
+            return self;
+        }
+        refresh().unwrap_or(self)
+    }
+
     /// From the records already stored for Horizon's hosts, without creating directories,
     /// writing anything, or contacting the network.
     pub(crate) fn read_stored(base: &Base) -> Result<Self, String> {
@@ -761,10 +798,15 @@ impl Host<'_> {
 
     fn open(&self, release: &str, file: &str) -> Result<Box<dyn Read>, Unread> {
         let url = self.url(release, file);
-        let agent = match self {
+        let kind = match self {
             // Tests serve plain http on the loopback.
-            Self::Template(_) => dist_agent(&url, !cfg!(test)),
-            Self::Url(_) => horizon_port_pack::net::agent(&url),
+            Self::Template(_) => RouteKind::Dist {
+                https_only: !cfg!(test),
+            },
+            Self::Url(_) => RouteKind::Url {
+                https_only: horizon_port_pack::net::scheme_of(&url)
+                    .is_some_and(|scheme| scheme.eq_ignore_ascii_case("https")),
+            },
             Self::Folder(base) => {
                 let path = base.join(release).join(file);
                 // A base folder that isn't there (mistyped, unmounted) answers nothing.
@@ -775,10 +817,7 @@ impl Host<'_> {
                 return Ok(Box::new(file));
             }
         };
-        let response = agent.get(&url).call().map_err(|e| Unread {
-            missing: matches!(e, ureq::Error::Status(404, _)),
-            why: format!("{url}: {e}"),
-        })?;
+        let response = open_url(&url, kind)?;
         Ok(Box::new(response.into_reader()))
     }
 
@@ -871,13 +910,120 @@ fn agrees(listed: Option<&dist::Tag>, index: &Index, name: &str) -> Result<(), S
     Ok(())
 }
 
+/// Maximum redirect hops followed for an SDK download.
+const MAX_REDIRECTS: usize = 5;
+
+#[derive(Clone, Copy)]
+enum RouteKind {
+    /// Horizon's distribution hosts (signed lists and release templates).
+    Dist { https_only: bool },
+    /// Plain URL override (`HORIZON_SDK_BASE`).
+    Url { https_only: bool },
+}
+
 /// `url` from Horizon's hosts, refused past `limit` bytes.
 fn get(url: &str, limit: u64) -> Result<Vec<u8>, String> {
-    let response = dist_agent(url, !cfg!(test))
-        .get(url)
-        .call()
-        .map_err(|e| format!("{url}: {e}"))?;
+    let response = open_url(
+        url,
+        RouteKind::Dist {
+            https_only: !cfg!(test),
+        },
+    )
+    .map_err(String::from)?;
     capped(response.into_reader(), url, limit)
+}
+
+fn open_url(url: &str, kind: RouteKind) -> Result<ureq::Response, Unread> {
+    let https_only = match kind {
+        RouteKind::Dist { https_only } | RouteKind::Url { https_only } => https_only,
+    };
+    follow_with(
+        url,
+        https_only,
+        horizon_port_pack::net::spec_for,
+        |hop, proxy| {
+            let agent = match kind {
+                RouteKind::Dist { https_only } => dist_agent_for(proxy, https_only),
+                RouteKind::Url { https_only } => url_agent_for(proxy, https_only),
+            };
+            agent.get(hop).call().map_err(|e| Unread {
+                missing: matches!(e, ureq::Error::Status(404, _)),
+                // Not `{e}`: ureq's message carries the URL with its userinfo.
+                why: format!("{}: {}", display_url_str(hop), describe(&e)),
+            })
+        },
+    )
+}
+
+/// Follows up to [`MAX_REDIRECTS`] redirects manually, re-deciding the proxy route and checking
+/// the URL scheme on every hop. Cross-origin redirects drop any URL userinfo from the previous hop.
+fn follow_with(
+    url: &str,
+    https_only: bool,
+    mut route: impl FnMut(&str) -> Option<String>,
+    mut send: impl FnMut(&str, Option<&str>) -> Result<ureq::Response, Unread>,
+) -> Result<ureq::Response, Unread> {
+    let mut current = url::Url::parse(url).map_err(|e| format!("{}: {e}", display_url_str(url)))?;
+    checked_hop(&current, https_only)?;
+    for _ in 0..=MAX_REDIRECTS {
+        let proxy = route(current.as_str());
+        let response = send(current.as_str(), proxy.as_deref())?;
+        if !(300..400).contains(&response.status()) {
+            return Ok(response);
+        }
+        let location = response
+            .header("Location")
+            .ok_or_else(|| format!("{}: redirect without Location", display_url(&current)))?;
+        let next = current
+            .join(location)
+            .map_err(|e| format!("{}: invalid redirect Location: {e}", display_url(&current)))?;
+        // Never back to plaintext once a hop was HTTPS, even on an HTTP mirror.
+        checked_hop(&next, https_only || current.scheme() == "https")?;
+        current = next;
+    }
+    Err(format!("{}: too many redirects", display_url(&current)).into())
+}
+
+/// A request failure without its URL.
+fn describe(error: &ureq::Error) -> String {
+    match error {
+        ureq::Error::Status(code, _) => format!("status code {code}"),
+        ureq::Error::Transport(t) => match t.message() {
+            Some(message) => format!("{}: {message}", t.kind()),
+            None => t.kind().to_string(),
+        },
+    }
+}
+
+fn checked_hop(url: &url::Url, https_only: bool) -> Result<(), String> {
+    match url.scheme() {
+        "https" => Ok(()),
+        "http" if !https_only => Ok(()),
+        _ if https_only => Err(format!(
+            "{}: refused non-HTTPS download URL",
+            display_url(url)
+        )),
+        scheme => Err(format!(
+            "{}: refused unsupported URL scheme `{scheme}`",
+            display_url(url)
+        )),
+    }
+}
+
+fn display_url(url: &url::Url) -> String {
+    if url.username().is_empty() && url.password().is_none() {
+        return url.as_str().to_owned();
+    }
+    let mut redacted = url.clone();
+    let _ = redacted.set_username("");
+    let _ = redacted.set_password(None);
+    redacted.into()
+}
+
+fn display_url_str(url: &str) -> String {
+    url::Url::parse(url)
+        .map(|parsed| display_url(&parsed))
+        .unwrap_or_else(|_| url.to_owned())
 }
 
 fn capped(body: impl Read, url: &str, limit: u64) -> Result<Vec<u8>, String> {
@@ -891,20 +1037,40 @@ fn capped(body: impl Read, url: &str, limit: u64) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
-/// The agent for Horizon's hosts: the environment's proxy, and `https_only` for every redirect too.
+/// The agent for Horizon's hosts: the environment's proxy, redirects disabled (followed per hop
+/// in [`follow_with`]), and `https_only` enforced on every hop.
+#[cfg(test)]
 fn dist_agent(url: &str, https_only: bool) -> ureq::Agent {
-    use horizon_port_pack::net;
-    let proxy = (!net::direct(url)).then(|| net::env_for("https")).flatten();
+    let proxy = horizon_port_pack::net::spec_for(url);
+    dist_agent_for(proxy.as_deref(), https_only)
+}
+
+fn dist_agent_for(proxy: Option<&str>, https_only: bool) -> ureq::Agent {
     let slot = if https_only {
         "sdk-dist"
     } else {
         "sdk-dist-any"
     };
-    net::keep(slot, proxy.as_deref(), |proxy| {
+    horizon_port_pack::net::keep(slot, proxy, |proxy| {
         let builder = ureq::AgentBuilder::new()
             .https_only(https_only)
+            .redirects(0)
             .timeout_connect(std::time::Duration::from_secs(15))
             .timeout_read(std::time::Duration::from_secs(60));
+        match proxy {
+            Some(proxy) => builder.proxy(proxy).build(),
+            None => builder.build(),
+        }
+    })
+}
+
+fn url_agent_for(proxy: Option<&str>, https_only: bool) -> ureq::Agent {
+    let slot = if https_only { "sdk-url" } else { "sdk-url-any" };
+    horizon_port_pack::net::keep(slot, proxy, |proxy| {
+        let builder = ureq::AgentBuilder::new()
+            .https_only(https_only)
+            .redirects(0)
+            .timeout_read(std::time::Duration::from_secs(30));
         match proxy {
             Some(proxy) => builder.proxy(proxy).build(),
             None => builder.build(),
@@ -1022,21 +1188,15 @@ fn fresh(
     fetched
 }
 
-/// `build`'s SDK verified into the empty folder `dir`, stamped last: its index and the verified
-/// surface bytes (read no larger than the size that index lists). `missing` when every host
-/// answered it has no such release: no `sdk.json` where the releases list pins one, else no
-/// `SHA256SUMS` to fetch it by name.
-fn fetch_into(
-    base: &Base,
-    trust: &Trust,
-    build: &str,
-    dir: &Path,
-    api: bool,
-) -> Result<(Index, Vec<u8>), Unread> {
+/// An SDK's `sdk.json`, its parsed index, and for an SDK the releases list doesn't pin, the
+/// `SHA256SUMS` and signature that vouch for it.
+type VerifiedIndex = (Vec<u8>, Index, Option<(Vec<u8>, Vec<u8>)>);
+
+/// `build`'s verified `sdk.json`, from the first host with a copy that checks.
+fn verified_index(base: &Base, trust: &Trust, build: &str) -> Result<VerifiedIndex, Unread> {
     let tag = format!("sdk-{build}");
-    let hosts = base.hosts(trust);
     let listed = trust.list.as_ref().and_then(|list| list.tag(&tag));
-    let (bytes, index, proof) = first_of_release(&hosts, |host| {
+    first_of_release(&base.hosts(trust), |host| {
         let (bytes, proof) = match listed {
             Some(entry) => {
                 let pin = entry.file(sdk::INDEX).ok_or_else(|| {
@@ -1051,7 +1211,24 @@ fn fetch_into(
         };
         let index = Index::read(&bytes, build).map_err(|e| format!("{tag}: {e}"))?;
         Ok((bytes, index, proof))
-    })?;
+    })
+}
+
+/// `build`'s SDK verified into the empty folder `dir`, stamped last: its index and the verified
+/// surface bytes (read no larger than the size that index lists). `missing` when every host
+/// answered it has no such release: no `sdk.json` where the releases list pins one, else no
+/// `SHA256SUMS` to fetch it by name.
+fn fetch_into(
+    base: &Base,
+    trust: &Trust,
+    build: &str,
+    dir: &Path,
+    api: bool,
+) -> Result<(Index, Vec<u8>), Unread> {
+    let tag = format!("sdk-{build}");
+    let hosts = base.hosts(trust);
+    let listed = trust.list.as_ref().and_then(|list| list.tag(&tag));
+    let (bytes, index, proof) = verified_index(base, trust, build)?;
     agrees(listed, &index, SURFACE)?;
     let surface = first(&hosts, |host| {
         let size = index
@@ -1239,8 +1416,57 @@ pub(crate) fn fetch_build(project: &Path, text: &str) -> Result<PinnedSdk, Strin
     let base = Base::from_env();
     let trust = Trust::read(&base, !horizon_mod_package::manifest::revision(text))?;
     let build = resolve(&base, &trust, text)?;
+    // A full-SHA text reads without refreshing above; a pin newer than the stored list
+    // refreshes the same way `read_for` does for the pinned paths (#25144).
+    let trust = trust.or_refreshed(&build, || Trust::read(&base, true));
     let dir = project.join(CACHE).join(&build);
     fetch(&base, &trust, &build, &dir, false)
+}
+
+/// Load a Wasm boundary on demand. Older SDKs may have no calls.json. Never substitute
+/// the source surface for a missing boundary or trust a cached file without its signed pin.
+pub(crate) fn boundary(sdk: &PinnedSdk) -> Result<mod_surface::boundary::Boundary, String> {
+    let base = Base::from_env();
+    let trust = Trust::read(&base, false)?;
+    boundary_from(&base, &trust, sdk)
+}
+
+fn boundary_from(
+    base: &Base,
+    trust: &Trust,
+    sdk: &PinnedSdk,
+) -> Result<mod_surface::boundary::Boundary, String> {
+    const CALLS: &str = "calls.json";
+    let tag = format!("sdk-{}", sdk.build);
+    let (index, _) = verify_kept(trust, &sdk.build, &sdk.dir, false)?;
+    agrees(
+        trust.list.as_ref().and_then(|list| list.tag(&tag)),
+        &index,
+        CALLS,
+    )?;
+    let size = index.asset(CALLS).map_err(|e| format!("{tag}: {e}"))?.size;
+    let path = sdk.dir.join(CALLS);
+    let verify = |bytes: &[u8]| {
+        index
+            .verify(CALLS, bytes)
+            .map_err(|e| format!("{tag}: {e}"))?;
+        mod_surface::boundary::Boundary::read(bytes).map_err(|e| format!("{tag}/{CALLS}: {e}"))
+    };
+    if let Ok(file) = fs::File::open(&path)
+        && let Ok(bytes) = capped(file, CALLS, size)
+        && let Ok(checked) = verify(&bytes)
+    {
+        return Ok(checked);
+    }
+    first(&base.hosts(trust), |host| {
+        let bytes = host.read(&tag, CALLS, size)?;
+        let checked = verify(&bytes)?;
+        crate::internals::atomic_write(
+            &path,
+            String::from_utf8(bytes).map_err(|e| e.to_string())?,
+        )?;
+        Ok(checked)
+    })
 }
 
 /// The folder holding `build`'s build data, from its signed SDK's `build-data.tar.xz`, unpacked
@@ -1249,7 +1475,7 @@ pub(crate) fn fetch_build(project: &Path, text: &str) -> Result<PinnedSdk, Strin
 /// old pin's signatures once its release is gone, while its kept `sdk.json` still checks.
 pub(crate) fn build_data(project: &Path, build: &str) -> Result<PathBuf, String> {
     let base = Base::from_env();
-    let trust = Trust::read(&base, false)?;
+    let trust = Trust::read_for(&base, build)?;
     build_data_from(&base, &trust, project, build).map_err(|error| match error {
         BuildDataError::MovedOn(why) => {
             let trust = Trust::read_stored(&base).unwrap_or(trust);
@@ -1263,7 +1489,7 @@ pub(crate) fn build_data(project: &Path, build: &str) -> Result<PathBuf, String>
 /// why, with no newer build looked up to name.
 pub(crate) fn update_build_data(project: &Path, build: &str) -> Result<PathBuf, BuildDataError> {
     let base = Base::from_env();
-    build_data_from(&base, &Trust::read(&base, false)?, project, build)
+    build_data_from(&base, &Trust::read_for(&base, build)?, project, build)
 }
 
 /// Why build data was refused.

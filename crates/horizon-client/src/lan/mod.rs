@@ -304,6 +304,9 @@ pub struct NetConfig {
     pub rate_limit: i32,
     /// enable-status: answer status pings.
     pub enable_status: bool,
+    /// allowed-connection-ids (empty: no gate): when non-empty, status and login handshakes
+    /// must carry a matching `_id` query in their host.
+    pub allowed_connection_ids: Vec<String>,
     pub hide_online_players: bool,
     /// server-icon.png (64x64 PNG bytes).
     pub favicon: Option<Vec<u8>>,
@@ -390,6 +393,7 @@ impl NetConfig {
             compression_threshold: 256,
             rate_limit: 0,
             enable_status: true,
+            allowed_connection_ids: Vec::new(),
             hide_online_players: false,
             favicon: None,
             secure_chat: None,
@@ -523,10 +527,15 @@ pub struct Shared {
     /// Every placed player's tab list entry and way to reach them, whichever hub holds them (the server's or a
     /// resident region's), so a join, a leave or a change reaches the lists of the players in other hubs too.
     roster: Mutex<Vec<RosterEntry>>,
+    /// Changes when a player enters or leaves the roster, or an entry in it changes ([`Self::roster_update`]).
+    roster_revision: AtomicU64,
     restart: Mutex<restart::Restart>,
     /// The names and hides native mods set, for every hub ([`SharedNames`]), and its revision.
     names: Mutex<SharedNames>,
     names_revision: AtomicU64,
+    /// The server lines each player asked not to be sent ([`SystemLine`] bits), by UUID: set by a mod
+    /// (`player_hide_messages`), read by every hub, so a player's choice holds in every region.
+    hidden_lines: Mutex<std::collections::HashMap<u128, u8>>,
     /// Numbers each hub of the server, for the names' journal.
     next_hub: AtomicU64,
     /// Profiles in `online` whose login reached play (`conn::play` queued their `Joined`):
@@ -571,6 +580,9 @@ pub struct Shared {
     /// last built parts and when. A ping inside the window is answered from
     /// them, however the players, motd or limits have since changed.
     status_cache: Mutex<Option<(Instant, StatusParts)>>,
+    /// The players the join hooks have run for: only these may show in a status answer, as a
+    /// mod may hide one only then.
+    joined: Mutex<crate::fast_hash::FxHashSet<u128>>,
     /// The mods' say over a login connection's handshake (`player_handshake`).
     pub handshake: handshake_gate::Gate,
     /// Terrain view definitions and per-player assignments (anti-xray), shared across the server
@@ -773,6 +785,11 @@ impl Shared {
     pub fn release(&self, uuid: u128) {
         self.online.lock().unwrap().retain(|(u, _, _)| *u != uuid);
         self.playing.lock().unwrap().remove(&uuid);
+        self.joined.lock().unwrap().remove(&uuid);
+    }
+    /// The join hooks have run for `uuid`: a status answer may count and name them from now.
+    pub fn mark_joined(&self, uuid: u128) {
+        self.joined.lock().unwrap().insert(uuid);
     }
     /// The login of `uuid` reached play: a duplicate login may now kick it (see `playing`).
     /// Marked after its `Joined` is queued, so a kick sent from here on is queued behind it
@@ -791,6 +808,17 @@ impl Shared {
     }
     pub fn online(&self) -> usize {
         self.online.lock().unwrap().len()
+    }
+    /// Who a status answer may count and name: anyone can ask one, so no player hidden from
+    /// an ordinary player. [`Self::online`] still counts them against the player limit.
+    fn listed_online(&self) -> Vec<(u128, String, bool)> {
+        let mut online = self.online.lock().unwrap().clone();
+        let joined = self.joined.lock().unwrap();
+        let names = self.names.lock().unwrap();
+        online.retain(|(uuid, ..)| {
+            joined.contains(uuid) && names.hidden.get(uuid).is_none_or(|&level| level == 0)
+        });
+        online
     }
     fn next_random(&self, bound: usize) -> usize {
         let mut r = self.random.lock().unwrap();
@@ -833,7 +861,7 @@ impl Shared {
     /// One fresh status build: [`Self::status_parts`] without the cache.
     fn build_status_parts(&self) -> StatusParts {
         use crate::server::json::Json;
-        let online: Vec<(u128, String, bool)> = self.online.lock().unwrap().clone();
+        let online = self.listed_online();
         let mut sample = Vec::new();
         if !self.hide_online_players() && !online.is_empty() {
             let size = online.len().min(12);
@@ -858,7 +886,7 @@ impl Shared {
         StatusParts {
             description: Json::String(self.motd.lock().unwrap().clone()),
             favicon: self.config.favicon.clone(),
-            online: i32::try_from(self.online()).unwrap_or(i32::MAX),
+            online: i32::try_from(online.len()).unwrap_or(i32::MAX),
             max_players: i32::try_from(self.max_players()).unwrap_or(i32::MAX),
             sample,
             hide_players: false,
@@ -1025,6 +1053,16 @@ pub struct RosterEntry {
     pub place: Option<RosterPlace>,
 }
 
+impl RosterEntry {
+    /// The player's Tab list entry, with their latency now.
+    fn info_now(&self) -> play::PlayerInfo {
+        play::PlayerInfo {
+            latency: Some(self.latency.load(Ordering::Relaxed)),
+            ..self.info.clone()
+        }
+    }
+}
+
 /// Where a player stood at the end of their hub's last tick.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RosterPlace {
@@ -1079,6 +1117,50 @@ pub struct SharedNames {
     pub node_hidden: std::collections::HashMap<u128, mod_api::PermissionNode>,
     /// The latest changes, oldest first: revision, the hub that made it, the player.
     journal: std::collections::VecDeque<(u64, u64, u128)>,
+}
+
+/// A server line a player can ask not to be sent: what happened to someone else, or a private message.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SystemLine {
+    Join,
+    Leave,
+    Death,
+    Advancement,
+    /// A `/msg`, `/tell` or `/w` from another player.
+    Whisper,
+}
+
+impl SystemLine {
+    pub const ALL: [SystemLine; 5] = [
+        Self::Join,
+        Self::Leave,
+        Self::Death,
+        Self::Advancement,
+        Self::Whisper,
+    ];
+    pub const fn bit(self) -> u8 {
+        1 << self as u8
+    }
+    /// The name a mod uses: `join`, `leave`, `death`, `advancement` or `whisper`.
+    pub fn from_name(name: &str) -> Option<Self> {
+        Some(match name {
+            "join" => Self::Join,
+            "leave" => Self::Leave,
+            "death" => Self::Death,
+            "advancement" => Self::Advancement,
+            "whisper" => Self::Whisper,
+            _ => return None,
+        })
+    }
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Join => "join",
+            Self::Leave => "leave",
+            Self::Death => "death",
+            Self::Advancement => "advancement",
+            Self::Whisper => "whisper",
+        }
+    }
 }
 
 /// The most changes [`SharedNames`] keeps; a hub further behind copies the whole set.
@@ -1175,7 +1257,12 @@ impl Shared {
                     e.place = place;
                 }
             }
-            None => roster.push(entry),
+            // A hub that lost its players (the watchdog) or still handles a leave can't bring one back.
+            None if entry.sender.has_left() => {}
+            None => {
+                roster.push(entry);
+                self.roster_revision.fetch_add(1, Ordering::Release);
+            }
         }
     }
     pub fn roster_has(&self, conn: u32) -> bool {
@@ -1183,7 +1270,45 @@ impl Shared {
     }
     /// Drops a player's roster entry (they left).
     pub fn roster_remove(&self, conn: u32) {
-        self.roster.lock().unwrap().retain(|e| e.conn != conn);
+        let mut roster = self.roster.lock().unwrap();
+        if let Some(i) = roster.iter().position(|e| e.conn == conn) {
+            roster.remove(i).sender.mark_left();
+            self.roster_revision.fetch_add(1, Ordering::Release);
+        }
+    }
+    /// Brings the entries `update` changes up to date, before anyone is told: who is sent an entry from
+    /// now on gets it as it is. The latency is always read anew ([`RosterEntry::info_now`]).
+    fn roster_update(&self, update: &play::PlayerInfoUpdate) {
+        let mut roster = self.roster.lock().unwrap();
+        let mut changed = false;
+        for new in &update.entries {
+            for e in roster.iter_mut().filter(|e| e.uuid == new.uuid) {
+                let mut info = e.info.clone();
+                if update.actions & 0x02 != 0 {
+                    info.chat_session.clone_from(&new.chat_session);
+                }
+                if update.actions & 0x04 != 0 {
+                    info.game_mode = new.game_mode;
+                }
+                if update.actions & 0x20 != 0 {
+                    info.display_name.clone_from(&new.display_name);
+                }
+                if update.actions & 0x80 != 0 {
+                    info.show_hat = new.show_hat;
+                }
+                if info != e.info {
+                    e.info = info;
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            self.roster_revision.fetch_add(1, Ordering::Release);
+        }
+    }
+    /// Changes when a player enters or leaves the roster, or an entry in it changes.
+    pub(crate) fn roster_revision(&self) -> u64 {
+        self.roster_revision.load(Ordering::Acquire)
     }
     /// A player of another hub (one `own` does not hold) that `hit` picks.
     pub fn roster_far(
@@ -1232,26 +1357,44 @@ impl Shared {
             })
             .and_then(|e| e.sender.far_seat())
     }
-    /// A player's Tab list entry as the roster has it, with their latency now.
-    pub fn roster_info(&self, uuid: u128) -> Option<play::PlayerInfo> {
-        self.roster
-            .lock()
-            .unwrap()
-            .iter()
-            .find(|e| e.uuid == uuid)
-            .map(|e| {
-                let mut info = e.info.clone();
-                info.latency = Some(e.latency.load(Ordering::Relaxed));
-                info
-            })
-    }
     /// A number of its own for a new hub.
     pub fn hub_number(&self) -> u64 {
         self.next_hub.fetch_add(1, Ordering::Relaxed)
     }
+    /// Whether `uuid` asked not to be sent the server line `line`.
+    pub fn hides_line(&self, uuid: u128, line: SystemLine) -> bool {
+        self.hidden_lines
+            .lock()
+            .unwrap()
+            .get(&uuid)
+            .is_some_and(|mask| mask & line.bit() != 0)
+    }
+    /// The lines `uuid` asked not to be sent, as [`SystemLine::bit`]s.
+    pub fn hidden_lines_of(&self, uuid: u128) -> u8 {
+        self.hidden_lines
+            .lock()
+            .unwrap()
+            .get(&uuid)
+            .copied()
+            .unwrap_or(0)
+    }
+    /// Sets the lines `uuid` is not sent (0: all of them).
+    pub fn set_hidden_lines(&self, uuid: u128, mask: u8) {
+        let mut lines = self.hidden_lines.lock().unwrap();
+        if mask == 0 {
+            lines.remove(&uuid);
+        } else {
+            lines.insert(uuid, mask);
+        }
+    }
     /// The revision of the shared names: a hub that has seen it has nothing to take.
     pub fn names_revision(&self) -> u64 {
         self.names_revision.load(Ordering::Acquire)
+    }
+    /// The shared names, if they are still at `revision`: they stay there while this is held.
+    fn names_at(&self, revision: u64) -> Option<std::sync::MutexGuard<'_, SharedNames>> {
+        let names = self.names.lock().unwrap();
+        (self.names_revision() == revision).then_some(names)
     }
     /// Hub `hub` changed `uuid`'s names or hide: `write` changes the shared set. The new revision.
     pub fn change_names(&self, hub: u64, uuid: u128, write: impl FnOnce(&mut SharedNames)) -> u64 {
@@ -1263,6 +1406,9 @@ impl Shared {
             names.journal.pop_front();
         }
         self.names_revision.store(revision, Ordering::Release);
+        drop(names);
+        // A vanish must not leave the name in the cached status answer.
+        *self.status_cache.lock().unwrap_or_else(|e| e.into_inner()) = None;
         revision
     }
     /// What changed after revision `seen` that hub `hub` did not make, with the set to read it from, and the
@@ -1370,9 +1516,11 @@ impl Lan {
             accepts_transfers: AtomicBool::new(config.accepts_transfers),
             online: Mutex::new(Vec::new()),
             roster: Mutex::new(Vec::new()),
+            roster_revision: AtomicU64::new(0),
             restart: Mutex::default(),
             names: Mutex::new(SharedNames::default()),
             names_revision: AtomicU64::new(0),
+            hidden_lines: Mutex::new(std::collections::HashMap::new()),
             next_hub: AtomicU64::new(1),
             playing: Mutex::new(HashSet::new()),
             next: AtomicU32::new(1),
@@ -1392,6 +1540,7 @@ impl Lan {
             status_hook: AtomicBool::new(false),
             status_asks: Mutex::new(std::collections::VecDeque::new()),
             status_cache: Mutex::new(None),
+            joined: Default::default(),
             handshake: handshake_gate::Gate::default(),
             terrain: terrain_view::SharedViews::default(),
             random: Mutex::new(horizon_java_properties::now_millis() as u64 | 1),
@@ -2061,6 +2210,10 @@ fn probe_wildcard(address: SocketAddr) -> io::Result<TcpListener> {
     Ok(socket.into())
 }
 
+fn parse_lan_port(value: &str) -> Option<u16> {
+    value.parse::<u16>().ok().filter(|p| *p >= 1024)
+}
+
 /// `WorldOptionsScreen.tryParsePort`: a blank box takes a fresh
 /// `HttpUtil.getAvailablePort`, a number in range takes itself when
 /// `HttpUtil.isPortAvailable` (or it is the port the screen opened
@@ -2074,12 +2227,8 @@ pub fn valid_port(
     if value.trim().is_empty() {
         return Some(fresh());
     }
-    let port = value.parse::<u16>().ok().filter(|p| *p >= 1024)?;
-    if port == initial_port || available(port) {
-        Some(port)
-    } else {
-        None
-    }
+    let port = parse_lan_port(value)?;
+    (port == initial_port || available(port)).then_some(port)
 }
 
 /// `WorldOptionsScreen.tryParsePort`'s error text: an invalid value (not a
@@ -2089,15 +2238,10 @@ pub fn port_error(value: &str, available: impl Fn(u16) -> bool) -> Option<&'stat
     if value.trim().is_empty() {
         return None;
     }
-    match value.parse::<u32>() {
-        Ok(port) if (1024..=65535).contains(&port) => {
-            if available(port as u16) {
-                None
-            } else {
-                Some("lanServer.port.unavailable")
-            }
-        }
-        _ => Some("lanServer.port.invalid"),
+    match parse_lan_port(value) {
+        None => Some("lanServer.port.invalid"),
+        Some(port) if available(port) => None,
+        Some(_) => Some("lanServer.port.unavailable"),
     }
 }
 
@@ -2336,6 +2480,8 @@ mod tests {
         };
         let lan = Lan::start_with(Arc::new(data::SyncData::empty()), config).unwrap();
         assert!(lan.shared.try_admit(MEMORY_ADDRESS, 1, "Player").is_none());
+        lan.shared.mark_joined(1);
+        lan.shared.mark_joined(1);
         lan.shared.refuse_logins();
         assert_eq!(
             lan.shared.try_admit(MEMORY_ADDRESS, 2, "Late"),
@@ -2447,9 +2593,13 @@ mod tests {
         let lan = Lan::start_with(Arc::new(data::SyncData::empty()), owned).unwrap();
         let taken = Some(translatable("multiplayer.disconnect.name_taken", &[]));
         assert!(lan.shared.try_admit(MEMORY_ADDRESS, 1, "Owner").is_none());
+        lan.shared.mark_joined(1);
+        lan.shared.mark_joined(1);
         assert_eq!(lan.shared.try_admit(MEMORY_ADDRESS, 2, "oWNER"), taken);
         assert_eq!(lan.shared.try_admit(MEMORY_ADDRESS, 1, "Owner"), taken);
         assert!(lan.shared.try_admit(MEMORY_ADDRESS, 3, "Guest").is_none());
+        lan.shared.mark_joined(3);
+        lan.shared.mark_joined(3);
         assert_eq!(lan.shared.online(), 2);
 
         let dedicated = NetConfig {
@@ -2459,7 +2609,11 @@ mod tests {
         };
         let lan = Lan::start_with(Arc::new(data::SyncData::empty()), dedicated).unwrap();
         assert!(lan.shared.try_admit(MEMORY_ADDRESS, 1, "Owner").is_none());
+        lan.shared.mark_joined(1);
+        lan.shared.mark_joined(1);
         assert!(lan.shared.try_admit(MEMORY_ADDRESS, 2, "oWNER").is_none());
+        lan.shared.mark_joined(2);
+        lan.shared.mark_joined(2);
     }
 
     /// Logins run on their own threads, and vanilla lets one profile in once
@@ -2528,6 +2682,8 @@ mod tests {
         };
         let lan = Lan::start_with(Arc::new(data::SyncData::empty()), config).unwrap();
         assert!(lan.shared.try_admit(MEMORY_ADDRESS, 1, "Player").is_none());
+        lan.shared.mark_joined(1);
+        lan.shared.mark_joined(1);
         assert!(lan.shared.status_json().contains("\"sample\""));
         lan.shared.set_hide_online_players(true);
         // Inside the cache window the built status still lists the player;
@@ -2603,16 +2759,52 @@ mod tests {
     fn a_built_status_is_reused_inside_the_expiry_window() {
         let lan = status_lan();
         assert!(lan.shared.try_admit(MEMORY_ADDRESS, 1, "Player").is_none());
+        lan.shared.mark_joined(1);
+        lan.shared.mark_joined(1);
         let built = lan.shared.status_json();
         assert!(built.contains("Player"), "{built}");
         assert!(built.contains(r#""online":1"#), "{built}");
         assert!(lan.shared.try_admit(MEMORY_ADDRESS, 2, "Second").is_none());
+        lan.shared.mark_joined(2);
+        lan.shared.mark_joined(2);
         lan.shared.set_motd("Changed".into());
         assert_eq!(lan.shared.status_json(), built);
         lan.shared.clock.advance(STATUS_EXPIRE);
         let rebuilt = lan.shared.status_json();
         assert!(rebuilt.contains("Changed"), "{rebuilt}");
         assert!(rebuilt.contains(r#""online":2"#), "{rebuilt}");
+    }
+
+    /// A mod hides a player in the join hooks: until those ran, a ping knows nothing of them.
+    #[test]
+    fn a_player_still_logging_in_is_in_no_status_answer() {
+        let lan = status_lan();
+        assert!(lan.shared.try_admit(MEMORY_ADDRESS, 7, "Staff").is_none());
+        let parts = lan.shared.status_parts();
+        assert_eq!((parts.online, parts.sample), (0, vec![]));
+        assert_eq!(lan.shared.online(), 1, "counted against the limit");
+        lan.shared.mark_joined(7);
+        lan.shared.clock.advance(STATUS_EXPIRE);
+        assert_eq!(lan.shared.status_parts().online, 1);
+    }
+
+    #[test]
+    fn a_status_answer_neither_counts_nor_names_a_hidden_player() {
+        let lan = status_lan();
+        let address = "127.0.0.1:1".parse().unwrap();
+        assert!(lan.shared.try_admit(address, 7, "Staff").is_none());
+        lan.shared.mark_joined(7);
+        assert!(lan.shared.try_admit(address, 8, "Guest").is_none());
+        lan.shared.mark_joined(8);
+        assert_eq!(lan.shared.status_parts().online, 2);
+        // The cached answer goes with the hide.
+        lan.shared.change_names(1, 7, |n| {
+            n.hidden.insert(7, hub::Hub::NODE_HIDDEN);
+        });
+        let parts = lan.shared.status_parts();
+        assert_eq!(parts.online, 1);
+        assert_eq!(parts.sample, vec![("Guest".to_owned(), 8)]);
+        assert_eq!(lan.shared.online(), 2, "still counted against the limit");
     }
 
     /// The game answers a waiting request: what it writes into the parts is what goes out,
@@ -2721,6 +2913,8 @@ mod tests {
         let lan = Lan::start_with(Arc::new(data::SyncData::empty()), config).unwrap();
         let uuid = 0x1234_5678_9abc_def0_1234_5678_9abc_def0;
         assert!(lan.shared.try_admit(MEMORY_ADDRESS, uuid, "Shy").is_none());
+        lan.shared.mark_joined(uuid);
+        lan.shared.mark_joined(uuid);
         lan.shared.set_listed(uuid, false);
         let status = lan.shared.status_json();
         assert!(
@@ -2845,6 +3039,119 @@ mod tests {
         );
         assert!(shared.reserved.lock().unwrap().is_empty(), "no leaked keys");
         assert_eq!(shared.connections.load(Ordering::Acquire), 0);
+    }
+
+    #[test]
+    fn legacy_status_requires_a_listed_connection_id_when_configured() {
+        use std::io::Write;
+
+        let config = NetConfig {
+            allowed_connection_ids: vec!["panel".into()],
+            ..NetConfig::loopback(0, "Allowed".into(), 20)
+        };
+        let lan = Lan::start_with(Arc::new(data::SyncData::empty()), config).unwrap();
+        let timeout = Duration::from_secs(5);
+        let address = format!("127.0.0.1:{}", lan.port);
+        for request in [&[0xFE][..], &[0xFE, 1]] {
+            let mut socket = TcpStream::connect(&address).unwrap();
+            socket.set_read_timeout(Some(timeout)).unwrap();
+            socket.write_all(request).unwrap();
+            assert_eq!(socket.read(&mut [0]).unwrap(), 0);
+        }
+        for suffix in ["", "?_id=wrong"] {
+            assert!(crate::net::ping_legacy(&format!("{address}{suffix}"), timeout).is_err());
+        }
+        let reply = crate::net::ping_legacy(&format!("panel@{address}"), timeout).unwrap();
+        assert_eq!(reply.motd, "Allowed");
+    }
+
+    /// allowed-connection-ids gates status and login: a handshake without a matching
+    /// `_id` query closes (status) or disconnects (login), while the listed id proceeds.
+    #[test]
+    fn allowed_connection_ids_gate_status_and_login() {
+        use horizon_protocol::packets::{Empty, handshake, login, status};
+        let config = NetConfig {
+            announce: false,
+            listen: false,
+            allowed_connection_ids: vec!["panel".into()],
+            ..NetConfig::loopback(0, "Allowed".into(), 20)
+        };
+        let lan = Lan::start_with(Arc::new(data::SyncData::empty()), config).unwrap();
+        let shared = &lan.shared;
+        let connect = |host: &str, intent: i32, ip: &str| {
+            let (client, server) = socket_pair();
+            let thread =
+                admit(shared, server, SocketAddr::new(ip.parse().unwrap(), 25565)).expect("served");
+            let mut c = horizon_protocol::connection::Connection::from_stream(client).unwrap();
+            c.reader
+                .set_read_timeout(Some(Duration::from_secs(10)))
+                .unwrap();
+            c.send(
+                &handshake::Serverbound::Intention(handshake::Intention {
+                    protocol: horizon_protocol::PROTOCOL_VERSION,
+                    host: host.into(),
+                    port: 25565,
+                    intent,
+                })
+                .encode(),
+            )
+            .unwrap();
+            (c, thread)
+        };
+        for (n, host) in ["play.example", "play.example?_id=wrong"]
+            .into_iter()
+            .enumerate()
+        {
+            let (mut c, thread) =
+                connect(host, handshake::STATUS, &format!("203.0.113.{}", 60 + n));
+            c.send(&status::Serverbound::StatusRequest(Empty).encode())
+                .unwrap();
+            assert!(c.recv().is_err(), "status for {host} must not answer");
+            drop(c);
+            thread.join().unwrap();
+        }
+        let (mut c, thread) = connect("play.example?_id=panel", handshake::STATUS, "203.0.113.62");
+        c.send(&status::Serverbound::StatusRequest(Empty).encode())
+            .unwrap();
+        let (id, payload) = c.recv().unwrap();
+        assert!(matches!(
+            status::Clientbound::decode(id, &payload).unwrap(),
+            status::Clientbound::StatusResponse(_)
+        ));
+        drop(c);
+        thread.join().unwrap();
+        let login_reply = |host: &str, ip: &str| {
+            let (mut c, thread) = connect(host, handshake::LOGIN, ip);
+            c.send(
+                &login::Serverbound::Hello(login::ServerHello {
+                    name: "Guest".into(),
+                    uuid: horizon_protocol::crypto::offline_uuid("Guest"),
+                })
+                .encode(),
+            )
+            .unwrap();
+            let reply = loop {
+                let (id, payload) = c.recv().unwrap();
+                match login::Clientbound::decode(id, &payload).unwrap() {
+                    // 26.4 turns compression on with LoginFinished's options, not here.
+                    login::Clientbound::SetupCompression(_) => {}
+                    other => break other,
+                }
+            };
+            drop(c);
+            thread.join().unwrap();
+            reply
+        };
+        let wrong = login_reply("play.example?_id=wrong", "203.0.113.63");
+        assert!(
+            matches!(wrong, login::Clientbound::Disconnect(_)),
+            "wrong _id login: {wrong:?}"
+        );
+        let allowed = login_reply("play.example?_id=panel", "203.0.113.64");
+        assert!(
+            matches!(allowed, login::Clientbound::LoginFinished(_)),
+            "matching _id login: {allowed:?}"
+        );
     }
 
     fn flood_lan(log_ips: bool) -> (Lan, Arc<Mutex<Vec<String>>>) {

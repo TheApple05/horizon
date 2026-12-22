@@ -184,6 +184,7 @@ impl Title {
                 let lines = self.optimize_lines(atlas, w);
                 lines.len()
             }
+            Mode::GraphicsApi(prompt) => prompt.lines(atlas, w).1,
             Mode::LowDiskSpace { .. } => {
                 let lines = self.low_disk_lines(atlas, w);
                 lines.len()
@@ -347,6 +348,14 @@ impl Title {
         decorate_server_row: Option<&mut crate::multiplayer::DecorateServerRow<'_>>,
     ) {
         let (w, h) = (batch.width.ceil(), batch.height.ceil());
+        let drawing_main = matches!(self.mode, Mode::Main)
+            && self.rules.borrow().is_none()
+            && !self.preparing
+            && self.confirm_experiments.borrow().is_none()
+            && self.experiments.borrow().is_none();
+        if !drawing_main {
+            self.pause_edition_timer();
+        }
         if self.rules.borrow().is_some() {
             self.rules
                 .borrow()
@@ -402,11 +411,12 @@ impl Title {
         match &self.mode {
             Mode::Main => {
                 phases(crate::screen_draw::RenderPhase::Background, batch);
-                if self.title_banner_parallax.get()
+                if self.title_banner_mode.get().active()
                     && crate::options_ui::HORIZON_EXTRAS.load(std::sync::atomic::Ordering::Relaxed)
                 {
                     self.draw_main_logo(atlas, batch, w, h, cursor);
                 } else {
+                    self.pause_edition_timer();
                     draw_logo(atlas, batch, w);
                 }
                 if let Some(splash) = self.splash_text(hide_splash) {
@@ -786,6 +796,11 @@ impl Title {
                 for (i, line) in lines.iter().enumerate() {
                     centered(atlas, batch, line, top + 17.0 + i as f32 * 9.0, u32::MAX);
                 }
+            }
+            Mode::GraphicsApi(prompt) => {
+                crate::ui::menu_background(batch, atlas, 0.0, 0.0, w, h, false);
+                phases(crate::screen_draw::RenderPhase::Background, batch);
+                self.draw_graphics_api(atlas, batch, (w, h), prompt)
             }
             Mode::LowDiskSpace { .. } => {
                 crate::ui::menu_background(batch, atlas, 0.0, 0.0, w, h, false);

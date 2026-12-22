@@ -3822,6 +3822,7 @@ pub(super) mod tests {
                         tick_count: 0,
                         invulnerable: false,
                         invulnerable_time: 0,
+                        no_gravity: false,
                         impulse: Default::default(),
                         spawn_extra_particles_on_fall: false,
                     });
@@ -5443,13 +5444,8 @@ pub(super) mod tests {
             game.level_block_shape(level, state, [0, 64, 0], kind)
                 .unwrap()
         };
-        game.inventory[game.selected] = Some(horizon_client::items::ItemStack {
-            stack_id: horizon_core::provenance::StackId::NONE,
-            item: "minecraft:light".into(),
-            count: 1,
-            damage: 0,
-            extra: None,
-        });
+        game.inventory[game.selected] =
+            Some(horizon_client::items::ItemStack::new("minecraft:light", 1));
         assert!(shape(&mut game, "minecraft:light", BlockShapeKind::Outline).is_empty());
         assert_eq!(
             game.outline_boxes([0, 64, 0]),
@@ -5582,7 +5578,6 @@ pub(super) mod tests {
             .default_state("minecraft:air")
             .unwrap();
         // Exercise the generated typed boundary, not only the native engine-input helpers.
-        use crate::game::api_values::TryIntoApi;
         let api_stone: mod_api::BlockState = stone.try_into_api().unwrap();
         let invalid: mod_api::BlockState =
             mod_api::BlockStateRecord::new(api_stone.block(), u16::MAX).into();
@@ -5766,13 +5761,10 @@ pub(super) mod tests {
             else {
                 panic!("chest block entity missing")
             };
-            items[0] = Some(horizon_client::items::ItemStack {
-                stack_id: horizon_core::provenance::StackId::NONE,
-                item: "minecraft:diamond".into(),
-                count: 3,
-                damage: 0,
-                extra: None,
-            });
+            items[0] = Some(horizon_client::items::ItemStack::new(
+                "minecraft:diamond",
+                3,
+            ));
         };
         assert_eq!(
             game.level_set_block(level, [0, 64, 0], chest, flags),

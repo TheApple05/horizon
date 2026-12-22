@@ -1181,19 +1181,27 @@ impl Game<'_> {
         at: Vec3,
         nbt: impl FnOnce(&mut Self) -> Option<horizon_core::nbt::Tag>,
     ) -> EntityView {
-        // The tree decides whether any criterion tests `nbt`: load it first,
-        // or the first hit after joining finds it empty and skips the compound.
-        self.load_advancements();
-        let nbt = if self.adv.tree.tests_nbt() {
-            nbt(self)
-        } else {
-            None
-        };
+        let nbt = self.predicate_nbt(nbt);
         EntityView {
             kind: kind.into(),
             position: [at.x, at.y, at.z],
             nbt,
             ..Default::default()
+        }
+    }
+    /// `nbt`'s compound for an entity predicate, made only while a criterion
+    /// may test `nbt`.
+    pub(in crate::game) fn predicate_nbt(
+        &mut self,
+        nbt: impl FnOnce(&mut Self) -> Option<horizon_core::nbt::Tag>,
+    ) -> Option<horizon_core::nbt::Tag> {
+        // The tree decides whether any criterion tests `nbt`: load it first,
+        // or the first hit after joining finds it empty and skips the compound.
+        self.load_advancements();
+        if self.adv.tree.tests_nbt() {
+            nbt(self)
+        } else {
+            None
         }
     }
     pub(super) fn item_entity_view(&self, e: &horizon_client::entities::ItemEntity) -> EntityView {
@@ -1383,7 +1391,15 @@ impl Game<'_> {
                     .collect(),
             ),
             custom_data: self.custom_data_of(super::commands::Target::Mob(m.id)),
-            custom_name: m.custom_name_text.as_ref().map(Text::component),
+            custom_name: m
+                .custom_name_text
+                .as_ref()
+                .map(Text::component)
+                .or_else(|| {
+                    m.custom_name
+                        .as_ref()
+                        .map(|name| Text::literal(name.as_str()).component())
+                }),
             passengers,
             targeted_entity: m.ai.target,
             nbt,
@@ -1843,7 +1859,12 @@ impl Game<'_> {
                                 .player_uuid
                                 .map(horizon_client::lan::playerdata::ints_uuid)
                             {
-                                host.hub.system_message_about(uuid, content, |_| true);
+                                host.hub.system_line_about(
+                                    uuid,
+                                    Some(horizon_client::lan::SystemLine::Advancement),
+                                    content,
+                                    |_| true,
+                                );
                             } else {
                                 host.hub.system_message(content);
                             }
@@ -3110,17 +3131,6 @@ impl Game<'_> {
         let me = self.player_entity_for("minecraft:bred_animals");
         let (parent, partner, child) = (parent.clone(), partner.clone(), child.cloned());
         self.trigger("minecraft:bred_animals", move |c, w| {
-            let ctx = |e: &EntityView| {
-                adv::Entities {
-                    this: Some(e),
-                    origin: me.position,
-                    tool: None,
-                    block_pos: None,
-                }
-                .this
-                .map(|_| ())
-            };
-            let _ = ctx;
             let test = |key: &str, e: Option<&EntityView>| {
                 c[key].is_null()
                     || e.is_some_and(|e| {
@@ -3769,37 +3779,14 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn mob_name_components_read_live_text_without_saved_nbt() {
-        use crate::game::{Audio, Options, Settings, commands::Target, load_resources};
+        use crate::game::commands::Target;
         let root = std::path::PathBuf::from(std::env::var_os("HORIZON_TEST_RESOURCES").unwrap());
-        let settings = Settings::default();
-        let loaded = load_resources(
-            horizon_assets::resource_source::ResourceRoot::directory(root.clone()),
-            Vec::new(),
-            None,
-            &root,
-            &settings,
-            Instant::now(),
-            false,
+        let mut resources = None;
+        let mut game = crate::game::game_tests::tests::loaded_game(
+            &mut resources,
+            root,
             crate::game::execution_role::ExecutionRole::IntegratedServer,
-            &crate::game::Progress::new(),
-            &mut |_, _| unreachable!(),
-        )
-        .unwrap();
-        let mut options = Options::parse(std::iter::empty()).unwrap().unwrap();
-        options.resources = root.clone();
-        options.execution_role = crate::game::execution_role::ExecutionRole::IntegratedServer;
-        let mut game = Game::new(
-            &loaded.resources,
-            loaded.pack,
-            loaded.gui.unwrap(),
-            options,
-            settings,
-            Audio::silent(&horizon_assets::resource_source::ResourceSource::directory(
-                root.clone(),
-            )),
-            None,
-        )
-        .unwrap();
+        );
         game.build_registries();
         let kind = game.res.mob_types()["minecraft:pig"].clone();
         game.mobs.push(horizon_client::mobs::Mob::new(
@@ -3847,6 +3834,13 @@ mod tests {
                 assert!(!matches(&game, key, unequal.clone()), "{key}: {unequal}");
             }
         }
+        // A mod can set the plain name without storing a styled component.
+        game.mobs[0].custom_name = Some("Bob".to_owned());
+        game.mobs[0].custom_name_text = None;
+        for key in ["components", "minecraft:components"] {
+            assert!(matches(&game, key, serde_json::json!("Bob")));
+            assert!(!matches(&game, key, serde_json::json!("minecraft:Bob")));
+        }
         game.mobs[0].custom_name = None;
         game.mobs[0].custom_name_text = None;
         for key in ["components", "minecraft:components"] {
@@ -3857,37 +3851,14 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn mob_predicate_view_reads_active_effect_instances() {
-        use crate::game::{Audio, Options, Settings, commands::Target, load_resources};
+        use crate::game::commands::Target;
         let root = std::path::PathBuf::from(std::env::var_os("HORIZON_TEST_RESOURCES").unwrap());
-        let settings = Settings::default();
-        let loaded = load_resources(
-            horizon_assets::resource_source::ResourceRoot::directory(root.clone()),
-            Vec::new(),
-            None,
-            &root,
-            &settings,
-            Instant::now(),
-            false,
+        let mut resources = None;
+        let mut game = crate::game::game_tests::tests::loaded_game(
+            &mut resources,
+            root,
             crate::game::execution_role::ExecutionRole::IntegratedServer,
-            &crate::game::Progress::new(),
-            &mut |_, _| unreachable!(),
-        )
-        .unwrap();
-        let mut options = Options::parse(std::iter::empty()).unwrap().unwrap();
-        options.resources = root.clone();
-        options.execution_role = crate::game::execution_role::ExecutionRole::IntegratedServer;
-        let mut game = Game::new(
-            &loaded.resources,
-            loaded.pack,
-            loaded.gui.unwrap(),
-            options,
-            settings,
-            Audio::silent(&horizon_assets::resource_source::ResourceSource::directory(
-                root.to_path_buf(),
-            )),
-            None,
-        )
-        .unwrap();
+        );
         game.build_registries();
         let kind = game.res.mob_types()["minecraft:zombie"].clone();
         let actor = |id| {
@@ -4364,7 +4335,7 @@ mod tests {
 #[cfg(test)]
 mod structure_tag_tests {
     use super::View;
-    use crate::game::{Audio, Game, Options, Progress, Settings, load_resources};
+    use crate::game::Game;
     use horizon_client::advancements::{World, id_matches};
     use serde_json::json;
 
@@ -4375,35 +4346,12 @@ mod structure_tag_tests {
     #[ignore = "daily"]
     fn location_structure_tags_hold_their_structures() {
         let root = std::path::PathBuf::from(std::env::var_os("HORIZON_TEST_RESOURCES").unwrap());
-        let settings = Settings::default();
-        let loaded = load_resources(
-            horizon_assets::resource_source::ResourceRoot::directory(root.clone()),
-            Vec::new(),
-            None,
-            &root,
-            &settings,
-            std::time::Instant::now(),
-            false,
+        let mut resources = None;
+        let mut game = crate::game::game_tests::tests::loaded_game(
+            &mut resources,
+            root.clone(),
             crate::game::execution_role::ExecutionRole::IntegratedServer,
-            &Progress::new(),
-            &mut |_, _| unreachable!(),
-        )
-        .unwrap();
-        let mut options = Options::parse(std::iter::empty()).unwrap().unwrap();
-        options.resources = root.clone();
-        options.execution_role = crate::game::execution_role::ExecutionRole::IntegratedServer;
-        let mut game = Game::new(
-            &loaded.resources,
-            loaded.pack,
-            loaded.gui.unwrap(),
-            options,
-            settings,
-            Audio::silent(&horizon_assets::resource_source::ResourceSource::directory(
-                root.to_path_buf(),
-            )),
-            None,
-        )
-        .unwrap();
+        );
         let set = |s: &str| json!(s);
         let holds = |game: &Game, tag: &str, id: &str| {
             id_matches(&set(tag), "worldgen/structure", id, &View(game))
@@ -4479,38 +4427,13 @@ mod random_chance_command_tests {
     #[test]
     #[ignore = "daily"]
     fn registered_named_random_chance_uses_real_source_and_world_draws() {
-        use crate::game::{Audio, Options, Settings, load_resources};
-        use std::time::Instant;
         let root = std::path::PathBuf::from(std::env::var_os("HORIZON_TEST_RESOURCES").unwrap());
-        let settings = Settings::default();
-        let loaded = load_resources(
-            horizon_assets::resource_source::ResourceRoot::directory(root.clone()),
-            Vec::new(),
-            None,
-            &root,
-            &settings,
-            Instant::now(),
-            false,
+        let mut resources = None;
+        let mut game = crate::game::game_tests::tests::loaded_game(
+            &mut resources,
+            root,
             crate::game::execution_role::ExecutionRole::IntegratedServer,
-            &crate::game::Progress::new(),
-            &mut |_, _| unreachable!(),
-        )
-        .unwrap();
-        let mut options = Options::parse(std::iter::empty()).unwrap().unwrap();
-        options.resources = root.clone();
-        options.execution_role = crate::game::execution_role::ExecutionRole::IntegratedServer;
-        let mut game = Game::new(
-            &loaded.resources,
-            loaded.pack,
-            loaded.gui.unwrap(),
-            options,
-            settings,
-            Audio::silent(&horizon_assets::resource_source::ResourceSource::directory(
-                root.clone(),
-            )),
-            None,
-        )
-        .unwrap();
+        );
         game.build_registries();
         game.set_allow_commands(true);
 

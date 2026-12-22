@@ -137,7 +137,7 @@ impl Game<'_> {
             title: None,
             rect: [0.0, 0.0, batch.width, batch.height],
             slots: 0,
-            mouse: self.cursor(),
+            mouse: self.screen_mouse(),
             partial_tick: self.clock.fraction() as f32,
         }))
     }
@@ -446,6 +446,11 @@ impl Game<'_> {
         }
         let had_grab = self.native_screen_pointer.grab;
         self.native_screen_pointer.screen_changed(screen);
+        if screen == Screen::Playing {
+            // Back to the world, which grabs the pointer (`MouseHandler.grabMouse`): a move a
+            // mod asked for and not yet made is gone, as the grab leaves vanilla's pointer.
+            self.pointer_request.set(None);
+        }
         if had_grab && !matches!(screen, Screen::Mod | Screen::Playing) {
             // Another screen replaced a grabbing mod screen: it takes a free pointer.
             self.capture(false);
@@ -525,7 +530,7 @@ impl Game<'_> {
             } else {
                 self.slot_count()
             },
-            mouse: self.cursor(),
+            mouse: self.screen_mouse(),
             partial_tick: self.clock.fraction() as f32,
         })
     }
@@ -1371,7 +1376,7 @@ impl Game<'_> {
             } else {
                 self.slot_count()
             },
-            mouse: self.cursor(),
+            mouse: self.screen_mouse(),
             partial_tick: self.clock.fraction() as f32,
         })
     }
@@ -1388,7 +1393,7 @@ impl Game<'_> {
             title: None,
             rect: [0.0, 0.0, batch.width, batch.height],
             slots: 0,
-            mouse: self.cursor(),
+            mouse: self.screen_mouse(),
             partial_tick: self.clock.fraction() as f32,
         }))
     }
@@ -1425,10 +1430,8 @@ impl Game<'_> {
         let button = if self.pad_synthetic_input() {
             if self.pad.menu.held[1] {
                 Some(MouseButton::Right)
-            } else if self.pad.menu.held[0] {
-                Some(MouseButton::Left)
             } else {
-                None
+                self.pad.menu.held[0].then_some(MouseButton::Left)
             }
         } else {
             self.drag_button
@@ -1998,17 +2001,20 @@ pub(super) fn incoming_damage(
         return false;
     };
     let mut snapshot = (*container).try_into_api().expect("scalar damage snapshot");
-    HitLevel::for_hit(level.reborrow(), mob, source.causing).native_living_incoming_damage(
-        mod_api::__private::LivingIncomingDamageCall {
-            entity,
-            kind,
-            source: &source,
-            victim: &victim,
-            weapon: weapon.as_ref(),
-            container: &mut snapshot,
-            canceled: &mut canceled,
-        },
-    );
+    let snapshot_hit = level.hit_entity();
+    let mut hit_level = HitLevel::for_hit(level.reborrow(), mob, source.causing);
+    if let Some(hit) = snapshot_hit {
+        hit_level.0.set_hit_entity(hit);
+    }
+    hit_level.native_living_incoming_damage(mod_api::__private::LivingIncomingDamageCall {
+        entity,
+        kind,
+        source: &source,
+        victim: &victim,
+        weapon: weapon.as_ref(),
+        container: &mut snapshot,
+        canceled: &mut canceled,
+    });
     *container = snapshot
         .try_into_engine(&())
         .expect("scalar damage snapshot");
@@ -2448,10 +2454,8 @@ pub(super) fn mod_container_zero_crossing_event(
 ) -> Option<&'static str> {
     if previous == 0 && count > 0 {
         Some("minecraft:container_open")
-    } else if previous > 0 && count == 0 && block_present {
-        Some("minecraft:container_close")
     } else {
-        None
+        (previous > 0 && count == 0 && block_present).then_some("minecraft:container_close")
     }
 }
 
@@ -3994,7 +3998,9 @@ impl Game<'_> {
         if self.container == Some(pos) && !self.spectator() {
             count = count.saturating_add(1);
         }
-        if let Some(&(golems, _)) = self.world.chest_openers.get(&pos) {
+        // The golems' openers are kept at the container's stored position.
+        let stored = self.world.block_entities.stored(pos);
+        if let Some(&(golems, _)) = self.world.chest_openers.get(&stored) {
             count = count.saturating_add(golems.max(0) as u32);
         }
         count
@@ -7204,6 +7210,7 @@ color = [0.0, 1.0, 0.0]
                 .unwrap()
                 .set_native_shader_pack(Some((
                     report,
+                    Vec::new(),
                     Vec::new(),
                     Vec::new(),
                     Vec::new(),

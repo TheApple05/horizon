@@ -212,7 +212,7 @@ use std::{collections::HashMap, fs, path::Path, sync::Arc};
 
 mod model;
 use model::ModelNormals;
-pub use model::{Part, Polygon};
+pub use model::{LIMBS, Limb, Part, Polygon, bends_limbs};
 
 /// Kept for callers of the earlier simple AI; species now select behaviour.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -263,8 +263,9 @@ pub struct MobType {
     /// attribute starts from, read here instead of hashing into
     /// [`Self::attributes`] on every construction.
     pub spawn_reinforcements: f64,
-    /// Every default attribute value of the type (`entity-types.json`).
-    pub attributes: Arc<HashMap<String, f64>>,
+    /// Every default attribute value of the type (`entity-types.json`). Fx-hashed: every mob's
+    /// snapshot reads from it, twice a tick for a ticking one.
+    pub attributes: Arc<crate::fast_hash::FxHashMap<String, f64>>,
     /// Item defaults used when loading inventory-bearing mobs before a Game exists.
     pub item_stack_limits: Arc<HashMap<String, u32>>,
     /// The bounds `finalize`'s attribute record clamps to, from the catalog.
@@ -528,6 +529,9 @@ impl MobTypes {
                         if culls_back_faces(k) {
                             part.set_cull_back();
                         }
+                        if model::bends_limbs(k) {
+                            part.split_limbs();
+                        }
                         layers.insert(
                             k.trim_start_matches("minecraft:").to_owned(),
                             Arc::new(part),
@@ -578,7 +582,7 @@ impl MobTypes {
                         .get("minecraft:spawn_reinforcements")
                         .copied()
                         .unwrap_or(0.0),
-                    attributes: Arc::new(defaults.clone()),
+                    attributes: Arc::new(defaults.clone().into_iter().collect()),
                     gravity: fields.gravity,
                     safe_fall_distance: fields.safe_fall_distance,
                     fall_damage_multiplier: fields.fall_damage_multiplier,
@@ -598,6 +602,9 @@ impl MobTypes {
                                 let mut part = Part::parse("root", model);
                                 if culls_back_faces(&model_key) {
                                     part.set_cull_back();
+                                }
+                                if model::bends_limbs(&model_key) {
+                                    part.split_limbs();
                                 }
                                 part
                             })
@@ -700,7 +707,7 @@ impl NamedDamage {
         use std::{collections::HashSet, sync::Mutex};
         static NAMES: Mutex<Option<HashSet<&'static str>>> = Mutex::new(None);
         let mut names = NAMES.lock().unwrap_or_else(|e| e.into_inner());
-        let names = names.get_or_insert_with(HashSet::new);
+        let names = names.get_or_insert_default();
         match names.get(name) {
             Some(&found) => found,
             None => {
@@ -1907,6 +1914,9 @@ pub struct Mob {
     /// type, `Some(None)` for an explicitly absent direct entity, and `None` when the damage
     /// type itself names the projectile.
     pub last_direct: Option<Option<String>>,
+    /// The saved compound of the projectile behind `last_damage` (its attack's
+    /// [`crate::health::Attack::direct_nbt`]), for the kill's `killing_blow`; not saved.
+    pub last_direct_nbt: Option<std::sync::Arc<horizon_core::nbt::Tag>>,
     /// `LivingEntity.combatTracker`: the hits taken lately.
     pub combat: combat::Tracker,
     /// Set by `remove`: the mob disappears without dying (conversion, despawn, pickup).
@@ -1937,6 +1947,10 @@ pub struct Mob {
     /// A pose laid over this player's body after the vanilla animation (`anim::setup`), timed on
     /// `age`: a Horizon emote (docs/cosmetics.md), given by the game. Visual only.
     pub emote: Option<Arc<dyn anim::BodyPose>>,
+    /// The parts of [`anim::BODY_PARTS`] a mod posed for this frame (`set_player_pose`), laid over the
+    /// emote by `anim::setup`: None for a part it left to vanilla, and for the whole body while
+    /// no mod poses it. Set by the game once a frame before drawing. Visual only.
+    pub mod_pose: Option<Box<anim::ModPose>>,
     /// A mannequin's `DATA_PROFILE` (ResolvableProfile): the profile's
     /// `textures` property resolves to `skin` like a player's.
     pub profile: Option<horizon_protocol::entity_data::Profile>,
@@ -3364,10 +3378,12 @@ impl Mob {
             secondary_variant: m.extra.variant2,
             xp: villager::xp(m),
             villager: villager.then(|| Arc::new(villager::seen(m, items))),
+            // The health stays the attribute's value: `canParent` compares the
+            // partner's health with `getMaxHealth`.
             stats: [
                 f64::from(m.attrs.max_health),
-                m.extra.vector[0],
-                m.attrs.speed,
+                finalize::base_value(m, finalize::Attr::JumpStrength),
+                finalize::base_value(m, finalize::Attr::MovementSpeed),
             ],
             sitting: m.extra.sitting,
             sitting_pose: m.extra.sitting_pose,
@@ -4058,6 +4074,11 @@ pub struct MobWorld<'a> {
     /// The level's world border, whose walls stop a mob's moves
     /// (`Entity.collectColliders`); None: nothing stops them there.
     pub border: Option<&'a horizon_core::geometry::border::BorderGeometry>,
+    /// The dedicated server's compact tickets, whose loader blocks stand in for a player in a
+    /// monster's spawn and despawn distance ([`MobWorld::loader_distance_sqr`]).
+    pub compact_tickets: Option<
+        &'a crate::fast_hash::FxHashMap<(i32, i32), crate::mod_chunk_tickets::CompactForced>,
+    >,
     pub section_writer: Option<living::section_writes::Observer>,
 }
 /// `MobEffectInstance.tickServer` for a content mod's effect: its
@@ -4094,6 +4115,41 @@ impl MobWorld<'_> {
     pub fn level_difficulty(&self) -> u8 {
         self.difficulty.id
     }
+    /// The squared distance from `pos` to the nearest loader block whose area covers it,
+    /// measured as from a player standing on that block (its middle across, its bottom up):
+    /// what a monster there despawns by. None where no loader reaches. A loader is never a
+    /// player: nothing targets it.
+    pub fn loader_distance_sqr(&self, pos: Vec3) -> Option<f64> {
+        self.nearest_loader(pos, |_| true)
+    }
+    /// [`Self::loader_distance_sqr`] of the loaders that spawn monsters: what a spawn there is
+    /// placed by.
+    pub fn loader_spawn_distance_sqr(&self, pos: Vec3) -> Option<f64> {
+        self.nearest_loader(pos, |loader| loader.monsters)
+    }
+    fn nearest_loader(
+        &self,
+        pos: Vec3,
+        counts: impl Fn(crate::mod_chunk_tickets::CenterLoader) -> bool,
+    ) -> Option<f64> {
+        let tickets = self.compact_tickets?;
+        let (x, z) = (pos.x.floor() as i32 >> 4, pos.z.floor() as i32 >> 4);
+        (-1..=1i32)
+            .flat_map(|dx| (-1..=1i32).map(move |dz| (dx, dz)))
+            .filter_map(|(dx, dz)| {
+                let loader = tickets.get(&(x + dx, z + dz))?.loader?;
+                (counts(loader) && dx.abs().max(dz.abs()) <= loader.radius).then_some(loader.block)
+            })
+            .map(|[x, y, z]| {
+                pos.distance_squared(Vec3::new(
+                    f64::from(x) + 0.5,
+                    f64::from(y),
+                    f64::from(z) + 0.5,
+                ))
+            })
+            .reduce(f64::min)
+    }
+
     /// `EntityType.is(TagKey)`: whether the entity type `id` is in the entity
     /// type tag `tag`, as the world's packs bind it.
     pub fn entity_type_is(&self, tag: &str, id: &str) -> bool {
@@ -4364,6 +4420,7 @@ impl Mob {
     ) -> Self {
         let mut mob = Self {
             emote: None,
+            mod_pose: None,
             attachment_lifetime: Default::default(),
             join: Default::default(),
             id,
@@ -4445,6 +4502,7 @@ impl Mob {
             accepted_hit: None,
             death_canceled: false,
             last_direct: None,
+            last_direct_nbt: None,
             combat: combat::Tracker::default(),
             removed: false,
             despawn: mod_api::Despawn::Default,
@@ -4585,6 +4643,19 @@ impl Mob {
     #[inline]
     pub fn alive(&self) -> bool {
         self.health > 0.0
+    }
+    /// The hurt entity's read-only snapshot for a damage hook's level host
+    /// (`LevelHost::hit_entity`): its id, position, health, maximum health, absorption
+    /// and whether it is alive, as it stands in the middle of its own tick.
+    pub fn hit_entity(&self) -> mod_api::HitEntity {
+        mod_api::HitEntity::new(
+            self.id as i32,
+            self.position,
+            self.health,
+            self.attrs.max_health,
+            self.absorption,
+            self.alive(),
+        )
     }
     /// `Entity.isInvulnerable` (arismoko/horizon#916): the permanent `Invulnerable` flag or
     /// the temporary window `invulnerableTime > 0` — what damage refusal
@@ -4995,6 +5066,7 @@ impl Mob {
         let success = blocked <= 0.0 || amount > 0.0;
         if success {
             self.last_damage = Some((source, i64::from(self.age)));
+            self.last_direct_nbt = level.attack().direct_nbt.clone();
         }
         self.last_direct = None;
         hurt_by::resolve(self, &source);
@@ -5622,7 +5694,8 @@ impl Mob {
     /// `LivingEntity.heal`, with the native heal hook.
     pub fn heal(&mut self, context: &LoopContext, mut amount: f32) {
         let mut cancel = false;
-        crate::hunger::native_living_heal(context, self.id, &mut amount, &mut cancel);
+        let view = crate::health::LiveEntityView::mob(self, context.attributes());
+        crate::hunger::native_living_heal(context, self.id, &view, &mut amount, &mut cancel);
         if !cancel && self.health > 0.0 {
             self.health = (self.health + amount).clamp(0.0, self.attrs.max_health);
             crate::hunger::native_living_heal_cause(context, self.id, "other", amount);
@@ -8156,7 +8229,8 @@ mod hurt_cooldown_incoming_tests {
 mod hidden_speed_mob_tick_tests {
     use super::*;
     fn full_tick_promotes(no_ai: bool) {
-        let admitted = crate::mobs::world::with_built_test_world(
+        // The test world runs the tick only when vanilla data is available.
+        crate::mobs::world::with_built_test_world(
             &[],
             |world, registry| {
                 let stone = registry.default_state("minecraft:stone").unwrap();
@@ -8219,9 +8293,6 @@ mod hidden_speed_mob_tick_tests {
                 );
             },
         );
-        // Without the vanilla data under .local/horizon-client there is no Mob
-        // world to tick: the test has nothing to check.
-        let _ = admitted;
     }
     #[test]
     #[ignore = "daily"]

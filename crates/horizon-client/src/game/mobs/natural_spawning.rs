@@ -1,11 +1,12 @@
 //! The game's side of `NaturalSpawner` (`mobs::spawn_selection`): the level
 //! it reads, the spawning chunks and caps of `ServerChunkCache.tickChunks`,
 //! and the mobs it adds (finalized with the game's `finalizeSpawn`).
-use super::{Dim, Game, creatures::Finalized, structures::reaches_in};
+use super::{Dim, Game, creatures::Finalized, structures::reaching};
 use horizon_client::vanillagen::VanillaTerrain;
 use horizon_client::{
-    biome::{BiomeInfo, SpawnEntry},
+    biome::{BiomeInfo, BiomeSpawns, SpawnEntry},
     blocks::BlockFacts,
+    chunk::Chunk,
     collisions::{SceneCollisions, no_collision_empty},
     mobs::{
         Mob, MobWorld, Species,
@@ -39,6 +40,9 @@ use {
 #[cfg(feature = "upstream-parallel-mobs")]
 #[path = "natural_spawning/parallel.rs"]
 mod parallel;
+
+#[path = "natural_spawning/loader.rs"]
+mod loader;
 
 use horizon_client::spawn_chunk_order::{SpawnChunkTracker, shuffle_spawning_chunks};
 
@@ -379,12 +383,7 @@ impl SpawnScratch {
     ) -> i32 {
         self.track(players);
         self.prepare(players);
-        let (dense, origin, w, h) = (
-            self.union_dense,
-            self.grid_origin,
-            self.grid_w,
-            self.grid_h,
-        );
+        let (dense, origin, w, h) = (self.union_dense, self.grid_origin, self.grid_w, self.grid_h);
         let Self {
             candidates,
             tracker,
@@ -444,16 +443,11 @@ impl SpawnScratch {
                 if dx < 0 || dx >= w || dz < 0 || dz >= h {
                     false
                 } else {
-                    match grid.get((dx * h + dz) as usize) {
-                        Some(&slot) if slot != u32::MAX => close[slot as usize],
-                        _ => false,
-                    }
+                    grid.get((dx * h + dz) as usize)
+                        .is_some_and(|&slot| slot != u32::MAX && close[slot as usize])
                 }
             } else {
-                match slot_index.get(&c) {
-                    Some(&slot) => close[slot as usize],
-                    None => false,
-                }
+                slot_index.get(&c).is_some_and(|&slot| close[slot as usize])
             };
             if (near || forced(c)) && keep(c) {
                 candidates.push(c);
@@ -810,6 +804,8 @@ pub(super) struct SpawnHost<'g> {
     pub(super) overworld_clock: i64,
     pub(super) border: &'g horizon_core::geometry::border::BorderGeometry,
     pub(super) mob_types: &'g HashMap<String, Arc<horizon_client::mobs::MobType>>,
+    pub(super) spawn_mob_types:
+        &'g horizon_client::fast_hash::FxHashMap<String, spawn_selection::MobType>,
     pub(super) structure_spawns: &'g StructureSpawns,
     /// The terrain that locates the structures (the end state's).
     pub(super) locator: Option<Arc<VanillaTerrain>>,
@@ -868,9 +864,13 @@ pub(super) struct Level<'g, H> {
     /// holds the game); the first ones scan, as the build costs a few scans.
     pub(super) boxes: std::cell::OnceCell<MobBoxes>,
     pub(super) box_queries: std::cell::Cell<u32>,
+    /// 1-slot cached chunk column for block, light, heightmap, biome, and
+    /// structure reads during a spawn pass.
+    pub(super) last_chunk: std::cell::Cell<Option<((i32, i32), Option<&'g Chunk>)>>,
     /// Water ambient spawns check a biome tag and then the list at the same
-    /// position. Cache only the mapping from block to noise cell for this seed.
-    last_zoom: std::cell::Cell<Option<(BlockPos, [i32; 3])>>,
+    /// position. Cache the resolved zoomed biome id when the uniform-section
+    /// bypass does not apply.
+    last_zoom: std::cell::Cell<Option<(BlockPos, Option<u16>)>>,
     /// The `SpawnGroupData` the pack being spawned has so far.
     pub(super) group: std::cell::RefCell<Option<horizon_client::mobs::finalize::Group>>,
     /// The entity types some biome of the level gives a spawn cost (the
@@ -935,7 +935,20 @@ impl MobBoxes {
             .chain(all.into_iter().flatten().copied())
     }
 }
-impl<H: LevelHost> Level<'_, H> {
+impl<'g, H: LevelHost> Level<'g, H> {
+    /// Active 1-slot chunk lookup, avoiding repeated `world.chunks.get_chunk`
+    /// hash probes while validating positions in the same chunk.
+    #[inline]
+    fn chunk_at(&self, cx: i32, cz: i32) -> Option<&'g Chunk> {
+        if let Some((key, chunk)) = self.last_chunk.get()
+            && key == (cx, cz)
+        {
+            return chunk;
+        }
+        let chunk = self.w.world.chunks.get_chunk(cx, cz);
+        self.last_chunk.set(Some(((cx, cz), chunk)));
+        chunk
+    }
     /// The mobs not removed whose boxes may meet `area` (callers test them).
     fn mobs_near(&self, area: Aabb) -> Box<dyn Iterator<Item = MobBox> + '_> {
         if let Some(shared) = self.shared_boxes {
@@ -959,26 +972,44 @@ impl<H: LevelHost> Level<'_, H> {
                 .near(area),
         )
     }
-    fn biome(&self, x: i32, y: i32, z: i32) -> Option<&BiomeInfo> {
-        Some(self.w.biomes.get(self.w.world.noise_biome(x, y, z)?))
+    #[inline]
+    fn noise_biome_id(&self, x: i32, y: i32, z: i32) -> Option<u16> {
+        let shape = self.w.world.shape;
+        let y = y.clamp(shape.min_y, shape.max_y() - 1);
+        Some(self.chunk_at(x >> 4, z >> 4)?.biome(x, y, z))
     }
-    /// The block whose noise cell `BiomeManager.getBiome` reads.
-    fn zoomed(&self, x: i32, y: i32, z: i32) -> [i32; 3] {
+    fn biome(&self, x: i32, y: i32, z: i32) -> Option<&BiomeInfo> {
+        Some(self.w.biomes.get(self.noise_biome_id(x, y, z)?))
+    }
+    /// The zoomed biome id (`BiomeManager.getBiome`): bypasses Voronoi mixing
+    /// whenever all eight quart corners stay in chunk `(x >> 4, z >> 4)` and
+    /// the reachable Y section(s) share a single uniform biome.
+    #[inline]
+    fn zoomed(&self, x: i32, y: i32, z: i32) -> Option<u16> {
         let pos = BlockPos::new(x, y, z);
+        if BiomeZoom::stays_in_column(pos) {
+            let chunk = self.chunk_at(x >> 4, z >> 4)?;
+            let shape = self.w.world.shape;
+            if let Some(biome) = chunk.uniform_zoomed_biome_y(y, shape.min_y, shape.max_y() - 1) {
+                return Some(biome);
+            }
+        }
         if let Some((last, result)) = self.last_zoom.get()
             && last == pos
         {
             return result;
         }
-        let zoom = self.host.biome_zoom;
-        let [qx, qy, qz] = zoom.quart_at_block(pos);
-        let result = [qx << 2, qy << 2, qz << 2];
+        // Near a chunk's edge the candidate cells most often agree too.
+        let [cx, cy, cz] = self.w.world.agreed_zoom_cell(x, y, z).unwrap_or_else(|| {
+            let quart = self.host.biome_zoom.quart_at_block(pos);
+            quart.map(|q| q << 2)
+        });
+        let result = self.noise_biome_id(cx, cy, cz);
         self.last_zoom.set(Some((pos, result)));
         result
     }
     fn zoomed_biome(&self, x: i32, y: i32, z: i32) -> Option<&BiomeInfo> {
-        let [x, y, z] = self.zoomed(x, y, z);
-        self.biome(x, y, z)
+        Some(self.w.biomes.get(self.zoomed(x, y, z)?))
     }
     /// A provisional id, distinct within the pass and mapped to a real one
     /// by [`Game::add_spawned`].
@@ -1187,7 +1218,10 @@ impl<H: LevelHost> SpawnLevel for Level<'_, H> {
             .is_within_bounds(f64::from(x), f64::from(z), 0.0)
     }
     fn state(&self, x: i32, y: i32, z: i32) -> BlockStateId {
-        self.w.state(x, y, z)
+        match self.chunk_at(x >> 4, z >> 4) {
+            Some(chunk) => chunk.block(x & 15, y, z & 15),
+            None => self.w.world.air,
+        }
     }
     fn facts(&self) -> &BlockFacts {
         self.w.facts
@@ -1200,14 +1234,31 @@ impl<H: LevelHost> SpawnLevel for Level<'_, H> {
     }
     // Level.getBiome: the zoomed biome.
     fn biome_tag(&self, tag: &str, x: i32, y: i32, z: i32) -> bool {
-        let [x, y, z] = self.zoomed(x, y, z);
-        self.w.biome_tag(tag, x, y, z)
+        let Some(biome) = self.zoomed_biome(x, y, z) else {
+            return false;
+        };
+        self.w
+            .data
+            .biome_tags
+            .get(tag.trim_start_matches('#'))
+            .is_some_and(|members| members.contains(&biome.name))
     }
     fn sky_light(&self, x: i32, y: i32, z: i32) -> i32 {
-        self.w.sky_light(x, y, z)
+        if !self.w.dimension_type.height.has_skylight {
+            return 0;
+        }
+        let light = match self.chunk_at(x >> 4, z >> 4) {
+            Some(chunk) => chunk.light(x & 15, y, z & 15),
+            None => 0xF0,
+        };
+        i32::from(light >> 4)
     }
     fn block_light(&self, x: i32, y: i32, z: i32) -> i32 {
-        self.w.block_light(x, y, z)
+        let light = match self.chunk_at(x >> 4, z >> 4) {
+            Some(chunk) => chunk.light(x & 15, y, z & 15),
+            None => 0xF0,
+        };
+        i32::from(light & 15)
     }
     fn sky_darken(&self) -> i32 {
         SpawnLevel::sky_darken(&self.w)
@@ -1219,7 +1270,10 @@ impl<H: LevelHost> SpawnLevel for Level<'_, H> {
         self.w.sea_level()
     }
     fn world_surface(&self, x: i32, z: i32) -> i32 {
-        self.w.world_surface(x, z)
+        let bottom = self.w.world.layout().min_y();
+        self.chunk_at(x >> 4, z >> 4).map_or(bottom, |chunk| {
+            chunk.world_surface(x, z, |v| self.w.facts.is_air(BlockStateId(v)))
+        })
     }
     fn peaceful(&self) -> bool {
         self.w.peaceful()
@@ -1276,17 +1330,11 @@ impl<H: LevelHost> NaturalLevel for Level<'_, H> {
         self.w.world.shape.has_ceiling
     }
     fn mob_type(&self, entity: &str) -> Option<(Species, f32, f32, Category)> {
-        let t = self.host.mob_types.get(entity)?;
-        Some((
-            t.species,
-            t.width as f32,
-            t.height as f32,
-            Category::from_name(&t.category),
-        ))
+        self.host.spawn_mob_types.get(entity).copied()
     }
     // The `natural_mob_spawns` attribute reads the zoomed biome
     // (fullResolutionBiomes), the spawn probability the noise cell.
-    fn biome_spawns(&self, x: i32, y: i32, z: i32) -> Option<&HashMap<String, Vec<SpawnEntry>>> {
+    fn biome_spawns(&self, x: i32, y: i32, z: i32) -> Option<&BiomeSpawns> {
         self.zoomed_biome(x, y, z).map(|b| &b.spawns)
     }
     fn spawn_cost(&self, entity: &str, x: i32, y: i32, z: i32) -> Option<SpawnCost> {
@@ -1298,6 +1346,10 @@ impl<H: LevelHost> NaturalLevel for Level<'_, H> {
     fn creature_probability(&self, x: i32, y: i32, z: i32) -> f32 {
         self.biome(x, y, z).map_or(0.1, |b| b.creature_probability)
     }
+    fn chunk_has_structures(&self, x: i32, z: i32) -> bool {
+        self.chunk_at(x >> 4, z >> 4)
+            .is_some_and(|chunk| !chunk.structure_refs.is_empty())
+    }
     fn structures_at(
         &self,
         x: i32,
@@ -1305,12 +1357,18 @@ impl<H: LevelHost> NaturalLevel for Level<'_, H> {
         z: i32,
         wanted: &dyn Fn(&str) -> bool,
     ) -> Vec<StructureAt> {
-        reaches_in(
-            self.w.world,
-            &|| self.host.locator.clone(),
-            [x, y, z],
-            wanted,
-        )
+        let Some(chunk) = self.chunk_at(x >> 4, z >> 4) else {
+            return Vec::new();
+        };
+        if chunk.structure_refs.is_empty() {
+            return Vec::new();
+        }
+        let Some(locator) = self.host.locator.as_ref() else {
+            return Vec::new();
+        };
+        let starts = |sx, sz| Some(locator.starts_at(sx, sz));
+        reaching(chunk, [x, y, z], self.w.world.chunks.alias(), wanted, &starts)
+        .unwrap_or_default()
         .into_iter()
         .map(|reach| StructureAt {
             id: reach.name,
@@ -1321,6 +1379,9 @@ impl<H: LevelHost> NaturalLevel for Level<'_, H> {
     }
     fn structure_spawns(&self) -> &StructureSpawns {
         self.host.structure_spawns
+    }
+    fn loader_distance_sqr(&self, pos: Vec3) -> Option<f64> {
+        self.w.loader_spawn_distance_sqr(pos)
     }
     fn nearest_player_positions(&self) -> &[[f64; 3]] {
         &self.nearest
@@ -1341,7 +1402,7 @@ impl<H: LevelHost> NaturalLevel for Level<'_, H> {
     }
     /// `ServerLevel.canSpawnEntitiesInChunk`: the whole chunk is inside the border.
     fn can_spawn_in_chunk(&self, cx: i32, cz: i32) -> bool {
-        self.w.world.chunks.contains_key(&(cx, cz))
+        self.chunk_at(cx, cz).is_some()
             && self.within_world_border(cx << 4, cz << 4)
             && self.within_world_border((cx << 4).wrapping_add(15), (cz << 4).wrapping_add(15))
     }
@@ -1386,11 +1447,9 @@ impl<H: LevelHost> NaturalLevel for Level<'_, H> {
         // narrower than its chunks' column would read the column's bottom).
         let min_y = world.shape.min_y;
         if kind == Heightmap::WorldSurface {
-            return self.w.world_surface(x, z).max(min_y);
+            return self.world_surface(x, z).max(min_y);
         }
-        world
-            .chunks
-            .get(&(x >> 4, z >> 4))
+        self.chunk_at(x >> 4, z >> 4)
             .and_then(|chunk| {
                 chunk.highest(world.air.0, |y| {
                     spawn_selection::heightmap_blocks(self, kind, x, y, z)
@@ -1533,6 +1592,7 @@ impl<'a> Game<'a> {
             overworld_clock: self.named_clock_time("minecraft:overworld"),
             border: self.border.geometry(),
             mob_types: self.res.mob_types(),
+            spawn_mob_types: self.res.spawn_mob_types(),
             structure_spawns: &self.structure_spawns,
             locator: self.end.locator(),
             // The world spawn point lives in the overworld.
@@ -1587,6 +1647,7 @@ impl<'a> Game<'a> {
             provisional: Default::default(),
             boxes: Default::default(),
             box_queries: Default::default(),
+            last_chunk: Default::default(),
             last_zoom: Default::default(),
             group: Default::default(),
             costed: spawn_cost_types(world_biomes!(self)),
@@ -1663,8 +1724,8 @@ impl<'a> Game<'a> {
             self.native_mobs_joined(self.mobs.len() - 1, true);
         }
     }
-    /// Every player in the level in place: the local player, and the LAN
-    /// guests or server players in it.
+    /// Players participating in level simulation, including ordinary spectators.
+    /// View-only staff still appear in the plugin roster (`level_player_uuids`).
     pub(super) fn level_players(&self) -> Vec<LevelPlayer> {
         self.level_players_iter().collect()
     }
@@ -1682,6 +1743,9 @@ impl<'a> Game<'a> {
             }))
     }
     fn local_level_player(&self) -> Option<LevelPlayer> {
+        if self.current_staff_vanished() {
+            return None;
+        }
         self.player_view().map(|p| LevelPlayer {
             uuid: horizon_client::lan::playerdata::ints_uuid(p.uuid),
             position: p.position,
@@ -1692,9 +1756,7 @@ impl<'a> Game<'a> {
         })
     }
     /// The UUIDs of the players in level `dimension`, for a query that only
-    /// names them: no `PlayerView`, so nothing is allocated per player. For the
-    /// level in place they are `level_players`', in its order; a parked level
-    /// has only its guests.
+    /// names them, including view-only staff. A parked level has only its guests.
     pub(super) fn level_player_uuids<'s>(
         &'s self,
         dimension: &'s str,
@@ -1711,6 +1773,7 @@ impl<'a> Game<'a> {
         self.lan
             .iter()
             .flat_map(|h| self.guests_placed_in(&h.hub.config.dimension))
+            .filter(|g| !self.staff_vanished(g.uuid))
     }
     /// The guests placed in level `dimension`, past the acting one.
     fn guests_placed_in<'s>(
@@ -1779,7 +1842,13 @@ impl<'a> Game<'a> {
         let levels = self.tickets.levels();
         scratch.collect(
             players,
-            |chunk| tickets.forces_natural_spawning(chunk),
+            |chunk| {
+                if self.is_dedicated_server() {
+                    tickets.forces_ordinary_spawning(chunk)
+                } else {
+                    tickets.forces_natural_spawning(chunk)
+                }
+            },
             |(cx, cz)| levels.loaded_ticking(cx, cz) && super::ticking_chunk(&self.world, cx, cz),
         )
     }
@@ -1823,12 +1892,25 @@ impl<'a> Game<'a> {
         });
         mobs.chain(general).collect()
     }
+    /// Whether `createState` counts an entity in chunk (`cx`, `cz`): a resident one. Vanilla's
+    /// view distance ends at 32, so past it a chunk also needs the `FULL` loading level the
+    /// level's tickets give (they stop at 32 too): the farther chunks kept for Horizon's longer
+    /// render distance would fill the caps with mobs vanilla has unloaded (#19955).
+    fn spawn_counted_chunk(&self) -> impl Fn(i32, i32) -> bool + '_ {
+        let extended = self.settings.render_distance > 32;
+        move |cx, cz| {
+            self.world.chunks.contains_key(&(cx, cz))
+                && (!extended
+                    || self.tickets.loading_level(cx, cz) <= horizon_client::ticket_levels::FULL)
+        }
+    }
     /// The per-category counts `NaturalSpawner.createState` records in
     /// `lastSpawnState`, without building `GameLevel`, `PotentialCalculator`,
     /// or `LocalMobCapCalculator`. Used when `spawn_mobs` is off and no spawn
     /// attempts will read the full `SpawnState`.
     fn natural_category_counts(&self) -> [i32; 8] {
         let mut counts = [0i32; 8];
+        let counted_chunk = self.spawn_counted_chunk();
         for m in &self.mobs {
             if m.persistent || horizon_client::mobs::ai::requires_custom_persistence(m) {
                 continue;
@@ -1839,7 +1921,7 @@ impl<'a> Game<'a> {
             }
             let cx = (m.position.x.floor() as i32) >> 4;
             let cz = (m.position.z.floor() as i32) >> 4;
-            if self.world.chunks.contains_key(&(cx, cz)) {
+            if counted_chunk(cx, cz) {
                 counts[category as usize] += 1;
             }
         }
@@ -1858,7 +1940,7 @@ impl<'a> Game<'a> {
             }
             let cx = (row.position.x.floor() as i32) >> 4;
             let cz = (row.position.z.floor() as i32) >> 4;
-            if self.world.chunks.contains_key(&(cx, cz)) {
+            if counted_chunk(cx, cz) {
                 counts[category as usize] += 1;
             }
         }
@@ -1874,10 +1956,9 @@ impl<'a> Game<'a> {
         buffers: SpawnBuffers,
         counted: &[Counted],
     ) -> SpawnState {
-        SpawnState::new_in(level, spawnable, players, buffers, counted, |cx, cz| {
-            self.world.chunks.contains_key(&(cx, cz))
-        })
-        .with_limits(self.spawn_policy(self.dim.key()).limits)
+        let chunk = self.spawn_counted_chunk();
+        SpawnState::new_in(level, spawnable, players, buffers, counted, chunk)
+            .with_limits(self.spawn_policy(self.dim.key()).limits)
     }
     /// The categories a pass over the level in place tries: none with the
     /// `spawn_mobs` rule off, else `getFilteredSpawningCategories` with the
@@ -1934,6 +2015,7 @@ impl<'a> Game<'a> {
         }
         let mut laps = horizon_client::spans::laps();
         let players = self.spawning_players();
+        let loaders = self.spawn_loader_monsters(&players);
         let mut scratch = std::mem::take(&mut self.spawn_scratch);
         if players.is_empty() {
             // The last player left: the counter drops the chunks it held for
@@ -2000,7 +2082,10 @@ impl<'a> Game<'a> {
         let extras = {
             let level = self.natural_level();
             laps.lap("sn_level");
-            let counted = self.natural_counted();
+            let mut counted = self.natural_counted();
+            if !self.streaming.compact_forced.is_empty() {
+                counted.retain(|e| loaders.player_counted(e));
+            }
             scratch.spawn_players.clear();
             scratch
                 .spawn_players
@@ -2257,6 +2342,44 @@ mod tests {
             );
             assert_eq!(full(&game, x, range), near, "{x} {range}");
         }
+        let node = mod_api::PermissionNode::new(
+            "staff-tools.vanish.see",
+            mod_api::PermissionValueType::Boolean,
+        );
+        assert!(game.spawning_players().iter().any(|p| p.uuid == 4));
+        assert!(
+            game.lan
+                .as_mut()
+                .unwrap()
+                .hub
+                .set_node_hidden(4, Some(node.clone()))
+        );
+        assert!(!game.spawning_players().iter().any(|p| p.uuid == 4));
+        assert!(game.spawning_players().iter().any(|p| p.uuid == 2));
+        let trial_detects = |game: &Game| {
+            use horizon_client::mobs::trial_spawner::TrialSpawnerLevel;
+            TrialSpawnerLevel::players(&game.natural_level())
+                .iter()
+                .any(|p| horizon_client::lan::playerdata::ints_uuid(p.uuid) == 2)
+        };
+        assert!(trial_detects(&game));
+        let hub = &mut game.lan.as_mut().unwrap().hub;
+        assert!(hub.set_node_hidden(2, Some(node)));
+        assert!(!trial_detects(&game));
+        assert!(!game.spawning_players().iter().any(|p| p.uuid == 2));
+        assert!(!game.alive_player_near(20.5, 64.0, 0.5, -1.0));
+        assert!(!full(&game, 20.5, -1.0));
+        assert!(game.level_player_uuids(game.dim.id()).any(|uuid| uuid == 2));
+        let players = game.level_players();
+        assert_eq!(
+            NearestPlayers::new(&players)
+                .nearest(20.5, 64.0, 0.5)
+                .unwrap()
+                .uuid,
+            3
+        );
+        game.lan.as_mut().unwrap().hub.set_node_hidden(2, None);
+        assert!(game.alive_player_near(20.5, 64.0, 0.5, 1.0));
     }
 
     /// An End chunk read back from a save holds the table's first biome (badlands) in the
@@ -2307,24 +2430,23 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_level_lists_its_players_when_it_first_reads_them() {
-        use horizon_client::motion::PlayerMotion;
+        use horizon_client::{lan::playerdata::uuid_ints, motion::PlayerMotion};
+        use mod_api::{PermissionNode, PermissionValueType};
         use std::cell::LazyCell;
-        crate::game::native_entity_refs::tests::with_game(|game| {
-            game.player = Some(PlayerMotion::new(game.motion, Vec3::new(8.5, 64.0, 8.5)).unwrap());
-            let expected = game.level_players();
-            assert!(!expected.is_empty(), "the fixture has its own player");
+
+        crate::game::native_guest_turn_tests::with_guests(|game| {
+            game.player = Some(PlayerMotion::new(game.motion, Vec3::new(0.5, 64.0, 0.5)).unwrap());
+            game.level.player_uuid = Some(uuid_ints(1));
+            let hub = &mut game.lan.as_mut().unwrap().hub;
+            let node = PermissionNode::new("staff-tools.vanish.see", PermissionValueType::Boolean);
+            hub.set_node_hidden(12, Some(node));
             let level = game.natural_level();
             assert!(LazyCell::get(&level.players).is_none());
             assert!(LazyCell::get(&level.nearest).is_none());
-            let positions: Vec<[f64; 3]> = expected
-                .iter()
-                .filter(|p| !p.spectator)
-                .map(|p| [p.position.x, p.position.y, p.position.z])
-                .collect();
-            assert_eq!(*level.nearest, positions);
+            assert_eq!(*level.nearest, [[0.5, 64.0, 0.5], [3.0, 64.0, 5.0]]);
             assert!(LazyCell::get(&level.players).is_none());
             let uuids: Vec<u128> = level.players.iter().map(|p| p.uuid).collect();
-            assert_eq!(uuids, expected.iter().map(|p| p.uuid).collect::<Vec<_>>());
+            assert_eq!(uuids, [1, 13]);
         });
     }
 
@@ -2410,6 +2532,47 @@ mod tests {
                 game.world.random.next_long(),
                 LegacyRandom::new(12345).next_long()
             );
+        });
+    }
+
+    /// Past view distance 32 the monsters in chunks only the render distance keeps resident are
+    /// not counted; those within 34 chunks (vanilla's `FULL` square at 32) still are.
+    #[test]
+    #[ignore = "daily"]
+    fn far_monsters_past_vanillas_view_distance_leave_the_cap_open() {
+        use horizon_client::{chunk::Chunk, motion::PlayerMotion};
+        use std::sync::Arc;
+        crate::game::native_entity_refs::tests::with_game(|game| {
+            for x in [0, 34, 35] {
+                game.world
+                    .chunks
+                    .insert((x, 0), Arc::new(Chunk::empty(x, 0)));
+            }
+            game.settings.render_distance = 128;
+            game.player = Some(PlayerMotion::new(game.motion, Vec3::new(8.5, 64.0, 8.5)).unwrap());
+            game.update_chunk_tickets();
+            let monsters = |game: &mut Game<'_>, chunk_x: i32| {
+                game.mobs.clear();
+                let kind = game.res.mob_types().get("minecraft:zombie").unwrap().clone();
+                let at = Vec3::new(f64::from(chunk_x * 16) + 8.5, 64.0, 8.5);
+                game.mobs
+                    .extend((0..71).map(|id| Mob::new(id, kind.clone(), at, 0.0)));
+                let level = game.natural_level();
+                let counted = game.natural_counted();
+                let player = vec![SpawnPlayer {
+                    position: [8.5, 64.0, 8.5],
+                    spectator: false,
+                }];
+                let state =
+                    game.natural_spawn_state(&level, 289, player, Default::default(), &counted);
+                let can = state.can_spawn_global(Category::Monster);
+                assert_eq!(state.counts().1, game.natural_category_counts());
+                can
+            };
+            assert!(monsters(game, 35));
+            assert!(!monsters(game, 34));
+            game.settings.render_distance = 32;
+            assert!(!monsters(game, 35));
         });
     }
 
