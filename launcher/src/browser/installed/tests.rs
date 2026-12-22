@@ -102,6 +102,7 @@ impl Fake {
             required: needs.iter().map(|s| s.to_string()).collect(),
             optional: Vec::new(),
             dependencies: Vec::new(),
+            pinned: Vec::new(),
             blocked: None,
         };
         let mut served = body.to_vec();
@@ -205,7 +206,10 @@ fn installs_with_dependencies_then_updates_and_removes() {
         .lookup("addon")
         .cloned()
         .unwrap();
-    assert_eq!(update_for(&fake, &entry).unwrap().unwrap().number, "2");
+    assert_eq!(
+        update_for(&fake, &home, &entry).unwrap().unwrap().number,
+        "2"
+    );
     install(&fake, &addon, false, &home, NONE).unwrap();
     assert!(!home.join("resourcepacks/addon-1.zip").exists());
     assert_eq!(
@@ -218,7 +222,7 @@ fn installs_with_dependencies_then_updates_and_removes() {
         .cloned()
         .unwrap();
     assert_eq!(entry.number, "2");
-    assert!(update_for(&fake, &entry).unwrap().is_none());
+    assert!(update_for(&fake, &home, &entry).unwrap().is_none());
 
     let removed = remove(&home, "addon").unwrap();
     assert_eq!(removed.project, "addon");
@@ -1371,6 +1375,7 @@ fn removing_last_jar_owner_deletes_cached_jar_while_shared_owner_keeps_it() {
         skipped: Vec::new(),
         namespaces: Vec::new(),
         required_deps: Vec::new(),
+        pinned_deps: Default::default(),
     };
     Installed {
         entries: vec![entry("alpha"), entry("beta")],
