@@ -617,7 +617,7 @@ fn style_flags_to_bools(value: &mut serde_json::Value) {
     }
 }
 
-fn write_value(kind: i32, v: &Value, w: &mut Writer) {
+fn write_value(v: &Value, w: &mut Writer) {
     match v {
         Value::Byte(b) => w.i8(*b),
         Value::Int(i) | Value::Id(i) => w.varint(*i),
@@ -662,7 +662,6 @@ fn write_value(kind: i32, v: &Value, w: &mut Writer) {
         }
         Value::Profile(p) => write_profile(p, w),
     }
-    let _ = kind;
 }
 
 /// `EntityDataSerializers.OPTIONAL_UNSIGNED_INT_CODEC.encode`: Java writes
@@ -752,7 +751,7 @@ impl Codec<Vec<(u8, i32, Value)>> for EntityData {
             };
             w.u8(*index);
             w.varint(wire);
-            write_value(*kind, value, w);
+            write_value(value, w);
         }
         w.u8(0xFF);
     }
@@ -1181,7 +1180,7 @@ mod tests {
         let mut w = Writer::new();
         {
             let _down = ids::renumbering(old, Way::Down);
-            write_value(serializer::COMPONENT, &Value::Text(tag.clone()), &mut w);
+            write_value(&Value::Text(tag.clone()), &mut w);
         }
         let mut r = Reader::new(&w.data);
         let text = r.string(32767).unwrap();
