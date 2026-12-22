@@ -2094,9 +2094,42 @@ impl Game<'_> {
 }
 
 #[cfg(test)]
+fn host_recipe_test(game: &mut Game<'_>, name: &str, guest_commands: bool) {
+    use horizon_client::lan::{NetConfig, hub::HubConfig};
+
+    game.lan_host(
+        crate::game::lan::LanSettings {
+            port: 0,
+            guest_commands,
+            force_game_mode: false,
+        },
+        NetConfig {
+            announce: false,
+            ..NetConfig::loopback(0, name.into(), 2)
+        },
+        HubConfig {
+            default_game_mode: 0,
+            guest_commands,
+            force_game_mode: false,
+            hardcore: false,
+            view_distance: 2,
+            simulation_distance: 2,
+            dimension: "minecraft:overworld".into(),
+            allow_flight: false,
+            seed: 0,
+            max_players: 2,
+            integrated: false,
+            levels: Default::default(),
+            level_seeds: Default::default(),
+        },
+    )
+    .unwrap();
+}
+
+#[cfg(test)]
 mod machine_recipe_placement_tests {
     use super::*;
-    use horizon_client::lan::{Joined, NetConfig, PlayerSender, guest::Guest, hub::HubConfig};
+    use horizon_client::lan::{Joined, PlayerSender, guest::Guest};
     use horizon_core::position::ChunkPos;
     use horizon_protocol::packets::{
         configuration::ClientInformation,
@@ -2120,33 +2153,7 @@ mod machine_recipe_placement_tests {
                 .unwrap();
             assert!(game.run_command("fill 0 199 0 15 199 15 stone"));
             assert!(game.world.loaded(8, 8));
-            game.lan_host(
-                crate::game::lan::LanSettings {
-                    port: 0,
-                    guest_commands: true,
-                    force_game_mode: false,
-                },
-                NetConfig {
-                    announce: false,
-                    ..NetConfig::loopback(0, "machine-place-test".into(), 2)
-                },
-                HubConfig {
-                    default_game_mode: 0,
-                    guest_commands: true,
-                    force_game_mode: false,
-                    hardcore: false,
-                    view_distance: 2,
-                    simulation_distance: 2,
-                    dimension: "minecraft:overworld".into(),
-                    allow_flight: false,
-                    seed: 0,
-                    max_players: 2,
-                    integrated: false,
-                    levels: Default::default(),
-                    level_seeds: Default::default(),
-                },
-            )
-            .unwrap();
+            host_recipe_test(game, "machine-place-test", true);
             let (tx, _rx) = mpsc::channel();
             let mut guest = Guest::new(
                 Joined {
@@ -2393,10 +2400,7 @@ mod recipe_check_tests {
     use super::*;
     use horizon_client::{
         containers::{ModBlockEntity, ModBlockEntityFields, ModCrafting},
-        lan::{
-            Joined, NetConfig, Out, PlayerSender, guest::Guest, hub::HubConfig,
-            menu::Menu as HubMenu,
-        },
+        lan::{Joined, Out, PlayerSender, guest::Guest, menu::Menu as HubMenu},
     };
     use horizon_protocol::packets::configuration::ClientInformation;
     use std::sync::{Arc, atomic::AtomicI32, mpsc};
@@ -2482,33 +2486,7 @@ mod recipe_check_tests {
     fn a_check_answers_and_leaves_the_world_and_the_guest_alone() {
         crate::game::native_entity_refs::tests::with_game(|game| {
             game.build_registries();
-            game.lan_host(
-                crate::game::lan::LanSettings {
-                    port: 0,
-                    guest_commands: false,
-                    force_game_mode: false,
-                },
-                NetConfig {
-                    announce: false,
-                    ..NetConfig::loopback(0, "recipe-check-test".into(), 2)
-                },
-                HubConfig {
-                    default_game_mode: 0,
-                    guest_commands: false,
-                    force_game_mode: false,
-                    hardcore: false,
-                    view_distance: 2,
-                    simulation_distance: 2,
-                    dimension: "minecraft:overworld".into(),
-                    allow_flight: false,
-                    seed: 0,
-                    max_players: 2,
-                    integrated: false,
-                    levels: Default::default(),
-                    level_seeds: Default::default(),
-                },
-            )
-            .unwrap();
+            host_recipe_test(game, "recipe-check-test", false);
             let station: &'static ModMenuType = Box::leak(Box::new(ModMenuType {
                 id: "test:station",
                 slots: 10,
@@ -2675,7 +2653,7 @@ mod empty_ingredient_placement_tests {
     }
 
     use super::*;
-    use horizon_client::lan::{Joined, NetConfig, PlayerSender, guest::Guest, hub::HubConfig};
+    use horizon_client::lan::{Joined, PlayerSender, guest::Guest};
     use horizon_protocol::packets::{configuration::ClientInformation, recipes::PlaceRecipe};
     use std::sync::{Arc, atomic::AtomicI32, mpsc};
 
@@ -2783,33 +2761,7 @@ mod empty_ingredient_placement_tests {
                         );
                         assert!(!decoded.test(host, &stone));
                     }
-                    game.lan_host(
-                        crate::game::lan::LanSettings {
-                            port: 0,
-                            guest_commands: true,
-                            force_game_mode: false,
-                        },
-                        NetConfig {
-                            announce: false,
-                            ..NetConfig::loopback(0, "empty-ingredient-test".into(), 2)
-                        },
-                        HubConfig {
-                            default_game_mode: 0,
-                            guest_commands: true,
-                            force_game_mode: false,
-                            hardcore: false,
-                            view_distance: 2,
-                            simulation_distance: 2,
-                            dimension: "minecraft:overworld".into(),
-                            allow_flight: false,
-                            seed: 0,
-                            max_players: 2,
-                            integrated: false,
-                            levels: Default::default(),
-                            level_seeds: Default::default(),
-                        },
-                    )
-                    .unwrap();
+                    host_recipe_test(game, "empty-ingredient-test", true);
                     let (tx, _rx) = mpsc::channel();
                     let mut guest = Guest::new(
                         Joined {
