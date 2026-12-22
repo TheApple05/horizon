@@ -945,7 +945,7 @@ void main() {
     let points = [[0.0, 0.0], [2.0, 0.0], [2.0, 2.0], [0.0, 2.0]];
     let mut stock = HudBatch::scratch([4, 2]);
     stock.quad(points, [[0.875, 0.5]; 4], tint);
-    let (control, _) = gpu.draw(&stock, 0.0, 0.0, true);
+    let (control, stock_mask) = gpu.draw(&stock, 0.0, 0.0, true);
     // The stock shader multiplies (60, 120, 250) by (32, 200, 20) / 255.
     // Only these fractional products can round either way on UNORM output.
     assert!(
@@ -954,6 +954,7 @@ void main() {
         &control[..4]
     );
     assert_eq!(&control[8..12], &[0; 4]);
+    assert_eq!(stock_mask, [255, 255, 0, 0].repeat(2));
 
     let (gui, installed) = Gui::new(
         &gpu.device,
