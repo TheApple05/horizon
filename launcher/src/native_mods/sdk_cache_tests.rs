@@ -106,6 +106,58 @@ fn publish(
     fs::write(folder.join(SIGNATURE_V2), &signature).unwrap();
 }
 
+impl LocalFit {
+    /// A signed SDK kept on disk, with no release server available while browsing.
+    pub(crate) fn for_registry_test(dir: &Path, commit: &str, hash: &str) -> Self {
+        Self::registry_sdk(dir, commit, hash, None)
+    }
+
+    pub(crate) fn registry_sdk(
+        dir: &Path,
+        commit: &str,
+        hash: &str,
+        archive: Option<&[u8]>,
+    ) -> Self {
+        use horizon_platform::mod_package::build_data::ARCHIVE;
+        let surface = serde_json::json!({
+            "schema": mod_surface::SCHEMA, "hash": "test",
+            "functions": [{"id":"fn:give", "hash":hash, "signature":"fn give()", "wasm":true}]
+        })
+        .to_string();
+        let mut assets = vec![("surface.json", surface.as_bytes())];
+        if let Some(bytes) = archive {
+            assets.push((ARCHIVE, bytes));
+        }
+        let mut metadata = index_of(&assets, rust_toolchain::VERSION);
+        metadata.build.commit = commit.into();
+        let key = SigningKey::generate().unwrap().0;
+        let mut base = Base::test_base(dir.join("server"));
+        base.keys.push(key.public());
+        base.kept_keys.push(key.public());
+        let release = tag(commit);
+        publish(
+            &dir.join("server"),
+            &release,
+            &release,
+            &key,
+            metadata.to_json().as_bytes(),
+            &assets,
+        );
+        // Every publication above has a new signing key, even for an unchanged index.
+        let sdk = fetched(&base, commit, dir.join("kept").join(commit)).unwrap();
+        fs::write(sdk.dir.join("surface.json"), surface).unwrap();
+        if archive.is_some() {
+            game_fingerprints(&sdk, &base).unwrap();
+        }
+        Self::new(
+            commit.to_owned(),
+            Some(metadata.content_api),
+            Some(sdk),
+            base,
+        )
+    }
+}
+
 struct Fixture {
     scratch: tempfile::TempDir,
     key: SigningKey,
@@ -482,6 +534,126 @@ fn a_failed_request_while_stopping_ends_as_cancelled() {
     )
     .unwrap_err();
     assert_eq!(refusal, Refusal::Cancelled);
+}
+
+#[test]
+fn missing_slices_for_unpublished_hosts_and_sides_report_an_unsupported_host() {
+    let fixture = Fixture::new();
+    let sdk = fixture.sdk(&[]).unwrap();
+    for (triple, side) in [
+        ("x86_64-apple-darwin", Side::Server),
+        ("aarch64-pc-windows-gnullvm", Side::Client),
+        ("aarch64-pc-windows-gnullvm", Side::Server),
+        ("aarch64-apple-darwin", Side::Server),
+    ] {
+        let refusal = slices_in(
+            &fixture.scratch.path().join("prebuilt"),
+            &sdk,
+            &fixture.base(),
+            Route::Api,
+            triple,
+            side,
+            &|_| {},
+            &|| Ok(()),
+        )
+        .unwrap_err();
+        assert_eq!(refusal, Refusal::Host, "{triple} {side:?}");
+    }
+}
+
+#[test]
+fn missing_intel_mac_client_slices_report_an_incomplete_sdk() {
+    let fixture = Fixture::new();
+    let sdk = fixture.sdk(&[]).unwrap();
+    let refusal = slices_in(
+        &fixture.scratch.path().join("prebuilt"),
+        &sdk,
+        &fixture.base(),
+        Route::Engine,
+        "x86_64-apple-darwin",
+        Side::Client,
+        &|_| {},
+        &|| Ok(()),
+    )
+    .unwrap_err();
+    let Refusal::Refused { why, .. } = refusal else {
+        panic!("expected a refusal naming the missing slices, got {refusal:?}");
+    };
+    for kind in ["runtime", "api", "engine"] {
+        assert!(
+            why.contains(&format!("{kind}-x86_64-apple-darwin.tar.xz")),
+            "{why}"
+        );
+    }
+}
+
+#[test]
+fn missing_windows_server_slices_name_the_build_and_archives() {
+    let fixture = Fixture::new();
+    let mut sdk = fixture.sdk(&[]).unwrap();
+    for (nightly, expected_build) in [
+        (Some("nightly-2026-11-13"), "the Nov 13 update"),
+        (Some("your Horizon version"), "your Horizon version"),
+        (None, "your Horizon version"),
+    ] {
+        sdk.index.build.nightly = nightly.map(str::to_owned);
+        let refusal = slices_in(
+            &fixture.scratch.path().join("prebuilt"),
+            &sdk,
+            &fixture.base(),
+            Route::Engine,
+            "x86_64-pc-windows-gnu",
+            Side::Server,
+            &|_| {},
+            &|| Ok(()),
+        )
+        .unwrap_err();
+        let Refusal::Refused { build, why } = refusal else {
+            panic!("expected a refusal naming the missing slices, got {refusal:?}");
+        };
+        assert_eq!(build, expected_build);
+        assert_eq!(why.contains(COMMIT), nightly.is_none(), "{why}");
+        for kind in ["runtime", "api", "engine"] {
+            assert!(
+                why.contains(&format!("{kind}-x86_64-pc-windows-gnu-server.tar.xz")),
+                "{why}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_complete_windows_server_sdk_supplies_all_engine_route_slices() {
+    let fixture = Fixture::new();
+    let names = [Kind::Runtime, Kind::Api, Kind::Engine]
+        .map(|kind| Asset::name(kind, "x86_64-pc-windows-gnu", Side::Server));
+    let files = names.each_ref().map(|name| (name.as_str(), SLICE));
+    let index = index_of(&files, rust_toolchain::VERSION).to_json();
+    let tag = tag(COMMIT);
+    publish(
+        &fixture.scratch.path().join("base"),
+        &tag,
+        &tag,
+        &fixture.key,
+        index.as_bytes(),
+        &files,
+    );
+    let sdk = index_in(&fixture.kept(), &fixture.base(), COMMIT).unwrap();
+    let package = slices_in(
+        &fixture.scratch.path().join("prebuilt"),
+        &sdk,
+        &fixture.base(),
+        Route::Engine,
+        "x86_64-pc-windows-gnu",
+        Side::Server,
+        &|_| {},
+        &|| Ok(()),
+    )
+    .unwrap();
+    for slice in [&package.runtime, &package.api, &package.engine] {
+        assert_eq!(fs::read(slice.join("deps/a.rmeta")).unwrap().len(), 8);
+        assert!(stamp_path(slice).is_file());
+    }
 }
 
 #[test]
@@ -1511,4 +1683,49 @@ fn a_cache_miss_needs_a_current_list() {
     fs::remove_dir_all(fixture.scratch.path().join("base")).unwrap();
     slices(&superseded).unwrap();
     assert_eq!(surfaced(&superseded).unwrap(), "a");
+}
+
+#[test]
+fn stamped_build_data_from_earlier_launcher_backfills_kept_archive() {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    use horizon_platform::mod_package::build_data;
+
+    let fixture = Fixture::new();
+    // USTAR + xz: the four build-data files with game::tick = "right".
+    let archive = STANDARD.decode("/Td6WFoAAATm1rRGAgAhARYAAAB0L+Wj4Cf/ANpdADMdSf+pYfsTCEx6/NS1x9gg3trWrAmozP+Z0oZ4SABlLQqtlZzW2IaerAbqzAVQJkrrBU6OULx9ySUtpCImUs6qvHZyvbh19TagvZwQHquc8VG9RzqTCVa5cpwuxZ2HZKYUOPXSTZR0JOETgilikKP8UMXqDN632vgBcqQx7XXDYFKdkJe8wAZ26IJ7qjwHIXZ674E65emTi/TBhVDr2Dqi0X9CWmZrC8+x13BcILeSW04KyFDTClmWlX4NmrgNvBm/3BK4FEOy+8uWuDtNqdi/bPALff9kwosAAAAAl+FtlJh38rYAAfYBgFAAAOKfG7yxxGf7AgAAAAAEWVo=").unwrap();
+
+    let sdk = fixture.sdk(&[(build_data::ARCHIVE, &archive)]).unwrap();
+    let folder = fixture.scratch.path().join("base").join(tag(COMMIT));
+    fs::write(folder.join(build_data::ARCHIVE), &archive).unwrap();
+
+    // First fetch unpacks, stamps, and keeps the verified archive.
+    let fps = game_fingerprints(&sdk, &fixture.base()).unwrap();
+    assert_eq!(
+        fps.get("game:fn:game::tick").map(String::as_str),
+        Some("right")
+    );
+    let kept = sdk.dir.join(build_data::ARCHIVE);
+    assert!(kept.is_file());
+
+    // Simulate a build-data slice stamped by an older launcher that did not retain the archive.
+    fs::remove_file(&kept).unwrap();
+    assert!(!kept.exists());
+
+    // A subsequent call backfills the kept archive even though the stamp already holds.
+    let fps = game_fingerprints(&sdk, &fixture.base()).unwrap();
+    assert_eq!(
+        fps.get("game:fn:game::tick").map(String::as_str),
+        Some("right")
+    );
+    assert_eq!(fs::read(&kept).unwrap(), archive);
+
+    // Offline without the archive, the already-stamped slice still succeeds.
+    fs::remove_file(&kept).unwrap();
+    fs::remove_dir_all(fixture.scratch.path().join("base")).unwrap();
+    let fps = game_fingerprints(&sdk, &fixture.base()).unwrap();
+    assert_eq!(
+        fps.get("game:fn:game::tick").map(String::as_str),
+        Some("right")
+    );
+    assert!(!kept.exists());
 }

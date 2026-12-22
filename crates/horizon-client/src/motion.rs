@@ -322,7 +322,7 @@ pub enum MotionEvent {
         enabled: bool,
     },
     Health(crate::health::HealthEvent),
-    /// `LivingEntity.handleDamageEvent`: the hurt sound the player hears.
+    /// `LivingEntity.makeSound`'s hurt or death sound: the others hear it, not this player.
     HurtSound(&'static str),
     /// `Entity.lavaHurt`'s broadcast GENERIC_BURN after a landed lava hit.
     LavaBurn {
@@ -391,7 +391,8 @@ pub enum MotionEvent {
     /// wither rose; the server adds its Wither unless peaceful.
     InsideWitherRose,
     /// An `entity_inside` part's `EntityWrite::AddEffect`: the server adds the
-    /// effect, unless peaceful.
+    /// effect (`LivingEntity.addEffect`) on every difficulty, creative players
+    /// included (a spectator never sweeps blocks: `isAffectedByBlocks`).
     InsideEffect {
         id: &'static str,
         duration: i32,
@@ -2168,10 +2169,10 @@ impl MotionWorld<'_, '_, '_> {
     fn inside_quiet_holds(&mut self, at: Vec3) -> bool {
         let (key, facts) = self.inside_quiet_key(at);
         let bounds = self.player.dimensions.bounds(at);
-        match self.player.inside_quiet.as_mut() {
-            Some(quiet) => quiet.holds(&*self.scene, bounds, key, facts),
-            None => false,
-        }
+        self.player
+            .inside_quiet
+            .as_mut()
+            .is_some_and(|quiet| quiet.holds(&*self.scene, bounds, key, facts))
     }
     /// Keeps that the cells around this body's box at `at` hold only air.
     fn keep_inside_quiet(&mut self, at: Vec3) {
@@ -3690,7 +3691,7 @@ impl LivingMotionWorld for MotionWorld<'_, '_, '_> {
         self.player.needs_sync = true;
     }
     fn no_gravity(&mut self) -> Result<bool> {
-        Ok(false)
+        Ok(self.player.no_gravity)
     }
     fn gravity_attribute(&mut self) -> Result<f64> {
         self.player.attribute("minecraft:gravity")
