@@ -1844,14 +1844,11 @@ impl EditBox {
     /// EditBox.findClickedPositionInText: the character boundary under GUI `x`.
     pub fn position_at(&mut self, atlas: &HudAtlas, x: f32) -> usize {
         self.layout(atlas);
-        let rest: String = self.value.chars().skip(self.display).collect();
-        let shown: String = rest
-            .chars()
-            .take(atlas.font.fit(&rest, self.inner_width()))
-            .collect();
-        let start = self.text_start_x(atlas.font.width_text(&Text::literal(shown.as_str())));
+        let rest = &self.value[byte_index(&self.value, self.display)..];
+        let shown = &rest[..byte_index(rest, atlas.font.fit(rest, self.inner_width()))];
+        let start = self.text_start_x(atlas.font.width_text(&Text::literal(shown)));
         let room = (x.floor() - start).min(self.inner_width());
-        self.display + atlas.font.fit(&rest, room)
+        self.display + atlas.font.fit(rest, room)
     }
     /// EditBox.onClick: the cursor to the pointer, extending the selection
     /// with Shift; a double click selects the word under it (`selectWord`).
@@ -1900,11 +1897,9 @@ impl EditBox {
     fn layout(&mut self, atlas: &HudAtlas) {
         let len = char_len(&self.value);
         self.display = self.display.min(len);
-        let (value, inner) = (self.value.clone(), self.inner_width());
-        let visible = |d: usize| -> usize {
-            let rest: String = value.chars().skip(d).collect();
-            atlas.font.fit(&rest, inner)
-        };
+        let value = &self.edit.value;
+        let inner = self.inner_width();
+        let visible = |d| atlas.font.fit(&value[byte_index(value, d)..], inner);
         while self.cursor > self.display + visible(self.display) && self.display < len {
             self.display += 1;
         }
@@ -1999,10 +1994,10 @@ impl EditBox {
     /// After a draw: the first character shown and the GUI x of each shown character
     /// boundary, from the start of the shown text to its end.
     pub fn shown_edges(&self, atlas: &HudAtlas) -> (usize, Vec<f32>) {
-        let rest: String = self.value.chars().skip(self.display).collect();
-        let shown = atlas.font.fit(&rest, self.inner_width());
+        let rest = &self.value[byte_index(&self.value, self.display)..];
+        let shown = atlas.font.fit(rest, self.inner_width());
         let edges = (0..=shown)
-            .map(|n| self.text_x() + atlas.font.width(&rest.chars().take(n).collect::<String>()))
+            .map(|n| self.text_x() + atlas.font.width(&rest[..byte_index(rest, n)]))
             .collect();
         (self.display, edges)
     }
@@ -2067,7 +2062,8 @@ impl EditBox {
             .unwrap_or([self.x, self.y, self.width, self.height]);
         crate::widgets::target_as(rect, crate::widgets::Kind::Field);
         crate::widgets::narratable(|| {
-            crate::widgets::Narratable::edit_box(self.message.clone(), self.value.clone(), rect)
+            let value = format.map_or_else(|| self.value.clone(), Text::plain);
+            crate::widgets::Narratable::edit_box(self.message.clone(), value, rect)
                 .focused(self.focused)
         });
         if self.bordered {
@@ -2092,9 +2088,9 @@ impl EditBox {
         } else {
             self.text_color_uneditable
         };
-        let rest: String = self.value.chars().skip(self.display).collect();
-        let shown_len = atlas.font.fit(&rest, self.inner_width());
-        let displayed: String = rest.chars().take(shown_len).collect();
+        let rest = &self.value[byte_index(&self.value, self.display)..];
+        let shown_len = atlas.font.fit(rest, self.inner_width());
+        let displayed = &rest[..byte_index(rest, shown_len)];
         let rel_cursor = self.cursor as isize - self.display as isize;
         let on_screen = rel_cursor >= 0 && rel_cursor as usize <= shown_len;
         let show_cursor = caret && on_screen;
@@ -2102,16 +2098,12 @@ impl EditBox {
             match format {
                 Some(t) => t.slice(self.display + from, self.display + to),
                 None => Text::literal(
-                    displayed
-                        .chars()
-                        .skip(from)
-                        .take(to - from)
-                        .collect::<String>(),
+                    &displayed[byte_index(displayed, from)..byte_index(displayed, to)],
                 ),
             }
         };
         let start = if self.centered {
-            self.text_start_x(atlas.font.width_text(&Text::literal(displayed.as_str())))
+            self.text_start_x(atlas.font.width_text(&Text::literal(displayed)))
         } else {
             self.text_x()
         };
@@ -2157,7 +2149,7 @@ impl EditBox {
             let hx = tx
                 + atlas
                     .font
-                    .width(&displayed.chars().take(rel_highlight).collect::<String>());
+                    .width(&displayed[..byte_index(displayed, rel_highlight)]);
             // textHighlight between the cursor and the anchor, clipped at the right edge.
             let right = self.x + self.width;
             let (x0, x1) = (cursor_x.min(right), (hx - 1.0).min(right));
@@ -2181,21 +2173,17 @@ impl EditBox {
     }
     /// Character index under GUI x (mouse click).
     pub fn index_at(&self, atlas: &HudAtlas, x: f32) -> usize {
-        let rest: String = self.value.chars().skip(self.display).collect();
-        self.display + atlas.font.fit(&rest, (x - self.text_x()).max(0.0))
+        let rest = &self.value[byte_index(&self.value, self.display)..];
+        self.display + atlas.font.fit(rest, (x - self.text_x()).max(0.0))
     }
     /// GUI x of a character index (EditBox.getScreenX).
     pub fn screen_x(&self, atlas: &HudAtlas, index: usize) -> f32 {
         if index > char_len(&self.value) {
             return self.x;
         }
-        let shown: String = self
-            .value
-            .chars()
-            .skip(self.display)
-            .take(index.saturating_sub(self.display))
-            .collect();
-        self.text_x() + atlas.font.width(&shown)
+        let start = byte_index(&self.value, self.display);
+        let end = byte_index(&self.value, index.max(self.display));
+        self.text_x() + atlas.font.width(&self.value[start..end])
     }
 }
 
@@ -2924,6 +2912,37 @@ mod tests {
             draw_caret(&mut caret, &value, &atlas, true),
             Cursor::NotAllowed
         );
+    }
+    #[test]
+    fn formatted_edit_box_narrates_formatted_value() {
+        let atlas = HudAtlas::build(&horizon_assets::resource_source::ResourceSource::directory(
+            (Path::new("/nonexistent/horizon-test-assets")).to_owned(),
+        ))
+        .unwrap();
+        let mut edit = EditBox::new(10.0, 10.0, 100.0, 20.0);
+        edit.message = "Password".into();
+        edit.focused = true;
+        edit.set_value("secret");
+        let masked = Text::literal("******");
+
+        crate::widgets::set_narrating(true);
+        crate::widgets::begin_screen(|| crate::widgets::ScreenInfo::new("login", "Login"));
+        edit.draw_hovered(
+            &mut HudBatch::scratch([640, 480]),
+            &atlas,
+            Some(&masked),
+            false,
+        );
+        crate::widgets::end_frame(1);
+        let narration = crate::widgets::take_last_narration();
+        crate::widgets::set_narrating(false);
+
+        assert_eq!(narration.items.len(), 1);
+        assert!(matches!(
+            &narration.items[0].what,
+            crate::widgets::What::EditBox { message, value, .. }
+                if message == "Password" && value == "******"
+        ));
     }
     #[test]
     fn held_scrollbars_follow_the_pointer_and_stop_at_the_ends() {

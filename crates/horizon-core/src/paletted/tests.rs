@@ -1338,13 +1338,30 @@ fn pack_words_and_specialized_unpack_match_baseline_across_widths() {
                 mapped_custom, expected_custom,
                 "unpack_ids_mapped_u32 custom_map distinct={distinct}"
             );
+
+            let custom_map_u16: Vec<u16> = (0..list.len() as u16)
+                .map(|i| 300u16.wrapping_add(i.wrapping_mul(173)))
+                .collect();
+            let expected_custom_u16: Vec<u16> = ids_base
+                .iter()
+                .map(|&id| custom_map_u16[usize::from(id)])
+                .collect();
+            let mut mapped_custom_u16 = vec![0u16; 4096];
+            c.unpack_ids_mapped_u16(&mut mapped_custom_u16, &custom_map_u16);
+            assert_eq!(
+                mapped_custom_u16, expected_custom_u16,
+                "unpack_ids_mapped_u16 custom_map distinct={distinct}"
+            );
         }
     }
-    // Single-value palette leaves `out` untouched for `unpack_ids_mapped_u32`.
+    // Single-value palette leaves `out` untouched for `unpack_ids_mapped_u32` and `unpack_ids_mapped_u16`.
     let single = PalettedContainer::new(BLOCKS, 42);
     let mut untouched = vec![99u32; 4096];
     single.unpack_ids_mapped_u32(&mut untouched, &[42]);
     assert!(untouched.iter().all(|&v| v == 99));
+    let mut untouched_u16 = vec![99u16; 4096];
+    single.unpack_ids_mapped_u16(&mut untouched_u16, &[42]);
+    assert!(untouched_u16.iter().all(|&v| v == 99));
     for bits in 1..=16u8 {
         let m = mask(bits) as u32;
         let ids: Vec<u32> = (0..4096).map(|i| (i as u32 * 13) & m).collect();
@@ -1593,10 +1610,9 @@ fn warm_cache_reads_do_not_shrink_a_containers_packed_share() {
 
 #[test]
 fn packed_words_read_the_same_from_many_threads() {
-    let cases: Vec<_> = (1..6u64).flat_map(warm_cases).collect();
     let shared: Arc<Vec<(PalettedContainer, Vec<u32>)>> = Arc::new(
-        cases
-            .into_iter()
+        (1..6u64)
+            .flat_map(warm_cases)
             .map(|(mut c, v)| {
                 c.compress_words();
                 (c, v)
