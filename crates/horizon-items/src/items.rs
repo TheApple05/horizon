@@ -1871,22 +1871,9 @@ impl Items {
     ) -> Vec<ItemStack> {
         let empty = horizon_world::chunk::BlockProperties::new();
         let ctx = LootContext {
-            query: horizon_world::loot::query::current_query(),
-            items: self,
-            block: "",
-            properties: &empty,
             held,
-            killed_by_player: false,
-            luck: 0.0,
-            explosion_radius: None,
-            this_entity: false,
-            entity_levels: None,
-            block_levels: None,
-            target: None,
-            interact_target: None,
-            interact_actor: None,
-            location: None,
             keep_empty,
+            ..LootContext::new(self, "", &empty)
         };
         ctx.evaluate_root(table, random)
     }
@@ -2041,22 +2028,13 @@ impl Items {
     ) -> Vec<ItemStack> {
         let ask = |_: &mut R, id: &str, level: u32| roll.levels.map_or(level, |ask| ask(id, level));
         let ctx = LootContext {
-            query: horizon_world::loot::query::current_query(),
-            items: self,
-            block,
-            properties,
             held: roll.held,
-            killed_by_player: false,
-            luck: 0.0,
             explosion_radius: roll.explosion,
             this_entity: roll.breaker,
-            entity_levels: None,
             block_levels: roll.levels.map(|_| &ask as &LootLevels<'_, R>),
-            target: None,
-            interact_target: None,
-            interact_actor: None,
             location,
             keep_empty: roll.keep_empty,
+            ..LootContext::new(self, block, properties)
         };
         ctx.evaluate(table, random)
     }
@@ -2190,22 +2168,15 @@ impl Items {
         let table = self.loot.get(id)?;
         let empty = horizon_world::chunk::BlockProperties::new();
         let ctx = LootContext {
-            query: horizon_world::loot::query::current_query(),
-            items: self,
-            block: "",
-            properties: &empty,
             held,
             killed_by_player,
-            luck: 0.0,
-            explosion_radius: None,
             this_entity,
-            entity_levels: None,
-            block_levels: None,
             target: slots.this,
             interact_target: slots.target,
             interact_actor: slots.interacting,
             location: slots.location,
             keep_empty,
+            ..LootContext::new(self, "", &empty)
         };
         // LootTable.getRandomItemsRaw visits the table itself first.
         NESTED_ROLLS.with(|v| v.borrow_mut().push(id.to_owned()));
@@ -2228,24 +2199,7 @@ impl Items {
         properties: &horizon_world::chunk::BlockProperties,
         random: &mut R,
     ) -> Vec<ItemStack> {
-        let ctx = LootContext {
-            query: horizon_world::loot::query::current_query(),
-            items: self,
-            block,
-            properties,
-            held: None,
-            killed_by_player: false,
-            luck: 0.0,
-            explosion_radius: None,
-            this_entity: false,
-            entity_levels: None,
-            block_levels: None,
-            target: None,
-            interact_target: None,
-            interact_actor: None,
-            location: None,
-            keep_empty: false,
-        };
+        let ctx = LootContext::new(self, block, properties);
         ctx.roll(table, random)
     }
     /// `loot_table` drawing from any random (a random sequence).
@@ -2276,22 +2230,9 @@ impl Items {
             return vec![];
         };
         let ctx = LootContext {
-            query: horizon_world::loot::query::current_query(),
-            items: self,
-            block,
-            properties,
             held,
             killed_by_player,
-            luck: 0.0,
-            explosion_radius: None,
-            this_entity: false,
-            entity_levels: None,
-            block_levels: None,
-            target: None,
-            interact_target: None,
-            interact_actor: None,
-            location: None,
-            keep_empty: false,
+            ..LootContext::new(self, block, properties)
         };
         ctx.evaluate_named_root(table, random, id)
     }
@@ -2414,22 +2355,12 @@ impl Items {
         };
         let empty = horizon_world::chunk::BlockProperties::new();
         let ctx = LootContext {
-            query: horizon_world::loot::query::current_query(),
-            items: self,
-            block: "",
-            properties: &empty,
             held,
             killed_by_player,
-            luck: 0.0,
-            explosion_radius: None,
-            this_entity: false,
             entity_levels: levels,
-            block_levels: None,
             target,
-            interact_target: None,
-            interact_actor: None,
-            location: None,
             keep_empty,
+            ..LootContext::new(self, "", &empty)
         };
         ctx.evaluate_named_root(table, random, &format!("minecraft:entities/{name}"))
     }
@@ -2616,6 +2547,32 @@ struct LootContext<'a, R> {
     location: Option<&'a dyn Fn(&Value) -> Option<bool>>,
     /// Command replacement consumes the emitted list positions, including empty stacks.
     keep_empty: bool,
+}
+impl<'a, R> LootContext<'a, R> {
+    fn new(
+        items: &'a Items,
+        block: &'a str,
+        properties: &'a horizon_world::chunk::BlockProperties,
+    ) -> Self {
+        Self {
+            query: horizon_world::loot::query::current_query(),
+            items,
+            block,
+            properties,
+            held: None,
+            killed_by_player: false,
+            luck: 0.0,
+            explosion_radius: None,
+            this_entity: false,
+            entity_levels: None,
+            block_levels: None,
+            target: None,
+            interact_target: None,
+            interact_actor: None,
+            location: None,
+            keep_empty: false,
+        }
+    }
 }
 /// Where a finished stack goes, with the roll's random for the modifiers
 /// still to run on it. Returns true when a downstream modifier threw, so
