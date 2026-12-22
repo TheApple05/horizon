@@ -1259,7 +1259,7 @@ mod tests {
         use horizon_protocol::entity_data::{Value, serializer};
         use horizon_protocol::packets::play::{self, Clientbound as C};
 
-        let (calls, mods) = grow_listener();
+        let (_, mods) = grow_listener();
         mod_platform::testing::with_mods(mods, || {
             with_logged_in_client(|game| {
                 // Boat
