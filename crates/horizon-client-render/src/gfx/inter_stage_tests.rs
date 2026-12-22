@@ -191,7 +191,7 @@ fn composed() -> Vec<(&'static str, Vec<&'static str>, String)> {
         (
             "terrain mesh culling",
             vec!["terrain_mesh_cull.wgsl"],
-            super::surface_setup::mesh_shader::cull_shader(),
+            super::surface_setup::mesh_shader::cull_shader_with(Default::default()),
         ),
         (
             "frame interpolation",
