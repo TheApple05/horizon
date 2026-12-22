@@ -1241,7 +1241,6 @@ macro_rules! define_entity_handles {
             /// cursor per list. Static dispatch and nothing allocated. Checked:
             /// a list out of join order, or an entity that never joined, stops
             /// the walk with the entity at fault.
-            #[allow(dead_code, reason = "the tick order work that reads this has not landed yet")]
             pub(super) fn walk_in_join_order(
                 self,
                 visit: impl FnMut(EntityHandle, JoinSeq),
@@ -1301,7 +1300,14 @@ macro_rules! define_entity_handles {
             /// Verify a stable identity before returning any index-bearing handle.
             /// Removed next identities resume at the next surviving original join.
             /// The captured join ceiling excludes entities spawned by callbacks.
-            pub(super) fn next_entity_id(&self, cursor: &mut EntityIdCursor) -> Option<(u32, EntityHandle)> {
+            /// Entities `passed` says by their position the caller would do
+            /// nothing to are stepped over in one run over their list: the same
+            /// as the caller skipping each. Projectiles are all returned.
+            pub(super) fn next_entity_id(
+                &self,
+                cursor: &mut EntityIdCursor,
+                passed: impl Fn(Vec3) -> bool,
+            ) -> Option<(u32, EntityHandle)> {
                 $({
                     let (next, hint, remaining) = &mut cursor.$field;
                     if *remaining > 0 {
@@ -1313,11 +1319,24 @@ macro_rules! define_entity_handles {
                                     self$(.$list)+.iter().position(|e| e.join_seq() > join && e.join_seq() < cursor.before)
                                 })
                             };
-                            if let Some(i) = index {
-                                *remaining -= 1;
-                                *hint = i + 1;
-                                *next = self$(.$list)+.get(i + 1).filter(|e| e.join_seq() < cursor.before).map(|e| (e.id(), e.join_seq()));
-                                return Some((self$(.$list)+[i].id(), EntityHandle::$kind(i)));
+                            if let Some(mut i) = index {
+                                if !matches!(EntityHandle::$kind(0), EntityHandle::Projectile(_)) {
+                                    let run = self$(.$list)+[i..]
+                                        .iter()
+                                        .take(*remaining)
+                                        .take_while(|e| e.join_seq() < cursor.before && passed(Entity::position(*e)))
+                                        .count();
+                                    i += run;
+                                    *remaining -= run;
+                                }
+                                if *remaining > 0
+                                    && let Some(e) = self$(.$list)+.get(i).filter(|e| e.join_seq() < cursor.before)
+                                {
+                                    *remaining -= 1;
+                                    *hint = i + 1;
+                                    *next = self$(.$list)+.get(i + 1).filter(|e| e.join_seq() < cursor.before).map(|e| (e.id(), e.join_seq()));
+                                    return Some((e.id(), EntityHandle::$kind(i)));
+                                }
                             }
                         }
                         *remaining = 0;
@@ -1358,10 +1377,6 @@ pub(crate) use define_entity_handles;
 
 /// Why [`EntityLists::walk_in_join_order`] stopped.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[allow(
-    dead_code,
-    reason = "the tick order work that reads this has not landed yet"
-)]
 pub(super) enum JoinOrderError {
     /// Never put in its list through the list's own `push`, so it has no
     /// join number.
@@ -1375,10 +1390,6 @@ pub(super) enum JoinOrderError {
 /// lengths, `seq(list, i)` the join number of entity `i` of a list, `handle`
 /// names it. Each step takes the lowest next number among the `N` cursors
 /// (a stack array; no allocation).
-#[allow(
-    dead_code,
-    reason = "the tick order work that reads this has not landed yet"
-)]
 fn merge_in_join_order<const N: usize>(
     lens: [usize; N],
     seq: impl Fn(usize, usize) -> JoinSeq,
@@ -3428,6 +3439,10 @@ mod trident_selector_tests {
 #[cfg(test)]
 #[path = "entity/restore_tests.rs"]
 mod restore_tests;
+
+#[cfg(test)]
+#[path = "entity/passing_walk_tests.rs"]
+mod passing_walk_tests;
 
 #[cfg(test)]
 mod join_order_tests {
