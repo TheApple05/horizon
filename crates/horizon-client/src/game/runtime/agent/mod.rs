@@ -274,6 +274,10 @@ enum TaskKind {
     },
 }
 impl TaskKind {
+    fn moves_player(&self) -> bool {
+        matches!(self, Self::Move { .. } | Self::Jump { .. } | Self::Goto(_))
+    }
+
     /// Whether the keys and buttons are released when the task ends. A wait
     /// holds nothing, so what `key w down` pressed stays down through it.
     fn releases_input(&self) -> bool {
@@ -1991,13 +1995,25 @@ impl Game<'_> {
         let timed_out = Instant::now() >= task.deadline;
         let result = self.step_task(&mut task.kind, timed_out);
         match result {
-            Some(value) => {
-                if task.kind.releases_input() {
-                    self.release_agent_keys();
-                }
-                let _ = task.reply.send(value.to_string());
-            }
+            Some(value) => self.finish_agent_task(task, value),
             None => self.agent.task = Some(task),
+        }
+    }
+
+    fn finish_agent_task(&mut self, task: Task, value: Value) {
+        if task.kind.releases_input() {
+            self.release_agent_keys();
+        }
+        let _ = task.reply.send(value.to_string());
+    }
+
+    /// Immediate respawn can replace the player before the next task step.
+    pub(super) fn agent_player_died(&mut self) {
+        if let Some(task) = self.agent.task.take_if(|task| task.kind.moves_player()) {
+            self.finish_agent_task(
+                task,
+                json!({ "error": "the player died", "position": self.position() }),
+            );
         }
     }
 
@@ -2018,10 +2034,7 @@ impl Game<'_> {
             None
         };
         if let Some(why) = interrupted
-            && matches!(
-                kind,
-                TaskKind::Move { .. } | TaskKind::Jump { .. } | TaskKind::Goto(_)
-            )
+            && kind.moves_player()
         {
             return Some(json!({ "error": why, "position": self.position() }));
         }
@@ -2456,14 +2469,29 @@ mod tests {
 
     #[test]
     #[ignore = "daily"]
-    fn closing_the_world_interrupts_a_jump_even_at_the_deadline() {
+    fn death_or_world_close_interrupts_a_jump_even_at_the_deadline() {
         crate::game::native_entity_refs::tests::with_game(|game| {
-            game.player = None;
-            let mut jump = TaskKind::Jump {
-                release_tick: game.ticks + 3,
+            let release_tick = game.ticks + 3;
+            let jump = || TaskKind::Jump {
+                release_tick,
                 from_y: 64.0,
             };
-            let reply = game.step_task(&mut jump, true).unwrap();
+            // Immediate respawn can leave no death screen for the next frame to see.
+            let (reply, received) = std::sync::mpsc::channel();
+            game.agent.task = Some(Task {
+                kind: jump(),
+                name: "jump",
+                reply,
+                deadline: Instant::now(),
+            });
+            game.agent_player_died();
+            assert!(!game.agent_busy());
+            let reply: Value = serde_json::from_str(&received.try_recv().unwrap()).unwrap();
+            assert_eq!(reply["error"], "the player died");
+            assert!(reply.get("ok").is_none());
+
+            game.player = None;
+            let reply = game.step_task(&mut jump(), true).unwrap();
             assert_eq!(reply["error"], "the world closed");
             assert!(reply.get("ok").is_none());
         });
