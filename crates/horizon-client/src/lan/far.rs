@@ -591,7 +591,7 @@ mod tests {
         far.window(64);
         let threads = far.pool.threads;
         ask(&mut far, -100, threads as i32);
-        while reads.lock().unwrap().len() < far.pool.threads {
+        while reads.lock().unwrap().len() < threads {
             std::thread::yield_now();
         }
         for conn in [1, 2] {
@@ -602,12 +602,12 @@ mod tests {
         drop(held_reads);
         far.finish_reads();
         let reads = reads.lock().unwrap();
-        let made = &reads[far.pool.threads..];
+        let made = &reads[threads..];
         assert_eq!(made.len(), 1200);
-        // Two at the front of the queue are never far apart in turn.
-        for (i, &x) in made.iter().take(100).enumerate() {
+        // A reader can log late. At most the other readers took a turn without logging yet.
+        for (i, &x) in made.iter().enumerate() {
             let column = (x % 1000) as usize;
-            assert!(column.abs_diff(i / 2) <= far.pool.threads, "{i}: {x}");
+            assert!(2 * column < i + threads, "{i}: {x}");
         }
     }
 
