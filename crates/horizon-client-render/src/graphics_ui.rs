@@ -21,8 +21,8 @@ use crate::{
 
 mod benchmark;
 pub use benchmark::{
-    BenchmarkAction, BenchmarkChange, BenchmarkOutcome, BenchmarkResult, BenchmarkRow,
-    BenchmarkView,
+    BenchmarkAction, BenchmarkChange, BenchmarkLimit, BenchmarkOutcome, BenchmarkPreset,
+    BenchmarkPresetView, BenchmarkReason, BenchmarkResult, BenchmarkRow, BenchmarkView,
 };
 
 /// The language key of the screen's name.
@@ -113,6 +113,7 @@ pub enum H {
     ParticleCulling,
     LeafCulling,
     OpaqueIce,
+    GreedyMeshing,
     CacheShulkerBoxes,
     CacheSigns,
     CacheDecoratedPots,
@@ -513,6 +514,11 @@ pub fn rows() -> Vec<(Page, Vec<(&'static str, Vec<Setting>)>)> {
                             H::OpaqueIce,
                             Saves,
                             "Draws ice in the solid pass, without its see-through texture.",
+                        ),
+                        h(
+                            H::GreedyMeshing,
+                            Saves,
+                            "Merges matching opaque cube faces when Smooth Lighting is Off and Blend is 0.",
                         ),
                     ],
                 ),
@@ -986,6 +992,7 @@ impl H {
             H::ParticleCulling => labelled("Particle Culling", g.particle_culling.label()),
             H::LeafCulling => labelled("Leaf Culling", g.leaf_culling.label()),
             H::OpaqueIce => labelled("Opaque Ice", on_off(g.opaque_ice)),
+            H::GreedyMeshing => labelled("Greedy Meshing", on_off(g.greedy_meshing)),
             H::ParallelTick => labelled("Parallel Tick", g.parallel_tick.label()),
             H::CacheShulkerBoxes => labelled("Shulker Boxes", on_off(g.cache_shulker_boxes)),
             H::CacheSigns => labelled("Signs", on_off(g.cache_signs)),
@@ -1169,6 +1176,7 @@ impl H {
                 g.leaf_culling = step(&LeafCullingMode::ALL, g.leaf_culling, back);
             }
             H::OpaqueIce => g.opaque_ice = !g.opaque_ice,
+            H::GreedyMeshing => g.greedy_meshing = !g.greedy_meshing,
             H::ParallelTick => {
                 g.parallel_tick = step(&ParallelTickMode::ALL, g.parallel_tick, back)
             }
@@ -1315,6 +1323,7 @@ fn graphics_key_item(key: &str) -> Option<H> {
         "particleCulling" => H::ParticleCulling,
         "leafCulling" => H::LeafCulling,
         "opaqueIce" => H::OpaqueIce,
+        "greedyMeshing" => H::GreedyMeshing,
         "blockEntityCacheShulkerBoxes" => H::CacheShulkerBoxes,
         "blockEntityCacheSigns" => H::CacheSigns,
         "blockEntityCacheDecoratedPots" => H::CacheDecoratedPots,
@@ -1462,6 +1471,9 @@ impl Item {
             return Some("This feature is not yet available in Horizon.");
         }
         match self {
+            Item::Horizon(H::GreedyMeshing) if s.smooth_lighting || s.biome_blend != 0 => {
+                Some("Requires Smooth Lighting: Off and Biome Blend: 0.")
+            }
             Item::Horizon(
                 H::Hdr
                 | H::HdrCalibrate
@@ -1547,6 +1559,7 @@ impl Item {
         Some(match self {
             Item::Horizon(H::CaveCulling) => g.cave_culling,
             Item::Horizon(H::OpaqueIce) => g.opaque_ice,
+            Item::Horizon(H::GreedyMeshing) => g.greedy_meshing,
             Item::Horizon(H::CacheShulkerBoxes) => g.cache_shulker_boxes,
             Item::Horizon(H::CacheSigns) => g.cache_signs,
             Item::Horizon(H::CacheDecoratedPots) => g.cache_decorated_pots,
@@ -2084,13 +2097,19 @@ mod tests {
         assert_eq!(ui.current_page(&s, SIZE), Some(Page::Quality));
         // Groups sit apart: each name follows the gap under the panel before it.
         let (lines, _) = ui.lines_at(&s, SIZE);
-        let names: Vec<_> = lines.iter().filter(|l| l.group.is_some()).collect();
+        let names: Vec<_> = (0..lines.len())
+            .filter(|&i| lines[i].group.is_some())
+            .collect();
         assert!(names.len() > 1);
         for pair in names.windows(2) {
-            let (_, panel) = pair[0].group.unwrap();
+            let rows = lines[pair[0] + 1..pair[1]]
+                .iter()
+                .filter(|l| l.setting.is_some())
+                .count();
+            let panel = rows as f32 * style::ROW;
             assert_eq!(
-                pair[1].y,
-                pair[0].y + style::GROUP_ROW + panel + style::GROUP_GAP
+                lines[pair[1]].y,
+                lines[pair[0]].y + style::GROUP_ROW + panel + style::GROUP_GAP
             );
         }
         // Opened at a page (Advanced..., the HDR key), it shows that page.

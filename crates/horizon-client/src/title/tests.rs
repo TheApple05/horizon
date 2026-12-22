@@ -101,7 +101,7 @@ fn without_a_resolver_the_friends_icon_is_inactive_and_opens_nothing() {
         .buttons(480.0, 262.0)
         .into_iter()
         .filter(|b| b.icon.is_some())
-        .map(|b| (b.label.clone(), b.enabled, b.x))
+        .map(|b| (b.label, b.enabled, b.x))
         .collect();
     // Same place and look as with one, only greyed; Language and Accessibility stay active.
     let friends = icons.iter().find(|(label, ..)| label == "Friends").unwrap();
@@ -120,15 +120,13 @@ fn without_a_resolver_the_friends_icon_is_inactive_and_opens_nothing() {
         .buttons(480.0, 262.0)
         .into_iter()
         .filter(|b| b.icon.is_some())
-        .map(|b| (b.label.clone(), b.x, b.y))
+        .map(|b| (b.label, b.x))
         .collect();
     assert_eq!(
-        with.iter()
-            .map(|(l, x, _)| (l.clone(), *x))
-            .collect::<Vec<_>>(),
+        with,
         icons
-            .iter()
-            .map(|(l, _, x)| (l.clone(), *x))
+            .into_iter()
+            .map(|(l, _, x)| (l, x))
             .collect::<Vec<_>>()
     );
     crate::net::JOINS_FRIENDS_IN_TEST.set(false);
@@ -2334,6 +2332,72 @@ fn a_customized_world_asks_for_a_backup_before_it_opens() {
             folder: "Custom".into()
         }
     );
+}
+
+fn make_experimental(settings: &mut Tag) {
+    let nether = Tag::compound([
+        ("type", Tag::String("minecraft:the_nether".into())),
+        (
+            "generator",
+            Tag::compound([
+                ("type", Tag::String("minecraft:noise".into())),
+                ("settings", Tag::String("minecraft:nether".into())),
+                (
+                    "biome_source",
+                    Tag::compound([("type", Tag::String("minecraft:fixed".into()))]),
+                ),
+            ]),
+        ),
+    ]);
+    if let Some(Tag::Compound(dims)) = settings.get_mut("dimensions") {
+        dims.insert("minecraft:the_nether".into(), nether);
+    }
+}
+
+#[test]
+fn an_experimental_world_opens_at_once_with_the_warning_switched_off() {
+    let mut f = Fixture::new();
+    f.world("Exp", "Exp");
+    set_world_gen(&f, "Exp", make_experimental);
+    f.title.skip_experimental_warning = true;
+    let world = only_world(&f);
+    assert_eq!(
+        f.title.play(world),
+        Action::Play {
+            folder: "Exp".into()
+        }
+    );
+    assert!(!matches!(f.title.mode, Mode::BackupBeforeUpgrade { .. }));
+}
+
+#[test]
+fn switching_the_experimental_warning_off_keeps_the_customized_question() {
+    let mut f = Fixture::new();
+    f.world("Custom", "Custom");
+    set_world_gen(&f, "Custom", |settings| {
+        if let Tag::Compound(map) = settings {
+            map.insert(
+                "legacy_custom_options".into(),
+                Tag::String("{\"seaLevel\":63}".into()),
+            );
+        }
+    });
+    f.title.skip_experimental_warning = true;
+    let world = only_world(&f);
+    assert_eq!(f.title.play(world), Action::None);
+    assert!(matches!(
+        f.title.mode,
+        Mode::BackupBeforeUpgrade {
+            stem: Some(StemIssue::Customized),
+            ..
+        }
+    ));
+}
+
+#[test]
+fn the_experimental_warning_is_on_by_default() {
+    // Not toggled here: the switch is process-wide and other tests build titles in parallel.
+    assert!(!Fixture::new().title.skip_experimental_warning);
 }
 
 #[test]
