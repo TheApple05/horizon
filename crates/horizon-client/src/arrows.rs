@@ -13,6 +13,7 @@ use crate::{
     projectiles::{Hit, Projectile, ProjectileKind},
     world::World,
 };
+use horizon_core::geometry::trig::atan2_degrees;
 use horizon_core::nbt::Tag;
 use horizon_core::{
     geometry::{Aabb, Direction, Vec3, VoxelShape, sweep_intersected_blocks},
@@ -684,11 +685,6 @@ pub fn lerp_rotation(mut old: f32, new: f32) -> f32 {
     }
     old + 0.2 * (new - old)
 }
-/// `(float)(Mth.atan2(y, x) * 180.0F / (float)Math.PI)`: compiled as one
-/// multiplication by the folded float constant.
-fn degrees(y: f64, x: f64) -> f32 {
-    horizon_core::geometry::trig::atan2_degrees(y, x)
-}
 fn signum(v: f64) -> f64 {
     if v > 0.0 {
         1.0
@@ -960,12 +956,13 @@ impl Ticker<'_, '_, '_, '_> {
                 });
             }
         }
+        // Mth.atan2 converts to degrees with one folded float constant.
         let y_rot = if physics {
-            degrees(movement.x, movement.z)
+            atan2_degrees(movement.x, movement.z)
         } else {
-            degrees(-movement.x, -movement.z)
+            atan2_degrees(-movement.x, -movement.z)
         };
-        let x_rot = degrees(movement.y, movement.horizontal_distance());
+        let x_rot = atan2_degrees(movement.y, movement.horizontal_distance());
         self.p.pitch = lerp_rotation(self.p.pitch, x_rot);
         self.p.yaw = lerp_rotation(self.p.yaw, y_rot);
         self.check_left_owner(targets);
