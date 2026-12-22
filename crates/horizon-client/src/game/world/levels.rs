@@ -4117,6 +4117,18 @@ mod tests {
         unload_extra(&mut game, extra);
     }
 
+    fn copy_old_world(from: &std::path::Path, to: &std::path::Path) {
+        std::fs::create_dir_all(to).unwrap();
+        for entry in std::fs::read_dir(from).unwrap().flatten() {
+            let target = to.join(entry.file_name());
+            if entry.file_type().unwrap().is_dir() {
+                copy_old_world(&entry.path(), &target);
+            } else if entry.file_name() != "session.lock" {
+                std::fs::copy(entry.path(), target).unwrap();
+            }
+        }
+    }
+
     /// Expected values from the official 26.3 dedicated server restarted on the
     /// same world: each level's `world_border` SavedData is read when the level
     /// is made, so the Overworld's saved border is in place for the first
@@ -4259,18 +4271,7 @@ mod tests {
         let home = std::path::PathBuf::from(std::env::var_os("HORIZON_HOME").unwrap()).join("h078");
         let world = home.join("saves/h078");
         let source = std::path::PathBuf::from(std::env::var_os("H077_OLD_WORLD").unwrap());
-        fn copy(from: &std::path::Path, to: &std::path::Path) {
-            std::fs::create_dir_all(to).unwrap();
-            for entry in std::fs::read_dir(from).unwrap().flatten() {
-                let target = to.join(entry.file_name());
-                if entry.file_type().unwrap().is_dir() {
-                    copy(&entry.path(), &target);
-                } else if entry.file_name() != "session.lock" {
-                    std::fs::copy(entry.path(), target).unwrap();
-                }
-            }
-        }
-        copy(&source, &world);
+        copy_old_world(&source, &world);
         let mut resources = None;
         let mut game = open_game(&mut resources, &root, &home, &world);
         // The world's level.dat has cheats off: the open read it after open_game's setting.
@@ -4321,18 +4322,7 @@ mod tests {
         let home = std::path::PathBuf::from(std::env::var_os("HORIZON_HOME").unwrap()).join("h077");
         let world = home.join("saves/h077");
         let source = std::path::PathBuf::from(std::env::var_os("H077_OLD_WORLD").unwrap());
-        fn copy(from: &std::path::Path, to: &std::path::Path) {
-            std::fs::create_dir_all(to).unwrap();
-            for entry in std::fs::read_dir(from).unwrap().flatten() {
-                let target = to.join(entry.file_name());
-                if entry.file_type().unwrap().is_dir() {
-                    copy(&entry.path(), &target);
-                } else if entry.file_name() != "session.lock" {
-                    std::fs::copy(entry.path(), target).unwrap();
-                }
-            }
-        }
-        copy(&source, &world);
+        copy_old_world(&source, &world);
         {
             let mut resources = None;
             let mut game = open_game(&mut resources, &root, &home, &world);
@@ -4421,18 +4411,7 @@ mod tests {
             std::path::PathBuf::from(std::env::var_os("HORIZON_HOME").unwrap()).join("h077-cache");
         let world = home.join("saves/h077");
         let source = std::path::PathBuf::from(std::env::var_os("H077_OLD_WORLD").unwrap());
-        fn copy(from: &std::path::Path, to: &std::path::Path) {
-            std::fs::create_dir_all(to).unwrap();
-            for entry in std::fs::read_dir(from).unwrap().flatten() {
-                let target = to.join(entry.file_name());
-                if entry.file_type().unwrap().is_dir() {
-                    copy(&entry.path(), &target);
-                } else if entry.file_name() != "session.lock" {
-                    std::fs::copy(entry.path(), target).unwrap();
-                }
-            }
-        }
-        copy(&source, &world);
+        copy_old_world(&source, &world);
         let mut resources = None;
         let mut game = open_game(&mut resources, &root, &home, &world);
         game.set_allow_commands(true);
