@@ -204,6 +204,8 @@ fn non_arrow_projectiles_round_trip_their_can_break_predicate() {
         shake: 0,
         dealt_damage: false,
         critical: false,
+        base_damage: 2.0,
+        pierce_level: 0,
         pickup: super::Pickup::Disallowed,
         left_owner: false,
         has_been_shot: false,
@@ -1731,6 +1733,8 @@ fn rocket_and_trident_round_trip() {
             shake: 3,
             dealt_damage: true,
             critical: true,
+            base_damage: -2.5,
+            pierce_level: 5,
             pickup: Pickup::CreativeOnly,
             left_owner: true,
             has_been_shot: true,
@@ -1758,6 +1762,11 @@ fn rocket_and_trident_round_trip() {
     // `AbstractArrow`: the crit flag round-trips through `crit`.
     assert!(t.critical);
     assert_eq!(tag.get("crit"), Some(&Tag::Byte(1)));
+    // `damage` (`putDouble`) and `PierceLevel` (`putByte`) as the trident holds
+    // them, not the defaults.
+    assert_eq!(tag.get("damage"), Some(&Tag::Double((-2.5_f64).to_bits())));
+    assert_eq!(tag.get("PierceLevel"), Some(&Tag::Byte(5)));
+    assert_eq!((t.base_damage, t.pierce_level), (-2.5, 5));
     assert!(t.left_owner && t.has_been_shot);
     assert_eq!(t.owner, Some([5, 6, 7, 8]));
     assert_eq!((t.yaw, t.pitch), (10.0, 20.0));
@@ -1978,6 +1987,52 @@ fn armor_stand_drops_a_motion_component_past_ten() {
     ]);
     let a = armor_stand_from_nbt(&tag, 7).unwrap();
     assert_eq!(a.velocity, Vec3::new(10.0, 0.0, -10.0), "10 itself stays");
+}
+
+/// `Entity.load`'s Motion clamp binds every loaded entity, not only the
+/// armor stand's: a mob, a dropped item and an arrow with a component past
+/// 10 blocks a tick load that component as 0, the others as saved.
+#[test]
+fn mobs_items_and_arrows_drop_a_motion_component_past_ten_on_load() {
+    let mut kind = crate::mobs::sensor_scan_tests::kind();
+    let ty = Arc::make_mut(&mut kind);
+    ty.id = "minecraft:cow".into();
+    ty.species = crate::mobs::Species::Cow;
+    let types = [("minecraft:cow".into(), kind)].into();
+    let tag = Tag::compound([
+        ("id", string("minecraft:cow")),
+        ("Pos", doubles(&[0.0, 64.0, 0.0])),
+        ("Motion", doubles(&[20.0, -0.5, -10.5])),
+    ]);
+    let m = mob_from_nbt(&tag, &types, 1, None).unwrap();
+    assert_eq!(m.velocity, Vec3::new(0.0, -0.5, 0.0));
+
+    let item_tag = horizon_core::nbt::parse_snbt(
+        "{Pos:[0d,64d,0d],Item:{id:\"minecraft:stone\",count:1},Motion:[20d,-0.5d,-10.5d]}",
+    )
+    .unwrap()
+    .0;
+    let item = item_entity_from_nbt(&item_tag, 1, 0.0).unwrap();
+    assert_eq!(item.velocity, Vec3::new(0.0, -0.5, 0.0));
+    let item_tag = horizon_core::nbt::parse_snbt(
+        "{Pos:[0d,64d,0d],Item:{id:\"minecraft:stone\",count:1},Motion:[10d,0d,-10d]}",
+    )
+    .unwrap()
+    .0;
+    let item = item_entity_from_nbt(&item_tag, 1, 0.0).unwrap();
+    assert_eq!(
+        item.velocity,
+        Vec3::new(10.0, 0.0, -10.0),
+        "10 itself stays"
+    );
+
+    let tag = Tag::compound([
+        ("id", string("minecraft:arrow")),
+        ("Pos", doubles(&[0.0, 64.0, 0.0])),
+        ("Motion", doubles(&[20.0, -0.5, -10.5])),
+    ]);
+    let (arrow, _) = arrow_from_nbt(&tag, None, |_| None).unwrap();
+    assert_eq!(arrow.velocity, Vec3::new(0.0, -0.5, 0.0));
 }
 
 fn falling_decode_registry() -> BlockRegistry {
@@ -2615,6 +2670,10 @@ fn non_mob_saves_drop_mob_flags_without_losing_entity_fields() {
             "minecraft:oak_chest_boat",
             "minecraft:armor_stand",
             "minecraft:item",
+            "minecraft:minecart",
+            "minecraft:end_crystal",
+            "minecraft:ender_dragon",
+            "minecraft:evoker_fangs",
             "minecraft:pig",
         ] {
             let mut raw = Tag::compound([
@@ -2643,6 +2702,12 @@ fn non_mob_saves_drop_mob_flags_without_losing_entity_fields() {
                 let saved = match id {
                     "minecraft:armor_stand" => armor_stand_to_nbt(&stand, uuid, source),
                     "minecraft:item" => item_entity_to_nbt(&item, uuid, source),
+                    "minecraft:minecart" | "minecraft:end_crystal" | "minecraft:ender_dragon" => {
+                        vehicle_to_nbt(id, boat.0, boat.1, [0.0; 2], (false, 0.0), uuid, source)
+                    }
+                    "minecraft:evoker_fangs" => {
+                        evoker_fangs_to_nbt(boat.0, 0.0, 10, None, uuid, source, None)
+                    }
                     "minecraft:pig" => {
                         let mut mob = mob_from_nbt(&raw, &types, 1, None).unwrap();
                         // The writer must use live state, even opposite stale raw values.
@@ -2668,6 +2733,10 @@ fn non_mob_saves_drop_mob_flags_without_losing_entity_fields() {
                         saved.get("PersistenceRequired"),
                         Some(&Tag::Byte(i8::from(live)))
                     );
+                } else if id == "minecraft:ender_dragon" {
+                    for key in ["NoAI", "PersistenceRequired"] {
+                        assert_eq!(saved.get(key), source.and_then(|tag| tag.get(key)));
+                    }
                 } else {
                     assert!(saved.get("NoAI").is_none(), "{id} {input:?}");
                     assert!(saved.get("PersistenceRequired").is_none(), "{id} {input:?}");
@@ -3087,7 +3156,7 @@ fn a_stand_with_a_min_duration_effect_loads_and_drops_it_without_ticking() {
     let input = horizon_core::nbt::parse_snbt(r#"{id:"minecraft:armor_stand",Pos:[2.5d,200d,4.5d],active_effects:[{id:"minecraft:speed",duration:-2147483648,hidden_effect:{duration:-2147483648}}]}"#).unwrap().0;
     let mut stand = armor_stand_from_nbt(&input, 7).unwrap();
     assert_eq!(stand.effects[0].duration, i32::MIN);
-    stand.tick_effects();
+    stand.tick_effects(20.0);
     assert!(stand.effects.is_empty(), "the spent effect dropped");
     assert!(
         stand.effect_chains.is_empty(),
@@ -3103,6 +3172,8 @@ fn summoned_trident_defaults_are_not_pickable_or_already_shot() {
     let loaded = trident_from_nbt(&raw).unwrap();
     // `getBooleanOr("crit", false)`: absent is not critical.
     assert!(!loaded.critical);
+    // `getDoubleOr("damage", 2.0)` and `getByteOr("PierceLevel", 0)`.
+    assert_eq!((loaded.base_damage, loaded.pierce_level), (2.0, 0));
     assert_eq!(loaded.pickup, Pickup::Disallowed);
     assert!(!loaded.left_owner && !loaded.has_been_shot);
     let trident = ItemStack::new("minecraft:trident", 1);
@@ -3117,6 +3188,8 @@ fn summoned_trident_defaults_are_not_pickable_or_already_shot() {
             shake: 0,
             dealt_damage: false,
             critical: loaded.critical,
+            base_damage: loaded.base_damage,
+            pierce_level: loaded.pierce_level,
             pickup: loaded.pickup,
             left_owner: loaded.left_owner,
             has_been_shot: loaded.has_been_shot,
@@ -3135,6 +3208,17 @@ fn summoned_trident_defaults_are_not_pickable_or_already_shot() {
     assert!(tag.get("LeftOwner").is_none());
     assert_eq!(tag.get("HasBeenShot"), Some(&Tag::Byte(0)));
     assert_eq!(tag.get("pickup"), Some(&Tag::Byte(0)));
+    assert_eq!(tag.get("damage"), Some(&Tag::Double(2.0_f64.to_bits())));
+    assert_eq!(tag.get("PierceLevel"), Some(&Tag::Byte(0)));
+    // Any number reads: an int `damage` is that many, a short `PierceLevel`
+    // keeps its low byte (`NumericTag.byteValue`).
+    let numbers = Tag::compound([
+        ("Pos", doubles(&[0.0, 0.0, 0.0])),
+        ("damage", Tag::Int(3)),
+        ("PierceLevel", Tag::Short(300)),
+    ]);
+    let loaded = trident_from_nbt(&numbers).unwrap();
+    assert_eq!((loaded.base_damage, loaded.pierce_level), (3.0, 44));
 }
 #[test]
 fn orb_age_narrows_to_a_signed_short_on_load_and_save() {
@@ -3259,6 +3343,23 @@ fn a_loaded_fire_counts_down_and_a_cloud_clears_it() {
     assert_eq!(cleared("{Fire:-5s}"), Some(-5));
     assert_eq!(cleared("{Fire:0s}"), Some(0));
     assert_eq!(cleared("{Age:5}"), None);
+}
+
+/// `Entity.processPortalCooldown` takes one tick off a positive
+/// `PortalCooldown`; 0, a negative value and an absent field stay.
+#[test]
+fn a_loaded_portal_cooldown_counts_down_to_zero() {
+    let ticked = |snbt: &str| {
+        let mut tag = horizon_core::nbt::parse_snbt(snbt).unwrap().0;
+        super::count_down_portal_cooldown(&mut tag);
+        tag.get("PortalCooldown").cloned()
+    };
+    assert_eq!(ticked("{PortalCooldown:250}"), Some(Tag::Int(249)));
+    assert_eq!(ticked("{PortalCooldown:1}"), Some(Tag::Int(0)));
+    assert_eq!(ticked("{PortalCooldown:0}"), Some(Tag::Int(0)));
+    assert_eq!(ticked("{PortalCooldown:-5}"), Some(Tag::Int(-5)));
+    assert_eq!(ticked("{PortalCooldown:3b}"), Some(Tag::Int(2)));
+    assert_eq!(ticked("{Age:5}"), None);
 }
 
 #[test]

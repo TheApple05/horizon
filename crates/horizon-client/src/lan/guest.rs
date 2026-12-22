@@ -77,6 +77,8 @@ pub struct SavedBody {
     /// `Entity.tickCount`: lived ticks of the player body (carried in memory
     /// across swaps; defaults to 0 when loaded from a player file).
     pub tick_count: i32,
+    /// `NoGravity`: the body never falls (`LivingEntity.getDefaultGravity`).
+    pub no_gravity: bool,
     /// `Invulnerable` and its `invulnerableTime` window (arismoko/horizon#916), the same
     /// tags the host's own save keeps.
     pub invulnerable: bool,
@@ -103,6 +105,7 @@ impl SavedBody {
             food_tick_timer: motion.health.food.timer,
             ticks_frozen: motion.ticks_frozen,
             tick_count: motion.health.tick_count,
+            no_gravity: motion.no_gravity,
             invulnerable: motion.health.permanently_invulnerable,
             invulnerable_time: motion.health.invulnerable_time,
             impulse: motion.impulse,
@@ -120,6 +123,7 @@ impl SavedBody {
         motion.health.food.timer = self.food_tick_timer;
         motion.ticks_frozen = self.ticks_frozen;
         motion.health.tick_count = self.tick_count;
+        motion.no_gravity = self.no_gravity;
         motion.health.permanently_invulnerable = self.invulnerable;
         motion.health.invulnerable_time = self.invulnerable_time;
         motion.impulse = self.impulse;
@@ -284,6 +288,9 @@ pub struct Guest {
     pub chain: horizon_protocol::secure_chat::Chain,
     pub last_seen: horizon_protocol::secure_chat::LastSeenValidator,
     pub signatures: horizon_protocol::secure_chat::SignatureCache,
+    /// The message command (`/say`, `/me`, `/msg`) this player's packet left
+    /// for the hub to send (`super::hub::chat::PendingChat`).
+    pub chat: Option<super::hub::chat::PendingChat>,
     /// The hub tick the player was placed on: chunks go out from the tick
     /// after next, behind the first doTick's packets, as vanilla's do.
     pub placed_at: u64,
@@ -420,6 +427,11 @@ pub struct Guest {
     /// Pending ClientboundPlayerPositionPacket id; movement is ignored until
     /// the client accepts it (ServerGamePacketListenerImpl.awaitingPositionFromClient).
     pub awaiting_teleport: Option<(i32, [f64; 3])>,
+    /// The first tick-end `Ping` sent strictly *after* the currently awaited
+    /// `Clientbound::PlayerPosition` packet. Over FIFO TCP, clients process `Ping` in
+    /// order after `PlayerPosition`; until `record.seen() >= Some(barrier)`, the teleport
+    /// has not round-tripped yet and resending with a rotated id would livelock it.
+    pub teleport_barrier_ping: Option<u64>,
     /// Whether a teleport was awaited when each `UseItemOn` still in the game's queue was read: the acceptance behind
     /// it in the same batch clears `awaiting_teleport` before the game handles the use, which vanilla judges in
     /// packet order (`handleUseItemOn`).
@@ -560,12 +572,22 @@ pub struct Guest {
     /// column cannot starve the columns behind it.
     pub far_retry_deferred: bool,
     /// PlayerChunkSender: batches sent but not yet acknowledged, how many
-    /// may be (1 until the client's first acknowledgement, then 10), the
+    /// may be (1 until the client's first acknowledgement, then up to 10), the
     /// rate the client asks for and the chunks the next batch may hold.
     pub unacknowledged: u32,
     pub max_unacknowledged: u32,
     pub chunks_per_tick: f32,
     pub batch_quota: f32,
+    /// Batches still unacknowledged from before the last view jump: their
+    /// acknowledgements grow neither the rate nor the window.
+    pub stale_batches: u32,
+    /// Whether at least one chunk batch has been sent to this guest since login.
+    pub first_batch_sent: bool,
+    /// Observed baseline unanswered-ping floor for this connection (distinguishes
+    /// naturally high RTT from queue buildup caused by chunk bursts).
+    pub chunk_baseline_pings: Option<u64>,
+    /// Hub tick when `chunk_baseline_pings` last relaxed upward.
+    pub chunk_baseline_tick: u64,
     /// A mod's boxes of its level in which the level's blocks don't stop it (arismoko/horizon#3717): its moves
     /// are checked through them, and its body takes them at each turn. Not saved.
     pub collision_exclusions: horizon_world::collision_exclusions::CollisionExclusions,
@@ -582,6 +604,9 @@ pub struct Guest {
     pub carried_hit: Option<std::sync::Arc<crate::health::AcceptedHit>>,
     /// `Entity.tickCount` across a trip to another level (`ServerPlayer.teleport` keeps the object).
     pub carried_ticks: Option<i32>,
+    /// `Entity.isNoGravity` across a trip to another level: the flag follows
+    /// the same living body, as `carried_ticks` does.
+    pub carried_no_gravity: bool,
     /// The vehicle the player's file names (`saveParentVehicle`'s "RootVehicle"), for the next login.
     pub saved_vehicle: Option<[i32; 4]>,
     /// Server ticks `saved_vehicle` has waited, the guest ready to ride, for its vehicle to be in the world.
@@ -670,6 +695,8 @@ pub struct Guest {
     /// defaults until either changes.
     pub sent_air: (i32, f32),
     pub sent_frozen: i32,
+    /// `Entity.DATA_NO_GRAVITY_ID` the player's client was last sent about itself.
+    pub sent_no_gravity: bool,
     /// The shared flags (Entity.DATA_SHARED_FLAGS_ID) the player's client was
     /// last sent about itself.
     pub sent_shared: i8,
@@ -1051,6 +1078,7 @@ impl Guest {
             chain: Default::default(),
             last_seen: Default::default(),
             signatures: Default::default(),
+            chat: None,
             placed_at: 0,
             level_entered: 0,
             last_reported: (position, [0.0, 0.0]),
@@ -1116,6 +1144,7 @@ impl Guest {
             spawn: None,
             respawn_elsewhere: None,
             awaiting_teleport: None,
+            teleport_barrier_ping: None,
             use_on_waits: VecDeque::new(),
             use_on_waiting: None,
             awaiting_keeps_motion: false,
@@ -1173,6 +1202,10 @@ impl Guest {
             max_unacknowledged: 1,
             chunks_per_tick: 9.0,
             batch_quota: 0.0,
+            stale_batches: 0,
+            first_batch_sent: false,
+            chunk_baseline_pings: None,
+            chunk_baseline_tick: 0,
             collision_exclusions: Default::default(),
             tracker: Tracker::default(),
             motion: None,
@@ -1180,6 +1213,7 @@ impl Guest {
             carried_attributes: None,
             carried_hit: None,
             carried_ticks: None,
+            carried_no_gravity: false,
             saved_vehicle: None,
             saved_vehicle_waited: 0,
             logs_kept: None,
@@ -1222,6 +1256,7 @@ impl Guest {
             sent_score: 0,
             sent_air: (300, 0.0),
             sent_frozen: 0,
+            sent_no_gravity: false,
             sent_shared: 0,
             glide_end_unsent: false,
             glide_landing: 0,
@@ -1353,6 +1388,15 @@ impl Guest {
         crate::raw_payloads::negotiated(
             self.sender.payload_transport(),
             head_rotation_sync::CHANNEL,
+        )
+    }
+    /// Whether the guest's play epoch has `horizon:mod_particle_data` negotiated: it reads a
+    /// mod particle's four numbers (`ParticleData::ModData`). An older Horizon build never
+    /// offers it and is sent the name-only entry instead.
+    pub fn negotiated_mod_particle_data(&self) -> bool {
+        crate::raw_payloads::negotiated(
+            self.sender.payload_transport(),
+            horizon_protocol::mod_particle_data::CHANNEL,
         )
     }
     /// Whether the guest's play epoch has both `horizon:general_entity` and
@@ -1750,6 +1794,7 @@ impl Guest {
             self.body_yaw = 0.0;
             self.carried_hit = None;
             self.carried_ticks = None;
+            self.carried_no_gravity = false;
             self.death_canceled = false;
             self.death_time = 0;
         }
@@ -1758,6 +1803,7 @@ impl Guest {
         if restore_all {
             self.carried_hit = m.health.accepted_hit.take();
             self.carried_ticks = Some(m.health.tick_count);
+            self.carried_no_gravity = m.no_gravity;
         }
         Some(m)
     }

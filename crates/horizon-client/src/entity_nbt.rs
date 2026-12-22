@@ -225,6 +225,14 @@ pub fn count_down_fire(tag: &mut Tag) {
         put_map(c, "Fire", Tag::Short(ticks - 1));
     }
 }
+/// `Entity.processPortalCooldown` for an entity Horizon keeps as its loaded
+/// compound, outside the portal pass: one tick off a positive `PortalCooldown`.
+pub fn count_down_portal_cooldown(tag: &mut Tag) {
+    let cooldown = tag.get("PortalCooldown").and_then(int_value).unwrap_or(0);
+    if cooldown > 0 {
+        put(tag, "PortalCooldown", Tag::Int(cooldown - 1));
+    }
+}
 /// `Entity.baseTick` of a fire-immune entity (an `AreaEffectCloud`): a positive
 /// `Fire` is cleared on its tick, while a loaded 0 or negative value stays.
 pub fn clear_positive_fire(tag: &mut Tag) {
@@ -440,17 +448,23 @@ impl Base<'_> {
         let no_gravity = flag(&tag, "NoGravity");
         write_saved_flags(&mut tag, self.on_ground, no_gravity);
         strip_legacy_entity_keys(&mut tag);
+        strip_raw_mob_flags(&mut tag);
         tag
     }
-    /// Preserve Entity data without flags owned by Mob's save writer.
-    /// Only the dedicated boat, item and armor-stand writers use this path.
-    fn non_mob_tag(&self, raw: Option<&Tag>) -> Tag {
-        let mut tag = self.tag(raw);
-        if let Tag::Compound(map) = &mut tag {
-            remove_map(map, "NoAI");
-            remove_map(map, "PersistenceRequired");
-        }
-        tag
+}
+
+/// `Mob.addAdditionalSaveData` owns these flags. `mob_to_nbt` writes them
+/// from live state after the base tag. The dragon has its own writer and
+/// still relies on its loaded values. Mod-owned compounds stay opaque.
+pub fn strip_raw_mob_flags(tag: &mut Tag) {
+    if (tag.get("NoAI").is_some() || tag.get("PersistenceRequired").is_some())
+        && let Some(id) = kind(tag)
+        && id.starts_with("minecraft:")
+        && id != "minecraft:ender_dragon"
+        && let Tag::Compound(map) = tag
+    {
+        remove_map(map, "NoAI");
+        remove_map(map, "PersistenceRequired");
     }
 }
 
@@ -1259,16 +1273,7 @@ pub fn mob_to_nbt(
         "minecraft:ocelot" => {
             map.insert("Trusting".into(), Tag::Byte(i8::from(m.extra.trusting)));
         }
-        "minecraft:cat" => {
-            if let Some(owner) = m.extra.owner {
-                map.insert("Owner".into(), Tag::IntArray(owner.to_vec()));
-            } else {
-                map.remove(&"Owner".into());
-            }
-            map.insert("Sitting".into(), Tag::Byte(i8::from(m.extra.sitting)));
-            map.insert("CollarColor".into(), Tag::Byte(m.extra.color as i8));
-        }
-        "minecraft:wolf" => {
+        "minecraft:cat" | "minecraft:wolf" => {
             if let Some(owner) = m.extra.owner {
                 map.insert("Owner".into(), Tag::IntArray(owner.to_vec()));
             } else {
@@ -2146,7 +2151,7 @@ fn mob_from_nbt_at(
     // `Entity.load` runs after the constructor, so the saved yaw wins over
     // what a type's register does to it (a shulker's register zeroes it).
     m.yaw = yaw;
-    m.velocity = motion(tag);
+    m.velocity = loaded_motion(tag);
     m.head_pitch = pitch;
     // LivingEntity.readAdditionalSaveData: `setSharedFlag(7, getBooleanOr(FallFlying, false))`.
     m.extra.fall_flying = flag(tag, "FallFlying");
@@ -2708,17 +2713,20 @@ fn mob_from_nbt_at(
         if m.extra.chested {
             m.extra.items = crate::save::decode_items(tag.get("Items"), 15);
         }
+        let mut loaded_jump_strength = false;
         if let Some(Tag::List(attrs)) = tag.get("attributes") {
             for a in attrs {
                 let (Some(id), Some(v)) = (text(a.get("id")), float(a.get("base"))) else {
                     continue;
                 };
                 if id == "minecraft:jump_strength" {
-                    m.extra.vector[0] = v;
+                    let v = m.kind.attribute_bounds.loaded_base(&id, v);
+                    crate::mobs::equine::set_jump_strength(&mut m, v);
+                    loaded_jump_strength = true;
                 }
             }
         }
-        if m.extra.vector[0] <= 0.0 {
+        if !loaded_jump_strength && m.extra.vector[0] <= 0.0 {
             m.extra.vector[0] = if crate::mobs::equine::is_chested(m.species()) {
                 0.5
             } else {
@@ -3201,7 +3209,7 @@ fn item_entity_to_nbt_saved(e: &ItemEntity, uuid: [i32; 4], raw: Option<&Tag>, i
         on_ground: e.on_ground,
         fall_distance: e.fall_distance,
     };
-    let mut tag = base.non_mob_tag(raw);
+    let mut tag = base.tag(raw);
     for (key, value) in [
         ("Item", item),
         ("Health", Tag::Short(e.health as i16)),
@@ -3377,7 +3385,7 @@ pub fn item_entity_from_nbt(tag: &Tag, id: u32, bob_offset: f32) -> Option<ItemE
         target: item_uuid_from_tag(tag.get("Owner")),
         position,
         previous: position,
-        velocity: motion(tag),
+        velocity: loaded_motion(tag),
         on_ground: flag(tag, "OnGround"),
         support: Default::default(),
         vertical_collision: false,
@@ -3491,7 +3499,7 @@ pub fn orbs_from_nbt(tag: &Tag) -> Vec<ExperienceOrb> {
         id: 0,
         position,
         previous: position,
-        velocity: motion(tag),
+        velocity: loaded_motion(tag),
         // `getShortOr` narrows numeric tags before widening the signed short.
         value: tag.get("Value").and_then(int_value).unwrap_or(0) as i16 as i32,
         age: tag.get("Age").and_then(int_value).unwrap_or(0) as i16 as i32,
@@ -3623,7 +3631,7 @@ pub fn arrow_from_nbt(
         effect: effect(&item),
     };
     let mut p = Projectile::new(kind, position, from_player.then_some(Who::Player));
-    p.velocity = motion(tag);
+    p.velocity = loaded_motion(tag);
     [p.yaw, p.pitch] = rotation(tag);
     p.left_owner = flag(tag, "LeftOwner");
     p.owner_uuid = owner;
@@ -3853,7 +3861,7 @@ pub fn throwable_from_nbt(tag: &Tag, player: Option<[i32; 4]>) -> Option<Project
     let owner = owner_uuid(tag);
     let from_player = player.is_some() && owner == player;
     let mut p = Projectile::new(kind, position(tag)?, from_player.then_some(Who::Player));
-    p.velocity = motion(tag);
+    p.velocity = loaded_motion(tag);
     [p.yaw, p.pitch] = rotation(tag);
     p.left_owner = flag(tag, "LeftOwner");
     p.has_been_shot = flag(tag, "HasBeenShot");
@@ -3917,7 +3925,7 @@ pub fn spit_or_bullet_from_nbt(
     let owner = owner_uuid(tag);
     let from_player = player.is_some() && owner == player;
     let mut p = Projectile::new(kind, at, from_player.then_some(Who::Player));
-    p.velocity = motion(tag);
+    p.velocity = loaded_motion(tag);
     [p.yaw, p.pitch] = rotation(tag);
     p.owner_uuid = owner;
     // `EntityReference.read`: the `Target` UUID is kept even while the entity
@@ -4021,7 +4029,7 @@ pub fn fireball_from_nbt(tag: &Tag, player: Option<[i32; 4]>) -> Option<Projecti
     let owner = uuid_from_tag(tag.get("Owner"));
     let from_player = player.is_some() && owner == player;
     let mut p = Projectile::new(kind, position(tag)?, from_player.then_some(Who::Player));
-    p.velocity = motion(tag);
+    p.velocity = loaded_motion(tag);
     [p.yaw, p.pitch] = rotation(tag);
     p.left_owner = flag(tag, "LeftOwner");
     p.has_been_shot = flag(tag, "HasBeenShot");
@@ -4076,7 +4084,7 @@ pub fn firework_rocket_from_nbt(tag: &Tag, player: Option<[i32; 4]>) -> Option<R
     let owner = uuid_from_tag(tag.get("Owner"));
     Some(RocketNbt {
         position: position(tag)?,
-        motion: motion(tag),
+        motion: loaded_motion(tag),
         life: number(tag.get("Life")).unwrap_or(0) as i32,
         lifetime: number(tag.get("LifeTime")).unwrap_or(0) as i32,
         item: tag.get("FireworksItem").and_then(item_from_nbt),
@@ -4200,7 +4208,7 @@ pub fn falling_block_from_nbt(tag: &Tag) -> Option<(Tag, Vec3, Vec3, i32, f64)> 
             .cloned()
             .unwrap_or_else(|| string("minecraft:sand")),
         position(tag)?,
-        motion(tag),
+        loaded_motion(tag),
         number(tag.get("Time")).unwrap_or(0) as i32,
         float(tag.get("fall_distance")).unwrap_or(0.0),
     ))
@@ -4372,7 +4380,7 @@ pub fn armor_stand_to_nbt(a: &ArmorStand, uuid: [i32; 4], raw: Option<&Tag>) -> 
         on_ground: a.on_ground,
         fall_distance: a.enchantment_fall_distance,
     };
-    let mut tag = base.non_mob_tag(raw);
+    let mut tag = base.tag(raw);
     // `equipment` is saved only when something is worn, `Marker` only when set.
     if let Tag::Compound(map) = &mut tag {
         a.equipment.store(map);
@@ -4578,6 +4586,16 @@ pub fn armor_stand_from_nbt(tag: &Tag, id: u32) -> Option<ArmorStand> {
             }
         }
     }
+    // The permanent modifiers the loaded effects own: a clear or an expiry before the first
+    // reconcile must still find (and remove) the ids a mod effect declared.
+    a.effect_modifiers = a
+        .effects
+        .iter()
+        .flat_map(|e| {
+            crate::effects::effect_modifiers(e.id)
+                .map(|(attribute, id, _, _)| (attribute, id.to_owned()))
+        })
+        .collect();
     Some(a)
 }
 /// `AbstractBoat.addAdditionalSaveData` / `ContainerEntity.addChestVehicleSaveData`:
@@ -4603,7 +4621,7 @@ pub fn boat_to_nbt(
         on_ground: ground.0,
         fall_distance: ground.1,
     }
-    .non_mob_tag(raw);
+    .tag(raw);
     if let Tag::Compound(map) = &mut tag {
         map.remove(&"Items".into());
         if let Some(items) = items {
