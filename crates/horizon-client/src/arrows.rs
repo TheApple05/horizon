@@ -98,7 +98,7 @@ pub enum Touch {
     Take,
 }
 /// What an arrow's tick asks the game to play or show.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum ArrowEvent {
     /// `level().addParticle` (the client's copy of the arrow adds them).
     Particle {
@@ -133,6 +133,24 @@ pub enum ArrowEvent {
         owner: Option<Who>,
         /// On a server, the guest (by connection) a `Who::Player` owner means:
         /// the side that applies the reaction asks their `mayInteract`.
+        guest: Option<u32>,
+    },
+    /// `AbstractArrow.hitBlockEnchantmentEffects`: the block the arrow stuck
+    /// in, where it struck that block (clamped into it by the consumer, as
+    /// `BlockPos.clampLocationWithin` does), and the weapon it was shot
+    /// from, for the weapon's `minecraft:hit_block` enchantment effects.
+    /// Server only: a client's arrows never run them.
+    HitBlock {
+        pos: BlockPos,
+        location: Vec3,
+        /// `AbstractArrow.getWeaponStack`: the bow or crossbow the arrow was
+        /// shot from, or a trident's own stack.
+        weapon: crate::items::ItemStack,
+        /// The projectile's entity type id.
+        projectile: &'static str,
+        /// The arrow's owner (`Projectile.getOwner`).
+        owner: Option<Who>,
+        /// On a server, the guest (by connection) a `Who::Player` owner means.
         guest: Option<u32>,
     },
     /// The SPLASH and PROJECTILE_SHOOT game events.
@@ -224,12 +242,57 @@ pub struct ArrowState {
     pub events: Vec<ArrowEvent>,
     /// The speed (`deltaMovement.length()`) it hit a block at, before it stuck.
     pub hit_speed: f64,
+    /// This tick's block hit: what `AbstractArrow.onHitBlock` changed after
+    /// `super.onHitBlock` (`BlockState.onProjectileHit`) saw the arrow.
+    pub before_block_hit: Option<Box<BeforeBlockHit>>,
     /// Spawn position when this fresh arrow joined the level before its first tick.
     pub spawn_pos: Option<Vec3>,
     /// Spawn velocity when this fresh arrow joined the level before its first tick.
     pub spawn_velocity: Option<Vec3>,
     /// Spawn rotation (pitch, yaw) when this fresh arrow joined the level before its first tick.
     pub spawn_rot: Option<(f32, f32)>,
+}
+/// An arrow as `BlockState.onProjectileHit` sees it: still at the point it
+/// hit, with its flight's motion, crit, pierce level and sound, not yet in
+/// the ground ([`ArrowState::before_block_hit`]). Nor has the rest of the
+/// tick run: `Projectile.tick`'s `hasBeenShot` and `Entity.baseTick`'s fire
+/// countdown and lava fall damping come after `stepMoveAndHit` in vanilla,
+/// after the hit here too, but before the game reads the target block.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BeforeBlockHit {
+    position: Vec3,
+    velocity: Vec3,
+    critical: bool,
+    in_ground: bool,
+    shake: i32,
+    crossbow_hit_sound: bool,
+    pierce: u8,
+    has_been_shot: bool,
+    fire_ticks: i32,
+    fall_distance: f64,
+}
+/// The arrow `p` as its block hit this tick found it, before
+/// `AbstractArrow.onHitBlock` stuck it: what a target block's `target_hit`
+/// reads. Any other projectile, or an arrow that hit no block, as it is.
+pub fn before_block_hit(p: &Projectile) -> std::borrow::Cow<'_, Projectile> {
+    let Some(b) = p.arrow.as_ref().and_then(|a| a.before_block_hit.as_deref()) else {
+        return std::borrow::Cow::Borrowed(p);
+    };
+    let mut struck = p.clone();
+    struck.position = b.position;
+    struck.velocity = b.velocity;
+    struck.set_critical(b.critical);
+    if let Some(a) = struck.arrow.as_mut() {
+        a.in_ground = b.in_ground;
+        a.shake = b.shake;
+        a.crossbow_hit_sound = b.crossbow_hit_sound;
+        a.pierce = b.pierce;
+        a.has_been_shot = b.has_been_shot;
+        a.fire_ticks = b.fire_ticks;
+        a.fall_distance = b.fall_distance;
+        a.before_block_hit = None;
+    }
+    std::borrow::Cow::Owned(struck)
 }
 impl fmt::Debug for ArrowState {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -316,6 +379,7 @@ impl ArrowState {
             removed: false,
             events: Vec::new(),
             hit_speed: 0.0,
+            before_block_hit: None,
             spawn_pos: None,
             spawn_velocity: None,
             spawn_rot: None,
@@ -752,6 +816,7 @@ fn tick_with(
     // and stuck alike; ServerLevel.tickNonPassenger counts the tick.
     p.set_old_pos_and_rot();
     p.age += 1;
+    st.before_block_hit = None;
     let hit = Ticker {
         p,
         st: &mut st,
@@ -1152,7 +1217,7 @@ impl Ticker<'_, '_, '_, '_> {
         if !impact {
             return Hit::None;
         }
-        self.on_hit_block(pos, state);
+        self.on_hit_block(pos, state, at);
         Hit::Block {
             pos: [pos.x, pos.y, pos.z],
             at,
@@ -1241,11 +1306,25 @@ impl Ticker<'_, '_, '_, '_> {
     }
     /// `AbstractArrow.onHitBlock`: back off the face by 0.05 along each axis
     /// it moved on, stop, and stick.
-    fn on_hit_block(&mut self, pos: BlockPos, state: BlockStateId) {
+    fn on_hit_block(&mut self, pos: BlockPos, state: BlockStateId, location: Vec3) {
         self.st.last_state = Some(state);
         // BlockState.onProjectileHit still sees the deltaMovement it hit at.
         self.st.hit_speed = self.p.velocity.length();
-        // Projectile.onHitBlock: BlockState.onProjectileHit.
+        // Projectile.onHitBlock: BlockState.onProjectileHit, before the arrow sticks below.
+        if !self.client {
+            self.st.before_block_hit = Some(Box::new(BeforeBlockHit {
+                position: self.p.position,
+                velocity: self.p.velocity,
+                critical: self.p.critical(),
+                in_ground: self.st.in_ground,
+                shake: self.st.shake,
+                crossbow_hit_sound: self.st.crossbow_hit_sound,
+                pierce: self.st.pierce,
+                has_been_shot: self.st.has_been_shot,
+                fire_ticks: self.st.fire_ticks,
+                fall_distance: self.st.fall_distance,
+            }));
+        }
         if !self.client
             && self.st.on_fire()
             && let Some(reaction) = self.block_reaction(state)
@@ -1256,6 +1335,24 @@ impl Ticker<'_, '_, '_, '_> {
                 owner: self.p.owner,
                 guest: self.p.guest,
             });
+        }
+        // `AbstractArrow.onHitBlock` runs the weapon's hit-block enchantment
+        // effects after the block reaction, before the arrow backs off.
+        if !self.client {
+            let weapon = match self.p.kind {
+                ProjectileKind::Trident { .. } => Some(self.st.pickup_item.clone()),
+                _ => self.st.fired_from_weapon.clone(),
+            };
+            if let Some(weapon) = weapon {
+                self.st.events.push(ArrowEvent::HitBlock {
+                    pos,
+                    location,
+                    weapon,
+                    projectile: self.p.kind.id(),
+                    owner: self.p.owner,
+                    guest: self.p.guest,
+                });
+            }
         }
         let v = self.p.velocity;
         let offset = f64::from(0.05f32);
