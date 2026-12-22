@@ -956,7 +956,7 @@ impl Ticker<'_, '_, '_, '_> {
                 });
             }
         }
-        // Mth.atan2 converts to degrees with one folded float constant.
+        // Convert the Mth.atan2 result to degrees with one folded float constant.
         let y_rot = if physics {
             atan2_degrees(movement.x, movement.z)
         } else {
