@@ -2374,12 +2374,12 @@ impl Title {
                 .as_ref()
                 .is_some_and(|(upgrader, _)| upgrader.is_finished())
         {
-            self.end_optimize(true);
+            self.end_optimize();
         }
     }
     /// The callback of `OptimizeWorldScreen`, then `removed()` (cancel and close the upgrader):
     /// back to the refreshed world list.
-    fn end_optimize(&mut self, _success: bool) {
+    fn end_optimize(&mut self) {
         let Mode::Optimize { world } = &self.mode else {
             return;
         };
@@ -3436,8 +3436,7 @@ Would you like to enable the Narrator or visit the Accessibility Settings?",
                 Action::None
             }
             (Mode::Optimize { .. }, Some(46)) => {
-                // Cancel: `upgrader.cancel()`, then the callback with false.
-                self.end_optimize(false);
+                self.end_optimize();
                 Action::None
             }
             (Mode::BackupBeforeUpgrade { world, .. }, Some(42)) => {
