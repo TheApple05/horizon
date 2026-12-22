@@ -24,7 +24,7 @@
 //! - `registry build|review|check|list`: the registry repository's CI.
 //! - `use-jar <path> [--take <prefix>]...`: list an exact original Java jar as a passive asset/data
 //!   source, optionally layering only the `assets/` and `data/` prefixes it takes.
-use horizon_mod_package::{Content, Manifest, Package, manifest::MANIFEST};
+use horizon_mod_package::{Content, Manifest, Package, manifest::MANIFEST, sdk::Index};
 mod bounded;
 mod check;
 mod cli;
@@ -48,6 +48,37 @@ use std::{
 
 fn is_compiler_wrapper(name: &str) -> bool {
     name.strip_suffix(".exe").unwrap_or(name).ends_with("rustc")
+}
+
+const USAGE: &str = "\
+usage: cargo horizon-mod <command>
+
+  new <path> [--name \"Name\"] [--template content|native|wasm [--horizon <build>]]
+  build [--wasm [--with <path>]...]
+  run [--game <horizon-client>] [-- <game args>]
+  check [--uses]
+  check <file> [--kind <kind>] [--key <public key> --signature <file.minisig>] [--json]
+  hooks <text> [--all]
+  fits [<file.hmod>] [--build <name>]...
+  update [--horizon <build>]
+  sdk diff <build> <build>
+  internals add <path>... [--kind <kind>]
+  internals sync [--repo <path>]
+  use-jar <path> [--take <prefix>]...
+  wasm-std <out.wasm>
+  registry build|review|check|list
+
+The modding book: https://github.com/horizon-rust/horizon/blob/main/docs/modding/src/introduction.md
+";
+
+/// Whether `args` ask for the usage: `help` as the command, or `--help` or `-h` anywhere before
+/// the arguments `run` passes to the game.
+fn asks_for_help(args: &[String]) -> bool {
+    args.first().is_some_and(|a| a == "help")
+        || args
+            .iter()
+            .take_while(|a| *a != "--")
+            .any(|a| a == "--help" || a == "-h")
 }
 
 fn main() -> ExitCode {
@@ -86,6 +117,10 @@ fn main() -> ExitCode {
     if args.first().is_some_and(|a| a == "horizon-mod") {
         args.remove(0);
     }
+    if asks_for_help(&args) {
+        print!("{USAGE}");
+        return ExitCode::SUCCESS;
+    }
     let result = match args.first().map(String::as_str) {
         Some("new") => new(&args[1..]).and_then(|code| match code {
             Some(dir) => fetched(&dir),
@@ -108,7 +143,7 @@ fn main() -> ExitCode {
         Some("internals") => internals::run(&args[1..]),
         Some("update") => update_command(entry, &args[1..]),
         Some(command) => Err(format!("unknown cargo horizon-mod command `{command}`")),
-        _ => Err("usage: cargo horizon-mod new <path> [--name \"Name\"] [--template content|native|wasm [--horizon <build>]] | update [--horizon <build>] | internals sync [--repo <path>] | internals add <path>… [--kind <kind>] | build [--wasm] | wasm-std <out.wasm> | run [--game <horizon-client>] [-- <game args>] | check [--uses] | check <file> [--kind <kind>] [--key <public key> --signature <file.minisig>] [--json] | hooks <text> [--all] | sdk diff <build> <build> | fits [<file.hmod>] [--build <name>]… | registry build|review|check|list | use-jar <path> [--take <prefix>]...".into()),
+        _ => Err(USAGE.trim_end().into()),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -216,6 +251,14 @@ fn update_command(entry: mod_surface::child::ChildEntry, args: &[String]) -> Res
 
 /// Makes the mod `args` asks for; a code mod's folder is returned, for its SDK to be fetched.
 fn new(args: &[String]) -> Result<Option<PathBuf>, String> {
+    new_from(args, &sdk_index)
+}
+
+/// [`new`] with the SDK a code mod is made for read by `sdk_index`.
+fn new_from(
+    args: &[String],
+    sdk_index: &dyn Fn(Option<&str>) -> Result<Index, String>,
+) -> Result<Option<PathBuf>, String> {
     let parsed = NEW_SPEC.parse(args)?;
     let template = parsed.value("--template");
     if matches!(template, None | Some("content")) && parsed.value("--horizon").is_some() {
@@ -248,10 +291,17 @@ fn new(args: &[String]) -> Result<Option<PathBuf>, String> {
     let fill = |t: &str| t.replace("{id}", &id).replace("{name}", &name);
     let (files, folders) = match template {
         None | Some("content") => (content_files(&fill), Vec::new()),
-        Some(template @ ("native" | "wasm")) => (
-            new_code(&id, template == "native", parsed.value("--horizon"), &fill)?,
-            vec!["assets", "data"],
-        ),
+        Some(template @ ("native" | "wasm")) => {
+            // Before the SDK is read, so a bad id asks no host for one.
+            if id.len() > 64 {
+                return Err(format!("mod id {id}: 64 characters at most"));
+            }
+            let index = sdk_index(parsed.value("--horizon"))?;
+            (
+                new_code(template == "native", &index, &fill)?,
+                vec!["assets", "data"],
+            )
+        }
         Some(_) => return Err("--template is content, native or wasm".into()),
     };
     let code = !folders.is_empty();
@@ -510,39 +560,73 @@ fn rename_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
     }
 }
 
-/// The build a code mod pins: `--horizon`'s (a sha or a Nightly name), or the current Nightly's,
-/// the build players have.
-fn pin(horizon: Option<&str>) -> Result<String, String> {
-    let text = horizon.unwrap_or(horizon_release_sign::NIGHTLY);
-    let base = sdk_fetch::Base::from_env();
-    let trust = sdk_fetch::Trust::read(&base, !horizon_mod_package::manifest::revision(text))?;
-    sdk_fetch::resolve(&base, &trust, text)
+/// The SDK a code mod is made for: `--horizon`'s (a sha or a Nightly name), or the current
+/// Nightly's, the build players have. Its game version, API and mixins revision are the mod's too,
+/// whichever build this tool came from.
+fn sdk_index(horizon: Option<&str>) -> Result<Index, String> {
+    sdk_fetch::release_index(horizon.unwrap_or(horizon_release_sign::NIGHTLY))
+}
+
+/// Refuses an SDK whose pins a manifest can't carry: one of another content API line, which this
+/// tool can't write or read, or one whose game version or mixins revision isn't one.
+fn usable(index: &Index) -> Result<(), String> {
+    let build = &index.build.commit;
+    let (game, mixins) = (&index.build.game, &index.mixins.rev);
+    let version = game.starts_with(|c: char| c.is_ascii_digit())
+        && game
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'));
+    if !version {
+        return Err(format!(
+            "the SDK of build {build} names no Minecraft version: {game:?}"
+        ));
+    }
+    if !horizon_mod_package::manifest::revision(mixins) {
+        return Err(format!(
+            "the SDK of build {build} names no mixins revision: {mixins:?}"
+        ));
+    }
+    let (theirs, ours) = (&index.content_api, horizon_mod_package::manifest::API);
+    if theirs == ours {
+        return Ok(());
+    }
+    Err(format!(
+        "the SDK of build {build} has mod API {theirs}, this cargo horizon-mod {ours}. Install that build's: \
+         cargo install --locked --git https://github.com/horizon-rust/horizon --rev {build} cargo-horizon-mod"
+    ))
 }
 
 /// Repins the native mod, reporting signature changes before writing. Its `Cargo.toml` names the
-/// SDK by path, so only the pin moves; the next command fetches the new SDK.
+/// SDK by path, so only the manifest's `[native]` pins move; the next command fetches the new SDK.
 fn update(dir: &Path, horizon: Option<&str>) -> Result<(), String> {
+    let sdk = sdk_fetch::fetch_build(dir, horizon.unwrap_or(horizon_release_sign::NIGHTLY))?;
+    move_pins(dir, &sdk_fetch::index_of(&sdk)?)
+}
+
+/// Moves the mod's pins to the SDK `index` describes: a native mod's build, game version and mixins
+/// revision, which belong together.
+fn move_pins(dir: &Path, index: &Index) -> Result<(), String> {
+    usable(index)?;
+    let horizon = index.build.commit.as_str();
     let path = dir.join(MANIFEST);
     let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     let manifest = Manifest::parse(&text)?;
     let Some(native) = manifest.native.as_ref() else {
         // A wasm mod pins `[package.metadata.horizon] sdk`; `repin` moves it and drops the old SDK.
-        let horizon = pin(horizon)?;
-        sdk_fetch::repin(dir, &horizon)?;
+        sdk_fetch::repin(dir, horizon)?;
         println!("Pinned to Horizon {horizon}");
         return Ok(());
     };
     let mut doc: toml_edit::DocumentMut = text
         .parse()
         .map_err(|e| format!("{}: {e}", path.display()))?;
-    let horizon = pin(horizon)?;
     if !manifest.internals.is_empty() {
         // arismoko/horizon#2593: these become the pinned catalogs with the mod's own modules applied.
         // An old build whose build data every host answers is gone, with none here that can be
         // used, doesn't hold the move back: nothing could verify its catalog. The declarations
         // follow the new catalog, uncompared, after the reason is shown once.
         let old = internals::load_old(dir, &native.horizon)?;
-        let new = internals::load_target(dir, &horizon)?;
+        let new = internals::load_target(dir, horizon)?;
         if let Err(why) = &old {
             println!(
                 "Not compared with Horizon {}: its build data can't be used or fetched again ({why})",
@@ -554,14 +638,18 @@ fn update(dir: &Path, horizon: Option<&str>) -> Result<(), String> {
             internals::refresh(&manifest, &mut doc, old.as_deref().ok(), &new)?
         );
     }
-    internals::set_string(
-        doc["native"]["horizon"].as_value_mut().expect("native pin"),
-        &horizon,
-    );
+    for (key, text) in [
+        ("game", index.build.game.as_str()),
+        ("horizon", horizon),
+        ("mixins", &index.mixins.rev),
+    ] {
+        internals::set_string(doc["native"][key].as_value_mut().expect("native pin"), text);
+    }
     let candidate = doc.to_string();
+    // Before anything is written, so a refusal leaves the working manifest as it was.
+    Manifest::parse(&candidate)?;
     internals::atomic_write_manifest(&path, candidate)?;
-    // The old pin's SDK goes; the next command fetches this one.
-    sdk_fetch::repin(dir, &horizon)?;
+    sdk_fetch::drop_sdk(dir)?;
     println!("Pinned to Horizon {horizon}");
     Ok(())
 }
@@ -570,23 +658,21 @@ fn update(dir: &Path, horizon: Option<&str>) -> Result<(), String> {
 /// `Cargo.toml` names the SDK by path (`.horizon/sdk/api/crates/horizon-mod-api`); a native mod pins
 /// its build in `[native] horizon`, a wasm mod in `[package.metadata.horizon] sdk`.
 fn new_code(
-    id: &str,
     native: bool,
-    horizon: Option<&str>,
+    index: &Index,
     fill: &dyn Fn(&str) -> String,
 ) -> Result<Vec<(String, String)>, String> {
-    if id.len() > 64 {
-        return Err(format!("mod id {id}: 64 characters at most"));
-    }
-    let horizon = pin(horizon)?;
-    let horizon = horizon.as_str();
+    usable(index)?;
+    let horizon = index.build.commit.as_str();
     let (manifest, metadata) = if native {
+        let mut pins = toml_edit::Table::new();
+        pins["game"] = toml_edit::value(&index.build.game);
+        pins["horizon"] = toml_edit::value(horizon);
+        pins["mixins"] = toml_edit::value(&index.mixins.rev);
         (
             format!(
-                "{}\n[native]\ngame = \"{}\"\nhorizon = \"{horizon}\"\nmixins = \"{}\"\n",
+                "{}\n[native]\n{pins}",
                 include_str!("../template/native/horizon-mod.toml"),
-                horizon_mod_package::index::PINNED_GAME,
-                horizon_mod_package::mixins_tool::REV,
             ),
             String::new(),
         )

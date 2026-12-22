@@ -509,6 +509,52 @@ pub enum Ruling {
     Replace(Vec<u8>),
 }
 
+/// Shared by sender clones to keep deferred payloads within their journal budget.
+#[derive(Default)]
+struct ConnectionInfo {
+    client_build: Option<String>,
+    far: std::sync::OnceLock<std::sync::Weak<crate::lod_net::Seat>>,
+    /// The players it holds a tab list entry for, as the packets it was sent left it.
+    tab: Mutex<Tab>,
+    /// Changes with each change of `tab`'s `listed`.
+    tab_version: std::sync::atomic::AtomicU64,
+    /// Its player left the server: no hub may list it again.
+    left: AtomicBool,
+}
+#[derive(Default)]
+struct Tab {
+    listed: crate::fast_hash::FxHashSet<u128>,
+    /// What the packets out for a mod's ruling ([`PlayerSender::take_staged`]) would change.
+    ruling: Vec<TabChange>,
+}
+/// What a packet does to a client's tab list.
+#[derive(Clone, Copy)]
+enum TabChange {
+    Add(u128),
+    Remove(u128),
+    /// The client goes back to configuration.
+    Clear,
+}
+impl TabChange {
+    /// Whether that changed `listed`.
+    fn apply(self, listed: &mut crate::fast_hash::FxHashSet<u128>) -> bool {
+        match self {
+            Self::Add(uuid) => listed.insert(uuid),
+            Self::Remove(uuid) => listed.remove(&uuid),
+            Self::Clear => !std::mem::take(listed).is_empty(),
+        }
+    }
+}
+/// A client's tab list as [`PlayerSender::tab_list`] finds it.
+pub(crate) struct TabList {
+    /// The entries it was sent.
+    pub now: crate::fast_hash::FxHashSet<u128>,
+    /// The entries it has once the packets waiting for the tick or a mod's ruling are sent.
+    pub then: crate::fast_hash::FxHashSet<u128>,
+    /// [`PlayerSender::tab_version`] of `now`.
+    pub version: u64,
+}
+
 /// The sending half given to the game thread.
 #[derive(Clone)]
 pub struct PlayerSender {
@@ -554,8 +600,7 @@ pub struct PlayerSender {
     pub connect: Option<(Arc<str>, u16)>,
     /// The older release the client is on, `None` for the pinned one (`Connection::older_client`).
     pub older_client: Option<horizon_protocol::adapter::ServerVersion>,
-    /// The player's far terrain seat (`lod_net`), once its connection made one.
-    far: Arc<std::sync::OnceLock<std::sync::Weak<crate::lod_net::Seat>>>,
+    info: Arc<ConnectionInfo>,
 }
 #[derive(Clone)]
 enum To {
@@ -569,13 +614,18 @@ enum To {
     Pool(Arc<io_pool::Outbox>, Arc<KeepAliveWatch>),
 }
 impl PlayerSender {
+    /// Optional client-reported Horizon build from configuration, for diagnostics only.
+    pub(super) fn client_build(&self) -> Option<&str> {
+        self.info.client_build.as_deref()
+    }
+
     /// This player's far terrain seat, made when its connection entered play.
     pub fn far_seat(&self) -> Option<Arc<crate::lod_net::Seat>> {
-        self.far.get()?.upgrade()
+        self.info.far.get()?.upgrade()
     }
     /// This player's far terrain seat is `seat`, from now on, for every clone of the sender.
     pub(crate) fn set_far_seat(&self, seat: &Arc<crate::lod_net::Seat>) {
-        let _ = self.far.set(Arc::downgrade(seat));
+        let _ = self.info.far.set(Arc::downgrade(seat));
     }
     /// The player is about to be told of another level (a `Respawn` or a `Login`):
     /// far terrain judges nothing of it until the tick has settled it there
@@ -655,7 +705,7 @@ impl PlayerSender {
             packet_counts: Arc::default(),
             connect: None,
             older_client: None,
-            far: Arc::default(),
+            info: Arc::default(),
         }
     }
     #[cfg(test)]
@@ -702,7 +752,7 @@ impl PlayerSender {
             packet_counts: Arc::default(),
             connect: None,
             older_client: None,
-            far: Arc::default(),
+            info: Arc::default(),
         };
         (sender, move || inspect.queued_contents())
     }
@@ -743,7 +793,7 @@ impl PlayerSender {
             packet_counts: Arc::default(),
             connect: None,
             older_client: None,
-            far: Arc::default(),
+            info: Arc::default(),
         }
     }
     /// The bytes received from and sent to the client on the wire so far.
@@ -806,10 +856,62 @@ impl PlayerSender {
     pub fn send(&self, body: Vec<u8>) {
         self.send_body(body.into());
     }
+    /// Whether this client was sent `uuid`'s tab list entry and no removal since.
+    pub fn has_tab_entry(&self, uuid: u128) -> bool {
+        self.tab().listed.contains(&uuid)
+    }
+    fn tab(&self) -> std::sync::MutexGuard<'_, Tab> {
+        self.info.tab.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+    /// Changes whenever a packet changed the client's tab list.
+    pub(crate) fn tab_version(&self) -> u64 {
+        self.info.tab_version.load(Ordering::Acquire)
+    }
+    /// The client's tab list, as it is and as the packets still waiting will leave it.
+    pub(crate) fn tab_list(&self) -> TabList {
+        // The waiting packets first, as where they are handed over.
+        let held = self.held();
+        let tab = self.tab();
+        let now = tab.listed.clone();
+        let mut then = now.clone();
+        for change in &tab.ruling {
+            change.apply(&mut then);
+        }
+        let version = self.tab_version();
+        drop(tab);
+        tab_changes(&held, |change| {
+            change.apply(&mut then);
+        });
+        TabList { now, then, version }
+    }
+    pub(crate) fn mark_left(&self) {
+        self.info.left.store(true, Ordering::Release);
+    }
+    pub(crate) fn has_left(&self) -> bool {
+        self.info.left.load(Ordering::Acquire)
+    }
+
+    /// Call with the finished packets about to enter the connection's queue, and hold what it
+    /// returns until they are in: it follows their tab list packets under one lock, so the set
+    /// changes as the queue does, in the queue's order. A packet a mod's ruling cancels never
+    /// comes here.
+    #[must_use]
+    fn note_tab(&self, bodies: &[Body]) -> Option<std::sync::MutexGuard<'_, Tab>> {
+        let mut tab = None;
+        tab_changes(bodies, |change| {
+            let tab = tab.get_or_insert_with(|| self.tab());
+            if change.apply(&mut tab.listed) {
+                self.info.tab_version.fetch_add(1, Ordering::Release);
+            }
+        });
+        tab
+    }
+
     fn send_body(&self, body: Body) {
         match &self.to {
             To::Disabled => return,
             To::Virtual(sink) => {
+                let _order = self.note_tab(std::slice::from_ref(&body));
                 for packet in body.packets() {
                     sink.record_packet(packet);
                 }
@@ -833,6 +935,7 @@ impl PlayerSender {
                     self.held().push(body);
                 } else {
                     self.flush();
+                    let _order = self.note_tab(std::slice::from_ref(&body));
                     match &self.to {
                         To::Disabled | To::Virtual(_) => {}
                         To::Channel(tx) => {
@@ -890,6 +993,7 @@ impl PlayerSender {
             To::Virtual(sink) => {
                 for body in bodies {
                     let body = body.into();
+                    let _order = self.note_tab(std::slice::from_ref(&body));
                     for packet in body.packets() {
                         sink.record_packet(packet);
                     }
@@ -911,7 +1015,8 @@ impl PlayerSender {
         let start = held.len();
         let mut cost = 0usize;
         for body in bodies {
-            for body in cauldron_wire::project(body.into(), self.hidden_cauldron_kind) {
+            let body = body.into();
+            for body in cauldron_wire::project(body, self.hidden_cauldron_kind) {
                 for body in expand_run_for_ruling(body, from_mod) {
                     let body = Body::marked(body, from_mod);
                     cost = cost.saturating_add(io_pool::charge(body.retained()));
@@ -989,6 +1094,8 @@ impl PlayerSender {
         let taken_before = self.taken.load(Ordering::Relaxed);
         let held_bodies = {
             let mut held = self.held();
+            let mut tab = self.tab();
+            tab_changes(&held, |change| tab.ruling.push(change));
             std::mem::take(&mut *held)
         };
         let mut staged = Vec::with_capacity(held_bodies.len());
@@ -1073,6 +1180,7 @@ impl PlayerSender {
             None => starts[at],
             Some(after) => ruled_len + after,
         });
+        self.tab().ruling.clear();
         // Only now: what a mod sent while it ruled stayed behind what it ruled on.
         self.set_staging(false);
         drop(late);
@@ -1101,6 +1209,10 @@ impl PlayerSender {
         if bodies.is_empty() {
             return;
         }
+        let _order = match &self.to {
+            To::Disabled => None,
+            _ => self.note_tab(bodies),
+        };
         match &self.to {
             To::Disabled => bodies.clear(),
             To::Virtual(sink) => {
@@ -1138,6 +1250,10 @@ impl PlayerSender {
         if held.is_empty() {
             return;
         }
+        let _order = match &self.to {
+            To::Disabled => None,
+            _ => self.note_tab(&held),
+        };
         match &self.to {
             To::Disabled => held.clear(),
             To::Virtual(sink) => {
@@ -1180,6 +1296,36 @@ impl PlayerSender {
                 self.count_body(&body);
                 outbox.send(vec![body], Some(io_pool::End::Disconnect));
             }
+        }
+    }
+}
+
+/// What `bodies` do to the client's tab list, in order.
+fn tab_changes(bodies: &[Body], mut each: impl FnMut(TabChange)) {
+    use horizon_protocol::ids::play::clientbound as pid;
+    for packet in bodies.iter().flat_map(Body::packets) {
+        let mut reader = horizon_protocol::buf::Reader::new(packet);
+        let Ok(id) = reader.varint() else {
+            continue;
+        };
+        let payload = &packet[reader.position()..];
+        if id == pid::START_CONFIGURATION {
+            each(TabChange::Clear);
+            continue;
+        }
+        // Only an update that adds matters: its first action bit.
+        let adds = id == pid::PLAYER_INFO_UPDATE && payload.first().is_some_and(|a| a & 1 != 0);
+        if !adds && id != pid::PLAYER_INFO_REMOVE {
+            continue;
+        }
+        match play::Clientbound::decode(id, payload) {
+            Ok(play::Clientbound::PlayerInfoUpdate(p)) => {
+                p.entries.iter().for_each(|e| each(TabChange::Add(e.uuid)));
+            }
+            Ok(play::Clientbound::PlayerInfoRemove(p)) => {
+                p.uuids.into_iter().for_each(|u| each(TabChange::Remove(u)));
+            }
+            _ => {}
         }
     }
 }
@@ -1249,6 +1395,10 @@ pub fn flush_all<'a>(senders: impl IntoIterator<Item = &'a PlayerSender>) {
         if held.is_empty() {
             continue;
         }
+        let _order = match &s.to {
+            To::Disabled => None,
+            _ => s.note_tab(&held),
+        };
         match &s.to {
             To::Disabled => held.clear(),
             To::Virtual(sink) => {
@@ -1274,6 +1424,11 @@ pub fn flush_all<'a>(senders: impl IntoIterator<Item = &'a PlayerSender>) {
     wake.into_iter().for_each(|w| w.wake());
 }
 
+fn connection_id_allowed(shared: &Shared, host: &str) -> bool {
+    let ids = &shared.config.allowed_connection_ids;
+    ids.is_empty() || handshake::connection_id(host).is_some_and(|id| ids.contains(&id))
+}
+
 /// LegacyQueryHandler: the pre-1.7 server list ping. What the first read
 /// holds decides the reply (1.3 and older: no more bytes; 1.4 and 1.5: 0x01;
 /// 1.6: 0x01 then the MC|PingHost payload); anything else gets no reply.
@@ -1285,6 +1440,10 @@ fn serve_legacy(mut stream: TcpStream, shared: &Shared) -> Result<(), String> {
     // The bytes of the first read: what arrived together.
     if let Ok(n) = stream.read(&mut chunk) {
         data.extend_from_slice(&chunk[..n]);
+    }
+    // Before 1.6 there is no host, so a required ID cannot be supplied.
+    if data.len() <= 2 && !connection_id_allowed(shared, "") {
+        return Ok(());
     }
     let in_string = |d: &[u8], at: &mut usize| -> Option<String> {
         let len = usize::from(u16::from_be_bytes([*d.get(*at)?, *d.get(*at + 1)?]));
@@ -1298,7 +1457,7 @@ fn serve_legacy(mut stream: TcpStream, shared: &Shared) -> Result<(), String> {
         ))
     };
     let motd = shared.motd();
-    let (online, max) = (shared.online(), shared.max_players());
+    let (online, max) = (shared.listed_online().len(), shared.max_players());
     let body = if data.len() == 1 {
         format!("{motd}\u{a7}{online}\u{a7}{max}")
     } else {
@@ -1320,7 +1479,8 @@ fn serve_legacy(mut stream: TcpStream, shared: &Shared) -> Result<(), String> {
                 }
                 && {
                     at += 1;
-                    in_string(&data, &mut at).is_some()
+                    in_string(&data, &mut at)
+                        .is_some_and(|host| connection_id_allowed(shared, &host))
                 }
                 && data
                     .get(at..at + 4)
@@ -1448,6 +1608,15 @@ fn serve_connection(
             _ => return Err("expected a handshake".into()),
         }
     };
+    // allowed-connection-ids (26.4): an empty list leaves every peer alone; otherwise
+    // the intention's host query must carry a listed `_id`. Status closes without a
+    // reply, as with enable-status off; login and transfer get a disconnect.
+    if !connection_id_allowed(&shared, &intention.host) {
+        if matches!(intention.intent, handshake::LOGIN | handshake::TRANSFER) {
+            login_disconnect(&mut c, &translatable("multiplayer.disconnect.generic", &[]));
+        }
+        return Ok(());
+    }
     match intention.intent {
         // ServerHandshakePacketListenerImpl: a server that does not reply
         // to status requests closes the connection.
@@ -2183,6 +2352,7 @@ struct Parts {
     properties: Vec<login::Property>,
     info: ClientInformation,
     brand: String,
+    client_build: Option<String>,
     datapack_offer: Option<Vec<u8>>,
     data_map_generation: u64,
     channels: super::config_payloads::EngineChannels,
@@ -2716,6 +2886,7 @@ fn configure(
         properties,
         info,
         brand,
+        client_build: c.client_build.take(),
         datapack_offer,
         data_map_generation,
     }))
@@ -3164,7 +3335,10 @@ fn play(
         packet_counts: packet_counts.clone(),
         connect: typed,
         older_client: c.older_client(),
-        far: Arc::default(),
+        info: Arc::new(ConnectionInfo {
+            client_build: parts.client_build,
+            ..Default::default()
+        }),
     };
     let required_pack = shared
         .config
@@ -3985,6 +4159,32 @@ impl KeepAliveWatch {
     fn timed_out(&self) -> bool {
         let answered = u64::try_from(self.alive.load(Ordering::Relaxed)).unwrap_or(0);
         self.start.elapsed() > Duration::from_millis(answered) + 2 * KEEP_ALIVE_EVERY
+    }
+}
+
+#[cfg(test)]
+fn test_play_conn(lan: &crate::lan::Lan, conn: u32, uuid: u128, pending: Option<i64>) -> PlayConn {
+    PlayConn {
+        payload_sender: PlayerSender::disabled(),
+        payload_transport: Transport::empty(),
+        conn,
+        shared: lan.shared.clone(),
+        uuid,
+        name: if uuid == 1 { "Owner" } else { "p" }.to_owned(),
+        required_pack: false,
+        rate: None,
+        watch: Arc::new(KeepAliveWatch {
+            start: Instant::now(),
+            alive: Arc::new(AtomicI64::new(-1)),
+        }),
+        latency: Arc::new(AtomicI32::new(0)),
+        sent_at: pending.map(|id| (id, Instant::now())),
+        next_keep_alive: Instant::now(),
+        counted: None,
+        undrained: Arc::default(),
+        packet_counts: Arc::default(),
+        deferred: None,
+        far: None,
     }
 }
 
@@ -5933,28 +6133,7 @@ mod tests {
             ..crate::lan::NetConfig::loopback(0, "Sequence".into(), 8)
         };
         let lan = crate::lan::Lan::start_with(Arc::new(SyncData::empty()), config).unwrap();
-        let mut c = PlayConn {
-            payload_sender: PlayerSender::disabled(),
-            payload_transport: Transport::empty(),
-            conn: 1,
-            shared: lan.shared.clone(),
-            uuid: 2,
-            name: "p".to_owned(),
-            required_pack: false,
-            rate: None,
-            watch: Arc::new(KeepAliveWatch {
-                start: Instant::now(),
-                alive: Arc::new(AtomicI64::new(-1)),
-            }),
-            latency: Arc::new(AtomicI32::new(0)),
-            sent_at: None,
-            next_keep_alive: Instant::now(),
-            counted: None,
-            undrained: Arc::default(),
-            packet_counts: Arc::default(),
-            deferred: None,
-            far: None,
-        };
+        let mut c = test_play_conn(&lan, 1, 2, None);
         // The bodies after the packets' one-byte VarInt ids.
         let packets = |sequence: i32| {
             [
@@ -6033,26 +6212,8 @@ mod tests {
         // A level with no far terrain, so that a request is refused on the spot.
         seat.settle([0.0; 3], "minecraft:overworld", None, None);
         let mut c = PlayConn {
-            payload_sender: PlayerSender::disabled(),
-            payload_transport: Transport::empty(),
-            conn: 1,
-            shared: lan.shared.clone(),
-            uuid: 2,
-            name: "p".to_owned(),
-            required_pack: false,
-            rate: None,
-            watch: Arc::new(KeepAliveWatch {
-                start: Instant::now(),
-                alive: Arc::new(AtomicI64::new(-1)),
-            }),
-            latency: Arc::new(AtomicI32::new(0)),
-            sent_at: None,
-            next_keep_alive: Instant::now(),
-            counted: None,
-            undrained: Arc::default(),
-            packet_counts: Arc::default(),
-            deferred: None,
             far: Some(seat),
+            ..test_play_conn(&lan, 1, 2, None)
         };
         let lod = |data: Vec<u8>| {
             let packet = play::Serverbound::CustomPayload(cfg::CustomPayload {
@@ -6220,28 +6381,7 @@ mod tests {
             ..crate::lan::NetConfig::loopback(0, "KeepAlive".into(), 8)
         };
         let lan = crate::lan::Lan::start_with(Arc::new(SyncData::empty()), config).unwrap();
-        let conn = |uuid: u128, pending: Option<i64>| PlayConn {
-            payload_sender: PlayerSender::disabled(),
-            payload_transport: Transport::empty(),
-            conn: 1,
-            shared: lan.shared.clone(),
-            uuid,
-            name: if uuid == 1 { "Owner" } else { "p" }.to_owned(),
-            required_pack: false,
-            rate: None,
-            watch: Arc::new(KeepAliveWatch {
-                start: Instant::now(),
-                alive: Arc::new(AtomicI64::new(-1)),
-            }),
-            latency: Arc::new(AtomicI32::new(0)),
-            sent_at: pending.map(|id| (id, Instant::now())),
-            next_keep_alive: Instant::now(),
-            counted: None,
-            undrained: Arc::default(),
-            packet_counts: Arc::default(),
-            deferred: None,
-            far: None,
-        };
+        let conn = |uuid: u128, pending: Option<i64>| test_play_conn(&lan, 1, uuid, pending);
         let answer = |c: &mut PlayConn, id: i64| c.packet(KEEP_ALIVE, id.to_be_bytes().to_vec());
         // The pending one: accepted.
         let mut c = conn(2, Some(7));
@@ -6283,28 +6423,7 @@ mod tests {
             ..crate::lan::NetConfig::loopback(0, "Cookie".into(), 8)
         };
         let lan = crate::lan::Lan::start_with(Arc::new(SyncData::empty()), config).unwrap();
-        let conn = |uuid: u128| PlayConn {
-            payload_sender: PlayerSender::disabled(),
-            payload_transport: Transport::empty(),
-            conn: 1,
-            shared: lan.shared.clone(),
-            uuid,
-            name: if uuid == 1 { "Owner" } else { "p" }.to_owned(),
-            required_pack: false,
-            rate: None,
-            watch: Arc::new(KeepAliveWatch {
-                start: Instant::now(),
-                alive: Arc::new(AtomicI64::new(-1)),
-            }),
-            latency: Arc::new(AtomicI32::new(0)),
-            sent_at: None,
-            next_keep_alive: Instant::now(),
-            counted: None,
-            undrained: Arc::default(),
-            packet_counts: Arc::default(),
-            deferred: None,
-            far: None,
-        };
+        let conn = |uuid: u128| test_play_conn(&lan, 1, uuid, None);
         // The body after the packet's one-byte VarInt id.
         let response = play::Serverbound::CookieResponse(cfg::CookieResponse {
             key: "minecraft:test".into(),
@@ -6394,7 +6513,7 @@ mod outgoing_budget_tests {
             packet_counts: Arc::default(),
             connect: None,
             older_client: None,
-            far: Arc::default(),
+            info: Arc::default(),
         }
     }
     #[test]
@@ -6860,29 +6979,7 @@ mod handshake_hook_tests {
         let filler = NetEvent::Left(99, String::with_capacity((96 << 20) - 4096));
         lan.shared.events.send(filler).unwrap();
 
-        let undrained = Arc::new(Undrained::default());
-        let mut c = PlayConn {
-            payload_sender: PlayerSender::disabled(),
-            payload_transport: Transport::empty(),
-            conn: 7,
-            shared: lan.shared.clone(),
-            uuid: 7,
-            name: "p".to_owned(),
-            required_pack: false,
-            rate: None,
-            watch: Arc::new(KeepAliveWatch {
-                start: Instant::now(),
-                alive: Arc::new(AtomicI64::new(-1)),
-            }),
-            latency: Arc::new(AtomicI32::new(0)),
-            sent_at: None,
-            next_keep_alive: Instant::now(),
-            counted: None,
-            undrained: undrained.clone(),
-            packet_counts: Arc::default(),
-            deferred: None,
-            far: None,
-        };
+        let mut c = test_play_conn(&lan, 7, 7, None);
         let encoded = play::Serverbound::AcceptTeleportation(play::AcceptTeleportation {
             id: 42,
             x: 0.0,
@@ -6918,29 +7015,8 @@ mod handshake_hook_tests {
     fn play_conn_closes_on_an_event_larger_than_the_ingress_budget() {
         use io_pool::Verdict;
         let lan = lan();
-        let undrained = Arc::new(Undrained::default());
-        let mut c = PlayConn {
-            payload_sender: PlayerSender::disabled(),
-            payload_transport: Transport::empty(),
-            conn: 9,
-            shared: lan.shared.clone(),
-            uuid: 9,
-            name: "p".to_owned(),
-            required_pack: false,
-            rate: None,
-            watch: Arc::new(KeepAliveWatch {
-                start: Instant::now(),
-                alive: Arc::new(AtomicI64::new(-1)),
-            }),
-            latency: Arc::new(AtomicI32::new(0)),
-            sent_at: None,
-            next_keep_alive: Instant::now(),
-            counted: None,
-            undrained: undrained.clone(),
-            packet_counts: Arc::default(),
-            deferred: None,
-            far: None,
-        };
+        let mut c = test_play_conn(&lan, 9, 9, None);
+        let undrained = c.undrained.clone();
         // Reserved, never written: the charge is the capacity, not touched pages.
         let huge = play::Serverbound::Unknown(999, Vec::with_capacity(96 << 20));
         assert!(undrained.handed(5));
@@ -6961,29 +7037,8 @@ mod handshake_hook_tests {
         let filler = NetEvent::Left(99, String::with_capacity((96 << 20) - 4096));
         lan.shared.events.send(filler).unwrap();
 
-        let undrained = Arc::new(Undrained::default());
-        let mut c = PlayConn {
-            payload_sender: PlayerSender::disabled(),
-            payload_transport: Transport::empty(),
-            conn: 8,
-            shared: lan.shared.clone(),
-            uuid: 8,
-            name: "p".to_owned(),
-            required_pack: false,
-            rate: None,
-            watch: Arc::new(KeepAliveWatch {
-                start: Instant::now(),
-                alive: Arc::new(AtomicI64::new(-1)),
-            }),
-            latency: Arc::new(AtomicI32::new(0)),
-            sent_at: None,
-            next_keep_alive: Instant::now(),
-            counted: None,
-            undrained: undrained.clone(),
-            packet_counts: Arc::default(),
-            deferred: None,
-            far: None,
-        };
+        let mut c = test_play_conn(&lan, 8, 8, None);
+        let undrained = c.undrained.clone();
         let encoded = play::Serverbound::AcceptTeleportation(play::AcceptTeleportation {
             id: 1,
             x: 0.0,

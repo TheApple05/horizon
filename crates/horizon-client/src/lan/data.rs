@@ -689,6 +689,39 @@ fn pack_entries(
     }
 }
 
+/// A mod's level with a held time runs on a clock of its own, named after it (or by the type's
+/// `default_clock`): no client has that clock, so its empty data (`WorldClock.DIRECT_CODEC`)
+/// is always sent.
+fn mod_world_clocks(
+    mods: &[horizon_world::worldgen::overrides::ModDimension],
+    entries: &mut Vec<((String, String), Value, bool)>,
+) {
+    for dimension in mods {
+        let Ok(fields) = serde_json::from_str::<Value>(&dimension.dimension_type) else {
+            continue;
+        };
+        if fields["horizon"]["fixed_time"].as_i64().is_none() {
+            continue;
+        }
+        let named = match &fields["default_clock"] {
+            Value::String(id) => Some(id.as_str()),
+            Value::Object(o) => o.get("id").and_then(Value::as_str),
+            _ => None,
+        };
+        let Some((ns, path)) = named.unwrap_or(&dimension.id).split_once(':') else {
+            continue;
+        };
+        if entries.iter().any(|((n, p), ..)| n == ns && p == path) {
+            continue;
+        }
+        entries.push((
+            (ns.to_owned(), path.to_owned()),
+            Value::Object(Default::default()),
+            true,
+        ));
+    }
+}
+
 /// The mods' dimension types, below the packs': the overworld's with the
 /// mod's fields over it. No client knows them, so their data is always sent.
 fn mod_dimension_types(
@@ -1544,13 +1577,12 @@ impl SyncData {
                 overlay,
                 conventions,
             );
-            if definitions.definitions().is_empty() {
-                continue;
-            }
             let Some(names) = Self::registry_names(builtin, dynamic, key) else {
                 continue;
             };
             let tags = definitions.build_resources(|id| names.get(id).copied());
+            // `TagNetworkSerialization.serializeTagsToNetwork` leaves out a registry
+            // without tags, also on a reload that removed its last one.
             if !tags.is_empty() {
                 registries.push(RegistryTags {
                     registry: key.clone(),
@@ -1900,6 +1932,39 @@ mod tests {
         };
         assert_eq!(sent("minecraft:mineable/pickaxe"), None);
         assert_eq!(sent("minecraft:climbable"), Some(vec![1]));
+    }
+
+    /// A registry with no tags is not in the packet, as in vanilla's
+    /// `TagNetworkSerialization.serializeTagsToNetwork`.
+    #[test]
+    fn a_registry_without_tags_is_not_sent() {
+        let root = tempfile::tempdir().unwrap();
+        let entity = root.path().join("data/minecraft/tags/entity_type");
+        std::fs::create_dir_all(&entity).unwrap();
+        std::fs::write(
+            entity.join("undead.json"),
+            br#"{"values":["minecraft:zombie"]}"#,
+        )
+        .unwrap();
+        let ids = |name: &str| horizon_protocol::registry::Ids::from_names(vec![name.into()]);
+        let builtin = Builtin {
+            registries: HashMap::from([
+                ("minecraft:menu".to_owned(), ids("minecraft:furnace")),
+                ("minecraft:entity_type".to_owned(), ids("minecraft:zombie")),
+            ]),
+        };
+        let tags = SyncData::load_tags(
+            root.path(),
+            &builtin,
+            &Dynamic::default(),
+            &horizon_world::loot::PackOverlay::NONE,
+        );
+        let sent: Vec<&str> = tags
+            .registries
+            .iter()
+            .map(|r| r.registry.as_str())
+            .collect();
+        assert_eq!(sent, ["minecraft:entity_type"]);
     }
 
     #[test]
@@ -2606,6 +2671,36 @@ mod tests {
             serde_json::json!({"min_y":0,"height":64})
         );
         assert!(!entry("overworld").2);
+    }
+
+    #[test]
+    fn a_held_time_levels_clock_is_sent() {
+        use horizon_world::worldgen::overrides::ModDimension;
+        let dimension = |id: &str, ty: &str| ModDimension {
+            id: id.into(),
+            stem: String::new(),
+            dimension_type: ty.into(),
+            sea_level: None,
+        };
+        let mut entries = vec![(
+            ("minecraft".to_owned(), "overworld".to_owned()),
+            Value::Object(Default::default()),
+            false,
+        )];
+        mod_world_clocks(
+            &[
+                dimension(
+                    "test:noon",
+                    r#"{"horizon":{"fixed_time":6000},"default_clock":"test:noon"}"#,
+                ),
+                dimension("test:plain", r#"{"has_fixed_time":true}"#),
+            ],
+            &mut entries,
+        );
+        assert_eq!(entries.len(), 2);
+        let (_, clock, sent) = entries.iter().find(|((_, p), ..)| p == "noon").unwrap();
+        assert!(*sent, "no client knows a mod's clock");
+        assert_eq!(*clock, Value::Object(Default::default()));
     }
 
     #[test]

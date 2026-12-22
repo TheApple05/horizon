@@ -39,8 +39,8 @@ pub(crate) fn row_phase(id: &str, running: &[&str], starting: Option<&str>) -> O
     }
 }
 
-/// The rail's distance from the window's edges (`m-3.5`).
-pub const MARGIN: f32 = 14.;
+/// The top bar's room at its right end.
+const MARGIN: f32 = 14.;
 
 /// The rail's width at rest (icons) and open (icons and names), while the pointer is on it.
 pub const RAIL: f32 = 80.;
@@ -53,7 +53,7 @@ pub fn keep_clear(w: f32, h: f32, home: bool) -> rain::Keep {
     const TOP: f32 = 32. + MARGIN + theme::TOPBAR;
     const HERO: f32 = 400.;
     const HERO_WIDTH: f32 = 640.;
-    let left = MARGIN + RAIL;
+    let left = RAIL;
     let body = if home { HERO } else { TOP };
     rain::Keep([
         [0., 0., w, TOP],
@@ -348,6 +348,7 @@ impl Launcher {
                 .child(
                     ui::icon_button(
                         format!("side-more-{}", i.id),
+                        tr("More"),
                         "more-vertical",
                         32.,
                         18.,
@@ -469,15 +470,9 @@ impl Launcher {
                         .h(px(42.))
                         .px(px(17.5))
                         .rounded(px(radius::ROW))
-                        .border_1()
-                        .border_color(if active {
-                            white(ui::edge::STRONG)
-                        } else {
-                            gpui::transparent_black()
-                        })
                         .when(active, |d| d.bg(white(fill::ACTIVE)))
                         .cursor_pointer()
-                        .child(ui::hover_edge(&id, radius::ROW, fill::ROW_HOVER, true))
+                        .child(ui::hover_edge(&id, radius::ROW, fill::ROW_HOVER))
                         .child(ui::icon(icon, 19., white(ink::SOFT)).relative())
                         .child(
                             fade(ui::text(14., FontWeight::MEDIUM, ink::STRONG).relative())
@@ -492,8 +487,8 @@ impl Launcher {
             )
         };
 
-        // Add instance: the accent's outline, not the sun gradient, so Play stays the one bright
-        // button on Home.
+        // Add instance: a faint wash of the accent, not the sun gradient, so Play stays the one
+        // bright button on Home.
         let add = keyboard(
             track_hover(
                 div()
@@ -508,12 +503,8 @@ impl Launcher {
                     .px(px(17.5))
                     .rounded(px(radius::ROW))
                     .bg(ui::color(self.look.accent).opacity(0.08))
-                    .border_1()
-                    .border_color(ui::color(self.look.accent).opacity(0.5))
-                    .hover(|s| {
-                        s.bg(ui::color(self.look.accent).opacity(0.16))
-                            .border_color(ui::color(self.look.accent).opacity(0.8))
-                    })
+                    .hover(|s| s.bg(ui::color(self.look.accent).opacity(0.16)))
+                    .active(|s| s.bg(ui::color(self.look.accent).opacity(0.26)))
                     .cursor_pointer()
                     .child(ui::icon("plus-sign", 19., ui::color(soft)))
                     .child(
@@ -618,8 +609,6 @@ impl Launcher {
             .h(px(24.))
             .px(px(10.))
             .rounded_full()
-            .border_1()
-            .border_color(white(ui::edge::STRONG))
             .bg(white(fill::ACTIVE))
             .cursor_pointer()
             .child(ui::icon("arrow-down-01", 14., white(ink::STRONG)))
@@ -830,7 +819,11 @@ impl Launcher {
         );
 
         let width = RAIL + (RAIL_OPEN - RAIL) * p;
-        crate::glass::plate(radius::PANEL)
+        // Flush with the window's left edge in the top bar's solid colour, so the two make one
+        // frame around the page and the column runs on unbroken under the bar.
+        div()
+            .relative()
+            .bg(crate::glass::frame_fill())
             .id("rail")
             .flex()
             .flex_col()
@@ -863,8 +856,6 @@ impl Launcher {
                 .mb(px(6.))
                 .rounded(px(radius::ROW))
                 .bg(white(fill::FIELD))
-                .border_1()
-                .border_color(white(ui::edge::REST))
                 .p(px(12.))
                 .child(
                     div()
@@ -1024,10 +1015,8 @@ impl Launcher {
                 .when(!open, |d| d.hover(|s| s.bg(white(0.09))))
                 .cursor_pointer()
                 .child(
-                    div().size(px(26.)).rounded(px(7.)).overflow_hidden().child(
-                        self.profile_heads
-                            .draw(face.as_deref(), 26., self.scale, &t),
-                    ),
+                    self.profile_heads
+                        .draw(face.as_deref(), 26., 7., self.scale, &t),
                 )
                 .children(signed_in.then(|| {
                     div()
@@ -1119,7 +1108,7 @@ impl Launcher {
                         .rounded(px(radius::CONTROL))
                         .bg(white(fill::ROW_HOVER))
                         .cursor_pointer()
-                        .child(ui::hover_edge(&sp_id, radius::CONTROL, fill::HOVER, false))
+                        .child(ui::hover_edge(&sp_id, radius::CONTROL, fill::HOVER))
                         .child(ui::icon("favourite", 15., white(ink::SOFT)).relative())
                         .when(!compact, |d| {
                             d.child(
@@ -1157,10 +1146,8 @@ impl Launcher {
                     .when(!search_compact, |d| d.px(px(12.)))
                     .rounded(px(radius::CONTROL))
                     .bg(white(fill::FIELD))
-                    .border_1()
-                    .border_color(white(ui::edge::REST))
                     .cursor_pointer()
-                    .child(ui::hover_edge(&sid, radius::CONTROL, fill::HOVER, true))
+                    .child(ui::hover_edge(&sid, radius::CONTROL, fill::HOVER))
                     .child(ui::icon("search-01", 16., white(ink::QUIET)).relative())
                     .when(!search_compact, |d| {
                         d.child(
@@ -1180,8 +1167,6 @@ impl Launcher {
                                 .h(px(20.))
                                 .px(px(6.))
                                 .rounded(px(5.))
-                                .border_1()
-                                .border_color(white(ui::edge::REST))
                                 .child(key.to_string()),
                         )
                     })
@@ -1197,15 +1182,16 @@ impl Launcher {
         let smp_pill = self.glass_smp_topbar_pill(cx);
         // The build log isn't a top-bar button: it pushed the pages off the bar during a build.
         // It opens from the build card and from each mod's menu.
+        // Flush across the window's top in the rail's solid colour, so the two read as one frame
+        // around the page.
         div()
+            .bg(crate::glass::frame_fill())
             .flex()
             .flex_none()
             .items_center()
             .gap(px(12.))
             .h(px(64.))
-            .pl(px(MARGIN))
-            .pr(px(MARGIN + 8.))
-            .pt(px(4.))
+            .pr(px(MARGIN))
             .child(mark)
             .child(strip)
             .children(self.toast_in_topbar())
@@ -1232,7 +1218,7 @@ impl Launcher {
         let t = self.theme;
         let soft = self.look.accent_soft;
         let now = self.accounts.selected().map(|a| a.uuid.clone());
-        let mut menu = ui::popover(250.)
+        let mut menu = ui::drop_in("account-menu", ui::popover(250.))
             .id("account-menu")
             .occlude()
             .on_mouse_down_out(cx.listener(|this, event: &MouseDownEvent, _, cx| {
@@ -1261,11 +1247,10 @@ impl Launcher {
                             div()
                                 .relative()
                                 .size(px(30.))
-                                .rounded(px(8.))
-                                .overflow_hidden()
                                 .child(self.profile_heads.draw(
                                     Some(who.as_str()),
                                     30.,
+                                    8.,
                                     self.scale,
                                     &t,
                                 )),
@@ -1335,7 +1320,13 @@ impl Launcher {
         // ends 6 px inside the row and sits in the row's middle.
         let x = f32::from(row.origin.x + row.size.width) - 6. + 12.;
         let button_top = f32::from(row.origin.y) + (f32::from(row.size.height) - 32.) / 2.;
-        let y = (button_top - 8.).min(height - 330.).max(8.);
+        // The note under Remove… takes a few lines more.
+        let tall = if confirm && instance.kind == InstanceKind::Default {
+            420.
+        } else {
+            330.
+        };
+        let y = (button_top - 8.).min(height - tall).max(8.);
         let item = |key: &'static str, icon: &'static str, label: String| {
             ui::menu_row(format!("row-menu-{key}"), icon, label, false, &t)
         };
@@ -1363,7 +1354,13 @@ impl Launcher {
             } else {
                 tr("Create a desktop shortcut")
             },
-            if confirm {
+            if instance.kind == InstanceKind::Default {
+                if confirm {
+                    tr("Click again to remove")
+                } else {
+                    tr("Remove…")
+                }
+            } else if confirm {
                 tr("Click again to delete")
             } else {
                 tr("Delete…")
@@ -1376,7 +1373,7 @@ impl Launcher {
             .max(250.)
             .min((viewport_width - 16.).max(0.));
         let x = x.min(viewport_width - width - 8.).max(8.);
-        let mut menu = ui::popover(width)
+        let mut menu = ui::drop_in("row-menu", ui::popover(width))
             .id("row-menu")
             .occlude()
             .on_mouse_down_out(cx.listener(|this, event: &MouseDownEvent, _, cx| {
@@ -1443,8 +1440,8 @@ impl Launcher {
                     },
                 )),
             );
-        // Horizon's own instance can't be deleted, nor one while a game runs.
-        let can_delete = instance.kind != InstanceKind::Default
+        // Horizon's own instance can be removed once another instance exists; none while a game runs.
+        let can_delete = (instance.kind != InstanceKind::Default || self.instances.list.len() > 1)
             && self.client.is_none()
             && self.starting_client.is_none();
         let gone = instance.id.clone();
@@ -1463,6 +1460,15 @@ impl Launcher {
             delete.opacity(0.4).cursor_default()
         };
         menu = menu.child(div().mt(px(4.)).child(delete));
+        if confirm && instance.kind == InstanceKind::Default {
+            menu = menu.child(
+                ui::text(12.5, FontWeight::NORMAL, ink::NOTE)
+                    .px(px(12.))
+                    .pb(px(8.))
+                    .line_height(px(18.))
+                    .child(crate::instances_page::removal_note(&instance.name)),
+            );
+        }
         Some(
             deferred(anchored().position(point(px(x), px(y))).child(menu))
                 .with_priority(1)

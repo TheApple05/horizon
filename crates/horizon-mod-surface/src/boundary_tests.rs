@@ -101,6 +101,8 @@ fn call(key: &str, signature: &str, export: bool, reached: &[(&str, &str)]) -> C
     Call {
         key: key.into(),
         signature: signature.into(),
+        narrower: vec![],
+        codecs: None,
         export,
         owned: owned(reached),
     }
@@ -112,6 +114,7 @@ fn boundary(core: &str, calls: Vec<Call>) -> Boundary {
         core: core.into(),
         core_owned: owned(&[("mod_api::PackageInfo", "p0")]),
         calls,
+        loads: None,
     }
 }
 
@@ -132,6 +135,7 @@ fn built(core: &str, calls: &[(&str, &str)]) -> Compiled {
             .map(|(key, layout)| CompiledCall {
                 key: (*key).into(),
                 layout: (*layout).into(),
+                older: vec![],
                 export: true,
             })
             .collect(),
@@ -169,8 +173,57 @@ fn a_changed_signature_of_an_existing_call_breaks_under_its_method() {
     assert_eq!(
         d.changes[0].what,
         [
-            "call `Hooks::terrain_model`: its signature hash changed (`00000000000000aa` → `00000000000000bb`), its arguments, answer or a borrowing record they reach: every wasm mod built before it is refused at load"
+            "call `Hooks::terrain_model`: its signature hash changed (`00000000000000aa` → `00000000000000bb`), its arguments, answer or a borrowing record they reach: every wasm mod built before it that uses it is refused at load"
         ]
+    );
+}
+
+#[test]
+fn a_call_more_phases_may_make_breaks_nothing_and_fewer_does() {
+    let s = surface(&["tick"], vec![]);
+    let with = |signature: &str, narrower: &[&str]| {
+        let narrower: Vec<String> = narrower.iter().map(|was| (*was).into()).collect();
+        let mut now = call("Hooks::tick", signature, false, &[]);
+        now.narrower = narrower.clone();
+        let mut hashes = built("k0", &[("Hooks::tick", signature)]);
+        hashes.calls[0].export = false;
+        hashes.calls[0].older = narrower;
+        (boundary("c0", vec![now]), hashes)
+    };
+    let (narrow, wide) = (with("aa", &[]), with("bb", &["aa"]));
+    let d = compiled((&s, &narrow.0, &narrow.1), (&s, &wide.0, &wide.1));
+    assert_eq!(undeclared(&d), Vec::<&str>::new());
+    let d = compiled((&s, &wide.0, &wide.1), (&s, &narrow.0, &narrow.1));
+    assert_eq!(undeclared(&d), ["method:Hooks::tick"]);
+}
+
+#[test]
+fn a_changed_codec_breaks_the_calls_that_reach_it() {
+    let s = surface(&["place_block", "tick"], vec![]);
+    let with = |codecs: [Option<&str>; 2]| {
+        let mut calls = ["Hooks::place_block", "Hooks::tick"].map(|key| call(key, "aa", true, &[]));
+        for (call, codecs) in calls.iter_mut().zip(codecs) {
+            call.codecs = codecs.map(str::to_owned);
+        }
+        boundary("c0", calls.into())
+    };
+    let changed = |old, new| {
+        let d = compared((&s, &with(old)), (&s, &with(new)));
+        undeclared(&d)
+            .into_iter()
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    let old = [Some("c1"), Some("d1")];
+    assert_eq!(
+        changed(old, [Some("c2"), Some("d1")]),
+        ["method:Hooks::place_block"]
+    );
+    assert_eq!(changed(old, old), Vec::<String>::new());
+    assert_eq!(
+        changed([None, None], old),
+        Vec::<String>::new(),
+        "an SDK from before the codecs were told apart says nothing of them"
     );
 }
 
@@ -386,7 +439,7 @@ fn a_compiled_change_the_source_does_not_show_breaks_under_the_call() {
     assert_eq!(
         d.changes[0].what,
         [
-            "call `Hooks::tick`: its compiled layout changed (`a1` → `a2`): every wasm mod built before it is refused at load"
+            "call `Hooks::tick`: its compiled layout changed (`a1` → `a2`): every wasm mod built before it that uses it is refused at load"
         ]
     );
     let d = compiled(

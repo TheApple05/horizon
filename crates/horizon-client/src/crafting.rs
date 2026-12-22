@@ -1290,10 +1290,7 @@ impl Special {
                     return None;
                 }
                 let mut out = result.over(target_stack, 0);
-                let explosion = out
-                    .data_mut()
-                    .firework_explosion
-                    .get_or_insert_with(FireworkExplosion::default);
+                let explosion = out.data_mut().firework_explosion.get_or_insert_default();
                 explosion.fade = colors;
                 out
             }
@@ -3252,13 +3249,7 @@ pub(crate) mod tests {
         let parse = |s: &str| {
             Ingredient::parse(&serde_json::from_str::<Value>(s).unwrap(), &items).unwrap()
         };
-        let stack = |n: &str| ItemStack {
-            stack_id: horizon_core::provenance::StackId::NONE,
-            item: n.into(),
-            count: 1,
-            damage: 0,
-            extra: None,
-        };
+        let stack = |n: &str| ItemStack::new(n, 1);
         let compound = parse(
             r#"{"type":"neoforge:compound","children":["minecraft:oak_planks","minecraft:birch_planks"]}"#,
         );
@@ -3350,13 +3341,10 @@ pub(crate) mod tests {
                 category: "misc".into(),
                 group: String::new(),
                 kind: kinds[i % 4].into(),
-                ingredient: ingredient(
-                    &(0..1 + i % 12)
+                ingredient: Ingredient::of(
+                    (0..1 + i % 12)
                         .map(|k| format!("minecraft:item_{}", (i * 7 + k * 13) % 400))
-                        .collect::<Vec<_>>()
-                        .iter()
-                        .map(String::as_str)
-                        .collect::<Vec<_>>(),
+                        .collect(),
                 ),
                 result: ItemStack::new("minecraft:stone", 1),
                 experience: 0.1,

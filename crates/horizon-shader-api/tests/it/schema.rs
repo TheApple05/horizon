@@ -1,5 +1,7 @@
 //! Schema 1 of `horizon-shaders.toml` and the `.hshader` package.
-use horizon_shader_api::{MANIFEST, Manifest, OptionKind, Pack, PageItem, SkyClouds};
+use horizon_shader_api::{
+    MANIFEST, Manifest, OptionKind, Pack, PageItem, SkyClouds, TextureSource,
+};
 use std::{collections::BTreeMap, path::Path};
 
 fn sample_dir() -> &'static Path {
@@ -753,7 +755,7 @@ fn a_pack_texture_is_declared_for_every_stage_and_decoded() {
     let t = &pack.manifest.textures[0];
     assert!(t.linear && !t.repeat);
     let report = horizon_shader_api::check(&pack).unwrap();
-    let image = &report.textures[0].1;
+    let image = report.textures[0].1.as_ref().unwrap();
     assert_eq!((image.width, image.height), (2, 1));
     assert_eq!(image.rgba, [255, 0, 0, 255, 0, 255, 0, 255]);
     // A file that is no PNG is the check's refusal, not a panic.
@@ -1057,6 +1059,34 @@ fn the_frame_tonemap_and_entity_keys_are_read() {
         coverage(&section("e", "engine")),
         (Coverage::Engine, Coverage::Engine)
     );
+    // `[material] translucent_coverage` defaults to `coverage`, overrides only translucent terrain,
+    // and is rejected outside `[material]` or with invalid values.
+    let tc = |text: &str| {
+        let m = Manifest::parse(text).unwrap();
+        (m.material_coverage, m.material_translucent_coverage)
+    };
+    assert_eq!(tc(&both), (Coverage::Engine, Coverage::Engine));
+    assert_eq!(tc(&section("m", "pack")), (Coverage::Pack, Coverage::Pack));
+    let split = both.replace(
+        "file = \"m.wgsl\"\n",
+        "file = \"m.wgsl\"\ncoverage = \"engine\"\ntranslucent_coverage = \"pack\"\n",
+    );
+    assert_eq!(tc(&split), (Coverage::Engine, Coverage::Pack));
+    let reverse = both.replace(
+        "file = \"m.wgsl\"\n",
+        "file = \"m.wgsl\"\ncoverage = \"pack\"\ntranslucent_coverage = \"engine\"\n",
+    );
+    assert_eq!(tc(&reverse), (Coverage::Pack, Coverage::Engine));
+    let bad = both.replace(
+        "file = \"m.wgsl\"\n",
+        "file = \"m.wgsl\"\ntranslucent_coverage = \"custom\"\n",
+    );
+    assert!(refused(&bad).contains("material.translucent_coverage"));
+    let on_entity = both.replace(
+        "file = \"e.wgsl\"\n",
+        "file = \"e.wgsl\"\ntranslucent_coverage = \"pack\"\n",
+    );
+    assert!(refused(&on_entity).contains("`translucent_coverage` is a key of [material] only"));
     // Horizon fogs what the stages draw unless the pack says it does.
     assert_eq!(Manifest::parse(&both).unwrap().fog, Fog::Engine);
     let own = format!("{both}[frame]\nfog = \"pack\"\n");
@@ -1105,6 +1135,33 @@ fn the_entity_surface_key_is_read() {
     assert!(!surface(""));
     assert!(!surface("surface = false\n"));
     assert!(surface("surface = true\n"));
+}
+
+/// `[material] translucent_surface`: off unless the material stage sets it, and a key of
+/// [material] alone, as `surface_material` and `surface_albedo` are.
+#[test]
+fn the_translucent_surface_key_is_read_in_material_only() {
+    let surface = |keys: &str| {
+        let text = format!("{SMALLEST}[material]\nfile = \"m.wgsl\"\n{keys}");
+        Manifest::parse(&text).unwrap().translucent_surface
+    };
+    assert!(!Manifest::parse(SMALLEST).unwrap().translucent_surface);
+    assert!(!surface(""));
+    assert!(!surface("translucent_surface = false\n"));
+    assert!(surface("translucent_surface = true\n"));
+    for stage in [
+        "[entity]\nfile = \"e.wgsl\"\n",
+        "[tonemap]\nfile = \"t.wgsl\"\n",
+        "[[post]]\nfile = \"b.wgsl\"\n",
+        "[sky]\nfile = \"s.wgsl\"\n",
+    ] {
+        let text = format!("{SMALLEST}{stage}translucent_surface = true\n");
+        let error = Manifest::parse(&text).unwrap_err().to_string();
+        assert!(
+            error.contains("are keys of [material] only"),
+            "{stage}: {error}"
+        );
+    }
 }
 
 /// `[entity] hand`: overlay unless the entity stage sets scene; refused elsewhere or unknown.
@@ -1296,6 +1353,10 @@ fn ray_tracing_is_a_key_for_a_pack_with_a_post_pass_or_a_material_stage() {
         let e = Manifest::parse(&format!("{SMALLEST}{list}")).unwrap_err();
         assert!(e.to_string().contains(message), "{e}");
     }
+    // `block_at` reads the material ids too: a post-only pack with `blocks` may declare them.
+    let blocks = Manifest::parse(&format!("blocks = true\n{SMALLEST}{materials}")).unwrap();
+    assert!(blocks.blocks && blocks.material.is_none());
+    assert_eq!(blocks.sprite_materials(sprites), [(5, 7)]);
     // `trace` is a name like any other for a pack that doesn't ask.
     let named = SMALLEST.replace(
         "[[post]]\n",
@@ -1433,19 +1494,19 @@ file = \"s.wgsl\"
     assert!(why.contains("a [material] or an [entity]"), "{why}");
 }
 
-/// A pack may declare 128 options: a ray-traced pack with pages for its water, clouds, sky,
-/// lights and materials declares about 80. The sample declares 5.
+/// A pack may declare 1024 options: a port of a full Iris ray-traced pack offers about 810. The
+/// sample declares 5.
 #[test]
-fn a_pack_declares_up_to_128_options() {
+fn a_pack_declares_up_to_1024_options() {
     let with = |extra: usize| {
         let options: String = (0..extra)
             .map(|i| format!("[[options]]\nid = \"o{i}\"\nname = \"O{i}\"\ntype = \"bool\"\ndefault = false\n"))
             .collect();
         format!("{}{options}", sample_text())
     };
-    let m = Manifest::parse(&with(123)).unwrap();
-    assert_eq!(m.options.len(), 128);
-    assert!(refused(&with(124)).contains("129 options; a pack may declare 128"));
+    let m = Manifest::parse(&with(1019)).unwrap();
+    assert_eq!(m.options.len(), 1024);
+    assert!(refused(&with(1020)).contains("1025 options; a pack may declare 1024"));
 }
 
 /// A `w`×`h` RGBA PNG, texel i being `[i, 0, 0, 255]`.
@@ -1479,9 +1540,15 @@ fn a_pack_texture_with_depth_is_a_3d_texture_of_stacked_slices() {
     // Two 2×1 slices, stacked.
     std::fs::write(dir.join("cloud.png"), rgba_png(2, 2)).unwrap();
     let pack = Pack::read(&dir).unwrap();
-    assert_eq!(pack.manifest.textures[0].depth, 2);
+    assert_eq!(
+        pack.manifest.textures[0].source,
+        TextureSource::File {
+            file: "cloud.png".into(),
+            depth: 2
+        }
+    );
     let report = horizon_shader_api::check(&pack).unwrap();
-    let image = &report.textures[0].1;
+    let image = report.textures[0].1.as_ref().unwrap();
     assert_eq!((image.width, image.height), (2, 2));
     assert_eq!(image.rgba[4..8], [1, 0, 0, 255]);
     // An image that is not whole slices is the check's refusal.

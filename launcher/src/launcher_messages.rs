@@ -19,6 +19,7 @@ impl Launcher {
             self.native_answers = answers;
             changed = true;
         }
+        self.read_after_late_keychain();
         self.perf.tick();
         match self.bench.as_mut().map(|b| b.tick(&self.perf)) {
             Some(perf::Step::Go(page)) => {
@@ -336,6 +337,7 @@ impl Launcher {
                             self.record_install_error(tag, e);
                         }
                     }
+                    self.check_held();
                     self.start_next_install();
                     // After the selection and the queued install: a build waiting for this
                     // install sees both.
@@ -390,6 +392,10 @@ impl Launcher {
                     self.checking_updates = false;
                     self.update_error = None;
                     self.updates = *updates;
+                    // Back online: a check that couldn't be made is made now.
+                    if self.held.unknown() {
+                        self.check_held();
+                    }
                     if self.settings.auto_install() {
                         self.install_update();
                     }
@@ -401,6 +407,9 @@ impl Launcher {
                     self.checking_updates = false;
                     self.update_error = Some(e);
                 }
+                Msg::Held(waiting) => self.held_checked(waiting),
+                Msg::HeldStep(step) => self.held_step(step),
+                Msg::HeldUpdated(result) => self.held_updated(result),
                 Msg::NativeRegistryConsent(inventory, reply) => {
                     native_registry_consent::show(window, inventory, reply, cx)
                 }
@@ -430,7 +439,7 @@ impl Launcher {
                     self.refresh_installed();
                     self.reload_instances();
                     // A build attempt ended: an open panel reads the log it left.
-                    self.native_log.stale = true;
+                    self.native_log_mark_stale();
                     // No permission: the question is the answer, not the refusal's words —
                     // but only for the build's own instance, still selected, and only for
                     // mods that can be read. Another instance selected meanwhile keeps the
@@ -663,16 +672,15 @@ impl Launcher {
                             let leases_refused = client
                                 .as_ref()
                                 .is_some_and(|client| client.leases_refused.load(Ordering::SeqCst));
-                            let native_crash = client
-                                .and_then(|client| {
-                                    client
-                                        .child
-                                        .lock()
-                                        .unwrap_or_else(|e| e.into_inner())
-                                        .try_wait()
-                                        .ok()?
-                                })
-                                .is_some_and(backend::native_crash_exit);
+                            let status = client.and_then(|client| {
+                                client
+                                    .child
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner())
+                                    .try_wait()
+                                    .ok()?
+                            });
+                            let native_crash = status.is_some_and(backend::native_crash_exit);
                             // Any session file the game didn't read (it crashed first).
                             account::discard_unread_sessions();
                             self.play_spawned = None;
@@ -742,15 +750,13 @@ impl Launcher {
                                     .and_then(|p| std::fs::read_to_string(p).ok())
                                     .and_then(|text| backend::crash_summary(&text))
                                     .or_else(|| {
-                                        let tail = self
-                                            .prepare_log
-                                            .iter()
-                                            .rev()
-                                            .find(|l| !l.trim().is_empty());
-                                        // A full sentence (a lease refusal) reads on into the line.
                                         error.as_ref().map(|e| {
-                                            let gap = if e.ends_with('.') { " " } else { ": " };
-                                            tail.map_or(e.clone(), |t| format!("{e}{gap}{t}"))
+                                            horizon_launcher::refusals::crash_text(
+                                                e,
+                                                leases_refused,
+                                                status.and_then(|status| status.code()),
+                                                self.prepare_log.iter().map(String::as_str),
+                                            )
                                         })
                                     })
                                     .unwrap_or_default();
@@ -804,6 +810,7 @@ impl Launcher {
         changed |= self.github_tick();
         changed |= self.native_log_read(cx);
         changed |= self.toast_tick();
+        changed |= self.mods_message_tick();
         changed |= self.console.tick_copy(Instant::now());
         if self.page == Page::Play && self.home_tab == home_tabs::HomeTab::Console {
             self.refresh_console(cx);
@@ -835,7 +842,7 @@ impl Launcher {
                 .checked
                 .is_some_and(|at| at.elapsed() > backend::CHECK_EVERY)
         {
-            self.check_updates();
+            self.check_updates(false);
             // The tiles switch to "Checking…": redraw without waiting for
             // the answer.
             changed = true;

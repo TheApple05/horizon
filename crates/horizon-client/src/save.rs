@@ -3289,8 +3289,7 @@ impl std::error::Error for StorageFailed {}
 
 /// Replace the region-file storage for a dimension (`region`, `entities`, and `poi`).
 /// `SaveDir` still owns its write queue, writer thread, pending records, POI merge, and
-/// NBT data fixes. `horizon-server prune` and the world upgrader still assume region
-/// files.
+/// NBT data fixes. The world upgrader still assumes region files.
 pub trait Backend: Send + Sync {
     /// A fatal store error can outlive an acknowledged commit (e.g. failed
     /// maintenance). A barrier must see it even if no record reached `write_batch`.
@@ -6304,10 +6303,6 @@ pub use horizon_client_core::uuid::{uuid_from_text, uuid_text};
 /// macOS): a pack of mobs generated together all had the same UUID, and a
 /// vanilla client keeps only one entity per UUID (the rest never moved).
 pub fn random_uuid() -> [i32; 4] {
-    use std::sync::{
-        OnceLock,
-        atomic::{AtomicU64, Ordering},
-    };
     static NEXT: OnceLock<AtomicU64> = OnceLock::new();
     let next = NEXT.get_or_init(|| {
         let t = std::time::SystemTime::now()
@@ -7963,6 +7958,24 @@ fn lod_face_light(light: &[u8], x: usize, y: usize, z: usize) -> u16 {
     }
     u16::from(sky) << 4 | u16::from(block) << 12
 }
+fn classify_lod_state(
+    state: BlockStateId,
+    name: &str,
+    properties: &crate::assets::Properties,
+    water_state: Option<BlockStateId>,
+) -> (BlockStateId, bool, bool) {
+    let facts = properties.heightmap_state(state);
+    let fluid = matches!(name, "minecraft:water" | "minecraft:lava");
+    // Chorus is thin and non-solid but still far-End detail.
+    let chorus = matches!(name, "minecraft:chorus_plant" | "minecraft:chorus_flower");
+    let solid = facts.blocks_motion_in_heightmap();
+    // Kelp and seagrass: the water they hold. Left out, the
+    // water stopped short where they reach the surface.
+    match water_state {
+        Some(water) if !fluid && !solid && facts.has_fluid() => (water, true, true),
+        _ => (state, fluid, fluid || solid || chorus),
+    }
+}
 fn decode_lod_surfaces(
     root: &NamedTag,
     assets: &crate::assets::Assets,
@@ -7970,10 +7983,27 @@ fn decode_lod_surfaces(
     layout: ColumnLayout,
     sky_light: bool,
 ) -> Option<LodSurfaces> {
+    decode_lod_surfaces_with(
+        root,
+        assets.registry,
+        &assets.properties,
+        biomes,
+        layout,
+        sky_light,
+    )
+}
+fn decode_lod_surfaces_with(
+    root: &NamedTag,
+    registry: &BlockRegistry,
+    properties: &crate::assets::Properties,
+    biomes: &Biomes,
+    layout: ColumnLayout,
+    sky_light: bool,
+) -> Option<LodSurfaces> {
     let Tag::List(sections) = root.tag.get("sections")? else {
         return None;
     };
-    let water_state = assets.registry.default_state("minecraft:water");
+    let water_state = registry.default_state("minecraft:water");
     let mut sections: Vec<_> = sections
         .iter()
         .filter_map(|section| {
@@ -8005,31 +8035,12 @@ fn decode_lod_surfaces(
                 .map(|entry| {
                     let descriptor = BlockState::from_nbt(entry).ok()?;
                     let state = *states.entry(descriptor.clone()).or_insert_with(|| {
-                        assets
-                            .registry
+                        registry
                             .id(&descriptor)
-                            .or_else(|| assets.registry.default_state(&descriptor.name))
+                            .or_else(|| registry.default_state(&descriptor.name))
                     });
                     Some(state.map(|state| {
-                        let properties = assets.properties.heightmap_state(state);
-                        let fluid = matches!(
-                            descriptor.name.as_str(),
-                            "minecraft:water" | "minecraft:lava"
-                        );
-                        // Chorus is thin and non-solid but still far-End detail.
-                        let chorus = matches!(
-                            descriptor.name.as_str(),
-                            "minecraft:chorus_plant" | "minecraft:chorus_flower"
-                        );
-                        let solid = properties.blocks_motion_in_heightmap();
-                        // Kelp and seagrass: the water they hold. Left out, the
-                        // water stopped short where they reach the surface.
-                        match water_state {
-                            Some(water) if !fluid && !solid && properties.has_fluid() => {
-                                (water, true, true)
-                            }
-                            _ => (state, fluid, fluid || solid || chorus),
-                        }
+                        classify_lod_state(state, &descriptor.name, properties, water_state)
                     }))
                 })
                 .collect::<Option<_>>()?;
@@ -8597,13 +8608,7 @@ mod fresh_encode_canonical_tests {
     use super::*;
 
     fn stack(count: u32) -> horizon_items::items::ItemStack {
-        horizon_items::items::ItemStack {
-            stack_id: horizon_core::provenance::StackId::NONE,
-            item: "minecraft:stone".into(),
-            count,
-            damage: 0,
-            extra: None,
-        }
+        horizon_items::items::ItemStack::new("minecraft:stone", count)
     }
 
     /// A fresh encode with the name inserted as `CustomName`, before any

@@ -77,7 +77,7 @@ in Controls, and adding one would put a non-vanilla mapping into `options.txt`.
   time of day and effects. The brightness slider keeps its normal range.
 - Held off on another's server (#3823): a multiplayer server or another player's LAN world draws the normal
   lightmap and the graphics screen hides the row, while the saved choice stays for the next world. Single
-  player, a LAN host, a splitscreen seat in P1's world and Replay Studio keep it (`fullbright_held`,
+  player, a LAN host, a splitscreen seat in P1's world and a replay keep it (`fullbright_held`,
   `game/interface/options.rs`).
 - Its own key, `key.fullbright` (Controls, unbound by default, saved in `horizon-extras.txt` as
   `fullbrightKey`), toggles it in play; client mods read and set it through the host's `fullbright` and
@@ -108,6 +108,12 @@ the hook points they use (`crates/horizon-client/src/game/native_hooks/`), and `
 keys and `movedToMods`. A port reads its extra's old keys once through the mod API's `official_extra_settings`
 (the keys of each mod id are `MOVED_KEYS` in `crates/horizon-client-render/src/extras.rs`). The Extras page keeps a **Zoom** row: the mod's switch and Settings button when
 it is built in, else a note saying to install it from the Mods page.
+
+**Replay Studio**, the replay editor (the recordings browser, timeline, free camera and camera paths), is the
+official Replay Studio mod (horizon-rust/horizon-mods#3482). The game keeps what it builds on: recording, `.mcpr`
+playback, `/studio record|replay`, and the mod API for both ([recording](modding/src/how-to/client/recording.md),
+[replay playback](modding/src/how-to/client/replay-playback.md)). A camera path the built-in editor saved stays in
+its recording and opens in the mod.
 
 The game still draws the minimap, for the native mod (`native_minimap` in `native_hooks/`, [mods.md](modding/src/how-to/content-mods.md)):
 - a corner map (top right by default), square or round, small/medium/large, zoom 0.5 to 4 blocks per pixel, rotating
@@ -336,13 +342,18 @@ of P1: the others follow P1's answer.
   (`lod::ZoomAim`, `fov.rs`). Off until a measurement shows those tiles arrive
   while the zoom is still held.
 
-### 3D title banner parallax (`titleBannerParallax`, default off)
-- Off — the default — the title screen's 3D `"RUST EDITION"` banner stays at neutral
-  perspective (matching vanilla's static placement and silhouette).
-- On (`titleBannerParallax:true` under Extras → Menus), after a minute idle on the
-  main title screen (`60 s → 240 s`, excluding time spent in sub-screens), the
-  banner smoothly wakes into cursor-following 3D parallax (`±3.2°` yaw, `±2.5°`
-  pitch). Custom resource-pack `edition.png` textures remain untouched.
+### 3D title banner (`titleBannerMode`, default off)
+- `Off` (default) — the title screen's 3D "Rust Edition" banner stays clean
+  carved stone at neutral perspective (matching vanilla's static placement and
+  silhouette).
+- `Tilt` — after a minute idle on the main title screen (`60 s → 240 s`,
+  excluding time spent in sub-screens), the banner smoothly wakes into
+  cursor-following 3D tilt (`±3.2°` yaw, `±2.5°` pitch). Legacy
+  `titleBannerParallax:true` configs map here.
+- `Rust` — after a minute idle on the main title screen (`60 s → 240 s`), the
+  "rust" letters creep with seeded organic rust oxidation while staying level.
+- `Both` — enables idle 3D tilt and rust oxidation together. Custom
+  resource-pack `edition.png` textures remain untouched in all modes.
 
 ## Shared rules
 

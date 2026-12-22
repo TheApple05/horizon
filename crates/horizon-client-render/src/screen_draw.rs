@@ -922,7 +922,8 @@ impl TextField {
     }
     /// [`Self::draw`] with the pointer's hover over the field: a hovered box
     /// asks for the I-beam, or the forbidden sign when it takes no input
-    /// (`EditBox.handleCursor`); not hovered asks for nothing.
+    /// (`EditBox.handleCursor`), and is highlighted (`isHighlighted`); not
+    /// hovered asks for nothing.
     pub fn draw_hovered(
         &self,
         out: &mut Vec<Draw>,
@@ -940,11 +941,15 @@ impl TextField {
         ];
         crate::widgets::target_as(rect, crate::widgets::Kind::Field);
         crate::widgets::narratable(|| {
-            crate::widgets::Narratable::edit_box(self.message.clone(), self.value.clone(), rect)
+            let value = match format {
+                Some(f) => f(&self.value, 0).plain(),
+                None => self.value.clone(),
+            };
+            crate::widgets::Narratable::edit_box(self.message.clone(), value, rect)
                 .focused(self.focused)
         });
         if self.bordered {
-            let s = if self.focused {
+            let s = if self.focused || hovered {
                 "widget/text_field_highlighted"
             } else {
                 "widget/text_field"

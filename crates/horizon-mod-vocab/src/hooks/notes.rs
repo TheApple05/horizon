@@ -1623,9 +1623,14 @@ one, where vanilla gives the `by` one.
   next tick, as in vanilla. Call it when what clients show changes, not for every tick's progress: a menu's data slots
   carry that.
 
-- `entity_leave_level(dimension, entity, kind)`, an entity leaving a server level (NeoForge's
+- `entity_leave_level(dimension, entity, kind, reason, stack)`, an entity leaving a server level (NeoForge's
   `EntityLeaveLevelEvent`, vanilla's `onTrackingEnd`): removed for any reason or its chunk unloading, not the entities
-  still loaded when the server stops. It only hears. It tells item entities, experience orbs and mobs (`kind` is the mob type) so far; check `kind`.
+  still loaded when the server stops. `reason` is why it left, vanilla's `Entity.RemovalReason` (`LeaveReason`):
+  `Killed` or `Discarded` for a removal that ends it, `UnloadedToChunk` when its chunk unloaded and it was saved,
+  `UnloadedWithPlayer` for one that went with a leaving player, and `ChangedDimension` for one that moved to another
+  level; `should_destroy()` and `should_save()` are vanilla's `shouldDestroy` and `shouldSave`. `stack` is an item
+  entity's stack (`ItemEntity.getItem`, with its item id, count and components) when it was not empty, else `None`. It
+  only hears, and tells every kind `entity_join_level` does (`kind` is the type); check `kind`.
 
 - Fluid tanks on a mod block's block entity, in millibuckets (a bucket is a thousand). `r.block_fluids(&block, tanks)` registers `ModFluidTanks`, as `r.block_container(&block, container)` registers slots: each tank's capacity, the
   tanks each face reaches, and which a fill may reach and a drain may take; the tanks' contents live in the entity's saved compound under
@@ -2321,7 +2326,7 @@ registration path.
 
 `living_jump(context, entity, kind)` listens for NeoForge's `LivingEvent.LivingJumpEvent` after a living entity jumps. It receives the entity ID and type, and cannot cancel or change the jump. The player motion and mob ground-jump paths, including cubes and ridden horses and camels, are wired; whether every client-side prediction path reaches them remains unverified.
 
-`living_heal(context, entity, amount, cancel)` corresponds to NeoForge's `LivingHealEvent` at `LivingEntity.heal`. The amount can be changed and cancellation prevents the heal. It covers player effect, food and peaceful regeneration healing and the wired mob healing paths. Other healing paths and client-side coverage remain unverified. `entity` is the affected player or mob ID. `context` is the loop context of the side that ticks the entity; the hook fires inside the health update, so it takes no `Host` (a deferred call would reorder vanilla's regeneration timers). Contract version `2`: a mod written for `1` takes the context as a new first argument of the `Hooks` method.
+`living_heal(context, entity, living, amount, cancel)` corresponds to NeoForge's `LivingHealEvent` at `LivingEntity.heal`. The amount can be changed and cancellation prevents the heal. It covers player effect, food and peaceful regeneration healing and the wired mob healing paths. Other healing paths and client-side coverage remain unverified. `entity` is the affected player or mob ID, and `living` (`&dyn LivingEntityView`) lends a read-only live view of its current health, effects and attributes. `context` is the loop context of the side that ticks the entity; the hook fires inside the health update, so it takes no `Host` (a deferred call would reorder vanilla's regeneration timers). Contract version `3`: adds `living: &dyn LivingEntityView` to the event.
 
 `living_drown(context, entity, kind, is_drowning, damage_amount, bubble_count, cancel)` asks on the server when a player or mob cannot breathe and has no air (NeoForge's `LivingDrownEvent`, `LivingEntity.baseTick`); water animals, axolotls and nautiluses are asked too, from their own air logic, and show no bubbles. Mods may change the drowning decision, damage and bubble count, or cancel. Damage at or below zero does not hurt. The normal eight bubbles use the entity event; other positive counts are sent in a particle packet, and nonpositive counts suppress bubbles.
 
