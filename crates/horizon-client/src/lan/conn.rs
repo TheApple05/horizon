@@ -6806,7 +6806,6 @@ mod handshake_hook_tests {
         lan.shared.events.send(filler).unwrap();
 
         let mut c = test_play_conn(&lan, 7, 7, None);
-        let undrained = c.undrained.clone();
         let encoded = play::Serverbound::AcceptTeleportation(play::AcceptTeleportation {
             id: 42,
             x: 0.0,
