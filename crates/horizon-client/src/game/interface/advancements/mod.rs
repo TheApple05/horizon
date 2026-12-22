@@ -4332,7 +4332,7 @@ mod structure_tag_tests {
         let mut resources = None;
         let mut game = crate::game::game_tests::tests::loaded_game(
             &mut resources,
-            root,
+            root.clone(),
             crate::game::execution_role::ExecutionRole::IntegratedServer,
         );
         let set = |s: &str| json!(s);
