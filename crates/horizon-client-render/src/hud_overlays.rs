@@ -1644,11 +1644,7 @@ mod text_position_tests {
         });
         assert_eq!(translate, Some((240 - 68) as f32));
         // The text is drawn four pixels below that origin, as vanilla's is.
-        let relative = draws.iter().find_map(|d| match d {
-            GuiDraw::Text { y, .. } => Some(*y),
-            _ => None,
-        });
-        assert_eq!(relative, Some(-4));
+        assert_eq!(text_top(&draws), Some(-4));
     }
 
     /// Vanilla's title times are Java `int`s, so a sum past `i32::MAX`
