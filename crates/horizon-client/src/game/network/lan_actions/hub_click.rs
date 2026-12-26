@@ -636,6 +636,7 @@ mod tests;
 #[cfg(test)]
 mod quarantine_tests {
     use super::*;
+    use crate::game::minecarts::{CartKind, Minecart};
     use crate::game::native_guest_turn_tests::with_guests;
     use horizon_client::lan::playerdata;
     use horizon_core::provenance::{Actor, Loaded, Location, MintSource, Minted, Query, StackId};
@@ -1238,10 +1239,7 @@ mod quarantine_tests {
     /// rolled, a chest minecart whose loot is a tracked diamond pickaxe, a hopper minecart and a
     /// chest boat. Their IDs, in that order.
     fn place_vehicles(game: &mut Game<'_>) -> [u32; 4] {
-        use crate::game::{
-            boats::Boat,
-            minecarts::{CartKind, Minecart},
-        };
+        use crate::game::boats::Boat;
         use horizon_client::save::PendingContainerLoot;
         use horizon_core::{geometry::Vec3, nbt::Tag};
         let at = Vec3::new(0.5, 64.0, 0.5);
@@ -1532,7 +1530,6 @@ mod quarantine_tests {
     #[test]
     #[ignore = "daily"]
     fn provenance_a_hopper_take_from_a_vehicle_moves_a_deposited_stack() {
-        use crate::game::minecarts::{CartKind, Minecart};
         use horizon_client::save::PendingContainerLoot;
         use horizon_core::{
             nbt::Tag,
@@ -1620,7 +1617,6 @@ mod quarantine_tests {
     }
 
     fn cart_with(game: &mut Game<'_>, items: &[(usize, ItemStack)]) -> u32 {
-        use crate::game::minecarts::{CartKind, Minecart};
         game.next_entity += 1;
         let id = game.next_entity;
         let mut cart = Minecart::new(

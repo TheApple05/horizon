@@ -1,4 +1,5 @@
 use super::*;
+use crate::adapter::{ServerVersion, ids::Way};
 use crate::{
     chunk::BlockEntityInfo,
     item::{Component, component},
@@ -8,7 +9,7 @@ use crate::{
 
 #[test]
 fn a_sound_26_4_dropped_is_written_as_the_silent_location_inline() {
-    use crate::adapter::{ServerVersion, ids};
+    use crate::adapter::ids;
     // 1.20.2's registry id 853 is minecraft:intentionally_empty, which 26.4 removed.
     let mut old = Writer::new();
     old.varint(853 + 1);
@@ -123,10 +124,7 @@ fn vec_delta_quantizes_the_base_like_math_round() {
 
 #[test]
 fn an_older_servers_award_stats_are_renumbered() {
-    use crate::adapter::{
-        ServerVersion,
-        ids::{self, Way},
-    };
+    use crate::adapter::ids::{self};
     // 1.21.11 numbers: crafted emerald 899 (1036 pinned), custom bell_ring 70 (71),
     // killed zombie 150 (156); stat types and mined stone keep their ids there.
     let mut w = Writer::new();
@@ -203,10 +201,7 @@ fn merchant_cost_predicate_is_a_typed_list_without_patch_counts() {
 
 #[test]
 fn a_trade_cost_is_written_in_an_older_clients_item_and_component_ids() {
-    use crate::adapter::{
-        ServerVersion,
-        ids::{self, Way},
-    };
+    use crate::adapter::ids::{self};
     // The 1.21.1 tables map 26.4's item 1036 (emerald in the bug report) to 806, its component type 54
     // (potion_contents) to 31, and item 1 to 1.
     let offers = vec![NetOffer {
@@ -247,10 +242,7 @@ fn a_trade_cost_is_written_in_an_older_clients_item_and_component_ids() {
 
 #[test]
 fn a_trade_item_an_older_client_lacks_is_shown_as_a_barrier() {
-    use crate::adapter::{
-        ServerVersion,
-        ids::{self, Way},
-    };
+    use crate::adapter::ids::{self};
     // 26.4's item 38 (sulfur) has no id and no stand-in in 1.21.6; the barrier is 473 there.
     let offers = vec![NetOffer {
         cost_a: NetCost {

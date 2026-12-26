@@ -4825,7 +4825,15 @@ mod chat_blame_tests {
 
 #[cfg(test)]
 mod tests {
+    use super::sync::{SyncCache, cached_sync_data, initialize_world_sync_data};
     use super::{EventTimings, OFFHAND_SLOT, equipment_slot_name, living_flags, mob_freeze_meta};
+    use horizon_client::lan::{Joined, PlayerSender, guest::Guest, hub::HostEvent};
+    use horizon_protocol::packets::play;
+    use horizon_world::{damage_source::Catalog, loot::PackOverlay};
+    use std::{
+        path::Path,
+        sync::{Arc, Mutex, atomic::AtomicI32, mpsc},
+    };
 
     #[test]
     fn a_burst_of_short_events_still_has_a_slow_tick_note() {
@@ -4865,9 +4873,8 @@ mod tests {
     #[ignore = "daily"]
     fn guest_climbable_glide() {
         use crate::game::{Audio, Options, Progress, Settings, load_resources};
-        use horizon_client::lan::{Joined, NetConfig, PlayerSender, guest::Guest};
+        use horizon_client::lan::NetConfig;
         use horizon_client::motion::MotionWorld;
-        use std::sync::{Arc, atomic::AtomicI32, mpsc};
 
         let root = std::path::PathBuf::from(std::env::var_os("HORIZON_TEST_RESOURCES").unwrap());
         let settings = Settings::default();
@@ -5042,12 +5049,7 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn datapack_damage_world_open_reuses_the_no_pack_preload() {
-        use super::{
-            SyncData,
-            sync::{SyncCache, cached_sync_data, initialize_world_sync_data},
-        };
-        use horizon_world::loot::PackOverlay;
-        use std::{path::Path, sync::Arc};
+        use super::SyncData;
         let root = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../.local/horizon-client")
             .join(horizon_core::VANILLA_VERSION);
@@ -5095,15 +5097,8 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn datapack_damage_world_open_replaces_preload_atomically() {
-        use super::{
-            SyncData,
-            sync::{SyncCache, cached_sync_data, initialize_world_sync_data},
-        };
-        use horizon_world::loot::PackOverlay;
-        use std::{
-            path::Path,
-            sync::{Arc, Barrier, Mutex},
-        };
+        use super::SyncData;
+        use std::sync::Barrier;
         let root = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../.local/horizon-client")
             .join(horizon_core::VANILLA_VERSION);
@@ -5194,10 +5189,7 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn pack_biome_tags_bind_against_the_worlds_biomes() {
-        use super::sync::{SyncCache, cached_sync_data, initialize_world_sync_data};
         use horizon_client::lan::data::BIOME_REGISTRY;
-        use horizon_world::{damage_source::Catalog, loot::PackOverlay};
-        use std::{path::Path, sync::Arc};
         let root = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../.local/horizon-client")
             .join(horizon_core::VANILLA_VERSION);
@@ -5247,12 +5239,7 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn datapack_damage_unrelated_packs_do_not_load_sync_data_at_open() {
-        use super::{
-            SyncData,
-            sync::{SyncCache, initialize_world_sync_data},
-        };
-        use horizon_world::{damage_source::Catalog, loot::PackOverlay};
-        use std::{path::Path, sync::Arc};
+        use super::SyncData;
         let root = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../.local/horizon-client")
             .join(horizon_core::VANILLA_VERSION);
@@ -5311,11 +5298,7 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn datapack_damage_lazy_wire_snapshot_survives_reload_before_first_hub() {
-        use super::sync::{
-            SyncCache, cached_sync_data, initialize_world_sync_data, prepare_sync_reload,
-        };
-        use horizon_world::{damage_source::Catalog, loot::PackOverlay};
-        use std::path::Path;
+        use super::sync::prepare_sync_reload;
         let root = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../.local/horizon-client")
             .join(horizon_core::VANILLA_VERSION);
@@ -5428,11 +5411,7 @@ mod tests {
         // Component registration is process-global. Exercise the identity path
         // deterministically, without depending on another test's registration.
         horizon_protocol::item::custom::install(1000, vec!["lazy_damage:test".into()]).unwrap();
-        use super::sync::{
-            SyncCache, cached_sync_data, initialize_world_sync_data, prepare_sync_reload,
-        };
-        use horizon_world::{damage_source::Catalog, loot::PackOverlay};
-        use std::{path::Path, sync::Arc};
+        use super::sync::prepare_sync_reload;
 
         fn copy_tree(source: &Path, destination: &Path) {
             std::fs::create_dir_all(destination).unwrap();
@@ -5840,12 +5819,11 @@ mod tests {
     #[ignore = "daily"]
     fn server_chat_replies_reach_the_sender_alone() {
         use super::super::native_entity_refs::tests::with_game;
-        use horizon_client::lan::hub::{HostEvent, HubConfig, chat::ChatMessage};
-        use horizon_client::lan::{Joined, NetConfig, Out, PlayerSender, guest::Guest};
+        use horizon_client::lan::hub::{HubConfig, chat::ChatMessage};
+        use horizon_client::lan::{NetConfig, Out};
         use horizon_client::text::Text;
-        use horizon_protocol::packets::{configuration::ClientInformation, play};
+        use horizon_protocol::packets::configuration::ClientInformation;
         use mod_api::{Flow, Hooks, ServerChatEvent, ServerHost};
-        use std::sync::{Arc, atomic::AtomicI32, mpsc};
 
         struct Replier;
         #[mod_api::__subscriptions]
@@ -6012,8 +5990,6 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_deferred_join_announces_its_login_once_when_placed() {
-        use horizon_client::lan::hub::HostEvent;
-        use std::sync::{Arc, Mutex};
         let heard = Arc::new(Mutex::new(Vec::new()));
         let mods: mod_api::Mods = vec![mod_api::ModEntry::new(
             "login_count",
@@ -6069,10 +6045,8 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn chat_read_before_a_kick_goes_nowhere() {
-        use horizon_client::lan::hub::{HostEvent, chat::ChatMessage};
-        use horizon_protocol::packets::play;
+        use horizon_client::lan::hub::chat::ChatMessage;
         use mod_api::{Flow, Hooks, ServerChatEvent, ServerHost};
-        use std::sync::{Arc, Mutex};
 
         /// Keeps what it hears and kicks whoever says "slur".
         struct Kicker(Arc<Mutex<Vec<String>>>);
@@ -6152,14 +6126,9 @@ mod tests {
         ) {
             return;
         }
-        use horizon_client::lan::hub::HostEvent;
-        use horizon_client::lan::{Joined, Out, PlayerSender, guest::Guest};
-        use horizon_protocol::packets::{configuration::ClientInformation, play};
-        use std::sync::{
-            Arc,
-            atomic::{AtomicI32, AtomicUsize},
-            mpsc,
-        };
+        use horizon_client::lan::Out;
+        use horizon_protocol::packets::configuration::ClientInformation;
+        use std::sync::atomic::AtomicUsize;
 
         super::super::native_guest_turn_tests::with_guests(|game| {
             crate::game::native_entity_refs::tests::load_join_area(game);
@@ -6263,10 +6232,8 @@ mod tests {
     /// What guest 13 is relayed of guest 12's chat lines `said` in one batch, with `mods` loaded:
     /// the content of each player chat packet that reaches it.
     fn relayed_to_another(mods: mod_api::Mods, said: &[&str]) -> Vec<String> {
-        use horizon_client::lan::hub::{HostEvent, chat::ChatMessage};
-        use horizon_client::lan::{Out, PlayerSender};
-        use horizon_protocol::packets::play;
-        use std::sync::{Arc, mpsc};
+        use horizon_client::lan::Out;
+        use horizon_client::lan::hub::chat::ChatMessage;
         let mut relayed = Vec::new();
         mod_platform::testing::with_mods(mods, || {
             super::super::native_guest_turn_tests::with_guests(|game| {
@@ -6410,10 +6377,7 @@ mod tests {
             Hooks, PlayerInventoryError, PlayerInventoryKind, PlayerInventoryMove,
             PlayerSaveToFileEvent, ServerHost,
         };
-        use std::sync::{
-            Arc,
-            atomic::{AtomicUsize, Ordering},
-        };
+        use std::sync::atomic::{AtomicUsize, Ordering};
 
         fn assert_unavailable(host: &mut dyn ServerHost, request: &PlayerInventoryMove) {
             assert!(matches!(
@@ -6585,16 +6549,13 @@ mod tests {
         use super::super::api_values::{TryIntoApi, TryIntoEngine};
         use super::super::lan::LanSettings;
         use horizon_client::effects::EffectInstance;
-        use horizon_client::lan::{Joined, NetConfig, PlayerSender, guest::Guest, hub::HubConfig};
+        use horizon_client::lan::{NetConfig, hub::HubConfig};
         use horizon_client::particles::{ParticleOptions, ParticleType};
         use horizon_core::geometry::Vec3;
         use horizon_protocol::entity_data::{Particle, ParticleData};
         use horizon_protocol::packets::configuration::ClientInformation;
         use mod_api::{EffectParticleModificationEvent, Hooks, Host, ModEntry, Mods};
-        use std::sync::{
-            Arc, Mutex,
-            atomic::{AtomicI32, AtomicUsize},
-        };
+        use std::sync::atomic::AtomicUsize;
         const ZOMBIE: i32 = 40;
         const PLAYER: i32 = 12;
         // What the first mod was asked: the entity, the effect's name and

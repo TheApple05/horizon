@@ -1690,6 +1690,7 @@ fn changed_dimension_type(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use horizon_world::loot::PackOverlay;
 
     #[test]
     fn unreadable_tag_directory_does_not_hide_world_pack_tags() {
@@ -2086,7 +2087,6 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn datapack_damage_registry_reload_keeps_wire_ids_and_reloads_tags_before_future_join() {
-        use horizon_world::loot::PackOverlay;
         let root = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../.local/horizon-client")
             .join(horizon_core::VANILLA_VERSION);
@@ -2201,7 +2201,6 @@ mod tests {
     /// which no client knows; a world's pack still replaces one.
     #[test]
     fn mod_and_pack_enchantments_join_the_synchronized_registry() {
-        use horizon_world::loot::PackOverlay;
         let root = std::env::temp_dir().join(format!(
             "horizon-lan-mod-enchantments-{}-{}",
             std::process::id(),
@@ -2295,7 +2294,6 @@ mod tests {
 
     #[test]
     fn world_packs_supply_dialog_entries_and_tags() {
-        use horizon_world::loot::PackOverlay;
         let vanilla = |p: &str| {
             (
                 ("minecraft".to_owned(), p.to_owned()),
@@ -2506,7 +2504,6 @@ mod tests {
     /// wolf variant with its data, so a client draws the mobs that spawn with it.
     #[test]
     fn a_world_packs_wolf_variant_is_synchronized_with_its_data() {
-        use horizon_world::loot::PackOverlay;
         let root = std::env::temp_dir().join(format!("horizon-pack-wolf-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("data/minecraft/wolf_variant")).unwrap();
@@ -2546,7 +2543,6 @@ mod tests {
 
     #[test]
     fn a_world_packs_enchantment_is_synchronized_and_kept_on_a_stack() {
-        use horizon_world::loot::PackOverlay;
         let root = std::env::temp_dir().join(format!("horizon-pack-ench-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("data/minecraft/enchantment")).unwrap();
@@ -2641,7 +2637,7 @@ mod tests {
 
     #[test]
     fn a_mods_dimension_type_is_the_overworlds_under_the_packs() {
-        use horizon_world::{loot::PackOverlay, worldgen::overrides::ModDimension};
+        use horizon_world::worldgen::overrides::ModDimension;
         let overworld = serde_json::json!({
             "min_y":-64,"height":384,"ambient_light":0.0,
             "attributes":{"minecraft:visual/sky_color":"#78a7ff","minecraft:gameplay/fast_lava":false}
@@ -2784,7 +2780,6 @@ mod tests {
 
     #[test]
     fn world_packs_sync_painting_variant_instrument_and_banner_pattern() {
-        use horizon_world::loot::PackOverlay;
         let root = tempfile::tempdir().unwrap();
         std::fs::write(root.path().join("registries.json"), "{}").unwrap();
         std::fs::write(root.path().join("items.json"), "{}").unwrap();
@@ -2870,7 +2865,6 @@ mod tests {
         use crate::datapack::{DataPack, DataStore};
         use crate::resource_source::ResourceSource;
         use horizon_protocol::packets::play::ChatTypeHolder;
-        use horizon_world::loot::PackOverlay;
 
         let root = tempfile::tempdir().unwrap();
         let pack = tempfile::tempdir().unwrap();
@@ -2950,7 +2944,6 @@ mod tests {
 
     #[test]
     fn damage_types_are_sent_unless_their_load_conditions_refuse_them() {
-        use horizon_world::loot::PackOverlay;
         let root = tempfile::tempdir().unwrap();
         for (path, text) in [
             ("registries.json", "{}"),
@@ -3003,7 +2996,6 @@ mod tests {
 
     #[test]
     fn broken_pack_registry_files_return_grouped_refusals() {
-        use horizon_world::loot::PackOverlay;
         let root = tempfile::tempdir().unwrap();
         std::fs::write(root.path().join("registries.json"), "{}").unwrap();
         std::fs::write(root.path().join("items.json"), "{}").unwrap();
@@ -3207,7 +3199,6 @@ mod tests {
 
     #[test]
     fn condition_disabled_pack_override_removes_lower_entry_without_refusal() {
-        use horizon_world::loot::PackOverlay;
         // A broken definition whose load conditions disable it: no refusal,
         // and the root entry it overrides does not resurface.
         let mut entries = vec![(

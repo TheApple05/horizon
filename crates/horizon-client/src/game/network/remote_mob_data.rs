@@ -585,11 +585,19 @@ pub(super) fn client_defaults(m: &mut Mob) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use horizon_client::{
+        lan::{
+            data::SyncData,
+            entity::{Entities, EntityState, Riding, Tracker, Viewer},
+        },
+        mobs::MobTypes,
+    };
     use horizon_protocol::entity_data::serializer as s;
+    use horizon_protocol::{buf::Reader, packets::play::Clientbound};
+    use std::{fs, sync::Arc};
 
     pub(super) fn fixture_mob(kind: &str) -> Mob {
         use horizon_client::mobs::{Anim, Brain, Flags, MobType, Part};
-        use std::sync::Arc;
         let species = match kind {
             "minecraft:cow" => Species::Cow,
             "minecraft:axolotl" => Species::Axolotl,
@@ -686,10 +694,7 @@ mod tests {
     #[test]
     fn zombie_villager_data_uses_26_4_indexes() {
         use crate::game::villager_client::server_meta_sync;
-        use horizon_client::{
-            lan::data::SyncData,
-            mobs::{villager::ResolvedProfessions, zombie_villager},
-        };
+        use horizon_client::mobs::{villager::ResolvedProfessions, zombie_villager};
         use horizon_protocol::registry::Ids;
 
         let mut sync = SyncData::empty();
@@ -753,20 +758,11 @@ mod tests {
     #[test]
     fn named_villager_outfits_are_tracked_only_for_horizon_clients() {
         use crate::game::villager_client::{receive, server_meta_sync};
-        use horizon_client::{
-            lan::{
-                data::SyncData,
-                entity::{Entities, EntityState, Riding, Tracker, Viewer},
-            },
-            mobs::{
-                villager::ResolvedProfessions,
-                villager_types::{set_type, type_id},
-            },
+        use horizon_client::mobs::{
+            villager::ResolvedProfessions,
+            villager_types::{set_type, type_id},
         };
-        use horizon_protocol::{
-            buf::Reader, entity_data::HORIZON_VILLAGER_TYPE, packets::play::Clientbound,
-            registry::Ids,
-        };
+        use horizon_protocol::{entity_data::HORIZON_VILLAGER_TYPE, registry::Ids};
 
         let mut sync = SyncData::empty();
         sync.builtin.registries.insert(
@@ -978,8 +974,6 @@ mod tests {
     }
 
     fn air_trace(kind: &str, sequence: &[(i32, i32)]) -> Vec<String> {
-        use horizon_client::lan::entity::{Entities, EntityState, Riding, Tracker, Viewer};
-        use horizon_protocol::{buf::Reader, packets::play::Clientbound};
         let name = format!("minecraft:{kind}");
         let mut server = fixture_mob(&name);
         let mut client = fixture_mob(&name);
@@ -1143,11 +1137,7 @@ mod tests {
     }
 
     fn celebration_trace(kind: &str, sequence: &[bool]) -> Vec<(Vec<bool>, bool)> {
-        use horizon_client::{
-            lan::entity::{Entities, EntityState, Riding, Tracker, Viewer},
-            mobs::raider,
-        };
-        use horizon_protocol::{buf::Reader, packets::play::Clientbound};
+        use horizon_client::mobs::raider;
         let name = format!("minecraft:{kind}");
         let mut server = fixture_mob(&name);
         let mut client = fixture_mob(&name);
@@ -1252,7 +1242,7 @@ mod tests {
     /// lists the entry's false default, which clears her again.
     #[test]
     fn a_drinking_witch_sends_her_own_slot_and_no_living_item_use() {
-        use horizon_client::{lan::data::SyncData, mobs::witch};
+        use horizon_client::mobs::witch;
         let sync = SyncData::empty();
         let meta_of = |server: &Mob| {
             let (mut meta, mut defaults) = (Vec::new(), Vec::new());
@@ -1486,9 +1476,6 @@ mod tests {
     /// a parrot never is one (`Parrot.canBeABaby`).
     #[test]
     fn a_happy_ghast_and_a_nautilus_take_their_babyhood() {
-        use horizon_client::mobs::MobTypes;
-        use std::{fs, sync::Arc};
-
         let root = std::env::temp_dir().join(format!("horizon-baby-flag-{}", std::process::id()));
         fs::create_dir_all(&root).unwrap();
         fs::write(
@@ -1546,10 +1533,10 @@ mod tests {
 
     #[test]
     fn bat_flags_select_continuous_client_clocks_without_changing_motion() {
-        use horizon_client::mobs::{MobTypes, anim, keyframes::Animation};
+        use horizon_client::mobs::{anim, keyframes::Animation};
         use horizon_core::geometry::Vec3;
         use serde_json::json;
-        use std::{collections::HashMap, fs, sync::Arc};
+        use std::collections::HashMap;
 
         // Original minimal resources keep this regression runnable without vanilla data.
         let root =
@@ -1978,12 +1965,10 @@ mod tests {
     /// `tickBoost` then `boostFactor` is `1 + 1.15 * sin(boostTime / total * PI)`.
     #[test]
     fn a_synced_boost_starts_the_client_timer() {
-        use horizon_client::mobs::MobTypes;
         use horizon_core::geometry::trig::Mth;
         use horizon_world::native_load_context::{
             DataLoadOrigin, LoadContext, LoadInputs, LoopSide,
         };
-        use std::{fs, sync::Arc};
 
         let root = std::env::temp_dir().join(format!("horizon-boost-sync-{}", std::process::id()));
         fs::create_dir_all(&root).unwrap();

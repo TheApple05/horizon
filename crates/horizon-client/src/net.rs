@@ -3436,6 +3436,8 @@ fn lan_target(address: &str) -> Option<(String, u16)> {
 
 #[cfg(test)]
 mod tests {
+    use horizon_protocol::payload_negotiation::{Control, Manifest};
+
     #[test]
     fn a_lan_join_takes_only_an_ip_and_a_port() {
         use super::lan_target;
@@ -3965,7 +3967,6 @@ mod tests {
         // The first configuration completes and reinstalls the process-global
         // synced looks: keep it out of the looks tests' assertions.
         let _looks = crate::mobs::pack_variants::looks_test_guard();
-        use horizon_protocol::payload_negotiation::{Control, Manifest};
         let payloads =
             crate::raw_payloads::Transport::capture(crate::raw_payloads::Side::Client).unwrap();
         let (result, ..) = configure_on(
@@ -3988,7 +3989,6 @@ mod tests {
     fn two_configurations_in_a_row_read_numbers_of_any_tag() {
         use crate::lan::data::world::Definitions;
         use horizon_core::nbt::Tag;
-        use horizon_protocol::payload_negotiation::{Control, Manifest};
         let _looks = crate::mobs::pack_variants::looks_test_guard();
         let double = |v: f64| Tag::Double(v.to_bits());
         let one = |registry: &str, id: &str, data: Tag| cfg::RegistryData {
@@ -4155,7 +4155,7 @@ mod tests {
     /// #27627: a server without a mod's payload says nothing about its build.
     #[test]
     fn a_server_without_a_mod_is_refused_by_naming_the_mod() {
-        use horizon_protocol::payload_negotiation::{Flow, Manifest, RegistrationPhase};
+        use horizon_protocol::payload_negotiation::{Flow, RegistrationPhase};
         let mut builder = Manifest::builder();
         builder
             .register(
@@ -4194,7 +4194,7 @@ mod tests {
         // The answering server completes configuration and reinstalls the
         // process-global synced looks: keep it out of the looks tests.
         let _looks = crate::mobs::pack_variants::looks_test_guard();
-        use horizon_protocol::payload_negotiation::{Control, Manifest, RAW_PROTOCOL};
+        use horizon_protocol::payload_negotiation::RAW_PROTOCOL;
         let (result, ..) = configure_with_horizon_server(
             "raw-protocol-wrong-version",
             &[vec![0, RAW_PROTOCOL + 1]],
@@ -4229,9 +4229,7 @@ mod tests {
 
     #[test]
     fn configuration_holds_mod_payload_negotiation_until_server_initiates() {
-        use horizon_protocol::payload_negotiation::{
-            CHANNEL, Control, Flow, Manifest, Phase, RegistrationPhase,
-        };
+        use horizon_protocol::payload_negotiation::{CHANNEL, Flow, Phase, RegistrationPhase};
         let mut builder = Manifest::builder();
         builder
             .register(
