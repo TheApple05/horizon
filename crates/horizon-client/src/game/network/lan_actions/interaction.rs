@@ -196,10 +196,7 @@ impl Game<'_> {
         let (player, token) = hub.guests.update(index, |guest| {
             (
                 guest.uuid,
-                guest
-                    .provenance_observation
-                    .get_or_insert_with(Default::default)
-                    .clone(),
+                guest.provenance_observation.get_or_insert_default().clone(),
             )
         });
         let pickup = pickup.map(|id| (id, self.provenance_entity_uuid(id)));

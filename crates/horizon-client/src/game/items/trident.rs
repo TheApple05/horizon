@@ -1308,7 +1308,6 @@ impl Game<'_> {
                             direct_attacker: Some("minecraft:trident"),
                             is_direct: true,
                             damage_type: Some("minecraft:trident"),
-                            items: None,
                             // `Enchantment.damageContext`: ORIGIN is the
                             // victim's position, where it is a mob here.
                             origin: self
