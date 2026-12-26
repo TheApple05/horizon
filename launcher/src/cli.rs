@@ -843,9 +843,8 @@ enum Cmd {
         /// (default: the native mods installed and turned on in the instance). Server exports
         /// also read wasm internals declarations from .hmod packages directly in this folder
         folder: Option<PathBuf>,
-        /// Export mode: build a standalone dedicated-server engine into this folder instead of
-        /// an instance's build. Needs a mod FOLDER; no instance is read or changed, and no
-        /// launcher config is written
+        /// Export a standalone dedicated server from FOLDER. Approval stays with the launcher
+        /// and does not travel with the export
         #[arg(
             long = "server-output",
             value_name = "DIR",
@@ -870,8 +869,8 @@ enum Cmd {
         /// plays (rebuilds the mods for that pinned SDK)
         #[arg(long, conflicts_with = "version")]
         update: bool,
-        /// Trust the current native sources and their resolved dependencies for this
-        /// build. Changes need fresh approval. Revoke in Settings > Storage.
+        /// Approve this group of sources and resolved dependencies until they change.
+        /// Revoke in Settings > Storage
         #[arg(long)]
         trust_native_code: bool,
         /// Native mods use the pinned SDK's optimized compilation settings.
