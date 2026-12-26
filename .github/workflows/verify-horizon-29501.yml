@@ -33,7 +33,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ad994183f110d3beb2f48897503e177688d9cf76
+          ref: e16803ae58cb083555b8eb3762dcf1625fd3f613
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
@@ -68,7 +68,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ad994183f110d3beb2f48897503e177688d9cf76
+          ref: e16803ae58cb083555b8eb3762dcf1625fd3f613
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
@@ -125,7 +125,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ad994183f110d3beb2f48897503e177688d9cf76
+          ref: e16803ae58cb083555b8eb3762dcf1625fd3f613
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
