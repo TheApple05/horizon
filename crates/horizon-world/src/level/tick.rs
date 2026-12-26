@@ -328,7 +328,6 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
     /// move, else the world's own (decay, growth, melting).
     pub(crate) fn tick_cause(&self, state: BlockStateId) -> super::change_cause::ChangeCause {
         use super::change_cause::ChangeCause;
-        use super::classes::Class;
         if self.b.instance_of(state, Class::BaseFire) {
             ChangeCause::Fire
         } else if self.b.instance_of(state, Class::PistonBase)

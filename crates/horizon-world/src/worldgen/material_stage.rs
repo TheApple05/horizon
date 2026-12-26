@@ -1344,6 +1344,7 @@ mod tests {
         registry::{BlockRegistry, BlockStateId},
         worldgen::terrain::{PreLightChunkStage, TerrainBlockStates},
     };
+    use horizon_core::random::LegacyRandom;
     use horizon_core::{nbt::Tag, position::ChunkPos};
 
     mod fused;
@@ -1592,8 +1593,6 @@ mod tests {
 
     #[test]
     fn check_extensions_matches_full_scan_and_handles_unnumbered_surface() {
-        use horizon_core::random::LegacyRandom;
-
         let registry = registry();
         let root = LegacyRandom::new(99).fork_positional();
         let extensions = test_extensions(root);
@@ -1707,7 +1706,7 @@ mod tests {
     #[test]
     fn badlands_border_chunk_with_region_bitset_matches_unconditional_path() {
         use crate::worldgen::biome_chunk::{BiomeChunk, BiomeRegion};
-        use horizon_core::{biome::obfuscate_seed, random::LegacyRandom};
+        use horizon_core::biome::obfuscate_seed;
 
         let registry = registry();
         let root = LegacyRandom::new(99).fork_positional();
@@ -1807,7 +1806,7 @@ mod tests {
     #[test]
     fn fused_column_respects_surface_veins_gaps_and_carvings() {
         use crate::worldgen::{aquifer::AquiferError, material_condition::MaterialCondition};
-        use horizon_core::{density::SampleError, random::LegacyRandom};
+        use horizon_core::density::SampleError;
 
         #[derive(Debug)]
         struct Field(fn(i32) -> f32);

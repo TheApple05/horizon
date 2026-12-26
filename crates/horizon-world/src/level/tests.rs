@@ -4,6 +4,8 @@
 use super::*;
 use crate::chunk::BlockState;
 use horizon_core::random::RandomSource;
+use horizon_core::ticks::TickPriority;
+use std::cell::RefCell;
 use std::{
     collections::{HashMap, HashSet},
     sync::OnceLock,
@@ -583,7 +585,6 @@ macro_rules! world {
 #[test]
 #[ignore = "daily"]
 fn block_observation_follows_successful_commits_only() {
-    use std::cell::RefCell;
     #[derive(Debug, PartialEq)]
     enum Observation {
         Block(BlockPos, BlockStateId, BlockStateId),
@@ -687,7 +688,6 @@ fn max_local_raw_brightness_is_full_outside_the_gate() {
 #[test]
 #[ignore = "daily"]
 fn neighbor_observation_follows_dispatch_order() {
-    use std::cell::RefCell;
     struct Observer {
         inner: TestLevel,
         seen: RefCell<Vec<(BlockPos, BlockStateId, BlockId, bool)>>,
@@ -1155,8 +1155,6 @@ fn random_tick_hook_can_change_the_block_and_skip_its_own_tick() {
 #[test]
 #[ignore = "daily"]
 fn tick_block_hook_can_change_the_block_and_skip_its_own_tick() {
-    use horizon_core::ticks::TickPriority;
-
     struct Ticked {
         inner: TestLevel,
         b: &'static Behaviours,
@@ -1328,7 +1326,6 @@ fn fences_connect_and_disconnect() {
 #[test]
 #[ignore = "daily"]
 fn a_barrel_recounts_its_openers_on_its_scheduled_tick() {
-    use horizon_core::ticks::TickPriority;
     let mut w = world!();
     let barrel = w.id("barrel", &[("facing", "north"), ("open", "true")]);
     let pos = BlockPos::new(0, 1, 0);
@@ -2746,7 +2743,6 @@ fn a_client_wire_keeps_the_servers_power_when_a_neighbour_changes() {
 #[test]
 #[ignore = "daily"]
 fn a_client_wire_removed_leaves_its_neighbours_alone() {
-    use std::cell::RefCell;
     struct Heard {
         inner: TestLevel,
         seen: RefCell<Vec<BlockPos>>,
@@ -5048,9 +5044,6 @@ fn flowers_and_saplings_can_be_placed_in_flower_pots() {
 #[test]
 #[ignore = "daily"]
 fn update_shape_hook_can_answer_for_the_block() {
-    use horizon_core::ticks::TickPriority;
-    use std::cell::RefCell;
-
     struct Shaper {
         inner: TestLevel,
         b: &'static Behaviours,
@@ -5200,7 +5193,6 @@ fn update_shape_hook_can_answer_for_the_block() {
 fn the_level_chooses_the_state_a_block_is_placed_in() {
     use crate::fluid::{FluidKind, FluidState};
     use horizon_core::geometry::Vec3;
-    use std::cell::RefCell;
 
     /// What one call of the hook was asked.
     struct Asked {
@@ -6062,8 +6054,6 @@ mod respawn_anchor;
 #[test]
 #[ignore = "daily"]
 fn a_shulker_lid_updates_the_shapes_and_redstone_of_its_neighbours() {
-    use std::cell::RefCell;
-
     struct Observer {
         inner: TestLevel,
         seen: RefCell<Vec<(BlockPos, BlockStateId, BlockId, bool)>>,
