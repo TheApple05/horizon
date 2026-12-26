@@ -3280,6 +3280,7 @@ impl Menu {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::crafting::{Ingredient, Recipe, Template};
     use crate::{banner::Banners, brewing::Brewing, crafting::Recipes};
     use horizon_world::loot::PackOverlay;
 
@@ -5948,7 +5949,6 @@ pub(crate) mod tests {
     /// crafting works even if the recipe is not known by the player.
     #[test]
     fn limited_crafting_disabled_allows_crafting_unknown_recipe() {
-        use crate::crafting::{Ingredient, Recipe, Template};
         let mut recipes = Recipes::empty();
         recipes.crafting.push((
             "oak_planks".into(),
@@ -5981,7 +5981,6 @@ pub(crate) mod tests {
     /// an unlearned recipe is blocked (result slot is None).
     #[test]
     fn limited_crafting_enabled_blocks_unknown_recipe() {
-        use crate::crafting::{Ingredient, Recipe, Template};
         let mut recipes = Recipes::empty();
         recipes.crafting.push((
             "oak_planks".into(),
@@ -6019,7 +6018,6 @@ pub(crate) mod tests {
     /// a learned recipe (present in `known_recipes`) crafts successfully.
     #[test]
     fn limited_crafting_enabled_allows_known_recipe() {
-        use crate::crafting::{Ingredient, Recipe, Template};
         let mut recipes = Recipes::empty();
         recipes.crafting.push((
             "oak_planks".into(),
@@ -6060,7 +6058,7 @@ pub(crate) mod tests {
     /// crafting gates it like any other recipe until it is known.
     #[test]
     fn limited_crafting_enabled_allows_special_recipe() {
-        use crate::crafting::{Ingredient, Recipe, Special, Template};
+        use crate::crafting::Special;
         let mut recipes = Recipes::empty();
         recipes.crafting.push((
             "firework_rocket".into(),

@@ -3755,6 +3755,7 @@ pub fn command_components(text: &str) -> Result<Tag, String> {
 mod tests {
     use super::*;
     use crate::banner_layer::BannerLayer;
+    use crate::items::Items;
 
     /// `ExtraCodecs.UNSIGNED_BYTE`: a flight duration above 127 is saved as a negative byte.
     #[test]
@@ -5124,7 +5125,6 @@ mod tests {
     }
 
     fn check_max_stack_saved_prototype(decoded: bool) {
-        use crate::items::Items;
         use horizon_world::loot::PackOverlay;
         let root =
             std::env::temp_dir().join(format!("h088-prototypes-{}-{decoded}", std::process::id()));
@@ -5544,7 +5544,6 @@ mod tests {
     /// so a reloaded dropped stack keeps its scale.
     #[test]
     fn lingering_potion_scale_matching_a_pack_prototype_survives_save() {
-        use crate::items::Items;
         let parse = |text: &str| horizon_core::nbt::parse_snbt(text).unwrap().0;
         let Tag::Compound(prototype) = parse(r#"{"minecraft:potion_duration_scale":0.5f}"#) else {
             panic!("prototype compound");
@@ -5574,7 +5573,6 @@ mod tests {
     /// stack the same way leaves nothing to save; a differing value stays.
     #[test]
     fn prototype_equal_values_leave_the_saved_patch_as_codecs_read() {
-        use crate::items::Items;
         let prototype = horizon_core::json_nbt::json_to_compound(
             serde_json::json!({
                 "minecraft:enchantable": {"value": 1},

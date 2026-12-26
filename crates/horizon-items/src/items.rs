@@ -4660,6 +4660,9 @@ mod consume_effect_tests {
 
 #[cfg(test)]
 mod tests {
+    use horizon_core::nbt::Tag;
+    use horizon_world::loot::{LootPlace, with_native_loot_place};
+
     mod enchant_select_tests {
         include!("enchant_select_tests.rs");
     }
@@ -5905,7 +5908,7 @@ mod tests {
     /// location gate keeps this engine's no-place answer.
     #[test]
     fn advancement_target_and_place_gate_entity_and_location_conditions() {
-        use horizon_world::loot::{LootData, LootLevel, LootPlace, with_native_loot_place};
+        use horizon_world::loot::{LootData, LootLevel};
         let root =
             std::env::temp_dir().join(format!("items-advancement-target-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
@@ -5987,7 +5990,7 @@ mod tests {
     /// vacuously through the no-place answer.
     #[test]
     fn advancement_reward_biome_and_structure_tags_match_the_place() {
-        use horizon_world::loot::{LootLevel, LootPlace, LootStructure, with_native_loot_place};
+        use horizon_world::loot::{LootLevel, LootStructure};
         let mut items = Items::for_tests(HashMap::new());
         items.biome_tag_order = [(
             "minecraft:is_jungle".to_owned(),
@@ -6216,7 +6219,6 @@ mod tests {
     /// entity does not carry, does not match.
     #[test]
     fn match_block_reads_the_block_entity_components() {
-        use horizon_world::loot::{LootPlace, with_native_loot_place};
         let items = Items::for_tests(HashMap::new());
         let props = horizon_world::chunk::BlockProperties::new();
         let collected = || {
@@ -6264,7 +6266,6 @@ mod tests {
     /// other value stays exact.
     #[test]
     fn match_block_custom_data_json_and_snbt_decode_alike() {
-        use horizon_world::loot::{LootPlace, with_native_loot_place};
         let items = Items::for_tests(HashMap::new());
         let props = horizon_world::chunk::BlockProperties::new();
         let matched = |collected: &str, custom_data: Value| {
@@ -6309,7 +6310,7 @@ mod tests {
     /// captured place keeps the engine's historical answer of true.
     #[test]
     fn block_drops_read_the_captured_place_for_location_check() {
-        use horizon_world::loot::{LootBlockState, LootPlace, with_native_loot_place};
+        use horizon_world::loot::LootBlockState;
         let registry = BlockRegistry::from_facts_json(
             &br#"{"defaults":{"minecraft:stone":0,"minecraft:dirt":1},"states":[["stone",false,false,"","minecraft:stone"],["dirt",false,false,"","minecraft:dirt"]]}"#[..],
         )
@@ -6373,7 +6374,7 @@ mod tests {
     /// still drops when it is broken, with the origin's facts captured.
     #[test]
     fn a_double_plants_offset_location_checks_still_hold_with_a_captured_place() {
-        use horizon_world::loot::{LootBlockState, LootPlace, with_native_loot_place};
+        use horizon_world::loot::LootBlockState;
         let registry = BlockRegistry::from_facts_json(
             &br#"{"defaults":{"minecraft:tall_grass":0},"states":[["tall_grass",false,false,"","minecraft:tall_grass"]]}"#[..],
         )
@@ -6508,7 +6509,6 @@ mod tests {
 
     #[test]
     fn loot_patches_keep_nbt_types_removals_and_order() {
-        use horizon_core::nbt::Tag;
         let mut stack = ItemStack::new("minecraft:stone", 1);
         stack
             .data_mut()
@@ -6542,7 +6542,6 @@ mod tests {
 
     #[test]
     fn loot_trim_patch_decodes_materializes_captures_and_removes() {
-        use horizon_core::nbt::Tag;
         let mut stack = ItemStack::new("minecraft:iron_chestplate", 1);
         let before = loot_of(&stack);
         let mut after = before.clone();
@@ -7083,7 +7082,6 @@ mod tests {
     /// attribute and id; `replace` starts from no modifiers.
     #[test]
     fn set_attributes_replaces_matching_entry() {
-        use horizon_core::nbt::Tag;
         let items = Items::for_tests(HashMap::new());
         let props = horizon_world::chunk::BlockProperties::new();
         let roll = |replace: Option<bool>| {
@@ -7236,7 +7234,6 @@ mod tests {
     /// slot this engine carries, so its name copy leaves the stack).
     #[test]
     fn copy_sources_reach_the_rolled_item() {
-        use horizon_core::nbt::Tag;
         let mut items = Items::for_tests(HashMap::new());
         let table = json!({"pools":[{"rolls":1,"entries":[{"type":"minecraft:item","name":"minecraft:player_head",
         "modifier":[
@@ -7284,7 +7281,6 @@ mod tests {
     /// entity the place captured, the include filter applied.
     #[test]
     fn copy_from_the_block_entity_place() {
-        use horizon_core::nbt::Tag;
         let items = Items::for_tests(HashMap::new());
         let props = horizon_world::chunk::BlockProperties::new();
         let table = json!({"pools":[{"rolls":1,"entries":[{"type":"minecraft:item","name":"minecraft:chest",
@@ -7475,7 +7471,6 @@ mod tests {
     /// `SetRandomDyesFunction`/`SetRandomPotionFunction` pick as vanilla's.
     #[test]
     fn container_loot_fireworks_dyes_and_potion() {
-        use horizon_core::nbt::Tag;
         let items = Items::for_tests(HashMap::new());
         let props = horizon_world::chunk::BlockProperties::new();
         let table = json!({"pools":[{"rolls":1,"entries":[{"type":"minecraft:item","name":"minecraft:firework_rocket",
