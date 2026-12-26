@@ -2313,6 +2313,10 @@ fn enabled(
     let Some(expr) = keys.iter().find_map(|k| properties.get(k)) else {
         return true;
     };
+    // Check the original property before lexing it or expanding names into defined(...).
+    if expr.len() > crate::condition::MAX_CONDITION_BYTES {
+        return false;
+    }
     // `true`/`false` as numbers, every other name as `defined(name)`, then the `#if` arithmetic.
     let mut condition = String::new();
     for token in crate::macros::lex(expr) {
@@ -2326,7 +2330,8 @@ fn enabled(
             t => condition.push_str(t),
         }
     }
-    eval_condition(&condition, macros).ok() != Some(0)
+    // Omission enables the program. An explicit condition must evaluate to true.
+    eval_condition(&condition, macros).is_ok_and(|value| value != 0)
 }
 
 /// `blend.<program>`: `Some(None)` for `off`, `Some(factors)`, or `None` when absent or not
@@ -2415,6 +2420,26 @@ fn flips(properties: &Properties, program: &str) -> Vec<(u32, bool)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_rejected_condition_does_not_enable_a_program() {
+        let macros = Macros::default();
+        let on = |text: &str| {
+            let properties = Properties::parse(text, &macros);
+            enabled(
+                &properties,
+                "world0",
+                "composite",
+                &macros,
+                &BTreeSet::new(),
+            )
+        };
+        assert!(on(""));
+        assert!(on("program.composite.enabled = true"));
+        assert!(!on("program.composite.enabled = false"));
+        let flat = " || false".repeat(512);
+        assert!(!on(&format!("program.composite.enabled = false{flat}")));
+    }
 
     #[test]
     fn invalid_indirect_requests_skip_the_compute_instead_of_dispatching_directly() {

@@ -8,7 +8,7 @@ use crate::Macros;
 use crate::macros::{Budget, MAX_LINE_TOKENS, is_ident, is_ident_start};
 
 // A single directive can be large even without any macro replacements or nesting.
-const MAX_CONDITION_BYTES: usize = 64 << 10;
+pub(crate) const MAX_CONDITION_BYTES: usize = 64 << 10;
 const MAX_CONDITION_TOKENS: usize = 1024;
 
 /// The value of a condition; `Err` says what is wrong with it.
