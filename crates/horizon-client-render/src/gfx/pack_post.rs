@@ -594,6 +594,20 @@ struct Pass {
 }
 
 impl Pass {
+    fn bind_render_groups(
+        &self,
+        rp: &mut wgpu::RenderPass<'_>,
+        group: &wgpu::BindGroup,
+        buffers: &pack_images::Buffers,
+    ) {
+        rp.set_bind_group(0, group, &[]);
+        if self.buffers
+            && let Some(g) = &buffers.group
+        {
+            rp.set_bind_group(4, g, &[]);
+        }
+    }
+
     fn can_overwrite(&self, location: u32) -> bool {
         self.viewport.is_none()
             && location < 32
@@ -5432,12 +5446,7 @@ impl PackPost {
         draw: &mut TerrainDraw<'_>,
     ) {
         rp.set_pipeline(pipeline);
-        rp.set_bind_group(0, group, &[]);
-        if pass.buffers
-            && let Some(g) = &self.buffers.group
-        {
-            rp.set_bind_group(4, g, &[]);
-        }
+        pass.bind_render_groups(rp, group, &self.buffers);
         if pass.draw {
             let stage = if list.translucent() {
                 "TERRAIN_TRANSLUCENT"
@@ -5582,12 +5591,7 @@ impl PackPost {
             {
                 let mut rp = self.begin(encoder, pass);
                 rp.set_pipeline(pass.render());
-                rp.set_bind_group(0, &group, &[]);
-                if pass.buffers
-                    && let Some(g) = &self.buffers.group
-                {
-                    rp.set_bind_group(4, g, &[]);
-                }
+                pass.bind_render_groups(&mut rp, &group, &self.buffers);
                 rp.set_bind_group(1, &geometry.table_group, &[]);
                 rp.set_vertex_buffer(0, geometry.vertices());
                 rp.set_index_buffer(geometry.indices.slice(..), wgpu::IndexFormat::Uint32);
@@ -5640,12 +5644,7 @@ impl PackPost {
             {
                 let mut rp = self.begin_with(encoder, pass, true, None);
                 rp.set_pipeline(mask);
-                rp.set_bind_group(0, &group, &[]);
-                if pass.buffers
-                    && let Some(g) = &self.buffers.group
-                {
-                    rp.set_bind_group(4, g, &[]);
-                }
+                pass.bind_render_groups(&mut rp, &group, &self.buffers);
                 rp.set_bind_group(1, &geometry.table_group, &[]);
                 rp.set_vertex_buffer(0, geometry.vertices());
                 rp.set_index_buffer(geometry.indices.slice(..), wgpu::IndexFormat::Uint32);
@@ -5754,12 +5753,7 @@ impl PackPost {
             let mut on_portal = false;
             let mut rp = self.begin(encoder, pass);
             rp.set_pipeline(pass.render());
-            rp.set_bind_group(0, &group, &[]);
-            if pass.buffers
-                && let Some(g) = &self.buffers.group
-            {
-                rp.set_bind_group(4, g, &[]);
-            }
+            pass.bind_render_groups(&mut rp, &group, &self.buffers);
             rp.set_bind_group(1, &geometry.table_group, &[]);
             rp.set_vertex_buffer(0, geometry.vertices());
             rp.set_index_buffer(geometry.indices.slice(..), wgpu::IndexFormat::Uint32);
@@ -5974,12 +5968,7 @@ impl PackPost {
             {
                 let mut rp = self.begin(encoder, &pass);
                 rp.set_pipeline(pass.render());
-                rp.set_bind_group(0, &group, &[]);
-                if pass.buffers
-                    && let Some(g) = &self.buffers.group
-                {
-                    rp.set_bind_group(4, g, &[]);
-                }
+                pass.bind_render_groups(&mut rp, &group, &self.buffers);
                 rp.set_bind_group(1, &geometry.group, &[]);
                 rp.set_vertex_buffer(0, geometry.vertices());
                 rp.set_index_buffer(geometry.indices.slice(..), wgpu::IndexFormat::Uint32);
@@ -6042,12 +6031,7 @@ impl PackPost {
         {
             let mut rp = self.begin(encoder, &pass);
             rp.set_pipeline(pass.render());
-            rp.set_bind_group(0, &group, &[]);
-            if pass.buffers
-                && let Some(g) = &self.buffers.group
-            {
-                rp.set_bind_group(4, g, &[]);
-            }
+            pass.bind_render_groups(&mut rp, &group, &self.buffers);
             rp.set_bind_group(1, &clouds.group, &[]);
             if pass.draw {
                 self.draws.bind(&mut rp, "CLOUDS");
@@ -6079,12 +6063,7 @@ impl PackPost {
         {
             let mut rp = self.begin(encoder, &pass);
             rp.set_pipeline(pass.render());
-            rp.set_bind_group(0, &group, &[]);
-            if pass.buffers
-                && let Some(g) = &self.buffers.group
-            {
-                rp.set_bind_group(4, g, &[]);
-            }
+            pass.bind_render_groups(&mut rp, &group, &self.buffers);
             if pass.draw {
                 self.draws.bind(&mut rp, "OUTLINE");
             }
@@ -6189,12 +6168,7 @@ impl PackPost {
             {
                 let mut rp = self.begin(encoder, &pass);
                 rp.set_pipeline(pass.render());
-                rp.set_bind_group(0, &group, &[]);
-                if pass.buffers
-                    && let Some(g) = &self.buffers.group
-                {
-                    rp.set_bind_group(4, g, &[]);
-                }
+                pass.bind_render_groups(&mut rp, &group, &self.buffers);
                 rp.set_bind_group(1, &geometry.group, &[]);
                 rp.set_vertex_buffer(0, geometry.vertices());
                 rp.set_index_buffer(geometry.indices.slice(..), wgpu::IndexFormat::Uint32);
@@ -6241,12 +6215,7 @@ impl PackPost {
             {
                 let mut rp = self.begin(encoder, pass);
                 rp.set_pipeline(pass.render());
-                rp.set_bind_group(0, &group, &[]);
-                if pass.buffers
-                    && let Some(g) = &self.buffers.group
-                {
-                    rp.set_bind_group(4, g, &[]);
-                }
+                pass.bind_render_groups(&mut rp, &group, &self.buffers);
                 if pass.draw {
                     self.draws.bind(&mut rp, "RAIN_SNOW");
                 }
@@ -6610,12 +6579,7 @@ impl PackPost {
                     ..Default::default()
                 });
                 rp.set_pipeline(pass.render());
-                rp.set_bind_group(0, &group, &[]);
-                if pass.buffers
-                    && let Some(g) = &self.buffers.group
-                {
-                    rp.set_bind_group(4, g, &[]);
-                }
+                pass.bind_render_groups(&mut rp, &group, &self.buffers);
                 rp.draw(0..6, 0..1);
             }
             drop(attachments);
@@ -7213,12 +7177,7 @@ impl PackPost {
                     ..Default::default()
                 });
                 rp.set_pipeline(pass.render());
-                rp.set_bind_group(0, &group, &[]);
-                if pass.buffers
-                    && let Some(g) = &self.buffers.group
-                {
-                    rp.set_bind_group(4, g, &[]);
-                }
+                pass.bind_render_groups(&mut rp, &group, &self.buffers);
                 if let Some(scale) = pass.viewport {
                     let [x, y, w, h] = viewport(out, scale);
                     rp.set_viewport(x, y, w, h, 0.0, 1.0);
