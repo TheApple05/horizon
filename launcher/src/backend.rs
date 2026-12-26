@@ -418,7 +418,10 @@ fn game_releases_with(
     asset: Option<&str>,
     fallback: Option<&str>,
 ) -> Vec<Release> {
-    let keep = |tag: &str| is_game_tag(tag) || horizon_release_sign::is_nightly(tag);
+    let keep = |tag: &str| {
+        (is_game_tag(tag) || horizon_release_sign::is_nightly(tag))
+            && crate::browser::safe_name(tag).is_some()
+    };
     let mut out = parse_releases(list, asset, keep);
     if fallback.is_some() {
         // The same releases in the same order: only the asset looked for differs.
@@ -708,20 +711,15 @@ pub fn version_dir(tag: &str) -> PathBuf {
 
 /// A version's folder when `tag` is exactly one path component below [`versions_dir`].
 fn safe_version_dir(tag: &str) -> Result<PathBuf, String> {
-    let mut components = Path::new(tag).components();
-    let single = matches!(components.next(), Some(std::path::Component::Normal(_)))
-        && components.next().is_none()
-        && !tag.contains('/')
-        && !tag.contains('\\');
-    let root = versions_dir();
-    let target = root.join(tag);
-    if !single || target.parent() != Some(root.as_path()) {
-        return Err(crate::i18n::trf(
-            "{tag} is not a valid Horizon version.",
-            &[("tag", tag)],
-        ));
-    }
-    Ok(target)
+    // The same portable name rules as downloads, including Windows trailing dots and spaces.
+    crate::browser::safe_name(tag)
+        .map(version_dir)
+        .ok_or_else(|| {
+            crate::i18n::trf(
+                "{file} is not a Horizon game for this computer.",
+                &[("file", tag)],
+            )
+        })
 }
 
 const COMPLETE: &str = ".installed";
@@ -3727,6 +3725,7 @@ mod tests {
             "v0.2.95",
             "nightly-2026-10-28-0c02067",
             "imported-2026-11-01-0123456",
+            "native-2026-11-01-abcdef",
         ] {
             let path = safe_version_dir(tag).unwrap();
             assert_eq!(path.parent(), Some(root.as_path()));
@@ -3741,6 +3740,10 @@ mod tests {
             "/tmp/horizon",
             r"prefix\..\worlds",
             "v0.2.95/",
+            "v0.2.95.",
+            "v0.2.95 ",
+            "v0.2:95",
+            ".v0.2.95.partial",
         ] {
             assert!(safe_version_dir(tag).is_err(), "{tag}");
         }
@@ -4913,6 +4916,9 @@ pub fn {f}("
             "name": "Something else",
             "published_at": "../worlds/players",
             "assets": [{"name": asset, "browser_download_url": "malicious", "size": 1}]
+        }, {
+            "tag_name": "v1.0/",
+            "assets": [{"name": asset, "browser_download_url": "invalid", "size": 1}]
         }]);
         assert!(game_releases(&list).is_empty());
     }
