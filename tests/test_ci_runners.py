@@ -121,5 +121,34 @@ class OwnRunnerTests(unittest.TestCase):
         self.assertIn('if [ "$head" != "${GITHUB_REPOSITORY:-}" ]', script)
 
 
+class LauncherReleaseBoundaryTests(unittest.TestCase):
+    def setUp(self):
+        self.workflow = (WORKFLOWS / "launcher.yml").read_text()
+        self.workflow_jobs = dict(jobs(self.workflow))
+
+    def test_non_main_source_uses_main_workflow(self):
+        head = self.workflow.split("\njobs:\n", 1)[0]
+        self.assertEqual(triggers(self.workflow), {"push", "schedule", "repository_dispatch"})
+        self.assertIn("branches: [main]", head)
+        self.assertNotIn("workflow_dispatch:", head)
+        decide = self.workflow_jobs["decide"]
+        self.assertIn("ref: ${{ github.event.client_payload.ref || 'main' }}", decide)
+        self.assertIn("HEAD_SHA: ${{ steps.source.outputs.head ||", decide)
+        self.assertIn('[[ "$source_ref" != main ]]', decide)
+
+    def test_release_authority_requires_trusted_decision(self):
+        build = self.workflow_jobs["build"]
+        runner = runs_on(build)
+        self.assertIn("needs.decide.outputs.trusted == 'true' && (vars.MAC_RUNNER", runner)
+        self.assertIn("horizon-nightly", runner)
+        self.assertIn("needs.decide.outputs.trusted == 'true' && secrets.HORIZON_CURSEFORGE_API_KEY", build)
+        self.assertIn("needs.decide.outputs.trusted == 'true' && github.token", build)
+        self.assertIn("save-if: ${{ needs.decide.outputs.trusted == 'true' }}", build)
+        self.assertIn("if: runner.os == 'macOS' && needs.decide.outputs.trusted == 'true'", build)
+        self.assertIn("MACOS_SIGN_IDENTITY: ${{ needs.decide.outputs.trusted == 'true'", build)
+        sign = self.workflow_jobs["sign"]
+        self.assertIn("needs.decide.outputs.trusted == 'true' && secrets.RELEASE_SIGNING_KEY", sign)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -379,7 +379,16 @@ the same for a server.
 
 `.github/workflows/launcher.yml` releases the launcher the same way. It starts on a push to main that changes
 `launcher/`, `crates/horizon-prepare/` or `crates/horizon-theme/` (what the launcher builds in), every hour at :47,
-and by hand; pushes to `launcher` and `launcher-*` branches only build.
+and by hand. A branch build is requested with a `repository_dispatch`, so GitHub runs main's workflow and executes
+the requested source only in the build job. It uses the isolated `horizon-nightly` macOS runner, receives no
+repository secret, passes no GitHub token to branch code, signs ad hoc, and cannot save a cache used by a release.
+Only a real release of main uses `MAC_RUNNER`, the Developer ID keychain and the release cache:
+
+```sh
+gh api --method POST repos/{owner}/{repo}/dispatches -f event_type=launcher -F 'client_payload[ref]=launcher'
+gh api --method POST repos/{owner}/{repo}/dispatches -f event_type=launcher \
+  -F 'client_payload[dry_run]=false' -F 'client_payload[force]=true'
+```
 
 - `tools/release_train.py decide --kind launcher` counts the pull requests merged since the last published
   launcher release that changed those paths (not `launcher/links.json`, which the launcher reads from main, nor
