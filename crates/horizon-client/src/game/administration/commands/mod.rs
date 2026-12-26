@@ -4873,7 +4873,6 @@ mod teleport_rider_tests {
 mod selector_bounds_tests {
     use super::*;
     use horizon_client::{entities::ArmorStand, mobs::Mob};
-    use horizon_core::geometry::Vec3;
 
     #[test]
     #[ignore = "daily"]
@@ -5074,13 +5073,15 @@ mod query_feedback_tests {
 
 #[cfg(test)]
 mod forced_respawn_tests {
+    use crate::game::native_entity_refs::tests::with_game;
+    use horizon_client::chunk::Chunk;
+    use horizon_core::geometry::Vec3;
+    use std::sync::Arc;
+
     #[test]
     #[ignore = "daily"]
     fn setworldspawn_reports_normalized_rotation() {
-        use crate::game::native_entity_refs::tests::with_game;
-        use horizon_client::{chunk::Chunk, motion::PlayerMotion, text::Text};
-        use horizon_core::geometry::Vec3;
-        use std::sync::Arc;
+        use horizon_client::{motion::PlayerMotion, text::Text};
 
         with_game(|game| {
             game.player = Some(PlayerMotion::new(game.motion, Vec3::new(5.5, 64.0, 5.5)).unwrap());
@@ -5108,10 +5109,7 @@ mod forced_respawn_tests {
     fn spawnpoint_keeps_and_prints_the_yaw_vanilla_wraps() {
         // SetSpawnCommand.setSpawn: `Mth.wrapDegrees(rotation.y)`, so 37.3 stays
         // 37.3f (not 37.300003f) and 200.2 becomes 200.2f % 360 - 360.
-        use crate::game::native_entity_refs::tests::with_game;
-        use horizon_client::{chunk::Chunk, motion::PlayerMotion, text::Text};
-        use horizon_core::geometry::Vec3;
-        use std::sync::Arc;
+        use horizon_client::{motion::PlayerMotion, text::Text};
 
         with_game(|game| {
             game.player = Some(PlayerMotion::new(game.motion, Vec3::new(5.5, 64.0, 5.5)).unwrap());
@@ -5147,8 +5145,6 @@ mod forced_respawn_tests {
     #[test]
     #[ignore = "daily"]
     fn setworldspawn_accepts_unloaded_spawnable_positions() {
-        use crate::game::native_entity_refs::tests::with_game;
-
         with_game(|game| {
             game.build_registries();
             game.set_allow_commands(true);
@@ -5179,9 +5175,6 @@ mod forced_respawn_tests {
     #[test]
     #[ignore = "daily"]
     fn overworld_spawnpoint_is_validated_at_both_player_blocks() {
-        use horizon_client::chunk::Chunk;
-        use horizon_core::geometry::Vec3;
-        use std::sync::Arc;
         let root = std::path::PathBuf::from(std::env::var_os("HORIZON_TEST_RESOURCES").unwrap());
         let mut resources = None;
         let mut game = crate::game::game_tests::tests::loaded_game(
@@ -5245,11 +5238,7 @@ mod forced_respawn_tests {
         // respawn at it, while the anchor keeps its charges
         // (ServerPlayer.findRespawnAndUseSpawnBlock only consumes one when the
         // config is not forced).
-        use crate::game::{
-            Dim, native_entity_refs::tests::with_game, respawn_anchor::RespawnConfig,
-        };
-        use horizon_client::chunk::Chunk;
-        use std::sync::Arc;
+        use crate::game::{Dim, respawn_anchor::RespawnConfig};
         with_game(|game| {
             game.world
                 .chunks

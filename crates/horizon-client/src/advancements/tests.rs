@@ -882,7 +882,6 @@ fn jukebox_playable_predicate_needs_the_component_and_its_song() {
 /// were skipped, so any stack passed them.
 #[test]
 fn item_predicates_test_books_fireworks_trims_and_containers() {
-    use serde_json::json;
     let view = |id: &str, components: serde_json::Value| ItemView {
         id: id.into(),
         count: 1,
@@ -963,7 +962,6 @@ fn item_predicates_test_books_fireworks_trims_and_containers() {
 }
 #[test]
 fn potion_contents_only_normalizes_the_potion_holder() {
-    use serde_json::json;
     let matches = |want, have| {
         same_component(
             "minecraft:potion_contents",
@@ -993,7 +991,6 @@ fn potion_contents_only_normalizes_the_potion_holder() {
 /// the data file wrote them; naming every field still equals them.
 #[test]
 fn a_default_rocket_equals_its_fireworks_written_in_full() {
-    use serde_json::json;
     let want = |flight: i32| {
         json!({"items": "minecraft:firework_rocket", "components": {
             "minecraft:fireworks": {"flight_duration": flight, "explosions": []}}})
@@ -1027,7 +1024,6 @@ fn a_default_rocket_equals_its_fireworks_written_in_full() {
 /// `durability` is what is left of `max_damage`.
 #[test]
 fn item_damage_predicate_reads_durability_and_needs_the_component() {
-    use serde_json::json;
     let view = |components, prototype| ItemView {
         id: "minecraft:iron_sword".into(),
         count: 1,
@@ -3038,7 +3034,6 @@ fn unsupported_chance_shapes_keep_prior_false_without_a_draw() {
 #[cfg(test)]
 mod movement_model_tests {
     use super::*;
-    use serde_json::json;
 
     #[test]
     fn added_model_movement_units_exact_bounds_and_squared_bounds() {
@@ -3201,8 +3196,6 @@ mod movement_model_tests {
 
 #[test]
 fn tick_filter_never_rejects_matching_entity_views() {
-    use serde_json::json;
-
     struct BlockWorld {
         block_name: &'static str,
     }

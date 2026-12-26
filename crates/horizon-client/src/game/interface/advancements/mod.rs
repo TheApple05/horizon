@@ -5243,7 +5243,6 @@ mod slots_tests {
 mod item_predicate_tests {
     use super::*;
     use serde_json::json;
-    use std::collections::BTreeMap;
 
     struct Nowhere;
     impl adv::World for Nowhere {

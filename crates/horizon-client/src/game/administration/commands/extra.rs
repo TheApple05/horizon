@@ -1346,7 +1346,7 @@ impl Game<'_> {
     /// source, and go to the console's log, to the player's connection wherever on the server they are by now, or
     /// to this game's own chat (an outer capture first).
     fn answer_later(&mut self, asker: Asker, say: impl FnOnce(&mut Self)) {
-        use horizon_protocol::packets::play::{Clientbound as C, SystemChat};
+        use horizon_protocol::packets::play::SystemChat;
 
         let outer_source = std::mem::replace(&mut self.command_source, asker.source);
         let outer_capture = self.chat_capture.replace(Vec::new());

@@ -2308,6 +2308,7 @@ impl Game<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::game::native_entity_refs::tests::with_game;
 
     /// `DataPackCommand`'s inserters edit the whole selected list, the
     /// built-in pack included: `first` and `before vanilla` put a pack under
@@ -2455,10 +2456,7 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn functions_name_mod_commands_from_the_first_world_open() {
-        use std::sync::{
-            Arc,
-            atomic::{AtomicBool, AtomicU32, Ordering},
-        };
+        use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
         struct Commands {
             offered: Arc<AtomicBool>,
             ran: Arc<AtomicU32>,
@@ -2575,7 +2573,6 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn prepared_function_calls_keep_causality_and_fallback_boundaries() {
-        use crate::game::native_entity_refs::tests::with_game;
         use horizon_client::motion::PlayerMotion;
         use horizon_core::geometry::Vec3;
         with_game(|game| {
@@ -2879,7 +2876,6 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn forked_function_replies_keep_task_order_and_actual_callbacks() {
-        use crate::game::native_entity_refs::tests::with_game;
         use horizon_client::motion::PlayerMotion;
         use horizon_core::geometry::Vec3;
         with_game(|game| {
@@ -3060,8 +3056,7 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn function_frames_restore_outer_frame() {
-        use crate::game::native_entity_refs::tests::with_game;
-        use horizon_client::datapack::{Function, FunctionLine};
+        use horizon_client::datapack::FunctionLine;
 
         let mut ran = false;
         with_game(|game| {
@@ -3278,7 +3273,7 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn world_open_loads_functions_before_first_tick() {
-        use crate::game::{native_entity_refs::tests::with_game, world_loading::WorldRequest};
+        use crate::game::world_loading::WorldRequest;
 
         let root = std::env::current_dir()
             .unwrap()
@@ -3705,7 +3700,6 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn the_pack_selection_is_level_dats() {
-        use crate::game::native_entity_refs::tests::with_game;
         use horizon_client::save::{Level, data_pack_selection};
         let root_dir = tempfile::tempdir().unwrap();
         let root = root_dir.path().to_owned();
@@ -3927,7 +3921,6 @@ mod tests {
 mod entity_score_tests {
     use super::*;
     use crate::game::commands::Target;
-    use horizon_core::nbt::Tag;
 
     #[test]
     #[ignore = "daily"]

@@ -2724,6 +2724,10 @@ impl Game<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use horizon_client::{
+        chunk::Chunk,
+        save::{LevelShape, dimension_dir},
+    };
 
     #[test]
     fn levels_clear_empties_parked_and_heard_open() {
@@ -2798,7 +2802,7 @@ mod tests {
             return;
         }
         use crate::game::native_guest_turn_tests::with_guests;
-        use horizon_client::{chunk::Chunk, containers::BlockEntity, items::ItemStack};
+        use horizon_client::{containers::BlockEntity, items::ItemStack};
         use horizon_core::provenance::{
             AlertKind, Census, Held, Loaded, Location, Origin, Pass, Place, StackId,
         };
@@ -3476,8 +3480,7 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_player_spawn_ticket_ends_when_its_chunks_fail_to_generate() {
-        use horizon_client::chunk::Chunk;
-        use horizon_client::streaming::{ChunkGenerator, Proto, Streaming};
+        use horizon_client::streaming::{ChunkGenerator, Proto};
 
         struct Fails;
         impl ChunkGenerator for Fails {
@@ -3598,10 +3601,6 @@ mod tests {
         if isolated_level_case() {
             return;
         }
-        use horizon_client::{
-            chunk::Chunk,
-            save::{LevelShape, dimension_dir},
-        };
         let root = std::path::PathBuf::from(std::env::var_os("HORIZON_TEST_RESOURCES").unwrap());
         let home = std::path::PathBuf::from(std::env::var_os("HORIZON_HOME").unwrap())
             .join("idle-level-close");
@@ -3704,10 +3703,6 @@ mod tests {
         if isolated_level_case() {
             return;
         }
-        use horizon_client::{
-            chunk::Chunk,
-            save::{LevelShape, dimension_dir},
-        };
         let root = std::path::PathBuf::from(std::env::var_os("HORIZON_TEST_RESOURCES").unwrap());
         let home = std::path::PathBuf::from(std::env::var_os("HORIZON_HOME").unwrap())
             .join("idle-close-write");
@@ -3782,7 +3777,6 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn rejected_terrain_keeps_the_level_parked_until_repaired() {
-        use horizon_client::chunk::Chunk;
         use horizon_core::nbt::Tag;
         let root = std::path::PathBuf::from(std::env::var_os("HORIZON_TEST_RESOURCES").unwrap());
         let home = std::path::PathBuf::from(std::env::var_os("HORIZON_HOME").unwrap())
@@ -3840,10 +3834,6 @@ mod tests {
         if isolated_level_case() {
             return;
         }
-        use horizon_client::{
-            chunk::Chunk,
-            save::{LevelShape, dimension_dir},
-        };
         let root = std::path::PathBuf::from(std::env::var_os("HORIZON_TEST_RESOURCES").unwrap());
         let home = std::path::PathBuf::from(std::env::var_os("HORIZON_HOME").unwrap())
             .join("idle-close-listed");

@@ -1274,7 +1274,6 @@ impl Game<'_> {
         pos: [i32; 3],
         mut tag: horizon_core::nbt::Tag,
     ) -> bool {
-        use horizon_core::nbt::Tag;
         self.normalize_command_block_data(pos, &mut tag);
         if self.pot_data(pos).is_some() {
             return self.set_pot_data(pos, &tag).unwrap_or(false);

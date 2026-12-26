@@ -5813,7 +5813,6 @@ impl Screen {
                             EXPIRATIONS[index.min(EXPIRATIONS.len() - 1)]
                                 .1
                                 .map(|seconds| {
-                                    use std::time::{SystemTime, UNIX_EPOCH};
                                     let now = SystemTime::now()
                                         .duration_since(UNIX_EPOCH)
                                         .map(|d| d.as_millis() as i64)
