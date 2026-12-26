@@ -551,7 +551,7 @@ impl Game<'_> {
                     }
                     _ => {
                         let source = self.command_source.unwrap_or_else(|| self.player_source());
-                        let view = source.entity.map(|t| self.entity_view_asked(t, cond));
+                        let view = source.entity.map(|t| self.command_entity_view(t, cond));
                         self.conditions_hold(cond, view.as_ref(), source.pos)
                     }
                 }

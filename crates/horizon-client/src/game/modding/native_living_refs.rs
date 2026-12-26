@@ -2723,16 +2723,7 @@ mod tests {
             game.world
                 .chunks
                 .insert((0, 0), std::sync::Arc::new(Chunk::empty(0, 0)));
-            let id = game
-                .spawn_mob(
-                    "minecraft:wolf",
-                    [2.5, 64.0, 2.5],
-                    true,
-                    super::super::creatures::SpawnSite::Finalizing(
-                        horizon_client::mobs::spawn_rules::Reason::Command,
-                    ),
-                )
-                .unwrap();
+            let id = super::spawn_test_mob(game, "minecraft:wolf", [2.5, 64.0, 2.5]);
             let wolf = game.living(game.entity(id).unwrap()).unwrap();
             assert_eq!(game.living_is_tamed(wolf), Some(false));
             assert_eq!(game.living_owner(wolf), None);
@@ -3191,6 +3182,17 @@ mod tests {
 }
 
 #[cfg(test)]
+fn spawn_test_mob(game: &mut Game<'_>, kind: &str, pos: [f64; 3]) -> u32 {
+    game.spawn_mob(
+        kind,
+        pos,
+        true,
+        super::creatures::SpawnSite::Finalizing(horizon_client::mobs::spawn_rules::Reason::Command),
+    )
+    .unwrap()
+}
+
+#[cfg(test)]
 mod set_tamed_tests {
     use horizon_client::chunk::Chunk;
 
@@ -3201,16 +3203,7 @@ mod set_tamed_tests {
             game.world
                 .chunks
                 .insert((0, 0), std::sync::Arc::new(Chunk::empty(0, 0)));
-            let id = game
-                .spawn_mob(
-                    "minecraft:wolf",
-                    [2.5, 64.0, 2.5],
-                    true,
-                    super::super::creatures::SpawnSite::Finalizing(
-                        horizon_client::mobs::spawn_rules::Reason::Command,
-                    ),
-                )
-                .unwrap();
+            let id = super::spawn_test_mob(game, "minecraft:wolf", [2.5, 64.0, 2.5]);
             let wolf = game.living(game.entity(id).unwrap()).unwrap();
             assert!(game.living_set_tamed(wolf, true));
             assert_eq!(game.living_is_tamed(wolf), Some(true));
@@ -3297,19 +3290,7 @@ mod sitting_pose_tests {
             game.world
                 .chunks
                 .insert((0, 0), std::sync::Arc::new(Chunk::empty(0, 0)));
-            let spawn = |game: &mut crate::game::Game, kind: &str, pos: [f64; 3]| {
-                game.spawn_mob(
-                    kind,
-                    pos,
-                    true,
-                    super::super::creatures::SpawnSite::Finalizing(
-                        horizon_client::mobs::spawn_rules::Reason::Command,
-                    ),
-                )
-                .unwrap()
-            };
-
-            let wolf_id = spawn(game, "minecraft:wolf", [2.5, 64.0, 2.5]);
+            let wolf_id = super::spawn_test_mob(game, "minecraft:wolf", [2.5, 64.0, 2.5]);
             let wolf = game.living(game.entity(wolf_id).unwrap()).unwrap();
             assert_eq!(game.living_is_in_sitting_pose(wolf), Some(false));
             game.mobs
@@ -3337,7 +3318,7 @@ mod sitting_pose_tests {
                 assert!(mob.extra.sitting);
             }
 
-            let cat_id = spawn(game, "minecraft:cat", [4.5, 64.0, 2.5]);
+            let cat_id = super::spawn_test_mob(game, "minecraft:cat", [4.5, 64.0, 2.5]);
             let cat = game.living(game.entity(cat_id).unwrap()).unwrap();
             assert_eq!(game.living_is_in_sitting_pose(cat), Some(false));
             assert!(game.living_set_in_sitting_pose(cat, true));
@@ -3345,7 +3326,7 @@ mod sitting_pose_tests {
             assert!(game.living_set_in_sitting_pose(cat, false));
             assert_eq!(game.living_is_in_sitting_pose(cat), Some(false));
 
-            let horse_id = spawn(game, "minecraft:horse", [6.5, 64.0, 2.5]);
+            let horse_id = super::spawn_test_mob(game, "minecraft:horse", [6.5, 64.0, 2.5]);
             let horse = game.living(game.entity(horse_id).unwrap()).unwrap();
             assert_eq!(game.living_is_in_sitting_pose(horse), None);
             assert!(!game.living_set_in_sitting_pose(horse, true));

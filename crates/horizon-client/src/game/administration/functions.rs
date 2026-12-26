@@ -2297,7 +2297,7 @@ impl Game<'_> {
                     .map(|(objective, value)| (objective.name.clone(), value))
                     .collect()
             });
-            let mut view = self.entity_view_asked(t, &json);
+            let mut view = self.command_entity_view(t, &json);
             view.scores = scores;
             view
         });

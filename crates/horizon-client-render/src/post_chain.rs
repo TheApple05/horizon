@@ -2382,16 +2382,9 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
-    /// A chain with its own GLSL, a target read twice, a depth input and a
-    /// `textures/effect` image: nothing here is one of vanilla's shaders.
-    #[test]
-    fn a_chain_runs_its_own_glsl() {
-        let _gpu = crate::gfx::test_gpu::lock();
-        let Some((device, queue)) = depth_device() else {
-            return;
-        };
+    fn custom_chain(name: &str) -> (PathBuf, ResourceSource) {
         let root = scratch(
-            "custom",
+            name,
             r#"{"targets":{"half":{"width":4,"height":2}},"passes":[
             {"vertex_shader":"minecraft:core/quad","fragment_shader":"minecraft:post/mine",
              "inputs":[{"sampler_name":"In","target":"minecraft:main","bilinear":true},
@@ -2408,6 +2401,18 @@ mod tests {
         );
         let source = ResourceSource::directory(root.clone());
         own_glsl(&root);
+        (root, source)
+    }
+
+    /// A chain with its own GLSL, a target read twice, a depth input and a
+    /// `textures/effect` image: nothing here is one of vanilla's shaders.
+    #[test]
+    fn a_chain_runs_its_own_glsl() {
+        let _gpu = crate::gfx::test_gpu::lock();
+        let Some((device, queue)) = depth_device() else {
+            return;
+        };
+        let (root, source) = custom_chain("custom");
         let mut effects = PostEffects::new(&device);
         let [top, bottom] = run_halves(
             &device,
@@ -2616,24 +2621,7 @@ mod tests {
         let Some((device, queue)) = depth_device() else {
             return;
         };
-        let root = scratch(
-            "preloaded",
-            r#"{"targets":{"half":{"width":4,"height":2}},"passes":[
-            {"vertex_shader":"minecraft:core/quad","fragment_shader":"minecraft:post/mine",
-             "inputs":[{"sampler_name":"In","target":"minecraft:main","bilinear":true},
-                       {"sampler_name":"Depth","target":"minecraft:main","use_depth_buffer":true},
-                       {"sampler_name":"Tint","location":"tint","width":1,"height":1}],
-             "output":"half",
-             "uniforms":{"MineConfig":[{"name":"Scale","type":"float","value":0.5}]}},
-            {"vertex_shader":"minecraft:core/quad","fragment_shader":"minecraft:post/mine",
-             "inputs":[{"sampler_name":"In","target":"half"},
-                       {"sampler_name":"Depth","target":"half","use_depth_buffer":true},
-                       {"sampler_name":"Tint","location":"tint","width":1,"height":1}],
-             "output":"minecraft:main",
-             "uniforms":{"MineConfig":[{"name":"Scale","type":"float","value":1.0}]}}]}"#,
-        );
-        let source = ResourceSource::directory(root.clone());
-        own_glsl(&root);
+        let (root, source) = custom_chain("preloaded");
         use std::io::Write;
         let jar = root.join("selected.jar");
         let mut writer = zip::ZipWriter::new(std::fs::File::create(&jar).unwrap());

@@ -4619,8 +4619,6 @@ impl Game<'_> {
             .collect();
     }
 
-    /// The bed at `head` as a sleeping model lies in it (`ints[1]`,
-    /// `villager::sleep_pose`): its `facing`.
     /// `Entity.setPose` for the server's players: the mods hear each placed
     /// guest's change of pose. Nothing is kept while no mod listens.
     fn lan_guest_poses(&mut self) {
@@ -4646,6 +4644,9 @@ impl Game<'_> {
         }
     }
 
+    /// `AbstractBedBlock.getBedOrientation` of the block at `head`, as a
+    /// sleeping model lies by it (`ints[1]`, `villager::sleep_pose`): a bed's
+    /// `facing`, and nothing for any other block, whatever way it faces.
     pub(super) fn bed_facing(&self, head: [i32; 3]) -> i32 {
         let state = self.world.block(head[0], head[1], head[2]);
         let facing = self
@@ -4653,6 +4654,7 @@ impl Game<'_> {
             .assets
             .registry
             .state(state)
+            .filter(|_| self.is_bed(state))
             .and_then(|s| s.properties.get("facing"))
             .map(String::as_str);
         horizon_client::mobs::villager::bed_facing_code(facing)

@@ -667,6 +667,10 @@ impl Game<'_> {
                     let merged_ref = slot.ai.last_hurt_by_player_ref;
                     let merged_memory = slot.ai.last_hurt_by_player;
                     slot.ai = old.ai;
+                    // The age that AI is set up for (`happy_ghast::ensure_setup`).
+                    if slot.species() == horizon_client::mobs::Species::HappyGhast {
+                        slot.extra.scratch[0] = old.extra.scratch[0];
+                    }
                     slot.ai.last_hurt_by_player_ref = merged_ref;
                     slot.ai.last_hurt_by_player = merged_memory;
                     merged_player_hurt = Some((merged_ref, merged_memory));

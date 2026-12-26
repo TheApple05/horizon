@@ -1266,8 +1266,8 @@ impl Game<'_> {
         let from_item = p.arrow.as_ref().map(|a| &a.pickup_item);
         let mut effects: Vec<EffectInstance> = match from_item {
             // SpectralArrow.doPostHurtEffects: Glowing for the arrow's own
-            // (saved) Duration.
-            Some(s) if &*s.item == "minecraft:spectral_arrow" => {
+            // (saved) Duration, whatever item it holds.
+            Some(_) if p.is_spectral_arrow() => {
                 let ticks = p.arrow.as_ref().map_or(200, |a| a.spectral_duration);
                 vec![EffectInstance::new("glowing", ticks, 0)]
             }

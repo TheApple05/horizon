@@ -2739,8 +2739,7 @@ where
                 decoration.decorate(
                     &self.data,
                     self.seed,
-                    self.feature_seed_salt
-                        .load(std::sync::atomic::Ordering::Relaxed),
+                    self.feature_seed_salt(),
                     self.dimension.as_deref(),
                     self.generation(),
                     worker,
@@ -2795,10 +2794,7 @@ where
             self.router.get(RouterField::Erosion).as_ref(),
         );
         let mut context = SamplerContext::cached();
-        let feature_seed = self.seed
-            ^ self
-                .feature_seed_salt
-                .load(std::sync::atomic::Ordering::Relaxed);
+        let feature_seed = self.seed ^ self.feature_seed_salt();
         decoration.origins(feature_seed, chunk, |position| {
             let quart = [position[0] >> 2, position[1] >> 2, position[2] >> 2];
             resolver.sample(&mut context, quart).ok() == Some("minecraft:small_end_islands")
@@ -2831,9 +2827,7 @@ where
             recipe.coordinate_map.clone(),
             recipe.dimension.as_deref(),
         );
-        let salt = self
-            .feature_seed_salt
-            .load(std::sync::atomic::Ordering::Relaxed);
+        let salt = self.feature_seed_salt();
         Some(built.map(|generator| {
             let generator = match &recipe.dimension {
                 Some(dimension) => generator.with_chunk_shaper(dimension, seed),

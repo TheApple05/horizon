@@ -450,11 +450,19 @@ impl Game<'_> {
                 let Some(t) = targets.first().copied() else {
                     return Ok(0);
                 };
-                let ty = self.target_type(t);
-                // `EntityType.getDefaultLootTable`, in the type's namespace.
-                let (namespace, path) = ty.split_once(':').unwrap_or(("minecraft", ty.as_str()));
-                let table = format!("{namespace}:entities/{path}");
-                if t == Target::Player || !world_items!(self).has_loot_table(&table) {
+                // `Mob.getLootTable`: its own `DeathLootTable`, which may name no table.
+                let own = match t {
+                    Target::Mob(id) => self.mobs.iter().find(|m| m.id == id),
+                    _ => None,
+                }
+                .and_then(|m| m.extra.death_loot_table.clone());
+                let table = own.clone().unwrap_or_else(|| {
+                    // `EntityType.getDefaultLootTable`, in the type's namespace.
+                    let ty = self.target_type(t);
+                    let (namespace, path) = ty.split_once(':').unwrap_or(("minecraft", &ty));
+                    format!("{namespace}:entities/{path}")
+                });
+                if own.is_none() && !world_items!(self).has_loot_table(&table) {
                     return Err(err(
                         "commands.drop.no_loot_table.entity",
                         &[&self.target_name(t).plain()],
@@ -487,7 +495,6 @@ impl Game<'_> {
                     .unwrap_or(Some(Target::Player));
                 let drops = horizon_world::loot::with_native_loot_place(place, || {
                     self.roll_kill_loot(crate::game::loot_rolls::KillRoll {
-                        kind: &ty,
                         table: &table,
                         target: t,
                         killer,

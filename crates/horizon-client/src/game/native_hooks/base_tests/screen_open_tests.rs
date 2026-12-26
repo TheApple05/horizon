@@ -1124,30 +1124,23 @@ fn no_mods_is_a_plain_assignment() {
 fn vanilla_target_switches_to_another_vanilla_screen_and_keeps_pointer_free() {
     use mod_api::ScreenInitPostV2Event;
     struct VanillaProbe {
-        log: Arc<Mutex<Vec<String>>>,
-        answer: Arc<Mutex<Option<ScreenOpening>>>,
+        probe: Probe,
     }
     #[mod_api::__subscriptions]
     impl Hooks for VanillaProbe {
         fn screen_opening(
             &self,
-            _host: &dyn ClientHost,
+            host: &dyn ClientHost,
             event: &mut ScreenOpeningEvent<'_>,
         ) -> Option<ScreenOpening> {
-            self.log
-                .lock()
-                .unwrap()
-                .push(format!("opening {}->{}", event.current.id, event.new.id));
-            self.answer.lock().unwrap().clone()
+            self.probe.screen_opening(host, event)
         }
-        fn screen_closing(&self, _host: &dyn ClientHost, event: &mut ScreenClosingEvent<'_>) {
-            self.log
-                .lock()
-                .unwrap()
-                .push(format!("closing {}", event.screen.id));
+        fn screen_closing(&self, host: &dyn ClientHost, event: &mut ScreenClosingEvent<'_>) {
+            self.probe.screen_closing(host, event);
         }
         fn screen_init_post(&self, _host: &dyn ClientHost, event: &mut ScreenInitPostEvent<'_>) {
-            self.log
+            self.probe
+                .log
                 .lock()
                 .unwrap()
                 .push(format!("init {}", event.screen.id));
@@ -1157,7 +1150,8 @@ fn vanilla_target_switches_to_another_vanilla_screen_and_keeps_pointer_free() {
             _host: &dyn ClientHost,
             event: &mut ScreenInitPostV2Event<'_>,
         ) {
-            self.log
+            self.probe
+                .log
                 .lock()
                 .unwrap()
                 .push(format!("init_v2 {}", event.screen.id));
@@ -1171,8 +1165,10 @@ fn vanilla_target_switches_to_another_vanilla_screen_and_keeps_pointer_free() {
     let mods = vec![ModEntry::new(
         "vanilla_probe",
         Box::new(VanillaProbe {
-            log: log.clone(),
-            answer: answer.clone(),
+            probe: Probe {
+                log: log.clone(),
+                answer: answer.clone(),
+            },
         }),
     )]
     .into();

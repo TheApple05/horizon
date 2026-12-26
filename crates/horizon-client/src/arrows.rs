@@ -1082,6 +1082,9 @@ impl Ticker<'_, '_, '_, '_> {
                     color,
                 });
                 self.st.pickup_item = crate::items::ItemStack::new("minecraft:arrow", 1);
+                if let ProjectileKind::Arrow { effect, .. } = &mut self.p.kind {
+                    *effect = None;
+                }
             }
             return Hit::None;
         }

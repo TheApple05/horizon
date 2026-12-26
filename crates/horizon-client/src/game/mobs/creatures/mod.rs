@@ -146,6 +146,17 @@ pub(super) struct MobMint {
 }
 
 impl MobMint {
+    pub(super) fn new(actor: horizon_core::provenance::Actor) -> Self {
+        Self {
+            actor,
+            transfers: Default::default(),
+        }
+    }
+    /// `stacks` were the dying entity's own. One with an ID is known as that by it.
+    pub(super) fn moves(&self, stacks: &[ItemStack]) {
+        let untracked = stacks.iter().filter(|stack| !stack.stack_id.is_tracked());
+        self.transfers.borrow_mut().extend(untracked.cloned());
+    }
     fn report(&self, game: &Game<'_>, stack: &mut ItemStack, pos: [f64; 3]) {
         let mut remaining = stack.count;
         for old in self.transfers.borrow_mut().iter_mut() {
@@ -2318,23 +2329,24 @@ impl Game<'_> {
     }
 
     /// Adds the items a dying entity dropped to the level, each at its own
-    /// position. With mods, they first hear the list (`native_living_drops`):
-    /// edited or canceled.
+    /// position. `thrown` gives the motion and pickup delay of a stack (by its index)
+    /// that is thrown; the others leave with their own random's motion and
+    /// `setDefaultPickUpDelay`'s 10 ticks. With mods, they first hear the list
+    /// (`native_living_drops`): edited or canceled.
     pub(super) fn drop_death_items(
         &mut self,
         dying: &DyingDrops<'_>,
         stacks: Vec<(ItemStack, [f64; 3], i32)>,
-        pickup_delay: u32,
-        mut velocity: impl FnMut(&mut Self) -> Option<[f64; 3]>,
+        mut thrown: impl FnMut(&mut Self, usize) -> Option<([f64; 3], u32)>,
     ) {
         let Some(source) = &dying.source else {
-            for (mut stack, position, age) in stacks {
+            for (i, (mut stack, position, age)) in stacks.into_iter().enumerate() {
                 if let Some(mint) = &dying.mint {
                     mint.report(self, &mut stack, position);
                 }
                 let mut random = super::spill::prepare_item_random(None);
                 random.state.age = age;
-                let motion = velocity(self).unwrap_or(random.velocity);
+                let (motion, pickup_delay) = thrown(self, i).unwrap_or((random.velocity, 10));
                 self.add_item_entity_prepared(
                     stack,
                     position,
@@ -2349,13 +2361,15 @@ impl Game<'_> {
         // collects the drop, before the event sees the list.
         let mut drops: Vec<super::spill::BlockItemDrop> = stacks
             .into_iter()
-            .map(|(stack, position, age)| {
+            .enumerate()
+            .map(|(i, (stack, position, age))| {
                 let random = super::spill::prepare_item_random(None);
+                let (velocity, pickup_delay) = thrown(self, i).unwrap_or((random.velocity, 10));
                 super::spill::BlockItemDrop {
                     random: Some(random),
                     stack,
                     position,
-                    velocity: velocity(self).unwrap_or(random.velocity),
+                    velocity,
                     pickup_delay,
                     state: super::spill::DropState {
                         age,
@@ -8577,6 +8591,8 @@ impl Game<'_> {
         let mut armor_drop: Option<ItemStack> = None;
         let mut equip_event: Option<bool> = None;
         let mut consume = false;
+        // `Mob.usePlayerItem`, which gives the item's container back, not `ItemStack.consume`.
+        let mut fed = false;
         let mut give: Option<&str> = None;
         let mut sound: Option<(&str, f32, f32)> = None;
         // Sounds played as vanilla plays them: (event, volume, pitch) at the feet.
@@ -8723,7 +8739,7 @@ impl Game<'_> {
                 // TamableAnimal.feed(.., 2.0F, 2.0F): heals twice the nutrition,
                 // then playEatingSound, which wolves leave empty.
                 m.heal(&self.loop_context, heal);
-                consume = true;
+                fed = true;
             }
             // Wolf.mobInteract: the owner puts wolf armor on a tamed adult.
             Species::Wolf
@@ -8858,7 +8874,7 @@ impl Game<'_> {
                     .map_or(1.0, |f| f.0 as f32);
                 // TamableAnimal.feed.
                 m.heal(&self.loop_context, heal);
-                consume = true;
+                fed = true;
                 eat = eating_sound(m, &mut self.world.random);
             }
             // Cat.mobInteract: Animal.mobInteract first breeds an adult or
@@ -8896,7 +8912,7 @@ impl Game<'_> {
                 ));
             }
             Species::Cat if !m.extra.tame && is_food => {
-                consume = true;
+                fed = true;
                 m.persistent = true;
                 let rolled = m.random.next_int_bound(3).unwrap_or(1) == 0;
                 let tamed =
@@ -8957,7 +8973,7 @@ impl Game<'_> {
                     .get("minecraft:parrot_poisonous_food")
                     .is_some_and(|t| t.contains(&*item)) =>
             {
-                consume = true;
+                fed = true;
                 m.add_effect("minecraft:poison", 900, 0);
                 let id = m.id;
                 let hurt = m.damage(
@@ -8973,7 +8989,7 @@ impl Game<'_> {
             // Parrot.mobInteract: parrot food may tame a wild one (one time in
             // ten); a parrot never takes it as Animal food (isFood is false).
             Species::Parrot if !m.extra.tame && is_food => {
-                consume = true;
+                fed = true;
                 if !m.silent {
                     let pitch = 1.0 + (m.random.next_float() - m.random.next_float()) * 0.2;
                     eat = Some(("entity.parrot.eat", 1.0, pitch));
@@ -9033,7 +9049,7 @@ impl Game<'_> {
                 } else {
                     m.add_effect("minecraft:poison", 25, 0);
                 }
-                consume = true;
+                fed = true;
             }
             // Ocelot.mobInteract: raw fish from a hand within 3 blocks, while it comes for the
             // food (`temptGoal.isRunning`), is used up; one time in three it trusts the player
@@ -9052,7 +9068,7 @@ impl Game<'_> {
                         d[0] * d[0] + d[1] * d[1] + d[2] * d[2] < 9.0
                     }) =>
             {
-                consume = true;
+                fed = true;
                 let trusts = m.random.next_int_bound(3).unwrap_or(1) == 0;
                 if trusts {
                     m.extra.trusting = true;
@@ -9080,7 +9096,7 @@ impl Game<'_> {
                     loved,
                 ) {
                     Some(sound) => {
-                        consume = true;
+                        fed = true;
                         eat = sound;
                         // Hoglin.mobInteract: setPersistenceRequired once it took the food.
                         if species == Species::Hoglin {
@@ -9167,11 +9183,8 @@ impl Game<'_> {
                 force: false,
             });
         }
-        // PlayerInteractTrigger: the item used on the mob, once the interaction took.
-        if !fed_mob_left && let Some(stack) = &held {
-            let target = self.mob_entity(&self.mobs[index]);
-            self.trigger_item_entity("minecraft:player_interacted_with_entity", stack, &target);
-        }
+        // For PlayerInteractTrigger below: a mod's drops hook may take the mob away before it.
+        let target = (!fed_mob_left && held.is_some()).then(|| self.mob_entity(&self.mobs[index]));
         // Turtle.ageBoundaryReached: food that finishes a baby's growth.
         if baby_turtle && !self.mobs[index].is_baby() {
             self.handle_mob_events(vec![MobEvent::GiftLoot {
@@ -9213,7 +9226,7 @@ impl Game<'_> {
                     .play_on(mob_source.index(), &name, Some(feet), volume, pitch);
             }
         }
-        if consume
+        if (consume || fed)
             && !creative
             && let Some(stack) = self.stack_in_mut(selected).as_mut()
         {
@@ -9221,6 +9234,13 @@ impl Game<'_> {
             if stack.count == 0 {
                 *self.stack_in_mut(selected) = None;
             }
+        }
+        // An axolotl's fish bucket gives a water bucket instead.
+        if fed
+            && give.is_none()
+            && let Some(stack) = &held
+        {
+            self.give_use_remainder(stack);
         }
         if let Some(g) = give {
             let mut stack = ItemStack::new(g, 1);
@@ -9299,6 +9319,10 @@ impl Game<'_> {
                         .add_vector(Vec3::new(spread[0], spread[1], spread[2]));
                 }
             }
+        }
+        // PlayerInteractTrigger: the item used on the mob, once the interaction took.
+        if let (Some(stack), Some(target)) = (&held, &target) {
+            self.trigger_item_entity("minecraft:player_interacted_with_entity", stack, target);
         }
         Ok(true)
     }

@@ -2211,8 +2211,6 @@ fn finish_remaining(
         return Some(left);
     }
     horizon_client::item_sync::use_remainder(stack, default)
-        .as_deref()
-        .map(|remainder| ItemStack::new(remainder, 1))
 }
 
 #[cfg(test)]

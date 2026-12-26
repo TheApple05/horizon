@@ -243,13 +243,16 @@ pub fn sleeping_pos(m: &Mob) -> Option<[i32; 3]> {
 }
 /// `LivingEntityRenderer.sleepDirectionToRotation` and the bed's direction
 /// (the body is shifted back from the pillow by the standing eye height).
-/// A bed's `facing` as `sleep_pose` keeps it in `ints[1]`.
+/// A bed's `facing` as `sleep_pose` keeps it in `ints[1]`: never 0, which is
+/// awake. 5 is a sleeping position with no bed at it, whose
+/// `getBedOrientation` is null.
 pub fn bed_facing_code(facing: Option<&str>) -> i32 {
     match facing {
         Some("north") => 1,
         Some("south") => 2,
         Some("west") => 3,
-        _ => 4,
+        Some("east") => 4,
+        _ => 5,
     }
 }
 /// `LivingEntity.getBedOrientation`: the way the bed it sleeps in faces, as `sleep_pose` keeps it.

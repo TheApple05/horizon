@@ -1331,7 +1331,7 @@ impl Projectile {
         }
     }
     /// `Arrow.ID_EFFECT_COLOR` (`updateColor`): `PotionContents.getColor` of
-    /// the contents the arrow carries, from its pickup item, or the effect a
+    /// the contents the arrow carries, from its pickup item, else the effect a
     /// stray, bogged or parched adds; -1 while they are
     /// `PotionContents.EMPTY` (a colour and a custom effect alone make them
     /// nonempty, with no potion id at all).
@@ -1342,17 +1342,15 @@ impl Projectile {
         if self.is_spectral_arrow() {
             return -1;
         }
-        let color = match (effect, &self.arrow) {
-            // One added effect is one custom effect: its own colour, opaque.
-            (Some((id, _)), _) => crate::brewing::effect(id).map(|e| e.shown_color() | 0xFF00_0000),
-            // `PotionContents.getColor` already carries the alpha a
-            // `custom_color` was given, as vanilla syncs it. Any arrow item's
-            // contents count, as `updateColor` reads the pickup stack.
-            (None, Some(a)) => (!crate::brewing::contents_empty(&a.pickup_item))
-                .then(|| crate::brewing::contents_color(&a.pickup_item)),
-            _ => None,
-        };
-        color.map_or(-1, |color| color as i32)
+        // `PotionContents.getColor` already carries the alpha a
+        // `custom_color` was given, as vanilla syncs it. Any arrow item's
+        // contents count, as `updateColor` reads the pickup stack.
+        let contents = self.arrow.as_ref().and_then(|a| a.potion_color());
+        // One added effect is one custom effect: its own colour, opaque.
+        let added = || crate::brewing::effect(effect.as_ref()?.0);
+        contents
+            .or_else(|| added().map(|e| e.shown_color() | 0xFF00_0000))
+            .map_or(-1, |color| color as i32)
     }
     pub fn is_fireball(&self) -> bool {
         matches!(
@@ -1615,6 +1613,44 @@ impl Projectile {
         };
         stack.count = 1;
         self.item = Some(stack);
+    }
+    /// The item of the projectile's one slot: `AbstractArrow.getSlot(0)`, the stack picking it up
+    /// gives, and `Fireball.getSlot(0)`, the item it is drawn as. None for the other projectiles,
+    /// which have no slot.
+    pub fn slot_item(&self) -> Option<&crate::items::ItemStack> {
+        if self.kind.is_item_fireball() {
+            return self.item.as_ref();
+        }
+        self.arrow.as_deref().map(|a| &a.pickup_item)
+    }
+    /// Sets [`Self::slot_item`]; false when it has no slot. `Fireball.setItem`, and
+    /// `AbstractArrow.setPickupItemStack`: an empty stack puts the entity type's own item back
+    /// (`getDefaultPickupItem`), and the arrow keeps its type, whatever it holds. `effect` is the
+    /// tipped arrow's lasting effect from its item.
+    pub fn set_slot_item(
+        &mut self,
+        stack: Option<crate::items::ItemStack>,
+        effect: impl FnOnce(&crate::items::ItemStack) -> Option<(&'static str, i32)>,
+    ) -> bool {
+        if self.slot_item().is_none() {
+            return false;
+        }
+        if self.kind.is_item_fireball() {
+            self.set_item(
+                stack.unwrap_or_else(|| crate::items::ItemStack::new("minecraft:air", 0)),
+            );
+            return true;
+        }
+        let spectral = self.is_spectral_arrow();
+        let stack = stack.unwrap_or_else(|| crate::items::ItemStack::new(self.entity_type(), 1));
+        if let ProjectileKind::Arrow { effect: held, .. } = &mut self.kind {
+            *held = effect(&stack);
+        }
+        if let Some(a) = self.arrow.as_mut() {
+            a.spectral = spectral;
+            a.pickup_item = stack;
+        }
+        true
     }
     /// The angles along the motion as `Projectile.shoot` sets them:
     /// `(float)(Mth.atan2(..) * Mth.RAD_TO_DEG)`, the table `Mth.atan2` and the

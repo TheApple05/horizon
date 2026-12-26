@@ -8,42 +8,75 @@ use std::{
     path::Path,
 };
 
-/// The items and item tags of the root a recipe load reads, for the
-/// `neoforge:item_exists` and `neoforge:tag_empty` conditions. Read on the
+/// The items and item tags of the root a recipe or advancement load reads, for
+/// the `neoforge:item_exists` and `neoforge:tag_empty` conditions. Read on the
 /// first condition that asks, so a load without them never reads them.
-struct RootItems<'a> {
+pub struct RootItems<'a> {
     root: &'a Path,
     overlay: PackOverlay<'a>,
-    facts: OnceCell<Option<(HashSet<String>, HashMap<String, HashSet<String>>)>>,
+    facts: OnceCell<Option<ItemsAndTags>>,
 }
 
-impl RootItems<'_> {
-    fn facts(&self) -> Option<&(HashSet<String>, HashMap<String, HashSet<String>>)> {
+/// The ids of a root's items, and its item tags holding only those.
+pub struct ItemsAndTags {
+    items: HashSet<String>,
+    tags: HashMap<String, HashSet<String>>,
+}
+
+impl ItemsAndTags {
+    /// `None` when the root's items can't be read.
+    pub fn read(root: &Path, overlay: &PackOverlay) -> Option<Self> {
+        let bytes = std::fs::read(root.join("items.json")).ok()?;
+        let items: HashMap<String, serde::de::IgnoredAny> = serde_json::from_slice(&bytes).ok()?;
+        let items: HashSet<String> = items.into_keys().collect();
+        // A tag lists entries for items that may not be there (optional ones);
+        // vanilla's tag holds only the items that are, so `tag_empty` counts those.
+        let mut tags = crate::items::load_tags(root, "item", overlay).ok()?;
+        for members in tags.values_mut() {
+            members.retain(|id| items.contains(id));
+        }
+        Some(Self { items, tags })
+    }
+}
+
+impl horizon_world::conditions::ItemFacts for ItemsAndTags {
+    fn item_exists(&self, id: &str) -> Option<bool> {
+        Some(self.items.contains(id))
+    }
+
+    fn item_tag_empty(&self, tag: &str) -> Option<bool> {
+        Some(self.tags.get(tag).is_none_or(HashSet::is_empty))
+    }
+}
+
+impl<'a> RootItems<'a> {
+    pub fn new(root: &'a Path, overlay: &PackOverlay<'a>) -> Self {
+        Self {
+            root,
+            overlay: *overlay,
+            facts: OnceCell::new(),
+        }
+    }
+
+    /// Whether a condition has asked: only then can an answer depend on the items.
+    pub fn asked(&self) -> bool {
+        self.facts.get().is_some()
+    }
+
+    fn facts(&self) -> Option<&ItemsAndTags> {
         self.facts
-            .get_or_init(|| {
-                let bytes = std::fs::read(self.root.join("items.json")).ok()?;
-                let items: HashMap<String, serde::de::IgnoredAny> =
-                    serde_json::from_slice(&bytes).ok()?;
-                let items: HashSet<String> = items.into_keys().collect();
-                // A tag lists entries for items that may not be there (optional ones);
-                // vanilla's tag holds only the items that are, so `tag_empty` counts those.
-                let mut tags = crate::items::load_tags(self.root, "item", &self.overlay).ok()?;
-                for members in tags.values_mut() {
-                    members.retain(|id| items.contains(id));
-                }
-                Some((items, tags))
-            })
+            .get_or_init(|| ItemsAndTags::read(self.root, &self.overlay))
             .as_ref()
     }
 }
 
 impl horizon_world::conditions::ItemFacts for RootItems<'_> {
     fn item_exists(&self, id: &str) -> Option<bool> {
-        Some(self.facts()?.0.contains(id))
+        self.facts()?.item_exists(id)
     }
 
     fn item_tag_empty(&self, tag: &str) -> Option<bool> {
-        Some(self.facts()?.1.get(tag).is_none_or(HashSet::is_empty))
+        self.facts()?.item_tag_empty(tag)
     }
 }
 
@@ -68,11 +101,7 @@ impl<'a> Reader<'a> {
                 .with_mod_inventory(inventory.server_ids())
                 .with_diagnostics(),
             filters: crate::recipe_filters::RecipeFilters::load(root, overlay),
-            items: RootItems {
-                root,
-                overlay: *overlay,
-                facts: OnceCell::new(),
-            },
+            items: RootItems::new(root, overlay),
         })
     }
 

@@ -530,7 +530,13 @@ impl Game<'_> {
                         horizon_client::advancements::FactsAsked::default(),
                         |all, json| all.or(horizon_client::advancements::facts_asked_in(json)),
                     );
-                let view = self.entity_view_asking(t, asked);
+                let nbt_asked = (s.predicates.iter())
+                    .filter_map(|(id, _)| self.fns.store.predicates.get(id))
+                    .any(horizon_client::advancements::nbt_asked_in);
+                let mut view = self.entity_view_asking(t, asked);
+                if nbt_asked {
+                    view.nbt = self.command_target_nbt(t);
+                }
                 let origin = self.target_position(t).unwrap_or_default();
                 for (id, negated) in &s.predicates {
                     // EntitySelectorOptions rejects a missing registry entry

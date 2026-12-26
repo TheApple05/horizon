@@ -966,16 +966,7 @@ fn canonical_permissions_preserve_owner_and_fake_player_reads() {
         assert!(fake.set_game_mode(game, GameMode::Creative));
         assert_eq!(fake.permission_level(game), Some(0));
         assert_eq!(fake.can_use_game_master_blocks(game), Some(false));
-        let conn = game
-            .lan
-            .as_ref()
-            .unwrap()
-            .hub
-            .guests
-            .iter()
-            .find(|g| g.uuid == fake.uuid())
-            .unwrap()
-            .conn;
+        let conn = guest_connection(game, fake.uuid());
         game.as_guest(conn, |game| {
             assert_eq!(fake.permission_level(game), Some(0));
             assert_eq!(
@@ -1059,16 +1050,7 @@ fn level_players_exclude_fake_players() {
         game.next_entity = 100;
         let level = game.level(game.dim.id()).unwrap();
         let fake = game.fake_player(level, 1234, "machine").unwrap();
-        let conn = game
-            .lan
-            .as_ref()
-            .unwrap()
-            .hub
-            .guests
-            .iter()
-            .find(|g| g.uuid == fake.uuid())
-            .unwrap()
-            .conn;
+        let conn = guest_connection(game, fake.uuid());
         assert_eq!(level_uuids(game), [99, 12, 13]);
         game.as_guest(conn, |game| {
             assert_eq!(level_uuids(game), [12, 13]);
@@ -1251,6 +1233,30 @@ impl mod_api::Hooks for PanicOnce {
     }
 }
 
+fn guest_connection(game: &super::Game<'_>, uuid: u128) -> u32 {
+    game.lan
+        .as_ref()
+        .unwrap()
+        .hub
+        .guests
+        .iter()
+        .find(|g| g.uuid == uuid)
+        .unwrap()
+        .conn
+}
+
+fn load_second_guest(game: &mut super::Game<'_>) {
+    game.lan
+        .as_mut()
+        .unwrap()
+        .hub
+        .update_guest(13, |guest| {
+            guest.loaded = true;
+            guest.load_timeout = 0;
+        })
+        .unwrap();
+}
+
 #[test]
 #[ignore = "daily"]
 fn guest_damage_unwind_restores_and_next_same_connection_hit_lands() {
@@ -1262,15 +1268,7 @@ fn guest_damage_unwind_restores_and_next_same_connection_hit_lands() {
     .into();
     mod_platform::testing::with_mods(mods, || {
         with_guests(|game| {
-            game.lan
-                .as_mut()
-                .unwrap()
-                .hub
-                .update_guest(13, |guest| {
-                    guest.loaded = true;
-                    guest.load_timeout = 0;
-                })
-                .unwrap();
+            load_second_guest(game);
             game.as_guest(13, |g| {
                 use horizon_client::command::args::GameMode;
                 g.set_game_mode(GameMode::Creative);
@@ -1431,15 +1429,7 @@ fn a_panic_in_a_turn_end_callback_still_restores_the_guest() {
     .into();
     mod_platform::testing::with_mods(mods, || {
         with_guests(|game| {
-            game.lan
-                .as_mut()
-                .unwrap()
-                .hub
-                .update_guest(13, |guest| {
-                    guest.loaded = true;
-                    guest.load_timeout = 0;
-                })
-                .unwrap();
+            load_second_guest(game);
             let food =
                 |game: &super::Game<'_>| game.lan.as_ref().unwrap().hub.guest(13).unwrap().food;
             let before = food(game);

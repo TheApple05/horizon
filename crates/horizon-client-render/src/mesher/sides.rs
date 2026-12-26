@@ -1882,6 +1882,21 @@ mod tests {
         assert_eq!(layers, [10, 20, 30]);
     }
 
+    fn layer_ids(vertices: &[TerrainVertex]) -> Vec<u16> {
+        vertices
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|q| q[0].layer & !OPAQUE_LAYER)
+            .collect()
+    }
+
+    fn sort_with_tints(solid: &mut [TerrainVertex], tints: &mut [u32], grouped: bool) {
+        let sides = SORT_SCRATCH
+            .with_borrow_mut(|scratch| sort_with(solid, tints, &mut [], &mut [], grouped, scratch));
+        assert!(sides.is_split());
+    }
+
     #[test]
     fn pure_opaque_buckets_sort_outside_in_and_cluster_by_morton() {
         // Pure-opaque +X faces across multiple planes and cells: must sort outside-in by x
@@ -1909,12 +1924,7 @@ mod tests {
         }
         let sides = sort(&mut solid);
         assert!(sides.is_split());
-        let ids: Vec<u16> = solid
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .map(|q| q[0].layer & !OPAQUE_LAYER)
-            .collect();
+        let ids = layer_ids(&solid);
         // Plane 15 first, then plane 10 in 2D Morton order: (0,0)->0, (1,0)->1, (0,1)->2, (1,1)->3, (2,0)->4, then plane 2.
         assert_eq!(ids, [7, 5, 4, 3, 6, 2, 1]);
 
@@ -1938,12 +1948,7 @@ mod tests {
             ));
         }
         sort(&mut other);
-        let other_ids: Vec<u16> = other
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .map(|q| q[0].layer & !OPAQUE_LAYER)
-            .collect();
+        let other_ids = layer_ids(&other);
         // 3D Morton: (0,0,0)->0, (1,0,0)->1, (0,1,0)->2, (0,0,1)->4, (9,9,9)->high.
         assert_eq!(other_ids, [14, 13, 12, 11, 10]);
     }
@@ -2011,23 +2016,8 @@ mod tests {
                 ));
                 tints.push(50);
 
-                let sides = SORT_SCRATCH.with_borrow_mut(|scratch| {
-                    sort_with(
-                        &mut solid,
-                        &mut tints,
-                        &mut Vec::new(),
-                        &mut Vec::new(),
-                        grouped,
-                        scratch,
-                    )
-                });
-                assert!(sides.is_split());
-                let ids: Vec<u16> = solid
-                    .as_chunks::<4>()
-                    .0
-                    .iter()
-                    .map(|q| q[0].layer & !OPAQUE_LAYER)
-                    .collect();
+                sort_with_tints(&mut solid, &mut tints, grouped);
+                let ids = layer_ids(&solid);
                 assert_eq!(
                     ids,
                     [50, 1, 2, 3, 99],
@@ -2070,23 +2060,8 @@ mod tests {
                 solid.extend(plus_x_quad(plane_x + 2.0, 0.0, 1.0, 0.0, 1.0, flag | 60));
                 tints.push(60);
 
-                let sides = SORT_SCRATCH.with_borrow_mut(|scratch| {
-                    sort_with(
-                        &mut solid,
-                        &mut tints,
-                        &mut Vec::new(),
-                        &mut Vec::new(),
-                        grouped,
-                        scratch,
-                    )
-                });
-                assert!(sides.is_split());
-                let ids: Vec<u16> = solid
-                    .as_chunks::<4>()
-                    .0
-                    .iter()
-                    .map(|q| q[0].layer & !OPAQUE_LAYER)
-                    .collect();
+                sort_with_tints(&mut solid, &mut tints, grouped);
+                let ids = layer_ids(&solid);
                 // Outer plane sorted by Morton ([60, 62]); inner plane keeps independent quads
                 // Morton-ordered (10 < {1,2,3} < 90) while base 1 stays before both overlays 2, 3.
                 assert_eq!(
@@ -2102,12 +2077,7 @@ mod tests {
                 rev.extend(plus_x_quad(plane_x, 3.5, 4.0, 4.0, 5.0, flag | 11));
                 rev.extend(plus_x_quad(plane_x, 2.5, 4.0, 4.0, 5.0, flag | 12));
                 sort_parts(&mut rev, grouped);
-                let rev_ids: Vec<u16> = rev
-                    .as_chunks::<4>()
-                    .0
-                    .iter()
-                    .map(|q| q[0].layer & !OPAQUE_LAYER)
-                    .collect();
+                let rev_ids = layer_ids(&rev);
                 assert_eq!(rev_ids, [11, 12]);
             }
         }
@@ -2162,12 +2132,7 @@ mod tests {
             OPAQUE_LAYER | 10,
         ));
         sort(&mut other);
-        let other_ids: Vec<u16> = other
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .map(|q| q[0].layer & !OPAQUE_LAYER)
-            .collect();
+        let other_ids = layer_ids(&other);
         assert_eq!(other_ids, [10, 1, 2, 3, 90]);
     }
 
@@ -2196,12 +2161,7 @@ mod tests {
                 int_pos.extend(plus_x(2.0, flag | 20));
                 int_pos.extend(plus_x(1.0, flag | 10));
                 sort_parts(&mut int_pos, grouped);
-                let ids: Vec<u16> = int_pos
-                    .as_chunks::<4>()
-                    .0
-                    .iter()
-                    .map(|q| q[0].layer & !OPAQUE_LAYER)
-                    .collect();
+                let ids = layer_ids(&int_pos);
                 assert_eq!(ids, [20, 10, 1, 2], "int +X grouped={grouped} flag={flag}");
 
                 // 2. Integer-plane fast path (-X): +0.0 base followed by -0.0 overlay stays
@@ -2211,12 +2171,7 @@ mod tests {
                 int_neg.extend(minus_x(0.0, flag | 1));
                 int_neg.extend(minus_x(-0.0, flag | 2));
                 sort_parts(&mut int_neg, grouped);
-                let ids: Vec<u16> = int_neg
-                    .as_chunks::<4>()
-                    .0
-                    .iter()
-                    .map(|q| q[0].layer & !OPAQUE_LAYER)
-                    .collect();
+                let ids = layer_ids(&int_neg);
                 assert_eq!(ids, [1, 2, 10], "int -X grouped={grouped} flag={flag}");
 
                 // 3. Compact-key fallback path (+X): fractional & negative planes force `u64`
@@ -2227,12 +2182,7 @@ mod tests {
                 frac_pos.extend(plus_x(0.0, flag | 2));
                 frac_pos.extend(plus_x(0.5, flag | 20));
                 sort_parts(&mut frac_pos, grouped);
-                let ids: Vec<u16> = frac_pos
-                    .as_chunks::<4>()
-                    .0
-                    .iter()
-                    .map(|q| q[0].layer & !OPAQUE_LAYER)
-                    .collect();
+                let ids = layer_ids(&frac_pos);
                 assert_eq!(ids, [20, 1, 2, 10], "frac +X grouped={grouped} flag={flag}");
 
                 // 4. Compact-key fallback path (-X): nonzero planes keep ascending order while
@@ -2243,12 +2193,7 @@ mod tests {
                 frac_neg.extend(minus_x(-0.0, flag | 2));
                 frac_neg.extend(minus_x(-0.5, flag | 10));
                 sort_parts(&mut frac_neg, grouped);
-                let ids: Vec<u16> = frac_neg
-                    .as_chunks::<4>()
-                    .0
-                    .iter()
-                    .map(|q| q[0].layer & !OPAQUE_LAYER)
-                    .collect();
+                let ids = layer_ids(&frac_neg);
                 assert_eq!(ids, [10, 1, 2, 20], "frac -X grouped={grouped} flag={flag}");
 
                 // 5. Combined signed-zero plane + cell-crossing overlay on both paths:
@@ -2277,12 +2222,7 @@ mod tests {
                         flag | 2,
                     ));
                     sort_parts(&mut combined, grouped);
-                    let ids: Vec<u16> = combined
-                        .as_chunks::<4>()
-                        .0
-                        .iter()
-                        .map(|q| q[0].layer & !OPAQUE_LAYER)
-                        .collect();
+                    let ids = layer_ids(&combined);
                     let expected: &[u16] = if extra_plane.is_some() {
                         &[99, 1, 2]
                     } else {

@@ -885,6 +885,14 @@ fn client_sleep_metadata_and_tick_preserve_shape_and_authoritative_positions() {
             assert_eq!(other.position, at, "other metadata: {case:?}");
             assert_eq!(other.previous, at, "other old position: {case:?}");
             assert_eq!((other.head_pitch, other.previous_head_pitch), (0.0, 0.0));
+            // LivingEntity.getBedOrientation: the bed's, whole or not, and
+            // null where the client has no bed (`bed_facing_code`).
+            let bed = name != "minecraft:stone" && head[0] == 5;
+            assert_eq!(
+                other.extra.ints[1],
+                if bed { 1 } else { 5 },
+                "bed orientation: {case:?}"
+            );
             assert_eq!(game.sleeping, Some(head));
             assert_eq!(game.sleep_timer, 0);
 

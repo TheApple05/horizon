@@ -105,14 +105,13 @@ impl FarLevel {
             .map_err(Clone::clone)
     }
 }
-/// A generator for far decoration, built as the level's own would be but never gameplay's.
+/// A generator for far decoration, built again as the level's own was (its saved stem, regions and
+/// `generate_structures`) but never gameplay's.
 fn far_generator(terrain: &VanillaTerrain) -> Result<OverworldGenerator, GeneratorError> {
-    OverworldGenerator::for_dimension(
-        terrain.generator.data().clone(),
-        terrain.seed,
-        &terrain.preset,
-        &terrain.dimension,
-    )
+    let level = &terrain.generator;
+    level
+        .reseeded(terrain.seed)
+        .unwrap_or_else(|| Ok(level.sibling()))
 }
 struct Builder {
     shared: Arc<Shared>,
@@ -1057,6 +1056,59 @@ mod tests {
                 }
             }
         }
+        Ok(())
+    }
+    /// The far tile of a world with a stem of its own and structures off is the one its own
+    /// generator makes, not the one of the preset the world is named after.
+    #[test]
+    #[ignore = "daily"]
+    fn far_tiles_are_those_of_the_worlds_own_stem() -> crate::Result<()> {
+        let root = std::path::PathBuf::from(
+            std::env::var_os("HORIZON_TEST_RESOURCES").expect("resources"),
+        );
+        let assets = crate::assets::Assets::load(&root)?;
+        let biomes = crate::biome::Biomes::load(
+            &horizon_assets::resource_source::ResourceRoot::directory(root.to_path_buf()),
+        )?;
+        let item_data = crate::test_resources::item_data(&root, DataLoadOrigin::ServerDataLoad)?;
+        let resources = crate::vanillagen::TerrainResources {
+            data: None,
+            dir: &root.join("worldgen"),
+            registry: assets.registry,
+            biomes: &biomes,
+            item_data: &item_data,
+        };
+        let stem = serde_json::json!({
+            "type": "minecraft:overworld",
+            "generator": {
+                "type": "minecraft:noise",
+                "settings": "minecraft:amplified",
+                "biome_source": {"type": "minecraft:fixed", "biome": "minecraft:desert"},
+            },
+        });
+        let terrain = VanillaTerrain::for_world_with_settings(
+            resources,
+            &Default::default(),
+            1234,
+            "minecraft:normal",
+            "minecraft:overworld",
+            false,
+            Some(&stem),
+            None,
+        )?;
+        let far = super::far_generator(&terrain)?;
+        let tile = |generator: &OverworldGenerator| -> crate::Result<_> {
+            let mut worker = generator.worker();
+            let chunk = decorated_region(&mut worker, (0, 0), &AtomicBool::new(false))?.unwrap();
+            Ok(columns(&chunk, &terrain.biome_map, &terrain.dimension))
+        };
+        assert!(tile(&far)? == tile(&terrain.generator)?);
+        // With structures, a desert starts one well within 32 chunks.
+        let mut worker = far.worker();
+        assert!((0..32 * 32).all(|i| {
+            let chunk = horizon_core::position::ChunkPos::new(i % 32, i / 32);
+            worker.structure_starts(chunk).is_empty()
+        }));
         Ok(())
     }
     /// Snowy mountains beside a river, and frozen peaks: the preview and the generated

@@ -31,6 +31,7 @@ class Function(NamedTuple):
     attributes: tuple[str, ...]  # attribute paths written before it, outermost first (`test`, `ignore`, `cfg_attr`)
     attribute_text: str  # the attributes' blanked text, for `cfg_attr(..., ignore)`
     body: str  # the blanked text between the body's braces
+    signature: str = ""  # the blanked text after the name and before the body
 
     @property
     def is_test(self):
@@ -186,5 +187,5 @@ def functions(source, keep=frozenset()):
         prefix = text[k + 1:start]
         attributes = tuple(re.sub(r"\s+", "", path) for path in ATTRIBUTE.findall(prefix))
         found.append(Function(match[1], text.count("\n", 0, match.start()) + 1, attributes, prefix,
-                              text[brace + 1:end - 1]))
+                              text[brace + 1:end - 1], text[match.end():brace]))
     return found

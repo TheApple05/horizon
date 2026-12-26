@@ -190,19 +190,17 @@ pub fn can_always_eat(stack: &ItemStack, default: bool) -> bool {
     }
     default
 }
-/// `UseRemainder` from the stack's `use_remainder` component.
-pub fn use_remainder(stack: &ItemStack, default: Option<String>) -> Option<String> {
+/// `UseRemainder.convertInto` as a new stack, from the stack's `use_remainder` component (else
+/// `default`, the item's).
+pub fn use_remainder(stack: &ItemStack, default: Option<String>) -> Option<ItemStack> {
     let data = stack.data();
     if data.is_some_and(|d| d.other("!minecraft:use_remainder").is_some()) {
         return None;
     }
     if let Some(remainder) = data.and_then(|d| d.other("minecraft:use_remainder")) {
-        return match remainder.get("id") {
-            Some(Tag::String(id)) => Some(id.to_string_lossy()),
-            _ => None,
-        };
+        return crate::item_data::template_from(remainder);
     }
-    default
+    default.map(|id| ItemStack::new(&id, 1))
 }
 /// `Equippable.dispensable` from the stack's `equippable` component.
 pub fn dispensable(stack: &ItemStack, default: bool) -> bool {
@@ -2156,14 +2154,19 @@ mod tests {
         let mut stack = ItemStack::new("minecraft:mushroom_stew", 1);
         stack.data_mut().set_other(
             "minecraft:use_remainder",
-            Some(Tag::compound([(
-                "id",
-                Tag::String("minecraft:bowl".into()),
-            )])),
+            Some(Tag::compound([
+                ("id", Tag::String("minecraft:bowl".into())),
+                ("count", Tag::Int(2)),
+                (
+                    "components",
+                    Tag::compound([("minecraft:damage", Tag::Int(3))]),
+                ),
+            ])),
         );
+        let left = use_remainder(&stack, None).unwrap();
         assert_eq!(
-            use_remainder(&stack, None).as_deref(),
-            Some("minecraft:bowl")
+            (&*left.item, left.count, left.damage),
+            ("minecraft:bowl", 2, 3)
         );
         stack.data_mut().set_other(
             "!minecraft:use_remainder",

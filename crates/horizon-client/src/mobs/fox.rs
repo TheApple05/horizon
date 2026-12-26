@@ -419,7 +419,7 @@ impl Consumption {
         &self,
         m: &mut Mob,
         expected: Vec3,
-        remainder: Option<std::sync::Arc<str>>,
+        remainder: Option<crate::items::ItemStack>,
     ) -> bool {
         if !self.same_item_use(m) || m.position != expected {
             return false;
@@ -431,7 +431,7 @@ impl Consumption {
             // LivingEntity.handleExtraItemsCreatedOnUse is empty for a fox:
             // an additional use remainder is discarded while food remains.
         } else {
-            m.extra.set_main_hand(remainder);
+            m.extra.set_main_hand_stack(remainder);
         }
         m.extra.ints[TICKS_SINCE_EATEN] = 0;
         true
@@ -482,8 +482,7 @@ pub fn apply_consumption(
         w.items
             .and_then(|items| items.items.get(&decision.stack.item))
             .and_then(|info| info.use_remainder.clone()),
-    )
-    .map(Into::into);
+    );
     let position = m.position;
     decision.finish(m, position, remainder)
 }

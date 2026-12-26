@@ -1005,6 +1005,8 @@ horizon_client::game::commands::items::SlotCandidate::limit  #28931
 # A crafter fires `trigger_recipe_crafted`, the player's own path, and `advancements::recipe_crafted` tests it.
 horizon_client::game::machines::crafter::Game<'_>::trigger_crafter_recipe_crafted  kind=method  #28909
 horizon_client::game::machines::crafter::recipe_matches  #28909
+# The table a kill rolls comes from the body itself, so a roll no longer names its kind.
+horizon_client::game::loot_rolls::KillRoll<'_>::kind  #29142
 # A shown recipe resolves its stacks and wells page by page, so Shown keeps counts and a cache instead.
 horizon_client::game::native_panel_recipes::Shown::extra_inputs  #29091
 horizon_client::game::native_panel_recipes::Shown::extra_outputs  #29091
@@ -1014,3 +1016,5 @@ horizon_client::game::native_panel_recipes::Shown::slots  #29091
 horizon_client::game::initial_spawn::Game<'_>::spawn_area_missing  kind=method  #29248
 # A command target's view reads the player without its vehicle first: `entity_view_of`, `player_entity_looking`.
 horizon_client::game::advancements::Game<'_>::player_entity  kind=method  #29227
+# Far terrain builds its generator from the level's own one, not from the preset's name.
+horizon_client_lib::vanillagen::VanillaTerrain::preset  #29058

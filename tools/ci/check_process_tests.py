@@ -6,6 +6,7 @@ function of the same file. A function starts one when its body:
 - runs a built `Command`: `.spawn()` (a thread's `spawn` takes its closure, so an empty one is a process's), or
   `.output()` / `.status()` in a file that names `Command` and a body that builds one (`Command`, `.arg(`, `.args(`,
   `.env(`, `.current_dir(`), as other types have methods of those two names (a status effect's `.status()`);
+  a direct finish on an explicitly Command-typed parameter or a bare same-file Command-returning helper also counts;
 - calls a helper listed in tools/ci/process-spawns.txt (one file: a helper in another file or package that starts a
   process; a `use ... as` alias of one counts too);
 - calls a function of the same file that starts one (bare, `self.`, `Self::`, `super::` or `Type::`), until nothing
@@ -28,6 +29,7 @@ import re
 import subprocess
 import sys
 import tomllib
+from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
@@ -40,6 +42,15 @@ SPAWN = re.compile(r"\.\s*spawn\s*\(\s*\)")
 FINISH = re.compile(r"\.\s*(?:output|status)\s*\(\s*\)")
 BUILDS = re.compile(r"\bCommand\b|\.\s*(?:args?|env|current_dir)\s*\(")
 COMMAND = re.compile(r"\bCommand\b")
+COMMAND_TYPE = r"(?:(?:(?:std|tokio)\s*::\s*)?process\s*::\s*)?Command"
+COMMAND_PARAM = re.compile(r"\s*(?:mut\s+)?([A-Za-z_]\w*)\s*:\s*"
+                           r"(?:&\s*(?:'\w+\s+)?(?:mut\s+)?)?" + COMMAND_TYPE + r"\s*")
+COMMAND_RETURN = re.compile(r"\s*->\s*" + COMMAND_TYPE + r"\s*(?:where\b.*)?", re.S)
+PARENS = re.compile(r"[()]")
+SIGNATURE_DELIMITERS = re.compile(r"->|[<>(){},\[\]]")
+GROUP_END = {"<": ">", "(": ")", "[": "]", "{": "}"}
+CALL_ARGS = r"\s*(?:::\s*<[^(){};]*>\s*)?\("
+
 # Kept unblanked by rust_tests.functions(keep=...), so `#[cfg(target_os = "windows")]` is seen.
 WINDOWS = frozenset({"windows"})
 WINDOWS_ONLY = re.compile(r"#\s*\[\s*cfg\s*\(\s*(?:windows|target_os\s*=\s*\"windows\")\s*\)\s*\]")
@@ -61,11 +72,85 @@ def spawn_names(path=SPAWNS):
     return names
 
 
+def signature_group_end(text, start):
+    """The end of a balanced signature group, or None for unsupported/unbalanced input."""
+    stack = [GROUP_END[text[start]]]
+    for match in SIGNATURE_DELIMITERS.finditer(text, start + 1):
+        token = match[0]
+        if token in ("->", ",") or (token in ("<", ">") and "}" in stack):
+            continue  # arrows are not closers; angle operators in const expressions are not type delimiters
+        if token in GROUP_END:
+            stack.append(GROUP_END[token])
+        elif token != stack.pop():
+            return None
+        elif not stack:
+            return match.end()
+    return None
+
+
+def outer_signature(signature):
+    """Only the outer parameter types and the tail after their closing parenthesis.
+
+    Generic bounds and nested groups in parameters may themselves contain function-pointer signatures.
+    They must not be interpreted as the enclosing function's parameters or return type.
+    """
+    text = signature.lstrip()
+    if text.startswith("<"):
+        end = signature_group_end(text, 0)
+        if end is None:
+            return (), ""
+        text = text[end:].lstrip()
+    if not text.startswith("("):
+        return (), ""
+    parameters = []
+    start = offset = 1
+    while match := SIGNATURE_DELIMITERS.search(text, offset):
+        token = match[0]
+        offset = match.end()
+        if token in GROUP_END:
+            offset = signature_group_end(text, match.start())
+            if offset is None:
+                return (), ""
+        elif token in (",", ")"):
+            parameters.append(text[start:match.start()])
+            if token == ")":
+                return parameters, text[offset:]
+            start = offset
+        elif token != "->":
+            return (), ""
+    return (), ""
+
+
 def local_call(name):
     """A call of the same file's function `name`: bare, as a method of `self`, or through `Self::`, `super::` or a
     type (`Scene::new(`); never through a module path (`thread::spawn(` is not a helper `spawn`)."""
     return re.compile(r"(?<![\w$:.])(?:(?:Self|super|[A-Z]\w*)\s*::\s*|self\s*\.\s*)?" + re.escape(name)
-                      + r"\s*(?:::\s*<[^(){};]*>\s*)?\(")
+                      + CALL_ARGS)
+
+
+def direct_finish(body, name, call=False):
+    """Match a bare receiver (or a bare call, with balanced arguments) immediately finished."""
+    pattern = r"(?<![\w$:.])" + re.escape(name) + r"\b"
+    if call:
+        pattern += CALL_ARGS
+    for match in re.finditer(pattern, body):
+        if body[:match.start()].rstrip().endswith((".", ":")):
+            continue  # a qualified name/field even if whitespace follows its separator
+        end = match.end()
+        if call:
+            depth = 1
+            for paren in PARENS.finditer(body, end):
+                depth += 1 if paren[0] == "(" else -1
+                if not depth:
+                    end = paren.end()
+                    break
+            else:
+                continue
+        while end < len(body) and body[end].isspace():
+            end += 1
+        if FINISH.match(body, end):
+            return True
+    return False
 
 
 def offenders_in(source, listed):
@@ -87,10 +172,25 @@ def offenders_in(source, listed):
     # A regex search per function and name is most of the scan's time: a body without the name's last part can't match.
     patterns = {name: (name.rsplit("::", 1)[-1], check_game_boot_tests.call(name)) for name in names}
     found = rust_tests.functions(source, WINDOWS)
+    # Only unique names: two same-file helpers with the same name may return different types.
+    name_counts = Counter(function.name for function in found) if command else {}
+    builders, command_parameters = [], {}
+    if command:
+        for function in found:
+            parameters, tail = outer_signature(function.signature)
+            command_parameters[id(function)] = [match[1] for parameter in parameters
+                                                  if (match := COMMAND_PARAM.fullmatch(parameter))]
+            if name_counts[function.name] == 1 and COMMAND_RETURN.fullmatch(tail):
+                builders.append(function.name)
     starting = {}
 
     def how(function):
         if SPAWN.search(function.body) or command and FINISH.search(function.body) and BUILDS.search(function.body):
+            return "runs a Command"
+        if command and FINISH.search(function.body) and (
+            any(direct_finish(function.body, parameter) for parameter in command_parameters[id(function)])
+            or any(name in function.body and direct_finish(function.body, name, call=True) for name in builders)
+        ):
             return "runs a Command"
         return next((name for name, (short, pattern) in patterns.items()
                      if short in function.body and pattern.search(function.body)), None) or next(

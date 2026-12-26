@@ -47,6 +47,11 @@ impl GuestMerchant {
             sent_xp: 0,
         }
     }
+
+    /// Puts `payment` in the first payment slot.
+    pub(super) fn pay_for_test(&mut self, payment: Option<ItemStack>) {
+        self.slots[0] = payment;
+    }
 }
 
 /// A guest's UUID as gossip targets it.
@@ -304,6 +309,18 @@ impl Game<'_> {
         else {
             return false;
         };
+        let mut menu = Menu::new(Kind::Merchant);
+        menu.set_registry_id(Some("minecraft:merchant"));
+        self.with_own_items(gi, |host| {
+            let g = &host.hub.guests[gi];
+            for i in 0..36 {
+                menu.set_player_item(i, g.inventory[i].clone());
+            }
+            menu.set_player_item(40, g.offhand.clone());
+            menu.selected = g.selected;
+            menu.creative = g.creative();
+            menu.carried = g.carried.clone();
+        });
         let mut session = gm.merchant.session.clone();
         self.merchant_sync_in(&mut session, gm.merchant.mob);
         let next_map = self.peek_map_id();
@@ -347,18 +364,6 @@ impl Game<'_> {
             slot_rules: Some(self),
             item_names: Some(self),
         };
-        let mut menu = Menu::new(Kind::Merchant);
-        menu.set_registry_id(Some("minecraft:merchant"));
-        if let Some(host) = self.lan.as_ref() {
-            let g = &host.hub.guests[gi];
-            for i in 0..36 {
-                menu.set_player_item(i, g.inventory[i].clone());
-            }
-            menu.set_player_item(40, g.offhand.clone());
-            menu.selected = g.selected;
-            menu.creative = g.creative();
-            menu.carried = g.carried.clone();
-        }
         for (i, s) in gm.slots.iter().enumerate() {
             menu.set_slot(&env, i, s.clone());
         }
@@ -374,7 +379,7 @@ impl Game<'_> {
             menu.slot(1).cloned(),
             menu.slot(2).cloned(),
         ];
-        if let Some(host) = self.lan.as_mut() {
+        self.with_own_items(gi, |host| {
             host.hub.guests.update(gi, |g| {
                 for i in 0..36 {
                     g.inventory[i] = menu.player_item(i).cloned();
@@ -382,7 +387,7 @@ impl Game<'_> {
                 g.offhand = menu.player_item(40).cloned();
                 g.carried = menu.carried.take();
             });
-        }
+        });
         self.register_exploration_maps(made);
         if !crafted_counts.is_empty() {
             self.as_guest(conn, |g| {
@@ -670,27 +675,22 @@ impl Game<'_> {
                 .filter(|gm| window.is_none_or(|w| gm.window == w))?;
             let payment: Vec<ItemStack> =
                 gm.slots[..2].iter_mut().filter_map(Option::take).collect();
-            let carried = host.hub.guests.update(gi, |g| {
-                let carried = g.carried.take();
-                if carried.is_some() {
-                    g.retained_cursor = false;
-                }
-                carried
-            });
-            Some((gi, carried.into_iter().chain(payment).collect::<Vec<_>>()))
+            Some((gi, payment))
         });
-        if let Some((gi, stacks)) = dead
-            && !stacks.is_empty()
-        {
-            self.drop_guest_items(gi, stacks);
+        if let Some((gi, payment)) = dead {
+            let carried = self.guest_take_carried(gi);
+            let stacks: Vec<_> = carried.into_iter().chain(payment).collect();
+            if !stacks.is_empty() {
+                self.drop_guest_items(gi, stacks);
+            }
         }
         let closed =
             self.lan_merchant_op(conn, window, false, |menu, env| menu.merchant_close(env));
         if let Some((gi, cursor)) = held {
-            if cursor.is_some()
-                && let Some(host) = self.lan.as_mut()
-            {
-                host.hub.guests.update(gi, |guest| guest.carried = cursor);
+            if cursor.is_some() {
+                self.with_own_items(gi, |host| {
+                    host.hub.guests.update(gi, |guest| guest.carried = cursor);
+                });
             }
             self.guest_return_retained_inputs(gi);
         }
@@ -733,8 +733,9 @@ impl Game<'_> {
         if !self.guest_return_held_cursor(gi) {
             return Some((gi, None));
         }
-        let host = self.lan.as_mut()?;
-        let cursor = host.hub.guests.update(gi, |guest| guest.carried.take());
+        let cursor = self.with_own_items(gi, |host| {
+            host.hub.guests.update(gi, |guest| guest.carried.take())
+        })?;
         Some((gi, cursor))
     }
     /// `Merchant.stillValid` for a trader: it is alive and the guest is within

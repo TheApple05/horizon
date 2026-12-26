@@ -133,7 +133,7 @@ impl Game<'_> {
             let secs = (-m.extra.age / 20) as f32 * 0.1;
             // AgeableMob.ageUp: a grown cube is size 2 (SulfurCube.ageBoundaryReached).
             horizon_client::mobs::ai::age_up(m, secs as i32, false);
-            self.consume_held();
+            self.use_player_item();
             self.sulfur_sound(index, "entity.small_sulfur_cube.eat");
             return Ok(true);
         }

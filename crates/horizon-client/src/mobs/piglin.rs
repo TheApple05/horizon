@@ -2319,7 +2319,9 @@ pub fn register_piglin(m: &mut Mob) {
     g.add(5, LookAtLoved);
     g.add(6, LookAtPlayer::new(8.0));
     g.add(7, RandomLookAround::default());
-    let mut hurt = HurtByTarget::new().alert();
+    // No `alert()`: `piglin_hurt` calls the others (`PiglinAi.broadcastAngerTarget`),
+    // and only the adults. A baby never fights a player.
+    let mut hurt = HurtByTarget::new();
     hurt.ignore = vec![Species::Piglin, Species::PiglinBrute];
     m.ai.targets.add(1, hurt);
     // `PiglinAi.findNearestValidAttackTarget`, in its order: the `ANGRY_AT`
@@ -3168,13 +3170,12 @@ pub fn is_pacified(m: &Mob) -> bool {
     m.extra.ints[0] > 0
 }
 /// `HoglinAi.findNearestValidAttackTarget`'s guard and its `StartAttacking`
-/// placement: an adult, not pacified and not breeding (`isBreeding` is a
-/// present `BREED_TARGET`), outside the retreat activity, may take the
+/// placement: a hoglin of any age, not pacified and not breeding (`isBreeding`
+/// is a present `BREED_TARGET`), outside the retreat activity, may take the
 /// nearest visible attackable player. A hoglin walking to its partner
 /// therefore does not acquire a nearby player.
 fn hoglin_seeks_player(m: &Mob) -> bool {
-    !m.is_baby()
-        && !is_pacified(m)
+    !is_pacified(m)
         && m.extra.piglin.breed_target.is_none()
         && m.extra.piglin.activity != Activity::Avoid
 }
@@ -4020,6 +4021,9 @@ mod hurt_broadcast_tests {
     fn a_breeding_hoglin_seeks_no_player() {
         let mut m = mob(1, Species::Hoglin, Vec3::ZERO);
         assert!(hoglin_seeks_player(&m), "an adult at idle");
+        m.extra.age = -24000;
+        assert!(m.is_baby() && hoglin_seeks_player(&m), "a baby at idle");
+        m.extra.age = 0;
         m.extra.piglin.breed_target = Some(2);
         assert!(!hoglin_seeks_player(&m), "breeding");
         m.extra.piglin.breed_target = None;

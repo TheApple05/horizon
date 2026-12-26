@@ -942,7 +942,20 @@ impl Game<'_> {
         // ServerPlayer.onExplosionHit: a wind charge's burst cancels the
         // fall; any other burst ends the grace of the last impulse.
         let at = p.position;
-        p.impulse.set_ignore_fall_damage(src.wind_charge, Some(at));
+        // The moves accepted before a burst are checked after it here.
+        let guest = self.lan_acting.zip(self.lan.as_mut());
+        let waits = guest.and_then(|(conn, host)| {
+            host.hub.update_guest(conn, |g| {
+                let waits = !g.moves.is_empty();
+                if waits {
+                    g.bursts_after_moves.push((src.wind_charge, at));
+                }
+                waits
+            })
+        });
+        if waits != Some(true) {
+            p.impulse.set_ignore_fall_damage(src.wind_charge, Some(at));
+        }
         // The cause is the charge that burst (`ServerExplosion.source`); a mace's
         // burst has none.
         let cause = if src.wind_charge {

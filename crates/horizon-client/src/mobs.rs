@@ -145,8 +145,10 @@ pub mod wolf;
 mod effect_tick_tests;
 #[cfg(test)]
 mod invisible_follow_tests;
+mod stored_effect;
 #[cfg(test)]
 mod vanish_target_tests;
+pub(crate) use stored_effect::store_effect_details;
 mod world;
 pub use world::{TargetInfo, VisualShape, single_player_pos, visual_clip, visual_shape};
 pub mod dragon_contacts;
@@ -5555,59 +5557,32 @@ impl Mob {
         // including a weaker incoming instance saved behind the active effect.
         incoming.id = effect;
         let index = self.extra.effects.iter().position(|e| e.id == effect);
-        let mut active = if let Some(i) = index {
-            let stored = &self.extra.effects[i];
-            let mut active = crate::effects::EffectInstance {
-                id: stored.id,
-                registry_index: stored.registry_index,
-                duration: stored.duration,
-                amplifier: stored.amplifier,
-                ambient: false,
-                visible: true,
-                show_icon: stored.show_icon,
-                client_blend: (false, false),
-                hidden: None,
-            };
-            active.ambient = self.extra.ambient_effects.contains(&effect);
-            active.visible = !self.extra.hidden_effects.contains(&effect);
-            if let Some(i) = self.extra.effect_chains.iter().position(|e| e.id == effect) {
-                active.hidden = Some(Box::new(self.extra.effect_chains.remove(i)));
-            }
-            active
-        } else {
-            incoming.clone()
-        };
-        let changed = index.is_none() || active.update(&incoming);
-        if let Some(hidden) = active.hidden.take() {
-            self.extra.effect_chains.push(*hidden);
-        }
+        let amplifier = incoming.amplifier;
+        let (stored, changed) = StoredEffect::merge(
+            index.map(|i| &self.extra.effects[i]),
+            incoming,
+            &mut self.extra.ambient_effects,
+            &mut self.extra.hidden_effects,
+            &mut self.extra.effect_chains,
+        );
         if let Some(i) = index {
-            let pass_slot = self.extra.effects[i].pass_slot;
-            self.extra.effects[i] = StoredEffect::from_instance(effect, &active);
-            self.extra.effects[i].pass_slot = pass_slot;
+            self.extra.effects[i] = StoredEffect {
+                pass_slot: self.extra.effects[i].pass_slot,
+                ..stored
+            };
         } else {
-            self.extra
-                .effects
-                .push(StoredEffect::from_instance(effect, &active));
+            self.extra.effects.push(stored);
             self.bump_effects_revision();
-        }
-        self.extra.ambient_effects.retain(|h| *h != effect);
-        if active.ambient {
-            self.extra.ambient_effects.push(effect);
-        }
-        self.extra.hidden_effects.retain(|h| *h != effect);
-        if !active.visible {
-            self.extra.hidden_effects.push(effect);
         }
         if effect == "minecraft:absorption" {
             self.absorption = self
                 .absorption
-                .max(4.0 * (incoming.amplifier + 1) as f32)
+                .max(4.0 * (amplifier + 1) as f32)
                 .clamp(0.0, armor::max_absorption(self));
         }
         if changed {
             // LivingEntity.onEffectAdded, onEffectUpdated.
-            finalize::add_effect_modifiers(self, effect, active.amplifier);
+            finalize::add_effect_modifiers(self, effect, stored.amplifier);
         }
         if changed && effect == "minecraft:health_boost" {
             finalize::health_boost_changed(self);
@@ -5943,14 +5918,8 @@ impl Mob {
             if let Some(e) = self.extra.effects.iter_mut().find(|e| e.id == effect) {
                 e.show_icon = show_icon;
             }
-            self.extra.ambient_effects.retain(|id| *id != effect);
-            if ambient {
-                self.extra.ambient_effects.push(effect);
-            }
-            self.extra.hidden_effects.retain(|id| *id != effect);
-            if hidden {
-                self.extra.hidden_effects.push(effect);
-            }
+            stored_effect::set_effect_flag(&mut self.extra.ambient_effects, effect, ambient);
+            stored_effect::set_effect_flag(&mut self.extra.hidden_effects, effect, hidden);
         }
     }
     pub fn speed_bonus(&self) -> f64 {

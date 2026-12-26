@@ -1915,83 +1915,57 @@ fn pipeline_fragment(input: PipelineInput) -> vec4<f32> { return pipeline_textur
             ("mod_a".to_owned(), None, PackUniformType::Vec3),
         );
 
+        let validate = |owner: &str, binding: &PackBinding| {
+            validate_one_pack_binding(
+                owner,
+                binding,
+                &defines,
+                &depth_samplers,
+                &depth_ids,
+                &uniforms,
+            )
+        };
         // Same mod sharing depth_target.id, define with identical value, or uniform with
         // identical type is permitted.
         assert!(
-            validate_one_pack_binding(
+            validate(
                 "mod_a",
                 &PackBinding::new()
                     .define("SHARED_DEF", "1")
                     .depth_target(PackDepthTarget::new("shared_depth", "modAuxDepth", false))
                     .uniform(PackUniformDecl::new("modUniform", PackUniformType::Vec3)),
-                &defines,
-                &depth_samplers,
-                &depth_ids,
-                &uniforms,
             )
             .is_ok()
         );
         // Same mod redeclaring a define with a different value or a uniform with a different
         // type is refused.
+        assert!(validate("mod_a", &PackBinding::new().define("SHARED_DEF", "2"),).is_err());
         assert!(
-            validate_one_pack_binding(
-                "mod_a",
-                &PackBinding::new().define("SHARED_DEF", "2"),
-                &defines,
-                &depth_samplers,
-                &depth_ids,
-                &uniforms,
-            )
-            .is_err()
-        );
-        assert!(
-            validate_one_pack_binding(
+            validate(
                 "mod_a",
                 &PackBinding::new()
                     .uniform(PackUniformDecl::new("modUniform", PackUniformType::Float)),
-                &defines,
-                &depth_samplers,
-                &depth_ids,
-                &uniforms,
             )
             .is_err()
         );
         // Different mod collides on define, depth_id, depth_sampler, or uniform.
+        assert!(validate("mod_b", &PackBinding::new().define("SHARED_DEF", "1"),).is_err());
         assert!(
-            validate_one_pack_binding(
-                "mod_b",
-                &PackBinding::new().define("SHARED_DEF", "1"),
-                &defines,
-                &depth_samplers,
-                &depth_ids,
-                &uniforms,
-            )
-            .is_err()
-        );
-        assert!(
-            validate_one_pack_binding(
+            validate(
                 "mod_b",
                 &PackBinding::new().depth_target(PackDepthTarget::new(
                     "shared_depth",
                     "otherSampler",
                     true
                 )),
-                &defines,
-                &depth_samplers,
-                &depth_ids,
-                &uniforms,
             )
             .is_err()
         );
         assert!(
-            validate_one_pack_binding(
+            validate(
                 "mod_b",
                 &PackBinding::new()
                     .uniform(PackUniformDecl::new("modUniform", PackUniformType::Vec3,)),
-                &defines,
-                &depth_samplers,
-                &depth_ids,
-                &uniforms,
             )
             .is_err()
         );

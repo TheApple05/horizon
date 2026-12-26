@@ -2035,17 +2035,19 @@ impl LootData {
             })
         })
     }
-    /// `EnchantmentHelper.processEquipmentDropChance`: the victim's and the
-    /// attacker's `equipment_drops` effects (Looting) applied to `chance`.
-    /// `random` is the victim's; vanilla rolls the effects with it and their requirements
-    /// with the level's, which no caller has at hand here.
+    /// `EnchantmentHelper.processEquipmentDropChance`: the `equipment_drops` effects
+    /// (Looting) for a victim on `params.this`, then those for an attacker on the
+    /// damage's attacker, applied to `chance`. For a dying mob's equipment
+    /// `Mob.dropCustomDeathLoot` passes the attacker as the entity: `params.this`.
+    /// `random` is the dying mob's; vanilla rolls the effects with the entity's and their
+    /// requirements with the level's, which no caller has at hand here.
     pub fn equipment_drop_chance(
         &self,
         params: &EntityLootParams,
         chance: f32,
         random: &mut impl RandomSource,
     ) -> f32 {
-        // Enchantment.damageContext: the victim's position as ORIGIN, no
+        // Enchantment.damageContext: the entity's position as ORIGIN, no
         // luck and no killing player. Each effect's own level is carried
         // as ENCHANTMENT_LEVEL while its requirements are evaluated (in
         // `equipment_drops`).
@@ -7793,9 +7795,9 @@ mod enchanted_level_tests {
     }
 }
 
-/// `Enchantment.damageContext` for `equipment_drop_chance`: the victim's
+/// `Enchantment.damageContext` for `equipment_drop_chance`: the entity's
 /// position is ORIGIN and each effect's own level is ENCHANTMENT_LEVEL, so
-/// a `location_check` requirement tests the victim's position and an
+/// a `location_check` requirement tests the entity's position and an
 /// `enchantment_level` chance provider is nonzero at the effect's level.
 #[cfg(test)]
 mod damage_context_tests {

@@ -3341,6 +3341,48 @@ fn drain_then_move(
     (hub, handled, before)
 }
 
+/// `Minecraft.startUseItem` tries the main hand, then the off hand, in one client tick, and vanilla
+/// handles every try in the tick it came in, before the move behind them.
+#[test]
+fn every_use_of_a_click_goes_before_the_move_behind_it() {
+    let use_on = |hand| {
+        S::UseItemOn(play::UseItemOn {
+            hand,
+            pos: [0; 3],
+            face: 1,
+            cursor: [0.5, 1.0, 0.5],
+            inside: false,
+            world_border: false,
+            sequence: 1,
+        })
+    };
+    let use_item = S::UseItem(play::UseItem {
+        hand: 0,
+        sequence: 2,
+        yaw: 0.0,
+        pitch: 0.0,
+    });
+    let (hub, handled, _) = drain_then_move(use_on(1), |guest| {
+        for packet in [use_on(0), use_item] {
+            guest.inbox.push_back(InboxItem::uncredited(packet));
+        }
+    });
+    assert!(
+        matches!(
+            handled[..],
+            [S::UseItemOn(_), S::UseItem(_), S::UseItemOn(_)]
+        ),
+        "the game was handed {handled:?}"
+    );
+    assert!(
+        matches!(
+            hub.guests[0].inbox.iter().collect::<Vec<_>>()[..],
+            [InboxItem::Packet(S::MovePlayerPos(_), _)]
+        ),
+        "the move did not wait for the next tick"
+    );
+}
+
 /// #8423: a RELEASE_USE_ITEM shoots from the player's position and known
 /// movement of the last move the server handled; the move the client sent
 /// after it waits for the next tick, as vanilla handles the two in order.

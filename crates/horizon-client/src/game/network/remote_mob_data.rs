@@ -622,6 +622,8 @@ mod tests {
             "minecraft:nautilus" => Species::Nautilus,
             "minecraft:zombie_nautilus" => Species::ZombieNautilus,
             "minecraft:mannequin" => Species::Mannequin,
+            // As `player_mob_type` makes it.
+            "minecraft:player" => Species::Zombie,
             _ => panic!("unknown fixture species"),
         };
         // Metadata needs no AI or model. Avoid the resource loader, which also

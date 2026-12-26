@@ -234,15 +234,15 @@ pub(crate) struct PinnedSdk {
 }
 
 /// The SDK the project at `project` pins, in its `.horizon/sdk/`, fetched first when the folder is
-/// missing or holds another build.
-pub(crate) fn ensure_sdk(project: &Path) -> Result<PinnedSdk, String> {
+/// missing or holds another build. `missing` when every host answered it has no such SDK.
+pub(crate) fn ensure_sdk(project: &Path) -> Result<PinnedSdk, Unread> {
     ensure_sdk_from(&Base::from_env(), project)
 }
 
-fn ensure_sdk_from(base: &Base, project: &Path) -> Result<PinnedSdk, String> {
+fn ensure_sdk_from(base: &Base, project: &Path) -> Result<PinnedSdk, Unread> {
     let build = pin(project)?;
     let dir = project.join(DIR);
-    fetch(base, &Trust::read_for(base, &build)?, &build, &dir, true)
+    fetch_or_missing(base, &Trust::read_for(base, &build)?, &build, &dir, true)
 }
 
 /// The SDK the project at `project` pins, already prepared in its `.horizon/sdk/`: verified
@@ -854,8 +854,8 @@ impl Host<'_> {
 /// connection, a server error or a wrong copy.
 #[derive(Debug)]
 pub(crate) struct Unread {
-    why: String,
-    missing: bool,
+    pub(crate) why: String,
+    pub(crate) missing: bool,
 }
 
 impl From<String> for Unread {
@@ -1167,6 +1167,16 @@ pub(crate) fn fetch(
     dir: &Path,
     api: bool,
 ) -> Result<PinnedSdk, String> {
+    Ok(fetch_or_missing(base, trust, build, dir, api)?)
+}
+
+fn fetch_or_missing(
+    base: &Base,
+    trust: &Trust,
+    build: &str,
+    dir: &Path,
+    api: bool,
+) -> Result<PinnedSdk, Unread> {
     if let Some((index, surface)) = kept(trust, build, dir, api) {
         return Ok(pinned(&index, dir, surface));
     }
@@ -1227,8 +1237,8 @@ fn verified_index(base: &Base, trust: &Trust, build: &str) -> Result<VerifiedInd
 
 /// `build`'s SDK verified into the empty folder `dir`, stamped last: its index and the verified
 /// surface bytes (read no larger than the size that index lists). `missing` when every host
-/// answered it has no such release: no `sdk.json` where the releases list pins one, else no
-/// `SHA256SUMS` to fetch it by name.
+/// answered it has no such release (no `sdk.json` where the releases list pins one, else no
+/// `SHA256SUMS` to fetch it by name) or, with `api`, no API source of it.
 fn fetch_into(
     base: &Base,
     trust: &Trust,
@@ -1258,7 +1268,7 @@ fn fetch_into(
     write(SURFACE, &surface)?;
     if api {
         agrees(listed, &index, API_SOURCE)?;
-        unpack(&hosts, &index, API_SOURCE, dir, "api", API_LIMIT).map_err(String::from)?;
+        unpack(&hosts, &index, API_SOURCE, dir, "api", API_LIMIT)?;
     }
     if let Some((sums, signature)) = proof {
         // Kept so a later download for this SDK checks it again under the roles of that day.

@@ -1090,6 +1090,19 @@ impl Game<'_> {
     ) -> EntityView {
         self.entity_view_asking(t, adv::facts_asked_in(predicate))
     }
+    /// [`Self::entity_view_asked`] with the entity's saved compound when `predicate` may test
+    /// `nbt` (`NbtPredicate.getEntityTagToCompare`), which takes `&mut self` to build.
+    pub(super) fn command_entity_view(
+        &mut self,
+        t: super::commands::Target,
+        predicate: &Value,
+    ) -> EntityView {
+        let mut view = self.entity_view_asked(t, predicate);
+        if adv::nbt_asked_in(predicate) {
+            view.nbt = self.command_target_nbt(t);
+        }
+        view
+    }
     /// [`Self::entity_view_of`] with the player's records, the vehicle and the
     /// passengers `asked` names.
     pub(super) fn entity_view_asking(

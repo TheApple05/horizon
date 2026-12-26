@@ -998,6 +998,7 @@ impl Game<'_> {
                         a.is_some_and(|a| a.in_ground) || p.stuck,
                     );
                     // Arrow.ID_EFFECT_COLOR, -1 by default.
+                    e.defaults.push((11, serializer::INT, Value::Int(-1)));
                     let color = p.arrow_effect_color();
                     if color != -1 {
                         e.meta.push((11, serializer::INT, Value::Int(color)));
@@ -1047,14 +1048,19 @@ impl Game<'_> {
                 }
                 // Fireball.DATA_ITEM_STACK: the item it is drawn as, which a
                 // guest has no other way of learning. A plain fire charge is
-                // the client's default and is not sent.
-                K::SmallFireball | K::LargeFireball { .. }
-                    if p.item.as_ref().is_some_and(|i| {
-                        &*i.item != "minecraft:fire_charge" || i.count != 1 || i.extra.is_some()
-                    }) =>
-                {
-                    e.meta
-                        .push((8, serializer::ITEM_STACK, Value::Item(hub.stack(&p.item))));
+                // the client's default and is not sent, unless it replaces
+                // another item.
+                K::SmallFireball | K::LargeFireball { .. } => {
+                    let plain = Some(horizon_client::items::ItemStack::new(
+                        "minecraft:fire_charge",
+                        1,
+                    ));
+                    e.defaults
+                        .push((8, serializer::ITEM_STACK, Value::Item(hub.stack(&plain))));
+                    if p.item.is_some() && p.item != plain {
+                        e.meta
+                            .push((8, serializer::ITEM_STACK, Value::Item(hub.stack(&p.item))));
+                    }
                 }
                 _ => {}
             }

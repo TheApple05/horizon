@@ -522,7 +522,6 @@ pub fn death_state(m: &mut Mob) {
 pub struct Rolled {
     out: Vec<Drop>,
     skulls: bool,
-    this: LootEntity,
     allay_load: Option<(std::sync::Arc<str>, i32)>,
     table_rolled: bool,
 }
@@ -608,12 +607,13 @@ pub fn roll_death(m: &mut Mob, d: &Death, rolls: &mut dyn DeathRolls) -> Rolled 
         })
         .flatten();
     if let Some(table) = death_loot_table(m, d.mob_drops) {
+        let origin = this.position;
         let params = EntityLootParams {
-            this: this.clone(),
+            this,
             damage: d.damage.clone(),
             player: d.player.clone().filter(|_| killed_by_player),
             luck: if killed_by_player { d.luck } else { 0.0 },
-            origin: this.position,
+            origin,
         };
         let items = roll(d, &table, &params, rolls, m.extra.death_table_seed);
         out.extend(items.into_iter().filter(|i| !i.is_empty()).map(Drop::Item));
@@ -622,14 +622,14 @@ pub fn roll_death(m: &mut Mob, d: &Death, rolls: &mut dyn DeathRolls) -> Rolled 
     Rolled {
         out,
         skulls,
-        this,
         allay_load,
         table_rolled,
     }
 }
 /// The second half of `die`: `Mob.dropCustomDeathLoot` (each slot's chance,
 /// roll and clear, in order, with `choose` asked for a slot just before its
-/// roll), the species' extras and the experience.
+/// roll), the species' extras and the experience. Vanilla reads the chances' enchantments
+/// at the attacker, so the loot place around this call is the attacker's.
 pub fn finish_death(
     m: &mut Mob,
     d: &Death,
@@ -639,7 +639,6 @@ pub fn finish_death(
     let Rolled {
         mut out,
         skulls,
-        this,
         allay_load,
         table_rolled,
     } = rolled;
@@ -647,10 +646,10 @@ pub fn finish_death(
     let s = m.species();
     if table_rolled {
         // Mob.dropCustomDeathLoot.
-        let damage_params = damage_context(this.clone(), d);
+        let params = damage_context(d);
         for (index, slot) in SLOTS.iter().enumerate() {
             let stack = slot_item(m, slot);
-            let Some((mut chance, preserve)) = slot_chance(m, d, &damage_params, slot) else {
+            let Some((mut chance, preserve)) = slot_chance(m, d, params.as_ref(), slot) else {
                 continue;
             };
             let Some(mut stack) = stack else { continue };
@@ -749,18 +748,20 @@ pub fn finish_death(
     }
     (out, skulls)
 }
-/// The loot parameters of the damage that killed `m`, as the equipment drop
-/// chance enchantments read them (no luck, no killing player).
-fn damage_context(this: LootEntity, d: &Death) -> EntityLootParams {
-    // `Enchantment.damageContext`: ORIGIN is the victim's position.
-    let origin = this.position;
-    EntityLootParams {
-        this,
-        damage: d.damage.clone(),
+/// The loot parameters the equipment drop chance enchantments read (no luck, no
+/// killing player); none without a living attacker, where vanilla does not ask them.
+/// `Mob.dropCustomDeathLoot` hands `processEquipmentDropChance` the attacker as its
+/// entity, so `this` and ORIGIN are the attacker's, not the dying mob's.
+fn damage_context(d: &Death) -> Option<EntityLootParams> {
+    let damage = d.damage.clone()?;
+    let attacker = damage.source.clone().filter(|a| a.living)?;
+    Some(EntityLootParams {
+        origin: attacker.position,
+        this: attacker,
+        damage: Some(damage),
         player: None,
         luck: 0.0,
-        origin,
-    }
+    })
 }
 /// `Mob.dropCustomDeathLoot`'s chance for `slot` before the roll, and whether
 /// the slot is preserved: none when `dropChances` is 0 (the slot is skipped),
@@ -768,23 +769,16 @@ fn damage_context(this: LootEntity, d: &Death) -> EntityLootParams {
 fn slot_chance(
     m: &mut Mob,
     d: &Death,
-    damage_params: &EntityLootParams,
+    params: Option<&EntityLootParams>,
     slot: &str,
 ) -> Option<(f32, bool)> {
     let chance = drop_chance(m, slot);
     if chance == 0.0 {
         return None;
     }
-    let living_attacker = d
-        .damage
-        .as_ref()
-        .and_then(|x| x.source.as_ref())
-        .is_some_and(|a| a.living);
-    let after = if living_attacker {
-        d.loot
-            .equipment_drop_chance(damage_params, chance, &mut m.random)
-    } else {
-        chance
+    let after = match params {
+        Some(params) => d.loot.equipment_drop_chance(params, chance, &mut m.random),
+        None => chance,
     };
     Some((after, chance > 1.0))
 }

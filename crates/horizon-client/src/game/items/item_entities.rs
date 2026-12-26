@@ -1167,9 +1167,15 @@ impl Game<'_> {
     /// `Player.dropEquipment` for the player who died: unless keep_inventory
     /// is on, `destroyVanishingCursedItems`, then `Inventory.dropAll` from
     /// `at` (the eyes less 0.3): slots 0..36, armor feet to head (36..39),
-    /// the off hand (40), each thrown in a random direction. The mods hear
-    /// the drops (`native_living_drops`) before they join the level.
-    pub(super) fn drop_inventory(&mut self, at: [f64; 3], dying: &creatures::DyingDrops<'_>) {
+    /// the off hand (40), each thrown in a random direction. `loot`, what their
+    /// loot table gave, drops before it. The mods hear the drops
+    /// (`native_living_drops`) before they join the level.
+    pub(super) fn drop_inventory(
+        &mut self,
+        at: [f64; 3],
+        loot: Vec<(ItemStack, [f64; 3], i32)>,
+        dying: &creatures::DyingDrops<'_>,
+    ) {
         let mut stacks: Vec<ItemStack> = Vec::new();
         if !self
             .ui
@@ -1193,15 +1199,19 @@ impl Game<'_> {
             stacks.retain(|s| !enchantments.has_component(s, "minecraft:prevent_equipment_drop"));
             self.apply_equipment();
         }
-        let stacks = stacks.into_iter().map(|stack| (stack, at, 0)).collect();
+        if let Some(mint) = &dying.mint {
+            mint.moves(&stacks);
+        }
+        let rolled = loot.len();
+        let mut drops = loot;
+        drops.extend(stacks.into_iter().map(|stack| (stack, at, 0)));
         let mut random = random_source::entity();
-        self.drop_death_items(dying, stacks, 40, |game| {
-            Some(horizon_client::entities::drop_motion(
-                &mut random,
-                game.yaw,
-                game.pitch,
-                true,
-            ))
+        self.drop_death_items(dying, drops, |game, i| {
+            (i >= rolled).then(|| {
+                let (yaw, pitch) = (game.yaw, game.pitch);
+                let motion = horizon_client::entities::drop_motion(&mut random, yaw, pitch, true);
+                (motion, 40)
+            })
         });
     }
 

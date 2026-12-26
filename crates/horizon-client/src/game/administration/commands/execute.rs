@@ -1959,9 +1959,29 @@ mod tests {
 }
 
 #[cfg(test)]
+fn command_game(resources: &mut Option<std::sync::Arc<crate::game::Resources>>) -> Game<'_> {
+    let mut game = crate::game::game_tests::tests::server_game(resources);
+    game.build_registries();
+    game.set_allow_commands(true);
+    game
+}
+
+#[cfg(test)]
+fn command_messages(game: &mut Game<'_>, command: &str) -> (bool, Vec<Text>) {
+    game.chat_capture = Some(Vec::new());
+    let ok = game.run_command(command);
+    (ok, game.chat_capture.take().unwrap_or_default())
+}
+
+#[cfg(test)]
+fn say(game: &mut Game<'_>, command: &str) -> (bool, Vec<String>) {
+    let (ok, said) = command_messages(game, command);
+    (ok, said.iter().map(Text::plain).collect())
+}
+
+#[cfg(test)]
 mod loaded_condition_tests {
     use super::*;
-    use crate::game::game_tests::tests::server_game;
     use horizon_client::ticket_levels::Sources;
 
     /// `1` when the `if`/`unless loaded` at `pos` ran the set, `-99` when it did not.
@@ -1979,9 +1999,7 @@ mod loaded_condition_tests {
     #[ignore = "daily"]
     fn loaded_reads_chunk_status_not_render_light() {
         let mut resources = None;
-        let mut game = server_game(&mut resources);
-        game.build_registries();
-        game.set_allow_commands(true);
+        let mut game = command_game(&mut resources);
         assert!(game.run_command("scoreboard objectives add loadedtest dummy"));
         // Resident FULL columns along the ticket edges below, none of them
         // render-lit: chunk (0, 0) is the fixture's, the far forced chunk
@@ -2039,9 +2057,7 @@ mod loaded_condition_tests {
     #[ignore = "daily"]
     fn loaded_in_another_level_waits_for_the_ticket_propagation() {
         let mut resources = None;
-        let mut game = server_game(&mut resources);
-        game.build_registries();
-        game.set_allow_commands(true);
+        let mut game = command_game(&mut resources);
         assert!(game.run_command("scoreboard objectives add loadedtest dummy"));
         assert!(game.run_command("execute in minecraft:the_nether run forceload add 0 0"));
         assert!(game.run_command("scoreboard players set #s loadedtest -99"));
@@ -2067,6 +2083,17 @@ mod passenger_relation_tests {
     fn value(game: &Game<'_>, i: usize, objective: &str) -> i32 {
         game.score.board.score(&actor(i), objective).unwrap().value
     }
+    fn reset_scores(game: &mut Game<'_>) {
+        for (objective, n) in [("h150u", 0), ("h150ur", 91), ("h150us", 17)] {
+            for i in 1..=10 {
+                assert!(game.run_command(&format!(
+                    "scoreboard players set {} {objective} {n}",
+                    actor(i)
+                )));
+            }
+        }
+    }
+
     fn vehicle(game: &mut Game<'_>, child: usize, parent: usize) {
         assert!(game.run_command("scoreboard players set #r h150u 91"));
         assert!(game.run_command("scoreboard players set #s h150u 17"));
@@ -2170,14 +2197,7 @@ mod passenger_relation_tests {
                 ("multiple", 6, 1, vec![7, 8]),
                 ("empty", 9, 1, vec![]),
             ] {
-                for (objective, n) in [("h150u", 0), ("h150ur", 91), ("h150us", 17)] {
-                    for i in 1..=10 {
-                        assert!(game.run_command(&format!(
-                            "scoreboard players set {} {objective} {n}",
-                            actor(i)
-                        )));
-                    }
-                }
+                reset_scores(game);
                 let nested = if depth == 2 { " on passengers" } else { "" };
                 game.cmds.results = Some(Vec::new());
                 game.chat_capture = Some(Vec::new());
@@ -2233,14 +2253,7 @@ mod passenger_relation_tests {
                     assert!(game.run_command(&format!("ride {} mount {}", actor(2), actor(1))));
                     vehicle(game, 2, 1);
                 }
-                for (objective, n) in [("h150u", 0), ("h150ur", 91), ("h150us", 17)] {
-                    for i in 1..=10 {
-                        assert!(game.run_command(&format!(
-                            "scoreboard players set {} {objective} {n}",
-                            actor(i)
-                        )));
-                    }
-                }
+                reset_scores(game);
                 assert!(game.run_command(&format!(
                 "execute as {} on passengers store result score @s h150ur store success score @s h150us run scoreboard players add @s h150u 1", actor(1)
             )));
@@ -2417,12 +2430,9 @@ mod terminal_fork_tests {
 #[cfg(test)]
 mod conditional_feedback_key_tests {
     use super::*;
-    use crate::game::game_tests::tests::server_game;
 
     fn key(game: &mut Game<'_>, command: &str) -> (bool, Vec<Option<String>>) {
-        game.chat_capture = Some(Vec::new());
-        let ok = game.run_command(command);
-        let said = game.chat_capture.take().unwrap_or_default();
+        let (ok, said) = command_messages(game, command);
         (
             ok,
             said.iter()
@@ -2438,9 +2448,7 @@ mod conditional_feedback_key_tests {
     #[ignore = "daily"]
     fn terminal_conditions_answer_with_the_vanilla_key() {
         let mut resources = None;
-        let mut game = server_game(&mut resources);
-        game.build_registries();
-        game.set_allow_commands(true);
+        let mut game = command_game(&mut resources);
         assert!(game.run_command("fill 0 99 0 3 99 3 stone"));
         assert!(game.run_command("summon minecraft:pig 1 100 1"));
         for (command, want) in [
@@ -2471,24 +2479,6 @@ mod conditional_feedback_key_tests {
 #[cfg(test)]
 mod score_condition_tests {
     use super::*;
-    use crate::game::game_tests::tests::server_game;
-
-    fn game(resources: &mut Option<std::sync::Arc<crate::game::Resources>>) -> Game<'_> {
-        let mut game = server_game(resources);
-        game.build_registries();
-        game.set_allow_commands(true);
-        game
-    }
-
-    fn say(game: &mut Game<'_>, command: &str) -> (bool, Vec<String>) {
-        game.chat_capture = Some(Vec::new());
-        let ok = game.run_command(command);
-        let said = game.chat_capture.take().unwrap_or_default();
-        (
-            ok,
-            said.iter().map(horizon_client::text::Text::plain).collect(),
-        )
-    }
 
     /// `checkScore` resolves the source holder and objective before it reads
     /// the target's score, so a terminal condition names the bad objective
@@ -2497,7 +2487,7 @@ mod score_condition_tests {
     #[ignore = "daily"]
     fn an_unknown_source_objective_fails_a_terminal_condition() {
         let mut resources = None;
-        let mut game = game(&mut resources);
+        let mut game = command_game(&mut resources);
         assert!(game.run_command("scoreboard objectives add a dummy"));
         for sign in ["if", "unless"] {
             let (ok, said) = say(
@@ -2519,7 +2509,7 @@ mod score_condition_tests {
     #[ignore = "daily"]
     fn an_unknown_source_objective_drops_a_forked_condition_silently() {
         let mut resources = None;
-        let mut game = game(&mut resources);
+        let mut game = command_game(&mut resources);
         assert!(game.run_command("scoreboard objectives add a dummy"));
         for sign in ["if", "unless"] {
             let (ok, said) = say(
@@ -2535,24 +2525,6 @@ mod score_condition_tests {
 #[cfg(test)]
 mod stopwatch_condition_tests {
     use super::*;
-    use crate::game::native_machines::tests::server_game;
-
-    fn game<'a>(resources: &'a mut Option<std::sync::Arc<crate::game::Resources>>) -> Game<'a> {
-        let mut game = server_game(resources);
-        game.build_registries();
-        game.set_allow_commands(true);
-        game
-    }
-
-    fn say(game: &mut Game<'_>, command: &str) -> (bool, Vec<String>) {
-        game.chat_capture = Some(Vec::new());
-        let ok = game.run_command(command);
-        let said = game.chat_capture.take().unwrap_or_default();
-        (
-            ok,
-            said.iter().map(horizon_client::text::Text::plain).collect(),
-        )
-    }
 
     /// `ExecuteCommand.checkStopwatch` reads the id, throws when the stopwatch
     /// is missing and tests the elapsed seconds against the range. The
@@ -2562,7 +2534,7 @@ mod stopwatch_condition_tests {
     #[ignore = "daily"]
     fn an_existing_stopwatch_matches_its_range_and_a_missing_one_errors() {
         let mut resources = None;
-        let mut game = game(&mut resources);
+        let mut game = command_game(&mut resources);
         assert!(game.run_command("stopwatch create foo"));
         let (ok, said) = say(&mut game, "execute if stopwatch foo 0.. run say in-range");
         assert!(

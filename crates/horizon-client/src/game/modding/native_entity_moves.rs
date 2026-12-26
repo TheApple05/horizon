@@ -1356,6 +1356,21 @@ mod tests {
         });
     }
 
+    fn painting() -> horizon_client::entities::Painting {
+        horizon_client::entities::Painting {
+            attachment_lifetime: Default::default(),
+            join: Default::default(),
+            id: 15,
+            pos: [0, 64, 0],
+            facing: 0,
+            variant: "minecraft:kebab".into(),
+            width: 1,
+            height: 1,
+            check_interval: 0,
+            size_answer: None,
+        }
+    }
+
     #[test]
     #[ignore = "daily"]
     fn moves_and_pushes_a_live_mob() {
@@ -1432,18 +1447,7 @@ mod tests {
             let marker = game.entity(14).unwrap();
             assert_eq!(marker.head_yaw(game), Some(0.0));
             assert!(!marker.set_head_yaw(game, 10.0));
-            game.paintings.push(horizon_client::entities::Painting {
-                attachment_lifetime: Default::default(),
-                join: Default::default(),
-                id: 15,
-                pos: [0, 64, 0],
-                facing: 0,
-                variant: "minecraft:kebab".into(),
-                width: 1,
-                height: 1,
-                check_interval: 0,
-                size_answer: None,
-            });
+            game.paintings.push(painting());
             let painting = game.entity(15).unwrap();
             assert!(!painting.teleport_to(game, [1.0, 64.0, 0.0], None));
             assert!(!painting.set_rotation(game, 30.0, 10.0));
@@ -1606,6 +1610,23 @@ mod tests {
         }
     }
 
+    fn place_wall(game: &mut crate::game::Game<'_>) -> horizon_world::registry::BlockStateId {
+        game.world.chunks.insert(
+            (0, 0),
+            std::sync::Arc::new(horizon_client::chunk::Chunk::empty(0, 0)),
+        );
+        let stone = game
+            .pack
+            .assets
+            .registry
+            .default_state("minecraft:stone")
+            .unwrap();
+        for y in 64..67 {
+            game.world.set(2, y, 0, stone).unwrap();
+        }
+        stone
+    }
+
     #[test]
     #[ignore = "daily"]
     fn entity_displace_moves_entities_with_collision_no_physics_and_piston_limit() {
@@ -1614,19 +1635,7 @@ mod tests {
 
         with_game(|game| {
             game.options.dedicated = Some(Vec::new());
-            game.world.chunks.insert(
-                (0, 0),
-                std::sync::Arc::new(horizon_client::chunk::Chunk::empty(0, 0)),
-            );
-            let stone = game
-                .pack
-                .assets
-                .registry
-                .default_state("minecraft:stone")
-                .unwrap();
-            for y in 64..67 {
-                game.world.set(2, y, 0, stone).unwrap();
-            }
+            place_wall(game);
 
             // Armor stand at x=0.5 (width 0.5 -> half-width 0.25): wall at x=2 stops it at x=1.75 (moved 1.25).
             let mut stand = ArmorStand::new(30, Vec3::new(0.5, 64.0, 0.5), 0.0);
@@ -1762,16 +1771,9 @@ mod tests {
                 None
             );
             game.paintings.push(Painting {
-                attachment_lifetime: Default::default(),
-                join: Default::default(),
                 id: 33,
                 pos: [0, 64, 5],
-                facing: 0,
-                variant: "minecraft:kebab".into(),
-                width: 1,
-                height: 1,
-                check_interval: 0,
-                size_answer: None,
+                ..painting()
             });
             let painting_ref = game.entity(33).unwrap();
             assert_eq!(
@@ -1809,19 +1811,7 @@ mod tests {
                 });
             }
             // Wall at x=2 stops a player (width 0.6 -> half 0.3) at x=1.7 (moved 1.2).
-            game.world.chunks.insert(
-                (0, 0),
-                std::sync::Arc::new(horizon_client::chunk::Chunk::empty(0, 0)),
-            );
-            let stone = game
-                .pack
-                .assets
-                .registry
-                .default_state("minecraft:stone")
-                .unwrap();
-            for y in 64..67 {
-                game.world.set(2, y, 0, stone).unwrap();
-            }
+            let stone = place_wall(game);
             let player_ref = game.entity(12).unwrap();
             let moved = player_ref
                 .displace(game, [3.0, 0.0, 0.0], MoveCause::SelfMovement)

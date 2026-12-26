@@ -164,6 +164,10 @@ fn session_ended(name: &str, reply: &Value) -> bool {
 }
 
 impl Session {
+    fn client_runs(&self) -> bool {
+        self.client.as_ref().is_some_and(|c| c.finished().is_none())
+    }
+
     fn play_isolated(&mut self, args: &Value) -> Result<String, String> {
         use horizon_launcher::{developer_offline, native_mods, native_status};
         use sha2::{Digest, Sha256};
@@ -173,7 +177,7 @@ impl Session {
         // Pin before any refusal. Discarding an ordinary controller never quits the player's game.
         self.isolated = true;
         self.game = None;
-        if self.client.as_ref().is_some_and(|c| c.finished().is_none()) {
+        if self.client_runs() {
             return Err("Use a separate MCP session while Play is running.".into());
         }
         let mut launch = isolated_options(args)?;
@@ -273,7 +277,7 @@ impl Session {
             }
             "play" => {
                 play_needs_confirm(args)?;
-                if self.client.as_ref().is_some_and(|c| c.finished().is_none()) {
+                if self.client_runs() {
                     return Err("The client is already running.".into());
                 }
                 let instance = instances::for_launch(arg_str(args, "instance"))?;
@@ -554,6 +558,10 @@ impl Session {
                     Ok(text) => (text, false),
                     Err(e) => (e, true),
                 };
+                // A start that does not happen leaves no session behind; a running game's stays.
+                if name == "play" && error && !self.client_runs() {
+                    account::discard_unread_sessions();
+                }
                 let text = match name {
                     // It renews sign-ins: one that wasn't kept is said with the answer.
                     "play" => account::with_unsaved(Some(text)).unwrap_or_default(),

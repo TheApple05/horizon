@@ -321,6 +321,13 @@ impl Game<'_> {
         };
         // LootContextParams.ORIGIN of a death: the mob's position.
         let place = self.loot_place_at([m.position.x, m.position.y, m.position.z], None);
+        // The enchantments that change an equipment drop's chance read the attacker's.
+        let attacker_place = death
+            .damage
+            .as_ref()
+            .and_then(|damage| damage.source.as_ref()?.position)
+            .map(|at| self.loot_place_at(at, None))
+            .unwrap_or_default();
         let hurt = accepted.as_ref().map(|hit| hit.source()).or_else(|| {
             source.map(|(damage_type, causing)| {
                 let mut hit = death_hurt_source(damage_type, causing);
@@ -332,21 +339,20 @@ impl Game<'_> {
             .as_ref()
             .filter(|_| mod_api::__private::listened(mod_api::HookId::EnchantedEntityLoot))
             .zip(self.effect_living_ref(Some(m.id as i32)));
-        let (items, skulls) = horizon_world::loot::with_native_loot_place(place, || {
-            let rolled = match enchanted_loot {
-                Some((source, entity)) => {
-                    let mut rolls =
-                        crate::game::loot_rolls::ListenedRolls::new(self, entity, source);
-                    drops::roll_death(m, &death, &mut rolls)
-                }
-                None => {
-                    let mut rolls = drops::PlainRolls {
-                        sequences: &mut self.rand_sequences,
-                        level_random: &mut self.world.random,
-                    };
-                    drops::roll_death(m, &death, &mut rolls)
-                }
-            };
+        let rolled = horizon_world::loot::with_native_loot_place(place, || match enchanted_loot {
+            Some((source, entity)) => {
+                let mut rolls = crate::game::loot_rolls::ListenedRolls::new(self, entity, source);
+                drops::roll_death(m, &death, &mut rolls)
+            }
+            None => {
+                let mut rolls = drops::PlainRolls {
+                    sequences: &mut self.rand_sequences,
+                    level_random: &mut self.world.random,
+                };
+                drops::roll_death(m, &death, &mut rolls)
+            }
+        });
+        let (items, skulls) = horizon_world::loot::with_native_loot_place(attacker_place, || {
             let Some(hurt) = &hurt else {
                 return drops::finish_death(m, &death, rolled, None);
             };
@@ -497,7 +503,7 @@ impl Game<'_> {
         };
         let experience =
             experience.map(|reward| self.living_experience_drop(m.id, &kind, player_uuid, reward));
-        self.drop_death_items(&dying, stacks, 10, |_| None);
+        self.drop_death_items(&dying, stacks, |_, _| None);
         if let Some(amount) = experience {
             self.spawn_orbs(pos, amount as u32);
         }

@@ -1613,19 +1613,16 @@ pub fn base_transform_at(m: &Mob, alpha: f32, origin: glam::Mat4) -> glam::Mat4 
         let ticks = (m.age as f32 + alpha).floor();
         body += (f64::from(ticks * 3.25).cos() * std::f64::consts::PI * 0.4) as f32;
     }
-    // A sleeping villager, or another player lying in their bed.
-    let sleep = (m.species() == Species::Villager || avatar(m))
-        .then(|| super::villager::sleep_pose(m))
-        .flatten()
-        // setupRotations with no bed orientation: a sleeping mannequin lies
-        // the way its body faces, and `submit` moves it toward no pillow.
-        // The death roll comes first: a dying one is not laid down too.
-        .or_else(|| {
-            (m.species() == Species::Mannequin
-                && m.extra.avatar_pose == crate::pose::Pose::Sleeping
-                && m.death_time == 0)
-                .then_some((body, [0.0, 0.0]))
-        });
+    // `state.hasPose(Pose.SLEEPING)`: a villager in its bed, or a player or
+    // mannequin whose pose is sleeping, a bed under it or not.
+    let asleep = if avatar(m) {
+        m.extra.avatar_pose == crate::pose::Pose::Sleeping
+    } else {
+        m.species() == Species::Villager && super::villager::sleeping(m)
+    };
+    // With no bed orientation a sleeper lies the way its body faces, and
+    // `submit` moves it toward no pillow.
+    let sleep = asleep.then(|| super::villager::sleep_pose(m).unwrap_or((body, [0.0, 0.0])));
     // `LivingEntityRenderer.submit` moves a sleeper toward the pillow before
     // it scales the model, so the bed offset is not scaled and the pose after
     // it is. Keep the two apart.
@@ -1647,10 +1644,16 @@ pub fn base_transform_at(m: &Mob, alpha: f32, origin: glam::Mat4) -> glam::Mat4 
                     0.0,
                     -step[1] * head,
                 )),
-                // setupRotations for Pose.SLEEPING.
-                glam::Mat4::from_rotation_y(angle.to_radians())
-                    * glam::Mat4::from_rotation_z(90.0_f32.to_radians())
-                    * glam::Mat4::from_rotation_y(270.0_f32.to_radians()),
+                // setupRotations for Pose.SLEEPING: the death roll and
+                // Riptide's spin come first, and neither lays the sleeper
+                // down or turns it by its body yaw.
+                if m.death_time > 0 || m.extra.auto_spin_attack {
+                    glam::Mat4::IDENTITY
+                } else {
+                    glam::Mat4::from_rotation_y(angle.to_radians())
+                        * glam::Mat4::from_rotation_z(90.0_f32.to_radians())
+                        * glam::Mat4::from_rotation_y(270.0_f32.to_radians())
+                },
             )
         }
         None => (
@@ -6567,6 +6570,7 @@ mod random_texture_tests {
         kind.id = "minecraft:player".into();
         (kind.width, kind.height, kind.eye_height) = (0.6, 1.8, 1.62);
         let mut m = Mob::new(1, std::sync::Arc::new(kind), Vec3::ZERO, 0.0);
+        m.extra.avatar_pose = crate::pose::Pose::Sleeping;
         m.extra.ints[1] = 1;
         let bed = |m: &Mob| {
             let eye = m.kind.eye_height as f32 * m.model_scale();

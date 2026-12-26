@@ -612,7 +612,7 @@ pub(super) fn take_modified_attribute_rows(
 /// to native mods even when the game itself uses the source-aware loader.
 #[cfg_attr(
     not(any(test, feature = "commands-bench", feature = "mob-tick-bench")),
-    expect(
+    allow(
         dead_code,
         reason = "native mods can declare this loader as an internal"
     )

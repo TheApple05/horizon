@@ -2300,8 +2300,7 @@ impl Game<'_> {
                 .into_iter()
                 .map(|(stack, at)| (stack, at, 0))
                 .collect(),
-            10,
-            |_| None,
+            |_, _| None,
         );
     }
     /// `entity_damaged_detail` for a stand `id` hit by `damage_type` from `causing`.

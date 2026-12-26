@@ -506,7 +506,19 @@ pub(crate) fn update_report(
         exact_line();
         return Ok(None);
     }
-    let old = ensure_sdk(root)?;
+    let old = match ensure_sdk(root) {
+        Ok(old) => old,
+        // Nothing is left to compare with, which must not keep the mod on that build for good.
+        Err(gone) if gone.missing => {
+            println!(
+                "{name}: what the move breaks isn't known, because the SDK of the build it is \
+                 made for can't be fetched any more ({}).",
+                gone.why
+            );
+            return Ok(None);
+        }
+        Err(e) => return Err(e.why),
+    };
     let old_surface = surface_of(&old)?;
     let uses = match uses_table::scan_for_sdk(entry, root, &old)? {
         Scanned::Uses(uses) => uses,

@@ -493,6 +493,13 @@ fn a_sleeping_mob_holds_the_camera_asleep() {
         view.living.expect("a player is living").sleeping,
         Some(Some(90.0))
     );
+    // A sleeping position with no bed at it: asleep, with no bed to turn to.
+    player.extra.ints[1] = horizon_client::mobs::villager::bed_facing_code(None);
+    let view = mob_camera_entity(&player);
+    assert_eq!(
+        view.living.expect("a player is living").sleeping,
+        Some(None)
+    );
 
     let mut fox = mob(Species::Fox, "minecraft:fox");
     fox.extra.ints[0] = horizon_client::mobs::fox::SLEEPING;

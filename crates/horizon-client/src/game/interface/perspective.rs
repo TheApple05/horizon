@@ -740,7 +740,12 @@ impl Game<'_> {
         }
         m.extra.crouching = crouching;
         // Guests and server players take their pose from DATA_POSE, not here.
-        m.extra.avatar_pose = own_pose.unwrap_or(pose);
+        // `Player.getDesiredPose`: sleeping comes before what the body does.
+        m.extra.avatar_pose = if bed != 0 {
+            Pose::Sleeping
+        } else {
+            own_pose.unwrap_or(pose)
+        };
         // What custom entity model animations read of the fluids (`is_in_water`, crawling).
         m.fluids.in_water = in_water;
         m.fluids.in_lava = in_lava;

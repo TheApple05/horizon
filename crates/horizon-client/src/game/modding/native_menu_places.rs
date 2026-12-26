@@ -1556,6 +1556,19 @@ pub(super) mod tests {
         });
     }
 
+    #[track_caller]
+    fn put_stone(host: &mut dyn ServerHost) {
+        let stone = ItemPlace::PlayerSlot {
+            player: 123,
+            slot: 9,
+        }
+        .resource(host)
+        .unwrap();
+        let put =
+            host.transaction(|host, tx| Ok::<_, ()>(held_slot(4).insert(host, tx, &stone, 5)));
+        assert_eq!(put, Ok(5));
+    }
+
     #[test]
     #[ignore = "daily"]
     fn the_player_backs_their_menu_from_their_own_turn() {
@@ -1564,15 +1577,7 @@ pub(super) mod tests {
             let host: &mut dyn ServerHost = game;
             let menu = host.menu(123, window).unwrap();
             let player = menu.fields().player;
-            let stone = ItemPlace::PlayerSlot {
-                player: 123,
-                slot: 9,
-            }
-            .resource(host)
-            .unwrap();
-            let put =
-                host.transaction(|host, tx| Ok::<_, ()>(held_slot(4).insert(host, tx, &stone, 5)));
-            assert_eq!(put, Ok(5));
+            put_stone(host);
             // As a mod's `use_item` backs it: with the player swapped in for their turn.
             let backed = game.as_guest(1, |game| {
                 game.player_back_mod_menu_slots(player, window, held_places(Hand::Main, 0..27))
@@ -1705,15 +1710,7 @@ pub(super) mod tests {
                 Ok(())
             );
             let host: &mut dyn ServerHost = game;
-            let stone = ItemPlace::PlayerSlot {
-                player: 123,
-                slot: 9,
-            }
-            .resource(host)
-            .unwrap();
-            let put =
-                host.transaction(|host, tx| Ok::<_, ()>(held_slot(4).insert(host, tx, &stone, 5)));
-            assert_eq!(put, Ok(5));
+            put_stone(host);
             let shown = |game: &Game<'_>| {
                 let guest = game.lan.as_ref().unwrap().hub.guest(1).unwrap();
                 guest.native_menu[4].as_ref().map(|s| s.count)

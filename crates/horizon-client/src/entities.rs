@@ -2651,45 +2651,16 @@ impl ArmorStand {
     ) -> bool {
         incoming.id = effect;
         let index = self.effects.iter().position(|e| e.id == effect);
-        let mut active = if let Some(i) = index {
-            let stored = &self.effects[i];
-            let mut active = crate::effects::EffectInstance {
-                id: stored.id,
-                registry_index: stored.registry_index,
-                duration: stored.duration,
-                amplifier: stored.amplifier,
-                ambient: false,
-                visible: true,
-                show_icon: stored.show_icon,
-                client_blend: (false, false),
-                hidden: None,
-            };
-            active.ambient = self.ambient_effects.contains(&effect);
-            active.visible = !self.hidden_effects.contains(&effect);
-            if let Some(i) = self.effect_chains.iter().position(|e| e.id == effect) {
-                active.hidden = Some(Box::new(self.effect_chains.remove(i)));
-            }
-            active
-        } else {
-            incoming.clone()
-        };
-        let changed = index.is_none() || active.update(&incoming);
-        if let Some(hidden) = active.hidden.take() {
-            self.effect_chains.push(*hidden);
-        }
+        let (stored, changed) = crate::mobs::StoredEffect::merge(
+            index.map(|i| &self.effects[i]),
+            incoming,
+            &mut self.ambient_effects,
+            &mut self.hidden_effects,
+            &mut self.effect_chains,
+        );
         match index {
-            Some(i) => self.effects[i] = crate::mobs::StoredEffect::from_instance(effect, &active),
-            None => self
-                .effects
-                .push(crate::mobs::StoredEffect::from_instance(effect, &active)),
-        }
-        self.ambient_effects.retain(|h| *h != effect);
-        if active.ambient {
-            self.ambient_effects.push(effect);
-        }
-        self.hidden_effects.retain(|h| *h != effect);
-        if !active.visible {
-            self.hidden_effects.push(effect);
+            Some(i) => self.effects[i] = stored,
+            None => self.effects.push(stored),
         }
         changed
     }
@@ -2811,19 +2782,15 @@ impl ArmorStand {
             if self.effects[slot].duration == 0
                 && let Some(chain) = self.effect_chains.iter().position(|e| e.id == effect)
             {
-                let mut hidden = self.effect_chains.remove(chain);
+                let hidden = self.effect_chains.remove(chain);
                 self.effects[slot] = crate::mobs::StoredEffect::from_instance(effect, &hidden);
-                self.ambient_effects.retain(|e| *e != effect);
-                if hidden.ambient {
-                    self.ambient_effects.push(effect);
-                }
-                self.hidden_effects.retain(|e| *e != effect);
-                if !hidden.visible {
-                    self.hidden_effects.push(effect);
-                }
-                if let Some(next) = hidden.hidden.take() {
-                    self.effect_chains.push(*next);
-                }
+                crate::mobs::store_effect_details(
+                    effect,
+                    hidden,
+                    &mut self.ambient_effects,
+                    &mut self.hidden_effects,
+                    &mut self.effect_chains,
+                );
             }
         }
         self.retain_effects(|e| e.duration > 0 || e.duration == -1);

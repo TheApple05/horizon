@@ -3218,6 +3218,17 @@ pub fn write_session_file(
     account: &Account,
     secrets: &Secrets,
 ) -> Result<PathBuf, String> {
+    let (path, body) = new_session_file(dir, account, secrets)?;
+    write_private(&path, &body).map_err(|e| e.to_string())?;
+    Ok(path)
+}
+
+/// The path and text of a [`write_session_file`] not written yet, its folder ready.
+fn new_session_file(
+    dir: &Path,
+    account: &Account,
+    secrets: &Secrets,
+) -> Result<(PathBuf, String), String> {
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     // The folder too is this user's only (the files already are).
     #[cfg(unix)]
@@ -3243,11 +3254,6 @@ pub fn write_session_file(
         "session-{}.json",
         name.iter().map(|b| format!("{b:02x}")).collect::<String>()
     ));
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let mut file = options.open(&path).map_err(|e| e.to_string())?;
     let body = json!({
         "name": account.name,
         "uuid": account.uuid,
@@ -3255,8 +3261,16 @@ pub fn write_session_file(
         "user_type": "msa",
         "xuid": secrets.xuid,
     });
-    std::io::Write::write_all(&mut file, body.to_string().as_bytes()).map_err(|e| e.to_string())?;
-    Ok(path)
+    Ok((path, body.to_string()))
+}
+
+/// Creates `path` with `body`, readable by this user only.
+fn write_private(path: &Path, body: &str) -> std::io::Result<()> {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    std::io::Write::write_all(&mut options.open(path)?, body.as_bytes())
 }
 
 /// How long a game takes a session file: it refuses one older than this (the game's
@@ -3269,13 +3283,42 @@ const SESSION_FILE_LIFE: Duration = Duration::from_secs(120);
 /// ([`discard_unread_sessions`]). Nothing with a token stays on disk.
 static UNREAD: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 
-/// [`write_session_file`] for a game this launcher is about to start (see [`UNREAD`]).
-fn write_launch_session_file(
+/// The path and text of the session files for games being prepared. Preparing one (building its
+/// mods) can take longer than [`SESSION_FILE_LIFE`], so [`write_sessions`] writes them as it starts.
+static UNWRITTEN: Mutex<Vec<(PathBuf, String)>> = Mutex::new(Vec::new());
+
+/// The session file for a game this launcher prepares (see [`UNWRITTEN`]).
+fn launch_session_file(
     dir: &Path,
     account: &Account,
     secrets: &Secrets,
 ) -> Result<PathBuf, String> {
-    let path = write_session_file(dir, account, secrets)?;
+    let session = new_session_file(dir, account, secrets)?;
+    let path = session.0.clone();
+    let mut unwritten = UNWRITTEN.lock().unwrap_or_else(|e| e.into_inner());
+    unwritten.push(session);
+    Ok(path)
+}
+
+/// Writes the session files `cmd` was given, just before it starts. After an error it must not:
+/// its game would find no session.
+pub(crate) fn write_sessions(cmd: &std::process::Command) -> Result<(), String> {
+    // By their random names: `HORIZON_ACCOUNT_SESSIONS` holds the paths as JSON.
+    let given = |path: &Path| {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        cmd.get_args()
+            .chain(cmd.get_envs().filter_map(|(_, value)| value))
+            .any(|word| word.to_string_lossy().contains(&*name))
+    };
+    let mut unwritten = UNWRITTEN.lock().unwrap_or_else(|e| e.into_inner());
+    for (path, body) in unwritten.extract_if(.., |(path, _)| given(path)) {
+        write_launch_session_file(path, &body)?;
+    }
+    Ok(())
+}
+
+/// Writes a session file for a game that starts now (see [`UNREAD`]).
+fn write_launch_session_file(path: PathBuf, body: &str) -> Result<(), String> {
     let mut unread = UNREAD.lock().unwrap_or_else(|e| e.into_inner());
     if unread.is_empty() {
         // One reaper while files wait; it ends with the list (under its lock, so a file added
@@ -3291,8 +3334,18 @@ fn write_launch_session_file(
                 }
             });
     }
-    unread.push(path.clone());
-    Ok(path)
+    let written = write_private(&path, body).map_err(|e| {
+        crate::i18n::trf(
+            "Could not write {path}: {error}",
+            &[
+                ("path", &path.display().to_string()),
+                ("error", &e.to_string()),
+            ],
+        )
+    });
+    // Also when only a part was written.
+    unread.push(path);
+    written
 }
 
 /// Deletes the files of `unread` older than `life` (the game would refuse them) and forgets
@@ -3312,6 +3365,7 @@ fn reap(unread: &mut Vec<PathBuf>, life: Duration) {
 /// Deletes the session files written for a launch whose game didn't start, or has ended: any it
 /// didn't read is left over (a game deletes those it reads).
 pub fn discard_unread_sessions() {
+    UNWRITTEN.lock().unwrap_or_else(|e| e.into_inner()).clear();
     let files = std::mem::take(&mut *UNREAD.lock().unwrap_or_else(|e| e.into_inner()));
     for path in files {
         let _ = std::fs::remove_file(path);
@@ -3517,7 +3571,7 @@ fn session_file(game_home: &Path, pass: Launch, env: Vec<(&'static str, String)>
         ..GameSession::default()
     };
     if let Some((account, secrets)) = pass.session {
-        match write_launch_session_file(&game_home.join("sessions"), &account, &secrets) {
+        match launch_session_file(&game_home.join("sessions"), &account, &secrets) {
             Ok(file) => out.file = Some(file),
             Err(e) => out.offline = Some(e),
         }
@@ -3661,7 +3715,7 @@ fn account_sessions_until(
             });
             continue;
         };
-        match write_launch_session_file(dir, &account, &secrets) {
+        match launch_session_file(dir, &account, &secrets) {
             Ok(file) => {
                 list.push(json!({ "name": account.name, "uuid": account.uuid, "file": file }))
             }

@@ -7916,6 +7916,45 @@ mod tests {
         assert!(decorated.contains(&(12, 0)));
     }
 
+    #[derive(Default)]
+    struct MeshPass {
+        meshed: FxHashSet<(i32, i32)>,
+        meshing: FxHashMap<(i32, i32, i32), u64>,
+        compile_started: FxHashMap<(i32, i32, i32), u64>,
+        uploads: Vec<((i32, i32, i32), SectionMesh)>,
+        sequence: u64,
+        order: u64,
+        jobs: Vec<Queued>,
+    }
+
+    impl MeshPass {
+        fn submit(&mut self, world: &mut World, room: usize, skip_all_air: bool) -> (usize, usize) {
+            let mut candidates: Vec<_> = world
+                .dirty_sections
+                .columns()
+                .map(|((x, z), mask)| (i64::from(x * x + z * z), x, z, mask))
+                .collect();
+            submit_mesh_candidates(
+                world,
+                &mut candidates,
+                room,
+                7,
+                0,
+                &air_mesh_settings(),
+                &mut self.meshed,
+                &mut Default::default(),
+                &mut self.meshing,
+                skip_all_air,
+                &mut self.compile_started,
+                &mut self.uploads,
+                &mut self.sequence,
+                &mut self.order,
+                &mut None,
+                &mut self.jobs,
+            )
+        }
+    }
+
     #[test]
     fn submit_mesh_candidates_respects_section_budget_and_keeps_unsubmitted_dirty() {
         let mut world = World::new(BlockStateId(0), 0);
@@ -7936,32 +7975,7 @@ mod tests {
             .dirty_sections
             .insert_column_mask((1, 0), SectionMask::below(4));
 
-        let settings = MeshSettings {
-            nether: false,
-            shader_pack_lighting: false,
-            separate_ao: false,
-            shader_pack: false,
-            looks: false,
-            zoom: BiomeZoom::new(0),
-            blend_radius: 0,
-            smooth_lighting: true,
-            cutout_leaves: true,
-            better_grass_mode: Default::default(),
-            opaque_ice: false,
-            translucent_layers: Arc::from([]),
-            block_layers: Arc::default(),
-            leaf_culling: LeafCullingMode::Off,
-            defer: false,
-            distant: false,
-            merge_distant: false,
-        };
-        let mut meshed = FxHashSet::default();
-        let mut meshing = FxHashMap::default();
-        let mut compile_started: FxHashMap<(i32, i32, i32), u64> = FxHashMap::default();
-        let mut resolved_uploads = Vec::new();
-        let mut sequence = 0u64;
-        let mut order = 0u64;
-        let mut jobs = Vec::new();
+        let mut pass = MeshPass::default();
 
         // A pass's jobs in the order the queue runs them once they are in it.
         let drain_sections = |jobs: &mut Vec<Queued>| -> Vec<(i32, i32, i32)> {
@@ -7976,37 +7990,15 @@ mod tests {
         };
 
         // Pass 1: room (3) < column (0, 0)'s 24 dirty sections.
-        let mut candidates: Vec<_> = world
-            .dirty_sections
-            .columns()
-            .map(|((x, z), mask)| (i64::from(x * x + z * z), x, z, mask))
-            .collect();
-        let (submitted, resolved) = submit_mesh_candidates(
-            &mut world,
-            &mut candidates,
-            3,
-            7,
-            0,
-            &settings,
-            &mut meshed,
-            &mut Default::default(),
-            &mut meshing,
-            false,
-            &mut compile_started,
-            &mut resolved_uploads,
-            &mut sequence,
-            &mut order,
-            &mut None,
-            &mut jobs,
-        );
+        let (submitted, resolved) = pass.submit(&mut world, 3, false);
         assert_eq!(submitted, 3);
         assert_eq!(
             resolved, 0,
             "skipping off: even all-air sections queue jobs"
         );
-        let first_batch = drain_sections(&mut jobs);
+        let first_batch = drain_sections(&mut pass.jobs);
         assert_eq!(first_batch, vec![(0, 7, 0), (0, 6, 0), (0, 8, 0)]);
-        assert!(!meshed.contains(&(0, 0)));
+        assert!(!pass.meshed.contains(&(0, 0)));
         assert_eq!(world.dirty_sections.len(), 21 + 4);
         for sy in [6, 7, 8] {
             assert!(!world.dirty_sections.contains(&(0, sy, 0)));
@@ -8019,34 +8011,12 @@ mod tests {
         }
 
         // Pass 2: room (22) finishes column (0, 0)'s remaining 21 sections plus 1 from (1, 0).
-        let mut candidates: Vec<_> = world
-            .dirty_sections
-            .columns()
-            .map(|((x, z), mask)| (i64::from(x * x + z * z), x, z, mask))
-            .collect();
-        let (submitted, resolved) = submit_mesh_candidates(
-            &mut world,
-            &mut candidates,
-            22,
-            7,
-            0,
-            &settings,
-            &mut meshed,
-            &mut Default::default(),
-            &mut meshing,
-            false,
-            &mut compile_started,
-            &mut resolved_uploads,
-            &mut sequence,
-            &mut order,
-            &mut None,
-            &mut jobs,
-        );
+        let (submitted, resolved) = pass.submit(&mut world, 22, false);
         assert_eq!(submitted, 22);
         assert_eq!(resolved, 0);
-        let second_batch = drain_sections(&mut jobs);
-        assert!(meshed.contains(&(0, 0)));
-        assert!(!meshed.contains(&(1, 0)));
+        let second_batch = drain_sections(&mut pass.jobs);
+        assert!(pass.meshed.contains(&(0, 0)));
+        assert!(!pass.meshed.contains(&(1, 0)));
         assert_eq!(world.dirty_sections.len(), 3);
         assert!(!world.dirty_sections.contains(&(1, 0, 0)));
         for sy in 1..4 {
@@ -8054,35 +8024,13 @@ mod tests {
         }
 
         // Pass 3: room (10) drains the remaining 3 sections of (1, 0).
-        let mut candidates: Vec<_> = world
-            .dirty_sections
-            .columns()
-            .map(|((x, z), mask)| (i64::from(x * x + z * z), x, z, mask))
-            .collect();
-        let (submitted, resolved) = submit_mesh_candidates(
-            &mut world,
-            &mut candidates,
-            10,
-            7,
-            0,
-            &settings,
-            &mut meshed,
-            &mut Default::default(),
-            &mut meshing,
-            false,
-            &mut compile_started,
-            &mut resolved_uploads,
-            &mut sequence,
-            &mut order,
-            &mut None,
-            &mut jobs,
-        );
+        let (submitted, resolved) = pass.submit(&mut world, 10, false);
         assert_eq!(submitted, 3);
         assert_eq!(resolved, 0);
-        assert!(resolved_uploads.is_empty());
-        assert!(compile_started.is_empty());
-        let third_batch = drain_sections(&mut jobs);
-        assert!(meshed.contains(&(1, 0)));
+        assert!(pass.uploads.is_empty());
+        assert!(pass.compile_started.is_empty());
+        let third_batch = drain_sections(&mut pass.jobs);
+        assert!(pass.meshed.contains(&(1, 0)));
         assert!(world.dirty_sections.is_empty());
 
         let all: FxHashSet<_> = first_batch
@@ -8091,7 +8039,7 @@ mod tests {
             .chain(third_batch)
             .collect();
         assert_eq!(all.len(), 28);
-        assert_eq!(meshing.len(), 28);
+        assert_eq!(pass.meshing.len(), 28);
     }
 
     /// A world whose centre column `(0, 0)` and eight neighbours are empty,
@@ -8149,51 +8097,24 @@ mod tests {
         world
             .dirty_sections
             .insert_column_mask((0, 0), SectionMask::below(4));
-        let settings = air_mesh_settings();
-        let mut meshed = FxHashSet::default();
-        let mut meshing = FxHashMap::default();
-        let mut compile_started: FxHashMap<(i32, i32, i32), u64> = FxHashMap::default();
-        let mut uploads = Vec::new();
-        let mut sequence = 0u64;
-        let mut order = 0u64;
-        let mut jobs = Vec::new();
-        let mut candidates: Vec<_> = world
-            .dirty_sections
-            .columns()
-            .map(|((x, z), mask)| (0, x, z, mask))
-            .collect();
-
-        let (submitted, resolved) = submit_mesh_candidates(
-            &mut world,
-            &mut candidates,
-            10,
-            7,
-            0,
-            &settings,
-            &mut meshed,
-            &mut Default::default(),
-            &mut meshing,
-            true,
-            &mut compile_started,
-            &mut uploads,
-            &mut sequence,
-            &mut order,
-            &mut None,
-            &mut jobs,
-        );
+        let mut pass = MeshPass::default();
+        let (submitted, resolved) = pass.submit(&mut world, 10, true);
 
         assert_eq!((submitted, resolved), (0, 4));
-        assert!(jobs.is_empty(), "no mesh job for an all-air section");
-        let keys: Vec<_> = uploads.iter().map(|(key, _)| *key).collect();
+        assert!(pass.jobs.is_empty(), "no mesh job for an all-air section");
+        let keys: Vec<_> = pass.uploads.iter().map(|(key, _)| *key).collect();
         assert_eq!(keys, vec![(0, 0, 0), (0, 1, 0), (0, 2, 0), (0, 3, 0)]);
-        for (_, mesh) in &uploads {
+        for (_, mesh) in &pass.uploads {
             assert_empty_section_mesh(mesh);
         }
-        assert!(meshing.is_empty(), "resolved sections are not in flight");
+        assert!(
+            pass.meshing.is_empty(),
+            "resolved sections are not in flight"
+        );
         for sy in 0..4i32 {
-            assert_eq!(compile_started[&(0, sy, 0)], sy as u64 + 1);
+            assert_eq!(pass.compile_started[&(0, sy, 0)], sy as u64 + 1);
         }
-        assert!(meshed.contains(&(0, 0)), "the column counts as meshed");
+        assert!(pass.meshed.contains(&(0, 0)), "the column counts as meshed");
         assert!(world.dirty_sections.is_empty());
     }
 
@@ -8206,45 +8127,15 @@ mod tests {
         world
             .dirty_sections
             .insert_column_mask((0, 0), SectionMask::below(2));
-        let settings = air_mesh_settings();
-        let mut meshed = FxHashSet::default();
-        let mut meshing = FxHashMap::default();
-        let mut compile_started: FxHashMap<(i32, i32, i32), u64> = FxHashMap::default();
-        let mut uploads = Vec::new();
-        let mut sequence = 0u64;
-        let mut order = 0u64;
-        let mut jobs = Vec::new();
-        let mut candidates: Vec<_> = world
-            .dirty_sections
-            .columns()
-            .map(|((x, z), mask)| (0, x, z, mask))
-            .collect();
-
-        let (submitted, resolved) = submit_mesh_candidates(
-            &mut world,
-            &mut candidates,
-            10,
-            7,
-            0,
-            &settings,
-            &mut meshed,
-            &mut Default::default(),
-            &mut meshing,
-            false,
-            &mut compile_started,
-            &mut uploads,
-            &mut sequence,
-            &mut order,
-            &mut None,
-            &mut jobs,
-        );
+        let mut pass = MeshPass::default();
+        let (submitted, resolved) = pass.submit(&mut world, 10, false);
 
         assert_eq!((submitted, resolved), (2, 0));
-        assert_eq!(jobs.len(), 2);
-        assert!(uploads.is_empty());
-        assert_eq!(meshing.len(), 2);
-        assert!(compile_started.is_empty());
-        assert!(meshed.contains(&(0, 0)));
+        assert_eq!(pass.jobs.len(), 2);
+        assert!(pass.uploads.is_empty());
+        assert_eq!(pass.meshing.len(), 2);
+        assert!(pass.compile_started.is_empty());
+        assert!(pass.meshed.contains(&(0, 0)));
         assert!(world.dirty_sections.is_empty());
     }
 
@@ -8262,54 +8153,28 @@ mod tests {
         center.set(0, 62, 0, 0);
         world.chunks.insert((0, 0), Arc::new(center));
         world.dirty_sections.insert((0, 7, 0));
-        let settings = air_mesh_settings();
-        let mut meshed = FxHashSet::default();
         // A mesh of the section was accepted earlier (compile start 40) and
         // a remesh dispatched at 41 is still in flight.
-        let mut meshing: FxHashMap<(i32, i32, i32), u64> = FxHashMap::from_iter([((0, 7, 0), 41)]);
-        let mut compile_started: FxHashMap<(i32, i32, i32), u64> =
-            FxHashMap::from_iter([((0, 7, 0), 40)]);
-        let mut uploads = Vec::new();
-        let mut sequence = 41u64;
-        let mut order = 0u64;
-        let mut jobs = Vec::new();
-        let mut candidates: Vec<_> = world
-            .dirty_sections
-            .columns()
-            .map(|((x, z), mask)| (0, x, z, mask))
-            .collect();
-
-        let (submitted, resolved) = submit_mesh_candidates(
-            &mut world,
-            &mut candidates,
-            10,
-            7,
-            0,
-            &settings,
-            &mut meshed,
-            &mut Default::default(),
-            &mut meshing,
-            true,
-            &mut compile_started,
-            &mut uploads,
-            &mut sequence,
-            &mut order,
-            &mut None,
-            &mut jobs,
-        );
+        let mut pass = MeshPass {
+            meshing: FxHashMap::from_iter([((0, 7, 0), 41)]),
+            compile_started: FxHashMap::from_iter([((0, 7, 0), 40)]),
+            sequence: 41,
+            ..Default::default()
+        };
+        let (submitted, resolved) = pass.submit(&mut world, 10, true);
 
         assert_eq!((submitted, resolved), (0, 1));
-        assert!(jobs.is_empty());
-        assert_eq!(uploads.len(), 1);
-        let (key, mesh) = &uploads[0];
+        assert!(pass.jobs.is_empty());
+        assert_eq!(pass.uploads.len(), 1);
+        let (key, mesh) = &pass.uploads[0];
         assert_eq!(*key, (0, 7, 0));
         assert_empty_section_mesh(mesh);
         assert!(
-            !meshing.contains_key(&(0, 7, 0)),
+            !pass.meshing.contains_key(&(0, 7, 0)),
             "the pre-break job's result must be stale on arrival"
         );
-        assert_eq!(compile_started[&(0, 7, 0)], 42);
-        assert!(meshed.contains(&(0, 0)));
+        assert_eq!(pass.compile_started[&(0, 7, 0)], 42);
+        assert!(pass.meshed.contains(&(0, 0)));
         assert!(world.dirty_sections.is_empty());
     }
 
@@ -8328,58 +8193,28 @@ mod tests {
             mask.insert(sy);
         }
         world.dirty_sections.insert_column_mask((0, 0), mask);
-        let settings = air_mesh_settings();
-        let mut meshed = FxHashSet::default();
-        let mut meshing = FxHashMap::default();
-        let mut compile_started: FxHashMap<(i32, i32, i32), u64> = FxHashMap::default();
-        let mut uploads = Vec::new();
-        let mut sequence = 0u64;
-        let mut order = 0u64;
-        let mut jobs = Vec::new();
-        let mut candidates: Vec<_> = world
-            .dirty_sections
-            .columns()
-            .map(|((x, z), mask)| (0, x, z, mask))
-            .collect();
-
-        let (submitted, resolved) = submit_mesh_candidates(
-            &mut world,
-            &mut candidates,
-            10,
-            7,
-            0,
-            &settings,
-            &mut meshed,
-            &mut Default::default(),
-            &mut meshing,
-            true,
-            &mut compile_started,
-            &mut uploads,
-            &mut sequence,
-            &mut order,
-            &mut None,
-            &mut jobs,
-        );
+        let mut pass = MeshPass::default();
+        let (submitted, resolved) = pass.submit(&mut world, 10, true);
 
         assert_eq!((submitted, resolved), (2, 1));
         let mut job_sections = Vec::new();
-        for job in &jobs {
+        for job in &pass.jobs {
             if let Job::Mesh(x, sy, z, ..) = &job.job {
                 job_sections.push((*x, *sy, *z));
             }
         }
         job_sections.sort();
         assert_eq!(job_sections, vec![(0, 7, 0), (0, 8, 0)]);
-        let mut meshing_keys: Vec<_> = meshing.keys().copied().collect();
+        let mut meshing_keys: Vec<_> = pass.meshing.keys().copied().collect();
         meshing_keys.sort();
         assert_eq!(meshing_keys, vec![(0, 7, 0), (0, 8, 0)]);
-        assert_eq!(uploads.len(), 1);
-        let (key, mesh) = &uploads[0];
+        assert_eq!(pass.uploads.len(), 1);
+        let (key, mesh) = &pass.uploads[0];
         assert_eq!(*key, (0, 9, 0));
         assert_empty_section_mesh(mesh);
-        assert!(compile_started.contains_key(&(0, 9, 0)));
-        assert!(!compile_started.contains_key(&(0, 7, 0)));
-        assert!(meshed.contains(&(0, 0)));
+        assert!(pass.compile_started.contains_key(&(0, 9, 0)));
+        assert!(!pass.compile_started.contains_key(&(0, 7, 0)));
+        assert!(pass.meshed.contains(&(0, 0)));
         assert!(world.dirty_sections.is_empty());
     }
 

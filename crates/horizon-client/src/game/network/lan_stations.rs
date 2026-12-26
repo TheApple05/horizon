@@ -1340,14 +1340,9 @@ impl Game<'_> {
                 .as_ref()
                 .and_then(|host| host.hub.guests.iter().position(|g| g.conn == conn))
                 && !self.guest_return_held_cursor(gi)
+                && let Some(carried) = self.guest_take_carried(gi)
             {
-                let carried = self
-                    .lan
-                    .as_mut()
-                    .and_then(|host| host.hub.guests.update(gi, |g| g.carried.take()));
-                if let Some(carried) = carried {
-                    self.lan_place_back(gi, vec![carried]);
-                }
+                self.lan_place_back(gi, vec![carried]);
             }
             if window.is_some() {
                 self.player_menu_closing(conn);
@@ -1379,11 +1374,7 @@ impl Game<'_> {
         let mut back: Vec<ItemStack> = if self.guest_return_held_cursor(gi) {
             Vec::new()
         } else {
-            self.lan
-                .as_mut()
-                .and_then(|host| host.hub.guests.update(gi, |g| g.carried.take()))
-                .into_iter()
-                .collect()
+            self.guest_take_carried(gi).into_iter().collect()
         };
         let inputs = inputs.into_iter().flatten();
         if gs.kind == StationKind::Beacon {

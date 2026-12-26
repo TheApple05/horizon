@@ -8,6 +8,13 @@ fn full() -> ChatAbilities {
     ChatAbilities::new(ChatVisibility::Full)
 }
 
+fn game_commands(registries: &Registries) -> Commands<'_> {
+    Commands {
+        dispatcher: crate::command::vanilla::game_dispatcher(),
+        registries,
+    }
+}
+
 #[test]
 fn a_multi_line_message_is_one_marked_log_line() {
     let line = chat_log_line("first\nsecond\r\n[12:00:00] [main/ERROR]: forged");
@@ -26,10 +33,7 @@ fn accepted_suggestions_report_utf16_ranges_and_tab_cycles() {
         players: vec!["Steve".into(), "Steven".into()],
         ..Registries::default()
     };
-    let c = Commands {
-        dispatcher: crate::command::vanilla::game_dispatcher(),
-        registries: &registries,
-    };
+    let c = game_commands(&registries);
     let mut screen = ChatScreen::new(&m, &c, "", false, 0, 640, 360, full());
     screen.type_text(&m, &c, "😀 hi st");
     assert!(screen.take_suggestion_completion().is_none());
@@ -72,10 +76,7 @@ fn clicked_suggestion_reports_the_actual_length_limited_input() {
         players: vec!["Steve".into()],
         ..Registries::default()
     };
-    let c = Commands {
-        dispatcher: crate::command::vanilla::game_dispatcher(),
-        registries: &registries,
-    };
+    let c = game_commands(&registries);
     let mut screen = ChatScreen::new(&m, &c, "", false, 0, 640, 360, full());
     screen.input.max_length = 6;
     screen.type_text(&m, &c, "hi st");
@@ -312,10 +313,7 @@ fn locate_coordinates_fill_chat_with_teleport_without_submitting() {
     let font = font();
     let m = Measure(&font);
     let registries = Registries::default();
-    let commands = Commands {
-        dispatcher: crate::command::vanilla::game_dispatcher(),
-        registries: &registries,
-    };
+    let commands = game_commands(&registries);
     // Structures and POIs use relative Y; biome results include absolute Y.
     for (y, expected) in [
         (None, "/tp @s -1136 ~ 848"),
@@ -358,10 +356,7 @@ fn a_double_click_in_the_chat_box_selects_the_word() {
     let font = font();
     let m = Measure(&font);
     let registries = Registries::default();
-    let c = Commands {
-        dispatcher: crate::command::vanilla::game_dispatcher(),
-        registries: &registries,
-    };
+    let c = game_commands(&registries);
     let mut screen = ChatScreen::new(&m, &c, "", false, 0, 640, 360, full());
     screen.type_text(&m, &c, "hello world");
     // The pointer on the last letter: the first click places the caret there,
@@ -381,10 +376,7 @@ fn explicit_single_clicks_do_not_turn_into_word_selection() {
     let font = font();
     let m = Measure(&font);
     let registries = Registries::default();
-    let c = Commands {
-        dispatcher: crate::command::vanilla::game_dispatcher(),
-        registries: &registries,
-    };
+    let c = game_commands(&registries);
     let mut screen = ChatScreen::new(&m, &c, "hello world", false, 0, 640, 360, full());
     let x = f64::from(screen.input.x) + f64::from(font.width("hello world")) - 1.0;
     let y = f64::from(screen.input.y) + 2.0;
@@ -403,10 +395,7 @@ fn dragging_in_the_chat_box_selects_the_dragged_range() {
     let font = font();
     let m = Measure(&font);
     let registries = Registries::default();
-    let c = Commands {
-        dispatcher: crate::command::vanilla::game_dispatcher(),
-        registries: &registries,
-    };
+    let c = game_commands(&registries);
     let mut screen = ChatScreen::new(&m, &c, "hello world", false, 0, 640, 360, full());
     let x0 = f64::from(screen.input.x);
     let x = |text: &str| x0 + f64::from(font.width(text));
@@ -437,10 +426,7 @@ fn a_drag_that_started_outside_the_chat_box_does_not_select() {
     let font = font();
     let m = Measure(&font);
     let registries = Registries::default();
-    let c = Commands {
-        dispatcher: crate::command::vanilla::game_dispatcher(),
-        registries: &registries,
-    };
+    let c = game_commands(&registries);
     let mut screen = ChatScreen::new(&m, &c, "hello world", false, 0, 640, 360, full());
     let x0 = f64::from(screen.input.x);
     assert!(!screen.click_event(&m, &c, x0 + 4.0, 300.0, false));
@@ -456,10 +442,7 @@ fn history_arrows_recall_messages_and_restore_the_draft() {
     let font = font();
     let m = Measure(&font);
     let registries = Registries::default();
-    let commands = Commands {
-        dispatcher: crate::command::vanilla::game_dispatcher(),
-        registries: &registries,
-    };
+    let commands = game_commands(&registries);
     let history = VecDeque::from(["first message".to_owned(), "latest message".to_owned()]);
     let mut screen = ChatScreen::new(
         &m,
@@ -494,10 +477,7 @@ fn chat_history_capacity_is_shared_by_messages_display_and_recall() {
     let font = font();
     let m = Measure(&font);
     let registries = Registries::default();
-    let commands = Commands {
-        dispatcher: crate::command::vanilla::game_dispatcher(),
-        registries: &registries,
-    };
+    let commands = game_commands(&registries);
     let shown = |chat: &Chat| {
         chat.layout(360, 0.0, true)
             .into_iter()
@@ -586,10 +566,7 @@ fn a_restored_draft_is_grey_italic_and_one_backspace_clears_it() {
     let font = font();
     let m = Measure(&font);
     let registries = Registries::default();
-    let c = Commands {
-        dispatcher: crate::command::vanilla::game_dispatcher(),
-        registries: &registries,
-    };
+    let c = game_commands(&registries);
     // The input's own text as the game draws it: x 4, y height - 12.
     let input_text = |screen: &mut ChatScreen| -> Text {
         screen
@@ -886,10 +863,7 @@ fn the_chat_option_decides_what_may_be_sent() {
     let font = font();
     let m = Measure(&font);
     let registries = Registries::default();
-    let c = Commands {
-        dispatcher: crate::command::vanilla::game_dispatcher(),
-        registries: &registries,
-    };
+    let c = game_commands(&registries);
     let enter = |screen: &mut ChatScreen| {
         screen.key(
             &m,
@@ -982,10 +956,7 @@ fn restricted_input_says_why_it_will_not_send() {
     let font = font();
     let m = Measure(&font);
     let registries = Registries::default();
-    let c = Commands {
-        dispatcher: crate::command::vanilla::game_dispatcher(),
-        registries: &registries,
-    };
+    let c = game_commands(&registries);
     let usage = |visibility, line: &str| {
         let mut screen = ChatScreen::new(
             &m,
@@ -1029,18 +1000,16 @@ fn the_chat_option_filters_the_lines_both_ways() {
     let says = |chat: &mut Chat, text: &str, source| {
         chat.add_message(&font, Text::literal(text), None, source, 0, false);
     };
-    let shown =
-        |chat: &Chat| -> Vec<String> { chat.lines.iter().map(|l| l.content.plain()).collect() };
     says(&mut chat, "player", ChatSource::Player);
     says(&mut chat, "server", ChatSource::Server);
     chat.set_abilities(&font, ChatAbilities::new(ChatVisibility::System));
-    assert_eq!(shown(&chat), ["server"]);
+    assert_eq!(stored(&chat), ["server"]);
     says(&mut chat, "dropped", ChatSource::Player);
     chat.set_abilities(&font, ChatAbilities::new(ChatVisibility::Hidden));
     says(&mut chat, "client", ChatSource::Client);
-    assert_eq!(shown(&chat), ["client"]);
+    assert_eq!(stored(&chat), ["client"]);
     chat.set_abilities(&font, ChatAbilities::new(ChatVisibility::Full));
-    assert_eq!(shown(&chat), ["client", "server", "player"]);
+    assert_eq!(stored(&chat), ["client", "server", "player"]);
 }
 
 /// A server's own chat: a guest's line is a player message, so the
@@ -1096,19 +1065,17 @@ fn a_deleted_message_shows_60_ticks_then_becomes_the_marker() {
         110,
         false,
     );
-    let lines =
-        |chat: &Chat| -> Vec<String> { chat.lines.iter().map(|l| l.content.plain()).collect() };
     let marker = Chat::deleted_marker().plain();
     chat.delete_message_with(&font, &secret, 130);
     assert_eq!(
-        lines(&chat),
+        stored(&chat),
         ["<Alex> hi", "<Steve> secret"],
         "too new: delayed"
     );
     chat.process_deletions(&font, 159);
-    assert_eq!(lines(&chat), ["<Alex> hi", "<Steve> secret"]);
+    assert_eq!(stored(&chat), ["<Alex> hi", "<Steve> secret"]);
     chat.process_deletions(&font, 160);
-    assert_eq!(lines(&chat), ["<Alex> hi".to_owned(), marker.clone()]);
+    assert_eq!(stored(&chat), ["<Alex> hi".to_owned(), marker.clone()]);
     assert!(chat.deletions.is_empty());
     let line = &chat.lines[1];
     assert_eq!(line.tag.as_ref().map(|t| t.color), Some(SYSTEM_INDICATOR));
@@ -1126,10 +1093,10 @@ fn a_deleted_message_shows_60_ticks_then_becomes_the_marker() {
     // A message shown 60 ticks already is replaced at once; an unknown or
     // already deleted signature changes nothing.
     chat.delete_message_with(&font, &[8; 256], 170);
-    assert_eq!(lines(&chat), [marker.clone(), marker.clone()]);
+    assert_eq!(stored(&chat), [marker.clone(), marker.clone()]);
     chat.delete_message_with(&font, &secret, 200);
     chat.delete_message_with(&font, &[9; 256], 200);
-    assert_eq!(lines(&chat), [marker.clone(), marker]);
+    assert_eq!(stored(&chat), [marker.clone(), marker]);
     assert!(chat.deletions.is_empty());
 }
 
@@ -1221,20 +1188,18 @@ fn timestamps_and_compact_chat_change_the_lines_not_the_messages() {
             false,
         );
     };
-    let shown =
-        |chat: &Chat| -> Vec<String> { chat.lines.iter().map(|l| l.content.plain()).collect() };
     says(&mut chat, "gg");
     says(&mut chat, "gg");
     says(&mut chat, "gg");
-    assert_eq!(shown(&chat), ["gg (x3)"]);
+    assert_eq!(stored(&chat), ["gg (x3)"]);
     says(&mut chat, "wp");
     says(&mut chat, "gg");
-    assert_eq!(shown(&chat), ["gg", "wp", "gg (x3)"]);
+    assert_eq!(stored(&chat), ["gg", "wp", "gg (x3)"]);
     assert_eq!(chat.received, 5, "every message still counts as received");
     chat.qol.timestamps = true;
     chat.rewrap(&font);
     assert_eq!(
-        shown(&chat),
+        stored(&chat),
         ["[09:05] gg", "[09:05] wp", "[09:05] gg (x3)"]
     );
     // Copying takes the message as it came: no time, no count.
@@ -1242,7 +1207,7 @@ fn timestamps_and_compact_chat_change_the_lines_not_the_messages() {
     // Turned off, the history shows each repeat as it was counted.
     chat.qol = ChatQol::default();
     chat.rewrap(&font);
-    assert_eq!(shown(&chat), ["gg", "wp", "gg (x3)"]);
+    assert_eq!(stored(&chat), ["gg", "wp", "gg (x3)"]);
 }
 
 /// PvP & HUD's chat search: only the messages holding the query show, in any case; clearing
@@ -1261,11 +1226,9 @@ fn the_chat_search_keeps_the_matching_messages() {
             false,
         );
     }
-    let shown =
-        |chat: &Chat| -> Vec<String> { chat.lines.iter().map(|l| l.content.plain()).collect() };
     chat.set_search_with(&font, Some("alpha"));
     assert!(chat.searching());
-    assert_eq!(shown(&chat), ["ALPHABET soup", "Alpha one"]);
+    assert_eq!(stored(&chat), ["ALPHABET soup", "Alpha one"]);
     // A new message that doesn't match stays out of sight until the search ends.
     chat.add_message(
         &font,
@@ -1275,11 +1238,11 @@ fn the_chat_search_keeps_the_matching_messages() {
         0,
         false,
     );
-    assert_eq!(shown(&chat).len(), 2);
+    assert_eq!(stored(&chat).len(), 2);
     chat.set_search_with(&font, Some("  "));
     assert!(!chat.searching());
     assert_eq!(
-        shown(&chat),
+        stored(&chat),
         ["gamma", "ALPHABET soup", "beta", "Alpha one"]
     );
 }
@@ -1637,10 +1600,7 @@ fn the_suggestion_list_asks_for_the_pointing_hand() {
     let font = font();
     let m = Measure(&font);
     let registries = Registries::default();
-    let c = Commands {
-        dispatcher: crate::command::vanilla::game_dispatcher(),
-        registries: &registries,
-    };
+    let c = game_commands(&registries);
     let mut screen = ChatScreen::new(&m, &c, "", false, 0, 640, 360, full());
     screen.type_text(&m, &c, "/");
     let rect = screen
@@ -1678,10 +1638,7 @@ fn mods_chat_suggestions_join_the_players_in_vanillas_order() {
         players: vec!["Steve".into(), "Alex".into()],
         ..Registries::default()
     };
-    let c = Commands {
-        dispatcher: crate::command::vanilla::game_dispatcher(),
-        registries: &registries,
-    };
+    let c = game_commands(&registries);
     let mut screen = ChatScreen::new(&m, &c, "", false, 0, 640, 360, full());
     screen.type_text(&m, &c, "hi st");
     let (input, cursor) = screen.take_chat_query().expect("plain chat asks mods");
@@ -1713,10 +1670,7 @@ fn a_mods_chat_suggestion_replaces_the_word_before_the_cursor() {
     let font = font();
     let m = Measure(&font);
     let registries = Registries::default();
-    let c = Commands {
-        dispatcher: crate::command::vanilla::game_dispatcher(),
-        registries: &registries,
-    };
+    let c = game_commands(&registries);
     let mut screen = ChatScreen::new(&m, &c, "", false, 0, 640, 360, full());
     screen.type_text(&m, &c, "hi :sm there");
     screen.edit_input(&m, &c, |field| field.set_cursor_and_highlight(&m, 6));
@@ -1749,10 +1703,7 @@ fn chat_suggestions_leave_commands_blank_text_and_stale_answers_alone() {
         permission: 4,
         ..Registries::default()
     };
-    let c = Commands {
-        dispatcher: crate::command::vanilla::game_dispatcher(),
-        registries: &registries,
-    };
+    let c = game_commands(&registries);
     let new =
         |initial: &str, draft: bool| ChatScreen::new(&m, &c, initial, draft, 0, 640, 360, full());
 
@@ -1797,10 +1748,7 @@ fn after_a_completion_mods_are_asked_at_the_lists_cursor() {
         players: vec!["Alex".into(), "Theresa".into()],
         ..Registries::default()
     };
-    let c = Commands {
-        dispatcher: crate::command::vanilla::game_dispatcher(),
-        registries: &registries,
-    };
+    let c = game_commands(&registries);
     let mut screen = ChatScreen::new(&m, &c, "", false, 0, 640, 360, full());
     screen.type_text(&m, &c, "hi al ther");
     screen.edit_input(&m, &c, |field| field.set_cursor_and_highlight(&m, 5));

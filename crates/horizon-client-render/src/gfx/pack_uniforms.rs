@@ -1624,6 +1624,19 @@ pub(super) mod initial_history_tests {
     fn bits(u: &FrameUniforms, name: &str) -> [u32; 16] {
         float(u, name).map(f32::to_bits)
     }
+    fn sky_uniforms(f: &mut Frame<'_>, tilt: f32, sun: u32, moon: u32) -> FrameUniforms {
+        f.sky.sun_angle = f32::from_bits(sun);
+        f.sky.moon_angle = f32::from_bits(moon);
+        let mut u = FrameUniforms {
+            shadow: Shadow {
+                sun_path_rotation: tilt,
+                ..Shadow::default()
+            },
+            ..FrameUniforms::default()
+        };
+        u.update(f, &PackInputs::default(), [1280, 720]);
+        u
+    }
 
     /// `shadowProjection` and its inverse to the last bit, as a probe pack of ours read them
     /// back in Iris 1.11.7, for `shadowDistance`, `shadowNearPlane` and `shadowFarPlane` (none
@@ -1859,16 +1872,7 @@ pub(super) mod initial_history_tests {
         for (tilt, yaw, pitch, sun, moon, [sun_at, moon_at, up], day) in cases {
             f.yaw = yaw;
             f.pitch = pitch;
-            f.sky.sun_angle = f32::from_bits(sun);
-            f.sky.moon_angle = f32::from_bits(moon);
-            let mut u = FrameUniforms {
-                shadow: Shadow {
-                    sun_path_rotation: tilt,
-                    ..Shadow::default()
-                },
-                ..FrameUniforms::default()
-            };
-            u.update(&f, &PackInputs::default(), [1280, 720]);
+            let u = sky_uniforms(&mut f, tilt, sun, moon);
             let vector = |name: &str| -> [u32; 3] {
                 let v = bits(&u, name);
                 [v[0], v[1], v[2]]
@@ -1889,16 +1893,7 @@ pub(super) mod initial_history_tests {
         let hud = HudBatch::scratch([1280, 720]);
         let mut f = frame(&hud);
         f.camera = DVec3::new(-556.5, 75.0 + f64::from(1.62f32), 212.5);
-        f.sky.sun_angle = f32::from_bits(0x43107d5b);
-        f.sky.moon_angle = f32::from_bits(0x43a23eae);
-        let mut u = FrameUniforms {
-            shadow: Shadow {
-                sun_path_rotation: 30.0,
-                ..Shadow::default()
-            },
-            ..FrameUniforms::default()
-        };
-        u.update(&f, &PackInputs::default(), [1280, 720]);
+        let u = sky_uniforms(&mut f, 30.0, 0x43107d5b, 0x43a23eae);
         let (o, one) = (0, 0x3f800000);
         assert_eq!(
             bits(&u, "shadowModelView"),
@@ -1983,16 +1978,7 @@ pub(super) mod initial_history_tests {
             ),
         ];
         for (tilt, sun, moon, view, inverse) in cases {
-            f.sky.sun_angle = f32::from_bits(sun);
-            f.sky.moon_angle = f32::from_bits(moon);
-            let mut u = FrameUniforms {
-                shadow: Shadow {
-                    sun_path_rotation: tilt,
-                    ..Shadow::default()
-                },
-                ..FrameUniforms::default()
-            };
-            u.update(&f, &PackInputs::default(), [1280, 720]);
+            let u = sky_uniforms(&mut f, tilt, sun, moon);
             assert_eq!(bits(&u, "shadowModelView"), view, "{sun:x}");
             assert_eq!(bits(&u, "shadowModelViewInverse"), inverse, "{sun:x}");
         }

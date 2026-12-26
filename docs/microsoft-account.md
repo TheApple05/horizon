@@ -260,7 +260,8 @@ machine can read it in the process list. Horizon keeps it out of argv:
 
 - The launcher writes `session-<random>.json` (mode 0600 on Unix, created new, in the game home's
   `sessions/` folder) with `{"name", "uuid", "access_token", "user_type": "msa", "xuid"}` and starts
-  the game with `--session-file PATH`.
+  the game with `--session-file PATH`. It writes the file last, just before the process starts:
+  preparing a game (building its mods) can take longer than the file lasts.
 - The game reads the file at start and deletes it at once; the token lives only in the game's memory.
   A file older than two minutes is refused (and deleted), so a stale file can't be replayed.
 - Without a session file the game is offline as today (`--name`, offline UUID).
