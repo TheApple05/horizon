@@ -2291,6 +2291,9 @@ pub fn play_time(played: Duration) -> String {
 /// launcher has them, and options.txt and the offline name when it has none yet.
 pub fn apply(cmd: &mut Command, instance: &Instance) -> Result<(), String> {
     instance.horizon()?;
+    if let Some(mb) = instance.launch.memory_budget_mb {
+        cmd.env("HORIZON_MEMORY_BUDGET_MB", mb.to_string());
+    }
     match instance.kind {
         Kind::Default => return Ok(()),
         Kind::Own => {

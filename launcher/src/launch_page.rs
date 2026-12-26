@@ -20,13 +20,84 @@ pub(super) struct LaunchPanel {
     switches: Option<[bool; 3]>,
 }
 
-/// What saving the memory slider did, kept to show under the slider in the active language.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) enum MemorySaved {
-    /// Saved Java heap size in MB.
-    Ok(u32),
-    /// Saving failed on disk.
-    Error(String),
+/// Keep the edition with the edit. Changing editions in the same sheet must never
+/// turn a Horizon budget into a Java heap size, or vice versa.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Memory {
+    Horizon(Option<u32>),
+    Java(u32),
+}
+
+impl Memory {
+    pub(super) fn supported(instance: &instances::Instance) -> bool {
+        instance.java.is_some() || cfg!(any(windows, target_os = "linux", target_os = "android"))
+    }
+
+    pub(super) fn saved(instance: &instances::Instance) -> Self {
+        match &instance.java {
+            Some(java) => Self::Java(java.memory_mb.unwrap_or(instances::DEFAULT_MEMORY_MB)),
+            None => Self::Horizon(instance.launch.memory_budget_mb),
+        }
+    }
+
+    pub(super) fn parsed(self, text: &str) -> Result<Self, ()> {
+        let mb = launch::parse_memory(text).map_err(|_| ())?;
+        Ok(match self {
+            Self::Java(_) => Self::Java(mb.unwrap_or(instances::DEFAULT_MEMORY_MB)),
+            Self::Horizon(_) => Self::Horizon(mb),
+        })
+    }
+
+    fn mb(self) -> Option<u32> {
+        match self {
+            Self::Java(mb) => Some(mb),
+            Self::Horizon(mb) => mb,
+        }
+    }
+
+    pub(super) fn apply(self, meta: &mut instances::Meta) {
+        match self {
+            Self::Horizon(mb) => meta.launch.memory_budget_mb = mb,
+            Self::Java(mb) => {
+                if let Some(java) = &mut meta.java {
+                    java.memory_mb = Some(mb);
+                }
+            }
+        }
+    }
+
+    fn labels(self) -> (&'static str, &'static str, &'static str) {
+        match self {
+            Self::Java(_) => (
+                tr("Maximum memory"),
+                tr("How much memory Java may use (-Xmx). Set it too low and the game can crash."),
+                "4096",
+            ),
+            Self::Horizon(_) => (
+                tr("RAM budget"),
+                tr("Horizon trims caches as it nears this amount. Enter MB or GB, or clear for automatic."),
+                tr("Automatic"),
+            ),
+        }
+    }
+
+    fn confirmation(self) -> String {
+        match self {
+            Self::Java(mb) => trf(
+                "Saved: the next Play uses at most {mb} MB.",
+                &[("mb", &mb.to_string())],
+            ),
+            Self::Horizon(Some(mb)) => trf(
+                "The next launch will use a RAM budget of {mb} MB.",
+                &[("mb", &mb.to_string())],
+            ),
+            Self::Horizon(None) => tr("Horizon will manage RAM automatically.").into(),
+        }
+    }
+}
+
+pub(super) fn memory_error() -> &'static str {
+    tr("Enter a positive whole number in MB or GB, or clear the field for the default.")
 }
 
 /// The memory row on Home. What it shows comes from the selected instance, except during a drag.
@@ -35,13 +106,12 @@ pub(super) struct MemorySlider {
     /// The computer's memory in MiB, read once: the slider's top.
     total: Option<u32>,
     area: std::rc::Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
-    /// The Java heap size being dragged to.
-    dragging: Option<u32>,
+    /// The track owns the mouse until release.
+    dragging: bool,
     /// What the last change did, or why not.
-    saved: Option<MemorySaved>,
-    /// The instance whose value is being typed: saved to it when the box loses the keyboard, even
-    /// if that's because another instance was picked.
-    typing: Option<String>,
+    saved: Option<Result<Memory, String>>,
+    /// Home commits on blur, Enter or Play. Sheets only commit on Save.
+    typing: bool,
     /// The instance `saved` is about.
     shown: Option<String>,
 }
@@ -49,8 +119,9 @@ pub(super) struct MemorySlider {
 impl MemorySlider {
     /// A new sheet starts from the saved value: nothing left typed in the box carries over.
     pub(super) fn forget_typing(&mut self) {
-        self.typing = None;
+        self.typing = false;
         self.shown = None;
+        self.dragging = false;
     }
 
     fn total(&mut self) -> u32 {
@@ -137,7 +208,8 @@ impl Launcher {
         let Some(parsed) = self.parsed_launch(&id) else {
             return;
         };
-        let saved = parsed.and_then(|launch| instances::edit_id(&id, |m| m.launch = launch));
+        let saved =
+            parsed.and_then(|launch| instances::edit_id(&id, |m| m.launch.update_commands(launch)));
         let saved = saved.map(|i| {
             self.reload_instances();
             i.launch.summary()
@@ -170,7 +242,7 @@ impl Launcher {
         }
     }
 
-    /// The Java instance being edited, or the selected Java instance on Home.
+    /// The instance being edited, or the selected instance on Home.
     fn memory_instance(&self) -> Option<instances::Instance> {
         match self
             .instances
@@ -181,12 +253,12 @@ impl Launcher {
             Some(id) => self.instances.list.iter().find(|i| &i.id == id).cloned(),
             None => self.selected_instance().cloned(),
         }
-        .filter(|i| i.java.is_some())
+        .filter(Memory::supported)
     }
 
     /// The value under the pointer. Saving waits until the mouse comes up.
     fn pick_memory(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
-        let Some(_) = self.memory_instance() else {
+        let Some(instance) = self.memory_instance() else {
             return;
         };
         let slider = &mut self.memory_slider;
@@ -201,149 +273,154 @@ impl Launcher {
         let total = slider.total();
         let picked = launch::memory_at((across / width).clamp(0., 1.), total);
         slider.saved = None;
-        slider.dragging = Some(picked);
+        slider.dragging = true;
+        let text = if instance.java.is_none() && picked == 1 {
+            String::new()
+        } else {
+            picked.to_string()
+        };
+        self.servers.set_field_invalid(Field::MemoryLimit, false);
+        self.servers.text(Field::MemoryLimit).set(text);
         cx.notify();
     }
 
-    /// A release ends the drag and saves it to the instance, once.
+    /// The text field is also the sheet draft, including when the user changes tabs.
+    /// Only the classic Home row saves immediately.
     fn finish_memory(&mut self, cx: &mut Context<Self>) {
-        let Some(memory) = self.memory_slider.dragging.take() else {
-            return;
-        };
-        let Some(id) = self.memory_instance().map(|i| i.id) else {
-            return;
-        };
-        self.save_memory(&id, memory);
-        cx.notify();
-    }
-
-    fn save_memory(&mut self, id: &str, memory: u32) {
-        // In instance settings it is part of the draft: Save keeps it, Cancel drops it.
-        let saved_mb = self
-            .instances
-            .list
-            .iter()
-            .find(|i| i.id == id)
-            .and_then(Self::saved_memory);
-        if let Some(d) =
-            (self.instances.dialog.as_mut()).filter(|d| d.editing.as_deref() == Some(id))
-        {
-            d.memory = (saved_mb != Some(memory)).then_some(memory);
-            self.memory_slider.saved = None;
+        if !self.memory_slider.dragging {
             return;
         }
-        let saved = instances::edit_id(id, |m| {
-            if let Some(java) = &mut m.java {
-                java.memory_mb = Some(memory);
-            }
-        });
-        self.memory_slider.saved = Some(match saved {
-            Ok(_) => MemorySaved::Ok(memory),
-            Err(e) => MemorySaved::Error(e),
-        });
-        self.reload_instances();
+        self.memory_enter();
+        self.memory_slider.dragging = false;
+        cx.notify();
     }
 
-    /// The memory instance settings would save for the instance it edits: the box's text while
-    /// the row shows that instance (typed or not), else the slider's draft. Err: the box holds
-    /// something that isn't a size. Ok(None): nothing set in the sheet.
-    pub(super) fn sheet_memory(&self) -> Result<Option<u32>, ()> {
-        let Some(d) = self.instances.dialog.as_ref() else {
-            return Ok(None);
-        };
-        let Some(id) = d.editing.as_deref() else {
+    pub(super) fn sheet_memory(&self) -> Result<Option<Memory>, ()> {
+        let Some(id) = self
+            .instances
+            .dialog
+            .as_ref()
+            .and_then(|d| d.editing.as_deref())
+        else {
             return Ok(None);
         };
         if self.memory_slider.shown.as_deref() != Some(id) {
-            return Ok(d.memory);
+            return Ok(None);
         }
-        launch::parse_memory(self.servers.value(Field::MemoryLimit))
-            .map(|typed| Some(typed.unwrap_or(instances::DEFAULT_MEMORY_MB)))
-            .map_err(|_| ())
-    }
-
-    /// The value the row shows: the sheet's draft for the instance it edits, else the saved one.
-    fn shown_memory(&self, instance: &instances::Instance) -> Option<u32> {
-        (self.instances.dialog.as_ref())
-            .filter(|d| d.editing.as_deref() == Some(instance.id.as_str()))
-            .and_then(|d| d.memory)
-            .or_else(|| Self::saved_memory(instance))
-    }
-
-    /// The instance's saved value.
-    pub(super) fn saved_memory(instance: &instances::Instance) -> Option<u32> {
-        instance
-            .java
-            .as_ref()
-            .map(|java| java.memory_mb.unwrap_or(instances::DEFAULT_MEMORY_MB))
-    }
-
-    /// Saves what's in the box to `id`, if it's a value and a new one.
-    fn save_typed_memory(&mut self, id: &str) {
-        let typed = self.servers.value(Field::MemoryLimit).to_owned();
-        let Ok(memory) = launch::parse_memory(&typed) else {
-            self.memory_slider.saved = None;
-            self.servers.set_field_invalid(Field::MemoryLimit, true);
-            return;
+        let Some(instance) = self.instances.list.iter().find(|i| i.id == id) else {
+            return Ok(None);
         };
-        let memory = memory.unwrap_or(instances::DEFAULT_MEMORY_MB);
-        self.servers.set_field_invalid(Field::MemoryLimit, false);
-        let same = instances::list()
-            .iter()
-            .find(|i| i.id == id)
-            .is_some_and(|i| self.shown_memory(i) == Some(memory));
-        if !same {
-            self.save_memory(id, memory);
-        }
+        let saved = Memory::saved(instance);
+        let typed = saved.parsed(self.servers.value(Field::MemoryLimit))?;
+        Ok((typed != saved).then_some(typed))
     }
 
-    /// Enter in the box.
+    /// Commit a Home edit before Play reads the instance, even if the field still has focus.
+    pub(super) fn commit_home_memory(&mut self) -> bool {
+        let slider = &self.memory_slider;
+        if self.theme.glass
+            || self.instances.dialog.is_some()
+            || !(slider.typing || slider.dragging || matches!(slider.saved, Some(Err(_))))
+        {
+            return true;
+        }
+        let Some(id) = self.memory_slider.shown.clone() else {
+            return true;
+        };
+        let Some(instance) = self.instances.list.iter().find(|i| i.id == id) else {
+            return true;
+        };
+        let saved = Memory::saved(instance);
+        let typed = saved.parsed(self.servers.value(Field::MemoryLimit));
+        self.servers
+            .set_field_invalid(Field::MemoryLimit, typed.is_err());
+        let Ok(memory) = typed else {
+            self.memory_slider.saved = Some(Err(memory_error().into()));
+            return false;
+        };
+        if saved == memory {
+            if matches!(self.memory_slider.saved, Some(Err(_))) {
+                self.memory_slider.saved = None;
+            }
+            return true;
+        }
+        let result = instances::edit_id(&id, |m| memory.apply(m));
+        let ok = result.is_ok();
+        self.memory_slider.saved = Some(result.map(|_| memory));
+        self.reload_instances();
+        ok
+    }
+
     pub(super) fn memory_enter(&mut self) {
-        if let Some(id) = self.memory_slider.typing.clone() {
-            self.save_typed_memory(&id);
+        if self.instances.dialog.is_some() {
+            self.servers
+                .set_field_invalid(Field::MemoryLimit, self.sheet_memory().is_err());
+        } else {
+            self.commit_home_memory();
         }
     }
 
-    /// The box follows the saved value and the slider except while it has the keyboard, and saves
-    /// when it loses it. Read every frame.
-    fn sync_memory_box(&mut self, instance: &str, memory: u32) {
-        if self.memory_slider.shown.as_deref() != Some(instance) {
+    /// Keep the text as typed throughout a sheet, even while another tab is open.
+    /// On Home, follow the saved value outside an edit.
+    fn show_memory(&mut self, instance: &instances::Instance) -> Memory {
+        let saved = Memory::saved(instance);
+        let focused = self.servers.has_focus(Field::MemoryLimit);
+        let changed = self.memory_slider.shown.as_deref() != Some(&instance.id);
+        let home = self.instances.dialog.is_none();
+        let blur = self.memory_slider.typing && (!focused || changed);
+        if blur && !self.memory_slider.dragging {
+            self.commit_home_memory();
+        }
+        self.memory_slider.typing = home && focused;
+        if changed {
             self.memory_slider.saved = None;
-            self.memory_slider.shown = Some(instance.to_owned());
+            self.memory_slider.shown = Some(instance.id.clone());
+            self.servers.set_field_invalid(Field::MemoryLimit, false);
         }
-        if self.servers.has_focus(Field::MemoryLimit) {
-            self.memory_slider.typing = Some(instance.to_owned());
-            return;
+        if changed
+            || (home
+                && !focused
+                && !blur
+                && !self.memory_slider.dragging
+                && !matches!(self.memory_slider.saved, Some(Err(_))))
+        {
+            let text = saved.mb().map(|n| n.to_string()).unwrap_or_default();
+            if self.servers.value(Field::MemoryLimit) != text {
+                self.servers.text(Field::MemoryLimit).set(text);
+            }
         }
-        if let Some(id) = self.memory_slider.typing.take() {
-            self.save_typed_memory(&id);
-            return;
-        }
-        let shown = memory.to_string();
-        if self.servers.value(Field::MemoryLimit) != shown {
-            self.servers.text(Field::MemoryLimit).set(shown);
+        saved
+            .parsed(self.servers.value(Field::MemoryLimit))
+            .unwrap_or(saved)
+    }
+
+    /// A unit typed in the box already labels the value. Automatic needs no unit.
+    fn memory_unit(&self) -> &'static str {
+        let text = self.servers.value(Field::MemoryLimit).trim();
+        if !text.is_empty() && text.bytes().all(|c| c.is_ascii_digit()) {
+            "MB"
+        } else {
+            ""
         }
     }
 
-    /// The maximum Java heap size for the selected Java instance.
+    /// The selected instance's memory on classic Home.
     pub(super) fn memory_row(&mut self, cx: &mut Context<Self>) -> Option<Div> {
         let t = self.theme;
-        let instance = self.selected_instance()?.clone();
-        instance.java.as_ref()?;
+        if t.glass || self.instances.dialog.is_some() {
+            return None;
+        }
+        let instance = self.memory_instance()?;
         let total = self.memory_slider.total();
         let area = self.memory_slider.area.clone();
-        let saved = Self::saved_memory(&instance)?;
-        let memory = self.memory_slider.dragging.unwrap_or(saved);
-        self.sync_memory_box(&instance.id, memory);
-        let typed = launch::parse_memory(self.servers.value(Field::MemoryLimit));
-        // While typing, the slider follows a value it can read.
-        let memory = match (self.servers.has_focus(Field::MemoryLimit), typed) {
-            (true, Ok(typed)) => typed.unwrap_or(instances::DEFAULT_MEMORY_MB),
-            _ => memory,
-        };
-        let unit = text(theme::LABEL).text_color(t.ink_soft).child("MB");
-        let input = self.field(Field::MemoryLimit, "4096", 120., cx);
-        let about = "How much memory Java may use (-Xmx). Set it too low and the game can crash.";
+        let shown = self.show_memory(&instance);
+        let memory = shown.mb().unwrap_or(0);
+        let (title, about, placeholder) = shown.labels();
+        let unit = text(theme::LABEL)
+            .text_color(t.ink_soft)
+            .w(px(26.))
+            .child(self.memory_unit());
+        let input = self.field(Field::MemoryLimit, placeholder, 120., cx);
         let track = div()
             .id("launch-memory")
             .relative()
@@ -379,9 +456,7 @@ impl Launcher {
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
                 // Only a press that began on the track drags it: a button held down elsewhere, for a
                 // scrollbar say, can pass over it without changing what's saved.
-                if ev.pressed_button == Some(MouseButton::Left)
-                    && this.memory_slider.dragging.is_some()
-                {
+                if ev.pressed_button == Some(MouseButton::Left) && this.memory_slider.dragging {
                     this.pick_memory(ev.position, cx);
                 }
             }))
@@ -395,11 +470,10 @@ impl Launcher {
                 cx.listener(|this, _: &MouseUpEvent, _, cx| this.finish_memory(cx)),
             );
         let result = self.memory_slider.saved.as_ref().map(|s| match s {
-            MemorySaved::Ok(mb) => text(theme::CAPTION).text_color(t.muted).child(trf(
-                "Saved: the next Play uses at most {mb} MB.",
-                &[("mb", &mb.to_string())],
-            )),
-            MemorySaved::Error(e) => text(theme::CAPTION).text_color(t.danger).child(e.clone()),
+            Ok(memory) => text(theme::CAPTION)
+                .text_color(t.muted)
+                .child(memory.confirmation()),
+            Err(e) => text(theme::CAPTION).text_color(t.danger).child(e.clone()),
         });
         Some(
             blocks::panel(&t)
@@ -417,7 +491,7 @@ impl Launcher {
                         .child(
                             blocks::pixel(16., FontWeight::MEDIUM)
                                 .text_color(t.ink)
-                                .child(tr("Maximum memory")),
+                                .child(title),
                         )
                         .child(
                             div()
@@ -429,31 +503,21 @@ impl Launcher {
                         ),
                 )
                 .child(track)
-                .child(text(theme::CAPTION).text_color(t.muted).child(tr(about)))
+                .child(text(theme::CAPTION).text_color(t.muted).child(about))
                 .children(result),
         )
     }
 
-    /// Maximum memory in the glass look: a `SettingRow` of the instance's Edit dialog, the name
-    /// and what it does on the left, the mockup's `Slider` (as Settings' Glass and Blur) and the
-    /// box in MB on the right. In instance settings it is part of the draft (Save keeps it);
-    /// on Home it is saved as it is set.
+    /// The slider and editable size in the glass instance sheet.
     pub(super) fn glass_memory_row(&mut self, cx: &mut Context<Self>) -> Option<Div> {
         use crate::glass_ui as ui;
         const TRACK: f32 = 208.;
         let instance = self.memory_instance()?;
         let total = self.memory_slider.total();
         let area = self.memory_slider.area.clone();
-        let saved = self.shown_memory(&instance)?;
-        let memory = self.memory_slider.dragging.unwrap_or(saved);
-        self.sync_memory_box(&instance.id, memory);
-        let typed = launch::parse_memory(self.servers.value(Field::MemoryLimit));
-        let memory = match (self.servers.has_focus(Field::MemoryLimit), typed) {
-            (true, Ok(typed)) => typed.unwrap_or(instances::DEFAULT_MEMORY_MB),
-            _ => memory,
-        };
-        let f = launch::memory_fraction(memory, total).clamp(0., 1.);
-        let about = "How much memory Java may use (-Xmx). Set it too low and the game can crash.";
+        let shown = self.show_memory(&instance);
+        let (title, about, placeholder) = shown.labels();
+        let f = launch::memory_fraction(shown.mb().unwrap_or(0), total);
         let track = div()
             .id("instance-memory")
             .relative()
@@ -496,9 +560,7 @@ impl Launcher {
                 cx.listener(|this, ev: &MouseDownEvent, _, cx| this.pick_memory(ev.position, cx)),
             )
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
-                if ev.pressed_button == Some(MouseButton::Left)
-                    && this.memory_slider.dragging.is_some()
-                {
+                if ev.pressed_button == Some(MouseButton::Left) && this.memory_slider.dragging {
                     this.pick_memory(ev.position, cx);
                 }
             }))
@@ -510,24 +572,14 @@ impl Launcher {
                 MouseButton::Left,
                 cx.listener(|this, _: &MouseUpEvent, _, cx| this.finish_memory(cx)),
             );
-        let unit = ui::text(13., FontWeight::NORMAL, 0.6).child("MB");
-        let input = self.field(Field::MemoryLimit, "4096", 96., cx);
-        let result = self.memory_slider.saved.as_ref().map(|s| match s {
-            MemorySaved::Ok(mb) => div().child(trf(
-                "Saved: the next Play uses at most {mb} MB.",
-                &[("mb", &mb.to_string())],
-            )),
-            MemorySaved::Error(e) => div().text_color(ui::danger()).child(e.clone()),
-        });
-        let note = div()
-            .flex()
-            .flex_col()
-            .gap(px(4.))
-            .child(tr(about))
-            .children(result);
+        let unit = ui::text(13., FontWeight::NORMAL, 0.6)
+            .w(px(24.))
+            .child(self.memory_unit());
+        let input = self.field(Field::MemoryLimit, placeholder, 104., cx);
+        let note = div().child(about);
         Some(
             ui::setting_row(
-                tr("Maximum memory"),
+                title,
                 Some(note.into_any_element()),
                 Some(
                     div()

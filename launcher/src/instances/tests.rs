@@ -68,6 +68,53 @@ fn player_home(home: &Path) {
 }
 
 #[test]
+fn a_saved_ram_budget_reaches_only_that_instances_horizon_command() {
+    let root = tempfile::tempdir().unwrap();
+    let game = root.path().join("game");
+    let data = root.path().join("launcher");
+    fs::create_dir_all(game.join("instances/other")).unwrap();
+    let budget = |id| {
+        let instance = find_in(&list_in(&game, &data), id).unwrap();
+        let mut cmd = Command::new("game");
+        if instance.java.is_none() {
+            apply(&mut cmd, &instance).unwrap();
+        }
+        cmd.envs(instance.vars(cmd.get_program()));
+        let cmd = crate::launch::wrap(cmd, &instance.launch).unwrap();
+        cmd.get_envs()
+            .find(|(key, _)| *key == "HORIZON_MEMORY_BUDGET_MB")
+            .and_then(|(_, value)| value.map(|s| s.to_owned()))
+    };
+    assert_eq!(budget(DEFAULT), None);
+    edit_in(&game, &data, DEFAULT, |m| {
+        m.launch.memory_budget_mb = Some(6144)
+    })
+    .unwrap();
+    edit_in(&game, &data, DEFAULT, |m| {
+        let mut commands = Launch::default();
+        commands.env.insert("MODE".into(), "play".into());
+        m.launch.update_commands(commands);
+    })
+    .unwrap();
+    assert_eq!(
+        budget(DEFAULT).as_deref(),
+        Some(std::ffi::OsStr::new("6144"))
+    );
+    assert_eq!(budget("other"), None);
+    edit_in(&game, &data, DEFAULT, |m| m.launch.memory_budget_mb = None).unwrap();
+    assert_eq!(budget(DEFAULT), None);
+    edit_in(&game, &data, "other", |m| {
+        m.launch.memory_budget_mb = Some(8192);
+        m.java = Some(JavaGame {
+            minecraft: "1.21.4".into(),
+            ..Default::default()
+        });
+    })
+    .unwrap();
+    assert_eq!(budget("other"), None);
+}
+
+#[test]
 fn build_choices_start_balanced_and_are_remembered_per_instance() {
     use crate::native_mods::Profile;
     let root = scratch("native-build-choices");

@@ -479,7 +479,10 @@ impl Launcher {
     }
 
     pub(super) fn prepare_and_play(&mut self) {
-        if self.pending_build_import.is_some() || self.play_blocked_by_migration() {
+        if self.pending_build_import.is_some()
+            || self.play_blocked_by_migration()
+            || !self.commit_home_memory()
+        {
             return;
         }
         self.reconcile_accounts();
@@ -544,7 +547,7 @@ impl Launcher {
     }
 
     pub(crate) fn play(&mut self) {
-        if self.pending_build_import.is_some() {
+        if self.pending_build_import.is_some() || !self.commit_home_memory() {
             return;
         }
         self.reconcile_accounts();

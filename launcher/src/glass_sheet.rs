@@ -6,6 +6,7 @@
 use super::*;
 use crate::glass_instance::section;
 use crate::glass_ui::{self as ui, white};
+use crate::launch_page::Memory;
 use horizon_launcher::instances::{Channel, Icon, Instance, Kind as InstanceKind, Plays};
 use horizon_theme::glass::{ink, radius};
 use new_instance::NewKind;
@@ -31,12 +32,11 @@ impl SheetTab {
         SheetTab::Storage,
     ];
 
-    /// The sections `instance` has something to set in: the Launch section is for a Java instance
-    /// (Horizon's own edition runs without Java).
+    /// Native instances show Launch where the game reads a process memory budget.
     fn shown(instance: &Instance) -> impl Iterator<Item = SheetTab> + '_ {
         SheetTab::ALL
             .into_iter()
-            .filter(|t| *t != SheetTab::Launch || instance.java.is_some())
+            .filter(|t| *t != SheetTab::Launch || Memory::supported(instance))
     }
 
     /// Its name, icon and the line under its name.
@@ -121,8 +121,8 @@ struct Draft {
     hooks: Option<[String; 4]>,
     /// The Linux switches, once one was flipped.
     switches: Option<[bool; 3]>,
-    /// A Java instance's maximum memory, once changed; Err while the box holds no size.
-    memory: Result<Option<u32>, ()>,
+    /// The memory edit, including a reset to automatic. Invalid text is still an edit.
+    memory: Result<Option<Memory>, ()>,
 }
 
 impl Draft {
@@ -151,14 +151,10 @@ impl Draft {
                         .map(|(w, h)| (w.to_string(), h.to_string()))
                         .unwrap_or_default(),
                 )
-                || match self.memory {
-                    Ok(memory) => memory.is_some_and(|mb| {
-                        mb != j.memory_mb.unwrap_or(instances::DEFAULT_MEMORY_MB)
-                    }),
-                    // Text that isn't a size is still an edit, kept until it is fixed.
-                    Err(()) => true,
-                }
-        });
+        }) || match self.memory {
+            Ok(memory) => memory.is_some_and(|value| value != Memory::saved(saved)),
+            Err(()) => true,
+        };
         let l = &saved.launch;
         let hooks = self.hooks.as_ref().is_some_and(|typed| *typed != hooks)
             || self
@@ -1013,6 +1009,27 @@ mod tests {
     }
 
     #[test]
+    #[cfg(any(windows, target_os = "linux", target_os = "android"))]
+    fn a_horizon_budget_can_be_set_and_cleared_in_launch() {
+        let mut instance = saved();
+        assert!(SheetTab::shown(&instance).any(|tab| tab == SheetTab::Launch));
+        let mut draft = untouched(&instance);
+        let mut meta = instances::Meta::default();
+        for (text, expected) in [("6 GB", Some(6144)), ("", None)] {
+            let edit = Memory::saved(&instance).parsed(text).unwrap();
+            draft.memory = Ok(Some(edit));
+            assert_eq!(draft.changed(&instance), [SheetTab::Launch]);
+            edit.apply(&mut meta);
+            instance.launch = meta.launch.clone();
+            assert_eq!(instance.launch.memory_budget_mb, expected);
+            assert!(draft.changed(&instance).is_empty());
+        }
+        draft.memory = Memory::saved(&instance).parsed("0").map(Some);
+        assert!(draft.memory.is_err());
+        assert_eq!(draft.changed(&instance), [SheetTab::Launch]);
+    }
+
+    #[test]
     fn invalid_window_text_still_counts_as_an_unsaved_edit() {
         let mut saved = saved();
         saved.java = Some(instances::JavaGame::default());
@@ -1035,9 +1052,9 @@ mod tests {
         assert_eq!(draft.changed(&saved), vec![SheetTab::Launch]);
         // Memory set in the sheet waits for Save too; set back to what is saved, it is no edit.
         draft.java.1 = ("1280".into(), "720".into());
-        draft.memory = Ok(Some(instances::DEFAULT_MEMORY_MB));
+        draft.memory = Ok(Some(Memory::Java(instances::DEFAULT_MEMORY_MB)));
         assert!(draft.changed(&saved).is_empty());
-        draft.memory = Ok(Some(instances::DEFAULT_MEMORY_MB * 2));
+        draft.memory = Ok(Some(Memory::Java(instances::DEFAULT_MEMORY_MB * 2)));
         assert_eq!(draft.changed(&saved), vec![SheetTab::Launch]);
         // Text in the box that isn't a size is an edit too, until it is fixed.
         draft.memory = Err(());

@@ -27,6 +27,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Launch {
+    /// Horizon's soft RAM budget in MiB. Unset leaves memory management automatic.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_budget_mb: Option<u32>,
     /// A shell command run in the instance's folder before the game; the game starts only if it
     /// succeeds.
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -60,7 +63,7 @@ const SLIDER_STEP: u32 = 64;
 /// The slider's top when the computer's memory is not known.
 const UNKNOWN_TOTAL_MB: u32 = 64 * 1024;
 
-/// Java heap size at `fraction` of a slider over `total_mb`, in MiB.
+/// Memory at `fraction` of a slider over `total_mb`, in MiB.
 pub fn memory_at(fraction: f32, total_mb: u32) -> u32 {
     if fraction >= 1. {
         return total_mb.max(1);
@@ -73,8 +76,7 @@ pub fn memory_at(fraction: f32, total_mb: u32) -> u32 {
 #[derive(Debug, PartialEq, Eq)]
 pub struct NotMemory;
 
-/// A Java heap size as a player types it: MB, or GB with `gb`, and nothing or `off`
-/// to restore the default. Nothing keeps a player from going low. Err when it is none of those.
+/// A positive size in MB, or GB with `gb`, and nothing or `off` to restore the default.
 pub fn parse_memory(typed: &str) -> Result<Option<u32>, NotMemory> {
     let typed = typed.trim().to_ascii_lowercase();
     if typed.is_empty() || typed == "off" {
@@ -87,7 +89,11 @@ pub fn parse_memory(typed: &str) -> Result<Option<u32>, NotMemory> {
         (mb.unwrap_or(&typed), 1)
     };
     let number: u32 = number.trim().parse().map_err(|_| NotMemory)?;
-    number.checked_mul(scale).map(Some).ok_or(NotMemory)
+    number
+        .checked_mul(scale)
+        .filter(|&mb| mb > 0)
+        .map(Some)
+        .ok_or(NotMemory)
 }
 
 /// Where `mb` sits on a slider over `total_mb`; [`memory_at`]'s inverse.
@@ -232,6 +238,14 @@ pub fn switch_env(launch: &Launch, found: &Found) -> Vec<(&'static str, &'static
 }
 
 impl Launch {
+    /// A save from the commands panel does not edit the independent RAM setting.
+    pub fn update_commands(&mut self, commands: Launch) {
+        *self = Launch {
+            memory_budget_mb: self.memory_budget_mb,
+            ..commands
+        };
+    }
+
     pub fn is_empty(&self) -> bool {
         self == &Launch::default()
     }

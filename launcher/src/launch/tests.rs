@@ -81,7 +81,16 @@ fn a_typed_memory_limit_is_read_in_mb_or_gb_with_no_lowest_value() {
     assert_eq!(parse_memory("1"), Ok(Some(1)));
     assert_eq!(parse_memory(""), Ok(None));
     assert_eq!(parse_memory("off"), Ok(None));
-    for bad in ["lots", "-5", "1.5gb", "4 tb", "99999999999", "9999999gb"] {
+    for bad in [
+        "0",
+        "0gb",
+        "lots",
+        "-5",
+        "1.5gb",
+        "4 tb",
+        "99999999999",
+        "9999999gb",
+    ] {
         assert_eq!(parse_memory(bad), Err(NotMemory), "{bad}");
     }
 }

@@ -66,8 +66,6 @@ pub(super) struct InstanceDialog {
     pub(super) discarding: bool,
     /// Duplicate is copying this instance.
     pub(super) copying: bool,
-    /// A Java instance's maximum memory as set in the sheet, kept with Save: None until changed.
-    pub(super) memory: Option<u32>,
 }
 
 /// The instances and their icons as images, kept between frames.
@@ -318,6 +316,9 @@ impl Launcher {
     }
 
     pub(super) fn open_instance_dialog(&mut self, editing: Option<Instance>) {
+        if !self.commit_home_memory() {
+            return;
+        }
         self.version_menu = false;
         self.minecraft_menu = false;
         // Each instance's sheet opens at its top.
@@ -370,7 +371,6 @@ impl Launcher {
             logo: None,
             discarding: false,
             copying: false,
-            memory: None,
             picture: None,
             editing: editing.map(|i| i.id),
             copy: false,
@@ -395,6 +395,9 @@ impl Launcher {
             return;
         };
         self.open_instance_dialog(None);
+        if self.instances.dialog.is_none() {
+            return;
+        }
         self.servers
             .text(Field::InstanceName)
             .set(format!("{} copy", source.name));
@@ -496,10 +499,7 @@ impl Launcher {
         // Maximum memory as the box holds it, typed or not; text that isn't a size stops Save.
         let Ok(memory) = self.sheet_memory() else {
             if let Some(d) = &mut self.instances.dialog {
-                d.error = Some(
-                    tr("Maximum memory: enter a whole number of MB, or leave it empty for the default.")
-                        .into(),
-                );
+                d.error = Some(launch_page::memory_error().into());
             }
             return;
         };
@@ -577,21 +577,21 @@ impl Launcher {
                 )?;
             }
             instances::edit_installation(&id, downloading.as_deref(), |m| {
+                if let Some(launch) = launch {
+                    m.launch.update_commands(launch);
+                }
+                if let Some(memory) = memory {
+                    memory.apply(m);
+                }
                 if let Some(game) = switch_to {
                     game.apply_to(m);
                 }
                 m.name = Some(name);
                 m.group = group;
                 m.icon = icon;
-                if let Some(launch) = launch {
-                    m.launch = launch;
-                }
                 if let Some(game) = m.java.as_mut().filter(|_| edited) {
                     game.jvm_args = jvm_args;
                     game.window = window;
-                    if let Some(memory) = memory {
-                        game.memory_mb = Some(memory);
-                    }
                 }
                 if plays_horizon {
                     m.version = pin;
