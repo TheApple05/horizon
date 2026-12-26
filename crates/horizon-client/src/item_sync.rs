@@ -1964,7 +1964,6 @@ mod tests {
     /// `ItemUseAnimation.STREAM_CODEC` is the ordinal, not eat-or-drink.
     #[test]
     fn every_use_animation_id_is_read_back() {
-        use horizon_protocol::buf::Writer;
         for (id, animation) in [
             (0, UseAnimation::None),
             (8, UseAnimation::TootHorn),
@@ -1990,7 +1989,6 @@ mod tests {
     /// invalid wire IDs decode as none, unlike an omitted saved animation's eat.
     #[test]
     fn invalid_use_animation_ids_decode_as_none() {
-        use horizon_protocol::buf::Writer;
         for id in [i32::MIN, -1, 12, i32::MAX] {
             let mut w = Writer::new();
             w.f32(1.6);
@@ -2340,7 +2338,7 @@ mod tests {
     #[test]
     fn merchant_water_cost_survives_the_offer_packet() {
         use horizon_protocol::{
-            buf::{Codec, Reader, Writer},
+            buf::{Codec, Reader},
             packets::play::{NetOffer, Offers},
         };
         let mut components = vec![String::new(); component::POTION_CONTENTS as usize + 1];
@@ -2437,7 +2435,7 @@ mod tests {
     /// invented momentum, so predicates and `/data` read what the server sent.
     #[test]
     fn an_attack_range_patch_keeps_vanillas_field_names() {
-        use horizon_protocol::buf::{Reader, Writer};
+        use horizon_protocol::buf::Reader;
         use horizon_protocol::item::{Component, Slot, Stack};
         let mut components = vec![String::new(); component::ATTACK_RANGE as usize + 1];
         components[component::ATTACK_RANGE as usize] = "minecraft:attack_range".into();
@@ -2476,7 +2474,7 @@ mod tests {
     /// colours the bottle from the effect and lists it.
     #[test]
     fn custom_potion_contents_survive_the_wire() {
-        use horizon_protocol::buf::{Reader, Writer};
+        use horizon_protocol::buf::Reader;
         use horizon_protocol::item::Slot;
         let mut components = vec![String::new(); component::POTION_CONTENTS as usize + 1];
         components[component::POTION_CONTENTS as usize] = "minecraft:potion_contents".into();
@@ -2630,7 +2628,7 @@ mod tests {
     /// the inventory stream, including fields that do not affect the pose.
     #[test]
     fn kinetic_patches_survive_inventory_bytes() {
-        use horizon_protocol::{buf::Writer, item::Slot, registry::SyncedNames};
+        use horizon_protocol::{item::Slot, registry::SyncedNames};
         let mut components = vec![String::new(); component::KINETIC_WEAPON as usize + 1];
         components[component::KINETIC_WEAPON as usize] = "minecraft:kinetic_weapon".into();
         let mut sounds = vec![String::new(); 703];
@@ -2786,7 +2784,7 @@ mod tests {
     /// sync, including the integrated server's window (#5721).
     #[test]
     fn unbreakable_survives_inventory_sync() {
-        use horizon_protocol::buf::{Codec, Reader, Writer};
+        use horizon_protocol::buf::{Codec, Reader};
         use horizon_protocol::item::Slot;
         let mut components = vec![String::new(); component::UNBREAKABLE as usize + 1];
         components[component::DAMAGE as usize] = "minecraft:damage".into();
@@ -2827,7 +2825,7 @@ mod tests {
     /// empty hive sends neither, its item's defaults.
     #[test]
     fn hive_bees_and_honey_survive_inventory_sync() {
-        use horizon_protocol::buf::{Codec, Reader, Writer};
+        use horizon_protocol::buf::{Codec, Reader};
         use horizon_protocol::item::Slot;
         let mut components = vec![String::new(); component::BEES as usize + 1];
         components[component::BEES as usize] = "minecraft:bees".into();
@@ -2908,7 +2906,7 @@ mod tests {
     /// the stack, not from its item (#14641). A removed one stays removed.
     #[test]
     fn a_stacks_tool_and_attribute_modifiers_cross_the_wire() {
-        use horizon_protocol::buf::{Codec, Reader, Writer};
+        use horizon_protocol::buf::{Codec, Reader};
         use horizon_protocol::item::Slot;
         let mut components = vec![String::new(); component::TOOL as usize + 1];
         components[component::ATTRIBUTE_MODIFIERS as usize] =
@@ -3108,7 +3106,7 @@ mod tests {
     /// through the packet's bytes, so its tooltip names the Bad Omen level.
     #[test]
     fn an_ominous_bottle_keeps_its_amplifier_across_the_wire() {
-        use horizon_protocol::buf::{Codec, Reader, Writer};
+        use horizon_protocol::buf::{Codec, Reader};
         use horizon_protocol::item::Slot;
         let mut components = vec![String::new(); 80];
         components[component::OMINOUS_BOTTLE_AMPLIFIER as usize] =
@@ -3333,7 +3331,7 @@ mod tests {
     /// as the ominous banner rather than a white one (#12530).
     #[test]
     fn an_ominous_banner_keeps_its_name_across_the_wire() {
-        use horizon_protocol::buf::{Codec, Reader, Writer};
+        use horizon_protocol::buf::{Codec, Reader};
         use horizon_protocol::item::Slot;
         let mut components = vec![String::new(); component::BANNER_PATTERNS as usize + 1];
         for (id, name) in [
@@ -3390,7 +3388,7 @@ mod tests {
     /// its client picked, and a client's tooltip names the server's.
     #[test]
     fn a_painting_keeps_its_variant_across_the_wire() {
-        use horizon_protocol::buf::{Codec, Reader, Writer};
+        use horizon_protocol::buf::{Codec, Reader};
         use horizon_protocol::item::Slot;
         let mut components = vec![String::new(); 111];
         components[110] = "minecraft:painting/variant".into();
@@ -3443,7 +3441,7 @@ mod tests {
     #[test]
     fn a_stacks_own_attribute_modifiers_cross_the_wire() {
         use horizon_items::item_data::ModifierRow;
-        use horizon_protocol::buf::{Codec, Reader, Writer};
+        use horizon_protocol::buf::{Codec, Reader};
         use horizon_protocol::item::Slot;
         let names = |n: &[&str]| n.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         let mut components = vec![String::new(); 17];
@@ -3530,7 +3528,7 @@ mod tests {
     /// client's stack, whose own placement puts the text on the sign (#8102).
     #[test]
     fn a_signs_text_crosses_the_wire() {
-        use horizon_protocol::buf::{Reader, Writer};
+        use horizon_protocol::buf::Reader;
         use horizon_protocol::item::Slot;
         let mut components = vec![String::new(); 121];
         components[119] = "minecraft:sign_text_front".into();
@@ -3573,7 +3571,7 @@ mod tests {
     /// `item_model.rs`'s `custom_data_at`).
     #[test]
     fn custom_data_and_custom_model_data_survive_lan_sync() {
-        use horizon_protocol::buf::{Reader, Writer};
+        use horizon_protocol::buf::Reader;
         use horizon_protocol::item::Slot;
         let mut components = vec![String::new(); component::CUSTOM_MODEL_DATA as usize + 1];
         components[component::CUSTOM_DATA as usize] = "minecraft:custom_data".into();
@@ -3619,7 +3617,7 @@ mod tests {
 
     #[test]
     fn rarity_survives_lan_sync_and_enchantment_upgrade() {
-        use horizon_protocol::buf::{Reader, Writer};
+        use horizon_protocol::buf::Reader;
         use horizon_protocol::item::Slot;
         let mut components = vec![String::new(); component::RARITY as usize + 1];
         components[component::RARITY as usize] = "minecraft:rarity".into();
@@ -3656,7 +3654,7 @@ mod tests {
     /// component is a `!minecraft:max_stack_size` patch.
     #[test]
     fn a_stack_keeps_its_max_stack_size_across_the_wire() {
-        use horizon_protocol::buf::{Reader, Writer};
+        use horizon_protocol::buf::Reader;
         use horizon_protocol::item::Slot;
         let mut components = vec![String::new(); 2];
         components[component::CUSTOM_DATA as usize] = "minecraft:custom_data".into();

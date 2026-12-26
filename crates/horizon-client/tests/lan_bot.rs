@@ -907,7 +907,7 @@ fn first_login_packet(mut c: Connection, port: u16, name: &str) -> login::Client
 
 #[test]
 fn a_signed_in_hosts_lan_authenticates_guests_but_not_its_own_player() {
-    use horizon_client::lan::{NetConfig, OnlineMode};
+    use horizon_client::lan::OnlineMode;
     let Some(resources) = resources() else {
         return;
     };

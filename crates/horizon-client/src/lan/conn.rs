@@ -2986,7 +2986,7 @@ fn recv_within(c: &mut ConfigIo<'_>, left: &mut Duration) -> Result<(i32, Vec<u8
 const PACK_DECLINED: i32 = 1;
 
 fn mod_mismatch(difference: &horizon_protocol::mod_list::Difference) -> crate::text::Text {
-    use crate::{lang::Language, text::Text};
+    use crate::lang::Language;
     // Vanilla has no Horizon keys. Keep English fallbacks on the wire, while a
     // Horizon client resolves each component in its own selected language.
     let english = Language::load(&[], crate::lang::DEFAULT);
@@ -3066,7 +3066,7 @@ fn escape_log_field(value: &str) -> String {
 /// configuration disconnect naming the decode error, and the join never
 /// reaches play.
 fn mod_list_unreadable(error: &horizon_protocol::Error) -> crate::text::Text {
-    use crate::{lang::Language, text::Text};
+    use crate::lang::Language;
     let english = Language::load(&[], crate::lang::DEFAULT);
     Text::translate_with_fallback(
         "horizon.mods.unreadable",

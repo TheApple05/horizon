@@ -178,7 +178,6 @@ fn menu_title_snapshot_tracks_open_replacement_and_close() {
 #[test]
 #[ignore = "daily"]
 fn a_menu_the_server_opens_closes_an_open_dialog() {
-    use horizon_core::nbt::Tag;
     use horizon_protocol::packets::play::{self, Clientbound as C, DialogHolder};
 
     super::super::native_entity_refs::tests::with_client_game(|game| {
@@ -225,7 +224,6 @@ fn a_menu_the_server_opens_closes_an_open_dialog() {
 #[test]
 #[ignore = "daily"]
 fn menu_title_snapshot_follows_packet_and_close_paths() {
-    use horizon_core::nbt::Tag;
     use horizon_protocol::packets::play::{self, Clientbound as C};
     use std::sync::Arc;
 
@@ -351,7 +349,6 @@ fn menu_title_snapshot_follows_packet_and_close_paths() {
 #[ignore = "daily"]
 fn a_vetoed_container_close_keeps_a_mod_screens_menu_reads_but_refuses_submits() {
     use horizon_client::menu::Input;
-    use horizon_core::nbt::Tag;
     use horizon_protocol::packets::play::{self, Clientbound as C};
     use mod_api::{ClientHost, Hooks, ModEntry, ScreenOpening, ScreenOpeningEvent};
     use mod_platform::testing::with_mods;
@@ -955,7 +952,6 @@ fn client_sleep_metadata_and_tick_preserve_shape_and_authoritative_positions() {
 #[ignore = "daily"]
 fn mods_replace_and_cancel_received_chat() {
     use super::super::{execution_role::ExecutionRole, native_entity_refs::tests::with_game};
-    use horizon_core::nbt::Tag;
     use horizon_protocol::{
         connection::Pipe,
         packets::play::{self, Clientbound as C},
@@ -1053,7 +1049,6 @@ fn mods_replace_and_cancel_received_chat() {
 #[ignore = "daily"]
 fn hide_matched_names_drops_hidden_players_system_chat() {
     use super::super::native_entity_refs::tests::with_client_game;
-    use horizon_core::nbt::Tag;
     use horizon_protocol::{
         connection::Pipe,
         packets::play::{self, Clientbound as C},
@@ -1368,8 +1363,8 @@ fn a_demo_server_opens_the_intro_and_adds_its_help_lines() {
 #[ignore = "daily"]
 fn a_rejected_open_screen_retires_the_previous_menu_but_a_rejected_mount_does_not() {
     use super::super::{Screen, native_entity_refs::tests::with_game};
-    use horizon_client::{items::ItemStack, mobs::Mob};
-    use horizon_core::{geometry::Vec3, nbt::Tag};
+    use horizon_client::mobs::Mob;
+    use horizon_core::geometry::Vec3;
     use horizon_protocol::packets::play::{self, Clientbound as C, MountScreenOpen, OpenScreen};
 
     with_game(|game| {
@@ -1454,7 +1449,7 @@ fn a_rejected_open_screen_retires_the_previous_menu_but_a_rejected_mount_does_no
 #[ignore = "daily"]
 fn a_remote_mount_screen_with_nine_columns_keeps_every_chest_slot() {
     use super::super::{mount_menu::CHEST, native_entity_refs::tests::with_game};
-    use horizon_client::{items::ItemStack, mobs::Mob};
+    use horizon_client::mobs::Mob;
     use horizon_core::geometry::Vec3;
     use horizon_protocol::packets::play::{Clientbound as C, MountScreenOpen};
 
@@ -1597,7 +1592,7 @@ fn a_remote_mount_screen_with_zero_negative_or_absurd_columns_opens_safely() {
 #[ignore = "daily"]
 fn the_hand_swap_event_keeps_whole_stacks() {
     use super::super::native_entity_refs::tests::with_game;
-    use horizon_client::{items::ItemStack, mobs::Mob};
+    use horizon_client::mobs::Mob;
     use horizon_core::geometry::Vec3;
     use horizon_items::equipment::{MAINHAND, OFFHAND};
     use horizon_protocol::packets::play::{Clientbound as C, EntityEvent};
@@ -1700,10 +1695,7 @@ fn transactional_bucket_hands_reach_the_owning_client() {
     use super::super::{
         native_entity_refs::tests::with_client_game, native_guest_turn_tests::with_guests,
     };
-    use horizon_client::{
-        items::ItemStack,
-        lan::{Out, PlayerSender},
-    };
+    use horizon_client::lan::{Out, PlayerSender};
     use horizon_protocol::{buf::Reader, packets::play::Clientbound as C};
     use mod_api::{HostTransaction, ITEM_FLUIDS, ItemPlace, ServerHost, move_resources};
 
@@ -2051,7 +2043,7 @@ fn a_player_who_joins_dead_gets_the_death_screen_or_asks_to_respawn() {
 #[ignore = "daily"]
 fn an_empty_hand_right_click_on_the_crafting_result_is_sent() {
     use super::super::{Screen, native_entity_refs::tests::with_game};
-    use horizon_client::{items::ItemStack, menu::Input};
+    use horizon_client::menu::Input;
     use horizon_protocol::packets::play;
 
     with_game(|game| {
@@ -2091,7 +2083,6 @@ fn an_empty_hand_right_click_on_the_crafting_result_is_sent() {
 fn stock_click_predictions_match_loopback_packets_with_or_without_listener() {
     use super::super::native_entity_refs::tests::with_client_game;
     use horizon_client::menu::Input;
-    use horizon_core::nbt::Tag;
     use horizon_protocol::{
         item::Stack,
         packets::play::{self, Clientbound as C, Serverbound as S},
@@ -2264,7 +2255,6 @@ fn client_menu_reads_follow_packets_and_lifetimes() {
         Screen, execution_role::ExecutionRole, native_entity_refs::tests::with_game,
     };
     use horizon_client::level_loading::Reason;
-    use horizon_core::nbt::Tag;
     use horizon_protocol::{
         connection::Pipe,
         item::Stack,
@@ -2594,7 +2584,6 @@ fn client_menu_close_and_button_click_reach_the_server() {
     use super::super::{
         Screen, execution_role::ExecutionRole, native_entity_refs::tests::with_game,
     };
-    use horizon_core::nbt::Tag;
     use horizon_protocol::packets::play::{self, Clientbound as C};
 
     with_game(|game| {
@@ -2691,8 +2680,6 @@ fn client_menu_destroy_carried_only_clears_creative_cursor() {
     use super::super::{
         Screen, execution_role::ExecutionRole, native_entity_refs::tests::with_game,
     };
-    use horizon_client::items::ItemStack;
-    use horizon_core::nbt::Tag;
     use horizon_protocol::packets::play::{self, Clientbound as C};
 
     with_game(|game| {
@@ -2782,7 +2769,7 @@ fn client_menu_destroy_carried_only_clears_creative_cursor() {
 #[ignore = "daily"]
 fn a_server_container_close_takes_down_any_screen() {
     use super::super::{Screen, books::BookScreen, native_entity_refs::tests::with_game};
-    use horizon_client::{containers::BlockEntity, signs::SignData};
+    use horizon_client::signs::SignData;
     use horizon_protocol::packets::play::{self, Clientbound as C, Serverbound as S};
 
     with_game(|game| {
@@ -4699,7 +4686,7 @@ fn client_chunk_storage_parity_fixture() {
 #[ignore = "daily"]
 fn forgetting_and_closing_remote_columns_clear_their_data() {
     use super::super::native_entity_refs::tests::with_game;
-    use horizon_client::{chunk::Chunk, containers::BlockEntity};
+    use horizon_client::chunk::Chunk;
 
     with_game(|game| {
         for x in 0..2 {
@@ -4817,7 +4804,6 @@ fn joining_a_server_empties_the_off_hand_too() {
     use crate::game::{
         Audio, Game, Options, Progress, Settings, execution_role::ExecutionRole, load_resources,
     };
-    use horizon_client::items::ItemStack;
     let root = std::path::PathBuf::from(std::env::var_os("HORIZON_TEST_RESOURCES").unwrap());
     let settings = Settings::default();
     let loaded = load_resources(
@@ -5074,7 +5060,6 @@ fn block_alias_survival_consumption_and_client_prediction() {
     use crate::game::World;
     use horizon_client::{
         chunk::Chunk,
-        items::ItemStack,
         mod_content::{ContentMod, build},
     };
     use horizon_mod_package::content::{Block, Content, Item};
@@ -5896,7 +5881,7 @@ fn matching_flags_leave_a_running_use_alone() {
 #[test]
 fn chat_is_narrated_with_its_chat_types_narration_decoration() {
     use super::{Decoration, chat_type_decorate, play};
-    use horizon_core::nbt::{JavaString, Tag, parse_snbt};
+    use horizon_core::nbt::{JavaString, parse_snbt};
     use serde_json::json;
     let bound = play::ChatTypeBound {
         chat_type: play::ChatTypeHolder::Registry(0),
@@ -6644,7 +6629,7 @@ fn a_predicted_throw_from_a_slot_swings_the_hand() {
         crafting::Recipes,
         creative::Names,
         enchant::Enchantments,
-        items::{ItemStack, Items},
+        items::Items,
         menu::{Env, Input, Kind, Menu},
         stations::StationRecipes,
     };
@@ -7554,7 +7539,6 @@ fn npc_skin_survives_same_frame_player_info_remove_and_respawn_clears_weather() 
 fn open_screen_replacement_clears_station_and_separates_container_state_ids() {
     use super::super::{execution_role::ExecutionRole, native_entity_refs::tests::with_game};
     use horizon_client::menu::Input;
-    use horizon_core::nbt::Tag;
     use horizon_protocol::{
         item::Stack,
         packets::play::{self, Clientbound as C},
@@ -8510,7 +8494,6 @@ fn a_relative_teleport_after_a_client_position_write_counts_from_the_servers_pos
 #[ignore = "daily"]
 fn client_menu_contents_synced_fires_once_per_sync_of_the_open_menu() {
     use super::super::native_entity_refs::tests::with_client_game;
-    use horizon_core::nbt::Tag;
     use horizon_protocol::{
         item::Stack,
         packets::play::{self, Clientbound as C},

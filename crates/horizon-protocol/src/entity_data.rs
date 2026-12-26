@@ -66,11 +66,9 @@ pub struct Profile {
 }
 /// `ByteBufCodecs.GAME_PROFILE_PROPERTIES`.
 fn read_properties(r: &mut Reader) -> Result<Vec<crate::packets::login::Property>> {
-    use crate::buf::Codec;
     r.collect(16, crate::packets::login::Property::read)
 }
 fn write_properties(p: &[crate::packets::login::Property], w: &mut Writer) {
-    use crate::buf::Codec;
     w.varint(p.len() as i32);
     p.iter()
         .for_each(|p| crate::packets::login::Property::write(p, w));

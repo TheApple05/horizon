@@ -4539,7 +4539,6 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_full_server_closes_the_connection_that_waited_longest() {
-        use std::io::Read;
         // With a log writer, as on a dedicated server: making room logs, and must not deadlock.
         let lines = Arc::new(Mutex::new(Vec::<String>::new()));
         let into = lines.clone();
