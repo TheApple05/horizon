@@ -598,6 +598,96 @@ fn texture_reads_have_a_budget() {
     );
 }
 
+const GRADE_OPTIONS: &str = "override saturation: f32 = 1.1;\noverride tonemap: u32 = 1u;\n";
+
+#[test]
+fn a_pack_loop_needs_a_proven_bound() {
+    for body in [
+        "var i = 0u; while i < tonemap { i++; }",
+        "for (var i = 0u; i < tonemap; i++) {}",
+        "for (var i = 0; i < 4; i++) { i += 1; }",
+        "for (var i: i32 = 2147483646; i <= 2147483647; i++) {}",
+    ] {
+        let shader = format!(
+            "{GRADE_OPTIONS}fn post(input: PostInput) -> vec4<f32> {{\n    {body}\n    return input.color;\n}}\n"
+        );
+        let p = one(GRADE, &shader, "cannot bound this loop");
+        assert_eq!(p.file, GRADE);
+    }
+    // Only Horizon's helper promises the renderer's per-cell limit.
+    let shader = "fn ray_lights_near(p: vec3<f32>) -> vec2<u32> { return vec2<u32>(u32(p.x)); }
+fn post(input: PostInput) -> vec4<f32> {
+    let near = ray_lights_near(input.color.rgb);
+    var color = input.color;
+    for (var i = 0u; i < near.y; i++) { color *= 0.5; }
+    return color;
+}
+";
+    one(
+        GRADE,
+        &format!("{GRADE_OPTIONS}{shader}"),
+        "cannot bound this loop",
+    );
+}
+
+#[test]
+fn sampling_cost_follows_the_loops_that_actually_run() {
+    // 7 × 7 reads, then 15 on either branch. The renderer itself also
+    // reads the input color and depth, outside the pack's function.
+    let shader = "const taps: i32 = 7;
+fn tap(x: i32, y: i32) -> vec4<f32> {
+    return textureLoad(previous, vec2<i32>(x, y), 0);
+}
+fn post(input: PostInput) -> vec4<f32> {
+    var color = input.color;
+    for (var x = 0; x < taps; x++) {
+        for (var y = 0; y < taps; y++) { color += tap(x, y); }
+    }
+    if input.uv.x > 0.5 {
+        for (var j = 14; j >= 0; j--) { color += textureLoad(previous, vec2<i32>(0, j), 0); }
+    } else {
+        for (var j = 0; 30 > j; j += 2) { color += tap(j, 0); }
+    }
+    return color / 65.0;
+}
+";
+    let shader = format!("{GRADE_OPTIONS}{shader}");
+    let mut files = sample().files;
+    files.insert(GRADE.into(), shader.as_bytes().to_vec());
+    check(&Pack::from_files(files).unwrap()).expect("exactly 64 texture reads");
+    for init in ["for (var j = 15;", "var j = 14; j = 15; for (;"] {
+        one(
+            GRADE,
+            &shader.replace("for (var j = 14;", init),
+            "65 texture reads after expanding calls and loops",
+        );
+    }
+}
+
+#[test]
+fn each_helper_invocation_counts_toward_the_budgets() {
+    let reads = "    color += tap();\n".repeat(65);
+    one(
+        GRADE,
+        &format!(
+            "{GRADE_OPTIONS}fn tap() -> vec4<f32> {{ return textureLoad(previous, vec2<i32>(0), 0); }}\n\
+             fn post(input: PostInput) -> vec4<f32> {{\n    var color = input.color;\n{reads}    return color;\n}}\n"
+        ),
+        "65 texture reads after expanding calls and loops",
+    );
+
+    let work = "    value += 1.0;\n".repeat(100);
+    let calls = "    value += grade(input.color.r);\n".repeat(200);
+    one(
+        GRADE,
+        &format!(
+            "{GRADE_OPTIONS}fn grade(start: f32) -> f32 {{\n    var value = start;\n{work}    return value;\n}}\n\
+             fn post(input: PostInput) -> vec4<f32> {{\n    var value = 0.0;\n{calls}    return input.color + vec4<f32>(value);\n}}\n"
+        ),
+        "expressions after expanding calls and loops",
+    );
+}
+
 #[test]
 fn reads_follows_the_stage_function_through_its_calls() {
     let material = |text: &str| {

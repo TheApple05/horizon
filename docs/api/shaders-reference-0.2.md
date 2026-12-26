@@ -1111,6 +1111,12 @@ Each `[[options]]` entry sets the WGSL `override` of the same name when the pipe
 - 256 KiB per WGSL file, 8 MiB per pack, besides 64 MiB of `[[resource]]` files.
 - Per stage: 24000 naga expressions over all its functions, 64 texture reads (samples,
   gathers and loads, the prelude's included).
+- Per pack function, the same limits apply after expanding calls and loops. Sequential loops add, nested loops
+  multiply and a branch counts its more expensive path. Horizon's entry points stay outside this second count.
+  Use integer counters with a constant start, limit and step, such as `for (var i = 0; i < 8; i++)`. A decreasing
+  stride divided by a constant greater than one can count down to zero. An increasing counter can use the count
+  from `ray_lights_near` as its upper bound. The check refuses loops it cannot bound. It counts one pass through
+  Horizon's own ray traversal and atomic retry loops, whose iteration counts depend on the device and scene.
 
 ## The check
 

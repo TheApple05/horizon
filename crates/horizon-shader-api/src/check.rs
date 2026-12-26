@@ -23,6 +23,8 @@ use naga::valid::{Capabilities, ModuleInfo, ValidationFlags, Validator};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 
+mod budget;
+
 /// naga expressions a stage may hold, over all its functions: a traced material stage holds
 /// about 21 000 with the `[ray_tracing]` prelude counted in.
 pub const MAX_EXPRESSIONS: usize = 24_000;
@@ -749,6 +751,7 @@ fn check_entry(
     let composed = compose_traced(pack, kind, file, at, Build::default());
     let module = parse(&composed)?;
     let info = validate(&module, &composed, Capabilities::default())?;
+    let mut counts = budget::check(&module, &composed, file)?;
     let mut problems = sampled_data(&module, &info, &composed, &pack.manifest);
     if kind == StageKind::Material {
         let what = "a kept resource: it runs in a vertex shader, which reads none, and casts the \
@@ -795,6 +798,7 @@ fn check_entry(
             }
             let capabilities = Capabilities::default() | Capabilities::RAY_QUERY;
             let info = validate(&module, &composed, capabilities)?;
+            counts = budget::check(&module, &composed, file)?;
             if kind == StageKind::Material {
                 // The scene's bindings, the entity layer's last, and the light sources'.
                 let reached = [
@@ -839,6 +843,7 @@ fn check_entry(
         };
         let capabilities = Capabilities::default() | Capabilities::SHADER_FLOAT32_ATOMIC | rays;
         validate(&module, &composed, capabilities)?;
+        budget::check(&module, &composed, file)?;
         Ok(Some(module))
     };
     let float_atomics = match float_atomics(false)? {
@@ -851,7 +856,7 @@ fn check_entry(
         }),
         None => None,
     };
-    let (expressions, texture_reads) = cost(scene.as_ref().map_or(&module, |s| &s.0));
+    let (expressions, texture_reads) = counts;
     let mut problems = Vec::new();
     let engine = match kind {
         StageKind::Material => Some((pack.manifest.material_coverage, "the texture")),
@@ -874,18 +879,6 @@ fn check_entry(
                  (the default) Horizon's alpha test on {test} decides what is drawn; a pack that \
                  cuts its own holes sets `coverage = \"pack\"`"
             ),
-        ));
-    }
-    if expressions > MAX_EXPRESSIONS {
-        problems.push(problem(
-            file,
-            format!("{expressions} expressions; a stage may hold {MAX_EXPRESSIONS}"),
-        ));
-    }
-    if texture_reads > MAX_TEXTURE_READS {
-        problems.push(problem(
-            file,
-            format!("{texture_reads} texture reads; a stage may write {MAX_TEXTURE_READS}"),
         ));
     }
     let options = &pack.manifest.options;
@@ -1730,12 +1723,7 @@ pub fn cost(module: &naga::Module) -> (usize, usize) {
         reads += f
             .expressions
             .iter()
-            .filter(|(_, e)| {
-                matches!(
-                    e,
-                    naga::Expression::ImageSample { .. } | naga::Expression::ImageLoad { .. }
-                )
-            })
+            .filter(|(_, e)| budget::is_read(e))
             .count();
     }
     (expressions, reads)
