@@ -256,13 +256,13 @@ impl Reader {
         self.p.remove(key)
     }
     fn permission(&mut self, key: &str, default: i32) -> i32 {
-        self.get(
-            key,
-            |s| parse_java_integer(s).map(|v| v.clamp(0, 4)),
-            i32::to_string,
-            default,
-        )
+        self.get(key, parse_permission_level, i32::to_string, default)
     }
+}
+
+/// The game's permission parser, also used by the stopped server's operator commands.
+pub fn parse_permission_level(value: &str) -> Option<i32> {
+    parse_java_integer(value).map(|v| v.clamp(0, 4))
 }
 
 impl ServerProperties {
