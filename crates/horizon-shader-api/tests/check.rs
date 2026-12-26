@@ -171,6 +171,77 @@ fn texture_reads_have_a_budget() {
 }
 
 #[test]
+fn loops_need_a_static_iteration_bound() {
+    let header = "override saturation: f32 = 1.1;\noverride tonemap: u32 = 1u;\n";
+    for body in [
+        "loop { if false { break; } }",
+        "while input.uv.x >= 0.0 {}",
+        "for (var i = 0; i < 4; i++) { i = 0; }",
+        "for (var i: i32 = 2147483646; i <= 2147483647; i++) {}",
+    ] {
+        one(
+            GRADE,
+            &format!(
+                "{header}fn post(input: PostInput) -> vec4<f32> {{\n    {body}\n    return input.color;\n}}\n"
+            ),
+            "no statically provable constant iteration bound",
+        );
+    }
+
+    let mut files = sample().files;
+    files.insert(
+        GRADE.into(),
+        format!(
+            "{header}fn post(input: PostInput) -> vec4<f32> {{\n    var color = input.color;\n    for (var i = 0; i < 4; i++) {{ color += vec4<f32>(f32(i)); }}\n    return color;\n}}\n"
+        )
+        .into_bytes(),
+    );
+    check(&Pack::from_files(files).unwrap()).expect("a bounded loop should pass");
+}
+
+#[test]
+fn function_calls_count_toward_the_budgets() {
+    let header = "override saturation: f32 = 1.1;\noverride tonemap: u32 = 1u;\n";
+    let read =
+        "fn read_previous() -> vec4<f32> { return textureLoad(previous, vec2<i32>(0), 0); }\n";
+    let reads = "    color += read_previous();\n".repeat(70);
+    one(
+        GRADE,
+        &format!(
+            "{header}{read}fn post(input: PostInput) -> vec4<f32> {{\n    var color = input.color;\n{reads}    return color;\n}}\n"
+        ),
+        "texture reads after expanding entry-point calls and loops",
+    );
+
+    let loop_reads = "fn post(input: PostInput) -> vec4<f32> {\n    var color = input.color;\n    for (var i = 0; i < 70; i++) {\n        color += textureLoad(previous, vec2<i32>(i, 0), 0);\n    }\n    return color;\n}\n";
+    one(
+        GRADE,
+        &format!("{header}{loop_reads}"),
+        "texture reads after expanding entry-point calls and loops",
+    );
+
+    let work = "    value += 1.0;\n".repeat(100);
+    let calls = "    value += finite_work(input.color.r);\n".repeat(200);
+    one(
+        GRADE,
+        &format!(
+            "{header}fn finite_work(start: f32) -> f32 {{\n    var value = start;\n{work}    return value;\n}}\nfn post(input: PostInput) -> vec4<f32> {{\n    var value = 0.0;\n{calls}    return input.color + vec4<f32>(value);\n}}\n"
+        ),
+        "expressions after expanding entry-point calls and loops",
+    );
+
+    let mut files = sample().files;
+    files.insert(
+        GRADE.into(),
+        format!(
+            "{header}{read}fn post(input: PostInput) -> vec4<f32> {{\n    return input.color + read_previous() * 0.01;\n}}\n"
+        )
+        .into_bytes(),
+    );
+    check(&Pack::from_files(files).unwrap()).expect("a finite helper call should pass");
+}
+
+#[test]
 fn reads_follows_the_stage_function_through_its_calls() {
     let material = |text: &str| {
         // The sample's `[reflection] option` is an override of the material.
