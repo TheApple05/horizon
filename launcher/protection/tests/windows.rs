@@ -119,18 +119,29 @@ fn staging_refuses_overflow_links_and_recursive_copies() -> std::io::Result<()> 
     Ok(())
 }
 
-/// Explicit local smoke test. Use a trusted JDK, never a Java path from a pack.
+/// Also exercise a real JVM when a trusted JDK 17+ is provided by the runner.
 #[test]
-#[ignore = "requires HORIZON_TEST_JAVA_HOME pointing to a local JDK 17 or newer"]
 fn staged_jvm_keeps_session_and_unselected_files_private() -> io::Result<()> {
     use horizon_protection::windows::Staging;
-    let source = std::path::PathBuf::from(
-        env::var_os("HORIZON_TEST_JAVA_HOME").expect("set HORIZON_TEST_JAVA_HOME"),
-    );
     let root = tempfile::tempdir()?;
     let home = root.path().join("game");
     let jdk = root.path().join("jdk");
     fs::create_dir_all(home.join("imports"))?;
+    // A missing runtime must stop before granting any writable access.
+    let mut command = Command::new(jdk.join("bin/java.exe"));
+    command.current_dir(&home).env_clear();
+    assert!(
+        run(
+            &command,
+            std::slice::from_ref(&jdk),
+            std::slice::from_ref(&home)
+        )
+        .is_err()
+    );
+    let Some(source) = env::var_os("HORIZON_TEST_JAVA_HOME").map(std::path::PathBuf::from) else {
+        eprintln!("Set HORIZON_TEST_JAVA_HOME to also exercise a staged JVM.");
+        return root.close();
+    };
     let mut budget = Staging::new(1 << 30, 20_000);
     for name in ["bin", "lib", "conf", "release"] {
         budget.copy(&source.join(name), &jdk.join(name))?;
@@ -159,8 +170,7 @@ class GameProbe {
     }
 }"#,
     )?;
-    let mut command = Command::new(jdk.join("bin/java.exe"));
-    command.current_dir(&home).env_clear().args([
+    command.args([
         "-Xms8m",
         "-Xmx64m",
         "-XX:ActiveProcessorCount=1",
