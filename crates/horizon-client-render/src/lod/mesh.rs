@@ -593,13 +593,17 @@ fn mesh_columns_with_edges<L: Look>(
         // coarse for as long as such a tile stands in for its children.
         step.max(stride / MAX_STEPS)
     };
-    let filled = fill_buried_gaps(
-        columns,
-        neighbors,
-        stride,
-        |x, z| cell_step(x, z) == stride,
-        |span| material(span, Direction::Up, [ox, oz]).fluid != 0,
-    );
+    // Heightmap ground reaches the world floor and any fluid starts
+    // exactly at its top. There are no internal gaps to flood-fill.
+    let filled = (key.level < HEIGHTMAP_LEVEL).then(|| {
+        fill_buried_gaps(
+            columns,
+            neighbors,
+            stride,
+            |x, z| cell_step(x, z) == stride,
+            |span| material(span, Direction::Up, [ox, oz]).fluid != 0,
+        )
+    });
     // A cell's faces take the colours at its centre. The tile's neighbours'
     // columns only hide faces, so their colours never show.
     let centre = |i: usize| {
@@ -617,7 +621,15 @@ fn mesh_columns_with_edges<L: Look>(
     // filter passed each span, was a tenth of the bytes a far build allocated.
     let sources = || {
         let edges = neighbors.iter().flatten().map(|edge| edge.spans);
-        filled.iter().map(FilledSpans::as_slice).chain(edges)
+        columns
+            .iter()
+            .enumerate()
+            .map(|(i, &column)| {
+                filled
+                    .as_ref()
+                    .map_or(column, |filled| filled[i].as_slice())
+            })
+            .chain(edges)
     };
     let mut segments: Vec<Segment<'_, L>> = Vec::with_capacity(sources().map(<[_]>::len).sum());
     let mut ends = Vec::with_capacity(sources().count());
@@ -923,33 +935,39 @@ fn fill_buried_gaps<'a>(
             .find(|span| span.min < span.max)
             .map_or(i16::MIN, |span| span.max)
     };
-    // Each column's gaps: the index of the span above, the gap's bottom and top.
-    let gaps_of = |spans: &[Span]| -> Vec<(usize, i16, i16)> {
+    struct Gap {
+        above: usize,
+        lo: i16,
+        hi: i16,
+        open: bool,
+    }
+    fn gaps_of(spans: &[Span]) -> impl Iterator<Item = Gap> + '_ {
         spans
             .windows(2)
             .enumerate()
             .filter(|(_, pair)| pair[0].max < pair[1].min)
-            .map(|(k, pair)| (k + 1, pair[0].max, pair[1].min))
-            .collect()
-    };
+            .map(|(k, pair)| Gap {
+                above: k + 1,
+                lo: pair[0].max,
+                hi: pair[1].min,
+                open: false,
+            })
+    }
     let meets =
         |(lo, hi): (i16, i16), (other_lo, other_hi): (i16, i16)| lo < other_hi && other_lo < hi;
-    let tops: [i16; CELLS * CELLS] = std::array::from_fn(|i| {
+    // One list for the tile. A cell meeting finer terrain has no gaps to
+    // fill and leaves the neighbouring columns open all the way down.
+    let mut offsets = [0; CELLS * CELLS + 1];
+    let mut gaps = Vec::new();
+    let mut tops = [i16::MIN; CELLS * CELLS];
+    for (i, &spans) in columns.iter().enumerate() {
         if whole(i % CELLS, i / CELLS) {
-            top(columns[i])
-        } else {
-            i16::MIN
+            tops[i] = top(spans);
+            gaps.extend(gaps_of(spans));
         }
-    });
-    let gaps: Vec<Vec<(usize, i16, i16)>> = (0..CELLS * CELLS)
-        .map(|i| {
-            if whole(i % CELLS, i / CELLS) {
-                gaps_of(columns[i])
-            } else {
-                Vec::new()
-            }
-        })
-        .collect();
+        offsets[i + 1] = gaps.len();
+    }
+    let range = |i: usize| offsets[i]..offsets[i + 1];
     let touching = |side: usize, cell: usize| {
         let (start, end) = (cell as i32 * stride, (cell as i32 + 1) * stride);
         neighbors[side]
@@ -965,11 +983,8 @@ fn fill_buried_gaps<'a>(
     // A gap of the tile's neighbour may be open through tiles this one can't
     // see: it counts as open.
     let edge_gap = |side: usize, cell: usize, gap: (i16, i16)| {
-        touching(side, cell).any(|edge| {
-            gaps_of(edge.spans)
-                .iter()
-                .any(|&(_, lo, hi)| meets((lo, hi), gap))
-        })
+        touching(side, cell)
+            .any(|edge| gaps_of(edge.spans).any(|other| meets((other.lo, other.hi), gap)))
     };
     let around = |i: usize| {
         let (x, z) = (i % CELLS, i / CELLS);
@@ -982,9 +997,11 @@ fn fill_buried_gaps<'a>(
         .into_iter()
         .flatten()
     };
-    let mut open: Vec<Vec<bool>> = gaps.iter().map(|g| vec![false; g.len()]).collect();
     let mut reached = Vec::new();
     for i in 0..CELLS * CELLS {
+        if range(i).is_empty() {
+            continue;
+        }
         let (x, z) = (i % CELLS, i / CELLS);
         let lowest = [
             if x > 0 { tops[i - 1] } else { edge(0, z) },
@@ -1003,25 +1020,26 @@ fn fill_buried_gaps<'a>(
         .into_iter()
         .min()
         .unwrap_or(i16::MIN);
-        for (g, &(_, lo, hi)) in gaps[i].iter().enumerate() {
-            let gap = (lo, hi);
-            if hi > lowest
+        for g in range(i) {
+            let gap = (gaps[g].lo, gaps[g].hi);
+            if gap.1 > lowest
                 || (x == 0 && edge_gap(0, z, gap))
                 || (x + 1 == CELLS && edge_gap(1, z, gap))
                 || (z == 0 && edge_gap(2, x, gap))
                 || (z + 1 == CELLS && edge_gap(3, x, gap))
             {
-                open[i][g] = true;
+                gaps[g].open = true;
                 reached.push((i, g));
             }
         }
     }
     while let Some((i, g)) = reached.pop() {
-        let (_, lo, hi) = gaps[i][g];
+        let gap = (gaps[g].lo, gaps[g].hi);
         for j in around(i) {
-            for (h, &(_, other_lo, other_hi)) in gaps[j].iter().enumerate() {
-                if !open[j][h] && meets((lo, hi), (other_lo, other_hi)) {
-                    open[j][h] = true;
+            for h in range(j) {
+                let other = &mut gaps[h];
+                if !other.open && meets(gap, (other.lo, other.hi)) {
+                    other.open = true;
                     reached.push((j, h));
                 }
             }
@@ -1031,17 +1049,16 @@ fn fill_buried_gaps<'a>(
         .iter()
         .enumerate()
         .map(|(i, &spans)| {
-            if open[i].iter().all(|&open| open) {
+            let mut buried = gaps[range(i)].iter().filter(|gap| !gap.open).peekable();
+            if buried.peek().is_none() {
                 return FilledSpans::Borrowed(spans);
             }
             let mut filled = Spans::with_capacity(spans.len());
             for (k, &span) in spans.iter().enumerate() {
                 let mut span = span;
-                let buried = gaps[i]
-                    .iter()
-                    .zip(&open[i])
-                    .any(|(&(above, _, _), &open)| above == k && !open);
-                if buried && let Some(below) = filled.last_mut() {
+                if buried.next_if(|gap| gap.above == k).is_some()
+                    && let Some(below) = filled.last_mut()
+                {
                     if fluid(&span) {
                         span.min = below.max;
                     } else {
