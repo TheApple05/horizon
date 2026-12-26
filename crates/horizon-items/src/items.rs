@@ -4730,18 +4730,12 @@ mod tests {
         let mut sword = ItemStack::new("minecraft:diamond_sword", 1);
         sword.data_mut().set_other(
             "minecraft:weapon",
-            Some(horizon_core::nbt::Tag::compound([(
-                "item_damage_per_attack",
-                horizon_core::nbt::Tag::Int(3),
-            )])),
+            Some(Tag::compound([("item_damage_per_attack", Tag::Int(3))])),
         );
         assert_eq!(items.weapon_damage(&sword), Some(3));
         sword.data_mut().set_other(
             "!minecraft:weapon",
-            Some(horizon_core::nbt::Tag::compound(Vec::<(
-                &str,
-                horizon_core::nbt::Tag,
-            )>::new())),
+            Some(Tag::compound(Vec::<(&str, Tag)>::new())),
         );
         assert_eq!(items.weapon_damage(&sword), None);
     }
@@ -4787,10 +4781,7 @@ mod tests {
 
         axe.data_mut().set_other(
             "!minecraft:weapon",
-            Some(horizon_core::nbt::Tag::compound(Vec::<(
-                &str,
-                horizon_core::nbt::Tag,
-            )>::new())),
+            Some(Tag::compound(Vec::<(&str, Tag)>::new())),
         );
         assert_eq!(items.weapon_disable_blocking(&axe), 0.0);
         let removal = crate::item_data::command_components("[!weapon]").unwrap();
@@ -5190,25 +5181,16 @@ mod tests {
     fn attribute_modifiers_come_from_the_stack() {
         let items = Items::for_tests(HashMap::new());
         let mut sword = ItemStack::new("minecraft:diamond_sword", 1);
-        let attack = horizon_core::nbt::Tag::compound([
-            (
-                "type",
-                horizon_core::nbt::Tag::String("minecraft:attack_damage".into()),
-            ),
-            (
-                "id",
-                horizon_core::nbt::Tag::String("minecraft:test".into()),
-            ),
-            ("amount", horizon_core::nbt::Tag::Double(0.1f64.to_bits())),
-            (
-                "operation",
-                horizon_core::nbt::Tag::String("add_value".into()),
-            ),
-            ("slot", horizon_core::nbt::Tag::String("mainhand".into())),
+        let attack = Tag::compound([
+            ("type", Tag::String("minecraft:attack_damage".into())),
+            ("id", Tag::String("minecraft:test".into())),
+            ("amount", Tag::Double(0.1f64.to_bits())),
+            ("operation", Tag::String("add_value".into())),
+            ("slot", Tag::String("mainhand".into())),
         ]);
         sword.data_mut().set_other(
             "minecraft:attribute_modifiers",
-            Some(horizon_core::nbt::Tag::List(vec![attack])),
+            Some(Tag::List(vec![attack])),
         );
         let modifiers = sword.default_attribute_modifiers(&items);
         assert_eq!(modifiers.len(), 1);
@@ -5218,10 +5200,7 @@ mod tests {
         drop(modifiers);
         sword.data_mut().set_other(
             "!minecraft:attribute_modifiers",
-            Some(horizon_core::nbt::Tag::compound(Vec::<(
-                &str,
-                horizon_core::nbt::Tag,
-            )>::new())),
+            Some(Tag::compound(Vec::<(&str, Tag)>::new())),
         );
         assert!(sword.default_attribute_modifiers(&items).is_empty());
     }
@@ -5252,10 +5231,9 @@ mod tests {
         assert_eq!(items.mining_speed(Some(&stick), "minecraft:cobweb"), 2.0);
         assert_eq!(items.mining_damage(&stick), Some(3));
         assert_eq!(items.mining_damage_capacity(&stick), 0);
-        stick.data_mut().set_other(
-            "minecraft:max_damage",
-            Some(horizon_core::nbt::Tag::Int(20)),
-        );
+        stick
+            .data_mut()
+            .set_other("minecraft:max_damage", Some(Tag::Int(20)));
         assert_eq!(
             items.mining_damage_capacity(&stick),
             0,
@@ -6591,7 +6569,7 @@ mod tests {
             .push(("minecraft:custom_name".into(), json!("New")));
         after
             .components
-            .push(("test:byte".into(), Some(horizon_core::nbt::Tag::Byte(7))));
+            .push(("test:byte".into(), Some(Tag::Byte(7))));
         apply_loot(&before, &after, &mut stack);
         assert_eq!(
             stack.data().unwrap().custom_name,
@@ -7021,7 +6999,7 @@ mod tests {
         // The apple's prototype carries `food`, as the prepared game's does:
         // a removal marker survives only for a component the prototype has.
         let (food, _) = horizon_core::nbt::parse_snbt(r#"{"minecraft:food":{}}"#).unwrap();
-        let horizon_core::nbt::Tag::Compound(food) = food else {
+        let Tag::Compound(food) = food else {
             panic!("a prototype compound");
         };
         items.component_defaults = Arc::new(HashMap::from([("minecraft:apple".to_owned(), food)]));
@@ -7288,12 +7266,12 @@ mod tests {
             {"type":"minecraft:copy_name","source":"block_entity"},
             {"type":"minecraft:copy_components","source":"block_entity","include":["minecraft:custom_data"],"exclude":["minecraft:custom_name"]}
         ]}]}]});
-        let place = horizon_world::loot::LootPlace {
+        let place = LootPlace {
             block_entity_components: Some(Tag::compound([
                 ("minecraft:custom_name", Tag::String("Loot".into())),
                 ("minecraft:custom_data", Tag::compound([("a", Tag::Int(1))])),
             ])),
-            ..horizon_world::loot::LootPlace::default()
+            ..LootPlace::default()
         };
         let drops = horizon_world::loot::with_native_loot_place(place, || {
             ctx(&items, None, &props, "").evaluate(&table, &mut LegacyRandom::new(1))

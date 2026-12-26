@@ -1991,7 +1991,7 @@ mod tests {
         const ADVENTURE: i32 = 2;
         crate::game::native_guest_turn_tests::with_guests(|game| {
             let empty = horizon_client::chunk::Chunk::empty(0, 0);
-            game.world.chunks.insert((0, 0), std::sync::Arc::new(empty));
+            game.world.chunks.insert((0, 0), Arc::new(empty));
             let registry = game.pack.assets.registry;
             let dripstone = registry.default_state("minecraft:pointed_dripstone");
             let dripstone = dripstone.unwrap();
@@ -2567,10 +2567,9 @@ mod tests {
         mod_platform::testing::with_mods(mods.into(), || {
             crate::game::native_guest_turn_tests::with_guests(|game| {
                 game.options.dedicated = Some(Vec::new());
-                game.world.chunks.insert(
-                    (0, 0),
-                    std::sync::Arc::new(horizon_client::chunk::Chunk::empty(0, 0)),
-                );
+                game.world
+                    .chunks
+                    .insert((0, 0), Arc::new(horizon_client::chunk::Chunk::empty(0, 0)));
                 game.block_ticks
                     .add_empty_chunk(horizon_core::position::ChunkPos::new(0, 0))
                     .unwrap();
@@ -2729,10 +2728,9 @@ mod tests {
     #[ignore = "daily"]
     fn a_piercing_trident_passes_a_guests_raised_shield() {
         crate::game::native_guest_turn_tests::with_guests(|game| {
-            game.world.chunks.insert(
-                (0, 0),
-                std::sync::Arc::new(horizon_client::chunk::Chunk::empty(0, 0)),
-            );
+            game.world
+                .chunks
+                .insert((0, 0), Arc::new(horizon_client::chunk::Chunk::empty(0, 0)));
             let hit = |game: &mut crate::game::Game<'_>, conn: u32, pierce: i8| {
                 game.lan
                     .as_mut()
@@ -2778,10 +2776,9 @@ mod tests {
     #[ignore = "daily"]
     fn a_guests_trident_hits_its_thrower_only_after_leaving_them() {
         crate::game::native_guest_turn_tests::with_guests(|game| {
-            game.world.chunks.insert(
-                (0, 0),
-                std::sync::Arc::new(horizon_client::chunk::Chunk::empty(0, 0)),
-            );
+            game.world
+                .chunks
+                .insert((0, 0), Arc::new(horizon_client::chunk::Chunk::empty(0, 0)));
             game.tickets.update(None);
             // The other guest stands away from the flight.
             let hub = &mut game.lan.as_mut().unwrap().hub;

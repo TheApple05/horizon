@@ -2450,8 +2450,7 @@ mod tests {
                         "on_true": {"type": "minecraft:model", "model": "horizon:item/yes"},
                         "on_false": {"type": "minecraft:model", "model": "horizon:item/no"}}
                 })).unwrap());
-                let resolved =
-                    models.resolve(&view, &GUI_CONTEXT, &horizon_assets::item_model::NoEnv);
+                let resolved = models.resolve(&view, &GUI_CONTEXT, &NoEnv);
                 assert_eq!(resolved.layers.len(), 1);
                 actual.push(
                     resolved.layers[0].content
@@ -2547,11 +2546,7 @@ mod tests {
                 .insert(id.into(), serde_json::json!({"minecraft:item_model": id}));
         }
         let resolve = |stack: &crate::items::ItemStack| {
-            let resolved = models.resolve(
-                &stack_view(stack),
-                &GUI_CONTEXT,
-                &horizon_assets::item_model::NoEnv,
-            );
+            let resolved = models.resolve(&stack_view(stack), &GUI_CONTEXT, &NoEnv);
             let LayerContent::Model { model } = &resolved.layers[0].content else {
                 panic!("expected model");
             };

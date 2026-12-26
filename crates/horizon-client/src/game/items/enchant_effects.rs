@@ -3306,7 +3306,7 @@ mod tests {
             "slots": ["any"],
             "effects": {"minecraft:repair_with_xp": [{"effect": {"type": "minecraft:multiply", "factor": 2}}]}
         });
-        let enchantments = super::Enchantments::default()
+        let enchantments = Enchantments::default()
             .with_entries([("test:first", &definition), ("test:second", &definition)])
             .unwrap()
             .unwrap();
@@ -3344,7 +3344,7 @@ mod tests {
 
     #[test]
     fn mending_picks_damaged_candidate_in_equipment_slot_order_from_player_rng() {
-        let enchantments = super::Enchantments::default().with_entries([("minecraft:mending", &serde_json::json!({
+        let enchantments = Enchantments::default().with_entries([("minecraft:mending", &serde_json::json!({
             "description": "Mending", "supported_items": "minecraft:diamond_pickaxe", "weight": 1,
             "max_level": 1, "min_cost": {"base": 1, "per_level_above_first": 0},
             "max_cost": {"base": 1, "per_level_above_first": 0}, "anvil_cost": 1,
