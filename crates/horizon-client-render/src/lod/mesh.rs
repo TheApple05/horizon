@@ -136,7 +136,6 @@ impl Mesher {
         neighbors: &[Vec<EdgeColumn<'_>>; 4],
         finer: &[TileKey],
     ) -> SectionMesh {
-        let (c, b) = (covered, covered_bounds);
         // Two-block cells still repeat the sprite once per block but don't
         // describe individual leaves. Wider cells keep their opaque canopy.
         let leaves = match (key.level, self.leaf_faces) {
@@ -145,15 +144,16 @@ impl Mesher {
             _ => LeafFaces::Opaque,
         };
         let backs_leaf = |state| leaves == LeafFaces::Hidden && context.tables.opaque_cube(state);
+        let (c, b) = (covered, covered_bounds);
         match self.looks != 0 {
             false => {
-                let material = |s: &Span, d, at| self.material(s, d, at, context, leaves);
+                let material = |s: &Span, d, at| self.material(leaves, s, d, at, context);
                 mesh_columns_with_backing::<()>(
                     key, columns, c, b, neighbors, finer, material, backs_leaf,
                 )
             }
             true => {
-                let material = |s: &Span, d, at| self.material(s, d, at, context, leaves);
+                let material = |s: &Span, d, at| self.material(leaves, s, d, at, context);
                 mesh_columns_with_backing::<[u32; 2]>(
                     key, columns, c, b, neighbors, finer, material, backs_leaf,
                 )
@@ -164,18 +164,18 @@ impl Mesher {
     /// change across a biome (swamps).
     fn material<L: Look>(
         &mut self,
+        leaf_faces: LeafFaces,
         span: &Span,
         direction: Direction,
         at: [i32; 2],
         context: &WorkerContext,
-        leaf_faces: LeafFaces,
     ) -> Material<L> {
         if span.light & SNOW_ON_TOP != 0 {
             let bare = Span {
                 light: span.light & !SNOW_ON_TOP,
                 ..*span
             };
-            let ground = self.material(&bare, direction, at, context, leaf_faces);
+            let ground = self.material(leaf_faces, &bare, direction, at, context);
             if direction != Direction::Up || ground.fluid != 0 {
                 return ground;
             }
@@ -187,7 +187,7 @@ impl Mesher {
                 snow.unwrap_or(span.state)
             });
             let faces = self
-                .material(&Span { state, ..bare }, direction, at, context, leaf_faces)
+                .material(leaf_faces, &Span { state, ..bare }, direction, at, context)
                 .faces;
             return Material { faces, ..ground };
         }
