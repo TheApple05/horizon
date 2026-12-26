@@ -184,6 +184,15 @@ struct Server {
     packets: Vec<S>,
 }
 impl Server {
+    fn wait_for_guest(&mut self) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while self.hub.guests.is_empty() {
+            self.tick(&[]);
+            assert!(Instant::now() < deadline, "guest did not join");
+            thread::yield_now();
+        }
+    }
+
     fn tick(&mut self, entities: &[EntityState]) {
         let mut ctx = TickCtx {
             sea_level: 63,
@@ -523,12 +532,7 @@ fn recipe_settings_packets_update_only_the_players_book_and_survive_save() {
     let mut s = server(&resources);
     let port = s.hub.lan.port;
     let _bot = run(&mut s, move || connect(port, "RecipeSettings", true));
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while s.hub.guests.is_empty() {
-        s.tick(&[]);
-        assert!(Instant::now() < deadline, "guest did not join");
-        thread::yield_now();
-    }
+    s.wait_for_guest();
     for book in 0..4 {
         for flags in 0..4 {
             let open = flags & 1 != 0;
@@ -751,12 +755,7 @@ fn sprint_commands_survive_keyboard_input_changes() {
     let mut s = server(&resources);
     let port = s.hub.lan.port;
     let _bot = run(&mut s, move || connect(port, "Sprinter", true));
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while s.hub.guests.is_empty() {
-        s.tick(&[]);
-        assert!(Instant::now() < deadline, "guest did not join");
-        thread::yield_now();
-    }
+    s.wait_for_guest();
     let id = s.hub.guests[0].entity_id;
     s.hub.guests.update(0, |g| g.loaded = true);
     s.hub.guests.update(0, |g| g.load_timeout = 0);
@@ -831,12 +830,7 @@ fn a_move_behind_a_dig_and_its_swing_waits_for_the_next_tick() {
     let mut s = server(&resources);
     let port = s.hub.lan.port;
     let _bot = run(&mut s, move || connect(port, "Digger", true));
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while s.hub.guests.is_empty() {
-        s.tick(&[]);
-        assert!(Instant::now() < deadline, "guest did not join");
-        thread::yield_now();
-    }
+    s.wait_for_guest();
     s.hub.guests.update(0, |g| g.loaded = true);
     s.hub.guests.update(0, |g| g.load_timeout = 0);
     let at = s.hub.guests[0].position;
@@ -954,12 +948,7 @@ fn a_move_behind_a_use_on_a_block_and_its_swing_waits_for_the_next_tick() {
     let mut s = server(&resources);
     let port = s.hub.lan.port;
     let _bot = run(&mut s, move || connect(port, "Pillar", true));
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while s.hub.guests.is_empty() {
-        s.tick(&[]);
-        assert!(Instant::now() < deadline, "guest did not join");
-        thread::yield_now();
-    }
+    s.wait_for_guest();
     s.hub.guests.update(0, |g| g.loaded = true);
     s.hub.guests.update(0, |g| g.load_timeout = 0);
     // The join's teleport accepted: the hub takes moves.
@@ -1018,12 +1007,7 @@ fn a_move_behind_an_attack_and_its_swing_waits_for_the_next_tick() {
     let mut s = server(&resources);
     let port = s.hub.lan.port;
     let _bot = run(&mut s, move || connect(port, "Striker", true));
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while s.hub.guests.is_empty() {
-        s.tick(&[]);
-        assert!(Instant::now() < deadline, "guest did not join");
-        thread::yield_now();
-    }
+    s.wait_for_guest();
     s.hub.guests.update(0, |g| g.loaded = true);
     s.hub.guests.update(0, |g| g.load_timeout = 0);
     s.hub.guests.update(0, |g| g.awaiting_teleport = None);
@@ -1366,12 +1350,7 @@ fn menu_extra_data_comes_right_before_its_menu() {
     let mut s = server(&resources);
     let port = s.hub.lan.port;
     let bot = run(&mut s, move || connect(port, "Machinist", true));
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while s.hub.guests.is_empty() {
-        s.tick(&[]);
-        assert!(Instant::now() < deadline, "guest did not join");
-        thread::yield_now();
-    }
+    s.wait_for_guest();
     let conn = s.hub.guests[0].conn;
     bot.c
         .reader
@@ -1464,12 +1443,7 @@ fn a_spectators_container_click_is_taken_back() {
     let mut s = server(&resources);
     let port = s.hub.lan.port;
     let mut bot = run(&mut s, move || connect(port, "Watcher", true));
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while s.hub.guests.is_empty() {
-        s.tick(&[]);
-        assert!(Instant::now() < deadline, "guest did not join");
-        thread::yield_now();
-    }
+    s.wait_for_guest();
     let conn = s.hub.guests[0].conn;
     s.hub.set_game_mode(conn, 3, &s.world, None);
     let at = s.hub.guests[0].position;
@@ -1547,12 +1521,7 @@ fn a_spectators_click_on_a_native_menu_reaches_the_mod() {
     let mut s = server(&resources);
     let port = s.hub.lan.port;
     let _bot = run(&mut s, move || connect(port, "Watcher", true));
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while s.hub.guests.is_empty() {
-        s.tick(&[]);
-        assert!(Instant::now() < deadline, "guest did not join");
-        thread::yield_now();
-    }
+    s.wait_for_guest();
     let conn = s.hub.guests[0].conn;
     s.hub.set_game_mode(conn, 3, &s.world, None);
     let window = s
@@ -1683,12 +1652,7 @@ fn a_click_past_the_menu_is_ignored() {
     let mut s = server(&resources);
     let port = s.hub.lan.port;
     let _bot = run(&mut s, move || connect(port, "Clicker", true));
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while s.hub.guests.is_empty() {
-        s.tick(&[]);
-        assert!(Instant::now() < deadline, "guest did not join");
-        thread::yield_now();
-    }
+    s.wait_for_guest();
     let conn = s.hub.guests[0].conn;
     let at = s.hub.guests[0].position;
     let key = (
@@ -1748,12 +1712,7 @@ fn the_prediction_records_each_client_tick_and_the_server_ticks_it_had_seen() {
     s.hub.set_anticheat(config);
     let port = s.hub.lan.port;
     let _bot = run(&mut s, move || connect(port, "Recorded", true));
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while s.hub.guests.is_empty() {
-        s.tick(&[]);
-        assert!(Instant::now() < deadline, "guest did not join");
-        thread::yield_now();
-    }
+    s.wait_for_guest();
     s.hub.guests.update(0, |g| g.loaded = true);
     s.hub.guests.update(0, |g| g.load_timeout = 0);
     let at = s.hub.guests[0].position;
@@ -1963,12 +1922,7 @@ fn a_respawned_guest_is_immune_until_its_client_loads_the_world() {
     let mut s = server(&resources);
     let port = s.hub.lan.port;
     let _bot = run(&mut s, move || connect(port, "Respawned", true));
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while s.hub.guests.is_empty() {
-        s.tick(&[]);
-        assert!(Instant::now() < deadline, "guest did not join");
-        thread::yield_now();
-    }
+    s.wait_for_guest();
     s.hub.guests.update(0, |g| g.load_timeout = 0);
     assert!(s.hub.guests[0].client_loaded());
     let border = horizon_client::worldborder::WorldBorder::default();
@@ -2027,12 +1981,7 @@ fn a_boat_floating_too_long_kicks_its_driver() {
     let mut s = server(&resources);
     let port = s.hub.lan.port;
     let _bot = run(&mut s, move || connect(port, "Boater", true));
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while s.hub.guests.is_empty() {
-        s.tick(&[]);
-        assert!(Instant::now() < deadline, "guest did not join");
-        thread::yield_now();
-    }
+    s.wait_for_guest();
     s.hub.guests.update(0, |g| {
         (g.vehicle, g.vehicle_floating, g.vehicle_gravity) = (Some(7), true, 0.04);
     });
