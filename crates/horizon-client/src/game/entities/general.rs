@@ -1582,6 +1582,33 @@ mod tests {
             base: Default::default(),
         }
     }
+    fn unjoined_row(id: u32, uuid: [i32; 4], position: Vec3) -> GeneralRow {
+        GeneralRow {
+            id,
+            uuid,
+            join: horizon_client::join_seq::JoinSeq::UNJOINED,
+            type_slot: 0,
+            position,
+            previous: position,
+            velocity: Vec3::ZERO,
+            rotation: [0.0, 0.0],
+            previous_rotation: [0.0, 0.0],
+            age: 0,
+            dimensions_override: None,
+            render_bounds_override: None,
+            pickable_override: None,
+            fall_distance: 0.0,
+            payload_version: 1,
+            payload_bytes: Vec::new(),
+            custom_name: None,
+            custom_name_visible: false,
+            mount: None,
+            vehicle_order: 0,
+            boarding_cooldown: 0,
+            attachment_lifetime: Default::default(),
+            base: Default::default(),
+        }
+    }
 
     fn known(type_key: &str) -> impl Fn(&str) -> bool {
         let owned = type_key.to_owned();
@@ -1829,31 +1856,7 @@ mod tests {
             kind: Kind::General,
         };
         rows.bind_residency(&journal, owner, |row| (row.id, row.join));
-        rows.push(GeneralRow {
-            id: 42,
-            uuid: [1, 2, 3, 4],
-            join: horizon_client::join_seq::JoinSeq::UNJOINED,
-            type_slot: 0,
-            position: Vec3::new(0.5, 64.0, 0.5),
-            previous: Vec3::new(0.5, 64.0, 0.5),
-            velocity: Vec3::ZERO,
-            rotation: [0.0, 0.0],
-            previous_rotation: [0.0, 0.0],
-            age: 0,
-            dimensions_override: None,
-            render_bounds_override: None,
-            pickable_override: None,
-            fall_distance: 0.0,
-            payload_version: 1,
-            payload_bytes: Vec::new(),
-            custom_name: None,
-            custom_name_visible: false,
-            mount: None,
-            vehicle_order: 0,
-            boarding_cooldown: 0,
-            attachment_lifetime: Default::default(),
-            base: Default::default(),
-        });
+        rows.push(unjoined_row(42, [1, 2, 3, 4], Vec3::new(0.5, 64.0, 0.5)));
         let mut table = EntityTable::new(journal);
         let EntityLookup::Found { location, .. } =
             table.entity_lookup(&DimensionKey::OVERWORLD, 42, |at| {
@@ -2124,29 +2127,8 @@ mod tests {
     #[test]
     fn general_row_dimensions_and_render_bounds_overrides_take_precedence() {
         let mut row = GeneralRow {
-            id: 77,
-            uuid: [9, 8, 7, 6],
-            join: horizon_client::join_seq::JoinSeq::UNJOINED,
-            type_slot: 0,
-            position: Vec3::new(10.0, 64.0, -4.0),
-            previous: Vec3::new(10.0, 64.0, -4.0),
-            velocity: Vec3::ZERO,
-            rotation: [0.0, 0.0],
-            previous_rotation: [0.0, 0.0],
-            age: 0,
             dimensions_override: Some((2.0, 3.0)),
-            render_bounds_override: None,
-            pickable_override: None,
-            fall_distance: 0.0,
-            payload_version: 1,
-            payload_bytes: Vec::new(),
-            custom_name: None,
-            custom_name_visible: false,
-            mount: None,
-            vehicle_order: 0,
-            boarding_cooldown: 0,
-            attachment_lifetime: Default::default(),
-            base: Default::default(),
+            ..unjoined_row(77, [9, 8, 7, 6], Vec3::new(10.0, 64.0, -4.0))
         };
         assert_eq!(row.effective_dimensions(), (2.0, 3.0));
         let box_from_dims = row.bounds();
@@ -2173,29 +2155,8 @@ mod tests {
             assert!(!catalog.pickable(ghost_slot));
 
             let mut row = GeneralRow {
-                id: 78,
-                uuid: [1, 2, 3, 4],
-                join: horizon_client::join_seq::JoinSeq::UNJOINED,
                 type_slot: ghost_slot,
-                position: Vec3::ZERO,
-                previous: Vec3::ZERO,
-                velocity: Vec3::ZERO,
-                rotation: [0.0, 0.0],
-                previous_rotation: [0.0, 0.0],
-                age: 0,
-                dimensions_override: None,
-                render_bounds_override: None,
-                pickable_override: None,
-                fall_distance: 0.0,
-                payload_version: 1,
-                payload_bytes: Vec::new(),
-                custom_name: None,
-                custom_name_visible: false,
-                mount: None,
-                vehicle_order: 0,
-                boarding_cooldown: 0,
-                attachment_lifetime: Default::default(),
-                base: Default::default(),
+                ..unjoined_row(78, [1, 2, 3, 4], Vec3::ZERO)
             };
             assert!(!row.is_pickable());
             row.pickable_override = Some(true);
