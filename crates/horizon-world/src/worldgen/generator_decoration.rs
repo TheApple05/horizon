@@ -1110,18 +1110,16 @@ impl FeatureWorld for World<'_> {
         // WorldGenRegion.setBlock: BlockState.getPostProcessPos unless UPDATE_KNOWN_SHAPE.
         if flags & 16 == 0 {
             let [x, y, z] = position;
-            let mark = if self.decoration.postprocess_self.contains(&state) {
-                Some(y)
+            let y = if self.decoration.postprocess_self.contains(&state) {
+                y
             } else if self.decoration.postprocess_above.contains(&state) {
-                Some(y.wrapping_add(1))
+                y.wrapping_add(1)
             } else {
-                None
+                return Ok(true);
             };
-            if let Some(y) = mark {
-                self.region
-                    .chunk_mut(x >> 4, z >> 4)?
-                    .mark_postprocessing(x, y, z);
-            }
+            self.region
+                .chunk_mut(x >> 4, z >> 4)?
+                .mark_postprocessing(x, y, z);
         }
         Ok(true)
     }
