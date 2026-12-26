@@ -3641,6 +3641,69 @@ fn join_saved_team(board: &mut Scoreboard, name: &str, tag: &Tag) -> bool {
 }
 
 #[cfg(test)]
+fn prepare_save_chunk(game: &mut Game<'_>) {
+    game.build_registries();
+    game.set_allow_commands(true);
+    game.world
+        .chunks
+        .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
+    game.block_ticks
+        .add_empty_chunk(ChunkPos::new(0, 0))
+        .unwrap();
+}
+
+#[cfg(test)]
+fn prepare_save_floor(game: &mut Game<'_>) {
+    game.build_registries();
+    game.set_allow_commands(true);
+    let mut chunk = Chunk::empty(0, 0);
+    let stone = game
+        .pack
+        .assets
+        .registry
+        .default_state("minecraft:stone")
+        .unwrap();
+    for x in 0..16 {
+        for z in 0..16 {
+            chunk.set(x, 199, z, stone.0);
+        }
+    }
+    game.world.chunks.insert((0, 0), Arc::new(chunk));
+    game.block_ticks
+        .add_empty_chunk(ChunkPos::new(0, 0))
+        .unwrap();
+}
+
+#[cfg(test)]
+fn with_mob_save(suite: &str, command: Option<&str>, test: impl FnOnce(&mut Game<'_>)) {
+    use horizon_client::motion::PlayerMotion;
+    crate::game::native_entity_refs::tests::with_game(|game| {
+        game.options.game_dir = Some(
+            std::path::PathBuf::from(std::env::var_os("HORIZON_HOME").unwrap())
+                .join(format!("{suite}-{:?}", std::thread::current().id())),
+        );
+        prepare_save_chunk(game);
+        assert!(game.run_command("forceload add 0 0"));
+        if let Some(command) = command {
+            assert!(game.run_command(command));
+        }
+        game.player = Some(PlayerMotion::new(game.motion, Vec3::new(2.5, 200.0, 2.5)).unwrap());
+        game.load_ticking_neighbourhood(0, 0);
+        game.creative = true;
+        test(game);
+    });
+}
+
+#[cfg(test)]
+fn with_unticked_save(test: impl FnOnce(&mut Game<'_>)) {
+    with_mob_save("h161", None, |game| {
+        let time = game.world.game_time;
+        test(game);
+        assert_eq!(game.world.game_time, time);
+    });
+}
+
+#[cfg(test)]
 #[path = "persist/tests.rs"]
 mod tests;
 #[cfg(test)]
@@ -3682,24 +3745,7 @@ mod interaction_saved_defaults_tests {
             None,
         )
         .unwrap();
-        game.build_registries();
-        game.set_allow_commands(true);
-        let mut chunk = Chunk::empty(0, 0);
-        let stone = game
-            .pack
-            .assets
-            .registry
-            .default_state("minecraft:stone")
-            .unwrap();
-        for x in 0..16 {
-            for z in 0..16 {
-                chunk.set(x, 199, z, stone.0);
-            }
-        }
-        game.world.chunks.insert((0, 0), Arc::new(chunk));
-        game.block_ticks
-            .add_empty_chunk(ChunkPos::new(0, 0))
-            .unwrap();
+        prepare_save_floor(&mut game);
         assert!(game.run_command("forceload add 0 0"));
         let time = game.world.game_time;
         assert!(game.run_command("summon marker 10.5 200 7.5 {UUID:[I;109,0,0,4],data:{audit:7}}"));
@@ -3868,14 +3914,7 @@ mod loaded_tag_tests {
             root,
             crate::game::execution_role::ExecutionRole::IntegratedServer,
         );
-        game.build_registries();
-        game.set_allow_commands(true);
-        game.world
-            .chunks
-            .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
-        game.block_ticks
-            .add_empty_chunk(ChunkPos::new(0, 0))
-            .unwrap();
+        prepare_save_chunk(&mut game);
         assert!(game.run_command("forceload add 0 0"));
         assert!(game.run_command("fill 0 199 0 15 199 15 stone"));
         assert_eq!(
@@ -4069,15 +4108,7 @@ mod item_display_saved_transform_tests {
         .unwrap();
         game.native_lifecycle
             .begin_open(mod_api::Authority::IntegratedServer);
-        game.build_registries();
-        game.set_allow_commands(true);
-
-        game.world
-            .chunks
-            .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
-        game.block_ticks
-            .add_empty_chunk(ChunkPos::new(0, 0))
-            .unwrap();
+        prepare_save_chunk(&mut game);
         assert!(game.run_command("difficulty normal"));
         assert!(game.run_command("forceload add 0 0"));
         for (x, z) in [(0, 1), (1, 0), (1, 1)] {
@@ -4322,29 +4353,9 @@ mod item_display_saved_transform_tests {
 mod baby_modifier_mutation_tests {
     use super::*;
     use horizon_client::mobs::finalize::{self, Attr};
-    use horizon_client::motion::PlayerMotion;
 
     fn with_game(test: impl FnOnce(&mut Game<'_>)) {
-        crate::game::native_entity_refs::tests::with_game(|game| {
-            game.options.game_dir = Some(
-                std::path::PathBuf::from(std::env::var_os("HORIZON_HOME").unwrap())
-                    .join(format!("h235-{:?}", std::thread::current().id())),
-            );
-            game.build_registries();
-            game.set_allow_commands(true);
-            game.world
-                .chunks
-                .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
-            game.block_ticks
-                .add_empty_chunk(ChunkPos::new(0, 0))
-                .unwrap();
-            assert!(game.run_command("forceload add 0 0"));
-            assert!(game.run_command("difficulty normal"));
-            game.player = Some(PlayerMotion::new(game.motion, Vec3::new(2.5, 200.0, 2.5)).unwrap());
-            game.load_ticking_neighbourhood(0, 0);
-            game.creative = true;
-            test(game);
-        });
+        with_mob_save("h235", Some("difficulty normal"), test);
     }
     fn zombie(game: &Game<'_>, n: i32) -> usize {
         let i: Vec<usize> = (0..game.mobs.len())
@@ -4604,28 +4615,9 @@ mod baby_modifier_mutation_tests {
 mod attribute_instance_save_tests {
     use super::*;
     use crate::game::commands::Target;
-    use horizon_client::motion::PlayerMotion;
 
     fn with_game(test: impl FnOnce(&mut Game<'_>)) {
-        crate::game::native_entity_refs::tests::with_game(|game| {
-            game.options.game_dir = Some(
-                std::path::PathBuf::from(std::env::var_os("HORIZON_HOME").unwrap())
-                    .join(format!("h105-{:?}", std::thread::current().id())),
-            );
-            game.build_registries();
-            game.set_allow_commands(true);
-            game.world
-                .chunks
-                .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
-            game.block_ticks
-                .add_empty_chunk(ChunkPos::new(0, 0))
-                .unwrap();
-            assert!(game.run_command("forceload add 0 0"));
-            game.player = Some(PlayerMotion::new(game.motion, Vec3::new(2.5, 200.0, 2.5)).unwrap());
-            game.load_ticking_neighbourhood(0, 0);
-            game.creative = true;
-            test(game);
-        });
+        with_mob_save("h105", None, test);
     }
     fn mob(game: &Game<'_>, n: i32) -> usize {
         let i: Vec<usize> = (0..game.mobs.len())
@@ -4792,28 +4784,9 @@ mod attribute_instance_save_tests {
 mod mob_inventory_merge_tests {
     use super::*;
     use crate::game::commands::Target;
-    use horizon_client::motion::PlayerMotion;
 
     fn with_game(test: impl FnOnce(&mut Game<'_>)) {
-        crate::game::native_entity_refs::tests::with_game(|game| {
-            game.options.game_dir = Some(
-                std::path::PathBuf::from(std::env::var_os("HORIZON_HOME").unwrap())
-                    .join(format!("h138-{:?}", std::thread::current().id())),
-            );
-            game.build_registries();
-            game.set_allow_commands(true);
-            game.world
-                .chunks
-                .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
-            game.block_ticks
-                .add_empty_chunk(ChunkPos::new(0, 0))
-                .unwrap();
-            assert!(game.run_command("forceload add 0 0"));
-            game.player = Some(PlayerMotion::new(game.motion, Vec3::new(2.5, 200.0, 2.5)).unwrap());
-            game.load_ticking_neighbourhood(0, 0);
-            game.creative = true;
-            test(game);
-        });
+        with_mob_save("h138", None, test);
     }
     fn mob(game: &Game<'_>, n: i32) -> usize {
         let i: Vec<usize> = (0..game.mobs.len())
@@ -4972,9 +4945,9 @@ mod mob_inventory_merge_tests {
 
 #[cfg(test)]
 mod invalid_passenger_tests {
+    use super::with_unticked_save as with_game;
     use super::*;
     use crate::game::commands::Target;
-    use horizon_client::motion::PlayerMotion;
 
     const PIG: &str = "NoAI:1b,NoGravity:1b,PersistenceRequired:1b,Silent:1b";
     const UNKNOWN: &str = "{id:\"minecraft:h161_unknown\",Tags:[\"h161_unknown_entry\"]}";
@@ -5032,30 +5005,6 @@ mod invalid_passenger_tests {
     }
     fn pig_entry(n: i32, tag: &str) -> (String, Option<i32>, String) {
         ("minecraft:pig".into(), Some(n), tag.into())
-    }
-
-    fn with_game(test: impl FnOnce(&mut Game<'_>)) {
-        crate::game::native_entity_refs::tests::with_game(|game| {
-            game.options.game_dir = Some(
-                std::path::PathBuf::from(std::env::var_os("HORIZON_HOME").unwrap())
-                    .join(format!("h161-{:?}", std::thread::current().id())),
-            );
-            game.build_registries();
-            game.set_allow_commands(true);
-            game.world
-                .chunks
-                .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
-            game.block_ticks
-                .add_empty_chunk(ChunkPos::new(0, 0))
-                .unwrap();
-            assert!(game.run_command("forceload add 0 0"));
-            game.player = Some(PlayerMotion::new(game.motion, Vec3::new(2.5, 200.0, 2.5)).unwrap());
-            game.load_ticking_neighbourhood(0, 0);
-            game.creative = true;
-            let time = game.world.game_time;
-            test(game);
-            assert_eq!(game.world.game_time, time);
-        });
     }
 
     /// Expected values from the official 26.3 server:
@@ -5481,14 +5430,7 @@ mod sulfur_body_attribute_tests {
             None,
         )
         .unwrap();
-        game.build_registries();
-        game.set_allow_commands(true);
-        game.world
-            .chunks
-            .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
-        game.block_ticks
-            .add_empty_chunk(ChunkPos::new(0, 0))
-            .unwrap();
+        prepare_save_chunk(&mut game);
         assert!(game.run_command("forceload add 0 0"));
         assert!(game.run_command("difficulty normal"));
         assert!(game.run_command("scoreboard objectives add h192 dummy"));
@@ -5765,15 +5707,7 @@ mod summoned_knot_tests {
             None,
         )
         .unwrap();
-        game.build_registries();
-        game.set_allow_commands(true);
-
-        game.world
-            .chunks
-            .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
-        game.block_ticks
-            .add_empty_chunk(ChunkPos::new(0, 0))
-            .unwrap();
+        prepare_save_chunk(&mut game);
         assert!(game.run_command("difficulty normal"));
         assert!(game.run_command("forceload add 0 0"));
         for (x, z) in [(0, 1), (1, 0), (1, 1)] {
@@ -6045,24 +5979,7 @@ mod camel_pose_saved_tests {
             None,
         )
         .unwrap();
-        game.build_registries();
-        game.set_allow_commands(true);
-        let mut chunk = Chunk::empty(0, 0);
-        let stone = game
-            .pack
-            .assets
-            .registry
-            .default_state("minecraft:stone")
-            .unwrap();
-        for x in 0..16 {
-            for z in 0..16 {
-                chunk.set(x, 199, z, stone.0);
-            }
-        }
-        game.world.chunks.insert((0, 0), Arc::new(chunk));
-        game.block_ticks
-            .add_empty_chunk(ChunkPos::new(0, 0))
-            .unwrap();
+        prepare_save_floor(&mut game);
         // A mob only ticks with its whole 5x5 chunk neighbourhood loaded.
         for x in -2..=2 {
             for z in -2..=2 {
@@ -6382,14 +6299,7 @@ mod trader_llama_discard_tests {
             None,
         )
         .unwrap();
-        game.build_registries();
-        game.set_allow_commands(true);
-        game.world
-            .chunks
-            .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
-        game.block_ticks
-            .add_empty_chunk(ChunkPos::new(0, 0))
-            .unwrap();
+        prepare_save_chunk(&mut game);
         game.load_ticking_neighbourhood(0, 0);
         assert!(game.run_command("forceload add 0 0"));
         assert!(game.run_command("difficulty normal"));
