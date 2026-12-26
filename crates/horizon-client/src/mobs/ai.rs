@@ -5228,9 +5228,19 @@ mod despawn_tests {
 }
 
 #[cfg(test)]
+fn test_mob_types() -> Option<crate::mobs::MobTypes> {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../.local/horizon-client")
+        .join(horizon_core::VANILLA_VERSION);
+    if !root.join("entity-types.json").exists() {
+        return None;
+    }
+    Some(crate::mobs::MobTypes::load(&root).unwrap())
+}
+
+#[cfg(test)]
 mod frog_tests {
     use super::*;
-    use crate::mobs::MobTypes;
     use crate::mobs::control::MoveKind;
     use std::sync::Arc;
 
@@ -5241,13 +5251,9 @@ mod frog_tests {
     /// teleporting and the flying of #2213.
     #[test]
     fn a_frog_walks_at_the_vanilla_speed() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../.local/horizon-client")
-            .join(horizon_core::VANILLA_VERSION);
-        if !root.join("entity-types.json").exists() {
+        let Some(data) = test_mob_types() else {
             return;
-        }
-        let data = MobTypes::load(&root).unwrap();
+        };
         let kind = Arc::new(data.types.get("minecraft:frog").unwrap().clone());
         assert_eq!(kind.speed, 1.0, "the frog's movement speed attribute");
         let mut m = Mob::new(1, kind, Vec3::new(0.0, 4.0, 0.0), 0.0);
@@ -5275,13 +5281,9 @@ mod poison_effect_tests {
     fn poison_effect_damages_living_mobs_but_not_undead() {
         let mut test_level = crate::health::TestLevel::new(0);
         let level = &mut test_level.level();
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../.local/horizon-client")
-            .join(horizon_core::VANILLA_VERSION);
-        if !root.join("entity-types.json").exists() {
+        let Some(data) = test_mob_types() else {
             return;
-        }
-        let data = MobTypes::load(&root).unwrap();
+        };
 
         // Pig is not undead: should take damage from poison.
         let pig_kind = Arc::new(data.types.get("minecraft:pig").unwrap().clone());
@@ -5356,13 +5358,9 @@ mod poison_effect_tests {
     /// shield, and a weaker one still tops it up to its own level (#11386).
     #[test]
     fn absorption_refills_on_every_accepted_add() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../.local/horizon-client")
-            .join(horizon_core::VANILLA_VERSION);
-        if !root.join("entity-types.json").exists() {
+        let Some(data) = test_mob_types() else {
             return;
-        }
-        let data = MobTypes::load(&root).unwrap();
+        };
         let kind = Arc::new(data.types.get("minecraft:cow").unwrap().clone());
         let mut cow = Mob::new(1, kind, Vec3::new(0.0, 4.0, 0.0), 0.0);
         cow.add_effect("absorption", 600, 0);
@@ -5382,13 +5380,9 @@ mod poison_effect_tests {
     /// `<<` does (#11386).
     #[test]
     fn instant_effects_shift_like_java_on_mobs() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../.local/horizon-client")
-            .join(horizon_core::VANILLA_VERSION);
-        if !root.join("entity-types.json").exists() {
+        let Some(data) = test_mob_types() else {
             return;
-        }
-        let data = MobTypes::load(&root).unwrap();
+        };
         let kind = Arc::new(data.types.get("minecraft:iron_golem").unwrap().clone());
         let mut golem = Mob::new(1, kind, Vec3::new(0.0, 4.0, 0.0), 0.0);
         golem.attrs.max_health = 100.0;
@@ -5411,13 +5405,9 @@ mod poison_effect_tests {
     fn mob_effects_heal_harm_resist_absorb_and_slow_the_fall() {
         let mut test_level = crate::health::TestLevel::new(0);
         let level = &mut test_level.level();
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../.local/horizon-client")
-            .join(horizon_core::VANILLA_VERSION);
-        if !root.join("entity-types.json").exists() {
+        let Some(data) = test_mob_types() else {
             return;
-        }
-        let data = MobTypes::load(&root).unwrap();
+        };
         let make = |name: &str| {
             let kind = Arc::new(data.types.get(name).unwrap().clone());
             let mut m = Mob::new(1, kind, Vec3::new(0.0, 4.0, 0.0), 0.0);
@@ -5489,13 +5479,9 @@ mod poison_effect_tests {
     fn invisibility_flag_updates_only_when_effects_change() {
         let mut test_level = crate::health::TestLevel::new(0);
         let level = &mut test_level.level();
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../.local/horizon-client")
-            .join(horizon_core::VANILLA_VERSION);
-        if !root.join("entity-types.json").exists() {
+        let Some(data) = test_mob_types() else {
             return;
-        }
-        let data = MobTypes::load(&root).unwrap();
+        };
         let kind = Arc::new(data.types.get("minecraft:pig").unwrap().clone());
         let mut pig = Mob::new(1, kind, Vec3::new(0.0, 4.0, 0.0), 0.0);
         pig.add_effect("invisibility", 4, 0);
@@ -5547,13 +5533,9 @@ mod poison_effect_tests {
     fn effect_refresh_every_600_ticks_resets_manual_visibility() {
         let mut test_level = crate::health::TestLevel::new(0);
         let level = &mut test_level.level();
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../.local/horizon-client")
-            .join(horizon_core::VANILLA_VERSION);
-        if !root.join("entity-types.json").exists() {
+        let Some(data) = test_mob_types() else {
             return;
-        }
-        let data = MobTypes::load(&root).unwrap();
+        };
         let kind = Arc::new(data.types.get("minecraft:pig").unwrap().clone());
         let mut pig = Mob::new(1, kind, Vec3::new(0.0, 4.0, 0.0), 0.0);
         pig.add_effect("speed", 602, 0);
@@ -5587,13 +5569,9 @@ mod poison_effect_tests {
     fn effect_ticks_find_the_other_effects() {
         let mut test_level = crate::health::TestLevel::new(0);
         let level = &mut test_level.level();
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../.local/horizon-client")
-            .join(horizon_core::VANILLA_VERSION);
-        if !root.join("entity-types.json").exists() {
+        let Some(data) = test_mob_types() else {
             return;
-        }
-        let data = MobTypes::load(&root).unwrap();
+        };
         let pig_kind = Arc::new(data.types.get("minecraft:pig").unwrap().clone());
         let mut pig = Mob::new(1, pig_kind.clone(), Vec3::new(0.0, 4.0, 0.0), 0.0);
         pig.health = 20.0;
@@ -5645,13 +5623,9 @@ mod poison_effect_tests {
     /// down to -1, the value that means infinite.
     #[test]
     fn a_zero_duration_effect_is_dropped_not_made_infinite() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../.local/horizon-client")
-            .join(horizon_core::VANILLA_VERSION);
-        if !root.join("entity-types.json").exists() {
+        let Some(data) = test_mob_types() else {
             return;
-        }
-        let data = MobTypes::load(&root).unwrap();
+        };
         let pig_kind = Arc::new(data.types.get("minecraft:pig").unwrap().clone());
         let mut pig = Mob::new(1, pig_kind, Vec3::new(0.0, 4.0, 0.0), 0.0);
         pig.health = 20.0;
@@ -5677,13 +5651,9 @@ mod poison_effect_tests {
     fn a_totem_fired_by_effect_damage_keeps_its_effects() {
         let mut test_level = crate::health::TestLevel::new(0);
         let level = &mut test_level.level();
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../.local/horizon-client")
-            .join(horizon_core::VANILLA_VERSION);
-        if !root.join("entity-types.json").exists() {
+        let Some(data) = test_mob_types() else {
             return;
-        }
-        let data = MobTypes::load(&root).unwrap();
+        };
         let pig_kind = Arc::new(data.types.get("minecraft:pig").unwrap().clone());
         let mut pig = Mob::new(1, pig_kind, Vec3::new(0.0, 4.0, 0.0), 0.0);
         pig.extra
@@ -5722,13 +5692,9 @@ mod poison_effect_tests {
     fn the_wither_effect_hurts_with_wither() {
         let mut test_level = crate::health::TestLevel::new(0);
         let level = &mut test_level.level();
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../.local/horizon-client")
-            .join(horizon_core::VANILLA_VERSION);
-        if !root.join("entity-types.json").exists() {
+        let Some(data) = test_mob_types() else {
             return;
-        }
-        let data = MobTypes::load(&root).unwrap();
+        };
         let pig_kind = Arc::new(data.types.get("minecraft:pig").unwrap().clone());
         let mut pig = Mob::new(1, pig_kind, Vec3::new(0.0, 4.0, 0.0), 0.0);
         pig.extra
@@ -7059,7 +7025,6 @@ mod turtle_ambient_tests {
 #[cfg(test)]
 mod feed_tests {
     use super::*;
-    use crate::mobs::MobTypes;
     use std::sync::Arc;
 
     /// `Animal.mobInteract` (#2780): food grows a tamed baby cat or wolf
@@ -7068,13 +7033,9 @@ mod feed_tests {
     /// or an age-locked baby, leaves the food to the sit toggle.
     #[test]
     fn food_grows_a_tamed_baby_cat_or_wolf() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../.local/horizon-client")
-            .join(horizon_core::VANILLA_VERSION);
-        if !root.join("entity-types.json").exists() {
+        let Some(data) = test_mob_types() else {
             return;
-        }
-        let data = MobTypes::load(&root).unwrap();
+        };
         let mut level = crate::health::TestLevel::new(0);
         for id in ["minecraft:wolf", "minecraft:cat"] {
             let kind = Arc::new(data.types.get(id).unwrap().clone());
@@ -7179,13 +7140,9 @@ mod feed_tests {
     /// neither eaten nor turned into love mode.
     #[test]
     fn a_turtle_carrying_an_egg_refuses_its_food() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../.local/horizon-client")
-            .join(horizon_core::VANILLA_VERSION);
-        if !root.join("entity-types.json").exists() {
+        let Some(data) = test_mob_types() else {
             return;
-        }
-        let data = MobTypes::load(&root).unwrap();
+        };
         let mut level = crate::health::TestLevel::new(0);
         let kind = Arc::new(data.types.get("minecraft:turtle").unwrap().clone());
         let mut m = Mob::new(1, kind, Vec3::new(0.0, 4.0, 0.0), 0.0);
