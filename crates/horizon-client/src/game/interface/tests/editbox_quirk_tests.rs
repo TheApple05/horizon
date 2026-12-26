@@ -16,7 +16,8 @@ pub(super) fn test_game(
 fn search_game(
     resources: &mut Option<std::sync::Arc<crate::game::Resources>>,
 ) -> Option<crate::game::Game<'_>> {
-    let mut game = test_game(resources)?;
+    std::env::var_os("HORIZON_TEST_RESOURCES")?;
+    let mut game = crate::game::game_tests::tests::server_game(resources);
     game.build_registries();
     game.player = None;
     Some(game)
