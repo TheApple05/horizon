@@ -7849,13 +7849,13 @@ mod tests {
         grid[86].spans.push(block("minecraft:birch_leaves", 71));
         let mut worker = mesh::Mesher::default();
         let trunk = |m: &SectionMesh, max_x: f32| {
-            m.solid.chunks_exact(4).any(|face| {
+            m.solid.as_chunks::<4>().0.iter().any(|face| {
                 face.iter()
                     .all(|v| v.pos[1] == 71. && v.pos[0] <= max_x && v.layer & OPAQUE_LAYER != 0)
             })
         };
         let masked = |m: &SectionMesh| {
-            m.solid.chunks_exact(4).any(|face| {
+            m.solid.as_chunks::<4>().0.iter().any(|face| {
                 face.iter()
                     .all(|v| v.pos[1] == 72. && v.layer & OPAQUE_LAYER == 0)
             })
@@ -7891,7 +7891,9 @@ mod tests {
         });
         let leaf_caps = |mesh: &SectionMesh, y| {
             mesh.solid
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .filter(|q| q.iter().all(|v| v.pos[1] == y))
                 .count()
         };
@@ -7908,14 +7910,16 @@ mod tests {
         assert_eq!(
             snowy
                 .solid
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .filter(|face| face
                     .iter()
                     .all(|v| v.pos[1] == 72. && v.layer & OPAQUE_LAYER == 0))
                 .count(),
             2
         );
-        assert!(snowy.solid.chunks_exact(4).any(|face| {
+        assert!(snowy.solid.as_chunks::<4>().0.iter().any(|face| {
             face.iter()
                 .all(|v| v.pos[1] == 74. && v.layer & OPAQUE_LAYER != 0)
         }));
