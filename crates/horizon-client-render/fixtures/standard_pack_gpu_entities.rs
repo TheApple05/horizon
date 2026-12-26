@@ -198,10 +198,7 @@ fn fixture(window: Arc<Window>, out: &Path) -> Result<(), Box<dyn std::error::Er
         reset: true,
         vertices: 12,
         spans: spans.clone(),
-        parts: vec![SkinPart {
-            matrix: glam::Mat4::IDENTITY.to_cols_array(),
-            normal: glam::Mat3::IDENTITY.to_cols_array(),
-        }],
+        parts: vec![SkinPart::new(glam::Mat4::IDENTITY, glam::Mat3::IDENTITY)],
         ..Default::default()
     };
     for (i, x) in [-1.8, 0.3, -0.7].into_iter().enumerate() {

@@ -360,10 +360,10 @@ impl Game<'_> {
             ..Default::default()
         };
         frame.jobs.push(job);
-        frame.parts.push(SkinPart {
-            matrix: glam::Mat4::from_translation(origin).to_cols_array(),
-            normal: glam::Mat3::IDENTITY.to_cols_array(),
-        });
+        frame.parts.push(SkinPart::new(
+            glam::Mat4::from_translation(origin),
+            glam::Mat3::IDENTITY,
+        ));
         frame.vertices += stored.count;
         let (lo, hi) = stored.bounds;
         Some((mark, Some((origin + lo, origin + hi))))

@@ -656,7 +656,7 @@ fn living_model_posed_edits_and_resets_parts_refuses_bad_edits_and_skips_when_un
                 .take_while(|part| part.name != name)
                 .map(count)
                 .sum::<usize>();
-            glam::Mat4::from_cols_array(&frame.parts[frame.jobs[0].part as usize + index].matrix)
+            frame.parts[frame.jobs[0].part as usize + index].transform()
         };
         assert!(submitted("head").abs_diff_eq(expected_head, 1e-5));
         assert!(submitted("right_arm").abs_diff_eq(expected_arm, 1e-5));
