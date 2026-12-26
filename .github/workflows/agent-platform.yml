@@ -22,13 +22,11 @@ jobs:
           - os: ubuntu-24.04
             target: x86_64-unknown-linux-gnu
             backend: Vulkan
-          - os: windows-2025
-            target: x86_64-pc-windows-gnu
-            backend: Dx12
-          - os: macos-15
+          # The first run is still testing Windows separately.
+          - os: macos-26
             target: aarch64-apple-darwin
             backend: Metal
-          - os: macos-15-intel
+          - os: macos-26-intel
             target: x86_64-apple-darwin
             backend: Metal
     runs-on: ${{ matrix.os }}
