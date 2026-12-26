@@ -2181,7 +2181,7 @@ mod tests {
     use crate::{
         bundled_text::bundled,
         graphics_style as style,
-        hud::{HudAtlas, HudBatch},
+        hud::HudBatch,
         settings_shell::{Columns, Hosted, Shell, Target},
     };
     use winit::keyboard::KeyCode as K;
@@ -2510,10 +2510,7 @@ mod tests {
 
     #[test]
     fn a_press_on_a_preset_a_gui_scale_or_a_window_picks_it() {
-        let atlas = HudAtlas::build(&horizon_assets::resource_source::ResourceSource::directory(
-            "/nonexistent/horizon-test-assets".into(),
-        ))
-        .unwrap();
+        let atlas = crate::hud::test_atlas();
         let mut s = Settings::default();
         let mut ui = ui();
         let mut batch = HudBatch::scratch([2560, 960]);
