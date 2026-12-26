@@ -336,3 +336,131 @@ fn an_export_comes_back_as_an_instance_and_nothing_escapes_its_folder() {
     assert!(import_into(&java, NONE, &maker(&made)).is_err());
     fs::remove_dir_all(&dir).unwrap();
 }
+
+fn constrained_fill(file: &Path, home: &Path, limits: ExtractionLimits) -> Result<(), String> {
+    fs::create_dir_all(home).unwrap();
+    let (mut zip, archive_bytes) = open(file).unwrap();
+    fill_with_limits(&mut zip, archive_bytes, None, home, false, NONE, limits)
+}
+
+fn small_limits() -> ExtractionLimits {
+    ExtractionLimits {
+        entries: 8,
+        entry_bytes: 64,
+        expanded_bytes: 256,
+        compression_ratio: 1_000,
+        ratio_slack: 1_024,
+    }
+}
+
+fn assert_nothing_published(home: &Path) {
+    assert_eq!(fs::read_dir(home).unwrap().count(), 0);
+}
+
+#[test]
+fn too_many_archive_entries_are_rejected_before_staging() {
+    let dir = scratch("entry-count-limit");
+    let file = dir.join("many.zip");
+    zip_file(
+        &file,
+        &[
+            ("options.txt", b"one"),
+            ("resourcepacks/a.zip", b"two"),
+            ("saves/W/level.dat", b"three"),
+        ],
+    );
+    let home = dir.join("instance");
+    let error = constrained_fill(
+        &file,
+        &home,
+        ExtractionLimits {
+            entries: 2,
+            ..small_limits()
+        },
+    )
+    .unwrap_err();
+    assert!(error.contains("entries"), "{error}");
+    assert_nothing_published(&home);
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn per_entry_expansion_limit_cleans_staging() {
+    let dir = scratch("entry-size-limit");
+    let file = dir.join("large.zip");
+    zip_file(&file, &[("options.txt", &[b'x'; 65])]);
+    let home = dir.join("instance");
+    let error = constrained_fill(&file, &home, small_limits()).unwrap_err();
+    assert!(error.contains("per-file"), "{error}");
+    assert_nothing_published(&home);
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn aggregate_expansion_limit_cleans_staging() {
+    let dir = scratch("aggregate-size-limit");
+    let file = dir.join("large.zip");
+    zip_file(
+        &file,
+        &[
+            ("resourcepacks/a.zip", &[b'a'; 40]),
+            ("resourcepacks/b.zip", &[b'b'; 40]),
+        ],
+    );
+    let home = dir.join("instance");
+    let error = constrained_fill(
+        &file,
+        &home,
+        ExtractionLimits {
+            expanded_bytes: 64,
+            ..small_limits()
+        },
+    )
+    .unwrap_err();
+    assert!(error.contains("total import limit"), "{error}");
+    assert_nothing_published(&home);
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn compression_ratio_limit_cleans_staging() {
+    let dir = scratch("compression-ratio-limit");
+    let file = dir.join("compressed.zip");
+    let mut zip = zip::ZipWriter::new(fs::File::create(&file).unwrap());
+    let options = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated);
+    zip.start_file("options.txt", options).unwrap();
+    zip.write_all(&[0; 4_096]).unwrap();
+    zip.finish().unwrap();
+    let home = dir.join("instance");
+    let error = constrained_fill(
+        &file,
+        &home,
+        ExtractionLimits {
+            entry_bytes: 8_192,
+            expanded_bytes: 8_192,
+            compression_ratio: 2,
+            ratio_slack: 0,
+            ..small_limits()
+        },
+    )
+    .unwrap_err();
+    assert!(error.contains("compressed size"), "{error}");
+    assert_nothing_published(&home);
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_completed_staging_tree_preserves_initial_files() {
+    let dir = scratch("staging-publish");
+    let file = dir.join("ordinary.zip");
+    zip_file(&file, &[("options.txt", b"lang:fr_ch\n")]);
+    let home = dir.join("instance");
+    fs::create_dir_all(&home).unwrap();
+    fs::write(home.join("horizon-player.txt"), b"Alex").unwrap();
+    constrained_fill(&file, &home, small_limits()).unwrap();
+    assert_eq!(fs::read(home.join("options.txt")).unwrap(), b"lang:fr_ch\n");
+    assert_eq!(fs::read(home.join("horizon-player.txt")).unwrap(), b"Alex");
+    assert_eq!(fs::read_dir(&home).unwrap().count(), 2);
+    fs::remove_dir_all(&dir).unwrap();
+}
