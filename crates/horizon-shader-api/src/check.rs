@@ -268,30 +268,12 @@ pub fn check_stage(pack: &Pack, kind: StageKind, file: &str) -> Result<CheckedSt
             vec![located(&composed, at.map(|r| r.start), message)]
         })?;
     let (expressions, texture_reads) = cost(&module);
-    let execution = execution_cost(&module);
     let mut problems = Vec::new();
-    if execution.is_none() {
-        problems.push(problem(
-            file,
-            "a loop has no statically provable constant iteration bound",
-        ));
-    }
     if expressions > MAX_EXPRESSIONS {
         problems.push(problem(
             file,
             format!("{expressions} expressions; a stage may hold {MAX_EXPRESSIONS}"),
         ));
-    }
-    if let Some(execution) = execution {
-        if execution.expressions > MAX_EXPRESSIONS && expressions <= MAX_EXPRESSIONS {
-            problems.push(problem(
-                file,
-                format!(
-                    "{} expressions after expanding entry-point calls and loops; a stage may execute {MAX_EXPRESSIONS}",
-                    execution.expressions
-                ),
-            ));
-        }
     }
     if texture_reads > MAX_TEXTURE_READS {
         problems.push(problem(
@@ -299,18 +281,32 @@ pub fn check_stage(pack: &Pack, kind: StageKind, file: &str) -> Result<CheckedSt
             format!("{texture_reads} texture reads; a stage may write {MAX_TEXTURE_READS}"),
         ));
     }
-    if let Some(execution) = execution {
-        if execution.texture_reads > MAX_TEXTURE_READS && texture_reads <= MAX_TEXTURE_READS {
+    if !problems.is_empty() {
+        return Err(problems);
+    }
+    let Some(execution) = execution_cost(&module) else {
+        return Err(vec![problem(
+            file,
+            "a loop has no statically provable constant iteration bound",
+        )]);
+    };
+    for (count, limit, what) in [
+        (execution.expressions, MAX_EXPRESSIONS, "expressions"),
+        (execution.texture_reads, MAX_TEXTURE_READS, "texture reads"),
+    ] {
+        if count > limit {
             problems.push(problem(
                 file,
                 format!(
-                    "{} texture reads after expanding entry-point calls and loops; a stage may execute {MAX_TEXTURE_READS}",
-                    execution.texture_reads
+                    "{count} {what} after expanding entry-point calls and loops; a stage may execute {limit}"
                 ),
             ));
         }
     }
-    problems.extend(translate(&module, &info, &pack.manifest.options, file));
+    if !problems.is_empty() {
+        return Err(problems);
+    }
+    let problems = translate(&module, &info, &pack.manifest.options, file);
     if !problems.is_empty() {
         return Err(problems);
     }
@@ -563,20 +559,11 @@ impl Cost {
     }
 }
 
-fn own_cost(function: &naga::Function) -> Cost {
-    Cost {
-        expressions: function.expressions.len(),
-        texture_reads: function
-            .expressions
-            .iter()
-            .filter(|(_, expression)| {
-                matches!(
-                    expression,
-                    naga::Expression::ImageSample { .. } | naga::Expression::ImageLoad { .. }
-                )
-            })
-            .count(),
-    }
+fn is_read(expression: &naga::Expression) -> bool {
+    matches!(
+        expression,
+        naga::Expression::ImageSample { .. } | naga::Expression::ImageLoad { .. }
+    )
 }
 
 fn cost(module: &naga::Module) -> (usize, usize) {
@@ -585,64 +572,38 @@ fn cost(module: &naga::Module) -> (usize, usize) {
         .iter()
         .map(|(_, f)| f)
         .chain(module.entry_points.iter().map(|e| &e.function));
-    let mut cost = Cost::default();
+    let (mut expressions, mut reads) = (0, 0);
     for f in functions {
-        cost.add(own_cost(f));
+        expressions += f.expressions.len();
+        reads += f.expressions.iter().filter(|(_, e)| is_read(e)).count();
     }
-    (cost.expressions, cost.texture_reads)
-}
-
-/// Adds every function call in `block`, including calls in nested control flow. Naga validation
-/// orders a module's functions after their callees, so `functions` already holds every callee.
-fn add_call_costs(block: &naga::Block, functions: &[Cost], cost: &mut Cost) {
-    for statement in block {
-        match statement {
-            naga::Statement::Block(block) => add_call_costs(block, functions, cost),
-            naga::Statement::If { accept, reject, .. } => {
-                add_call_costs(accept, functions, cost);
-                add_call_costs(reject, functions, cost);
-            }
-            naga::Statement::Switch { cases, .. } => {
-                for case in cases {
-                    add_call_costs(&case.body, functions, cost);
-                }
-            }
-            naga::Statement::Loop {
-                body, continuing, ..
-            } => {
-                // The loop multiplier is applied separately. Walk each block once here so its
-                // calls are included in the work multiplied by the proven iteration bound.
-                add_call_costs(body, functions, cost);
-                add_call_costs(continuing, functions, cost);
-            }
-            naga::Statement::Call { function, .. } => cost.add(functions[function.index()]),
-            _ => {}
-        }
-    }
+    (expressions, reads)
 }
 
 fn integer_literal(
+    module: &naga::Module,
     function: &naga::Function,
     expression: naga::Handle<naga::Expression>,
 ) -> Option<i128> {
-    match function.expressions[expression] {
-        naga::Expression::Literal(literal) => match literal {
-            naga::Literal::U16(value) => Some(i128::from(value)),
-            naga::Literal::I16(value) => Some(i128::from(value)),
-            naga::Literal::U32(value) => Some(i128::from(value)),
-            naga::Literal::I32(value) => Some(i128::from(value)),
-            naga::Literal::U64(value) => Some(i128::from(value)),
-            naga::Literal::I64(value) | naga::Literal::AbstractInt(value) => {
-                Some(i128::from(value))
-            }
-            _ => None,
-        },
+    let value = match function.expressions[expression] {
+        naga::Expression::Constant(id) => &module.global_expressions[module.constants[id].init],
+        ref other => other,
+    };
+    match *value {
+        naga::Expression::Literal(naga::Literal::U32(value)) => Some(i128::from(value)),
+        naga::Expression::Literal(naga::Literal::I32(value)) => Some(i128::from(value)),
+        naga::Expression::Literal(naga::Literal::U64(value)) => Some(i128::from(value)),
+        naga::Expression::Literal(naga::Literal::I64(value)) => Some(i128::from(value)),
+        naga::Expression::Literal(naga::Literal::U16(value)) => Some(i128::from(value)),
+        naga::Expression::Literal(naga::Literal::I16(value)) => Some(i128::from(value)),
         _ => None,
     }
 }
 
+/// The comparison and update must read the counter anew on each iteration.
 fn loaded_local(
     function: &naga::Function,
+    block: &naga::Block,
     expression: naga::Handle<naga::Expression>,
 ) -> Option<naga::Handle<naga::LocalVariable>> {
     let naga::Expression::Load { pointer } = function.expressions[expression] else {
@@ -651,49 +612,50 @@ fn loaded_local(
     let naga::Expression::LocalVariable(local) = function.expressions[pointer] else {
         return None;
     };
-    Some(local)
+    let fresh = block.iter().any(|stmt| match stmt {
+        naga::Statement::Emit(range) => range.index_range().contains(&(expression.index() as u32)),
+        _ => false,
+    });
+    fresh.then_some(local)
 }
 
-fn pointer_to_local(
-    function: &naga::Function,
-    expression: naga::Handle<naga::Expression>,
-    local: naga::Handle<naga::LocalVariable>,
-) -> bool {
-    match function.expressions[expression] {
-        naga::Expression::LocalVariable(found) => found == local,
-        naga::Expression::Access { base, .. } | naga::Expression::AccessIndex { base, .. } => {
-            pointer_to_local(function, base, local)
+/// Count stores and possible writes via pointer arguments once for the whole function.
+/// Only scalar locals can be induction variables, so their pointers have no subfields.
+fn count_writes(function: &naga::Function, block: &naga::Block, writes: &mut [usize]) {
+    use naga::Statement as S;
+    for statement in block {
+        match statement {
+            S::Block(inner) => count_writes(function, inner, writes),
+            S::If { accept, reject, .. } => {
+                count_writes(function, accept, writes);
+                count_writes(function, reject, writes);
+            }
+            S::Switch { cases, .. } => {
+                for case in cases {
+                    count_writes(function, &case.body, writes);
+                }
+            }
+            S::Loop {
+                body, continuing, ..
+            } => {
+                count_writes(function, body, writes);
+                count_writes(function, continuing, writes);
+            }
+            S::Store { pointer, .. } => {
+                if let naga::Expression::LocalVariable(local) = function.expressions[*pointer] {
+                    writes[local.index()] += 1;
+                }
+            }
+            S::Call { arguments, .. } => {
+                for &arg in arguments {
+                    if let naga::Expression::LocalVariable(local) = function.expressions[arg] {
+                        writes[local.index()] += 1;
+                    }
+                }
+            }
+            _ => {}
         }
-        _ => false,
     }
-}
-
-fn block_changes_local(
-    function: &naga::Function,
-    block: &naga::Block,
-    local: naga::Handle<naga::LocalVariable>,
-) -> bool {
-    block.iter().any(|statement| match statement {
-        naga::Statement::Block(block) => block_changes_local(function, block, local),
-        naga::Statement::If { accept, reject, .. } => {
-            block_changes_local(function, accept, local)
-                || block_changes_local(function, reject, local)
-        }
-        naga::Statement::Switch { cases, .. } => cases
-            .iter()
-            .any(|case| block_changes_local(function, &case.body, local)),
-        naga::Statement::Loop {
-            body, continuing, ..
-        } => {
-            block_changes_local(function, body, local)
-                || block_changes_local(function, continuing, local)
-        }
-        naga::Statement::Store { pointer, .. } => pointer_to_local(function, *pointer, local),
-        naga::Statement::Call { arguments, .. } => arguments
-            .iter()
-            .any(|&argument| pointer_to_local(function, argument, local)),
-        _ => false,
-    })
 }
 
 fn reverse_comparison(operator: naga::BinaryOperator) -> Option<naga::BinaryOperator> {
@@ -714,40 +676,16 @@ fn iteration_count(
     minimum: i128,
     maximum: i128,
 ) -> Option<usize> {
-    let count = match operator {
-        naga::BinaryOperator::Less if step > 0 => {
-            let distance = limit - start;
-            if distance <= 0 {
-                0
-            } else {
-                (distance + step - 1) / step
-            }
-        }
-        naga::BinaryOperator::LessEqual if step > 0 => {
-            if start > limit {
-                0
-            } else {
-                (limit - start) / step + 1
-            }
-        }
-        naga::BinaryOperator::Greater if step < 0 => {
-            let distance = start - limit;
-            let step = -step;
-            if distance <= 0 {
-                0
-            } else {
-                (distance + step - 1) / step
-            }
-        }
-        naga::BinaryOperator::GreaterEqual if step < 0 => {
-            if start < limit {
-                0
-            } else {
-                (start - limit) / -step + 1
-            }
-        }
+    // Compute the distance to the first excluded value in the direction of travel.
+    // Counter values are at most 64 bits, leaving room for rounding here.
+    let distance = match operator {
+        naga::BinaryOperator::Less if step > 0 => limit - start,
+        naga::BinaryOperator::LessEqual if step > 0 => limit - start + 1,
+        naga::BinaryOperator::Greater if step < 0 => start - limit,
+        naga::BinaryOperator::GreaterEqual if step < 0 => start - limit + 1,
         _ => return None,
     };
+    let count = (distance.max(0) + step.abs() - 1) / step.abs();
     let end = start.checked_add(count.checked_mul(step)?)?;
     if !(minimum..=maximum).contains(&end) {
         return None;
@@ -782,11 +720,9 @@ fn loop_iterations(
     function: &naga::Function,
     body: &naga::Block,
     continuing: &naga::Block,
-    break_if: Option<naga::Handle<naga::Expression>>,
+    previous: Option<&naga::Statement>,
+    writes: &[usize],
 ) -> Option<usize> {
-    if break_if.is_some() {
-        return None;
-    }
     let mut body_statements = body
         .iter()
         .filter(|statement| !matches!(statement, naga::Statement::Emit(_)));
@@ -813,20 +749,26 @@ fn loop_iterations(
         return None;
     };
     let (local, limit) = if let (Some(local), Some(limit)) = (
-        loaded_local(function, left),
-        integer_literal(function, right),
+        loaded_local(function, body, left),
+        integer_literal(module, function, right),
     ) {
         (local, limit)
     } else {
-        let local = loaded_local(function, right)?;
-        let limit = integer_literal(function, left)?;
+        let local = loaded_local(function, body, right)?;
+        let limit = integer_literal(module, function, left)?;
         op = reverse_comparison(op)?;
         (local, limit)
     };
-    let start = integer_literal(function, function.local_variables[local].init?)?;
-    if block_changes_local(function, body, local) {
-        return None;
-    }
+    // A nested for-loop reinitializes the counter with a Store on each visit.
+    // Otherwise Naga hoists a constant initializer to the function's entry.
+    // Only that initialization and the continuing update may write the counter.
+    let is_counter = |pointer| matches!(function.expressions[pointer], naga::Expression::LocalVariable(id) if id == local);
+    let init = match (writes[local.index()], previous) {
+        (1, _) => function.local_variables[local].init?,
+        (2, Some(naga::Statement::Store { pointer, value })) if is_counter(*pointer) => *value,
+        _ => return None,
+    };
+    let start = integer_literal(module, function, init)?;
 
     let mut continuing_statements = continuing
         .iter()
@@ -834,7 +776,7 @@ fn loop_iterations(
     let naga::Statement::Store { pointer, value } = continuing_statements.next()? else {
         return None;
     };
-    if continuing_statements.next().is_some() || !pointer_to_local(function, *pointer, local) {
+    if continuing_statements.next().is_some() || !is_counter(*pointer) {
         return None;
     }
     let naga::Expression::Binary {
@@ -845,10 +787,10 @@ fn loop_iterations(
     else {
         return None;
     };
-    if loaded_local(function, left) != Some(local) {
+    if loaded_local(function, continuing, left) != Some(local) {
         return None;
     }
-    let amount = integer_literal(function, right)?;
+    let amount = integer_literal(module, function, right)?;
     let step = match update {
         naga::BinaryOperator::Add => amount,
         naga::BinaryOperator::Subtract => -amount,
@@ -858,39 +800,74 @@ fn loop_iterations(
     iteration_count(start, limit, step, op, minimum, maximum)
 }
 
-fn block_multiplier(
+/// Count a call where it occurs. Sequential loops add, nested loops multiply, and
+/// only one side of a branch can execute for a single invocation.
+fn block_cost(
     module: &naga::Module,
     function: &naga::Function,
-    block: &naga::Block,
-) -> Option<usize> {
-    let mut multiplier = 1usize;
+    block: &[naga::Statement],
+    callees: &[Cost],
+    writes: &[usize],
+) -> Option<Cost> {
+    use naga::Statement as S;
+    let visit = |block: &[naga::Statement]| block_cost(module, function, block, callees, writes);
+    let mut cost = Cost::default();
+    let mut previous = None;
     for statement in block {
-        let factor = match statement {
-            naga::Statement::Block(block) => block_multiplier(module, function, block)?,
-            naga::Statement::If { accept, reject, .. } => {
-                block_multiplier(module, function, accept)?
-                    .saturating_mul(block_multiplier(module, function, reject)?)
+        match statement {
+            S::Emit(range) => {
+                cost.expressions = cost.expressions.saturating_add(range.index_range().len());
+                let reads = range
+                    .clone()
+                    .filter(|&id| is_read(&function.expressions[id]))
+                    .count();
+                cost.texture_reads = cost.texture_reads.saturating_add(reads);
             }
-            naga::Statement::Switch { cases, .. } => {
-                let mut factor = 1usize;
+            S::Block(inner) => cost.add(visit(inner)?),
+            S::If { accept, reject, .. } => {
+                let mut branch = visit(accept)?;
+                branch.include(visit(reject)?);
+                cost.add(branch);
+            }
+            S::Switch { cases, .. } => {
+                let mut largest = Cost::default();
+                let mut path = Cost::default();
                 for case in cases {
-                    factor = factor.saturating_mul(block_multiplier(module, function, &case.body)?);
+                    path.add(visit(&case.body)?);
+                    if !case.fall_through {
+                        largest.include(path);
+                        path = Cost::default();
+                    }
                 }
-                factor
+                cost.add(largest);
             }
-            naga::Statement::Loop {
+            S::Loop {
                 body,
                 continuing,
                 break_if,
-            } => loop_iterations(module, function, body, continuing, *break_if)?
-                .max(1)
-                .saturating_mul(block_multiplier(module, function, body)?)
-                .saturating_mul(block_multiplier(module, function, continuing)?),
-            _ => 1,
-        };
-        multiplier = multiplier.saturating_mul(factor);
+            } => {
+                if break_if.is_some() {
+                    return None;
+                }
+                let count = loop_iterations(module, function, body, continuing, previous, writes)?;
+                let mut iteration = visit(body)?;
+                iteration.add(visit(continuing)?);
+                iteration.multiply(count);
+                cost.add(iteration);
+                // The loop guard runs once more, even when the loop has no iterations.
+                let guard = body.iter().take_while(|s| matches!(s, S::Emit(_))).count();
+                cost.add(visit(&body[..guard])?);
+            }
+            S::Call { function, .. } => {
+                // Include a call even if it produces no result expression.
+                cost.expressions = cost.expressions.saturating_add(1);
+                cost.add(callees[function.index()]);
+            }
+            _ => {}
+        }
+        previous = Some(statement);
     }
-    Some(multiplier)
+    Some(cost)
 }
 
 fn invocation_cost(
@@ -898,14 +875,21 @@ fn invocation_cost(
     function: &naga::Function,
     functions: &[Cost],
 ) -> Option<Cost> {
-    let mut cost = own_cost(function);
-    add_call_costs(&function.body, functions, &mut cost);
-    cost.multiply(block_multiplier(module, function, &function.body)?);
+    let mut writes = vec![0; function.local_variables.len()];
+    count_writes(function, &function.body, &mut writes);
+    let mut cost = block_cost(module, function, &function.body, functions, &writes)?;
+    let initial = function
+        .expressions
+        .iter()
+        .filter(|(_, e)| e.needs_pre_emit())
+        .count();
+    cost.expressions = cost.expressions.saturating_add(initial);
     Some(cost)
 }
 
 /// The largest conservative cost of one entry-point invocation after expanding function calls.
 fn execution_cost(module: &naga::Module) -> Option<Cost> {
+    // In a validated Naga module, every callee precedes its callers.
     let mut functions = Vec::with_capacity(module.functions.len());
     for (_, function) in module.functions.iter() {
         let cost = invocation_cost(module, function, &functions)?;

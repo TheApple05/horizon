@@ -187,16 +187,41 @@ fn loops_need_a_static_iteration_bound() {
             "no statically provable constant iteration bound",
         );
     }
+}
 
+#[test]
+fn sampling_cost_follows_the_loops_that_actually_run() {
+    // 7 × 7 reads, then 13 on either branch, plus the two post entry reads.
+    let shader = r#"
+override saturation: f32 = 1.1;
+override tonemap: u32 = 1u;
+const taps: i32 = 7;
+fn tap(x: i32, y: i32) -> vec4<f32> {
+    return textureLoad(previous, vec2<i32>(x, y), 0);
+}
+fn post(input: PostInput) -> vec4<f32> {
+    var color = input.color;
+    for (var x = 0; x < taps; x++) {
+        for (var y = 0; y < taps; y++) { color += tap(x, y); }
+    }
+    if input.uv.x > 0.5 {
+        for (var j = 12; j >= 0; j--) { color += tap(0, j); }
+    } else {
+        for (var j = 0; 26 > j; j += 2) { color += tap(j, 0); }
+    }
+    return color / 63.0;
+}
+"#;
     let mut files = sample().files;
-    files.insert(
-        GRADE.into(),
-        format!(
-            "{header}fn post(input: PostInput) -> vec4<f32> {{\n    var color = input.color;\n    for (var i = 0; i < 4; i++) {{ color += vec4<f32>(f32(i)); }}\n    return color;\n}}\n"
-        )
-        .into_bytes(),
-    );
-    check(&Pack::from_files(files).unwrap()).expect("a bounded loop should pass");
+    files.insert(GRADE.into(), shader.as_bytes().to_vec());
+    check(&Pack::from_files(files).unwrap()).expect("exactly 64 texture reads");
+    for init in ["for (var j = 13;", "var j = 12; j = 13; for (;"] {
+        one(
+            GRADE,
+            &shader.replace("for (var j = 12;", init),
+            "65 texture reads after expanding entry-point calls and loops",
+        );
+    }
 }
 
 #[test]
