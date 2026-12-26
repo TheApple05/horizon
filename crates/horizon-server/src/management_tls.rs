@@ -102,7 +102,7 @@ pub fn generate(dir: &Path, host: &str) -> Result<String, String> {
             [certificate],
         )),
     );
-    let password = generate_secret_key(&mut SystemEntropy::default());
+    let password = generate_secret_key(&mut SystemEntropy::default())?;
     let data = store.writer(&password).write().map_err(|e| e.to_string())?;
     let file = dir.join(GENERATED);
     if let Some(parent) = file.parent() {
