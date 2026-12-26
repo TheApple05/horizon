@@ -33,7 +33,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: 255ed131d1faa1158e69e9922ad739fd6b965e1c
+          ref: 6cb4c16b74b0b251796eadbb61a867dbc40a4776
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
@@ -68,7 +68,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: 255ed131d1faa1158e69e9922ad739fd6b965e1c
+          ref: 6cb4c16b74b0b251796eadbb61a867dbc40a4776
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
@@ -125,7 +125,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: 255ed131d1faa1158e69e9922ad739fd6b965e1c
+          ref: 6cb4c16b74b0b251796eadbb61a867dbc40a4776
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
@@ -155,7 +155,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 255ed131d1faa1158e69e9922ad739fd6b965e1c
+          ref: 6cb4c16b74b0b251796eadbb61a867dbc40a4776
           persist-credentials: false
       - name: Isolate temporary homes and select the runner JDK
         shell: pwsh
