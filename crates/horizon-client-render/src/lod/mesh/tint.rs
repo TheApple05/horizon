@@ -148,7 +148,7 @@ impl<'a> TileTints<'a> {
             }
         }
         let n = (2 * r + 1).pow(2) as u32;
-        (sum[0] / n) << 16 | (sum[1] / n) << 8 | sum[2] / n
+        ((sum[0] / n) << 16) | ((sum[1] / n) << 8) | (sum[2] / n)
     }
 }
 
