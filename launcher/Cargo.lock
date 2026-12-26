@@ -3212,6 +3212,7 @@ dependencies = [
  "horizon-modrinth",
  "horizon-platform",
  "horizon-port-pack",
+ "horizon-protection",
  "horizon-release-sign",
  "horizon-server-launch",
  "horizon-shader-api",
@@ -3444,6 +3445,14 @@ dependencies = [
  "sha1",
  "sha2",
  "zip",
+]
+
+[[package]]
+name = "horizon-protection"
+version = "0.1.0"
+dependencies = [
+ "getrandom 0.3.4",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

@@ -22,6 +22,9 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+#[cfg(windows)]
+mod isolated;
+
 /// The repository's name of `version` (as players name it: `47.3.0`) for `minecraft`:
 /// `1.20.1-47.3.0` where versions carry the game's in front.
 pub(super) fn maven_version(kind: Kind, minecraft: &str, version: &str) -> String {
@@ -39,10 +42,18 @@ struct Installer {
 
 impl Installer {
     fn read(&mut self, name: &str) -> Option<Vec<u8>> {
-        let mut entry = self.zip.by_name(name.trim_start_matches('/')).ok()?;
+        let entry = self.zip.by_name(name.trim_start_matches('/')).ok()?;
+        let limit = if name.ends_with(".json") {
+            16 << 20
+        } else {
+            256 << 20
+        };
+        if entry.size() > limit {
+            return None;
+        }
         let mut body = Vec::new();
-        entry.read_to_end(&mut body).ok()?;
-        Some(body)
+        entry.take(limit + 1).read_to_end(&mut body).ok()?;
+        (body.len() as u64 <= limit).then_some(body)
     }
 
     fn json(&mut self, name: &str) -> Result<Value, String> {
@@ -85,6 +96,8 @@ fn fetch_libraries(
     for library in libraries {
         let (path, sha1, url) = library_file(library)?;
         let file = dir.join("libraries").join(crate::mojang::relative(&path)?);
+        #[cfg(windows)]
+        isolated::check_path(dir, &file)?;
         let have = sha1_file(&file);
         if have.is_some() && (sha1.is_none() || have == sha1) {
             continue;
@@ -213,8 +226,15 @@ fn main_class(jar: &Path) -> Result<String, String> {
     let mut manifest = String::new();
     zip.by_name("META-INF/MANIFEST.MF")
         .map_err(|e| e.to_string())
-        .and_then(|mut m| m.read_to_string(&mut manifest).map_err(|e| e.to_string()))
+        .and_then(|m| {
+            m.take((1 << 20) + 1)
+                .read_to_string(&mut manifest)
+                .map_err(|e| e.to_string())
+        })
         .map_err(|e| format!("{}: {e}", jar.display()))?;
+    if manifest.len() > 1 << 20 {
+        return Err("Processor manifest is too large".into());
+    }
     manifest
         .lines()
         .find_map(|l| l.strip_prefix("Main-Class:"))
@@ -287,7 +307,14 @@ fn run_processors(
     log: &dyn Fn(String),
 ) -> Result<(), String> {
     let steps = steps(profile, data, dir)?;
+    if steps.len() > 128 {
+        return Err("Too many installer processors".into());
+    }
     for (n, step) in steps.iter().enumerate() {
+        #[cfg(windows)]
+        for (path, _) in &step.outputs {
+            isolated::check_path(dir, path)?;
+        }
         let done = |(file, sha1): &(PathBuf, String)| sha1_file(file).as_ref() == Some(sha1);
         if !step.outputs.is_empty() && step.outputs.iter().all(done) {
             continue;
@@ -303,24 +330,49 @@ fn run_processors(
             .chain(&step.classpath)
             .map(|p| p.to_string_lossy().into_owned())
             .collect();
-        let out = Command::new(java)
+        let mut command = Command::new(java);
+        command
             .arg("-cp")
             .arg(classpath.join(separator))
             .arg(main_class(&step.jar)?)
             .args(&step.args)
-            .current_dir(dir)
-            .output()
-            .map_err(|e| format!("{}: {e}", java.display()))?;
-        if !out.status.success() {
-            let said = String::from_utf8_lossy(&out.stderr).into_owned()
-                + &String::from_utf8_lossy(&out.stdout);
-            let lines: Vec<&str> = said.lines().collect();
-            let tail = lines[lines.len().saturating_sub(12)..].join("\n");
-            return Err(format!("{tool} failed ({}):\n{tail}", out.status));
+            .current_dir(dir);
+        #[cfg(windows)]
+        {
+            let runtime = java
+                .parent()
+                .and_then(Path::parent)
+                .ok_or("Missing staged runtime")?;
+            let status = horizon_protection::windows::run(
+                &command,
+                &[runtime.to_owned()],
+                &[dir.to_owned()],
+            )
+            .map_err(|e| format!("Could not isolate the installer: {e}"))?;
+            if !status.success() {
+                return Err(format!(
+                    "Isolated installer step {} failed ({status})",
+                    n + 1
+                ));
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            let out = command
+                .output()
+                .map_err(|e| format!("{}: {e}", java.display()))?;
+            if !out.status.success() {
+                let said = String::from_utf8_lossy(&out.stderr).into_owned()
+                    + &String::from_utf8_lossy(&out.stdout);
+                let lines: Vec<&str> = said.lines().collect();
+                let tail = lines[lines.len().saturating_sub(12)..].join("\n");
+                return Err(format!("{tool} failed ({}):\n{tail}", out.status));
+            }
         }
         for (file, sha1) in &step.outputs {
             let have = sha1_file(file);
             if have.as_ref() != Some(sha1) {
+                #[cfg(not(windows))]
                 let _ = fs::remove_file(file);
                 return Err(format!(
                     "{tool} made {} with sha1 {}, not {sha1}",
@@ -352,6 +404,8 @@ pub(super) fn install(
     let path = format!("{group}/{artifact_name}/{full}/{artifact_name}-{full}-installer.jar");
     let url = format!("{repository}/{path}");
     let file = dir.join("libraries").join(crate::mojang::relative(&path)?);
+    #[cfg(windows)]
+    isolated::check_path(dir, &file)?;
     let sha1 = String::from_utf8_lossy(&fetch(&format!("{url}.sha1"))?)
         .split_whitespace()
         .next()
@@ -388,14 +442,22 @@ pub(super) fn install(
         libraries.len()
     ));
     let made = fetch_libraries(&libraries, dir, &mut installer, fetch)?;
-    let scratch = dir
-        .join(".horizon-install")
-        .join(format!("{}-{version}", kind.id()));
-    let _ = fs::remove_dir_all(&scratch);
-    let ran = data(&profile, &mut installer, minecraft, dir, &scratch)
-        .and_then(|data| run_processors(&profile, &data, dir, java, log));
-    let _ = fs::remove_dir_all(&scratch);
-    ran?;
+    #[cfg(windows)]
+    isolated::Install {
+        profile: &profile,
+        libraries: &libraries,
+        minecraft,
+        dir,
+        java,
+        log,
+    }
+    .run(&mut installer, &made)?;
+    #[cfg(not(windows))]
+    {
+        let scratch = tempfile::tempdir().map_err(|e| e.to_string())?;
+        let data = data(&profile, &mut installer, minecraft, dir, scratch.path())?;
+        run_processors(&profile, &data, dir, java, log)?;
+    }
     for (file, sha1) in made {
         let have = sha1_file(&file);
         if have.is_none() || (sha1.is_some() && have != sha1) {

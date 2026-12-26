@@ -350,8 +350,118 @@ fn an_installer_runs_its_processors_and_checks_what_they_make() {
     fs::remove_dir_all(&root).unwrap();
 }
 
+/// Exercise a real JVM and the full installer without downloading a game or a processor.
+#[cfg(windows)]
+#[test]
+#[ignore = "requires HORIZON_TEST_JAVA_HOME pointing to a trusted local JDK 17 or newer"]
+fn windows_installer_promotes_only_declared_libraries() {
+    let bin = PathBuf::from(
+        std::env::var_os("HORIZON_TEST_JAVA_HOME").expect("set HORIZON_TEST_JAVA_HOME"),
+    )
+    .join("bin");
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("game folder");
+    fs::create_dir_all(dir.join("versions/26.3")).unwrap();
+    fs::write(dir.join("versions/26.3/26.3.jar"), b"vanilla").unwrap();
+    let sentinel = dir.join("private.txt");
+    fs::write(&sentinel, b"private").unwrap();
+
+    fs::write(
+        root.path().join("Patch.java"),
+        r#"
+import java.nio.file.*;
+public class Patch {
+    public static void main(String[] args) throws Exception {
+        try {
+            Files.readAllBytes(Path.of(args[0]));
+            throw new AssertionError("read the original game folder");
+        } catch (AccessDeniedException denied) {
+            // The host file exists, but the processor has no access to it.
+        }
+        if (Files.exists(Path.of("private.txt"))) throw new AssertionError("copied private file");
+        Path output = Path.of(args[2]);
+        Files.createDirectories(output.getParent());
+        Files.writeString(output.resolveSibling("extra.jar"), "undeclared");
+        Files.writeString(output, Files.readString(Path.of(args[1])) + "+patched");
+    }
+}"#,
+    )
+    .unwrap();
+    let status = Command::new(bin.join("javac.exe"))
+        .current_dir(root.path())
+        .env_remove("JDK_JAVAC_OPTIONS")
+        .env_remove("JAVA_TOOL_OPTIONS")
+        .env_remove("_JAVA_OPTIONS")
+        .args([
+            "-J-XX:ActiveProcessorCount=1",
+            "-proc:none",
+            "-cp",
+            ".",
+            "Patch.java",
+        ])
+        .status()
+        .unwrap();
+    assert!(status.success(), "javac failed with {status}");
+
+    let processor = zip(&[
+        (
+            "META-INF/MANIFEST.MF",
+            b"Manifest-Version: 1.0\r\nMain-Class: Patch\r\n\r\n",
+        ),
+        (
+            "Patch.class",
+            &fs::read(root.path().join("Patch.class")).unwrap(),
+        ),
+    ]);
+    let expected = b"vanilla+patched";
+    let profile = json!({
+        "minecraft": "26.3",
+        "libraries": [{"name": "net.x:patcher:1"}],
+        "processors": [{
+            "jar": "net.x:patcher:1",
+            "args": [sentinel, "{MINECRAFT_JAR}", "[net.x:patched:1]"],
+            "outputs": {"[net.x:patched:1]": sha1_hex(expected)}
+        }]
+    });
+    let version = json!({
+        "inheritsFrom": "26.3",
+        "libraries": [{"name": "net.x:patched:1", "downloads": {"artifact": {"sha1": sha1_hex(expected)}}}]
+    });
+    let installer = zip(&[
+        ("install_profile.json", profile.to_string().as_bytes()),
+        ("version.json", version.to_string().as_bytes()),
+        ("maven/net/x/patcher/1/patcher-1.jar", &processor),
+    ]);
+    let url = "https://maven.minecraftforge.net/net/minecraftforge/forge/26.3-66.1.3/forge-26.3-66.1.3-installer.jar";
+    let served = HashMap::from([
+        (format!("{url}.sha1"), sha1_hex(&installer).into_bytes()),
+        (url.to_owned(), installer),
+    ]);
+    let fetch = |url: &str| {
+        served
+            .get(url)
+            .cloned()
+            .ok_or_else(|| format!("unexpected fetch {url}"))
+    };
+    super::install(
+        Kind::Forge,
+        "66.1.3",
+        "26.3",
+        &dir,
+        &bin.join("java.exe"),
+        &fetch,
+        &|_| {},
+    )
+    .unwrap();
+
+    let libraries = dir.join("libraries/net/x/patched/1");
+    assert_eq!(fs::read(libraries.join("patched-1.jar")).unwrap(), expected);
+    assert!(!libraries.join("extra.jar").try_exists().unwrap());
+    assert_eq!(fs::read(sentinel).unwrap(), b"private");
+}
+
 /// The real repositories and installers on the Java Mojang ships (network, the game's jar
-/// downloaded by the owner gate first): `cargo test forge -- --ignored` with
+/// downloaded by the owner gate first): `cargo test a_real_installer_installs -- --ignored` with
 /// `HORIZON_FORGE_TEST_DIR` a game folder holding `versions/<mc>/`, `HORIZON_FORGE_TEST_JAVA`
 /// a `java`, and `HORIZON_FORGE_TEST` `kind:minecraft` (`neoforge:26.3`).
 #[test]
