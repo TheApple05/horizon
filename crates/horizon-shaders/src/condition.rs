@@ -7,8 +7,21 @@
 use crate::Macros;
 use crate::macros::{is_ident, is_ident_start};
 
+/// Conditions are one directive line; this also bounds the allocation made while resolving
+/// `defined`. Macro expansion is checked against the same limit before tokenization.
+const MAX_CONDITION_BYTES: usize = 64 * 1024;
+/// The most tokens the parser will inspect for one condition.
+const MAX_CONDITION_TOKENS: usize = 1024;
+/// Deepest combination of parentheses and unary operators the recursive parser will enter.
+const MAX_CONDITION_NESTING: usize = 64;
+
 /// The value of a condition; `Err` says what is wrong with it.
 pub fn eval_condition(expr: &str, macros: &Macros) -> Result<i64, String> {
+    if expr.len() > MAX_CONDITION_BYTES {
+        return Err(format!(
+            "condition is longer than {MAX_CONDITION_BYTES} bytes"
+        ));
+    }
     let tokens = tokens(&resolve_defined(expr, macros)?, macros)?;
     let real = tokens
         .iter()
@@ -19,6 +32,7 @@ pub fn eval_condition(expr: &str, macros: &Macros) -> Result<i64, String> {
         at: 0,
         real,
         quiet: false,
+        nesting: 0,
     };
     let value = parser.binary(0)?;
     match parser.tokens.get(parser.at) {
@@ -200,6 +214,11 @@ const OPS: [&str; 22] = [
 
 fn tokens(expr: &str, macros: &Macros) -> Result<Vec<Token>, String> {
     let expanded = macros.expand(expr);
+    if expanded.len() > MAX_CONDITION_BYTES {
+        return Err(format!(
+            "expanded condition is longer than {MAX_CONDITION_BYTES} bytes"
+        ));
+    }
     let mut out = Vec::new();
     let mut rest = expanded.trim_start();
     while let Some(c) = rest.chars().next() {
@@ -216,28 +235,41 @@ fn tokens(expr: &str, macros: &Macros) -> Result<Vec<Token>, String> {
                 let n = text
                     .parse::<f64>()
                     .map_err(|_| format!("`{text}` is not a number"))?;
-                out.push(Token::Num(n));
+                push_token(&mut out, Token::Num(n))?;
                 rest = &rest[len..];
             } else {
-                out.push(Token::Num(int_literal(&rest[..len])? as f64));
+                push_token(
+                    &mut out,
+                    Token::Num(int_literal(&rest[..len])? as f64),
+                )?;
                 rest = &rest[len..];
             }
         } else if is_ident_start(c) {
             // Not a macro: 0, as the C preprocessor counts it.
             let len = rest.find(|c: char| !is_ident(c)).unwrap_or(rest.len());
-            out.push(Token::Num(0.0));
+            push_token(&mut out, Token::Num(0.0))?;
             rest = &rest[len..];
         } else {
             let op = OPS
                 .iter()
                 .find(|op| rest.starts_with(**op))
                 .ok_or_else(|| format!("unexpected `{c}`"))?;
-            out.push(Token::Op(op));
+            push_token(&mut out, Token::Op(op))?;
             rest = &rest[op.len()..];
         }
         rest = rest.trim_start();
     }
     Ok(out)
+}
+
+fn push_token(out: &mut Vec<Token>, token: Token) -> Result<(), String> {
+    if out.len() == MAX_CONDITION_TOKENS {
+        return Err(format!(
+            "condition has more than {MAX_CONDITION_TOKENS} tokens"
+        ));
+    }
+    out.push(token);
+    Ok(())
 }
 
 /// Decimal, `0x` hexadecimal or leading-zero octal, with an optional `u` suffix.
@@ -260,6 +292,8 @@ struct Parser<'a> {
     real: bool,
     /// Inside a side that `&&` / `||` skips: a division by zero is not an error.
     quiet: bool,
+    /// Open parentheses and unary operators around the current token.
+    nesting: usize,
 }
 
 /// Binary operators from the loosest to the tightest (GLSL §5.1 / §3.3).
@@ -305,20 +339,41 @@ impl Parser<'_> {
         Ok(left)
     }
 
+    fn enter(&mut self) -> Result<(), String> {
+        if self.nesting == MAX_CONDITION_NESTING {
+            return Err(format!(
+                "condition is nested more than {MAX_CONDITION_NESTING} deep"
+            ));
+        }
+        self.nesting += 1;
+        Ok(())
+    }
+
     fn unary(&mut self) -> Result<f64, String> {
         match self.next() {
             Some(Token::Num(n)) => Ok(n),
             Some(Token::Op("(")) => {
-                let value = self.binary(0)?;
+                self.enter()?;
+                let value = self.binary(0);
+                self.nesting -= 1;
+                let value = value?;
                 match self.next() {
                     Some(Token::Op(")")) => Ok(value),
                     _ => Err("missing `)`".into()),
                 }
             }
-            Some(Token::Op("-")) => Ok(-self.unary()?),
-            Some(Token::Op("+")) => self.unary(),
-            Some(Token::Op("!")) => Ok(f64::from(u8::from(self.unary()? == 0.0))),
-            Some(Token::Op("~")) => Ok(!(self.unary()? as i64) as f64),
+            Some(Token::Op(op @ ("-" | "+" | "!" | "~"))) => {
+                self.enter()?;
+                let value = self.unary();
+                self.nesting -= 1;
+                let value = value?;
+                Ok(match op {
+                    "-" => -value,
+                    "+" => value,
+                    "!" => f64::from(u8::from(value == 0.0)),
+                    _ => (!(value as i64)) as f64,
+                })
+            }
             Some(t) => Err(format!("unexpected `{}`", t.text())),
             None => Err("the condition ends too early".into()),
         }
@@ -424,5 +479,66 @@ mod tests {
         assert!(eval("").is_err());
         assert!(eval("defined").is_err());
         assert!(eval("1 @ 2").is_err());
+    }
+
+    #[test]
+    fn excessive_conditions_are_rejected_at_the_parser_boundary() {
+        let macros = Macros::default();
+
+        let deepest = format!(
+            "{}1{}",
+            "(".repeat(MAX_CONDITION_NESTING),
+            ")".repeat(MAX_CONDITION_NESTING)
+        );
+        assert_eq!(eval_condition(&deepest, &macros), Ok(1));
+
+        let deep_parentheses = format!(
+            "{}1{}",
+            "(".repeat(MAX_CONDITION_NESTING + 1),
+            ")".repeat(MAX_CONDITION_NESTING + 1)
+        );
+        assert!(
+            eval_condition(&deep_parentheses, &macros)
+                .unwrap_err()
+                .contains("nested")
+        );
+        let deep_unary = format!("{}1", "!".repeat(MAX_CONDITION_NESTING + 1));
+        assert!(
+            eval_condition(&deep_unary, &macros)
+                .unwrap_err()
+                .contains("nested")
+        );
+
+        let most_tokens = vec!["1"; MAX_CONDITION_TOKENS.div_ceil(2)].join("+");
+        assert_eq!(
+            eval_condition(&most_tokens, &macros),
+            Ok(MAX_CONDITION_TOKENS.div_ceil(2) as i64)
+        );
+        let too_many_tokens = format!("{most_tokens}+1");
+        assert!(
+            eval_condition(&too_many_tokens, &macros)
+                .unwrap_err()
+                .contains("tokens")
+        );
+
+        let too_long = " ".repeat(MAX_CONDITION_BYTES + 1);
+        assert!(eval_condition(&too_long, &macros).unwrap_err().contains("longer"));
+
+        let mut expanded = Macros::default();
+        expanded.define(
+            "DEEP",
+            format!("{}1", "!".repeat(MAX_CONDITION_NESTING + 1)),
+        );
+        assert!(
+            eval_condition("DEEP", &expanded)
+                .unwrap_err()
+                .contains("nested")
+        );
+        expanded.define("LONG", " ".repeat(MAX_CONDITION_BYTES + 1));
+        assert!(
+            eval_condition("LONG", &expanded)
+                .unwrap_err()
+                .contains("longer")
+        );
     }
 }
