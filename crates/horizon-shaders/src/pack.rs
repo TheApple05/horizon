@@ -75,10 +75,7 @@ impl Pack {
         if !path.is_dir() {
             let file = fs::File::open(path)?;
             let len = file.metadata()?.len();
-            check_archive_size(len, MAX_ARCHIVE)?;
-            // The file may grow after metadata(). Check the bytes again in from_zip_bytes.
-            let mut bytes = Vec::with_capacity(len as usize);
-            file.take(MAX_ARCHIVE + 1).read_to_end(&mut bytes)?;
+            let bytes = read_archive(file, len)?;
             return Self::from_zip_bytes(&name, bytes);
         }
         let root = path.join(ROOT);
@@ -271,6 +268,14 @@ impl Pack {
     }
 }
 
+fn read_archive(file: impl Read, len: u64) -> Result<Vec<u8>, PackError> {
+    check_archive_size(len, MAX_ARCHIVE)?;
+    // The file may grow after metadata(). Check the bytes again in from_zip_bytes.
+    let mut bytes = Vec::with_capacity(len as usize);
+    file.take(MAX_ARCHIVE + 1).read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
 fn check_archive_size(size: u64, limit: u64) -> Result<(), PackError> {
     if size > limit {
         return Err(PackError::Zip(format!("archive is over {limit} bytes")));
@@ -351,6 +356,16 @@ pub(crate) mod tests {
             Pack::zip_files(bytes, size, 1),
             Err(PackError::Zip(_))
         ));
+    }
+
+    #[test]
+    fn oversized_metadata_rejects_the_zip_before_reading() {
+        let mut reader = Cursor::new(b"unread");
+        assert!(matches!(
+            read_archive(&mut reader, MAX_ARCHIVE + 1),
+            Err(PackError::Zip(_))
+        ));
+        assert_eq!(reader.position(), 0);
     }
 
     #[test]
