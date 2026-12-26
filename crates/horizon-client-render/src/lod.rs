@@ -5394,6 +5394,26 @@ impl Lod {
         }
         self.cutout = self.cutout_pending.take();
     }
+    /// A coarser leaf without its first sample is not active yet. Keep its
+    /// immediate children until it can take over. Reversing direction can
+    /// also leave the original leaf waiting for fresh samples at the seam.
+    fn awaiting_replacement_sample(&self, key: TileKey) -> bool {
+        let Some((_, _, distance, ..)) = self.area else {
+            return false;
+        };
+        // A parent at the edge of the view may reach farther than the plan.
+        if key.reach(self.plan.camera) > (i64::from(distance.min(MAX_CHUNKS)) * 16).pow(2) {
+            return false;
+        }
+        let leaf = if self.plan.nodes.contains(&key) {
+            key
+        } else {
+            key.parent()
+        };
+        self.complete.get(&leaf) == Some(&false)
+            && !self.plan.split.contains(&leaf)
+            && !self.retry.contains_key(&leaf)
+    }
     /// Releases tiles whose every overlapping replacement already has a mesh.
     /// Quadtree tiles are nested or disjoint, so blocking is an ancestor test:
     /// O(pending + unm meshed active) tree walks, not pending x active.
@@ -5401,18 +5421,31 @@ impl Lod {
         if self.removed_pending.is_empty() {
             return;
         }
+        // A server may never supply a missing column or answer a request.
+        let local = !self.keeps_observed
+            && self
+                .source
+                .as_ref()
+                .is_none_or(|source| source.waiting_samplers().is_none());
         let mut blocked = FxHashSet::default();
         for &removed in &self.removed_pending {
             let mut node = removed;
+            let mut covered = false;
             loop {
-                if self.active.contains(&node) && !self.meshed.contains(&node) {
-                    blocked.insert(removed);
-                    break;
+                if self.active.contains(&node) {
+                    covered = true;
+                    if !self.meshed.contains(&node) {
+                        blocked.insert(removed);
+                        break;
+                    }
                 }
                 if node.level >= MAX_LEVEL {
                     break;
                 }
                 node = node.parent();
+            }
+            if !covered && local && self.awaiting_replacement_sample(removed) {
+                blocked.insert(removed);
             }
         }
         for &active in &self.unmeshed {
@@ -9490,6 +9523,105 @@ mod tests {
         assert!(lod.dirty.is_empty(), "completion remeshed descendants");
         assert!(lod.complete[&parent]);
         assert!(!lod.active.contains(&parent));
+    }
+
+    #[test]
+    fn seam_keeps_drawn_children_until_the_unsampled_parent_is_meshed() {
+        let mut lod = Lod::scheduler_for_test();
+        lod.set_reduced_detail(true);
+        let parent = TileKey {
+            x: 0,
+            z: 9,
+            level: 1,
+        };
+        let children = parent.children();
+        let step = |lod: &mut Lod, z| {
+            lod.update([16., 100., z], 16, 64, None, None);
+        };
+        let sample = || vec![Column::default(); CELLS * CELLS];
+        let accept = |lod: &mut Lod, key| {
+            let mut meshes = Vec::new();
+            lod.accept_mesh(
+                key,
+                lod.mesh_version[&key],
+                SectionMesh::default(),
+                false,
+                &mut meshes,
+            );
+            assert_eq!(meshes.len(), 1);
+        };
+
+        // The parent is 271 blocks away, inside the fine ring. It has
+        // never been sampled as a backdrop because it is at the seam.
+        step(&mut lod, 17.);
+        assert!(lod.plan.split.contains(&parent));
+        assert!(!lod.plan.stands_in(parent));
+        for child in children {
+            lod.finish_sample(child, sample());
+        }
+        for child in children {
+            accept(&mut lod, child);
+        }
+
+        // At 288 blocks the fine ring lets go. Reverse direction before
+        // the new leaf arrives, then cross the boundary once more.
+        step(&mut lod, 0.);
+        assert_eq!(lod.plan.planned_leaf((0, 18)), Some(parent));
+        assert!(!lod.ready.contains_key(&parent));
+        assert!(lod.removed().is_empty(), "released before sampling");
+        step(&mut lod, 17.);
+        assert!(lod.removed().is_empty(), "released during reversal");
+        step(&mut lod, 0.);
+        assert!(lod.removed().is_empty());
+        lod.finish_sample(parent, sample());
+        lod.release_removed();
+        assert!(lod.removed().is_empty(), "released before meshing");
+        accept(&mut lod, parent);
+        lod.release_removed();
+        let removed: FxHashSet<_> = lod.removed().into_iter().collect();
+        assert_eq!(removed, children.into_iter().collect::<FxHashSet<_>>());
+        assert!(!lod.has_pending_removals());
+    }
+
+    #[test]
+    fn unsampled_parent_does_not_pin_failed_remote_or_out_of_range_tiles() {
+        struct Remote;
+        impl LodSource for Remote {
+            fn sampler(self: Arc<Self>) -> Box<dyn LodSampler> {
+                unreachable!("scheduler test runs without workers")
+            }
+            fn waiting_samplers(&self) -> Option<usize> {
+                Some(1)
+            }
+        }
+        let mut lod = Lod::scheduler_for_test();
+        lod.set_reduced_detail(true);
+        let parent = TileKey {
+            x: 0,
+            z: 9,
+            level: 1,
+        };
+        let child = parent.children()[2];
+        let release = |lod: &mut Lod| {
+            lod.removed_pending.insert(child);
+            lod.release_removed();
+            assert_eq!(lod.removed(), [child]);
+        };
+        lod.update([16., 100., 0.], 16, 64, None, None);
+        assert_eq!(lod.plan.planned_leaf((0, 19)), Some(parent));
+        lod.finish_sample(parent, Vec::new());
+        release(&mut lod);
+        lod.retry.clear();
+        lod.keeps_observed = true;
+        release(&mut lod);
+        lod.keeps_observed = false;
+        lod.source = Some(Arc::new(Remote));
+        release(&mut lod);
+        lod.source = None;
+        // Only the near half of the parent is still inside 18 chunks.
+        lod.update([16., 100., 0.], 16, 18, None, None);
+        assert_eq!(lod.plan.planned_leaf((0, 18)), Some(parent));
+        release(&mut lod);
     }
 
     #[test]
