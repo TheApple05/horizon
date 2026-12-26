@@ -219,7 +219,6 @@ pub(super) fn write_in_client_ids(write: impl FnOnce(&mut Writer)) -> Vec<u8> {
 }
 
 impl ClientSession {
-    /// A client whose login handshake stated `version`'s protocol: both directions are in login.
     /// A session already in play both ways, as a play connection's is, for tests.
     #[cfg(test)]
     pub(crate) fn in_play(version: ServerVersion) -> Self {
@@ -228,6 +227,8 @@ impl ClientSession {
         session.writing.store(to_u8(State::Play), Ordering::Release);
         session
     }
+
+    /// A client whose login handshake stated `version`'s protocol: both directions are in login.
     pub fn new(version: ServerVersion) -> Self {
         Self {
             version,
@@ -2956,9 +2957,7 @@ mod tests {
             ServerVersion::V1_20_6,
         ] {
             let ids = version.ids().unwrap();
-            let s = ClientSession::new(version);
-            s.reading.store(to_u8(State::Play), Ordering::Release);
-            s.writing.store(to_u8(State::Play), Ordering::Release);
+            let s = ClientSession::in_play(version);
 
             let id = packet_ids::play::clientbound::LEVEL_CHUNK_WITH_LIGHT;
             let sent = s
@@ -3048,10 +3047,7 @@ mod tests {
     }
 
     fn in_play() -> ClientSession {
-        let s = ClientSession::new(ServerVersion::V26_2);
-        s.reading.store(to_u8(State::Play), Ordering::Release);
-        s.writing.store(to_u8(State::Play), Ordering::Release);
-        s
+        ClientSession::in_play(ServerVersion::V26_2)
     }
 
     // Expected ids are read off the 26.2 and 26.4 packets and registries reports by hand, not from the
@@ -4170,9 +4166,7 @@ mod tests {
 
     #[test]
     fn a_1_21_3_pick_item_swaps_the_slot_into_the_held_hotbar_slot() {
-        let s = ClientSession::new(ServerVersion::V1_21_3);
-        s.reading.store(to_u8(State::Play), Ordering::Release);
-        s.writing.store(to_u8(State::Play), Ordering::Release);
+        let s = ClientSession::in_play(ServerVersion::V1_21_3);
         // The server put the hand on hotbar slot 2.
         let mut w = Writer::new();
         w.varint(2);
@@ -4199,9 +4193,7 @@ mod tests {
 
     #[test]
     fn a_1_21_1_client_is_sent_the_real_explosion_radius() {
-        let s = ClientSession::new(ServerVersion::V1_21_1);
-        s.reading.store(to_u8(State::Play), Ordering::Release);
-        s.writing.store(to_u8(State::Play), Ordering::Release);
+        let s = ClientSession::in_play(ServerVersion::V1_21_1);
         let body = play::Clientbound::Explode(play::Explode {
             center: [1.0, 2.0, 3.0],
             radius: 6.5,
@@ -4281,9 +4273,7 @@ mod tests {
     /// PositionPath.Stepped's codec without `startImmediately`, the sync without the head yaw).
     #[test]
     fn a_26_3_client_gets_stepped_moves_in_its_layout() {
-        let s = ClientSession::new(ServerVersion::V26_3);
-        s.reading.store(to_u8(State::Play), Ordering::Release);
-        s.writing.store(to_u8(State::Play), Ordering::Release);
+        let s = ClientSession::in_play(ServerVersion::V26_3);
         let moved = play::Clientbound::MoveEntityPos(play::MoveEntityPos(play::MoveEntity {
             id: 7,
             delta: Some(play::VecDelta::Stepped(vec![([4096, 0, -2048], 1)], true)),
@@ -4363,9 +4353,7 @@ mod tests {
 
     #[test]
     fn a_1_21_11_client_gets_pinned_game_event_reasons() {
-        let s = ClientSession::new(ServerVersion::V1_21_11);
-        s.reading.store(to_u8(State::Play), Ordering::Release);
-        s.writing.store(to_u8(State::Play), Ordering::Release);
+        let s = ClientSession::in_play(ServerVersion::V1_21_11);
         // Reasons 9, 10 (elder guardian) and 11 (immediate respawn) are enum ids, not
         // registry ids: they reach the older client unchanged.
         for event in [9u8, 10, 11] {
@@ -4381,9 +4369,7 @@ mod tests {
 
     #[test]
     fn a_cooldown_for_a_1_21_1_client_takes_its_item_id_or_is_omitted() {
-        let s = ClientSession::new(ServerVersion::V1_21_1);
-        s.reading.store(to_u8(State::Play), Ordering::Release);
-        s.writing.store(to_u8(State::Play), Ordering::Release);
+        let s = ClientSession::in_play(ServerVersion::V1_21_1);
         let send = |group: &str| {
             let packet = play::Clientbound::Cooldown(play::Cooldown {
                 group: group.into(),
@@ -4403,9 +4389,7 @@ mod tests {
 
     #[test]
     fn a_1_20_2_client_gets_its_own_menu_ids_in_open_screen() {
-        let s = ClientSession::new(ServerVersion::V1_20_2);
-        s.reading.store(to_u8(State::Play), Ordering::Release);
-        s.writing.store(to_u8(State::Play), Ordering::Release);
+        let s = ClientSession::in_play(ServerVersion::V1_20_2);
         for (pinned, older) in [(12, 10), (5, 5)] {
             let packet = play::Clientbound::OpenScreen(play::OpenScreen {
                 container: 1,
@@ -4585,9 +4569,7 @@ mod tests {
 
     #[test]
     fn the_recipe_packets_of_a_1_21_1_client_are_not_passed_on() {
-        let s = ClientSession::new(ServerVersion::V1_21_1);
-        s.reading.store(to_u8(State::Play), Ordering::Release);
-        s.writing.store(to_u8(State::Play), Ordering::Release);
+        let s = ClientSession::in_play(ServerVersion::V1_21_1);
         let key = |id: i32| {
             let mut w = Writer::new();
             if id == 34 {
@@ -4640,9 +4622,7 @@ mod tests {
 
     #[test]
     fn a_26_3_swap_and_stab_are_one_up() {
-        let s = ClientSession::new(ServerVersion::V26_3);
-        s.reading.store(to_u8(State::Play), Ordering::Release);
-        s.writing.store(to_u8(State::Play), Ordering::Release);
+        let s = ClientSession::in_play(ServerVersion::V26_3);
         let action = |n: i32| {
             let mut w = Writer::new();
             w.varint(n);
@@ -4852,9 +4832,7 @@ mod tests {
             id: 42,
             slots: vec![(7, Some(Stack::new(1, 1)))],
         });
-        let s = ClientSession::new(ServerVersion::V1_21_4);
-        s.reading.store(to_u8(State::Play), Ordering::Release);
-        s.writing.store(to_u8(State::Play), Ordering::Release);
+        let s = ClientSession::in_play(ServerVersion::V1_21_4);
         s.clientbound(&add.encode()).unwrap().unwrap();
         // Entity 42 as a VarInt, boolean 17 (serializer 8) set to true, the end of the list.
         let mapped = ServerVersion::V1_21_4
@@ -4864,9 +4842,7 @@ mod tests {
             s.clientbound_all(&saddle.encode()).unwrap(),
             [body(mapped, &[0x2a, 0x11, 0x08, 0x01, 0xff])]
         );
-        let s = ClientSession::new(ServerVersion::V1_21_5);
-        s.reading.store(to_u8(State::Play), Ordering::Release);
-        s.writing.store(to_u8(State::Play), Ordering::Release);
+        let s = ClientSession::in_play(ServerVersion::V1_21_5);
         s.clientbound(&add.encode()).unwrap().unwrap();
         assert_eq!(s.clientbound_all(&saddle.encode()).unwrap().len(), 1);
     }
@@ -4905,9 +4881,7 @@ mod tests {
             })
             .encode()
         };
-        let s = ClientSession::new(ServerVersion::V1_21_4);
-        s.reading.store(to_u8(State::Play), Ordering::Release);
-        s.writing.store(to_u8(State::Play), Ordering::Release);
+        let s = ClientSession::in_play(ServerVersion::V1_21_4);
         s.clientbound(&add).unwrap().unwrap();
         // The byte before the list's end marker (0xff) is the flags.
         let flags_of = |sent: &[u8]| sent[sent.len() - 2];
@@ -5298,9 +5272,7 @@ mod tests {
 
     /// A 1.21.3 session in play that was sent teleport 1 to (100.5, 46, 100.5), yaw 180, pitch 0.
     fn teleported_1_21_3() -> ClientSession {
-        let s = ClientSession::new(ServerVersion::V1_21_3);
-        s.reading.store(to_u8(State::Play), Ordering::Release);
-        s.writing.store(to_u8(State::Play), Ordering::Release);
+        let s = ClientSession::in_play(ServerVersion::V1_21_3);
         let p = play::Clientbound::PlayerPosition(play::PlayerPosition {
             teleport: 1,
             position: [100.5, 46.0, 100.5],
@@ -5564,9 +5536,7 @@ mod tests {
             if v == ServerVersion::Current || v.at_most(ServerVersion::V1_20_3) {
                 continue;
             }
-            let s = ClientSession::new(v);
-            s.reading.store(to_u8(State::Play), Ordering::Release);
-            s.writing.store(to_u8(State::Play), Ordering::Release);
+            let s = ClientSession::in_play(v);
             let sent = s.clientbound(&p.encode());
             assert!(matches!(sent, Ok(Some(_))), "{v:?}: {sent:?}");
         }
@@ -5651,9 +5621,7 @@ mod tests {
             (ServerVersion::V1_21_1, &[0xd5, 0x03, 9, 1, 3, 0xff][..]),
             (ServerVersion::V1_20_6, &[0xd5, 0x03, 9, 1, 3, 0xff][..]),
         ] {
-            let s = ClientSession::new(version);
-            s.reading.store(to_u8(State::Play), Ordering::Release);
-            s.writing.store(to_u8(State::Play), Ordering::Release);
+            let s = ClientSession::in_play(version);
             s.clientbound(&add.encode()).unwrap().unwrap();
             let sent = s.clientbound(&data.encode()).unwrap().unwrap();
             assert!(sent.ends_with(tail), "{version:?}: {sent:?}");
@@ -5664,9 +5632,7 @@ mod tests {
     /// 26.3 has it as `spectator_action` at 63 (by network id, sign_update at 62).
     #[test]
     fn a_26_1_client_spectating_an_entity_reaches_the_server_by_network_id() {
-        let s = ClientSession::new(ServerVersion::V26_1);
-        s.reading.store(to_u8(State::Play), Ordering::Release);
-        s.writing.store(to_u8(State::Play), Ordering::Release);
+        let s = ClientSession::in_play(ServerVersion::V26_1);
         s.entities.lock().unwrap().insert(7, (0, 0x42));
         let mut w = Writer::new();
         w.uuid(0x42);
@@ -5745,9 +5711,7 @@ mod tests {
             ServerVersion::V1_21_4,
             ServerVersion::V1_20_6,
         ] {
-            let s = ClientSession::new(version);
-            s.reading.store(to_u8(State::Play), Ordering::Release);
-            s.writing.store(to_u8(State::Play), Ordering::Release);
+            let s = ClientSession::in_play(version);
             s.clientbound(&login.encode()).unwrap();
             s.clientbound(&add.encode()).unwrap();
             // main hand 18 (byte), skin parts 17 (byte), absorption 15 (float 4.0), score 16 (VarInt); then the
@@ -5779,9 +5743,7 @@ mod tests {
             (ServerVersion::V1_21_11, 38, 1104),
             (ServerVersion::V26_1, 38, 1105),
         ] {
-            let s = ClientSession::new(version);
-            s.reading.store(to_u8(State::Play), Ordering::Release);
-            s.writing.store(to_u8(State::Play), Ordering::Release);
+            let s = ClientSession::in_play(version);
             let slot = |item: i32| {
                 let p = play::Clientbound::SetCursorItem(play::SetCursorItem {
                     item: Some(Stack::new(item, 1)),
@@ -5865,9 +5827,7 @@ mod tests {
             (ServerVersion::V1_21_6, 10),
             (ServerVersion::V1_21_11, 10),
         ] {
-            let s = ClientSession::new(version);
-            s.reading.store(to_u8(State::Play), Ordering::Release);
-            s.writing.store(to_u8(State::Play), Ordering::Release);
+            let s = ClientSession::in_play(version);
             let read = |packet: Vec<u8>| {
                 let sent = s.clientbound(&packet).unwrap().unwrap();
                 let mut r = Reader::new(&sent);
@@ -5910,9 +5870,7 @@ mod tests {
             (ServerVersion::V1_21_5, &[2, 0xff][..]),
             (ServerVersion::V1_20_6, &[2, 0xff][..]),
         ] {
-            let s = ClientSession::new(version);
-            s.reading.store(to_u8(State::Play), Ordering::Release);
-            s.writing.store(to_u8(State::Play), Ordering::Release);
+            let s = ClientSession::in_play(version);
             let sent = s.clientbound(&data).unwrap().unwrap();
             assert!(sent.ends_with(tail), "{version:?}: {sent:?}");
         }
@@ -5935,9 +5893,7 @@ mod tests {
                 block_particles: Vec::new(),
             })
             .encode();
-            let s = ClientSession::new(version);
-            s.reading.store(to_u8(State::Play), Ordering::Release);
-            s.writing.store(to_u8(State::Play), Ordering::Release);
+            let s = ClientSession::in_play(version);
             s.clientbound(&packet).unwrap().unwrap()
         };
         for version in [ServerVersion::V1_21_5, ServerVersion::V1_21_8] {
@@ -5995,9 +5951,7 @@ mod tests {
             block_particles: Vec::new(),
         })
         .encode();
-        let s = ClientSession::new(ServerVersion::V1_21_11);
-        s.reading.store(to_u8(State::Play), Ordering::Release);
-        s.writing.store(to_u8(State::Play), Ordering::Release);
+        let s = ClientSession::in_play(ServerVersion::V1_21_11);
         let sent = s.clientbound(&packet).unwrap().unwrap();
         let mut r = Reader::new(&sent);
         r.varint().unwrap(); // the packet id
@@ -6028,9 +5982,7 @@ mod tests {
             block_particles: Vec::new(),
         })
         .encode();
-        let s = ClientSession::new(ServerVersion::V1_21_1);
-        s.reading.store(to_u8(State::Play), Ordering::Release);
-        s.writing.store(to_u8(State::Play), Ordering::Release);
+        let s = ClientSession::in_play(ServerVersion::V1_21_1);
         let sent = s.clientbound(&packet).unwrap().unwrap();
         let mut r = Reader::new(&sent);
         r.varint().unwrap(); // the packet id, in 1.21.1's numbering
@@ -6114,9 +6066,7 @@ mod tests {
                     randomization: 0,
                 })
                 .encode();
-                let s = ClientSession::new(version);
-                s.reading.store(to_u8(State::Play), Ordering::Release);
-                s.writing.store(to_u8(State::Play), Ordering::Release);
+                let s = ClientSession::in_play(version);
                 let sent = s.clientbound(&packet).unwrap();
                 let hex = sent.map(|b| b.iter().map(|x| format!("{x:02x}")).collect::<String>());
                 match (tail, hex) {
@@ -6152,9 +6102,7 @@ mod tests {
                 randomization: 0,
             })
             .encode();
-            let s = ClientSession::new(version);
-            s.reading.store(to_u8(State::Play), Ordering::Release);
-            s.writing.store(to_u8(State::Play), Ordering::Release);
+            let s = ClientSession::in_play(version);
             let sent = s.clientbound(&packet).unwrap().unwrap();
             sent[sent.len() - 4..].to_vec()
         };
@@ -6205,9 +6153,7 @@ mod tests {
             ServerVersion::V1_21_5,
             ServerVersion::V1_20_6,
         ] {
-            let s = ClientSession::new(version);
-            s.reading.store(to_u8(State::Play), Ordering::Release);
-            s.writing.store(to_u8(State::Play), Ordering::Release);
+            let s = ClientSession::in_play(version);
             let sent = s.clientbound(&update).unwrap().unwrap();
             let mut r = Reader::new(&sent);
             r.varint().unwrap();
@@ -6222,9 +6168,7 @@ mod tests {
             );
         }
         // a 26.3 client reads the compound
-        let s = ClientSession::new(ServerVersion::Current);
-        s.reading.store(to_u8(State::Play), Ordering::Release);
-        s.writing.store(to_u8(State::Play), Ordering::Release);
+        let s = ClientSession::in_play(ServerVersion::Current);
         assert_eq!(s.clientbound(&update).unwrap().unwrap(), update);
     }
 
@@ -6251,9 +6195,7 @@ mod tests {
             (ServerVersion::V1_21_3, &[0, 0, 0, 9][..]),
             (ServerVersion::V1_21_4, &[0, 0, 0, 9, 40][..]),
         ] {
-            let s = ClientSession::new(version);
-            s.reading.store(to_u8(State::Play), Ordering::Release);
-            s.writing.store(to_u8(State::Play), Ordering::Release);
+            let s = ClientSession::in_play(version);
             let sent = s.clientbound(&trail).unwrap().unwrap();
             assert!(sent.ends_with(tail), "{version:?}: {sent:?}");
         }
@@ -6278,9 +6220,7 @@ mod tests {
             ServerVersion::V1_21_5,
             ServerVersion::V1_20_6,
         ] {
-            let s = ClientSession::new(version);
-            s.reading.store(to_u8(State::Play), Ordering::Release);
-            s.writing.store(to_u8(State::Play), Ordering::Release);
+            let s = ClientSession::in_play(version);
             let sent = s.clientbound(&data).unwrap().unwrap();
             // Entity id 5, index 0 as a byte (serializer 0) set to 0, the end marker: no index 8.
             assert!(sent.ends_with(&[5, 0, 0, 0, 0xff]), "{version:?}: {sent:?}");
@@ -6326,9 +6266,7 @@ mod tests {
                 .clientbound_id_down(State::Play, cb::SET_ENTITY_DATA)
                 .unwrap() as u8;
             for (pinned, old, wood) in cases {
-                let s = ClientSession::new(version);
-                s.reading.store(to_u8(State::Play), Ordering::Release);
-                s.writing.store(to_u8(State::Play), Ordering::Release);
+                let s = ClientSession::in_play(version);
                 let all = s.clientbound_all(&add(pinned)).unwrap();
                 assert_eq!(all.len(), 2, "{version:?} {pinned}");
                 let (main, extra) = (&all[0], &all[1]);
@@ -6352,9 +6290,7 @@ mod tests {
             }
         }
         // a 1.21.2 client has every wood as it is
-        let s = ClientSession::new(ServerVersion::V1_21_3);
-        s.reading.store(to_u8(State::Play), Ordering::Release);
-        s.writing.store(to_u8(State::Play), Ordering::Release);
+        let s = ClientSession::in_play(ServerVersion::V1_21_3);
         assert_eq!(
             s.clientbound_all(&add(entity::ACACIA_BOAT)).unwrap().len(),
             1
@@ -6397,9 +6333,7 @@ mod tests {
             ServerVersion::V1_21_1,
             ServerVersion::V1_20_6,
         ] {
-            let s = ClientSession::new(version);
-            s.reading.store(to_u8(State::Play), Ordering::Release);
-            s.writing.store(to_u8(State::Play), Ordering::Release);
+            let s = ClientSession::in_play(version);
             assert!(s.clientbound_all(&add).unwrap().is_empty());
             assert_eq!(s.clientbound_all(&data).unwrap(), [orb(7)], "{version:?}");
             // with no data after it, another packet shows it with the value 0 first
@@ -6419,9 +6353,7 @@ mod tests {
             assert_eq!(s.clientbound_all(&data).unwrap(), [orb(7)], "{version:?}");
         }
         // 1.21.5 and later have it as entity data: nothing waits
-        let s = ClientSession::new(ServerVersion::V1_21_5);
-        s.reading.store(to_u8(State::Play), Ordering::Release);
-        s.writing.store(to_u8(State::Play), Ordering::Release);
+        let s = ClientSession::in_play(ServerVersion::V1_21_5);
         assert!(s.clientbound(&add).unwrap().is_some());
     }
 
@@ -6458,9 +6390,7 @@ mod tests {
             w.bytes(&[0, value]);
             w.data
         };
-        let s = ClientSession::new(ServerVersion::V1_21_4);
-        s.reading.store(to_u8(State::Play), Ordering::Release);
-        s.writing.store(to_u8(State::Play), Ordering::Release);
+        let s = ClientSession::in_play(ServerVersion::V1_21_4);
         assert!(s.clientbound_all(&add).unwrap().is_empty());
         for _ in 0..8 {
             assert_eq!(s.clientbound_all(&data(99, 1)).unwrap().len(), 1);
@@ -6474,14 +6404,6 @@ mod tests {
         assert_eq!(s.clientbound_all(&data(41, 7)).unwrap(), [orb(7)]);
     }
 
-    /// A 1.20.5 to 1.21.1 client in the play state.
-    fn old_in_play(version: ServerVersion) -> ClientSession {
-        let s = ClientSession::new(version);
-        s.reading.store(to_u8(State::Play), Ordering::Release);
-        s.writing.store(to_u8(State::Play), Ordering::Release);
-        s
-    }
-
     /// `ClientboundCooldownPacket` is `ByteBufCodecs.registry(Registries.ITEM)` and a VarInt in 1.20.5 to
     /// 1.21.1 (an `Item`), and a `ResourceLocation` only from 1.21.2: the pinned group (the item's name) reaches
     /// the client as that release's own item id.
@@ -6492,7 +6414,7 @@ mod tests {
             (ServerVersion::V1_21_1, v1_21_1_ids::ITEM_NAMES),
             (ServerVersion::V1_20_6, v1_20_6_ids::ITEM_NAMES),
         ] {
-            let s = old_in_play(version);
+            let s = ClientSession::in_play(version);
             let sent = s
                 .clientbound(
                     &play::Clientbound::Cooldown(play::Cooldown {
@@ -6520,7 +6442,7 @@ mod tests {
     #[test]
     fn a_cooldown_group_that_is_no_item_is_not_sent_to_a_1_21_1_client() {
         for version in [ServerVersion::V1_21_1, ServerVersion::V1_20_6] {
-            let s = old_in_play(version);
+            let s = ClientSession::in_play(version);
             let sent = s
                 .clientbound(
                     &play::Clientbound::Cooldown(play::Cooldown {
@@ -6539,7 +6461,7 @@ mod tests {
     #[test]
     fn the_cursor_reaches_a_1_21_1_client_as_container_set_slot_minus_one() {
         for version in [ServerVersion::V1_21_1, ServerVersion::V1_20_6] {
-            let s = old_in_play(version);
+            let s = ClientSession::in_play(version);
             let table = crate::adapter::pinned_ids::item::CRAFTING_TABLE;
             let old_item = version.ids().unwrap().item.down(table).unwrap();
             let sent = s
@@ -6586,7 +6508,7 @@ mod tests {
     #[test]
     fn an_inventory_slot_reaches_a_1_21_1_client_as_container_set_slot_minus_two() {
         for version in [ServerVersion::V1_21_1, ServerVersion::V1_20_6] {
-            let s = old_in_play(version);
+            let s = ClientSession::in_play(version);
             let table = crate::adapter::pinned_ids::item::CRAFTING_TABLE;
             let old_item = version.ids().unwrap().item.down(table).unwrap();
             let sent = s
@@ -6652,7 +6574,7 @@ mod tests {
                 slot: 0,
                 item: Some(potion),
             });
-            let sent = old_in_play(version)
+            let sent = ClientSession::in_play(version)
                 .clientbound(&packet.encode())
                 .unwrap()
                 .unwrap();
