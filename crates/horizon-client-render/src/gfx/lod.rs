@@ -512,8 +512,13 @@ impl<M> Tile<M> {
                 bounds: self.bounds,
                 since: None,
             })),
-            previous => {
+            mut previous => {
                 release(*self.mesh);
+                // When this batch also needs the stand-in, start its fade
+                // at this batch's end. The old timer could expire mid-upload.
+                if keep && let Some(old) = &mut previous {
+                    old.since = None;
+                }
                 previous
             }
         };
@@ -1360,6 +1365,67 @@ mod tests {
             assert_eq!(released, [1]);
             assert!(tracker.collect_faded(&lods, now + FADE * 2).is_empty());
             assert_eq!(*lods[&key].mesh, 2);
+        }
+    }
+
+    #[test]
+    fn a_reused_stand_in_waits_only_for_batches_that_need_it() {
+        let key = TileKey {
+            x: 0,
+            z: 0,
+            level: 1,
+        };
+        let start = Instant::now();
+        let old_deadline = start + FADE;
+        let finish = old_deadline + FADE / 2;
+        // Only the first mesh reaches the edge of this view.
+        let view = Frustum::boxed(Vec3::new(20., 0., 0.), Vec3::new(21., 1., 1.));
+        for keep in [false, true] {
+            let mut old = whole_tile(2, Some(start));
+            old.previous = Some(Box::new(StandIn {
+                mesh: 1,
+                bounds: Bounds {
+                    min: Vec3::ZERO,
+                    max: Vec3::splat(32.),
+                },
+                since: Some(start),
+            }));
+            let mut released = Vec::new();
+            let (shown, previous) = old.remesh(keep, |mesh| released.push(mesh));
+            assert_eq!(released, [2]);
+            let mut tracker = LodTracker::default();
+            tracker.record_uploaded(key, shown.is_some(), previous.is_some());
+            let mut lods = Tiles::default();
+            lods.insert(
+                key,
+                Tile {
+                    previous,
+                    ..whole_tile(3, shown)
+                },
+            );
+
+            // The next batch is still uploading at the old deadline.
+            released.extend(tracker.expire_previous(&mut lods, old_deadline));
+            let mut drawn = Vec::new();
+            lods.visible(DVec3::ZERO, &view, old_deadline, &mut drawn);
+            assert_eq!(drawn.len(), usize::from(keep));
+            assert_tracker_matches(&tracker, &lods);
+            tracker.finish_batch(
+                &mut lods,
+                FxHashSet::default(),
+                None,
+                &FxHashSet::default(),
+                finish,
+            );
+            assert!(
+                tracker
+                    .expire_previous(&mut lods, finish + FADE / 2)
+                    .is_empty()
+            );
+            released.extend(tracker.expire_previous(&mut lods, finish + FADE));
+            assert_eq!(released, [2, 1]);
+            assert!(!tracker.has_fading());
+            assert_eq!(*lods[&key].mesh, 3);
         }
     }
 
