@@ -4917,7 +4917,7 @@ fn tick_effects_in_world(
                 && m.extra.effects[pos].duration == 0
                 && let Some(chain) = m.extra.effect_chains.iter().position(|e| e.id == effect)
             {
-                let mut hidden = m.extra.effect_chains.remove(chain);
+                let hidden = m.extra.effect_chains.remove(chain);
                 if effect == "minecraft:absorption" {
                     m.absorption = m.absorption.min(4.0 * (hidden.amplifier + 1) as f32);
                 }
@@ -4932,17 +4932,13 @@ fn tick_effects_in_world(
                 if effect == "minecraft:health_boost" {
                     super::finalize::health_boost_changed(m);
                 }
-                m.extra.ambient_effects.retain(|e| *e != effect);
-                if hidden.ambient {
-                    m.extra.ambient_effects.push(effect);
-                }
-                m.extra.hidden_effects.retain(|e| *e != effect);
-                if !hidden.visible {
-                    m.extra.hidden_effects.push(effect);
-                }
-                if let Some(next) = hidden.hidden.take() {
-                    m.extra.effect_chains.push(*next);
-                }
+                super::store_effect_details(
+                    effect,
+                    hidden,
+                    &mut m.extra.ambient_effects,
+                    &mut m.extra.hidden_effects,
+                    &mut m.extra.effect_chains,
+                );
                 m.effects_dirty = true;
             }
             // LivingEntity.tickEffects refreshes a surviving effect every 600 ticks.
