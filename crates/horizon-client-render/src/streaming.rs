@@ -6442,7 +6442,7 @@ mod tests {
 
     #[test]
     fn waits_for_blocks_overlapping_neighbours_beside_final_chunks_without_deadlock() {
-        let mut world = World::new(horizon_world::registry::BlockStateId(0), 0);
+        let mut world = World::new(BlockStateId(0), 0);
         // Existing final chunks along a seam (e.g. spawn border or prior pregen strip).
         for x in -35..=-31 {
             world.chunks.insert((x, -2), Arc::new(Chunk::empty(x, -2)));
@@ -6600,7 +6600,7 @@ mod tests {
 
     #[test]
     fn taking_remote_columns_keeps_their_data_until_cleanup() {
-        let mut world = World::new(horizon_world::registry::BlockStateId(0), 0);
+        let mut world = World::new(BlockStateId(0), 0);
         world.chunks.insert((0, 0), Arc::new(Chunk::empty(0, 0)));
         world.chunks.insert((1, 0), Arc::new(Chunk::empty(1, 0)));
         world
@@ -6947,7 +6947,7 @@ mod tests {
 
     #[test]
     fn unload_plan_keeps_dirty_chunks_live_until_the_snapshot() {
-        let mut world = World::new(horizon_world::registry::BlockStateId(0), 0);
+        let mut world = World::new(BlockStateId(0), 0);
         world.chunks.insert((10, 0), Arc::new(Chunk::empty(10, 0)));
         world.chunks.insert((11, 0), Arc::new(Chunk::empty(11, 0)));
         world.chunks.insert((0, 0), Arc::new(Chunk::empty(0, 0)));
@@ -7761,7 +7761,7 @@ mod tests {
     /// worker; only the others are resolved as empty.
     #[test]
     fn an_all_air_section_with_a_ghost_block_is_meshed() {
-        let mut world = World::new(horizon_world::registry::BlockStateId(0), 0);
+        let mut world = World::new(BlockStateId(0), 0);
         for z in -1..=1 {
             for x in -1..=1 {
                 world.chunks.insert((x, z), Arc::new(Chunk::empty(x, z)));
@@ -7889,7 +7889,7 @@ mod tests {
 
     #[test]
     fn dropping_unsaved_far_protos_clears_decorated_markers() {
-        let world = World::new(horizon_world::registry::BlockStateId(0), 0);
+        let world = World::new(BlockStateId(0), 0);
         let mut written = FxHashSet::from_iter([(11, 0)]);
         let mut protos: FxHashMap<(i32, i32), Option<Proto>> = FxHashMap::from_iter([
             ((10, 0), Some(Box::new(()) as Proto)),
@@ -7922,7 +7922,7 @@ mod tests {
 
     #[test]
     fn submit_mesh_candidates_respects_section_budget_and_keeps_unsubmitted_dirty() {
-        let mut world = World::new(horizon_world::registry::BlockStateId(0), 0);
+        let mut world = World::new(BlockStateId(0), 0);
         for z in -1..=1 {
             for x in -1..=2 {
                 let mut chunk = Chunk::empty(x, z);
@@ -8102,7 +8102,7 @@ mod tests {
     /// for `submit_mesh_candidates` tests: the centre chunk is replaced by
     /// the test when it needs blocks.
     fn air_mesh_world() -> World {
-        let mut world = World::new(horizon_world::registry::BlockStateId(0), 0);
+        let mut world = World::new(BlockStateId(0), 0);
         for z in -1..=1 {
             for x in -1..=1 {
                 world.chunks.insert((x, z), Arc::new(Chunk::empty(x, z)));
@@ -8694,7 +8694,7 @@ mod tests {
     /// walk `light_region` makes without its snapshot.
     #[test]
     fn light_readiness_follows_the_region_a_light_job_reads() {
-        let mut world = World::new(horizon_world::registry::BlockStateId(0), 0);
+        let mut world = World::new(BlockStateId(0), 0);
         let chunk = Arc::new(Chunk::empty(0, 0));
         let nine = (-1..=1).flat_map(|dz| (-1..=1).map(move |dx| (dx, dz)));
         for key in nine {
@@ -9033,7 +9033,7 @@ mod tests {
             assert!(f.assert_same(&mut gate, 6));
             f.fill();
             f.assert_same(&mut gate, 6);
-            f.world = World::new(horizon_world::registry::BlockStateId(0), 1);
+            f.world = World::new(BlockStateId(0), 1);
             assert!(f.assert_same(&mut gate, 6));
         }
     }
@@ -9200,7 +9200,7 @@ mod tests {
     /// no sweep, so waiting again for the same chunk would never end.
     #[test]
     fn a_failed_generation_blocks_the_forced_load_of_its_neighbours() {
-        let mut world = World::new(horizon_world::registry::BlockStateId(0), 0);
+        let mut world = World::new(BlockStateId(0), 0);
         let blocked = |keys: &[(i32, i32)], world: &World, decorates: bool, x: i32, z: i32| {
             let failed: FxHashSet<(i32, i32)> = keys.iter().copied().collect();
             blocked_by_a_failed_generation(&failed, world, decorates, x, z)
@@ -9230,7 +9230,7 @@ mod tests {
     /// of them are there beside a failure.
     #[test]
     fn an_area_fails_only_when_a_missing_column_is_blocked() {
-        let mut world = World::new(horizon_world::registry::BlockStateId(0), 0);
+        let mut world = World::new(BlockStateId(0), 0);
         let blocked = |keys: &[(i32, i32)], world: &World, decorates: bool| {
             let failed: FxHashSet<(i32, i32)> = keys.iter().copied().collect();
             area_blocked_by_a_failed_generation(&failed, world, decorates, (10, -5), 2)
@@ -9868,7 +9868,7 @@ mod tests {
     fn light_spilling_into_a_saved_neighbour_marks_it_unsaved() {
         use crate::light::tests::{AIR, TORCH, tables, world};
         let tables = tables();
-        let mut w = World::new(horizon_world::registry::BlockStateId(0), 0);
+        let mut w = World::new(BlockStateId(0), 0);
         for (key, chunk) in world(|c| {
             c.set(14, 0, 8, TORCH);
         }) {
@@ -9911,7 +9911,7 @@ mod tests {
     #[test]
     fn a_resent_column_is_relit_only_for_a_horizon_servers_bulk_edit() {
         for relight in [false, true] {
-            let mut world = World::new(horizon_world::registry::BlockStateId(0), 0);
+            let mut world = World::new(BlockStateId(0), 0);
             let old = resident_column(&mut world, 0x50);
             let mut new = old.clone();
             new.set(1, 10, 1, 2);
@@ -10140,7 +10140,7 @@ mod reload_tests {
 
     #[test]
     fn reload_marks_every_section_of_loaded_lit_columns() {
-        let mut world = World::new(horizon_world::registry::BlockStateId(0), 0);
+        let mut world = World::new(BlockStateId(0), 0);
         world.chunks.insert((2, -3), Arc::new(Chunk::empty(2, -3)));
         world.chunks.insert((4, 5), Arc::new(Chunk::empty(4, 5)));
         let lit = FxHashSet::from_iter([(2, -3), (99, 99)]);
@@ -10157,7 +10157,7 @@ mod reload_tests {
 
     #[test]
     fn reload_keeps_existing_work_and_ignores_unloaded_lit_columns() {
-        let mut world = World::new(horizon_world::registry::BlockStateId(0), 0);
+        let mut world = World::new(BlockStateId(0), 0);
         world.chunks.insert((4, 5), Arc::new(Chunk::empty(4, 5)));
         world.dirty_sections.insert((4, 3, 5));
         let lit = FxHashSet::from_iter([(99, 99)]);
@@ -11112,11 +11112,11 @@ mod reload_tests {
         let regions: Vec<_> = (0..8).map(|_| level.fork()).collect();
         for mut streaming in regions {
             let mut world = World::new(BlockStateId(0), 0);
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            let deadline = std::time::Instant::now() + Duration::from_secs(30);
             while !world.chunks.contains_key(&(3, 3)) || !world.chunks.contains_key(&(-3, -3)) {
                 assert!(std::time::Instant::now() < deadline, "columns not loaded");
                 let _ = streaming.update(&mut world);
-                std::thread::sleep(std::time::Duration::from_millis(1));
+                std::thread::sleep(Duration::from_millis(1));
             }
         }
         let made = generator.0.lock().unwrap();

@@ -2946,7 +2946,7 @@ mod png_size_tests {
         let files = mcmeta.map(|text| {
             (
                 format!("{path}.mcmeta"),
-                horizon_assets::resource_source::Resource::bytes(text.as_bytes().to_vec()),
+                Resource::bytes(text.as_bytes().to_vec()),
             )
         });
         let source = super::ResourceSource::indexed(files.into_iter().collect());
@@ -3172,7 +3172,7 @@ mod png_size_tests {
             if let Some(text) = mcmeta {
                 files.push((
                     format!("{path}.mcmeta"),
-                    horizon_assets::resource_source::Resource::bytes(text.as_bytes().to_vec()),
+                    Resource::bytes(text.as_bytes().to_vec()),
                 ));
             }
             let source = super::ResourceSource::indexed(files.into_iter().collect());
@@ -3283,7 +3283,7 @@ mod png_size_tests {
         let sheet = pattern(32, 32);
         let path = "assets/minecraft/textures/block/test.png";
         let large = "assets/minecraft/textures/block/large.png";
-        let bytes = |b: Vec<u8>| horizon_assets::resource_source::Resource::bytes(b);
+        let bytes = |b: Vec<u8>| Resource::bytes(b);
         let mcmeta = r#"{"animation":{"width":16,"height":16}}"#;
         let source = super::ResourceSource::indexed(
             [
@@ -3383,7 +3383,7 @@ mod png_size_tests {
         let source = super::ResourceSource::indexed(
             [(
                 path.to_owned(),
-                horizon_assets::resource_source::Resource::bytes(claimed_size_png(16_385, 16_384)),
+                Resource::bytes(claimed_size_png(16_385, 16_384)),
             )]
             .into_iter()
             .collect(),
