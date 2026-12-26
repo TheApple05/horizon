@@ -378,8 +378,18 @@ the same for a server.
 ## Launcher releases
 
 `.github/workflows/launcher.yml` releases the launcher the same way. It starts on a push to main that changes
-`launcher/`, `crates/horizon-prepare/` or `crates/horizon-theme/` (what the launcher builds in), every hour at :47,
-and by hand; pushes to `launcher` and `launcher-*` branches only build.
+the launcher or its build inputs, every ten minutes, and by hand. A `repository_dispatch` runs
+the workflow on the default branch. A requested branch is resolved to a commit and built on GitHub-hosted
+runners without release secrets. Dry runs sign ad hoc and check the archives with an ephemeral key.
+Only a main release uses the signing Mac and the job with permission to publish. The launcher workflow
+does not restore shared build caches. To test a branch or request a real main release, respectively, run
+these commands from the repository checkout.
+
+```sh
+gh api --method POST repos/{owner}/{repo}/dispatches -f event_type=launcher -F 'client_payload[ref]=launcher'
+gh api --method POST repos/{owner}/{repo}/dispatches -f event_type=launcher \
+  -F 'client_payload[dry_run]=false' -F 'client_payload[force]=true'
+```
 
 - `tools/release_train.py decide --kind launcher` counts the pull requests merged since the last published
   launcher release that changed those paths (not `launcher/links.json`, which the launcher reads from main, nor
@@ -412,8 +422,9 @@ it out too), which `PLAYERS_FOOTER` repeats above the disclaimer at the end, and
 launcher installs: Linux (…)") that GitHub shows in place of the file names. Everything that downloads matches
 the asset's name, which is unchanged.
 
-Starting by hand, pausing and rolling back work as for the game (`gh workflow run launcher …`,
-`RELEASES_PAUSED`, `gh release edit launcher@X.Y.Z --draft`). Launchers older than the withdrawn release then
+For manual runs, omit `force` to respect the normal release checks and pause. Only the JSON boolean
+`dry_run=false` requests publication. Pausing and rolling back work as for the game
+(`RELEASES_PAUSED`, `gh release edit launcher@X.Y.Z --draft`). Launchers older than the withdrawn release then
 see the previous one as the newest; launchers that already updated keep running.
 
 With several game releases a day, the newest launcher release soon falls out of the newest 100 releases the

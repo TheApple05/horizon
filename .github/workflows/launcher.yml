@@ -7,7 +7,8 @@ name: launcher
 # launcher-vX.Y.Z, the patch after the last launcher tag or the next minor when a merged pull request is labelled
 # feature. The version and the tag are given to the build (HORIZON_LAUNCHER_VERSION, HORIZON_LAUNCHER_TAG): no bump
 # commits.
-# Never marked latest. Pushes to launcher branches only build. RELEASES_PAUSED=1 stops releases.
+# Never marked latest. A requested branch ref only builds, from main's workflow and without release authority.
+# RELEASES_PAUSED=1 stops releases.
 # Linux ships two archives of one binary: the .tar.gz the launcher updates itself from, and an
 # AppImage (packaging/linux/appimage.sh) for players without a distribution package, which replaces
 # itself instead (launcher/src/backend.rs).
@@ -18,12 +19,12 @@ name: launcher
 # Windows ships each architecture's launcher in its ZIP (what a launcher updates itself from) and as
 # horizon-launcher-setup.exe or horizon-launcher-setup-arm64.exe, which opens the per-user installer instead of Home
 # (launcher/src/installer.rs).
-#   gh workflow run launcher --ref <branch>                    # dry run: builds everything, publishes nothing
-#   gh workflow run launcher --ref main -f dry_run=false -f force=true
+#   gh api --method POST repos/{owner}/{repo}/dispatches -f event_type=launcher -F 'client_payload[ref]=launcher'
+#   gh api --method POST repos/{owner}/{repo}/dispatches -f event_type=launcher -F 'client_payload[dry_run]=false' -F 'client_payload[force]=true'
 
 on:
   push:
-    branches: [main, launcher, 'launcher-*']
+    branches: [main]
     paths:
       # Everything the launcher is built and packaged from, as tools/release_train.py's LAUNCHER_PATHS.
       - 'launcher/**'
@@ -41,22 +42,19 @@ on:
       - '.github/workflows/launcher.yml'
   schedule:
     - cron: '7-59/10 * * * *'
-  workflow_dispatch:
-    inputs:
-      dry_run:
-        description: Build everything and write the notes, but publish nothing
-        type: boolean
-        default: true
-      force:
-        description: Release even without launcher changes, before merges settle or while paused
-        type: boolean
-        default: false
+  # Unlike workflow_dispatch on a selected ref, repository_dispatch always runs main's workflow. `ref` only says
+  # which source commit its unprivileged build checks out; a non-main ref is always a dry run.
+  repository_dispatch:
+    types: [launcher]
 
 permissions:
   contents: read
 
 concurrency:
-  group: launcher-${{ github.ref == 'refs/heads/main' && 'release' || github.ref }}
+  group: >-
+    launcher-${{ github.event_name == 'repository_dispatch' &&
+    (toJSON(github.event.client_payload.dry_run) != 'false' || (github.event.client_payload.ref || 'main') != 'main') &&
+    format('dry-{0}', github.event.client_payload.ref || 'main') || 'release' }}
   cancel-in-progress: false
 
 env:
@@ -66,6 +64,10 @@ env:
 jobs:
   decide:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
     timeout-minutes: 10
     outputs:
       release: ${{ steps.decide.outputs.release }}
@@ -73,30 +75,55 @@ jobs:
       head: ${{ steps.decide.outputs.head }}
       version: ${{ steps.decide.outputs.version }}
       dry_run: ${{ steps.mode.outputs.dry_run }}
+      trusted: ${{ steps.mode.outputs.trusted }}
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
+          persist-credentials: false
       - id: mode
-        # Off main every run is a dry run (a launcher branch's push only builds).
-        run: echo "dry_run=${{ github.ref != 'refs/heads/main' || (github.event_name == 'workflow_dispatch' && inputs.dry_run) }}" >> "$GITHUB_OUTPUT"
+        # Only an automatic main run or an explicit non-dry main request is trusted with release authority.
+        env:
+          REQUESTED_DRY_RUN: ${{ toJSON(github.event.client_payload.dry_run) }}
+          REQUESTED_REF: ${{ github.event.client_payload.ref }}
+        run: |
+          source_ref=${REQUESTED_REF:-main}
+          trusted=false
+          dry_run=true
+          if [[ "$GITHUB_REF" == refs/heads/main && "$source_ref" == main ]] &&
+             { [[ "$GITHUB_EVENT_NAME" == push || "$GITHUB_EVENT_NAME" == schedule ]] ||
+               [[ "$GITHUB_EVENT_NAME" == repository_dispatch && "$REQUESTED_DRY_RUN" == false ]]; }; then
+            trusted=true
+            dry_run=false
+          fi
+          echo "dry_run=$dry_run" >> "$GITHUB_OUTPUT"
+          echo "trusted=$trusted" >> "$GITHUB_OUTPUT"
+      # Full history includes the remote branches. Resolve the named branch without checking out its files.
+      - id: source
+        if: steps.mode.outputs.dry_run == 'true'
+        env:
+          REQUESTED_REF: ${{ github.event.client_payload.ref || 'main' }}
+        run: |
+          git check-ref-format "refs/heads/$REQUESTED_REF"
+          head=$(git rev-parse --verify "refs/remotes/origin/$REQUESTED_REF^{commit}")
+          echo "head=$head" >> "$GITHUB_OUTPUT"
       - id: decide
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASES_PAUSED: ${{ vars.RELEASES_PAUSED }}
-          # A push or a run off main builds its own commit; otherwise main's newest commit with green checks.
-          HEAD_SHA: ${{ (github.event_name == 'push' || steps.mode.outputs.dry_run == 'true') && github.sha || '' }}
-          FORCE: ${{ inputs.force && 'yes' || '' }}
+          # A push or dry run builds its selected commit; otherwise use main's newest commit with green checks.
+          HEAD_SHA: ${{ steps.source.outputs.head || (github.event_name == 'push' && github.sha) || '' }}
+          FORCE: ${{ toJSON(github.event.client_payload.force) == 'true' && 'yes' || '' }}
         run: |
           python3 tools/release_train.py decide --kind launcher ${HEAD_SHA:+--head "$HEAD_SHA"} ${FORCE:+--force} | tee decision.json
           echo "### $(jq -r '.reason' decision.json)" >> "$GITHUB_STEP_SUMMARY"
           tag=$(jq -r '.tag' decision.json)
           version=${tag#launcher-v}
           echo "version=${version#launcher@}" >> "$GITHUB_OUTPUT"
-          # A dry run (and a launcher branch's push) builds whatever the decision.
+          # A dry run builds the selected source even when the release train would wait.
           if [[ "${{ steps.mode.outputs.dry_run }}" == true ]]; then
             echo "release=true" >> "$GITHUB_OUTPUT"
-            echo "head=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+            echo "head=$HEAD_SHA" >> "$GITHUB_OUTPUT"
           fi
 
   build:
@@ -144,7 +171,8 @@ jobs:
             setup_asset: horizon-launcher-setup-arm64.exe
             # The C runtime linked in, so the standalone ARM64 launcher needs no redistributable.
             rustflags: -C target-feature=+crt-static
-    runs-on: ${{ matrix.mac && (vars.MAC_RUNNER || 'ludovics-mac-mini') || matrix.os }}
+    # The nightly pool shares the signing host. Run dry builds on disposable GitHub runners.
+    runs-on: ${{ matrix.mac && (needs.decide.outputs.trusted == 'true' && (vars.MAC_RUNNER || 'ludovics-mac-mini') || 'macos-latest') || matrix.os }}
     # Notarizing the app and then the .dmg can take a few minutes each.
     timeout-minutes: ${{ matrix.mac && 60 || 40 }}
     env:
@@ -156,9 +184,9 @@ jobs:
       HORIZON_MSA_CLIENT_ID: ${{ vars.HORIZON_MSA_CLIENT_ID }}
       # The mod browser's CurseForge source (docs/mod-browser.md#curseforge): a repository secret. Unset, the
       # launcher searches Modrinth only.
-      HORIZON_CURSEFORGE_API_KEY: ${{ secrets.HORIZON_CURSEFORGE_API_KEY }}
+      HORIZON_CURSEFORGE_API_KEY: ${{ needs.decide.outputs.trusted == 'true' && secrets.HORIZON_CURSEFORGE_API_KEY || '' }}
       # The release's version and tag, built in (launcher/src/backend.rs VERSION and own_tag: the tag says which
-      # line it is on, docs/versioning.md); a launcher branch's build keeps Cargo.toml's.
+      # line it is on, docs/versioning.md).
       HORIZON_LAUNCHER_VERSION: ${{ (github.event_name != 'push' || github.ref == 'refs/heads/main') && needs.decide.outputs.version || '' }}
       HORIZON_LAUNCHER_TAG: ${{ (github.event_name != 'push' || github.ref == 'refs/heads/main') && needs.decide.outputs.tag || '' }}
     defaults:
@@ -176,11 +204,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
-      - uses: Swatinem/rust-cache@v2
-        if: runner.environment == 'github-hosted'
-        with:
-          workspaces: launcher
-          shared-key: launcher-${{ matrix.name }}
+      # repository_dispatch runs on the default ref even for a branch build. Never restore
+      # a default-ref Actions cache into a build with release credentials.
       - name: Linux libraries GPUI links to
         if: runner.os == 'Linux'
         run: |
@@ -218,7 +243,7 @@ jobs:
       - name: Smoke test
         env:
           HORIZON_LAUNCHER_NO_SELF_UPDATE: '1'
-          HORIZON_GITHUB_TOKEN: ${{ github.token }}
+          HORIZON_GITHUB_TOKEN: ${{ needs.decide.outputs.trusted == 'true' && github.token || '' }}
         run: |
           set -euo pipefail
           export HORIZON_LAUNCHER_HOME="${RUNNER_TEMP//\\//}/horizon-launcher-smoke"
@@ -282,13 +307,14 @@ jobs:
           fi
           rm -rf "$HORIZON_LAUNCHER_HOME"
       - name: The signing keychain, unlocked
-        if: runner.os == 'macOS' && vars.MACOS_SIGN_IDENTITY != ''
+        if: runner.os == 'macOS' && needs.decide.outputs.trusted == 'true' && vars.MACOS_SIGN_IDENTITY != ''
         env:
           MACOS_SIGN_IDENTITY: ${{ vars.MACOS_SIGN_IDENTITY }}
         run: ../packaging/macos/keychain.sh unlock
       - name: Package
         env:
-          MACOS_SIGN_IDENTITY: ${{ vars.MACOS_SIGN_IDENTITY }}
+          # Empty on an untrusted build: package.sh signs ad hoc and cannot notarize.
+          MACOS_SIGN_IDENTITY: ${{ needs.decide.outputs.trusted == 'true' && vars.MACOS_SIGN_IDENTITY || '' }}
         run: |
           rm -rf dist out && mkdir -p out
           if [[ "$RUNNER_OS" == "macOS" ]]; then
@@ -327,7 +353,7 @@ jobs:
           path: launcher/out/*
           retention-days: 3
       - name: The signing keychain, locked again
-        if: always() && runner.os == 'macOS' && vars.MACOS_SIGN_IDENTITY != ''
+        if: always() && runner.os == 'macOS' && needs.decide.outputs.trusted == 'true' && vars.MACOS_SIGN_IDENTITY != ''
         run: ../packaging/macos/keychain.sh lock
 
   sign:
@@ -337,7 +363,7 @@ jobs:
     # The only job that holds the release signing key, a secret of the `release` environment, which only main's real
     # releases enter (dry runs sign with a throwaway key). It runs no code from the repository but
     # tools/ci/sign_release.sh, which calls only the runner's sha256sum and OpenSSL (docs/release-flow.md).
-    environment: ${{ needs.decide.outputs.dry_run != 'true' && 'release' || '' }}
+    environment: ${{ needs.decide.outputs.trusted == 'true' && 'release' || '' }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -351,8 +377,8 @@ jobs:
           merge-multiple: true
       - name: Sign the checksums (SHA256SUMS, SHA256SUMS.sig)
         env:
-          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
-          RELEASE_SIGNING_KEY_NEXT: ${{ secrets.RELEASE_SIGNING_KEY_NEXT }}
+          RELEASE_SIGNING_KEY: ${{ needs.decide.outputs.trusted == 'true' && secrets.RELEASE_SIGNING_KEY || '' }}
+          RELEASE_SIGNING_KEY_NEXT: ${{ needs.decide.outputs.trusted == 'true' && secrets.RELEASE_SIGNING_KEY_NEXT || '' }}
           EPHEMERAL: ${{ needs.decide.outputs.dry_run == 'true' && 'yes' || '' }}
           TAG: ${{ needs.decide.outputs.tag }}
         run: bash tools/ci/sign_release.sh "$TAG" dist/horizon-launcher-*
@@ -369,16 +395,18 @@ jobs:
           path: dist/ephemeral.pub
           retention-days: 3
 
-  release:
+  verify:
     needs: [decide, build, sign]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
-      contents: write
+      contents: read
+      pull-requests: read
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
+          persist-credentials: false
       - name: Notes
         env:
           GH_TOKEN: ${{ github.token }}
@@ -405,15 +433,6 @@ jobs:
           for file in horizon-launcher-windows-arm64.zip horizon-launcher-setup-arm64.exe; do
             [[ -f "dist/$file" ]] || echo "::warning::$file is missing: this release goes out without it"
           done
-      - name: Publish ${{ needs.decide.outputs.tag }}
-        if: needs.decide.outputs.dry_run != 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ needs.decide.outputs.tag }}
-        run: |
-          signature=(); [[ -f dist/SHA256SUMS.sig ]] && signature=(dist/SHA256SUMS.sig)
-          gh release create "$TAG" --target "${{ needs.decide.outputs.head }}" --title "$(cat notes/title.txt)" \
-            --notes-file notes/body.md --latest=false dist/horizon-launcher-* dist/SHA256SUMS "${signature[@]}"
       - name: Dry run, the release that would be published
         if: needs.decide.outputs.dry_run == 'true'
         run: |
@@ -424,3 +443,34 @@ jobs:
           name: launcher-release-notes
           path: notes/
           retention-days: 3
+
+  release:
+    needs: [decide, verify]
+    if: needs.decide.outputs.trusted == 'true' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          pattern: horizon-launcher-*
+          merge-multiple: true
+      - uses: actions/download-artifact@v8
+        with:
+          name: signature
+          path: dist
+      - uses: actions/download-artifact@v8
+        with:
+          name: launcher-release-notes
+          path: notes
+      - name: Publish ${{ needs.decide.outputs.tag }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.decide.outputs.tag }}
+        run: |
+          signature=(); [[ -f dist/SHA256SUMS.sig ]] && signature=(dist/SHA256SUMS.sig)
+          gh release create "$TAG" --target "${{ needs.decide.outputs.head }}" --title "$(cat notes/title.txt)" \
+            --notes-file notes/body.md --latest=false dist/horizon-launcher-* dist/SHA256SUMS "${signature[@]}"
