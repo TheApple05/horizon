@@ -290,11 +290,41 @@ impl Instance {
         } else {
             let root = secure_temp::create_private_dir(base, "hz").map_err(io)?;
             let id = root.file_name().unwrap().to_string_lossy()[3..].to_owned();
-            let home = root.join("game");
-            secure_temp::create_dir(&home).map_err(io)?;
-            fs::write(home.join("options.txt"), "onboardAccessibility:false\n").map_err(io)?;
             (root, id)
         };
+        let instance = Self {
+            home: root.join("game"),
+            root,
+            id,
+            keep: options.keep || options.resume.is_some(),
+        };
+        if let Err(error) = instance.prepare_storage(options.resume.is_none()) {
+            instance.undo_open(options)?;
+            return Err(error);
+        }
+        Ok(instance)
+    }
+
+    // Only for setup failures before any child can have touched the save. Do not
+    // make an active session or a crashed client resumable.
+    fn undo_open(&self, options: &Options) -> Result<(), Failure> {
+        if options.resume.is_some() {
+            File::create_new(self.root.join("closed")).map_err(io)?;
+        } else {
+            fs::remove_dir_all(&self.root).map_err(io)?;
+        }
+        Ok(())
+    }
+
+    fn prepare_storage(&self, fresh: bool) -> Result<(), Failure> {
+        if fresh {
+            secure_temp::create_dir(&self.home).map_err(io)?;
+            fs::write(
+                self.home.join("options.txt"),
+                "onboardAccessibility:false\n",
+            )
+            .map_err(io)?;
+        }
         // Create parents first so a retained session cannot redirect a child through a link.
         let dirs = ["tmp", "cache", "home"].into_iter();
         #[cfg(windows)]
@@ -306,19 +336,14 @@ impl Instance {
             "profile/AppData/Roaming",
         ]);
         for subdir in dirs {
-            let path = root.join(subdir);
+            let path = self.root.join(subdir);
             if !path.exists() {
                 secure_temp::create_dir(&path).map_err(io)?;
             } else if !secure_temp::metadata(&path).map_err(io)?.is_dir() {
                 return Err(Failure::usage("invalid session storage directory"));
             }
         }
-        Ok(Self {
-            home: root.join("game"),
-            root,
-            id,
-            keep: options.keep || options.resume.is_some(),
-        })
+        Ok(())
     }
 
     fn close(&self) -> Result<(), Failure> {
@@ -559,8 +584,13 @@ impl Game {
             options.required.len(),
         );
         let (log, file) =
-            secure_temp::create_new_with_random_retry(&instance.root.join("client.log"))
-                .map_err(io)?;
+            match secure_temp::create_new_with_random_retry(&instance.root.join("client.log")) {
+                Ok(pair) => pair,
+                Err(error) => {
+                    instance.undo_open(options)?;
+                    return Err(io(error));
+                }
+            };
         let start = || -> Result<(Process, PathBuf), Failure> {
             let developer = std::env::var_os("HORIZON_AGENT_DEVELOPER_SINGLE_PLAYER").as_deref()
                 == Some(std::ffi::OsStr::new("1"));
@@ -926,6 +956,26 @@ mod tests {
         assert!(Instance::open(dir.path(), &opts).is_err());
         opts.resume = Some("../game".into());
         assert!(Instance::open(dir.path(), &opts).is_err());
+    }
+
+    #[test]
+    fn failed_storage_setup_releases_only_the_claim_it_acquired() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut opts = options(dir.path());
+        let run = Instance::open(dir.path(), &opts).unwrap();
+        fs::write(run.home.join("fixture"), b"save").unwrap();
+        run.close().unwrap();
+        opts.resume = Some(run.id.clone());
+        let cache = run.root.join("cache");
+        fs::remove_dir(&cache).unwrap();
+        fs::write(&cache, b"not a directory").unwrap();
+        assert!(Instance::open(dir.path(), &opts).is_err());
+        assert_eq!(fs::read(&cache).unwrap(), b"not a directory");
+        fs::remove_file(&cache).unwrap();
+        let reopened = Instance::open(dir.path(), &opts).unwrap();
+        assert_eq!(fs::read(reopened.home.join("fixture")).unwrap(), b"save");
+        assert!(Instance::open(dir.path(), &opts).is_err());
+        assert!(!reopened.root.join("closed").exists());
     }
 
     #[test]

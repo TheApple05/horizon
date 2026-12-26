@@ -226,9 +226,13 @@ fn isolated_control_disconnect_abandons_queued_input() {
 
         // A new connection can still act. The reply identifies its original input,
         // even if another input arrives before the tick that performs the drop.
+        game.settings.extras.repro_keys = true;
+        game.note_socket_line("drop all");
         let dropped = command(game, "drop all");
         let seq = game.input_trace.events();
+        game.note_socket_line("key w down");
         command(game, "key w down");
+        assert!(game.input_trace.events() > seq);
         tick(game);
         let reply: serde_json::Value = serde_json::from_str(&dropped.try_recv().unwrap()).unwrap();
         assert_eq!(reply["action"]["input_seq"], seq);

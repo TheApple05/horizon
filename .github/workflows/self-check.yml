@@ -2,7 +2,8 @@ name: self-check
 # tools/pr_ready.py on a fork's free GitHub runners, one runner per part (pr_ready's PARTS), for contributors whose
 # machine is small or busy: `gh workflow run self-check.yml --repo <you>/horizon --ref <branch>`. The result job prints
 # the block to paste into the pull request, as one local run would. Started by hand and in forks only: this
-# repository's own branches have `checks`. The qualification runs do not write a build cache.
+# repository's own branches have `checks`. A branch's first run compiles everything; later ones find their third-party
+# crates in the fork's Actions cache (docs/ci-runners.md#forks).
 on:
   workflow_call:
   workflow_dispatch:
@@ -82,6 +83,14 @@ jobs:
                  libx11-xcb-dev libfontconfig-dev libvulkan-dev ;;
           esac
           rustup default stable
+      # The third-party crates only: Horizon's own are compiled every time. The test parts build the same ones with the
+      # same features, so they share one entry, saved by the part that builds nearly all of them.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: ${{ !contains(fromJSON('["rules", "python", "mod-tools", "parity"]'), matrix.part) }}
+        with:
+          shared-key: self-check-${{ (endsWith(matrix.part, '-tests') && matrix.part != 'launcher-tests') && 'tests' || matrix.part }}
+          save-if: ${{ !endsWith(matrix.part, '-tests') || matrix.part == 'other-tests' || matrix.part == 'launcher-tests' }}
+          workspaces: ${{ startsWith(matrix.part, 'launcher-') && 'launcher -> target' || '. -> target' }}
       # Optimizing the mod API generator holds up every crate after it for about two minutes; in these builds it runs
       # for seconds. Here and not in Cargo.toml, whose level suits the jobs that run it on the whole game.
       - name: Build the generator with light optimization
