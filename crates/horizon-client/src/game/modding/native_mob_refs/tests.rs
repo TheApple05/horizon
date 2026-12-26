@@ -634,7 +634,7 @@ fn piglin_target_write_drives_anger_sound_and_alert() {
         for (x, z) in (-1..=1).flat_map(|x| (-1..=1).map(move |z| (x, z))) {
             let mut chunk = horizon_client::chunk::Chunk::empty(x, z);
             chunk.lit = true;
-            game.world.chunks.insert((x, z), std::sync::Arc::new(chunk));
+            game.world.chunks.insert((x, z), Arc::new(chunk));
         }
         for (id, kind, x) in [
             (12, "minecraft:zombified_piglin", 0.0),
@@ -727,7 +727,7 @@ fn brain_species_take_a_written_attack_target_memory() {
         for (x, z) in (-1..=1).flat_map(|x| (-1..=1).map(move |z| (x, z))) {
             let mut chunk = horizon_client::chunk::Chunk::empty(x, z);
             chunk.lit = true;
-            game.world.chunks.insert((x, z), std::sync::Arc::new(chunk));
+            game.world.chunks.insert((x, z), Arc::new(chunk));
         }
         for id in [13, 16] {
             assert!(handle(game, id).set_brain_target(game, Some(golem)));

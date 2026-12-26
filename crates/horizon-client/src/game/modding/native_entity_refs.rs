@@ -1819,10 +1819,9 @@ pub(super) mod tests {
         for z in center.z - 2..=center.z + 2 {
             for x in center.x - 2..=center.x + 2 {
                 if !game.world.chunks.contains_key(&(x, z)) {
-                    game.world.chunks.insert(
-                        (x, z),
-                        std::sync::Arc::new(horizon_client::chunk::Chunk::empty(x, z)),
-                    );
+                    game.world
+                        .chunks
+                        .insert((x, z), Arc::new(Chunk::empty(x, z)));
                     game.block_ticks
                         .add_empty_chunk(horizon_core::position::ChunkPos::new(x, z))
                         .unwrap();
@@ -1837,8 +1836,8 @@ pub(super) mod tests {
         for x in -4..=4 {
             for z in -4..=4 {
                 if !game.world.chunks.contains_key(&(x, z)) {
-                    let chunk = horizon_client::chunk::Chunk::empty(x, z);
-                    game.world.chunks.insert((x, z), std::sync::Arc::new(chunk));
+                    let chunk = Chunk::empty(x, z);
+                    game.world.chunks.insert((x, z), Arc::new(chunk));
                 }
             }
         }
@@ -1849,10 +1848,9 @@ pub(super) mod tests {
     pub(in crate::game) fn bind_local_player(game: &mut super::Game<'_>, id: u32, uuid: u128) {
         game.next_entity = game.next_entity.max(id);
         let motion = game.motion;
-        let body = game.player.get_or_insert_with(|| {
-            horizon_client::motion::PlayerMotion::new(motion, horizon_core::geometry::Vec3::ZERO)
-                .unwrap()
-        });
+        let body = game
+            .player
+            .get_or_insert_with(|| PlayerMotion::new(motion, Vec3::ZERO).unwrap());
         body.entity_id = i32::try_from(id).expect("fixture entity ID fits the protocol");
         game.level.player_uuid = Some(horizon_client::lan::playerdata::uuid_ints(uuid));
         game.bind_local_player_residency();
@@ -2041,7 +2039,7 @@ pub(super) mod tests {
         resolve_parts(&game).unwrap();
         // The title's save folder is under the working directory: give each test its own, so a
         // test that saves leaves the checkout clean and parallel tests don't share files.
-        game.save = std::sync::Arc::new(horizon_client::save::SaveDir::new(
+        game.save = Arc::new(horizon_client::save::SaveDir::new(
             saves.path().to_path_buf(),
             horizon_client::save::LevelShape::OVERWORLD,
         ));
@@ -2748,7 +2746,7 @@ pub(super) mod tests {
                 .unwrap();
             game.world.set(7, 64, 5, repeater).unwrap();
             let block = game.res.behaviours().block(repeater);
-            let at = horizon_core::position::BlockPos::new(7, 64, 5);
+            let at = BlockPos::new(7, 64, 5);
             let state = game.world.block(6, 64, 5);
             assert!(!game.block_ticks.has_block_tick(at, block));
             assert_eq!(
@@ -2797,7 +2795,7 @@ pub(super) mod tests {
                 .unwrap();
             game.world.set(11, 64, 5, comparator).unwrap();
             let block = game.res.behaviours().block(comparator);
-            let at = horizon_core::position::BlockPos::new(11, 64, 5);
+            let at = BlockPos::new(11, 64, 5);
             assert!(!game.block_ticks.has_block_tick(at, block));
             let cake = game.world.block(10, 64, 5);
             assert_eq!(
@@ -2867,9 +2865,9 @@ pub(super) mod tests {
             // A block-ticking chunk: lit, its neighbours loaded, with its tick list, as
             // loading gives one.
             for (x, z) in (-1..=1).flat_map(|x| (-1..=1).map(move |z| (x, z))) {
-                let mut chunk = horizon_client::chunk::Chunk::empty(x, z);
+                let mut chunk = Chunk::empty(x, z);
                 chunk.lit = true;
-                game.world.chunks.insert((x, z), std::sync::Arc::new(chunk));
+                game.world.chunks.insert((x, z), Arc::new(chunk));
             }
             game.block_ticks
                 .add_empty_chunk(horizon_core::position::ChunkPos::new(0, 0))
@@ -2918,9 +2916,9 @@ pub(super) mod tests {
             let registry = game.pack.assets.registry;
             let state = |name: &str| registry.default_state(name).unwrap();
             for (x, z) in (-1..=1).flat_map(|x| (-1..=1).map(move |z| (x, z))) {
-                let mut chunk = horizon_client::chunk::Chunk::empty(x, z);
+                let mut chunk = Chunk::empty(x, z);
                 chunk.lit = true;
-                game.world.chunks.insert((x, z), std::sync::Arc::new(chunk));
+                game.world.chunks.insert((x, z), Arc::new(chunk));
             }
             game.block_ticks
                 .add_empty_chunk(horizon_core::position::ChunkPos::new(0, 0))
@@ -2936,7 +2934,7 @@ pub(super) mod tests {
             ] {
                 game.world.set(pos[0], pos[1], pos[2], state(name)).unwrap();
             }
-            let at = |p: [i32; 3]| horizon_core::position::BlockPos::new(p[0], p[1], p[2]);
+            let at = |p: [i32; 3]| BlockPos::new(p[0], p[1], p[2]);
             let block = |game: &mut super::super::Game<'_>, p: [i32; 3]| {
                 let id = game.world.block(p[0], p[1], p[2]);
                 registry.state(id).unwrap().name.clone()
@@ -3096,7 +3094,7 @@ pub(super) mod tests {
                     .unwrap();
                 let wool_white = registry.default_state("minecraft:white_wool").unwrap();
                 for (x, z) in (-1..=1).flat_map(|x| (-1..=1).map(move |z| (x, z))) {
-                    let mut chunk = horizon_client::chunk::Chunk::empty(x, z);
+                    let mut chunk = Chunk::empty(x, z);
                     chunk.lit = true;
                     game.world.chunks.insert((x, z), Arc::new(chunk));
                 }
@@ -3395,10 +3393,9 @@ pub(super) mod tests {
         let heard = mod_platform::__private::part_tests::restitution_game_thread();
         crate::game::native_hooks::install_block_contact_hooks();
         with_game(|game| {
-            game.world.chunks.insert(
-                (0, 0),
-                std::sync::Arc::new(horizon_client::chunk::Chunk::empty(0, 0)),
-            );
+            game.world
+                .chunks
+                .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
             let registry = game.pack.assets.registry;
             let state = |name: &str| registry.default_state(name).unwrap();
             let (glass, stone, slime) = (
@@ -3815,11 +3812,7 @@ pub(super) mod tests {
                 guest.inventory[0] = Some(ItemStack::new("minecraft:stone", 1));
                 host.hub.guests.push(guest);
             }
-            let motion = horizon_client::motion::PlayerMotion::new(
-                game.motion,
-                horizon_core::geometry::Vec3::new(3.0, 64.0, 5.0),
-            )
-            .unwrap();
+            let motion = PlayerMotion::new(game.motion, Vec3::new(3.0, 64.0, 5.0)).unwrap();
             game.lan
                 .as_mut()
                 .unwrap()
@@ -3908,7 +3901,7 @@ pub(super) mod tests {
             assert_eq!((abilities.walk_speed, abilities.fly_speed), (0.2, 0.1));
             assert!(game.player_set_game_mode(player, GameMode::Survival));
             let stale = mod_api::__private::game::player_ref(
-                mod_api::EntityRef::new(mod_api::WorldEpoch::new(0), player.fields().entity.id()),
+                mod_api::EntityRef::new(WorldEpoch::new(0), player.fields().entity.id()),
                 player.uuid(),
             );
             assert!(!game.player_set_game_mode(stale, GameMode::Creative));
@@ -4072,12 +4065,8 @@ pub(super) mod tests {
             assert_eq!(joined(game, true), (0, false, false, true));
             // A remote guest can mount through the same handle path as the acting player.
             let kind = game.res.mob_types().get("minecraft:pig").unwrap().clone();
-            game.mobs.push(horizon_client::mobs::Mob::new(
-                21,
-                kind,
-                horizon_core::geometry::Vec3::ZERO,
-                0.0,
-            ));
+            game.mobs
+                .push(horizon_client::mobs::Mob::new(21, kind, Vec3::ZERO, 0.0));
             let guest = game.entity(12).unwrap();
             let vehicle = game.entity(21).unwrap();
             assert!(game.entity_start_riding(guest, vehicle, true));
@@ -5199,10 +5188,7 @@ pub(super) mod tests {
                 ),
                 Err(ClipError::NonFiniteRay)
             );
-            let stale = mod_api::LevelRef::new(
-                mod_api::WorldEpoch::new(level.epoch().get() + 1),
-                level.dimension(),
-            );
+            let stale = LevelRef::new(WorldEpoch::new(level.epoch().get() + 1), level.dimension());
             assert_eq!(
                 stale.clip_typed(
                     game,
@@ -5717,10 +5703,7 @@ pub(super) mod tests {
             game.level_set_block(level, [0, 10000, 0], stone, flags),
             Ok(false)
         );
-        let stale = mod_api::LevelRef::new(
-            mod_api::WorldEpoch::new(level.epoch().get() + 1),
-            level.dimension(),
-        );
+        let stale = LevelRef::new(WorldEpoch::new(level.epoch().get() + 1), level.dimension());
         assert_eq!(
             game.level_set_block(stale, [0, 64, 0], stone, flags),
             Err(mod_api::LevelWriteError::Stale)
@@ -6209,8 +6192,7 @@ pub(super) mod tests {
             remote.logged_in = true;
             remote.entity_id = 7;
             remote.profile = 42;
-            game.player =
-                Some(horizon_client::motion::PlayerMotion::new(game.motion, Vec3::ZERO).unwrap());
+            game.player = Some(PlayerMotion::new(game.motion, Vec3::ZERO).unwrap());
             game.spawn_entity(15, 15, "minecraft:pig", [2.0, 0.0, 0.0], [0.0; 3]);
             game.spawn_entity(16, 16, "minecraft:pig", [40.0, 0.0, 0.0], [0.0; 3]);
             let level = game.level("minecraft:overworld").unwrap();
@@ -6263,8 +6245,7 @@ pub(super) mod tests {
             remote.logged_in = true;
             remote.entity_id = super::super::entity_id_to_wire(player_id);
             remote.profile = 42;
-            game.player =
-                Some(horizon_client::motion::PlayerMotion::new(game.motion, Vec3::ZERO).unwrap());
+            game.player = Some(PlayerMotion::new(game.motion, Vec3::ZERO).unwrap());
             game.spawn_entity(
                 super::super::entity_id_to_wire(mob_id),
                 u128::from(mob_id),
@@ -6318,8 +6299,7 @@ pub(super) mod tests {
                 .unwrap()
                 .id("minecraft:player")
                 .unwrap();
-            game.player =
-                Some(horizon_client::motion::PlayerMotion::new(game.motion, Vec3::ZERO).unwrap());
+            game.player = Some(PlayerMotion::new(game.motion, Vec3::ZERO).unwrap());
             game.spawn_entity(15, 15, "minecraft:pig", [2.0, 0.0, 0.0], [0.0; 3]);
             let add_player = |game: &mut crate::game::Game<'_>, id, uuid, x| {
                 game.handle_packet(C::AddEntity(AddEntity {
@@ -6397,8 +6377,7 @@ pub(super) mod tests {
             remote.logged_in = true;
             remote.entity_id = 7;
             remote.profile = 42;
-            game.player =
-                Some(horizon_client::motion::PlayerMotion::new(game.motion, Vec3::ZERO).unwrap());
+            game.player = Some(PlayerMotion::new(game.motion, Vec3::ZERO).unwrap());
             game.spawn_entity(15, 15, "minecraft:pig", [2.0, 0.0, 0.0], [0.0; 3]);
             let level = game.level("minecraft:overworld").unwrap();
             let ids = |host: &dyn Host, level: LevelRef, min, max| {
@@ -6546,10 +6525,7 @@ pub(super) mod tests {
             remote.logged_in = true;
             remote.entity_id = 7;
             remote.profile = 42;
-            game.player = Some(
-                horizon_client::motion::PlayerMotion::new(game.motion, Vec3::new(10.0, 64.0, 2.0))
-                    .unwrap(),
-            );
+            game.player = Some(PlayerMotion::new(game.motion, Vec3::new(10.0, 64.0, 2.0)).unwrap());
             game.previous_position = Vec3::new(8.0, 64.0, 2.0);
             game.rope_rot_old = (45.0, -10.0);
             game.yaw = 90.0;

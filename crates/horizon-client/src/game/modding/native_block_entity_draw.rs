@@ -2962,14 +2962,8 @@ mod tests {
             let mut emitted = Vec::new();
             super::super::minecarts::emit_model_faces(
                 [
-                    (
-                        super::super::minecarts::PreparedModelFace::new(&tinted, sprite),
-                        0x2030,
-                    ),
-                    (
-                        super::super::minecarts::PreparedModelFace::new(&plain, sprite),
-                        0x2030,
-                    ),
+                    (PreparedModelFace::new(&tinted, sprite), 0x2030),
+                    (PreparedModelFace::new(&plain, sprite), 0x2030),
                 ],
                 Mat4::IDENTITY,
                 true,
@@ -3851,7 +3845,7 @@ mod tests {
             let quad = block_face(direction);
             let start = draw.vertices.len();
             if model {
-                let face = super::super::minecarts::PreparedModelFace::new(&quad, sprite());
+                let face = PreparedModelFace::new(&quad, sprite());
                 super::super::minecarts::emit_model_faces(
                     [(face, draw.light)],
                     draw.pose(),
@@ -3944,7 +3938,7 @@ mod tests {
                     let quad = block_face(direction);
                     d.vertices.clear();
                     if model {
-                        let face = super::super::minecarts::PreparedModelFace::new(&quad, full);
+                        let face = PreparedModelFace::new(&quad, full);
                         super::super::minecarts::emit_model_faces(
                             [(face, d.light)],
                             Mat4::IDENTITY,

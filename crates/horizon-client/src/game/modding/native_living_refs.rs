@@ -2310,7 +2310,7 @@ mod tests {
                 (0, 0),
                 std::sync::Arc::new(horizon_client::chunk::Chunk::empty(0, 0)),
             );
-            let mut stand = horizon_client::entities::ArmorStand::new(16, Vec3::ZERO, 0.0);
+            let mut stand = ArmorStand::new(16, Vec3::ZERO, 0.0);
             stand.id = 16;
             game.armor_stands.push(stand);
             let mut dragon = super::super::dragon::Dragon::new(Vec3::ZERO, 0.0, 0);
@@ -2528,7 +2528,7 @@ mod tests {
             let dragon = game.living(game.entity(40).unwrap()).unwrap();
             // The dragon and an armor stand store all eight slots, full
             // stacks included, and save them through the real codecs.
-            let mut stand = horizon_client::entities::ArmorStand::new(16, Vec3::ZERO, 0.0);
+            let mut stand = ArmorStand::new(16, Vec3::ZERO, 0.0);
             stand.id = 16;
             game.armor_stands.push(stand);
             let stand = game.living(game.entity(16).unwrap()).unwrap();
@@ -2571,13 +2571,7 @@ mod tests {
             body.damage = 4;
             body.data_mut().custom_name = Some(horizon_core::nbt::Tag::String("armor".into()));
             let saddle = ItemStack::new("minecraft:saddle", 1);
-            game.player = Some(
-                horizon_client::motion::PlayerMotion::new(
-                    game.motion,
-                    horizon_core::geometry::Vec3::ZERO,
-                )
-                .unwrap(),
-            );
+            game.player = Some(PlayerMotion::new(game.motion, Vec3::ZERO).unwrap());
             game.audio.capture = Some(Vec::new());
             for (name, stack) in [("armor.body", &body), ("saddle", &saddle)] {
                 let slots = game.slots_named(&owner, name);
@@ -2650,11 +2644,7 @@ mod tests {
             vec![ModEntry::new("first_tick_equipment", Box::new(Reequip))].into(),
             || {
                 super::super::native_entity_refs::tests::with_game(|game| {
-                    let mut stand = horizon_client::entities::ArmorStand::new(
-                        18,
-                        Vec3::new(0.5, 70.0, 0.5),
-                        0.0,
-                    );
+                    let mut stand = ArmorStand::new(18, Vec3::new(0.5, 70.0, 0.5), 0.0);
                     stand.no_gravity = true;
                     stand.equipment[0] = Some(ItemStack::new("minecraft:stone", 1));
                     game.armor_stands.push(stand);
@@ -2793,13 +2783,7 @@ mod tests {
     #[ignore = "daily"]
     fn player_mod_drop_and_drop_key_have_equivalent_motion() {
         super::super::native_entity_refs::tests::with_game(|game| {
-            game.player = Some(
-                horizon_client::motion::PlayerMotion::new(
-                    game.motion,
-                    horizon_core::geometry::Vec3::ZERO,
-                )
-                .unwrap(),
-            );
+            game.player = Some(PlayerMotion::new(game.motion, Vec3::ZERO).unwrap());
             game.world.chunks.insert(
                 (0, 0),
                 std::sync::Arc::new(horizon_client::chunk::Chunk::empty(0, 0)),
@@ -2856,9 +2840,7 @@ mod tests {
             };
             mod_platform::testing::with_mods(mods, || {
                 super::super::native_entity_refs::tests::with_game(|game| {
-                    game.player = Some(
-                        horizon_client::motion::PlayerMotion::new(game.motion, Vec3::ZERO).unwrap(),
-                    );
+                    game.player = Some(PlayerMotion::new(game.motion, Vec3::ZERO).unwrap());
                     super::super::native_entity_refs::tests::bind_local_player(game, 42, 123);
                     game.yaw = 0.0;
                     game.pitch = 0.0;
@@ -2916,12 +2898,7 @@ mod tests {
     #[ignore = "daily"]
     fn armor_stand_drop_does_not_swing() {
         super::super::native_entity_refs::tests::with_game(|game| {
-            game.armor_stands
-                .push(horizon_client::entities::ArmorStand::new(
-                    90,
-                    horizon_core::geometry::Vec3::ZERO,
-                    0.0,
-                ));
+            game.armor_stands.push(ArmorStand::new(90, Vec3::ZERO, 0.0));
             let stand = game.living(game.entity(90).unwrap()).unwrap();
             let before = game.swings_started;
             assert!(
@@ -3135,8 +3112,7 @@ mod tests {
             let host: &dyn Host = game;
             assert_eq!(sleeper.bed_orientation(host), None);
             // A player asleep in the same bed answers the same facing.
-            game.player =
-                Some(horizon_client::motion::PlayerMotion::new(game.motion, Vec3::ZERO).unwrap());
+            game.player = Some(PlayerMotion::new(game.motion, Vec3::ZERO).unwrap());
             crate::game::native_entity_refs::tests::bind_local_player(game, 20, 123);
             game.sleeping = Some([2, 63, 2]);
             let player = game.living(game.entity(20).unwrap()).unwrap();
@@ -3171,11 +3147,7 @@ mod tests {
             // joined player's server record keeps.
             game.lan.as_mut().unwrap().hub.update_guest(12, |g| {
                 g.motion = Some(Box::new(
-                    horizon_client::motion::PlayerMotion::new(
-                        game.motion,
-                        horizon_core::geometry::Vec3::new(3.0, 64.0, 5.0),
-                    )
-                    .unwrap(),
+                    PlayerMotion::new(game.motion, Vec3::new(3.0, 64.0, 5.0)).unwrap(),
                 ))
             });
             let living = game.living(game.entity(12).unwrap()).unwrap();

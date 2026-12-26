@@ -2719,7 +2719,7 @@ fn independent_reloads_read_changed_behaviour_json_and_report_invalid_files() {
     let (facts, paired_world) = BlockFacts::load_pair(&scratch, registry).unwrap();
     assert_eq!(facts.states.len(), registry.len());
     for state in [0, 1, registry.len() - 1] {
-        let state = horizon_world::registry::BlockStateId(state as u32);
+        let state = BlockStateId(state as u32);
         assert_eq!(
             facts.get(state).classes,
             independent_first.get(state).classes
@@ -2747,7 +2747,7 @@ fn independent_reloads_read_changed_behaviour_json_and_report_invalid_files() {
     let changed_pair = BlockFacts::load_pair(&scratch, registry).unwrap();
     let changed_independent = BlockFacts::load(&scratch, registry).unwrap();
     let base_facts = BlockFacts::load(&base, registry).unwrap();
-    let state = horizon_world::registry::BlockStateId(0);
+    let state = BlockStateId(0);
     assert_ne!(
         changed_pair.0.get(state).legacy_solid,
         base_facts.get(state).legacy_solid
@@ -3023,7 +3023,7 @@ fn a_vanilla_client_joins_only_worlds_whose_mods_register_nothing() {
         }
         let sync = crate::lan::data::SyncData::load(
             &root,
-            &horizon_world::loot::PackOverlay::NONE,
+            &PackOverlay::NONE,
             &horizon_world::item_defaults::read(&root).unwrap(),
             &crate::crafting::ResolvedSources::default(),
         )
@@ -3466,7 +3466,7 @@ fn content_mod_trims_keep_their_wire_ids_and_resolve_both_draw_paths() {
     assert_eq!(files["trim_material/trim_assets:gems/ruby"].len(), 2);
     assert!(files.contains_key("loot_table/trim_assets:not_a_trim"));
     let files: Vec<_> = files.into_iter().collect();
-    let overlay = horizon_world::loot::PackOverlay::new(&files);
+    let overlay = PackOverlay::new(&files);
     let item_data =
         crate::test_resources::item_data(root.prepared(), DataLoadOrigin::ClientPreload).unwrap();
     let sync = crate::lan::data::SyncData::load(
@@ -3552,7 +3552,7 @@ fn content_mod_trims_keep_their_wire_ids_and_resolve_both_draw_paths() {
         let file = crate::atlas_sources::texture_resource(texture, dir);
         crate::hud::decode_bytes(&source.read(&file).ok()?)
             .ok()
-            .map(std::sync::Arc::new)
+            .map(Arc::new)
     });
     assert_eq!(pixels, Some((1, 1, ruby_color.to_vec())));
 }
@@ -4008,7 +4008,7 @@ fn an_old_chunks_saved_village_comes_back_with_its_pieces() {
             &self,
             _: i32,
             _: i32,
-        ) -> Option<std::sync::Arc<horizon_world::worldgen::blending::BlendingData>> {
+        ) -> Option<Arc<horizon_world::worldgen::blending::BlendingData>> {
             None
         }
         fn old_biomes(
@@ -4016,7 +4016,7 @@ fn an_old_chunks_saved_village_comes_back_with_its_pieces() {
             _: i32,
             _: i32,
         ) -> Option<
-            std::sync::Arc<
+            Arc<
                 horizon_world::worldgen::biome_chunk::BiomeChunk<
                     horizon_world::worldgen::biome::BiomeId,
                 >,
@@ -4033,7 +4033,7 @@ fn an_old_chunks_saved_village_comes_back_with_its_pieces() {
         }
     }
     let loaded = open();
-    loaded.set_old_world(std::sync::Arc::new(Saved {
+    loaded.set_old_world(Arc::new(Saved {
         chunk: (cx, cz),
         // No box to compare: the pieces can only come from the Children.
         start: SavedStart {
@@ -4060,7 +4060,7 @@ fn an_old_chunks_saved_village_comes_back_with_its_pieces() {
     assert_eq!(back.bounding_box, original.bounding_box);
     // No pieces to load and a box no generated start has: the name and the box only.
     let odd = open();
-    odd.set_old_world(std::sync::Arc::new(Saved {
+    odd.set_old_world(Arc::new(Saved {
         chunk: (cx, cz),
         start: SavedStart {
             name: name.clone(),
@@ -4077,7 +4077,7 @@ fn an_old_chunks_saved_village_comes_back_with_its_pieces() {
     assert_eq!(stub.bounding_box.min, [0, 0, 0]);
     // The box of the start this generator makes there: it is that start.
     let same = open();
-    same.set_old_world(std::sync::Arc::new(Saved {
+    same.set_old_world(Arc::new(Saved {
         chunk: (cx, cz),
         start: SavedStart {
             name: name.clone(),

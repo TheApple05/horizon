@@ -2805,7 +2805,7 @@ mod tests {
         with_chunk_streaming(|game| {
             let stale_epoch = WorldEpoch::new(game.native_lifecycle.epoch().unwrap().get() + 1);
             let level = game.level(game.dim.id()).unwrap();
-            let stale_level = mod_api::LevelRef::new(stale_epoch, level.dimension());
+            let stale_level = LevelRef::new(stale_epoch, level.dimension());
             let stale = ChunkRef::new(stale_level, [0, 0]);
             assert_eq!(game.chunk_forced(stale), None);
             assert!(!game.chunk_set_forced(stale, true));
@@ -2817,7 +2817,7 @@ mod tests {
             } else {
                 Dim::Nether
             };
-            let parked = mod_api::LevelRef::new(level.epoch(), other.key());
+            let parked = LevelRef::new(level.epoch(), other.key());
             let chunk = ChunkRef::new(parked, [1, 1]);
             assert_eq!(game.chunk_forced(chunk), None);
             assert!(!game.chunk_set_forced(chunk, true));
@@ -3568,7 +3568,7 @@ mod tests {
             let back = game.dim;
             game.enter_level(other).unwrap();
             game.enter_level(back).unwrap();
-            let parked = mod_api::LevelRef::new(level.epoch(), other.key());
+            let parked = LevelRef::new(level.epoch(), other.key());
             let chunk = ChunkRef::new(parked, [2, 2]);
             let _guard = in_mod("machines");
             let owner = mod_api::TicketOwner::Block([32, 64, 32]);

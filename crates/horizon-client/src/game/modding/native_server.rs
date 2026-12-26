@@ -6163,7 +6163,7 @@ pub(super) mod fake_action_tests {
         for (x, z) in (-1..=1).flat_map(|x| (-1..=1).map(move |z| (x, z))) {
             let mut chunk = horizon_client::chunk::Chunk::empty(x, z);
             chunk.lit = true;
-            game.world.chunks.insert((x, z), std::sync::Arc::new(chunk));
+            game.world.chunks.insert((x, z), Arc::new(chunk));
         }
         let stone = game
             .pack
@@ -6259,7 +6259,7 @@ pub(super) mod fake_action_tests {
     #[test]
     #[ignore = "daily"]
     fn a_trader_a_fake_player_used_trades_with_the_next_one() {
-        super::super::native_entity_refs::tests::with_game(|game| {
+        with_game(|game| {
             let (player, ..) = fake(game, Some("minecraft:stick"), 0);
             let id = 6000;
             let target = trader(game, id, [2.5, 64.0, 0.5]);
@@ -6292,7 +6292,7 @@ pub(super) mod fake_action_tests {
     #[test]
     #[ignore = "daily"]
     fn a_vehicles_chest_a_fake_player_used_keeps_its_items_and_no_stand_in() {
-        super::super::native_entity_refs::tests::with_game(|game| {
+        with_game(|game| {
             let (player, fake_conn, _) = fake(game, None, 0);
             let at = horizon_core::geometry::Vec3::new(2.5, 64.0, 0.5);
             let diamonds = Some(ItemStack::new("minecraft:diamond", 5));
@@ -6355,7 +6355,7 @@ pub(super) mod fake_action_tests {
     fn a_viewer_keeps_the_vehicle_menu_a_fake_player_used() {
         use horizon_client::containers::BlockEntity;
         use horizon_client::lan::menu::Slots;
-        super::super::native_entity_refs::tests::with_game(|game| {
+        with_game(|game| {
             let (player, fake_conn, real_conn) = fake(game, None, 0);
             let at = horizon_core::geometry::Vec3::new(2.5, 64.0, 0.5);
             let mut cart = Minecart::new(6110, CartKind::Chest, at);
@@ -6453,7 +6453,7 @@ pub(super) mod fake_action_tests {
     #[test]
     #[ignore = "daily"]
     fn a_shulker_box_and_an_ender_chest_a_fake_player_used_are_left_shut() {
-        super::super::native_entity_refs::tests::with_game(|game| {
+        with_game(|game| {
             let (player, ..) = fake(game, None, 0);
             let shulker = [1, 64, 0];
             place(game, shulker, "minecraft:shulker_box");
@@ -6513,7 +6513,7 @@ pub(super) mod fake_action_tests {
     #[test]
     #[ignore = "daily"]
     fn the_servers_own_player_state_comes_back_after_a_fake_use() {
-        super::super::native_entity_refs::tests::with_game(|game| {
+        with_game(|game| {
             let (player, ..) = fake(game, None, 0);
             let dim = game.dim;
             let config = RespawnConfig {
@@ -6582,7 +6582,7 @@ pub(super) mod fake_action_tests {
                 0.0,
             ));
             let target = game.entity(5001).unwrap();
-            let setup = mod_api::PlayerActionSetup::new(
+            let setup = PlayerActionSetup::new(
                 Some(crate::game::api_values::test_snapshot(&ItemStack::new(
                     "minecraft:diamond_sword",
                     1,
@@ -6686,7 +6686,7 @@ pub(super) mod fake_action_tests {
     #[test]
     #[ignore = "daily"]
     fn scoped_fake_use_returns_items_and_restores_persistent_state() {
-        super::super::native_entity_refs::tests::with_game(|game| {
+        with_game(|game| {
             let (player, conn, _) = fake(game, Some("minecraft:diamond"), 1);
             game.lan
                 .as_mut()
@@ -6778,7 +6778,7 @@ pub(super) mod fake_action_tests {
     #[test]
     #[ignore = "daily"]
     fn scoped_fake_use_restores_the_persistent_menu_owner() {
-        super::super::native_entity_refs::tests::with_game(|game| {
+        with_game(|game| {
             let (player, conn, _) = fake(game, Some("minecraft:diamond"), 1);
             let mut menu = Box::new(horizon_client::menu::Menu::new(
                 horizon_client::menu::Kind::Inventory,
@@ -6795,7 +6795,7 @@ pub(super) mod fake_action_tests {
                 .crafting
                 .inventory = Some(menu);
             place(game, [1, 64, 0], "minecraft:chest");
-            let setup = mod_api::PlayerActionSetup::new(
+            let setup = PlayerActionSetup::new(
                 Some(crate::game::api_values::test_snapshot(&ItemStack::new(
                     "minecraft:oak_log",
                     1,
@@ -6825,7 +6825,7 @@ pub(super) mod fake_action_tests {
     #[test]
     #[ignore = "daily"]
     fn scoped_fake_use_uses_viewpoint_secondary_use_and_restores_on_refusal() {
-        super::super::native_entity_refs::tests::with_game(|game| {
+        with_game(|game| {
             let (player, conn, _) = fake(game, Some("minecraft:diamond"), 1);
             let setup = |item, sneaking| {
                 PlayerActionSetup::new(
@@ -6935,7 +6935,7 @@ pub(super) mod fake_action_tests {
     #[test]
     #[ignore = "daily"]
     fn fake_entity_interaction_checks_targets_and_does_not_use_items_in_air() {
-        super::super::native_entity_refs::tests::with_game(|game| {
+        with_game(|game| {
             let (player, ..) = fake(game, Some("minecraft:ender_pearl"), 0);
             let near = zombie(game, 5000, [2.0, 64.0, 0.5]);
             let far = zombie(game, 5001, [20.0, 64.0, 0.5]);
@@ -6986,7 +6986,7 @@ pub(super) mod fake_action_tests {
         mod_platform::testing::with_mods(
             vec![mod_api::ModEntry::new("boom", Box::new(Boom))].into(),
             || {
-                super::super::native_entity_refs::tests::with_game(|game| {
+                with_game(|game| {
                     let (player, conn, _) = fake(game, Some("minecraft:diamond"), 0);
                     let setup = PlayerActionSetup::new(
                         Some(crate::game::api_values::test_snapshot(&ItemStack::new(
@@ -7046,7 +7046,7 @@ pub(super) mod fake_action_tests {
             )]
             .into(),
             || {
-                super::super::native_entity_refs::tests::with_game(|game| {
+                with_game(|game| {
                     let (player, ..) = fake(game, Some("minecraft:diamond"), 0);
                     game.use_failed = true;
                     let result = player
@@ -7093,7 +7093,7 @@ pub(super) mod fake_action_tests {
     #[test]
     #[ignore = "daily"]
     fn mob_target_setters_refuse_persistent_and_acting_fakes() {
-        super::super::native_entity_refs::tests::with_game(|game| {
+        with_game(|game| {
             let (player, conn, _) = fake(game, None, 0);
             let entity = zombie(game, 5000, [2.0, 64.0, 0.5]);
             let mob = game.mob(entity).unwrap();
@@ -7474,7 +7474,7 @@ pub(super) mod fake_action_tests {
     #[ignore = "daily"]
     fn a_turn_at_a_place_is_refused_for_another_guest() {
         use super::super::lan_actions::TurnRefused;
-        super::super::native_entity_refs::tests::with_game(|game| {
+        with_game(|game| {
             let (_, fake_conn, real_conn) = fake(game, None, 0);
             let gi = game
                 .lan
@@ -7569,7 +7569,7 @@ pub(super) mod fake_action_tests {
     #[test]
     #[ignore = "daily"]
     fn a_fakes_action_is_refused_before_anything_runs() {
-        super::super::native_entity_refs::tests::with_game(|game| {
+        with_game(|game| {
             let (player, ..) = fake(game, Some("minecraft:water_bucket"), 0);
             // Out of reach: nothing used, the bucket still full.
             let far = PlayerAction::UseOn {
@@ -7615,7 +7615,7 @@ pub(super) mod fake_action_tests {
         }
         for kind in [Kind::UseOn, Kind::Attack, Kind::BreakBlock] {
             for count in [1u128, 64, 256] {
-                super::super::native_entity_refs::tests::with_game(|game| {
+                with_game(|game| {
                     let (first, ..) = fake(game, None, 0);
                     let level = game.level(game.dim.id()).unwrap();
                     let mut players = vec![first];
@@ -7674,7 +7674,7 @@ pub(super) mod fake_action_tests {
 
     #[test]
     fn the_acting_mark_clears_on_a_panic_and_each_action_starts_unblocked() {
-        let action = std::sync::Arc::new(super::FakeAction::default());
+        let action = Arc::new(super::FakeAction::default());
         let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let _acting = Acting::start(&action);
             panic!("a mod's hook panics");
@@ -7694,7 +7694,7 @@ pub(super) mod fake_action_tests {
     #[test]
     #[ignore = "daily"]
     fn a_fakes_action_leaves_the_per_action_state_as_it_was() {
-        super::super::native_entity_refs::tests::with_game(|game| {
+        with_game(|game| {
             let (player, ..) = fake(game, Some("minecraft:oak_log"), 0);
             let before = super::super::Hit {
                 pos: [7, 7, 7],
@@ -7719,7 +7719,7 @@ pub(super) mod fake_action_tests {
     #[test]
     #[ignore = "daily"]
     fn a_real_player_is_unaffected_at_every_effect_site() {
-        super::super::native_entity_refs::tests::with_game(|game| {
+        with_game(|game| {
             let (_, _, real_conn) = fake(game, None, 0);
             for effect in [
                 FakeEffect::Menu,
@@ -7783,7 +7783,7 @@ pub(super) mod fake_action_tests {
         }
 
         crate::entry::install_client_hooks();
-        super::super::native_entity_refs::tests::with_game(|game| {
+        with_game(|game| {
             let (player, fake_conn, _) = fake(game, Some("minecraft:oak_log"), 0);
             let far = [10, 63, 0];
             let beside = [10, 63, 1];
@@ -7855,7 +7855,7 @@ pub(super) mod fake_action_tests {
     #[test]
     #[ignore = "daily"]
     fn fake_player_creation_continues_past_i32_max() {
-        super::super::native_entity_refs::tests::with_game(|game| {
+        with_game(|game| {
             super::super::bossbars::audience_tests::add_real_and_fake(game);
             let level = game.level(game.dim.id()).unwrap();
             game.next_entity = i32::MAX as u32;

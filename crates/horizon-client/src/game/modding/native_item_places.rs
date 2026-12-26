@@ -808,12 +808,8 @@ pub(super) mod tests {
                 .get("minecraft:zombie")
                 .unwrap()
                 .clone();
-            let mut mob = horizon_client::mobs::Mob::new(
-                9010,
-                kind,
-                horizon_core::geometry::Vec3::new(0.5, 64.0, 0.5),
-                0.0,
-            );
+            let mut mob =
+                horizon_client::mobs::Mob::new(9010, kind, Vec3::new(0.5, 64.0, 0.5), 0.0);
             mob.first_tick = false;
             assert!(mob.set_equipment_stack(
                 EquipmentSlot::Chest as usize,
@@ -1109,11 +1105,7 @@ pub(super) mod tests {
     #[ignore = "daily"]
     fn stand_equipment_effects_wait_for_root_commit() {
         with_game(|game| {
-            let mut stand = horizon_client::entities::ArmorStand::new(
-                40,
-                horizon_core::geometry::Vec3::ZERO,
-                0.0,
-            );
+            let mut stand = horizon_client::entities::ArmorStand::new(40, Vec3::ZERO, 0.0);
             stand.first_tick = false;
             game.armor_stands.push(stand);
             game.audio.capture = Some(Vec::new());
@@ -1189,7 +1181,7 @@ pub(super) mod tests {
         game.mobs.push(horizon_client::mobs::Mob::new(
             30,
             kind,
-            horizon_core::geometry::Vec3::new(0.5, 64.0, 0.5),
+            Vec3::new(0.5, 64.0, 0.5),
             0.0,
         ));
         30
@@ -1283,7 +1275,7 @@ pub(super) mod tests {
                     .get("minecraft:zombie")
                     .unwrap()
                     .clone(),
-                horizon_core::geometry::Vec3::new(2.5, 64.0, 0.5),
+                Vec3::new(2.5, 64.0, 0.5),
                 0.0,
             ));
             let host: &mut dyn ServerHost = game;
@@ -1367,11 +1359,8 @@ pub(super) mod tests {
         use super::super::commands::Target;
         with_game(|game| {
             game.options.dedicated = Some(Vec::new());
-            game.carts.push(Minecart::new(
-                500,
-                CartKind::Chest,
-                horizon_core::geometry::Vec3::ZERO,
-            ));
+            game.carts
+                .push(Minecart::new(500, CartKind::Chest, Vec3::ZERO));
             let host: &mut dyn ServerHost = game;
             let entity = host.entity(500).unwrap();
             let items = entity.capability(host, &ENTITY_ITEMS, ()).unwrap();
@@ -1469,11 +1458,8 @@ pub(super) mod tests {
     fn a_kept_handler_reaches_nothing_once_its_world_closes() {
         with_game(|game| {
             game.options.dedicated = Some(Vec::new());
-            game.carts.push(Minecart::new(
-                500,
-                CartKind::Chest,
-                horizon_core::geometry::Vec3::ZERO,
-            ));
+            game.carts
+                .push(Minecart::new(500, CartKind::Chest, Vec3::ZERO));
             let host: &mut dyn ServerHost = game;
             let entity = host.entity(500).unwrap();
             let items = entity.capability(host, &ENTITY_ITEMS, ()).unwrap();
@@ -2095,7 +2081,7 @@ pub(super) mod tests {
     fn a_chest_minecarts_items_are_its_slots() {
         with_game(|game| {
             game.options.dedicated = Some(Vec::new());
-            let position = horizon_core::geometry::Vec3::new(0.5, 65.0, 0.5);
+            let position = Vec3::new(0.5, 65.0, 0.5);
             game.carts
                 .push(Minecart::new(500, CartKind::Chest, position));
             let host: &mut dyn ServerHost = game;
@@ -2297,7 +2283,7 @@ pub(super) mod tests {
         game.mobs.push(horizon_client::mobs::Mob::new(
             id,
             kind,
-            horizon_core::geometry::Vec3::new(0.5, y, 0.5),
+            Vec3::new(0.5, y, 0.5),
             0.0,
         ));
     }
@@ -2456,7 +2442,7 @@ pub(super) mod tests {
         with_bin_pigs(&bin, |game| {
             open_to_lan(game);
             hopper_with(game, "down", Some(ItemStack::new("minecraft:stick", 3)));
-            let position = horizon_core::geometry::Vec3::new(0.5, 63.0, 0.5);
+            let position = Vec3::new(0.5, 63.0, 0.5);
             game.carts
                 .push(Minecart::new(500, CartKind::Chest, position));
             // A guest standing in the same cell, and no pig anywhere.

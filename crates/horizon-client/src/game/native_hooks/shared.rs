@@ -5142,7 +5142,7 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn enchantment_registry_returns_records_and_unknown_cost() {
-        super::super::native_entity_refs::tests::with_game(|game| {
+        with_game(|game| {
             let all = game.enchantments();
             let sharpness = all.iter().find(|e| e.id == "minecraft:sharpness").unwrap();
             assert_eq!(
@@ -5191,7 +5191,7 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_servers_synced_enchantment_reaches_the_registry_reads() {
-        super::super::native_entity_refs::tests::with_game(assert_synced_enchantment_reads);
+        with_game(assert_synced_enchantment_reads);
     }
 
     fn assert_synced_enchantment_reads(game: &mut super::Game<'_>) {
@@ -5281,7 +5281,7 @@ mod tests {
                 None
             }
         }
-        super::super::native_entity_refs::tests::with_game(|game| {
+        with_game(|game| {
             let (got, _) = scoped(Language::load(&[&Empty], "en_us"), || {
                 (
                     game.translate("horizon.options.controller"),
@@ -5881,14 +5881,14 @@ mod tests {
             &settings,
             std::time::Instant::now(),
             false,
-            crate::game::execution_role::ExecutionRole::IntegratedServer,
+            ExecutionRole::IntegratedServer,
             &Progress::new(),
             &mut |_, _| unreachable!(),
         )
         .unwrap();
         let mut options = Options::parse(std::iter::empty()).unwrap().unwrap();
         options.resources = root.clone();
-        options.execution_role = crate::game::execution_role::ExecutionRole::IntegratedServer;
+        options.execution_role = ExecutionRole::IntegratedServer;
         let game = Game::new(
             &loaded.resources,
             loaded.pack,
@@ -5981,7 +5981,7 @@ mod tests {
             &settings,
             std::time::Instant::now(),
             false,
-            crate::game::execution_role::ExecutionRole::IntegratedServer,
+            ExecutionRole::IntegratedServer,
             &Progress::new(),
             &mut |_, _| unreachable!("no menu handoff"),
         )

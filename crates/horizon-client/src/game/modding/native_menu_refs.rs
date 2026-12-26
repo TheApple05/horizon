@@ -1794,12 +1794,7 @@ mod tests {
                 host.hub.guests.update(0, |guest| guest.carried = value);
             }
             host.hub
-                .open_native_menu(
-                    1,
-                    1,
-                    horizon_core::nbt::Tag::String("test".into()),
-                    vec![Some(stone.clone())],
-                )
+                .open_native_menu(1, 1, Tag::String("test".into()), vec![Some(stone.clone())])
                 .unwrap();
             let menu = game.player_container_menu(player).unwrap();
             let expected_state = game.lan.as_ref().unwrap().hub.guests[0]
@@ -1869,12 +1864,7 @@ mod tests {
             let value = Some(stone.clone());
             host.hub.guests.update(0, |guest| guest.carried = value);
             host.hub
-                .open_native_menu(
-                    1,
-                    1,
-                    horizon_core::nbt::Tag::String("test".into()),
-                    vec![None],
-                )
+                .open_native_menu(1, 1, Tag::String("test".into()), vec![None])
                 .unwrap();
             let menu = game.player_container_menu(player).unwrap();
             assert_ne!(menu.container_id(game), Some(0));
@@ -1890,7 +1880,7 @@ mod tests {
                 1,
                 "minecraft:generic_9x3",
                 None,
-                horizon_core::nbt::Tag::String("gone".into()),
+                Tag::String("gone".into()),
                 (0, 70, 0),
                 horizon_client::lan::menu::Slots::Block((0, 70, 0)),
                 vec![None; 27],
@@ -1958,7 +1948,7 @@ mod tests {
                 let value = Some(stone.clone());
                 host.hub.guests.update(0, |guest| guest.carried = value);
             }
-            let title = horizon_core::nbt::Tag::String("test".into());
+            let title = Tag::String("test".into());
             let window = host
                 .hub
                 .open_native_menu(1, 1, title.clone(), vec![Some(stone.clone())])
@@ -2090,7 +2080,7 @@ mod tests {
             game.world
                 .block_entities
                 .insert(a, BlockEntity::Chest(vec![Some(gold.clone())]));
-            let title = horizon_core::nbt::Tag::String("dimension".into());
+            let title = Tag::String("dimension".into());
             game.lan.as_mut().unwrap().hub.open_container(
                 1,
                 "minecraft:generic_9x1",

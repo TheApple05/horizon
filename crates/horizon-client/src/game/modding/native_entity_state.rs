@@ -1922,7 +1922,7 @@ mod tests {
                 Some(false),
                 "live secondary use, not last tick's body flag"
             );
-            let stale = EntityRef::new(mod_api::WorldEpoch::new(0), 7);
+            let stale = EntityRef::new(WorldEpoch::new(0), 7);
             assert_eq!(stale.is_shift_key_down(game), None);
             game.remote.as_mut().unwrap().logged_in = false;
             assert!(game.local_player().is_none());
@@ -2002,7 +2002,7 @@ mod tests {
             let host = &*game as &dyn mod_api::ClientHost;
             assert_eq!(stand.fluid_heights(host), None);
             assert_eq!(stand.eye_fluid(host), None);
-            let stale = EntityRef::new(mod_api::WorldEpoch::new(0), 15);
+            let stale = EntityRef::new(WorldEpoch::new(0), 15);
             assert_eq!(stale.fluid_heights(host), None);
             assert_eq!(stale.eye_fluid(host), None);
             game.handle_packet(play::Clientbound::RemoveEntities(play::RemoveEntities {
@@ -2053,7 +2053,7 @@ mod tests {
             assert_eq!(local.ticks_frozen(host), Some(45));
             assert_eq!(zombie.ticks_frozen(host), Some(90));
             assert_eq!(stand.ticks_frozen(host), None);
-            let stale = EntityRef::new(mod_api::WorldEpoch::new(0), 15);
+            let stale = EntityRef::new(WorldEpoch::new(0), 15);
             assert_eq!(stale.ticks_frozen(host), None);
 
             // Local prediction thaws the local player between packets (the
@@ -2437,7 +2437,7 @@ mod tests {
                 assert_eq!(anchored.is_hanging(game), Some(false));
 
                 // Stale handle (wrong epoch) returns None.
-                let stale = EntityRef::new(mod_api::WorldEpoch::new(0), 40);
+                let stale = EntityRef::new(WorldEpoch::new(0), 40);
                 assert_eq!(stale.piston_push_reaction(game), None);
                 assert_eq!(stale.is_hanging(game), None);
 
