@@ -5394,9 +5394,9 @@ impl Lod {
         }
         self.cutout = self.cutout_pending.take();
     }
-    /// A coarser leaf without its first sample is not active yet. Keep its
-    /// immediate children until it can take over. Reversing direction can
-    /// also leave the original leaf waiting for fresh samples at the seam.
+    /// A coarser leaf without its first sample is not active yet. Two
+    /// replans before sampling completes can move that leaf more than
+    /// one level above the drawn tile. A reversal can request the tile itself.
     fn awaiting_replacement_sample(&self, key: TileKey) -> bool {
         let Some((_, _, distance, ..)) = self.area else {
             return false;
@@ -5405,11 +5405,13 @@ impl Lod {
         if key.reach(self.plan.camera) > (i64::from(distance.min(MAX_CHUNKS)) * 16).pow(2) {
             return false;
         }
-        let leaf = if self.plan.nodes.contains(&key) {
-            key
-        } else {
-            key.parent()
-        };
+        let mut leaf = key;
+        while !self.plan.nodes.contains(&leaf) {
+            if leaf.level >= MAX_LEVEL {
+                return false;
+            }
+            leaf = leaf.parent();
+        }
         self.complete.get(&leaf) == Some(&false)
             && !self.plan.split.contains(&leaf)
             && !self.retry.contains_key(&leaf)
@@ -9569,6 +9571,13 @@ mod tests {
         assert_eq!(lod.plan.planned_leaf((0, 18)), Some(parent));
         assert!(!lod.ready.contains_key(&parent));
         assert!(lod.removed().is_empty(), "released before sampling");
+        step(&mut lod, -256.);
+        assert_eq!(lod.plan.planned_leaf((0, 18)), Some(parent.parent()));
+        assert!(!lod.plan.nodes.contains(&parent));
+        assert!(
+            lod.removed().is_empty(),
+            "released after a second coarsening"
+        );
         step(&mut lod, 17.);
         assert!(lod.removed().is_empty(), "released during reversal");
         step(&mut lod, 0.);
