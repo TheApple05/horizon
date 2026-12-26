@@ -7,6 +7,7 @@ use std::io::{self, Read};
 
 #[derive(Deserialize)]
 struct Record {
+    #[serde(default)]
     mods: Vec<Mod>,
     libraries: Vec<Library>,
 }
@@ -20,6 +21,8 @@ struct Mod {
 struct Library {
     file: String,
     sha256: String,
+    #[serde(rename = "mod")]
+    mod_id: Option<String>,
 }
 
 fn read_regular(path: &Path) -> Result<fs::File, String> {
@@ -66,7 +69,7 @@ pub(super) struct Engine {
 }
 
 impl Engine {
-    pub(super) fn inspect(program: &Path, pinned: bool) -> Result<Option<Self>, String> {
+    pub(super) fn inspect(program: &Path) -> Result<Self, String> {
         let exe = program
             .canonicalize()
             .map_err(|e| format!("Cannot locate the server engine: {e}"))?;
@@ -77,10 +80,6 @@ impl Engine {
             Err(e) if e.kind() == io::ErrorKind::NotFound => false,
             Err(e) => return Err(format!("Cannot check native-mods.json: {e}")),
         };
-        // A standard game distributed beside the supervisor needs no native override.
-        if !has_record && !pinned {
-            return Ok(None);
-        }
         let mut mods = BTreeSet::new();
         let mut files = BTreeMap::new();
         if has_record {
@@ -91,7 +90,16 @@ impl Engine {
                     return Err("Invalid mod list in native-mods.json".into());
                 }
             }
+            // cargo horizon-mod writes just libraries. Launcher builds also list
+            // compiled-in mods, which need not have their own shared library.
+            let listed = !mods.is_empty();
             for lib in manifest.libraries {
+                if let Some(id) = lib.mod_id {
+                    if !plain_name(&id) || (listed && !mods.contains(&id)) {
+                        return Err("Invalid library mod in native-mods.json".into());
+                    }
+                    mods.insert(id);
+                }
                 let name = Path::new(&lib.file);
                 if name.file_name() != Some(name.as_os_str()) || lib.file.contains([':', '\\', '/'])
                 {
@@ -122,10 +130,10 @@ impl Engine {
         let code = digest(
             serde_json::to_vec(&("server-engine-v1", binary, files)).map_err(|e| e.to_string())?,
         );
-        Ok(Some(Self {
+        Ok(Self {
             code,
             mods,
             record_digest,
-        }))
+        })
     }
 }

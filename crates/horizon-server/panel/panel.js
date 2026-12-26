@@ -236,9 +236,11 @@ function show(view) {
 // Review keys stay in memory only while this page is open. The supervisor checks
 // the key against the current delegation on every decision.
 let reviewKey = "";
+let reviewSequence = 0;
 const localReview = ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname);
 
 function clearReview() {
+  reviewSequence++;
   reviewKey = "";
   $("review-key").value = "";
   $("web-request").hidden = true;
@@ -246,12 +248,16 @@ function clearReview() {
 }
 
 async function reviewRequest(action, id) {
-  if (!localReview) return;
+  if (!localReview || !reviewKey) return;
+  const sequence = ++reviewSequence;
   const key = reviewKey;
+  const current = () => sequence === reviewSequence && key === reviewKey;
   const box = $("web-request");
+  // Keep Close available while a decision is in flight.
+  for (const button of box.querySelectorAll(".inline-form button:not(:last-child)")) button.disabled = true;
   try {
     const result = await api("POST", "/api/v1/panel/mod-permissions", { key, action, id });
-    if (key !== reviewKey || !key) return;
+    if (!current()) return;
     const { service, status, group, scope, warning } = result;
     const decide = async (choice) => {
       if (choice === "allow" && !(await ask({
@@ -259,7 +265,7 @@ async function reviewRequest(action, id) {
         text: "This authorizes " + service.requester + " for this server build, " + scope + ".",
         ok: "Allow",
       }))) return;
-      if (reviewKey === key) await reviewRequest(choice, service.id);
+      if (current()) await reviewRequest(choice, service.id);
     };
     box.replaceChildren(
       h("header", { class: "card-head" }, h("h2", {}, "GET " + service.host), h("span", { class: "state" }, status)),
@@ -276,7 +282,7 @@ async function reviewRequest(action, id) {
     );
     box.hidden = false;
   } catch (e) {
-    if (reviewKey !== key) return;
+    if (!current()) return;
     clearReview();
     if (e instanceof SignedOut) show("signed-out");
     toast(e.message, true);

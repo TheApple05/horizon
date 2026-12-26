@@ -14,6 +14,10 @@ pub(super) struct Delegate {
 #[serde(deny_unknown_fields)]
 pub(super) struct State {
     pub unrestricted: Option<String>,
+    #[serde(default)]
+    pub previous: Option<String>,
+    #[serde(default)]
+    pub verified_updates: std::collections::BTreeSet<String>,
     pub web: BTreeMap<String, Decision>,
     pub delegates: BTreeMap<String, Delegate>,
 }

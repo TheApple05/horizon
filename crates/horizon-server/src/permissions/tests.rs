@@ -58,9 +58,7 @@ impl Fixture {
     }
 
     fn review(&self) -> Review {
-        Review::inspect(&self.server, &self.config, &self.program)
-            .unwrap()
-            .unwrap()
+        Review::inspect(&self.config, &self.program).unwrap()
     }
 
     fn store(&self) -> Store {
@@ -111,17 +109,124 @@ fn required_override_tracks_engine_and_shared_code_but_not_world_data() {
     fs::write(path, record.to_string()).unwrap();
     assert!(f.review().require_override(&state).is_err());
     fs::write(f.export.join("audit.dll"), b"replaced library").unwrap();
-    assert!(Review::inspect(&f.server, &f.config, &f.program).is_err());
+    assert!(Review::inspect(&f.config, &f.program).is_err());
 }
 
 #[test]
-fn stock_engine_starts_quietly_and_absent_mod_cannot_receive_a_grant() {
+fn default_resolution_and_missing_records_do_not_establish_trust() {
     let f = Fixture::new();
+    let before = f.review();
     fs::remove_file(f.export.join("native-mods.json")).unwrap();
-    assert!(Engine::inspect(&f.program, false).unwrap().is_none());
-    let pinned = f.review();
-    assert!(pinned.requests.is_empty());
-    assert!(pinned.require_override(&State::default()).is_err());
+    let auto = Review::inspect(&Config::default(), &f.program).unwrap();
+    assert!(f.review().requests.is_empty());
+    assert_eq!(auto.engine.code, f.review().engine.code);
+    assert_ne!(before.engine.code, auto.engine.code);
+    assert!(auto.require_override(&State::default()).is_err());
+    command(
+        &f.server,
+        &[
+            "unrestricted".into(),
+            auto.engine.code,
+            "--accept-risk".into(),
+        ],
+    )
+    .unwrap();
+    check(&f.server, &Config::default(), &f.program).unwrap();
+    fs::write(&f.program, b"different engine").unwrap();
+    assert!(check(&f.server, &Config::default(), &f.program).is_err());
+}
+
+#[test]
+fn only_reviewed_servers_continue_on_verified_unmodified_updates() {
+    let f = Fixture::new();
+    let stock = f.root.join("stock");
+    fs::create_dir(&stock).unwrap();
+    let program = stock.join("engine");
+    fs::write(&program, "new release").unwrap();
+    verified_update(&f.server, &program).unwrap();
+    assert!(check(&f.server, &Config::default(), &program).is_err());
+    command(
+        &f.server,
+        &[
+            "unrestricted".into(),
+            f.review().engine.code,
+            "--accept-risk".into(),
+        ],
+    )
+    .unwrap();
+    verified_update(&f.server, &f.program).unwrap();
+    assert!(f.store().state.verified_updates.is_empty());
+    verified_update(&f.server, &program).unwrap();
+    check(&f.server, &Config::default(), &program).unwrap();
+    fs::write(stock.join("addon.dll"), "new code").unwrap();
+    assert!(check(&f.server, &Config::default(), &program).is_err());
+    fs::remove_file(stock.join("addon.dll")).unwrap();
+    command(&f.server, &["block".into()]).unwrap();
+    assert!(check(&f.server, &Config::default(), &program).is_err());
+}
+
+#[test]
+fn sdk_library_rows_supply_mod_identities_without_a_top_level_list() {
+    let f = Fixture::new();
+    let path = f.export.join("native-mods.json");
+    let mut record: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    record.as_object_mut().unwrap().remove("mods");
+    fs::write(&path, record.to_string()).unwrap();
+    let review = f.review();
+    assert!(review.engine.mods.contains("audit"));
+    assert_eq!(review.requests.len(), 3);
+    assert!(review.requests.values().all(|req| req.requester == "audit"));
+    record["mods"] = json!([{"id":"maps"}]);
+    fs::write(path, record.to_string()).unwrap();
+    assert!(Engine::inspect(&f.program).is_err());
+}
+
+#[test]
+fn only_the_last_two_approvals_survive_for_rollback_and_block_clears_both() {
+    let f = Fixture::new();
+    for code in ["first", "second", "third", "third"] {
+        fs::write(&f.program, code).unwrap();
+        command(
+            &f.server,
+            &[
+                "unrestricted".into(),
+                f.review().engine.code,
+                "--accept-risk".into(),
+            ],
+        )
+        .unwrap();
+    }
+    for (code, allowed) in [("first", false), ("second", true), ("third", true)] {
+        fs::write(&f.program, code).unwrap();
+        assert_eq!(check(&f.server, &f.config, &f.program).is_ok(), allowed);
+    }
+    command(&f.server, &["block".into()]).unwrap();
+    for code in ["second", "third"] {
+        fs::write(&f.program, code).unwrap();
+        assert!(check(&f.server, &f.config, &f.program).is_err());
+    }
+}
+
+#[test]
+fn oversized_approval_leaves_the_previous_policy_and_decision_intact() {
+    let mut f = Fixture::new();
+    f.config.mod_http.0.get_mut("audit").unwrap().hosts = (0..400)
+        .map(|i| format!("host-{i}.{}.example.com", "a".repeat(52)))
+        .collect();
+    let review = f.review();
+    let mut state = State::default();
+    for key in review.requests.keys() {
+        state.decide(&review, "deny", key).unwrap();
+        let before = review.policy(&state).unwrap();
+        if let Err(error) = state.decide(&review, "allow", key) {
+            assert!(error.contains("24 KiB"));
+            assert_eq!(state.status(key), "denied");
+            assert!(before.is_some());
+            assert_eq!(review.policy(&state).unwrap(), before);
+            return;
+        }
+    }
+    panic!("test destinations did not reach the handoff limit");
 }
 
 #[test]
@@ -191,7 +296,7 @@ fn owner_must_approve_before_probe_and_only_current_grants_reach_a_restart() {
         cmd.env(ENV, "stale")
             .env("HORIZON_CLIENT_WEB_GRANTS", "stale")
             .env("HORIZON_CLIENT_WEB_REVIEW", "stale");
-        prepare(&f.server, &f.program, &mut cmd)?;
+        assert!(prepare(&f.server, &f.program, &mut cmd)?);
         let value = |name: &str| {
             cmd.get_envs()
                 .find(|(k, _)| *k == name)

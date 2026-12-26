@@ -27,10 +27,15 @@ pub fn check_starts(
     config: &crate::config::Config,
 ) -> Result<(), String> {
     let reviewed = crate::permissions::reviewed_record(dir, config, program)?;
-    probe(program, reviewed.as_deref())
+    probe(program, reviewed.as_deref(), !config.mod_http.is_default())
 }
 
-fn probe(program: &Path, reviewed: Option<&str>) -> Result<(), String> {
+fn supports_web_policy(reply: &[u8]) -> bool {
+    serde_json::from_slice::<serde_json::Value>(reply)
+        .is_ok_and(|value| value["server_mod_http"].as_u64() == Some(1))
+}
+
+fn probe(program: &Path, reviewed: Option<&str>, web_policy: bool) -> Result<(), String> {
     let mut command = crate::process::command(program);
     command.env_remove("HORIZON_REVIEWED_NATIVE_RECORD");
     if let Some(hash) = reviewed {
@@ -42,13 +47,20 @@ fn probe(program: &Path, reviewed: Option<&str>) -> Result<(), String> {
         .env_remove("HORIZON_CLIENT_WEB_GRANTS")
         .env_remove("HORIZON_CLIENT_WEB_REVIEW");
     let output = command
-        .arg("--help")
+        .arg(if web_policy { "--launch-api" } else { "--help" })
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
+        .stdout(if web_policy {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stderr(Stdio::piped())
         .output()
         .map_err(|e| format!("the game ({}) can't start: {e}", program.display()))?;
     if output.status.success() {
+        if web_policy && !supports_web_policy(&output.stdout) {
+            return Err("This engine does not support supervised mod HTTP decisions. Update the engine or remove [mod_http] before starting.".into());
+        }
         return Ok(());
     }
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -187,7 +199,15 @@ pub fn spawn(
     )
     .map_err(|e| format!("{}: {e}", program.display()))?;
     let claims = lease(program, &command, dir)?;
-    crate::permissions::prepare(dir, program, &mut command)?;
+    if crate::permissions::prepare(dir, program, &mut command)? {
+        // A restart can select a different reader or add requests since the
+        // startup probe. Check even when all of those requests were denied.
+        let record = command
+            .get_envs()
+            .find(|(name, _)| *name == "HORIZON_REVIEWED_NATIVE_RECORD")
+            .and_then(|(_, value)| value?.to_str());
+        probe(program, record, true)?;
+    }
     let child = command
         .spawn()
         .map_err(|e| format!("{}: {e}", program.display()))?;
@@ -753,20 +773,28 @@ mod tests {
         assert!(status.success(), "{status}");
     }
 
+    #[test]
+    fn a_legacy_engine_cannot_consume_the_supervised_policy() {
+        assert!(!supports_web_policy(br#"{"launch_api":1}"#));
+        assert!(!supports_web_policy(b"usage: horizon-client"));
+        assert!(!supports_web_policy(br#"{"server_mod_http":2}"#));
+        assert!(supports_web_policy(br#"{"server_mod_http":1}"#));
+    }
+
     /// `check_starts` on a script this test process just wrote. Another test's spawn can fork while the
     /// script's write handle is still open, and its child keeps that handle until it execs: running the
     /// script meanwhile fails with ETXTBSY (Linux), so that one error is retried.
     #[cfg(unix)]
     fn check_written(program: &Path) -> Result<(), String> {
         for _ in 0..50 {
-            match probe(program, None) {
+            match probe(program, None, false) {
                 Err(e) if e.contains("Text file busy") => {
                     std::thread::sleep(std::time::Duration::from_millis(20))
                 }
                 other => return other,
             }
         }
-        probe(program, None)
+        probe(program, None, false)
     }
 
     #[cfg(unix)]

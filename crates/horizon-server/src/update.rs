@@ -636,7 +636,12 @@ fn save(body: impl Read, file: &mut std::fs::File, release: &Release) -> Result<
 
 /// Unpacks a release archive into `<root>/releases/<tag>`, with its `.local/horizon-client` linked to the
 /// install's prepared game files (which updates keep), as the installers do. It doesn't switch to it.
-pub fn unpack(install: &Install, archive: &Path, tag: &str) -> Result<PathBuf, String> {
+pub fn unpack(
+    install: &Install,
+    archive: &Path,
+    tag: &str,
+    verified_for: Option<&Path>,
+) -> Result<PathBuf, String> {
     if tag.is_empty() || tag.contains(['/', '\\']) || tag.starts_with('.') {
         return Err(format!("{tag:?} isn't a release name"));
     }
@@ -647,9 +652,8 @@ pub fn unpack(install: &Install, archive: &Path, tag: &str) -> Result<PathBuf, S
     let scratch = install
         .root
         .join("releases")
-        .join(format!(".{tag}.unpacking"));
-    let _ = std::fs::remove_dir_all(&scratch);
-    std::fs::create_dir_all(&scratch).map_err(|e| format!("{}: {e}", scratch.display()))?;
+        .join(format!(".{tag}.{}.unpacking", crate::api::random_token()));
+    std::fs::create_dir(&scratch).map_err(|e| format!("{}: {e}", scratch.display()))?;
     let result = (|| {
         let name = archive.to_string_lossy();
         if name.ends_with(".zip") {
@@ -696,6 +700,15 @@ pub fn unpack(install: &Install, archive: &Path, tag: &str) -> Result<PathBuf, S
             let path = source.join(name);
             if path.is_file() {
                 let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755));
+            }
+        }
+        if let Some(dir) = verified_for {
+            for name in ["horizon-engine", "horizon-client"] {
+                let program = source.join(exe(name));
+                if program.is_file() {
+                    crate::permissions::verified_update(dir, &program)?;
+                    break;
+                }
             }
         }
         if target.exists() {
@@ -836,7 +849,8 @@ pub fn command(dir: &Path, args: &[String]) -> Result<(), String> {
         println!("Already on {tag}.");
         return Ok(());
     }
-    let unpacked = unpack(&install, &archive, &tag);
+    // A local --archive has no signed release metadata.
+    let unpacked = unpack(&install, &archive, &tag, staged.as_ref().map(|_| dir));
     drop(staged);
     unpacked?;
     switch_to(dir, &install, &tag, timeout)
@@ -1284,7 +1298,7 @@ mod tests {
             .status()
             .unwrap();
         assert!(status.success());
-        let release = unpack(&install, &archive, "v2").unwrap();
+        let release = unpack(&install, &archive, "v2", None).unwrap();
         assert_eq!(release, install.release("v2"));
         assert_eq!(
             std::fs::read_to_string(release.join("horizon-engine")).unwrap(),
@@ -1306,17 +1320,17 @@ mod tests {
         assert_eq!(install.current().as_deref(), Some("v1"));
         assert!(!install.root.join("releases/.v2.unpacking").exists());
         assert!(
-            unpack(&install, &archive, "v1")
+            unpack(&install, &archive, "v1", None)
                 .unwrap_err()
                 .contains("in use")
         );
-        assert!(unpack(&install, &archive, "../x").is_err());
+        assert!(unpack(&install, &archive, "../x", None).is_err());
         let empty = source.join("empty.zip");
         zip::ZipWriter::new(std::fs::File::create(&empty).unwrap())
             .finish()
             .unwrap();
         assert!(
-            unpack(&install, &empty, "v3")
+            unpack(&install, &empty, "v3", None)
                 .unwrap_err()
                 .contains("holds no horizon-server")
         );

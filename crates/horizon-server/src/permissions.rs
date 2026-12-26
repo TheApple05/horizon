@@ -67,16 +67,10 @@ struct Review {
 }
 
 impl Review {
-    fn inspect(dir: &Path, config: &Config, program: &Path) -> Result<Option<Self>, String> {
-        // An explicit path to the ordinary engine beside the supervisor is still vanilla.
-        let pinned = !config.engine.path.is_empty()
-            && !launch::program(&Config::default(), dir)
-                .ok()
-                .and_then(|p| p.canonicalize().ok())
-                .is_some_and(|p| program.canonicalize().is_ok_and(|v| p == v));
-        let Some(engine) = Engine::inspect(program, pinned)? else {
-            return Ok(None);
-        };
+    fn inspect(config: &Config, program: &Path) -> Result<Self, String> {
+        // Neither a path discovered by the resolver nor the absence of a mod
+        // record establishes that an executable came from a verified release.
+        let engine = Engine::inspect(program)?;
         let mut requests = BTreeMap::new();
         config.mod_http.check()?;
         for (id, rule) in &config.mod_http.0 {
@@ -118,19 +112,22 @@ impl Review {
                 }
             }
         }
-        Ok(Some(Self { engine, requests }))
+        Ok(Self { engine, requests })
     }
 
-    fn selected(dir: &Path) -> Result<Option<Self>, String> {
+    fn selected(dir: &Path) -> Result<Self, String> {
         let config = Config::load(dir)?;
         let program = launch::program(&config, dir)?;
-        Self::inspect(dir, &config, &program)
+        Self::inspect(&config, &program)
     }
 
     fn require_override(&self, state: &State) -> Result<(), String> {
-        if state.unrestricted.as_ref() != Some(&self.engine.code) {
+        if state.unrestricted.as_ref() != Some(&self.engine.code)
+            && state.previous.as_ref() != Some(&self.engine.code)
+            && !state.verified_updates.contains(&self.engine.code)
+        {
             return Err(format!(
-                "Stopped before running an unapproved native or custom server engine. {REVIEW}"
+                "Stopped before running an unapproved server engine. {REVIEW}"
             ));
         }
         Ok(())
@@ -152,6 +149,18 @@ impl Review {
             }
         }
         rules
+    }
+
+    fn policy(&self, state: &State) -> Result<Option<String>, String> {
+        let rules = self.approved(state);
+        if rules.is_default() {
+            return Ok(None);
+        }
+        let text = serde_json::to_string(&rules).map_err(|e| e.to_string())?;
+        if text.len() > 24 * 1024 {
+            return Err("Approved web destinations would exceed the 24 KiB limit. Revoke an unused destination first.".into());
+        }
+        Ok(Some(text))
     }
 
     fn print(&self, state: &State) {
@@ -186,6 +195,22 @@ impl Review {
     }
 }
 
+/// Called only inside the verified updater's fresh extraction, before publication.
+/// An update may carry on an approved stock installation, never authorize a mod
+/// record, restore a blocked server or take a program from PATH.
+pub(crate) fn verified_update(dir: &Path, program: &Path) -> Result<(), String> {
+    let engine = Engine::inspect(program)?;
+    if engine.record_digest.is_some() {
+        return Ok(());
+    }
+    let mut store = Store::open(dir)?;
+    if store.state.unrestricted.is_some() {
+        store.state.verified_updates.insert(engine.code);
+        store.save()?;
+    }
+    Ok(())
+}
+
 /// Called before engine probes, before world preparation and on every new engine selection.
 pub fn check(dir: &Path, config: &Config, program: &Path) -> Result<(), String> {
     reviewed_record(dir, config, program).map(|_| ())
@@ -196,48 +221,39 @@ pub fn reviewed_record(
     config: &Config,
     program: &Path,
 ) -> Result<Option<String>, String> {
-    if let Some(review) = Review::inspect(dir, config, program)? {
-        review.require_override(&Store::open(dir)?.state)?;
-        return Ok(review.engine.record_digest);
-    }
-    Ok(None)
+    let review = Review::inspect(config, program)?;
+    review.require_override(&Store::open(dir)?.state)?;
+    Ok(review.engine.record_digest)
 }
 
 /// Re-read the selected inputs after taking the runtime leases. Pass only the approved
 /// GET destinations to this engine. An exported server carries no host approvals.
-pub fn prepare(dir: &Path, program: &Path, command: &mut Command) -> Result<(), String> {
+pub fn prepare(dir: &Path, program: &Path, command: &mut Command) -> Result<bool, String> {
     command
         .env_remove(ENV)
         .env_remove(NATIVE_RECORD)
         .env_remove("HORIZON_CLIENT_WEB_GRANTS")
         .env_remove("HORIZON_CLIENT_WEB_REVIEW");
     let config = Config::load(dir)?;
-    if let Some(review) = Review::inspect(dir, &config, program)? {
-        let store = Store::open(dir)?;
-        review.require_override(&store.state)?;
-        if let Some(hash) = &review.engine.record_digest {
-            command.env(NATIVE_RECORD, hash);
-        }
-        let rules = review.approved(&store.state);
-        if review
-            .requests
-            .keys()
-            .any(|key| !store.state.web.contains_key(key))
-        {
-            eprintln!("Horizon: optional mod web requests are blocked pending review. {REVIEW}");
-        }
-        if !rules.is_default() {
-            let text = serde_json::to_string(&rules).map_err(|e| e.to_string())?;
-            if text.len() <= 24 * 1024 {
-                command.env(ENV, text);
-            } else {
-                eprintln!(
-                    "Horizon: too many approved web destinations. Web access remains disabled."
-                );
-            }
-        }
+    let review = Review::inspect(&config, program)?;
+    let store = Store::open(dir)?;
+    review.require_override(&store.state)?;
+    if let Some(hash) = &review.engine.record_digest {
+        command.env(NATIVE_RECORD, hash);
     }
-    Ok(())
+    if review
+        .requests
+        .keys()
+        .any(|key| !store.state.web.contains_key(key))
+    {
+        eprintln!("Horizon: optional mod web requests are blocked pending review. {REVIEW}");
+    }
+    if let Some(text) = review.policy(&store.state)? {
+        command.env(ENV, text);
+    }
+    // Even an empty approved set needs a compatible reader when the original
+    // file contains requests. Older engines read the whole file themselves.
+    Ok(!config.mod_http.is_default())
 }
 
 impl State {
@@ -255,7 +271,15 @@ impl State {
         }
         match action {
             "allow" => {
-                self.web.insert(id.to_owned(), Decision::Allow);
+                let previous = self.web.insert(id.to_owned(), Decision::Allow);
+                if let Err(error) = review.policy(self) {
+                    if let Some(old) = previous {
+                        self.web.insert(id.to_owned(), old);
+                    } else {
+                        self.web.remove(id);
+                    }
+                    return Err(error);
+                }
             }
             "deny" => {
                 self.web.insert(id.to_owned(), Decision::Deny);
@@ -288,7 +312,11 @@ pub fn command(dir: &Path, args: &[String]) -> Result<(), String> {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let mut store = Store::open(dir)?;
     match args.as_slice() {
-        ["block"] => store.state.unrestricted = None,
+        ["block"] => {
+            store.state.unrestricted = None;
+            store.state.previous = None;
+            store.state.verified_updates.clear();
+        }
         ["withdraw", name] => {
             if store.state.delegates.remove(*name).is_none() {
                 return Err("No reviewer by that name".into());
@@ -298,13 +326,7 @@ pub fn command(dir: &Path, args: &[String]) -> Result<(), String> {
             return Ok(());
         }
         _ => {
-            let Some(review) = Review::selected(dir)? else {
-                if args.is_empty() || args == ["review"] {
-                    println!("The selected engine has no native requests.");
-                    return Ok(());
-                }
-                return Err("No native requests for the selected engine".into());
-            };
+            let review = Review::selected(dir)?;
             match args.as_slice() {
                 [] | ["review"] => {
                     review.print(&store.state);
@@ -321,7 +343,10 @@ pub fn command(dir: &Path, args: &[String]) -> Result<(), String> {
                 }
                 ["unrestricted", code, "--accept-risk"] if *code == review.engine.code => {
                     eprintln!("{WARNING}");
-                    store.state.unrestricted = Some(review.engine.code);
+                    // An unattended rollback may need the last reviewed release.
+                    if store.state.unrestricted.as_ref() != Some(&review.engine.code) {
+                        store.state.previous = store.state.unrestricted.replace(review.engine.code);
+                    }
                 }
                 _ => {
                     return Err(format!(
@@ -389,10 +414,9 @@ pub fn panel(dir: &Path, body: &[u8]) -> Result<serde_json::Value, String> {
     authorized(&store.state, &request.key)?;
     let review = Review::selected(dir)
         .ok()
-        .flatten()
         .ok_or("No current review for this server")?;
     panel_decision(&mut store, &review, &request)
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
