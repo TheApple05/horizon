@@ -4371,6 +4371,18 @@ fn empty_mob_data() -> MobData {
 }
 
 #[cfg(test)]
+fn test_models() -> Option<(std::path::PathBuf, super::MobTypes)> {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../.local/horizon-client")
+        .join(horizon_core::VANILLA_VERSION);
+    if !root.join("entity-models.json").exists() {
+        return None;
+    }
+    let types = super::MobTypes::load(&root).unwrap();
+    Some((root, types))
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -5158,12 +5170,9 @@ mod tests {
     /// prepared resources: a missing one draws nothing.
     #[test]
     fn villager_layers_name_textures_that_exist() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../.local/horizon-client/26.4.1");
-        if !root.join("entity-models.json").exists() {
+        let Some((root, types)) = super::test_models() else {
             return;
-        }
-        let types = super::super::MobTypes::load(&root).unwrap();
+        };
         for kind in ["minecraft:villager", "minecraft:zombie_villager"] {
             let kind = std::sync::Arc::new(types.types[kind].clone());
             for baby in [false, true] {
@@ -5194,12 +5203,9 @@ mod tests {
 
     #[test]
     fn sulfur_cube_opaque_core_is_submitted_before_its_translucent_shell() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../.local/horizon-client/26.4.1");
-        if !root.join("entity-models.json").exists() {
+        let Some((_, mut types)) = super::test_models() else {
             return;
-        }
-        let mut types = super::super::MobTypes::load(&root).unwrap();
+        };
         let kind = std::sync::Arc::new(types.types.remove("minecraft:sulfur_cube").unwrap());
         let data = empty_mob_data();
         let atlas = |name: &str| {
@@ -5274,12 +5280,9 @@ mod tests {
     /// showed the body texture's black sockets.
     #[test]
     fn copper_golem_eyes_are_drawn_on_the_body_model() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../.local/horizon-client/26.4.1");
-        if !root.join("entity-models.json").exists() {
+        let Some((_, types)) = super::test_models() else {
             return;
-        }
-        let types = super::super::MobTypes::load(&root).unwrap();
+        };
         let kind = std::sync::Arc::new(types.types["minecraft:copper_golem"].clone());
         let data = empty_mob_data();
         let atlas = |name: &str| {
@@ -5316,12 +5319,9 @@ mod tests {
     /// vanilla shows. It was drawn at the full size, like a zombie's.
     #[test]
     fn the_vex_holds_its_item_at_the_small_scale() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../.local/horizon-client/26.4.1");
-        if !root.join("entity-models.json").exists() {
+        let Some((_, types)) = super::test_models() else {
             return;
-        }
-        let types = super::super::MobTypes::load(&root).unwrap();
+        };
         let kind = std::sync::Arc::new(types.types["minecraft:vex"].clone());
         let mob = Mob::new(1, kind, horizon_core::geometry::Vec3::ZERO, 0.0);
         let data = empty_mob_data();
@@ -5343,12 +5343,9 @@ mod tests {
     /// main hand's item over the folded arms, and nothing in the off hand.
     #[test]
     fn villagers_and_traders_hold_items_in_crossed_arms() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../.local/horizon-client/26.4.1");
-        if !root.join("entity-models.json").exists() {
+        let Some((root, types)) = super::test_models() else {
             return;
-        }
-        let types = super::super::MobTypes::load(&root).unwrap();
+        };
         let assets = crate::assets::Assets::load(&root).unwrap();
         let facts = crate::blocks::BlockFacts::load(&root, assets.registry).unwrap();
         let data = MobData::load(
@@ -5464,12 +5461,9 @@ mod tests {
     /// the size's scale), not 1.501 like other mobs (#3008).
     #[test]
     fn the_phantom_model_sits_in_its_box() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../.local/horizon-client/26.4.1");
-        if !root.join("entity-models.json").exists() {
+        let Some((_, types)) = super::test_models() else {
             return;
-        }
-        let types = super::super::MobTypes::load(&root).unwrap();
+        };
         let kind = std::sync::Arc::new(types.types["minecraft:phantom"].clone());
         let mut mob = Mob::new(1, kind, horizon_core::geometry::Vec3::ZERO, 0.0);
         for (size, scale) in [(0, 1.0f32), (5, 1.75)] {
@@ -5511,12 +5505,9 @@ mod tests {
             ]
             .contains(&ARMOR_GLINT)
         );
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../.local/horizon-client/26.4.1");
-        if !root.join("entity-models.json").exists() {
+        let Some((_, types)) = super::test_models() else {
             return;
-        }
-        let types = super::super::MobTypes::load(&root).unwrap();
+        };
         let kind = std::sync::Arc::new(types.types["minecraft:zombie"].clone());
         let mut mob = Mob::new(1, kind.clone(), horizon_core::geometry::Vec3::ZERO, 0.0);
         mob.hurt_time = 5;
@@ -5596,12 +5587,9 @@ mod tests {
     /// the dye colour, the baby model and the shears still win.
     #[test]
     fn a_jeb_sheep_cycles_its_wool_colour_and_keeps_the_undercoat() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../.local/horizon-client/26.4.1");
-        if !root.join("entity-models.json").exists() {
+        let Some((_, types)) = super::test_models() else {
             return;
-        }
-        let types = super::super::MobTypes::load(&root).unwrap();
+        };
         let kind = std::sync::Arc::new(types.types["minecraft:sheep"].clone());
         let mut mob = Mob::new(1, kind, horizon_core::geometry::Vec3::ZERO, 0.0);
         mob.custom_name = Some("jeb_".into());
@@ -5693,12 +5681,9 @@ mod scroll_tests {
     /// dyed sheep keeps its undercoat and loses only its wool.
     #[test]
     fn a_sheared_dyed_sheep_keeps_its_wool_undercoat() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../.local/horizon-client/26.4.1");
-        if !root.join("entity-models.json").exists() {
+        let Some((_, types)) = super::test_models() else {
             return;
-        }
-        let types = super::super::MobTypes::load(&root).unwrap();
+        };
         let kind = std::sync::Arc::new(types.types["minecraft:sheep"].clone());
         let sheep = |color: u8, sheared: bool, baby: bool| {
             let mut m = Mob::new(1, kind.clone(), horizon_core::geometry::Vec3::ZERO, 0.0);
@@ -5750,18 +5735,15 @@ mod scroll_tests {
     /// different names never share one (they would share a pose).
     #[test]
     fn no_two_part_names_share_a_key() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../.local/horizon-client/26.4.1");
-        if !root.join("entity-models.json").exists() {
+        let Some((_, types)) = super::test_models() else {
             return;
-        }
+        };
         fn names<'a>(p: &'a Part, out: &mut Vec<&'a str>) {
             out.push(&p.name);
             for c in &p.children {
                 names(c, out);
             }
         }
-        let types = super::super::MobTypes::load(&root).unwrap();
         let mut models = 0;
         for kind in types.types.values() {
             for model in std::iter::once(&kind.model).chain(kind.layers.values()) {
@@ -5787,12 +5769,9 @@ mod scroll_tests {
     #[ignore = "manual benchmark; needs the prepared resources"]
     fn benchmark_mob_farm_geometry() {
         use std::{hash::Hasher, hint::black_box, time::Instant};
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../.local/horizon-client/26.4.1");
-        if !root.join("entity-models.json").exists() {
+        let Some((_, types)) = super::test_models() else {
             return;
-        }
-        let types = super::super::MobTypes::load(&root).unwrap();
+        };
         let kinds = [
             "husk", "creeper", "cow", "pig", "sheep", "chicken", "villager", "spider",
         ]
