@@ -14,15 +14,42 @@
 //! [`crate::export::FOLDERS`], `saves/`), and every path is checked to stay inside its folder.
 use crate::browser::{download, FileRef};
 use crate::export::{FILES, FOLDERS};
+use crate::i18n::trf;
 use crate::instances::{self, Instance};
 use crate::packs;
 use std::fs;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 
 const INDEX: &str = "modrinth.index.json";
 /// The `.mrpack` folders copied into the game folder; `server-overrides/` is a server's.
 const OVERRIDES: [&str; 2] = ["overrides/", "client-overrides/"];
+
+/// Resource limits for files embedded in an imported shared archive. Small, highly compressible
+/// settings get [`RATIO_SLACK`] before the ratio applies; the archive-wide ratio still grants the
+/// slack only once, so many small entries cannot multiply it.
+const MAX_ARCHIVE_ENTRIES: usize = 16_384;
+const MAX_ENTRY_BYTES: u64 = 2 << 30;
+const MAX_EXPANDED_BYTES: u64 = 8 << 30;
+const MAX_COMPRESSION_RATIO: u64 = 100;
+const RATIO_SLACK: u64 = 8 << 20;
+
+#[derive(Clone, Copy)]
+struct ExtractionLimits {
+    entries: usize,
+    entry_bytes: u64,
+    expanded_bytes: u64,
+    compression_ratio: u64,
+    ratio_slack: u64,
+}
+
+const IMPORT_LIMITS: ExtractionLimits = ExtractionLimits {
+    entries: MAX_ARCHIVE_ENTRIES,
+    entry_bytes: MAX_ENTRY_BYTES,
+    expanded_bytes: MAX_EXPANDED_BYTES,
+    compression_ratio: MAX_COMPRESSION_RATIO,
+    ratio_slack: RATIO_SLACK,
+};
 
 /// What a dropped file is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -48,11 +75,15 @@ fn is_build(file: &Path) -> bool {
     crate::build_import::holds_game(file)
 }
 
-fn open(file: &Path) -> Result<zip::ZipArchive<fs::File>, String> {
-    fs::File::open(file)
+fn open(file: &Path) -> Result<(zip::ZipArchive<fs::File>, u64), String> {
+    let opened = fs::File::open(file)
         .ok()
-        .and_then(|f| zip::ZipArchive::new(f).ok())
-        .ok_or_else(|| format!("{} is not a zip file that can be read.", name_of(file)))
+        .and_then(|f| f.metadata().ok().map(|metadata| (f, metadata.len())));
+    let (archive_file, bytes) =
+        opened.ok_or_else(|| format!("{} is not a zip file that can be read.", name_of(file)))?;
+    let zip = zip::ZipArchive::new(archive_file)
+        .map_err(|_| format!("{} is not a zip file that can be read.", name_of(file)))?;
+    Ok((zip, bytes))
 }
 
 fn name_of(file: &Path) -> String {
@@ -85,7 +116,8 @@ pub fn what(file: &Path) -> Result<Dropped, String> {
         // than this function's "nothing in it that Horizon reads".
         Some("exe" | "gz" | "tgz") => return Ok(Dropped::Build),
         Some("mrpack") => {
-            let index = read_index(&mut open(file)?)?;
+            let (mut zip, _) = open(file)?;
+            let index = read_index(&mut zip)?;
             let loaders = index["dependencies"]
                 .as_object()
                 .is_some_and(|d| d.keys().any(|k| k != "minecraft"));
@@ -103,7 +135,7 @@ pub fn what(file: &Path) -> Result<Dropped, String> {
             return Err(format!("{name} can't be imported: drop {kinds}."));
         }
     }
-    let zip = open(file)?;
+    let (zip, _) = open(file)?;
     let has = |n: &str| zip.index_for_name(n).is_some();
     let names: Vec<_> = zip
         .file_names()
@@ -143,7 +175,10 @@ pub fn what(file: &Path) -> Result<Dropped, String> {
 /// `kubejs/`...), as long as it stays inside.
 fn target(home: &Path, relative: &str, java: bool) -> Option<PathBuf> {
     let path = Path::new(relative);
-    if relative.ends_with('/') || !path.components().all(|c| matches!(c, Component::Normal(_))) {
+    if relative.is_empty()
+        || relative.ends_with('/')
+        || !path.components().all(|c| matches!(c, Component::Normal(_)))
+    {
         return None;
     }
     if java {
@@ -175,7 +210,8 @@ pub fn import_into(
 
 /// A `.mrpack`'s index.
 pub fn mrpack_index(file: &Path) -> Result<serde_json::Value, String> {
-    read_index(&mut open(file)?)
+    let (mut zip, _) = open(file)?;
+    read_index(&mut zip)
 }
 
 /// A `.mrpack`, with or without mod loaders, into the Java instance `create` makes
@@ -196,7 +232,7 @@ fn import_any(
     create: &dyn Fn(&str) -> Result<Instance, String>,
     java: bool,
 ) -> Result<Instance, String> {
-    let mut zip = open(file)?;
+    let (mut zip, archive_bytes) = open(file)?;
     let mrpack = zip.index_for_name(INDEX).is_some();
     let index = match mrpack {
         true => Some(read_index(&mut zip)?),
@@ -221,7 +257,15 @@ fn import_any(
         .find_map(|name| create(&name).ok())
         .ok_or_else(|| format!("Could not make an instance called {base}."))?;
     let home = instance.home.clone();
-    let filled = fill(&mut zip, index.as_ref(), &home, java, progress);
+    let filled = fill_with_limits(
+        &mut zip,
+        archive_bytes,
+        index.as_ref(),
+        &home,
+        java,
+        progress,
+        IMPORT_LIMITS,
+    );
     if let Err(e) = filled {
         let _ = fs::remove_dir_all(&home);
         return Err(e);
@@ -229,45 +273,169 @@ fn import_any(
     Ok(instance)
 }
 
-fn fill(
+/// A private folder beneath the new instance. Nothing reaches its final path until every embedded
+/// file and checked download has succeeded, and dropping it removes all staged output on errors.
+struct Staging(PathBuf);
+
+impl Staging {
+    fn new(home: &Path) -> Result<Self, String> {
+        for _ in 0..10 {
+            let mut random = [0; 16];
+            getrandom::fill(&mut random).map_err(|e| e.to_string())?;
+            let path = home.join(format!(
+                ".horizon-import-{:032x}",
+                u128::from_le_bytes(random)
+            ));
+            #[cfg(not(unix))]
+            let builder = fs::DirBuilder::new();
+            #[cfg(unix)]
+            let builder = {
+                use std::os::unix::fs::DirBuilderExt;
+                let mut builder = fs::DirBuilder::new();
+                builder.mode(0o700);
+                builder
+            };
+            match builder.create(&path) {
+                Ok(()) => return Ok(Self(path)),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(format!("{}: {e}", path.display())),
+            }
+        }
+        Err(std::io::Error::from(std::io::ErrorKind::AlreadyExists).to_string())
+    }
+}
+
+impl Drop for Staging {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+struct ExpansionBudget {
+    limits: ExtractionLimits,
+    archive_ratio_bytes: u64,
+    expanded: u64,
+}
+
+fn archive_error(name: &str, detail: &str) -> String {
+    trf(
+        "Could not read {name}: {error}",
+        &[("name", name), ("error", detail)],
+    )
+}
+
+impl ExpansionBudget {
+    fn new(archive_bytes: u64, limits: ExtractionLimits) -> Self {
+        Self {
+            limits,
+            archive_ratio_bytes: ratio_limit(archive_bytes, limits),
+            expanded: 0,
+        }
+    }
+
+    fn copy(
+        &mut self,
+        input: &mut impl Read,
+        output: &mut impl Write,
+        name: &str,
+        compressed_bytes: u64,
+    ) -> Result<(), String> {
+        let entry_ratio_bytes = ratio_limit(compressed_bytes, self.limits);
+        let mut entry_bytes = 0_u64;
+        let mut buffer = [0; 64 << 10];
+        loop {
+            let read = input.read(&mut buffer).map_err(|e| e.to_string())?;
+            if read == 0 {
+                return Ok(());
+            }
+            let next_entry = entry_bytes.saturating_add(read as u64);
+            let next_expanded = self.expanded.saturating_add(read as u64);
+            let file_limit = self.limits.entry_bytes.min(entry_ratio_bytes);
+            let total_limit = self.limits.expanded_bytes.min(self.archive_ratio_bytes);
+            if next_entry > file_limit {
+                return Err(archive_error(
+                    name,
+                    &format!("{next_entry} B > {file_limit} B"),
+                ));
+            }
+            if next_expanded > total_limit {
+                return Err(archive_error(
+                    "ZIP",
+                    &format!("{next_expanded} B > {total_limit} B"),
+                ));
+            }
+            // Check every limit before writing this chunk: dishonest declared sizes cannot make
+            // more decompressed bytes reach disk than the streaming counters permit.
+            output
+                .write_all(&buffer[..read])
+                .map_err(|e| e.to_string())?;
+            entry_bytes = next_entry;
+            self.expanded = next_expanded;
+        }
+    }
+}
+
+fn ratio_limit(compressed_bytes: u64, limits: ExtractionLimits) -> u64 {
+    compressed_bytes
+        .saturating_mul(limits.compression_ratio)
+        .saturating_add(limits.ratio_slack)
+}
+
+fn fill_with_limits(
     zip: &mut zip::ZipArchive<fs::File>,
+    archive_bytes: u64,
     index: Option<&serde_json::Value>,
     home: &Path,
     java: bool,
     progress: &dyn Fn(&str, f32),
+    limits: ExtractionLimits,
 ) -> Result<(), String> {
     let count = zip.len();
+    if count > limits.entries {
+        return Err(archive_error(
+            "ZIP",
+            &format!("{count} > {}", limits.entries),
+        ));
+    }
+    let staging = Staging::new(home)?;
+    let mut budget = ExpansionBudget::new(archive_bytes, limits);
     for i in 0..count {
         let mut entry = zip.by_index(i).map_err(|e| e.to_string())?;
+        if entry.is_dir() {
+            continue;
+        }
         let name = entry.name().map_err(|e| e.to_string())?.into_owned();
         let relative = match index {
             Some(_) => match OVERRIDES.iter().find_map(|o| name.strip_prefix(o)) {
-                Some(r) => r.to_string(),
+                Some(r) => r,
                 None => continue,
             },
-            None => name.clone(),
+            None => &name,
         };
-        let Some(to) = target(home, &relative, java) else {
+        let Some(to) = target(&staging.0, relative, java) else {
             continue;
         };
         fs::create_dir_all(to.parent().expect("inside home")).map_err(|e| e.to_string())?;
         let mut out = fs::File::create(&to).map_err(|e| format!("{}: {e}", to.display()))?;
-        std::io::copy(&mut entry, &mut out).map_err(|e| format!("{}: {e}", to.display()))?;
+        let compressed_bytes = entry.compressed_size().min(archive_bytes);
+        budget
+            .copy(&mut entry, &mut out, relative, compressed_bytes)
+            .map_err(|e| format!("{}: {e}", to.display()))?;
         progress(
             &format!("Copying {relative}"),
             (i + 1) as f32 / count as f32,
         );
     }
-    let files = index
+    for f in index
         .and_then(|i| i["files"].as_array())
-        .cloned()
-        .unwrap_or_default();
-    for f in files {
+        .into_iter()
+        .flatten()
+    {
         if f["env"]["client"] == "unsupported" {
             continue;
         }
         let relative = f["path"].as_str().unwrap_or_default();
-        let to = target(home, relative, java)
+        let to = target(&staging.0, relative, java)
             .ok_or_else(|| format!("{relative} isn't a place an instance keeps files."))?;
         let file = FileRef {
             url: f["downloads"][0].as_str().unwrap_or_default().to_string(),
@@ -282,7 +450,22 @@ fn fill(
         download::fetch(&file, folder, &|p| progress(&file.name, p))
             .map_err(|e| format!("{relative}: {e}"))?;
     }
-    Ok(())
+    publish(&staging.0, home)
+}
+
+/// A new instance is empty or seeded with player files. Replace a file such as options.txt
+/// with a single rename. Never delete a conflicting folder to make space for an imported file.
+fn publish(from: &Path, to: &Path) -> Result<(), String> {
+    for entry in fs::read_dir(from).map_err(|e| format!("{}: {e}", from.display()))? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let source = entry.path();
+        let destination = to.join(entry.file_name());
+        if destination == from {
+            return Err(std::io::Error::from(std::io::ErrorKind::AlreadyExists).to_string());
+        }
+        fs::rename(&source, &destination).map_err(|e| format!("{}: {e}", destination.display()))?;
+    }
+    fs::remove_dir(from).map_err(|e| format!("{}: {e}", from.display()))
 }
 
 #[cfg(test)]
