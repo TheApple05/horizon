@@ -3801,12 +3801,8 @@ mod tests {
 
     #[test]
     fn account_session_export_is_not_a_cli_command() {
-        assert!(
-            Cli::try_parse_from(["horizon-launcher", "account", "session", "Alex"]).is_err()
-        );
-        assert!(
-            Cli::try_parse_from(["horizon-launcher", "account", "refresh", "Alex"]).is_ok()
-        );
+        assert!(Cli::try_parse_from(["horizon-launcher", "account", "session", "Alex"]).is_err());
+        assert!(Cli::try_parse_from(["horizon-launcher", "account", "refresh", "Alex"]).is_ok());
     }
 
     #[test]

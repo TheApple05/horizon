@@ -2367,6 +2367,7 @@ pub fn client_command(tag: &str) -> Command {
     cmd.current_dir(&home)
         .env("HORIZON_HOME", &home)
         .env_remove("HORIZON_ACCOUNT_SESSIONS")
+        .env_remove("HORIZON_LAUNCHER_EXE")
         .arg("--resources")
         .arg(resources(tag));
     // PipeWire remembers volume and mute per application name. The game's own name is
