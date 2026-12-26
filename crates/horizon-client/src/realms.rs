@@ -8145,29 +8145,7 @@ impl Screen {
                 // and footer, with their separators. `RealmsJoinRealmWithCodeScreen`:
                 // header title, the gray "Join Code" label, a 200-wide field, then the
                 // Join Realm button 8 below it.
-                crate::ui::list_background(batch, atlas, 33.0, h - 33.0, false);
-                crate::ui::tiled_sized(
-                    batch,
-                    atlas,
-                    "gui/header_separator",
-                    0.0,
-                    31.0,
-                    w,
-                    2.0,
-                    [32.0, 2.0],
-                    u32::MAX,
-                );
-                crate::ui::tiled_sized(
-                    batch,
-                    atlas,
-                    "gui/footer_separator",
-                    0.0,
-                    h - 33.0,
-                    w,
-                    2.0,
-                    [32.0, 2.0],
-                    u32::MAX,
-                );
+                draw_list_panel(batch, atlas, w, 33.0, h - 33.0);
                 centered(
                     batch,
                     atlas,
@@ -8223,30 +8201,7 @@ impl Screen {
                 // `PendingInvitationSelectionList` fills the contents: y 33 to h - 33,
                 // its first entry at +2.
                 let (top, bottom) = (33.0, h - 33.0);
-                crate::ui::list_background(batch, atlas, top, bottom, false);
-                // `AbstractSelectionList.extractListSeparators`.
-                crate::ui::tiled_sized(
-                    batch,
-                    atlas,
-                    "gui/header_separator",
-                    0.0,
-                    top - 2.0,
-                    w,
-                    2.0,
-                    [32.0, 2.0],
-                    u32::MAX,
-                );
-                crate::ui::tiled_sized(
-                    batch,
-                    atlas,
-                    "gui/footer_separator",
-                    0.0,
-                    bottom,
-                    w,
-                    2.0,
-                    [32.0, 2.0],
-                    u32::MAX,
-                );
+                draw_list_panel(batch, atlas, w, top, bottom);
                 match invites {
                     None => {}
                     // `extractRenderState`: once the answer is done, an empty list — a
@@ -8417,29 +8372,7 @@ impl Screen {
                     u32::MAX,
                 );
                 let (top, bottom) = (33.0, h - 33.0);
-                crate::ui::list_background(batch, atlas, top, bottom, false);
-                crate::ui::tiled_sized(
-                    batch,
-                    atlas,
-                    "gui/header_separator",
-                    0.0,
-                    top - 2.0,
-                    w,
-                    2.0,
-                    [32.0, 2.0],
-                    u32::MAX,
-                );
-                crate::ui::tiled_sized(
-                    batch,
-                    atlas,
-                    "gui/footer_separator",
-                    0.0,
-                    bottom,
-                    w,
-                    2.0,
-                    [32.0, 2.0],
-                    u32::MAX,
-                );
+                draw_list_panel(batch, atlas, w, top, bottom);
                 match backups {
                     Some(Ok(list)) if list.is_empty() => {
                         // `noBackups`: centred in the list, white.
@@ -8684,29 +8617,7 @@ impl Screen {
                     u32::MAX,
                 );
                 let (top, bottom) = (33.0, h - 33.0);
-                crate::ui::list_background(batch, atlas, top, bottom, false);
-                crate::ui::tiled_sized(
-                    batch,
-                    atlas,
-                    "gui/header_separator",
-                    0.0,
-                    top - 2.0,
-                    w,
-                    2.0,
-                    [32.0, 2.0],
-                    u32::MAX,
-                );
-                crate::ui::tiled_sized(
-                    batch,
-                    atlas,
-                    "gui/footer_separator",
-                    0.0,
-                    bottom,
-                    w,
-                    2.0,
-                    [32.0, 2.0],
-                    u32::MAX,
-                );
+                draw_list_panel(batch, atlas, w, top, bottom);
                 let rx = ((w - 220.0) / 2.0).floor();
                 let entries: Vec<(&String, &String)> = backup.change_list.iter().collect();
                 let content = entries.len() as f32 * 36.0;
@@ -9426,29 +9337,7 @@ impl Screen {
                 // The list fills the contents (33..h-33), its first entry at +2.
                 let top = 33.0;
                 let bottom = h - 33.0;
-                crate::ui::list_background(batch, atlas, top, bottom, false);
-                crate::ui::tiled_sized(
-                    batch,
-                    atlas,
-                    "gui/header_separator",
-                    0.0,
-                    top - 2.0,
-                    w,
-                    2.0,
-                    [32.0, 2.0],
-                    u32::MAX,
-                );
-                crate::ui::tiled_sized(
-                    batch,
-                    atlas,
-                    "gui/footer_separator",
-                    0.0,
-                    bottom,
-                    w,
-                    2.0,
-                    [32.0, 2.0],
-                    u32::MAX,
-                );
+                draw_list_panel(batch, atlas, w, top, bottom);
                 let rows = region_rows(regions);
                 let left = ((w - 220.0) / 2.0).floor();
                 let content = rows.len() as f32 * 16.0;
@@ -9626,29 +9515,7 @@ impl Screen {
                 // `shouldRenderListBackgroundAndSeparators`: only while the list is still
                 // null (the loading state); a loaded list draws no band or separators.
                 if !loaded {
-                    crate::ui::list_background(batch, atlas, header_h, h - 64.0, false);
-                    crate::ui::tiled_sized(
-                        batch,
-                        atlas,
-                        "gui/header_separator",
-                        0.0,
-                        header_h - 2.0,
-                        w,
-                        2.0,
-                        [32.0, 2.0],
-                        u32::MAX,
-                    );
-                    crate::ui::tiled_sized(
-                        batch,
-                        atlas,
-                        "gui/footer_separator",
-                        0.0,
-                        h - 64.0,
-                        w,
-                        2.0,
-                        [32.0, 2.0],
-                        u32::MAX,
-                    );
+                    draw_list_panel(batch, atlas, w, header_h, h - 64.0);
                 }
                 let title = if loaded {
                     crate::lang::tr(
@@ -9747,29 +9614,7 @@ impl Screen {
                 // 64-tall footer, then the content stack at 63 — the code, its saved
                 // expiration line 4 under it, the Active cycle button a row below that
                 // and the 308-wide expiration slider under the top row.
-                crate::ui::list_background(batch, atlas, 33.0, h - 64.0, false);
-                crate::ui::tiled_sized(
-                    batch,
-                    atlas,
-                    "gui/header_separator",
-                    0.0,
-                    31.0,
-                    w,
-                    2.0,
-                    [32.0, 2.0],
-                    u32::MAX,
-                );
-                crate::ui::tiled_sized(
-                    batch,
-                    atlas,
-                    "gui/footer_separator",
-                    0.0,
-                    h - 64.0,
-                    w,
-                    2.0,
-                    [32.0, 2.0],
-                    u32::MAX,
-                );
+                draw_list_panel(batch, atlas, w, 33.0, h - 64.0);
                 centered(
                     batch,
                     atlas,
@@ -9902,29 +9747,7 @@ impl Screen {
                 let (list_top, bottom) = (44.0, h - 33.0);
                 let (top, bottom) = (46.0, bottom);
                 let rx = ((w - PDP_ROW_WIDTH) / 2.0).floor();
-                crate::ui::list_background(batch, atlas, list_top, bottom, false);
-                crate::ui::tiled_sized(
-                    batch,
-                    atlas,
-                    "gui/header_separator",
-                    0.0,
-                    list_top - 2.0,
-                    w,
-                    2.0,
-                    [32.0, 2.0],
-                    u32::MAX,
-                );
-                crate::ui::tiled_sized(
-                    batch,
-                    atlas,
-                    "gui/footer_separator",
-                    0.0,
-                    bottom,
-                    w,
-                    2.0,
-                    [32.0, 2.0],
-                    u32::MAX,
-                );
+                draw_list_panel(batch, atlas, w, list_top, bottom);
                 // `PdpFeatureEntry.entryHeight`: the picture's 45 or the text, plus 16.
                 let mut rows: Vec<(
                     Option<&'static str>,
@@ -10566,30 +10389,7 @@ impl Screen {
                         }
                     }
                     let bottom = h - 33.0;
-                    crate::ui::list_background(batch, atlas, top, bottom, false);
-                    // `ObjectSelectionList` separators at the list's edges.
-                    crate::ui::tiled_sized(
-                        batch,
-                        atlas,
-                        "gui/header_separator",
-                        0.0,
-                        top - 2.0,
-                        w,
-                        2.0,
-                        [32.0, 2.0],
-                        u32::MAX,
-                    );
-                    crate::ui::tiled_sized(
-                        batch,
-                        atlas,
-                        "gui/footer_separator",
-                        0.0,
-                        bottom,
-                        w,
-                        2.0,
-                        [32.0, 2.0],
-                        u32::MAX,
-                    );
+                    draw_list_panel(batch, atlas, w, top, bottom);
                     let rx = ((w - ROW_WIDTH) / 2.0).floor();
                     let content = templates.len() as f32 * TEMPLATE_ROW;
                     let mut icons = icons.borrow_mut();
@@ -11154,31 +10954,7 @@ impl Screen {
         // `LoadingDotsWidget` or the empty-state content straight into the contents frame,
         // so no list band or separators.
         if self.layout_state() == LayoutState::List {
-            crate::ui::list_background(batch, atlas, top, bottom, false);
-            // `AbstractSelectionList.extractListSeparators`: the 2-tall lines over the
-            // list's top and bottom edges.
-            crate::ui::tiled_sized(
-                batch,
-                atlas,
-                "gui/header_separator",
-                0.0,
-                top - 2.0,
-                w,
-                2.0,
-                [32.0, 2.0],
-                u32::MAX,
-            );
-            crate::ui::tiled_sized(
-                batch,
-                atlas,
-                "gui/footer_separator",
-                0.0,
-                bottom,
-                w,
-                2.0,
-                [32.0, 2.0],
-                u32::MAX,
-            );
+            draw_list_panel(batch, atlas, w, top, bottom);
         }
         let rx = ((w - ROW_WIDTH) / 2.0).floor();
         let paragraph = |batch: &mut HudBatch, text: &str, color: u32| {
@@ -11701,6 +11477,17 @@ impl Screen {
             }
             break;
         }
+    }
+}
+
+// AbstractSelectionList draws the two tiled edges above and below the list.
+fn draw_list_panel(batch: &mut HudBatch, atlas: &HudAtlas, w: f32, top: f32, bottom: f32) {
+    crate::ui::list_background(batch, atlas, top, bottom, false);
+    for (sprite, y) in [
+        ("gui/header_separator", top - 2.0),
+        ("gui/footer_separator", bottom),
+    ] {
+        crate::ui::tiled_sized(batch, atlas, sprite, 0.0, y, w, 2.0, [32.0, 2.0], u32::MAX);
     }
 }
 
