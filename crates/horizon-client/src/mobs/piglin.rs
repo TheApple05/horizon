@@ -4437,6 +4437,7 @@ mod hurt_broadcast_tests {
 mod target_priority_tests {
     use super::*;
     use crate::mobs::sensor_scan_tests::kind;
+    use crate::mobs::world::with_built_test_world;
     use crate::mobs::world::{test_player, with_test_world};
     use std::sync::Arc;
 
@@ -4731,7 +4732,6 @@ mod target_priority_tests {
     #[test]
     #[ignore = "daily"]
     fn an_unreachable_target_is_given_up_after_200_ticks() {
-        use crate::mobs::world::with_built_test_world;
         use horizon_world::registry::BlockRegistry;
         fn build(world: &mut crate::world::World, registry: &BlockRegistry) {
             let stone = registry.default_state("minecraft:stone").unwrap();
@@ -4877,7 +4877,6 @@ mod target_priority_tests {
     #[test]
     #[ignore = "daily"]
     fn an_unseen_universal_anger_player_does_not_block_the_nemesis() {
-        use crate::mobs::world::with_built_test_world;
         let skeleton = mob(2, Species::WitherSkeleton, Vec3::new(-3.0, 64.0, 0.0));
         let items = crate::items::Items::empty();
         let others = [skeleton.seen(None, &items)];
@@ -4902,7 +4901,6 @@ mod target_priority_tests {
     #[test]
     #[ignore = "daily"]
     fn an_occluded_angry_player_is_still_attacked() {
-        use crate::mobs::world::with_built_test_world;
         let ran = with_built_test_world(&[], wall_build, |w, _| {
             let mut w = w.clone();
             w.player = Some(test_player(Vec3::new(5.0, 64.0, 0.0)));
@@ -4945,7 +4943,6 @@ mod target_priority_tests {
     #[test]
     #[ignore = "daily"]
     fn a_brute_switches_to_its_anger_behind_a_wall_over_the_visible_player() {
-        use crate::mobs::world::with_built_test_world;
         let zombie = mob(9, Species::ZombifiedPiglin, Vec3::new(5.0, 64.0, 0.0));
         let items = crate::items::Items::empty();
         let others = [zombie.seen(None, &items)];
@@ -5102,7 +5099,6 @@ mod target_priority_tests {
     #[test]
     #[ignore = "daily"]
     fn a_piglin_switches_to_its_anger_behind_a_wall_over_a_nemesis() {
-        use crate::mobs::world::with_built_test_world;
         let skeleton = mob(2, Species::WitherSkeleton, Vec3::new(-3.0, 64.0, 0.0));
         let zombie = mob(9, Species::ZombifiedPiglin, Vec3::new(5.0, 64.0, 0.0));
         let items = crate::items::Items::empty();
@@ -5353,7 +5349,6 @@ mod target_priority_tests {
     #[test]
     #[ignore = "daily"]
     fn reaching_the_target_erases_the_cant_reach_time_without_a_path() {
-        use crate::mobs::world::with_built_test_world;
         let ran = with_built_test_world(&[], wall_build, |w, _| {
             let mut w = w.clone();
             w.player = Some(test_player(Vec3::new(0.9, 64.0, 0.5)));

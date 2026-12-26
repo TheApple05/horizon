@@ -1,5 +1,11 @@
 use super::*;
+use horizon_client::health::{DamageLevel, Hurting};
 use horizon_client::projectiles::ProjectileKind;
+use mod_api::{Flow, ModEntry};
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+};
 
 #[test]
 #[ignore = "daily"]
@@ -85,11 +91,8 @@ fn dragon_path_nodes_match_the_vanilla_sine_table() {
 #[test]
 #[ignore = "daily"]
 fn spawn_egg_dragons_join_independently_and_canceled_spawn_fails() {
-    use mod_api::{EntityJoinLevelEvent, Flow, Hooks, ModEntry, ServerHost};
-    use std::sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
-    };
+    use mod_api::{EntityJoinLevelEvent, Hooks, ServerHost};
+    use std::sync::{Mutex, atomic::AtomicBool};
 
     struct Observer {
         joins: Arc<Mutex<Vec<(u32, bool)>>>,
@@ -167,11 +170,7 @@ fn spawn_egg_dragons_join_independently_and_canceled_spawn_fails() {
 #[ignore = "daily"]
 fn dragon_finalization_preserves_the_site_and_both_cancels() {
     use horizon_client::mobs::spawn_rules::Reason;
-    use mod_api::{FinalizeSpawnEvent, Flow, Hooks, Host, ModEntry};
-    use std::sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    };
+    use mod_api::{FinalizeSpawnEvent, Hooks, Host};
 
     #[derive(Clone, Copy, PartialEq)]
     enum Answer {
@@ -244,13 +243,7 @@ fn dragon_finalization_preserves_the_site_and_both_cancels() {
 #[ignore = "daily"]
 fn dragon_summon_command_finalizes_only_without_nbt() {
     use horizon_client::mobs::spawn_rules::Reason;
-    use mod_api::{
-        EntityJoinLevelEvent, FinalizeSpawnEvent, Flow, Hooks, Host, ModEntry, ServerHost,
-    };
-    use std::sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    };
+    use mod_api::{EntityJoinLevelEvent, FinalizeSpawnEvent, Hooks, Host, ServerHost};
 
     #[derive(Clone, Copy, PartialEq)]
     enum Answer {
@@ -856,9 +849,7 @@ fn a_melee_hit_knocks_a_flying_dragon_and_not_a_perched_one() {
 /// a mob, and stays when the hook cancels the hit. A write to anyone else is left to the game.
 #[test]
 fn a_hooks_push_comes_before_the_dragons_knockback() {
-    use horizon_client::health::{
-        DamageContainer, DamageHooks, DamageLevel, HitWrite, Hurting, Victim,
-    };
+    use horizon_client::health::{DamageContainer, DamageHooks, HitWrite, Victim};
     fn push(level: &DamageLevel<'_>, entity: u32, delta: [f64; 3]) {
         let entity = mod_api::EntityRef::new(mod_api::WorldEpoch::new(1), entity);
         level.queue_hit_write(HitWrite::Push { entity, delta });
@@ -1050,7 +1041,7 @@ fn seen(entity: i32) -> Vec<Seen> {
 /// hits of entities 9001 to 9005, cancels 9001's, doubles 9002's, makes
 /// 9003's -5 and 9004's NaN. The other tests' dragons are entity 0.
 fn hooks() -> horizon_client::health::DamageHooks {
-    use horizon_client::health::{DamageContainer, DamageHooks, DamageLevel, Hurting, Victim};
+    use horizon_client::health::{DamageContainer, DamageHooks, Victim};
     fn hook(
         _: DamageLevel<'_>,
         hurting: Hurting<'_>,
@@ -1182,10 +1173,6 @@ fn a_phase_asked_while_the_hook_runs_is_applied_without_asking_again() {
 #[test]
 #[ignore = "daily"]
 fn carry_dragon_dispatches_only_after_phase_and_source_guards() {
-    use std::sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    };
     struct Probe(Arc<AtomicUsize>);
     #[mod_api::__subscriptions]
     impl mod_api::Hooks for Probe {
@@ -1251,7 +1238,7 @@ fn dragon_as(entity: u32) -> Dragon {
 
 #[test]
 fn dragon_invulnerability_hook_blocks_the_matching_damage_type() {
-    use horizon_client::health::{DamageHooks, DamageLevel, Hurting};
+    use horizon_client::health::DamageHooks;
     fn hook(_: DamageLevel<'_>, hurting: Hurting<'_>, vanilla: bool) -> bool {
         match hurting {
             Hurting::Dragon(9100, source) => source.damage_type == "minecraft:arrow",

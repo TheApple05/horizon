@@ -1,3 +1,5 @@
+use crate::mobs::Species;
+
 /// `ItemEntity.readAdditionalSaveData` reads `Age` and `PickupDelay` with
 /// `getShortOr`: an int tag is narrowed (`IntTag.shortValue`,
 /// `(short)(value & 65535)`), so 40000 is -25536 and 65536 is 0.
@@ -445,7 +447,6 @@ fn conversion_keeps_only_the_old_mobs_command_tags() {
 
 #[test]
 fn an_ageable_mob_that_cannot_be_a_baby_saves_no_age() {
-    use crate::mobs::Species;
     // AgeableMob.addAdditionalSaveData writes Age only when canBeABaby is
     // true, so every ageable class that overrides it to false writes none
     // of it: a frog and a camel husk keep no raw `Age` either.
@@ -485,7 +486,6 @@ fn an_ageable_mob_that_cannot_be_a_baby_saves_no_age() {
 
 #[test]
 fn zombie_nautilus_save_omits_ignored_age_fields() {
-    use crate::mobs::Species;
     for (id, species) in [
         ("minecraft:zombie_nautilus", Species::ZombieNautilus),
         ("minecraft:nautilus", Species::Nautilus),
@@ -1186,7 +1186,6 @@ fn creeper_fall_swell_uses_custom_fuse_without_a_zero_floor() {
 
 #[test]
 fn villager_level_round_trips_above_byte_range() {
-    use crate::mobs::Species;
     let mut kind = crate::mobs::sensor_scan_tests::kind();
     let def = Arc::make_mut(&mut kind);
     def.id = "minecraft:villager".into();
@@ -1493,7 +1492,6 @@ fn brain_memory_dimensions_round_trip() {
 
 #[test]
 fn loaded_villager_command_names_follow_profession_and_custom_name() {
-    use crate::mobs::Species;
     let mut kind = crate::mobs::sensor_scan_tests::kind();
     let def = Arc::make_mut(&mut kind);
     def.id = "minecraft:villager".into();
@@ -1614,7 +1612,6 @@ fn a_wandering_trader_loads_as_an_adult() {
 
 #[test]
 fn other_mob_command_names_keep_their_type_and_custom_name() {
-    use crate::mobs::Species;
     for (id, species, key) in [
         (
             "minecraft:zombie_villager",

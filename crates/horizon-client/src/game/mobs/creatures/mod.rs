@@ -11333,6 +11333,7 @@ mod tests {
     use super::thrown_item_quad;
     use super::{ProjectileKind, is_item_billboard};
     use horizon_client::camera::CameraType;
+    use horizon_client::{mobs::Mob, save::uuid_text};
 
     #[test]
     #[ignore = "daily"]
@@ -11369,10 +11370,7 @@ mod tests {
     #[ignore = "daily"]
     fn conversion_transfers_tags_and_team() {
         use super::super::commands::Target;
-        use horizon_client::{
-            mobs::{Mob, conversion::Params},
-            save::uuid_text,
-        };
+        use horizon_client::mobs::conversion::Params;
         use horizon_core::geometry::Vec3;
 
         super::super::native_entity_refs::tests::with_game(|game| {
@@ -11415,7 +11413,6 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn split_cube_children_inherit_the_parents_team() {
-        use horizon_client::{mobs::Mob, save::uuid_text};
         use horizon_core::geometry::Vec3;
 
         super::super::native_entity_refs::tests::with_game(|game| {
@@ -11457,10 +11454,7 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_summoned_vex_joins_its_summoners_team() {
-        use horizon_client::{
-            mobs::{Mob, MobEvent, SpawnSetup, Species},
-            save::uuid_text,
-        };
+        use horizon_client::mobs::{MobEvent, SpawnSetup, Species};
         use horizon_core::geometry::Vec3;
 
         for teamed in [true, false] {
@@ -11514,7 +11508,7 @@ mod tests {
     #[ignore = "daily"]
     fn wolf_owner_rejoining_receives_the_kill_statistic() {
         use horizon_client::advancements::{Advancement, Criterion, Rewards, Tree};
-        use horizon_client::mobs::{Damage, Mob, Who};
+        use horizon_client::mobs::{Damage, Who};
         use horizon_core::{geometry::Vec3, position::BlockPos};
         use std::sync::Arc;
 
@@ -11634,7 +11628,7 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn dead_mob_keeps_player_kill_credit_until_memory_expires_or_body_leaves() {
-        use horizon_client::mobs::{Damage, Mob};
+        use horizon_client::mobs::Damage;
         use horizon_client::motion::PlayerMotion;
         use horizon_core::geometry::Vec3;
         use std::sync::Arc;
