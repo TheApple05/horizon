@@ -2181,7 +2181,7 @@ mod tests {
     use crate::{
         bundled_text::bundled,
         graphics_style as style,
-        hud::HudBatch,
+        hud::{HudAtlas, HudBatch},
         settings_shell::{Columns, Hosted, Shell, Target},
     };
     use winit::keyboard::KeyCode as K;
