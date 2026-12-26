@@ -3,6 +3,7 @@ use horizon_launcher::{
     backend::Settings,
     browser::{installed::Entry, java},
     github_mods::Resolved,
+    native_mods::BackUp,
 };
 use std::path::{Path, PathBuf};
 
@@ -76,17 +77,29 @@ impl NamedMod {
     }
 }
 
+/// The source can be a staged update. Its approval and the resumed build
+/// both belong to the original destination, even after a selection change.
+pub(super) struct Build {
+    mods: Vec<NamedMod>,
+    pub source: PathBuf,
+    pub home: PathBuf,
+    pub request: (String, Option<String>, BackUp),
+    pub page: usize,
+    asked: Vec<(String, Option<String>)>,
+    permission: Result<Option<u64>, String>,
+}
+
+impl Build {
+    // Page the display only. Approval always checks the entire group.
+    const PAGE_SIZE: usize = 3;
+
+    pub fn pages(&self) -> usize {
+        self.mods.len().div_ceil(Self::PAGE_SIZE)
+    }
+}
+
 pub(super) enum PendingConsent {
-    /// Consent to build the named mods in `home`: the instance the build was asked for,
-    /// carried with the request so allowing or cancelling can never land on the instance
-    /// selected by the time the prompt is answered. With the digest of each as it was asked
-    /// about: only those files can be allowed.
-    Build(
-        Vec<NamedMod>,
-        PathBuf,
-        Vec<(String, Option<String>)>,
-        PathBuf,
-    ),
+    Build(Box<Build>),
     Toggle(Entry),
     Install(crate::mods_page::InstallRequest),
     Github(Resolved, Option<String>),
@@ -94,20 +107,46 @@ pub(super) enum PendingConsent {
 }
 
 impl PendingConsent {
-    /// Asks about `mods` as they stand in `home` now.
+    /// The default instance in the preview and isolated consent tests.
     pub(super) fn build(mods: Vec<NamedMod>, home: PathBuf) -> Self {
-        Self::build_for(mods, home.clone(), home)
+        Self::build_for(
+            mods,
+            home.clone(),
+            home,
+            (
+                horizon_launcher::instances::DEFAULT.into(),
+                None,
+                BackUp::Ask,
+            ),
+        )
     }
 
-    pub(super) fn build_for(mods: Vec<NamedMod>, source: PathBuf, home: PathBuf) -> Self {
+    pub(super) fn build_for(
+        mods: Vec<NamedMod>,
+        source: PathBuf,
+        home: PathBuf,
+        request: (String, Option<String>, BackUp),
+    ) -> Self {
+        let permission = Settings::native_permission();
         let asked = horizon_launcher::native_status::enabled_consents(&source);
-        Self::Build(mods, source, asked, home)
+        Self::Build(Box::new(Build {
+            mods,
+            source,
+            home,
+            request,
+            page: 0,
+            asked,
+            permission,
+        }))
     }
 
     pub(super) fn name(&self) -> String {
         match self {
-            Self::Build(mods, ..) => mods
+            Self::Build(build) => build
+                .mods
                 .iter()
+                .skip(build.page * Build::PAGE_SIZE)
+                .take(Build::PAGE_SIZE)
                 .map(NamedMod::display_name)
                 .collect::<Vec<_>>()
                 .join(", "),
@@ -137,8 +176,9 @@ pub(super) fn resolve(
             return Err(crate::i18n::tr("Unavailable on this platform").into());
         }
         let changed = pending.as_ref().is_some_and(|action| match action {
-            PendingConsent::Build(mods, source, asked, _) => {
-                let current = horizon_launcher::native_status::enabled_consents(source);
+            PendingConsent::Build(build) => {
+                let (mods, asked) = (&build.mods, &build.asked);
+                let current = horizon_launcher::native_status::enabled_consents(&build.source);
                 current != *asked
                     || mods.len() != asked.len()
                     || asked
@@ -160,14 +200,16 @@ pub(super) fn resolve(
         let consented = pending
             .as_ref()
             .map_or_else(Vec::new, |action| match action {
-                PendingConsent::Build(_, _, asked, scope) => {
+                PendingConsent::Build(build) => {
                     // Retain per-package state for pack toggles. Only the
                     // scoped group grant below permits a build.
-                    asked
+                    build
+                        .asked
                         .iter()
                         .filter_map(|(id, digest)| Some((id.clone(), digest.clone()?)))
                         .chain(horizon_launcher::native_mods::installed_build_grant(
-                            scope, asked,
+                            &build.home,
+                            &build.asked,
                         ))
                         .collect()
                 }
@@ -186,7 +228,14 @@ pub(super) fn resolve(
                 }
                 PendingConsent::Install(..) | PendingConsent::Github(..) => Vec::new(),
             });
-        if consented.is_empty() {
+        if let Some(PendingConsent::Build(build)) = pending.as_ref() {
+            // A stale decision is spent even on error. A fresh question must
+            // observe the new permission before it can start a build.
+            let observed = build.permission.clone();
+            let action = pending.take();
+            settings.record_reviewed_consents(&consented, observed?)?;
+            return Ok(action);
+        } else if consented.is_empty() {
             settings.allow_native_mods()?;
         } else {
             settings.record_native_mod_consents(&consented)?;
@@ -277,15 +326,21 @@ mod tests {
         let local_fallback = PendingConsent::Local(NamedMod::new("fast_ore", ""));
         assert_eq!(local_fallback.name(), "fast_ore");
 
-        let build = PendingConsent::build(
+        let mut build = PendingConsent::build(
             vec![
                 NamedMod::new("fast_ore", "Fast Ore"),
                 NamedMod::new("greeter", "   "),
                 NamedMod::untracked("hitbox_plus", "Hitbox Plus"),
+                NamedMod::untracked("another", "Hitbox Plus"),
             ],
             PathBuf::new(),
         );
         assert_eq!(build.name(), "Fast Ore, greeter, Hitbox Plus (hitbox_plus)");
+        if let PendingConsent::Build(group) = &mut build {
+            assert_eq!(group.pages(), 2);
+            group.page = 1;
+        }
+        assert_eq!(build.name(), "Hitbox Plus (another)");
 
         // An untracked manifest name is untrusted data in a trust prompt: its newlines and
         // control characters collapse to single spaces instead of forging extra lines.
@@ -435,6 +490,24 @@ mod tests {
                 ),
                 ["gems"]
             );
+
+            // Revoking in another window must invalidate a sheet that still
+            // names the same files, even if the first window hasn't refreshed.
+            let mut pending = ask();
+            Settings::load().revoke_native_mods().unwrap();
+            assert!(resolve(&mut pending, true, true, &mut settings, home.path()).is_err());
+            assert!(pending.is_none());
+            let revoked = Settings::load();
+            assert!(revoked.native_mods_allowed_at.is_none());
+            assert!(revoked.native_mod_consents.is_empty());
+            assert!(settings.native_mods_allowed_at.is_none());
+
+            // An explicit new question can authorize first use again.
+            let mut fresh = ask();
+            assert!(resolve(&mut fresh, true, true, &mut settings, home.path())
+                .unwrap()
+                .is_some());
+            assert!(Settings::load().native_mod_consented("gems", &digest()));
         }
     }
 }

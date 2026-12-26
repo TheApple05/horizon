@@ -272,15 +272,44 @@ impl Settings {
     /// Record consent to each of `mods` (`id`, file digest) as it now stands, and the global
     /// first-use permission with it; saved before returning.
     pub fn record_native_mod_consents(&mut self, mods: &[(String, String)]) -> Result<(), String> {
+        self.record_reviewed_consents(mods, self.native_mods_allowed_at)
+    }
+
+    /// Read the permission when a build question opens, even in a stale window.
+    pub fn native_permission() -> Result<Option<u64>, String> {
+        Ok(Self::load_checked()?.native_mods_allowed_at)
+    }
+
+    /// Compare under the same lock as the write. Only a first-use question can
+    /// enable native code when the permission is absent.
+    pub fn record_reviewed_consents(
+        &mut self,
+        mods: &[(String, String)],
+        observed: Option<u64>,
+    ) -> Result<(), String> {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_err(|error| error.to_string())?
             .as_secs();
-        self.edit_consents(|saved| {
+        let mut changed = false;
+        let saved = Self::edit(|saved| {
+            if saved.native_mods_allowed_at != observed {
+                changed = true;
+                return Ok(false);
+            }
             saved.native_mods_allowed_at.get_or_insert(now);
             saved.record_consents(mods);
             saved.native_consents_migrated = true;
-        })
+            Ok(true)
+        })?;
+        self.take_consents(saved);
+        if changed {
+            return Err(crate::i18n::tr(
+                "Native mod permission changed. Review the mods again before allowing them.",
+            )
+            .into());
+        }
+        Ok(())
     }
 
     /// Install toggles may cover more than one package digest. Build approval
