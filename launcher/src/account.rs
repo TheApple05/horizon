@@ -1874,11 +1874,7 @@ pub fn launch_for_game(
 
 /// Write the session for the game, readable by this user only, in a fresh file it deletes
 /// when it reads it.
-pub fn write_session_file(
-    dir: &Path,
-    account: &Account,
-    secrets: &Secrets,
-) -> Result<PathBuf, String> {
+fn write_session_file(dir: &Path, account: &Account, secrets: &Secrets) -> Result<PathBuf, String> {
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     // The folder too is this user's only (the files already are).
     #[cfg(unix)]
