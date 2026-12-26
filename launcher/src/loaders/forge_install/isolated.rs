@@ -1,9 +1,21 @@
-//! Run the installer against a disposable copy. The host decides which
-//! outputs were missing before any processor ran. Never merge the tree.
+//! Run the installer against a disposable copy. Only declared libraries
+//! may be published, and only after the last processor exits.
 use super::*;
 use horizon_protection::windows::Staging;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::os::windows::fs::MetadataExt;
+
+mod publish;
+
+/// Every profile shares libraries, so the lock must cover the cache rather
+/// than a single Forge version. Repair an interrupted handoff before trusting
+/// even an existing loader's completion marker.
+pub(crate) fn lock_cache(dir: &Path) -> Result<crate::backend::installation::VersionLock, String> {
+    check_child(dir, &dir.join(".locks/loader-cache.lock"))?;
+    let guard = crate::backend::version_lock_in(dir, "loader-cache", true)?;
+    publish::recover(dir)?;
+    Ok(guard)
+}
 
 // A lexical prefix alone does not exclude junctions or Windows stream names.
 pub(super) fn check_path<'a>(dir: &Path, file: &'a Path) -> Result<&'a Path, String> {
@@ -50,6 +62,7 @@ pub(super) fn check_child(dir: &Path, file: &Path) -> Result<(), String> {
 pub(super) struct Install<'a> {
     pub profile: &'a Value,
     pub libraries: &'a [Value],
+    pub launch: &'a [Value],
     pub minecraft: &'a str,
     pub dir: &'a Path,
     pub java: &'a Path,
@@ -118,8 +131,18 @@ impl Install<'_> {
                     file.display()
                 ));
             }
+            // Profiles can spell one Windows library with different casing.
+            // Only reuse the staged file if both inputs really agree.
+            let staged = work.join(&file);
+            if staged.try_exists().map_err(|e| e.to_string())? {
+                let actual = sha1_file(&staged);
+                if actual.is_none() || actual != sha1_file(&self.dir.join(&file)) {
+                    return Err(crate::i18n::tr("Conflicting installer inputs.").into());
+                }
+                continue;
+            }
             budget
-                .copy(&self.dir.join(&file), &work.join(&file))
+                .copy(&self.dir.join(&file), &staged)
                 .map_err(|e| format!("Cannot stage {}: {e}", file.display()))?;
         }
         installer.path = work.join(path);
@@ -130,63 +153,146 @@ impl Install<'_> {
             &work,
             &work.join(".horizon-install"),
         )?;
-        run_processors(self.profile, &values, &work, &executable, self.log)?;
-        promote(&work, self.dir, made)?;
+        let steps = steps(self.profile, &values, &work)?;
+        run_processors(&steps, &work, &executable, self.log)?;
+        promote(&work, self.dir, made, self.launch, &steps)?;
         temp.close().map_err(|e| e.to_string())
     }
 }
 
-fn promote(work: &Path, dir: &Path, made: &[(PathBuf, Option<String>)]) -> Result<(), String> {
-    let mut budget = Staging::new(2 << 30, 4096);
-    let mut checked = Vec::new();
-    for (dest, sha1) in made {
+struct Output {
+    relative: PathBuf,
+    hashes: BTreeSet<String>,
+}
+
+// Alias existing files by their resolved path. A platform-specific library
+// can be absent from the stage. Match its relative name only, so it is still
+// required if an active processor explicitly promised to create it.
+fn output_key(work: &Path, file: &Path) -> Result<PathBuf, String> {
+    let relative = check_path(work, file)?;
+    match file.canonicalize() {
+        Ok(key) => Ok(key),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            Ok(relative.to_string_lossy().to_lowercase().into())
+        }
+        Err(e) => Err(format!("{}: {e}", file.display())),
+    }
+}
+
+fn promote(
+    work: &Path,
+    dir: &Path,
+    made: &[(PathBuf, Option<String>)],
+    launch: &[Value],
+    steps: &[Step],
+) -> Result<(), String> {
+    // Resolve aliases on the actual staging volume. A later processor may
+    // have replaced an earlier output, including one whose step was skipped.
+    let mut declared = BTreeMap::<PathBuf, BTreeSet<String>>::new();
+    for (path, hash) in steps.iter().flat_map(|step| &step.outputs) {
+        let key = output_key(work, path)?;
+        declared.entry(key).or_default().insert(hash.clone());
+    }
+    let mut outputs = BTreeMap::<PathBuf, Output>::new();
+    let mut include = |dest: &Path, hash: Option<String>, required: bool| -> Result<(), String> {
         let relative = check_path(dir, dest)?;
         let src = work.join("libraries").join(relative);
-        let parent = dest.parent().ok_or("Missing library folder")?;
-        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-        let temp = tempfile::tempdir_in(parent).map_err(|e| e.to_string())?;
-        let verified = temp.path().join("output");
-        if !src.is_file() {
-            return Err("Missing processor output".into());
+        let key = output_key(work, &src)?;
+        // A processor may have rebuilt a stale launch library that the
+        // download phase kept for lack of an artifact checksum. Do not
+        // extend that permission to other pre-existing inputs.
+        if required || declared.contains_key(&key) || outputs.contains_key(&key) {
+            let output = outputs.entry(key.clone()).or_insert_with(|| Output {
+                relative: relative.to_owned(),
+                hashes: declared.get(&key).cloned().unwrap_or_default(),
+            });
+            output.hashes.extend(hash);
         }
-        budget.copy(&src, &verified).map_err(|e| e.to_string())?;
-        if sha1.is_some() && sha1_file(&verified).as_ref() != sha1.as_ref() {
-            return Err(format!(
-                "{} failed its installer checksum",
-                relative.display()
-            ));
-        }
-        let old = temp.path().join("previous");
-        if dest.try_exists().map_err(|e| e.to_string())? {
-            if !dest.is_file() {
-                return Err("Expected a library file".into());
-            }
-            budget.copy(dest, &old).map_err(|e| e.to_string())?;
-        }
-        checked.push((temp, verified, dest, old));
+        Ok(())
+    };
+    for (dest, hash) in made {
+        include(dest, hash.clone(), true)?;
     }
-    for (i, (_, verified, dest, _)) in checked.iter().enumerate() {
-        if let Err(e) = fs::rename(verified, dest) {
-            let mut reason = format!("{}: {e}", dest.display());
-            for (_, _, written, old) in checked[..i].iter().rev() {
-                let restored = if old.is_file() {
-                    fs::rename(old, written)
-                } else {
-                    fs::remove_file(written)
-                };
-                if let Err(e) = restored {
-                    reason.push_str(&format!("; could not restore {}: {e}", written.display()));
-                }
-            }
-            return Err(reason);
-        }
+    for library in launch {
+        let (name, hash, _) = library_file(library)?;
+        let dest = dir.join("libraries").join(crate::mojang::relative(&name)?);
+        include(&dest, hash, false)?;
     }
-    Ok(())
+    publish::apply(work, dir, outputs.into_values())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn later_steps_cannot_replace_a_validated_output() {
+        let dir = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let path = "libraries/net/x/patched/1/patched-1.jar";
+        let file = work.path().join(path);
+        let dest = dir.path().join(path);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, b"later").unwrap();
+        let first = crate::sources::sha1_hex(b"first");
+        let later = crate::sources::sha1_hex(b"later");
+        let profile = json!({"processors": [
+            {"jar": "net.x:first:1", "outputs": {"[net.x:patched:1]": first}},
+            {"jar": "net.x:later:1", "outputs": {"[net.x:patched:1]": later}}
+        ]});
+        let steps = steps(&profile, &HashMap::new(), work.path()).unwrap();
+        let publish = |hash, steps: &[Step]| {
+            promote(work.path(), dir.path(), &[(dest.clone(), hash)], &[], steps)
+        };
+        // Later changed the bytes without declaring the change, or supplied
+        // a conflicting hash of its own. Neither can erase the first check.
+        assert!(publish(None, &steps[..1]).is_err());
+        assert!(publish(Some(later.clone()), &steps).is_err());
+        assert!(!dest.try_exists().unwrap());
+        fs::write(&file, b"first").unwrap();
+        assert!(publish(Some(later), &steps[..1]).is_err());
+        assert!(!dest.try_exists().unwrap());
+        publish(Some(first), &steps[..1]).unwrap();
+        assert_eq!(fs::read(&dest).unwrap(), b"first");
+    }
+
+    #[test]
+    fn only_the_reviewed_launch_library_replaces_a_stale_cached_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        for (root, bytes) in [(dir.path(), "stale"), (work.path(), "rebuilt")] {
+            fs::create_dir_all(root.join("libraries")).unwrap();
+            for name in ["client.jar", "unchanged.jar", "private.jar"] {
+                fs::write(root.join("libraries").join(name), bytes).unwrap();
+            }
+        }
+        let hash = crate::sources::sha1_hex(b"rebuilt");
+        let profile = json!({"processors": [{"jar": "net.x:patch:1", "outputs": {
+            "{LIBRARY_DIR}/client.jar": hash,
+            "{LIBRARY_DIR}/private.jar": hash
+        }}]});
+        let data = HashMap::from([(
+            "LIBRARY_DIR".into(),
+            work.path().join("libraries").display().to_string(),
+        )]);
+        let steps = steps(&profile, &data, work.path()).unwrap();
+        // On the usual case-insensitive Windows volume the profile can
+        // spell the same input differently from the processor.
+        let client = if work.path().join("libraries/CLIENT.jar").is_file() {
+            "CLIENT.jar"
+        } else {
+            "client.jar"
+        };
+        let launch = [client, "unchanged.jar", "not-staged.jar"]
+            .map(|path| json!({"downloads":{"artifact":{"path":path}}}));
+        promote(work.path(), dir.path(), &[], &launch, &steps).unwrap();
+        let read = |name| fs::read(dir.path().join("libraries").join(name)).unwrap();
+        assert_eq!(read("client.jar"), b"rebuilt");
+        assert_eq!(read("unchanged.jar"), b"stale");
+        assert_eq!(read("private.jar"), b"stale");
+        fs::remove_file(work.path().join("libraries/client.jar")).unwrap();
+        assert!(promote(work.path(), dir.path(), &[], &launch, &steps).is_err());
+    }
 
     #[test]
     fn rejects_outputs_outside_libraries_and_rolls_back_a_failed_publish() {
@@ -211,7 +317,7 @@ mod tests {
             .share_mode(windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ)
             .open(&outputs[1].0)
             .unwrap();
-        assert!(promote(work.path(), dir.path(), &outputs).is_err());
+        assert!(promote(work.path(), dir.path(), &outputs, &[], &[]).is_err());
         for (file, _) in &outputs {
             assert_eq!(fs::read(file).unwrap(), b"original");
         }
@@ -231,10 +337,10 @@ mod tests {
             (dest.join("a.jar"), None),
             (dest.join("b.jar"), Some(crate::sources::sha1_hex(b"b"))),
         ];
-        assert!(promote(work.path(), dir.path(), &outputs).is_err());
+        assert!(promote(work.path(), dir.path(), &outputs, &[], &[]).is_err());
         assert!(!dest.join("a.jar").exists());
         fs::write(root.join("b.jar"), b"b").unwrap();
-        promote(work.path(), dir.path(), &outputs).unwrap();
+        promote(work.path(), dir.path(), &outputs, &[], &[]).unwrap();
         assert_eq!(fs::read(dest.join("b.jar")).unwrap(), b"b");
         assert!(!dest.join("other.jar").exists());
     }

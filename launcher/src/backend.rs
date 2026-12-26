@@ -2626,6 +2626,9 @@ pub fn java_game(
     })?;
     let player = account::java_player()?;
     let minecraft = data_dir().join("minecraft");
+    // One Windows cache lease, from interrupted-install recovery and marker
+    // reads through publication of the new profile and its completion marker.
+    let cache = crate::loaders::Cache::open(&minecraft)?;
     let id = mojang::relative(&game.minecraft)?;
     let natives = minecraft.join("natives").join(&id);
     // Each version and loader profile is fetched once; it then starts offline too.
@@ -2669,10 +2672,10 @@ pub fn java_game(
         start = loader.kind.profile_id(&loader.version, &game.minecraft);
         let marker = downloaded(&start)?;
         if !marker.is_file() {
-            start = crate::loaders::install(
+            start = crate::loaders::install_in_cache(
                 loader,
                 &game.minecraft,
-                &minecraft,
+                &cache,
                 &runtime.java(),
                 &get_bytes,
                 log,

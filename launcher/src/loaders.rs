@@ -220,6 +220,23 @@ pub fn maven_path(name: &str) -> Result<String, String> {
     ))
 }
 
+/// Keep the lock and the directory it protects together through publication.
+pub(crate) struct Cache<'a> {
+    dir: &'a Path,
+    #[cfg(windows)]
+    _lease: crate::backend::installation::VersionLock,
+}
+
+impl<'a> Cache<'a> {
+    pub(crate) fn open(dir: &'a Path) -> Result<Self, String> {
+        Ok(Self {
+            dir,
+            #[cfg(windows)]
+            _lease: forge_install::lock_cache(dir)?,
+        })
+    }
+}
+
 /// Downloads `loader`'s profile for `minecraft` and its libraries into the game folder `dir`, and
 /// keeps the profile in `versions/` with each library's file named the way Mojang's are
 /// (`downloads.artifact`). Forge's and NeoForge's installers run on `java`, after the game itself
@@ -232,6 +249,19 @@ pub fn install(
     fetch: Fetch,
     log: &dyn Fn(String),
 ) -> Result<String, String> {
+    install_in_cache(loader, minecraft, &Cache::open(dir)?, java, fetch, log)
+}
+
+/// The caller holds the Windows cache lock, including any completion marker.
+pub(crate) fn install_in_cache(
+    loader: &Loader,
+    minecraft: &str,
+    cache: &Cache<'_>,
+    java: &Path,
+    fetch: Fetch,
+    log: &dyn Fn(String),
+) -> Result<String, String> {
+    let dir = cache.dir;
     if matches!(loader.kind, Kind::Forge | Kind::NeoForge) {
         return forge_install::install(
             loader.kind,

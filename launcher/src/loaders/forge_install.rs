@@ -24,6 +24,8 @@ use std::process::Command;
 
 #[cfg(windows)]
 mod isolated;
+#[cfg(windows)]
+pub(crate) use isolated::lock_cache;
 
 /// The repository's name of `version` (as players name it: `47.3.0`) for `minecraft`:
 /// `1.20.1-47.3.0` where versions carry the game's in front.
@@ -307,13 +309,11 @@ fn steps(profile: &Value, data: &HashMap<String, String>, dir: &Path) -> Result<
 
 /// Runs the client's processors on `java`.
 fn run_processors(
-    profile: &Value,
-    data: &HashMap<String, String>,
+    steps: &[Step],
     dir: &Path,
     java: &Path,
     log: &dyn Fn(String),
 ) -> Result<(), String> {
-    let steps = steps(profile, data, dir)?;
     if steps.len() > 128 {
         return Err("Too many installer processors".into());
     }
@@ -443,7 +443,15 @@ pub(super) fn install(
     }
     let mut game = installer.json(profile["json"].as_str().unwrap_or("/version.json"))?;
     let mut libraries: Vec<Value> = profile["libraries"].as_array().cloned().unwrap_or_default();
-    libraries.extend(game["libraries"].as_array().cloned().unwrap_or_default());
+    let launch = game["libraries"].as_array().into_iter().flatten();
+    // Match the client classpath without dropping the installer's own tools.
+    #[cfg(windows)]
+    let launch = launch.filter(|lib| {
+        crate::java_launch::allowed(&lib["rules"], crate::java_launch::os_name(), &[])
+    });
+    #[cfg(windows)]
+    let first_launch = libraries.len();
+    libraries.extend(launch.cloned());
     log(format!(
         "Downloading {name} {version} ({} libraries)",
         libraries.len()
@@ -453,6 +461,7 @@ pub(super) fn install(
     isolated::Install {
         profile: &profile,
         libraries: &libraries,
+        launch: &libraries[first_launch..],
         minecraft,
         dir,
         java,
@@ -463,7 +472,7 @@ pub(super) fn install(
     {
         let scratch = tempfile::tempdir().map_err(|e| e.to_string())?;
         let data = data(&profile, &mut installer, minecraft, dir, scratch.path())?;
-        run_processors(&profile, &data, dir, java, log)?;
+        run_processors(&steps(&profile, &data, dir)?, dir, java, log)?;
     }
     for (file, sha1) in made {
         let have = sha1_file(&file);

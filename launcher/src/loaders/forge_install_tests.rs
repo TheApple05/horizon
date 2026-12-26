@@ -424,7 +424,11 @@ fn windows_installer_promotes_only_declared_libraries() {
     });
     let version = json!({
         "inheritsFrom": "26.3",
-        "libraries": [{"name": "net.x:patched:1", "downloads": {"artifact": {"sha1": sha1_hex(expected)}}}]
+        "libraries": [
+            {"name": "net.x:patched:1"},
+            {"name":"net.x:linux:1", "rules":[{"action":"allow","os":{"name":"linux"}}],
+             "downloads":{"artifact":{"url":"https://example.invalid/linux-only.jar"}}}
+        ]
     });
     let installer = zip(&[
         ("install_profile.json", profile.to_string().as_bytes()),
@@ -442,8 +446,12 @@ fn windows_installer_promotes_only_declared_libraries() {
             .cloned()
             .ok_or_else(|| format!("unexpected fetch {url}"))
     };
+    let loader = crate::loaders::Loader {
+        kind: Kind::Forge,
+        version: "66.1.3".into(),
+    };
     let attempt =
-        |java: &Path| super::install(Kind::Forge, "66.1.3", "26.3", &dir, java, &fetch, &|_| {});
+        |java: &Path| crate::loaders::install(&loader, "26.3", &dir, java, &fetch, &|_| {});
     let libraries = dir.join("libraries/net/x/patched/1");
     let error = attempt(&root.path().join("missing/bin/javaw.exe")).unwrap_err();
     assert!(error.contains("Cannot stage Java"), "{error}");
@@ -453,6 +461,10 @@ fn windows_installer_promotes_only_declared_libraries() {
         eprintln!("Set HORIZON_TEST_JAVA_HOME to also run the Java processor.");
         return;
     };
+    // With no launch-library hash, the download phase keeps this file.
+    // Its processor's declaration still requires a rebuild and publication.
+    fs::create_dir_all(&libraries).unwrap();
+    fs::write(libraries.join("patched-1.jar"), b"stale").unwrap();
     attempt(&bin.join("javaw.exe")).unwrap();
     assert_eq!(fs::read(libraries.join("patched-1.jar")).unwrap(), expected);
     assert!(!libraries.join("extra.jar").try_exists().unwrap());
