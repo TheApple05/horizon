@@ -20,9 +20,11 @@ import json
 from pathlib import Path
 import subprocess
 import sys
+import urllib.parse
 
 ROOT = Path(__file__).resolve().parents[2]
 TITLE = "CI: self-hosted runners are not taking jobs"
+AUTHOR = "github-actions[bot]"
 GUIDE = "https://github.com/horizon-rust/horizon/blob/main/docs/operations.md#self-hosted-runners-are-offline"
 
 # What stops while no runner with this label takes jobs, and what the Team does meanwhile. A job asks for a set of
@@ -137,9 +139,13 @@ def all_jobs(repo):
 
 
 def open_issue(repo):
-    listed = json.loads(gh("issue", "list", "--repo", repo, "--state", "open", "--search", f'"{TITLE}" in:title',
-                           "--json", "number,title") or "[]")
-    return next((issue["number"] for issue in listed if issue["title"] == TITLE), None)
+    # Only the workflow bot's own incident: another contributor may use the same title.
+    creator = urllib.parse.quote(AUTHOR, safe="")
+    pages = json.loads(gh("api", "--paginate", "--slurp",
+                          f"repos/{repo}/issues?state=open&creator={creator}&per_page=100"))
+    return next((issue["number"] for page in pages for issue in page
+                 if issue.get("title") == TITLE and issue.get("state") == "open"
+                 and "pull_request" not in issue and (issue.get("user") or {}).get("login") == AUTHOR), None)
 
 
 def main():

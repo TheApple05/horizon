@@ -5110,13 +5110,17 @@ mod tests {
     use crate::bundled_text::bundled;
     use crate::extras_ui::ExtraRow;
     use crate::gfx::EffectiveOutput;
+    use crate::{
+        mod_list::{NativeSetting, NativeSettingValue as V},
+        widgets::{Cursor, take_cursor},
+    };
+    use winit::keyboard::KeyCode;
 
     /// A renderer whose destination offers nothing and whose display reports nothing.
     const NONE: EffectiveOutput = EffectiveOutput::NONE;
 
     #[test]
     fn a_mods_text_fields_take_typing_and_its_lists_add_and_remove_rows() {
-        use crate::mod_list::{NativeSetting, NativeSettingValue as V};
         use winit::keyboard::KeyCode as K;
         let setting = |key: &str, value: V| NativeSetting {
             key: key.into(),
@@ -5846,7 +5850,6 @@ mod tests {
 
     #[test]
     fn resource_reload_error_blocks_options_until_dismissed() {
-        use winit::keyboard::KeyCode;
         let atlas = atlas();
         let mut settings = Settings::default();
         let mut ui = OptionsUi {
@@ -6046,7 +6049,7 @@ mod tests {
 
     #[test]
     fn range_captions_round_decimal_ties_up_before_trimming_zeroes() {
-        use crate::mod_list::{NativeSetting, NativeSettingValue};
+        use crate::mod_list::NativeSettingValue;
         for (value, expected) in [
             (1.005_f64.next_down(), "Speed: 1"),
             (1.005, "Speed: 1.01"),
@@ -6076,7 +6079,6 @@ mod tests {
 
     #[test]
     fn a_mod_page_draws_its_settings_and_a_change_reaches_the_game() {
-        use crate::mod_list::{NativeSetting, NativeSettingValue as V};
         let atlas = atlas();
         let mut s = Settings::default();
         let mut ui = OptionsUi::default();
@@ -6216,7 +6218,6 @@ mod tests {
 
     #[test]
     fn an_uncategorized_mod_page_has_no_headings() {
-        use crate::mod_list::{NativeSetting, NativeSettingValue as V};
         let mut s = Settings::default();
         let ui = OptionsUi::default();
         let setting = |key: &str, value: V| NativeSetting {
@@ -6409,7 +6410,7 @@ mod tests {
 
     #[test]
     fn native_mod_with_keys_and_settings_draws_keys_before_grouped_settings() {
-        use crate::mod_list::{KeyMapping, NativeSetting, NativeSettingValue as V};
+        use crate::mod_list::KeyMapping;
 
         let mut s = Settings::default();
         s.mods.installed.push(crate::mod_list::Installed {
@@ -6463,7 +6464,7 @@ mod tests {
 
     #[test]
     fn a_mod_page_shows_only_matching_conditional_settings() {
-        use crate::mod_list::{NativeSetting, NativeSettingValue as V, NativeSettingVisibility};
+        use crate::mod_list::NativeSettingVisibility;
         use mod_api::SettingValue;
         let atlas = atlas();
         let mut s = Settings::default();
@@ -6607,7 +6608,7 @@ mod tests {
 
     #[test]
     fn hiding_a_mod_setting_drops_its_keyboard_focus_and_slider_drag() {
-        use crate::mod_list::{NativeSetting, NativeSettingValue as V, NativeSettingVisibility};
+        use crate::mod_list::NativeSettingVisibility;
         use mod_api::SettingValue;
         let mut s = Settings::default();
         let mut ui = OptionsUi::default();
@@ -6703,7 +6704,6 @@ mod tests {
 
     #[test]
     fn toggle_choice_and_colour_buttons_carry_their_settings_tooltips() {
-        use crate::mod_list::{NativeSetting, NativeSettingValue as V};
         // Real bundled tooltip keys stand in for the ones a mod registers.
         const TOGGLE: &str = "horizon.pages.mods.tooltip";
         const CHOICE: &str = "horizon.pages.music.tooltip";
@@ -7265,7 +7265,6 @@ mod tests {
 
     #[test]
     fn pointer_cursor_leaves_a_clicked_option_while_its_focus_stays() {
-        use crate::widgets::{Cursor, take_cursor};
         let atlas = atlas();
         let mut s = Settings::default();
         let mut ui = OptionsUi::default();
@@ -7361,7 +7360,6 @@ mod tests {
 
     #[test]
     fn pointer_cursor_on_the_list_scrollbar_points_then_resizes_while_dragged() {
-        use crate::widgets::{Cursor, take_cursor};
         let atlas = atlas();
         let s = Settings::default();
         let mut ui = OptionsUi::default();
@@ -7408,7 +7406,6 @@ mod tests {
 
     #[test]
     fn pointer_cursor_leaves_a_disabled_option_without_focusing_it() {
-        use crate::widgets::{Cursor, take_cursor};
         let atlas = atlas();
         let mut s = Settings::default();
         let mut ui = OptionsUi::default();
@@ -8432,7 +8429,6 @@ mod tests {
     /// page is gone after Enter and the language is already applied.
     #[test]
     fn the_selection_key_picks_a_language_and_finishes_the_page() {
-        use winit::keyboard::KeyCode;
         let atlas = atlas();
         let rows = languages();
         let code = {
@@ -9018,7 +9014,6 @@ mod tests {
     fn enter_does_not_redispatch_a_reset_all_made_inactive() {
         // The first Enter resets and disables Reset All but keeps its
         // focus; a second Enter must not dispatch the inactive button.
-        use winit::keyboard::KeyCode;
         let atlas = atlas();
         let mut s = Settings::default();
         s.keys.set("key.jump", "key.keyboard.z");
@@ -9043,7 +9038,6 @@ mod tests {
     fn tab_reaches_a_section_header() {
         // `OptionsList.addHeader`'s `FocusableTextWidget` is a child of the
         // list entry: keyboard focus lands on it between the options.
-        use winit::keyboard::KeyCode;
         let atlas = atlas();
         let mut s = Settings::default();
         let mut ui = OptionsUi::default();
@@ -9076,7 +9070,6 @@ mod tests {
         // bottom-aligned in the content box (`getContentBottom()` is
         // entryY+18), so the 17-tall widget sits at entry y+1 (its text,
         // 4 down, at y+5).
-        use winit::keyboard::KeyCode;
         let atlas = atlas();
         let mut s = Settings::default();
         let mut ui = OptionsUi::default();
@@ -9634,7 +9627,6 @@ mod tests {
 
     #[test]
     fn slider_keyboard_navigation_and_selection_toggle_parity() {
-        use winit::keyboard::KeyCode;
         let atlas = atlas();
         let mut s = Settings::default();
         let mut ui = OptionsUi::default();
@@ -9707,7 +9699,6 @@ mod tests {
 
     #[test]
     fn escape_closes_options_with_search_focused() {
-        use winit::keyboard::KeyCode;
         let atlas = atlas();
         let mut s = Settings::default();
         let mut ui = OptionsUi::default();
@@ -9998,7 +9989,6 @@ mod tests {
 
     #[test]
     fn options_keyboard_space_enter_emits_button_click_for_cycle_and_default_buttons() {
-        use winit::keyboard::KeyCode;
         let mut ui = OptionsUi::default();
         let mut s = Settings::default();
         let atlas = atlas();

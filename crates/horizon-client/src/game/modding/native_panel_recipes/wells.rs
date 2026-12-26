@@ -3,8 +3,8 @@ use crate::game::native_panel::BrowserTooltip;
 use horizon_client::items::ItemStack;
 use mod_api::Stack as BrowserStack;
 
-/// A fluid well as it is drawn: its look and its texts, made once when the
-/// page is set.
+/// A fluid well as it is drawn: its look and its texts, made once when its
+/// page is first shown.
 #[derive(Clone, Debug)]
 pub(super) struct Well {
     /// The fluid the well shows, for its tooltip.
@@ -54,7 +54,7 @@ pub(super) enum ExtraWellIcon {
     },
 }
 
-/// A generic extra input or output well resolved once when the page is set.
+/// A generic extra input or output well resolved once when its page is first shown.
 #[derive(Clone, Debug)]
 pub(super) struct ExtraWell {
     pub(super) icon: ExtraWellIcon,

@@ -413,14 +413,13 @@ pub fn init(m: &mut Mob, shuffle_seed: i64) {
         mem: Memories::default(),
         sensors,
         activity: Act::Idle,
-        list: Vec::new(),
-    };
-    b.list = match kind {
-        Kind::Axolotl => axolotl_package(shuffle_seed),
-        Kind::Sniffer => sniffer_package(shuffle_seed),
-        Kind::Ghastling => ghastling_package(shuffle_seed),
-        Kind::CopperGolem => copper_golem_package(shuffle_seed),
-        Kind::Tadpole => tadpole_package(shuffle_seed),
+        list: match kind {
+            Kind::Axolotl => axolotl_package(shuffle_seed),
+            Kind::Sniffer => sniffer_package(shuffle_seed),
+            Kind::Ghastling => ghastling_package(shuffle_seed),
+            Kind::CopperGolem => copper_golem_package(shuffle_seed),
+            Kind::Tadpole => tadpole_package(shuffle_seed),
+        },
     };
     // The parts' behaviors join before the sort, so each lands after
     // vanilla's of its priority (arismoko/horizon#824); the stable sort keeps vanilla's own

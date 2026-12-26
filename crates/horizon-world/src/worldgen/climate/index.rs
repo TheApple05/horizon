@@ -337,6 +337,9 @@ pub struct ClimateIndex<T> {
     links: Vec<(u32, u32)>,
     /// Boxes that hold every entry ([`cover`]), or none.
     cover: Vec<SearchSpace>,
+    /// Every depth interval of the entries, once each; none when they are more
+    /// than [`COVER_LIMIT`] or the tree is not bounded.
+    depths: Vec<Parameter>,
 }
 impl<T> ClimateIndex<T> {
     pub fn new(entries: Vec<(ParameterPoint, T)>) -> Result<Self, IndexError> {
@@ -383,8 +386,19 @@ impl<T> ClimateIndex<T> {
                 .iter()
                 .all(|parameter| bounded(parameter.min) && bounded(parameter.max))
         });
+        let mut depths = Vec::new();
+        for (point, _) in &entries {
+            let depth = point.coordinates[AXES[0]];
+            if depths.len() <= COVER_LIMIT && !depths.contains(&depth) {
+                depths.push(depth);
+            }
+        }
+        if !bounded || depths.len() > COVER_LIMIT {
+            depths.clear();
+        }
         Ok(Self {
             cover: cover(&entries, branching),
+            depths,
             entries,
             spaces: order
                 .iter()
@@ -401,6 +415,7 @@ impl<T> ClimateIndex<T> {
         ClimateSearch {
             index: self,
             last: None,
+            columns: [None; 16],
         }
     }
     /// Vanilla's separate reference path: ties retain input-list order and do
@@ -433,6 +448,12 @@ impl<T> ClimateIndex<T> {
         walk(&self.links, 0, &mut result);
         result
     }
+    fn entry(&self, leaf: usize) -> &T {
+        let (entry, 0) = self.links[leaf] else {
+            unreachable!("search returns a leaf");
+        };
+        &self.entries[entry as usize].1
+    }
     /// Whether the cover shows that no entry is nearer than `fitness`, the
     /// previous result's distance. A search replaces the previous result only
     /// by a strictly nearer entry, so it would then return it again. For
@@ -444,6 +465,19 @@ impl<T> ClimateIndex<T> {
                 .cover
                 .iter()
                 .all(|space| space.distance_until(values, fitness) >= fitness)
+    }
+    /// Whether an entry at `depth` that was nearest in a column at height
+    /// `from` still is at `to`: no other depth interval came closer by more
+    /// than its own did. The other climate values are the column's, so an
+    /// entry's distance changes by its depth term alone.
+    #[inline]
+    fn stays_nearest(&self, depth: Parameter, from: i64, to: i64) -> bool {
+        let change = |parameter: Parameter| {
+            let (before, after) = (parameter.distance(from), parameter.distance(to));
+            after * after - before * before
+        };
+        let own = change(depth);
+        !self.depths.is_empty() && self.depths.iter().all(|other| change(*other) >= own)
     }
     /// Vanilla's `SubTree.search` below `id` for bounded trees and targets:
     /// every box distance is non-negative and cannot overflow `i64`, so early
@@ -508,8 +542,74 @@ impl<T> ClimateIndex<T> {
 pub struct ClimateSearch<'a, T> {
     index: &'a ClimateIndex<T>,
     last: Option<usize>,
+    columns: [Option<ColumnNearest>; 16],
+}
+/// What a search found last in one of a chunk's columns.
+#[derive(Clone, Copy, Debug)]
+struct ColumnNearest {
+    /// The target, in [`AXES`] order.
+    values: [i64; 6],
+    /// A leaf with the least distance from it.
+    leaf: usize,
+    /// Whether it is the first such leaf in search order. A search gives that
+    /// one unless the previous result is as near.
+    first: bool,
 }
 impl<'a, T> ClimateSearch<'a, T> {
+    /// [`Self::find`] for a target in one of 16 columns. Most of a column's
+    /// quarts have one climate but for the depth, and so the biome of the last
+    /// quart asked there.
+    pub fn find_in_column(
+        &mut self,
+        target: TargetPoint,
+        column: usize,
+    ) -> Result<&'a T, IndexError> {
+        let index = self.index;
+        let parameters = target.parameters();
+        let values = AXES.map(|axis| parameters[axis]);
+        let Some(last) = self
+            .last
+            .filter(|_| !index.depths.is_empty() && values.iter().all(|value| bounded(*value)))
+        else {
+            return self.find(target);
+        };
+        let known = self.columns[column].filter(|known| {
+            known.values[1..] == values[1..]
+                && index.stays_nearest(
+                    index.spaces[known.leaf].coordinates[0],
+                    known.values[0],
+                    values[0],
+                )
+        });
+        let distance = |leaf: usize| index.spaces[leaf].distance(&values);
+        let fitness = distance(last);
+        let (leaf, first) = match known {
+            Some(known) if known.first => (known.leaf, true),
+            Some(known) if fitness > distance(known.leaf) => {
+                let limit = distance(known.leaf) + 1;
+                (index.search_bounded(0, &values, Some(last), limit)?.0, true)
+            }
+            Some(_) => (last, false),
+            None if fitness == 0 || index.none_nearer(&values, fitness) => (last, false),
+            None => {
+                let (leaf, _) = index.search_bounded(0, &values, Some(last), fitness)?;
+                (leaf, leaf != last)
+            }
+        };
+        self.columns[column] = Some(ColumnNearest {
+            values,
+            leaf,
+            first,
+        });
+        // A previous result as near as the nearest stays.
+        let result = if leaf == last || fitness == distance(leaf) {
+            last
+        } else {
+            leaf
+        };
+        self.last = Some(result);
+        Ok(index.entry(result))
+    }
     pub fn find(&mut self, target: TargetPoint) -> Result<&'a T, IndexError> {
         let parameters = target.parameters();
         let values = AXES.map(|axis| parameters[axis]);
@@ -532,10 +632,7 @@ impl<'a, T> ClimateSearch<'a, T> {
             }
         };
         self.last = Some(result);
-        let (entry, 0) = self.index.links[result] else {
-            unreachable!("search returns a leaf");
-        };
-        Ok(&self.index.entries[entry as usize].1)
+        Ok(self.index.entry(result))
     }
 }
 
@@ -744,6 +841,57 @@ mod tests {
             };
             let targets = walk(&mut Rng(name.len() as u64), &entries, count, 25_000);
             assert!(compare(entries, 19, &targets));
+        }
+    }
+
+    /// Quarts in a biome fill's order: each column keeps its climate but for the
+    /// depth, which falls with height, by rounded steps. Values sit on shared
+    /// edges often, so that boxes tie.
+    #[test]
+    fn columns_match_the_reference() {
+        let mut lists: Vec<_> = ["overworld", "nether"]
+            .into_iter()
+            .filter_map(|name| Some((vanilla_list(name)?, 19, 200)))
+            .collect();
+        let cell = |k: i64| Parameter::new(k * 200, (k + 1) * 200);
+        let wide = Parameter::new(-1200, 1200);
+        let tiles = |depth: Parameter, step: usize| {
+            (-6..6).flat_map(move |t| {
+                (-6..6).step_by(step).map(move |h| ParameterPoint {
+                    coordinates: [cell(t), cell(h), wide, wide, depth, wide],
+                    offset: 0,
+                })
+            })
+        };
+        let entries: Vec<_> = tiles(Parameter::new(0, 0), 1)
+            .chain(tiles(Parameter::new(1000, 1000), 1))
+            .chain(tiles(Parameter::new(200, 900), 5))
+            .zip(0..)
+            .collect();
+        lists.extend([3, 19].map(|branching| (entries.clone(), branching, 1500)));
+        for (entries, branching, chunks) in lists {
+            let index = ClimateIndex::with_branching(entries.clone(), branching).unwrap();
+            assert!(!index.depths.is_empty());
+            let mut reference = Reference::new(&entries, branching);
+            let mut rng = Rng(branching as u64);
+            for _ in 0..chunks {
+                let mut search = index.searcher();
+                reference.last = None;
+                let columns = walk(&mut rng, &entries, 16, 1300);
+                let step = rng.range(20, 400);
+                for quart in 0..64 * 8 {
+                    let (section, x, y, z) =
+                        (quart >> 6, quart >> 4 & 3, quart >> 2 & 3, quart & 3);
+                    let column = x << 2 | z;
+                    let mut target = columns[column];
+                    target.depth += (12 - (section as i64 * 4 + y as i64)) * step;
+                    assert_eq!(
+                        search.find_in_column(target, column).copied(),
+                        reference.find(target),
+                        "{target:?}"
+                    );
+                }
+            }
         }
     }
 

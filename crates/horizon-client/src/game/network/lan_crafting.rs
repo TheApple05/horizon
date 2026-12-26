@@ -2149,7 +2149,7 @@ fn host_recipe_test(game: &mut Game<'_>, name: &str, guest_commands: bool) {
 #[cfg(test)]
 mod machine_recipe_placement_tests {
     use super::*;
-    use horizon_client::lan::{Joined, PlayerSender, guest::Guest};
+    use horizon_client::lan::{Joined, PlayerSender};
     use horizon_core::position::ChunkPos;
     use horizon_protocol::packets::{
         configuration::ClientInformation,
@@ -2420,7 +2420,7 @@ mod recipe_check_tests {
     use super::*;
     use horizon_client::{
         containers::{ModBlockEntity, ModBlockEntityFields, ModCrafting},
-        lan::{Joined, Out, PlayerSender, guest::Guest, menu::Menu as HubMenu},
+        lan::{Joined, Out, PlayerSender, menu::Menu as HubMenu},
     };
     use horizon_protocol::packets::configuration::ClientInformation;
     use std::sync::{Arc, atomic::AtomicI32, mpsc};
@@ -2681,7 +2681,7 @@ mod empty_ingredient_placement_tests {
     }
 
     use super::*;
-    use horizon_client::lan::{Joined, PlayerSender, guest::Guest};
+    use horizon_client::lan::{Joined, PlayerSender};
     use horizon_protocol::packets::{configuration::ClientInformation, recipes::PlaceRecipe};
     use std::sync::{Arc, atomic::AtomicI32, mpsc};
 

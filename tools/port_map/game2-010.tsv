@@ -1,7 +1,7 @@
 Enchantment.getSlotItems	inline	crates/horizon-world/src/loot.rs::LootData::enchantment_level	slot filter and item lookup folded into the best-level loop
 Enchantment.matchingSlot	inline	crates/horizon-world/src/loot.rs::LootData::enchantment_level	slot_in_group test; location and attribute code test slots inline
 Enchantment.isImmuneToDamage	port	crates/horizon-client/src/game/items/enchant_effects.rs::Game::wears_burn_from_stepping_immunity	gap: minor: ignores the effect's requirements and damage source; frost_walker is the only damage_immunity enchantment
-Enchantment.modifyDamageProtection	port	crates/horizon-items/src/enchant.rs::Enchantments::modify_value_with	armor protection is summed per damage type in apply_effect_status (potions.rs)
+Enchantment.modifyDamageProtection	port	crates/horizon-items/src/enchant.rs::Enchantments::modify_value_with	armor protection is summed per damage type in apply_effect_status (potions.rs); a mob's runs per hit in Mob::enchantment_protection (mobs/invulnerable.rs) through modify_entity_value_with
 Enchantment.doPostPiercingAttack	port	crates/horizon-client/src/game/items/enchant_effects.rs::Game::post_piercing_attack	gap: minor: the effect's own requirements are not read; Lunge's checks are hard-coded
 Enchantment.tick	port	crates/horizon-client/src/game/items/enchant_effects.rs::Game::tick_soul_speed	gap: minor: only Soul Speed's tick effects; it is the only tick effect in the data
 Enchantment.onProjectileSpawned	port	crates/horizon-client/src/game/items/projectile_spawned.rs::Game::on_projectile_spawned	each effect's requirements with the level random just before it applies. gap: minor: ignite, apply_impulse, play_sound and all_of apply; block, damage, explode, particle, summon, run_function and change_item_damage effects are skipped (the mod host refuses such a stack)
@@ -16,10 +16,10 @@ Enchantment.applyEffects	inline	crates/horizon-items/src/enchant.rs::Enchantment
 Enchantment.stopLocationBasedEffects	inline	crates/horizon-client/src/game/items/enchant_effects.rs::Game::tick_soul_speed	gap: minor: only Soul Speed; the boots-changed branch removes its modifiers
 Enchantment.FloatAction.asGeneric	skip:java		lambda adapter for float effects
 Enchantment.Builder	skip:data		datagen builder; Horizon reads enchantment JSON
-LevelBasedValue.Exponent.calculate	port	crates/horizon-items/src/enchant.rs::level_value	minecraft:exponent: base to the power
-LevelBasedValue.Fraction.calculate	port	crates/horizon-items/src/enchant.rs::level_value	minecraft:fraction; zero denominator gives 0
-LevelBasedValue.Linear.calculate	port	crates/horizon-items/src/enchant.rs::level_value	minecraft:linear
-LevelBasedValue.Lookup.calculate	port	crates/horizon-items/src/enchant.rs::level_value	minecraft:lookup with fallback
+LevelBasedValue.Exponent.calculate	port	crates/horizon-world/src/loot.rs::level_value	minecraft:exponent: base to the power
+LevelBasedValue.Fraction.calculate	port	crates/horizon-world/src/loot.rs::level_value	minecraft:fraction; zero denominator gives 0
+LevelBasedValue.Linear.calculate	port	crates/horizon-world/src/loot.rs::level_value	minecraft:linear
+LevelBasedValue.Lookup.calculate	port	crates/horizon-world/src/loot.rs::level_value	minecraft:lookup with fallback
 ChangeItemDamage.apply	inline	crates/horizon-client/src/game/items/enchant_effects.rs::Game::thorns_effect	level_value amount hurtAndBreaks the worn piece via wear_player_piece; the held-item path is apply_piercing_effect (damage_held), a mob's piece victim_effect (wear_mob_piece), Soul Speed boots wear_boots
 EnchantmentAttributeEffect.getModifier	port	crates/horizon-items/src/enchant.rs::Enchantments::attributes	slot suffix on the id is added in apply_enchantment_attributes
 EnchantmentAttributeEffect.onChangedBlock	inline	crates/horizon-client/src/game/items/enchant_effects.rs::Game::tick_soul_speed	modifiers switch on there (Soul Speed only)

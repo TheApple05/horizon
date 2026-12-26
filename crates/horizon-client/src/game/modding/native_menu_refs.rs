@@ -838,10 +838,14 @@ fn client_click_ops(
 #[cfg(test)]
 mod tests {
     use super::super::api_values::TryIntoApi;
+    use super::super::{HudBatch, Screen, native_entity_refs::tests::with_client_game};
     use super::super::{lan::LanSettings, native_entity_refs::tests::with_game};
     use super::*;
-    use horizon_client::lan::{Joined, NetConfig, PlayerSender, guest::Guest, hub::HubConfig};
+    use horizon_client::lan::{Joined, NetConfig, PlayerSender, hub::HubConfig};
+    use horizon_client::motion::PlayerMotion;
+    use horizon_core::{geometry::Vec3, nbt::Tag};
     use horizon_protocol::packets::configuration::ClientInformation;
+    use horizon_protocol::packets::play::Clientbound;
     use std::sync::{
         Arc,
         atomic::{AtomicI32, AtomicUsize},
@@ -872,9 +876,7 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn creative_boxes_follow_the_selected_tab() {
-        use super::super::{
-            Creative, HudBatch, Screen, native_entity_refs::tests::with_client_game,
-        };
+        use super::super::Creative;
 
         with_client_game(|game| {
             game.settings.gui_scale = 1;
@@ -980,10 +982,7 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn hovered_stack_keeps_components_across_inventory_and_creative_tabs() {
-        use super::super::{
-            Creative, HudBatch, Screen, native_entity_refs::tests::with_client_game,
-        };
-        use horizon_core::nbt::Tag;
+        use super::super::Creative;
         use std::collections::BTreeMap;
 
         with_client_game(|game| {
@@ -1121,10 +1120,7 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn container_screen_reports_live_hover_and_capacity_in_menu_order() {
-        use super::super::{HudBatch, Screen, native_entity_refs::tests::with_client_game};
-        use horizon_client::motion::PlayerMotion;
-        use horizon_core::{geometry::Vec3, nbt::Tag};
-        use horizon_protocol::packets::play::{self, Clientbound};
+        use horizon_protocol::packets::play::{self};
 
         with_client_game(|game| {
             let (client, _server) = horizon_protocol::connection::Pipe::pair();
@@ -1211,9 +1207,6 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn quick_craft_slot_count_and_cancel_cover_takeover_split_and_next_click() {
-        use super::super::{Screen, native_entity_refs::tests::with_client_game};
-        use horizon_client::motion::PlayerMotion;
-        use horizon_core::geometry::Vec3;
         with_client_game(|game| {
             let (client, _server) = horizon_protocol::connection::Pipe::pair();
             game.connect_local(client, "QuickCraftTest").unwrap();
@@ -1260,9 +1253,6 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn inventory_replacement_menu_reads_and_clicks_are_item_safe() {
-        use super::super::{Screen, native_entity_refs::tests::with_client_game};
-        use horizon_client::motion::PlayerMotion;
-        use horizon_core::geometry::Vec3;
         use horizon_protocol::connection::Pipe;
         use mod_api::__private::game::{Fields, menu_ref};
         use mod_api::MenuSlotKind;
@@ -1431,9 +1421,6 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn creative_replacement_catalog_reads_but_clicks_are_refused() {
-        use super::super::{HudBatch, Screen, native_entity_refs::tests::with_client_game};
-        use horizon_client::motion::PlayerMotion;
-        use horizon_core::geometry::Vec3;
         use horizon_protocol::connection::Pipe;
 
         with_client_game(|game| {
@@ -1492,10 +1479,7 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn client_menu_kind_reads_inventory_container_and_rejects_stale() {
-        use super::super::{Screen, native_entity_refs::tests::with_client_game};
-        use horizon_client::motion::PlayerMotion;
-        use horizon_core::{geometry::Vec3, nbt::Tag};
-        use horizon_protocol::packets::play::{self, Clientbound};
+        use horizon_protocol::packets::play::{self};
 
         with_client_game(|game| {
             let (client, _server) = horizon_protocol::connection::Pipe::pair();
@@ -1557,10 +1541,7 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn client_menu_slot_gives_follows_bound_armour_and_stale_menus() {
-        use super::super::{Screen, native_entity_refs::tests::with_client_game};
-        use horizon_client::motion::PlayerMotion;
-        use horizon_core::{geometry::Vec3, nbt::Tag};
-        use horizon_protocol::packets::play::{self, Clientbound};
+        use horizon_protocol::packets::play::{self};
         use mod_api::ClientHost;
 
         with_client_game(|game| {
@@ -1813,12 +1794,7 @@ mod tests {
                 host.hub.guests.update(0, |guest| guest.carried = value);
             }
             host.hub
-                .open_native_menu(
-                    1,
-                    1,
-                    horizon_core::nbt::Tag::String("test".into()),
-                    vec![Some(stone.clone())],
-                )
+                .open_native_menu(1, 1, Tag::String("test".into()), vec![Some(stone.clone())])
                 .unwrap();
             let menu = game.player_container_menu(player).unwrap();
             let expected_state = game.lan.as_ref().unwrap().hub.guests[0]
@@ -1888,12 +1864,7 @@ mod tests {
             let value = Some(stone.clone());
             host.hub.guests.update(0, |guest| guest.carried = value);
             host.hub
-                .open_native_menu(
-                    1,
-                    1,
-                    horizon_core::nbt::Tag::String("test".into()),
-                    vec![None],
-                )
+                .open_native_menu(1, 1, Tag::String("test".into()), vec![None])
                 .unwrap();
             let menu = game.player_container_menu(player).unwrap();
             assert_ne!(menu.container_id(game), Some(0));
@@ -1909,7 +1880,7 @@ mod tests {
                 1,
                 "minecraft:generic_9x3",
                 None,
-                horizon_core::nbt::Tag::String("gone".into()),
+                Tag::String("gone".into()),
                 (0, 70, 0),
                 horizon_client::lan::menu::Slots::Block((0, 70, 0)),
                 vec![None; 27],
@@ -1927,9 +1898,6 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_stack_is_thrown_from_the_eyes_as_player_drop_does() {
-        use horizon_client::motion::PlayerMotion;
-        use horizon_core::geometry::Vec3;
-
         with_game(|game| {
             // A body to throw from: `with_game` makes none.
             game.player = Some(PlayerMotion::new(game.motion, Vec3::new(0.5, 64.0, 0.5)).unwrap());
@@ -1980,7 +1948,7 @@ mod tests {
                 let value = Some(stone.clone());
                 host.hub.guests.update(0, |guest| guest.carried = value);
             }
-            let title = horizon_core::nbt::Tag::String("test".into());
+            let title = Tag::String("test".into());
             let window = host
                 .hub
                 .open_native_menu(1, 1, title.clone(), vec![Some(stone.clone())])
@@ -2046,7 +2014,6 @@ mod tests {
             host.hub.guests.replace(0, guest());
             assert_eq!(inventory.slot_count(game), None);
 
-            use horizon_client::{containers::BlockEntity, lan::menu::Slots};
             let a = (1, 2, 3);
             let b = (2, 2, 3);
             let stone = ItemStack::new("minecraft:stone", 3);
@@ -2112,7 +2079,7 @@ mod tests {
             game.world
                 .block_entities
                 .insert(a, BlockEntity::Chest(vec![Some(gold.clone())]));
-            let title = horizon_core::nbt::Tag::String("dimension".into());
+            let title = Tag::String("dimension".into());
             game.lan.as_mut().unwrap().hub.open_container(
                 1,
                 "minecraft:generic_9x1",
@@ -2185,10 +2152,7 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn creative_catalog_shows_the_scrolled_list() {
-        use super::super::{HudBatch, Screen, native_entity_refs::tests::with_client_game};
         use horizon_client::creative::Creative;
-        use horizon_client::motion::PlayerMotion;
-        use horizon_core::{geometry::Vec3, nbt::Tag};
 
         with_client_game(|game| {
             let (client, _server) = horizon_protocol::connection::Pipe::pair();

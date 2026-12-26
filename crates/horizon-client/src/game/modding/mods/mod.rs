@@ -2375,6 +2375,11 @@ pub(super) fn register_enchantment_damage_effects() {
 
 #[cfg(test)]
 mod tests {
+    use horizon_client::mobs::{Mob, Species};
+    use horizon_core::{geometry::Vec3, nbt::Tag};
+    use horizon_world::attributes::entity::Catalog;
+    use mod_api::ModEntry;
+
     /// A mod's live-switch verdict is read once per version of the mod: a later look finds
     /// it without reading the files again, a `--dev-mod` is always read, and the mod
     /// replaced (a new modification time) is read again.
@@ -2523,8 +2528,7 @@ mod tests {
     /// loot table. A thrown type stays a projectile.
     #[test]
     fn a_mod_living_type_is_its_templates_mob_with_its_own_attributes() {
-        use horizon_client::mobs::{Mob, Species, drops::death_loot_table};
-        use horizon_core::geometry::Vec3;
+        use horizon_client::mobs::drops::death_loot_table;
         let types = living_mod_types();
         let (zombie, ghoul) = (&types["minecraft:zombie"], &types["ruby:ghoul"]);
         assert_eq!(ghoul.species, Species::Zombie);
@@ -2546,14 +2550,14 @@ mod tests {
         assert_eq!(ghoul.health, 40.0);
         let saved =
             |m: &Mob| horizon_client::entity_nbt::mob_to_nbt(m, [0, 0, 0, 2], None, None, |_| None);
-        let keys = |tag: &horizon_core::nbt::Tag| -> Vec<String> {
-            let horizon_core::nbt::Tag::Compound(map) = tag else {
+        let keys = |tag: &Tag| -> Vec<String> {
+            let Tag::Compound(map) = tag else {
                 panic!("a mob saves a compound");
             };
             map.keys().map(|k| k.to_string_lossy()).collect()
         };
         let (zombie_tag, ghoul_tag) = (saved(&zombie), saved(&ghoul));
-        let Some(horizon_core::nbt::Tag::String(id)) = ghoul_tag.get("id") else {
+        let Some(Tag::String(id)) = ghoul_tag.get("id") else {
             panic!("a saved mob has its id");
         };
         assert_eq!(id.to_string_lossy(), "ruby:ghoul");
@@ -2641,11 +2645,8 @@ mod tests {
     /// own id and loads back as itself with all of them.
     #[test]
     fn a_mod_tameable_type_saves_and_loads_its_owner() {
-        use horizon_client::mobs::{Mob, Species};
-        use horizon_core::geometry::Vec3;
         let types = living_mod_types();
         let owner = [1, 2, 3, 4];
-        use horizon_core::nbt::Tag;
         for (id, species, own) in [
             ("ruby:hound", Species::Wolf, ("CollarColor", Tag::Byte(14))),
             ("ruby:tabby", Species::Cat, ("CollarColor", Tag::Byte(3))),
@@ -2711,10 +2712,6 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_mods_declared_entity_attributes_reach_spawn_and_the_live_map() {
-        use horizon_client::mobs::Mob;
-        use horizon_core::geometry::Vec3;
-        use horizon_world::attributes::entity::Catalog;
-
         let root = std::path::PathBuf::from(std::env::var_os("HORIZON_TEST_RESOURCES").unwrap());
         let catalog = Catalog::from_json(
             &horizon_world::json_file::read(&root.join("attributes.json")).unwrap(),
@@ -2782,12 +2779,8 @@ mod tests {
     fn a_mods_declared_attribute_reaches_rows_the_live_map_saves_and_sync() {
         use horizon_client::lan;
         use horizon_client::living_attributes::{self, LivingAttributes};
-        use horizon_core::nbt::Tag;
         use horizon_world::attribute_map::ValueKind;
-        use horizon_world::attributes::{
-            Definition, Sentiment,
-            entity::{AddedAttribute, Catalog},
-        };
+        use horizon_world::attributes::{Definition, Sentiment, entity::AddedAttribute};
 
         let root = std::path::PathBuf::from(std::env::var_os("HORIZON_TEST_RESOURCES").unwrap());
         let catalog = Catalog::from_json(
@@ -2927,10 +2920,6 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_declared_type_spawns_with_its_merged_row_not_its_content_row() {
-        use horizon_client::mobs::Mob;
-        use horizon_core::geometry::Vec3;
-        use horizon_world::attributes::entity::Catalog;
-
         let root = std::path::PathBuf::from(std::env::var_os("HORIZON_TEST_RESOURCES").unwrap());
         let catalog = Catalog::from_json(
             &horizon_world::json_file::read(&root.join("attributes.json")).unwrap(),
@@ -2975,11 +2964,8 @@ mod tests {
     /// and its spawn fields stay the zombie's.
     #[test]
     fn a_mods_attribute_addition_reaches_new_vanilla_zombies() {
-        use horizon_client::mobs::Mob;
-        use horizon_core::geometry::Vec3;
         use horizon_world::attribute_map::ValueKind;
-        use horizon_world::attributes::entity::Catalog;
-        use mod_api::{Hooks, ModEntry, Registrar, RegistrationContext};
+        use mod_api::{Hooks, Registrar};
 
         struct Lucky;
         #[mod_api::__subscriptions]
@@ -3072,7 +3058,6 @@ mod tests {
     /// the type.
     #[test]
     fn a_mods_attribute_addition_to_an_unknown_row_refuses_the_load() {
-        use horizon_world::attributes::entity::Catalog;
         use mod_api::__private::EntityAttributeModification;
 
         let catalog = Catalog::from_json(&serde_json::json!({
@@ -3109,8 +3094,6 @@ mod tests {
     /// trader's goals, that saves what a trader saves and loads back.
     #[test]
     fn a_mod_trader_type_is_a_wandering_trader_under_its_own_id() {
-        use horizon_client::mobs::{Mob, Species};
-        use horizon_core::nbt::Tag;
         let types = living_mod_types();
         let merchant = &types["ruby:merchant"];
         assert_eq!(merchant.species, Species::WanderingTrader);
@@ -3143,7 +3126,7 @@ mod tests {
 
     #[test]
     fn fluid_models_recollection_changes_model_identifiers() {
-        use mod_api::{FluidModel, Hooks, ModEntry, RegisterFluidModelsEvent};
+        use mod_api::{FluidModel, Hooks, RegisterFluidModelsEvent};
         use mod_platform::testing::with_mods;
         use std::sync::atomic::{AtomicUsize, Ordering};
         #[derive(Default)]
@@ -3209,7 +3192,7 @@ mod tests {
     #[test]
     fn fluid_models_collect_only_on_the_client() {
         use mod_api::FluidModel;
-        use mod_api::{Hooks, ModEntry, RegisterFluidModelsEvent};
+        use mod_api::{Hooks, RegisterFluidModelsEvent};
         use mod_platform::testing::with_mods;
         #[derive(Default)]
         struct Models;

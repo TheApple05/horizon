@@ -325,7 +325,7 @@ fn installed_game_architecture(tag: &str) -> Option<InstalledGameArchitecture> {
 }
 
 fn pe_architecture_file(path: &Path) -> Option<GameArchitecture> {
-    use std::io::{Read, Seek, SeekFrom};
+    use std::io::{Seek, SeekFrom};
 
     let mut file = fs::File::open(path).ok()?;
     let mut dos = [0u8; 0x40];
@@ -1656,7 +1656,6 @@ fn sounds_in(resources: &Path) -> bool {
 
 /// What the Play page says of a version's resources.
 pub fn resources_summary(prepared: bool, sounds: bool, version: &str) -> String {
-    use crate::i18n::trf;
     match (prepared, sounds) {
         (false, _) => trf(
             "Not prepared. Horizon needs the files of your own Minecraft {version}.",
@@ -1853,14 +1852,23 @@ fn files_under(dir: &Path, relative: &Path) -> Vec<PathBuf> {
 }
 
 pub(crate) fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
+    copy_dir_except(from, to, None)
+}
+
+/// Copy a tree, optionally leaving one preparation-only subtree in the installed version.
+pub(crate) fn copy_dir_except(from: &Path, to: &Path, skip: Option<&Path>) -> std::io::Result<()> {
     fs::create_dir_all(to)?;
     for entry in fs::read_dir(from)? {
         let entry = entry?;
+        let path = entry.path();
+        if Some(path.as_path()) == skip {
+            continue;
+        }
         let target = to.join(entry.file_name());
         if entry.file_type()?.is_dir() {
-            copy_dir(&entry.path(), &target)?;
+            copy_dir_except(&path, &target, skip)?;
         } else {
-            prepare::clone_or_copy(&entry.path(), &target)?;
+            prepare::clone_or_copy(&path, &target)?;
         }
     }
     Ok(())
@@ -2221,7 +2229,7 @@ const REPORT_DAMAGED: &str = "horizon-report-damaged";
 /// only those, as every start asks this of every version. A power cut leaves a file of zero bytes
 /// or a cut-off one. Err when it could not be read, which says nothing about the file.
 fn look(path: &Path) -> std::io::Result<bool> {
-    use std::io::{Read, Seek, SeekFrom};
+    use std::io::{Seek, SeekFrom};
     let mut file = fs::File::open(path)?;
     let length = file.metadata()?.len();
     let mut end = Vec::new();
@@ -8109,7 +8117,6 @@ pub fn {f}("
     #[cfg(unix)]
     #[test]
     fn only_an_appimage_file_counts() {
-        use std::ffi::OsStr;
         let mount = OsStr::new("/tmp/.mount_Horizon123");
         let exe = Path::new("/tmp/.mount_Horizon123/usr/bin/horizon-launcher");
         assert_eq!(appimage_path_in(None, Some(mount), exe), None);

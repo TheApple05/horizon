@@ -1386,5 +1386,6 @@
   "Your router did not open the port: {reason}": "Dein Router hat den Port nicht geöffnet: {reason}",
   "Asking your router to open the port…": "Dein Router wird gebeten, den Port zu öffnen…",
   "The port is opened once the server runs.": "Der Port wird geöffnet, sobald der Server läuft.",
-  "This computer has no private network address, so there is no router to ask.": "Dieser Computer hat keine private Netzwerkadresse, daher gibt es keinen Router, der gefragt werden kann."
+  "This computer has no private network address, so there is no router to ask.": "Dieser Computer hat keine private Netzwerkadresse, daher gibt es keinen Router, der gefragt werden kann.",
+  "Finding the mod that stops the build": "Suche den Mod, an dem der Build scheitert"
 }

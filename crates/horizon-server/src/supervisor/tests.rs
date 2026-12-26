@@ -1,5 +1,32 @@
 use super::*;
 
+#[test]
+fn graceful_stop_survives_a_saturated_console_and_is_sent_once() {
+    let (sender, engine) = mpsc::sync_channel(1);
+    sender.try_send("save-all".to_owned()).unwrap();
+    let mut stdin = EngineWriter {
+        sender: Some(sender),
+        ..EngineWriter::default()
+    };
+    stdin.request_stop();
+    stdin.try_send_stop();
+    stdin.request_stop();
+    stdin.try_send_stop();
+    assert_eq!(engine.try_recv().unwrap(), "save-all");
+    stdin.try_send_stop();
+    assert_eq!(engine.try_recv().unwrap(), "stop");
+    stdin.try_send_stop();
+    assert_eq!(engine.try_recv(), Err(mpsc::TryRecvError::Empty));
+}
+
+#[test]
+fn only_a_second_signal_forces_shutdown_while_saving() {
+    assert!(!force_stop_requested(false, 1));
+    assert!(!force_stop_requested(true, 0));
+    assert!(force_stop_requested(true, 1));
+    assert!(!force_stop_requested(false, 2));
+}
+
 /// A backup refused during a restart is tried at the next tick, not after
 /// another whole interval; an ordinary failure waits the interval out.
 #[test]

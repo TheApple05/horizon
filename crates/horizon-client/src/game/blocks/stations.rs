@@ -1866,7 +1866,6 @@ impl Game<'_> {
         // HangingEntityItem.appendHoverText: a painting's variant, its title,
         // author and size, or in a creative tab "Random variant".
         if &*stack.item == "minecraft:painting" && display.shows("minecraft:painting/variant") {
-            use horizon_client::text::Text;
             if let Some(v) = self.painting_variants().of_stack(stack) {
                 for part in [&v.title, &v.author].into_iter().flatten() {
                     let text = horizon_client::component::to_text(part, &mut |_| Text::empty());
@@ -2834,14 +2833,14 @@ impl Game<'_> {
 
 #[cfg(test)]
 mod tests {
+    use mod_api::{ItemTooltipEvent, ModEntry, Mods};
+    use std::sync::{Arc, atomic::Ordering};
+
     #[test]
     #[ignore = "daily"]
     fn anvil_subscriber_probe_and_answer_cache() {
-        use mod_api::{self, AnvilUpdateEvent, Flow, HookId, Hooks, HostSide, ModEntry};
-        use std::sync::{
-            Arc,
-            atomic::{AtomicUsize, Ordering},
-        };
+        use mod_api::{self, AnvilUpdateEvent, Flow, HookId, Hooks, HostSide};
+        use std::sync::atomic::AtomicUsize;
 
         struct DefaultMod;
         #[mod_api::__subscriptions]
@@ -2911,13 +2910,9 @@ mod tests {
     #[ignore = "daily"]
     fn a_mods_anvil_menu_runs_the_anvil_update_listeners() {
         use mod_api::{
-            self, AnvilUpdateEvent, AnvilUpdateInputs, Flow, Hooks, HostSide, ItemStack, ModEntry,
-            PlayerRef,
+            self, AnvilUpdateEvent, AnvilUpdateInputs, Flow, Hooks, HostSide, ItemStack, PlayerRef,
         };
-        use std::sync::{
-            Arc, Mutex,
-            atomic::{AtomicBool, Ordering},
-        };
+        use std::sync::{Mutex, atomic::AtomicBool};
 
         let api_stack = |id: &str, count: u32| -> ItemStack {
             crate::game::api_values::test_snapshot(&super::ItemStack::new(id, count))
@@ -3115,7 +3110,7 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn resource_tooltip_uses_inventory_lines_and_explicit_flags() {
-        use mod_api::{ItemResource, TooltipElement};
+        use mod_api::ItemResource;
 
         crate::game::native_entity_refs::tests::with_client_game(|game| {
             let stack = super::ItemStack::new("minecraft:iron_sword", 1);
@@ -3144,11 +3139,10 @@ mod tests {
     #[ignore = "daily"]
     fn resource_tooltip_includes_mod_edits_and_falls_back_to_base_lines_reentrantly() {
         use mod_api::{
-            self, ClientHost, Hooks, ItemPart, ItemResource, ItemTooltipEvent, ModEntry, Mods,
-            Registrar, TooltipAppendContext, TooltipAppender, TooltipElement, TooltipEvent,
-            TooltipPlacement,
+            self, ClientHost, Hooks, ItemPart, ItemResource, Registrar, TooltipAppendContext,
+            TooltipAppender, TooltipEvent, TooltipPlacement,
         };
-        use std::sync::{Arc, Mutex};
+        use std::sync::Mutex;
 
         #[derive(Clone)]
         struct PartLine;
@@ -3265,10 +3259,7 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn tooltip_part_lines_come_after_the_name_and_never_for_a_hidden_tooltip() {
-        use mod_api::{
-            self, ClientHost, Hooks, ItemPart, ItemTooltipEvent, ModEntry, Mods, Registrar,
-            TooltipEvent,
-        };
+        use mod_api::{self, ClientHost, Hooks, ItemPart, Registrar, TooltipEvent};
 
         #[derive(Clone)]
         struct Lore;
@@ -3374,7 +3365,7 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_mod_can_annotate_enchantments_by_their_description_key() {
-        use mod_api::{ClientHost, Hooks, ItemTooltipEvent, ModEntry, Mods, text::TextContent};
+        use mod_api::{ClientHost, Hooks, text::TextContent};
 
         struct DescriptionMod;
         #[mod_api::__subscriptions]
@@ -3415,10 +3406,9 @@ mod tests {
     #[ignore = "daily"]
     fn attribute_tooltip_hooks_hide_modifiers_and_add_lines_after_them() {
         use mod_api::{
-            self, AddAttributeTooltipsEvent, ClientHost, GatherSkippedAttributeTooltipsEvent,
-            Hooks, ModEntry, Mods,
+            self, AddAttributeTooltipsEvent, ClientHost, GatherSkippedAttributeTooltipsEvent, Hooks,
         };
-        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::atomic::AtomicBool;
 
         static HIDE: AtomicBool = AtomicBool::new(false);
         struct Mod;
@@ -3477,12 +3467,8 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn gathered_tooltip_components_wrap_only_when_a_mod_sets_the_width() {
-        use horizon_client::text::Text;
-        use mod_api::{
-            self, ClientHost, Hooks, ModEntry, Mods, RenderTooltipGatherComponentsEvent,
-            TooltipElement, TooltipImage,
-        };
-        use std::sync::atomic::{AtomicU8, Ordering};
+        use mod_api::{self, ClientHost, Hooks, RenderTooltipGatherComponentsEvent};
+        use std::sync::atomic::AtomicU8;
 
         static MODE: AtomicU8 = AtomicU8::new(0);
         struct Mod;
@@ -3824,10 +3810,7 @@ mod cycling_tests {
     #[test]
     #[ignore = "daily"]
     fn a_tooltip_pre_answer_moves_or_cancels_the_tooltip() {
-        use horizon_client::text::Text;
-        use mod_api::{
-            self, ClientHost, Hooks, ModEntry, Mods, RenderTooltipPreEvent, TooltipElement,
-        };
+        use mod_api::{self, ClientHost, Hooks, ModEntry, Mods, RenderTooltipPreEvent};
         use std::sync::atomic::{AtomicU8, Ordering};
 
         static MODE: AtomicU8 = AtomicU8::new(0);

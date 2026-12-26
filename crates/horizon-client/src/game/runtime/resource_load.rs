@@ -723,7 +723,11 @@ pub(super) fn load_resources_with_source(
     let threads = settings.horizon.worker_threads();
     // One pool of workers for every level's streaming, the client's and the
     // server thread's (horizon_threads::jobs), sized before any world opens.
-    horizon_threads::jobs::configure(threads);
+    if settings.horizon.workers > 0 {
+        horizon_threads::jobs::configure(threads);
+    } else {
+        horizon_threads::jobs::configure_automatic(threads);
+    }
     horizon_client::sprites::set_texture_budget(settings.horizon.texture_budget_mib);
     horizon_client::sprites::set_pbr_budget(settings.horizon.pbr_budget_mib);
     horizon_client::sprites::set_labpbr_maps(shader_packs::picks_material_pack(settings));

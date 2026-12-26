@@ -2277,5 +2277,6 @@
   "Expected a file.": "应为文件。",
   "Expected a folder.": "应为文件夹。",
   "Cannot export this symbolic link or junction.": "无法导出此符号链接或目录联接。",
-  "Only regular files and folders can be exported.": "只能导出普通文件和文件夹。"
+  "Only regular files and folders can be exported.": "只能导出普通文件和文件夹。",
+  "Finding the mod that stops the build": "正在查找导致构建失败的模组"
 }

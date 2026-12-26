@@ -143,7 +143,7 @@ TropicalFish.readAdditionalSaveData	port	crates/horizon-client/src/entity_nbt.rs
 TropicalFish.setPattern	inline	crates/horizon-client/src/entity_nbt.rs::apply_item_components	only reached from the bucket's pattern component
 TropicalFish.setBaseColor	inline	crates/horizon-client/src/entity_nbt.rs::apply_item_components	only reached from the bucket's base colour component
 TropicalFish.setPatternColor	inline	crates/horizon-client/src/entity_nbt.rs::apply_item_components	only reached from the bucket's pattern colour component
-TropicalFish.get	inline	crates/horizon-client/src/entity_nbt.rs::bucket_components	pattern and both colours go onto the bucket
+TropicalFish.get	port	crates/horizon-client/src/mobs/entity_components.rs::reported	the pattern and both colours, for entity predicates; a bucket takes them in entity_nbt.rs::bucket_components
 TropicalFish.applyImplicitComponents	port	crates/horizon-client/src/entity_nbt.rs::apply_item_components	pattern and both colours from the bucket
 TropicalFish.finalizeSpawn	port	crates/horizon-client/src/mobs/finalize.rs::Ctx::finalize	one in ten is a lone random fish, else a shared common variant
 TropicalFish.checkTropicalFishSpawnRules	port	crates/horizon-client/src/mobs/spawn_rules.rs::check_spawn_rules	water below and above, and any height biomes or the surface rule

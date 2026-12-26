@@ -1308,7 +1308,6 @@ impl Game<'_> {
                             direct_attacker: Some("minecraft:trident"),
                             is_direct: true,
                             damage_type: Some("minecraft:trident"),
-                            items: None,
                             // `Enchantment.damageContext`: ORIGIN is the
                             // victim's position, where it is a mob here.
                             origin: self
@@ -1882,6 +1881,14 @@ impl Game<'_> {
 
 #[cfg(test)]
 mod tests {
+    use crate::game::{
+        PlayerMotion,
+        native_projectiles::impact_probe::{Action, with_probe},
+    };
+    use horizon_client::mobs::Mob;
+    use horizon_core::{geometry::Vec3, nbt::Tag};
+    use std::sync::Arc;
+
     /// `AbstractArrow.tick`'s `clipIncludingBorder`, then the border branch of
     /// `hitTargetOrDeflectSelf`: a trident thrown at the world border stops on
     /// it and comes back at a tenth of its speed (`REVERSE` at 0.2), without
@@ -1889,8 +1896,6 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_trident_bounces_back_off_the_world_border() {
-        use crate::game::native_projectiles::impact_probe::{Action, with_probe};
-        use horizon_core::geometry::Vec3;
         with_probe(Action::Allow, true, |game, observed| {
             // The border's east edge at x = 3, short of the throw's 4.5.
             game.border.set_size(6.0);
@@ -1918,8 +1923,6 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_trident_does_not_hit_a_mob_past_the_world_border() {
-        use horizon_client::mobs::Mob;
-        use horizon_core::geometry::Vec3;
         crate::game::native_entity_refs::tests::with_game(|game| {
             // The border's east edge at x = 3, short of the pig at 4.2.
             game.border.set_size(6.0);
@@ -1951,8 +1954,6 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_trident_does_not_hit_a_mob_past_the_world_border_on_a_diagonal_flight() {
-        use horizon_client::mobs::Mob;
-        use horizon_core::geometry::Vec3;
         crate::game::native_entity_refs::tests::with_game(|game| {
             // The border's east and south edges at 3; the pig's box starts
             // at x = 3.2, which the (4, 0, 2) ray from (0.5, 64.5, 0.5)
@@ -1985,12 +1986,11 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_players_trident_breaks_pointed_dripstone() {
-        use horizon_core::geometry::Vec3;
         const SURVIVAL: i32 = 0;
         const ADVENTURE: i32 = 2;
         crate::game::native_guest_turn_tests::with_guests(|game| {
             let empty = horizon_client::chunk::Chunk::empty(0, 0);
-            game.world.chunks.insert((0, 0), std::sync::Arc::new(empty));
+            game.world.chunks.insert((0, 0), Arc::new(empty));
             let registry = game.pack.assets.registry;
             let dripstone = registry.default_state("minecraft:pointed_dripstone");
             let dripstone = dripstone.unwrap();
@@ -2034,9 +2034,6 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_trident_does_not_hit_a_mob_past_a_block_face() {
-        use horizon_client::mobs::Mob;
-        use horizon_core::geometry::Vec3;
-        use std::sync::Arc;
         crate::game::native_entity_refs::tests::with_game(|game| {
             game.world
                 .chunks
@@ -2076,10 +2073,6 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_mob_owned_loyalty_trident_is_discarded_at_its_owners_eye() {
-        use crate::game::native_projectiles::impact_probe::{Action, with_probe};
-        use horizon_client::mobs::Mob;
-        use horizon_core::geometry::Vec3;
-        use std::sync::Arc;
         with_probe(Action::Allow, true, |game, _observed| {
             game.world
                 .chunks
@@ -2117,11 +2110,7 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_tridents_own_post_attack_effects_run_on_the_victim() {
-        use crate::game::PlayerMotion;
-        use horizon_client::mobs::Mob;
-        use horizon_core::geometry::Vec3;
         use serde_json::json;
-        use std::sync::Arc;
         crate::game::native_entity_refs::tests::with_game(|game| {
             // A datapack defining trident_test:hot: post_attack ignite, attacker -> victim.
             let root = std::env::temp_dir().join(format!(
@@ -2233,10 +2222,6 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn an_ownerless_trident_with_fire_aspect_ignites_its_victim() {
-        use crate::game::PlayerMotion;
-        use horizon_client::mobs::Mob;
-        use horizon_core::geometry::Vec3;
-        use std::sync::Arc;
         crate::game::native_entity_refs::tests::with_game(|game| {
             game.world
                 .chunks
@@ -2272,11 +2257,8 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_mob_owned_tridents_post_attack_answers_the_mob_owner_not_the_player() {
-        use crate::game::PlayerMotion;
-        use horizon_client::mobs::{Mob, finalize};
-        use horizon_core::geometry::Vec3;
+        use horizon_client::mobs::finalize;
         use serde_json::json;
-        use std::sync::Arc;
         crate::game::native_entity_refs::tests::with_game(|game| {
             let root = std::env::temp_dir()
                 .join(format!("horizon-trident-attacker-{}", std::process::id()));
@@ -2470,9 +2452,7 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_burning_thrown_trident_primes_a_sulfur_cube_before_its_hit_sound() {
-        use crate::game::native_projectiles::impact_probe::{Action, with_probe};
-        use horizon_client::mobs::{Mob, sulfur_cube};
-        use horizon_core::geometry::Vec3;
+        use horizon_client::mobs::sulfur_cube;
         with_probe(Action::Allow, true, |game, _observed| {
             sulfur_cube::set_tnt_explodes(true);
             let kind = game
@@ -2518,9 +2498,6 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_mod_can_cancel_or_discard_a_trident_in_its_impact() {
-        use crate::game::native_projectiles::impact_probe::{Action, with_probe};
-        use horizon_client::mobs::Mob;
-        use horizon_core::geometry::Vec3;
         for into_block in [false, true] {
             for action in [Action::Allow, Action::Cancel, Action::Discard] {
                 with_probe(action, true, |game, observed| {
@@ -2563,7 +2540,6 @@ mod tests {
     #[ignore = "daily"]
     fn a_mod_can_give_a_trident_another_owner_in_its_impact() {
         use horizon_client::lan::playerdata::uuid_ints;
-        use horizon_core::geometry::Vec3;
         struct GiveTo13;
         #[mod_api::__subscriptions]
         impl mod_api::Hooks for GiveTo13 {
@@ -2590,10 +2566,9 @@ mod tests {
         mod_platform::testing::with_mods(mods.into(), || {
             crate::game::native_guest_turn_tests::with_guests(|game| {
                 game.options.dedicated = Some(Vec::new());
-                game.world.chunks.insert(
-                    (0, 0),
-                    std::sync::Arc::new(horizon_client::chunk::Chunk::empty(0, 0)),
-                );
+                game.world
+                    .chunks
+                    .insert((0, 0), Arc::new(horizon_client::chunk::Chunk::empty(0, 0)));
                 game.block_ticks
                     .add_empty_chunk(horizon_core::position::ChunkPos::new(0, 0))
                     .unwrap();
@@ -2680,7 +2655,6 @@ mod tests {
     #[ignore = "daily"]
     fn an_unbreakable_trident_at_its_last_point_still_throws() {
         use crate::game::game_tests::tests::server_game;
-        use horizon_core::nbt::Tag;
         let mut resources = None;
         let mut game = server_game(&mut resources);
         game.player = Some(
@@ -2728,8 +2702,6 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_dispensed_trident_pierces_by_its_own_piercing() {
-        use crate::game::native_projectiles::impact_probe::{Action, with_probe};
-        use horizon_core::geometry::Vec3;
         with_probe(Action::Allow, true, |game, _| {
             let shoot = |game: &mut crate::game::Game<'_>, piercing: Option<u32>| {
                 let mut stack = super::ItemStack::new("minecraft:trident", 1);
@@ -2754,12 +2726,10 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_piercing_trident_passes_a_guests_raised_shield() {
-        use horizon_core::geometry::Vec3;
         crate::game::native_guest_turn_tests::with_guests(|game| {
-            game.world.chunks.insert(
-                (0, 0),
-                std::sync::Arc::new(horizon_client::chunk::Chunk::empty(0, 0)),
-            );
+            game.world
+                .chunks
+                .insert((0, 0), Arc::new(horizon_client::chunk::Chunk::empty(0, 0)));
             let hit = |game: &mut crate::game::Game<'_>, conn: u32, pierce: i8| {
                 game.lan
                     .as_mut()
@@ -2804,12 +2774,10 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_guests_trident_hits_its_thrower_only_after_leaving_them() {
-        use horizon_core::geometry::Vec3;
         crate::game::native_guest_turn_tests::with_guests(|game| {
-            game.world.chunks.insert(
-                (0, 0),
-                std::sync::Arc::new(horizon_client::chunk::Chunk::empty(0, 0)),
-            );
+            game.world
+                .chunks
+                .insert((0, 0), Arc::new(horizon_client::chunk::Chunk::empty(0, 0)));
             game.tickets.update(None);
             // The other guest stands away from the flight.
             let hub = &mut game.lan.as_mut().unwrap().hub;
@@ -2840,9 +2808,6 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_full_inventory_does_not_take_a_trident() {
-        use crate::game::native_projectiles::impact_probe::{Action, with_probe};
-        use horizon_core::geometry::Vec3;
-
         with_probe(Action::Allow, true, |game, _| {
             game.inventory = vec![Some(super::ItemStack::new("minecraft:stone", 64)); 36];
             game.offhand = Some(super::ItemStack::new("minecraft:stone", 64));
@@ -2891,8 +2856,7 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn trident_release_rechecks_stack_durability_after_charge() {
-        use crate::game::{Audio, Options, PlayerMotion, Progress, Settings, load_resources};
-        use horizon_core::nbt::Tag;
+        use crate::game::{Audio, Options, Progress, Settings, load_resources};
         let root = std::path::PathBuf::from(std::env::var_os("HORIZON_TEST_RESOURCES").unwrap());
         let settings = Settings::default();
         let loaded = load_resources(
@@ -2998,7 +2962,6 @@ mod tests {
         use crate::game::native_sound_refs::tests::packets;
         use horizon_client::lan::PlayerSender;
         use horizon_protocol::packets::play::Clientbound as C;
-        use std::sync::Arc;
 
         crate::game::native_guest_turn_tests::with_guests(|game| {
             game.world
@@ -3044,10 +3007,6 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_partial_survival_pickup_does_not_duplicate_a_stacked_trident() {
-        use crate::game::native_projectiles::impact_probe::{Action, with_probe};
-        use horizon_core::geometry::Vec3;
-        use horizon_core::nbt::Tag;
-
         with_probe(Action::Allow, true, |game, _| {
             let mut slot = super::ItemStack::new("minecraft:trident", 63);
             slot.data_mut()

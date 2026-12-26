@@ -614,7 +614,8 @@ impl Game<'_> {
                 owner.using_this_item = true;
                 owner.use_duration = 72_000;
                 owner.use_item_remaining_ticks = 72_000 - mob.extra.using_item;
-                owner.crossbow_charge_duration = 25;
+                // CrossbowPull: CrossbowItem.getChargeDuration of this stack.
+                owner.crossbow_charge_duration = self.crossbow_charge_preview(&stack, &mob.random);
             }
             use horizon_assets::item_model::DisplayContext as Context;
             let (context, ordinal) = match spyglass_to_eye {

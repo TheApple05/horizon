@@ -2334,6 +2334,7 @@ mod save_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::game::native_entity_refs::tests::with_client_game;
 
     #[test]
     fn painting_a_map_marks_only_what_changed_and_refuses_another_size() {
@@ -2387,7 +2388,6 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn map_revision_tracks_created_and_patched_client_maps() {
-        use crate::game::native_entity_refs::tests::with_client_game;
         use horizon_protocol::packets::play::{MapItemData, MapPatch};
         use mod_api::prelude::ClientViewClientHost;
         with_client_game(|game| {
@@ -2453,7 +2453,6 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_server_cannot_make_maps_without_end() {
-        use crate::game::native_entity_refs::tests::with_client_game;
         use horizon_protocol::packets::play::MapItemData;
         with_client_game(|game| {
             for map_id in 0..=super::MOST_REMOTE_MAPS as i32 {
@@ -2580,7 +2579,6 @@ mod tests {
     #[ignore = "daily"]
     fn map_on_banner_in_adventure_mode_honours_can_place_on() {
         use horizon_client::{chunk::Chunk, command::args::GameMode};
-        use std::sync::Arc;
 
         let Some(root) = std::env::var_os("HORIZON_TEST_RESOURCES") else {
             return;
@@ -2692,7 +2690,6 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_new_session_leaves_no_previous_servers_map_mod_data() {
-        use crate::game::native_entity_refs::tests::with_client_game;
         with_client_game(|game| {
             let mut store = horizon_core::nbt::Compound::new();
             store.insert(JavaString::from("gate"), Tag::Byte(1));

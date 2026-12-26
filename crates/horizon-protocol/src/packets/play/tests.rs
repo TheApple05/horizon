@@ -1,4 +1,5 @@
 use super::*;
+use crate::adapter::{ServerVersion, ids::Way};
 use crate::{
     chunk::BlockEntityInfo,
     item::{Component, component},
@@ -8,7 +9,7 @@ use crate::{
 
 #[test]
 fn a_sound_26_4_dropped_is_written_as_the_silent_location_inline() {
-    use crate::adapter::{ServerVersion, ids};
+    use crate::adapter::ids;
     // 1.20.2's registry id 853 is minecraft:intentionally_empty, which 26.4 removed.
     let mut old = Writer::new();
     old.varint(853 + 1);
@@ -25,9 +26,8 @@ fn a_sound_26_4_dropped_is_written_as_the_silent_location_inline() {
     assert_eq!(w.data, expected.data);
 }
 
-#[test]
-fn a_command_tree_with_a_cycle_is_refused() {
-    let node = |kind: u8, name: &str, children: Vec<i32>, redirect: Option<i32>| CommandNode {
+fn node(kind: u8, name: &str, children: Vec<i32>, redirect: Option<i32>) -> CommandNode {
+    CommandNode {
         kind,
         executable: false,
         restricted: false,
@@ -36,12 +36,18 @@ fn a_command_tree_with_a_cycle_is_refused() {
         name: name.into(),
         parser: None,
         suggestions: None,
-    };
-    let read = |nodes: Vec<CommandNode>| {
-        let mut w = Writer::new();
-        Commands::write(&Commands { nodes, root: 0 }, &mut w);
-        Commands::read(&mut Reader::new(&w.data))
-    };
+    }
+}
+
+fn read_commands(nodes: Vec<CommandNode>, root: i32) -> Result<Commands> {
+    let mut w = Writer::new();
+    Commands::write(&Commands { nodes, root }, &mut w);
+    Commands::read(&mut Reader::new(&w.data))
+}
+
+#[test]
+fn a_command_tree_with_a_cycle_is_refused() {
+    let read = |nodes| read_commands(nodes, 0);
     // `execute` with `run` redirecting back to the root, as vanilla's tree has it.
     let execute = vec![
         node(0, "", vec![1], None),
@@ -75,25 +81,14 @@ fn a_command_tree_with_a_cycle_is_refused() {
 
 #[test]
 fn a_command_tree_without_its_root_is_refused() {
-    let root = || CommandNode {
-        kind: 0,
-        executable: false,
-        restricted: false,
-        children: Vec::new(),
-        redirect: None,
-        name: String::new(),
-        parser: None,
-        suggestions: None,
-    };
-    let read = |nodes: Vec<CommandNode>, root: i32| {
-        let mut w = Writer::new();
-        Commands::write(&Commands { nodes, root }, &mut w);
-        Commands::read(&mut Reader::new(&w.data))
-    };
-    assert!(read(vec![root()], 0).is_ok());
-    assert!(read(Vec::new(), 0).is_err());
+    let root = || node(0, "", Vec::new(), None);
+    assert!(read_commands(vec![root()], 0).is_ok());
+    assert!(read_commands(Vec::new(), 0).is_err());
     for outside in [-1, 1, i32::MAX] {
-        assert!(read(vec![root()], outside).is_err(), "root {outside}");
+        assert!(
+            read_commands(vec![root()], outside).is_err(),
+            "root {outside}"
+        );
     }
 }
 
@@ -123,10 +118,7 @@ fn vec_delta_quantizes_the_base_like_math_round() {
 
 #[test]
 fn an_older_servers_award_stats_are_renumbered() {
-    use crate::adapter::{
-        ServerVersion,
-        ids::{self, Way},
-    };
+    use crate::adapter::ids::{self};
     // 1.21.11 numbers: crafted emerald 899 (1036 pinned), custom bell_ring 70 (71),
     // killed zombie 150 (156); stat types and mined stone keep their ids there.
     let mut w = Writer::new();
@@ -201,16 +193,28 @@ fn merchant_cost_predicate_is_a_typed_list_without_patch_counts() {
     }
 }
 
+fn offer(cost_a: NetCost, result: Stack) -> NetOffer {
+    NetOffer {
+        cost_a,
+        result,
+        cost_b: None,
+        out_of_stock: false,
+        uses: 0,
+        max_uses: 0,
+        xp: 0,
+        special_price: 0,
+        price_multiplier: 0.0,
+        demand: 0,
+    }
+}
+
 #[test]
 fn a_trade_cost_is_written_in_an_older_clients_item_and_component_ids() {
-    use crate::adapter::{
-        ServerVersion,
-        ids::{self, Way},
-    };
+    use crate::adapter::ids::{self};
     // The 1.21.1 tables map 26.4's item 1036 (emerald in the bug report) to 806, its component type 54
     // (potion_contents) to 31, and item 1 to 1.
-    let offers = vec![NetOffer {
-        cost_a: NetCost {
+    let offers = vec![offer(
+        NetCost {
             item: 1036,
             count: 24,
             components: vec![(
@@ -222,16 +226,8 @@ fn a_trade_cost_is_written_in_an_older_clients_item_and_component_ids() {
                 },
             )],
         },
-        result: Stack::new(1, 1),
-        cost_b: None,
-        out_of_stock: false,
-        uses: 0,
-        max_uses: 0,
-        xp: 0,
-        special_price: 0,
-        price_multiplier: 0.0,
-        demand: 0,
-    }];
+        Stack::new(1, 1),
+    )];
     let mut w = Writer::new();
     {
         let _down = ids::renumbering(ServerVersion::V1_21_1.ids().unwrap(), Way::Down);
@@ -247,27 +243,16 @@ fn a_trade_cost_is_written_in_an_older_clients_item_and_component_ids() {
 
 #[test]
 fn a_trade_item_an_older_client_lacks_is_shown_as_a_barrier() {
-    use crate::adapter::{
-        ServerVersion,
-        ids::{self, Way},
-    };
+    use crate::adapter::ids::{self};
     // 26.4's item 38 (sulfur) has no id and no stand-in in 1.21.6; the barrier is 473 there.
-    let offers = vec![NetOffer {
-        cost_a: NetCost {
+    let offers = vec![offer(
+        NetCost {
             item: 38,
             count: 2,
             components: Vec::new(),
         },
-        result: Stack::new(38, 1),
-        cost_b: None,
-        out_of_stock: false,
-        uses: 0,
-        max_uses: 0,
-        xp: 0,
-        special_price: 0,
-        price_multiplier: 0.0,
-        demand: 0,
-    }];
+        Stack::new(38, 1),
+    )];
     let mut w = Writer::new();
     {
         let _down = ids::renumbering(ServerVersion::V1_21_6.ids().unwrap(), Way::Down);
@@ -538,6 +523,26 @@ fn tracked_waypoint_style_uses_identifier_rules() {
     }
 }
 
+fn player_chat(last_seen: Vec<(i32, Option<Vec<u8>>)>) -> Clientbound {
+    Clientbound::PlayerChat(PlayerChat {
+        global_index: 0,
+        sender: 5,
+        index: 0,
+        signature: None,
+        content: "hello".into(),
+        timestamp: 1,
+        salt: 2,
+        last_seen,
+        unsigned_content: None,
+        filter: (0, vec![]),
+        chat_type: ChatTypeBound {
+            chat_type: ChatTypeHolder::Registry(0),
+            name: literal("Steve"),
+            target: None,
+        },
+    })
+}
+
 #[test]
 fn clientbound_round_trips() {
     let packets = vec![
@@ -752,23 +757,7 @@ fn clientbound_round_trips() {
         Clientbound::DeleteChat(DeleteChat {
             signature: (-1, Some(vec![9; 256])),
         }),
-        Clientbound::PlayerChat(PlayerChat {
-            global_index: 0,
-            sender: 5,
-            index: 0,
-            signature: None,
-            content: "hello".into(),
-            timestamp: 1,
-            salt: 2,
-            last_seen: vec![(3, None), (-1, Some(vec![7; 256]))],
-            unsigned_content: None,
-            filter: (0, vec![]),
-            chat_type: ChatTypeBound {
-                chat_type: ChatTypeHolder::Registry(0),
-                name: literal("Steve"),
-                target: None,
-            },
-        }),
+        player_chat(vec![(3, None), (-1, Some(vec![7; 256]))]),
         Clientbound::PlayerInfoUpdate(PlayerInfoUpdate {
             actions: 0b0001_1101,
             entries: vec![PlayerInfo {
@@ -1646,7 +1635,7 @@ fn boss_event_round_trips() {
 fn dialogs_round_trip() {
     let notice = Tag::compound([("type", Tag::String("minecraft:notice".into()))]);
     for dialog in [DialogHolder::Registry(3), DialogHolder::Direct(notice)] {
-        crate::packets::round_trip(
+        round_trip(
             Clientbound::ShowDialog(ShowDialog { dialog }),
             Clientbound::encode,
             Clientbound::decode,
@@ -1655,7 +1644,7 @@ fn dialogs_round_trip() {
     let mut w = Writer::new();
     DialogHolder::write(&DialogHolder::Registry(3), &mut w);
     assert_eq!(w.data, [4]);
-    crate::packets::round_trip(
+    round_trip(
         Serverbound::CustomClickAction(CustomClickAction {
             id: "minecraft:custom".into(),
             payload: None,
@@ -1886,30 +1875,19 @@ fn a_signature_index_vanilla_never_sends_is_refused() {
     assert!(delete((4, None)).try_encode().is_ok());
 
     // PlayerChat.last_seen is a List<PackedSignature>: every element must validate as well.
-    let chat = |last_seen| {
-        Clientbound::PlayerChat(PlayerChat {
-            global_index: 0,
-            sender: 5,
-            index: 0,
-            signature: None,
-            content: "hello".into(),
-            timestamp: 1,
-            salt: 2,
-            last_seen,
-            unsigned_content: None,
-            filter: (0, vec![]),
-            chat_type: ChatTypeBound {
-                chat_type: ChatTypeHolder::Registry(0),
-                name: literal("Steve"),
-                target: None,
-            },
-        })
-    };
-    assert!(chat(vec![(3, None), (-1, None)]).try_encode().is_err());
-    assert!(chat(vec![(i32::MAX, None)]).try_encode().is_err());
-    assert!(chat(vec![(0, Some(vec![0; 256]))]).try_encode().is_err());
     assert!(
-        chat(vec![(3, None), (-1, Some(vec![7; 256]))])
+        player_chat(vec![(3, None), (-1, None)])
+            .try_encode()
+            .is_err()
+    );
+    assert!(player_chat(vec![(i32::MAX, None)]).try_encode().is_err());
+    assert!(
+        player_chat(vec![(0, Some(vec![0; 256]))])
+            .try_encode()
+            .is_err()
+    );
+    assert!(
+        player_chat(vec![(3, None), (-1, Some(vec![7; 256]))])
             .try_encode()
             .is_ok()
     );

@@ -1414,13 +1414,13 @@ pub fn sky_darken(environment: &Environment, day_time: i64, rain: f32, thunder: 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use horizon_assets::resource_source::Resource;
 
     /// The level table is global, so the tests that set it take turns.
     static LEVEL_TABLE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     #[test]
     fn resolved_dimension_data_and_raw_darkening_need_no_files() {
-        use horizon_assets::resource_source::Resource;
         for (level, expected) in [(14.5, 0), (13.5, 1), (4.0, 11)] {
             let source = ResourceSource::indexed(std::collections::BTreeMap::from([(
                 "data/minecraft/dimension_type/overworld.json".into(),
@@ -1444,7 +1444,6 @@ mod tests {
     /// and the End do), not `(day_time / 24000) % 8`.
     #[test]
     fn moon_phase_is_the_attribute_value_not_the_day_count() {
-        use horizon_assets::resource_source::Resource;
         let load = |json: &str| {
             let source = ResourceSource::indexed(std::collections::BTreeMap::from([(
                 "data/minecraft/dimension_type/overworld.json".into(),
@@ -1490,7 +1489,6 @@ mod tests {
 
     #[test]
     fn layered_timeline_tags_apply_only_successful_stacks_to_the_sky() {
-        use horizon_assets::resource_source::Resource;
         use std::collections::BTreeMap;
         let file = |v: Json| Resource::bytes(v.to_string().into_bytes());
         let path = "data/minecraft/tags/timeline/sky.json";
@@ -1553,7 +1551,6 @@ mod tests {
     /// with no resolver keeps reading the day clock.
     #[test]
     fn a_moon_timeline_reads_the_clock_it_names() {
-        use horizon_assets::resource_source::Resource;
         let file = |json: &str| Resource::bytes(json.as_bytes().to_vec());
         let source = ResourceSource::indexed(std::collections::BTreeMap::from([
             (
@@ -1580,7 +1577,6 @@ mod tests {
         // The tide clock a day on, the day clock at 0: first quarter.
         let tide = |_: &str| 24_000;
         let sky = environment.sample(&Sample {
-            day_time: 0,
             clock: Some(&tide),
             ..Sample::default()
         });
@@ -1595,7 +1591,6 @@ mod tests {
 
     #[test]
     fn a_value_at_a_position_reads_the_noise_biome_over_the_dimension() {
-        use horizon_assets::resource_source::Resource;
         let file = |json: &str| Resource::bytes(json.as_bytes().to_vec());
         let source = ResourceSource::indexed(std::collections::BTreeMap::from([
             (
@@ -1632,7 +1627,6 @@ mod tests {
 
     #[test]
     fn a_value_at_a_position_reads_each_timeline_on_its_own_clock() {
-        use horizon_assets::resource_source::Resource;
         let file = |json: &str| Resource::bytes(json.as_bytes().to_vec());
         let source = ResourceSource::indexed(std::collections::BTreeMap::from([
             (
@@ -1656,7 +1650,6 @@ mod tests {
 
     #[test]
     fn a_datapack_timeline_overrides_the_creaking_night_window() {
-        use horizon_assets::resource_source::Resource;
         let file = |json: &str| Resource::bytes(json.as_bytes().to_vec());
         // A data pack's timeline in place of the day one: creaking_active is
         // on from tick 0 to 6000 only, where the built-in day track turns it
@@ -1973,7 +1966,6 @@ mod tests {
     #[test]
     fn only_a_registered_level_gets_its_own_environment() {
         let _turn = LEVEL_TABLE.lock().unwrap_or_else(|e| e.into_inner());
-        use horizon_assets::resource_source::Resource;
         let source = ResourceSource::indexed(std::collections::BTreeMap::from([(
             "data/minecraft/dimension_type/overworld.json".into(),
             Resource::bytes(
@@ -2004,7 +1996,6 @@ mod tests {
     /// biome without the entry keeps the `FULL_MOON` default.
     #[test]
     fn a_biome_map_sets_the_moon_phase_where_no_loaded_biome_does() {
-        use horizon_assets::resource_source::Resource;
         let source = ResourceSource::indexed(std::collections::BTreeMap::from([(
             "data/minecraft/dimension_type/overworld.json".into(),
             Resource::bytes(br#"{"attributes":{},"timelines":[]}"#.to_vec()),
@@ -2033,7 +2024,6 @@ mod tests {
     /// A client's own environment for a server's type: its attributes over the base's, owned.
     #[test]
     fn a_servers_type_makes_an_owned_environment() {
-        use horizon_assets::resource_source::Resource;
         let source = ResourceSource::indexed(std::collections::BTreeMap::from([(
             "data/minecraft/dimension_type/overworld.json".into(),
             Resource::bytes(
@@ -2061,7 +2051,6 @@ mod tests {
     #[test]
     fn refused_attributes_fall_back_to_the_base() {
         let _turn = LEVEL_TABLE.lock().unwrap_or_else(|e| e.into_inner());
-        use horizon_assets::resource_source::Resource;
         let source = ResourceSource::indexed(std::collections::BTreeMap::from([(
             "data/minecraft/dimension_type/overworld.json".into(),
             Resource::bytes(br#"{"attributes":{}}"#.to_vec()),
@@ -2120,7 +2109,6 @@ mod tests {
 
     #[test]
     fn biomes_load_across_all_namespaces_and_nested_paths() {
-        use horizon_assets::resource_source::Resource;
         let file = |json: &str| Resource::bytes(json.as_bytes().to_vec());
         let world = ResourceSource::indexed(std::collections::BTreeMap::from([
             (
@@ -2220,7 +2208,6 @@ mod tests {
 
     #[test]
     fn missing_or_null_biome_attributes_do_not_shadow_with_empty_map() {
-        use horizon_assets::resource_source::Resource;
         let file = |json: &str| Resource::bytes(json.as_bytes().to_vec());
         let world = ResourceSource::indexed(std::collections::BTreeMap::from([
             (

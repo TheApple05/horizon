@@ -1614,7 +1614,6 @@ fn pipeline_fragment(input: PipelineInput) -> vec4<f32> { return pipeline_textur
     /// is refused, and the load keeps each buffer's size.
     #[test]
     fn a_pipeline_reads_its_buffers_by_the_names_it_gave() {
-        use mod_api::PipelineBuffer;
         let reads = "fn pipeline_fragment(input: PipelineInput) -> vec4<f32> {
     return blasts[0] + grid[arrayLength(&grid) - 1u];
 }";
@@ -1670,7 +1669,6 @@ fn pipeline_fragment(input: PipelineInput) -> vec4<f32> { return pipeline_textur
     /// and a required pipeline's refusal fails the load with the named cause.
     #[test]
     fn a_textured_pipeline_names_its_sprite_and_refuses_a_file_path() {
-        use mod_api::PipelineTexture;
         let pipeline = |id: &str| {
             let name = Identifier::parse("test:glow").unwrap();
             RenderPipeline::new(

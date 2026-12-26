@@ -1116,7 +1116,6 @@ impl Game<'_> {
     /// and timed from the player's own random (`ApplyMobEffect` rolls on the
     /// affected entity), as `apply_mob_effect` does for a mob.
     fn apply_player_mob_effect(&mut self, effect: &Value, level: u32) {
-        use horizon_client::enchant::level_value;
         let ids: Vec<&str> = match &effect["to_apply"] {
             Value::String(id) => vec![id.as_str()],
             Value::Array(list) => list.iter().filter_map(|v| v.as_str()).collect(),
@@ -1514,7 +1513,6 @@ impl Game<'_> {
     /// `ApplyMobEffect.apply`: one of `to_apply` (a single id or a list) for a
     /// random duration and amplifier between the level-based bounds.
     fn apply_mob_effect(&mut self, mob: usize, effect: &serde_json::Value, level: u32) {
-        use horizon_client::enchant::level_value;
         let Some(m) = self.mobs.get_mut(mob) else {
             return;
         };
@@ -2880,7 +2878,9 @@ pub(super) fn soul_speed_tick(
 mod tests {
     use crate::game::damage_item_tests::{Rule, with_wear_part};
     use horizon_client::mobs::{Mob, finalize};
+    use horizon_client::motion::PlayerMotion;
     use horizon_core::geometry::Vec3;
+    use std::sync::Arc;
 
     #[test]
     #[ignore = "daily"]
@@ -3012,9 +3012,6 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn thorns_and_boots_wear_break_the_equipped_piece() {
-        use horizon_client::items::ItemStack;
-        use horizon_client::motion::PlayerMotion;
-        use horizon_core::geometry::Vec3;
         super::super::native_entity_refs::tests::with_game(|game| {
             game.player = Some(PlayerMotion::new(game.motion, Vec3::ZERO).unwrap());
             let mut chest = ItemStack::new("minecraft:diamond_chestplate", 1);
@@ -3040,8 +3037,6 @@ mod tests {
     fn leaving_spectator_runs_the_worn_armor_location_effects_at_once() {
         use horizon_client::chunk::Chunk;
         use horizon_client::command::args::GameMode;
-        use horizon_client::motion::PlayerMotion;
-        use std::sync::Arc;
         let mut resources = None;
         let mut game = crate::game::native_machines::tests::server_game(&mut resources);
         game.build_registries();
@@ -3088,8 +3083,6 @@ mod tests {
     fn leaving_spectator_applies_soul_speed_at_once() {
         use horizon_client::chunk::Chunk;
         use horizon_client::command::args::GameMode;
-        use horizon_client::motion::PlayerMotion;
-        use std::sync::Arc;
         let mut resources = None;
         let mut game = crate::game::native_machines::tests::server_game(&mut resources);
         game.build_registries();
@@ -3154,9 +3147,7 @@ mod tests {
     #[ignore = "daily"]
     fn a_mob_spear_stab_runs_its_post_attack_effects_on_the_victim() {
         use horizon_client::mobs::{Damage, DamageKind, MobEvent, Species, Who};
-        use horizon_core::geometry::Vec3;
         super::super::native_entity_refs::tests::with_game(|game| {
-            use horizon_client::motion::PlayerMotion;
             game.player = Some(PlayerMotion::new(game.motion, Vec3::ZERO).unwrap());
             let kind = |id: &str| game.res.mob_types().get(id).unwrap().clone();
             let mut spear = ItemStack::new("minecraft:iron_spear", 1);
@@ -3220,9 +3211,7 @@ mod tests {
     #[ignore = "daily"]
     fn a_refused_stab_of_the_player_does_not_ignite() {
         use horizon_client::mobs::{MobEvent, Who};
-        use horizon_core::geometry::Vec3;
         super::super::native_entity_refs::tests::with_game(|game| {
-            use horizon_client::motion::PlayerMotion;
             game.player = Some(PlayerMotion::new(game.motion, Vec3::ZERO).unwrap());
             let stab = || {
                 vec![
@@ -3309,7 +3298,7 @@ mod tests {
             "slots": ["any"],
             "effects": {"minecraft:repair_with_xp": [{"effect": {"type": "minecraft:multiply", "factor": 2}}]}
         });
-        let enchantments = super::Enchantments::default()
+        let enchantments = Enchantments::default()
             .with_entries([("test:first", &definition), ("test:second", &definition)])
             .unwrap()
             .unwrap();
@@ -3347,7 +3336,7 @@ mod tests {
 
     #[test]
     fn mending_picks_damaged_candidate_in_equipment_slot_order_from_player_rng() {
-        let enchantments = super::Enchantments::default().with_entries([("minecraft:mending", &serde_json::json!({
+        let enchantments = Enchantments::default().with_entries([("minecraft:mending", &serde_json::json!({
             "description": "Mending", "supported_items": "minecraft:diamond_pickaxe", "weight": 1,
             "max_level": 1, "min_cost": {"base": 1, "per_level_above_first": 0},
             "max_cost": {"base": 1, "per_level_above_first": 0}, "anvil_cost": 1,
@@ -3417,7 +3406,7 @@ mod tests {
 
     #[test]
     fn mending_pick_counts_each_matching_enchantment() {
-        use super::{Enchantments, PLAYER_SLOTS, PlayerSlot};
+        use super::{PLAYER_SLOTS, PlayerSlot};
         let definition = serde_json::json!({
             "description": "Repair", "supported_items": "minecraft:diamond_pickaxe",
             "weight": 1, "max_level": 1, "anvil_cost": 1,
@@ -3651,9 +3640,7 @@ mod tests {
 
     #[test]
     fn weapon_post_attack_judges_each_attacker_and_victim() {
-        use super::{EffectContext, Enchantments, weapon_post_attack};
-        use horizon_core::random::LegacyRandom;
-        use std::sync::Arc;
+        use super::{EffectContext, weapon_post_attack};
 
         let plain = Enchantments::default();
         assert!(!plain.has_native_post_attack());

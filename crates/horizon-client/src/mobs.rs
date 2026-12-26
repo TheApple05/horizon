@@ -37,6 +37,7 @@ pub mod dolphin;
 pub mod doors;
 pub mod drops;
 pub mod enderman;
+pub mod entity_components;
 pub mod entity_sounds;
 pub mod equine;
 pub mod equip;
@@ -3357,6 +3358,26 @@ impl Mob {
     pub fn is_on_fire(&self) -> bool {
         !self.kind.flags.fire_immune && self.fire_ticks > 0
     }
+    /// `Entity.isOnFire` as the type answers it: a charged blaze is on fire too, though it is
+    /// fire-immune and no fire timer runs (`Blaze.isOnFire`).
+    pub fn is_on_fire_by_type(&self) -> bool {
+        self.is_on_fire() || self.species() == Species::Blaze && self.extra.flag
+    }
+    /// `Entity.isCrouching`: the crouching pose, and for a fox its own flag (`Fox.isCrouching`),
+    /// which leaves the pose alone.
+    pub fn is_crouching(&self) -> bool {
+        match self.species() {
+            Species::Fox => fox::flag(self, fox::CROUCHING),
+            _ => sync::pose_id(self) == sync::CROUCHING,
+        }
+    }
+    /// `Mob.isAggressive`: the mob flag, and for a panda its gene ([`panda::is_aggressive`]).
+    pub fn is_aggressive(&self) -> bool {
+        match self.species() {
+            Species::Panda => panda::is_aggressive(self),
+            _ => self.ai.aggressive,
+        }
+    }
     pub fn ignite_for_ticks(&mut self, ticks: i32) {
         self.fire_ticks = self
             .fire_ticks
@@ -5044,12 +5065,20 @@ impl Mob {
         let after_effects = amount;
         // ... then, with damage left and outside `#bypasses_enchantments` (a
         // warden's sonic boom), CombatRules.getDamageAfterMagicAbsorb's
-        // enchantment protection (#11308).
-        let enchanted = amount > 0.0 && !source.kind.bypasses_enchantments();
+        // enchantment protection (#11308), which `#bypasses_effects` skips too.
+        let enchanted =
+            amount > 0.0 && !source.kind.bypasses_enchantments() && !source.kind.bypasses_effects();
         if enchanted {
-            let epf = gear::protection(self, source.kind);
+            let epf = match level.tags() {
+                Some(items) => {
+                    let attack = level.attack();
+                    self.enchantment_protection(items, &source, attack, level.random())
+                }
+                // A level without the enchantment registry knows the vanilla protections.
+                None => gear::protection(self, source.kind),
+            };
             if epf > 0.0 {
-                amount *= 1.0 - epf / 25.0;
+                amount *= 1.0 - epf.min(20.0) / 25.0;
             }
         }
         amount = container.reduce(
@@ -6311,7 +6340,6 @@ mod elytra_tests {
 mod spear_knockback_tests {
     use super::sensor_scan_tests::kind;
     use super::*;
-    use horizon_core::geometry::Vec3;
 
     /// `spear` is in `#no_knockback`: the stab's hurt deals no default
     /// knockback (the spear pushes with `causeExtraKnockback` itself).
@@ -6415,7 +6443,6 @@ mod teams_tests {
 #[cfg(test)]
 pub(crate) mod sensor_scan_tests {
     use super::*;
-    use horizon_core::geometry::Vec3;
     use serde_json::json;
 
     pub(crate) fn kind() -> Arc<MobType> {
@@ -6674,7 +6701,6 @@ pub(crate) mod sensor_scan_tests {
 mod push_tests {
     use super::sensor_scan_tests::kind;
     use super::*;
-    use horizon_core::geometry::Vec3;
 
     /// The pending pushes as one list, scanned for each mob, as before.
     fn take_old(events: &mut Vec<MobEvent>, from: usize, pending: &mut Vec<(u32, Vec3)>) {
@@ -7064,7 +7090,6 @@ mod fire_resistance_damage_tests {
 mod magic_absorb_tests {
     use super::sensor_scan_tests::kind;
     use super::*;
-    use horizon_core::geometry::Vec3;
 
     fn witch() -> Mob {
         let mut kind = kind();

@@ -2913,7 +2913,6 @@ impl Game<'_> {
         dir: [f64; 3],
         reach: f64,
     ) -> Option<Hit> {
-        use horizon_core::geometry::{Aabb, Vec3};
         use std::borrow::Cow;
         let facts = self.res.facts().get(state);
         let cached = self.collision.cached_shapes();
@@ -4037,7 +4036,7 @@ impl Game<'_> {
     /// so it stays linear in the pistons moving: a clock of a thousand pistons
     /// ends two thousand moves at once.
     fn sync_moving_pistons(&mut self) {
-        use horizon_client::fast_hash::{FxHashMap, FxHashSet};
+        use horizon_client::fast_hash::FxHashSet;
         let previous = std::mem::take(&mut self.world.moving_pistons);
         let current: Vec<_> = self
             .block_ticks
@@ -6664,7 +6663,6 @@ impl Game<'_> {
         prepared: world_loading::PreparedWorld,
         sync: Option<lan::sync::SyncPreload>,
     ) -> Result<()> {
-        use horizon_client::spans::startup;
         self.reset_tutorial();
         // Another world: its generator, not the last one's Density line.
         self.debug_density.borrow_mut().clear();

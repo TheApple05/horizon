@@ -398,7 +398,7 @@ impl Game<'_> {
         let d = [b.x - a.x, b.y - a.y, b.z - a.z];
         let at = Vec3::new(a.x + d[0] * t, a.y + d[1] * t, a.z + d[2] * t);
         // Minecraft yaw: 0 faces +Z, 90 faces -X.
-        self.yaw = (-d[0]).atan2(d[2]).to_degrees() as f32;
+        let yaw = (-d[0]).atan2(d[2]).to_degrees() as f32;
         self.pitch = flight.pitch;
         if let Some(player) = self.player.as_mut() {
             player.position = at;
@@ -408,6 +408,7 @@ impl Game<'_> {
             player.flying = true;
             self.previous_position = at;
         }
+        self.face_yaw(yaw);
         self.notify_export_view_move(at);
         if t >= 1.0
             && let Some(flight) = self.flight.take()
@@ -706,7 +707,7 @@ impl Game<'_> {
         self.control_command_with_cancel(line, reply, &cancelled, event_loop)
     }
 
-    fn control_command_with_cancel(
+    pub(super) fn control_command_with_cancel(
         &mut self,
         line: &str,
         reply: &Sender<String>,
@@ -839,6 +840,22 @@ impl Game<'_> {
                 .ok_or_else(|| format!("missing argument {i} for {}", words[0]))
         };
         let ok = || Ok(Some(json!({ "ok": true })));
+        // Another server's world changes only through its own commands, typed as the
+        // player's; `getblock` and `container` read what this client has of it.
+        if self.integrated.is_none()
+            && self.remote.is_some()
+            && matches!(command, "setblock" | "fill")
+        {
+            let command = format!("/{}", words.join(" "));
+            self.chat_as_typed(
+                command,
+                json!({ "ok": true, "sent": true }),
+                true,
+                reply,
+                cancelled,
+            );
+            return Ok(None);
+        }
         match command {
             "observe" => return self.observe(&words[1..]).map(Some),
             "viewport" => return self.resize_viewport(&words[1..], event_loop).map(Some),
@@ -1107,16 +1124,11 @@ impl Game<'_> {
                 // `simulation blocks X1 Y1 Z1 X2 Y2 Z2`: the server's own blocks in a box. `blocks` reads this
                 // window's copy, which the server's changes reach in the next tick's broadcast.
                 if words.get(1) == Some(&"blocks") {
-                    let mut c = [0i32; 6];
-                    for (i, v) in c.iter_mut().enumerate() {
+                    let mut corners = [[0; 3]; 2];
+                    for (i, v) in corners.iter_mut().flatten().enumerate() {
                         *v = arg(i + 2)?.parse()?;
                     }
-                    let lo = [0, 1, 2].map(|i| c[i].min(c[i + 3]));
-                    let hi = [0, 1, 2].map(|i| c[i].max(c[i + 3]));
-                    let volume: i64 = (0..3).map(|i| i64::from(hi[i] - lo[i] + 1)).product();
-                    if volume > 32768 {
-                        return Err(format!("{volume} blocks; at most 32768 per request").into());
-                    }
+                    let (lo, hi) = super::agent::block_box(corners[0], corners[1])?;
                     return Ok(Some(if let Some(server) = &self.integrated {
                         server
                             .call(move |g| g.in_owner_level(move |g| g.server_blocks_json(lo, hi)))
@@ -1447,8 +1459,13 @@ impl Game<'_> {
                 ok()
             }
             "look" => {
-                self.yaw = arg(1)?.parse()?;
-                self.pitch = arg(2)?.parse::<f32>()?.clamp(-90.0, 90.0);
+                let yaw: f32 = arg(1)?.parse()?;
+                let pitch: f32 = arg(2)?.parse()?;
+                if !yaw.is_finite() || !pitch.is_finite() {
+                    return Err("look needs a finite yaw and pitch".into());
+                }
+                self.face_yaw(yaw);
+                self.pitch = pitch.clamp(-90.0, 90.0);
                 ok()
             }
             "turn" => {
@@ -1643,8 +1660,8 @@ impl Game<'_> {
                 let text = line.trim_start().strip_prefix("chat").unwrap_or("").trim();
                 if self.remote.is_some() {
                     // As typed into the chat screen: history, then the client chat event.
-                    self.handle_chat_input(text);
-                    return ok();
+                    self.chat_as_typed(text.to_owned(), json!({ "ok": true }), false, reply, cancelled);
+                    return Ok(None);
                 }
                 self.require_world()?;
                 // As if typed: a client mod's command runs before the line

@@ -1,4 +1,5 @@
 use super::*;
+use crate::packets::{custom_payload::CustomPayload, play::Clientbound};
 use std::net::TcpListener;
 use std::sync::Mutex;
 
@@ -46,10 +47,7 @@ impl ClientboundRewriter for EastAndQuiet {
 /// the rewriter on the prepared path: it is decoded with the connection's codecs.
 #[test]
 fn a_rewriter_reads_a_large_registered_payload() {
-    use crate::packets::custom_payload::{
-        CustomPayload, PayloadCodecs, PayloadFlow, PayloadProtocol,
-    };
-    use crate::packets::play::Clientbound;
+    use crate::packets::custom_payload::{PayloadCodecs, PayloadFlow, PayloadProtocol};
     struct Mark;
     impl ClientboundRewriter for Mark {
         fn wants(&self, id: i32) -> bool {
@@ -104,8 +102,6 @@ fn a_rewriter_reads_a_large_registered_payload() {
 /// 26, one up from pinned 26.4's 25 (1.21.4's 25 is the pinned one now).
 #[test]
 fn a_rewriter_reads_an_older_clients_published_payload() {
-    use crate::packets::custom_payload::CustomPayload;
-    use crate::packets::play::Clientbound;
     struct Mark;
     impl ClientboundRewriter for Mark {
         fn wants(&self, id: i32) -> bool {
@@ -156,8 +152,7 @@ fn a_rewriter_reads_an_older_clients_published_payload() {
 /// client's release as `for_client` does, not only its id.
 #[test]
 fn a_rewritten_payload_becomes_the_older_clients_own_packet() {
-    use crate::packets::custom_payload::CustomPayload;
-    use crate::packets::play::{AddEntity, Clientbound};
+    use crate::packets::play::AddEntity;
     fn spawn() -> Clientbound {
         Clientbound::AddEntity(AddEntity {
             id: 5,
@@ -216,7 +211,7 @@ fn a_rewritten_payload_becomes_the_older_clients_own_packet() {
 /// dropped, or the same bytes when it doesn't want them.
 #[test]
 fn a_rewriter_sees_prepared_contents_too() {
-    use crate::packets::play::{BlockUpdate, Clientbound, SetChunkCacheCenter, Sound};
+    use crate::packets::play::{BlockUpdate, SetChunkCacheCenter, Sound};
     let mut w = writer(false);
     let center = w
         .contents(&Clientbound::SetChunkCacheCenter(SetChunkCacheCenter { x: 2, z: 3 }).encode())
@@ -267,7 +262,7 @@ fn a_rewriter_sees_prepared_contents_too() {
 
 #[test]
 fn a_rewriter_changes_or_drops_what_it_wants_and_leaves_the_rest() {
-    use crate::packets::play::{BlockUpdate, Clientbound, SetChunkCacheCenter, Sound};
+    use crate::packets::play::{BlockUpdate, SetChunkCacheCenter, Sound};
     let mut w = writer(false);
     let center = Clientbound::SetChunkCacheCenter(SetChunkCacheCenter { x: 2, z: 3 }).encode();
     assert!(w.for_client_is_plain());

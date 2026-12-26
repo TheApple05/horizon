@@ -3810,7 +3810,6 @@ mod tests {
 
     #[test]
     fn render_distance_warns_about_mesh_memory_past_48_chunks() {
-        use crate::hud::{HudAtlas, HudBatch};
         let atlas = HudAtlas::build(&horizon_assets::resource_source::ResourceSource::directory(
             "/nonexistent".into(),
         ))

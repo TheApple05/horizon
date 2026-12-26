@@ -258,8 +258,8 @@ def stored_layouts(store: Path | None, sha: str) -> str | None:
     if path.is_symlink() or not path.is_file():
         return None
     try:
-        text = path.read_text()
-    except OSError:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
         return None
     return text if layout_calls(text) else None
 
@@ -317,7 +317,7 @@ def store_layouts(store: Path, build=build_layouts, run_git=git) -> Path:
     store.mkdir(parents=True, exist_ok=True)
     path = store / f"{run_git('rev-parse', 'HEAD').strip()}.json"
     path.unlink(missing_ok=True)
-    path.write_text(text)
+    path.write_text(text, encoding="utf-8")
     for old in sorted(store.glob("*.json"), key=lambda f: f.stat().st_mtime, reverse=True)[LAYOUTS_KEPT:]:
         old.unlink()
     return path

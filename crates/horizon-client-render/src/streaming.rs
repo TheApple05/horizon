@@ -6361,6 +6361,7 @@ fn checkout_protos(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use horizon_world::registry::BlockStateId;
 
     /// A save while a light view holds a written proto chunk leaves that chunk out and keeps its
     /// mark, so the save after the chunk is back has it; marks of chunks that are gone go.
@@ -6441,7 +6442,7 @@ mod tests {
 
     #[test]
     fn waits_for_blocks_overlapping_neighbours_beside_final_chunks_without_deadlock() {
-        let mut world = World::new(horizon_world::registry::BlockStateId(0), 0);
+        let mut world = World::new(BlockStateId(0), 0);
         // Existing final chunks along a seam (e.g. spawn border or prior pregen strip).
         for x in -35..=-31 {
             world.chunks.insert((x, -2), Arc::new(Chunk::empty(x, -2)));
@@ -6599,7 +6600,7 @@ mod tests {
 
     #[test]
     fn taking_remote_columns_keeps_their_data_until_cleanup() {
-        let mut world = World::new(horizon_world::registry::BlockStateId(0), 0);
+        let mut world = World::new(BlockStateId(0), 0);
         world.chunks.insert((0, 0), Arc::new(Chunk::empty(0, 0)));
         world.chunks.insert((1, 0), Arc::new(Chunk::empty(1, 0)));
         world
@@ -6618,11 +6619,8 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn late_generated_saves_yield_before_writing_in_all_receive_loops() {
-        use crate::{
-            assets::Assets, biome::Biomes, light::LightTables, mesher::MeshTables, models,
-        };
+        use crate::{assets::Assets, biome::Biomes, models};
         use horizon_items::blocks::BlockFacts;
-        use horizon_world::registry::BlockStateId;
         use std::path::PathBuf;
 
         #[derive(Default)]
@@ -6739,9 +6737,7 @@ mod tests {
 
     /// The tables a streamer's workers need, from the prepared game files.
     fn resources_context() -> Arc<WorkerContext> {
-        use crate::{
-            assets::Assets, biome::Biomes, light::LightTables, mesher::MeshTables, models,
-        };
+        use crate::{assets::Assets, biome::Biomes, models};
         use horizon_items::blocks::BlockFacts;
         use std::path::PathBuf;
         let root = PathBuf::from(std::env::var_os("HORIZON_TEST_RESOURCES").unwrap());
@@ -6774,7 +6770,6 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_streamer_reads_a_saved_column_it_does_not_own_once() {
-        use horizon_world::registry::BlockStateId;
         /// Every column is saved; how often each was read.
         #[derive(Default)]
         struct Saved(std::sync::Mutex<FxHashMap<(i32, i32), u32>>);
@@ -6823,7 +6818,6 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_region_lights_the_chunks_at_its_edge() {
-        use horizon_world::registry::BlockStateId;
         struct Saved;
         impl ChunkGenerator for Saved {
             type Worker = ();
@@ -6879,7 +6873,6 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn passes_between_ticks_do_not_bring_the_unload_sweep_forward() {
-        use horizon_world::registry::BlockStateId;
         struct Unused;
         impl ChunkGenerator for Unused {
             type Worker = ();
@@ -6950,7 +6943,7 @@ mod tests {
 
     #[test]
     fn unload_plan_keeps_dirty_chunks_live_until_the_snapshot() {
-        let mut world = World::new(horizon_world::registry::BlockStateId(0), 0);
+        let mut world = World::new(BlockStateId(0), 0);
         world.chunks.insert((10, 0), Arc::new(Chunk::empty(10, 0)));
         world.chunks.insert((11, 0), Arc::new(Chunk::empty(11, 0)));
         world.chunks.insert((0, 0), Arc::new(Chunk::empty(0, 0)));
@@ -7764,7 +7757,7 @@ mod tests {
     /// worker; only the others are resolved as empty.
     #[test]
     fn an_all_air_section_with_a_ghost_block_is_meshed() {
-        let mut world = World::new(horizon_world::registry::BlockStateId(0), 0);
+        let mut world = World::new(BlockStateId(0), 0);
         for z in -1..=1 {
             for x in -1..=1 {
                 world.chunks.insert((x, z), Arc::new(Chunk::empty(x, z)));
@@ -7806,8 +7799,6 @@ mod tests {
 
     #[test]
     fn split_mesh_batches_reuse_a_drawn_region_until_its_inputs_change() {
-        use horizon_world::registry::BlockStateId;
-
         let mut world = World::new(BlockStateId(0), 0);
         for z in -1..=1 {
             for x in -1..=1 {
@@ -7894,7 +7885,7 @@ mod tests {
 
     #[test]
     fn dropping_unsaved_far_protos_clears_decorated_markers() {
-        let world = World::new(horizon_world::registry::BlockStateId(0), 0);
+        let world = World::new(BlockStateId(0), 0);
         let mut written = FxHashSet::from_iter([(11, 0)]);
         let mut protos: FxHashMap<(i32, i32), Option<Proto>> = FxHashMap::from_iter([
             ((10, 0), Some(Box::new(()) as Proto)),
@@ -7927,7 +7918,7 @@ mod tests {
 
     #[test]
     fn submit_mesh_candidates_respects_section_budget_and_keeps_unsubmitted_dirty() {
-        let mut world = World::new(horizon_world::registry::BlockStateId(0), 0);
+        let mut world = World::new(BlockStateId(0), 0);
         for z in -1..=1 {
             for x in -1..=2 {
                 let mut chunk = Chunk::empty(x, z);
@@ -8107,7 +8098,7 @@ mod tests {
     /// for `submit_mesh_candidates` tests: the centre chunk is replaced by
     /// the test when it needs blocks.
     fn air_mesh_world() -> World {
-        let mut world = World::new(horizon_world::registry::BlockStateId(0), 0);
+        let mut world = World::new(BlockStateId(0), 0);
         for z in -1..=1 {
             for x in -1..=1 {
                 world.chunks.insert((x, z), Arc::new(Chunk::empty(x, z)));
@@ -8699,7 +8690,7 @@ mod tests {
     /// walk `light_region` makes without its snapshot.
     #[test]
     fn light_readiness_follows_the_region_a_light_job_reads() {
-        let mut world = World::new(horizon_world::registry::BlockStateId(0), 0);
+        let mut world = World::new(BlockStateId(0), 0);
         let chunk = Arc::new(Chunk::empty(0, 0));
         let nine = (-1..=1).flat_map(|dz| (-1..=1).map(move |dx| (dx, dz)));
         for key in nine {
@@ -9038,7 +9029,7 @@ mod tests {
             assert!(f.assert_same(&mut gate, 6));
             f.fill();
             f.assert_same(&mut gate, 6);
-            f.world = World::new(horizon_world::registry::BlockStateId(0), 1);
+            f.world = World::new(BlockStateId(0), 1);
             assert!(f.assert_same(&mut gate, 6));
         }
     }
@@ -9205,7 +9196,7 @@ mod tests {
     /// no sweep, so waiting again for the same chunk would never end.
     #[test]
     fn a_failed_generation_blocks_the_forced_load_of_its_neighbours() {
-        let mut world = World::new(horizon_world::registry::BlockStateId(0), 0);
+        let mut world = World::new(BlockStateId(0), 0);
         let blocked = |keys: &[(i32, i32)], world: &World, decorates: bool, x: i32, z: i32| {
             let failed: FxHashSet<(i32, i32)> = keys.iter().copied().collect();
             blocked_by_a_failed_generation(&failed, world, decorates, x, z)
@@ -9235,7 +9226,7 @@ mod tests {
     /// of them are there beside a failure.
     #[test]
     fn an_area_fails_only_when_a_missing_column_is_blocked() {
-        let mut world = World::new(horizon_world::registry::BlockStateId(0), 0);
+        let mut world = World::new(BlockStateId(0), 0);
         let blocked = |keys: &[(i32, i32)], world: &World, decorates: bool| {
             let failed: FxHashSet<(i32, i32)> = keys.iter().copied().collect();
             area_blocked_by_a_failed_generation(&failed, world, decorates, (10, -5), 2)
@@ -9263,8 +9254,7 @@ mod tests {
     /// work settles, and has failed from then on. Without a failure it loads.
     #[test]
     fn a_failed_load_is_told_from_one_still_in_flight() {
-        use horizon_world::registry::BlockStateId;
-        use std::time::{Duration, Instant};
+        use std::time::Duration;
 
         struct FailsAt(Option<(i32, i32)>);
         impl ChunkGenerator for FailsAt {
@@ -9420,7 +9410,7 @@ mod tests {
     #[test]
     #[ignore = "reproducible actual generation scheduler benchmark; run with --ignored --nocapture"]
     fn generation_scan_benchmark() {
-        use std::{hint::black_box, time::Instant};
+        use std::hint::black_box;
         let mut f = GenerationFixture::new(32, true);
         f.fill_steady();
         let mut gate = GenerationScan::default();
@@ -9874,7 +9864,7 @@ mod tests {
     fn light_spilling_into_a_saved_neighbour_marks_it_unsaved() {
         use crate::light::tests::{AIR, TORCH, tables, world};
         let tables = tables();
-        let mut w = World::new(horizon_world::registry::BlockStateId(0), 0);
+        let mut w = World::new(BlockStateId(0), 0);
         for (key, chunk) in world(|c| {
             c.set(14, 0, 8, TORCH);
         }) {
@@ -9917,7 +9907,7 @@ mod tests {
     #[test]
     fn a_resent_column_is_relit_only_for_a_horizon_servers_bulk_edit() {
         for relight in [false, true] {
-            let mut world = World::new(horizon_world::registry::BlockStateId(0), 0);
+            let mut world = World::new(BlockStateId(0), 0);
             let old = resident_column(&mut world, 0x50);
             let mut new = old.clone();
             new.set(1, 10, 1, 2);
@@ -10138,10 +10128,12 @@ mod cover_tests {
 #[cfg(test)]
 mod reload_tests {
     use super::*;
+    use horizon_world::registry::BlockStateId;
+    use std::{sync::atomic::Ordering, time::Duration};
 
     #[test]
     fn reload_marks_every_section_of_loaded_lit_columns() {
-        let mut world = World::new(horizon_world::registry::BlockStateId(0), 0);
+        let mut world = World::new(BlockStateId(0), 0);
         world.chunks.insert((2, -3), Arc::new(Chunk::empty(2, -3)));
         world.chunks.insert((4, 5), Arc::new(Chunk::empty(4, 5)));
         let lit = FxHashSet::from_iter([(2, -3), (99, 99)]);
@@ -10158,7 +10150,7 @@ mod reload_tests {
 
     #[test]
     fn reload_keeps_existing_work_and_ignores_unloaded_lit_columns() {
-        let mut world = World::new(horizon_world::registry::BlockStateId(0), 0);
+        let mut world = World::new(BlockStateId(0), 0);
         world.chunks.insert((4, 5), Arc::new(Chunk::empty(4, 5)));
         world.dirty_sections.insert((4, 3, 5));
         let lit = FxHashSet::from_iter([(99, 99)]);
@@ -10211,9 +10203,7 @@ mod reload_tests {
 
     #[test]
     fn disabled_radius_streams_only_ticket_areas_without_origin_work() {
-        use horizon_world::registry::BlockStateId;
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        use std::time::{Duration, Instant};
+        use std::sync::atomic::AtomicUsize;
 
         struct PortalLevel {
             portals: Vec<(i32, i32)>,
@@ -10435,7 +10425,6 @@ mod reload_tests {
             chunk.entities.extend(stored);
         }
         fn load(&self, x: i32, z: i32) -> Option<Chunk> {
-            use std::sync::atomic::Ordering;
             assert_ne!(
                 std::thread::current().id(),
                 self.tick,
@@ -10550,8 +10539,6 @@ mod reload_tests {
         until: impl Fn(&Streaming, &SharedLevel) -> bool,
         then: Tenure,
     ) -> u32 {
-        use horizon_world::registry::BlockStateId;
-        use std::time::{Duration, Instant};
         let level = Arc::new(SharedLevel::new(saved, hold, closed));
         let mut streaming = streamer_of(&level);
         let mut world = World::new(BlockStateId(0), 0);
@@ -10579,7 +10566,6 @@ mod reload_tests {
     /// over since: it is read again.
     #[test]
     fn a_read_from_before_a_hand_over_is_not_used_after_it() {
-        use std::sync::atomic::Ordering;
         let tenure = |since, open| Tenure { since, open };
         for (name, hold, then) in [
             ("somebody else's", None, tenure(3, true)),
@@ -10613,9 +10599,6 @@ mod reload_tests {
     /// entities saved for it alone join the ones it was generated with, as the last holder left them.
     #[test]
     fn a_chunk_generated_across_a_hand_over_is_checked_off_the_tick_and_not_generated_again() {
-        use horizon_world::registry::BlockStateId;
-        use std::sync::atomic::Ordering;
-        use std::time::{Duration, Instant};
         let held = |since| Some(Tenure { since, open: true });
         for (name, saved, reads) in [("nobody saved it", None, 1), ("somebody did", Some(42), 2)] {
             let level = Arc::new(SharedLevel::new(None, held(2), false));
@@ -10667,10 +10650,7 @@ mod reload_tests {
     #[test]
     fn receive_generated_ignores_stale_disk_chunk_adopted_while_in_flight() {
         use horizon_core::nbt::Tag;
-        use horizon_world::registry::BlockStateId;
-        use std::sync::atomic::{AtomicBool, Ordering};
-        use std::sync::{Condvar, Mutex};
-        use std::time::{Duration, Instant};
+        use std::sync::atomic::AtomicBool;
 
         struct GatedLoad {
             entered: Arc<(Mutex<bool>, Condvar)>,
@@ -10873,10 +10853,7 @@ mod reload_tests {
 
     #[test]
     fn done_proto_ignores_column_adopted_while_in_flight() {
-        use horizon_world::registry::BlockStateId;
-        use std::sync::atomic::{AtomicBool, Ordering};
-        use std::sync::{Condvar, Mutex};
-        use std::time::{Duration, Instant};
+        use std::sync::atomic::AtomicBool;
 
         struct GatedProto {
             entered: Arc<(Mutex<bool>, Condvar)>,
@@ -11090,7 +11067,6 @@ mod reload_tests {
 
     #[test]
     fn a_streamer_and_its_forks_keep_one_generator_worker_per_pool_worker() {
-        use horizon_world::registry::BlockStateId;
         /// The thread each generator worker was made on: a pool worker is one thread.
         #[derive(Default)]
         struct Made(std::sync::Mutex<Vec<std::thread::ThreadId>>);
@@ -11126,11 +11102,11 @@ mod reload_tests {
         let regions: Vec<_> = (0..8).map(|_| level.fork()).collect();
         for mut streaming in regions {
             let mut world = World::new(BlockStateId(0), 0);
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            let deadline = std::time::Instant::now() + Duration::from_secs(30);
             while !world.chunks.contains_key(&(3, 3)) || !world.chunks.contains_key(&(-3, -3)) {
                 assert!(std::time::Instant::now() < deadline, "columns not loaded");
                 let _ = streaming.update(&mut world);
-                std::thread::sleep(std::time::Duration::from_millis(1));
+                std::thread::sleep(Duration::from_millis(1));
             }
         }
         let made = generator.0.lock().unwrap();
@@ -11140,7 +11116,6 @@ mod reload_tests {
 
     #[test]
     fn decorated_mark_of_a_column_that_left_the_world_is_dropped_on_the_next_update() {
-        use horizon_world::registry::BlockStateId;
         struct NoopGen;
         impl ChunkGenerator for NoopGen {
             type Worker = ();

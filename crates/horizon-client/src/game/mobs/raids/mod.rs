@@ -248,12 +248,7 @@ impl Game<'_> {
     fn release_removed_village_pois(&mut self) {
         use horizon_client::mobs::villager_brain::{poi_of_state, release_removed_pois};
         use horizon_world::registry::BlockStateId;
-        if self
-            .world
-            .path_writes
-            .get_or_insert_with(Vec::new)
-            .is_empty()
-        {
+        if self.world.path_writes.get_or_insert_default().is_empty() {
             return;
         }
         let removed = {
@@ -1046,7 +1041,7 @@ impl Game<'_> {
             // matches the ominous banner instance (a plain white banner a
             // raider was given does not block the pursuit).
             let wears_banner = raider::wears_ominous_banner(m);
-            let s = m.extra.raider.get_or_insert_with(Box::default);
+            let s = m.extra.raider.get_or_insert_default();
             s.rider = has_rider;
             s.in_village = in_village;
             // `Vindicator.customServerAiStep` and `Raider.hasRaid` read

@@ -2164,5 +2164,6 @@
   "Expected a file.": "Expected a file.",
   "Expected a folder.": "Expected a folder.",
   "Cannot export this symbolic link or junction.": "Cannot export this symbolic link or junction.",
-  "Only regular files and folders can be exported.": "Only regular files and folders can be exported."
+  "Only regular files and folders can be exported.": "Only regular files and folders can be exported.",
+  "Finding the mod that stops the build": "Finding the mod that stops the build"
 }

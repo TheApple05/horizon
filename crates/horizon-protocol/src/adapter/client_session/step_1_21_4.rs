@@ -486,8 +486,7 @@ fn hashed(stack: Option<Stack>) -> Option<Hashed> {
 mod tests {
     //! Each change is written here and read back with `translate`'s 1.21.4 reader: the round trip.
     use super::*;
-    use crate::adapter::{ServerVersion, session::Session, translate};
-    use crate::entity_data::{Value, serializer};
+    use crate::adapter::{ServerVersion, session::Session};
 
     /// An empty compound: a text component (network NBT, no root name) with no text.
     const EMPTY_TEXT: [u8; 2] = [0x0a, 0x00];
@@ -1583,21 +1582,27 @@ mod tests {
         assert_eq!(unknown.values, values);
     }
 
-    #[test]
-    fn a_container_click_of_empty_slots_is_hashed_and_back() {
-        let id = packet_ids::play::serverbound::CONTAINER_CLICK;
-        let ids = ServerVersion::V1_21_4.ids().unwrap();
+    fn empty_click(changed: i32) -> Vec<u8> {
         let mut w = Writer::new();
         w.varint(1); // window
         w.varint(2); // state
         w.i16(36);
         w.i8(0);
         w.varint(0); // mode
-        w.varint(1); // one changed slot
-        w.i16(36);
-        w.varint(0); // empty
+        w.varint(changed);
+        for _ in 0..changed {
+            w.i16(36);
+            w.varint(0); // empty
+        }
         w.varint(0); // carried: empty
-        let older = w.data;
+        w.data
+    }
+
+    #[test]
+    fn a_container_click_of_empty_slots_is_hashed_and_back() {
+        let id = packet_ids::play::serverbound::CONTAINER_CLICK;
+        let ids = ServerVersion::V1_21_4.ids().unwrap();
+        let older = empty_click(1);
         let Out::Rewritten(pinned) = serverbound(State::Play, id, &older, Some(ids)).unwrap()
         else {
             panic!("a container click is rewritten");
@@ -1610,18 +1615,6 @@ mod tests {
     fn a_container_click_with_more_than_128_changed_slots_is_refused() {
         let id = packet_ids::play::serverbound::CONTAINER_CLICK;
         let ids = ServerVersion::V1_21_4.ids().unwrap();
-        let mut w = Writer::new();
-        w.varint(1); // window
-        w.varint(2); // state
-        w.i16(36);
-        w.i8(0);
-        w.varint(0); // mode
-        w.varint(129);
-        for _ in 0..129 {
-            w.i16(36);
-            w.varint(0); // empty
-        }
-        w.varint(0); // carried: empty
-        assert!(serverbound(State::Play, id, &w.data, Some(ids)).is_err());
+        assert!(serverbound(State::Play, id, &empty_click(129), Some(ids)).is_err());
     }
 }

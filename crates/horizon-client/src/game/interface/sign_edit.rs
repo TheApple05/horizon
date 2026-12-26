@@ -528,19 +528,27 @@ impl Game<'_> {
         }
     }
     /// `SignBlockEntity.playerIsTooFarAwayToEdit`: a player who left is no
-    /// player at all (`Level.getPlayerByUUID` finds nobody).
+    /// player at all (`Level.getPlayerByUUID` finds nobody). `pos` is a stored position: with a
+    /// chunk alias it is measured at its alias nearest the player.
     fn sign_editor_in_range(&self, who: u128, pos: (i32, i32, i32)) -> bool {
-        let at = [pos.0, pos.1, pos.2];
+        let seen_from = |x: f64, z: f64| {
+            let (x, y, z) = self.in_view(&[[x, z]], pos);
+            [x, y, z]
+        };
         let me = self
             .level
             .player_uuid
             .map(horizon_client::lan::playerdata::ints_uuid);
-        if me == Some(who) && self.player.is_some() {
+        if me == Some(who)
+            && let Some(p) = &self.player
+        {
+            let at = seen_from(p.position.x, p.position.z);
             return self.within_block_interaction_range(at, 4.0);
         }
         self.lan.as_ref().is_some_and(|host| {
             host.hub.guests.iter().any(|g| {
-                g.uuid == who && g.within_interaction_range(&host.hub.loop_context, at, 4.0)
+                let at = || seen_from(g.position[0], g.position[2]);
+                g.uuid == who && g.within_interaction_range(&host.hub.loop_context, at(), 4.0)
             })
         })
     }
@@ -595,7 +603,11 @@ impl Game<'_> {
         let Some(edit) = &self.sign_edit else {
             return;
         };
-        let (x, y, z) = edit.pos;
+        // `edit.pos` is a stored position: measured at its alias nearest the player.
+        let (x, y, z) = match &self.player {
+            Some(p) => self.in_view(&[[p.position.x, p.position.z]], edit.pos),
+            None => edit.pos,
+        };
         // The integrated world player gets the `block_interaction_range`
         // hook's decision here. A remote client keeps the attribute reach
         // plus four: the hook is server-side (its loop context and mods are

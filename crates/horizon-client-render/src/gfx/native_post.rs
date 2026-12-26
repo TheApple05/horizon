@@ -2938,7 +2938,6 @@ mod tests {
     /// and without it the path stays overhead, in the X-Y plane.
     #[test]
     fn sun_path_rotation_tilts_the_sun_and_moon_with_the_shadow_light() {
-        use glam::Vec3;
         let hud = crate::hud::HudBatch::scratch([4, 4]);
         let mut frame = crate::gfx::pack_uniforms::initial_history_tests::frame(&hud);
         frame.sky.sun_angle = 20.0;
@@ -2986,7 +2985,6 @@ mod tests {
     /// the sun) at noon of day 4, and by night the shadow camera and light follow that moon.
     #[test]
     fn a_moon_period_moves_the_moon_and_the_night_light_with_it() {
-        use glam::Vec3;
         let hud = crate::hud::HudBatch::scratch([4, 4]);
         let mut frame = crate::gfx::pack_uniforms::initial_history_tests::frame(&hud);
         let shadow = crate::gfx::native_shadow::camera(&Default::default());
@@ -4679,7 +4677,7 @@ fn tonemap(input: TonemapInput) -> vec3<f32> {
     /// drawn with another jitter that moved the edge a pixel, comes out blended with it.
     #[test]
     fn a_pack_without_a_chain_shows_the_world_through_taa() {
-        use glam::{DVec3, Mat4};
+        use glam::DVec3;
         let _gpu = crate::gfx::test_gpu::lock();
         let Some((device, queue)) = device(true) else {
             eprintln!("TAA under a pack GPU skipped: no test device");
@@ -4829,7 +4827,7 @@ fn tonemap(input: TonemapInput) -> vec3<f32> {
         world_post: &mut crate::gfx::world_post::Post,
         pixels: &[u8],
     ) -> (Vec<u8>, wgpu::TextureView) {
-        use glam::{DVec3, Mat4};
+        use glam::DVec3;
         const WINDOW: u32 = 8;
         let format = wgpu::TextureFormat::Rgba8Unorm;
         let window = [WINDOW, WINDOW];

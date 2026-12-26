@@ -568,6 +568,7 @@ fn tnt_seat(tnt: Vec3, rider_offset: f64) -> Vec3 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use horizon_core::nbt::Tag;
 
     fn primed_tnt(at: Vec3) -> PrimedTnt {
         PrimedTnt {
@@ -598,10 +599,7 @@ mod tests {
 
     #[test]
     fn saved_block_state_follows_the_model_instead_of_raw_input() {
-        use {
-            horizon_core::nbt::Tag,
-            horizon_world::registry::{BlockRegistry, BlockStateId},
-        };
+        use horizon_world::registry::{BlockRegistry, BlockStateId};
         let unstable = Tag::compound([
             ("id", Tag::String("minecraft:tnt".into())),
             (
@@ -681,16 +679,17 @@ mod tests {
         assert!((seat.y - (64.0 + f64::from(0.98_f32) - 0.14)).abs() < 1e-9);
     }
 
-    /// `Entity.collectColliders` (#7080): the world border's wall stops primed
-    /// TNT. A border of size 10 around (20, 20) has its east wall at x = 25;
-    /// the TNT starts at x = 24 on the test scene's flat ground, 1.5 east.
-    #[test]
-    fn the_world_border_stops_primed_tnt() {
+    fn movement_blocks() -> Option<(
+        std::path::PathBuf,
+        horizon_client::assets::Assets,
+        horizon_client::assets::RenderAssets,
+        horizon_client::blocks::BlockFacts,
+    )> {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../.local/horizon-client")
             .join(horizon_core::VANILLA_VERSION);
         if !root.join("movement-properties.nbt").exists() {
-            return;
+            return None;
         }
         let assets = horizon_client::assets::Assets::load(&root).unwrap();
         let render = assets
@@ -699,6 +698,17 @@ mod tests {
             ))
             .unwrap();
         let facts = horizon_client::blocks::BlockFacts::load(&root, assets.registry).unwrap();
+        Some((root, assets, render, facts))
+    }
+
+    /// `Entity.collectColliders` (#7080): the world border's wall stops primed
+    /// TNT. A border of size 10 around (20, 20) has its east wall at x = 25;
+    /// the TNT starts at x = 24 on the test scene's flat ground, 1.5 east.
+    #[test]
+    fn the_world_border_stops_primed_tnt() {
+        let Some((root, assets, render, facts)) = movement_blocks() else {
+            return;
+        };
         let fluids = horizon_client::motion::FluidResources::new(&assets, &facts).unwrap();
         let collision = horizon_client::collisions::load(&root, assets.registry).unwrap();
         let world = horizon_client::world::World::test_scene(&assets, &render, 3).unwrap();
@@ -742,19 +752,9 @@ mod tests {
     /// stone. Skips quietly without the vanilla data (CI has none).
     #[test]
     fn primed_tnt_on_soul_sand_or_honey_is_slowed_by_the_move() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../.local/horizon-client")
-            .join(horizon_core::VANILLA_VERSION);
-        if !root.join("movement-properties.nbt").exists() {
+        let Some((root, assets, render, facts)) = movement_blocks() else {
             return;
-        }
-        let assets = horizon_client::assets::Assets::load(&root).unwrap();
-        let render = assets
-            .reload(&horizon_assets::resource_source::ResourceRoot::directory(
-                root.to_path_buf(),
-            ))
-            .unwrap();
-        let facts = horizon_client::blocks::BlockFacts::load(&root, assets.registry).unwrap();
+        };
         let fluids = horizon_client::motion::FluidResources::new(&assets, &facts).unwrap();
         let collision = horizon_client::collisions::load(&root, assets.registry).unwrap();
         let motion = horizon_client::motion::MotionResources::load(&root, &assets).unwrap();
@@ -806,19 +806,9 @@ mod tests {
 
     #[test]
     fn primed_tnt_follows_water_currents_after_moving() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../.local/horizon-client")
-            .join(horizon_core::VANILLA_VERSION);
-        if !root.join("movement-properties.nbt").exists() {
+        let Some((root, assets, render, facts)) = movement_blocks() else {
             return;
-        }
-        let assets = horizon_client::assets::Assets::load(&root).unwrap();
-        let render = assets
-            .reload(&horizon_assets::resource_source::ResourceRoot::directory(
-                root.to_path_buf(),
-            ))
-            .unwrap();
-        let facts = horizon_client::blocks::BlockFacts::load(&root, assets.registry).unwrap();
+        };
         let fluids = horizon_client::motion::FluidResources::new(&assets, &facts).unwrap();
         let collision = horizon_client::collisions::load(&root, assets.registry).unwrap();
         let mut world = horizon_client::world::World::test_scene(&assets, &render, 3).unwrap();
@@ -942,19 +932,9 @@ mod tests {
 
     #[test]
     fn a_soul_sand_bubble_column_lifts_primed_tnt() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../.local/horizon-client")
-            .join(horizon_core::VANILLA_VERSION);
-        if !root.join("movement-properties.nbt").exists() {
+        let Some((root, assets, render, facts)) = movement_blocks() else {
             return;
-        }
-        let assets = horizon_client::assets::Assets::load(&root).unwrap();
-        let render = assets
-            .reload(&horizon_assets::resource_source::ResourceRoot::directory(
-                root.to_path_buf(),
-            ))
-            .unwrap();
-        let facts = horizon_client::blocks::BlockFacts::load(&root, assets.registry).unwrap();
+        };
         let fluids = horizon_client::motion::FluidResources::new(&assets, &facts).unwrap();
         let collision = horizon_client::collisions::load(&root, assets.registry).unwrap();
         let mut world = horizon_client::world::World::test_scene(&assets, &render, 3).unwrap();
@@ -1039,19 +1019,9 @@ mod tests {
     /// beyond it.
     #[test]
     fn a_bubble_column_on_the_way_pushes_primed_tnt() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../.local/horizon-client")
-            .join(horizon_core::VANILLA_VERSION);
-        if !root.join("movement-properties.nbt").exists() {
+        let Some((root, assets, render, facts)) = movement_blocks() else {
             return;
-        }
-        let assets = horizon_client::assets::Assets::load(&root).unwrap();
-        let render = assets
-            .reload(&horizon_assets::resource_source::ResourceRoot::directory(
-                root.to_path_buf(),
-            ))
-            .unwrap();
-        let facts = horizon_client::blocks::BlockFacts::load(&root, assets.registry).unwrap();
+        };
         let collision = horizon_client::collisions::load(&root, assets.registry).unwrap();
         let mut world = horizon_client::world::World::test_scene(&assets, &render, 3).unwrap();
         let water = assets.registry.default_state("minecraft:water").unwrap();
@@ -1096,19 +1066,9 @@ mod tests {
     /// the column has water above it.
     #[test]
     fn primed_tnt_reports_the_surface_of_a_bubble_column() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../.local/horizon-client")
-            .join(horizon_core::VANILLA_VERSION);
-        if !root.join("movement-properties.nbt").exists() {
+        let Some((root, assets, render, facts)) = movement_blocks() else {
             return;
-        }
-        let assets = horizon_client::assets::Assets::load(&root).unwrap();
-        let render = assets
-            .reload(&horizon_assets::resource_source::ResourceRoot::directory(
-                root.to_path_buf(),
-            ))
-            .unwrap();
-        let facts = horizon_client::blocks::BlockFacts::load(&root, assets.registry).unwrap();
+        };
         let fluids = horizon_client::motion::FluidResources::new(&assets, &facts).unwrap();
         let collision = horizon_client::collisions::load(&root, assets.registry).unwrap();
         let mut world = horizon_client::world::World::test_scene(&assets, &render, 3).unwrap();
@@ -1271,12 +1231,7 @@ mod tests {
         game.add_primed_tnt(at, 0.0, 80, None, None);
         // Exercise the actual command teleport path rather than setting its flag.
         let id = game.tnts[0].id;
-        game.remember_tags(
-            id,
-            &horizon_core::nbt::Tag::Compound(
-                [("Silent".into(), horizon_core::nbt::Tag::Byte(1))].into(),
-            ),
-        );
+        game.remember_tags(id, &Tag::Compound([("Silent".into(), Tag::Byte(1))].into()));
         game.audio.heard.clear();
         game.teleport_to_in_level(
             Target::Tnt(id),
@@ -1424,7 +1379,6 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn portal_transfer_ordinary_nbt_cannot_supply_runtime_immunity() {
-        use horizon_core::nbt::Tag;
         let mut resources = None;
         let mut game = server_game(&mut resources).expect("set HORIZON_TEST_RESOURCES");
         for marker in [0, 1] {
@@ -1516,7 +1470,6 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn loaded_tnt_fuse_uses_numeric_short_and_saves_without_raw() {
-        use horizon_core::nbt::Tag;
         let mut resources = None;
         let Some(mut game) = server_game(&mut resources) else {
             return;
@@ -1605,7 +1558,6 @@ mod tests {
     #[ignore = "daily"]
     fn live_data_commands_adopt_into_the_existing_tnt() {
         use crate::game::commands::Target;
-        use horizon_core::nbt::Tag;
         let mut resources = None;
         let mut game = server_game(&mut resources).expect("prepared Game resources are required");
         game.build_registries();
@@ -1932,7 +1884,6 @@ mod tests {
         // An operator's commands.
         game.ui.registries.permission = 4;
         use crate::game::commands::Target;
-        use horizon_core::nbt::Tag;
         for kind in ["splash_potion", "lingering_potion", "experience_bottle"] {
             let stack = ItemStack::new(&format!("minecraft:{kind}"), 1);
             // The dispenser at (8, 100, 8) facing south.
@@ -1964,13 +1915,10 @@ mod tests {
     fn set_silent(game: &mut Game<'_>, id: u32, silent: bool) {
         game.remember_tags(
             id,
-            &horizon_core::nbt::Tag::Compound(
-                [(
-                    "Silent".into(),
-                    horizon_core::nbt::Tag::Byte(i8::from(silent)),
-                )]
-                .into_iter()
-                .collect(),
+            &Tag::Compound(
+                [("Silent".into(), Tag::Byte(i8::from(silent)))]
+                    .into_iter()
+                    .collect(),
             ),
         );
     }

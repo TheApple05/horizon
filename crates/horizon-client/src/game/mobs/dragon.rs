@@ -4991,7 +4991,7 @@ impl Game<'_> {
             .map(|d| self.lan_dragon_state(d))
     }
     fn lan_dragon_state(&self, d: &Dragon) -> horizon_client::lan::entity::EntityState {
-        use horizon_protocol::entity_data::{Value, serializer};
+        use horizon_protocol::entity_data::serializer;
         let meta = d.lan_meta(self.entity_silent(d.id));
         horizon_client::lan::entity::EntityState {
             id: d.id as i32,

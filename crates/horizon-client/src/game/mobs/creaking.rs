@@ -1,7 +1,7 @@
 //! The creaking heart block entity in the game: `mobs::creaking_heart`
 //! ticks each heart (spawning, letting go of and bleeding for its creaking)
 //! and this applies what it reports to the world, the mobs and the speakers.
-use super::{Game, creatures::seen, persist::EntityUuids};
+use super::{Game, creatures::seen, lan_particles::QueuedParticle, persist::EntityUuids};
 use horizon_client::{
     Result,
     chunk_map::{ChunkMap, ChunkMembershipDelta},
@@ -204,11 +204,23 @@ impl Game<'_> {
                     target,
                     color,
                     duration,
-                } => self.particles.add(
-                    &ParticleOptions::trail(target, color, duration),
-                    at,
-                    [0.0; 3],
-                ),
+                } => {
+                    let options = ParticleOptions::trail(target, color, duration);
+                    // `emitParticles` sends each with `overrideLimiter` (512 blocks)
+                    // and `alwaysShow`, so this window's camera does not limit it.
+                    self.particles.add_with(&options, at, [0.0; 3], true, true);
+                    self.lan_send_particles(QueuedParticle {
+                        dimension: self.dim.id(),
+                        options: options.into(),
+                        state: None,
+                        at,
+                        spread: [0.0; 3],
+                        speed: [0.0; 3],
+                        count: 1,
+                        randomization: 0,
+                        force: true,
+                    });
+                }
                 HeartEvent::OutputChanged(at) => self.container_changed((at[0], at[1], at[2])),
                 HeartEvent::BlockGameEvent(event, at, state) => {
                     self.post_block_game_event(event, at, None, Some(state))
@@ -273,7 +285,8 @@ impl Game<'_> {
             }
         }
     }
-    /// `Creaking.tearDown`: the crumble particles.
+    /// `Creaking.tearDown`: the crumble particles, drawn in this window and sent
+    /// to each player within 32 blocks (`ServerLevel.sendParticles`).
     pub(super) fn creaking_tear_down(&mut self, center: [f64; 3], spread: [f64; 3]) {
         let registry = self.pack.assets.registry;
         let crumble = |this: &mut Self, name: &str, props: &[(&str, &str)], count: i32| {
@@ -289,6 +302,17 @@ impl Game<'_> {
             let Ok(id) = registry.resolve(&state) else {
                 return;
             };
+            this.lan_send_particles(QueuedParticle {
+                dimension: this.dim.id(),
+                options: ParticleOptions::simple(ParticleType::BlockCrumble).into(),
+                state: Some(id),
+                at: center,
+                spread,
+                speed: [0.0; 3],
+                count,
+                randomization: 0,
+                force: false,
+            });
             let Some((sprite, tint)) = this.particle_sprite(id, center.map(|c| c.floor() as i32))
             else {
                 return;

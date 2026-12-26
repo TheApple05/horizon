@@ -244,6 +244,16 @@ impl Game<'_> {
             .is_some_and(|t| t.dim == self.dim && !t.task.paused())
     }
 
+    /// Whether a task runs with nobody on the server: no player can notice a tick that waits for
+    /// a core, so the workers may take every one ([`horizon_threads::jobs::Pool::lend_core`]).
+    pub(in crate::game) fn pregenerates_unwatched(&self) -> bool {
+        self.cmds.pregen.as_ref().is_some_and(|t| !t.task.paused())
+            && self
+                .lan
+                .as_ref()
+                .is_none_or(|host| host.hub.online_or_away_count() == 0)
+    }
+
     /// The level a running task needs ticked, whoever is in it.
     pub(in crate::game) fn pregen_level(&self) -> Option<Dim> {
         self.cmds.pregen.as_ref().map(|t| t.dim)

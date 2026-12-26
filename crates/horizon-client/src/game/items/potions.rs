@@ -4029,7 +4029,7 @@ mod tests {
         }
         effect_test_mod();
         super::super::native_entity_refs::tests::with_game(|game| {
-            use horizon_client::{chunk::Chunk, mobs::Who};
+            use horizon_client::chunk::Chunk;
             use std::sync::Arc;
             game.world
                 .chunks
@@ -5229,7 +5229,6 @@ mod mob_absorption_max_tests {
     #[test]
     #[ignore = "daily"]
     fn saved_absorption_survives_a_new_body_while_its_effect_lasts() {
-        use horizon_client::motion::PlayerMotion;
         with_game(|game| {
             game.reset_entity_residency();
             crate::game::native_entity_refs::tests::bind_local_player(game, 1, 1);

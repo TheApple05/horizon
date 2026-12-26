@@ -2059,7 +2059,6 @@ mod loaded_condition_tests {
 mod passenger_relation_tests {
     use super::*;
     use crate::game::native_entity_refs::tests::with_game;
-    use horizon_core::nbt::Tag;
     use horizon_core::position::BlockPos;
 
     fn actor(i: usize) -> String {

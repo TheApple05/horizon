@@ -4292,7 +4292,7 @@ mod trail_tests {
 #[cfg(test)]
 mod deflect_tests {
     use super::*;
-    use horizon_core::random::{LegacyRandom, RandomSource};
+    use horizon_core::random::LegacyRandom;
 
     struct Empty(Vec<(Who, Aabb)>);
     impl ProjectileWorld for Empty {
@@ -4415,6 +4415,7 @@ mod pearl_owner_tests {
 #[cfg(test)]
 mod render_light_tests {
     use super::*;
+    use crate::items::ItemStack;
 
     fn shot(kind: ProjectileKind) -> Projectile {
         Projectile::new(kind, Vec3::new(0.5, 64.0, 0.5), None)
@@ -4517,7 +4518,6 @@ mod render_light_tests {
     /// `CHICKEN_VARIANT` component (egg temperate, blue cold, brown warm).
     #[test]
     fn thrown_egg_carries_its_chickens_variant() {
-        use crate::items::ItemStack;
         let variant = |item: &str| {
             let mut egg = Projectile::new(ProjectileKind::Egg, Vec3::ZERO, None);
             egg.set_thrown_stack(&ItemStack::new(item, 1));
@@ -4535,7 +4535,6 @@ mod render_light_tests {
     /// was thrown (one of it), not their kind's plain item.
     #[test]
     fn thrown_snowball_and_egg_keep_the_stack_they_were_thrown_as() {
-        use crate::items::ItemStack;
         let thrown = |kind: ProjectileKind, item: &str| {
             let mut p = Projectile::new(kind, Vec3::ZERO, None);
             p.set_thrown_stack(&ItemStack::new(item, 16));
@@ -4567,7 +4566,6 @@ mod render_light_tests {
     /// kind's sprite.
     #[test]
     fn a_thrown_pearl_draws_and_syncs_the_stack_it_carries() {
-        use crate::items::ItemStack;
         let plain = Projectile::new(ProjectileKind::EnderPearl, Vec3::ZERO, None);
         assert_eq!(plain.drawn_item(), None);
         assert_eq!(plain.item_sprite(), Some("item/ender_pearl"));
@@ -4592,7 +4590,6 @@ mod render_light_tests {
     /// thrown type fly as their kind's item until they carry another.
     #[test]
     fn a_thrown_bottle_and_mod_type_draw_the_stack_they_carry() {
-        use crate::items::ItemStack;
         static BOLT: ThrownType = ThrownType {
             id: "ruby:bolt",
             item: "ruby:gem",

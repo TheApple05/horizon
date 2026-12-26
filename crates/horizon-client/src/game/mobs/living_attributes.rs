@@ -380,7 +380,7 @@ impl AttributeWrite {
             if id == "minecraft:baby" && finalize::transient(m, a).is_some() {
                 m.extra
                     .attributes
-                    .get_or_insert_with(Box::default)
+                    .get_or_insert_default()
                     .baby_speed_removed = true;
             }
             finalize::remove_modifier(m, a, id);

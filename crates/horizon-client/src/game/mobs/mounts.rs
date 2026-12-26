@@ -1785,9 +1785,6 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn steering_stick_break_converts_to_fishing_rod() {
-        use horizon_client::mobs::Mob;
-        use horizon_client::motion::PlayerMotion;
-        use horizon_core::geometry::Vec3;
         super::super::native_entity_refs::tests::with_game(|game| {
             game.player = Some(PlayerMotion::new(game.motion, Vec3::ZERO).unwrap());
             let kind = game.res.mob_types().get("minecraft:pig").unwrap().clone();

@@ -927,7 +927,8 @@ pub(super) struct Remote {
     /// Keys whose presses send a packet (swap hands, drop, a mount's
     /// inventory): like the click queue, they wait for the tick's
     /// `handleKeybinds` phase rather than going out between window events.
-    pub(super) pending_keys: InputQueue<KeyCode>,
+    /// Each press, and whether it is `drop all`'s.
+    pub(super) pending_keys: InputQueue<(KeyCode, Option<bool>)>,
     /// Whether the main and off hand still wait for the server's answer to
     /// a SWAP_ITEM_WITH_OFFHAND (`remote_hand_slot_set`).
     swap_answer: [bool; 2],

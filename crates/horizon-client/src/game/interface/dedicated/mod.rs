@@ -4705,6 +4705,12 @@ fn preferred_address(
 
 #[cfg(test)]
 mod tests {
+    use super::{
+        BanEntry, BanList, Lists, NameAndId, chat_filter_warning, removed_moderation_warning,
+    };
+    use horizon_server_files::duration::now_millis;
+    use std::time::{Duration, Instant};
+
     /// A cache-miss legacy owner name on an offline-mode dedicated server:
     /// vanilla's `lookupGameProfile` asks the profile service in both modes,
     /// and only a name nobody answers for takes the offline player of the
@@ -4894,7 +4900,6 @@ mod tests {
     /// or without `[chat_filter]`; once it is, nothing is said.
     #[test]
     fn a_server_without_chat_guard_is_told_at_each_start() {
-        use super::chat_filter_warning;
         let none = |_: &str| false;
         for toml in ["", "[chat_filter]\nenabled = true\n"] {
             let warning = chat_filter_warning(toml, none).expect("warned");
@@ -4909,7 +4914,6 @@ mod tests {
     /// false`, and the warning says so.
     #[test]
     fn a_server_that_turned_the_filter_off_is_not_told() {
-        use super::chat_filter_warning;
         let none = |_: &str| false;
         assert_eq!(
             chat_filter_warning("[chat_filter]\nenabled = false\n", none),
@@ -4934,7 +4938,7 @@ mod tests {
     /// package list when it is switched off or did not start, and that leaves the warning.
     #[test]
     fn a_chat_guard_that_did_not_start_still_warns() {
-        use super::{chat_filter_warning, running};
+        use super::running;
         use mod_api::{Flow, Hooks, ServerChatEvent, ServerHost};
         struct Guard;
         #[mod_api::__subscriptions]
@@ -5056,7 +5060,6 @@ mod tests {
     fn an_emergency_save_waits_for_the_run_and_gives_up_at_the_timeout() {
         use super::{EmergencyStop, Finished};
         use std::sync::atomic::Ordering;
-        use std::time::{Duration, Instant};
 
         // A run that saves when it is asked to: the guard marks it finished as
         // the server's teardown does on its way out.
@@ -5387,7 +5390,6 @@ mod tests {
     /// unlisted; a plain unlisted player is still both refused and kickable.
     #[test]
     fn a_bypass_player_is_not_kicked_as_unlisted() {
-        use super::{Lists, NameAndId};
         let dir = std::env::temp_dir().join(format!("horizon-kick-bypass-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         let lists = Lists {
@@ -5542,7 +5544,6 @@ mod tests {
     /// then no more until someone has been on again (the loop then starts from None).
     #[test]
     fn an_empty_server_gives_memory_back_twice() {
-        use std::time::{Duration, Instant};
         let left = Instant::now();
         let at = |s: u64| left + Duration::from_secs(s);
         let due = |given_back, s| super::give_back_due(Some(left), given_back, at(s));
@@ -5558,7 +5559,6 @@ mod tests {
     /// run once it is over.
     #[test]
     fn a_pregeneration_puts_off_giving_memory_back() {
-        use std::time::{Duration, Instant};
         let start = Instant::now();
         let (mut since, mut given_back) = (None, 0);
         let mut due = |busy, s| {
@@ -5694,7 +5694,6 @@ mod tests {
     /// reason stays, and the console hears "Nothing changed"), whatever reason they give.
     #[test]
     fn the_console_does_not_ban_again_who_is_banned_already() {
-        use super::{BanList, Lists, NameAndId};
         let dir = std::env::temp_dir().join(format!("horizon-console-ban-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         let mut lists = Lists {
@@ -5734,7 +5733,6 @@ mod tests {
     /// unmuted, and a file with no active mute left needs nothing.
     #[test]
     fn old_mutes_are_reported_while_the_file_holds_active_ones_whatever_is_installed() {
-        use super::{BanList, removed_moderation_warning};
         let dir = std::env::temp_dir().join(format!("horizon-mutes-left-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
@@ -5775,7 +5773,6 @@ mod tests {
     /// means there are no old mutes.
     #[test]
     fn an_old_mutes_file_that_cant_be_read_is_reported() {
-        use super::{BanList, removed_moderation_warning};
         let dir = std::env::temp_dir().join(format!("horizon-mutes-unread-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         // A folder where the file should be: reading it fails, and not with `NotFound`.
@@ -5791,7 +5788,6 @@ mod tests {
 
     #[test]
     fn old_mutes_and_temporary_bans_are_reported_until_punishments_is_installed() {
-        use super::{BanEntry, BanList, NameAndId, removed_moderation_warning};
         let dir = std::env::temp_dir().join(format!("horizon-moved-bans-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
@@ -5845,7 +5841,6 @@ mod tests {
     /// an installed mod may be the old `/tempban`'s all the same.
     #[test]
     fn every_running_temporary_ban_is_told_whatever_its_source_names() {
-        use super::{BanEntry, BanList, NameAndId, removed_moderation_warning};
         let dir = std::env::temp_dir().join(format!("horizon-any-source-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
@@ -5878,8 +5873,6 @@ mod tests {
     /// doesn't.
     #[test]
     fn a_legacy_temporary_ban_holds_after_a_restart_and_then_ends() {
-        use super::{BanList, Lists, NameAndId};
-        use horizon_server_files::duration::now_millis;
         use horizon_server_files::user_lists::format_date;
         let dir =
             std::env::temp_dir().join(format!("horizon-legacy-tempban-{}", std::process::id()));
@@ -5939,8 +5932,6 @@ mod tests {
     /// once it has ended, or after `/pardon`, they come in.
     #[test]
     fn a_temporarily_banned_player_is_refused_with_the_end_until_it_has_passed() {
-        use super::{BanEntry, BanList, Lists, NameAndId};
-        use horizon_server_files::duration::now_millis;
         let dir = std::env::temp_dir().join(format!("horizon-can-login-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         let mut lists = Lists {
@@ -6022,8 +6013,6 @@ mod tests {
     /// ban for good in another.
     #[test]
     fn an_ended_spelling_of_an_address_still_refuses_its_login() {
-        use super::{BanEntry, BanList, Lists, NameAndId};
-        use horizon_server_files::duration::now_millis;
         for (ended, forever) in [
             ("::ffff:203.0.113.7", "203.0.113.7"),
             ("0:0:0:0:0:0:0:1", "::1"),

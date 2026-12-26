@@ -445,12 +445,12 @@ pub fn moved_by_client(m: &Mob) -> bool {
         s => moved_by_rider(s) && controlled(m),
     }
 }
-/// `ItemBasedSteering.boost`: 140 to 980 ticks of extra speed.
+/// `ItemBasedSteering.boost`: 140 to 700 ticks of extra speed.
 pub fn boost(m: &mut Mob) -> bool {
     if m.extra.counter2 > 0 {
         return false;
     }
-    m.extra.counter2 = m.random.next_int_bound(841).unwrap_or(0) + 140;
+    m.extra.counter2 = m.random.next_int_between_inclusive(140, 700).unwrap_or(140);
     m.extra.counter = 0;
     true
 }
@@ -1393,7 +1393,7 @@ mod bolt_pos_tests;
 mod goal_timing_tests {
     use super::*;
     use crate::mobs::sensor_scan_tests::kind;
-    use horizon_core::random::{EntityRandom, LegacyRandom, RandomSource};
+    use horizon_core::random::{EntityRandom, LegacyRandom};
 
     /// `RunAroundLikeCrazyGoal` has no `requiresUpdateEveryTick`, so its `tick`
     /// runs on the full selector updates only, and the roll there is

@@ -352,8 +352,9 @@ impl Game<'_> {
                 if self.spectator() {
                     return Ok(true);
                 }
+                let agent_drop = self.agent.drop_press;
                 if let Some(r) = self.remote.as_mut() {
-                    r.pending_keys.push(key);
+                    r.pending_keys.push((key, agent_drop));
                 }
                 Ok(true)
             }
@@ -366,7 +367,7 @@ impl Game<'_> {
                     return Ok(true);
                 }
                 if let Some(r) = self.remote.as_mut() {
-                    r.pending_keys.push(key);
+                    r.pending_keys.push((key, None));
                 }
                 Ok(true)
             }

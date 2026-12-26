@@ -1081,6 +1081,13 @@ fn take_restart(shared: &Shared) -> bool {
     false
 }
 
+/// Only a later signal escalates a graceful stop. Several between two polls are one: a start
+/// script that traps Ctrl-C hands it on right after the terminal did. Repeated console and API
+/// requests must let the game finish saving.
+fn force_stop_requested(stopping: bool, new_signals: u32) -> bool {
+    stopping && new_signals > 0
+}
+
 /// Runs one engine process to its end: console lines in, the log out, and a clean `stop` when asked.
 fn supervise(
     shared: &Arc<Shared>,
@@ -1165,19 +1172,21 @@ fn supervise(
                 // on the force-stop and signal/API-stop paths below.
                 restart = false;
                 shared.proxy(crate::proxy::Proxy::closing);
+                if stopping.is_none() {
+                    stopping = Some(Instant::now());
+                    shared.set_phase(Phase::Stopping);
+                    crate::management::stopping(shared);
+                    stdin.request_stop();
+                }
+            } else if stopping.is_none() {
+                stdin.send(shared, line);
             }
-            if command == "stop" && stopping.is_none() {
-                stopping = Some(Instant::now());
-                shared.set_phase(Phase::Stopping);
-                crate::management::stopping(shared);
-            }
-            stdin.send(shared, &line);
         }
         let requests = signals::requests();
-        let signal = requests > handled;
-        let asked = signal || shared.stop.swap(false, Ordering::SeqCst);
+        let new_signals = requests.saturating_sub(handled);
+        let asked = shared.stop.swap(false, Ordering::SeqCst) || new_signals > 0;
         handled = requests;
-        if signal {
+        if new_signals > 0 {
             shared.shutdown.store(true, Ordering::SeqCst);
         }
         if take_restart(shared) && stopping.is_none() {
@@ -1188,24 +1197,25 @@ fn supervise(
             stopping = Some(Instant::now());
             shared.set_phase(Phase::Restarting);
             crate::management::stopping(shared);
-            stdin.send(shared, "stop");
+            stdin.request_stop();
         }
         if asked {
             restart = false;
             shared.proxy(crate::proxy::Proxy::closing);
+            let force_stop = force_stop_requested(stopping.is_some(), new_signals);
             if stopping.is_none() {
                 note(shared, "INFO", "Stopping the server");
                 stopping = Some(Instant::now());
                 shared.set_phase(Phase::Stopping);
                 crate::management::stopping(shared);
-                stdin.send(shared, "stop");
-            } else if signal {
-                // A second Ctrl-C (or signal) from a person: at once. A repeated API or management
-                // stop does nothing more, as vanilla's second halt does: the game is saving.
+                stdin.request_stop();
+            }
+            if force_stop {
                 note(shared, "WARN", "Stopping the game at once, without saving");
                 let _ = child.kill();
             }
         }
+        stdin.try_send_stop();
         if stopping.is_some_and(|t| t.elapsed() > STOP_TIMEOUT) {
             note(
                 shared,
@@ -1289,18 +1299,17 @@ fn handle_force_stop(shared: &Arc<Shared>) {
 
 /// Writes console lines to the engine on a separate thread with a bounded queue. A full pipe
 /// must never hold up the supervise loop, which is the only place that reads force-stop.
+#[derive(Default)]
 struct EngineWriter {
     sender: Option<mpsc::SyncSender<String>>,
+    pending_stop: Option<String>,
     warned_full: bool,
 }
 
 impl EngineWriter {
     fn new(stdin: Option<std::process::ChildStdin>) -> Self {
         let Some(stdin) = stdin else {
-            return Self {
-                sender: None,
-                warned_full: false,
-            };
+            return Self::default();
         };
         let (sender, receiver) = mpsc::sync_channel(64);
         thread::Builder::new()
@@ -1319,15 +1328,30 @@ impl EngineWriter {
             .expect("spawn the engine stdin writer");
         Self {
             sender: Some(sender),
-            warned_full: false,
+            ..Self::default()
         }
     }
 
-    fn send(&mut self, shared: &Arc<Shared>, line: &str) {
+    // Keep the command outside the disposable queue until the next free slot.
+    // The supervisor stops admitting ordinary input once shutdown starts.
+    fn request_stop(&mut self) {
+        self.pending_stop.get_or_insert_with(|| "stop".to_owned());
+    }
+
+    fn try_send_stop(&mut self) {
+        if let Some(line) = self.pending_stop.take()
+            && let Some(sender) = &self.sender
+            && let Err(mpsc::TrySendError::Full(line)) = sender.try_send(line)
+        {
+            self.pending_stop = Some(line);
+        }
+    }
+
+    fn send(&mut self, shared: &Arc<Shared>, line: String) {
         let Some(sender) = self.sender.as_ref() else {
             return;
         };
-        match sender.try_send(line.to_owned()) {
+        match sender.try_send(line) {
             Ok(()) => {}
             Err(mpsc::TrySendError::Full(_)) if !self.warned_full => {
                 self.warned_full = true;

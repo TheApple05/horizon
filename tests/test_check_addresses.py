@@ -34,6 +34,36 @@ class HostsTests(unittest.TestCase):
         self.assertEqual(check_addresses.hosts("wss://user:pw@relay.playhorizon.dev:443/x"),
                          ["relay.playhorizon.dev"])
 
+    def test_query_and_fragment_do_not_extend_url_userinfo(self):
+        host = "relay.playhorizon.dev"
+        cases = (
+            (f"https://{host}?email=someone@example.com", host),
+            (f"https://{host}#profile=someone@example.com", host),
+            (f"https://example.com?email=someone@{host}", None),
+            (f"wss://user:p%3F%23@{host}:443/path", host),
+            (f"https://{host}/path?email=someone@example.com", host),
+            (f"https://{host}", host),
+            ("https://example.com", None),
+            (f"/path?email=someone@{host}", None),
+            (f"{host}/path", host),
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "tools").mkdir()
+            (root / "tools/layers.json").write_text('{"crates": {}}')
+            (root / "tools/addresses.json").write_text('{"allowed": []}')
+            source = root / "crates/a/src/lib.rs"
+            source.parent.mkdir(parents=True)
+            with mock.patch.object(check_addresses, "ROOT", root):
+                for url, expected_host in cases:
+                    with self.subTest(url=url):
+                        source.write_text(f"pub const URL: &str = {json.dumps(url)};\n")
+                        found = check_addresses.scan()
+                        with mock.patch("sys.stdout", new_callable=io.StringIO):
+                            result = check_addresses.main([])
+                        expected = {("crates/a/src/lib.rs", expected_host)} if expected_host else set()
+                        self.assertEqual((found, result), (expected, int(bool(expected))))
+
     def test_text_translation_keys_and_placeholders_are_not_hosts(self):
         for text in ["Download it at playhorizon.dev, then press Play.", "options.online", "mco.info",
                      "https://example.com/a", "https://foo.test", "http://127.0.0.1:8080", "http://192.168.1.1/",

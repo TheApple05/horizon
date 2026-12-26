@@ -6251,7 +6251,7 @@ pub fn write_dat_fenced(
 /// look at whether it may be and its rename. Each file has its own: one that is stuck on the disk
 /// holds up no other.
 fn turn_at(path: &Path) -> std::sync::Arc<std::sync::Mutex<()>> {
-    use std::sync::{Arc, Mutex, Weak};
+    use std::sync::Weak;
     static TURNS: Mutex<std::collections::BTreeMap<PathBuf, Weak<Mutex<()>>>> =
         Mutex::new(std::collections::BTreeMap::new());
     // Never held during a file call.
@@ -6269,7 +6269,6 @@ fn turn_at(path: &Path) -> std::sync::Arc<std::sync::Mutex<()>> {
 /// this start of the program. The first write into a folder since then removes what an earlier one
 /// left at such names.
 fn own_staging(path: &Path) -> std::io::Result<PathBuf> {
-    use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(0);
     static CLEANED: std::sync::Mutex<std::collections::BTreeSet<PathBuf>> =
         std::sync::Mutex::new(std::collections::BTreeSet::new());

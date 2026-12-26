@@ -320,7 +320,6 @@ pub(super) fn worn_equipment_layers<'a>(
     items: &horizon_client::items::Items,
     assets: &'a ArmorStandAssets,
 ) -> horizon_client::mobs::render::WornArmor<'a> {
-    use horizon_client::mobs::Species;
     use horizon_items::equipment::{ARMOR, BODY, LEGS, SLOT_NAMES};
     if m.extra.equipment.is_empty() {
         return Default::default();
@@ -760,12 +759,15 @@ impl Game<'_> {
         }
         Some((pos, stand))
     }
+    /// `ArmorStandItem.useOn`: a stand where it fits. Under a block, or where anything is in
+    /// the way, is its FAIL, which ends the click, so the off hand gets no turn.
     pub(super) fn place_armor_stand(&mut self, hit: &super::Hit, stack: &ItemStack) -> bool {
         if &*stack.item != "minecraft:armor_stand" {
             return false;
         }
         let Some((pos, mut stand)) = self.armor_stand_spawn(hit, stack) else {
-            return false;
+            self.use_failed = true;
+            return true;
         };
         // EntityType.create(.., tryMoveDown, movedUp): the new stand falls onto what is under it,
         // up to two blocks (a bottom slab, the block under replaced grass).
@@ -2272,6 +2274,11 @@ impl Game<'_> {
                         on_fire: stand.fire_ticks > 0,
                         baby: false,
                         position: Some([stand.position.x, stand.position.y, stand.position.z]),
+                        custom_name: stand
+                            .custom_name
+                            .as_ref()
+                            .map(|n| horizon_client::scoreboard::component_tag(&n.component())),
+                        custom_data: self.custom_data_of(super::commands::Target::Stand(stand.id)),
                         ..horizon_world::loot::LootEntity::new("minecraft:armor_stand")
                     },
                     origin: Some([stand.position.x, stand.position.y, stand.position.z]),
@@ -4348,8 +4355,9 @@ mod layer_color_tests {
 mod worn_equipment_tests {
     use super::*;
     use horizon_client::items::Items;
-    use horizon_client::mobs::{MobType, Species};
+    use horizon_client::mobs::MobType;
     use horizon_core::nbt::Tag;
+    use horizon_items::equipment::CHEST;
 
     /// The equipment table the tests resolve against, built here: two assets
     /// with the same layers under different names, iron's three layer types
@@ -4511,7 +4519,6 @@ mod worn_equipment_tests {
     #[test]
     fn the_worn_texture_comes_from_the_stacks_equippable_asset() {
         let assets = assets();
-        use horizon_items::equipment::CHEST;
         let mut m = husk();
         let mut red = husk();
         red.extra.equipment.set(
@@ -4544,7 +4551,7 @@ mod worn_equipment_tests {
     /// `humanoid_baby` layers draw none (#20884).
     #[test]
     fn a_mobs_trimmed_armour_draws_the_trim_over_it_except_on_a_baby() {
-        use horizon_items::equipment::{CHEST, LEGS};
+        use horizon_items::equipment::LEGS;
         let assets = assets();
         let mut m = husk();
         let mut chest = worn("minecraft:iron_chestplate", "chest", Some("minecraft:iron"));
@@ -4582,7 +4589,6 @@ mod worn_equipment_tests {
     /// in the gear store: the trim still draws over the armour.
     #[test]
     fn a_spawned_mobs_store_only_trim_still_draws() {
-        use horizon_items::equipment::CHEST;
         let assets = assets();
         let mut m = husk();
         let chest = worn("minecraft:iron_chestplate", "chest", Some("minecraft:iron"));
@@ -4808,7 +4814,6 @@ fn loaded_stand_game<'a>(
     resources: &'a mut Option<std::sync::Arc<crate::game::Resources>>,
 ) -> crate::game::Game<'a> {
     use horizon_client::motion::PlayerMotion;
-    use horizon_core::{geometry::Vec3, position::BlockPos};
 
     let mut game = crate::game::game_tests::tests::server_game(resources);
     game.build_registries();

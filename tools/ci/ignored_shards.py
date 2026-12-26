@@ -197,7 +197,8 @@ def select(paths, dependencies):
     if not rust_changes.needs_rust(paths):
         return []
     owners = set()
-    for path in paths:
+    # Embedded data follows the crates compiling it in, even when its own path is documentation.
+    for path in rust_changes.with_embedders(paths):
         if not (path.startswith("docs/") or path.endswith(".md")):
             if any(path.startswith(prefix) for prefix in SEPARATE_WORKSPACES):
                 continue

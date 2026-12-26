@@ -2986,7 +2986,7 @@ fn recv_within(c: &mut ConfigIo<'_>, left: &mut Duration) -> Result<(i32, Vec<u8
 const PACK_DECLINED: i32 = 1;
 
 fn mod_mismatch(difference: &horizon_protocol::mod_list::Difference) -> crate::text::Text {
-    use crate::{lang::Language, text::Text};
+    use crate::lang::Language;
     // Vanilla has no Horizon keys. Keep English fallbacks on the wire, while a
     // Horizon client resolves each component in its own selected language.
     let english = Language::load(&[], crate::lang::DEFAULT);
@@ -3066,7 +3066,7 @@ fn escape_log_field(value: &str) -> String {
 /// configuration disconnect naming the decode error, and the join never
 /// reaches play.
 fn mod_list_unreadable(error: &horizon_protocol::Error) -> crate::text::Text {
-    use crate::{lang::Language, text::Text};
+    use crate::lang::Language;
     let english = Language::load(&[], crate::lang::DEFAULT);
     Text::translate_with_fallback(
         "horizon.mods.unreadable",
@@ -4280,6 +4280,8 @@ fn test_play_conn(lan: &crate::lan::Lan, conn: u32, uuid: u128, pending: Option<
 
 #[cfg(test)]
 mod tests {
+    use super::io_pool::Verdict;
+
     include!("profession_join_tests.rs");
 
     /// A body too long for a frame is refused, not framed small, even under a compression
@@ -6400,7 +6402,6 @@ mod tests {
     /// does nothing and its sender stays. One with a sequence of 0 or more goes on to the hub.
     #[test]
     fn a_use_with_a_negative_sequence_is_dropped_before_the_hub() {
-        use super::io_pool::Verdict;
         use horizon_protocol::ids::play::serverbound::{USE_ITEM, USE_ITEM_ON};
         let config = crate::lan::NetConfig {
             announce: false,
@@ -6463,7 +6464,6 @@ mod tests {
     /// never reach the hub, and past the limits they disconnect the player.
     #[test]
     fn far_terrain_requests_are_answered_on_the_connection_not_the_tick() {
-        use super::io_pool::Verdict;
         use horizon_protocol::ids::play::serverbound::CUSTOM_PAYLOAD;
         #[derive(Default)]
         struct Tap(Mutex<Vec<Vec<u8>>>);
@@ -6647,7 +6647,6 @@ mod tests {
     /// answer must not count as "alive" either.
     #[test]
     fn a_keep_alive_that_is_not_the_pending_one_disconnects_all_but_the_owner() {
-        use super::io_pool::Verdict;
         use horizon_protocol::ids::play::serverbound::KEEP_ALIVE;
         let config = crate::lan::NetConfig {
             announce: false,
@@ -6689,7 +6688,6 @@ mod tests {
     /// singleplayer owner too (unlike a keep-alive).
     #[test]
     fn a_cookie_response_in_play_disconnects_the_player() {
-        use super::io_pool::Verdict;
         use horizon_protocol::ids::play::serverbound::{CLIENT_TICK_END, COOKIE_RESPONSE};
         let config = crate::lan::NetConfig {
             announce: false,
@@ -7251,6 +7249,7 @@ mod first_byte_tests {
 #[cfg(test)]
 mod handshake_hook_tests {
     use super::*;
+    use io_pool::Verdict;
 
     fn lan() -> crate::lan::Lan {
         let config = crate::lan::NetConfig {
@@ -7326,7 +7325,7 @@ mod handshake_hook_tests {
     }
     #[test]
     fn play_conn_defers_packet_on_ingress_pressure_and_flushes_when_drained() {
-        use io_pool::{Session, Verdict};
+        use io_pool::Session;
         let lan = lan();
         // Saturate the 96 MiB ingress budget so the next packet hits `Refusal::Pressure`.
         let filler = NetEvent::Left(99, String::with_capacity((96 << 20) - 4096));
@@ -7366,7 +7365,6 @@ mod handshake_hook_tests {
     /// connection instead of being held (with its memory) until the keep-alive timeout.
     #[test]
     fn play_conn_closes_on_an_event_larger_than_the_ingress_budget() {
-        use io_pool::Verdict;
         let lan = lan();
         let mut c = test_play_conn(&lan, 9, 9, None);
         let undrained = c.undrained.clone();
@@ -7385,7 +7383,7 @@ mod handshake_hook_tests {
 
     #[test]
     fn play_conn_left_sends_over_budget_and_releases_deferred_undrained_bytes() {
-        use io_pool::{Session, Verdict};
+        use io_pool::Session;
         let lan = lan();
         let filler = NetEvent::Left(99, String::with_capacity((96 << 20) - 4096));
         lan.shared.events.send(filler).unwrap();

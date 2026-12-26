@@ -2373,7 +2373,7 @@ mod h255_mob_piston_ground_tests {
     use super::*;
     use crate::game::{Audio, Options, Progress, Settings, load_resources};
     use horizon_client::{chunk::Chunk, motion::PlayerMotion};
-    use horizon_core::{geometry::Vec3, position::ChunkPos, random::RandomSource};
+    use horizon_core::{position::ChunkPos, random::RandomSource};
     use std::sync::Arc;
     pub(super) fn with_game(test: impl FnOnce(&mut Game<'_>)) {
         with_role_game(

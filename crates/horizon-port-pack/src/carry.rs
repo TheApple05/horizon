@@ -1205,6 +1205,16 @@ fn unreadable(name: &str, bytes: &mut Vec<u8>) -> Option<String> {
             "its criteria name {key}, an item component or predicate of the mod's Java"
         ));
     }
+    // The same for a trigger only the mod's Java registers: the unknown name fails the
+    // data load, and the world with it.
+    if let Some(("data", _, rest)) = split(name)
+        && rest.starts_with("advancement/")
+        && let Some(trigger) = mod_trigger(&value["criteria"])
+    {
+        return Some(format!(
+            "its criteria wait for {trigger}, a trigger of the mod's Java"
+        ));
+    }
     None
 }
 
@@ -1222,6 +1232,14 @@ fn mod_item_predicate(v: &Value) -> Option<String> {
         Value::Array(a) => a.iter().find_map(mod_item_predicate),
         _ => None,
     }
+}
+
+/// The first trigger outside `minecraft:` among an advancement's criteria.
+fn mod_trigger(criteria: &Value) -> Option<&str> {
+    let triggers = criteria.as_object()?.values();
+    triggers
+        .filter_map(|c| c["trigger"].as_str())
+        .find(|t| t.split_once(':').is_some_and(|(ns, _)| ns != "minecraft"))
 }
 
 /// A data file's JSON as the carry reads it ([`unreadable`]): without a
@@ -3271,6 +3289,32 @@ mod tests {
             unreadable("data/m/advancement/worn.json", &mut damaged),
             None
         );
+    }
+
+    /// An advancement with a trigger a mod registered in Java stays outside: one unknown
+    /// trigger stops the whole world from loading. Vanilla's triggers are carried, with or
+    /// without their namespace.
+    #[test]
+    fn advancements_with_a_mods_trigger_stay_outside() {
+        let mut ride = br#"{"criteria": {"a": {"trigger": "minecraft:impossible"},
+            "b": {"trigger": "m:ride_builtin"}}}"#
+            .to_vec();
+        let why = unreadable("data/m/advancement/ride.json", &mut ride).unwrap();
+        assert!(why.contains("m:ride_builtin"), "{why}");
+        for trigger in ["minecraft:tick", "tick"] {
+            let mut own =
+                format!(r#"{{"criteria": {{"a": {{"trigger": "{trigger}"}}}}}}"#).into_bytes();
+            assert_eq!(unreadable("data/m/advancement/own.json", &mut own), None);
+        }
+        // Only an advancement has triggers: the same words elsewhere are the mod's own business.
+        let text = br#"{"criteria": {"b": {"trigger": "m:ride_builtin"}}}"#;
+        for name in [
+            "data/m/quests/ride.json",
+            "data/m/quests/advancement/ride.json",
+            "assets/m/advancement/ride.json",
+        ] {
+            assert_eq!(unreadable(name, &mut text.to_vec()), None, "{name}");
+        }
     }
 
     /// A death message type or effects a mod added in Java become vanilla's

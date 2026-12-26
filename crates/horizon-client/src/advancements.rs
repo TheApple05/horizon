@@ -101,18 +101,23 @@ pub struct TickFilter {
     pub requires_on_fire: bool,
     pub requires_vehicle: bool,
     pub requires_effects: bool,
-    /// Bitmask over `[mainhand, offhand, head, chest, legs, feet]`.
+    /// Bitmask over `[mainhand, offhand, head, chest, legs, feet]`: the slots that must hold an
+    /// item.
     pub requires_equipment_mask: u8,
     pub requires_location_block: Option<String>,
 }
 /// Which of `PlayerPredicate`'s level, `stats`, `advancements` and `recipes`
 /// a trigger's criteria may test: only those are filled in its player view.
+/// Of a command's predicate, also whether it may test what an entity rides
+/// and who rides it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct FactsAsked {
     pub level: bool,
     pub stats: bool,
     pub advancements: bool,
     pub recipes: bool,
+    pub vehicle: bool,
+    pub passengers: bool,
 }
 impl FactsAsked {
     pub const ALL: Self = Self {
@@ -120,6 +125,8 @@ impl FactsAsked {
         stats: true,
         advancements: true,
         recipes: true,
+        vehicle: true,
+        passengers: true,
     };
     /// Asked by either.
     pub fn or(self, other: Self) -> Self {
@@ -128,14 +135,16 @@ impl FactsAsked {
             stats: self.stats || other.stats,
             advancements: self.advancements || other.advancements,
             recipes: self.recipes || other.recipes,
+            vehicle: self.vehicle || other.vehicle,
+            passengers: self.passengers || other.passengers,
         }
     }
 }
 /// What `v` (a predicate, a list of conditions or an item modifier) may ask
 /// of the player's level, statistics, advancements and recipes: the fields
-/// of its player predicates, and all four for a `minecraft:reference` to a
-/// predicate file. Walked without reading anything else, for the commands
-/// that test a predicate on the player.
+/// of its player predicates; and of the entity's vehicle and passengers. All
+/// of it for a `minecraft:reference` to a predicate file. Walked without
+/// reading anything else, for the commands that test a predicate.
 pub fn facts_asked_in(v: &Value) -> FactsAsked {
     let mut asked = FactsAsked::default();
     let mut todo = vec![v];
@@ -153,6 +162,8 @@ pub fn facts_asked_in(v: &Value) -> FactsAsked {
                     return FactsAsked::ALL;
                 }
                 for (key, value) in o {
+                    asked.vehicle |= full(key) == "minecraft:vehicle";
+                    asked.passengers |= full(key) == "minecraft:passenger";
                     if full(key) == "minecraft:type_specific/player"
                         && let Some(p) = value.as_object()
                     {
@@ -161,6 +172,7 @@ pub fn facts_asked_in(v: &Value) -> FactsAsked {
                             stats: p.contains_key("stats"),
                             advancements: p.contains_key("advancements"),
                             recipes: p.contains_key("recipes"),
+                            ..FactsAsked::default()
                         });
                     }
                     todo.push(value);
@@ -406,6 +418,7 @@ impl Tree {
                     stats: json.contains("\"stats\""),
                     advancements: json.contains("\"advancements\""),
                     recipes: json.contains("\"recipes\""),
+                    ..FactsAsked::default()
                 }
             } else {
                 continue;
@@ -1237,10 +1250,13 @@ pub fn item(v: &Value, it: &ItemView, w: &dyn World) -> bool {
     {
         return false;
     }
-    if let Some(d) = keyed(comps, "minecraft:damage").and_then(Value::as_u64)
-        && u64::from(it.damage) != d
-    {
-        return false;
+    if let Some(d) = keyed(comps, "minecraft:damage").and_then(Value::as_u64) {
+        // Only a stack that takes damage has the component: an empty slot and a stone have none.
+        let known = it.count == 0 || it.prototype.is_some();
+        let lacks = known && it.damage == 0 && it.component("minecraft:damage").is_none();
+        if lacks || u64::from(it.damage) != d {
+            return false;
+        }
     }
     // `DataComponentExactPredicate.test`: every other listed component equals
     // the stack's, both read the way a `set_components` patch is.
@@ -1549,8 +1565,25 @@ fn movement(p: &Value, m: MovementView) -> bool {
         && movement_range(&p["fall_distance"], m.fall_distance, false)
 }
 
+/// The vehicle whose passenger is being matched, and the one it was itself reached from.
+#[derive(Clone, Copy)]
+struct Ridden<'a> {
+    vehicle: &'a EntityView,
+    below: Option<&'a Ridden<'a>>,
+}
+
 /// `EntityPredicate` (26.x keyed sub-predicates).
 pub fn entity(v: &Value, e: &EntityView, w: &dyn World, origin: [f64; 3]) -> bool {
+    entity_on(v, e, None, w, origin)
+}
+/// [`entity`] for a passenger of `ridden`, whose own view leaves its vehicle out.
+fn entity_on(
+    v: &Value,
+    e: &EntityView,
+    ridden: Option<&Ridden<'_>>,
+    w: &dyn World,
+    origin: [f64; 3],
+) -> bool {
     if v.is_null() {
         return true;
     }
@@ -1600,15 +1633,23 @@ pub fn entity(v: &Value, e: &EntityView, w: &dyn World, origin: [f64; 3]) -> boo
                 })
             }
             "minecraft:slots" => slots(p, e, w),
-            "minecraft:vehicle" => e
-                .vehicle
-                .as_ref()
-                .is_some_and(|veh| entity(p, veh, w, origin)),
+            "minecraft:vehicle" => match ridden {
+                Some(on) => entity_on(p, on.vehicle, on.below, w, origin),
+                None => e
+                    .vehicle
+                    .as_ref()
+                    .is_some_and(|veh| entity(p, veh, w, origin)),
+            },
             // PassengerPredicate.matches: any passenger matches the nested predicate.
-            "minecraft:passenger" => e
-                .passengers
-                .iter()
-                .any(|passenger| entity(p, passenger, w, origin)),
+            "minecraft:passenger" => {
+                let on = Ridden {
+                    vehicle: e,
+                    below: ridden,
+                };
+                e.passengers
+                    .iter()
+                    .any(|passenger| entity_on(p, passenger, Some(&on), w, origin))
+            }
             // `TargetedEntityPredicate.matches`: the target of the Mob, when
             // it has one, matches the nested predicate (a null target fails).
             "minecraft:targeted_entity" => e
@@ -2188,7 +2229,7 @@ fn collect_entity_filter(predicate: &Value, filter: &mut TickFilter) {
             "minecraft:equipment" => {
                 const SLOTS: [&str; 6] = ["mainhand", "offhand", "head", "chest", "legs", "feet"];
                 for (bit, slot) in SLOTS.iter().enumerate() {
-                    if !p[*slot].is_null() {
+                    if !p[*slot].is_null() && !may_match_empty(&p[*slot]) {
                         filter.requires_equipment_mask |= 1 << bit;
                     }
                 }
@@ -2203,6 +2244,21 @@ fn collect_entity_filter(predicate: &Value, filter: &mut TickFilter) {
             _ => {}
         }
     }
+}
+
+/// Whether the `ItemPredicate` `p` may match `ItemStack.EMPTY`: it takes a count of 0 and names no
+/// `items`, or air among them (any tag may hold it).
+fn may_match_empty(p: &Value) -> bool {
+    let air = |id: &Value| {
+        id.as_str()
+            .is_some_and(|id| id.starts_with('#') || full(id) == "minecraft:air")
+    };
+    range_i(&p["count"], 0)
+        && match &p["items"] {
+            Value::Null => true,
+            Value::Array(ids) => ids.iter().any(air),
+            id => air(id),
+        }
 }
 
 fn has_string_reference(v: &Value) -> bool {

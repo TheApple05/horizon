@@ -176,6 +176,58 @@ class PortReportTests(unittest.TestCase):
         unported = next(i for i in self.build()["items"] if i["kind"] == "unported")
         self.assertEqual(unported["packages"], {"net/minecraft/server": 1})
 
+    def test_specialized_classes_only_skip_when_covered(self):
+        def methods():
+            return {"methods": {"added": [], "removed": [], "changed": ["run()V"]}}
+
+        protocol = "net/minecraft/network/protocol/game/Packet"
+        datafix = "net/minecraft/util/datafix/DataFixers"
+        m = {
+            "classes": {
+                protocol: {"rust": {"crates/p/src/packet.rs": ["run"]}, "harnesses": []},
+                datafix: {"rust": {"crates/w/src/datafix/mod.rs": ["run"]}, "harnesses": []},
+            },
+            "harnesses": {},
+        }
+
+        def make(packets, facts, changed, removed=()):
+            return {
+                "facts": facts,
+                "packets": packets,
+                "classes": {
+                    "added": [], "removed": list(removed), "moved": {},
+                    "changed": {name: methods() for name in changed},
+                    "horizon": {name: m["classes"][name]
+                                for name in list(changed) + list(removed) if name in m["classes"]},
+                },
+            }
+
+        # No packet diff: a changed protocol class is still a normal work item.
+        self.assertEqual([i["module"] for i in report.code_items(make({}, {}, [protocol]), m)],
+                         ["crates/p/src/packet.rs"])
+        # Same world version: a changed DataFixer class is still a normal work item.
+        self.assertEqual([i["module"] for i in report.code_items(make({}, {}, [datafix]), m)],
+                         ["crates/w/src/datafix/mod.rs"])
+        # Removed classes with no specialized item are normal work items too.
+        self.assertEqual(sorted(i["module"] for i in report.code_items(make({}, {}, [], [protocol, datafix]), m)),
+                         ["crates/p/src/packet.rs", "crates/w/src/datafix/mod.rs"])
+        # Controls: an emitted protocol item covers protocol classes; an emitted save-format item covers
+        # changed DataFixer classes.
+        packets = {"play/serverbound": {"added": {}, "removed": {}, "renumbered": {}, "count": [1, 1]}}
+        self.assertEqual(report.code_items(make(packets, {}, [protocol]), m), [])
+        self.assertEqual(report.code_items(make({}, {"world_version": [1, 2]}, [datafix]), m), [])
+        # The save-format item lists changed classes, not removed ones.
+        self.assertEqual([i["module"] for i in report.code_items(make({}, {"world_version": [1, 2]}, [], [datafix]), m)],
+                         ["crates/w/src/datafix/mod.rs"])
+        # Added protocol/DataFixer classes without a specialized item are new classes, not dropped.
+        added = {
+            "facts": {}, "packets": {}, "registries": {"changed": {}},
+            "classes": {"added": [protocol, datafix], "removed": [], "moved": {}, "changed": {}, "horizon": {}},
+        }
+        new = sorted(c for i in report.content_items(added, m) if i["kind"] == "new-classes"
+                     for c in i["classes"])
+        self.assertEqual(new, [protocol, datafix])
+
     def test_failed_harness_ranks_first_in_rank_two(self):
         items = self.build({"food": "fail", "move": "pass"})["items"]
         first = next(i for i in items if i["rank"] == 2)

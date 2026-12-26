@@ -1,7 +1,7 @@
 #[test]
 #[should_panic(expected = "GuestWorkerUnavailable")]
 fn all_worker_spawn_failures_refuse_the_pool() {
-    super::Pool::with_spawner(2, super::IDLE_RELEASE, super::IDLE_RETIRE, |_, _| {
+    super::Pool::with_spawner(2, false, super::IDLE_RELEASE, super::IDLE_RETIRE, |_, _| {
         Err(std::io::Error::other("injected stack reservation refusal"))
     });
 }
@@ -464,6 +464,43 @@ fn a_burst_reaches_every_worker() {
     let mut workers = lock(&jobs.workers).clone();
     workers.sort_unstable();
     assert_eq!(workers, [0, 1, 2, 3]);
+}
+
+/// A pool of two with a core to lend runs three jobs at once while it is lent, and two again
+/// afterwards.
+#[test]
+fn a_lent_core_runs_one_more_job_until_it_is_taken_back() {
+    let _test = lock(&crate::server_core::RESERVATION_TEST);
+    let pool = Pool::with_spare(2, true, "test-lent", IDLE_RELEASE, IDLE_RETIRE);
+    pool.lend_core(true);
+    let jobs = Together::new(3);
+    let reg = pool.register(jobs.clone());
+    jobs.queue(3);
+    reg.notify();
+    wait_until("three jobs never ran together", || {
+        jobs.met.load(Ordering::SeqCst) == 3
+    });
+    pool.lend_core(false);
+    drop(reg);
+
+    let gate = Arc::new((Mutex::new(false), Condvar::new()));
+    let (tx, rx) = mpsc::channel();
+    let job = (Rank::new(Class::Near, 0), "job");
+    let held = Arc::new(Fixed {
+        jobs: Mutex::new(VecDeque::from([job; 6])),
+        ran: tx,
+        hold: Some(gate.clone()),
+    });
+    let reg = pool.register(held.clone());
+    reg.notify();
+    // Longer than the pool takes to raise its target for work that waits.
+    std::thread::sleep(GROW_AFTER * 6);
+    let waiting = lock(&held.jobs).len();
+    // Before the check: jobs held at the gate would keep a failed test from ending.
+    open_gate(&gate);
+    assert_eq!(waiting, 4);
+    recv_n(&rx, 6);
+    drop(reg);
 }
 
 /// Workers with nothing to do end, all but one, and start again for the

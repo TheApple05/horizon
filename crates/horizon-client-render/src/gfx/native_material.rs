@@ -3363,7 +3363,6 @@ struct TestOut {{
 
     #[test]
     fn mesh_variant_validates_for_example_packs_and_minimal_fixture() {
-        use horizon_shader_api::{Pack, StageKind, check};
         use std::collections::BTreeMap;
 
         let validate = |label: &str, wgsl: &str| {
@@ -3397,7 +3396,7 @@ struct TestOut {{
         // 1. Minimal [material] fixture (no [vertex], no looks).
         let mut files = BTreeMap::new();
         files.insert(
-            horizon_shader_api::MANIFEST.to_owned(),
+            MANIFEST.to_owned(),
             b"schema = 1\nid = \"minimal_mesh\"\nname = \"Minimal Mesh\"\nversion = \"1.0.0\"\napi = \"0.2\"\n[material]\nfile = \"mat.wgsl\"\n".to_vec(),
         );
         files.insert(
@@ -3482,12 +3481,11 @@ struct TestOut {{
 
     #[test]
     fn mesh_variant_invariant_support_probe() {
-        use horizon_shader_api::{Pack, StageKind, check};
         use std::collections::BTreeMap;
 
         let mut files = BTreeMap::new();
         files.insert(
-            horizon_shader_api::MANIFEST.to_owned(),
+            MANIFEST.to_owned(),
             b"schema = 1\nid = \"invariant_probe\"\nname = \"Invariant Probe\"\nversion = \"1.0.0\"\napi = \"0.2\"\n[material]\nfile = \"mat.wgsl\"\n".to_vec(),
         );
         files.insert(

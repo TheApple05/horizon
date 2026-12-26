@@ -1343,7 +1343,6 @@ fn edit_block_entities(
     operation: &Operation,
     chunk: [i32; 2],
 ) -> Result<horizon_core::nbt::NamedTag, RecoveryRefused> {
-    use horizon_core::nbt::Tag;
     let Tag::Compound(map) = &mut root.tag else {
         return Err(RecoveryRefused::Chunk(
             "chunk root is not a compound".into(),

@@ -4,6 +4,7 @@ from pathlib import Path
 import sys
 import unittest
 from unittest import mock
+from urllib.parse import parse_qs, urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools" / "ci"))
 import runner_watch as rw  # noqa: E402
@@ -133,6 +134,78 @@ class AllJobs(unittest.TestCase):
             jobs = rw.all_jobs("o/r")
         self.assertEqual([j["id"] for j in jobs], [11])
         self.assertEqual(sum("/runs/1/jobs" in url for url in calls), 1)
+
+
+class IssueOwnership(unittest.TestCase):
+    def issue(self, number, login, **fields):
+        return {"number": number, "title": rw.TITLE, "state": "open",
+                "user": {"login": login} if login is not None else None, **fields}
+
+    def test_lookup_reads_bot_pages_and_checks_each_returned_issue(self):
+        human = self.issue(171, "ordinary-contributor")
+        pull = self.issue(172, "github-actions[bot]", pull_request={})
+        closed = self.issue(173, "github-actions[bot]", state="closed")
+        deleted = self.issue(174, None)
+        other = self.issue(175, "github-actions[bot]", title="Other issue")
+        bot = self.issue(176, "github-actions[bot]")
+        pages = [[human, pull, closed, deleted, other], [bot]]
+        queries = []
+
+        def fake_gh(*args):
+            if args[:2] == ("issue", "list"):
+                return json.dumps([{"number": issue["number"], "title": issue["title"]}
+                                   for page in pages for issue in page])
+            endpoint = next(arg for arg in args if arg.startswith("repos/o/r/issues?"))
+            queries.append(parse_qs(urlsplit(endpoint).query))
+            # The bot incident lies beyond the first page. Return even a wrongly
+            # authored issue despite the creator filter, so local verification matters.
+            returned = pages if "--paginate" in args else pages[:1]
+            return json.dumps(returned) if "--slurp" in args else "\n".join(map(json.dumps, returned))
+
+        with mock.patch.object(rw, "gh", side_effect=fake_gh):
+            self.assertEqual(rw.open_issue("o/r"), 176)
+        self.assertTrue(queries)
+        for query in queries:
+            self.assertEqual(query.get("creator"), ["github-actions[bot]"])
+            self.assertEqual(query.get("state"), ["open"])
+
+    def test_main_never_updates_or_closes_someone_elses_issue(self):
+        human = self.issue(171, "ordinary-contributor")
+        bot = self.issue(172, "github-actions[bot]")
+        other = self.issue(173, "github-actions[bot]", title="Other issue")
+        cases = (
+            ([human], False, []),
+            ([human], True, [("create", None)]),
+            ([human, bot], True, [("edit", 172)]),
+            ([bot], True, [("edit", 172)]),
+            ([bot], False, [("close", 172)]),
+            ([other], True, [("create", None)]),
+        )
+        waiting = job(LIGHT, 3)
+        waiting["created_at"] = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=3)).isoformat()
+        for issues, has_wait, expected in cases:
+            with self.subTest(issues=issues, has_wait=has_wait):
+                writes = []
+
+                def fake_gh(*args):
+                    if args[:2] == ("issue", "list"):
+                        return json.dumps([{"number": issue["number"], "title": issue["title"]}
+                                           for issue in issues])
+                    if args[0] == "api":
+                        return json.dumps([issues])
+                    if args[:2] == ("issue", "create"):
+                        writes.append(("create", None))
+                    elif args[:2] in (("issue", "edit"), ("issue", "close")):
+                        writes.append((args[1], int(args[2])))
+                    else:
+                        raise AssertionError(args)
+                    return ""
+
+                with mock.patch.object(rw, "gh", side_effect=fake_gh), \
+                        mock.patch.object(rw, "all_jobs", return_value=[waiting] if has_wait else []), \
+                        mock.patch.object(sys, "argv", ["runner_watch.py"]), mock.patch("builtins.print"):
+                    self.assertEqual(rw.main(), 0)
+                self.assertEqual(writes, expected)
 
 
 if __name__ == "__main__":

@@ -4037,7 +4037,6 @@ mod storage_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use clap::Parser;
 
     #[test]
     fn direct_pack_plays_inherit_the_launchers_no_ai_choice() {
@@ -4329,7 +4328,6 @@ mod tests {
                 "--nocapture",
             ])
             .env("HORIZON_CLI_STATUS_ROLE", "child");
-        use std::io::IsTerminal;
         command.env(
             "HORIZON_CLI_STDIO_SHAPE",
             format!(

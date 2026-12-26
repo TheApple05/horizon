@@ -519,7 +519,7 @@ impl Pick {
                     Tag::String(v.as_str().into())
                 })
                 .collect();
-            nbt.get_or_insert_with(Default::default)
+            nbt.get_or_insert_default()
                 .insert(list.key.as_str().into(), Tag::List(values));
         }
         BlockInfo {

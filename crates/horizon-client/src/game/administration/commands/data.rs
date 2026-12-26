@@ -1274,7 +1274,6 @@ impl Game<'_> {
         pos: [i32; 3],
         mut tag: horizon_core::nbt::Tag,
     ) -> bool {
-        use horizon_core::nbt::Tag;
         self.normalize_command_block_data(pos, &mut tag);
         if self.pot_data(pos).is_some() {
             return self.set_pot_data(pos, &tag).unwrap_or(false);
@@ -1639,6 +1638,11 @@ impl Game<'_> {
         let key = (p[0], p[1], p[2]);
         let name = self.data_block_name(p);
         let e = self.world.block_entities.get(&key)?;
+        // These stay stored until their own tick notices the block is gone;
+        // vanilla removes them with the block.
+        if matches!(e, BlockEntity::Sculk(_) | BlockEntity::CreakingHeart(_)) && !e.fits(&name) {
+            return None;
+        }
         let mut tag = save::block_entity_data(key, e, &name, self.world.block_lock(key));
         save::write_stored_block_entity_components(
             &mut tag,
@@ -2968,6 +2972,33 @@ mod bell_command_identity_tests {
             assert!(game.run_command("tick freeze"));
             assert!(game.run_command("fill 0 198 0 15 199 15 stone"));
             test(game);
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn data_get_finds_no_block_entity_in_the_tick_its_block_is_broken() {
+        with_game(|game| {
+            let pos = [4, 200, 4];
+            for block in [
+                "sculk_catalyst",
+                "creaking_heart",
+                "sculk_sensor",
+                "calibrated_sculk_sensor",
+                "sculk_shrieker",
+            ] {
+                assert!(game.run_command(&format!("setblock 4 200 4 {block} strict")));
+                assert!(
+                    game.run_command("data get block 4 200 4"),
+                    "{block}: placed"
+                );
+                assert!(game.player_break_block(pos).unwrap(), "{block}: broken");
+                assert!(
+                    !game.run_command("data get block 4 200 4"),
+                    "{block}: broken"
+                );
+                assert!(game.block_entity_nbt(pos).is_none(), "{block}: saved data");
+            }
         });
     }
 

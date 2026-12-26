@@ -983,38 +983,6 @@ fn slot_boxes(w: f32, active_slot: i32) -> [(f32, f32, i32); 4] {
     })
 }
 
-/// `RealmsWorldOptions.getSlotName`: the player's own name, else the empty marker, else
-/// "World N" by the slot's number.
-fn slot_name(options: &RealmWorldOptions, slot: i32) -> String {
-    if !options.slot_name.trim().is_empty() {
-        return options.slot_name.clone();
-    }
-    if options.empty {
-        return crate::lang::get("mco.configure.world.slot.empty");
-    }
-    crate::lang::tr("mco.configure.world.slot", &[&slot])
-}
-
-/// `InviteCodeExpiration.closestTo`: the choice nearest the time left on the code.
-fn closest_expiration(expiration_millis: i64) -> usize {
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0);
-    let left = (expiration_millis - now).max(0) / 1000;
-    let mut best = EXPIRATIONS.len() - 1;
-    let mut best_delta = i64::MAX;
-    for (i, (_, seconds)) in EXPIRATIONS.iter().enumerate() {
-        let Some(seconds) = seconds else { continue };
-        let delta = (left - seconds).abs();
-        if delta < best_delta {
-            best_delta = delta;
-            best = i;
-        }
-    }
-    best
-}
-
 /// `RealmsSubscriptionTab.daysLeftPresentation`, compared with the same translations
 /// so the check reads in any language.
 #[test]

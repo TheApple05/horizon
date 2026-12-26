@@ -34,6 +34,9 @@ use std::{
 mod criterion_view_tests;
 mod location_memo;
 #[cfg(test)]
+mod object_view_tests;
+mod object_views;
+#[cfg(test)]
 mod progress_tests;
 
 /// Capture the owning progress without changing its dates or requirement semantics.
@@ -690,6 +693,8 @@ pub(super) fn slot_item_view(
 pub(super) fn empty_item_view() -> ItemView {
     ItemView {
         id: "minecraft:air".into(),
+        // No custom data, as a known fact: `custom_data` predicates test it.
+        custom_data: Some(horizon_core::nbt::Tag::Compound(Default::default())),
         ..Default::default()
     }
 }
@@ -734,7 +739,8 @@ pub(super) fn player_slot_map(
     slots
 }
 /// What a player holds and wears, in the order `EntityView::equipment` keeps:
-/// the hands, then head to feet.
+/// the hands, then head to feet. An empty slot holds `ItemStack.EMPTY`
+/// (`LivingEntity.getItemBySlot`), which a predicate can ask for.
 fn worn_views(
     held: Option<&ItemStack>,
     offhand: Option<&ItemStack>,
@@ -744,9 +750,19 @@ fn worn_views(
     let mut views: [Option<ItemView>; 7] = Default::default();
     let worn = armor.iter().map(Option::as_ref);
     for (view, stack) in views.iter_mut().zip([held, offhand].into_iter().chain(worn)) {
-        *view = stack.map(|s| item_view(s, defaults));
+        let stack = stack.map_or_else(empty_item_view, |s| item_view(s, defaults));
+        *view = Some(stack);
     }
     views
+}
+/// A player's body slot, `EntityView::equipment`'s last, as [`worn_views`] shows the others.
+fn body_view(
+    equipment: &horizon_items::equipment::Equipment,
+    defaults: &std::collections::HashMap<String, horizon_core::nbt::Compound>,
+) -> ItemView {
+    equipment
+        .get(horizon_items::equipment::BODY)
+        .map_or_else(empty_item_view, |s| item_view(s, defaults))
 }
 /// A player's active effects as `EntityPredicate` sees them.
 fn effect_views(effects: &horizon_client::effects::PlayerEffects) -> Vec<adv::EffectView> {
@@ -905,12 +921,33 @@ impl Game<'_> {
             log::warn!("{e}");
         }
     }
-    /// The player as predicates see it.
-    /// The predicate view of a command target.
+    /// The predicate view of a command target, with what it rides (`Entity.getVehicle`).
     pub(super) fn entity_view_of(&self, t: super::commands::Target) -> EntityView {
+        self.mounted_view_of(t, true, true)
+    }
+    /// [`Self::entity_view_of`] with its vehicle and its passengers only where they are asked
+    /// for: every one of a vehicle's passengers would read all the others.
+    fn mounted_view_of(
+        &self,
+        t: super::commands::Target,
+        vehicle: bool,
+        passengers: bool,
+    ) -> EntityView {
+        let mut view = self.unmounted_view_of(t, passengers);
+        if vehicle && let Some(vehicle) = self.passenger_vehicle_target(t) {
+            let vehicle = self.mounted_view_of(vehicle, true, passengers);
+            if !vehicle.kind.is_empty() {
+                view.vehicle = Some(Box::new(vehicle));
+            }
+        }
+        view
+    }
+    /// [`Self::entity_view_of`] without the vehicle, which a passenger's view leaves out: its
+    /// vehicle is the entity whose passengers are being read.
+    fn unmounted_view_of(&self, t: super::commands::Target, passengers: bool) -> EntityView {
         use super::commands::Target;
         let mut view = match t {
-            Target::Player => self.player_entity(),
+            Target::Player => self.player_snapshot(true, true, false),
             Target::Mob(id) => self
                 .mobs
                 .iter()
@@ -931,13 +968,15 @@ impl Game<'_> {
                 let own = !self.lan_guest_swaps.contains(&conn)
                     && !self.lan_interrupted_turns.contains(&conn);
                 let (equipment, effects, slots) = if own {
+                    let mut equipment = worn_views(
+                        g.inventory.get(g.selected).and_then(Option::as_ref),
+                        g.offhand.as_ref(),
+                        &g.armor,
+                        defaults,
+                    );
+                    equipment[6] = Some(body_view(&g.equipment, defaults));
                     (
-                        worn_views(
-                            g.inventory.get(g.selected).and_then(Option::as_ref),
-                            g.offhand.as_ref(),
-                            &g.armor,
-                            defaults,
-                        ),
+                        equipment,
                         effect_views(&g.effects),
                         player_slot_map(
                             &g.inventory,
@@ -989,12 +1028,11 @@ impl Game<'_> {
                     ..EntityView::default()
                 }
             }
-            other => EntityView {
-                kind: self.target_type(other),
-                position: self.target_position(other).unwrap_or_default(),
-                ..EntityView::default()
-            },
+            other => self.object_entity(other),
         };
+        if passengers && let Some(id) = super::native_entities::target_id(t) {
+            view.passengers = self.passenger_views(id);
+        }
         view.entity_tags = Some(self.tags_of(t).into_iter().collect());
         view.custom_data = self.custom_data_of(t);
         view
@@ -1040,14 +1078,11 @@ impl Game<'_> {
                 .unwrap_or_else(|| adv::conditions(leaf, ctx, &View(self)))
         })
     }
-    /// The player as a command's predicates see it: with what it looks at.
-    pub(super) fn player_entity(&self) -> EntityView {
-        self.player_entity_looking(true, true)
-    }
     /// [`Self::entity_view_of`] for testing `predicate` (a predicate, a list
     /// of conditions or an item modifier): the player with the level,
-    /// statistics, advancements and recipes it may ask for, and nothing
-    /// copied when it asks for none.
+    /// statistics, advancements and recipes it may ask for, the entity with
+    /// its vehicle and passengers likewise, and nothing copied when it asks
+    /// for none.
     pub(super) fn entity_view_asked(
         &self,
         t: super::commands::Target,
@@ -1055,14 +1090,15 @@ impl Game<'_> {
     ) -> EntityView {
         self.entity_view_asking(t, adv::facts_asked_in(predicate))
     }
-    /// [`Self::entity_view_of`] with the player's records `asked` names.
+    /// [`Self::entity_view_of`] with the player's records, the vehicle and the
+    /// passengers `asked` names.
     pub(super) fn entity_view_asking(
         &self,
         t: super::commands::Target,
         asked: adv::FactsAsked,
     ) -> EntityView {
         use super::commands::Target;
-        let mut view = self.entity_view_of(t);
+        let mut view = self.mounted_view_of(t, asked.vehicle, asked.passengers);
         match t {
             Target::Player => view.player_facts = self.player_facts(asked),
             Target::Guest(conn) => view.player_facts = self.guest_facts(conn, asked),
@@ -1104,7 +1140,7 @@ impl Game<'_> {
     pub(in crate::game) fn player_effect_views(&self) -> Vec<adv::EffectView> {
         effect_views(&self.potions.effects)
     }
-    /// [`Self::player_entity`] for `trigger`'s criteria: what the player
+    /// [`Self::player_entity_looking`] for `trigger`'s criteria: what the player
     /// looks at, and its level, statistics, advancements and recipes, only
     /// when one of them may ask (a ray against every entity and copies of
     /// the player's records otherwise), and its compound only when one of
@@ -1182,16 +1218,21 @@ impl Game<'_> {
     /// The player as predicates see it, with what it looks at when `looking`
     /// and its numbered slots when a criterion may ask.
     pub(super) fn player_entity_looking(&self, looking: bool, slots_asked: bool) -> EntityView {
+        self.player_snapshot(looking, slots_asked, true)
+    }
+    /// [`Self::player_entity_looking`], with its vehicle only when `mounted`.
+    fn player_snapshot(&self, looking: bool, slots_asked: bool, mounted: bool) -> EntityView {
+        use super::commands::Target;
         let Some(p) = self.player.as_ref() else {
             return EntityView::default();
         };
-        let eq = worn_views(
-            self.held(),
-            self.offhand.as_ref(),
-            &self.armor,
-            &self.items().component_defaults,
-        );
+        let defaults = &self.items().component_defaults;
+        let mut eq = worn_views(self.held(), self.offhand.as_ref(), &self.armor, defaults);
+        eq[6] = Some(body_view(&self.equipment, defaults));
         let vehicle = self.riding.and_then(|id| {
+            if !mounted {
+                return None;
+            }
             self.mobs
                 .iter()
                 .find(|m| m.id == id)
@@ -1200,11 +1241,11 @@ impl Game<'_> {
                     self.boats
                         .iter()
                         .find(|b| b.id == id)
-                        .map(|b| Box::new(self.boat_entity(b)))
+                        .map(|b| Box::new(self.object_entity(Target::Boat(b.id))))
                 })
                 .or_else(|| {
                     let cart = self.carts.iter().find(|c| c.id == id)?;
-                    Some(Box::new(self.cart_entity(cart)))
+                    Some(Box::new(self.object_entity(Target::Cart(cart.id))))
                 })
         });
         let slots = slots_asked.then(|| {
@@ -1283,23 +1324,11 @@ impl Game<'_> {
             sprint: self.keys.held(Action::Sprint),
         }
     }
-    /// The player as a passenger of the vehicle `id` (`Entity.getPassengers`).
-    fn rider_entity(&self, id: u32) -> Option<EntityView> {
-        let p = self.player.as_ref().filter(|_| self.riding == Some(id))?;
-        Some(EntityView {
-            kind: "minecraft:player".into(),
-            position: [p.position.x, p.position.y, p.position.z],
-            input: self.player_input(),
-            supporting_block: p.ground.supporting_block.map(|b| [b.x, b.y, b.z]),
-            gamemode: Some(self.mode.name().to_owned()),
-            entity_tags: Some(
-                self.tags_of(super::commands::Target::Player)
-                    .into_iter()
-                    .collect(),
-            ),
-            custom_data: self.custom_data_of(super::commands::Target::Player),
-            ..Default::default()
-        })
+    /// The player as a passenger of the vehicle `id` (`Entity.getPassengers`), without what it
+    /// looks at.
+    fn rider_entity(&self, id: u32, slots_asked: bool) -> Option<EntityView> {
+        self.player.as_ref().filter(|_| self.riding == Some(id))?;
+        Some(self.player_snapshot(false, slots_asked, false))
     }
     /// The known movement of the player that sits first on `vehicle`
     /// (`getControllingPassenger() instanceof Player`): the acting player's,
@@ -1337,7 +1366,7 @@ impl Game<'_> {
                 .iter()
                 .filter(|m| m.extra.mount == Some(b.id))
                 .map(|m| self.mob_entity(m))
-                .chain(self.rider_entity(b.id))
+                .chain(self.rider_entity(b.id, false))
                 .collect(),
             entity_tags: Some(
                 self.tags_of(super::commands::Target::Boat(b.id))
@@ -1349,12 +1378,19 @@ impl Game<'_> {
         }
     }
     /// A minecart as the predicates see it, with its passenger. A cart has no
-    /// controlling passenger, so its known movement is its own velocity.
+    /// controlling passenger, so its known movement is its own velocity, which
+    /// `OldMinecartBehavior.getKnownMovement` cuts to 0.4 along x and z.
     fn cart_entity(&self, c: &super::minecarts::Minecart) -> EntityView {
         let target = super::commands::Target::Cart(c.id);
+        let limit = if self.minecart_improvements() {
+            f64::INFINITY
+        } else {
+            0.4
+        };
+        let [x, z] = [c.velocity.x, c.velocity.z].map(|v| v.clamp(-limit, limit));
         EntityView {
             movement: Some(adv::MovementView {
-                per_tick: [c.velocity.x, c.velocity.y, c.velocity.z],
+                per_tick: [x, c.velocity.y, z],
                 fall_distance: c.fall_distance,
             }),
             kind: self.target_type(target),
@@ -1369,7 +1405,7 @@ impl Game<'_> {
                 .iter()
                 .filter(|m| m.extra.mount == Some(c.id))
                 .map(|m| self.mob_entity(m))
-                .chain(self.rider_entity(c.id))
+                .chain(self.rider_entity(c.id, false))
                 .collect(),
             entity_tags: Some(self.tags_of(target).into_iter().collect()),
             custom_data: self.custom_data_of(target),
@@ -1428,8 +1464,8 @@ impl Game<'_> {
             ..Default::default()
         }
     }
-    /// `Entity.get`: the mob's live custom-name component and type variants,
-    /// alongside the other state the entity predicate asks for.
+    /// `Entity.get`: the mob's live custom-name component, type variants, colours
+    /// and sound variant, alongside the other state the entity predicate asks for.
     pub(super) fn mob_entity(&self, m: &horizon_client::mobs::Mob) -> EntityView {
         // mainhand, offhand, head, chest, legs, feet. Built from the stored stacks, not
         // bare ids, so a removed or patched-over component on the held stack reads as
@@ -1478,6 +1514,10 @@ impl Game<'_> {
                 view.custom_data = Some(horizon_core::nbt::Tag::Compound(data));
             }
         }
+        // `LivingEntity.getItemBySlot`: an empty slot holds `ItemStack.EMPTY`.
+        for view in &mut equipment {
+            view.get_or_insert_with(empty_item_view);
+        }
         // `LivingEntity.getSlot`: the hands, armour, body and saddle. The
         // view has all of them, so an empty one still counts as a real slot.
         let mut slots = BTreeMap::new();
@@ -1506,7 +1546,7 @@ impl Game<'_> {
             .iter()
             .filter(|r| r.extra.mount == Some(m.id))
             .map(|r| self.mob_entity(r))
-            .chain(self.rider_entity(m.id))
+            .chain(self.rider_entity(m.id, false))
             .collect();
         let nbt = self.adv.tree.tests_nbt().then(|| {
             let uuid = self.persist.uuids.get(&m.id).copied().unwrap_or_default();
@@ -1538,7 +1578,8 @@ impl Game<'_> {
             movement,
             kind: m.kind.id.clone(),
             position: [m.position.x, m.position.y, m.position.z],
-            on_fire: m.fire_ticks > 0,
+            on_fire: m.is_on_fire_by_type(),
+            sneaking: m.is_crouching(),
             baby: m.is_baby(),
             on_ground: m.on_ground,
             supporting_block: m.supporting,
@@ -1591,9 +1632,9 @@ impl Game<'_> {
                     table[m.extra.variant as usize % table.len()]
                 )
             }),
-            components: horizon_client::mobs::finalize::variant_component(m)
-                .map(|(id, value)| (id.to_owned(), value))
+            components: horizon_client::mobs::entity_components::reported(m)
                 .into_iter()
+                .map(|(id, value)| (id.to_owned(), value))
                 .collect(),
             entity_tags: Some(
                 self.tags_of(super::commands::Target::Mob(m.id))
@@ -2841,7 +2882,7 @@ impl Game<'_> {
         }
         Some(match t {
             Target::Mob(id) => self.mob_entity(self.mobs.iter().find(|m| m.id == id)?),
-            Target::Boat(id) => self.boat_entity(self.boats.iter().find(|b| b.id == id)?),
+            Target::Boat(_) => self.object_entity(t),
             other => self.entity_view_of(other),
         })
     }
@@ -4085,6 +4126,47 @@ mod tests {
         }
     }
 
+    /// `Sheep.get`, `Wolf.get`, `Villager.get`: `components` reads a mob's colour, sound variant
+    /// and villager type.
+    #[test]
+    #[ignore = "daily"]
+    fn mob_components_read_colours_sounds_and_types() {
+        let mut resources = None;
+        let mut game = crate::game::game_tests::tests::server_game(&mut resources);
+        game.build_registries();
+        game.set_allow_commands(true);
+        for (kind, data, id, value, other) in [
+            ("sheep", "Color:14b", "sheep/color", "red", "white"),
+            ("wolf", "CollarColor:11b", "wolf/collar", "blue", "red"),
+            (
+                "pig",
+                r#"sound_variant:"minecraft:big""#,
+                "pig/sound_variant",
+                "minecraft:big",
+                "minecraft:mini",
+            ),
+            (
+                "villager",
+                r#"VillagerData:{type:"minecraft:desert",profession:"minecraft:farmer",level:2}"#,
+                "villager/variant",
+                "desert",
+                "snow",
+            ),
+        ] {
+            let summon = format!("summon {kind} 4.5 200 4.5 {{NoAI:1b,NoGravity:1b,{data}}}");
+            assert!(game.run_command(&summon), "{summon}");
+            let mob = game.mobs.last().unwrap().id;
+            let view = game.entity_view_of(crate::game::commands::Target::Mob(mob));
+            for (value, holds) in [(value, true), (other, false)] {
+                let mut wanted = serde_json::Map::new();
+                wanted.insert(format!("minecraft:{id}"), value.into());
+                let predicate = serde_json::json!({"components": wanted});
+                let found = adv::entity(&predicate, &view, &View(&game), view.position);
+                assert_eq!(found, holds, "{predicate}");
+            }
+        }
+    }
+
     #[test]
     #[ignore = "daily"]
     fn mob_predicate_view_reads_active_effect_instances() {
@@ -4231,7 +4313,7 @@ mod tests {
             game.carts.push(Minecart::new(32440, CartKind::Rideable, at));
             game.player = Some(horizon_client::motion::PlayerMotion::new(game.motion, at).unwrap());
             let rides = |game: &Game<'_>, kind: &str| {
-                let player = game.player_entity();
+                let player = game.player_entity_looking(true, true);
                 let wanted = serde_json::json!({"minecraft:vehicle": {
                     "minecraft:entity_type": kind,
                     "minecraft:passenger": {"minecraft:entity_type": "minecraft:player"}}});
@@ -4242,7 +4324,7 @@ mod tests {
             assert!(rides(game, "minecraft:minecart"));
             assert!(!rides(game, "minecraft:oak_boat"));
             let cart_is = |game: &Game<'_>, wanted: serde_json::Value| {
-                let player = game.player_entity();
+                let player = game.player_entity_looking(true, true);
                 let wanted = serde_json::json!({"minecraft:vehicle": wanted});
                 adv::entity(&wanted, &player, &View(game), player.position)
             };
@@ -4292,6 +4374,44 @@ mod tests {
                 Some(([0.25, 0.0, 0.0], 1.5)),
                 "the uncontrolled mount's own velocity"
             );
+        });
+    }
+
+    /// `EntityFlagsPredicate` asks the entity itself: a charged blaze is on
+    /// fire though it is fire-immune, a fox crouches by its own flag and any
+    /// other mob by its pose. A loot table's condition sees the same fire.
+    #[test]
+    #[ignore = "daily"]
+    fn fire_and_sneaking_conditions_follow_the_mobs_own_answer() {
+        use horizon_client::mobs::{Mob, drops, fox, sync};
+        super::super::native_entity_refs::tests::with_game(|game| {
+            let mob =
+                |kind: &str| Mob::new(32430, game.res.mob_types()[kind].clone(), Vec3::ZERO, 0.0);
+            let flags = |m: &Mob| {
+                let view = game.mob_entity(m);
+                let flag = |name: &str| {
+                    let predicate = serde_json::json!({"minecraft:flags": {name: true}});
+                    adv::entity(&predicate, &view, &View(game), view.position)
+                };
+                let loot = drops::loot_entity(m, None);
+                (flag("is_on_fire"), loot.on_fire, flag("is_sneaking"))
+            };
+            let mut blaze = mob("minecraft:blaze");
+            blaze.fire_ticks = 100;
+            assert_eq!(flags(&blaze), (false, false, false));
+            blaze.fire_ticks = 0;
+            blaze.extra.flag = true;
+            assert_eq!(flags(&blaze), (true, true, false));
+            let mut fox = mob("minecraft:fox");
+            fox.fire_ticks = 100;
+            assert_eq!(flags(&fox), (true, true, false));
+            fox.fire_ticks = 0;
+            fox.extra.ints[0] |= fox::CROUCHING;
+            assert_eq!(flags(&fox), (false, false, true));
+            let mut cat = mob("minecraft:cat");
+            assert_eq!(flags(&cat), (false, false, false));
+            cat.extra.pose = sync::CROUCHING;
+            assert_eq!(flags(&cat), (false, false, true));
         });
     }
 
@@ -5243,7 +5363,6 @@ mod slots_tests {
 mod item_predicate_tests {
     use super::*;
     use serde_json::json;
-    use std::collections::BTreeMap;
 
     struct Nowhere;
     impl adv::World for Nowhere {

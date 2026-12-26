@@ -1082,7 +1082,7 @@ pub fn ominous_bottle_line(
     if !display.shows("minecraft:ominous_bottle_amplifier") {
         return None;
     }
-    use crate::text::{Text, format_translation};
+    use crate::text::format_translation;
     let text = |key: &str, fallback: &str| translate(key).unwrap_or_else(|| fallback.to_owned());
     // PotionContents.getPotionDescription.
     let mut line = Text::literal(text(

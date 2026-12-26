@@ -785,6 +785,14 @@ impl Game<'_> {
         m.extra.swing_stab = m.anim.swing_animation.kind == 2;
         m.hurt_time = hurt;
     }
+    /// Face `yaw`, as a control command asks: the local player's `yRot` is never wrapped
+    /// (`Entity.turn` only adds to it), so turn the shortest way from where it is.
+    pub(in crate::game) fn face_yaw(&mut self, yaw: f32) {
+        // A direction to a non-number would stay in the sum for good.
+        if yaw.is_finite() {
+            self.yaw += crate::camera::wrap_degrees(yaw - self.yaw);
+        }
+    }
     /// `Entity.turn` for the player, by the mouse, a pad, the arrow keys or an
     /// agent's `turn`.
     /// The model's old pitch is the player's `xRotO`, which the turn moves
@@ -2362,10 +2370,7 @@ mod preview_tests {
     }
     #[test]
     fn preview_keeps_crossing_faces_depth_and_clips_without_dropping_faces() {
-        use horizon_client::{
-            hud::{Blend, HudBatch},
-            mesher::Vertex,
-        };
+        use horizon_client::{hud::Blend, mesher::Vertex};
         let face = |z: [f32; 4]| {
             [[-2.0, -1.0], [-2.0, 1.0], [2.0, 1.0], [2.0, -1.0]]
                 .into_iter()
@@ -2430,7 +2435,7 @@ mod preview_tests {
 
     #[test]
     fn dynamic_skin_preview_emits_depth_dynamic_texture_alongside_atlas_quads() {
-        use horizon_client::hud::{Blend, HudBatch};
+        use horizon_client::hud::Blend;
         use horizon_client_render::render_geometry::Vertex;
         let face = |z: f32, layer: u32, handle: u32| {
             [[-1.0, -1.0], [-1.0, 1.0], [1.0, 1.0], [1.0, -1.0]].map(|[x, y]| Vertex {

@@ -965,7 +965,7 @@ impl BlockEntities {
     /// its index entries: the root transaction opened, and only its commit publishes what it
     /// removed.
     pub fn defer_retirement(&mut self) {
-        self.retiring.get_or_insert_with(Vec::new);
+        self.retiring.get_or_insert_default();
     }
     /// Whether a transaction is open: between `defer_retirement` and `publish_retirement`.
     pub fn defers_retirement(&self) -> bool {

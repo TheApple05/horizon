@@ -388,7 +388,6 @@ impl Game<'_> {
         use horizon_world::{
             collision_context::{CollisionContext, EntityContextKind},
             collision_exclusions::Excluding,
-            entity_move::MoverType,
             ground_support::{GroundState, find_supporting_block},
         };
         let acting = self.lan_acting == Some(conn);
@@ -1072,12 +1071,15 @@ fn shift_memories(mem: &mut horizon_client::mobs::villager_brain::Memories, offs
 
 #[cfg(test)]
 mod tests {
+    use super::super::native_entity_refs::tests::with_game;
+    use horizon_client::mobs::Mob;
+    use horizon_core::geometry::Vec3;
+
     #[test]
     #[ignore = "daily"]
     fn physical_move_adds_to_outstanding_player_walk_and_stops_at_a_wall() {
         use super::super::native_entity_refs::tests::with_client_game;
         use horizon_client::{lan::guest::InboxItem, save::WorldPreset, title::WorldOptions};
-        use horizon_core::geometry::Vec3;
         use horizon_protocol::packets::{Empty, configuration::CustomPayload, play};
         use std::time::{Duration, Instant};
 
@@ -1357,10 +1359,6 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn moves_and_pushes_a_live_mob() {
-        use super::super::native_entity_refs::tests::with_game;
-        use horizon_client::mobs::Mob;
-        use horizon_core::geometry::Vec3;
-
         with_game(|game| {
             let kind = game
                 .res
@@ -1455,9 +1453,7 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_move_by_takes_the_riders_the_leash_knot_and_what_the_mob_remembers() {
-        use super::super::native_entity_refs::tests::with_game;
-        use horizon_client::mobs::{Mob, leash::Holder};
-        use horizon_core::geometry::Vec3;
+        use horizon_client::mobs::leash::Holder;
 
         with_game(|game| {
             let kind =
@@ -1613,10 +1609,7 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn entity_displace_moves_entities_with_collision_no_physics_and_piston_limit() {
-        use super::super::native_entity_refs::tests::with_game;
         use horizon_client::entities::{ArmorStand, Painting};
-        use horizon_client::mobs::Mob;
-        use horizon_core::geometry::Vec3;
         use mod_api::MoveCause;
 
         with_game(|game| {
@@ -1930,10 +1923,6 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn entity_set_body_yaw_targets_living_owners_and_respects_overrides() {
-        use super::super::native_entity_refs::tests::with_game;
-        use horizon_client::mobs::Mob;
-        use horizon_core::geometry::Vec3;
-
         with_game(|game| {
             let zombie_kind = game
                 .res

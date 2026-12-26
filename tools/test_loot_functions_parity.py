@@ -369,6 +369,11 @@ CASES = [
       fn('modify_contents', component='container', modifier=ench('unbreaking', 1))]),
 ]
 
+# A pool's condition, then a random count. A chest gives no tool, so level 0 counts.
+CONDITIONS = [
+    (f'table_bonus {chances}', {'type': 'minecraft:table_bonus', 'enchantment': 'minecraft:fortune', 'chances': chances})
+    for chances in ([1.0, 0.0], [0.0, 1.0], [0.5], [0.9, 0.1, 0.1])]
+
 PACK_FILES = {
     'item_modifier/lf_four.json': count(4),
     'tags/item_modifier/lf_all.json': {'values': ['parity:lf_four']},
@@ -380,9 +385,15 @@ PACK_FILES = {
 
 
 def loot_tables():
-    return {f'parity:lf_{i}': {'type': 'minecraft:chest', 'pools': [{'rolls': 1, 'entries': [
+    tables = {f'parity:lf_{i}': {'type': 'minecraft:chest', 'pools': [{'rolls': 1, 'entries': [
         {'type': 'minecraft:item', 'name': f'minecraft:{name}', 'modifier': functions}]}]}
         for i, (_, name, functions) in enumerate(CASES)}
+    for i, (_, condition) in enumerate(CONDITIONS, len(CASES)):
+        stick = [{'type': 'minecraft:item', 'name': 'minecraft:stick', 'modifier': [
+            count({'type': 'minecraft:uniform', 'min': 1, 'max': 64})]}]
+        tables[f'parity:lf_{i}'] = {'type': 'minecraft:generic', 'pools': [
+            {'rolls': 1, 'condition': condition, 'entries': stick}, {'rolls': 1, 'entries': stick}]}
+    return tables
 
 
 def program():
@@ -402,7 +413,7 @@ def program():
     cmd('/fill 0 199 0 15 199 31 stone', 'floor', 512)
     cmd('/fill 0 203 0 15 203 31 stone', 'second-floor', 512)
     cmd('/tp @s 15.5 200 15.5 0 0', 'owner-position', 1)
-    for i, (label, _, _) in enumerate(CASES):
+    for i, (label, *_) in enumerate(CASES + CONDITIONS):
         # A gap on every side, so no two chests join.
         at = f'{2 * (i % 8)} {200 + 4 * (i // 128)} {2 * (i // 8 % 16)}'
         cmd(f'/setblock {at} chest{{LootTable:"parity:lf_{i}",LootTableSeed:1L}}', f'{label}: place', 1)

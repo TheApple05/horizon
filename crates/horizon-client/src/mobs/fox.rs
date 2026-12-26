@@ -2316,7 +2316,6 @@ mod consume_tests {
     #[ignore = "daily"]
     fn a_sheltered_fox_never_sleeps_in_a_fixed_time_dimension() {
         use crate::mobs::sensor_scan_tests::kind;
-        use crate::mobs::world::with_built_test_world;
         use std::sync::Arc;
         let shade =
             |world: &mut crate::world::World, registry: &horizon_world::registry::BlockRegistry| {

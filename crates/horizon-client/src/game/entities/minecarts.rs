@@ -1510,8 +1510,6 @@ impl Game<'_> {
         vertical_collision: bool,
     ) -> bool {
         let mut picked_up = false;
-        // `Entity.startRiding` and `Entity.push` both refuse what carries the cart.
-        let carriers = self.vehicle_carriers(c.id);
         if c.kind == CartKind::Rideable && !self.cart_is_vehicle(c.id) {
             let hitbox = c
                 .bounds()
@@ -1523,13 +1521,14 @@ impl Game<'_> {
                 .find(|m| {
                     !m.removed
                         && m.extra.mount != Some(c.id)
-                        && !carriers.contains(&m.id)
                         && hitbox.intersects(m.bounds())
                         && offered_pickup(m.pushable(), m.species(), m.alive())
                         && pushable_by(own, teams.of(Who::Mob(m.id)), true)
                         && pickup_instead_of_push(m.species(), m.extra.mount.is_some(), false)
                         && &*m.kind.id != "minecraft:player"
                         && can_ride_cart(m.species(), m.extra.boarding_cooldown)
+                        // `Entity.startRiding` refuses what carries the cart.
+                        && !self.vehicle_carriers(c.id).contains(&m.id)
                 })
                 .map(|m| m.id);
             if let Some(mob) = candidate
@@ -1568,6 +1567,11 @@ impl Game<'_> {
                 })
                 .map(|m| m.id)
                 .collect();
+            let carriers = if ids.is_empty() {
+                Vec::new()
+            } else {
+                self.vehicle_carriers(c.id)
+            };
             for mob in ids {
                 let Some(j) = self.mobs.iter().position(|m| m.id == mob) else {
                     continue;

@@ -1307,6 +1307,10 @@ fn generic_player_seat(at: glam::DVec3, before: glam::DVec3, scale: f32) -> (Vec
 
 #[cfg(test)]
 mod tests {
+    use super::super::{Audio, Progress, Settings, execution_role::ExecutionRole, load_resources};
+    use horizon_client::{items::ItemStack, motion::PlayerMotion};
+    use horizon_protocol::connection::Pipe;
+
     #[test]
     fn generic_player_seat_offsets_both_positions_and_scales() {
         let at = glam::DVec3::new(10.5, -59.5, 0.5);
@@ -1327,11 +1331,7 @@ mod tests {
     #[test]
     #[ignore = "requires prepared resources and the vanilla mount-control reference"]
     fn steering_mount_control_matches_vanilla() {
-        use super::super::{
-            Audio, Options, Progress, Settings, execution_role::ExecutionRole, load_resources,
-        };
-        use horizon_client::{items::ItemStack, motion::PlayerMotion};
-        use horizon_protocol::connection::Pipe;
+        use super::super::Options;
         let root = std::path::PathBuf::from(std::env::var_os("HORIZON_TEST_RESOURCES").unwrap());
         // The harness supplies a fresh oracle result; ordinary ignored-test runs use
         // the same 26.3 oracle's recorded cases.
@@ -1539,11 +1539,7 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_driven_horse_moves_on_the_riders_last_tick_input() {
-        use super::super::{
-            Audio, Options, Progress, Settings, execution_role::ExecutionRole, load_resources,
-        };
-        use horizon_client::{items::ItemStack, motion::PlayerMotion};
-        use horizon_protocol::connection::Pipe;
+        use super::super::Options;
         let root = std::path::PathBuf::from(std::env::var_os("HORIZON_TEST_RESOURCES").unwrap());
         let settings = Settings::default();
         let loaded = load_resources(
@@ -1610,11 +1606,7 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_driven_horse_leaves_its_steps_to_the_server() {
-        use super::super::{
-            Audio, Options, Progress, Settings, execution_role::ExecutionRole, load_resources,
-        };
-        use horizon_client::{items::ItemStack, motion::PlayerMotion};
-        use horizon_protocol::connection::Pipe;
+        use super::super::Options;
         let root = std::path::PathBuf::from(std::env::var_os("HORIZON_TEST_RESOURCES").unwrap());
         let settings = Settings::default();
         let loaded = load_resources(

@@ -213,7 +213,7 @@ impl Poses {
         poses
     }
     #[cfg(test)]
-    fn from_entries<'a>(entries: impl IntoIterator<Item = (&'a str, [f32; 9])>) -> Self {
+    pub(super) fn from_entries<'a>(entries: impl IntoIterator<Item = (&'a str, [f32; 9])>) -> Self {
         let mut poses = Self::default();
         for (name, pose) in entries {
             let k = key(name);
@@ -1886,8 +1886,6 @@ mod flight_pose_tests {
     fn a_seated_enderman_keeps_the_riding_leg_twist() {
         use super::super::enderman;
         use super::super::{Mob, Species};
-        use horizon_core::geometry::Vec3;
-        use std::sync::Arc;
         let mut kind = (*crate::mobs::sensor_scan_tests::kind()).clone();
         kind.species = Species::Enderman;
         let mut seated = Mob::new(1, Arc::new(kind), Vec3::ZERO, 0.0);

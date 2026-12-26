@@ -2178,14 +2178,20 @@ pub fn feline(p: &mut Poses, s: &State, st: &Feline) {
 mod tests {
     use super::*;
     use crate::mobs::{Damage, sensor_scan_tests::kind};
-    use horizon_core::geometry::Vec3;
+    use crate::{
+        health::TestLevel,
+        mobs::{
+            goals::Cx,
+            world::{test_player, with_test_world},
+        },
+    };
     use std::sync::Arc;
 
     /// The cat bed check answers the same through the grid as by a full scan.
     #[test]
     #[ignore = "daily"]
     fn cat_bed_check_matches_the_full_scan() {
-        use crate::mobs::{Seen, seen_grid::SeenGrid, world::with_test_world};
+        use crate::mobs::{Seen, seen_grid::SeenGrid};
         let mut cat = kind();
         let k = Arc::make_mut(&mut cat);
         k.id = "minecraft:cat".into();
@@ -2278,7 +2284,7 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_leashed_or_riding_pet_stays_put() {
-        let ran = crate::mobs::world::with_test_world(&[], |w, _| {
+        let ran = with_test_world(&[], |w, _| {
             let mut m = wolf();
             set_tame(&mut m, true);
             assert!(!unable_to_move_to_owner(&m, w), "a free pet follows");
@@ -2298,14 +2304,14 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_pet_only_follows_its_owner_after_vanish_ends() {
-        let ran = crate::mobs::world::with_test_world(&[], |world, _| {
+        let ran = with_test_world(&[], |world, _| {
             let mut world = world.clone();
-            let mut player = crate::mobs::world::test_player(Vec3::new(20.5, 64.0, 0.5));
+            let mut player = test_player(Vec3::new(20.5, 64.0, 0.5));
             let mut pet = wolf();
             set_tame(&mut pet, true);
             pet.extra.owner = Some(player.uuid);
             let mut goal = FollowOwner::new(1.0, 10.0, 2.0);
-            let mut fixture = crate::health::TestLevel::new(0);
+            let mut fixture = TestLevel::new(0);
             for hidden in [true, false] {
                 player.hidden = hidden;
                 world.player = Some(player.clone());
@@ -2344,7 +2350,7 @@ mod tests {
         }
     }
     fn morning_gift_events(w: &MobWorld, cat: &mut Mob) -> Vec<MobEvent> {
-        let mut fixture = crate::health::TestLevel::new(0);
+        let mut fixture = TestLevel::new(0);
         let mut events = Vec::new();
         let mut cx = Cx {
             w,
@@ -2363,7 +2369,7 @@ mod tests {
     fn a_leashed_cats_morning_gift_hop_centres_on_the_leash_holder() {
         let ran = crate::mobs::world::with_built_test_world(&[], morning_gift_slab, |w, types| {
             let mut held = w.clone();
-            held.player = Some(crate::mobs::world::test_player(Vec3::new(20.5, 64.0, 0.5)));
+            held.player = Some(test_player(Vec3::new(20.5, 64.0, 0.5)));
             let holder_uuid = held.player.as_ref().unwrap().uuid;
             let new_cat = || {
                 Mob::new(
@@ -2437,7 +2443,7 @@ mod tests {
                 border: Some(&border),
                 ..w.clone()
             };
-            bounded.player = Some(crate::mobs::world::test_player(Vec3::new(20.5, 64.0, 0.5)));
+            bounded.player = Some(test_player(Vec3::new(20.5, 64.0, 0.5)));
             let holder_uuid = bounded.player.as_ref().unwrap().uuid;
             let mut cat = Mob::new(
                 1,
@@ -2473,8 +2479,8 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn sitting_down_keeps_a_wolfs_begging_tilt() {
-        let ran = crate::mobs::world::with_test_world(&[], |w, _| {
-            let mut fixture = crate::health::TestLevel::new(0);
+        let ran = with_test_world(&[], |w, _| {
+            let mut fixture = TestLevel::new(0);
             let mut events = Vec::new();
             let mut cx = Cx {
                 w,
@@ -2504,7 +2510,6 @@ mod tests {
     }
     #[test]
     fn a_cat_lying_near_a_sleeper_lies_on_top_of_them() {
-        use horizon_core::geometry::Aabb;
         let sleeper = Aabb::new(Vec3::new(2.4, 64.0, 0.4), Vec3::new(2.6, 64.2, 0.6));
         let far = Aabb::new(Vec3::new(5.4, 64.0, 0.4), Vec3::new(5.6, 64.2, 0.6));
         let mut m = cat();
@@ -2674,7 +2679,7 @@ mod tests {
 
     #[test]
     fn a_hit_stands_a_sitting_wolf_or_parrot_up() {
-        let mut test_level = crate::health::TestLevel::new(0);
+        let mut test_level = TestLevel::new(0);
         let level = &mut test_level.level();
         // Wolf.hurtServer and Parrot.hurtServer call setOrderedToSit(false)
         // before LivingEntity.hurtServer.
@@ -2695,7 +2700,7 @@ mod tests {
 
     #[test]
     fn a_hit_leaves_a_sitting_cat_sitting() {
-        let mut test_level = crate::health::TestLevel::new(0);
+        let mut test_level = TestLevel::new(0);
         let level = &mut test_level.level();
         // Cat has no hurtServer override: a hit does not stand it up.
         let mut m = sitting(Species::Cat, "minecraft:cat");
@@ -2710,8 +2715,7 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_sitting_tame_mob_still_looks_for_a_mate() {
-        use crate::mobs::goals::{Breed, Cx, Goal};
-        use crate::mobs::world::with_test_world;
+        use crate::mobs::goals::{Breed, Goal};
         let named = |species, name: &str, id: u32, sat: bool| {
             let mut m = sitting(species, name);
             m.id = id;
@@ -2762,9 +2766,7 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_wolf_begs_at_any_player_holding_a_bone() {
-        use crate::mobs::goals::Cx;
         use crate::mobs::player_selection::{PlayerSelection, TickPlayer};
-        use crate::mobs::world::{test_player, with_test_world};
         let far = test_player(Vec3::new(20.5, 64.0, 0.5));
         let mut near = test_player(Vec3::new(2.5, 64.0, 0.5));
         near.main_hand = Some("minecraft:bone".into());
@@ -2812,8 +2814,6 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_spectator_holding_a_bone_does_not_make_a_wolf_beg() {
-        use crate::mobs::goals::Cx;
-        use crate::mobs::world::{test_player, with_test_world};
         let mut outcomes = Vec::new();
         if !with_test_world(&[], |w, _| {
             for spectator in [false, true] {
@@ -2833,7 +2833,7 @@ mod tests {
                         player: None,
                     },
                 );
-                let mut lr = crate::health::TestLevel::new(0);
+                let mut lr = TestLevel::new(0);
                 let mut events = Vec::new();
                 let mut cx = Cx {
                     w: &world,
@@ -2860,9 +2860,6 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_pet_does_not_avenge_its_owner_on_a_dead_attacker() {
-        use crate::health::TestLevel;
-        use crate::mobs::goals::Cx;
-        use crate::mobs::world::{test_player, with_test_world};
         let mut outcomes = Vec::new();
         if !with_test_world(&[], |w, _| {
             for alive in [true, false] {
@@ -2944,9 +2941,6 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_pet_leaves_an_invulnerable_or_playing_dead_mob_alone() {
-        use crate::health::TestLevel;
-        use crate::mobs::goals::Cx;
-        use crate::mobs::world::{test_player, with_test_world};
         let mut outcomes = Vec::new();
         if !with_test_world(&[], |w, _| {
             for case in 0..4 {
@@ -3019,9 +3013,6 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_pet_leaves_tamed_horses_and_tamable_animals_alone() {
-        use crate::health::TestLevel;
-        use crate::mobs::goals::Cx;
-        use crate::mobs::world::{test_player, with_test_world};
         let cases = [
             (Species::SkeletonHorse, true, false),
             (Species::ZombieHorse, true, false),
@@ -3096,10 +3087,7 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_cat_stops_fleeing_when_it_is_tamed() {
-        use crate::mobs::goals::Cx;
         use crate::mobs::path::{Path, PathNode, PathType};
-        use crate::mobs::world::with_test_world;
-        use std::sync::Arc;
         let mut outcomes = Vec::new();
         if !with_test_world(&[], |w, _| {
             for tame in [false, true] {
@@ -3133,7 +3121,7 @@ mod tests {
                     0.8,
                     1.33,
                 ));
-                let mut lr = crate::health::TestLevel::new(0);
+                let mut lr = TestLevel::new(0);
                 let mut events = Vec::new();
                 let mut cx = Cx {
                     w,
@@ -3215,7 +3203,6 @@ mod universal_anger_tests {
 mod cat_tempt_tests {
     use super::*;
     use crate::mobs::world::{test_player, with_test_world};
-    use horizon_core::geometry::Vec3;
     use std::sync::Arc;
 
     /// `CatTemptGoal` overrides `canUse` with `!cat.isTame()`, and inherits
@@ -3345,7 +3332,6 @@ mod tamable_panic_tests {
     use super::*;
     use crate::mobs::world::with_built_test_world;
     use crate::mobs::{Damage, DamageKind};
-    use horizon_core::geometry::Vec3;
     use std::sync::Arc;
 
     /// Whether the mob's `TamePanic` starts after `damage`, or `None` when
@@ -3417,7 +3403,6 @@ mod tamable_panic_tests {
 mod non_tame_tests {
     use super::*;
     use crate::mobs::world::with_test_world;
-    use horizon_core::geometry::Vec3;
     use std::sync::Arc;
 
     /// `NonTameRandomTargetGoal.canContinueToUse` re-tests the subclass

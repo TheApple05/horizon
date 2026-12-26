@@ -386,7 +386,7 @@ impl Game<'_> {
     }
     /// The saved compound an entity's components and command tags are read
     /// from (`Entity.saveWithoutId`); `None` without one.
-    fn saved_entity(&self, t: Target) -> Option<&Tag> {
+    pub(super) fn saved_entity(&self, t: Target) -> Option<&Tag> {
         match t {
             Target::Mob(id)
             | Target::Item(id)

@@ -29,7 +29,6 @@ import argparse
 import json
 import os
 from pathlib import Path
-import re
 import subprocess
 import sys
 
@@ -49,13 +48,18 @@ MASS_TITLE = "Nightly audit: "
 MASS_FAILURE = 20
 
 
+def observed_records(state, since):
+    """The current audit's observed results, not reused shared passes or earlier runs."""
+    return {name: record for name, record in state.get("harnesses", {}).items()
+            if record.get("finished", "") >= since and not record.get("shared")}
+
+
 def results(state, since, entries):
     """Report observed failures and complete passes for the configured harness entries."""
     expected = {}
     for name in entries:
         expected.setdefault(parity.base_name(name), []).append(name)
-    finished = {name: record["status"] for name, record in state.get("harnesses", {}).items()
-                if record.get("finished", "") >= since and not record.get("shared")}
+    finished = {name: record["status"] for name, record in observed_records(state, since).items()}
     found = {}
     for harness, names in expected.items():
         if any(name in finished and finished[name] != "pass" for name in names):
@@ -124,13 +128,35 @@ def first_errors(lines=40):
     return "\n".join(found)
 
 
-def log_tail(harness, lines=60):
-    # The runner writes NAME.log, NAME#N.log, and their .first-run.log retry witnesses.
-    # A name prefix alone also matches unrelated harnesses (food and food_properties).
-    filename = re.compile(re.escape(harness) + r"(?:#[1-9][0-9]*)?(?:\.first-run)?\.log")
-    logs = sorted(path for path in LOGS.glob("*.log") if filename.fullmatch(path.name))
-    text = "\n".join(path.read_text(errors="replace") for path in logs)
-    return "\n".join(text.splitlines()[-lines:])
+def log_tail(failed_entries, lines=60):
+    """Bound the report across the exact failed entries, preferring first-run failure witnesses."""
+    primary, retries = [], []
+    for name, record in sorted(failed_entries.items()):
+        log = LOGS / (name + ".log")
+        first = LOGS / (name + ".first-run.log")
+        if record.get("retried") and first.exists():
+            primary.append(first)
+            if record.get("retry_status") == "fail" and log.exists():
+                retries.append(log)
+        elif log.exists():
+            primary.append(log)
+    # Give each failed entry some space before a second failed retry or a long shard can displace it.
+    if lines <= 0:
+        return ""
+    logs = (primary + retries)[:max(1, lines // 2)]
+    if not logs:
+        return ""
+    budget, extra = divmod(lines, len(logs))
+    output = []
+    for index, path in enumerate(logs):
+        limit = budget + (index < extra)
+        tail = path.read_text(errors="replace").splitlines()
+        if limit == 1:
+            output.append(f"{path.name}: {tail[-1] if tail else ''}")
+        else:
+            output.append(f"{path.name}:")
+            output.extend(tail[-(limit - 1):])
+    return "\n".join(output)
 
 
 def gh(*arguments, dry_run=False):
@@ -147,7 +173,13 @@ def main():
                         help="the audit ran every harness (not cancelled or timed out): only then are mass issues closed")
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
-    now = results(json.loads(STATE.read_text()), args.since, parity.harnesses())
+    state, entries = json.loads(STATE.read_text()), parity.harnesses()
+    now = results(state, args.since, entries)
+    observed = observed_records(state, args.since)
+    failed = {}
+    for name in entries:
+        if name in observed and observed[name]["status"] != "pass":
+            failed.setdefault(parity.base_name(name), {})[name] = observed[name]
     previous = json.loads(AUDIT.read_text()) if AUDIT.exists() else None
     listed = json.loads(gh("issue", "list", "--label", LABEL, "--state", "open", "--limit", "1000",
                            "--json", "number,title") or "[]")
@@ -192,7 +224,7 @@ def main():
     for kind, harness in actions:
         details = (f"Nightly audit of `{commit[:12]}` ({run}).\n\n"
                    f"Reproduce: `python3 tools/parity.py {harness}`\n\n<details><summary>End of the log</summary>\n\n"
-                   f"```\n{log_tail(harness)}\n```\n</details>\n")
+                   f"```\n{log_tail(failed.get(harness, {}))}\n```\n</details>\n")
         print(f"{kind}: {harness}")
         if kind == "open":
             gh("issue", "create", "--label", LABEL, "--title", TITLE + harness, "--body",

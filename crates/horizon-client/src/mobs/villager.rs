@@ -406,7 +406,7 @@ pub fn ext(m: &Mob) -> Option<&Ext> {
     m.extra.villager.as_deref()
 }
 pub fn ext_mut(m: &mut Mob) -> &mut Ext {
-    m.extra.villager.get_or_insert_with(Box::default)
+    m.extra.villager.get_or_insert_default()
 }
 /// Slot of a `GlobalPos` memory in `Ext::memory_dimensions`.
 fn memory_dimension_slot(key: &str) -> Option<usize> {
@@ -1416,6 +1416,7 @@ fn brain_seed(id: u32, game_time: i64) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use horizon_core::nbt::Tag;
 
     // 26.3 VillagerProfession.bootstrap, PoiTypes.bootstrap and TradeSets.
     #[test]
@@ -1747,7 +1748,6 @@ mod tests {
 
     #[test]
     fn villager_memory_nbt_shape() {
-        use horizon_core::nbt::Tag;
         let m = memory_fixture();
         let mut entries = Vec::new();
         write_memories(&m, &mut entries);
@@ -1786,7 +1786,6 @@ mod tests {
     /// an int is narrowed (`(byte)(value & 255)`), so 300 is 44 and 200 -56.
     #[test]
     fn a_villagers_food_level_is_narrowed_to_a_byte() {
-        use horizon_core::nbt::Tag;
         for (saved, expected) in [
             (Tag::Int(300), 44),
             (Tag::Int(200), -56),
@@ -1800,7 +1799,6 @@ mod tests {
 
     #[test]
     fn villager_memory_round_trip() {
-        use horizon_core::nbt::Tag;
         let m = memory_fixture();
         let mut entries = Vec::new();
         write_memories(&m, &mut entries);
@@ -1852,9 +1850,6 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn own_random_brain_tick_keeps_the_entity_random_sequence() {
-        use horizon_core::geometry::Vec3;
-        use horizon_core::random::LegacyRandom;
-        use std::sync::Arc;
         let ran = crate::mobs::world::with_test_world(&[], |w, types| {
             let make = || {
                 Mob::new(
@@ -1889,7 +1884,6 @@ mod tests {
 
     fn villager() -> Mob {
         use crate::mobs::{Anim, Brain, Flags, MobType, Part, Species};
-        use std::sync::Arc;
         let kind = Arc::new(MobType {
             shadow: None,
             id: "minecraft:villager".into(),
@@ -1938,14 +1932,14 @@ mod tests {
             tempt: Arc::default(),
             passenger_attachments: Vec::new(),
         });
-        Mob::new(1, kind, horizon_core::geometry::Vec3::ZERO, 0.0)
+        Mob::new(1, kind, Vec3::ZERO, 0.0)
     }
     #[test]
     fn waking_faces_the_bed_and_resets_pitch_without_moving_the_chosen_position() {
         let mut m = villager();
         m.yaw = -25.0;
         m.head_pitch = 23.0;
-        let stand = horizon_core::geometry::Vec3::new(3.5, 200.0, 6.5);
+        let stand = Vec3::new(3.5, 200.0, 6.5);
         set_wake_pose(&mut m, [2, 200, 6], stand, None);
         // Fresh official 26.3 occupied-bed interaction.
         assert_eq!(m.yaw, 89.99999);
@@ -1973,19 +1967,18 @@ mod tests {
         let mut map = horizon_core::nbt::Compound::new();
         write_nbt(&m, &mut map);
         let mut loaded = villager();
-        read_nbt(&mut loaded, &horizon_core::nbt::Tag::Compound(map));
+        read_nbt(&mut loaded, &Tag::Compound(map));
         assert!(sleeping(&loaded));
         assert_eq!(sleeping_pos(&loaded), Some([3, 64, -7]));
         let mut awake = villager();
         let mut map = horizon_core::nbt::Compound::new();
         write_nbt(&awake, &mut map);
         assert!(!map.contains_key(&"sleeping_pos".into()));
-        read_nbt(&mut awake, &horizon_core::nbt::Tag::Compound(map));
+        read_nbt(&mut awake, &Tag::Compound(map));
         assert!(!sleeping(&awake));
     }
     #[test]
     fn saved_sleeping_position_follows_live_state_over_stale_input() {
-        use horizon_core::nbt::Tag;
         for asleep in [false, true] {
             let mut m = villager();
             if asleep {
@@ -2228,7 +2221,7 @@ mod tests {
         let mut patched = stack("minecraft:stick", 50);
         patched.data_mut().set_other(
             "minecraft:villager_food",
-            Some(horizon_core::nbt::Tag::compound(vec![(
+            Some(Tag::compound(vec![(
                 "nutrition",
                 horizon_core::nbt::Tag::Int(0),
             )])),
@@ -2265,7 +2258,6 @@ mod tests {
 
     #[test]
     fn villager_data_finalized_matches_vanilla_load_and_save() {
-        use horizon_core::nbt::Tag;
         let finalized_byte = |m: &Mob| {
             crate::entity_nbt::mob_to_nbt(m, [1, 2, 3, 4], None, None, |_| None)
                 .get("VillagerDataFinalized")

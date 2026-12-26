@@ -650,6 +650,9 @@ impl<'r> BlockSurvivalRegistry<'r> {
             .collision
             .collision_shape(world, neighbor, at)
             .map_err(SurvivalError::Collision)?;
+        if shape.is_empty() {
+            return Ok(false);
+        }
         SupportType::Full
             .is_supporting(&shape, face)
             .map_err(|error| SurvivalError::Registry(invalid(error.to_string())))

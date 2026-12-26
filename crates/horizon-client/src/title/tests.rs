@@ -1,9 +1,11 @@
 use super::*;
+use crate::gamerules::{GameRules, Rule, RuleRegistry, Value};
 use horizon_core::nbt::Tag;
 use std::{
     fs,
     sync::atomic::{AtomicUsize, Ordering},
 };
+use winit::keyboard::KeyCode;
 
 pub(super) struct Fixture {
     root: PathBuf,
@@ -1615,7 +1617,6 @@ fn create_world_tabs_follow_vanilla_and_their_choices_reach_the_action() {
 
 #[test]
 fn ctrl_digits_and_ctrl_tab_switch_the_create_world_tabs() {
-    use winit::keyboard::KeyCode;
     let mut f = Fixture::new();
     f.click("Singleplayer");
     assert!(matches!(f.title.mode, Mode::Create { .. }));
@@ -1760,7 +1761,6 @@ fn each_world_preset_writes_its_own_generator() {
 
 #[test]
 fn world_fields_edit_at_their_cursor() {
-    use winit::keyboard::KeyCode;
     let mut f = Fixture::new();
     f.world("World", "World");
     f.title.enter_singleplayer();
@@ -1832,7 +1832,6 @@ fn tab_walks_the_edit_server_screen_through_its_buttons() {
 
 #[test]
 fn server_fields_edit_at_their_cursor() {
-    use winit::keyboard::KeyCode;
     let mut f = Fixture::new();
     f.title.mode = Mode::Multiplayer(crate::multiplayer::Screen::Edit {
         index: None,
@@ -3406,7 +3405,6 @@ fn the_multiplayer_screens_have_their_own_ids() {
 
 #[test]
 fn creation_rules_keep_injected_registry_and_selected_values() {
-    use crate::gamerules::{GameRules, Rule, RuleRegistry, Value};
     use std::sync::Arc;
     let rule = Rule {
         name: "example:enabled".into(),
@@ -3446,7 +3444,6 @@ fn creation_rules_keep_injected_registry_and_selected_values() {
 
 #[test]
 fn recreate_rules_load_saved_values_and_default_new_rules() {
-    use crate::gamerules::{GameRules, Rule, RuleRegistry, Value};
     use std::sync::Arc;
     let fixture = Fixture::new();
     let dir = fixture.root.join("world");
@@ -3481,7 +3478,6 @@ fn recreate_rules_load_saved_values_and_default_new_rules() {
 
 #[test]
 fn vanilla_creation_rules_keep_original_nbt_bytes() {
-    use crate::gamerules::{GameRules, RuleRegistry};
     let mut fixture = Fixture::new();
     fixture
         .title
@@ -3499,7 +3495,6 @@ fn vanilla_creation_rules_keep_original_nbt_bytes() {
 
 #[test]
 fn late_registry_handoff_preserves_open_creation_edits() {
-    use crate::gamerules::{Rule, RuleRegistry, Value};
     let rule = Rule {
         name: "example:enabled".into(),
         category: "example:machines".into(),

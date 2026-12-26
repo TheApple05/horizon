@@ -1,5 +1,6 @@
 //! The registry source against the sample index of `horizon_platform::mod_package::index`
 //! (`crates/horizon-mod-package/tests/index/`), its files served from disk.
+use super::super::Support;
 use super::*;
 use crate::game_shader_api::tests::with_game;
 use crate::test_lock::poison_lock;
@@ -1255,7 +1256,7 @@ fn refuses_a_changed_file_a_taken_id_and_local_files_from_the_real_registry() {
 
 #[test]
 fn registry_versions_run_when_made_for_this_game() {
-    use super::super::{pick, support, Support};
+    use super::super::{pick, support};
     let v = |game: &str| vec![game.to_owned()];
     let horizon = vec![LOADER.to_owned()];
     assert_eq!(support(Kind::Mod, &v(GAME), &horizon), Support::Works);
@@ -2939,7 +2940,7 @@ fn details_dependencies_uses_newest_installable_version() {
 
 #[test]
 fn older_registry_packs_remain_selectable_with_a_warning() {
-    use super::super::{pick, Support};
+    use super::super::pick;
     let index = sample();
     let mut p = index.project("coords_hud").unwrap().clone();
     p.versions[0].game = "26.3".into();
@@ -2992,7 +2993,6 @@ fn search_page_reports_total_before_slicing() {
 
 #[test]
 fn works_with_my_build_hides_incompatible_wasm_mods_and_unfiltered_blocks_install() {
-    use super::super::Support;
     let mut index = sample();
     let template = index.project("coords_hud").unwrap().clone();
 

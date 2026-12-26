@@ -10657,7 +10657,7 @@ mod tests {
 
     #[test]
     fn summarize_matches_column_from_chunk_across_chunk_shapes() {
-        use crate::chunk::{BIOME_STRATEGY, ColumnLayout, Light, Section, block_strategy};
+        use crate::chunk::{BIOME_STRATEGY, ColumnLayout, Light, block_strategy};
         use horizon_core::paletted::PalettedContainer;
 
         // 0: air, 1: non-kept grass/cave_air, 2: stone, 3: deepslate,
@@ -10982,7 +10982,7 @@ mod tests {
 
     #[test]
     fn summarize_randomized_differential_fuzz() {
-        use crate::chunk::{BIOME_STRATEGY, ColumnLayout, Light, Section, block_strategy};
+        use crate::chunk::{BIOME_STRATEGY, ColumnLayout, Light, block_strategy};
         use horizon_core::paletted::PalettedContainer;
 
         let mut seed = 0x9E37_79B9_7F4A_7C15u64;

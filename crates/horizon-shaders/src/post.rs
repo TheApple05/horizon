@@ -3280,8 +3280,6 @@ blend.composite1.colortex3 = ONE ONE ONE ONE
     /// programs are those of probe pack p8107 run in Iris 1.11.7 (the PR has the readings).
     #[test]
     fn a_program_without_a_directive_writes_buffer_0_only() {
-        let full = "#version 120\nvarying vec2 uv;\nvoid main() {\n\
-                    gl_Position = ftransform();\nuv = gl_MultiTexCoord0.xy;\n}\n";
         let deferred = "#version 120\nuniform sampler2D colortex0;\nvarying vec2 uv;\nvoid main() {\n\
                         gl_FragData[0] = texture2D(colortex0, uv);\n\
                         gl_FragData[3] = vec4(1.1875);\ngl_FragData[7] = vec4(1.4375);\n}\n";
@@ -3313,23 +3311,23 @@ blend.composite1.colortex3 = ONE ONE ONE ONE
         let pack = Pack::from_zip_bytes(
             "t",
             zip(&[
-                ("shaders/deferred.vsh", full),
+                ("shaders/deferred.vsh", VSH),
                 ("shaders/deferred.fsh", deferred),
-                ("shaders/composite.vsh", full),
+                ("shaders/composite.vsh", VSH),
                 ("shaders/composite.fsh", composite),
-                ("shaders/composite1.vsh", full),
+                ("shaders/composite1.vsh", VSH),
                 ("shaders/composite1.fsh", composite1),
-                ("shaders/composite3.vsh", full),
+                ("shaders/composite3.vsh", VSH),
                 ("shaders/composite3.fsh", composite3),
                 ("shaders/gbuffers_terrain.vsh", terrain_vsh),
                 ("shaders/gbuffers_terrain.fsh", terrain),
                 ("shaders/shadow.vsh", shadow_vsh),
                 ("shaders/shadow.fsh", shadow),
-                ("shaders/prepare.vsh", full),
+                ("shaders/prepare.vsh", VSH),
                 ("shaders/prepare.fsh", prepare),
-                ("shaders/shadowcomp.vsh", full),
+                ("shaders/shadowcomp.vsh", VSH),
                 ("shaders/shadowcomp.fsh", shadowcomp),
-                ("shaders/final.vsh", full),
+                ("shaders/final.vsh", VSH),
                 ("shaders/final.fsh", reads_shadow),
             ]),
         )
@@ -3540,8 +3538,6 @@ blend.composite1.colortex3 = ONE ONE ONE ONE
                  gl_FragData[4] = vec4(0.3125);\n}}\n"
             )
         };
-        let full = "#version 120\nvarying vec2 uv;\nvoid main() {\n\
-                    gl_Position = ftransform();\nuv = gl_MultiTexCoord0.xy;\n}\n";
         let shadowcomp = "#version 120\n/* RENDERTARGETS: 7 */\n\
                           void main() {\ngl_FragData[0] = vec4(0.9375);\n}\n";
         let reads = "#version 120\nuniform sampler2D shadowcolor7;\nvarying vec2 uv;\n\
@@ -3563,9 +3559,9 @@ blend.composite1.colortex3 = ONE ONE ONE ONE
                 zip(&[
                     ("shaders/shadow.vsh", shadow_vsh),
                     ("shaders/shadow.fsh", &shadow),
-                    ("shaders/shadowcomp.vsh", full),
+                    ("shaders/shadowcomp.vsh", VSH),
                     ("shaders/shadowcomp.fsh", shadowcomp),
-                    ("shaders/final.vsh", full),
+                    ("shaders/final.vsh", VSH),
                     ("shaders/final.fsh", reads),
                 ]),
             )

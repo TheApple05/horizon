@@ -591,16 +591,21 @@ impl Game<'_> {
             self.be_anims.conduit_servers.remove(&pos);
             return;
         }
+        let viewers = self.alias_viewers();
         if !self.tickets.levels().block_ticking_at(pos[0], pos[2])
-            || !self.border.contains(f64::from(pos[0]), f64::from(pos[2]))
+            || !self.border_holds(&viewers, pos[0], pos[2])
         {
             return;
         }
         let time = self.world.game_time;
+        // The conduit is kept at its stored position and acts at its alias nearest the players.
+        let stored = pos;
+        let (x, y, z) = self.in_view(&viewers, (pos[0], pos[1], pos[2]));
+        let pos = [x, y, z];
         let mut conduit = self
             .be_anims
             .conduit_servers
-            .remove(&pos)
+            .remove(&stored)
             .unwrap_or_default();
         let check = {
             let world = &self.world;
@@ -655,10 +660,10 @@ impl Game<'_> {
                 1.0,
             );
         }
-        self.be_anims.conduit_servers.insert(pos, conduit);
+        self.be_anims.conduit_servers.insert(stored, conduit);
     }
     /// `ConduitBlockEntity.applyEffects`: conduit power for every player
-    /// in water or rain within `frames / 7 * 16` blocks.
+    /// in water or rain within `frames / 7 * 16` blocks, each measured to the alias nearest them.
     fn conduit_apply_effects(&mut self, pos: [i32; 3], frames: usize) {
         let range = (frames / 7 * 16) as i64;
         self.for_each_player(|g| {
@@ -671,11 +676,12 @@ impl Game<'_> {
             let at = p.position;
             let in_water = p.fluids.was_touching_water;
             let top = at.y + f64::from(p.dimensions.height);
+            let (x, y, z) = g.in_view(&[[at.x, at.z]], (pos[0], pos[1], pos[2]));
             // BlockPos.closerThan: the squared distance under range squared.
             let d = [at.x, at.y, at.z]
                 .map(|v| v.floor_i64())
                 .iter()
-                .zip(pos)
+                .zip([x, y, z])
                 .map(|(a, b)| (a - i64::from(b)).pow(2))
                 .sum::<i64>();
             if d >= range * range || !(in_water || g.in_rain(at, top)) {
@@ -1235,6 +1241,23 @@ mod bell_ownership_tests {
     }
 }
 
+/// Gives a test's `world` an alias that repeats every four chunks along X, keeping its columns:
+/// a map takes its alias while it is empty.
+#[cfg(test)]
+pub(in crate::game) fn repeat_every_4_chunks(world: &mut crate::game::World) {
+    let alias = horizon_core::chunk_alias::LevelAlias::new(Some(std::sync::Arc::new(
+        horizon_core::chunk_alias::RepeatX(4),
+    )));
+    let columns: Vec<_> = world.chunks.iter().map(|(k, c)| (*k, c.clone())).collect();
+    world.chunks.clear();
+    world.set_alias(alias.clone());
+    for (key, column) in columns {
+        if alias.chunk(key.0, key.1) == key {
+            world.chunks.insert(key, column);
+        }
+    }
+}
+
 #[cfg(test)]
 mod conduit_target_tests {
     //! `ConduitBlockEntity.selectNewTarget` picks `Enemy`s only, and its
@@ -1363,6 +1386,22 @@ mod conduit_target_tests {
         );
         let zombie = summon(&mut game, "zombie");
         assert_eq!(game.conduit_new_target(CONDUIT), Some(zombie));
+    }
+
+    /// With a chunk alias the conduit is stored once, and its power reaches a player in the water
+    /// at any alias of the place (128 blocks on: past the 96 the power reaches from the stored one).
+    #[test]
+    #[ignore = "daily"]
+    fn a_conduit_reaches_a_player_at_another_alias() {
+        let mut resources = None;
+        let mut game = game(&mut resources);
+        repeat_every_4_chunks(&mut game.world);
+        let at = Vec3::new(128.0 + 4.5, 100.0, 8.5);
+        let mut player = horizon_client::motion::PlayerMotion::new(game.motion, at).unwrap();
+        player.fluids.was_touching_water = true;
+        game.player = Some(player);
+        game.conduit_apply_effects(CONDUIT, 42);
+        assert!(game.potions.effects.get("conduit_power").is_some());
     }
 
     /// `updateAndAttackTarget` puts the target in the block entity's `Target`

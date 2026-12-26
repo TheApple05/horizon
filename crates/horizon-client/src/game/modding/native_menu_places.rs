@@ -1144,8 +1144,6 @@ pub(super) mod tests {
     use super::super::native_item_places::tests::{guest, open_to_lan};
     use super::*;
     use horizon_client::containers::ModMenuType;
-    use horizon_client::items::ItemStack;
-    use horizon_client::lan::menu::Slots;
     use mod_api::{MenuReplace, MenuSlotBacking};
 
     struct Backpack;

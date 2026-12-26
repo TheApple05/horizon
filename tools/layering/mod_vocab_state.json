@@ -74,6 +74,11 @@
     "category": "immutable cache",
     "reason": "Empty or set-once resolved registry lookup returned when no installed Parts inventory supplies one."
   },
+  "content/registry_keys.rs::resolved_game_events::EMPTY": {
+    "type": "std::sync::OnceLock<Names>",
+    "category": "immutable cache",
+    "reason": "Empty or set-once resolved registry lookup returned when no installed Parts inventory supplies one."
+  },
   "content/registry_keys.rs::resolved_items::EMPTY": {
     "type": "std::sync::OnceLock<horizon_mod_runtime::registry_keys::Names>",
     "category": "immutable cache",

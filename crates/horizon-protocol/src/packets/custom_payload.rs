@@ -4,21 +4,19 @@ mod registry;
 pub use registry::{PayloadCodecs, PayloadFlow, PayloadProtocol};
 
 // Generated retained-allocation traversals; regenerate with protocol-retained-gen.
-impl crate::retained::OwnedHeap for CustomPayload {
+use crate::retained::OwnedHeap;
+impl OwnedHeap for CustomPayload {
     fn owned_heap_bytes(&self) -> usize {
         let Self { channel, data } = self;
-        0usize
-            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(channel))
-            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(data))
+        OwnedHeap::owned_heap_bytes(channel).saturating_add(OwnedHeap::owned_heap_bytes(data))
     }
 }
-impl crate::retained::OwnedHeap for PayloadTooLarge {
+impl OwnedHeap for PayloadTooLarge {
     fn owned_heap_bytes(&self) -> usize {
         let Self { id, size, limit } = self;
-        0usize
-            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(id))
-            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(size))
-            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(limit))
+        OwnedHeap::owned_heap_bytes(id)
+            .saturating_add(OwnedHeap::owned_heap_bytes(size))
+            .saturating_add(OwnedHeap::owned_heap_bytes(limit))
     }
 }
 // End generated retained traversals.

@@ -117,35 +117,8 @@ fn head_fallback(profile: &Tag) -> String {
     }
 }
 #[cfg(test)]
-mod fetchprofile_tests {
-    use super::*;
-    #[test]
-    fn unsigned_profile_without_properties_omits_them() {
-        let profile = ResolvedProfile {
-            id: 0x0000_0001_0000_0002_0000_0003_0000_0004,
-            name: "Steve".into(),
-            properties: Vec::new(),
-        };
-        let tag = encode_profile(&profile);
-        assert_eq!(snbt::to_snbt(&tag), "{id:[I;1,2,3,4],name:\"Steve\"}");
-    }
-    #[test]
-    fn properties_keep_the_signature_only_when_signed() {
-        let profile = ResolvedProfile {
-            id: 1,
-            name: "Alex".into(),
-            properties: vec![
-                ("textures".into(), "v".into(), Some("s".into())),
-                ("other".into(), "w".into(), None),
-            ],
-        };
-        let tag = encode_profile(&profile);
-        assert_eq!(
-            snbt::to_snbt(&tag),
-            "{id:[I;0,0,0,1],name:\"Alex\",properties:[{name:\"textures\",signature:\"s\",value:\"v\"},{name:\"other\",value:\"w\"}]}"
-        );
-    }
-}
+#[path = "extra/fetchprofile_tests.rs"]
+mod fetchprofile_tests;
 /// Server-side player and server state these commands keep.
 #[derive(Default)]
 pub(in crate::game) struct CommandExtras {
@@ -1346,7 +1319,7 @@ impl Game<'_> {
     /// source, and go to the console's log, to the player's connection wherever on the server they are by now, or
     /// to this game's own chat (an outer capture first).
     fn answer_later(&mut self, asker: Asker, say: impl FnOnce(&mut Self)) {
-        use horizon_protocol::packets::play::{Clientbound as C, SystemChat};
+        use horizon_protocol::packets::play::SystemChat;
 
         let outer_source = std::mem::replace(&mut self.command_source, asker.source);
         let outer_capture = self.chat_capture.replace(Vec::new());
@@ -1581,109 +1554,8 @@ impl Game<'_> {
 }
 
 #[cfg(test)]
-mod waypoint_icon_save_tests {
-    use super::*;
-    use crate::save::Level;
-
-    fn icon(style: &str, color: Option<i32>) -> Icon {
-        Icon {
-            style: Identifier::parse(style).unwrap(),
-            color,
-        }
-    }
-
-    #[test]
-    fn an_icon_set_by_waypoint_modify_survives_a_save_and_a_load() {
-        let mut level = Level::default();
-        Game::save_waypoint_icon(
-            &icon("minecraft:bowtie", Some(0x00FF_0000)),
-            &mut level.player_extra,
-        );
-        // The player's file: `locator_bar_icon` is `{style, color}`.
-        let saved = level.player_tag();
-        assert_eq!(
-            saved.get("locator_bar_icon"),
-            Some(&Tag::compound([
-                ("style", Tag::String("minecraft:bowtie".into())),
-                ("color", Tag::Int(0x00FF_0000)),
-            ]))
-        );
-        // Loaded again: the same icon.
-        assert_eq!(
-            Game::waypoint_icon_from_saved(Some(&saved)),
-            Some(icon("minecraft:bowtie", Some(0x00FF_0000)))
-        );
-    }
-
-    #[test]
-    fn a_style_alone_or_a_colour_alone_is_data_and_is_saved() {
-        let mut only_style = None;
-        Game::save_waypoint_icon(&icon("minecraft:bowtie", None), &mut only_style);
-        let tag = only_style.unwrap();
-        assert_eq!(
-            tag.get("locator_bar_icon"),
-            Some(&Tag::compound([(
-                "style",
-                Tag::String("minecraft:bowtie".into())
-            )]))
-        );
-        let mut only_color = None;
-        Game::save_waypoint_icon(&icon("minecraft:default", Some(7)), &mut only_color);
-        assert_eq!(
-            Game::waypoint_icon_from_saved(only_color.as_ref()),
-            Some(icon("minecraft:default", Some(7)))
-        );
-    }
-
-    #[test]
-    fn a_player_with_no_icon_saves_no_key_and_a_reset_takes_it_out() {
-        let mut level = Level::default();
-        assert!(level.player_tag().get("locator_bar_icon").is_none());
-        // The default icon on a player with no file writes nothing, not even a file.
-        Game::save_waypoint_icon(&Icon::default(), &mut level.player_extra);
-        assert!(level.player_extra.is_none());
-        Game::save_waypoint_icon(&icon("minecraft:default", Some(1)), &mut level.player_extra);
-        assert!(level.player_tag().get("locator_bar_icon").is_some());
-        // `/waypoint modify ... reset` leaves the default icon: the key goes.
-        Game::save_waypoint_icon(&Icon::default(), &mut level.player_extra);
-        assert!(level.player_tag().get("locator_bar_icon").is_none());
-    }
-
-    #[test]
-    fn a_save_without_the_key_or_with_a_broken_one_loads_the_default_icon() {
-        assert_eq!(Game::waypoint_icon_from_saved(None), None);
-        let none = Tag::compound([("Health", Tag::Float(20f32.to_bits()))]);
-        assert_eq!(Game::waypoint_icon_from_saved(Some(&none)), None);
-        // `style` is required by the codec.
-        let no_style =
-            Tag::compound([("locator_bar_icon", Tag::compound([("color", Tag::Int(5))]))]);
-        assert_eq!(Game::waypoint_icon_from_saved(Some(&no_style)), None);
-        // Invalid saved style text fails decode so loading falls back to the default icon.
-        for bad_style in ["minecraft:UPPER", "..:default", "bad style"] {
-            let bad = Tag::compound([(
-                "locator_bar_icon",
-                Tag::compound([
-                    ("style", Tag::String(bad_style.into())),
-                    ("color", Tag::Int(5)),
-                ]),
-            )]);
-            assert_eq!(
-                Game::waypoint_icon_from_saved(Some(&bad)),
-                None,
-                "invalid saved style {bad_style:?} should fall back to default"
-            );
-        }
-        // Unqualified saved style normalizes to the default namespace.
-        let unqualified = Tag::compound([(
-            "locator_bar_icon",
-            Tag::compound([("style", Tag::String("bowtie".into()))]),
-        )]);
-        assert_eq!(
-            Game::waypoint_icon_from_saved(Some(&unqualified)),
-            Some(icon("minecraft:bowtie", None))
-        );
-    }
-}
+#[path = "extra/waypoint_icon_save_tests.rs"]
+mod waypoint_icon_save_tests;
 
 #[cfg(test)]
 #[path = "spectate_tests.rs"]

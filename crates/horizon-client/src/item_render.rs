@@ -2168,6 +2168,7 @@ pub fn cluster_poses_stack(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use horizon_assets::item_model::NoEnv;
     use horizon_world::native_load_context::DataLoadOrigin;
     use std::fs;
 
@@ -2449,8 +2450,7 @@ mod tests {
                         "on_true": {"type": "minecraft:model", "model": "horizon:item/yes"},
                         "on_false": {"type": "minecraft:model", "model": "horizon:item/no"}}
                 })).unwrap());
-                let resolved =
-                    models.resolve(&view, &GUI_CONTEXT, &horizon_assets::item_model::NoEnv);
+                let resolved = models.resolve(&view, &GUI_CONTEXT, &NoEnv);
                 assert_eq!(resolved.layers.len(), 1);
                 actual.push(
                     resolved.layers[0].content
@@ -2546,11 +2546,7 @@ mod tests {
                 .insert(id.into(), serde_json::json!({"minecraft:item_model": id}));
         }
         let resolve = |stack: &crate::items::ItemStack| {
-            let resolved = models.resolve(
-                &stack_view(stack),
-                &GUI_CONTEXT,
-                &horizon_assets::item_model::NoEnv,
-            );
+            let resolved = models.resolve(&stack_view(stack), &GUI_CONTEXT, &NoEnv);
             let LayerContent::Model { model } = &resolved.layers[0].content else {
                 panic!("expected model");
             };
@@ -2840,7 +2836,6 @@ mod tests {
     }
     #[test]
     fn stack_glint_override_reaches_the_resolved_item_layers() {
-        use horizon_assets::item_model::NoEnv;
         let mut models = ItemModels::default();
         models.definitions.insert(
             "horizon:fixture".into(),
@@ -2968,7 +2963,6 @@ mod tests {
     fn items_posed_on_the_gpu_draw_what_the_cpu_draws() {
         use crate::gfx::entity_skin::{SkinFrame, expand};
         use crate::mobs::skin::{Skin, SkinModels};
-        use horizon_assets::item_model::{NoEnv, StackView};
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../.local/horizon-client")
             .join(horizon_core::VANILLA_VERSION);
@@ -3340,7 +3334,6 @@ mod tests {
 
     #[test]
     fn static_cache_matches_uncached_resolve_and_bypasses_dynamic_items() {
-        use horizon_assets::item_model::NoEnv;
         let dir = tempfile::tempdir().unwrap();
         let r = build_static_cache_pack(dir.path(), "test:item/a", false, false);
         drop(dir);
@@ -3441,7 +3434,6 @@ mod tests {
     }
     #[test]
     fn static_cache_invalidates_on_resource_pack_reload_and_cit() {
-        use horizon_assets::item_model::NoEnv;
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
 
@@ -3488,7 +3480,6 @@ mod tests {
 
     #[test]
     fn static_cache_concurrent_cold_and_warm_reads_are_consistent() {
-        use horizon_assets::item_model::NoEnv;
         let dir = tempfile::tempdir().unwrap();
         let renderer = Arc::new(build_static_cache_pack(
             dir.path(),
@@ -3532,7 +3523,6 @@ mod tests {
 
     #[test]
     fn static_cache_cold_lookup_while_batch_guard_live_falls_back_without_deadlock() {
-        use horizon_assets::item_model::NoEnv;
         let dir = tempfile::tempdir().unwrap();
         let r = build_static_cache_pack(dir.path(), "test:item/a", false, false);
 

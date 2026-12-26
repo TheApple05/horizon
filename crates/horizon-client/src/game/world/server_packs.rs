@@ -19,7 +19,10 @@ use horizon_core::jmath;
 use horizon_protocol::{packets::configuration::ResourcePackPush, servers};
 use std::{
     path::{Path, PathBuf},
-    sync::mpsc::{Receiver, TryRecvError},
+    sync::{
+        Arc, Mutex,
+        mpsc::{Receiver, TryRecvError},
+    },
 };
 
 /// `ClientCommonPacketListenerImpl.PackConfirmScreen`: the packs it asks
@@ -162,6 +165,10 @@ pub(super) struct ServerPackState {
     user: (String, u128),
     /// The packs loaded on top of the player's own, bottom first.
     pub(super) active: Vec<packs::Pack>,
+    /// [`Self::active`] as it was before the reload in progress.
+    loaded: Vec<packs::Pack>,
+    /// Held by the worker of a reload: one given up may still be running when the next starts.
+    pub(super) staging: Arc<Mutex<()>>,
     /// The download batches' notifiers, oldest first.
     notifiers: Vec<PackNotifier>,
     /// `SystemToastId.PACK_LOAD_FAILURE`: the toast `Minecraft.clearResourcePacksOnError` adds.
@@ -557,6 +564,10 @@ impl Game<'_> {
             if !tick.download.is_empty() {
                 self.start_pack_downloads(tick.download);
             }
+            if tick.keep {
+                self.server_packs.active = std::mem::take(&mut self.server_packs.loaded);
+                self.give_up_pack_reload();
+            }
             if let Some(load) = tick.reload {
                 self.start_pack_reload(&load);
             }
@@ -616,7 +627,7 @@ impl Game<'_> {
             self.finish_pack_reload(false);
             return;
         };
-        self.server_packs.active = server;
+        self.server_packs.loaded = std::mem::replace(&mut self.server_packs.active, server);
         if let Err(e) = self.spawn_pack_reload(ReloadKind::Server) {
             log::error!("Horizon: could not start the pack reload worker: {e}");
             self.finish_pack_reload(false);

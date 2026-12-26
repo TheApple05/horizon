@@ -428,3 +428,28 @@ fn a_cushion_below_the_world_is_discarded_without_a_drop() {
     assert_eq!(events(), [], "no game event");
     assert!(game.dropped.is_empty(), "and no drop");
 }
+
+/// `ArmorStandItem.useOn` and `CushionItem.useOn` are FAIL where the item does not fit: nothing
+/// is placed and the click ends, so the off hand gets no turn. Another item passes.
+#[test]
+#[ignore = "daily"]
+fn an_unplaceable_stand_or_cushion_fails() {
+    let mut resources = None;
+    let mut game = game(&mut resources);
+    let used = |game: &mut Game<'_>, item: &str| {
+        let stack = ItemStack::new(item, 1);
+        game.use_failed = false;
+        let ended =
+            game.place_armor_stand(&top_hit(), &stack) || game.place_cushion(&top_hit(), &stack);
+        let placed = game.armor_stands.len() + game.cushions.len();
+        (ended, game.use_failed, placed)
+    };
+    assert!(game.run_command("setblock 4 200 4 stone"));
+    assert_eq!(used(&mut game, "minecraft:armor_stand"), (true, true, 0));
+    assert_eq!(used(&mut game, "minecraft:white_cushion"), (true, true, 0));
+    assert_eq!(used(&mut game, "minecraft:stick"), (false, false, 0));
+    assert!(game.run_command("setblock 4 200 4 air"));
+    assert_eq!(used(&mut game, "minecraft:white_cushion"), (true, false, 1));
+    // The cushion is in the way of a second one.
+    assert_eq!(used(&mut game, "minecraft:white_cushion"), (true, true, 1));
+}

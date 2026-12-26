@@ -1738,5 +1738,6 @@
   "Minecraft {version} is outdated and no longer supported. It does not receive security or bug fixes, and worlds from newer versions may not open.": "Версія Minecraft {version} застаріла й більше не підтримується. Вона не отримує оновлень безпеки та виправлень помилок, а світи з новіших версій можуть не відкриватися.",
   "Minecraft {version} is outdated and no longer supported. Change the version in instance settings.": "Версія Minecraft {version} застаріла й більше не підтримується. Змініть версію в налаштуваннях екземпляра.",
   "Show outdated Minecraft versions": "Показувати застарілі версії Minecraft",
-  "Older Minecraft versions are hidden by default (Settings).": "Старіші версії Minecraft типово приховано (див. налаштування)."
+  "Older Minecraft versions are hidden by default (Settings).": "Старіші версії Minecraft типово приховано (див. налаштування).",
+  "Finding the mod that stops the build": "Шукаємо мод, через який не вдається збірка"
 }

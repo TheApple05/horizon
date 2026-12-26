@@ -575,15 +575,21 @@ include!("native_item_places/tick_item_read.rs");
 pub(super) mod tests {
     use super::super::BlockEntity;
     use super::super::api_values::TryIntoApi;
+    use super::super::minecarts::{CartKind, Minecart};
     use super::super::native_entity_refs::tests::with_game;
+    use horizon_client::{chunk::Chunk, lan::menu::Slots};
     use horizon_client::{
         items::ItemStack,
         lan::{Joined, NetConfig, PlayerSender, guest::Guest, hub::HubConfig},
     };
     use horizon_core::geometry::Direction;
+    use horizon_core::geometry::Vec3;
     use horizon_protocol::packets::configuration::ClientInformation;
     use mod_api::HostTransaction;
     use mod_api::ServerHost;
+    use mod_api::{
+        BlockUpdateFlags, EquipmentSlot, FLUIDS, ITEM_FLUIDS, ModEntry, Registrar, move_resources,
+    };
     use mod_api::{ENTITY_AUTOMATION, ENTITY_ITEMS, ItemPlace, ItemResource, MenuRef};
     use std::sync::{Arc, atomic::AtomicI32, mpsc};
 
@@ -794,7 +800,7 @@ pub(super) mod tests {
     #[test]
     #[ignore = "daily"]
     fn editing_worn_equipment_updates_in_place_without_reequipping() {
-        use mod_api::{EquipmentSlot, HostTransaction, ItemPlace, Tag};
+        use mod_api::Tag;
         with_game(|game| {
             let kind = game
                 .res
@@ -802,12 +808,8 @@ pub(super) mod tests {
                 .get("minecraft:zombie")
                 .unwrap()
                 .clone();
-            let mut mob = horizon_client::mobs::Mob::new(
-                9010,
-                kind,
-                horizon_core::geometry::Vec3::new(0.5, 64.0, 0.5),
-                0.0,
-            );
+            let mut mob =
+                horizon_client::mobs::Mob::new(9010, kind, Vec3::new(0.5, 64.0, 0.5), 0.0);
             mob.first_tick = false;
             assert!(mob.set_equipment_stack(
                 EquipmentSlot::Chest as usize,
@@ -872,8 +874,6 @@ pub(super) mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_bucket_fills_and_empties_whole_through_its_place_and_splits_off_its_stack() {
-        use horizon_client::chunk::Chunk;
-        use mod_api::{BlockUpdateFlags, FLUIDS, ITEM_FLUIDS, move_resources};
         with_game(|game| {
             open_to_lan(game);
             game.world
@@ -955,8 +955,6 @@ pub(super) mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_glass_bottle_fills_and_empties_whole_through_its_place_and_splits_off_its_stack() {
-        use horizon_client::chunk::Chunk;
-        use mod_api::{BlockUpdateFlags, FLUIDS, ITEM_FLUIDS, move_resources};
         with_game(|game| {
             open_to_lan(game);
             game.world
@@ -1107,11 +1105,7 @@ pub(super) mod tests {
     #[ignore = "daily"]
     fn stand_equipment_effects_wait_for_root_commit() {
         with_game(|game| {
-            let mut stand = horizon_client::entities::ArmorStand::new(
-                40,
-                horizon_core::geometry::Vec3::ZERO,
-                0.0,
-            );
+            let mut stand = horizon_client::entities::ArmorStand::new(40, Vec3::ZERO, 0.0);
             stand.first_tick = false;
             game.armor_stands.push(stand);
             game.audio.capture = Some(Vec::new());
@@ -1187,7 +1181,7 @@ pub(super) mod tests {
         game.mobs.push(horizon_client::mobs::Mob::new(
             30,
             kind,
-            horizon_core::geometry::Vec3::new(0.5, 64.0, 0.5),
+            Vec3::new(0.5, 64.0, 0.5),
             0.0,
         ));
         30
@@ -1272,7 +1266,6 @@ pub(super) mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_committed_equipment_write_matches_set_equipments() {
-        use mod_api::EquipmentSlot;
         with_game(|game| {
             zombie(game);
             game.mobs.push(horizon_client::mobs::Mob::new(
@@ -1282,7 +1275,7 @@ pub(super) mod tests {
                     .get("minecraft:zombie")
                     .unwrap()
                     .clone(),
-                horizon_core::geometry::Vec3::new(2.5, 64.0, 0.5),
+                Vec3::new(2.5, 64.0, 0.5),
                 0.0,
             ));
             let host: &mut dyn ServerHost = game;
@@ -1363,17 +1356,11 @@ pub(super) mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_kept_handler_reaches_nothing_once_its_cart_is_removed() {
-        use super::super::{
-            commands::Target,
-            minecarts::{CartKind, Minecart},
-        };
+        use super::super::commands::Target;
         with_game(|game| {
             game.options.dedicated = Some(Vec::new());
-            game.carts.push(Minecart::new(
-                500,
-                CartKind::Chest,
-                horizon_core::geometry::Vec3::ZERO,
-            ));
+            game.carts
+                .push(Minecart::new(500, CartKind::Chest, Vec3::ZERO));
             let host: &mut dyn ServerHost = game;
             let entity = host.entity(500).unwrap();
             let items = entity.capability(host, &ENTITY_ITEMS, ()).unwrap();
@@ -1469,14 +1456,10 @@ pub(super) mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_kept_handler_reaches_nothing_once_its_world_closes() {
-        use super::super::minecarts::{CartKind, Minecart};
         with_game(|game| {
             game.options.dedicated = Some(Vec::new());
-            game.carts.push(Minecart::new(
-                500,
-                CartKind::Chest,
-                horizon_core::geometry::Vec3::ZERO,
-            ));
+            game.carts
+                .push(Minecart::new(500, CartKind::Chest, Vec3::ZERO));
             let host: &mut dyn ServerHost = game;
             let entity = host.entity(500).unwrap();
             let items = entity.capability(host, &ENTITY_ITEMS, ()).unwrap();
@@ -1523,8 +1506,6 @@ pub(super) mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_chest_menus_slots_write_the_chest_and_the_inventory_and_an_abort_puts_them_back() {
-        use horizon_client::{chunk::Chunk, lan::menu::Slots};
-        use mod_api::BlockUpdateFlags;
         with_game(|game| {
             open_to_lan(game);
             game.world
@@ -1607,8 +1588,6 @@ pub(super) mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_chests_menu_over_the_furnace_set_in_its_place_reaches_none_of_its_slots() {
-        use horizon_client::{chunk::Chunk, lan::menu::Slots};
-        use mod_api::BlockUpdateFlags;
         with_game(|game| {
             open_to_lan(game);
             game.world
@@ -1782,8 +1761,6 @@ pub(super) mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_furnace_menus_fuel_slot_takes_one_bucket_as_its_slot_does() {
-        use horizon_client::{chunk::Chunk, lan::menu::Slots};
-        use mod_api::BlockUpdateFlags;
         with_game(|game| {
             open_to_lan(game);
             game.world
@@ -2061,7 +2038,6 @@ pub(super) mod tests {
     #[ignore = "daily"]
     fn scoped_boat_slots_use_the_open_menu_and_refuse_a_removed_owner() {
         use super::super::boats::Boat;
-        use horizon_core::geometry::Vec3;
         with_game(|game| {
             let mut boat = Boat::new(600, "oak".into(), Vec3::new(1.0, 65.0, 2.0), 0.0);
             boat.chest = true;
@@ -2103,10 +2079,9 @@ pub(super) mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_chest_minecarts_items_are_its_slots() {
-        use super::super::minecarts::{CartKind, Minecart};
         with_game(|game| {
             game.options.dedicated = Some(Vec::new());
-            let position = horizon_core::geometry::Vec3::new(0.5, 65.0, 0.5);
+            let position = Vec3::new(0.5, 65.0, 0.5);
             game.carts
                 .push(Minecart::new(500, CartKind::Chest, position));
             let host: &mut dyn ServerHost = game;
@@ -2148,8 +2123,7 @@ pub(super) mod tests {
     #[test]
     #[ignore = "daily"]
     fn cart_slot_edits_prefer_the_menu_and_refuse_a_removed_owner() {
-        use super::super::minecarts::{CART_KEY_Y, CartKind, Minecart};
-        use horizon_core::geometry::Vec3;
+        use super::super::minecarts::CART_KEY_Y;
         with_game(|game| {
             let mut cart = Minecart::new(600, CartKind::Chest, Vec3::new(1.0, 65.0, 2.0));
             cart.items[0] = Some(ItemStack::new("minecraft:stone", 4));
@@ -2266,7 +2240,7 @@ pub(super) mod tests {
 
     /// Runs `test` with a mod answering `ENTITY_AUTOMATION` for pigs with `bin`.
     fn with_bin_pigs(bin: &Bin, test: impl FnOnce(&mut super::Game<'_>)) {
-        use mod_api::{self, Hooks, ModEntry, Mods, Registrar};
+        use mod_api::{self, Hooks, Mods};
         struct Pigs(Bin);
         #[mod_api::__subscriptions]
         impl Hooks for Pigs {
@@ -2285,7 +2259,6 @@ pub(super) mod tests {
 
     /// A hopper at (0, 64, 0) facing `facing` holding `stack`, in an otherwise empty world.
     fn hopper_with(game: &mut super::Game<'_>, facing: &str, stack: Option<ItemStack>) {
-        use horizon_client::chunk::Chunk;
         game.options.dedicated = Some(Vec::new());
         game.world
             .chunks
@@ -2310,7 +2283,7 @@ pub(super) mod tests {
         game.mobs.push(horizon_client::mobs::Mob::new(
             id,
             kind,
-            horizon_core::geometry::Vec3::new(0.5, y, 0.5),
+            Vec3::new(0.5, y, 0.5),
             0.0,
         ));
     }
@@ -2348,7 +2321,7 @@ pub(super) mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_hopper_pushes_into_a_block_with_no_block_entity_whose_provider_voids_the_items() {
-        use mod_api::{self, Hooks, ModEntry, Mods, Registrar};
+        use mod_api::{self, Hooks, Mods};
         /// A trash can's one slot: it takes anything and keeps nothing.
         struct Voids;
         impl mod_api::ResourceHandler<ItemResource> for Voids {
@@ -2465,12 +2438,11 @@ pub(super) mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_hopper_still_fills_a_chest_minecart_and_a_player_is_not_reached() {
-        use super::super::minecarts::{CartKind, Minecart};
         let bin = Bin::default();
         with_bin_pigs(&bin, |game| {
             open_to_lan(game);
             hopper_with(game, "down", Some(ItemStack::new("minecraft:stick", 3)));
-            let position = horizon_core::geometry::Vec3::new(0.5, 63.0, 0.5);
+            let position = Vec3::new(0.5, 63.0, 0.5);
             game.carts
                 .push(Minecart::new(500, CartKind::Chest, position));
             // A guest standing in the same cell, and no pig anywhere.
@@ -2499,7 +2471,6 @@ pub(super) mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_dropper_puts_into_a_mod_entity_in_front_of_it() {
-        use horizon_client::chunk::Chunk;
         let bin = Bin::default();
         with_bin_pigs(&bin, |game| {
             game.options.dedicated = Some(Vec::new());
@@ -2542,9 +2513,7 @@ pub(super) mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_crafter_puts_into_a_mod_entity_and_dispenses_only_what_it_refuses() {
-        use horizon_client::chunk::Chunk;
         use horizon_core::{position::BlockPos, random::RandomSource as _};
-        use mod_api::BlockUpdateFlags;
 
         let bin = Bin::default();
         with_bin_pigs(&bin, |game| {
@@ -2612,9 +2581,7 @@ pub(super) mod tests {
     #[ignore = "daily"]
     fn a_mod_without_an_automation_provider_leaves_hoppers_on_the_vanilla_path() {
         use horizon_core::random::RandomSource as _;
-        use mod_api::{
-            self, ENTITY_ENERGY, Hooks, ModEntry, Mods, Registrar, has_entity_providers,
-        };
+        use mod_api::{self, ENTITY_ENERGY, Hooks, Mods, has_entity_providers};
         struct Energy;
         #[mod_api::__subscriptions]
         impl Hooks for Energy {
@@ -2653,8 +2620,6 @@ pub(super) mod tests {
     #[ignore = "daily"]
     fn an_armor_stands_equipment_moves_through_the_handler() {
         use horizon_client::entities::ArmorStand;
-        use horizon_core::geometry::Vec3;
-        use mod_api::EquipmentSlot;
         with_game(|game| {
             game.armor_stands.push(ArmorStand::new(40, Vec3::ZERO, 0.0));
             game.armor_stands.push(ArmorStand::new(41, Vec3::ZERO, 0.0));
@@ -2753,8 +2718,6 @@ pub(super) mod tests {
 
     /// A chunk at the origin, open to LAN, with a full water cauldron at (2, 64, 0).
     fn with_cauldron(game: &mut super::Game<'_>) -> mod_api::LevelRef {
-        use horizon_client::chunk::Chunk;
-        use mod_api::BlockUpdateFlags;
         open_to_lan(game);
         game.world
             .chunks
@@ -2776,7 +2739,6 @@ pub(super) mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_scratch_stack_lives_in_its_transaction_and_keeps_its_item() {
-        use mod_api::{FLUIDS, ITEM_FLUIDS, move_resources};
         with_game(|game| {
             let level = with_cauldron(game);
             let cauldron = game.world.block(2, 64, 0);
@@ -2851,8 +2813,6 @@ pub(super) mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_strict_slot_refuses_what_the_plain_slot_spreads() {
-        use horizon_client::chunk::Chunk;
-        use mod_api::BlockUpdateFlags;
         with_game(|game| {
             open_to_lan(game);
             game.world
@@ -2905,7 +2865,6 @@ pub(super) mod tests {
     #[test]
     #[ignore = "daily"]
     fn one_by_one_shows_one_bucket_of_sixteen_and_fills_one() {
-        use mod_api::{FLUIDS, ITEM_FLUIDS, move_resources};
         with_game(|game| {
             let level = with_cauldron(game);
             let mut player = guest(1);

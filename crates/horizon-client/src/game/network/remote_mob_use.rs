@@ -17,8 +17,8 @@ impl Game<'_> {
         self.remote_mob_answers(i, hand, true)
     }
 
-    /// The same answer, changing nothing: an allay's and a dyed sheep's answer is the
-    /// interaction itself, and the controller's guide asks every frame.
+    /// The same answer, changing nothing: an allay's, a dyed sheep's and a wolf's dyed
+    /// collar's answer is the interaction itself, and the controller's guide asks every frame.
     pub(super) fn remote_mob_would_take(&mut self, i: usize, hand: Hand) -> bool {
         self.remote_mob_answers(i, hand, false)
     }
@@ -140,7 +140,20 @@ impl Game<'_> {
                         self.items().get(&s.item).and_then(|i| i.dye.as_deref()),
                     )
                 });
-                tamable_takes(m, self.remote_owns(m), tag, dye_color)
+                let takes = tamable_takes(m, self.remote_owns(m), tag, dye_color);
+                // Wolf.mobInteract dyes the collar on the client too, where the
+                // player hears DYE_USE: the server leaves them out. A cat's
+                // comes from the server.
+                if act
+                    && takes
+                    && tag
+                    && m.species() == Species::Wolf
+                    && let Some(color) = dye_color
+                {
+                    self.play_mob_bound_sound(i, "minecraft:item.dye.use", 7, 1.0, 1.0, false);
+                    self.mobs[i].extra.color = color;
+                }
+                takes
             }
             // Allay.mobInteract: gives an item or takes it back.
             Species::Allay if !act => self.allay_would_take(i, hand, stack.cloned()),

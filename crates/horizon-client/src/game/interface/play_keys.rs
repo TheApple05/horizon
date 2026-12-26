@@ -271,7 +271,7 @@ impl Game<'_> {
                 if !self.spectator()
                     && let Some(r) = self.remote.as_mut()
                 {
-                    r.pending_keys.push(key);
+                    r.pending_keys.push((key, None));
                 }
             }
             KeyCode::KeyF if self.screen == Screen::Playing => {
@@ -282,7 +282,9 @@ impl Game<'_> {
             KeyCode::KeyQ if self.screen == Screen::Playing => {
                 // handleKeybinds: the number keys select before key.drop.
                 self.select_queued_hotbar();
-                let all = drop_whole_stack(self.modifiers) || self.input_takes_stack_drop();
+                let all = drop_whole_stack(self.modifiers)
+                    || (self.agent.drop_press == Some(true))
+                    || self.input_takes_stack_drop();
                 self.drop_held(all);
             }
             KeyCode::Digit1

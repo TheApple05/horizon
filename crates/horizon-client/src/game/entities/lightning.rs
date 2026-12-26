@@ -1021,8 +1021,7 @@ impl Game<'_> {
 mod tests {
     use super::*;
     use horizon_client::entities::ArmorStand;
-    use horizon_client::mobs::{Anim, Brain, Mob, MobType, Part, Species};
-    use horizon_core::geometry::Vec3;
+    use horizon_client::mobs::{Anim, Brain, Mob, MobType, Part};
     use horizon_core::random::LegacyRandom;
     use mod_api::{self, ServerHost};
     use std::sync::Arc;
@@ -1470,7 +1469,7 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn thunder_rolls_draw_from_the_pass_random_in_chunk_order() {
-        use horizon_core::random::{LegacyRandom, LevelRandom};
+        use horizon_core::random::LevelRandom;
         let mut resources = None;
         let mut game = crate::game::game_tests::tests::server_game(&mut resources);
         // A seed whose first roll hits (0 of 100000) and second misses.
@@ -1506,7 +1505,7 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_weather_bolt_ticks_in_the_tick_it_spawned() {
-        use horizon_core::random::{LegacyRandom, LevelRandom};
+        use horizon_core::random::LevelRandom;
         let mut resources = None;
         let mut game = crate::game::game_tests::tests::server_game(&mut resources);
         let mut seed = 0;
@@ -1542,9 +1541,9 @@ mod tests {
         // biome under the strike column, as in the rain tests' fixture.
         game.install_live_features();
         let plains = u32::from(game.res.biomes().id("minecraft:plains"));
-        let chunk = std::sync::Arc::make_mut(game.world.chunks.get_mut(&(0, 0)).unwrap());
+        let chunk = Arc::make_mut(game.world.chunks.get_mut(&(0, 0)).unwrap());
         for section in &mut chunk.sections {
-            let section = std::sync::Arc::make_mut(section);
+            let section = Arc::make_mut(section);
             for i in 0..64 {
                 section.biomes.set(i, plains);
             }

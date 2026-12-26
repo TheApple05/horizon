@@ -1947,7 +1947,7 @@ fn undashed(uuid: &str) -> Result<String, RealmsError> {
 mod tests {
     use super::*;
     use horizon_client_render::auth::AuthSession;
-    use std::io::{Read, Write};
+    use std::io::Write;
 
     const TOKEN: &str = "eyJsecret.token.value";
     const UUID: u128 = 0x0123_4567_89ab_cdef_0123_4567_89ab_cdef;

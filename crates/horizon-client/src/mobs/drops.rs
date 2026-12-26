@@ -457,7 +457,7 @@ pub fn loot_entity(m: &Mob, vehicle: Option<LootEntity>) -> LootEntity {
     let s = m.species();
     let mut e = LootEntity::new(&m.kind.id);
     e.position = Some([m.position.x, m.position.y, m.position.z]);
-    e.on_fire = m.fire_ticks > 0 && !m.kind.flags.fire_immune;
+    e.on_fire = m.is_on_fire_by_type();
     e.baby = m.is_baby();
     e.vehicle = vehicle.map(Box::new);
     if matches!(s, S::Slime | S::MagmaCube | S::SulfurCube) {
@@ -766,7 +766,7 @@ fn damage_context(this: LootEntity, d: &Death) -> EntityLootParams {
 /// the slot is preserved: none when `dropChances` is 0 (the slot is skipped),
 /// else the chance after `EnchantmentHelper.processEquipmentDropChance`.
 fn slot_chance(
-    m: &Mob,
+    m: &mut Mob,
     d: &Death,
     damage_params: &EntityLootParams,
     slot: &str,
@@ -781,7 +781,8 @@ fn slot_chance(
         .and_then(|x| x.source.as_ref())
         .is_some_and(|a| a.living);
     let after = if living_attacker {
-        d.loot.equipment_drop_chance(damage_params, chance)
+        d.loot
+            .equipment_drop_chance(damage_params, chance, &mut m.random)
     } else {
         chance
     };

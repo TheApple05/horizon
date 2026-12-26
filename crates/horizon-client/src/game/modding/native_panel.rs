@@ -454,7 +454,8 @@ impl Game<'_> {
             .of
             .as_ref()
             .is_none_or(|(converted, _)| *converted != owner);
-        if owner_changed || self.panel.converted_items != items_version {
+        let items_changed = owner_changed || self.panel.converted_items != items_version;
+        if items_changed {
             let items = world_items!(self);
             let stacks = shown
                 .items
@@ -471,21 +472,20 @@ impl Game<'_> {
             let items = world_items!(self);
             // The same title again (the mod updating its buttons) keeps the page.
             let old = self.panel.recipes.take();
-            let atlas = &self.gui.atlas;
-            let names = &self.pack.names;
-            self.panel.recipes = page.as_ref().map(|page| {
-                super::native_panel_recipes::Pages::new(
-                    items,
-                    page,
-                    old,
-                    |id| names.display_item(id),
-                    |text| atlas.font.width(text),
-                )
-            });
+            self.panel.recipes = page
+                .as_ref()
+                .map(|page| super::native_panel_recipes::Pages::new(items, page, old));
             if let Some(shown) = self.panel.native.as_mut() {
                 shown.recipes = page;
             }
             self.panel.converted_recipes = recipes_version;
+        } else if items_changed {
+            // An item-list refresh alone keeps the resolved recipes; only
+            // the tab icons re-resolve against the item table.
+            let items = world_items!(self);
+            if let Some(pages) = self.panel.recipes.as_mut() {
+                pages.refresh_tabs(items);
+            }
         }
         self.panel.of = Some((owner.clone(), version));
         Some(owner)

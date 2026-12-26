@@ -1533,7 +1533,7 @@ mod subtitle_tests;
 #[cfg(test)]
 mod text_position_tests {
     use super::*;
-    use crate::{font::Font, hud::Rect};
+    use crate::hud::Rect;
     use std::collections::HashMap;
 
     /// The missing-glyph metrics let these tests run without game assets.
