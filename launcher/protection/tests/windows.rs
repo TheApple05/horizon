@@ -58,6 +58,7 @@ fn protected_game_reads_allowed_files_only_and_keeps_settings() -> io::Result<()
     drop(listener.accept()?);
     let mut game = Command::new(&exe);
     game.args([
+        "--include-ignored",
         "--exact",
         "protected_game_reads_allowed_files_only_and_keeps_settings",
         "--nocapture",
