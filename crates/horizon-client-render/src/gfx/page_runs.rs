@@ -16,9 +16,11 @@
 
 /// The width of a near band, in blocks.
 const BAND: f64 = 64.0;
-/// Keep the first 1,024 blocks in the usual bands. Farther out, each
-/// doubling of distance gets one band, like the widening terrain tiles.
-const NEAR_BANDS: u64 = 16;
+/// Keep the first 1,024 blocks in the usual bands.
+const NEAR_BANDS: u32 = 16;
+/// In sparse views there are few page switches to save. Only combine bands
+/// when hundreds of distant tiles draw in the same pass.
+const MIN_FAR_RUNS: usize = 512;
 /// Exact reciprocal of `BAND` (power of two).
 const INV_BAND: f64 = 1.0 / BAND;
 /// Where a run's group sits in its sort key, above band and page.
@@ -38,9 +40,14 @@ pub(super) struct Run {
     pub tag: [u32; 3],
 }
 
+impl Run {
+    fn band(&self) -> u32 {
+        (self.key >> 32) as u32 & 0x3fff_ffff
+    }
+}
+
 #[derive(Default)]
 pub(super) struct PageRuns {
-    wide_bands: bool,
     runs: Vec<Run>,
     sorted_runs: Vec<Run>,
     counts: Vec<u32>,
@@ -58,17 +65,6 @@ pub(super) struct PageRuns {
 }
 
 impl PageRuns {
-    /// Only the camera's solid passes. At long view distances, 64-block
-    /// bands split the same arena page across hundreds of tiny draws and
-    /// compute dispatches. Keep depth order between the larger bands and
-    /// the original order within each page. Shadow lists stay linear.
-    pub(super) fn terrain() -> Self {
-        Self {
-            wide_bands: true,
-            ..Self::default()
-        }
-    }
-
     pub fn clear(&mut self) {
         self.runs.clear();
         self.total_draws = 0;
@@ -134,10 +130,7 @@ impl PageRuns {
         tag: [u32; 3],
     ) {
         if len > 0 {
-            let mut band = self.band_of(distance);
-            if self.wide_bands && band >= NEAR_BANDS {
-                band = NEAR_BANDS + u64::from((band / NEAR_BANDS).ilog2());
-            }
+            let band = self.band_of(distance);
             let gp = u64::from(group) << GROUP_SHIFT | u64::from(page);
             if self.runs.is_empty() {
                 self.first_gp = gp;
@@ -155,6 +148,38 @@ impl PageRuns {
                 tag,
             });
         }
+    }
+
+    /// The camera lists append tiles after sections. If full-detail sections
+    /// extend into the far bands, leave the whole list in its original bands.
+    pub(super) fn tile_start(&self) -> Option<usize> {
+        (self.max_band < NEAR_BANDS).then_some(self.runs.len())
+    }
+
+    /// Each pass receives its tiles in increasing distance order. Check the
+    /// tail before doing any extra work. A page can contain at most the whole
+    /// draw list, so even the largest merged run must fit a native multi-draw.
+    pub(super) fn group_distant_tiles(&mut self, start: Option<usize>, native_limit: u32) {
+        let Some(start) = start else { return };
+        if !self.mixed_gp || self.total_draws > native_limit as usize {
+            return;
+        }
+        let tiles = &mut self.runs[start..];
+        if tiles.len() < MIN_FAR_RUNS || tiles[tiles.len() - MIN_FAR_RUNS].band() < NEAR_BANDS {
+            return;
+        }
+        // Beyond the near bands, double the width at each boundary. Changing
+        // only the band bits preserves the group, page and culling test.
+        let wider = |band: u32| NEAR_BANDS + (band / NEAR_BANDS).ilog2();
+        for run in tiles
+            .iter_mut()
+            .rev()
+            .take_while(|r| r.band() >= NEAR_BANDS)
+        {
+            let band = run.band();
+            run.key -= u64::from(band - wider(band)) << 32;
+        }
+        self.max_band = wider(self.max_band);
     }
 
     /// Reorders `draws[base..]` and their `pages`, which the pushed runs
@@ -190,7 +215,7 @@ impl PageRuns {
             self.counts.resize(num_buckets, 0);
             for r in &self.runs {
                 let g = (r.key >> GROUP_SHIFT) as usize;
-                let b = ((r.key >> 32) & 0x3fff_ffff) as usize;
+                let b = r.band() as usize;
                 let p = r.key as u32 as usize;
                 self.counts[(g * bands + b) * pages_count + p] += 1;
             }
@@ -208,7 +233,7 @@ impl PageRuns {
             }
             for &r in &self.runs {
                 let g = (r.key >> GROUP_SHIFT) as usize;
-                let b = ((r.key >> 32) & 0x3fff_ffff) as usize;
+                let b = r.band() as usize;
                 let p = r.key as u32 as usize;
                 let bucket = (g * bands + b) * pages_count + p;
                 let dst = self.counts[bucket] as usize;
@@ -332,22 +357,36 @@ mod tests {
             (32768., 2),
             (64000., 0),
         ];
-        for (mut groups, order) in [
-            (PageRuns::default(), [0, 1, 2, 3, 4, 5, 6, 7, 8]),
-            (PageRuns::terrain(), [0, 1, 3, 5, 2, 4, 6, 8, 7]),
+        let linear = [0, 1, 2, 3, 4, 5, 6, 7, 8];
+        for (padding, limit, first_tile, order) in [
+            (0, u32::MAX, 2, linear),            // sparse, including first exploration
+            (MIN_FAR_RUNS, 0, 2, linear),        // emulated multi-draw
+            (MIN_FAR_RUNS, 512, 2, linear),      // native limit exceeded
+            (MIN_FAR_RUNS, u32::MAX, 3, linear), // distant full-detail section
+            (MIN_FAR_RUNS, u32::MAX, 2, [0, 1, 3, 5, 2, 4, 6, 8, 7]),
         ] {
+            let mut groups = PageRuns::default();
+            let mut start = None;
             let mut draws = Vec::new();
             let mut pages = Vec::new();
-            for (i, &(distance, page)) in input.iter().enumerate() {
+            for (i, (distance, page)) in input
+                .into_iter()
+                .chain(std::iter::repeat_n((64000., 2), padding))
+                .enumerate()
+            {
+                if i == first_tile {
+                    start = groups.tile_start();
+                }
                 groups.push(bits(distance), page, i, 1, [i as u32, 0, 0]);
                 draws.push([i as u32; 5]);
                 pages.push((page, None));
             }
+            groups.group_distant_tiles(start, limit);
             let runs = groups.regroup(&mut draws, &mut pages, 0);
-            assert_eq!(runs.len(), order.len());
-            for (i, original) in order.into_iter().enumerate() {
+            assert_eq!(runs.len(), order.len() + padding);
+            for (i, original) in order.into_iter().chain(9..runs.len() as u32).enumerate() {
                 assert_eq!(draws[i], [original; 5]);
-                assert_eq!(pages[i].0, input[original as usize].1);
+                assert_eq!(pages[i].0, input.get(original as usize).map_or(2, |p| p.1));
                 assert_eq!((runs[i].tag[0], runs[i].start), (original, i as u32));
             }
         }

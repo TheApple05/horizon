@@ -6206,8 +6206,8 @@ impl Renderer {
             phase2_draws: Vec::new(),
             phase2_pages: Vec::new(),
             water_tops_scratch: Vec::new(),
-            solid_runs: page_runs::PageRuns::terrain(),
-            phase2_runs: page_runs::PageRuns::terrain(),
+            solid_runs: page_runs::PageRuns::default(),
+            phase2_runs: page_runs::PageRuns::default(),
             shadow_runs: page_runs::PageRuns::default(),
             external: None,
             block_entities: Default::default(),
@@ -9683,6 +9683,8 @@ impl Renderer {
         }
         // Distant terrain tiles are occlusion tested as sections are, with their meshes'
         // bounds, but for those fading or with a stand-in (`lod::Tile::cull_bounds`).
+        let phase1_tiles = self.solid_runs.tile_start();
+        let phase2_tiles = self.phase2_runs.tile_start();
         for (i, v) in visible_lods.iter().enumerate() {
             let tile = self.lods.listed(v);
             let s = tile.drawn();
@@ -9743,6 +9745,10 @@ impl Renderer {
                 }
             }
         }
+        self.solid_runs
+            .group_distant_tiles(phase1_tiles, self.multi_draw_limit);
+        self.phase2_runs
+            .group_distant_tiles(phase2_tiles, self.multi_draw_limit);
         // Phase 2's draws are tested where grouping left them.
         let runs = self
             .phase2_runs
