@@ -3154,7 +3154,6 @@ mod tests {
     fn a_mob_spear_stab_runs_its_post_attack_effects_on_the_victim() {
         use horizon_client::mobs::{Damage, DamageKind, MobEvent, Species, Who};
         super::super::native_entity_refs::tests::with_game(|game| {
-            use horizon_client::motion::PlayerMotion;
             game.player = Some(PlayerMotion::new(game.motion, Vec3::ZERO).unwrap());
             let kind = |id: &str| game.res.mob_types().get(id).unwrap().clone();
             let mut spear = ItemStack::new("minecraft:iron_spear", 1);
@@ -3219,7 +3218,6 @@ mod tests {
     fn a_refused_stab_of_the_player_does_not_ignite() {
         use horizon_client::mobs::{MobEvent, Who};
         super::super::native_entity_refs::tests::with_game(|game| {
-            use horizon_client::motion::PlayerMotion;
             game.player = Some(PlayerMotion::new(game.motion, Vec3::ZERO).unwrap());
             let stab = || {
                 vec![
