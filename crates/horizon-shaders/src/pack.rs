@@ -7,11 +7,19 @@ use std::fmt;
 use std::fs;
 use std::io::{self, Cursor, Read};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 use zip::ZipArchive;
 
 const ROOT: &str = "shaders";
+// Legacy packs use the native package reader's entry, file, and total expansion budgets. The
+// archive cap also leaves room for incompressible files and the ZIP directory.
+const MAX_ARCHIVE_BYTES: u64 = 16 << 20;
+const MAX_ENTRIES: usize = 512;
+const MAX_PATH_BYTES: usize = 1024;
+const MAX_FILE_BYTES: u64 = 1 << 20;
+const MAX_TOTAL_BYTES: u64 = 8 << 20;
+const MAX_COMPRESSION_RATIO: u64 = 200;
+const COMPRESSION_RATIO_ALLOWANCE: u64 = 4 << 10;
 
 pub struct Pack {
     name: String,
@@ -24,11 +32,8 @@ pub struct Pack {
 enum Files {
     /// The pack's `shaders` folder.
     Folder(PathBuf),
-    /// The archive and its entries under `shaders/`, by their path inside that folder.
-    Zip {
-        archive: ZipArchive<Cursor<Arc<[u8]>>>,
-        entries: BTreeMap<String, usize>,
-    },
+    /// Validated entries under `shaders/`, by their path inside that folder.
+    Zip(BTreeMap<String, Vec<u8>>),
 }
 
 #[derive(Debug)]
@@ -70,7 +75,10 @@ impl Pack {
             }
             Files::Folder(root)
         } else {
-            Self::zip_files(fs::read(path)?)?
+            let file = fs::File::open(path)?;
+            let mut bytes = Vec::new();
+            file.take(MAX_ARCHIVE_BYTES + 1).read_to_end(&mut bytes)?;
+            Self::zip_files(bytes)?
         };
         Ok(Self {
             name,
@@ -90,27 +98,65 @@ impl Pack {
     }
 
     fn zip_files(bytes: Vec<u8>) -> Result<Files, PackError> {
-        let archive = ZipArchive::new(Cursor::new(Arc::from(bytes)))
-            .map_err(|e| PackError::Zip(e.to_string()))?;
-        let mut entries = BTreeMap::new();
+        if bytes.len() as u64 > MAX_ARCHIVE_BYTES {
+            return Err(PackError::Zip(format!(
+                "archive is over {} MiB",
+                MAX_ARCHIVE_BYTES >> 20
+            )));
+        }
+        let mut archive =
+            ZipArchive::new(Cursor::new(bytes)).map_err(|e| PackError::Zip(e.to_string()))?;
+        if archive.len() > MAX_ENTRIES {
+            return Err(PackError::Zip(format!(
+                "archive has over {MAX_ENTRIES} entries"
+            )));
+        }
+        let mut files = BTreeMap::new();
+        let mut total = 0;
         for i in 0..archive.len() {
+            // Root-level extras are outside the pack. Don't require a decoder for them.
             let Some(name) = archive.name_for_index(i) else {
                 continue;
             };
             let name = name
                 .map_err(|e| PackError::Zip(e.to_string()))?
                 .replace('\\', "/");
+            if name.len() > MAX_PATH_BYTES {
+                return Err(PackError::Zip(format!(
+                    "archive path is over {MAX_PATH_BYTES} bytes"
+                )));
+            }
             if let Some(inner) = name.strip_prefix(ROOT).and_then(|n| n.strip_prefix('/'))
                 && !inner.is_empty()
                 && !inner.ends_with('/')
             {
-                entries.insert(inner.to_owned(), i);
+                let entry = archive
+                    .by_index(i)
+                    .map_err(|e| PackError::Zip(e.to_string()))?;
+                if entry.is_dir() {
+                    continue;
+                }
+                let ratio_limit = entry
+                    .compressed_size()
+                    .saturating_mul(MAX_COMPRESSION_RATIO)
+                    .saturating_add(COMPRESSION_RATIO_ALLOWANCE);
+                check_expansion(inner, entry.size(), ratio_limit, total)?;
+                let remaining = MAX_FILE_BYTES
+                    .min(MAX_TOTAL_BYTES.saturating_sub(total))
+                    .min(ratio_limit);
+                let mut bytes = Vec::new();
+                entry
+                    .take(remaining + 1)
+                    .read_to_end(&mut bytes)
+                    .map_err(|e| PackError::Zip(format!("{inner}: {e}")))?;
+                total = check_expansion(inner, bytes.len() as u64, ratio_limit, total)?;
+                files.insert(inner.to_owned(), bytes);
             }
         }
-        if entries.is_empty() {
+        if files.is_empty() {
             return Err(PackError::NoShadersFolder);
         }
-        Ok(Files::Zip { archive, entries })
+        Ok(Files::Zip(files))
     }
 
     /// The pack with options at the values in `chosen` (name to value, `true` or `false` for a
@@ -136,14 +182,7 @@ impl Pack {
         let path = normalize(path)?;
         match &self.files {
             Files::Folder(root) => fs::read(root.join(&path)).ok(),
-            Files::Zip { archive, entries } => {
-                // A clone shares the bytes and the central directory; reading needs `&mut`.
-                let mut archive = archive.clone();
-                let mut entry = archive.by_index(*entries.get(&path)?).ok()?;
-                let mut out = Vec::with_capacity(entry.size() as usize);
-                entry.read_to_end(&mut out).ok()?;
-                Some(out)
-            }
+            Files::Zip(files) => files.get(&path).cloned(),
         }
     }
 
@@ -167,7 +206,7 @@ impl Pack {
         };
         match &self.files {
             Files::Folder(root) => root.join(path).is_file(),
-            Files::Zip { entries, .. } => entries.contains_key(&path),
+            Files::Zip(files) => files.contains_key(&path),
         }
     }
 
@@ -185,13 +224,13 @@ impl Pack {
                 .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
                 .map(|e| e.file_name().to_string_lossy().into_owned())
                 .collect(),
-            Files::Zip { entries, .. } => {
+            Files::Zip(files) => {
                 let prefix = if dir.is_empty() {
                     String::new()
                 } else {
                     format!("{dir}/")
                 };
-                entries
+                files
                     .keys()
                     .filter_map(|k| k.strip_prefix(&prefix))
                     .filter(|rest| !rest.contains('/'))
@@ -230,11 +269,40 @@ impl Pack {
                 }
                 names
             }
-            Files::Zip { entries, .. } => entries.keys().cloned().collect(),
+            Files::Zip(files) => files.keys().cloned().collect(),
         };
         names.sort();
         names
     }
+}
+
+fn check_expansion(
+    name: &str,
+    expanded: u64,
+    ratio_limit: u64,
+    total: u64,
+) -> Result<u64, PackError> {
+    if expanded > MAX_FILE_BYTES {
+        return Err(PackError::Zip(format!(
+            "{name} expands past {} MiB",
+            MAX_FILE_BYTES >> 20
+        )));
+    }
+    let total = total
+        .checked_add(expanded)
+        .filter(|total| *total <= MAX_TOTAL_BYTES)
+        .ok_or_else(|| {
+            PackError::Zip(format!(
+                "archive expands past {} MiB",
+                MAX_TOTAL_BYTES >> 20
+            ))
+        })?;
+    if expanded > ratio_limit {
+        return Err(PackError::Zip(format!(
+            "{name} exceeds the {MAX_COMPRESSION_RATIO}:1 compression ratio"
+        )));
+    }
+    Ok(total)
 }
 
 /// `a/./b/../c` → `a/c`; `None` for a path that climbs out of `shaders`.
@@ -259,9 +327,15 @@ pub(crate) mod tests {
 
     /// A zip of `(path, contents)` pairs, paths from the archive root.
     pub(crate) fn zip<C: AsRef<[u8]>>(files: &[(&str, C)]) -> Vec<u8> {
+        zip_with_method(files, zip::CompressionMethod::Deflated)
+    }
+
+    fn zip_with_method<C: AsRef<[u8]>>(
+        files: &[(&str, C)],
+        method: zip::CompressionMethod,
+    ) -> Vec<u8> {
         let mut w = zip::ZipWriter::new(Cursor::new(Vec::new()));
-        let options = zip::write::SimpleFileOptions::default()
-            .compression_method(zip::CompressionMethod::Deflated);
+        let options = zip::write::SimpleFileOptions::default().compression_method(method);
         for (path, contents) in files {
             w.start_file(*path, options).unwrap();
             w.write_all(contents.as_ref()).unwrap();
@@ -309,6 +383,88 @@ pub(crate) mod tests {
             Pack::from_zip_bytes("P.zip", b"not a zip".to_vec()),
             Err(PackError::Zip(_))
         ));
+    }
+
+    #[test]
+    fn zip_container_limits_are_enforced_before_loading_files() {
+        let bytes = vec![0; MAX_ARCHIVE_BYTES as usize + 1];
+        let Err(PackError::Zip(error)) = Pack::from_zip_bytes("large.zip", bytes) else {
+            panic!("an oversized archive was accepted");
+        };
+        assert!(error.contains("archive is over"));
+
+        let mut archive = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        let options = zip::write::SimpleFileOptions::default();
+        for i in 0..=MAX_ENTRIES {
+            archive.start_file(format!("ignored/{i}"), options).unwrap();
+        }
+        let bytes = archive.finish().unwrap().into_inner();
+        let Err(PackError::Zip(error)) = Pack::from_zip_bytes("entries.zip", bytes) else {
+            panic!("an archive with too many entries was accepted");
+        };
+        assert!(error.contains("over 512 entries"));
+
+        let path = format!("shaders/{}", "x".repeat(MAX_PATH_BYTES));
+        let bytes = zip(&[(path.as_str(), "x")]);
+        let Err(PackError::Zip(error)) = Pack::from_zip_bytes("path.zip", bytes) else {
+            panic!("an archive with an oversized path was accepted");
+        };
+        assert!(error.contains("path is over 1024 bytes"));
+    }
+
+    #[test]
+    fn disk_zip_reads_files_at_the_limit_and_ignores_unrelated_contents() {
+        let dir = temp_dir("disk-zip");
+        let path = dir.join("pack.zip");
+        let file = vec![b'x'; MAX_FILE_BYTES as usize];
+        let bytes = zip_with_method(
+            &[
+                ("extras/preview.png", vec![0; file.len() + 1]),
+                ("shaders/noise.raw", file.clone()),
+            ],
+            zip::CompressionMethod::Stored,
+        );
+        fs::write(&path, bytes).unwrap();
+        let pack = Pack::open(&path).unwrap();
+        assert_eq!(pack.all_files(), ["noise.raw"]);
+        assert_eq!(pack.read("noise.raw").unwrap(), file);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn zip_expansion_limits_reject_large_and_dense_archives() {
+        let large = vec![b'x'; MAX_FILE_BYTES as usize + 1];
+        let bytes = zip_with_method(
+            &[("shaders/final.fsh", large.as_slice())],
+            zip::CompressionMethod::Stored,
+        );
+        let Err(PackError::Zip(error)) = Pack::from_zip_bytes("file.zip", bytes) else {
+            panic!("an oversized expanded file was accepted");
+        };
+        assert!(error.contains("expands past 1 MiB"));
+
+        let file = vec![b'x'; MAX_FILE_BYTES as usize];
+        let mut archive = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        for i in 0..=(MAX_TOTAL_BYTES / MAX_FILE_BYTES) {
+            archive
+                .start_file(format!("shaders/file-{i}.glsl"), options)
+                .unwrap();
+            archive.write_all(&file).unwrap();
+        }
+        let bytes = archive.finish().unwrap().into_inner();
+        let Err(PackError::Zip(error)) = Pack::from_zip_bytes("total.zip", bytes) else {
+            panic!("an archive over the total expansion budget was accepted");
+        };
+        assert!(error.contains("archive expands past 8 MiB"));
+
+        let dense = vec![b'x'; 64 << 10];
+        let bytes = zip(&[("shaders/final.fsh", dense.as_slice())]);
+        let Err(PackError::Zip(error)) = Pack::from_zip_bytes("ratio.zip", bytes) else {
+            panic!("an archive over the compression ratio was accepted");
+        };
+        assert!(error.contains("200:1 compression ratio"));
     }
 
     #[test]
