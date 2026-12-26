@@ -912,15 +912,14 @@ impl Audio {
         } else {
             Err("no output on a dedicated server".into())
         };
-        let (stream, live) = match opened {
-            Ok(v) => (Some(v), true),
-            Err(e) => {
+        let stream = opened
+            .inspect_err(|e| {
                 if output {
                     log::warn!("Horizon: no sound: {e}");
                 }
-                (None, false)
-            }
-        };
+            })
+            .ok();
+        let live = stream.is_some();
         let mut engine = SoundEngine::new(registry);
         engine.loaded = live;
         #[cfg(feature = "audio")]
