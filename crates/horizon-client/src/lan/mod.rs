@@ -3187,9 +3187,8 @@ mod tests {
         let modern_status = |address: &str, port: u16| -> Result<String, String> {
             use horizon_protocol::packets::{Empty, handshake, status};
 
-            let mut c =
-                horizon_protocol::connection::Connection::connect("127.0.0.1", port, timeout)
-                    .map_err(|error| error.to_string())?;
+            let mut c = Connection::connect("127.0.0.1", port, timeout)
+                .map_err(|error| error.to_string())?;
             c.reader
                 .set_read_timeout(Some(timeout))
                 .map_err(|error| error.to_string())?;
@@ -3263,7 +3262,7 @@ mod tests {
             let (client, server) = socket_pair();
             let thread =
                 admit(shared, server, SocketAddr::new(ip.parse().unwrap(), 25565)).expect("served");
-            let mut c = horizon_protocol::connection::Connection::from_stream(client).unwrap();
+            let mut c = Connection::from_stream(client).unwrap();
             c.reader
                 .set_read_timeout(Some(Duration::from_secs(10)))
                 .unwrap();
@@ -3365,7 +3364,7 @@ mod tests {
 
     /// Sends a status handshake and request from `client` and reads the answer.
     fn status_request(client: TcpStream) -> horizon_protocol::connection::Connection {
-        let mut c = horizon_protocol::connection::Connection::from_stream(client).unwrap();
+        let mut c = Connection::from_stream(client).unwrap();
         c.send(
             &handshake::Serverbound::Intention(handshake::Intention {
                 protocol: horizon_protocol::PROTOCOL_VERSION,

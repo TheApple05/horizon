@@ -2563,8 +2563,8 @@ mod tests {
                 center: [1.0, 2.0, 3.0],
                 radius: 4.0,
                 block_count: 5,
-                particle: Some(crate::entity_data::Particle {
-                    id: crate::adapter::pinned_ids::particle_type::EXPLOSION,
+                particle: Some(Particle {
+                    id: particle_type::EXPLOSION,
                     data: None,
                 }),
                 sound: None,
@@ -2651,8 +2651,8 @@ mod tests {
             center: [1.0, 2.0, 3.0],
             radius: 4.0,
             block_count: 5,
-            particle: Some(crate::entity_data::Particle {
-                id: crate::adapter::pinned_ids::particle_type::EXPLOSION,
+            particle: Some(Particle {
+                id: particle_type::EXPLOSION,
                 data: None,
             }),
             sound: None,
@@ -3076,7 +3076,7 @@ mod tests {
         w.varint(84); // 1.21.4 lacks it
         w.varint(4);
         HolderSet::Items(vec![1035, 84]).write(&mut w);
-        SlotDisplay::ItemStack(crate::item::Stack::new(1035, 2)).write(&mut w);
+        SlotDisplay::ItemStack(Stack::new(1035, 2)).write(&mut w);
         HolderSet::Tag("minecraft:planks".into()).write(&mut w);
         SlotDisplay::Item(84).write(&mut w);
         HolderSet::Items(vec![84]).write(&mut w); // nothing left to input
@@ -3439,7 +3439,7 @@ mod tests {
             material: b(D::AnyFuel),
             pattern: TrimPattern::Direct {
                 asset: "a:b".into(),
-                description: horizon_core::nbt::Tag::String("T".into()),
+                description: Tag::String("T".into()),
                 decal: true,
             },
         };
@@ -3656,10 +3656,10 @@ mod tests {
         w.string("minecraft:a");
         w.bool(false);
         w.bool(true);
-        w.nbt(&horizon_core::nbt::Tag::String("T".into()));
-        w.nbt(&horizon_core::nbt::Tag::String("D".into()));
+        w.nbt(&Tag::String("T".into()));
+        w.nbt(&Tag::String("D".into()));
         // Cinnabar (pinned 40) has no 1.21.1 counterpart: a barrier.
-        crate::item::Template::write(&crate::item::Stack::new(40, 1), &mut w);
+        Template::write(&Stack::new(40, 1), &mut w);
         w.varint(0);
         w.i32(0);
         w.varint(0);
@@ -3713,9 +3713,9 @@ mod tests {
             w.string("minecraft:a");
             w.bool(false);
             w.bool(true);
-            w.nbt(&horizon_core::nbt::Tag::String("T".into()));
-            w.nbt(&horizon_core::nbt::Tag::String("D".into()));
-            crate::item::Template::write(&icon, &mut w);
+            w.nbt(&Tag::String("T".into()));
+            w.nbt(&Tag::String("D".into()));
+            Template::write(&icon, &mut w);
             w.varint(0);
             w.i32(0);
             w.varint(0);
@@ -3782,7 +3782,7 @@ mod tests {
             .find(|&id| ids.sound_event.down(id).is_some_and(|own| own != id))
             .unwrap();
         let scattered = |id| play::ExplosionParticle {
-            particle: crate::entity_data::Particle { id, data: None },
+            particle: Particle { id, data: None },
             scaling: 1.0,
             speed: 0.5,
             weight: 1,
@@ -3791,7 +3791,7 @@ mod tests {
             center: [0.0; 3],
             radius: 4.0,
             block_count: 1,
-            particle: Some(crate::entity_data::Particle {
+            particle: Some(Particle {
                 id: particle_type::EXPLOSION,
                 data: None,
             }),
@@ -4076,7 +4076,7 @@ mod tests {
         w.bool(true);
         w.nbt(&styled);
         w.nbt(&Tag::String("D".into()));
-        crate::item::Template::write(&crate::item::Stack::new(1, 1), &mut w);
+        Template::write(&Stack::new(1, 1), &mut w);
         w.varint(0);
         w.i32(0);
         w.varint(0);
@@ -4206,7 +4206,7 @@ mod tests {
             center: [1.0, 2.0, 3.0],
             radius: 6.5,
             block_count: 12,
-            particle: Some(crate::entity_data::Particle { id: 29, data: None }),
+            particle: Some(Particle { id: 29, data: None }),
             sound: Some((-1, Some(("minecraft:entity.generic.explode".into(), None)))),
             block_particles: Vec::new(),
         })
@@ -4410,7 +4410,7 @@ mod tests {
             let packet = play::Clientbound::OpenScreen(play::OpenScreen {
                 container: 1,
                 menu: pinned,
-                title: horizon_core::nbt::Tag::String("Brewing Stand".into()),
+                title: Tag::String("Brewing Stand".into()),
             });
             let sent = s.clientbound(&packet.encode()).unwrap().unwrap();
             let mut r = Reader::new(&sent);
@@ -4428,7 +4428,7 @@ mod tests {
             let screen = play::Clientbound::OpenScreen(play::OpenScreen {
                 container,
                 menu,
-                title: horizon_core::nbt::Tag::String("Brewing Stand".into()),
+                title: Tag::String("Brewing Stand".into()),
             });
             s.clientbound(&screen.encode()).unwrap()
         };
@@ -4954,7 +4954,7 @@ mod tests {
         assert_eq!(r.u8().unwrap(), 0);
         let stack = {
             let _up = ids::renumbering(ServerVersion::V1_21_1.ids().unwrap(), Way::Up);
-            crate::item::Slot::read(&mut r).unwrap().unwrap()
+            Slot::read(&mut r).unwrap().unwrap()
         };
         // Mending is 1 in the client's numbering (renumbered twice, it was left out).
         assert_eq!(
@@ -5201,9 +5201,9 @@ mod tests {
             assert_eq!(r.varint().unwrap(), 4);
             let _up = ids::renumbering(version.ids().unwrap(), Way::Up);
             assert_eq!(r.u8().unwrap(), 1 | 0x80);
-            let admire = crate::item::Slot::read(&mut r).unwrap().unwrap();
+            let admire = Slot::read(&mut r).unwrap().unwrap();
             assert_eq!(r.u8().unwrap(), 0);
-            let yearn = crate::item::Slot::read(&mut r).unwrap().unwrap();
+            let yearn = Slot::read(&mut r).unwrap().unwrap();
             // admire is 4 and yearn 6 in the client's order (the component is the id plus one on the wire).
             assert_eq!(
                 admire.component(component::INSTRUMENT),
@@ -5234,7 +5234,7 @@ mod tests {
         r.varint().unwrap();
         r.u8().unwrap();
         let _up = ids::renumbering(ServerVersion::V1_21_3.ids().unwrap(), Way::Up);
-        let horn = crate::item::Slot::read(&mut r).unwrap().unwrap();
+        let horn = Slot::read(&mut r).unwrap().unwrap();
         assert_eq!(
             horn.component(component::INSTRUMENT),
             Some(&Component::Instrument(4))
@@ -5267,7 +5267,7 @@ mod tests {
             let screen = play::Clientbound::OpenScreen(play::OpenScreen {
                 container,
                 menu,
-                title: horizon_core::nbt::Tag::String("Enchant".into()),
+                title: Tag::String("Enchant".into()),
             });
             s.clientbound(&screen.encode()).unwrap().unwrap();
         };
@@ -5528,7 +5528,7 @@ mod tests {
             let mut r = Reader::new(&sent);
             r.varint().unwrap();
             let mut payload = Reader::new(r.rest());
-            crate::item::Slot::read(&mut payload).unwrap().unwrap().item
+            Slot::read(&mut payload).unwrap().unwrap().item
         };
         // diamond: 1035 in 26.4, 926 in 26.2.
         assert_eq!(slot(1035), 926);
@@ -5601,7 +5601,7 @@ mod tests {
         // set_creative_mode_slot: 26.2's 56 is 26.4's 57. Slot 36, three diamonds (926 in 26.2), no components.
         let mut w = Writer::new();
         w.i16(36);
-        crate::item::DelimitedSlot::write(&Some(crate::item::Stack::new(926, 3)), &mut w);
+        crate::item::DelimitedSlot::write(&Some(Stack::new(926, 3)), &mut w);
         let (id, payload) = s.serverbound(56, w.data).unwrap().unwrap();
         assert_eq!(id, packet_ids::play::serverbound::SET_CREATIVE_MODE_SLOT);
         match play::Serverbound::decode(id, &payload).unwrap() {
@@ -5781,7 +5781,7 @@ mod tests {
                 let mut r = Reader::new(&sent);
                 r.varint().unwrap();
                 let mut payload = Reader::new(r.rest());
-                crate::item::Slot::read(&mut payload).unwrap().unwrap().item
+                Slot::read(&mut payload).unwrap().unwrap().item
             };
             // poplar_planks (84) is birch_planks, ocean_monument_map (1263) a filled_map
             assert_eq!(slot(84), planks, "{version:?}");
@@ -6533,7 +6533,7 @@ mod tests {
             let sent = s
                 .clientbound(
                     &play::Clientbound::SetCursorItem(play::SetCursorItem {
-                        item: Some(crate::item::Stack::new(table, 3)),
+                        item: Some(Stack::new(table, 3)),
                     })
                     .encode(),
                 )
@@ -6581,7 +6581,7 @@ mod tests {
                 .clientbound(
                     &play::Clientbound::SetPlayerInventory(play::SetPlayerInventory {
                         slot: 40,
-                        item: Some(crate::item::Stack::new(table, 2)),
+                        item: Some(Stack::new(table, 2)),
                     })
                     .encode(),
                 )
@@ -6716,7 +6716,7 @@ mod tests {
             r.i16().unwrap();
             let stack = {
                 let _up = ids::renumbering(ServerVersion::V1_21_1.ids().unwrap(), Way::Up);
-                crate::item::Slot::read(&mut r).unwrap().unwrap()
+                Slot::read(&mut r).unwrap().unwrap()
             };
             assert_eq!(
                 stack.component(component::ENCHANTMENTS),

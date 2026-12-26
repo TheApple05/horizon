@@ -1638,7 +1638,7 @@ fn boss_event_round_trips() {
 fn dialogs_round_trip() {
     let notice = Tag::compound([("type", Tag::String("minecraft:notice".into()))]);
     for dialog in [DialogHolder::Registry(3), DialogHolder::Direct(notice)] {
-        crate::packets::round_trip(
+        round_trip(
             Clientbound::ShowDialog(ShowDialog { dialog }),
             Clientbound::encode,
             Clientbound::decode,
@@ -1647,7 +1647,7 @@ fn dialogs_round_trip() {
     let mut w = Writer::new();
     DialogHolder::write(&DialogHolder::Registry(3), &mut w);
     assert_eq!(w.data, [4]);
-    crate::packets::round_trip(
+    round_trip(
         Serverbound::CustomClickAction(CustomClickAction {
             id: "minecraft:custom".into(),
             payload: None,

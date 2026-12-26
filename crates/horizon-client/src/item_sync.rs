@@ -2028,7 +2028,7 @@ mod tests {
             stack
         };
 
-        let mut r = horizon_protocol::buf::Writer::new();
+        let mut r = Writer::new();
         r.f32(2.0);
         r.varint(2); // Drink
         r.bool(true); // A sound (optional since 26.4)
@@ -2060,7 +2060,7 @@ mod tests {
         assert!(consumable(&stack_removed, &items).is_none());
 
         // Wire patch with on_consume_effects and registered sound holder
-        let mut r = horizon_protocol::buf::Writer::new();
+        let mut r = Writer::new();
         r.f32(1.6);
         r.varint(2); // Drink
         r.bool(true); // a sound (26.4: optional)
@@ -2074,16 +2074,12 @@ mod tests {
         let consumable_bytes = r.data;
 
         // Not the honey bottle's own sound, so a fallback to the prototype shows.
-        let sounds = horizon_protocol::registry::Ids::from_names(vec![
-            "minecraft:entity.generic.drink".into(),
-        ]);
-        let mob_effects =
-            horizon_protocol::registry::Ids::from_names(vec!["minecraft:poison".into()]);
-        let item_ids =
-            horizon_protocol::registry::Ids::from_names(vec!["minecraft:honey_bottle".into()]);
+        let sounds = Ids::from_names(vec!["minecraft:entity.generic.drink".into()]);
+        let mob_effects = Ids::from_names(vec!["minecraft:poison".into()]);
+        let item_ids = Ids::from_names(vec!["minecraft:honey_bottle".into()]);
         let mut comp_names = vec![String::new(); component::CONSUMABLE as usize + 1];
         comp_names[component::CONSUMABLE as usize] = "minecraft:consumable".into();
-        let comp_ids = horizon_protocol::registry::Ids::from_names(comp_names);
+        let comp_ids = Ids::from_names(comp_names);
         let mut registries = std::collections::HashMap::new();
         registries.insert("minecraft:sound_event".into(), sounds);
         registries.insert("minecraft:mob_effect".into(), mob_effects);
@@ -3142,12 +3138,10 @@ mod tests {
             network.component(component::TRIM),
             Some(Component::TrimDirect { .. })
         ));
-        let mut writer = horizon_protocol::buf::Writer::new();
-        horizon_protocol::item::Slot::write(&Some(network), &mut writer);
+        let mut writer = Writer::new();
+        Slot::write(&Some(network), &mut writer);
         let mut reader = Reader::new(&writer.data);
-        let decoded = horizon_protocol::item::Slot::read(&mut reader)
-            .unwrap()
-            .unwrap();
+        let decoded = Slot::read(&mut reader).unwrap().unwrap();
         assert_eq!(reader.remaining(), 0);
         let mut names = vec![String::new(); component::TRIM as usize + 1];
         names[component::TRIM as usize] = "minecraft:trim".into();
@@ -3788,10 +3782,7 @@ mod tests {
         let builtin = Builtin {
             registries: [(
                 "minecraft:item".into(),
-                horizon_protocol::registry::Ids::from_names(vec![
-                    "minecraft:air".into(),
-                    "minecraft:stone".into(),
-                ]),
+                Ids::from_names(vec!["minecraft:air".into(), "minecraft:stone".into()]),
             )]
             .into(),
         };

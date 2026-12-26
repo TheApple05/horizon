@@ -1713,7 +1713,7 @@ mod tests {
             root.path(),
             &Builtin::default(),
             &dynamic,
-            &horizon_world::loot::PackOverlay::new(&files),
+            &PackOverlay::new(&files),
         );
         let menus = &sent.registries[0].tags[0];
         assert_eq!(menus.name, "test:menus");
@@ -1746,7 +1746,7 @@ mod tests {
                 horizon_protocol::registry::Ids::from_names(names.map(str::to_owned).to_vec()),
             )]),
         };
-        let sent_names = |overlay: &horizon_world::loot::PackOverlay| {
+        let sent_names = |overlay: &PackOverlay| {
             let sent = SyncData::load_tags(root.path(), &builtin, &Dynamic::default(), overlay);
             sent.registries[0]
                 .tags
@@ -1755,7 +1755,7 @@ mod tests {
                 .collect::<Vec<_>>()
         };
 
-        let none = horizon_world::loot::PackOverlay::NONE;
+        let none = PackOverlay::NONE;
         assert_eq!(sent_names(&none), ["minecraft:sticks"]);
         // The server's own queries still bind the layer.
         let local = crate::items::load_tags(root.path(), "item", &none).unwrap();
@@ -1802,7 +1802,7 @@ mod tests {
             ),
         ] {
             let files = [(key.to_owned(), vec![json.as_bytes().to_vec()])];
-            let sent = sent_names(&horizon_world::loot::PackOverlay::new(&files));
+            let sent = sent_names(&PackOverlay::new(&files));
             assert!(
                 sent.contains(&"c:ingots/gold".to_owned()),
                 "{key}: {sent:?}"
@@ -1852,7 +1852,7 @@ mod tests {
                     .into_bytes(),
                 ],
             )];
-            let overlay = horizon_world::loot::PackOverlay::new(&files);
+            let overlay = PackOverlay::new(&files);
             let local = crate::items::load_tags(root.path(), kind, &overlay).unwrap();
             let sent = SyncData::load_tags(root.path(), &builtin, &Dynamic::default(), &overlay);
             let child = format!("c:{tag}");
@@ -1896,14 +1896,14 @@ mod tests {
             root.path(),
             &Builtin::default(),
             &dynamic,
-            &horizon_world::loot::PackOverlay::NONE,
+            &PackOverlay::NONE,
         );
         assert_eq!(tags.registries[0].tags[0].ids, [0]);
         let tags = SyncData::load_tags(
             root.path(),
             &Builtin::default(),
             &dynamic,
-            &horizon_world::loot::PackOverlay::new(&files),
+            &PackOverlay::new(&files),
         );
         assert_eq!(tags.registries[0].tags[0].ids, [1]);
     }
@@ -1945,7 +1945,7 @@ mod tests {
             root.path(),
             &builtin,
             &Dynamic::default(),
-            &horizon_world::loot::PackOverlay::new(&files),
+            &PackOverlay::new(&files),
         );
         let sent = |tag: &str| {
             tags.registries[0]
@@ -1981,7 +1981,7 @@ mod tests {
             root.path(),
             &builtin,
             &Dynamic::default(),
-            &horizon_world::loot::PackOverlay::NONE,
+            &PackOverlay::NONE,
         );
         let sent: Vec<&str> = tags
             .registries
@@ -2017,7 +2017,7 @@ mod tests {
             root.path(),
             &Builtin::default(),
             &dynamic,
-            &horizon_world::loot::PackOverlay::new(&files),
+            &PackOverlay::new(&files),
         );
         let sent = |tag: &str| {
             tags.registries[0]
@@ -2071,7 +2071,7 @@ mod tests {
             root.path(),
             &builtin,
             &Dynamic::default(),
-            &horizon_world::loot::PackOverlay::default(),
+            &PackOverlay::default(),
         );
         let signs = loaded
             .registries
@@ -2411,12 +2411,7 @@ mod tests {
             r#"{"values":["minecraft:stick"]}"#,
         )
         .unwrap();
-        let initial = SyncData::load_tags(
-            &root,
-            &builtin,
-            &dynamic,
-            &horizon_world::loot::PackOverlay::NONE,
-        );
+        let initial = SyncData::load_tags(&root, &builtin, &dynamic, &PackOverlay::NONE);
         let files = vec![
             (
                 "tags/minecraft:block/climbable".to_owned(),
@@ -2434,7 +2429,7 @@ mod tests {
                 ],
             ),
         ];
-        let overlay = horizon_world::loot::PackOverlay::new(&files);
+        let overlay = PackOverlay::new(&files);
         let tags = SyncData::load_tags(&root, &builtin, &dynamic, &overlay);
         let _ = std::fs::remove_dir_all(&root);
         let sent = |registry: &str, tag: &str| -> Vec<i32> {

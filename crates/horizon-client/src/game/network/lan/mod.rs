@@ -4864,9 +4864,9 @@ mod tests {
         root: &std::path::Path,
     ) -> std::sync::Arc<horizon_world::item_defaults::ItemData> {
         use horizon_world::native_load_context::{DataLoadOrigin, LoadContext, LoadInputs};
-        let inputs = std::sync::Arc::new(LoadInputs::new(Default::default(), Default::default()));
+        let inputs = Arc::new(LoadInputs::new(Default::default(), Default::default()));
         let context = LoadContext::new(DataLoadOrigin::ServerDataLoad, inputs, std::iter::empty());
-        std::sync::Arc::new(horizon_world::item_defaults::ItemData::load(root, context).unwrap())
+        Arc::new(horizon_world::item_defaults::ItemData::load(root, context).unwrap())
     }
 
     #[test]
@@ -5072,8 +5072,7 @@ mod tests {
             }),
             ..Default::default()
         };
-        let damage =
-            horizon_world::damage_source::Catalog::load(&root, &PackOverlay::NONE).unwrap();
+        let damage = Catalog::load(&root, &PackOverlay::NONE).unwrap();
         // A missing root makes an accidental second disk read fail, rather
         // than merely comparing equal snapshots loaded twice.
         let absent = root.join("no-such-resources");
@@ -5146,7 +5145,7 @@ mod tests {
         )];
         barrier.wait();
         let overlay = PackOverlay::new(&files);
-        let damage = horizon_world::damage_source::Catalog::load(&root, &overlay).unwrap();
+        let damage = Catalog::load(&root, &overlay).unwrap();
         initialize_world_sync_data(
             &mut cache.lock().unwrap(),
             &root,
@@ -5482,7 +5481,7 @@ mod tests {
             .join("../../.local/horizon-client")
             .join(horizon_core::VANILLA_VERSION);
         let types = horizon_client::mobs::MobTypes::load(&root).ok()?;
-        let t = std::sync::Arc::new(types.types.get(kind)?.clone());
+        let t = Arc::new(types.types.get(kind)?.clone());
         Some(Mob::new(
             1,
             t,
