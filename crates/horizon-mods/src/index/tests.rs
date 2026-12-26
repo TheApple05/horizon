@@ -45,6 +45,71 @@ fn reads_the_sample_and_keeps_unknown_kinds() {
 }
 
 #[test]
+fn parser_enforces_resource_budgets() {
+    let too_large = " ".repeat(MAX_INDEX_BYTES + 1);
+    let e = Index::parse(&too_large).unwrap_err();
+    assert!(e.contains("larger than"), "{e}");
+
+    let long_string = serde_json::json!({
+        "schema": SCHEMA,
+        "generated": "x".repeat(MAX_JSON_STRING_BYTES + 1),
+    })
+    .to_string();
+    let e = Index::parse(&long_string).unwrap_err();
+    assert!(e.contains("string longer"), "{e}");
+
+    let nested = format!(
+        "{{\"schema\":{SCHEMA},\"unknown\":{}0{}}}",
+        "[".repeat(MAX_JSON_DEPTH),
+        "]".repeat(MAX_JSON_DEPTH)
+    );
+    let e = Index::parse(&nested).unwrap_err();
+    assert!(e.contains("nesting"), "{e}");
+
+    let parse_error = |index: &Index| {
+        let text = serde_json::to_string(index).unwrap();
+        assert!(text.len() <= MAX_INDEX_BYTES, "fixture hit the byte limit");
+        Index::parse(&text).unwrap_err()
+    };
+
+    let mut project = sample().projects.remove(0);
+    project.description.clear();
+    project.authors.clear();
+    project.owners.clear();
+    project.icon = None;
+    project.key = None;
+    project.versions[0].capabilities.clear();
+    project.versions[0].file.signature = None;
+    let projects = Index {
+        schema: SCHEMA,
+        generated: String::new(),
+        projects: vec![project; MAX_PROJECTS + 1],
+        revoked: Vec::new(),
+    };
+    let e = parse_error(&projects);
+    assert!(e.contains(&format!("more than {MAX_PROJECTS}")), "{e}");
+
+    let mut versions = sample();
+    let version = versions.projects[0].versions[0].clone();
+    versions.projects[0].versions = vec![version; MAX_VERSIONS_PER_PROJECT + 1];
+    let e = parse_error(&versions);
+    assert!(
+        e.contains(&format!("more than {MAX_VERSIONS_PER_PROJECT}")),
+        "{e}"
+    );
+
+    let mut requirements = sample();
+    let requirement = requirements.projects[1].versions[0].requires[0].clone();
+    requirements.projects[0].versions[0].requires =
+        vec![requirement; MAX_REQUIREMENTS_PER_VERSION + 1];
+    let e = parse_error(&requirements);
+    assert!(
+        e.contains(&format!("more than {MAX_REQUIREMENTS_PER_VERSION}")),
+        "{e}"
+    );
+}
+
+#[test]
 fn native_registry_accepts_combined_and_legacy_file_names() {
     let mut index = sample();
     index.projects[0].kind = Kind::NativeMod;
@@ -139,6 +204,11 @@ fn refuses_broken_indexes() {
         i.projects.push(twin)
     });
     assert!(e.contains("listed twice"), "{e}");
+    let e = broken(&|i| {
+        let twin = i.projects[0].versions[0].clone();
+        i.projects[0].versions.push(twin)
+    });
+    assert!(e.contains("repeated version"), "{e}");
     let e = broken(&|i| i.projects[0].versions[0].file.url = "http://example.org/x.hmod".into());
     assert!(e.contains("https"), "{e}");
     // A local test registry may list files on disk; the published one may not.

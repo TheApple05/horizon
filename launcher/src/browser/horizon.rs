@@ -11,6 +11,7 @@ use crate::i18n::trf;
 use horizon_mods::index::{self, Index, Trust};
 use std::collections::HashMap;
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -25,8 +26,8 @@ const REPORT: &str = "https://github.com/horizon-rust/horizon-mods/issues/new?te
 pub const LOADER: &str = "horizon";
 /// How long a fetched index is used before it is fetched again.
 const FRESH: Duration = Duration::from_secs(600);
-/// Larger than any index should be.
-const MAX_INDEX: u64 = 16 << 20;
+/// Larger than any ratings response should be.
+const MAX_RATINGS: u64 = 16 << 20;
 /// The last index fetched, kept in the game folder for when the registry can't be reached.
 const CACHE: &str = "mod-browser/horizon-index.json";
 /// Players' ratings of every project (the registry service, crates/horizon-mod-registry).
@@ -87,7 +88,7 @@ pub fn index() -> Result<Arc<Index>, String> {
             index
         }
         Err(e) => {
-            let kept = fs::read_to_string(&cache).map_err(|_| e.clone())?;
+            let kept = read_index_file(&cache).map_err(|_| e.clone())?;
             match local() {
                 true => Index::parse_local(&kept),
                 false => Index::parse(&kept),
@@ -100,23 +101,31 @@ pub fn index() -> Result<Arc<Index>, String> {
     Ok(index)
 }
 
+fn read_index_text(reader: impl Read) -> Result<String, String> {
+    let mut text = String::new();
+    reader
+        .take(index::MAX_INDEX_BYTES as u64 + 1)
+        .read_to_string(&mut text)
+        .map_err(|e| e.to_string())?;
+    index::check_index_size(text.len())?;
+    Ok(text)
+}
+
+fn read_index_file(path: &Path) -> Result<String, String> {
+    let file = fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    read_index_text(file).map_err(|e| format!("{}: {e}", path.display()))
+}
+
 fn fetch_index() -> Result<(Index, String), String> {
-    use std::io::Read;
     let at = location();
     let text = if at.starts_with("https://") {
         let response = download::agent(&at).get(&at).call().map_err(|e| match e {
             ureq::Error::Status(code, _) => format!("The mod registry answered {code}."),
             ureq::Error::Transport(t) => format!("The mod registry can't be reached: {t}"),
         })?;
-        let mut text = String::new();
-        response
-            .into_reader()
-            .take(MAX_INDEX)
-            .read_to_string(&mut text)
-            .map_err(|e| e.to_string())?;
-        text
+        read_index_text(response.into_reader())?
     } else {
-        fs::read_to_string(&at).map_err(|e| format!("{at}: {e}"))?
+        read_index_file(Path::new(&at))?
     };
     let index = match local() {
         true => Index::parse_local(&text)?,
@@ -173,7 +182,7 @@ fn refresh_ratings() {
             use std::io::Read;
             let mut text = String::new();
             r.into_reader()
-                .take(MAX_INDEX)
+                .take(MAX_RATINGS)
                 .read_to_string(&mut text)
                 .ok()
                 .map(|_| text)
@@ -823,7 +832,7 @@ pub fn before_play(home: &Path) {
     if !from_registry {
         return;
     }
-    let kept = fs::read_to_string(crate::backend::game_home().join(CACHE)).ok();
+    let kept = read_index_file(&crate::backend::game_home().join(CACHE)).ok();
     let parse = |t: String| match local() {
         true => Index::parse_local(&t).ok(),
         false => Index::parse(&t).ok(),
