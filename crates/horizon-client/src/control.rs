@@ -365,79 +365,6 @@ fn serve(stream: Stream, sender: &mpsc::Sender<Request>) {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn tcp_endpoint_round_trip() {
-        let path =
-            std::env::temp_dir().join(format!("horizon-ctl-test-{}.json", std::process::id()));
-        let server = Server::start(&path).unwrap();
-        let text = std::fs::read_to_string(&path).unwrap();
-        assert!(text.contains("\"tcp\""));
-        let mut client = connect(&path).unwrap();
-        writeln!(client, "status").unwrap();
-        let request = loop {
-            if let Some(r) = server.try_recv() {
-                break r;
-            }
-            thread::sleep(std::time::Duration::from_millis(5));
-        };
-        assert_eq!(request.line, "status");
-        request.reply.send(r#"{"ok":true}"#.into()).unwrap();
-        let mut reply = String::new();
-        BufReader::new(client).read_line(&mut reply).unwrap();
-        assert_eq!(reply.trim(), r#"{"ok":true}"#);
-        drop(server);
-        assert!(!path.exists());
-    }
-
-    #[test]
-    fn tcp_refuses_a_wrong_token() {
-        let path =
-            std::env::temp_dir().join(format!("horizon-ctl-bad-{}.json", std::process::id()));
-        let _server = Server::start(&path).unwrap();
-        let (port, _) = read_endpoint(&path).unwrap();
-        let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
-        writeln!(stream, "auth nope").unwrap();
-        let mut reply = String::new();
-        BufReader::new(stream).read_line(&mut reply).unwrap();
-        assert!(reply.contains("error"));
-    }
-
-    #[test]
-    fn tokens_differ() {
-        assert_ne!(random_token(), random_token());
-        assert_eq!(random_token().len(), 32);
-        assert!(same_token("abc", "abc") && !same_token("abc", "abd") && !same_token("a", "ab"));
-    }
-
-    #[test]
-    fn frame_summary_reports_block_entity_cache_work() {
-        let mut stats = FrameStats::default();
-        stats.record(10.0);
-        stats.record_cpu(5.0);
-        stats.record_block_entities(StaticCacheFrameStats {
-            snapshot_rebuilds: 2,
-            snapshot_bytes_built: 128,
-            static_bytes_uploaded: 96,
-            static_entities_drawn: 4,
-            dynamic_entities_drawn: 3,
-            ..Default::default()
-        });
-
-        let summary = stats.summary();
-        assert_eq!(summary["static_snapshot_rebuilds"], 2);
-        assert_eq!(summary["static_snapshot_bytes_built"], 128);
-        assert_eq!(summary["static_bytes_uploaded"], 96);
-        assert_eq!(summary["static_entities_drawn"], 4);
-        assert_eq!(summary["dynamic_entities_drawn"], 3);
-        assert_eq!(summary["static_entities_drawn_avg_per_frame"], 4.0);
-        assert_eq!(summary["dynamic_entities_drawn_avg_per_frame"], 3.0);
-    }
-}
-
 /// Frame durations since the last reset, summarized like the Java recorder,
 /// with the CPU part of each frame and GPU times from timestamp queries.
 #[derive(Default)]
@@ -601,5 +528,78 @@ impl FrameStats {
             "static_entities_drawn_avg_per_frame": self.static_entities_drawn as f64 / n as f64,
             "dynamic_entities_drawn_avg_per_frame": self.dynamic_entities_drawn as f64 / n as f64,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tcp_endpoint_round_trip() {
+        let path =
+            std::env::temp_dir().join(format!("horizon-ctl-test-{}.json", std::process::id()));
+        let server = Server::start(&path).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("\"tcp\""));
+        let mut client = connect(&path).unwrap();
+        writeln!(client, "status").unwrap();
+        let request = loop {
+            if let Some(r) = server.try_recv() {
+                break r;
+            }
+            thread::sleep(std::time::Duration::from_millis(5));
+        };
+        assert_eq!(request.line, "status");
+        request.reply.send(r#"{"ok":true}"#.into()).unwrap();
+        let mut reply = String::new();
+        BufReader::new(client).read_line(&mut reply).unwrap();
+        assert_eq!(reply.trim(), r#"{"ok":true}"#);
+        drop(server);
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn tcp_refuses_a_wrong_token() {
+        let path =
+            std::env::temp_dir().join(format!("horizon-ctl-bad-{}.json", std::process::id()));
+        let _server = Server::start(&path).unwrap();
+        let (port, _) = read_endpoint(&path).unwrap();
+        let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+        writeln!(stream, "auth nope").unwrap();
+        let mut reply = String::new();
+        BufReader::new(stream).read_line(&mut reply).unwrap();
+        assert!(reply.contains("error"));
+    }
+
+    #[test]
+    fn tokens_differ() {
+        assert_ne!(random_token(), random_token());
+        assert_eq!(random_token().len(), 32);
+        assert!(same_token("abc", "abc") && !same_token("abc", "abd") && !same_token("a", "ab"));
+    }
+
+    #[test]
+    fn frame_summary_reports_block_entity_cache_work() {
+        let mut stats = FrameStats::default();
+        stats.record(10.0);
+        stats.record_cpu(5.0);
+        stats.record_block_entities(StaticCacheFrameStats {
+            snapshot_rebuilds: 2,
+            snapshot_bytes_built: 128,
+            static_bytes_uploaded: 96,
+            static_entities_drawn: 4,
+            dynamic_entities_drawn: 3,
+            ..Default::default()
+        });
+
+        let summary = stats.summary();
+        assert_eq!(summary["static_snapshot_rebuilds"], 2);
+        assert_eq!(summary["static_snapshot_bytes_built"], 128);
+        assert_eq!(summary["static_bytes_uploaded"], 96);
+        assert_eq!(summary["static_entities_drawn"], 4);
+        assert_eq!(summary["dynamic_entities_drawn"], 3);
+        assert_eq!(summary["static_entities_drawn_avg_per_frame"], 4.0);
+        assert_eq!(summary["dynamic_entities_drawn_avg_per_frame"], 3.0);
     }
 }
