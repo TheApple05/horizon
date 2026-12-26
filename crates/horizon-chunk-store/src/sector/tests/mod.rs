@@ -1,4 +1,5 @@
 use super::*;
+use crate::sim::Crash;
 use crate::vfs::read_exact_at;
 use crate::{
     KIND_CHUNK, KIND_ENTITIES, KIND_PART, KIND_POI,
@@ -327,7 +328,7 @@ fn round_one_retries_lost_mkdir() {
 }
 
 fn check_mkdir_retry(op: crate::sim::Op, nth: u64) {
-    use crate::sim::{Crash, FaultPlan};
+    use crate::sim::FaultPlan;
 
     let vfs = Arc::new(SimVfs::new());
     let root = Path::new("/saves/world");
@@ -355,8 +356,6 @@ fn check_mkdir_retry(op: crate::sim::Op, nth: u64) {
 
 #[test]
 fn round_one_damaged_dirty_marker_does_not_commit_a_cold_root() {
-    use crate::{sim::Crash, vfs::read_exact_at};
-
     let vfs = Arc::new(SimVfs::new());
     let root = Path::new("/saves/world");
     let options = with_commit_each_flush();
@@ -492,8 +491,6 @@ fn round_one_readers_do_not_report_false_corruption() {
 
 #[test]
 fn interrupted_repair_root_and_commit_keep_the_sync_floor() {
-    use crate::{sim::Crash, vfs::read_exact_at};
-
     let vfs = Arc::new(SimVfs::new());
     let root = Path::new("/saves/world");
     let options = SectorOptions::default();

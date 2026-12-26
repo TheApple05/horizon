@@ -440,7 +440,6 @@ fn a_rejected_native_chunk_keeps_its_delta_and_only_it_needs_another_save() {
     };
     let context = context();
     let biomes = Arc::new(context.biomes.clone());
-    use horizon_chunk_store::vfs::{RealVfs, SyncMode};
     let backend = Arc::new(
         NativeBackend::open(
             Arc::new(RealVfs::new(SyncMode::Full)),
@@ -2011,7 +2010,6 @@ fn power_cut_never_leaves_native_chunk_without_its_registry_map() {
 #[cfg(unix)]
 #[test]
 fn registry_store_refuses_symlinks_and_reads_read_only_maps() {
-    use horizon_chunk_store::vfs::{RealVfs, SyncMode};
     use std::os::unix::fs::{PermissionsExt, symlink};
 
     let dir = tempfile::tempdir().unwrap();

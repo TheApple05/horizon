@@ -1,4 +1,10 @@
+use crate::containers::BlockEntity;
 use crate::mobs::spawner::SpawnDataExt;
+use horizon_core::nbt::Tag;
+use std::{
+    sync::atomic::{AtomicBool, Ordering},
+    time::Duration,
+};
 
 #[test]
 fn dedicated_startup_refuses_incomplete_native_worlds_before_creation() {
@@ -932,7 +938,6 @@ fn a_saved_stem_wins_over_a_content_mods_file() {
 
 #[test]
 fn an_ender_chest_saves_none_of_the_players_items() {
-    use crate::containers::BlockEntity;
     let mut slots = vec![None; 27];
     slots[0] = Some(crate::items::ItemStack::new("minecraft:diamond", 3));
     let chest = super::block_entity_encode::encode(
@@ -2636,7 +2641,6 @@ fn saved_far_surface_reads_a_section_once_not_once_a_block() {
 
 #[test]
 fn save_batch_preserves_order_coordinates_and_ownership() {
-    use crate::containers::BlockEntity;
     let mut entities = HashMap::new();
     let mut names = HashMap::new();
     for x in [i32::MIN, -17, -16, -1, 0, 15, 16, i32::MAX] {
@@ -3213,7 +3217,6 @@ fn a_failed_entity_read_preserves_the_stored_record_while_terrain_and_neighbours
 fn a_column_barrier_waits_for_its_replacement_and_ignores_other_columns() {
     use super::*;
     use std::sync::mpsc;
-    use std::time::Duration;
 
     let dir = tempfile::tempdir().unwrap();
     let save = SaveDir::new(dir.path().to_path_buf(), LevelShape::OVERWORLD);
@@ -4295,7 +4298,6 @@ fn mod_block_entity_round_trips() {
 /// a save and its item.
 #[test]
 fn copper_golem_statue_keeps_the_golem_name() {
-    use crate::containers::BlockEntity;
     let name = Tag::compound([
         ("text", string("Bob")),
         ("color", string("gold")),
@@ -4480,7 +4482,7 @@ fn only_server_disk_records_intern_saved_fluid_names() {
 
 #[test]
 fn end_gateway_block_entity_round_trips() {
-    use crate::containers::{BlockEntity, EndGateway};
+    use crate::containers::EndGateway;
     let plain = BlockEntity::for_block("minecraft:end_gateway").expect("gateway");
     assert!(matches!(&plain, BlockEntity::EndGateway(g) if *g == EndGateway::default()));
     for exit in [None, Some([8, 100, 0])] {
@@ -4590,7 +4592,6 @@ fn skull_block_entity_keeps_its_profile() {
     let (_, decoded) = decode_block_entity(&plain).expect("plain skull");
     assert!(matches!(decoded, crate::containers::BlockEntity::Skull(_)));
     // The heads and skulls have one; the piston's head is no skull.
-    use crate::containers::BlockEntity;
     assert!(matches!(
         BlockEntity::for_block("minecraft:player_wall_head"),
         Some(BlockEntity::Skull(_))
@@ -4616,7 +4617,7 @@ fn random_uuids_made_at_once_differ() {
 }
 #[test]
 fn creaking_heart_keeps_its_protector_uuid() {
-    use crate::containers::{BlockEntity, CreakingHeart};
+    use crate::containers::CreakingHeart;
     let heart = CreakingHeart {
         creaking: Some((Some(7), [1, 2, 3, 4])),
         ..Default::default()
@@ -5486,7 +5487,6 @@ fn unconsumed_root_vehicle_keeps_the_complete_vanilla_tree() {
 /// player nothing after a reload.
 #[test]
 fn a_furnaces_recipes_used_survive_a_save() {
-    use crate::containers::BlockEntity;
     let Some(BlockEntity::Furnace(mut f)) = BlockEntity::for_block("minecraft:furnace") else {
         panic!("a furnace");
     };
@@ -5668,7 +5668,6 @@ fn level_save_preserves_absent_mod_rules() {
 /// refuses such a furnace, so a load merges them under the full id.
 #[test]
 fn a_furnaces_recipes_used_merges_bare_and_full_ids() {
-    use crate::containers::BlockEntity;
     let Some(BlockEntity::Furnace(mut f)) = BlockEntity::for_block("minecraft:furnace") else {
         panic!("a furnace");
     };
@@ -6781,7 +6780,6 @@ fn optimize_fixture(
     disabled: &[&str],
     dimension_json: &str,
 ) -> (tempfile::TempDir, std::path::PathBuf) {
-    use horizon_core::nbt::Tag;
     let dir = tempfile::tempdir().unwrap();
     let world = dir.path().join("world");
     let ids = |v: &[&str]| {
@@ -6855,7 +6853,6 @@ fn optimize_load_accepts_a_sound_enabled_dimension_stem() {
 /// A world whose packs `aaa` (a sound `minecraft:shared` stem) and `bbb` (the
 /// same stem, broken) are selected in the given order.
 fn optimize_two_pack_fixture(enabled: &[&str]) -> (tempfile::TempDir, std::path::PathBuf) {
-    use horizon_core::nbt::Tag;
     let dir = tempfile::tempdir().unwrap();
     let world = dir.path().join("world");
     super::write_dat(
@@ -6920,7 +6917,6 @@ fn optimize_load_takes_the_later_selected_packs_stem_as_topmost() {
 /// whose pack `bbb` has no stem but a `filter.block` that hides every file
 /// of the packs below it, selected in the given order.
 fn optimize_filter_fixture(enabled: &[&str]) -> (tempfile::TempDir, std::path::PathBuf) {
-    use horizon_core::nbt::Tag;
     let dir = tempfile::tempdir().unwrap();
     let world = dir.path().join("world");
     super::write_dat(
@@ -7138,7 +7134,6 @@ fn queued_world_metadata_writes_land_in_order_and_flush() {
 #[test]
 fn a_durable_metadata_file_replaces_the_old_one_and_tells_when_it_could_not() {
     use super::*;
-    use std::sync::atomic::{AtomicBool, Ordering};
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("arrivals.dat");
     let failed = Arc::new(AtomicBool::new(false));
@@ -7235,7 +7230,7 @@ fn level_dat_remove_after_write_keeps_legacy_file_on_failure_and_drops_on_succes
 #[test]
 fn failed_entity_erase_stays_eligible_for_retry_until_persisted() {
     use super::*;
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::atomic::AtomicUsize;
 
     struct FailFirstDeleteBackend {
         fail_delete: AtomicBool,
@@ -7513,7 +7508,6 @@ fn write_dat_fenced_aborts_before_rename_and_cleans_staged_file() {
 /// file: neither touches the other's staged file, and the file stays the newer one's.
 #[test]
 fn a_fenced_write_that_wakes_late_leaves_the_file_to_the_writer_that_took_over() {
-    use std::sync::atomic::{AtomicBool, Ordering};
     let tmp = tempfile::tempdir().unwrap();
     let names = |suffix: &str| {
         let mut names: Vec<_> = std::fs::read_dir(tmp.path())
@@ -7604,7 +7598,7 @@ fn a_fenced_write_removes_what_an_earlier_start_left_staged() {
 /// and by the server's own game.
 #[test]
 fn a_commit_that_is_stuck_holds_up_no_other_file() {
-    use std::sync::{atomic::AtomicBool, mpsc};
+    use std::sync::mpsc;
     let tmp = tempfile::tempdir().unwrap();
     let file = |name: &str| tmp.path().join(name);
     let tag = || Tag::compound([("n", Tag::Byte(1))]);
@@ -7692,7 +7686,6 @@ fn saved_chunk_positions_reads_anvil_region_headers_across_positive_and_negative
 #[test]
 fn an_absent_chunk_does_not_wait_for_the_region_file() {
     use super::*;
-    use std::time::Duration;
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().to_path_buf();
     let cache = Arc::new(RegionCache::default());
@@ -7756,7 +7749,6 @@ fn an_absent_chunk_does_not_wait_for_the_region_file() {
 #[test]
 fn cached_regions_are_answered_while_another_file_opens() {
     use super::*;
-    use std::time::Duration;
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().to_path_buf();
     let cache = Arc::new(RegionCache::default());

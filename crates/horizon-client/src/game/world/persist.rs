@@ -1100,7 +1100,7 @@ impl Game<'_> {
     /// `PistonMovingBlockEntity.loadAdditional`, for a `minecraft:piston`
     /// entity whose block is still a moving piston.
     fn moving_piston_from_nbt(&self, tag: &Tag) -> Option<(BlockPos, MovingPiston)> {
-        use horizon_client::save::{float, number, text};
+        use horizon_client::save::{float, number};
         if text(tag.get("id")).as_deref() != Some("minecraft:piston") {
             return None;
         }
