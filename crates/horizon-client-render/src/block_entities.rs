@@ -1922,9 +1922,18 @@ impl BlockEntities {
         let idx = self.tickers.iter().position(|slot| *slot == ticker)?;
         self.ticker_orders.get(idx).copied()
     }
+    /// The block entity still bound to a slot from [`Self::tickers`]. Its
+    /// position is already the stored one. A removed slot stays invalid even
+    /// if another block entity has since been placed at the same position.
+    pub fn live_entity(&self, (pos, slot): (Pos, u32)) -> Option<&BlockEntity> {
+        if self.live.get(&pos) != Some(&slot) {
+            return None;
+        }
+        self.map.get(&pos)
+    }
     /// Whether a slot from `tickers` still ticks.
-    pub fn is_live(&self, (pos, slot): (Pos, u32)) -> bool {
-        self.live.get(&pos) == Some(&slot) && self.map.contains_key(&pos)
+    pub fn is_live(&self, ticker: (Pos, u32)) -> bool {
+        self.live_entity(ticker).is_some()
     }
     /// Frees the slot at `pos` (the block entity stays).
     pub fn forget(&mut self, pos: &Pos) {
@@ -2666,13 +2675,18 @@ mod tests {
         }
         assert_eq!(order(&mut b, &s), [(0, 0, 0), (1, 0, 0), (2, 0, 0)]);
         // Replacing keeps the slot; removing and placing again appends.
+        let slots = b.ticker_slots();
         b.insert((0, 0, 0), hopper());
         b.remove(&(1, 0, 0));
         b.insert((1, 0, 0), hopper());
         assert_eq!(order(&mut b, &s), [(0, 0, 0), (2, 0, 0), (1, 0, 0)]);
+        assert!(b.live_entity(slots[0]).is_some());
+        assert!(b.live_entity(slots[1]).is_none());
         // Take and put keep it; an idle state frees it, ticking again appends.
         let (lease, e) = b.take(&(0, 0, 0)).unwrap();
+        assert!(b.live_entity(slots[0]).is_none());
         b.put(lease, e);
+        assert!(b.live_entity(slots[0]).is_some());
         assert_eq!(order(&mut b, &s), [(0, 0, 0), (2, 0, 0), (1, 0, 0)]);
         s.insert((2, 0, 0), 2);
         b.state_changed((2, 0, 0), 1, 2);
