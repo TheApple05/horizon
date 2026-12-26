@@ -2937,40 +2937,11 @@ struct Snapshot {
     nodes: Arc<FxHashSet<TileKey>>,
     split: Arc<FxHashSet<TileKey>>,
 }
-/// One column of a mesh input, by reference into the snapshot. Mesh jobs used
-/// to clone all 256 columns of a tile (each with its own span allocation);
-/// now an input is a base tile plus a handful of overrides.
-enum ColumnSource {
-    Tile(Arc<TileColumns>, u16),
-    Saved(Arc<TileColumns>, u16),
-    Reduced(Arc<ReducedColumns>, u8, u16, u16),
-    Empty,
-}
-impl ColumnSource {
-    fn get(&self) -> &[Span] {
-        match self {
-            Self::Tile(columns, index) => columns.spans(*index as usize),
-            Self::Saved(columns, index) => columns.spans(*index as usize),
-            Self::Reduced(columns, width, x, z) => {
-                columns.get(*x as usize, *z as usize, *width as usize)
-            }
-            Self::Empty => &[],
-        }
-    }
-}
-struct EdgeSource {
-    start: i32,
-    end: i32,
-    column: ColumnSource,
-    /// Planned but not drawn yet (`mesh::EdgeColumn::unknown`).
-    unknown: bool,
-}
-struct MeshInput {
-    /// The tile's samples, with `overrides` replacing some of them.
-    base: Arc<TileColumns>,
-    overrides: [Option<ColumnSource>; CELLS * CELLS],
-    neighbors: [Vec<EdgeSource>; 4],
-    finer: Vec<TileKey>,
+/// A worker holds its snapshot throughout meshing. Borrow its spans directly
+/// instead of retaining an Arc per cell and copying the four edge lists.
+struct MeshInput<'a> {
+    columns: [&'a [Span]; CELLS * CELLS],
+    neighbors: [Vec<mesh::EdgeColumn<'a>>; 4],
 }
 struct ReducedColumns {
     columns: Arc<TileColumns>,
@@ -2984,29 +2955,6 @@ struct ReducedColumns {
     /// every span of the footprint four times over), and held 85 columns
     /// beside the chunk's 256.
     levels: [std::sync::OnceLock<TileColumns>; 4],
-}
-impl MeshInput {
-    /// The spans of every cell: the tile's own samples unless the snapshot
-    /// has actual visited detail there.
-    fn columns(&self) -> [&[Span]; CELLS * CELLS] {
-        std::array::from_fn(|index| match &self.overrides[index] {
-            Some(source) => source.get(),
-            None => self.base.spans(index),
-        })
-    }
-    fn edges(&self) -> [Vec<mesh::EdgeColumn<'_>>; 4] {
-        std::array::from_fn(|side| {
-            self.neighbors[side]
-                .iter()
-                .map(|edge| mesh::EdgeColumn {
-                    start: edge.start,
-                    end: edge.end,
-                    spans: edge.column.get(),
-                    unknown: edge.unknown,
-                })
-                .collect()
-        })
-    }
 }
 impl ReducedColumns {
     fn new(columns: Arc<[Column; 256]>) -> Self {
@@ -3582,19 +3530,17 @@ impl Lod {
                                 }
                                 step_behind(&shared, &mut behind);
                                 let keep_finer = !job.finer.is_empty();
-                                let input = job.snapshot.mesh_input(job.key, job.finer);
-                                let columns = input.columns();
-                                let edges = input.edges();
+                                let input = job.snapshot.mesh_input(job.key);
                                 mesher.looks = shared.looks.load(Ordering::Relaxed);
                                 mesher.shader_pack = shared.shader_pack.load(Ordering::Relaxed);
                                 let mut mesh = mesher.mesh(
                                     job.key,
-                                    &columns,
+                                    &input.columns,
                                     &job.covered,
                                     job.bounds,
                                     &context,
-                                    &edges,
-                                    &input.finer,
+                                    &input.neighbors,
+                                    &job.finer,
                                 );
                                 // Sorts the quads by facing side without
                                 // building near-section compact records or
@@ -5746,51 +5692,42 @@ impl Lod {
     #[cfg(test)]
     fn mesh(&self, key: TileKey) -> SectionMesh {
         let finer = self.finer_of(key);
-        let input = self.snapshot().mesh_input(key, finer);
-        let columns = input.columns();
-        let edges = input.edges();
+        let snapshot = self.snapshot();
+        let input = snapshot.mesh_input(key);
         mesh::Mesher::default().mesh(
             key,
-            &columns,
+            &input.columns,
             &self.covered,
             self.covered_bounds,
             self.context.as_deref().expect("test mesh context"),
-            &edges,
-            &input.finer,
+            &input.neighbors,
+            &finer,
         )
     }
 }
 impl Snapshot {
     /// Actual visited columns at this cell, when a saved/observed chunk has
     /// them. Sampled stand-ins are coarser.
-    fn visited_source(&self, wx: i32, wz: i32, width: i32) -> Option<ColumnSource> {
+    fn visited_source(&self, wx: i32, wz: i32, width: i32) -> Option<&[Span]> {
         let key = (wx.div_euclid(16), wz.div_euclid(16));
+        let (x, z) = (wx.rem_euclid(16) as usize, wz.rem_euclid(16) as usize);
         if width == 1 {
-            self.saved.get(&key).map(|columns| {
-                ColumnSource::Saved(
-                    columns.clone(),
-                    (wz.rem_euclid(16) * 16 + wx.rem_euclid(16)) as u16,
-                )
-            })
+            self.saved
+                .get(&key)
+                .map(|columns| columns.spans(z * 16 + x))
         } else if width <= 16 {
-            self.reduced.get(&key).map(|columns| {
-                ColumnSource::Reduced(
-                    columns.clone(),
-                    width as u8,
-                    wx.rem_euclid(16) as u16,
-                    wz.rem_euclid(16) as u16,
-                )
-            })
+            self.reduced
+                .get(&key)
+                .map(|columns| columns.get(x, z, width as usize))
         } else {
             None
         }
     }
-    fn neighbor_source(&self, wx: i32, wz: i32) -> Option<(ColumnSource, i32)> {
+    fn neighbor_source(&self, wx: i32, wz: i32) -> Option<(&[Span], i32)> {
         for level in 0..=MAX_LEVEL {
-            let size = 16 << level;
             let key = TileKey {
-                x: wx.div_euclid(size),
-                z: wz.div_euclid(size),
+                x: wx >> (4 + level),
+                z: wz >> (4 + level),
                 level,
             };
             // `samples` holds exactly the active tiles.
@@ -5799,16 +5736,13 @@ impl Snapshot {
             };
             let stride = 1 << level;
             let [ox, _, oz] = key.origin();
-            let x = (wx - ox) / stride;
-            let z = (wz - oz) / stride;
+            let x = (wx - ox) >> level;
+            let z = (wz - oz) >> level;
             let (sx, sz) = (ox + x * stride, oz + z * stride);
             if let Some(column) = self.visited_source(sx, sz, stride) {
                 return Some((column, stride));
             }
-            return Some((
-                ColumnSource::Tile(columns.clone(), (z * CELLS as i32 + x) as u16),
-                stride,
-            ));
+            return Some((columns.spans((z * CELLS as i32 + x) as usize), stride));
         }
         None
     }
@@ -5818,32 +5752,50 @@ impl Snapshot {
     /// there is no terrain to wait for.
     fn planned_leaf(&self, wx: i32, wz: i32) -> bool {
         (0..=MAX_LEVEL)
-            .map(|level| {
-                let size = 16 << level;
-                TileKey {
-                    x: wx.div_euclid(size),
-                    z: wz.div_euclid(size),
-                    level,
-                }
+            .map(|level| TileKey {
+                x: wx >> (4 + level),
+                z: wz >> (4 + level),
+                level,
             })
             .find(|key| self.nodes.contains(key))
             .is_some_and(|key| !self.split.contains(&key))
     }
-    fn mesh_input(&self, key: TileKey, finer: Vec<TileKey>) -> MeshInput {
+    fn mesh_input(&self, key: TileKey) -> MeshInput<'_> {
         let stride = key.size() / CELLS as i32;
         let [ox, _, oz] = key.origin();
-        let base = self
-            .samples
-            .get(&key)
-            .cloned()
-            .unwrap_or_else(TileColumns::empty);
-        let overrides = std::array::from_fn(|index| {
-            let x = index % CELLS;
-            let z = index / CELLS;
-            self.visited_source(ox + x as i32 * stride, oz + z as i32 * stride, stride)
-        });
+        // Level zero is exactly one chunk. A saved chunk replaces the whole
+        // tile, including any columns with empty spans.
+        let base = if stride == 1 {
+            self.saved
+                .get(&(key.x, key.z))
+                .or_else(|| self.samples.get(&key))
+        } else {
+            self.samples.get(&key)
+        };
+        let mut columns =
+            std::array::from_fn(|index| base.map_or(&[][..], |tile| tile.spans(index)));
+        // Cells two to sixteen blocks wide partition a chunk exactly. Look
+        // up each visited chunk once, then copy references to its reduction.
+        if (2..=16).contains(&stride) {
+            let side = CELLS / stride as usize;
+            for cz in 0..stride {
+                for cx in 0..stride {
+                    let chunk = (ox.div_euclid(16) + cx, oz.div_euclid(16) + cz);
+                    let Some(visited) = self.reduced.get(&chunk) else {
+                        continue;
+                    };
+                    let tile = visited.level(key.level as usize - 1);
+                    let start = cz as usize * side * CELLS + cx as usize * side;
+                    for z in 0..side {
+                        for x in 0..side {
+                            columns[start + z * CELLS + x] = tile.spans(z * side + x);
+                        }
+                    }
+                }
+            }
+        }
         let neighbors = std::array::from_fn(|direction| {
-            let mut edge = Vec::new();
+            let mut edge = Vec::with_capacity(CELLS);
             let mut offset = 0;
             while offset < key.size() {
                 let (wx, wz) = match direction {
@@ -5854,29 +5806,24 @@ impl Snapshot {
                 };
                 // Nothing drawn across the edge: still to come when planned,
                 // so no wall is drawn against it; empty past the plan.
-                let (column, neighbor_stride, unknown) = match self.neighbor_source(wx, wz) {
+                let (spans, neighbor_stride, unknown) = match self.neighbor_source(wx, wz) {
                     Some((column, stride)) => (column, stride, false),
-                    None => (ColumnSource::Empty, stride, self.planned_leaf(wx, wz)),
+                    None => (&[][..], stride, self.planned_leaf(wx, wz)),
                 };
                 let coordinate = if direction < 2 { wz } else { wx };
                 let width = (neighbor_stride - coordinate.rem_euclid(neighbor_stride))
                     .min(key.size() - offset);
-                edge.push(EdgeSource {
+                edge.push(mesh::EdgeColumn {
                     start: offset,
                     end: offset + width,
-                    column,
+                    spans,
                     unknown,
                 });
                 offset += width;
             }
             edge
         });
-        MeshInput {
-            base,
-            overrides,
-            neighbors,
-            finer,
-        }
+        MeshInput { columns, neighbors }
     }
 }
 impl Drop for Lod {
@@ -8417,7 +8364,6 @@ mod tests {
             lod.snapshot()
                 .visited_source(-16, -16, 2)
                 .unwrap()
-                .get()
                 .iter()
                 .map(|span| (span.min, span.max, span.state))
                 .collect::<Vec<_>>()
@@ -8770,6 +8716,47 @@ mod tests {
         assert_eq!(meshes.len(), 2, "a tile that left the view is dropped");
     }
 
+    #[test]
+    fn mesh_cells_take_visited_detail_at_each_supported_width() {
+        let mut lod = Lod::scheduler_for_test();
+        let base = Arc::new(TileColumns::from_columns(&samples(48)));
+        let mut edited = samples(80);
+        edited[0] = Column::default();
+        let visited = Arc::new(TileColumns::from_columns(&edited));
+        lod.saved.insert((-1, -1), visited.clone());
+        lod.reduced
+            .insert((-1, -1), Arc::new(ReducedColumns::from_tile(visited)));
+        for level in 0..=5 {
+            let key = TileKey {
+                x: -1,
+                z: -1,
+                level,
+            };
+            lod.active.insert(key);
+            lod.ready.insert(key, base.clone());
+            let snapshot = lod.snapshot();
+            let input = snapshot.mesh_input(key);
+            let width = 1 << level;
+            for (index, &spans) in input.columns.iter().enumerate() {
+                let x = (index % CELLS) as i32 * width - key.size();
+                let z = (index / CELLS) as i32 * width - key.size();
+                let expected = if width == 1 && index == 0 {
+                    None
+                } else if width <= 16 && x >= -16 && z >= -16 {
+                    Some(80)
+                } else {
+                    Some(48)
+                };
+                assert_eq!(
+                    spans.last().map(|span| span.max),
+                    expected,
+                    "{key:?} at {x}, {z}"
+                );
+            }
+            lod.active.remove(&key);
+        }
+    }
+
     /// A neighbour inside the plan that is not drawn yet is unknown, not
     /// empty, and its arrival remeshes the tile that faced it. One past the
     /// planned range is still empty.
@@ -8788,11 +8775,12 @@ mod tests {
         lod.finish_sample(a, vec![Column::default(); CELLS * CELLS]);
         assert!(lod.active.contains(&a));
         let sides = |lod: &Lod| {
-            let input = lod.snapshot().mesh_input(a, Vec::new());
+            let snapshot = lod.snapshot();
+            let input = snapshot.mesh_input(a);
             [0, 1].map(|side| {
                 input.neighbors[side]
                     .iter()
-                    .map(|edge| (edge.unknown, matches!(edge.column, ColumnSource::Tile(..))))
+                    .map(|edge| (edge.unknown, !edge.spans.is_empty()))
                     .collect::<Vec<_>>()
             })
         };
@@ -8802,7 +8790,7 @@ mod tests {
 
         // Its arrival draws the neighbour and remeshes the tile facing it.
         lod.dirty.clear();
-        lod.finish_sample(b, vec![Column::default(); CELLS * CELLS]);
+        lod.finish_sample(b, samples(64));
         assert!(lod.dirty.contains_key(&a), "the tile facing it is remeshed");
         let [_, east] = sides(&lod);
         assert!(east.iter().all(|&edge| edge == (false, true)), "drawn");
@@ -9945,7 +9933,7 @@ mod tests {
                 let (cx, cz) = ((x - ox) / stride, (z - oz) / stride);
                 let (wx, wz) = (ox + cx * stride, oz + cz * stride);
                 Some(match snapshot.visited_source(wx, wz, stride) {
-                    Some(source) => source.get().to_vec(),
+                    Some(source) => source.to_vec(),
                     None => lod.ready[&key]
                         .spans((cz * CELLS as i32 + cx) as usize)
                         .to_vec(),
