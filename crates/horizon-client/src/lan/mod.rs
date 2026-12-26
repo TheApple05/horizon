@@ -2394,7 +2394,7 @@ mod tests {
 
     use super::conn::MEMORY_ADDRESS;
     use super::*;
-    use std::{io::Read, time::Instant};
+    use std::io::Read;
 
     #[test]
     #[ignore = "daily"]
@@ -3833,7 +3833,6 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_blocked_report_leaves_the_players_socket_served() {
-        use horizon_protocol::packets::play;
         use std::sync::{Condvar, mpsc};
         let (blocked, writing) = mpsc::channel();
         let blocked = Mutex::new(blocked);

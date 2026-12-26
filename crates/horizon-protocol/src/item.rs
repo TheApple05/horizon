@@ -2664,7 +2664,6 @@ mod tests {
     /// spelling when written down, and keeps the pinned spelling for a pinned client.
     #[test]
     fn item_text_takes_the_older_event_spelling_when_written_down() {
-        use crate::adapter::ids::{self};
         let click = Tag::compound([
             ("text", Tag::String("x".into())),
             (
@@ -2708,7 +2707,6 @@ mod tests {
 
     #[test]
     fn an_older_servers_repairable_items_take_pinned_ids_and_back() {
-        use crate::adapter::ids::{self};
         let old = ServerVersion::V1_21_11.ids().unwrap();
         // A HolderSet<Item> in 1.21.11 ids: emerald 899 (1036 pinned), stone 1.
         let mut stored = Writer::new();
@@ -2746,7 +2744,6 @@ mod tests {
 
     #[test]
     fn repairable_down_write_keeps_only_direct_counterparts() {
-        use crate::adapter::ids::{self};
         let old = ServerVersion::V1_21_11.ids().unwrap();
         // Pinned 278 has no 1.21.11 counterpart (its stand-in is 817, 687 there):
         // written down, it drops out instead of becoming a repair material.
@@ -2775,8 +2772,6 @@ mod tests {
 
     #[test]
     fn an_older_servers_damage_resistant_types_take_pinned_ids_and_back() {
-        use crate::adapter::ids::{self};
-        use std::sync::Arc;
         // Damage types are a synchronised registry: this fake maps pinned 5 to the
         // client's 7, and pinned 999 to its generic stand-in (0) downward, as the
         // real synced maps do.
@@ -2880,7 +2875,6 @@ mod tests {
 
     #[test]
     fn potion_custom_effects_written_down_drop_the_pinned_only_effect() {
-        use crate::adapter::ids::{self};
         let old = ServerVersion::V1_21_8.ids().unwrap();
         fn details(w: &mut Writer) {
             w.varint(0);
@@ -2936,7 +2930,6 @@ mod tests {
     /// 26.3's `Potions` ends at `infested` (45); 26.4's `freezing` (46) and `long_freezing` (47) follow it.
     #[test]
     fn a_potion_an_older_client_lacks_is_written_as_no_potion() {
-        use crate::adapter::ids::{self};
         let written = |version: ServerVersion, potion: i32| {
             let _down = ids::renumbering(version.ids().unwrap(), Way::Down);
             let contents = Component::Potion {
@@ -2961,7 +2954,6 @@ mod tests {
 
     #[test]
     fn an_older_servers_typed_entity_data_takes_pinned_ids_and_back() {
-        use crate::adapter::ids::{self};
         let old = ServerVersion::V1_21_11.ids().unwrap();
         // 1.21.11 wire bytes: block_entity_data kind 58 (62 pinned) over chest (26 there,
         // 25 pinned), entity_data kind 56 (60 pinned) over a zombie (150 there, 154 pinned),
@@ -3028,7 +3020,6 @@ mod tests {
 
     #[test]
     fn an_older_servers_predicate_blocks_take_pinned_ids() {
-        use crate::adapter::ids::{self};
         let old = ServerVersion::V1_21_11.ids().unwrap();
         // can_place_on with bamboo_planks (23 in 1.21.11, 24 pinned) as its only block.
         let mut place = Writer::new();
@@ -3093,7 +3084,6 @@ mod tests {
 
     #[test]
     fn mob_visibility_holders_take_pinned_entity_ids() {
-        use crate::adapter::ids::{self};
         let old = ServerVersion::V26_2.ids().unwrap();
         let _up = ids::renumbering(old, Way::Up);
         // Holder [zombie 151 in 26.2, 156 pinned] + visibility 0.5.
@@ -3134,7 +3124,6 @@ mod tests {
 
     #[test]
     fn an_older_servers_partial_matchers_take_pinned_component_ids() {
-        use crate::adapter::ids::{self};
         let old = ServerVersion::V1_21_11.ids().unwrap();
         // can_place_on with one predicate and three partial matchers: dyed_color
         // (42 in 1.21.11, 48 pinned), a predicate-type entry (0, unchanged), and
@@ -3184,7 +3173,6 @@ mod tests {
 
     #[test]
     fn stew_effects_written_down_drop_the_pinned_only_effect() {
-        use crate::adapter::ids::{self};
         let old = ServerVersion::V1_21_8.ids().unwrap();
         let mut stack = Stack::new(1, 1);
         stack.added.push((
@@ -3211,7 +3199,6 @@ mod tests {
 
     #[test]
     fn consumable_effects_written_down_drop_the_pinned_only_effect() {
-        use crate::adapter::ids::{self};
         let old = ServerVersion::V1_21_8.ids().unwrap();
         fn details(w: &mut Writer) {
             w.varint(0);
@@ -3287,7 +3274,6 @@ mod tests {
 
     #[test]
     fn an_older_servers_exact_matchers_read_with_pinned_kinds() {
-        use crate::adapter::ids::{self};
         // Exact list: 1.21.11's dyed_color (42 there, 47 pinned) with its i32
         // colour, then custom_data (0 in both) with an empty NBT; the partial
         // list is empty. Read as pinned kinds, 42 would be the varint-shaped

@@ -3568,7 +3568,7 @@ mod tests {
 
     #[test]
     fn a_restarting_older_server_is_known_by_its_release_name() {
-        use horizon_protocol::{PROTOCOL_VERSION, adapter::ServerVersion};
+        use horizon_protocol::adapter::ServerVersion;
         let ping = super::pinged_version;
         // horizon-server's proxy while its 26.3 game restarts, asked by this client.
         assert_eq!(
@@ -3988,7 +3988,6 @@ mod tests {
     #[test]
     fn two_configurations_in_a_row_read_numbers_of_any_tag() {
         use crate::lan::data::world::Definitions;
-        use horizon_core::nbt::Tag;
         let _looks = crate::mobs::pack_variants::looks_test_guard();
         let double = |v: f64| Tag::Double(v.to_bits());
         let one = |registry: &str, id: &str, data: Tag| cfg::RegistryData {

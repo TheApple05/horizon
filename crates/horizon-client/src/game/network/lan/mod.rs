@@ -6904,8 +6904,7 @@ mod sources_tests {
 pub(crate) mod world_spawn_sync_tests {
     use super::*;
     use horizon_client::lan::{Joined, Out, PlayerSender, guest::Guest};
-    use horizon_protocol::packets::play::{self, Clientbound as C};
-    use std::sync::{Arc, atomic::AtomicI32, mpsc};
+    use std::sync::{atomic::AtomicI32, mpsc};
 
     fn host(game: &mut Game<'_>) -> mpsc::Receiver<Out> {
         host_for(game)
@@ -7189,11 +7188,8 @@ pub(crate) mod world_spawn_sync_tests {
 mod mob_pickup_sync_tests {
     use super::super::pickups::{Collector, Taken};
     use super::*;
-    use horizon_client::{
-        items::ItemStack,
-        lan::{Joined, Out, PlayerSender, guest::Guest},
-    };
-    use std::sync::{Arc, atomic::AtomicI32, mpsc};
+    use horizon_client::lan::{Joined, Out, PlayerSender, guest::Guest};
+    use std::sync::{atomic::AtomicI32, mpsc};
 
     /// A server with one placed guest beside the mob.
     fn guest_at(game: &mut Game<'_>, at: [f64; 3]) -> mpsc::Receiver<Out> {
@@ -7299,7 +7295,7 @@ pub(super) mod mob_swing_sync_tests {
         first_person::SwingAnimation,
         lan::{Joined, Out, PlayerSender, guest::Guest},
     };
-    use std::sync::{Arc, atomic::AtomicI32, mpsc};
+    use std::sync::{atomic::AtomicI32, mpsc};
 
     /// A server with one placed guest beside the mobs.
     pub(in crate::game) fn guest_at(game: &mut Game<'_>, at: [f64; 3]) -> mpsc::Receiver<Out> {
@@ -7606,7 +7602,6 @@ mod owner_attachment_save_tests {
     #[test]
     #[ignore = "daily"]
     fn a_stands_sync_no_effect_particles_but_their_attribute_modifiers() {
-        use horizon_protocol::entity_data::Value;
         let mut resources = None;
         let mut game = crate::game::game_tests::tests::server_game(&mut resources);
         game.build_registries();

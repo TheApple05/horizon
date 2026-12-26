@@ -1781,11 +1781,8 @@ fn profile_tag(p: &Profile) -> Tag {
 mod tests {
     use super::*;
     use horizon_protocol::buf::Writer;
+    use horizon_protocol::item::Slot;
     use horizon_protocol::registry::Ids;
-    use horizon_protocol::{
-        buf::{Codec, Reader},
-        item::Slot,
-    };
     use std::path::Path;
 
     /// `Equippable.equipSound` is the stack's component's own: a replaced
@@ -2281,7 +2278,6 @@ mod tests {
     /// Replacing a saved consumable uses codec defaults, not previous fields or effects.
     #[test]
     fn a_stacks_consumable_takes_the_codecs_defaults() {
-        use horizon_core::use_animation::UseAnimation;
         let mut stack = ItemStack::new("minecraft:honey_bottle", 1);
         assert!(stack.consumable(None).is_none());
         stack.data_mut().set_other(
@@ -2432,7 +2428,6 @@ mod tests {
     /// invented momentum, so predicates and `/data` read what the server sent.
     #[test]
     fn an_attack_range_patch_keeps_vanillas_field_names() {
-        use horizon_protocol::item::{Component, Stack};
         let mut components = vec![String::new(); component::ATTACK_RANGE as usize + 1];
         components[component::ATTACK_RANGE as usize] = "minecraft:attack_range".into();
         let items = ["minecraft:air", "minecraft:diamond_spear"];

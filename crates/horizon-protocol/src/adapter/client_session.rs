@@ -2190,7 +2190,6 @@ fn entity_value(ids: &Ids, kind: i32, value: &mut Value) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::buf::Codec;
     use crate::{
         adapter::pinned_ids::{entity_type as entity, item::BARRIER, particle_type},
         entity_data::Particle,
@@ -2372,7 +2371,6 @@ mod tests {
 
     #[test]
     fn a_minecarts_display_block_takes_the_clients_state_id() {
-        use crate::entity_data::{Value, serializer};
         let s = ClientSession::new(ServerVersion::V1_21_4);
         s.writing.store(to_u8(State::Play), Ordering::Release);
         let add = play::Clientbound::AddEntity(play::AddEntity {
@@ -2408,7 +2406,6 @@ mod tests {
 
     #[test]
     fn a_cow_variant_id_is_the_identity_until_a_map_exists_then_renumbered() {
-        use std::sync::Arc;
         let ids = ServerVersion::V1_21_4.ids().unwrap();
         let mut value = Value::Id(5);
         assert!(entity_value(ids, serializer::COW_VARIANT, &mut value));

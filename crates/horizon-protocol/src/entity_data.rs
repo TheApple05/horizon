@@ -1087,7 +1087,6 @@ mod tests {
 
     #[test]
     fn an_older_client_is_written_its_own_serializer_ids_and_none_it_lacks() {
-        use crate::buf::Codec;
         let ids = ServerVersion::V1_21_11.ids().unwrap();
         let profile = Value::Profile(Box::new(Profile {
             name: Some("npc".into()),
@@ -1197,7 +1196,6 @@ mod tests {
 
     #[test]
     fn a_vibration_particle_writes_its_source_identifier_for_1_20_2() {
-        use crate::adapter::ids::{self};
         let old = ServerVersion::V1_20_2.ids().unwrap();
         let particle = Particle {
             id: 59,
@@ -1227,7 +1225,6 @@ mod tests {
 
     #[test]
     fn a_text_component_writes_as_json_for_1_20_2() {
-        use crate::adapter::ids::{self};
         let old = ServerVersion::V1_20_2.ids().unwrap();
         let tag = Tag::compound([
             ("text", Tag::String("hi".into())),

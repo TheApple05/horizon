@@ -486,8 +486,7 @@ fn hashed(stack: Option<Stack>) -> Option<Hashed> {
 mod tests {
     //! Each change is written here and read back with `translate`'s 1.21.4 reader: the round trip.
     use super::*;
-    use crate::adapter::{ServerVersion, session::Session, translate};
-    use crate::entity_data::{Value, serializer};
+    use crate::adapter::{ServerVersion, session::Session};
 
     /// An empty compound: a text component (network NBT, no root name) with no text.
     const EMPTY_TEXT: [u8; 2] = [0x0a, 0x00];

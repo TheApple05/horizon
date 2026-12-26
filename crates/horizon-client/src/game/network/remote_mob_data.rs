@@ -694,7 +694,7 @@ mod tests {
     #[test]
     fn zombie_villager_data_uses_26_4_indexes() {
         use crate::game::villager_client::server_meta_sync;
-        use horizon_client::mobs::{villager::ResolvedProfessions, zombie_villager};
+        use horizon_client::mobs::villager::ResolvedProfessions;
         use horizon_protocol::registry::Ids;
 
         let mut sync = SyncData::empty();
@@ -1100,7 +1100,6 @@ mod tests {
 
     #[test]
     fn raider_celebration_follows_metadata_and_clears() {
-        use horizon_client::mobs::raider;
         for kind in [
             "pillager",
             "vindicator",
@@ -1137,7 +1136,6 @@ mod tests {
     }
 
     fn celebration_trace(kind: &str, sequence: &[bool]) -> Vec<(Vec<bool>, bool)> {
-        use horizon_client::mobs::raider;
         let name = format!("minecraft:{kind}");
         let mut server = fixture_mob(&name);
         let mut client = fixture_mob(&name);
@@ -1242,7 +1240,6 @@ mod tests {
     /// lists the entry's false default, which clears her again.
     #[test]
     fn a_drinking_witch_sends_her_own_slot_and_no_living_item_use() {
-        use horizon_client::mobs::witch;
         let sync = SyncData::empty();
         let meta_of = |server: &Mob| {
             let (mut meta, mut defaults) = (Vec::new(), Vec::new());

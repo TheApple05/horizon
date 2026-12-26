@@ -1871,7 +1871,7 @@ mod provenance_tests {
         lan::provenance::ProvenanceHost,
         mobs::{Mob, MobTypes},
     };
-    use horizon_core::provenance::{AlertKind, Loaded, Pass, Place, Transaction};
+    use horizon_core::provenance::{AlertKind, Loaded, Pass, Place};
     use std::sync::Arc;
 
     #[test]
@@ -2430,7 +2430,7 @@ mod provenance_tests {
 mod display_provenance_tests {
     use super::*;
     use crate::game::native_guest_turn_tests::with_guests;
-    use horizon_core::provenance::{Actor, Loaded, Pass, Query, Sink, StackId};
+    use horizon_core::provenance::{Loaded, Pass, Query, Sink, StackId};
     use std::sync::Arc;
 
     const JUKEBOX: [i32; 3] = [2, 64, 4];
