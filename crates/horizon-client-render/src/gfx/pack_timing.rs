@@ -1725,7 +1725,6 @@ mod tests {
             timestamp_writes: Option<wgpu::RenderPassTimestampWrites<'_>>,
         ) -> wgpu::RenderPass<'e> {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: None,
                 timestamp_writes,
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: &self.color,

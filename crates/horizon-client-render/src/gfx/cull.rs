@@ -1914,7 +1914,6 @@ impl Cull {
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("Section culling"),
             timestamp_writes: timing.and_then(|t| t.writes("Occlusion test")),
-            color_attachments: &[],
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                 view,
                 depth_ops: None,
@@ -2453,7 +2452,6 @@ struct Rect {
                 {
                     let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                         label: Some("fill depth"),
-                        color_attachments: &[],
                         depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                             view: &view,
                             depth_ops: Some(wgpu::Operations {
@@ -3084,7 +3082,6 @@ struct Rect {
             {
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("spd test depth fill"),
-                    color_attachments: &[],
                     depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                         view: &view,
                         depth_ops: Some(wgpu::Operations {

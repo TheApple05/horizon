@@ -2404,7 +2404,6 @@ mod tests {
                 }],
             });
             let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: None,
                 bind_group_layouts: &[Some(&globals), Some(&empty), Some(&empty), Some(&outs)],
                 ..Default::default()
             });
@@ -2760,7 +2759,6 @@ struct TestOut {{
             entries: &[],
         });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: None,
             bind_group_layouts: &[
                 Some(&globals),
                 Some(&empty),
@@ -3022,7 +3020,6 @@ struct TestOut {{
             let outs = group_layout(&[storage(0, false)]);
             let empty = group_layout(&[]);
             let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: None,
                 bind_group_layouts: &[Some(&empty), Some(&pages), Some(&outs)],
                 ..Default::default()
             });

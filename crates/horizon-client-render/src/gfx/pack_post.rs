@@ -5265,7 +5265,6 @@ impl PackPost {
         let timestamp_writes = self.timing.as_mut().and_then(|t| t.writes(label));
         encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some(label),
-            color_attachments: &[],
             timestamp_writes,
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                 view: &targets.depth,
@@ -8228,7 +8227,6 @@ mod tests {
             let mut enc = device.create_command_encoder(&Default::default());
             {
                 let mut rp = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: None,
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                         view: &color_view,
                         depth_slice: None,

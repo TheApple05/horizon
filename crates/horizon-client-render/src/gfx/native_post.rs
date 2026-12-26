@@ -3809,7 +3809,6 @@ api = \"0.2\"
         let mut encoder = device.create_command_encoder(&Default::default());
         let clear = |encoder: &mut wgpu::CommandEncoder, r, z| {
             encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: None,
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: &color,
                     resolve_target: None,
@@ -4106,7 +4105,6 @@ api = \"0.2\"
             let mut encoder = device.create_command_encoder(&Default::default());
             {
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: None,
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                         view: &frame.surface_view,
                         resolve_target: None,
@@ -4122,7 +4120,6 @@ api = \"0.2\"
                 pass.draw(0..3, 0..1);
             }
             encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: None,
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: &color,
                     resolve_target: None,
@@ -4275,7 +4272,6 @@ api = \"0.2\"
         {
             let view = surface.create_view(&Default::default());
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: None,
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: &view,
                     resolve_target: None,
@@ -5351,7 +5347,6 @@ fn tonemap(input: TonemapInput) -> vec3<f32> {
             let mut encoder = device.create_command_encoder(&Default::default());
             {
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: None,
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                         view: &view,
                         resolve_target: None,

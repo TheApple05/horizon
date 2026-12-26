@@ -7785,7 +7785,6 @@ impl Renderer {
                                     store: wgpu::StoreOp::Store,
                                 },
                             })],
-                            depth_stencil_attachment: None,
                             ..Default::default()
                         });
                         lightmap.draw(&mut pass);

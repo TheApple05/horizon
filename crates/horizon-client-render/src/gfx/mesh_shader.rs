@@ -5186,7 +5186,6 @@ mod tests {
             {
                 let _rpass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("Clear depth for empty Hi-Z"),
-                    color_attachments: &[],
                     depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                         view: &depth_view,
                         depth_ops: Some(wgpu::Operations {

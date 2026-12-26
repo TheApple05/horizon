@@ -2328,7 +2328,6 @@ mod tests {
         });
         let wall_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("gpu hiz test wall"),
-            bind_group_layouts: &[],
             ..Default::default()
         });
         let wall_pipe = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -2417,7 +2416,6 @@ mod tests {
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("gpu hiz wall"),
-                color_attachments: &[],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                     view: &depth,
                     depth_ops: Some(wgpu::Operations {
@@ -4175,7 +4173,6 @@ struct Quad {
             before = kept;
             gpu.dispatch(&mut encoder, None);
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: None,
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: &view,
                     resolve_target: None,
