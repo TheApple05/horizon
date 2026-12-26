@@ -868,7 +868,7 @@ fn works_on_the_real_filesystem() {
 
 mod faults {
     use super::*;
-    use crate::sim::{Crash, FaultPlan, Op};
+    use crate::sim::{FaultPlan, Op};
 
     fn value(key: Key, version: u32) -> Vec<u8> {
         testkit::record(key, version, 3000)
@@ -1647,7 +1647,6 @@ mod open_limit {
     use crate::{
         StoreStats,
         faultkit::{FaultCampaign, fault_check},
-        sim::Crash,
         vfs::{VFile, WriteClass},
     };
     use std::{
