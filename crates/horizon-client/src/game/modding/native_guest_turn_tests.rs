@@ -1,12 +1,14 @@
 //! Real-game regressions for native handles used during a guest's turn.
 
 use super::lan::LanSettings;
+use horizon_client::items::ItemStack;
 use horizon_client::{
     lan::{Joined, NetConfig, PlayerSender, guest::Guest, hub::HubConfig},
     mobs::Mob,
 };
 use horizon_core::geometry::Vec3;
 use horizon_protocol::packets::configuration::ClientInformation;
+use horizon_protocol::packets::play::Clientbound as C;
 use mod_api::prelude::*;
 use std::sync::{
     Arc,
@@ -246,7 +248,6 @@ fn refused_wire_reload_preserves_hub_and_engine_generation() {
 #[test]
 #[ignore = "daily"]
 fn level_event_excludes_its_source_even_during_another_guests_turn() {
-    use horizon_client::lan::PlayerSender;
     use horizon_world::level::{LevelEvent, LevelEventPlayer};
 
     with_guests(|game| {
@@ -324,8 +325,6 @@ fn another_guest_and_online_players_are_visible_during_a_turn() {
 #[test]
 #[ignore = "daily"]
 fn another_guests_menu_and_push_work_during_a_turn() {
-    use horizon_client::items::ItemStack;
-
     with_guests(|game| {
         for conn in [12, 13] {
             game.as_guest(conn, |game| {
@@ -439,7 +438,7 @@ fn player_set_velocity_replaces_a_guests_motion() {
 #[ignore = "daily"]
 fn another_guests_services_work_during_a_turn() {
     use super::{api_values::TryIntoApi, commands::Target};
-    use horizon_client::{advancements as adv, command::args::Selector, items::ItemStack};
+    use horizon_client::{advancements as adv, command::args::Selector};
     use mod_api::PlayerInventoryKind::{Ender, Player};
     use mod_api::{CriterionContext, CriterionTest, CriterionTestError, TriggerCriterionError};
 
@@ -599,7 +598,6 @@ fn another_guests_services_work_during_a_turn() {
 #[test]
 #[ignore = "daily"]
 fn nested_guest_turns_restore_each_equipment_store() {
-    use horizon_client::items::ItemStack;
     use horizon_items::equipment::{BODY, SADDLE};
 
     with_guests(|game| {
@@ -733,7 +731,7 @@ fn another_guest_follows_a_vehicle_teleported_during_a_turn() {
 #[ignore = "daily"]
 fn a_mounted_guests_turn_publishes_its_teleport_without_dismounting() {
     use super::native_sound_refs::tests::packets;
-    use horizon_protocol::packets::play::{Clientbound as C, relative};
+    use horizon_protocol::packets::play::relative;
 
     with_guests(|game| {
         let horse = game.res.mob_types().get("minecraft:horse").unwrap().clone();
@@ -813,7 +811,6 @@ fn a_mounted_guests_turn_publishes_its_teleport_without_dismounting() {
 #[test]
 #[ignore = "daily"]
 fn server_services_preserve_identity_and_message_delivery() {
-    use horizon_protocol::packets::play::Clientbound as C;
     use mod_api::{ServerHost, Text};
     with_guests(|game| {
         let guests = &mut game.lan.as_mut().unwrap().hub.guests;
@@ -1207,7 +1204,6 @@ fn set_selected_slot_tells_an_acting_guests_client() {
 #[ignore = "daily"]
 fn a_vetoed_drop_gives_the_stack_back() {
     use super::api_values::TryIntoApi;
-    use horizon_client::items::ItemStack;
     use mod_api::{Flow, Hooks, ItemTossEvent, ModEntry, ServerHost};
     use mod_platform::testing::with_mods;
 
@@ -1502,7 +1498,6 @@ fn summon_stand(game: &mut super::Game<'_>) -> mod_api::EntityRef {
 
 /// Whether anything the server sent the acting player since `before` is a chat line.
 fn told_since(game: &super::Game<'_>, before: usize) -> bool {
-    use horizon_protocol::packets::play::Clientbound as C;
     game.guest_packets[before..]
         .iter()
         .any(|p| matches!(p, C::SystemChat(_)))
@@ -1537,7 +1532,6 @@ fn run_command_checks_the_line_at_the_level_given() {
 #[ignore = "daily"]
 fn run_command_runs_as_the_entity_from_where_it_is() {
     use super::api_values::TryIntoApi;
-    use horizon_client::items::ItemStack;
     use mod_api::PermissionLevel::Gamemasters;
     use mod_api::PlayerInventoryKind::Player;
 
@@ -1638,7 +1632,7 @@ fn run_command_answers_false_for_a_bad_line_or_a_stale_handle() {
 #[ignore = "daily"]
 fn run_command_refuses_a_player_whose_level_is_parked() {
     use super::api_values::TryIntoApi;
-    use horizon_client::{gamerules::vanilla::SEND_COMMAND_FEEDBACK, items::ItemStack};
+    use horizon_client::gamerules::vanilla::SEND_COMMAND_FEEDBACK;
     use mod_api::PermissionLevel::Owners;
     use mod_api::PlayerInventoryKind::Player;
 
@@ -2051,7 +2045,7 @@ fn an_interrupted_swap_takes_both_records_out_of_play_at_the_outer_turns_end() {
 #[test]
 #[ignore = "daily"]
 fn a_guests_goat_horn_reaches_a_host_sculk_sensor() {
-    use horizon_client::{containers::BlockEntity, items::ItemStack};
+    use horizon_client::containers::BlockEntity;
 
     with_guests(|game| {
         game.build_registries();
@@ -2097,7 +2091,6 @@ fn a_guests_goat_horn_reaches_a_host_sculk_sensor() {
 #[test]
 #[ignore = "daily"]
 fn a_mod_sends_a_player_titles_as_the_title_command_does() {
-    use horizon_protocol::packets::play::Clientbound as C;
     use mod_api::Text;
     with_guests(|game| {
         let a = game.players().server_players()[0];

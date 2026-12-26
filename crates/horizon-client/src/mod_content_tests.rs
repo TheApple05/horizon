@@ -1,4 +1,6 @@
 use super::*;
+use horizon_core::nbt::Tag;
+use horizon_mod_package::content::Item;
 #[path = "mod_content_item_metadata_tests.rs"]
 mod item_metadata_tests;
 use crate::{assets::Assets, blocks::BlockFacts, crafting::CraftingRemainder, items::Items};
@@ -280,10 +282,7 @@ fn state_light_compiles_in_final_order_and_relights_across_a_chunk_boundary() {
         chunk::Chunk,
         light::{self, LightChanges, LightTables},
     };
-    use horizon_world::{
-        level::GameplayStateSource,
-        registry::{BlockRegistry, BlockStateId},
-    };
+    use horizon_world::{level::GameplayStateSource, registry::BlockRegistry};
     use std::collections::HashMap;
     let declaration = r#"{"template":"minecraft:test","item":false,"properties":{"light":3},
       "state_properties":{"mode":{"type":"enum","values":["off","dim","bright"]}},
@@ -490,14 +489,10 @@ fn block_aliases_keep_the_original_item_in_placement_context() {
         position::BlockPos,
         random::LegacyRandom,
     };
-    use horizon_mod_package::content::{Block, Item};
-    use horizon_world::{
-        level::{
-            Behaviours, LevelAccess, LevelEvent, PlaceContext, PlaceOutcome, PlacementContext,
-            PlacementSource, Ticks,
-        },
-        loot::PackOverlay,
-        registry::BlockStateId,
+    use horizon_mod_package::content::Block;
+    use horizon_world::level::{
+        Behaviours, LevelAccess, LevelEvent, PlaceContext, PlaceOutcome, PlacementContext,
+        PlacementSource, Ticks,
     };
     use std::{cell::RefCell, collections::HashMap};
     let Some(base) = std::env::var_os("HORIZON_TEST_RESOURCES")
@@ -617,7 +612,6 @@ fn block_aliases_keep_the_original_item_in_placement_context() {
 
 #[test]
 fn block_compiles_ordinary_bindings_without_changing_components() {
-    use horizon_mod_package::content::Item;
     let (base, mut mods) = block_base(
         "place-block-bindings",
         &[r#"{"template":"minecraft:test","item":false}"#],
@@ -3296,7 +3290,6 @@ fn a_content_mod_adding_only_a_variant_records_its_registry_namespace() {
     let namespaces = crate::save::level_mods::registry_entry_namespaces(resources.data_changes());
     assert_eq!(namespaces, ["variant_mod"]);
     // A world saved with that mod and record counts the gone mod as registered content.
-    use horizon_core::nbt::Tag;
     let saved = Tag::compound([(
         "horizon",
         Tag::compound([
@@ -3359,7 +3352,6 @@ fn content_mod_trims_keep_their_wire_ids_and_resolve_both_draw_paths() {
     use crate::trims::{TrimRegistry, TrimTexture};
     use horizon_assets::item_model::{DisplayContext, NoEnv};
     use horizon_assets::resource_source::{Resource, ResourceSource};
-    use horizon_core::nbt::Tag;
     use horizon_protocol::{
         buf::{Codec, Reader, Writer},
         item::Slot,
@@ -3944,10 +3936,7 @@ fn a_mod_block_tag_naming_a_shared_tag_resolves_in_both_bundles() {
 #[ignore = "daily"]
 fn an_old_chunks_saved_village_comes_back_with_its_pieces() {
     use horizon_core::position::ChunkPos;
-    use {
-        horizon_core::nbt::Tag,
-        horizon_world::worldgen::blending::{OldWorld, SavedStart},
-    };
+    use horizon_world::worldgen::blending::{OldWorld, SavedStart};
     let Some(base) = prepared() else {
         return;
     };
@@ -4513,7 +4502,7 @@ fn biome_features(root: &Path) -> BTreeMap<String, serde_json::Value> {
 #[test]
 #[ignore = "daily"]
 fn blocks_and_items_declared_in_code_get_ids() {
-    use horizon_mod_package::content::{Block, Item};
+    use horizon_mod_package::content::Block;
     let Some(base) = prepared() else {
         return;
     };
@@ -4633,7 +4622,6 @@ fn blocks_and_items_declared_in_code_get_ids() {
 
 #[test]
 fn a_file_item_whose_remainder_was_refused_takes_only_its_mod_out() {
-    use horizon_mod_package::content::Item;
     let item = |id: &str, remainder: Option<&str>| Item {
         id: id.into(),
         template: "minecraft:diamond".into(),
@@ -4809,13 +4797,9 @@ fn content_wall_pairs_place_each_forms_own_state() {
         position::BlockPos,
         random::LegacyRandom,
     };
-    use horizon_world::{
-        level::{
-            Behaviours, LevelAccess, LevelEvent, PlaceContext, PlaceOutcome, PlacementContext,
-            PlacementSource, Ticks,
-        },
-        loot::PackOverlay,
-        registry::BlockStateId,
+    use horizon_world::level::{
+        Behaviours, LevelAccess, LevelEvent, PlaceContext, PlaceOutcome, PlacementContext,
+        PlacementSource, Ticks,
     };
     use std::cell::RefCell;
 
