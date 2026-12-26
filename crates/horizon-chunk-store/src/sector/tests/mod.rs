@@ -150,7 +150,7 @@ fn sector_makes_nested_root_durable() {
     let store = SectorStore::open(vfs.clone(), root, options).unwrap();
     store.write(&[(key, Some(b"durable"))]).unwrap();
     store.sync().unwrap();
-    let recovered = testkit::cut_power(&vfs, crate::sim::Crash::LoseAll, &mut Rng::new(0));
+    let recovered = testkit::cut_power(&vfs, Crash::LoseAll, &mut Rng::new(0));
     drop(store);
     let store = SectorStore::open(recovered, root, options).unwrap();
     assert_eq!(
@@ -264,7 +264,7 @@ fn interrupted_first_flush_leaves_only_an_unpublished_region() {
         .unwrap()
         .write_at(&vec![0; format::HEADER_BYTES as usize], 0)
         .unwrap();
-    let reboot = testkit::cut_power(&disk, crate::sim::Crash::KeepAll, &mut Rng::new(0));
+    let reboot = testkit::cut_power(&disk, Crash::KeepAll, &mut Rng::new(0));
     drop(store);
     assert!(reboot.exists(&path));
 
@@ -710,7 +710,7 @@ fn flips_after_several_flushes(options: SectorOptions, close: bool, seeds: u64) 
             drop(store);
             vfs
         } else {
-            let image = testkit::cut_power(&vfs, crate::sim::Crash::KeepAll, &mut Rng::new(0));
+            let image = testkit::cut_power(&vfs, Crash::KeepAll, &mut Rng::new(0));
             drop(store);
             image
         };
@@ -807,7 +807,7 @@ fn maintenance_durably_truncates_a_tail_without_moving_records() {
     store.sync().unwrap();
     let shortened = file.len().unwrap();
     assert!(shortened < (1 << 20));
-    let boot = testkit::cut_power(&vfs, crate::sim::Crash::LoseAll, &mut Rng::new(0));
+    let boot = testkit::cut_power(&vfs, Crash::LoseAll, &mut Rng::new(0));
     assert_eq!(boot.open(&path, false).unwrap().len().unwrap(), shortened);
     let reopened = SectorStore::open(boot, root, SectorOptions::default()).unwrap();
     assert_eq!(reopened.read(key).unwrap().as_deref(), Some(&b"first"[..]));

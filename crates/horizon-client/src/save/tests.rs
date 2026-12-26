@@ -1959,7 +1959,7 @@ fn chunk_attachments_survive_save_and_load() {
     chunk.set(1, 64, 2, chest.0);
     chunk
         .block_entities
-        .push((pos, crate::containers::BlockEntity::Chest(vec![None; 27])));
+        .push((pos, BlockEntity::Chest(vec![None; 27])));
     extras.block_entity_attachments.push((pos, block_data));
     chunk.saved = Some(Arc::new(extras));
     let saved = encode(&chunk, assets.registry, &biomes);
@@ -1993,10 +1993,9 @@ fn unopened_pending_containers_save_their_loot_table() {
     slots[3] = Some(crate::items::ItemStack::new("minecraft:bone", 2));
     let mut chunk = Chunk::empty(0, 0);
     chunk.set(1, 64, 2, chest.0);
-    chunk.block_entities.push((
-        (1, 64, 2),
-        crate::containers::BlockEntity::Chest(slots.clone()),
-    ));
+    chunk
+        .block_entities
+        .push(((1, 64, 2), BlockEntity::Chest(slots.clone())));
     let pending = PendingContainerLoot {
         table: string("minecraft:chests/simple_dungeon"),
         seed: Some(Tag::Long(42)),
@@ -2030,7 +2029,7 @@ fn unopened_pending_containers_save_their_loot_table() {
         .pending_loot
         .remove(&(1, 64, 2));
     // The shared unpack transition consumes metadata before inventory changes.
-    if let crate::containers::BlockEntity::Chest(s) = &mut chunk.block_entities[0].1 {
+    if let BlockEntity::Chest(s) = &mut chunk.block_entities[0].1 {
         s[3] = None;
         s[4] = Some(crate::items::ItemStack::new("minecraft:bone", 1));
     }
@@ -2051,7 +2050,7 @@ fn unopened_pending_containers_save_their_loot_table() {
         ]),
     )];
     chunk.saved = Some(Arc::new(extras));
-    if let crate::containers::BlockEntity::Chest(s) = &mut chunk.block_entities[0].1 {
+    if let BlockEntity::Chest(s) = &mut chunk.block_entities[0].1 {
         s.fill(None);
     }
     let emptied = saved_chest(&chunk);
@@ -2621,7 +2620,7 @@ fn saved_far_surface_reads_a_section_once_not_once_a_block() {
         run();
         started.elapsed()
     };
-    let (mut far_time, mut load_time) = (std::time::Duration::MAX, std::time::Duration::MAX);
+    let (mut far_time, mut load_time) = (Duration::MAX, Duration::MAX);
     for _ in 0..25 {
         far_time = far_time.min(time(&|| {
             std::hint::black_box(far());
@@ -3441,12 +3440,12 @@ fn crafter_block_entity_round_trips() {
     crafter.crafting_ticks = 3;
     let tag = block_entity_encode::encode(
         (7, 8, 9),
-        &crate::containers::BlockEntity::Crafter(crafter),
+        &BlockEntity::Crafter(crafter),
         "minecraft:crafter",
     );
     let (pos, back) = decode_block_entity(&tag).expect("crafter");
     assert_eq!(pos, (7, 8, 9));
-    let crate::containers::BlockEntity::Crafter(back) = back else {
+    let BlockEntity::Crafter(back) = back else {
         panic!("not a crafter");
     };
     assert_eq!(back.items[2].as_ref().map(|s| s.count), Some(5));
@@ -3466,11 +3465,11 @@ fn crafter_triggered_keeps_the_whole_int() {
         };
         let tag = block_entity_encode::encode(
             (0, 0, 0),
-            &crate::containers::BlockEntity::Crafter(crafter),
+            &BlockEntity::Crafter(crafter),
             "minecraft:crafter",
         );
         let (_, back) = decode_block_entity(&tag).expect("crafter");
-        let crate::containers::BlockEntity::Crafter(back) = back else {
+        let BlockEntity::Crafter(back) = back else {
             panic!("not a crafter");
         };
         assert_eq!(back.triggered, value);
@@ -3488,7 +3487,7 @@ fn crafter_triggered_double_load_floors_and_saturates() {
             ("triggered", Tag::Double(value.to_bits())),
         ]);
         let (_, back) = decode_block_entity(&tag).expect("crafter");
-        let crate::containers::BlockEntity::Crafter(back) = back else {
+        let BlockEntity::Crafter(back) = back else {
             panic!("not a crafter");
         };
         assert_eq!(back.triggered, expected, "triggered {value}d");
@@ -3503,19 +3502,19 @@ fn campfire_block_entity_round_trips() {
     c.total[1] = 600;
     let tag = block_entity_encode::encode(
         (3, 64, -2),
-        &crate::containers::BlockEntity::Campfire(Box::new(c.clone())),
+        &BlockEntity::Campfire(Box::new(c.clone())),
         "minecraft:soul_campfire",
     );
     // One block entity type for both campfires.
     assert_eq!(text(tag.get("id")).as_deref(), Some("minecraft:campfire"));
     let (pos, back) = decode_block_entity(&tag).expect("campfire");
     assert_eq!(pos, (3, 64, -2));
-    let crate::containers::BlockEntity::Campfire(back) = back else {
+    let BlockEntity::Campfire(back) = back else {
         panic!("not a campfire");
     };
     assert_eq!(*back, c);
     // The update tag a server's clients get: the items alone.
-    let campfire = crate::containers::BlockEntity::Campfire(Box::new(c));
+    let campfire = BlockEntity::Campfire(Box::new(c));
     let update = crate::lan::chunks::entity_tag(&campfire, false).expect("update tag");
     assert!(update.get("Items").is_some() && update.get("CookingTimes").is_none());
 }
@@ -3528,7 +3527,7 @@ fn a_lecterns_page_loads_within_its_book() {
     let page_of = |tag: &str| {
         let tag = horizon_core::nbt::parse_snbt(tag).unwrap().0;
         let (_, entity) = decode_block_entity(&tag).expect("lectern");
-        let crate::containers::BlockEntity::Lectern(l) = entity else {
+        let BlockEntity::Lectern(l) = entity else {
             panic!("not a lectern");
         };
         l.page
@@ -3567,15 +3566,11 @@ fn a_lecterns_page_loads_within_its_book() {
     );
     let tag = horizon_core::nbt::parse_snbt(&tag).unwrap().0;
     let (pos, entity) = decode_block_entity(&tag).expect("lectern");
-    let crate::containers::BlockEntity::Lectern(l) = entity else {
+    let BlockEntity::Lectern(l) = entity else {
         panic!("not a lectern");
     };
     assert_eq!(l.page, 1);
-    let saved = block_entity_encode::encode(
-        pos,
-        &crate::containers::BlockEntity::Lectern(l),
-        "minecraft:lectern",
-    );
+    let saved = block_entity_encode::encode(pos, &BlockEntity::Lectern(l), "minecraft:lectern");
     assert_eq!(number(saved.get("Page")), Some(1));
 }
 /// `LecternBlockEntity.saveAdditional` after `loadAdditional`: the load-faithful
@@ -3595,7 +3590,7 @@ fn a_loaded_lecterns_page_saves_clamped() {
         let source = horizon_core::nbt::parse_snbt(snbt).unwrap().0;
         let (pos, mut entity) = decode_block_entity(&source).expect("lectern");
         if let Some(page) = flip {
-            let crate::containers::BlockEntity::Lectern(l) = &mut entity else {
+            let BlockEntity::Lectern(l) = &mut entity else {
                 panic!("not a lectern");
             };
             l.page = page;
@@ -3641,15 +3636,11 @@ fn a_loaded_lecterns_page_saves_clamped() {
     let (pos, entity) = decode_block_entity(&source).expect("lectern");
     let encoded = block_entity_encode::encode(pos, &entity, "minecraft:lectern");
     assert_eq!(number(encoded.get("Page")), Some(0));
-    let crate::containers::BlockEntity::Lectern(mut l) = entity else {
+    let BlockEntity::Lectern(mut l) = entity else {
         panic!("not a lectern");
     };
     l.page = 0;
-    let encoded = block_entity_encode::encode(
-        pos,
-        &crate::containers::BlockEntity::Lectern(l),
-        "minecraft:lectern",
-    );
+    let encoded = block_entity_encode::encode(pos, &BlockEntity::Lectern(l), "minecraft:lectern");
     assert_eq!(number(encoded.get("Page")), Some(0));
 }
 /// `BeaconBlockEntity.loadAdditional` never reads `Levels`: a load-faithful
@@ -3669,7 +3660,7 @@ fn a_loaded_beacon_saves_zero_levels_until_ticked() {
     let full = full_block_entity_data(pos, &entity, "minecraft:beacon", Some(&source), None, None);
     assert_eq!(number(full.get("Levels")), Some(0));
     // The tick recomputed the pyramid to two levels: those save now.
-    let crate::containers::BlockEntity::Beacon(b) = &mut entity else {
+    let BlockEntity::Beacon(b) = &mut entity else {
         panic!("not a beacon");
     };
     b.levels = 2;
@@ -3858,7 +3849,7 @@ fn a_packed_block_entity_resaves_the_tag_it_was_loaded_with() {
     // writes: the encoded tags still match, but the entity was unpacked by
     // the brush, so it saves decoded (vanilla's live branch), with no
     // `hit_direction` and `keepPacked` false.
-    if let crate::containers::BlockEntity::Brushable(b) = &mut entity {
+    if let BlockEntity::Brushable(b) = &mut entity {
         b.hit_direction = Some(5);
     }
     let brushed = saved_block_entity(
@@ -3871,7 +3862,7 @@ fn a_packed_block_entity_resaves_the_tag_it_was_loaded_with() {
     assert_eq!(brushed.get("keepPacked"), Some(&Tag::Byte(0)));
     assert!(brushed.get("hit_direction").is_none());
     assert!(brushed.get("held_field").is_none());
-    if let crate::containers::BlockEntity::Brushable(b) = &mut entity {
+    if let BlockEntity::Brushable(b) = &mut entity {
         b.item = Some(crate::items::ItemStack::new("minecraft:sand", 1));
     }
     let decoded = saved_block_entity(
@@ -3919,14 +3910,14 @@ fn spawner_block_entity_round_trips() {
         .0;
     let (pos, back) = decode_block_entity(&saved).expect("spawner");
     assert_eq!(pos, (67, -52, -64));
-    let crate::containers::BlockEntity::Spawner(spawner) = &back else {
+    let BlockEntity::Spawner(spawner) = &back else {
         panic!("not a spawner");
     };
     let next = spawner.next_data().and_then(|d| d.id());
     assert_eq!(next.as_deref(), Some("minecraft:zombie"));
     let tag = block_entity_encode::encode(pos, &back, "minecraft:spawner");
     let (_, again) = decode_block_entity(&tag).expect("spawner again");
-    let crate::containers::BlockEntity::Spawner(again) = again else {
+    let BlockEntity::Spawner(again) = again else {
         panic!("not a spawner");
     };
     assert_eq!(again.update_tag(), spawner.update_tag());
@@ -4080,7 +4071,7 @@ fn native_saved_ids_must_match_the_declared_block_membership() {
         let (_, entity) = decode_block_entity_for_block(&tag("test:machine"), block).unwrap();
         assert!(entity.fits(block));
         assert_eq!(entity.id(), "test:machine");
-        let crate::containers::BlockEntity::Mod(m) = entity else {
+        let BlockEntity::Mod(m) = entity else {
             panic!("not native");
         };
         assert_eq!(m.nbt.get(&"energy".into()), Some(&Tag::Long(900)));
@@ -4123,7 +4114,7 @@ fn a_saved_shelf_tag_decodes_its_items_and_alignment() {
     .0;
     let (_, entity) =
         decode_block_entity_for_block(&saved, "minecraft:oak_shelf").expect("a saved shelf");
-    let crate::containers::BlockEntity::Shelf(shelf) = &entity else {
+    let BlockEntity::Shelf(shelf) = &entity else {
         panic!("not a shelf: {entity:?}");
     };
     let held = shelf.items[0].as_ref().expect("slot 0 held");
@@ -4135,7 +4126,7 @@ fn a_saved_shelf_tag_decodes_its_items_and_alignment() {
         crate::save::block_entity_encode::encode((1, 64, 2), &entity, "minecraft:oak_shelf");
     let (_, back) =
         decode_block_entity_for_block(&encoded, "minecraft:oak_shelf").expect("encoded shelf");
-    let crate::containers::BlockEntity::Shelf(back) = &back else {
+    let BlockEntity::Shelf(back) = &back else {
         panic!("not a shelf: {back:?}");
     };
     let held = back.items[0].as_ref().expect("slot 0 still held");
@@ -4169,7 +4160,7 @@ fn queued_client_update_fields_are_not_saved_or_taken_by_a_save() {
         .unwrap()
         .0;
     let (pos, entity) = decode_block_entity(&saved).unwrap();
-    let crate::containers::BlockEntity::Mod(machine) = &entity else {
+    let BlockEntity::Mod(machine) = &entity else {
         panic!("not a mod's");
     };
     let batch = Compound::from([("effect".into(), Tag::Int(23))]);
@@ -4190,7 +4181,7 @@ fn mod_block_entity_round_trips() {
         .0;
     let (pos, back) = decode_block_entity(&saved).expect("mod block entity");
     assert_eq!(pos, (5, -60, 12));
-    let crate::containers::BlockEntity::Mod(m) = &back else {
+    let BlockEntity::Mod(m) = &back else {
         panic!("not a mod's");
     };
     assert_eq!(m.id(), "gtmod:macerator");
@@ -4216,7 +4207,7 @@ fn mod_block_entity_round_trips() {
     .unwrap()
     .0;
     let (pos, back) = decode_block_entity(&saved).expect("mod block entity");
-    let crate::containers::BlockEntity::Mod(m) = &back else {
+    let BlockEntity::Mod(m) = &back else {
         panic!("not a mod's");
     };
     assert!(!m.nbt.contains_key(&"Items".into()));
@@ -4274,7 +4265,7 @@ fn mod_block_entity_round_trips() {
                 .unwrap()
                 .0;
         let (pos, back) = decode_block_entity(&saved).expect("mod block entity");
-        let crate::containers::BlockEntity::Mod(m) = &back else {
+        let BlockEntity::Mod(m) = &back else {
             panic!("not a mod's");
         };
         assert!(m.items.is_empty(), "{items}");
@@ -4355,12 +4346,12 @@ fn banner_block_entity_round_trips() {
     };
     let tag = block_entity_encode::encode(
         (1, 2, 3),
-        &crate::containers::BlockEntity::Banner(banner.clone()),
+        &BlockEntity::Banner(banner.clone()),
         "minecraft:red_banner",
     );
     let (pos, back) = decode_block_entity(&tag).expect("banner");
     assert_eq!(pos, (1, 2, 3));
-    let crate::containers::BlockEntity::Banner(back) = back else {
+    let BlockEntity::Banner(back) = back else {
         panic!("not a banner");
     };
     assert_eq!(back.layers, banner.layers);
@@ -4538,8 +4529,7 @@ fn end_gateway_exit_requires_spawnable_bounds() {
             ("z", Tag::Int(0)),
             ("exit_portal", Tag::IntArray(exit)),
         ]);
-        let (_, crate::containers::BlockEntity::EndGateway(g)) = decode_block_entity(&tag).unwrap()
-        else {
+        let (_, BlockEntity::EndGateway(g)) = decode_block_entity(&tag).unwrap() else {
             panic!("gateway");
         };
         assert_eq!(g.exit_portal.is_some(), valid);
@@ -7628,7 +7618,7 @@ fn a_commit_that_is_stuck_holds_up_no_other_file() {
             write_durable(&file("server.json"), b"1").unwrap();
             written.send(()).unwrap();
         });
-        let others = all_written.recv_timeout(std::time::Duration::from_secs(20));
+        let others = all_written.recv_timeout(Duration::from_secs(20));
         release.send(()).unwrap();
         others.expect("the other files waited for the one that is stuck");
     });
@@ -7804,7 +7794,7 @@ fn dropping_an_accepted_terrain_batch_reports_a_stopped_writer() {
         done.send(reader.flush().map_err(|e| e.to_string()))
             .unwrap();
     });
-    let limit = std::time::Duration::from_secs(5);
+    let limit = Duration::from_secs(5);
     // The signal is sent with the count locked. Dropping the receipt
     // cannot take that lock until the waiter enters the condition wait.
     started.recv_timeout(limit).unwrap();
