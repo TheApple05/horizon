@@ -4724,7 +4724,7 @@ mod tests {
             translucent_sprites: &HashSet::new(),
             atlas_revision: 1,
             nether: false,
-            lid: &|_| 0.0,
+            lid: &cache_lid,
             sign: &|_| None,
             sign_revision: None,
             banner: &|_, _| {},
@@ -4737,7 +4737,6 @@ mod tests {
         };
         // Compare the cached world path with the original model renderer,
         // including atlas replacement, current light and animated fallback.
-        scene.lid = &cache_lid;
         for nether in [false, true] {
             scene.nether = nether;
             for part in [ChestPart::Single, ChestPart::Left, ChestPart::Right] {

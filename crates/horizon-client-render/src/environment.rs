@@ -1580,7 +1580,6 @@ mod tests {
         // The tide clock a day on, the day clock at 0: first quarter.
         let tide = |_: &str| 24_000;
         let sky = environment.sample(&Sample {
-            day_time: 0,
             clock: Some(&tide),
             ..Sample::default()
         });
