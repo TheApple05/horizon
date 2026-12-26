@@ -15,6 +15,7 @@ use horizon_client::{
     },
     world::World,
 };
+use horizon_client::{containers::BlockEntity, items::ItemStack, lan::menu::Slots};
 use horizon_protocol::{
     PROTOCOL_VERSION,
     adapter::ServerVersion,
@@ -317,7 +318,7 @@ fn convention_tags_reach_providers_and_lan_guests_after_reload() {
     use horizon_client::{
         crafting::ResolvedSources,
         datapack::{DataPack, DataStore},
-        items::{ItemStack, Items},
+        items::Items,
         resource_source::ResourceSource,
     };
     use horizon_core::random::LegacyRandom;
@@ -1358,7 +1359,6 @@ fn guests_see_each_other_and_the_world_entities() {
 /// Horizon client has always read for a block's menu.
 #[test]
 fn menu_extra_data_comes_right_before_its_menu() {
-    use horizon_client::{items::ItemStack, lan::menu::Slots};
     use horizon_protocol::menu_extra;
     let Some(resources) = resources() else {
         return;
@@ -1445,7 +1445,6 @@ fn menu_extra_data_comes_right_before_its_menu() {
 /// takes back what its client predicted.
 #[test]
 fn a_spectators_container_click_is_taken_back() {
-    use horizon_client::{containers::BlockEntity, items::ItemStack, lan::menu::Slots};
     struct NoRules;
     impl horizon_client::lan::menu::Rules for NoRules {
         fn items(&self) -> &horizon_client::items::Items {
@@ -1540,7 +1539,7 @@ fn a_spectators_container_click_is_taken_back() {
 /// unlike a click on a vanilla container.
 #[test]
 fn a_spectators_click_on_a_native_menu_reaches_the_mod() {
-    use horizon_client::{items::ItemStack, lan::menu::NativeMenuEvent};
+    use horizon_client::lan::menu::NativeMenuEvent;
     let Some(resources) = resources() else {
         return;
     };
@@ -1664,7 +1663,6 @@ fn changed_biomes_reach_the_players_that_see_the_column() {
 
 #[test]
 fn a_click_past_the_menu_is_ignored() {
-    use horizon_client::{containers::BlockEntity, items::ItemStack, lan::menu::Slots};
     struct NoRules;
     impl horizon_client::lan::menu::Rules for NoRules {
         fn items(&self) -> &horizon_client::items::Items {
@@ -1825,7 +1823,7 @@ fn the_prediction_records_each_client_tick_and_the_server_ticks_it_had_seen() {
 #[ignore = "daily"]
 fn a_synced_mod_block_entity_reaches_the_chunks_players_once_a_tick() {
     use horizon_client::block_entity_types::{self, BlockEntityTypes};
-    use horizon_client::containers::{BlockEntity, ModBlockEntity};
+    use horizon_client::containers::ModBlockEntity;
     use horizon_core::nbt::{Compound, JavaString, Tag};
     let Some(resources) = resources() else {
         return;

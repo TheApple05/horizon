@@ -1,4 +1,17 @@
 use super::super::api_values::TryIntoApi;
+use super::super::{
+    Screen,
+    execution_role::ExecutionRole,
+    native_entity_refs::tests::{with_client_game, with_game},
+};
+use horizon_client::{chunk::Chunk, level_loading::Reason, mobs::Mob, motion::PlayerMotion};
+use horizon_core::geometry::Vec3;
+use horizon_protocol::{
+    connection::Pipe,
+    entity_data::{Value, serializer},
+    packets::play::{Clientbound as C, SpawnInfo},
+};
+use std::sync::Arc;
 
 #[path = "sync_parity_tests.rs"]
 mod sync_parity_tests;
@@ -178,7 +191,7 @@ fn menu_title_snapshot_tracks_open_replacement_and_close() {
 #[test]
 #[ignore = "daily"]
 fn a_menu_the_server_opens_closes_an_open_dialog() {
-    use horizon_protocol::packets::play::{self, Clientbound as C, DialogHolder};
+    use horizon_protocol::packets::play::{self, DialogHolder};
 
     super::super::native_entity_refs::tests::with_client_game(|game| {
         let (client, _server) = horizon_protocol::connection::Pipe::pair();
@@ -224,8 +237,7 @@ fn a_menu_the_server_opens_closes_an_open_dialog() {
 #[test]
 #[ignore = "daily"]
 fn menu_title_snapshot_follows_packet_and_close_paths() {
-    use horizon_protocol::packets::play::{self, Clientbound as C};
-    use std::sync::Arc;
+    use horizon_protocol::packets::play::{self};
 
     super::super::native_entity_refs::tests::with_client_game(|game| {
         let (client, _server) = horizon_protocol::connection::Pipe::pair();
@@ -349,10 +361,10 @@ fn menu_title_snapshot_follows_packet_and_close_paths() {
 #[ignore = "daily"]
 fn a_vetoed_container_close_keeps_a_mod_screens_menu_reads_but_refuses_submits() {
     use horizon_client::menu::Input;
-    use horizon_protocol::packets::play::{self, Clientbound as C};
+    use horizon_protocol::packets::play::{self};
     use mod_api::{ClientHost, Hooks, ModEntry, ScreenOpening, ScreenOpeningEvent};
     use mod_platform::testing::with_mods;
-    use std::sync::{Arc, Mutex};
+    use std::sync::Mutex;
 
     /// Vetoes every screen change while armed, recording the current
     /// screen's title as the opening hook sees it.
@@ -504,17 +516,11 @@ fn a_vetoed_container_close_keeps_a_mod_screens_menu_reads_but_refuses_submits()
 #[ignore = "daily"]
 fn stopping_a_retained_client_dig_aborts_only_once() {
     use crate::game::{Hit, native_entity_refs::tests::with_client_game};
-    use horizon_client::{chunk::Chunk, motion::PlayerMotion};
-    use horizon_core::geometry::Vec3;
-    use horizon_protocol::connection::Pipe;
     use mod_api::{
         ClientHost, ClientMiningPredictEvent, ClientPacketSendEvent, Flow, Hooks, ModEntry,
     };
     use mod_platform::testing::with_mods;
-    use std::sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     struct CountActions {
         packets: Arc<AtomicUsize>,
@@ -604,10 +610,7 @@ fn stopping_a_retained_client_dig_aborts_only_once() {
 #[ignore = "daily"]
 fn remote_player_use_animation_dispatches_once() {
     use mod_api::{Hooks, Host, ItemPart, ModEntry, Mods, Registrar, UseAnimationV2Event};
-    use std::sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
     #[derive(Clone)]
     struct Part(Arc<AtomicUsize>);
     #[mod_api::horizon_part]
@@ -666,13 +669,9 @@ fn remote_player_use_animation_dispatches_once() {
 #[test]
 #[ignore = "daily"]
 fn update_attributes_answers_the_local_players_living_reads() {
-    use super::super::native_entity_refs::tests::with_client_game;
-    use horizon_client::{mobs::Mob, motion::PlayerMotion};
-    use horizon_core::geometry::Vec3;
     use horizon_protocol::{
         buf::Reader,
-        connection::Pipe,
-        packets::play::{self, Clientbound as C},
+        packets::play::{self},
     };
 
     with_client_game(|game| {
@@ -761,14 +760,9 @@ fn update_attributes_answers_the_local_players_living_reads() {
 #[test]
 #[ignore = "daily"]
 fn client_sleep_metadata_and_tick_preserve_shape_and_authoritative_positions() {
-    use super::super::{execution_role::ExecutionRole, native_entity_refs::tests::with_game};
-    use horizon_client::{chunk::Chunk, mobs::Mob, motion::PlayerMotion};
-    use horizon_core::geometry::Vec3;
     use horizon_protocol::{
         buf::Reader,
-        connection::Pipe,
-        entity_data::{Value, serializer},
-        packets::play::{self, Clientbound as C},
+        packets::play::{self},
     };
 
     let deliver = |game: &mut super::super::Game<'_>, packet: C| {
@@ -951,11 +945,7 @@ fn client_sleep_metadata_and_tick_preserve_shape_and_authoritative_positions() {
 #[test]
 #[ignore = "daily"]
 fn mods_replace_and_cancel_received_chat() {
-    use super::super::{execution_role::ExecutionRole, native_entity_refs::tests::with_game};
-    use horizon_protocol::{
-        connection::Pipe,
-        packets::play::{self, Clientbound as C},
-    };
+    use horizon_protocol::packets::play::{self};
 
     struct Censor;
     #[mod_api::__subscriptions]
@@ -1048,11 +1038,7 @@ fn mods_replace_and_cancel_received_chat() {
 #[test]
 #[ignore = "daily"]
 fn hide_matched_names_drops_hidden_players_system_chat() {
-    use super::super::native_entity_refs::tests::with_client_game;
-    use horizon_protocol::{
-        connection::Pipe,
-        packets::play::{self, Clientbound as C},
-    };
+    use horizon_protocol::packets::play::{self};
 
     with_client_game(|game| {
         let (client, _server) = Pipe::pair();
@@ -1112,9 +1098,6 @@ fn hide_matched_names_drops_hidden_players_system_chat() {
 #[test]
 #[ignore = "daily"]
 fn mod_chat_needs_a_joined_player_and_what_the_chat_option_allows() {
-    use super::super::{execution_role::ExecutionRole, native_entity_refs::tests::with_game};
-    use horizon_protocol::connection::Pipe;
-
     with_game(|game| {
         game.options.execution_role = ExecutionRole::Client;
         assert!(mod_api::prelude::NetworkClientHost::send_chat(game, "/warp spawn").is_err());
@@ -1140,8 +1123,7 @@ fn mod_chat_needs_a_joined_player_and_what_the_chat_option_allows() {
 #[test]
 #[ignore = "daily"]
 fn a_mod_chat_line_shows_locally_and_sends_nothing() {
-    use super::super::{execution_role::ExecutionRole, native_entity_refs::tests::with_game};
-    use horizon_protocol::connection::{Connection, Pipe};
+    use horizon_protocol::connection::Connection;
 
     with_game(|game| {
         game.options.execution_role = ExecutionRole::Client;
@@ -1176,7 +1158,6 @@ fn a_mod_chat_line_shows_locally_and_sends_nothing() {
 #[test]
 #[ignore = "daily"]
 fn a_mods_tagged_chat_line_replaces_and_removes_on_the_windows_own_chat() {
-    use super::super::{execution_role::ExecutionRole, native_entity_refs::tests::with_game};
     use horizon_client::{
         chat::{ChatAbilities, ChatVisibility},
         crash::{ModCall, enter_native_mod},
@@ -1253,9 +1234,7 @@ fn a_mods_tagged_chat_line_replaces_and_removes_on_the_windows_own_chat() {
 #[test]
 #[ignore = "daily"]
 fn a_mods_tagged_chat_line_replaces_and_removes_on_a_connections_chat() {
-    use super::super::{execution_role::ExecutionRole, native_entity_refs::tests::with_game};
     use horizon_client::crash::{ModCall, enter_native_mod};
-    use horizon_protocol::connection::Pipe;
     use mod_api::prelude::NetworkClientHost;
 
     with_game(|game| {
@@ -1317,13 +1296,7 @@ fn a_mods_tagged_chat_line_replaces_and_removes_on_a_connections_chat() {
 #[test]
 #[ignore = "daily"]
 fn a_demo_server_opens_the_intro_and_adds_its_help_lines() {
-    use super::super::{
-        Screen, execution_role::ExecutionRole, native_entity_refs::tests::with_game,
-    };
-    use horizon_protocol::{
-        connection::Pipe,
-        packets::play::{Clientbound as C, GameEvent},
-    };
+    use horizon_protocol::packets::play::GameEvent;
 
     with_game(|game| {
         game.options.execution_role = ExecutionRole::Client;
@@ -1362,10 +1335,7 @@ fn a_demo_server_opens_the_intro_and_adds_its_help_lines() {
 #[test]
 #[ignore = "daily"]
 fn a_rejected_open_screen_retires_the_previous_menu_but_a_rejected_mount_does_not() {
-    use super::super::{Screen, native_entity_refs::tests::with_game};
-    use horizon_client::mobs::Mob;
-    use horizon_core::geometry::Vec3;
-    use horizon_protocol::packets::play::{self, Clientbound as C, MountScreenOpen, OpenScreen};
+    use horizon_protocol::packets::play::{self, MountScreenOpen, OpenScreen};
 
     with_game(|game| {
         let (mut reader, _writer) = connect_menu_test(game);
@@ -1448,10 +1418,8 @@ fn a_rejected_open_screen_retires_the_previous_menu_but_a_rejected_mount_does_no
 #[test]
 #[ignore = "daily"]
 fn a_remote_mount_screen_with_nine_columns_keeps_every_chest_slot() {
-    use super::super::{mount_menu::CHEST, native_entity_refs::tests::with_game};
-    use horizon_client::mobs::Mob;
-    use horizon_core::geometry::Vec3;
-    use horizon_protocol::packets::play::{Clientbound as C, MountScreenOpen};
+    use super::super::mount_menu::CHEST;
+    use horizon_protocol::packets::play::MountScreenOpen;
 
     with_game(|game| {
         let (_reader, _writer) = connect_menu_test(game);
@@ -1503,10 +1471,7 @@ fn a_remote_mount_screen_with_nine_columns_keeps_every_chest_slot() {
 #[test]
 #[ignore = "daily"]
 fn a_servers_spawn_keeps_its_dimension_for_the_compass() {
-    use super::super::native_entity_refs::tests::with_game;
-    use horizon_protocol::packets::play::{
-        Clientbound as C, GlobalPos, SetDefaultSpawnPosition,
-    };
+    use horizon_protocol::packets::play::{GlobalPos, SetDefaultSpawnPosition};
     with_game(|game| {
         let (_reader, _writer) = connect_menu_test(game);
         spawn_menu_test(game);
@@ -1540,10 +1505,8 @@ fn a_servers_spawn_keeps_its_dimension_for_the_compass() {
 #[test]
 #[ignore = "daily"]
 fn a_remote_mount_screen_with_zero_negative_or_absurd_columns_opens_safely() {
-    use super::super::{mount_menu::CHEST, native_entity_refs::tests::with_game};
-    use horizon_client::mobs::Mob;
-    use horizon_core::geometry::Vec3;
-    use horizon_protocol::packets::play::{Clientbound as C, MountScreenOpen};
+    use super::super::mount_menu::CHEST;
+    use horizon_protocol::packets::play::MountScreenOpen;
 
     with_game(|game| {
         let (_reader, _writer) = connect_menu_test(game);
@@ -1591,11 +1554,8 @@ fn a_remote_mount_screen_with_zero_negative_or_absurd_columns_opens_safely() {
 #[test]
 #[ignore = "daily"]
 fn the_hand_swap_event_keeps_whole_stacks() {
-    use super::super::native_entity_refs::tests::with_game;
-    use horizon_client::mobs::Mob;
-    use horizon_core::geometry::Vec3;
     use horizon_items::equipment::{MAINHAND, OFFHAND};
-    use horizon_protocol::packets::play::{Clientbound as C, EntityEvent};
+    use horizon_protocol::packets::play::EntityEvent;
 
     with_game(|game| {
         let kind = game
@@ -1692,11 +1652,9 @@ fn client_menu_slot_mapping_covers_inventory_and_containers() {
 #[test]
 #[ignore = "daily"]
 fn transactional_bucket_hands_reach_the_owning_client() {
-    use super::super::{
-        native_entity_refs::tests::with_client_game, native_guest_turn_tests::with_guests,
-    };
+    use super::super::native_guest_turn_tests::with_guests;
     use horizon_client::lan::{Out, PlayerSender};
-    use horizon_protocol::{buf::Reader, packets::play::Clientbound as C};
+    use horizon_protocol::buf::Reader;
     use mod_api::{HostTransaction, ITEM_FLUIDS, ItemPlace, ServerHost, move_resources};
 
     with_guests(|server| {
@@ -1804,9 +1762,8 @@ pub(crate) fn connect_menu_test(
     horizon_protocol::connection::ConnReader,
     horizon_protocol::connection::ConnWriter,
 ) {
-    use super::super::execution_role::ExecutionRole;
     use horizon_protocol::{
-        connection::{Connection, Pipe},
+        connection::Connection,
         packets::{Empty, configuration as cfg, login},
     };
     game.options.execution_role = ExecutionRole::Client;
@@ -1854,8 +1811,7 @@ pub(crate) fn connect_menu_test(
 #[test]
 #[ignore = "daily"]
 fn dimension_transition_screen_is_selected_at_entry_drawn_and_dropped() {
-    use super::super::{execution_role::ExecutionRole, native_entity_refs::tests::with_game};
-    use horizon_client::{hud::HudBatch, level_loading::Reason};
+    use horizon_client::hud::HudBatch;
     use mod_api::__private::game::RegistrationContextNew;
     use mod_api::{DimensionTransition, DimensionTransitionScreen};
 
@@ -1940,8 +1896,6 @@ fn dimension_transition_screen_is_selected_at_entry_drawn_and_dropped() {
 pub(crate) fn spawn_menu_test(
     game: &mut super::Game<'_>,
 ) -> horizon_protocol::packets::play::SpawnInfo {
-    use horizon_client::level_loading::Reason;
-    use horizon_protocol::packets::play::SpawnInfo;
     let spawn = SpawnInfo {
         dimension_type: 0,
         dimension: "minecraft:overworld".into(),
@@ -1967,9 +1921,7 @@ pub(crate) fn spawn_menu_test(
 #[test]
 #[ignore = "daily"]
 fn a_player_who_joins_dead_gets_the_death_screen_or_asks_to_respawn() {
-    use super::super::{Screen, native_entity_refs::tests::with_game};
-    use horizon_client::chunk::Chunk;
-    use horizon_protocol::packets::play::{self, Clientbound as C, Serverbound as S};
+    use horizon_protocol::packets::play::{self, Serverbound as S};
 
     with_game(|game| {
         let (mut reader, _writer) = connect_menu_test(game);
@@ -2042,7 +1994,6 @@ fn a_player_who_joins_dead_gets_the_death_screen_or_asks_to_respawn() {
 #[test]
 #[ignore = "daily"]
 fn an_empty_hand_right_click_on_the_crafting_result_is_sent() {
-    use super::super::{Screen, native_entity_refs::tests::with_game};
     use horizon_client::menu::Input;
     use horizon_protocol::packets::play;
 
@@ -2081,18 +2032,17 @@ fn an_empty_hand_right_click_on_the_crafting_result_is_sent() {
 #[test]
 #[ignore = "daily"]
 fn stock_click_predictions_match_loopback_packets_with_or_without_listener() {
-    use super::super::native_entity_refs::tests::with_client_game;
     use horizon_client::menu::Input;
     use horizon_protocol::{
         item::Stack,
-        packets::play::{self, Clientbound as C, Serverbound as S},
+        packets::play::{self, Serverbound as S},
     };
     use mod_api::{
         ClientHost, ContainerClickSentEvent, ContainerClickSnapshot, Hooks, ModEntry,
         PredictedClickStack,
     };
     use mod_platform::testing::with_mods;
-    use std::sync::{Arc, Mutex};
+    use std::sync::Mutex;
 
     struct Observe(Arc<Mutex<Vec<ContainerClickSnapshot>>>);
     #[mod_api::__subscriptions]
@@ -2251,14 +2201,9 @@ fn stock_click_predictions_match_loopback_packets_with_or_without_listener() {
 #[test]
 #[ignore = "daily"]
 fn client_menu_reads_follow_packets_and_lifetimes() {
-    use super::super::{
-        Screen, execution_role::ExecutionRole, native_entity_refs::tests::with_game,
-    };
-    use horizon_client::level_loading::Reason;
     use horizon_protocol::{
-        connection::Pipe,
         item::Stack,
-        packets::play::{self, Clientbound as C},
+        packets::play::{self},
     };
 
     with_game(|game| {
@@ -2581,10 +2526,7 @@ fn client_menu_reads_follow_packets_and_lifetimes() {
 #[test]
 #[ignore = "daily"]
 fn client_menu_close_and_button_click_reach_the_server() {
-    use super::super::{
-        Screen, execution_role::ExecutionRole, native_entity_refs::tests::with_game,
-    };
-    use horizon_protocol::packets::play::{self, Clientbound as C};
+    use horizon_protocol::packets::play::{self};
 
     with_game(|game| {
         let (mut reader, _writer) = connect_menu_test(game);
@@ -2677,10 +2619,7 @@ fn client_menu_close_and_button_click_reach_the_server() {
 #[test]
 #[ignore = "daily"]
 fn client_menu_destroy_carried_only_clears_creative_cursor() {
-    use super::super::{
-        Screen, execution_role::ExecutionRole, native_entity_refs::tests::with_game,
-    };
-    use horizon_protocol::packets::play::{self, Clientbound as C};
+    use horizon_protocol::packets::play::{self};
 
     with_game(|game| {
         let (mut reader, _writer) = connect_menu_test(game);
@@ -2768,9 +2707,9 @@ fn client_menu_destroy_carried_only_clears_creative_cursor() {
 #[test]
 #[ignore = "daily"]
 fn a_server_container_close_takes_down_any_screen() {
-    use super::super::{Screen, books::BookScreen, native_entity_refs::tests::with_game};
+    use super::super::books::BookScreen;
     use horizon_client::signs::SignData;
-    use horizon_protocol::packets::play::{self, Clientbound as C, Serverbound as S};
+    use horizon_protocol::packets::play::{self, Serverbound as S};
 
     with_game(|game| {
         let (mut reader, _writer) = connect_menu_test(game);
@@ -2863,7 +2802,7 @@ fn a_server_container_close_takes_down_any_screen() {
 #[ignore = "daily"]
 fn broken_registry_configuration_stops_join_and_reconfiguration() {
     use super::{Dynamic, Event, Received};
-    use std::{sync::Arc, time::Instant};
+    use std::time::Instant;
     super::super::native_entity_refs::tests::with_client_game(|game| {
         let mut broken = Dynamic::default();
         broken.registries.insert(
@@ -2909,11 +2848,7 @@ fn broken_registry_configuration_stops_join_and_reconfiguration() {
 #[test]
 #[ignore = "daily"]
 fn client_handles_reach_a_custom_level() {
-    use super::super::{execution_role::ExecutionRole, native_entity_refs::tests::with_game};
-    use horizon_client::level_loading::Reason;
-    use horizon_protocol::{connection::Pipe, packets::play::SpawnInfo};
     use mod_api::{DimensionKey, LevelRef};
-    use std::sync::Arc;
 
     with_game(|game| {
         game.options.execution_role = ExecutionRole::Client;
@@ -3103,18 +3038,9 @@ fn client_handles_reach_a_custom_level() {
 #[test]
 #[ignore = "daily"]
 fn client_handle_reads_answer_from_the_clients_copy() {
-    use super::super::{execution_role::ExecutionRole, native_entity_refs::tests::with_game};
-    use horizon_client::{
-        chunk::Chunk, first_person::Hand, level_loading::Reason, motion::PlayerMotion,
-    };
-    use horizon_core::geometry::Vec3;
-    use horizon_protocol::{
-        connection::Pipe,
-        entity_data::{Value, serializer},
-        packets::play::{self, Clientbound as C, SpawnInfo},
-    };
+    use horizon_client::first_person::Hand;
+    use horizon_protocol::packets::play::{self};
     use mod_api::{EntityRef, EquipmentSlot, GlobalPos};
-    use std::sync::Arc;
 
     with_game(|game| {
         game.options.execution_role = ExecutionRole::Client;
@@ -3331,13 +3257,8 @@ fn client_handle_reads_answer_from_the_clients_copy() {
 #[test]
 #[ignore = "daily"]
 fn client_day_time_reads_overworld_clock_across_packets_and_levels() {
-    use super::super::{execution_role::ExecutionRole, native_entity_refs::tests::with_game};
-    use horizon_protocol::{
-        connection::Pipe,
-        packets::play::{self, Clientbound as C},
-    };
+    use horizon_protocol::packets::play::{self};
     use mod_api::LevelRef;
-    use std::sync::Arc;
 
     with_game(|game| {
         game.options.execution_role = ExecutionRole::Client;
@@ -3557,12 +3478,8 @@ fn client_day_time_reads_overworld_clock_across_packets_and_levels() {
 #[test]
 #[ignore = "daily"]
 fn the_camera_entitys_name_tag_shows_only_once_the_view_detaches() {
-    use super::super::{
-        native_entity_refs::tests::with_client_game, native_lifecycle::NativeLifecycle,
-    };
-    use horizon_client::{entities::ArmorStand, level_loading::Reason, text::Text};
-    use horizon_core::geometry::Vec3;
-    use horizon_protocol::{connection::Pipe, packets::play::SpawnInfo};
+    use super::super::native_lifecycle::NativeLifecycle;
+    use horizon_client::{entities::ArmorStand, text::Text};
 
     with_client_game(|game| {
         game.native_lifecycle = NativeLifecycle::default();
@@ -3605,15 +3522,8 @@ fn the_camera_entitys_name_tag_shows_only_once_the_view_detaches() {
 #[test]
 #[ignore = "daily"]
 fn client_camera_entity_returns_to_player_after_removal() {
-    use super::super::{
-        Game, native_entity_refs::tests::with_client_game, native_lifecycle::NativeLifecycle,
-    };
-    use horizon_client::{level_loading::Reason, motion::PlayerMotion};
-    use horizon_core::geometry::Vec3;
-    use horizon_protocol::{
-        connection::Pipe,
-        packets::play::{self, Clientbound as C, SpawnInfo},
-    };
+    use super::super::{Game, native_lifecycle::NativeLifecycle};
+    use horizon_protocol::packets::play::{self};
     use mod_api::ClientHost;
 
     with_client_game(|game| {
@@ -3748,16 +3658,8 @@ fn client_camera_entity_returns_to_player_after_removal() {
 #[test]
 #[ignore = "daily"]
 fn add_entity_refuses_a_player_with_no_player_info_entry() {
-    use super::super::{
-        native_entity_refs::tests::with_client_game, native_lifecycle::NativeLifecycle,
-    };
-    use horizon_client::{level_loading::Reason, motion::PlayerMotion};
-    use horizon_core::geometry::Vec3;
-    use horizon_protocol::{
-        connection::Pipe,
-        entity_data::Value,
-        packets::play::{self, Clientbound as C, MoveEntity, SpawnInfo},
-    };
+    use super::super::native_lifecycle::NativeLifecycle;
+    use horizon_protocol::packets::play::{self, MoveEntity};
     use mod_api::ClientHost;
 
     with_client_game(|game| {
@@ -3934,15 +3836,8 @@ fn add_entity_refuses_a_player_with_no_player_info_entry() {
 #[test]
 #[ignore = "daily"]
 fn add_entity_spawns_a_known_but_unlisted_player() {
-    use super::super::{
-        native_entity_refs::tests::with_client_game, native_lifecycle::NativeLifecycle,
-    };
-    use horizon_client::{level_loading::Reason, motion::PlayerMotion};
-    use horizon_core::geometry::Vec3;
-    use horizon_protocol::{
-        connection::Pipe,
-        packets::play::{self, Clientbound as C, SpawnInfo},
-    };
+    use super::super::native_lifecycle::NativeLifecycle;
+    use horizon_protocol::packets::play::{self};
 
     with_client_game(|game| {
         game.native_lifecycle = NativeLifecycle::default();
@@ -4017,13 +3912,7 @@ fn add_entity_spawns_a_known_but_unlisted_player() {
 #[test]
 #[ignore = "daily"]
 fn client_player_reads_answer_from_the_local_players_copy() {
-    use super::super::{execution_role::ExecutionRole, native_entity_refs::tests::with_game};
-    use horizon_client::{level_loading::Reason, motion::PlayerMotion};
-    use horizon_core::geometry::Vec3;
-    use horizon_protocol::{
-        connection::Pipe,
-        packets::play::{self, Clientbound as C, SpawnInfo},
-    };
+    use horizon_protocol::packets::play::{self};
     use mod_api::{EntityRef, GameMode};
 
     with_game(|game| {
@@ -4174,16 +4063,8 @@ fn client_player_reads_answer_from_the_local_players_copy() {
 #[test]
 #[ignore = "daily"]
 fn client_epochs_follow_level_replacement_and_logout() {
-    use super::super::{
-        execution_role::ExecutionRole, native_entity_refs::tests::with_game,
-        native_lifecycle::NativeLifecycle,
-    };
-    use horizon_client::{level_loading::Reason, mobs::Mob, motion::PlayerMotion};
-    use horizon_core::geometry::Vec3;
-    use horizon_protocol::{
-        connection::Pipe,
-        packets::play::{Clientbound, Respawn, SpawnInfo},
-    };
+    use super::super::native_lifecycle::NativeLifecycle;
+    use horizon_protocol::packets::play::{Clientbound, Respawn};
     use mod_api::{CrosshairTarget, EntityRef};
 
     with_game(|game| {
@@ -4277,12 +4158,7 @@ fn client_epochs_follow_level_replacement_and_logout() {
 #[test]
 #[ignore = "daily"]
 fn connection_and_dimension_replacement_clear_every_particle_group() {
-    use super::super::{
-        execution_role::ExecutionRole, native_entity_refs::tests::with_game,
-        native_hooks::particle_count_tests::fill,
-    };
-    use horizon_client::level_loading::Reason;
-    use horizon_protocol::{connection::Pipe, packets::play::SpawnInfo};
+    use super::super::native_hooks::particle_count_tests::fill;
     with_game(|game| {
         game.options.execution_role = ExecutionRole::Client;
         fill(game);
@@ -4321,11 +4197,9 @@ fn connection_and_dimension_replacement_clear_every_particle_group() {
 #[test]
 #[ignore = "daily"]
 fn transient_old_cache_center_keeps_the_destination_column() {
-    use super::super::{execution_role::ExecutionRole, native_entity_refs::tests::with_game};
     use horizon_protocol::{
         chunk::{ChunkData, LightData, Paletted, Section, Strategy},
-        connection::Pipe,
-        packets::play::{self, Clientbound as C},
+        packets::play::{self},
     };
 
     with_game(|game| {
@@ -4403,12 +4277,10 @@ fn transient_old_cache_center_keeps_the_destination_column() {
 #[test]
 #[ignore = "daily"]
 fn replay_playback_keeps_columns_until_their_slot_is_reused() {
-    use super::super::{execution_role::ExecutionRole, native_entity_refs::tests::with_game};
     use horizon_client::studio::{McprWriter, Metadata, ReplayDriver};
     use horizon_protocol::{
         chunk::{ChunkData, LightData, Paletted, Section, Strategy},
-        connection::Pipe,
-        packets::play::{self, Clientbound as C},
+        packets::play::{self},
     };
     use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -4538,11 +4410,9 @@ fn replay_playback_keeps_columns_until_their_slot_is_reused() {
 #[test]
 #[ignore = "daily"]
 fn client_chunk_storage_parity_fixture() {
-    use super::super::{execution_role::ExecutionRole, native_entity_refs::tests::with_game};
     use horizon_protocol::{
         chunk::{ChunkData, LightData, Paletted, Section, Strategy},
-        connection::Pipe,
-        packets::play::{self, Clientbound as C},
+        packets::play::{self},
     };
 
     #[derive(Clone, Copy)]
@@ -4685,9 +4555,6 @@ fn client_chunk_storage_parity_fixture() {
 #[test]
 #[ignore = "daily"]
 fn forgetting_and_closing_remote_columns_clear_their_data() {
-    use super::super::native_entity_refs::tests::with_game;
-    use horizon_client::chunk::Chunk;
-
     with_game(|game| {
         for x in 0..2 {
             game.streaming
@@ -4745,9 +4612,6 @@ fn forgetting_and_closing_remote_columns_clear_their_data() {
 #[test]
 #[ignore = "daily"]
 fn every_free_route_returns_the_columns_it_freed_once() {
-    use super::super::native_entity_refs::tests::with_game;
-    use horizon_client::chunk::Chunk;
-
     with_game(|game| {
         for x in [0, 1] {
             game.streaming
@@ -4781,9 +4645,6 @@ fn every_free_route_returns_the_columns_it_freed_once() {
 #[test]
 #[ignore = "daily"]
 fn streaming_adoption_and_resend_stay_resident_until_the_forget() {
-    use super::super::native_entity_refs::tests::with_game;
-    use horizon_client::chunk::Chunk;
-
     with_game(|game| {
         game.streaming
             .insert_remote(&mut game.world, Chunk::empty(0, 0));
@@ -4878,12 +4739,8 @@ fn tracking_emitters_follow_the_packet_target() {
         Audio, Game, Options, Progress, Settings, execution_role::ExecutionRole, load_resources,
         totem::TOTEM_EVENT,
     };
-    use horizon_client::{motion::PlayerMotion, particles::ParticleType, pose::Pose};
-    use horizon_core::geometry::Vec3;
-    use horizon_protocol::{
-        entity_data::{Value, serializer},
-        packets::play::{self, Clientbound as C},
-    };
+    use horizon_client::{particles::ParticleType, pose::Pose};
+    use horizon_protocol::packets::play::{self};
 
     let root = std::path::PathBuf::from(std::env::var_os("HORIZON_TEST_RESOURCES").unwrap());
     let settings = Settings::default();
@@ -5058,12 +4915,9 @@ fn typed_chat_is_sent_as_the_client_chat_event_leaves_it() {
 #[ignore = "daily"]
 fn block_alias_survival_consumption_and_client_prediction() {
     use crate::game::World;
-    use horizon_client::{
-        chunk::Chunk,
-        mod_content::{ContentMod, build},
-    };
+    use horizon_client::mod_content::{ContentMod, build};
     use horizon_mod_package::content::{Block, Content, Item};
-    use std::{path::PathBuf, sync::Arc};
+    use std::path::PathBuf;
     let base = PathBuf::from(
         std::env::var_os("HORIZON_TEST_RESOURCES").expect("prepared resources required"),
     );
@@ -5184,11 +5038,8 @@ use horizon_core::nbt::Tag;
 #[ignore = "daily"]
 fn a_servers_client_takes_its_speed_from_the_attributes_not_the_effect() {
     use crate::game::{Audio, Game, Options, Progress, Settings, load_resources};
-    use horizon_client::motion::PlayerMotion;
-    use horizon_core::geometry::Vec3;
     use horizon_protocol::packets::play::{
-        AttributeModifier, AttributeSnapshot, Clientbound as C, RemoveMobEffect, UpdateAttributes,
-        UpdateMobEffect,
+        AttributeModifier, AttributeSnapshot, RemoveMobEffect, UpdateAttributes, UpdateMobEffect,
     };
     let root = std::path::PathBuf::from(
         std::env::var_os("HORIZON_TEST_RESOURCES").expect("prepared resources required"),
@@ -5331,10 +5182,7 @@ fn object_interactions_pass_and_swing_vanilla() {
 #[test]
 #[ignore = "daily"]
 fn mod_open_chat_fills_the_box_only_over_the_world() {
-    use super::super::{
-        Audio, Game, Options, Progress, Screen, Settings, execution_role::ExecutionRole,
-        load_resources,
-    };
+    use super::super::{Audio, Game, Options, Progress, Settings, load_resources};
 
     let root = std::path::PathBuf::from(
         std::env::var_os("HORIZON_TEST_RESOURCES")
@@ -5397,9 +5245,8 @@ fn mod_open_chat_fills_the_box_only_over_the_world() {
 #[ignore = "daily"]
 fn plugin_player_stack_follows_network_moves_and_local_carriers() {
     use super::super::Game;
-    use horizon_client::{motion::PlayerMotion, sprint::Keys};
-    use horizon_core::geometry::Vec3;
-    use horizon_protocol::packets::play::{self, Clientbound as C};
+    use horizon_client::sprint::Keys;
+    use horizon_protocol::packets::play::{self};
     let root = std::path::PathBuf::from(std::env::var_os("HORIZON_TEST_RESOURCES").unwrap());
     let mut resources = None;
     let mut game = crate::game::game_tests::tests::loaded_game(
@@ -5499,7 +5346,7 @@ fn plugin_player_stack_follows_network_moves_and_local_carriers() {
 /// leaves it where it is.
 #[test]
 fn a_block_the_server_puts_back_snaps_the_player_out_of_it() {
-    use horizon_core::geometry::{Aabb, Vec3, VoxelShape};
+    use horizon_core::geometry::{Aabb, VoxelShape};
     // A player standing in block (0, 64, 0): 0.6 wide, 1.8 tall.
     let player = Aabb::new(Vec3::new(0.2, 64.0, 0.2), Vec3::new(0.8, 65.8, 0.8));
     let cube = VoxelShape::block();
@@ -5586,8 +5433,7 @@ fn tick_ends_need_the_level_the_login_makes() {
 #[ignore = "daily"]
 fn a_reconfiguring_client_plays_menu_music_and_never_indexes_past_the_biomes() {
     use crate::game::{Audio, Game, Options, Progress, Settings, load_resources};
-    use horizon_client::{chunk::Chunk, music::Music};
-    use horizon_core::geometry::Vec3;
+    use horizon_client::music::Music;
     let root = std::path::PathBuf::from(
         std::env::var_os("HORIZON_TEST_RESOURCES").expect("prepared resources required"),
     );
@@ -5665,7 +5511,7 @@ fn a_reconfiguring_client_plays_menu_music_and_never_indexes_past_the_biomes() {
 #[ignore = "daily"]
 fn a_standalone_replay_resolves_the_recorded_world_clock() {
     use crate::game::{Audio, Game, Options, Progress, Settings, load_resources};
-    use horizon_protocol::packets::play::{self, Clientbound as C};
+    use horizon_protocol::packets::play::{self};
     let root = std::path::PathBuf::from(
         std::env::var_os("HORIZON_TEST_RESOURCES").expect("prepared resources required"),
     );
@@ -6141,8 +5987,7 @@ fn look_at_turns_towards_the_target() {
 #[test]
 #[ignore = "daily"]
 fn look_at_turns_to_a_boats_live_anchor_and_snaps_the_old_look() {
-    use horizon_core::geometry::Vec3;
-    use horizon_protocol::packets::play::{self, Clientbound as C};
+    use horizon_protocol::packets::play::{self};
 
     super::super::native_entity_refs::tests::with_client_game(|game| {
         let _connection = connect_menu_test(game);
@@ -7016,12 +6861,9 @@ fn a_rocket_used_while_gliding_ends_the_click() {
 #[test]
 #[ignore = "daily"]
 fn flint_and_steel_use_on_ends_the_click() {
-    use super::super::{
-        Audio, Game, Options, Progress, Settings, execution_role::ExecutionRole, load_resources,
-    };
+    use super::super::{Audio, Game, Options, Progress, Settings, load_resources};
     use crate::game::Hit;
-    use horizon_client::{first_person::Hand, motion::PlayerMotion};
-    use horizon_core::geometry::Vec3;
+    use horizon_client::first_person::Hand;
 
     let root = std::path::PathBuf::from(
         std::env::var_os("HORIZON_TEST_RESOURCES")
@@ -7077,7 +6919,7 @@ fn flint_and_steel_use_on_ends_the_click() {
 #[test]
 #[ignore = "daily"]
 fn own_damage_rumbles_before_health_and_only_once() {
-    use horizon_protocol::packets::play::{self, Clientbound as C};
+    use horizon_protocol::packets::play::{self};
     mod_platform::testing::with_mods(Vec::new().into(), || {
         super::super::native_entity_refs::tests::with_client_game(|game| {
             let (client, _server) = horizon_protocol::connection::Pipe::pair();
@@ -7138,7 +6980,7 @@ fn own_damage_rumbles_before_health_and_only_once() {
 #[test]
 #[ignore = "daily"]
 fn a_damage_event_plays_the_hurt_sound_at_the_player_randoms_pitch() {
-    use horizon_protocol::packets::play::{self, Clientbound as C};
+    use horizon_protocol::packets::play::{self};
     mod_platform::testing::with_mods(Vec::new().into(), || {
         super::super::native_entity_refs::tests::with_client_game(|game| {
             let (client, _server) = horizon_protocol::connection::Pipe::pair();
@@ -7194,8 +7036,6 @@ fn a_damage_event_plays_the_hurt_sound_at_the_player_randoms_pitch() {
 #[test]
 #[ignore = "daily"]
 fn an_unfocused_window_waits_for_the_loading_screen_to_pause() {
-    use horizon_client::{level_loading::Reason, motion::PlayerMotion};
-    use horizon_core::geometry::Vec3;
     super::super::native_entity_refs::tests::with_client_game(|game| {
         let (client, _server) = horizon_protocol::connection::Pipe::pair();
         game.connect_local(client, "focus-pause-test").unwrap();
@@ -7273,12 +7113,8 @@ fn leaving_a_realm_returns_to_realms_and_a_server_to_its_list() {
 #[test]
 #[ignore = "daily"]
 fn a_servers_mannequin_is_drawn_in_its_pose() {
-    use super::super::{execution_role::ExecutionRole, native_entity_refs::tests::with_game};
     use horizon_client::pose::Pose;
-    use horizon_protocol::{
-        entity_data::{Value, serializer},
-        packets::play::{self, Clientbound as C},
-    };
+    use horizon_protocol::packets::play::{self};
     let data = |game: &mut Game<'_>, values: Vec<(u8, i32, Value)>| {
         game.handle_packet(C::SetEntityData(play::SetEntityData { id: 66, values }))
             .unwrap();
@@ -7389,12 +7225,9 @@ fn a_servers_mannequin_is_drawn_in_its_pose() {
 #[test]
 #[ignore = "daily"]
 fn dropped_item_no_gravity_metadata_reaches_the_client() {
-    use super::super::{execution_role::ExecutionRole, native_entity_refs::tests::with_game};
-    use horizon_core::geometry::Vec3;
     use horizon_protocol::{
-        entity_data::{Value, serializer},
         item::Stack,
-        packets::play::{self, Clientbound as C},
+        packets::play::{self},
     };
     with_game(|game| {
         game.options.execution_role = ExecutionRole::Client;
@@ -7439,9 +7272,8 @@ fn dropped_item_no_gravity_metadata_reaches_the_client() {
 #[test]
 #[ignore = "daily"]
 fn npc_skin_survives_same_frame_player_info_remove_and_respawn_clears_weather() {
-    use super::super::{execution_role::ExecutionRole, native_entity_refs::tests::with_game};
     use horizon_client::skins::Textures;
-    use horizon_protocol::packets::play::{self, Clientbound as C};
+    use horizon_protocol::packets::play::{self};
     with_game(|game| {
         game.options.execution_role = ExecutionRole::Client;
         let (client, _server) = horizon_protocol::connection::Pipe::pair();
@@ -7537,11 +7369,10 @@ fn npc_skin_survives_same_frame_player_info_remove_and_respawn_clears_weather() 
 #[test]
 #[ignore = "daily"]
 fn open_screen_replacement_clears_station_and_separates_container_state_ids() {
-    use super::super::{execution_role::ExecutionRole, native_entity_refs::tests::with_game};
     use horizon_client::menu::Input;
     use horizon_protocol::{
         item::Stack,
-        packets::play::{self, Clientbound as C},
+        packets::play::{self},
     };
     with_game(|game| {
         game.options.execution_role = ExecutionRole::Client;
@@ -7663,10 +7494,6 @@ fn open_screen_replacement_clears_station_and_separates_container_state_ids() {
 #[test]
 #[ignore = "daily"]
 fn mannequin_resolves_profile_texture_and_slim_model_overrides() {
-    use super::super::native_entity_refs::tests::with_client_game;
-    use horizon_client::mobs::Mob;
-    use horizon_core::geometry::Vec3;
-
     with_client_game(|game| {
         let Some(mannequin_type) = game.res.mob_types().get("minecraft:mannequin").cloned() else {
             return;
@@ -7732,10 +7559,6 @@ fn mannequin_resolves_profile_texture_and_slim_model_overrides() {
 #[test]
 #[ignore = "daily"]
 fn a_servers_player_gets_its_skin_with_chat_open_or_the_hud_hidden() {
-    use super::super::{Screen, native_entity_refs::tests::with_client_game};
-    use horizon_client::{mobs::Mob, motion::PlayerMotion};
-    use horizon_core::geometry::Vec3;
-
     with_client_game(|game| {
         let (client, _server) = horizon_protocol::connection::Pipe::pair();
         game.connect_local(client, "skins-client").unwrap();
@@ -7881,10 +7704,7 @@ fn a_remote_mobs_use_with_particles_overridden_off_draws_no_crumbs() {
 #[test]
 #[ignore = "daily"]
 fn a_remote_minecart_wobbles_from_its_synched_hurt_counters() {
-    use horizon_protocol::{
-        entity_data::{Value, serializer},
-        packets::play::{self, Clientbound as C},
-    };
+    use horizon_protocol::packets::play::{self};
     super::super::native_entity_refs::tests::with_client_game(|game| {
         let (client, _server) = horizon_protocol::connection::Pipe::pair();
         game.connect_local(client, "cart-wobble").unwrap();
@@ -8003,8 +7823,7 @@ fn world_snapshot_keeps_retained_columns_and_the_view_radius() {
     use horizon_client::studio::{McprReader, Metadata, StudioRecorder};
     use horizon_protocol::{
         chunk::{ChunkData, LightData, Paletted, Section, Strategy},
-        connection::Pipe,
-        packets::play::{self, Clientbound as C},
+        packets::play::{self},
     };
     use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -8106,14 +7925,8 @@ fn world_snapshot_keeps_retained_columns_and_the_view_radius() {
 #[test]
 #[ignore = "daily"]
 fn client_five_reads_window_tick_count_bar_facts_and_channel() {
-    use super::super::native_entity_refs::tests::with_client_game;
-    use horizon_client::{mobs::Mob, motion::PlayerMotion};
-    use horizon_core::geometry::Vec3;
-    use horizon_protocol::{
-        connection::Pipe,
-        packets::play::{
-            self, Clientbound as C, TrackedWaypoint, WaypointId, WaypointTarget, waypoint_operation,
-        },
+    use horizon_protocol::packets::play::{
+        self, TrackedWaypoint, WaypointId, WaypointTarget, waypoint_operation,
     };
     use mod_api::{ClientHost, PayloadId};
 
@@ -8315,7 +8128,6 @@ fn client_five_reads_window_tick_count_bar_facts_and_channel() {
 #[test]
 #[ignore = "daily"]
 fn client_chat_clear_can_keep_the_chat() {
-    use super::super::{execution_role::ExecutionRole, native_entity_refs::tests::with_game};
     use mod_api::prelude::NetworkClientHost;
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -8372,8 +8184,7 @@ fn client_chat_clear_can_keep_the_chat() {
 #[test]
 #[ignore = "daily"]
 fn a_relative_teleport_after_a_client_position_write_counts_from_the_servers_position() {
-    use super::super::native_entity_refs::tests::with_client_game;
-    use horizon_protocol::packets::play::{self, Clientbound as C, relative as rel};
+    use horizon_protocol::packets::play::{self, relative as rel};
     use horizon_protocol::player_displacement::{self, Displacement};
 
     with_client_game(|game| {
@@ -8493,14 +8304,13 @@ fn a_relative_teleport_after_a_client_position_write_counts_from_the_servers_pos
 #[test]
 #[ignore = "daily"]
 fn client_menu_contents_synced_fires_once_per_sync_of_the_open_menu() {
-    use super::super::native_entity_refs::tests::with_client_game;
     use horizon_protocol::{
         item::Stack,
-        packets::play::{self, Clientbound as C},
+        packets::play::{self},
     };
     use mod_api::{ClientHost, ClientMenuContentsSyncedEvent, Hooks, MenuRef, ModEntry};
     use mod_platform::testing::with_mods;
-    use std::sync::{Arc, Mutex};
+    use std::sync::Mutex;
 
     /// What the listener read through the host while the hook ran: the menu, its state id,
     /// slot 3, slot 4 and the carried stack, as counts.
@@ -8613,13 +8423,9 @@ fn client_menu_contents_synced_fires_once_per_sync_of_the_open_menu() {
 #[test]
 #[ignore = "daily"]
 fn an_emptied_dropped_item_reads_no_stack() {
-    use super::super::{execution_role::ExecutionRole, native_entity_refs::tests::with_game};
-    use horizon_client::level_loading::Reason;
     use horizon_protocol::{
-        connection::Pipe,
-        entity_data::{Value, serializer},
         item::Stack,
-        packets::play::{self, Clientbound as C, SpawnInfo},
+        packets::play::{self},
     };
 
     with_game(|game| {

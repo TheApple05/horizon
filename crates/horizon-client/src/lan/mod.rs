@@ -2327,6 +2327,12 @@ pub(super) fn test_loopback() -> bool {
 
 #[cfg(test)]
 mod tests {
+    use horizon_protocol::{
+        connection::Connection,
+        crypto::offline_uuid,
+        packets::{Empty, configuration as cfg, handshake, login, status},
+    };
+
     #[test]
     #[ignore = "daily"]
     fn a_local_server_accepts_only_the_requested_loopback_address() {
@@ -3245,7 +3251,6 @@ mod tests {
     /// `_id` query closes (status) or disconnects (login), while the listed id proceeds.
     #[test]
     fn allowed_connection_ids_gate_status_and_login() {
-        use horizon_protocol::packets::{Empty, handshake, login, status};
         let config = NetConfig {
             announce: false,
             listen: false,
@@ -3360,7 +3365,6 @@ mod tests {
 
     /// Sends a status handshake and request from `client` and reads the answer.
     fn status_request(client: TcpStream) -> horizon_protocol::connection::Connection {
-        use horizon_protocol::packets::{Empty, handshake, status};
         let mut c = horizon_protocol::connection::Connection::from_stream(client).unwrap();
         c.send(
             &handshake::Serverbound::Intention(handshake::Intention {
@@ -3747,7 +3751,6 @@ mod tests {
     /// Server-list pings, however many, are answered and never strikes.
     #[test]
     fn twenty_status_pings_in_a_minute_are_answered() {
-        use horizon_protocol::packets::status;
         let (lan, _) = flood_lan(true);
         let public = SocketAddr::new(ip("203.0.113.11"), 40000);
         for n in 0..20 {
@@ -3833,11 +3836,7 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_blocked_report_leaves_the_players_socket_served() {
-        use horizon_protocol::{
-            connection::Connection,
-            crypto::offline_uuid,
-            packets::{Empty, configuration as cfg, handshake, login, play},
-        };
+        use horizon_protocol::packets::play;
         use std::sync::{Condvar, mpsc};
         let (blocked, writing) = mpsc::channel();
         let blocked = Mutex::new(blocked);
@@ -3988,11 +3987,6 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_full_server_never_closes_an_admitted_login() {
-        use horizon_protocol::{
-            connection::Connection,
-            crypto::offline_uuid,
-            packets::{Empty, configuration as cfg, handshake, login},
-        };
         let config = NetConfig {
             announce: false,
             listen: false,
@@ -4077,11 +4071,6 @@ mod tests {
     /// longer keeps a stalled session in a place for good.
     #[test]
     fn a_login_that_trickles_bytes_is_closed_and_its_place_given_back() {
-        use horizon_protocol::{
-            connection::Connection,
-            crypto::offline_uuid,
-            packets::{Empty, configuration as cfg, handshake, login},
-        };
         use std::io::Write;
         let config = NetConfig {
             announce: false,
@@ -4177,15 +4166,7 @@ mod tests {
     /// progress: the configuration's deadline still closes it and gives its place back.
     #[test]
     fn a_login_that_stops_reading_in_configuration_loses_its_place_at_the_deadline() {
-        use horizon_protocol::{
-            connection::Connection,
-            crypto::offline_uuid,
-            packets::{
-                Empty,
-                configuration::{self, ServerLink, ServerLinkKind},
-                handshake, login,
-            },
-        };
+        use horizon_protocol::packets::configuration::{self, ServerLink, ServerLinkKind};
         // Half a megabyte of links, sent uncompressed before the client's first answer.
         let links = (0..32)
             .map(|n| ServerLink {
@@ -4286,11 +4267,6 @@ mod tests {
     /// resources (`HORIZON_TEST_RESOURCES`, or the checkout's `.local`); prints its numbers.
     #[test]
     fn the_configuration_payload_of_the_real_data() {
-        use horizon_protocol::{
-            connection::Connection,
-            crypto::offline_uuid,
-            packets::{Empty, configuration as cfg, handshake, login},
-        };
         use std::path::{Path, PathBuf};
         let root = std::env::var_os("HORIZON_TEST_RESOURCES")
             .map(PathBuf::from)
@@ -4416,11 +4392,6 @@ mod tests {
     /// first of the steps the client completes by itself, under the same limit.
     #[test]
     fn a_login_that_trickles_its_acknowledgment_is_closed_and_its_place_given_back() {
-        use horizon_protocol::{
-            connection::Connection,
-            crypto::offline_uuid,
-            packets::{handshake, login},
-        };
         use std::io::Write;
         let config = NetConfig {
             announce: false,
