@@ -1542,9 +1542,9 @@ mod tests {
         // biome under the strike column, as in the rain tests' fixture.
         game.install_live_features();
         let plains = u32::from(game.res.biomes().id("minecraft:plains"));
-        let chunk = std::sync::Arc::make_mut(game.world.chunks.get_mut(&(0, 0)).unwrap());
+        let chunk = Arc::make_mut(game.world.chunks.get_mut(&(0, 0)).unwrap());
         for section in &mut chunk.sections {
-            let section = std::sync::Arc::make_mut(section);
+            let section = Arc::make_mut(section);
             for i in 0..64 {
                 section.biomes.set(i, plains);
             }

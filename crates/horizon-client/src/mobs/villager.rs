@@ -1932,14 +1932,14 @@ mod tests {
             tempt: Arc::default(),
             passenger_attachments: Vec::new(),
         });
-        Mob::new(1, kind, horizon_core::geometry::Vec3::ZERO, 0.0)
+        Mob::new(1, kind, Vec3::ZERO, 0.0)
     }
     #[test]
     fn waking_faces_the_bed_and_resets_pitch_without_moving_the_chosen_position() {
         let mut m = villager();
         m.yaw = -25.0;
         m.head_pitch = 23.0;
-        let stand = horizon_core::geometry::Vec3::new(3.5, 200.0, 6.5);
+        let stand = Vec3::new(3.5, 200.0, 6.5);
         set_wake_pose(&mut m, [2, 200, 6], stand, None);
         // Fresh official 26.3 occupied-bed interaction.
         assert_eq!(m.yaw, 89.99999);
@@ -1967,14 +1967,14 @@ mod tests {
         let mut map = horizon_core::nbt::Compound::new();
         write_nbt(&m, &mut map);
         let mut loaded = villager();
-        read_nbt(&mut loaded, &horizon_core::nbt::Tag::Compound(map));
+        read_nbt(&mut loaded, &Tag::Compound(map));
         assert!(sleeping(&loaded));
         assert_eq!(sleeping_pos(&loaded), Some([3, 64, -7]));
         let mut awake = villager();
         let mut map = horizon_core::nbt::Compound::new();
         write_nbt(&awake, &mut map);
         assert!(!map.contains_key(&"sleeping_pos".into()));
-        read_nbt(&mut awake, &horizon_core::nbt::Tag::Compound(map));
+        read_nbt(&mut awake, &Tag::Compound(map));
         assert!(!sleeping(&awake));
     }
     #[test]
@@ -2221,7 +2221,7 @@ mod tests {
         let mut patched = stack("minecraft:stick", 50);
         patched.data_mut().set_other(
             "minecraft:villager_food",
-            Some(horizon_core::nbt::Tag::compound(vec![(
+            Some(Tag::compound(vec![(
                 "nutrition",
                 horizon_core::nbt::Tag::Int(0),
             )])),

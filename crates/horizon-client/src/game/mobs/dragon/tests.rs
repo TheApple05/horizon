@@ -1100,7 +1100,7 @@ impl mod_api::Hooks for KeepPhase {
 #[test]
 #[ignore = "daily"]
 fn a_hit_that_would_make_the_dragon_take_off_asks_mods_but_dying_is_never_offered() {
-    let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
     let mods = vec![mod_api::ModEntry::new(
         "keep-phase",
         Box::new(KeepPhase(asked.clone())),
@@ -1143,7 +1143,7 @@ fn a_hit_that_would_make_the_dragon_take_off_asks_mods_but_dying_is_never_offere
 #[test]
 #[ignore = "daily"]
 fn a_phase_asked_while_the_hook_runs_is_applied_without_asking_again() {
-    let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
     let mods = vec![mod_api::ModEntry::new(
         "keep-phase",
         Box::new(KeepPhase(asked.clone())),
@@ -1865,10 +1865,9 @@ fn an_aborted_respawn_leaves_the_surviving_portal_crystals_beams_on() {
 fn a_crystal_destroyed_by_the_player_carries_them_into_its_blast() {
     use horizon_client::motion::PlayerMotion;
     super::super::native_entity_refs::tests::with_game(|game| {
-        game.world.chunks.insert(
-            (0, 0),
-            std::sync::Arc::new(horizon_client::chunk::Chunk::empty(0, 0)),
-        );
+        game.world
+            .chunks
+            .insert((0, 0), Arc::new(horizon_client::chunk::Chunk::empty(0, 0)));
         game.options.dedicated = None;
         game.creative = false;
         game.ui.difficulty = 2;

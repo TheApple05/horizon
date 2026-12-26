@@ -2599,10 +2599,9 @@ mod tests {
         use horizon_world::level::LevelAccess;
         crate::game::native_entity_refs::tests::with_game(|game| {
             game.options.dedicated = Some(Vec::new());
-            game.world.chunks.insert(
-                (0, 0),
-                std::sync::Arc::new(horizon_client::chunk::Chunk::empty(0, 0)),
-            );
+            game.world
+                .chunks
+                .insert((0, 0), Arc::new(horizon_client::chunk::Chunk::empty(0, 0)));
             game.border.set_center([8.0, 8.0]);
             game.border.set_size(16.0);
             assert!(game.natural_level().can_spawn_in_chunk(0, 0));
@@ -4255,7 +4254,7 @@ mod tests {
     #[ignore = "daily"]
     fn finalize_spawn_is_told_only_where_vanilla_finalizes() {
         use super::super::creatures::SpawnSite;
-        let heard = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let heard = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let mods = vec![mod_api::ModEntry::new(
             "count-finalize",
             Box::new(CountFinalize(heard.clone())),
@@ -4306,7 +4305,7 @@ mod tests {
     #[ignore = "daily"]
     fn jockeys_finalize_with_the_parents_reason() {
         use super::super::creatures::SpawnSite;
-        let heard = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let heard = Arc::new(std::sync::Mutex::new(Vec::new()));
         let mods = vec![mod_api::ModEntry::new(
             "record-finalize",
             Box::new(RecordFinalize(heard.clone())),
@@ -4359,8 +4358,8 @@ mod tests {
     fn mob_despawn_answers_override_vanilla_and_default_passes_through() {
         use mod_api::Despawn::{Allow, Default as Vanilla, Deny};
         use std::sync::atomic::Ordering::Relaxed;
-        let answer = std::sync::Arc::new(std::sync::Mutex::new(Vanilla));
-        let asked = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let answer = Arc::new(std::sync::Mutex::new(Vanilla));
+        let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let mods = vec![mod_api::ModEntry::new(
             "despawns",
             Box::new(Despawns(answer.clone(), asked.clone())),

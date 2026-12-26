@@ -1426,7 +1426,7 @@ mod tests {
         let at = |id: u32, species: Species, pos: Vec3| {
             let mut kind = (*crate::mobs::sensor_scan_tests::kind()).clone();
             kind.species = species;
-            Mob::new(id, std::sync::Arc::new(kind), pos, 0.0)
+            Mob::new(id, Arc::new(kind), pos, 0.0)
         };
         let mut rider = at(1, Species::Zombie, Vec3::ZERO);
         rider.extra.mount = Some(2);
@@ -1572,7 +1572,7 @@ mod tests {
         let target = |immune: bool| {
             let mut kind = (*crate::mobs::sensor_scan_tests::kind()).clone();
             kind.flags.cannot_be_dismounted_by_item_usage = immune;
-            let mut m = Mob::new(2, std::sync::Arc::new(kind), Vec3::ZERO, 0.0);
+            let mut m = Mob::new(2, Arc::new(kind), Vec3::ZERO, 0.0);
             m.extra.mount = Some(99);
             m.seen(None, &items)
         };

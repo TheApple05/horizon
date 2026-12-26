@@ -2285,7 +2285,7 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_leashed_or_riding_pet_stays_put() {
-        let ran = crate::mobs::world::with_test_world(&[], |w, _| {
+        let ran = with_test_world(&[], |w, _| {
             let mut m = wolf();
             set_tame(&mut m, true);
             assert!(!unable_to_move_to_owner(&m, w), "a free pet follows");
@@ -2305,14 +2305,14 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_pet_only_follows_its_owner_after_vanish_ends() {
-        let ran = crate::mobs::world::with_test_world(&[], |world, _| {
+        let ran = with_test_world(&[], |world, _| {
             let mut world = world.clone();
-            let mut player = crate::mobs::world::test_player(Vec3::new(20.5, 64.0, 0.5));
+            let mut player = test_player(Vec3::new(20.5, 64.0, 0.5));
             let mut pet = wolf();
             set_tame(&mut pet, true);
             pet.extra.owner = Some(player.uuid);
             let mut goal = FollowOwner::new(1.0, 10.0, 2.0);
-            let mut fixture = crate::health::TestLevel::new(0);
+            let mut fixture = TestLevel::new(0);
             for hidden in [true, false] {
                 player.hidden = hidden;
                 world.player = Some(player.clone());
@@ -2351,7 +2351,7 @@ mod tests {
         }
     }
     fn morning_gift_events(w: &MobWorld, cat: &mut Mob) -> Vec<MobEvent> {
-        let mut fixture = crate::health::TestLevel::new(0);
+        let mut fixture = TestLevel::new(0);
         let mut events = Vec::new();
         let mut cx = Cx {
             w,
@@ -2370,7 +2370,7 @@ mod tests {
     fn a_leashed_cats_morning_gift_hop_centres_on_the_leash_holder() {
         let ran = crate::mobs::world::with_built_test_world(&[], morning_gift_slab, |w, types| {
             let mut held = w.clone();
-            held.player = Some(crate::mobs::world::test_player(Vec3::new(20.5, 64.0, 0.5)));
+            held.player = Some(test_player(Vec3::new(20.5, 64.0, 0.5)));
             let holder_uuid = held.player.as_ref().unwrap().uuid;
             let new_cat = || {
                 Mob::new(
@@ -2444,7 +2444,7 @@ mod tests {
                 border: Some(&border),
                 ..w.clone()
             };
-            bounded.player = Some(crate::mobs::world::test_player(Vec3::new(20.5, 64.0, 0.5)));
+            bounded.player = Some(test_player(Vec3::new(20.5, 64.0, 0.5)));
             let holder_uuid = bounded.player.as_ref().unwrap().uuid;
             let mut cat = Mob::new(
                 1,
@@ -2480,8 +2480,8 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn sitting_down_keeps_a_wolfs_begging_tilt() {
-        let ran = crate::mobs::world::with_test_world(&[], |w, _| {
-            let mut fixture = crate::health::TestLevel::new(0);
+        let ran = with_test_world(&[], |w, _| {
+            let mut fixture = TestLevel::new(0);
             let mut events = Vec::new();
             let mut cx = Cx {
                 w,
@@ -2681,7 +2681,7 @@ mod tests {
 
     #[test]
     fn a_hit_stands_a_sitting_wolf_or_parrot_up() {
-        let mut test_level = crate::health::TestLevel::new(0);
+        let mut test_level = TestLevel::new(0);
         let level = &mut test_level.level();
         // Wolf.hurtServer and Parrot.hurtServer call setOrderedToSit(false)
         // before LivingEntity.hurtServer.
@@ -2702,7 +2702,7 @@ mod tests {
 
     #[test]
     fn a_hit_leaves_a_sitting_cat_sitting() {
-        let mut test_level = crate::health::TestLevel::new(0);
+        let mut test_level = TestLevel::new(0);
         let level = &mut test_level.level();
         // Cat has no hurtServer override: a hit does not stand it up.
         let mut m = sitting(Species::Cat, "minecraft:cat");
@@ -2835,7 +2835,7 @@ mod tests {
                         player: None,
                     },
                 );
-                let mut lr = crate::health::TestLevel::new(0);
+                let mut lr = TestLevel::new(0);
                 let mut events = Vec::new();
                 let mut cx = Cx {
                     w: &world,
@@ -3123,7 +3123,7 @@ mod tests {
                     0.8,
                     1.33,
                 ));
-                let mut lr = crate::health::TestLevel::new(0);
+                let mut lr = TestLevel::new(0);
                 let mut events = Vec::new();
                 let mut cx = Cx {
                     w,
