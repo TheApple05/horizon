@@ -428,14 +428,18 @@ fn game_releases_with(
             }
         }
     }
-    for r in &mut out {
-        if horizon_release_sign::is_nightly(&r.tag) {
-            let version = crate::nightly::version_of(r);
-            let tag = std::mem::replace(&mut r.tag, version);
-            r.prerelease = tag != horizon_release_sign::NIGHTLY;
-            r.nightly = Some(tag);
+    out.retain_mut(|r| {
+        if !horizon_release_sign::is_nightly(&r.tag) {
+            return true;
         }
-    }
+        let Some(version) = crate::nightly::version_of(r) else {
+            return false;
+        };
+        let tag = std::mem::replace(&mut r.tag, version);
+        r.prerelease = tag != horizon_release_sign::NIGHTLY;
+        r.nightly = Some(tag);
+        true
+    });
     // Two Nightlies of one day: the current one first (the dated one is the day's earlier build).
     out.sort_by(|a, b| compare_versions(&b.tag, &a.tag).then(a.prerelease.cmp(&b.prerelease)));
     out
@@ -702,6 +706,24 @@ pub fn version_dir(tag: &str) -> PathBuf {
     versions_dir().join(tag)
 }
 
+/// A version's folder when `tag` is exactly one path component below [`versions_dir`].
+fn safe_version_dir(tag: &str) -> Result<PathBuf, String> {
+    let mut components = Path::new(tag).components();
+    let single = matches!(components.next(), Some(std::path::Component::Normal(_)))
+        && components.next().is_none()
+        && !tag.contains('/')
+        && !tag.contains('\\');
+    let root = versions_dir();
+    let target = root.join(tag);
+    if !single || target.parent() != Some(root.as_path()) {
+        return Err(crate::i18n::trf(
+            "{tag} is not a valid Horizon version.",
+            &[("tag", tag)],
+        ));
+    }
+    Ok(target)
+}
+
 const COMPLETE: &str = ".installed";
 
 /// The mod API level of the game players run: the selected version's, else the newest installed
@@ -874,13 +896,13 @@ pub(crate) fn install_as(
     sha256: &str,
     progress: impl Fn(f32),
 ) -> Result<(), String> {
+    let target = safe_version_dir(tag)?;
     let (url, size) = release
         .asset
         .clone()
         .ok_or_else(|| format!("{tag} has no build for this platform."))?;
-    let root = versions_dir();
-    let partial = root.join(format!(".{tag}.partial"));
-    let _ = fs::remove_dir_all(&partial);
+    let partial = target.with_file_name(format!(".{tag}.partial"));
+    remove_dir_if_exists(&partial)?;
     fs::create_dir_all(&partial).map_err(|e| e.to_string())?;
     let archive = partial.join("download");
     download(&url, size, sha256, &archive, &progress)?;
@@ -904,8 +926,7 @@ pub(crate) fn install_as(
         use std::os::unix::fs::PermissionsExt;
         let _ = fs::set_permissions(top.join(CLIENT), fs::Permissions::from_mode(0o755));
     }
-    let target = version_dir(tag);
-    let _ = fs::remove_dir_all(&target);
+    remove_dir_if_exists(&target)?;
     fs::rename(&top, &target).map_err(|e| e.to_string())?;
     fs::write(target.join(COMPLETE), "").map_err(|e| e.to_string())?;
     let _ = fs::remove_dir_all(&partial);
@@ -915,8 +936,16 @@ pub(crate) fn install_as(
 }
 
 pub fn remove(tag: &str) -> Result<(), String> {
-    let dir = version_dir(tag);
+    let dir = safe_version_dir(tag)?;
     remove_in(&dir)
+}
+
+fn remove_dir_if_exists(dir: &Path) -> Result<(), String> {
+    match fs::remove_dir_all(dir) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e.to_string()),
+    }
 }
 
 fn remove_in(dir: &Path) -> Result<(), String> {
@@ -3692,6 +3721,32 @@ mod tests {
     use std::ffi::OsStr;
 
     #[test]
+    fn version_paths_are_single_components() {
+        let root = versions_dir();
+        for tag in [
+            "v0.2.95",
+            "nightly-2026-10-28-0c02067",
+            "imported-2026-11-01-0123456",
+        ] {
+            let path = safe_version_dir(tag).unwrap();
+            assert_eq!(path.parent(), Some(root.as_path()));
+            assert_eq!(path.file_name(), Some(OsStr::new(tag)));
+        }
+        for tag in [
+            "",
+            ".",
+            "..",
+            "../worlds",
+            "prefix/../../worlds",
+            "/tmp/horizon",
+            r"prefix\..\worlds",
+            "v0.2.95/",
+        ] {
+            assert!(safe_version_dir(tag).is_err(), "{tag}");
+        }
+    }
+
+    #[test]
     #[cfg(windows)]
     fn failed_removal_stays_listed_and_can_be_retried() {
         use std::os::windows::fs::OpenOptionsExt;
@@ -4848,6 +4903,18 @@ pub fn {f}("
         assert!(
             compare_versions("nightly-2026-10-28-9b772b2", "nightly-2026-10-27-7954902").is_gt()
         );
+    }
+
+    #[test]
+    fn invalid_nightly_metadata_is_not_installable() {
+        let asset = ASSET.unwrap_or("horizon-linux-x86_64.tar.gz");
+        let list = serde_json::json!([{
+            "tag_name": "nightly",
+            "name": "Something else",
+            "published_at": "../worlds/players",
+            "assets": [{"name": asset, "browser_download_url": "malicious", "size": 1}]
+        }]);
+        assert!(game_releases(&list).is_empty());
     }
 
     /// Players move to the Nightly at their next check: whoever was on the newest release, on a
