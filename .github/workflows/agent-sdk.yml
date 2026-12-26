@@ -14,10 +14,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: windows-2025
-            target: x86_64-pc-windows-gnu
+          - os: macos-26
+            target: aarch64-apple-darwin
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 240
+    timeout-minutes: 345
     defaults:
       run:
         shell: bash
@@ -77,43 +77,53 @@ jobs:
         run: python tools/prebuilt_game.py start prebuilt
       - name: Validate exact host archives locally on the runner
         run: python tools/prebuilt_game.py pack prebuilt dist
-      - name: Install the actual render registry mod with the Linux SDK and a disposable test key
-        if: runner.os == 'Linux'
-        timeout-minutes: 60
-        env:
-          CARGO_PROFILE_DEV_DEBUG: "0"
-          CARGO_INCREMENTAL: "0"
-          FNR_SIDE: client
-          FNR_TARGET: x86_64-unknown-linux-gnu
-          FNR_ROUTE: prebuilt
-          FNR_MODS: render_registry
+      - name: Reuse the Apple Silicon SDK host for the controller and Metal
+        if: "!cancelled()"
         run: |
-          set -euo pipefail
-          # The SDK and all signatures stay in this runner. No publication step.
-          work=$(mktemp -d "$RUNNER_TEMP/registry.XXXXXXXX")
-          sdk="$work/sdk/sdk-$GITHUB_SHA"
-          mkdir -p "$work/sdk"
-          mv dist "$sdk"
-          # Keep the archive, discard only build outputs from this disposable job.
-          rm -rf -- target/prebuilt prebuilt
+          rm -rf -- target/prebuilt prebuilt dist
           df -h .
-          python tools/prebuilt_game.py index "$sdk"
-          EPHEMERAL=yes bash tools/ci/sign_release.sh "sdk-$GITHUB_SHA" "$sdk"/*
-          export HORIZON_SDK_TRUSTED_KEY="$(cat "$sdk/ephemeral.pub")"
-          export FNR_MOD_ROOT="$work/source"
-          python -c 'import os, pathlib; from tools.test_native_render_registry import stage_mod; stage_mod(pathlib.Path(os.environ["FNR_MOD_ROOT"]))'
-          cargo build --locked --manifest-path launcher/Cargo.toml --bin horizon-launcher
-          df -h .
-          bash tools/ci/fn_replace_check.sh launcher/target/debug/horizon-launcher "$work/sdk" "$work/install"
-          python - "$work/install/engine" <<'PY'
-          import json, os, subprocess, sys, tempfile
+          cat >> "$GITHUB_ENV" <<'ENV'
+          CARGO_INCREMENTAL=0
+          CARGO_BUILD_JOBS=2
+          CARGO_PROFILE_DEV_DEBUG=0
+          CARGO_PROFILE_TEST_DEBUG=0
+          RUSTFLAGS=-Zthreads=2
+          HORIZON_LAUNCHER_NO_SELF_UPDATE=1
+          ENV
+      - name: Private folders and no display server
+        shell: python
+        if: "!cancelled()"
+        run: |
           from pathlib import Path
-          from tools.test_native_render_registry import check_install
-          engine = Path(sys.argv[1])
-          check_install(engine)
-          with tempfile.TemporaryDirectory() as home:
-              env = dict(os.environ, HORIZON_HOME=home, HORIZON_LAUNCHER_HOME=home, XDG_DATA_HOME=home, XDG_CONFIG_HOME=home)
-              result = subprocess.check_output([engine / "horizon-client", "--launch-api"], cwd=home, env=env, timeout=60)
-              assert "--agent-session" in {v["name"] for v in json.loads(result)["options"]}
-          print("Render registry patch installed and agent contract checked. Gameplay requires private resources.")
-          PY
+          import os
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env:
+              for name in ("HORIZON_HOME", "HORIZON_LAUNCHER_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME"):
+                  folder = Path(os.environ["RUNNER_TEMP"]) / name
+                  folder.mkdir(exist_ok=True)
+                  print(f"{name}={folder}", file=env)
+      - name: Controller unit tests
+        if: "!cancelled()"
+        run: cargo test --locked -p horizon-ctl --bin horizon-ctl
+      - name: Test controller opt-out with a placeholder for the forbidden launch
+        if: "!cancelled()"
+        run: |
+          cargo build --locked -p horizon-ctl
+          mkdir -p target/no-ai
+          echo '{}' > target/no-ai/horizon-resources.json
+          ctl=target/debug/horizon-ctl
+          if [ "$RUNNER_OS" = Windows ]; then ctl=$ctl.exe; fi
+          python tools/test_agent_session.py --scenario no-ai --bin-dir target/debug --resources target/no-ai --game "$ctl"
+      - name: Build the offscreen pixel test
+        if: "!cancelled()"
+        run: cargo test --locked -p horizon-client-render --lib --no-run
+      - name: Require real texture output from the requested API
+        timeout-minutes: 5
+        env:
+          BACKEND: Metal
+          HORIZON_GPU_TESTS_REQUIRE_ADAPTER: "1"
+        if: "!cancelled()"
+        run: |
+          unset DISPLAY WAYLAND_DISPLAY
+          export WGPU_BACKEND=$(printf '%s' "$BACKEND" | tr '[:upper:]' '[:lower:]')
+          cargo test --locked -p horizon-client-render --lib windowless_frame_round_trip -- --nocapture 2>&1 | tee readback.log
+          grep -F "windowless readback: $BACKEND " readback.log
