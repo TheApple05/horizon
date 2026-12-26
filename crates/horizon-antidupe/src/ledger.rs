@@ -2313,14 +2313,14 @@ impl Sink for Ledger {
                 // Missing: a census of the stack's home missed it. Apart from those, the IDs an
                 // unclean open found no save confirming (UNCONFIRMED), which by design stay
                 // marked until next seen; counted as missing they read like mass loss.
-                let mut missing = BTreeMap::<Arc<str>, usize>::new();
+                let mut missing = BTreeMap::<&str, usize>::new();
                 let mut unconfirmed = 0usize;
                 let mut mod_held = 0usize;
                 for entry in inner.state.active.values() {
                     match entry.missing_since_tick {
                         Some(UNCONFIRMED) => unconfirmed += 1,
                         Some(MOD_HELD) => mod_held += 1,
-                        Some(_) => *missing.entry(entry.item.clone()).or_default() += 1,
+                        Some(_) => *missing.entry(entry.item.as_ref()).or_default() += 1,
                         None => {}
                     }
                 }

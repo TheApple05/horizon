@@ -1487,11 +1487,8 @@ impl Writer {
     }
 
     fn send(&self, work: Work) -> io::Result<()> {
-        self.tx
-            .as_ref()
-            .ok_or_else(|| io::Error::other("anti-dupe WAL writer stopped"))?
-            .send(work)
-            .map_err(|_| io::Error::other("anti-dupe WAL writer stopped"))
+        let tx = self.tx.as_ref().ok_or_else(writer_stopped)?;
+        tx.send(work).map_err(|_| writer_stopped())
     }
 
     fn join(&mut self) {
