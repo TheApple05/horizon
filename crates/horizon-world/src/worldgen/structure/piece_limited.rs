@@ -528,11 +528,10 @@ fn average_land(
         }
         x += step;
     }
-    let average = if n > 0 {
-        Some(sum as f64 / n as f64)
-    } else {
-        limits.max_y.or(limits.min_y).map(f64::from)
-    };
+    let mut average = (n > 0).then(|| sum as f64 / n as f64);
+    if average.is_none() {
+        average = limits.max_y.or(limits.min_y).map(f64::from);
+    }
     let Some(mut average) = average else {
         pieces.clear();
         return;
