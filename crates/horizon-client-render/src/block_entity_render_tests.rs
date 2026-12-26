@@ -120,6 +120,16 @@ fn chest_renderer_with(kinds: Vec<Kind>) -> BlockEntityRenderer {
     renderer_with_shapes(models, kinds, HashMap::new())
 }
 
+// Normal and trapped chests share a sprite on December 24–26. Use the same
+// cached calendar decision for the fixture atlas, expected UVs and alpha mask.
+fn single_chest_sprite(ordinary: &'static str) -> &'static str {
+    if super::extended_christmas() {
+        "entity/chest/christmas"
+    } else {
+        ordinary
+    }
+}
+
 fn chest_renderer() -> BlockEntityRenderer {
     chest_renderer_with(vec![Kind::Chest {
         block: "chest".into(),
@@ -469,7 +479,8 @@ fn static_cache_qualifies_local_positions_by_section_and_drops_old_entries() {
 fn gpu_static_cache_uses_section_local_chests_and_keeps_visibility_separate() {
     let renderer = chest_renderer();
     let world = World::new(BlockStateId(0), 1);
-    let sprites = sprites("entity/chest/normal");
+    let texture = single_chest_sprite("entity/chest/normal");
+    let sprites = sprites(texture);
     let opaque_sprites = HashSet::new();
     let anim = |_: [i32; 3]| BlockAnim::default();
     let openness = Cell::new(0.0);
@@ -622,7 +633,7 @@ fn gpu_static_cache_uses_section_local_chests_and_keeps_visibility_separate() {
 
     // A resource-pack sprite with fractional alpha must use the ordinary
     // blended entity path instead of the no-blend cutout snapshot.
-    let translucent_sprites = HashSet::from(["entity/chest/normal".to_owned()]);
+    let translucent_sprites = HashSet::from([texture.to_owned()]);
     scene.translucent_sprites = &translucent_sprites;
     scene.atlas_revision = 3;
     let (translucent_dynamic, translucent_static, _, _) =
@@ -931,7 +942,7 @@ fn cached_bells_keep_shaking_until_the_animation_ends() {
 fn cached_closed_chests_match_the_direct_model_and_rebuild_when_opening() {
     let renderer = chest_renderer();
     let world = World::new(BlockStateId(0), 1);
-    let sprites = sprite_atlas(&["entity/chest/normal"]);
+    let sprites = sprite_atlas(&[single_chest_sprite("entity/chest/normal")]);
     let opening = Cell::new(0.0);
     let lid = |_: [i32; 3]| opening.get();
     let anim = |_: [i32; 3]| BlockAnim::default();
@@ -991,8 +1002,14 @@ fn cached_closed_chests_match_the_direct_model_and_rebuild_when_opening() {
 #[test]
 fn closed_chest_cache_covers_all_materials_and_atlas_reloads() {
     let variants = [
-        ("minecraft:chest", "entity/chest/normal"),
-        ("minecraft:trapped_chest", "entity/chest/trapped"),
+        (
+            "minecraft:chest",
+            single_chest_sprite("entity/chest/normal"),
+        ),
+        (
+            "minecraft:trapped_chest",
+            single_chest_sprite("entity/chest/trapped"),
+        ),
         ("minecraft:ender_chest", "entity/chest/ender"),
         ("minecraft:copper_chest", "entity/chest/copper"),
         (
@@ -1114,6 +1131,8 @@ fn double_chest_cache_bypasses_both_halves_while_either_lid_is_open() {
         "entity/chest/normal_left",
         "entity/chest/normal_right",
         "entity/chest/trapped_right",
+        "entity/chest/christmas_left",
+        "entity/chest/christmas_right",
     ]);
     let openings = Cell::new([0.0, 0.0]);
     let lid = |pos: [i32; 3]| openings.get()[usize::from(pos[0] != 0)];
