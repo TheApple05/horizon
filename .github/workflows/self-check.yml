@@ -5,14 +5,7 @@ name: self-check
 # repository's own branches have `checks`. A branch's first run compiles everything; later ones find their third-party
 # crates in the fork's Actions cache (docs/ci-runners.md#forks).
 on:
-  push:
-    branches: [agent-ci-headless-4a030670]
-    paths: ['.github/workflows/self-check.yml']
-  workflow_dispatch:
-    inputs:
-      upstream:
-        description: The repository the pull request goes to
-        default: horizon-rust/horizon
+  workflow_call:
 permissions:
   contents: read
 concurrency:
