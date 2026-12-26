@@ -168,6 +168,6 @@ jobs:
           rustup default stable
       - run: cargo clippy --locked --manifest-path launcher/protection/Cargo.toml --all-targets -- -D warnings
       - run: cargo test --locked --manifest-path launcher/protection/Cargo.toml --test windows -- --include-ignored --test-threads 1
-      - run: cargo test --locked --manifest-path launcher/Cargo.toml --lib loaders::forge_install:: -- --test-threads 1
+      - run: "cargo test --locked --manifest-path launcher/Cargo.toml --lib loaders::forge_install:: -- --test-threads 1"
       - run: cargo test --locked --manifest-path launcher/Cargo.toml --lib loaders::forge_install::tests::windows_installer_promotes_only_declared_libraries -- --ignored --exact
       - run: cargo clippy --locked --manifest-path launcher/Cargo.toml --lib --bins -- -D warnings
