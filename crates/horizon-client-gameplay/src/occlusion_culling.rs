@@ -22,6 +22,8 @@ use std::{
     time::Instant,
 };
 
+pub(crate) mod snapshot;
+
 type ChunkKey = (i32, i32);
 type SectionKey = (i32, i32, i32);
 const MAX_SNAPSHOT_CHUNKS: i64 = 4_096;
@@ -338,7 +340,7 @@ fn query_bounds_key(key: &CullKey) -> QueryBoundsKey {
     (key.min, key.max)
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct SnapshotKey {
     world_revision: u64,
     chunks_revision: u64,
@@ -372,32 +374,14 @@ struct OcclusionSnapshot {
 }
 
 impl OcclusionSnapshot {
-    fn chunk(&self, key: ChunkKey) -> Option<&Weak<Chunk>> {
-        self.chunks
-            .binary_search_by_key(&key, |(key, _)| *key)
-            .ok()
-            .map(|index| &self.chunks[index].1)
-    }
-
     fn refresh_chunks(&mut self, world: &World, bounds: ChunkBounds) {
-        self.ghosts = Arc::clone(&world.ghosts);
-        self.chunks.clear();
-        for x in bounds.min_x..=bounds.max_x {
-            for z in bounds.min_z..=bounds.max_z {
-                if let Some(chunk) = world.chunks.get(&(x, z)) {
-                    self.chunks.push(((x, z), Arc::downgrade(chunk)));
-                }
-            }
-        }
-    }
-
-    fn chunks_match(&self, world: &World) -> bool {
-        self.chunks.iter().all(|(key, expected)| {
-            world
-                .chunks
-                .get(key)
-                .is_some_and(|current| std::ptr::eq(expected.as_ptr(), Arc::as_ptr(current)))
-        })
+        snapshot::refresh(
+            &mut self.chunks,
+            &mut self.ghosts,
+            world,
+            bounds.min_x..=bounds.max_x,
+            bounds.min_z..=bounds.max_z,
+        );
     }
 
     fn opaque<const GHOSTS: bool>(&self, pos: [i32; 3], last_chunk: &mut LastChunk) -> bool {
@@ -405,12 +389,7 @@ impl OcclusionSnapshot {
         let Some(chunk) = last_chunk.get(self, key) else {
             return false;
         };
-        let ghost = if GHOSTS { self.ghosts.at(pos) } else { None };
-        let state = ghost.unwrap_or_else(|| chunk.block(pos[0] & 15, pos[1], pos[2] & 15));
-        self.opaque_states
-            .get(state.0 as usize)
-            .copied()
-            .unwrap_or(false)
+        snapshot::opaque::<GHOSTS>(pos, chunk, &self.ghosts, &self.opaque_states)
     }
 }
 
@@ -431,7 +410,7 @@ impl LastChunk {
         let slot = &mut self.slots[(((key.0 as usize) & 1) << 1) | ((key.1 as usize) & 1)];
         if slot.0 != Some(key) {
             slot.0 = Some(key);
-            slot.1 = snapshot.chunk(key).and_then(Weak::upgrade);
+            slot.1 = snapshot::chunk(&snapshot.chunks, key).and_then(Weak::upgrade);
         }
         slot.1.as_ref()
     }
@@ -864,12 +843,7 @@ impl AsyncOcclusionCuller {
             camera: [0.0; 3],
             previous_camera_key: None,
             camera_stationary: true,
-            stamp: SnapshotKey {
-                world_revision: 0,
-                chunks_revision: 0,
-                ghosts_revision: 0,
-                bottom_y: 0,
-            },
+            stamp: SnapshotKey::default(),
             pending: false,
             frame: 0,
             proof_validation_sample_counter: Cell::new(0),
@@ -1430,19 +1404,14 @@ impl AsyncOcclusionCuller {
             queries.clear();
             return;
         };
-        let opaque_states = Arc::clone(
-            self.opaque_states
-                .get_or_insert_with(|| facts.states.iter().map(opaque).collect::<Vec<_>>().into()),
-        );
         let snapshot = match &mut self.snapshot {
             Some((stamp, cached_bounds, snapshot)) => {
                 if !stamp.same_layout(self.stamp)
                     || *cached_bounds != bounds
-                    || !snapshot.chunks_match(world)
+                    || !snapshot::chunks_match(&snapshot.chunks, world)
                 {
                     self.snapshot_epoch = self.snapshot_epoch.wrapping_add(1);
                     let snapshot = Arc::make_mut(snapshot);
-                    snapshot.opaque_states = Arc::clone(&opaque_states);
                     snapshot.refresh_chunks(world, bounds);
                     *stamp = self.stamp;
                     *cached_bounds = bounds;
@@ -1454,7 +1423,7 @@ impl AsyncOcclusionCuller {
                 let mut snapshot = OcclusionSnapshot {
                     chunks: Vec::new(),
                     ghosts: Arc::clone(&world.ghosts),
-                    opaque_states,
+                    opaque_states: snapshot::opaque_states(&mut self.opaque_states, facts),
                 };
                 snapshot.refresh_chunks(world, bounds);
                 let snapshot = Arc::new(snapshot);
@@ -1845,16 +1814,9 @@ fn cull_job_over<const GHOSTS: bool>(
                 continue;
             }
             last_chunk_key = Some(chunk_key);
-            if let Err(index) = proof_chunks.binary_search_by_key(&chunk_key, |(key, _)| *key) {
-                let Some(chunk) = job.snapshot.chunk(chunk_key) else {
-                    valid = false;
-                    break;
-                };
-                if chunk.strong_count() == 0 {
-                    valid = false;
-                    break;
-                }
-                proof_chunks.insert(index, (chunk_key, chunk.clone()));
+            if !snapshot::record_chunk(&mut proof_chunks, &job.snapshot.chunks, chunk_key) {
+                valid = false;
+                break;
             }
         }
         if valid {
@@ -2085,23 +2047,7 @@ mod tests {
     }
 
     fn wall(hole: Option<[i32; 3]>) -> (Arc<OcclusionSnapshot>, Vec<Arc<Chunk>>) {
-        let mut live = Vec::new();
-        let mut chunks = Vec::new();
-        for chunk_z in [-1, 0] {
-            let mut chunk = Chunk::with_layout(0, chunk_z, ColumnLayout::VANILLA);
-            for y in -1..=0 {
-                for z in -1..=0 {
-                    let pos = [4, y, z];
-                    if hole != Some(pos) {
-                        chunk.set(pos[0] & 15, pos[1], pos[2] & 15, 1);
-                    }
-                }
-            }
-            let chunk = Arc::new(chunk);
-            chunks.push(((0, chunk_z), Arc::downgrade(&chunk)));
-            live.push(chunk);
-        }
-        chunks.sort_unstable_by_key(|(key, _)| *key);
+        let (chunks, live) = snapshot::wall(hole);
         (
             Arc::new(OcclusionSnapshot {
                 chunks,
