@@ -14,7 +14,7 @@
 //! [`crate::export::FOLDERS`], `saves/`), and every path is checked to stay inside its folder.
 use crate::browser::{download, FileRef};
 use crate::export::{FILES, FOLDERS};
-use crate::i18n::{tr, trf};
+use crate::i18n::trf;
 use crate::instances::{self, Instance};
 use crate::packs;
 use std::fs;
@@ -175,7 +175,10 @@ pub fn what(file: &Path) -> Result<Dropped, String> {
 /// `kubejs/`...), as long as it stays inside.
 fn target(home: &Path, relative: &str, java: bool) -> Option<PathBuf> {
     let path = Path::new(relative);
-    if relative.ends_with('/') || !path.components().all(|c| matches!(c, Component::Normal(_))) {
+    if relative.is_empty()
+        || relative.ends_with('/')
+        || !path.components().all(|c| matches!(c, Component::Normal(_)))
+    {
         return None;
     }
     if java {
@@ -254,38 +257,20 @@ fn import_any(
         .find_map(|name| create(&name).ok())
         .ok_or_else(|| format!("Could not make an instance called {base}."))?;
     let home = instance.home.clone();
-    let filled = fill(
+    let filled = fill_with_limits(
         &mut zip,
         archive_bytes,
         index.as_ref(),
         &home,
         java,
         progress,
+        IMPORT_LIMITS,
     );
     if let Err(e) = filled {
         let _ = fs::remove_dir_all(&home);
         return Err(e);
     }
     Ok(instance)
-}
-
-fn fill(
-    zip: &mut zip::ZipArchive<fs::File>,
-    archive_bytes: u64,
-    index: Option<&serde_json::Value>,
-    home: &Path,
-    java: bool,
-    progress: &dyn Fn(&str, f32),
-) -> Result<(), String> {
-    fill_with_limits(
-        zip,
-        archive_bytes,
-        index,
-        home,
-        java,
-        progress,
-        IMPORT_LIMITS,
-    )
 }
 
 /// A private folder beneath the new instance. Nothing reaches its final path until every embedded
@@ -316,7 +301,7 @@ impl Staging {
                 Err(e) => return Err(format!("{}: {e}", path.display())),
             }
         }
-        Err(tr("Could not make a private folder for the imported files.").to_owned())
+        Err(std::io::Error::from(std::io::ErrorKind::AlreadyExists).to_string())
     }
 }
 
@@ -330,6 +315,13 @@ struct ExpansionBudget {
     limits: ExtractionLimits,
     archive_ratio_bytes: u64,
     expanded: u64,
+}
+
+fn archive_error(name: &str, detail: &str) -> String {
+    trf(
+        "Could not read {name}: {error}",
+        &[("name", name), ("error", detail)],
+    )
 }
 
 impl ExpansionBudget {
@@ -358,25 +350,19 @@ impl ExpansionBudget {
             }
             let next_entry = entry_bytes.saturating_add(read as u64);
             let next_expanded = self.expanded.saturating_add(read as u64);
-            if next_entry > self.limits.entry_bytes {
-                return Err(trf(
-                    "{name} expands past the per-file import limit.",
-                    &[("name", name)],
+            let file_limit = self.limits.entry_bytes.min(entry_ratio_bytes);
+            let total_limit = self.limits.expanded_bytes.min(self.archive_ratio_bytes);
+            if next_entry > file_limit {
+                return Err(archive_error(
+                    name,
+                    &format!("{next_entry} B > {file_limit} B"),
                 ));
             }
-            if next_entry > entry_ratio_bytes {
-                return Err(trf(
-                    "{name} expands too far beyond its compressed size.",
-                    &[("name", name)],
+            if next_expanded > total_limit {
+                return Err(archive_error(
+                    "ZIP",
+                    &format!("{next_expanded} B > {total_limit} B"),
                 ));
-            }
-            if next_expanded > self.limits.expanded_bytes {
-                return Err(tr("The archive expands past the total import limit.").to_owned());
-            }
-            if next_expanded > self.archive_ratio_bytes {
-                return Err(
-                    tr("The archive expands too far beyond its compressed size.").to_owned(),
-                );
             }
             // Check every limit before writing this chunk: dishonest declared sizes cannot make
             // more decompressed bytes reach disk than the streaming counters permit.
@@ -406,45 +392,45 @@ fn fill_with_limits(
 ) -> Result<(), String> {
     let count = zip.len();
     if count > limits.entries {
-        return Err(trf(
-            "The archive has {count} entries; at most {limit} can be imported.",
-            &[
-                ("count", &count.to_string()),
-                ("limit", &limits.entries.to_string()),
-            ],
+        return Err(archive_error(
+            "ZIP",
+            &format!("{count} > {}", limits.entries),
         ));
     }
     let staging = Staging::new(home)?;
     let mut budget = ExpansionBudget::new(archive_bytes, limits);
     for i in 0..count {
         let mut entry = zip.by_index(i).map_err(|e| e.to_string())?;
+        if entry.is_dir() {
+            continue;
+        }
         let name = entry.name().map_err(|e| e.to_string())?.into_owned();
         let relative = match index {
             Some(_) => match OVERRIDES.iter().find_map(|o| name.strip_prefix(o)) {
-                Some(r) => r.to_string(),
+                Some(r) => r,
                 None => continue,
             },
-            None => name.clone(),
+            None => &name,
         };
-        let Some(to) = target(&staging.0, &relative, java) else {
+        let Some(to) = target(&staging.0, relative, java) else {
             continue;
         };
         fs::create_dir_all(to.parent().expect("inside home")).map_err(|e| e.to_string())?;
         let mut out = fs::File::create(&to).map_err(|e| format!("{}: {e}", to.display()))?;
         let compressed_bytes = entry.compressed_size().min(archive_bytes);
         budget
-            .copy(&mut entry, &mut out, &relative, compressed_bytes)
+            .copy(&mut entry, &mut out, relative, compressed_bytes)
             .map_err(|e| format!("{}: {e}", to.display()))?;
         progress(
             &format!("Copying {relative}"),
             (i + 1) as f32 / count as f32,
         );
     }
-    let files = index
+    for f in index
         .and_then(|i| i["files"].as_array())
-        .cloned()
-        .unwrap_or_default();
-    for f in files {
+        .into_iter()
+        .flatten()
+    {
         if f["env"]["client"] == "unsupported" {
             continue;
         }
@@ -467,39 +453,17 @@ fn fill_with_limits(
     publish(&staging.0, home)
 }
 
-/// Moves a completed staging tree over the new instance's initial files. A failure still returns
-/// through `import_any`, which removes the whole new instance instead of exposing a partial one.
+/// A new instance is empty or seeded with player files. Replace a file such as options.txt
+/// with a single rename. Never delete a conflicting folder to make space for an imported file.
 fn publish(from: &Path, to: &Path) -> Result<(), String> {
     for entry in fs::read_dir(from).map_err(|e| format!("{}: {e}", from.display()))? {
         let entry = entry.map_err(|e| e.to_string())?;
         let source = entry.path();
         let destination = to.join(entry.file_name());
         if destination == from {
-            return Err(
-                tr("An imported path conflicts with its private staging folder.").to_owned(),
-            );
+            return Err(std::io::Error::from(std::io::ErrorKind::AlreadyExists).to_string());
         }
-        let source_is_dir = entry.file_type().map_err(|e| e.to_string())?.is_dir();
-        match fs::symlink_metadata(&destination) {
-            Ok(metadata) if source_is_dir && metadata.file_type().is_dir() => {
-                publish(&source, &destination)?;
-            }
-            Ok(metadata) => {
-                if metadata.file_type().is_dir() {
-                    fs::remove_dir_all(&destination)
-                } else {
-                    fs::remove_file(&destination)
-                }
-                .map_err(|e| format!("{}: {e}", destination.display()))?;
-                fs::rename(&source, &destination)
-                    .map_err(|e| format!("{}: {e}", destination.display()))?;
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                fs::rename(&source, &destination)
-                    .map_err(|e| format!("{}: {e}", destination.display()))?;
-            }
-            Err(e) => return Err(format!("{}: {e}", destination.display())),
-        }
+        fs::rename(&source, &destination).map_err(|e| format!("{}: {e}", destination.display()))?;
     }
     fs::remove_dir(from).map_err(|e| format!("{}: {e}", from.display()))
 }

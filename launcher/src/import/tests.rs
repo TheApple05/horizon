@@ -17,6 +17,11 @@ fn zip_file(path: &Path, files: &[(&str, &[u8])]) {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     let mut zip = zip::ZipWriter::new(fs::File::create(path).unwrap());
     for (name, bytes) in files {
+        if name.ends_with('/') {
+            zip.add_directory(*name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            continue;
+        }
         zip.start_file(*name, zip::write::SimpleFileOptions::default())
             .unwrap();
         zip.write_all(bytes).unwrap();
@@ -379,7 +384,7 @@ fn too_many_archive_entries_are_rejected_before_staging() {
         },
     )
     .unwrap_err();
-    assert!(error.contains("entries"), "{error}");
+    assert!(error.contains("3 > 2"), "{error}");
     assert_nothing_published(&home);
     fs::remove_dir_all(&dir).unwrap();
 }
@@ -391,7 +396,7 @@ fn per_entry_expansion_limit_cleans_staging() {
     zip_file(&file, &[("options.txt", &[b'x'; 65])]);
     let home = dir.join("instance");
     let error = constrained_fill(&file, &home, small_limits()).unwrap_err();
-    assert!(error.contains("per-file"), "{error}");
+    assert!(error.contains("65 B > 64 B"), "{error}");
     assert_nothing_published(&home);
     fs::remove_dir_all(&dir).unwrap();
 }
@@ -417,7 +422,7 @@ fn aggregate_expansion_limit_cleans_staging() {
         },
     )
     .unwrap_err();
-    assert!(error.contains("total import limit"), "{error}");
+    assert!(error.contains("80 B > 64 B"), "{error}");
     assert_nothing_published(&home);
     fs::remove_dir_all(&dir).unwrap();
 }
@@ -445,7 +450,10 @@ fn compression_ratio_limit_cleans_staging() {
         },
     )
     .unwrap_err();
-    assert!(error.contains("compressed size"), "{error}");
+    assert!(
+        error.contains("options.txt") && error.contains(" B > "),
+        "{error}"
+    );
     assert_nothing_published(&home);
     fs::remove_dir_all(&dir).unwrap();
 }
@@ -458,9 +466,51 @@ fn a_completed_staging_tree_preserves_initial_files() {
     let home = dir.join("instance");
     fs::create_dir_all(&home).unwrap();
     fs::write(home.join("horizon-player.txt"), b"Alex").unwrap();
+    fs::write(home.join("options.txt"), b"lang:en_us\n").unwrap();
     constrained_fill(&file, &home, small_limits()).unwrap();
     assert_eq!(fs::read(home.join("options.txt")).unwrap(), b"lang:fr_ch\n");
     assert_eq!(fs::read(home.join("horizon-player.txt")).unwrap(), b"Alex");
     assert_eq!(fs::read_dir(&home).unwrap().count(), 2);
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn publication_refuses_to_replace_an_existing_directory_with_a_file() {
+    let dir = scratch("staging-conflict");
+    let file = dir.join("settings.zip");
+    zip_file(&file, &[("options.txt", b"lang:fr_ch\n")]);
+    let home = dir.join("instance");
+    let existing = home.join("options.txt/keep");
+    put(&existing, b"original");
+    assert!(constrained_fill(&file, &home, small_limits()).is_err());
+    assert_eq!(fs::read(existing).unwrap(), b"original");
+    assert_eq!(fs::read_dir(&home).unwrap().count(), 1);
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn java_mrpack_with_explicit_override_directories_imports_its_files() {
+    let dir = scratch("java-directories");
+    let file = dir.join("ordinary.mrpack");
+    zip_file(
+        &file,
+        &[
+            (INDEX, br#"{"name":"Example","files":[]}"#),
+            ("overrides/", b""),
+            ("overrides/options.txt", b"lang:fr_ch\n"),
+            ("client-overrides/", b""),
+            ("client-overrides/config/example.toml", b"x = 1"),
+        ],
+    );
+    let i = import_mrpack_into(&file, NONE, &maker(&dir.join("instances"))).unwrap();
+    assert_eq!(
+        fs::read(i.home.join("options.txt")).unwrap(),
+        b"lang:fr_ch\n"
+    );
+    assert_eq!(
+        fs::read(i.home.join("config/example.toml")).unwrap(),
+        b"x = 1"
+    );
+    assert_eq!(fs::read_dir(i.home).unwrap().count(), 2);
     fs::remove_dir_all(&dir).unwrap();
 }
