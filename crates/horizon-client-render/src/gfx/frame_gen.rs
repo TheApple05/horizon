@@ -298,12 +298,11 @@ impl FrameGen {
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        surface: Option<&Arc<wgpu::Surface<'static>>>,
+        output: Option<(&Arc<wgpu::Surface<'static>>, &Arc<winit::window::Window>)>,
         offscreen: Option<&wgpu::Texture>,
-        window: &Arc<winit::window::Window>,
         config: &wgpu::SurfaceConfiguration,
     ) -> Option<(wgpu::Texture, wgpu::Texture)> {
-        let Some(surface) = surface else {
+        let Some((surface, window)) = output else {
             let real = offscreen.cloned().unwrap_or_else(|| frame(device, config));
             if self
                 .offscreen_generated

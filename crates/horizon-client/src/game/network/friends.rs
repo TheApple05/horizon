@@ -58,6 +58,11 @@ fn env_flag(name: &str, default: bool) -> bool {
 impl Game<'_> {
     /// Start sharing the open world.
     pub(super) fn friends_start(&mut self) -> Result<()> {
+        if self.options.agent_session.is_some() {
+            return Err(
+                horizon_client::lang::get("horizon.developer_offline.single_player").into(),
+            );
+        }
         if self.friends.is_some() {
             return Ok(());
         }

@@ -5,6 +5,13 @@ impl Options {
     /// The complete game-owned command-line boundary, before leases or native hooks.
     /// A bad command line is a [`launch_api::UsageError`] (exit code 2, no crash report).
     pub(crate) fn validate(launch: LaunchArguments) -> Result<Option<Self>> {
+        if launch
+            .rest
+            .iter()
+            .any(|arg| matches!(arg, Argument::Value(name, _) if name == "--agent-session"))
+        {
+            validate_session_owner(&launch)?;
+        }
         let Some(mut o) =
             Self::from_launch(launch).map_err(|e| launch_api::UsageError(e.to_string()))?
         else {
@@ -27,4 +34,58 @@ impl Options {
         }
         Ok(Some(o))
     }
+}
+
+/// Validate the supervisor's private directory layout before opening a log, acquiring
+/// a build lease or executing any mod. A bare mode flag must never use caller defaults.
+fn validate_session_owner(launch: &LaunchArguments) -> Result<()> {
+    use std::{env, path::Path};
+    const USAGE: &str =
+        "start agent sessions through horizon-ctl session or horizon-ctl mcp --isolated";
+    let game = &launch.context.game_dir;
+    let id = env::var("HORIZON_AGENT_SESSION_ID").map_err(|_| USAGE)?;
+    let root = game.parent().ok_or(USAGE)?;
+    let original = env::var_os("HORIZON_AGENT_NO_AI_HOME")
+        .map(PathBuf::from)
+        .ok_or(USAGE)?;
+    let mut player = false;
+    let mut socket = false;
+    for arg in &launch.rest {
+        if let Argument::Value(name, value) = arg {
+            match name.as_str() {
+                "--player-dir" if !player && Path::new(value) == game => player = true,
+                "--control-socket"
+                    if !socket
+                        && Path::new(value).parent() == Some(root)
+                        && Path::new(value).file_stem()
+                            == Some(std::ffi::OsStr::new(&format!("hz-agent-{id}"))) =>
+                {
+                    socket = true
+                }
+                "--player-dir" | "--control-socket" => return Err(USAGE.into()),
+                _ => {}
+            }
+        }
+    }
+    if !player
+        || !socket
+        || id.len() != 32
+        || !id.bytes().all(|b| b.is_ascii_hexdigit())
+        || env::var("HORIZON_NO_AUDIO").as_deref() != Ok("1")
+        || env::var("HORIZON_AGENT_OWNER_STDIN").as_deref() != Ok("1")
+        || game.file_name().is_none_or(|s| s != "game")
+        || !root
+            .file_name()
+            .is_some_and(|s| s.to_string_lossy().starts_with("hz-"))
+        || game != &launch.context.home
+        || !original.is_absolute()
+        || original == *game
+        || env::var_os("HORIZON_HOME").as_deref() != Some(game.as_os_str())
+        || env::current_dir()?.canonicalize()? != game.canonicalize()?
+    {
+        return Err(USAGE.into());
+    }
+    horizon_core::no_ai::check(&original)?;
+    horizon_core::no_ai::check(game)?;
+    Ok(())
 }

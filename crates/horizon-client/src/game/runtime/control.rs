@@ -22,7 +22,7 @@ use winit::{event::MouseButton, keyboard::KeyCode};
 
 /// The control protocol's version (`docs/api/stability.md`): before 1.0 an
 /// addition makes the next patch and a breaking change the next line.
-const PROTOCOL: &str = "0.1.4";
+const PROTOCOL: &str = "0.1.5";
 
 /// The command groups the game serves, as `help` chains them: what `hello` reports as its features.
 const FEATURES: &[&str] = &[
@@ -596,7 +596,10 @@ impl Game<'_> {
     }
 
     fn answer(&mut self, request: horizon_client::control::Request, event_loop: &dyn EventLoopCtl) {
-        let reply = match self.control_command_with_cancel(
+        if request.cancelled.load(Ordering::Relaxed) {
+            return;
+        }
+        let mut reply = match self.control_command_with_cancel(
             &request.line,
             &request.reply,
             &request.cancelled,
@@ -607,6 +610,9 @@ impl Game<'_> {
             Ok(None) => return,
             Err(e) => json!({ "error": e.to_string() }),
         };
+        if self.options.agent_session.is_some() && reply.get("ok").is_some() {
+            reply["action"] = self.action_stamp();
+        }
         let _ = request.reply.send(reply.to_string());
     }
 
@@ -781,6 +787,12 @@ impl Game<'_> {
         event_loop: &dyn EventLoopCtl,
     ) -> Result<Option<Value>> {
         let words: Vec<&str> = line.split_whitespace().collect();
+        let Some(&command) = words.first() else {
+            return Err("empty command".into());
+        };
+        if let Some(reason) = self.session_restriction(&words)? {
+            return Ok(Some(json!({"kind":"unsupported","error":reason})));
+        }
         self.export_gate(&words)?;
         self.screenshot_sequence_gate(words.first().copied())?;
         if words.first() == Some(&"screenshot-sequence") {
@@ -827,15 +839,20 @@ impl Game<'_> {
                 .ok_or_else(|| format!("missing argument {i} for {}", words[0]))
         };
         let ok = || Ok(Some(json!({ "ok": true })));
+        match command {
+            "observe" => return self.observe(&words[1..]).map(Some),
+            "viewport" => return self.resize_viewport(&words[1..], event_loop).map(Some),
+            _ => {}
+        }
         if let Some(value) = self.block_command(&words)? {
             return Ok(Some(value));
         }
-        match self.ui_command(&words, line, reply, event_loop)? {
+        match self.ui_command(&words, line, reply, cancelled, event_loop)? {
             super::agent::Handled::Reply(value) => return Ok(Some(value)),
             super::agent::Handled::Deferred => return Ok(None),
             super::agent::Handled::No => {}
         }
-        if let Some(value) = self.events_command(&words, reply)? {
+        if let Some(value) = self.events_command(&words, reply, cancelled)? {
             return Ok(value);
         }
         if let Some(value) = self.input_trace.command(&words)? {
@@ -871,7 +888,7 @@ impl Game<'_> {
         if let Some(value) = self.studio_control(&words)? {
             return Ok(Some(value));
         }
-        match self.agent_command(&words, line, reply, event_loop)? {
+        match self.agent_command(&words, line, reply, cancelled, event_loop)? {
             super::agent::Handled::Reply(value) => return Ok(Some(value)),
             super::agent::Handled::Deferred => return Ok(None),
             super::agent::Handled::No => {}
@@ -1074,7 +1091,7 @@ impl Game<'_> {
                 })))
             }
             "sculk" => Ok(Some(self.sculk_command(&words)?)),
-            "hello" => Ok(Some(hello())),
+            "hello" => Ok(Some(self.session_hello(hello()))),
             "status" => Ok(Some(self.control_status())),
             "memory" => Ok(Some(self.memory_value())),
             "stall" => {
@@ -1199,6 +1216,17 @@ impl Game<'_> {
                     }
                     return ok();
                 }
+                if self.options.agent_session.is_some() && action != "up" && self.screenshot_shortcut(key, action=="repeat") {
+                    return ok();
+                }
+                if self.options.agent_session.is_some() && self.title_input_active() {
+                    self.press_modifier_key(key, action != "up");
+                    if action != "up" {
+                        self.dispatch_title_press(event_loop, winit::keyboard::PhysicalKey::Code(key), None)?;
+                        self.ui_wait.clicked();
+                    }
+                    return ok();
+                }
                 self.require_world()?;
                 // KeyboardHandler.keyPress: the open screen's narration hears it.
                 super::narrator::narrate_key(&mut self.narration, key, arg(2)? != "up");
@@ -1260,6 +1288,29 @@ impl Game<'_> {
                 if action != "up" && self.screen_key_pressed(physical, action == "repeat") {
                     if action == "tap" {
                         self.physical_keys.remove(&physical);
+                    }
+                    return ok();
+                }
+                if self.options.agent_session.is_some() && !matches!(self.screen,
+                    Screen::Chat | Screen::Options | Screen::CommandBlock | Screen::BlockEditor) {
+                    // The common dispatch translates every binding and runs KeyMappingPre.
+                    // Only the source of the physical events differs from a window.
+                    use winit::{event::ElementState,keyboard::PhysicalKey};
+                    let code = PhysicalKey::Code(physical);
+                    if action != "up" {
+                        self.dispatch_window_key(code, ElementState::Pressed, action == "repeat")?;
+                    }
+                    if matches!(action,"tap"|"up") {
+                        self.physical_keys.remove(&physical);
+                        if self.screen_key_released(physical) {
+                            self.keys.remove(&physical);
+                            self.mapped_key_event(physical,false,false)?;
+                        } else {
+                            self.dispatch_window_key(code,ElementState::Released,false)?;
+                        }
+                        if action == "tap" {
+                            self.debug_key(physical, horizon_client::debug_keys::KeyAction::Release);
+                        }
                     }
                     return ok();
                 }
@@ -1339,29 +1390,7 @@ impl Game<'_> {
                 ok()
             }
             "release" => {
-                self.keys.clear();
-                self.physical_keys.clear();
-                self.native_input.mappings.set_all_up();
-                self.modifiers = winit::keyboard::ModifiersState::empty();
-                // Sneak and sprint pressed through `key` live in the toggle
-                // mappings: release them as their key's release would (a
-                // toggled one stays on), or the next sync puts them back. A
-                // controller still holding one keeps it.
-                let options = [self.settings.toggle_crouch, self.settings.toggle_sprint];
-                for (slot, name) in [(0, "key.sneak"), (1, "key.sprint")] {
-                    if !self.input_holds(name) {
-                        self.toggles.key(
-                            slot,
-                            horizon_client::keymapping::KeyAction::Release,
-                            false,
-                            options[slot],
-                        );
-                    }
-                    self.sync_toggle(slot);
-                }
-                self.left = false;
-                self.right = false;
-                self.agent_mouse_holds = [false; 2];
+                self.release_control_input();
                 ok()
             }
             "mouse" => {
@@ -1384,6 +1413,10 @@ impl Game<'_> {
                     self.pad_radial_cancel();
                 }
                 let action = arg(2)?;
+                if self.options.agent_session.is_some() {
+                    self.agent_mouse_event(event_loop, button, action)?;
+                    return ok();
+                }
                 if matches!(action, "down" | "click") {
                     self.mod_mappings_button(button, true);
                 }
@@ -1588,11 +1621,10 @@ impl Game<'_> {
             "screenshot" => {
                 // Reconcile any newly picked pack, saved options, or in-flight async native build
                 // before arming the screenshot so the captured frame uses the requested pack.
+                arg(1)?;
+                let path = self.control_screenshot_path(line)?;
                 self.settle_native_shader_pack();
                 let renderer = self.renderer.as_mut().ok_or("no renderer yet")?;
-                arg(1)?;
-                // The rest of the line: a path may hold spaces.
-                let path = line.trim_start().strip_prefix("screenshot").unwrap_or("");
                 super::pending_screenshot::begin(
                     &mut self.pending_screenshot,
                     &mut renderer.screenshot,
@@ -1960,6 +1992,38 @@ impl Game<'_> {
             return Err("no world open; use: open WORLD [SEED] [creative]".into());
         }
         Ok(())
+    }
+
+    pub(super) fn release_control_input(&mut self) {
+        self.keys.clear();
+        self.physical_keys.clear();
+        self.native_input.mappings.set_all_up();
+        self.modifiers = winit::keyboard::ModifiersState::empty();
+        // Sneak and sprint pressed through `key` live in the toggle
+        // mappings: release them as their key's release would (a
+        // toggled one stays on), or the next sync puts them back. A
+        // controller still holding one keeps it.
+        let options = [self.settings.toggle_crouch, self.settings.toggle_sprint];
+        for (slot, name) in [(0, "key.sneak"), (1, "key.sprint")] {
+            if !self.input_holds(name) {
+                self.toggles.key(
+                    slot,
+                    horizon_client::keymapping::KeyAction::Release,
+                    false,
+                    options[slot],
+                );
+            }
+            self.sync_toggle(slot);
+        }
+        self.left = false;
+        self.right = false;
+        self.agent_mouse_holds = [false; 2];
+        if self.options.agent_session.is_some() {
+            self.physical_buttons.clear();
+            self.raw_physical_buttons.clear();
+            self.rejected_keys.clear();
+            self.drag_button = None;
+        }
     }
 
     fn control_key_down(&mut self, key: KeyCode, raw: KeyCode) -> Result<()> {

@@ -866,7 +866,9 @@ impl Screen {
         let servers = servers::load(&servers_file(saves));
         let pings: Pings = Arc::default();
         let icons: Icons = Arc::default();
-        ping_all(&servers, &pings, &icons, &servers_file(saves));
+        if !crate::desktop::agent_session() {
+            ping_all(&servers, &pings, &icons, &servers_file(saves));
+        }
         Self::List {
             servers,
             selected: None,
