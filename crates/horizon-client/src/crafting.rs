@@ -1837,26 +1837,36 @@ impl ResolvedSources {
 
 /// The window, server and a reload can all hold different versions of one
 /// recipe. Index by content so a changed file doesn't displace a live version.
-/// The hash only finds a candidate. Always check the complete file.
+/// A hash can match several files (for example, 0.0 and -0.0). Check each one.
 fn shared_file(file: Value) -> Arc<Value> {
     use std::hash::{DefaultHasher, Hash, Hasher};
-    static FILES: std::sync::Mutex<BTreeMap<u64, std::sync::Weak<Value>>> =
+    type Candidates = Vec<std::sync::Weak<Value>>;
+    static FILES: std::sync::Mutex<BTreeMap<u64, Candidates>> =
         std::sync::Mutex::new(BTreeMap::new());
     let mut hash = DefaultHasher::new();
     file.hash(&mut hash);
     let key = hash.finish();
     let mut files = FILES.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(held) = files.get(&key).and_then(std::sync::Weak::upgrade)
-        && same_file(&held, &file)
+    if let Some(held) = files
+        .get(&key)
+        .into_iter()
+        .flatten()
+        .filter_map(std::sync::Weak::upgrade)
+        .find(|held| same_file(held, &file))
     {
         return held;
     }
     let file = Arc::new(file);
     // Periodically retire entries whose last load has gone away.
     if files.len().is_power_of_two() {
-        files.retain(|_, held| held.strong_count() > 0);
+        files.retain(|_, candidates| {
+            candidates.retain(|held| held.strong_count() > 0);
+            !candidates.is_empty()
+        });
     }
-    files.insert(key, Arc::downgrade(&file));
+    let candidates = files.entry(key).or_insert_with(|| Vec::with_capacity(1));
+    candidates.retain(|held| held.strong_count() > 0);
+    candidates.push(Arc::downgrade(&file));
     file
 }
 
@@ -4460,6 +4470,8 @@ mod shared_file_tests {
         let zero = shared_file(serde_json::json!({"seconds": [0.0]}));
         let negative = shared_file(serde_json::json!({"seconds": [-0.0]}));
         assert!(!Arc::ptr_eq(&zero, &negative));
+        assert!(Arc::ptr_eq(&zero, &shared_file((*zero).clone())));
+        assert!(Arc::ptr_eq(&negative, &shared_file((*negative).clone())));
     }
 
     #[test]
