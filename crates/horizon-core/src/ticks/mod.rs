@@ -162,156 +162,6 @@ impl ChunkTicks {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    fn tick(kind: u32, x: i32, time: i64, priority: i32, order: i64) -> ScheduledTick {
-        ScheduledTick {
-            kind: TickTypeId(kind),
-            pos: BlockPos::new(x, 64, 0),
-            trigger_tick: time,
-            priority: TickPriority::by_value(priority),
-            sub_tick_order: order,
-        }
-    }
-    fn level() -> LevelTicks {
-        let mut level = LevelTicks::default();
-        for x in -1..=2 {
-            level
-                .add_chunk(ChunkPos::new(x, 0), ChunkTicks::default())
-                .unwrap();
-        }
-        level
-    }
-    #[test]
-    fn due_chunks_compete_by_priority_not_trigger_time() {
-        let mut level = level();
-        for tick in [
-            tick(0, 0, 1, 3, 10),
-            tick(1, 1, 2, -3, 11),
-            tick(2, 16, 3, 0, 12),
-        ] {
-            assert_eq!(level.schedule(tick), ScheduleResult::Added);
-        }
-        assert_eq!(
-            level.schedule(tick(0, 0, -100, -3, -10)),
-            ScheduleResult::Duplicate
-        );
-        let mut ran = Vec::new();
-        level
-            .tick(10, 10, |_| true, |_, tick| ran.push(tick.kind.0))
-            .unwrap();
-        assert_eq!(ran, [2, 0, 1]);
-        assert_eq!(level.count(), 0);
-    }
-    #[test]
-    fn callback_scheduling_waits_until_the_next_collection() {
-        let mut level = level();
-        let original = tick(0, 0, 0, 0, 0);
-        level.schedule(original);
-        let mut ran = 0;
-        level
-            .tick(
-                0,
-                100,
-                |_| true,
-                |level, tick| {
-                    ran += 1;
-                    assert!(!level.will_tick_this_tick(tick.pos, tick.kind));
-                    assert_eq!(level.schedule(tick), ScheduleResult::Added);
-                    assert!(level.has_scheduled(tick.pos, tick.kind));
-                },
-            )
-            .unwrap();
-        assert_eq!(ran, 1);
-        assert_eq!(level.count(), 1);
-        level.tick(0, 100, |_| true, |_, _| ran += 1).unwrap();
-        assert_eq!(ran, 2);
-        assert_eq!(level.count(), 0);
-    }
-    #[test]
-    fn pending_ticks_keep_list_order_and_java_time_overflow() {
-        let a = tick(0, 0, i64::MAX, -9, 10).saved(i64::MIN);
-        assert_eq!(a.delay, -1);
-        let b = SavedTick {
-            delay: 1,
-            kind: TickTypeId(1),
-            ..a
-        };
-        let mut chunk = ChunkTicks::from_saved(vec![a, b, a]);
-        assert_eq!(chunk.count(), 3);
-        assert!(chunk.peek().is_none());
-        assert!(!chunk.schedule(tick(0, 0, 100, 0, 0)));
-        chunk.unpack(i64::MAX);
-        assert_eq!(chunk.count(), 3);
-        assert_eq!(chunk.poll().unwrap().trigger_tick, i64::MIN);
-        assert_eq!(chunk.poll().unwrap().sub_tick_order, -3);
-        assert_eq!(chunk.poll().unwrap().sub_tick_order, -1);
-        chunk.unpack(0);
-        assert_eq!(chunk.count(), 0);
-    }
-    #[test]
-    fn disabled_and_removed_chunks_retain_their_queue() {
-        let mut level = level();
-        level.schedule(tick(0, 0, 0, 0, 0));
-        level
-            .tick(10, 10, |_| false, |_, _| panic!("disabled chunk ran"))
-            .unwrap();
-        let chunk = level.remove_chunk(ChunkPos::new(0, 0)).unwrap();
-        assert_eq!(chunk.count(), 1);
-        assert_eq!(
-            level.schedule(tick(1, 0, 0, 0, 0)),
-            ScheduleResult::MissingChunk
-        );
-        level.add_chunk(ChunkPos::new(0, 0), chunk).unwrap();
-        let mut ran = Vec::new();
-        level
-            .tick(10, 1, |_| true, |_, tick| ran.push(tick))
-            .unwrap();
-        assert_eq!(ran, [tick(0, 0, 0, 0, 0)]);
-    }
-    #[test]
-    fn collection_guards_and_membership_survive_area_mutation() {
-        let mut level = level();
-        level.schedule(tick(0, 0, 0, 0, 0));
-        level.schedule(tick(1, 1, 0, 0, 1));
-        level.begin_tick(0, 10, |_| true).unwrap();
-        assert_eq!(
-            level.begin_tick(0, 10, |_| true),
-            Err(TickError::AlreadyCollecting)
-        );
-        assert_eq!(level.finish_tick(), Err(TickError::TicksRemain));
-        assert_eq!(level.next_tick().unwrap().unwrap().kind, TickTypeId(0));
-        let probe = BlockPos::new(1, 64, 0);
-        assert!(level.will_tick_this_tick(probe, TickTypeId(1)));
-        level.clear_area(TickArea::new(probe, probe));
-        // Preserve vanilla's stale lazily built set until cleanup.
-        assert!(level.will_tick_this_tick(probe, TickTypeId(1)));
-        assert!(level.next_tick().unwrap().is_none());
-        level.finish_tick().unwrap();
-        assert!(!level.will_tick_this_tick(probe, TickTypeId(1)));
-        assert_eq!(level.next_tick(), Err(TickError::NotCollecting));
-    }
-    #[test]
-    fn copying_active_ticks_preserves_relative_order_and_wraps() {
-        let mut level = level();
-        level.schedule(tick(0, 0, 0, 0, i64::MAX - 1));
-        level.schedule(tick(1, 1, 0, 0, i64::MAX));
-        level.begin_tick(0, 10, |_| true).unwrap();
-        level.next_tick().unwrap();
-        level.copy_area(
-            TickArea::new(BlockPos::new(0, 64, 0), BlockPos::new(1, 64, 0)),
-            BlockPos::new(16, 0, 0),
-        );
-        let copied = level.chunk(ChunkPos::new(1, 0)).unwrap().queued();
-        assert_eq!(copied.len(), 2);
-        assert_eq!(copied[0].sub_tick_order, i64::MIN);
-        assert_eq!(copied[1].sub_tick_order, i64::MIN + 1);
-        while level.next_tick().unwrap().is_some() {}
-        level.finish_tick().unwrap();
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TickArea {
     pub min: BlockPos,
@@ -633,5 +483,155 @@ impl LevelTicks {
     }
     pub fn copy_area(&mut self, area: TickArea, offset: BlockPos) {
         self.schedule_copy(self.area_ticks(area), offset);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn tick(kind: u32, x: i32, time: i64, priority: i32, order: i64) -> ScheduledTick {
+        ScheduledTick {
+            kind: TickTypeId(kind),
+            pos: BlockPos::new(x, 64, 0),
+            trigger_tick: time,
+            priority: TickPriority::by_value(priority),
+            sub_tick_order: order,
+        }
+    }
+    fn level() -> LevelTicks {
+        let mut level = LevelTicks::default();
+        for x in -1..=2 {
+            level
+                .add_chunk(ChunkPos::new(x, 0), ChunkTicks::default())
+                .unwrap();
+        }
+        level
+    }
+    #[test]
+    fn due_chunks_compete_by_priority_not_trigger_time() {
+        let mut level = level();
+        for tick in [
+            tick(0, 0, 1, 3, 10),
+            tick(1, 1, 2, -3, 11),
+            tick(2, 16, 3, 0, 12),
+        ] {
+            assert_eq!(level.schedule(tick), ScheduleResult::Added);
+        }
+        assert_eq!(
+            level.schedule(tick(0, 0, -100, -3, -10)),
+            ScheduleResult::Duplicate
+        );
+        let mut ran = Vec::new();
+        level
+            .tick(10, 10, |_| true, |_, tick| ran.push(tick.kind.0))
+            .unwrap();
+        assert_eq!(ran, [2, 0, 1]);
+        assert_eq!(level.count(), 0);
+    }
+    #[test]
+    fn callback_scheduling_waits_until_the_next_collection() {
+        let mut level = level();
+        let original = tick(0, 0, 0, 0, 0);
+        level.schedule(original);
+        let mut ran = 0;
+        level
+            .tick(
+                0,
+                100,
+                |_| true,
+                |level, tick| {
+                    ran += 1;
+                    assert!(!level.will_tick_this_tick(tick.pos, tick.kind));
+                    assert_eq!(level.schedule(tick), ScheduleResult::Added);
+                    assert!(level.has_scheduled(tick.pos, tick.kind));
+                },
+            )
+            .unwrap();
+        assert_eq!(ran, 1);
+        assert_eq!(level.count(), 1);
+        level.tick(0, 100, |_| true, |_, _| ran += 1).unwrap();
+        assert_eq!(ran, 2);
+        assert_eq!(level.count(), 0);
+    }
+    #[test]
+    fn pending_ticks_keep_list_order_and_java_time_overflow() {
+        let a = tick(0, 0, i64::MAX, -9, 10).saved(i64::MIN);
+        assert_eq!(a.delay, -1);
+        let b = SavedTick {
+            delay: 1,
+            kind: TickTypeId(1),
+            ..a
+        };
+        let mut chunk = ChunkTicks::from_saved(vec![a, b, a]);
+        assert_eq!(chunk.count(), 3);
+        assert!(chunk.peek().is_none());
+        assert!(!chunk.schedule(tick(0, 0, 100, 0, 0)));
+        chunk.unpack(i64::MAX);
+        assert_eq!(chunk.count(), 3);
+        assert_eq!(chunk.poll().unwrap().trigger_tick, i64::MIN);
+        assert_eq!(chunk.poll().unwrap().sub_tick_order, -3);
+        assert_eq!(chunk.poll().unwrap().sub_tick_order, -1);
+        chunk.unpack(0);
+        assert_eq!(chunk.count(), 0);
+    }
+    #[test]
+    fn disabled_and_removed_chunks_retain_their_queue() {
+        let mut level = level();
+        level.schedule(tick(0, 0, 0, 0, 0));
+        level
+            .tick(10, 10, |_| false, |_, _| panic!("disabled chunk ran"))
+            .unwrap();
+        let chunk = level.remove_chunk(ChunkPos::new(0, 0)).unwrap();
+        assert_eq!(chunk.count(), 1);
+        assert_eq!(
+            level.schedule(tick(1, 0, 0, 0, 0)),
+            ScheduleResult::MissingChunk
+        );
+        level.add_chunk(ChunkPos::new(0, 0), chunk).unwrap();
+        let mut ran = Vec::new();
+        level
+            .tick(10, 1, |_| true, |_, tick| ran.push(tick))
+            .unwrap();
+        assert_eq!(ran, [tick(0, 0, 0, 0, 0)]);
+    }
+    #[test]
+    fn collection_guards_and_membership_survive_area_mutation() {
+        let mut level = level();
+        level.schedule(tick(0, 0, 0, 0, 0));
+        level.schedule(tick(1, 1, 0, 0, 1));
+        level.begin_tick(0, 10, |_| true).unwrap();
+        assert_eq!(
+            level.begin_tick(0, 10, |_| true),
+            Err(TickError::AlreadyCollecting)
+        );
+        assert_eq!(level.finish_tick(), Err(TickError::TicksRemain));
+        assert_eq!(level.next_tick().unwrap().unwrap().kind, TickTypeId(0));
+        let probe = BlockPos::new(1, 64, 0);
+        assert!(level.will_tick_this_tick(probe, TickTypeId(1)));
+        level.clear_area(TickArea::new(probe, probe));
+        // Preserve vanilla's stale lazily built set until cleanup.
+        assert!(level.will_tick_this_tick(probe, TickTypeId(1)));
+        assert!(level.next_tick().unwrap().is_none());
+        level.finish_tick().unwrap();
+        assert!(!level.will_tick_this_tick(probe, TickTypeId(1)));
+        assert_eq!(level.next_tick(), Err(TickError::NotCollecting));
+    }
+    #[test]
+    fn copying_active_ticks_preserves_relative_order_and_wraps() {
+        let mut level = level();
+        level.schedule(tick(0, 0, 0, 0, i64::MAX - 1));
+        level.schedule(tick(1, 1, 0, 0, i64::MAX));
+        level.begin_tick(0, 10, |_| true).unwrap();
+        level.next_tick().unwrap();
+        level.copy_area(
+            TickArea::new(BlockPos::new(0, 64, 0), BlockPos::new(1, 64, 0)),
+            BlockPos::new(16, 0, 0),
+        );
+        let copied = level.chunk(ChunkPos::new(1, 0)).unwrap().queued();
+        assert_eq!(copied.len(), 2);
+        assert_eq!(copied[0].sub_tick_order, i64::MIN);
+        assert_eq!(copied[1].sub_tick_order, i64::MIN + 1);
+        while level.next_tick().unwrap().is_some() {}
+        level.finish_tick().unwrap();
     }
 }
