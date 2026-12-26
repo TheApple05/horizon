@@ -955,7 +955,12 @@ mod tests {
             .block_entities
             .insert(key, BlockEntity::Vault(Box::default()));
         states.prepare(&world, &[], &[key]);
-        assert_eq!(states.block(&world, key), BlockStateId(4));
+        // A fallback read would also return 4. Distinguish a hit from that
+        // read, then check that the next edit invalidates the cached value.
+        let (_, cached) = states.0.get_mut(&key).unwrap();
+        assert_eq!(*cached, BlockStateId(4));
+        *cached = BlockStateId(7);
+        assert_eq!(states.block(&world, key), BlockStateId(7));
         Arc::make_mut(world.chunks.get_mut(&column).unwrap()).set(13, key.1, 2, 5);
         assert_eq!(states.block(&world, key), BlockStateId(5));
         world.chunks.insert(column, packed(6));
