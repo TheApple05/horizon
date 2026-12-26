@@ -51,6 +51,66 @@ fn tiled_uv(v: &TerrainVertex) -> [f32; 2] {
     v.uv.map(|u| f32::from(u) / crate::mesher::TILED_UV_STEPS)
 }
 #[test]
+fn hidden_leaves_keep_exposed_faces_and_section_boundaries() {
+    use crate::graphics::LeafCullingMode;
+    let draw = |grid: &[Column]| {
+        mesh_columns(
+            TileKey {
+                x: 0,
+                z: 0,
+                level: 0,
+            },
+            grid,
+            &FxHashSet::default(),
+            None,
+            |s, d, at| {
+                let mut m = material(s, d, at);
+                m.leaf = Some(LeafFaces::for_view(true, LeafCullingMode::Hidden));
+                m
+            },
+        )
+    };
+    let mut grid = columns();
+    let i = 6 * CELLS + 5;
+    grid[i].spans.push(span(10, 12, 3));
+    grid[i + 1].spans.push(span(10, 12, 3));
+    let shared = |m: &SectionMesh| {
+        let mut heights = [0.; 2];
+        for q in m.solid.as_chunks::<4>().0 {
+            if q.iter().all(|v| v.pos[0] == 6.) {
+                let x = normal(q).x;
+                heights[usize::from(x > 0.)] += x.abs();
+            }
+        }
+        heights
+    };
+    assert_eq!(shared(&draw(&grid)), [2., 2.]);
+    // Only the lower half of the east-facing interior has a third leaf.
+    grid[i + 2].spans.push(span(10, 11, 3));
+    assert_eq!(shared(&draw(&grid)), [2., 1.]);
+    grid[i + 2].spans[0].max = 12;
+    assert_eq!(shared(&draw(&grid)), [2., 0.]);
+
+    let mut grid = columns();
+    grid[i].spans.push(span(14, 18, 3));
+    let stack = draw(&grid);
+    // Exact same-state leaves share a run. Keep both faces across
+    // section Y=16 and one face next to each exposed end.
+    for (plane, count) in [(15., 1), (16., 2), (17., 1)] {
+        assert_eq!(
+            stack
+                .solid
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .filter(|q| q.iter().all(|v| v.pos[1] == plane))
+                .count(),
+            count
+        );
+    }
+}
+
+#[test]
 fn distant_leaves_use_the_model_texture_axes_on_every_face() {
     let mut grid = columns();
     for z in 2..5 {

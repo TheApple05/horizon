@@ -3497,13 +3497,7 @@ impl Lod {
     }
     /// Use the resident sections' leaf settings. Changing either rebuilds the view.
     pub fn set_leaf_faces(&self, cutouts: bool, mode: crate::graphics::LeafCullingMode) {
-        let faces = if !cutouts {
-            mesh::LeafFaces::Opaque
-        } else if mode == crate::graphics::LeafCullingMode::Off {
-            mesh::LeafFaces::All
-        } else {
-            mesh::LeafFaces::Shell
-        };
+        let faces = mesh::LeafFaces::for_view(cutouts, mode);
         self.shared.leaf_faces.store(faces as u8, Ordering::Relaxed);
     }
     pub fn new(source: Arc<dyn LodSource>, context: Arc<WorkerContext>) -> Self {
@@ -3603,6 +3597,7 @@ impl Lod {
                                 mesher.shader_pack = shared.shader_pack.load(Ordering::Relaxed);
                                 mesher.leaf_faces = match shared.leaf_faces.load(Ordering::Relaxed)
                                 {
+                                    3 => mesh::LeafFaces::Hidden,
                                     2 => mesh::LeafFaces::All,
                                     1 => mesh::LeafFaces::Shell,
                                     _ => mesh::LeafFaces::Opaque,
@@ -7874,6 +7869,25 @@ mod tests {
         worker.leaf_faces = mesh::LeafFaces::All;
         let complete = draw(&mut worker, 0, &grid);
         assert_eq!(complete.solid.len(), fancy.solid.len() + 8);
+        // With air beyond both leaves, Hidden must leave both shared
+        // faces. A full block beyond the birch hides only the east face.
+        worker.leaf_faces =
+            mesh::LeafFaces::for_view(true, crate::graphics::LeafCullingMode::Hidden);
+        let shared = |m: &SectionMesh| {
+            m.solid
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .filter(|face| face.iter().all(|v| v.pos[0] == 6. && v.pos[1] >= 71.))
+                .count()
+        };
+        assert_eq!(shared(&draw(&mut worker, 0, &grid)), 2);
+        grid[87].spans.push(block("minecraft:stone", 71));
+        assert_eq!(shared(&draw(&mut worker, 0, &grid)), 1);
+        grid[87].spans[0] = block("minecraft:glass", 71);
+        assert_eq!(shared(&draw(&mut worker, 0, &grid)), 2);
+        grid[87] = Column::default();
+        worker.leaf_faces = mesh::LeafFaces::All;
         // At two blocks per cell the cutout still reveals the log, but
         // this is a single merged shell without any interior leaf walls.
         let pair = draw(&mut worker, 1, &grid);
