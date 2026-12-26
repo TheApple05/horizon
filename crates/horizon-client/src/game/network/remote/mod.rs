@@ -2273,12 +2273,10 @@ fn keep_client_state(old: Option<&BlockEntity>, new: &mut BlockEntity) {
     match (old, new) {
         // The turn of a vault's item and a trial spawner's mob (VaultClientData).
         (Some(BlockEntity::Vault(old)), BlockEntity::Vault(new)) => {
-            new.spin = old.spin;
-            new.o_spin = old.o_spin;
+            (new.spin, new.o_spin) = (old.spin, old.o_spin);
         }
         (Some(BlockEntity::TrialSpawner(old)), BlockEntity::TrialSpawner(new)) => {
-            new.spin = old.spin;
-            new.o_spin = old.o_spin;
+            (new.spin, new.o_spin) = (old.spin, old.o_spin);
         }
         // A beacon's beam (`BeaconBlockEntity.loadAdditional` reads only the
         // powers): a fresh one draws nothing until the next tick walks it again.
@@ -2376,6 +2374,14 @@ impl horizon_client::interaction_input::InteractionWorld for RemoteInputWorld<'_
     fn pick(&mut self) {
         // Minecraft.pickBlockOrEntity: an entity before the block is asked
         // for (`handlePickItemFromEntity`), else the block.
+        let pick_canceled = |game: &mut Game<'_>| {
+            game.native_interaction(
+                InteractionKey::PickBlock,
+                Hand::Main,
+                mod_api::InteractionAttempt::Press,
+            )
+            .canceled
+        };
         let mut block = None;
         let mut entity = None;
         if let Some(hit) = self.0.pick_entity_hit() {
@@ -2387,15 +2393,7 @@ impl horizon_client::interaction_input::InteractionWorld for RemoteInputWorld<'_
                 .map(|epoch| mod_api::EntityRef::new(epoch, id as u32));
             if entity.is_none() {
                 // No epoch to name the entity with: vanilla pick stands.
-                if self
-                    .0
-                    .native_interaction(
-                        InteractionKey::PickBlock,
-                        Hand::Main,
-                        mod_api::InteractionAttempt::Press,
-                    )
-                    .canceled
-                {
+                if pick_canceled(self.0) {
                     return;
                 }
                 self.0.send(S::PickItemFromEntity(play::PickItemFromEntity {
@@ -2409,15 +2407,7 @@ impl horizon_client::interaction_input::InteractionWorld for RemoteInputWorld<'_
         } else {
             return;
         }
-        if self
-            .0
-            .native_interaction(
-                InteractionKey::PickBlock,
-                Hand::Main,
-                mod_api::InteractionAttempt::Press,
-            )
-            .canceled
-        {
+        if pick_canceled(self.0) {
             return;
         }
         // `client_pick`: observe, cancel, or redirect the target. The stack

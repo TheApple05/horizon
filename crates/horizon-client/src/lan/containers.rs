@@ -1499,11 +1499,8 @@ impl Hub {
             }
             return;
         }
-        let claimed: HashMap<usize, Option<Hashed>> = p
-            .changed
-            .iter()
-            .map(|(s, h)| (*s as usize, h.clone()))
-            .collect();
+        let claimed: HashMap<usize, &Option<Hashed>> =
+            p.changed.iter().map(|(s, h)| (*s as usize, h)).collect();
         let total = if in_menu {
             self.guests[i].menu.as_ref().map_or(0, Menu::slot_count)
         } else {
@@ -1548,8 +1545,7 @@ impl Hub {
         }
         // The client now believes this carried stack (told, or already
         // agreed): it is the last sent one.
-        self.guests
-            .update(i, |g| g.sent_carried = Some(carried.clone()));
+        self.guests.update(i, |g| g.sent_carried = Some(carried));
         // What the client now believes of the slots this click settled equals the
         // server's state (`handleContainerClick`'s `setRemoteSlotUnsafe` for the
         // claimed slots). A slot changed beside the click, such as a block's
