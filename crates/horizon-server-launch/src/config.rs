@@ -1541,16 +1541,13 @@ fn replace_with(path: &Path, text: &str, mut before_publish: impl FnMut()) -> st
                 publish_new(&tmp, path)
             }
         });
-        if !matches!(published, Ok(true)) {
-            let _ = std::fs::remove_file(&tmp);
+        if matches!(published, Ok(true)) {
+            return Ok(());
         }
-        match published {
-            Ok(true) => return Ok(()),
-            // A file appeared at the path while this one was staged (another initializer, an admin):
-            // it is not clobbered with the default mode; the next attempt replaces it keeping its mode.
-            Ok(false) => continue,
-            Err(e) => return Err(e),
-        }
+        let _ = std::fs::remove_file(&tmp);
+        published?;
+        // A file appeared at the path while this one was staged (another initializer, an admin):
+        // it is not clobbered with the default mode; the next attempt replaces it keeping its mode.
     }
 }
 
