@@ -53,6 +53,10 @@ impl Sources {
         self.seen = 0;
     }
 
+    pub(super) fn shrink_to_fit(&mut self) {
+        self.keys.shrink_to_fit();
+    }
+
     pub(super) fn forget_exported(&mut self) {
         if self.seen != 0 {
             self.keys.fill_with(|| None);

@@ -9456,13 +9456,18 @@ mod guest_lookup_and_tab_list_tests {
                 stack.component(component::MAP_ID),
                 Some(&Component::Int(map))
             );
+            let components = stack.added.as_ptr();
             e.meta
                 .push((8, serializer::ITEM_STACK, Value::Item(Some(stack))));
+            states.apply_forced_meta(&std::collections::HashMap::from([(5, [1, 0, 0, 0])]));
+            states.shrink_to_fit();
+            components
         };
         let mut first = ItemStack::new("minecraft:filled_map", 2);
         first.data_mut().map_id = Some(42);
-        check(&first, 2, 42);
-        check(&first, 2, 42);
+        // Reuse the component allocation even after marking metadata and trimming spare slots.
+        let components = check(&first, 2, 42);
+        assert_eq!(check(&first, 2, 42), components);
         first.data_mut().map_id = Some(43);
         check(&first, 2, 43);
         first.count = 1;

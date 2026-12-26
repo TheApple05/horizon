@@ -280,11 +280,22 @@ impl States {
     /// Drops the states past this tick's, which are kept for the next ones to be written over:
     /// after a larger view they are the entities that left with it (#19332).
     pub fn shrink_to_fit(&mut self) {
-        self.drops = Default::default();
+        self.drops.shrink_to_fit();
         self.list.truncate(self.len);
         self.list.shrink_to_fit();
         self.resolved.truncate(self.len);
         self.resolved.shrink_to_fit();
+    }
+    /// Mark forced updates without exposing the drop stacks to mutation.
+    pub fn apply_forced_meta(&mut self, forced: &std::collections::HashMap<u32, [u64; 4]>) {
+        if forced.is_empty() {
+            return;
+        }
+        for e in self.list[..self.len].iter_mut().filter(|e| !e.bare) {
+            if let Some(bits) = forced.get(&(e.id as u32)) {
+                e.forced_meta = *bits;
+            }
+        }
     }
     pub fn as_slice(&self) -> &[EntityState] {
         &self.list[..self.len]

@@ -829,14 +829,7 @@ impl Game<'_> {
     pub(super) fn lan_entity_uuids(&mut self, states: &mut States) {
         // A bare state is never paired: its UUID is never read.
         states.resolve_uuids(|id| ints_uuid(self.uuid_for(id)));
-        if self.persist.forced_meta.is_empty() {
-            return;
-        }
-        for e in states.as_mut_slice().iter_mut().filter(|e| !e.bare) {
-            if let Some(bits) = self.persist.forced_meta.get(&(e.id as u32)) {
-                e.forced_meta = *bits;
-            }
-        }
+        states.apply_forced_meta(&self.persist.forced_meta);
     }
 
     /// ServerEntity.sendChanges clears needsSync once it has looked, and
