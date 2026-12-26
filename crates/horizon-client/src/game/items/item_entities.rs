@@ -204,6 +204,28 @@ fn provenance_spill_snapshot(active: bool, stack: &ItemStack) -> Option<ItemStac
     }
 }
 
+// Each pass may replace the stack. Only reuse this pass's answer for the
+// same unpatched item and the in-fire damage type.
+fn with_fire_answer<F: Fn(&ItemStack, &str) -> bool>(
+    original: &ItemStack,
+    in_fire: bool,
+    resolver: F,
+) -> impl Fn(&ItemStack, &str) -> bool + use<F> {
+    let in_fire_item = original.item.clone();
+    let in_fire_unpatched = original.data().is_none();
+    move |stack, damage| {
+        if damage == "minecraft:in_fire"
+            && in_fire_unpatched
+            && stack.data().is_none()
+            && (std::sync::Arc::ptr_eq(&in_fire_item, &stack.item) || *in_fire_item == *stack.item)
+        {
+            in_fire
+        } else {
+            resolver(stack, damage)
+        }
+    }
+}
+
 impl Game<'_> {
     /// `Player.aiStep`'s `pickupArea`, shared by item and orb pickup:
     /// standing, the player's box inflated by (1, 0.5, 1); riding, the union
@@ -483,30 +505,16 @@ impl Game<'_> {
             let mut saved: [Option<bool>; 4] = [None; 4];
             let held = provenance_spill_snapshot(provenance && !fake_item, &item.stack);
             let in_fire = self.item_hurt_by_in_fire(&item.stack, &mut hurt_cache);
-            let in_fire_item = item.stack.item.clone();
-            let in_fire_unpatched = item.stack.data().is_none();
             // Scoped so the resolver's borrows of the pack end with the call.
             let burning = {
                 let resolver = native_components::item_damage_resolver(
                     &self.pack.item_renderer.models,
                     &self.health_resources.damage,
                 );
-                item.burning_tick_with_hook(
-                    start_in_lava,
-                    &|stack: &ItemStack, damage: &str| {
-                        if damage == "minecraft:in_fire"
-                            && in_fire_unpatched
-                            && stack.data().is_none()
-                            && (std::sync::Arc::ptr_eq(&in_fire_item, &stack.item)
-                                || *in_fire_item == *stack.item)
-                        {
-                            in_fire
-                        } else {
-                            resolver(stack, damage)
-                        }
-                    },
-                    |damage| item_refuses!(self, item_id, saved, &mut self.world, damage),
-                )
+                let resolver = with_fire_answer(&item.stack, in_fire, resolver);
+                item.burning_tick_with_hook(start_in_lava, &resolver, |damage| {
+                    item_refuses!(self, item_id, saved, &mut self.world, damage)
+                })
             };
             self.post_item_hits(merging, burning.events, start);
             if item.health <= 0 {
@@ -616,28 +624,16 @@ impl Game<'_> {
                 // landing, the block contacts), so its fire answer is asked
                 // again here, through the same cache.
                 let in_fire = self.item_hurt_by_in_fire(&item.stack, &mut hurt_cache);
-                let in_fire_item = item.stack.item.clone();
-                let in_fire_unpatched = item.stack.data().is_none();
                 let environment = {
                     let resolver = native_components::item_damage_resolver(
                         &self.pack.item_renderer.models,
                         &self.health_resources.damage,
                     );
+                    let resolver = with_fire_answer(&item.stack, in_fire, resolver);
                     item.environment_tick_with_hook(
                         &mut self.world,
                         self.res.facts(),
-                        &|stack: &ItemStack, damage: &str| {
-                            if damage == "minecraft:in_fire"
-                                && in_fire_unpatched
-                                && stack.data().is_none()
-                                && (std::sync::Arc::ptr_eq(&in_fire_item, &stack.item)
-                                    || *in_fire_item == *stack.item)
-                            {
-                                in_fire
-                            } else {
-                                resolver(stack, damage)
-                            }
-                        },
+                        &resolver,
                         in_rain,
                         |world, damage| item_refuses!(self, item_id, saved, world, damage),
                     )
