@@ -3179,6 +3179,8 @@ struct Shared {
     looks: std::sync::atomic::AtomicU8,
     /// A `shaders/` pack draws the terrain: `mesh::Mesher::shader_pack`.
     shader_pack: AtomicBool,
+    /// Effective leaf setting for all workers meshing this view.
+    leaf_faces: std::sync::atomic::AtomicU8,
     /// The reduction levels `Lod::apply_detail` reads, one bit each (level
     /// `i` is a cell `2 << i` blocks wide), so the far terrain thread builds
     /// them before it sends a chunk's columns on.
@@ -3493,6 +3495,17 @@ impl Lod {
     pub fn set_shader_pack(&self, on: bool) {
         self.shared.shader_pack.store(on, Ordering::Relaxed);
     }
+    /// Use the resident sections' leaf settings. Changing either rebuilds the view.
+    pub fn set_leaf_faces(&self, cutouts: bool, mode: crate::graphics::LeafCullingMode) {
+        let faces = if !cutouts {
+            mesh::LeafFaces::Opaque
+        } else if mode == crate::graphics::LeafCullingMode::Off {
+            mesh::LeafFaces::All
+        } else {
+            mesh::LeafFaces::Shell
+        };
+        self.shared.leaf_faces.store(faces as u8, Ordering::Relaxed);
+    }
     pub fn new(source: Arc<dyn LodSource>, context: Arc<WorkerContext>) -> Self {
         Self::assemble(Some(source), Some(context), true)
     }
@@ -3535,6 +3548,7 @@ impl Lod {
             approximate: AtomicBool::new(false),
             looks: Default::default(),
             shader_pack: AtomicBool::new(false),
+            leaf_faces: Default::default(),
             detail_widths: std::sync::atomic::AtomicU8::new(0),
             mesh_held: AtomicBool::new(false),
             near_loading: AtomicBool::new(false),
@@ -3587,6 +3601,12 @@ impl Lod {
                                 let edges = input.edges();
                                 mesher.looks = shared.looks.load(Ordering::Relaxed);
                                 mesher.shader_pack = shared.shader_pack.load(Ordering::Relaxed);
+                                mesher.leaf_faces = match shared.leaf_faces.load(Ordering::Relaxed)
+                                {
+                                    2 => mesh::LeafFaces::All,
+                                    1 => mesh::LeafFaces::Shell,
+                                    _ => mesh::LeafFaces::Opaque,
+                                };
                                 let mut mesh = mesher.mesh(
                                     job.key,
                                     &columns,
@@ -7800,6 +7820,117 @@ mod tests {
         );
         assert!(resampled_over(&ready, &FxHashSet::default(), (40, 40)).is_empty());
     }
+    #[test]
+    #[ignore = "daily"]
+    fn far_block_leaves_show_the_trunk_only_through_cutouts() -> crate::Result<()> {
+        use crate::mesher::OPAQUE_LAYER;
+        let (context, _) = test_context()?;
+        let draw = |worker: &mut mesh::Mesher, level, grid: &[Column]| {
+            worker.mesh(
+                TileKey { x: 0, z: 0, level },
+                &grid.iter().map(|c| c.spans.as_slice()).collect::<Vec<_>>(),
+                &FxHashSet::default(),
+                None,
+                &context,
+                &Default::default(),
+                &[],
+            )
+        };
+        let mut grid = vec![Column::default(); 256];
+        let block = |name: &str, y| Span {
+            min: y,
+            max: y + 1,
+            state: context.assets.registry.default_state(name).unwrap(),
+            biome: 0,
+            light: 240,
+        };
+        grid[85].spans.push(block("minecraft:spruce_log", 70));
+        grid[85].spans.push(block("minecraft:spruce_leaves", 71));
+        grid[86].spans.push(block("minecraft:birch_leaves", 71));
+        let mut worker = mesh::Mesher::default();
+        let trunk = |m: &SectionMesh, max_x: f32| {
+            m.solid.chunks_exact(4).any(|face| {
+                face.iter()
+                    .all(|v| v.pos[1] == 71. && v.pos[0] <= max_x && v.layer & OPAQUE_LAYER != 0)
+            })
+        };
+        let masked = |m: &SectionMesh| {
+            m.solid.chunks_exact(4).any(|face| {
+                face.iter()
+                    .all(|v| v.pos[1] == 72. && v.layer & OPAQUE_LAYER == 0)
+            })
+        };
+        let solid = draw(&mut worker, 0, &grid);
+        assert!(!masked(&solid) && !trunk(&solid, 6.));
+        let solid_pair = draw(&mut worker, 1, &grid);
+        assert!(!masked(&solid_pair) && !trunk(&solid_pair, 12.));
+        worker.leaf_faces = mesh::LeafFaces::Shell;
+        let fancy = draw(&mut worker, 0, &grid);
+        assert!(masked(&fancy) && trunk(&fancy, 6.));
+        assert!(fancy.translucent.is_empty());
+        // No extra leaf-to-leaf quads between the adjacent crowns.
+        assert_eq!(fancy.solid.len(), solid.solid.len() + 4);
+
+        worker.leaf_faces = mesh::LeafFaces::All;
+        let complete = draw(&mut worker, 0, &grid);
+        assert_eq!(complete.solid.len(), fancy.solid.len() + 8);
+        // At two blocks per cell the cutout still reveals the log, but
+        // this is a single merged shell without any interior leaf walls.
+        let pair = draw(&mut worker, 1, &grid);
+        assert!(masked(&pair) && trunk(&pair, 12.));
+        assert_eq!(pair.solid.len(), fancy.solid.len());
+        let coarse = draw(&mut worker, 2, &grid);
+        assert!(!masked(&coarse) && !trunk(&coarse, 24.));
+        // Consecutive identical leaves share a span on disk. Both sides
+        // of each internal layer are visible through the outer cutout.
+        grid[85] = Column::default();
+        grid[86] = Column::default();
+        grid[85].spans.push(Span {
+            max: 74,
+            ..block("minecraft:spruce_leaves", 71)
+        });
+        let leaf_caps = |mesh: &SectionMesh, y| {
+            mesh.solid
+                .chunks_exact(4)
+                .filter(|q| q.iter().all(|v| v.pos[1] == y))
+                .count()
+        };
+        let tall = draw(&mut worker, 0, &grid);
+        let wide = draw(&mut worker, 1, &grid);
+        for y in [72., 73.] {
+            assert_eq!(leaf_caps(&tall, y), 2);
+            assert_eq!(leaf_caps(&wide, y), 0);
+        }
+        // Snow covers the crown only. A merged span's inner faces
+        // must still carry the leaf cutout, not another layer of snow.
+        grid[85].spans[0].light |= SNOW_ON_TOP;
+        let snowy = draw(&mut worker, 0, &grid);
+        assert_eq!(
+            snowy
+                .solid
+                .chunks_exact(4)
+                .filter(|face| face
+                    .iter()
+                    .all(|v| v.pos[1] == 72. && v.layer & OPAQUE_LAYER == 0))
+                .count(),
+            2
+        );
+        assert!(snowy.solid.chunks_exact(4).any(|face| {
+            face.iter()
+                .all(|v| v.pos[1] == 74. && v.layer & OPAQUE_LAYER != 0)
+        }));
+        grid[85].spans[0].light &= !SNOW_ON_TOP;
+        worker.leaf_faces = mesh::LeafFaces::Shell;
+        let shell = draw(&mut worker, 0, &grid);
+        for y in [72., 73.] {
+            assert_eq!(leaf_caps(&shell, y), 0);
+        }
+        grid[86].spans.push(block("minecraft:birch_leaves", 71));
+        assert!(masked(&draw(&mut worker, 1, &grid)));
+        assert!(masked(&draw(&mut worker, 0, &grid)));
+        Ok(())
+    }
+
     #[test]
     #[ignore = "daily"]
     fn slab_materials_survive_chunk_summaries_and_draw_far_faces() -> crate::Result<()> {
