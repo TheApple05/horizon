@@ -112,11 +112,35 @@ pub(super) struct MemorySlider {
     saved: Option<Result<Memory, String>>,
     /// Home commits on blur, Enter or Play. Sheets only commit on Save.
     typing: bool,
-    /// The instance `saved` is about.
-    shown: Option<String>,
+    /// The field belongs to an instance and edition, even while Save is in flight.
+    shown: Option<(String, bool)>,
 }
 
 impl MemorySlider {
+    pub(super) fn bind(&mut self, instance: &instances::Instance) {
+        self.saved = None;
+        self.shown = Some((instance.id.clone(), instance.java.is_some()));
+    }
+
+    fn owns(&self, instance: &instances::Instance) -> bool {
+        self.shown
+            .as_ref()
+            .is_some_and(|(id, java)| *id == instance.id && *java == instance.java.is_some())
+    }
+
+    pub(super) fn draft(
+        &self,
+        instance: &instances::Instance,
+        text: &str,
+    ) -> Result<Option<Memory>, ()> {
+        if !self.owns(instance) {
+            return Ok(None);
+        }
+        let saved = Memory::saved(instance);
+        let typed = saved.parsed(text)?;
+        Ok((typed != saved).then_some(typed))
+    }
+
     /// A new sheet starts from the saved value: nothing left typed in the box carries over.
     pub(super) fn forget_typing(&mut self) {
         self.typing = false;
@@ -304,19 +328,31 @@ impl Launcher {
         else {
             return Ok(None);
         };
-        if self.memory_slider.shown.as_deref() != Some(id) {
-            return Ok(None);
-        }
         let Some(instance) = self.instances.list.iter().find(|i| i.id == id) else {
             return Ok(None);
         };
-        let saved = Memory::saved(instance);
-        let typed = saved.parsed(self.servers.value(Field::MemoryLimit))?;
-        Ok((typed != saved).then_some(typed))
+        self.memory_slider
+            .draft(instance, self.servers.value(Field::MemoryLimit))
     }
 
-    /// Commit a Home edit before Play reads the instance, even if the field still has focus.
+    /// A blocked action can come from another page, for example Join on Servers.
     pub(super) fn commit_home_memory(&mut self) -> bool {
+        if self.save_home_memory() {
+            return true;
+        }
+        if self.page != Page::Play {
+            self.go(Page::Play);
+        }
+        self.home_tab = home_tabs::HomeTab::Overview;
+        self.servers.focus_soon = Some(Field::MemoryLimit);
+        if let Some(Err(error)) = &self.memory_slider.saved {
+            crate::glass_toast::say(error.clone());
+        }
+        false
+    }
+
+    /// Save on blur without navigating during a render.
+    fn save_home_memory(&mut self) -> bool {
         let slider = &self.memory_slider;
         if self.theme.glass
             || self.instances.dialog.is_some()
@@ -324,30 +360,28 @@ impl Launcher {
         {
             return true;
         }
-        let Some(id) = self.memory_slider.shown.clone() else {
+        let Some(instance) = self.instances.list.iter().find(|i| slider.owns(i)) else {
             return true;
         };
-        let Some(instance) = self.instances.list.iter().find(|i| i.id == id) else {
-            return true;
-        };
-        let saved = Memory::saved(instance);
-        let typed = saved.parsed(self.servers.value(Field::MemoryLimit));
+        let typed = slider.draft(instance, self.servers.value(Field::MemoryLimit));
         self.servers
             .set_field_invalid(Field::MemoryLimit, typed.is_err());
         let Ok(memory) = typed else {
             self.memory_slider.saved = Some(Err(memory_error().into()));
             return false;
         };
-        if saved == memory {
+        let Some(memory) = memory else {
             if matches!(self.memory_slider.saved, Some(Err(_))) {
                 self.memory_slider.saved = None;
             }
             return true;
-        }
-        let result = instances::edit_id(&id, |m| memory.apply(m));
+        };
+        let result = instances::edit_id(&instance.id, |m| memory.apply(m));
         let ok = result.is_ok();
         self.memory_slider.saved = Some(result.map(|_| memory));
-        self.reload_instances();
+        if ok {
+            self.reload_instances();
+        }
         ok
     }
 
@@ -365,16 +399,15 @@ impl Launcher {
     fn show_memory(&mut self, instance: &instances::Instance) -> Memory {
         let saved = Memory::saved(instance);
         let focused = self.servers.has_focus(Field::MemoryLimit);
-        let changed = self.memory_slider.shown.as_deref() != Some(&instance.id);
+        let changed = !self.memory_slider.owns(instance);
         let home = self.instances.dialog.is_none();
         let blur = self.memory_slider.typing && (!focused || changed);
         if blur && !self.memory_slider.dragging {
-            self.commit_home_memory();
+            self.save_home_memory();
         }
         self.memory_slider.typing = home && focused;
         if changed {
-            self.memory_slider.saved = None;
-            self.memory_slider.shown = Some(instance.id.clone());
+            self.memory_slider.bind(instance);
             self.servers.set_field_invalid(Field::MemoryLimit, false);
         }
         if changed

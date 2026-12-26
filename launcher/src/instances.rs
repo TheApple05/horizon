@@ -2291,8 +2291,16 @@ pub fn play_time(played: Duration) -> String {
 /// launcher has them, and options.txt and the offline name when it has none yet.
 pub fn apply(cmd: &mut Command, instance: &Instance) -> Result<(), String> {
     instance.horizon()?;
+    const BUDGET: &str = "HORIZON_MEMORY_BUDGET_MB";
     if let Some(mb) = instance.launch.memory_budget_mb {
-        cmd.env("HORIZON_MEMORY_BUDGET_MB", mb.to_string());
+        cmd.env(BUDGET, mb.to_string());
+    }
+    // MCP starts the command without running hooks. Give an explicit budget the
+    // same precedence there without importing unrelated launch variables.
+    for (key, value) in &instance.launch.env {
+        if key == BUDGET || (cfg!(windows) && key.eq_ignore_ascii_case(BUDGET)) {
+            cmd.env(BUDGET, value);
+        }
     }
     match instance.kind {
         Kind::Default => return Ok(()),

@@ -1014,19 +1014,41 @@ mod tests {
         let mut instance = saved();
         assert!(SheetTab::shown(&instance).any(|tab| tab == SheetTab::Launch));
         let mut draft = untouched(&instance);
+        let mut slider = crate::launch_page::MemorySlider::default();
+        slider.bind(&instance);
         let mut meta = instances::Meta::default();
         for (text, expected) in [("6 GB", Some(6144)), ("", None)] {
-            let edit = Memory::saved(&instance).parsed(text).unwrap();
-            draft.memory = Ok(Some(edit));
+            draft.memory = slider.draft(&instance, text);
             assert_eq!(draft.changed(&instance), [SheetTab::Launch]);
-            edit.apply(&mut meta);
+            draft.memory.unwrap().unwrap().apply(&mut meta);
             instance.launch = meta.launch.clone();
             assert_eq!(instance.launch.memory_budget_mb, expected);
             assert!(draft.changed(&instance).is_empty());
         }
-        draft.memory = Memory::saved(&instance).parsed("0").map(Some);
+        draft.memory = slider.draft(&instance, "0");
         assert!(draft.memory.is_err());
         assert_eq!(draft.changed(&instance), [SheetTab::Launch]);
+    }
+
+    #[test]
+    fn a_saved_edition_switch_does_not_reinterpret_the_memory_field() {
+        let mut instance = saved();
+        let mut slider = crate::launch_page::MemorySlider::default();
+        slider.bind(&instance);
+        assert_eq!(
+            slider.draft(&instance, "6 GB"),
+            Ok(Some(Memory::Horizon(Some(6144))))
+        );
+        // Save completed while the field still holds the previous edition's text.
+        instance.java = Some(instances::JavaGame::default());
+        assert_eq!(slider.draft(&instance, "6 GB"), Ok(None));
+        slider.bind(&instance);
+        assert_eq!(
+            slider.draft(&instance, "6 GB"),
+            Ok(Some(Memory::Java(6144)))
+        );
+        instance.java = None;
+        assert_eq!(slider.draft(&instance, "6 GB"), Ok(None));
     }
 
     #[test]

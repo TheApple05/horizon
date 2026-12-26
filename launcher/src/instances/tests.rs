@@ -101,6 +101,16 @@ fn a_saved_ram_budget_reaches_only_that_instances_horizon_command() {
         Some(std::ffi::OsStr::new("6144"))
     );
     assert_eq!(budget("other"), None);
+    let mut explicit = find_in(&list_in(&game, &data), DEFAULT).unwrap();
+    explicit
+        .launch
+        .env
+        .insert("HORIZON_MEMORY_BUDGET_MB".into(), "3072".into());
+    let mut direct = Command::new("game");
+    apply(&mut direct, &explicit).unwrap();
+    let mut vars = direct.get_envs();
+    assert!(vars.any(|(k, v)| k == "HORIZON_MEMORY_BUDGET_MB" && v == Some("3072".as_ref())));
+    assert!(!direct.get_envs().any(|(k, _)| k == "MODE"));
     edit_in(&game, &data, DEFAULT, |m| m.launch.memory_budget_mb = None).unwrap();
     assert_eq!(budget(DEFAULT), None);
     edit_in(&game, &data, "other", |m| {

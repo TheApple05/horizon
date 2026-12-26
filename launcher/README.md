@@ -164,8 +164,9 @@ The opening, then Play ([clip](docs/opening.webm)):
   On Windows and Linux, **RAM budget** tells compatible Horizon builds when to trim caches
   and slow background terrain generation. The game can exceed this budget. Clear the field to
   follow available system memory automatically. A custom `HORIZON_MEMORY_BUDGET_MB` in Launch
-  commands overrides this setting. On Java instances, **Maximum memory** sets the Java heap
-  limit (`-Xmx`). Clearing it restores 4096 MB.
+  commands overrides this setting. Older launchers can drop saved budgets when they rewrite
+  `instances.json`, including when recording play time. On Java instances, **Maximum memory**
+  sets the Java heap limit (`-Xmx`). Clearing it restores 4096 MB.
 - **Launch options**: Home's Instance row has **Launch…**: per instance, a shell command run in its
   folder before the game (the game starts only if it succeeds), a wrapper the game runs through
   (`nice -n 5`), and environment variables (`NAME=value OTHER="two words"`), kept in

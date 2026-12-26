@@ -152,6 +152,10 @@ impl Launcher {
     }
 
     pub(super) fn select_instance(&mut self, instance: &Instance) {
+        // Keep the failed edit on its original instance until it is corrected.
+        if !self.commit_home_memory() {
+            return;
+        }
         // A native build's warning names the mods of the instance it was opened for.
         self.pending_consent = None;
         self.settings.instance =
