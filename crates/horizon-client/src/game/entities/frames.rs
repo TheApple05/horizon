@@ -360,10 +360,10 @@ impl Game<'_> {
             ..Default::default()
         };
         frame.jobs.push(job);
-        frame.parts.push(SkinPart {
-            matrix: glam::Mat4::from_translation(origin).to_cols_array(),
-            normal: glam::Mat3::IDENTITY.to_cols_array(),
-        });
+        frame.parts.push(SkinPart::new(
+            glam::Mat4::from_translation(origin),
+            glam::Mat3::IDENTITY,
+        ));
         frame.vertices += stored.count;
         let (lo, hi) = stored.bounds;
         Some((mark, Some((origin + lo, origin + hi))))
@@ -918,7 +918,11 @@ impl Game<'_> {
             return;
         }
         let c = center(f);
-        let at = hanging_drop_position(c, f.step());
+        let mut at = hanging_drop_position(c, f.step());
+        // `ItemFrame.dropItem`'s `yItemOffset`: a frame on a ceiling (`Direction.DOWN`).
+        if f.step()[1] < 0 {
+            at[1] -= 0.25;
+        }
         let mut drops = Vec::new();
         if with_frame {
             // `ItemFrame.getFrameItemStackWithData` (glow frames share it).
@@ -943,7 +947,7 @@ impl Game<'_> {
             );
         }
         for stack in drops {
-            self.spawn_item(stack, at, [0.0; 3], 10);
+            self.spawn_item_own(stack, at, 10);
         }
     }
     /// `ServerExplosion.hurtEntities` for item frames: a frame within the blast

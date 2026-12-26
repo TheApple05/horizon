@@ -2041,7 +2041,7 @@ impl Game<'_> {
 /// `HORIZON_REGIONS=1` (`[regions] enabled = true` in `server.toml` sets it; `0` or unset is off), so the generic
 /// parallel tick setting never splits a world. It also needs the parallel tick on (`HORIZON_PARALLEL_TICK=0`
 /// keeps every tick serial) and `HORIZON_REGION_THREADS=0` turns it off.
-fn region_threads_on() -> bool {
+pub(super) fn region_threads_on() -> bool {
     #[cfg(test)]
     if tests::REGIONS_FORCED.with(std::cell::Cell::get) {
         return true;

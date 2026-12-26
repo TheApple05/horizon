@@ -679,10 +679,11 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
     fn big_dripleaf_tick(&mut self, pos: BlockPos, state: BlockStateId) {
         let b = self.b;
         let (next, delay) = match b.table.text(state, b.props.tilt) {
-            _ if self.has_neighbor_signal(pos) => return self.big_dripleaf_reset_tilt(pos, state),
+            tilt if self.has_neighbor_signal(pos) || tilt == "full" => {
+                return self.big_dripleaf_reset_tilt(pos, state);
+            }
             "unstable" => ("partial", 10),
             "partial" => ("full", 100),
-            "full" => return self.big_dripleaf_reset_tilt(pos, state),
             _ => return,
         };
         // setTiltAndScheduleTick: PARTIAL and FULL cause vibrations.

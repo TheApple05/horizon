@@ -1271,11 +1271,17 @@ fn register_content(
             mod_api::__private::set_effect_owner(key, owner);
         }
     }
-    let behavior: serde_json::Value =
-        horizon_world::json_file::read(&overlay.root.prepared().join("block-behaviours.json"))?;
-    let fluids = behavior["fluids"]
-        .as_array()
-        .ok_or("missing fluid registry")?;
+    // Borrow the large block and state tables without building their JSON trees.
+    // A map keeps the last occurrence of a repeated key, as the full JSON read did.
+    let registry: serde_json::Value = {
+        let path = overlay.root.prepared().join("block-behaviours.json");
+        let bytes = horizon_world::json_file::read_bytes(&path)?;
+        let fields: BTreeMap<String, &serde_json::value::RawValue> =
+            horizon_world::json_file::parse(&path, &bytes)?;
+        let raw = fields.get("fluids").ok_or("missing fluid registry")?;
+        horizon_world::json_file::parse(&path, raw.get().as_bytes())?
+    };
+    let fluids = registry.as_array().ok_or("missing fluid registry")?;
     let mut fluids = fluids
         .iter()
         .map(|value| value.as_str().ok_or("invalid fluid registry entry"))

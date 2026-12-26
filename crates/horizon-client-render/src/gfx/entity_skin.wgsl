@@ -9,10 +9,10 @@
 // A model vertex (7 words): position / 16, model UV, the face's normal as an
 // axis (0..2 = +x, +y, +z; 3..5 = -x, -y, -z), the part's index in the model.
 const MODEL_WORDS: u32 = 7u;
-// A posed part (25 words): the geometry matrix (16, by columns), then the
+// A posed part (21 words): four xyz transform columns (12), then the
 // normal matrix (9, by columns), its columns already normalized when the
 // part's scale is not uniform (`ModelNormals.trusted` false).
-const PART_WORDS: u32 = 25u;
+const PART_WORDS: u32 = 21u;
 // A job (16 words): first model vertex, vertex count, first part, first output
 // vertex, the texture rect (4 floats), scroll, colour, light, overlay,
 // whether the overlay is the armour glint (its model UV in `glint_uv`), the mode
@@ -106,11 +106,11 @@ fn skin(
         let part = first_part + model[v + 6u];
         // glam's Mat4::transform_point3, in its order, each operation rounded.
         var pos = r3(vec3(part_f(part, 0u), part_f(part, 1u), part_f(part, 2u)) * p.x);
-        pos = r3(r3(vec3(part_f(part, 4u), part_f(part, 5u), part_f(part, 6u)) * p.y) + pos);
-        pos = r3(r3(vec3(part_f(part, 8u), part_f(part, 9u), part_f(part, 10u)) * p.z) + pos);
-        pos = r3(vec3(part_f(part, 12u), part_f(part, 13u), part_f(part, 14u)) + pos);
+        pos = r3(r3(vec3(part_f(part, 3u), part_f(part, 4u), part_f(part, 5u)) * p.y) + pos);
+        pos = r3(r3(vec3(part_f(part, 6u), part_f(part, 7u), part_f(part, 8u)) * p.z) + pos);
+        pos = r3(vec3(part_f(part, 9u), part_f(part, 10u), part_f(part, 11u)) + pos);
         // An axis normal times the normal matrix is that column, exactly.
-        let c = 16u + (axis % 3u) * 3u;
+        let c = 12u + (axis % 3u) * 3u;
         var n = vec3(part_f(part, c), part_f(part, c + 1u), part_f(part, c + 2u));
         if axis >= 3u {
             n = -n;
@@ -123,7 +123,7 @@ fn skin(
             normal = (normal & 0x00ffffffu) | (u32(-126 & 0xff) << 24u);
         }
         if mode == 1u {
-            vertex_color = parts[part * PART_WORDS + 16u + axis];
+            vertex_color = parts[part * PART_WORDS + 12u + axis];
             normal = 1u << 24u;
         } else if mode == 2u || mode == 3u {
             // Eyes and outlines have no normal.

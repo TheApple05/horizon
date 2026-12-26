@@ -60,7 +60,7 @@ impl Game<'_> {
     }
     /// The vault at `key` with its block's state and ominous flag.
     pub(super) fn take_vault(&mut self, key: Pos) -> Option<TakenVault> {
-        let state = self.world.block(key.0, key.1, key.2);
+        let state = self.trial_block(key);
         let block = self.pack.assets.registry.state(state)?;
         if horizon_client::block_entity_types::factory_block(&block.name) != "minecraft:vault" {
             return None;

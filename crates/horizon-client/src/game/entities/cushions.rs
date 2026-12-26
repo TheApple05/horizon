@@ -504,7 +504,7 @@ impl Game<'_> {
             return;
         }
         let stack = c.item_stack_with_data();
-        self.spawn_item(stack, [p.x, p.y, p.z], [0.0; 3], 10);
+        self.spawn_item_own(stack, [p.x, p.y, p.z], 10);
     }
 
     /// `Player.hasInfiniteMaterials` of a hurt's cause: the mode of the body in

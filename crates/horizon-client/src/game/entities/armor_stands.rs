@@ -4049,15 +4049,10 @@ impl Game<'_> {
                 tier: 0,
                 core: self.gui.atlas.core_models(),
             };
-            let profile = stack
-                .extra
-                .as_deref()
-                .and_then(|d| d.other.iter().find(|(k, _)| k == "minecraft:profile"))
-                .map(|(_, t)| self.skin_profiles.borrow_mut().head_profile_nbt(t))
-                .unwrap_or_else(|| std::sync::Arc::new(serde_json::Value::Null));
+            let profile = self.worn_head_profile(kind, stack);
             self.pack.item_renderer.submit_special(
                 &special,
-                &profile,
+                profile.as_deref().unwrap_or(&serde_json::Value::Null),
                 false,
                 pose,
                 &self.gui.atlas.sprites,

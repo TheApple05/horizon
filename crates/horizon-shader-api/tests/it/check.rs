@@ -286,28 +286,37 @@ fn post(input: PostInput) -> vec4<f32> {
     check(&Pack::from_files(files).unwrap()).unwrap();
 }
 
-#[test]
-fn naming_either_end_flash_field_exposes_the_pair() {
-    let manifest = r#"
+fn post_manifest(id: &str, name: &str) -> String {
+    format!(
+        r#"
 schema = 1
-id = "end_flash"
-name = "End flash"
+id = "{id}"
+name = "{name}"
 version = "1"
 api = "0.2"
 [[post]]
 file = "post.wgsl"
-"#;
+"#
+    )
+}
+
+fn compose_post(manifest: &str, post: &str) -> String {
+    let files = [(MANIFEST, manifest), ("post.wgsl", post)]
+        .map(|(k, v)| (k.to_owned(), v.as_bytes().to_vec()))
+        .into();
+    let pack = Pack::from_files(files).unwrap();
+    check(&pack).unwrap();
+    horizon_shader_api::compose(&pack, StageKind::Post, "post.wgsl").text
+}
+
+#[test]
+fn naming_either_end_flash_field_exposes_the_pair() {
+    let manifest = post_manifest("end_flash", "End flash");
     for expression in ["frame.end_flash", "frame.end_flash_direction.y"] {
         let post = format!(
             "fn post(input: PostInput) -> vec4<f32> {{ return input.color * {expression}; }}"
         );
-        let files = [(MANIFEST, manifest), ("post.wgsl", post.as_str())]
-            .map(|(k, v)| (k.to_owned(), v.as_bytes().to_vec()))
-            .into();
-        let pack = Pack::from_files(files).unwrap();
-        check(&pack).unwrap();
-        let composed =
-            horizon_shader_api::stages::compose(&pack, StageKind::Post, "post.wgsl").text;
+        let composed = compose_post(&manifest, &post);
         assert!(composed.contains("end_flash: f32"));
         assert!(composed.contains("end_flash_direction: vec3<f32>"));
     }
@@ -315,26 +324,13 @@ file = "post.wgsl"
 
 #[test]
 fn naming_either_block_selection_field_declares_both() {
-    let manifest = r#"
-schema = 1
-id = "selection"
-name = "Selection"
-version = "1"
-api = "0.2"
-[[post]]
-file = "post.wgsl"
-"#;
+    let manifest = post_manifest("selection", "Selection");
     for expression in [
         "frame.selected_block",
         "vec4<f32>(f32(frame.selected_block_material))",
     ] {
         let post = format!("fn post(input: PostInput) -> vec4<f32> {{ return {expression}; }}");
-        let files = [(MANIFEST, manifest), ("post.wgsl", post.as_str())]
-            .map(|(k, v)| (k.to_owned(), v.as_bytes().to_vec()))
-            .into();
-        let pack = Pack::from_files(files).unwrap();
-        check(&pack).unwrap();
-        let composed = horizon_shader_api::compose(&pack, StageKind::Post, "post.wgsl").text;
+        let composed = compose_post(&manifest, &post);
         assert!(composed.contains("selected_block: vec4<f32>"));
         assert!(composed.contains("selected_block_material: u32"));
     }
@@ -342,46 +338,20 @@ file = "post.wgsl"
 
 #[test]
 fn naming_boss_battle_exposes_the_field() {
-    let manifest = r#"
-schema = 1
-id = "boss_battle"
-name = "Boss battle"
-version = "1"
-api = "0.2"
-[[post]]
-file = "post.wgsl"
-"#;
+    let manifest = post_manifest("boss_battle", "Boss battle");
     let post =
         "fn post(input: PostInput) -> vec4<f32> { return input.color * f32(frame.boss_battle); }";
-    let files = [(MANIFEST, manifest), ("post.wgsl", post)]
-        .map(|(k, v)| (k.to_owned(), v.as_bytes().to_vec()))
-        .into();
-    let pack = Pack::from_files(files).unwrap();
-    check(&pack).unwrap();
-    let composed = horizon_shader_api::stages::compose(&pack, StageKind::Post, "post.wgsl").text;
+    let composed = compose_post(&manifest, post);
     assert!(composed.contains("boss_battle: u32"));
 
     let plain = "fn post(input: PostInput) -> vec4<f32> { return input.color; }";
-    let files = [(MANIFEST, manifest), ("post.wgsl", plain)]
-        .map(|(k, v)| (k.to_owned(), v.as_bytes().to_vec()))
-        .into();
-    let pack = Pack::from_files(files).unwrap();
-    check(&pack).unwrap();
-    let composed = horizon_shader_api::stages::compose(&pack, StageKind::Post, "post.wgsl").text;
+    let composed = compose_post(&manifest, plain);
     assert!(!composed.contains("boss_battle: u32"));
 }
 
 #[test]
 fn naming_any_player_field_exposes_the_group() {
-    let manifest = r#"
-schema = 1
-id = "player_state"
-name = "Player state"
-version = "1"
-api = "0.2"
-[[post]]
-file = "post.wgsl"
-"#;
+    let manifest = post_manifest("player_state", "Player state");
     for expression in [
         "frame.health",
         "frame.mood",
@@ -391,13 +361,7 @@ file = "post.wgsl"
         let post = format!(
             "fn post(input: PostInput) -> vec4<f32> {{ return input.color * {expression}; }}"
         );
-        let files = [(MANIFEST, manifest), ("post.wgsl", post.as_str())]
-            .map(|(k, v)| (k.to_owned(), v.as_bytes().to_vec()))
-            .into();
-        let pack = Pack::from_files(files).unwrap();
-        check(&pack).unwrap();
-        let composed =
-            horizon_shader_api::stages::compose(&pack, StageKind::Post, "post.wgsl").text;
+        let composed = compose_post(&manifest, &post);
         assert!(composed.contains("health: f32"));
         assert!(composed.contains("max_health: f32"));
         assert!(composed.contains("food: f32"));
@@ -421,22 +385,9 @@ file = "post.wgsl"
 
 #[test]
 fn a_pack_can_read_lightning_without_requesting_end_flash() {
-    let manifest = r#"
-schema = 1
-id = "lightning"
-name = "Lightning"
-version = "1"
-api = "0.2"
-[[post]]
-file = "post.wgsl"
-"#;
+    let manifest = post_manifest("lightning", "Lightning");
     let post = "fn post(input: PostInput) -> vec4<f32> { return frame.lightning; }";
-    let files = [(MANIFEST, manifest), ("post.wgsl", post)]
-        .map(|(k, v)| (k.to_owned(), v.as_bytes().to_vec()))
-        .into();
-    let pack = Pack::from_files(files).unwrap();
-    check(&pack).unwrap();
-    let composed = horizon_shader_api::compose(&pack, StageKind::Post, "post.wgsl").text;
+    let composed = compose_post(&manifest, post);
     assert!(composed.contains("lightning: vec4<f32>"));
     assert!(!composed.contains("end_flash: f32"));
 }
@@ -458,12 +409,7 @@ file = "post.wgsl"
     let post = "fn post(input: PostInput) -> vec4<f32> {\
         return vec4<f32>(f32(frame.biome_key) / 255.0);\
     }";
-    let files = [(MANIFEST, manifest), ("post.wgsl", post)]
-        .map(|(k, v)| (k.to_owned(), v.as_bytes().to_vec()))
-        .into();
-    let pack = Pack::from_files(files).unwrap();
-    check(&pack).unwrap();
-    let composed = horizon_shader_api::compose(&pack, StageKind::Post, "post.wgsl").text;
+    let composed = compose_post(manifest, post);
     assert!(composed.contains("biome_key: u32"));
 }
 
@@ -490,26 +436,13 @@ fn biome_key_is_the_first_entry_naming_the_biome() {
 
 #[test]
 fn naming_either_dynamic_light_field_declares_both() {
-    let manifest = r#"
-schema = 1
-id = "dynamic_lights"
-name = "Dynamic lights"
-version = "1"
-api = "0.2"
-[[post]]
-file = "post.wgsl"
-"#;
+    let manifest = post_manifest("dynamic_lights", "Dynamic lights");
     for expression in [
         "vec4<f32>(f32(frame.dynamic_light_count))",
         "frame.dynamic_lights[0]",
     ] {
         let post = format!("fn post(input: PostInput) -> vec4<f32> {{ return {expression}; }}");
-        let files = [(MANIFEST, manifest), ("post.wgsl", post.as_str())]
-            .map(|(k, v)| (k.to_owned(), v.as_bytes().to_vec()))
-            .into();
-        let pack = Pack::from_files(files).unwrap();
-        check(&pack).unwrap();
-        let composed = horizon_shader_api::compose(&pack, StageKind::Post, "post.wgsl").text;
+        let composed = compose_post(&manifest, &post);
         assert!(composed.contains("dynamic_lights: array<vec4<f32>, 16>"));
         assert!(composed.contains("dynamic_light_count: u32"));
         assert!(!composed.contains("end_flash: f32"));
@@ -518,32 +451,14 @@ file = "post.wgsl"
 
 #[test]
 fn naming_held_item_exposes_the_field() {
-    let manifest = r#"
-schema = 1
-id = "held_item"
-name = "Held item"
-version = "1"
-api = "0.2"
-[[post]]
-file = "post.wgsl"
-"#;
+    let manifest = post_manifest("held_item", "Held item");
     let post = "fn post(input: PostInput) -> vec4<f32> { return input.color * vec4<f32>(vec2<f32>(frame.held_item), 0.0, 1.0); }";
-    let files = [(MANIFEST, manifest), ("post.wgsl", post)]
-        .map(|(k, v)| (k.to_owned(), v.as_bytes().to_vec()))
-        .into();
-    let pack = Pack::from_files(files).unwrap();
-    check(&pack).unwrap();
-    let composed = horizon_shader_api::stages::compose(&pack, StageKind::Post, "post.wgsl").text;
+    let composed = compose_post(&manifest, post);
     assert!(composed.contains("held_item: vec2<u32>"));
     assert!(!composed.contains("boss_battle: u32"));
 
     let plain = "fn post(input: PostInput) -> vec4<f32> { return input.color; }";
-    let files = [(MANIFEST, manifest), ("post.wgsl", plain)]
-        .map(|(k, v)| (k.to_owned(), v.as_bytes().to_vec()))
-        .into();
-    let pack = Pack::from_files(files).unwrap();
-    check(&pack).unwrap();
-    let composed = horizon_shader_api::stages::compose(&pack, StageKind::Post, "post.wgsl").text;
+    let composed = compose_post(&manifest, plain);
     assert!(!composed.contains("held_item: vec2<u32>"));
 }
 

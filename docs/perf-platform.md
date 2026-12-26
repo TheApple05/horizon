@@ -498,6 +498,11 @@ Notes on fields:
   `set` are relaxed atomics. Names are dotted. Labels are part of a counter's identity from day one (`CounterDef.labels`),
   so a Prometheus exporter is one small PR later: it would map `CounterDef` straight onto metric names and labels.
   Counters are the one place where ad-hoc instrumentation goes, instead of new log lines like the `s3:` lines.
+- **Section Hi-Z culling** counts completed compute readbacks in `hiz.readbacks`, including probes.
+  Divide the increase in `hiz.hidden_indices` by the increase in `hiz.readbacks` for the mean hidden
+  index count per result, or by the increase in `hiz.solid_indices` for the weighted hidden share.
+  Skip intervals with a zero denominator. Results can arrive several frames late. The separate GPU
+  culling path measures quads and does not contribute to these counters.
 - **Memory:** `horizon-ctl memory`'s reply (`game/memory.rs:153-170`), flattened to paths, at start, every 10 s and
   at stop. Spec D's `flatten`/`diff` logic becomes `horizon-perf query memory --diff`.
 

@@ -9296,7 +9296,9 @@ impl Game<'_> {
             // Mob.shearItem: PLAYER_SHEARED_EQUIPMENT with the armor and the wolf.
             let target = self.mob_entity(&self.mobs[index]);
             self.trigger_item_entity("minecraft:player_sheared_equipment", &stack, &target);
-            self.spawn_item(stack, [center[0], center[1] + 0.5, center[2]], [0.0; 3], 10);
+            // It leaves at the wolf's average passenger attachment, unturned.
+            let offset = horizon_client::mobs::riders::average_attachment(&self.mobs[index]);
+            self.spawn_item_own(stack, std::array::from_fn(|k| feet[k] + offset[k]), 10);
         }
         if let Some(equip) = equip_event {
             let id = self.mobs[index].id;

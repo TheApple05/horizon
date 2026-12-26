@@ -1603,9 +1603,9 @@ mod tests {
         }
     }
 
-    fn test_extensions(
-        root: <horizon_core::random::LegacyRandom as RandomSource>::Positional,
-    ) -> MaterialExtensions<<horizon_core::random::LegacyRandom as RandomSource>::Positional> {
+    type SurfaceSeed = <horizon_core::random::LegacyRandom as RandomSource>::Positional;
+
+    fn test_extensions(root: SurfaceSeed) -> MaterialExtensions<SurfaceSeed> {
         use crate::worldgen::material_extensions::{ExtensionBlocks, ExtensionNoises};
         let noise: Arc<dyn horizon_core::noise::Noise> = Arc::new(ConstNoise(0.5));
         MaterialExtensions::new(
@@ -1628,68 +1628,76 @@ mod tests {
         )
     }
 
+    fn compare_surface_hint<'a, S: MaterialSurfaceQueries>(
+        registry: &'a BlockRegistry,
+        root: SurfaceSeed,
+        extensions: &MaterialExtensions<SurfaceSeed>,
+        hinted: S,
+        full: S,
+    ) -> TerrainChunk<'a, Properties> {
+        use horizon_core::random::LegacyRandom;
+
+        let generation = WorldGenerationContext::new(-64, 128, 0);
+        let volume = DensityVolume::new([16, 128, 16], [0, -64, 0], [1, 1, 1]).unwrap();
+        let prelim: Arc<dyn DensitySampler> = Arc::new(ZeroDensity);
+        let rule = MaterialRule::Block(STONE);
+        let mut with_hint = chunk(registry, 10);
+        let mut full_scan = chunk(registry, 10);
+        let mut ctx_a = SamplerContext::default();
+        let mut ctx_b = SamplerContext::default();
+        let inputs = |surface, density_context| SurfaceInputs {
+            generation,
+            noise_volume: volume,
+            root,
+            surface,
+            preliminary_surface: Arc::clone(&prelim),
+            density_context,
+            write_min_y: -64,
+            write_max_y: 63,
+        };
+        let mut shared = None;
+        build_surface_shared::<LegacyRandom, _, _>(
+            &mut with_hint,
+            &rule,
+            &mut shared,
+            inputs(hinted, &mut ctx_a),
+            extensions,
+        )
+        .unwrap();
+        build_surface::<LegacyRandom, _, _>(
+            &mut full_scan,
+            rule,
+            inputs(full, &mut ctx_b),
+            extensions,
+        )
+        .unwrap();
+        assert_same(&with_hint, &full_scan);
+        with_hint
+    }
+
     #[test]
     fn check_extensions_matches_full_scan_and_handles_unnumbered_surface() {
         let registry = registry();
         let root = LegacyRandom::new(99).fork_positional();
         let extensions = test_extensions(root);
-        let generation = WorldGenerationContext::new(-64, 128, 0);
-        let volume = DensityVolume::new([16, 128, 16], [0, -64, 0], [1, 1, 1]).unwrap();
-        let prelim: Arc<dyn DensitySampler> = Arc::new(ZeroDensity);
-        let rule = MaterialRule::Block(STONE);
 
         for (biome, possible_ids, numbered, expect_pillar) in [
             ("minecraft:plains", Some(vec![1 << 0]), true, false),
             ("minecraft:eroded_badlands", Some(vec![1 << 1]), true, true),
             ("minecraft:eroded_badlands", Some(vec![]), false, true),
         ] {
-            let mut with_hint = chunk(&registry, 10);
-            let mut full_scan = chunk(&registry, 10);
-            let mut ctx_a = SamplerContext::default();
-            let mut ctx_b = SamplerContext::default();
-            let mut shared = None;
-            build_surface_shared::<LegacyRandom, _, _>(
-                &mut with_hint,
-                &rule,
-                &mut shared,
-                SurfaceInputs {
-                    generation,
-                    noise_volume: volume,
-                    root,
-                    surface: ExtensionSurface {
-                        biome,
-                        possible_ids,
-                        numbered,
-                    },
-                    preliminary_surface: Arc::clone(&prelim),
-                    density_context: &mut ctx_a,
-                    write_min_y: -64,
-                    write_max_y: 63,
-                },
+            let surface = |possible_ids| ExtensionSurface {
+                biome,
+                possible_ids,
+                numbered,
+            };
+            let with_hint = compare_surface_hint(
+                &registry,
+                root,
                 &extensions,
-            )
-            .unwrap();
-            build_surface::<LegacyRandom, _, _>(
-                &mut full_scan,
-                rule.clone(),
-                SurfaceInputs {
-                    generation,
-                    noise_volume: volume,
-                    root,
-                    surface: ExtensionSurface {
-                        biome,
-                        possible_ids: None,
-                        numbered,
-                    },
-                    preliminary_surface: Arc::clone(&prelim),
-                    density_context: &mut ctx_b,
-                    write_min_y: -64,
-                    write_max_y: 63,
-                },
-                &extensions,
-            )
-            .unwrap();
-            assert_same(&with_hint, &full_scan);
+                surface(possible_ids),
+                surface(None),
+            );
             let raised = (11..64).any(|y| with_hint.block(0, y, 0) == STONE);
             assert_eq!(raised, expect_pillar, "biome={biome}, numbered={numbered}");
         }
@@ -1748,10 +1756,6 @@ mod tests {
         let registry = registry();
         let root = LegacyRandom::new(99).fork_positional();
         let extensions = test_extensions(root);
-        let generation = WorldGenerationContext::new(-64, 128, 0);
-        let volume = DensityVolume::new([16, 128, 16], [0, -64, 0], [1, 1, 1]).unwrap();
-        let prelim: Arc<dyn DensitySampler> = Arc::new(ZeroDensity);
-        let rule = MaterialRule::Block(STONE);
 
         // Center chunk (0, 0) is entirely plains; surrounding neighbor chunks
         // hold either eroded_badlands (id 1) or desert (id 2). Voronoi biome
@@ -1770,51 +1774,17 @@ mod tests {
             }
             let region = BiomeRegion::new(chunks, obfuscate_seed(42)).unwrap();
 
-            let mut with_hint = chunk(&registry, 10);
-            let mut unconditional = chunk(&registry, 10);
-            let mut ctx_a = SamplerContext::default();
-            let mut ctx_b = SamplerContext::default();
-            let mut shared = None;
-            build_surface_shared::<LegacyRandom, _, _>(
-                &mut with_hint,
-                &rule,
-                &mut shared,
-                SurfaceInputs {
-                    generation,
-                    noise_volume: volume,
-                    root,
-                    surface: RegionSurface {
-                        region: &region,
-                        possible_ids: Some(vec![mask]),
-                    },
-                    preliminary_surface: Arc::clone(&prelim),
-                    density_context: &mut ctx_a,
-                    write_min_y: -64,
-                    write_max_y: 63,
-                },
+            let surface = |possible_ids| RegionSurface {
+                region: &region,
+                possible_ids,
+            };
+            let with_hint = compare_surface_hint(
+                &registry,
+                root,
                 &extensions,
-            )
-            .unwrap();
-            build_surface::<LegacyRandom, _, _>(
-                &mut unconditional,
-                rule.clone(),
-                SurfaceInputs {
-                    generation,
-                    noise_volume: volume,
-                    root,
-                    surface: RegionSurface {
-                        region: &region,
-                        possible_ids: None,
-                    },
-                    preliminary_surface: Arc::clone(&prelim),
-                    density_context: &mut ctx_b,
-                    write_min_y: -64,
-                    write_max_y: 63,
-                },
-                &extensions,
-            )
-            .unwrap();
-            assert_same(&with_hint, &unconditional);
+                surface(Some(vec![mask])),
+                surface(None),
+            );
 
             let mut saw_pillar = false;
             let mut saw_plain = false;

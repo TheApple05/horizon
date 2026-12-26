@@ -28,26 +28,46 @@ pub struct SkinVertex {
     pub part: u32,
 }
 
-/// A drawn part: its geometry matrix and its normal matrix, by columns, the
-/// normal matrix's columns normalized when the part's scale is not uniform.
+/// A drawn part's affine transform and normal matrix, by columns. The transform's
+/// last row is always (0, 0, 0, 1), so only the three coordinates of each column
+/// cross to the GPU. The normal columns are normalized for non-uniform scales.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct SkinPart {
-    pub matrix: [f32; 16],
+    pub matrix: [f32; 12],
     pub normal: [f32; 9],
 }
 
 impl SkinPart {
+    #[inline]
+    pub fn new(matrix: glam::Mat4, normal: glam::Mat3) -> Self {
+        Self {
+            matrix: glam::Affine3A::from_mat4(matrix).to_cols_array(),
+            normal: normal.to_cols_array(),
+        }
+    }
+
+    #[inline]
+    pub fn transform(&self) -> glam::Mat4 {
+        glam::Affine3A::from_cols_array(&self.matrix).into()
+    }
+
+    /// Move a retained pose without rebuilding its matrix.
+    #[inline]
+    pub fn translated(mut self, by: glam::Vec3) -> Self {
+        self.matrix[9] += by.x;
+        self.matrix[10] += by.y;
+        self.matrix[11] += by.z;
+        self
+    }
+
     /// An item layer's part: its pose, and its quads' colours by axis.
     pub fn item(matrix: glam::Mat4, colors: [u32; 6]) -> Self {
-        let mut normal = [0.0; 9];
-        for (word, color) in normal.iter_mut().zip(colors) {
+        let mut part = Self::new(matrix, glam::Mat3::ZERO);
+        for (word, color) in part.normal.iter_mut().zip(colors) {
             *word = f32::from_bits(color);
         }
-        Self {
-            matrix: matrix.to_cols_array(),
-            normal,
-        }
+        part
     }
 }
 
@@ -95,7 +115,7 @@ impl SkinJob {
 
 const _: () = assert!(std::mem::size_of::<Vertex>() == 44);
 const _: () = assert!(std::mem::size_of::<SkinVertex>() == 7 * 4);
-const _: () = assert!(std::mem::size_of::<SkinPart>() == 25 * 4);
+const _: () = assert!(std::mem::size_of::<SkinPart>() == 21 * 4);
 const _: () = assert!(std::mem::size_of::<SkinJob>() == 16 * 4);
 
 /// What the game hands the renderer for one frame.
@@ -558,7 +578,7 @@ fn expand_jobs(
         for k in 0..job.count {
             let v = model[(job.first + k) as usize];
             let part = &frame.parts[(job.part + v.part) as usize];
-            let m = glam::Mat4::from_cols_array(&part.matrix);
+            let m = part.transform();
             let pos = m.transform_point3(glam::Vec3::from_array(v.pos));
             let c = (v.axis % 3) as usize * 3;
             let column = glam::Vec3::from_slice(&part.normal[c..c + 3]);
@@ -697,13 +717,6 @@ mod tests {
         out
     }
 
-    fn part(m: glam::Mat4, normal: glam::Mat3) -> SkinPart {
-        SkinPart {
-            matrix: m.to_cols_array(),
-            normal: normal.to_cols_array(),
-        }
-    }
-
     /// A frame given up (its encoder dropped) took the models it registered with it, though the
     /// game counts them as handed over: the next frame poses them all the same, with or without
     /// new models of its own.
@@ -722,7 +735,7 @@ mod tests {
             let mut model = cube(0);
             let mut frame = SkinFrame {
                 new_model: model.clone(),
-                parts: vec![part(glam::Mat4::IDENTITY, glam::Mat3::IDENTITY); 2],
+                parts: vec![SkinPart::new(glam::Mat4::IDENTITY, glam::Mat3::IDENTITY); 2],
                 jobs: vec![SkinJob {
                     count: 24,
                     rect: [0.0, 0.0, 1.0, 1.0],
@@ -813,10 +826,10 @@ mod tests {
             base: 0,
             new_model: model.clone(),
             parts: vec![
-                part(base, glam::Mat3::from_mat4(turn)),
-                part(child, normals),
-                part(base * turn, glam::Mat3::from_mat4(turn * turn)),
-                part(child * turn, glam::Mat3::IDENTITY),
+                SkinPart::new(base, glam::Mat3::from_mat4(turn)),
+                SkinPart::new(child, normals),
+                SkinPart::new(base * turn, glam::Mat3::from_mat4(turn * turn)),
+                SkinPart::new(child * turn, glam::Mat3::IDENTITY),
                 // Colours whose bits as floats are NaNs and denormals: copied, never computed.
                 SkinPart::item(
                     child * turn,
@@ -1056,7 +1069,7 @@ mod tests {
         };
         let mut frame = SkinFrame {
             new_model: model.clone(),
-            parts: vec![part(turn, glam::Mat3::from_mat4(turn)); 2],
+            parts: vec![SkinPart::new(turn, glam::Mat3::from_mat4(turn)); 2],
             // A mob (its HDR tier in the overlay word), an item entity drawn after it, then
             // a mob whose jobs are an ordinary and an eyes layer.
             jobs: vec![
@@ -1144,7 +1157,7 @@ mod tests {
             return;
         };
         let turn = glam::Mat4::from_rotation_y(0.7);
-        let pose = part(turn, glam::Mat3::from_mat4(turn));
+        let pose = SkinPart::new(turn, glam::Mat3::from_mat4(turn));
         let job = |dst| SkinJob {
             first: 0,
             count: 24,

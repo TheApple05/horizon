@@ -12,6 +12,9 @@ use horizon_core::position::BlockPos;
 use horizon_world::registry::BlockStateId;
 use std::collections::BTreeMap;
 
+mod tint;
+use tint::TileTints;
+
 const CELLS: usize = 16;
 
 pub(super) struct EdgeColumn<'a> {
@@ -23,7 +26,7 @@ pub(super) struct EdgeColumn<'a> {
     pub unknown: bool,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Tint {
     None,
     Grass,
@@ -42,6 +45,7 @@ struct Style {
 struct Styles {
     faces: [Option<Style>; 2],
     fluid: u8,
+    water_amount: u8,
     opaque: bool,
 }
 #[derive(Clone, Copy)]
@@ -58,6 +62,7 @@ struct Paint<L> {
 struct Material<L> {
     faces: [Option<Paint<L>>; 2],
     fluid: u8,
+    water_amount: u8,
     opaque: bool,
 }
 /// What a far face carries of its quad's look, chosen once per tile: nothing (`()`) where tiles
@@ -81,9 +86,14 @@ impl Look for [u32; 2] {
         self
     }
 }
+struct TileContext<'a> {
+    worker: &'a WorkerContext,
+    tints: TileTints<'a>,
+}
 #[derive(Default)]
 pub(super) struct Mesher {
     styles: FxHashMap<(BlockStateId, u8), Styles>,
+    pub(super) biome_blend: u8,
     /// The block whose top is drawn where snow lies (`SNOW_ON_TOP`).
     snow: Option<BlockStateId>,
     /// Whether quads get their looks (`crate::mesher::QuadLook`), as the section mesher's
@@ -105,6 +115,10 @@ impl Mesher {
         finer: &[TileKey],
     ) -> SectionMesh {
         let (c, b) = (covered, covered_bounds);
+        let context = &mut TileContext {
+            worker: context,
+            tints: TileTints::new(key, columns, neighbors, self.biome_blend),
+        };
         match self.looks != 0 {
             false => {
                 let material = |s: &Span, d, at| self.material(s, d, at, context);
@@ -116,14 +130,13 @@ impl Mesher {
             }
         }
     }
-    /// `at`: the block column the face covers, for the grass colours that
-    /// change across a biome (swamps).
+    /// `at`: the block column the face covers, for biome blending and swamp grass.
     fn material<L: Look>(
         &mut self,
         span: &Span,
         direction: Direction,
         at: [i32; 2],
-        context: &WorkerContext,
+        context: &mut TileContext<'_>,
     ) -> Material<L> {
         if span.light & SNOW_ON_TOP != 0 {
             let bare = Span {
@@ -136,6 +149,7 @@ impl Mesher {
             }
             let state = *self.snow.get_or_insert_with(|| {
                 let snow = context
+                    .worker
                     .assets
                     .registry
                     .default_state("minecraft:snow_block");
@@ -146,25 +160,27 @@ impl Mesher {
                 .faces;
             return Material { faces, ..ground };
         }
+        let TileContext {
+            worker: context,
+            tints,
+        } = context;
         let styles = *self
             .styles
             .entry((span.state, direction as u8))
             .or_insert_with(|| {
                 let assets = &context.assets;
-                let name = assets
-                    .registry
-                    .state(span.state)
-                    .map_or("", |s| s.name.as_str());
+                let state = assets.registry.state(span.state);
+                let name = state.map_or("", |s| s.name.as_str());
                 let fluid = match name {
                     "minecraft:water" | "minecraft:bubble_column" => 1,
                     "minecraft:lava" => 2,
                     _ => 0,
                 };
                 if fluid != 0 {
-                    let sprite = if fluid == 1 {
-                        "block/water_still"
-                    } else {
-                        "block/lava_still"
+                    let sprite = match (fluid, direction) {
+                        (1, Direction::Up | Direction::Down) => "block/water_still",
+                        (1, _) => "block/water_flow",
+                        _ => "block/lava_still",
                     };
                     let render = &context.render;
                     let layer = render
@@ -183,6 +199,15 @@ impl Mesher {
                             None,
                         ],
                         fluid,
+                        // The top span retains the block's level, including
+                        // shallow streams. Falling water has a full amount.
+                        water_amount: if fluid == 1 {
+                            state
+                                .and_then(|s| horizon_world::fluid::FluidState::from_block(s).ok())
+                                .map_or(8, |water| water.amount())
+                        } else {
+                            0
+                        },
                         opaque: fluid == 2,
                     };
                 }
@@ -246,9 +271,9 @@ impl Mesher {
                     opaque,
                     faces,
                     fluid,
+                    water_amount: 0,
                 }
             });
-        let biome = context.biomes.get(span.biome);
         let looks = self.looks;
         let fluid = styles.fluid != 0;
         let shade = match direction {
@@ -260,18 +285,7 @@ impl Mesher {
         Material {
             faces: styles.faces.map(|face| {
                 face.map(|face| {
-                    let rgb = match face.tint {
-                        Tint::None => 0xffffff,
-                        Tint::Grass => {
-                            context
-                                .biomes
-                                .grass(span.biome, f64::from(at[0]), f64::from(at[1]))
-                        }
-                        Tint::Foliage => biome.foliage,
-                        Tint::Dry => biome.dry_foliage,
-                        Tint::Water => biome.water,
-                        Tint::Constant(color) => color,
-                    };
+                    let rgb = tints.resolve(face.tint, span, at, &context.biomes);
                     let level = context.tables.facts(span.state).map_or(0, |f| f.emission);
                     let color = far_color(
                         rgb,
@@ -290,6 +304,7 @@ impl Mesher {
                 })
             }),
             fluid: styles.fluid,
+            water_amount: styles.water_amount,
             opaque: styles.opaque,
         }
     }
@@ -356,6 +371,7 @@ pub(crate) fn far_top_vertex(light: (u8, u8), layer: u16) -> TerrainVertex {
             None,
         ],
         fluid: 0,
+        water_amount: 0,
         opaque: true,
     };
     let (no_edges, covered) = (Default::default(), FxHashSet::default());
@@ -402,6 +418,15 @@ fn hides<L>(
         || (material.fluid != 0 && material.fluid == current_material.fluid)
 }
 
+/// Water uses different UVs and winding even when it shares a sprite with
+/// another translucent material. Keep this distinction in the face key.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum FaceKind {
+    Solid,
+    Translucent,
+    Water,
+}
+
 /// What faces merge by. The colour's alpha holds the HDR class and the block's light level
 /// (`mesher::giving_off`), which a pack's `emission` reads, so faces of other levels stay apart.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -412,7 +437,14 @@ struct FaceKey {
     layer: u16,
     light: u16,
     color: u32,
-    translucent: bool,
+    kind: FaceKind,
+}
+impl FaceKey {
+    /// At the two finest levels a player can see the surface from below
+    /// and the exposed walls from inside a stream. Bottoms face outward.
+    fn two_sided(self, level: u8) -> bool {
+        level <= 1 && self.kind == FaceKind::Water && self.direction != Direction::Down
+    }
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Rect {
@@ -439,7 +471,13 @@ fn add_face<L: Look>(
             layer: paint.layer,
             light: paint.light,
             color: paint.color,
-            translucent: paint.translucent,
+            kind: if material.fluid == 1 {
+                FaceKind::Water
+            } else if paint.translucent {
+                FaceKind::Translucent
+            } else {
+                FaceKind::Solid
+            },
         };
         faces.entry((key, paint.look)).or_default().push(rect);
     }
@@ -532,14 +570,16 @@ fn mesh_columns_with_edges<L: Look>(
     mut material: impl FnMut(&Span, Direction, [i32; 2]) -> Material<L>,
 ) -> SectionMesh {
     assert_eq!(columns.len(), CELLS * CELLS);
+    let [ox, _, oz] = key.origin();
+    // Neighbour and heightmap lookups only classify materials.
+    let probe = [ox - 1, oz];
     // The heightmap columns are built here and borrowed like the tile's own.
     let heightmap_columns: Vec<Spans>;
     let heightmap_refs: Vec<&[Span]>;
     let heightmap_edges: [Vec<Spans>; 4];
     let heightmap_neighbors: [Vec<EdgeColumn<'_>>; 4];
     let (columns, neighbors) = if key.level >= HEIGHTMAP_LEVEL {
-        let [ox, _, oz] = key.origin();
-        let mut fluid = |span: &Span| material(span, Direction::Up, [ox, oz]).fluid != 0;
+        let mut fluid = |span: &Span| material(span, Direction::Up, probe).fluid != 0;
         heightmap_columns = columns
             .iter()
             .map(|column| heightmap(column, &mut fluid))
@@ -573,7 +613,6 @@ fn mesh_columns_with_edges<L: Look>(
         start
     });
     let stride = key.size() / CELLS as i32;
-    let [ox, _, oz] = key.origin();
     // A cell meets full-detail or finer terrain: it is meshed in smaller steps.
     let cell_step = |x: usize, z: usize| {
         let (wx, wz) = (ox + x as i32 * stride, oz + z as i32 * stride);
@@ -600,8 +639,7 @@ fn mesh_columns_with_edges<L: Look>(
         |x, z| cell_step(x, z) == stride,
         |span| material(span, Direction::Up, [ox, oz]).fluid != 0,
     );
-    // A cell's faces take the colours at its centre. The tile's neighbours'
-    // columns only hide faces, so their colours never show.
+    // The tile's own faces sample at cell centres.
     let centre = |i: usize| {
         if i < CELLS * CELLS {
             [
@@ -609,7 +647,7 @@ fn mesh_columns_with_edges<L: Look>(
                 oz + (i / CELLS) as i32 * stride + stride / 2,
             ]
         } else {
-            [ox, oz]
+            probe
         }
     };
     let mut materials = Vec::new();
@@ -638,15 +676,18 @@ fn mesh_columns_with_edges<L: Look>(
                     let bottom = i == 0
                         || !(column[i - 1].max == span.min
                             && hides(&column[i - 1], materials[i - 1], span, current));
+                    let mut max = f32::from(span.max);
+                    if top && current.fluid == 1 {
+                        // Use FluidRenderer's exposed surface height for
+                        // both the cap and the walls that meet it.
+                        max = max - 1.0 + f32::from(current.water_amount) / 9.0 - 0.001;
+                    } else if top && current.fluid != 0 {
+                        max -= 1.0 / 9.0;
+                    }
                     Segment {
                         span,
                         min: f32::from(span.min),
-                        max: f32::from(span.max)
-                            - if current.fluid != 0 && top {
-                                1.0 / 9.0
-                            } else {
-                                0.0
-                            },
+                        max,
                         material: current,
                         top,
                         bottom,
@@ -866,15 +907,17 @@ fn mesh_columns_with_edges<L: Look>(
     // Merged first, to size the vertex lists once; only a face `emit` cuts
     // into pieces grows them.
     let mut quads = [0usize; 2];
-    for ((key, _), rects) in &mut faces {
+    for ((face, _), rects) in &mut faces {
         merge(rects);
-        quads[usize::from(key.translucent)] += rects.len();
+        let sides = if face.two_sided(key.level) { 2 } else { 1 };
+        quads[usize::from(face.kind != FaceKind::Solid)] += sides * rects.len();
     }
     mesh.solid.reserve(quads[0] * 4);
     mesh.translucent.reserve(quads[1] * 4);
-    for (key, rects) in faces {
+    for (group, rects) in faces {
+        let back = group.0.two_sided(key.level);
         for rect in rects {
-            emit(&mut mesh, key, rect)
+            emit(&mut mesh, group, rect, back)
         }
     }
     mesh.finish_sprite_layers();
@@ -1179,12 +1222,12 @@ const MAX_FACE: f32 = 1024.0;
 const MAX_PIECES: f32 = 4.0;
 /// Steps along a cell of a tile cut around finer terrain, at most.
 const MAX_STEPS: i32 = 32;
-fn emit(mesh: &mut SectionMesh, key: (FaceKey, impl Look), rect: Rect) {
+fn emit(mesh: &mut SectionMesh, key: (FaceKey, impl Look), rect: Rect, back: bool) {
     let u_pieces = crate::fast_round::ceil_f32_to_i32((rect.u1 - rect.u0) / MAX_FACE).max(0) as u64;
     let v_pieces = crate::fast_round::ceil_f32_to_i32((rect.v1 - rect.v0) / MAX_FACE).max(0) as u64;
     if u_pieces * v_pieces > MAX_PIECES as u64 {
         let extent = (rect.u1 - rect.u0).max(rect.v1 - rect.v0);
-        emit_quad(mesh, key, rect, (MAX_FACE / extent).min(1.0));
+        emit_quad(mesh, key, rect, (MAX_FACE / extent).min(1.0), back);
         return;
     }
     let mut u0 = rect.u0;
@@ -1193,7 +1236,7 @@ fn emit(mesh: &mut SectionMesh, key: (FaceKey, impl Look), rect: Rect) {
         let mut v0 = rect.v0;
         while v0 < rect.v1 {
             let v1 = rect.v1.min(v0 + MAX_FACE);
-            emit_quad(mesh, key, Rect { u0, v0, u1, v1 }, 1.0);
+            emit_quad(mesh, key, Rect { u0, v0, u1, v1 }, 1.0, back);
             v0 = v1;
         }
         u0 = u1;
@@ -1201,7 +1244,13 @@ fn emit(mesh: &mut SectionMesh, key: (FaceKey, impl Look), rect: Rect) {
 }
 /// `uv_scale` shrinks the UVs, in blocks from the face's corner, of a face
 /// too wide for them.
-fn emit_quad(mesh: &mut SectionMesh, grouped: (FaceKey, impl Look), rect: Rect, uv_scale: f32) {
+fn emit_quad(
+    mesh: &mut SectionMesh,
+    grouped: (FaceKey, impl Look),
+    rect: Rect,
+    uv_scale: f32,
+    back: bool,
+) {
     let (key, look) = (grouped.0, grouped.1.words());
     mesh.note_sprite_layer(key.layer);
     let Rect { u0, v0, u1, v1 } = rect;
@@ -1217,24 +1266,35 @@ fn emit_quad(mesh: &mut SectionMesh, grouped: (FaceKey, impl Look), rect: Rect, 
     ) {
         points.reverse()
     }
+    let translucent = key.kind != FaceKind::Solid;
     if look != [0; 2] {
-        let (looks, quads) = match key.translucent {
+        let (looks, quads) = match translucent {
             true => (&mut mesh.translucent_looks, mesh.translucent.len() / 4),
             false => (&mut mesh.solid_looks, mesh.solid.len() / 4),
         };
         looks.resize(quads, crate::mesher::QuadLook::default());
         looks.push(crate::mesher::QuadLook(look));
+        if back {
+            looks.push(crate::mesher::QuadLook(look));
+        }
     }
-    let out = if key.translucent {
+    let out = if translucent {
         &mut mesh.translucent
     } else {
         &mut mesh.solid
     };
-    // Tile origins are integer multiples of a block, so local coordinates
-    // retain the world texture phase without distant-coordinate precision loss;
-    // a whole number of blocks off each UV keeps it (terrain.wgsl's `tile_uv`
-    // repeats the sprite per block) and counts it from the face's corner.
+    // Tile origins are multiples of 16, so local coordinates retain the
+    // world texture phase. FluidRenderer maps +Z on horizontal faces and
+    // reverses U on south and west walls.
+    let water = key.kind == FaceKind::Water;
     let uvs = points.map(|pos| match key.direction {
+        Direction::Up | Direction::Down if water => [pos[0], pos[2]],
+        // A flow sprite spans two blocks. Convert to sprite units before
+        // subtracting whole repeats so splits at odd X, Y or Z keep phase.
+        Direction::North if water => [pos[0] * 0.5, -pos[1] * 0.5],
+        Direction::South if water => [-pos[0] * 0.5, -pos[1] * 0.5],
+        Direction::West if water => [-pos[2] * 0.5, -pos[1] * 0.5],
+        Direction::East if water => [pos[2] * 0.5, -pos[1] * 0.5],
         Direction::Up | Direction::Down => [pos[0], -pos[2]],
         Direction::North | Direction::South => [pos[0], -pos[1]],
         Direction::West | Direction::East => [pos[2], -pos[1]],
@@ -1254,6 +1314,12 @@ fn emit_quad(mesh: &mut SectionMesh, grouped: (FaceKey, impl Look), rect: Rect, 
             key.light,
         )
     }));
+    if back {
+        // Keep the same 0–2 diagonal if a shader displaces the corners.
+        let n = out.len();
+        out.extend_from_within(n - 4..n);
+        out[n + 1..].reverse();
+    }
 }
 
 #[cfg(test)]

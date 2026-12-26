@@ -304,13 +304,44 @@ pub fn properties(blockstate: &Value) -> BTreeSet<String> {
     out
 }
 
+/// The fields the game reads the others from in one of NeoForge's ingredients that are made of
+/// others; empty for any other ingredient.
+fn parts(o: &serde_json::Map<String, Value>) -> &'static [&'static str] {
+    let kind = o.get("neoforge:ingredient_type").or_else(|| o.get("type"));
+    match kind.and_then(Value::as_str) {
+        Some("neoforge:compound" | "neoforge:intersection") if o.contains_key("children") => {
+            &["children"]
+        }
+        Some("neoforge:compound" | "neoforge:intersection") => &["ingredients"],
+        Some("neoforge:difference") => &["base", "subtracted"],
+        _ => &[],
+    }
+}
+
 /// A 1.21.1 ingredient (`{"item": id}`, `{"tag": t}` or a list of those) as
 /// 26.3's (`"id"`, `"#t"`, `["id", ...]`); one already in 26.3's form as it
-/// is. `None` for what has no 26.3 form (custom ingredient types, tags inside
-/// lists).
+/// is. NeoForge's combined ones keep their kind, with their parts upgraded.
+/// `None` for what has no 26.3 form (other custom ingredient types, tags
+/// inside lists).
 pub fn ingredient(v: &Value) -> Option<Value> {
     match v {
         Value::String(_) => Some(v.clone()),
+        Value::Object(o) if !parts(o).is_empty() => {
+            let mut out = o.clone();
+            for (field, part) in out
+                .iter_mut()
+                .filter(|(k, _)| parts(o).contains(&k.as_str()))
+            {
+                // `children` are ingredients each; the others are one, which may be a list of items.
+                *part = match part.as_array() {
+                    Some(all) if matches!(field.as_str(), "children" | "ingredients") => {
+                        all.iter().map(ingredient).collect::<Option<_>>()?
+                    }
+                    _ => ingredient(part)?,
+                };
+            }
+            Some(Value::Object(out))
+        }
         Value::Object(o) if o.len() == 1 => {
             if let Some(Value::String(id)) = o.get("item") {
                 Some(json!(id))
@@ -2239,6 +2270,10 @@ fn recipe_ingredients(recipe: &Value) -> Vec<&str> {
         match v {
             Value::String(item) if !item.starts_with('#') => out.push(item),
             Value::Array(list) => list.iter().for_each(|v| items(v, out)),
+            Value::Object(map) if !parts(map).is_empty() => parts(map)
+                .iter()
+                .filter_map(|field| map.get(*field))
+                .for_each(|v| items(v, out)),
             Value::Object(map) => out.extend(map.get("item").and_then(Value::as_str)),
             _ => {}
         }
@@ -3504,6 +3539,58 @@ mod tests {
         let mut tag_list = json!({"type": "minecraft:smelting",
             "ingredient": [{"tag": "c:ores"}, {"item": "gem:gem"}]});
         assert!(!upgrade_recipe(&mut tag_list));
+    }
+
+    /// NeoForge's ingredients made of others keep their kind; what they are made of is upgraded.
+    #[test]
+    fn upgrades_what_combined_ingredients_are_made_of() {
+        let old = |tag: &str| json!({"tag": tag});
+        assert_eq!(
+            ingredient(&json!({"type": "neoforge:intersection",
+                "children": [old("c:glass_blocks"), old("c:dyed/lime")]})),
+            Some(json!({"type": "neoforge:intersection",
+                "children": ["#c:glass_blocks", "#c:dyed/lime"]}))
+        );
+        assert_eq!(
+            ingredient(
+                &json!({"type": "neoforge:difference", "base": old("c:gems"),
+                "subtracted": {"type": "neoforge:compound",
+                    "children": [{"item": "gem:gem"}, [{"item": "gem:a"}, {"item": "gem:b"}]]}})
+            ),
+            Some(json!({"type": "neoforge:difference", "base": "#c:gems",
+                "subtracted": {"type": "neoforge:compound",
+                    "children": ["gem:gem", ["gem:a", "gem:b"]]}}))
+        );
+        // Only what the game reads counts: `ingredients` is the older name of `children`.
+        assert_eq!(
+            ingredient(
+                &json!({"type": "neoforge:compound", "children": [{"item": "gem:gem"}],
+                "ingredients": [{"type": "gem:any"}]})
+            ),
+            Some(json!({"type": "neoforge:compound", "children": ["gem:gem"],
+                "ingredients": [{"type": "gem:any"}]}))
+        );
+        // A part with no 26.3 form, or a kind of the mod's own, still leaves the recipe alone.
+        assert_eq!(
+            ingredient(&json!({"type": "neoforge:compound", "children": [{"type": "gem:any"}]})),
+            None
+        );
+        assert_eq!(
+            ingredient(&json!({"type": "gem:both", "children": [old("c:gems")]})),
+            None
+        );
+    }
+
+    /// An item inside a combined ingredient is one the recipe takes.
+    #[test]
+    fn a_combined_ingredient_names_its_items() {
+        let recipe = json!({"type": "minecraft:crafting_shaped", "key": {
+            "a": {"type": "neoforge:difference", "base": "gem:gem", "subtracted": "gem:dull"},
+            "b": {"type": "neoforge:compound", "children": ["#c:gems", {"item": "gem:old"}],
+                "ingredients": ["gem:unread"]}}});
+        let mut named = recipe_ingredients(&recipe);
+        named.sort_unstable();
+        assert_eq!(named, ["gem:dull", "gem:gem", "gem:old"]);
     }
 
     /// A recipe already in 26.3's form, as a mod made for 26.3 writes it, is
