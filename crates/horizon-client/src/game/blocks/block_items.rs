@@ -533,6 +533,7 @@ mod styled_name_model_tests {
     use super::*;
     use crate::game::native_entity_refs::tests::with_game;
     use horizon_core::position::BlockPos;
+    use horizon_core::provenance::{Actor, AlertKind, Loaded, Location, Pass};
     use std::sync::Arc;
 
     fn parse(input: &str) -> Tag {
@@ -597,7 +598,6 @@ mod styled_name_model_tests {
             horizon_core::provenance::StackId,
         ),
     ) {
-        use horizon_core::provenance::{Actor, Loaded, Location};
         let dir = tempfile::tempdir().unwrap();
         let Loaded::Active(sink) =
             horizon_antidupe::load_from_server_toml("[antidupe]\nenabled=true\nlog=''", dir.path())
@@ -748,7 +748,6 @@ mod styled_name_model_tests {
     #[ignore = "daily"]
     fn provenance_two_blasts_move_then_consume_the_shulker_shell() {
         use crate::game::explosion::{BlockInteraction, ExplosionSource};
-        use horizon_core::provenance::{AlertKind, Pass};
         with_provenance_box(|game, sink, pos, id| {
             let before = game.collect_chunk_provenance([(0, 0)]).unwrap();
             game.publish_provenance_census(Pass::Save, &before);
@@ -800,9 +799,7 @@ mod styled_name_model_tests {
     #[test]
     #[ignore = "daily"]
     fn provenance_placed_shulker_survives_disk_and_break_and_clone_rekeys_contents() {
-        use horizon_core::provenance::{
-            Actor, AlertKind, Loaded, Location, Pass, STACK_ID_NBT_KEY,
-        };
+        use horizon_core::provenance::STACK_ID_NBT_KEY;
         let dir = tempfile::tempdir().unwrap();
         let Loaded::Active(sink) =
             horizon_antidupe::load_from_server_toml("[antidupe]\nenabled=true\nlog=''", dir.path())
@@ -1110,7 +1107,6 @@ mod styled_name_model_tests {
     #[ignore = "daily"]
     fn provenance_eager_save_seals_chunk_before_unload_and_still_flags_inflation() {
         use horizon_client::containers::BlockEntity;
-        use horizon_core::provenance::{AlertKind, Loaded, Pass};
         let dir = tempfile::tempdir().unwrap();
         let Loaded::Active(sink) = horizon_antidupe::load_from_server_toml(
             "[antidupe]\nenabled=true\ntrack='valuables'\nlog=''",
@@ -1196,7 +1192,6 @@ mod styled_name_model_tests {
     #[test]
     #[ignore = "daily"]
     fn provenance_unloaded_chunk_census_preserves_placed_shulker_and_flags_stale_reload() {
-        use horizon_core::provenance::{Actor, AlertKind, Loaded, Location, Pass};
         let dir = tempfile::tempdir().unwrap();
         let Loaded::Active(sink) = horizon_antidupe::load_from_server_toml(
             "[antidupe]\nenabled=true\ntrack='valuables'\nlog=''",
@@ -1287,7 +1282,6 @@ mod styled_name_model_tests {
     #[ignore = "daily"]
     fn provenance_eager_save_defers_seal_until_write_persists_and_skips_failed_write() {
         use horizon_client::save::{Backend, BackendChunk, BackendContext, BackendRecord, SaveDir};
-        use horizon_core::provenance::{AlertKind, Loaded, Pass};
         use std::sync::{Condvar, Mutex};
 
         struct GatedSaveBackend {
