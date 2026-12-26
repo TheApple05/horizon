@@ -321,6 +321,22 @@ pub struct Staging {
 }
 
 impl Staging {
+    /// A selected JDK can contain unrelated projects and caches. Only the
+    /// runtime directories (including the Java 8 layout) belong in the job.
+    pub fn copy_runtime(&mut self, home: &Path, to: &Path) -> io::Result<()> {
+        let root = home.symlink_metadata()?;
+        if !root.is_dir() || root.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err(invalid("expected a local Java installation"));
+        }
+        for name in ["bin", "lib", "conf", "release", "jre"] {
+            let path = home.join(name);
+            if name == "bin" || path.try_exists()? {
+                self.copy(&path, &to.join(name))?;
+            }
+        }
+        Ok(())
+    }
+
     pub fn new(bytes: u64, entries: usize) -> Self {
         Self {
             remaining_bytes: bytes,
@@ -393,6 +409,7 @@ fn independent_file(path: &Path, access: u32) -> io::Result<File> {
 // Stage ordinary copies only. ACL inheritance must never reach outside a staged tree.
 fn check_tree(path: &Path) -> io::Result<()> {
     let mut pending = vec![path.to_owned()];
+    let mut remaining = 250_000;
     while let Some(path) = pending.pop() {
         let metadata = path.symlink_metadata()?;
         if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
@@ -400,6 +417,10 @@ fn check_tree(path: &Path) -> io::Result<()> {
         }
         if metadata.is_dir() {
             for entry in fs::read_dir(path)? {
+                if remaining == 0 {
+                    return Err(invalid("too many entries in the sandbox"));
+                }
+                remaining -= 1;
                 pending.push(entry?.path());
             }
         } else {

@@ -200,6 +200,7 @@ fn data(
         ("LIBRARY_DIR".into(), at(&dir.join("libraries"))),
     ]);
     let libraries = dir.join("libraries");
+    let mut remaining = 512 << 20;
     for (key, sides) in profile["data"].as_object().into_iter().flatten() {
         let Some(raw) = sides["client"].as_str() else {
             continue;
@@ -209,6 +210,12 @@ fn data(
                 .read(raw)
                 .ok_or_else(|| format!("The installer has no {raw}"))?;
             let out = scratch.join(crate::mojang::relative(raw.trim_start_matches('/'))?);
+            #[cfg(windows)]
+            isolated::check_child(scratch, &out)?;
+            if body.len() > remaining {
+                return Err("Installer data is too large".into());
+            }
+            remaining -= body.len();
             write_file(&out, &body)?;
             at(&out)
         } else {

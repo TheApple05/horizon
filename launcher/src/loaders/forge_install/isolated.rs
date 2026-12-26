@@ -13,10 +13,16 @@ pub(super) fn check_path<'a>(dir: &Path, file: &'a Path) -> Result<&'a Path, Str
     if relative.as_os_str().is_empty() {
         return Err("Missing library name".into());
     }
+    check_child(dir, file)?;
+    Ok(relative)
+}
+
+pub(super) fn check_child(dir: &Path, file: &Path) -> Result<(), String> {
+    let relative = file
+        .strip_prefix(dir)
+        .map_err(|_| "Invalid installer path")?;
     let mut path = dir.to_owned();
-    let parts = std::iter::once(std::path::Component::Normal("libraries".as_ref()))
-        .chain(relative.components());
-    for part in parts {
+    for part in relative.components() {
         let std::path::Component::Normal(name) = part else {
             return Err("Invalid installer path".into());
         };
@@ -38,7 +44,7 @@ pub(super) fn check_path<'a>(dir: &Path, file: &'a Path) -> Result<&'a Path, Str
             Err(e) => return Err(e.to_string()),
         }
     }
-    Ok(relative)
+    Ok(())
 }
 
 pub(super) struct Install<'a> {
@@ -77,7 +83,7 @@ impl Install<'_> {
         let executable = runtime.join(self.java.strip_prefix(home).map_err(|e| e.to_string())?);
         let mut budget = Staging::new(8 << 30, 80_000);
         budget
-            .copy(home, &runtime)
+            .copy_runtime(home, &runtime)
             .map_err(|e| format!("Cannot stage Java: {e}"))?;
         let mc = crate::mojang::relative(self.minecraft)?;
         let vanilla = Path::new("versions")
@@ -106,6 +112,12 @@ impl Install<'_> {
             }
         }
         for file in files {
+            if !self.dir.join(&file).is_file() {
+                return Err(format!(
+                    "Expected an installer input file: {}",
+                    file.display()
+                ));
+            }
             budget
                 .copy(&self.dir.join(&file), &work.join(&file))
                 .map_err(|e| format!("Cannot stage {}: {e}", file.display()))?;

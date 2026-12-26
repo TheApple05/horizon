@@ -120,6 +120,21 @@ fn staging_refuses_overflow_links_and_recursive_copies() -> std::io::Result<()> 
     Ok(())
 }
 
+#[test]
+fn runtime_copy_excludes_unrelated_files() -> io::Result<()> {
+    use horizon_protection::windows::Staging;
+    let root = tempfile::tempdir()?;
+    let source = root.path().join("jdk");
+    let dest = root.path().join("copy");
+    fs::create_dir_all(source.join("bin"))?;
+    fs::write(source.join("bin/javaw.exe"), b"runtime")?;
+    fs::write(source.join("private.txt"), b"unrelated")?;
+    Staging::new(1024, 10).copy_runtime(&source, &dest)?;
+    assert_eq!(fs::read(dest.join("bin/javaw.exe"))?, b"runtime");
+    assert!(!dest.join("private.txt").try_exists()?);
+    Ok(())
+}
+
 /// Also exercise a real JVM when a trusted JDK 17+ is provided by the runner.
 #[test]
 fn staged_jvm_keeps_session_and_unselected_files_private() -> io::Result<()> {
@@ -129,7 +144,7 @@ fn staged_jvm_keeps_session_and_unselected_files_private() -> io::Result<()> {
     let jdk = root.path().join("jdk");
     fs::create_dir_all(home.join("imports"))?;
     // A missing runtime must stop before granting any writable access.
-    let mut command = Command::new(jdk.join("bin/java.exe"));
+    let mut command = Command::new(jdk.join("bin/javaw.exe"));
     command.current_dir(&home).env_clear();
     assert!(
         run(
@@ -144,9 +159,7 @@ fn staged_jvm_keeps_session_and_unselected_files_private() -> io::Result<()> {
         return root.close();
     };
     let mut budget = Staging::new(1 << 30, 20_000);
-    for name in ["bin", "lib", "conf", "release"] {
-        budget.copy(&source.join(name), &jdk.join(name))?;
-    }
+    budget.copy_runtime(&source, &jdk)?;
     for name in ["permissions.json", "other.dat", "session.json"] {
         fs::write(root.path().join(name), "private fixture")?;
     }

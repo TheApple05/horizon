@@ -445,7 +445,7 @@ fn windows_installer_promotes_only_declared_libraries() {
     let attempt =
         |java: &Path| super::install(Kind::Forge, "66.1.3", "26.3", &dir, java, &fetch, &|_| {});
     let libraries = dir.join("libraries/net/x/patched/1");
-    let error = attempt(&root.path().join("missing/bin/java.exe")).unwrap_err();
+    let error = attempt(&root.path().join("missing/bin/javaw.exe")).unwrap_err();
     assert!(error.contains("Cannot stage Java"), "{error}");
     assert!(!libraries.join("patched-1.jar").try_exists().unwrap());
     assert_eq!(fs::read(&sentinel).unwrap(), b"private");
@@ -453,7 +453,7 @@ fn windows_installer_promotes_only_declared_libraries() {
         eprintln!("Set HORIZON_TEST_JAVA_HOME to also run the Java processor.");
         return;
     };
-    attempt(&bin.join("java.exe")).unwrap();
+    attempt(&bin.join("javaw.exe")).unwrap();
     assert_eq!(fs::read(libraries.join("patched-1.jar")).unwrap(), expected);
     assert!(!libraries.join("extra.jar").try_exists().unwrap());
     assert_eq!(fs::read(sentinel).unwrap(), b"private");
