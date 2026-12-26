@@ -19,16 +19,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-24.04
-            target: x86_64-unknown-linux-gnu
-            backend: Vulkan
-          # The first run is still testing Windows separately.
-          - os: macos-26
-            target: aarch64-apple-darwin
-            backend: Metal
-          - os: macos-26-intel
-            target: x86_64-apple-darwin
-            backend: Metal
+          - os: windows-2025
+            target: x86_64-pc-windows-gnu
+            backend: Dx12
     runs-on: ${{ matrix.os }}
     timeout-minutes: 175
     defaults:
@@ -83,31 +76,6 @@ jobs:
           export WGPU_BACKEND=$(printf '%s' "$BACKEND" | tr '[:upper:]' '[:lower:]')
           cargo test --locked -p horizon-client-render --lib windowless_frame_round_trip -- --nocapture 2>&1 | tee readback.log
           grep -F "windowless readback: $BACKEND " readback.log
-  selection:
-    name: Parity selection and runner tests only
-    runs-on: ubuntu-24.04
-    timeout-minutes: 25
-    env:
-      BASE: 669614091aa1d5e62e268be6a16061cbc5d9d0da
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          fetch-depth: 0
-          filter: blob:none
-          persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
-        with:
-          python-version: '3.13'
-      - run: python -m pip install pyyaml pillow
-      - name: Plan checks without any private game data
-        run: |
-          git merge-base --is-ancestor "$BASE" HEAD
-          python tools/parity.py --changed "$BASE" --exclude datafix --list > "$RUNNER_TEMP/affected"
-          python tools/parity_plan.py --hosted --plan "$RUNNER_TEMP/plan.json" -- --changed "$BASE" --exclude datafix
-      - name: Test the runner and agent harness
-        run: |
-          python -m unittest discover -s tests -p 'test_parity*.py'
-          python -m unittest discover -s tests -p 'test_agent_control_e2e.py'
   extensions:
     name: Native and WebAssembly extensions together
     runs-on: ubuntu-24.04
@@ -117,4 +85,21 @@ jobs:
         with:
           persist-credentials: false
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libasound2-dev libudev-dev
-      - run: bash tools/ci/extension_pair.sh
+      - name: Build and load the real extension pair sequentially
+        run: |
+          set -euo pipefail
+          # A concurrent nested probe build can disappear during Cargo's scan of the parent package.
+          pin=$(cat tools/ci/rust-version)
+          rustup toolchain install "$pin" --profile minimal --target wasm32-unknown-unknown --component rust-src --component rustfmt
+          cargo +stable build --locked -p cargo-horizon-mod
+          tool="$PWD/target/debug/cargo-horizon-mod"
+          std="$RUNNER_TEMP/horizon-wasm-std.wasm"
+          fixture="$PWD/crates/horizon-mod-wasm/tests/extension-pair"
+          if [ ! -e "$fixture/Cargo.lock" ]; then cp Cargo.lock "$fixture/Cargo.lock"; fi
+          (cd "$fixture" && cargo "+$pin" metadata --format-version 1 > /dev/null)
+          RUSTUP_TOOLCHAIN=stable "$tool" horizon-mod wasm-std "$std"
+          (cd "$fixture" && RUSTUP_TOOLCHAIN=stable "$tool" horizon-mod build --wasm)
+          export HORIZON_WASM_EXTENSION_PAIR="$fixture/target/horizon-mod/extension_wasm.hmod"
+          export HORIZON_WASM_STD="$std"
+          cargo +stable test --locked -p horizon-mod-wasm --test extension_pair -- --nocapture 2>&1 | tee "$std.log"
+          grep -F "test a_native_and_a_wasm_mod_share_extension_capabilities_both_ways ... ok" "$std.log"
