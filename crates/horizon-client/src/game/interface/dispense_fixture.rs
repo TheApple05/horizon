@@ -1202,7 +1202,7 @@ impl Game<'_> {
             return;
         };
         let chunk = Arc::make_mut(chunk);
-        let saved = Arc::make_mut(chunk.saved.get_or_insert_with(Default::default));
+        let saved = Arc::make_mut(chunk.saved.get_or_insert_default());
         let at = |t: &Tag| {
             t.get("x") == Some(&Tag::Int(p.0))
                 && t.get("y") == Some(&Tag::Int(p.1))

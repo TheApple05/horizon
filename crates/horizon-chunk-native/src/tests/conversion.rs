@@ -104,7 +104,7 @@ fn fixture(root: &Path) -> [NamedTag; 4] {
     let pos = (TARGET.0 * 16, y, TARGET.1 * 16);
     full.set(0, y, 0, 2);
     full.set_revised_block_entities(vec![(pos, BlockEntity::Chest(vec![None; 27]))], [None]);
-    let extras = Arc::make_mut(full.saved.get_or_insert_with(Default::default));
+    let extras = Arc::make_mut(full.saved.get_or_insert_default());
     extras.block_ticks.push(SavedTick {
         kind: TickTypeId(1),
         pos: BlockPos::new(pos.0, pos.1, pos.2),
