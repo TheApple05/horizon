@@ -144,7 +144,7 @@ struct Invocation<'a> {
 
 impl Invocation<'_> {
     fn cost(&self) -> Result<Cost, Span> {
-        let mut cost = self.block(&self.function.body)?;
+        let mut cost = self.block(&self.function.body, Cost::default())?;
         let initial = self
             .function
             .expressions
@@ -165,40 +165,46 @@ impl Invocation<'_> {
         }
     }
 
-    /// Sequential loops add, nested loops multiply, and only one branch executes.
-    fn block(&self, block: &Block) -> Result<Cost, Span> {
-        let mut cost = Cost::default();
-        let mut previous = None;
-        for (stmt, span) in block.span_iter() {
+    /// Walk backwards so a branch inherits only the work reachable after it.
+    /// A return or discard ends the path before any following statements.
+    fn block(&self, block: &Block, mut cost: Cost) -> Result<Cost, Span> {
+        for (i, stmt) in block.iter().enumerate().rev() {
             match stmt {
+                S::Return { .. } | S::Kill => cost = Cost::default(),
                 S::Emit(range) => cost.add(self.emitted(range)),
-                S::Block(inner) => cost.add(self.block(inner)?),
+                S::Block(inner) => cost = self.block(inner, cost)?,
                 S::If { accept, reject, .. } => {
-                    let mut branch = self.block(accept)?;
-                    branch.include(self.block(reject)?);
-                    cost.add(branch);
+                    let mut branch = self.block(accept, cost)?;
+                    branch.include(self.block(reject, cost)?);
+                    cost = branch;
                 }
                 S::Switch { cases, .. } => {
                     let mut largest = Cost::default();
-                    let mut path = Cost::default();
-                    for case in cases {
-                        path.add(self.block(&case.body)?);
-                        if !case.fall_through {
-                            largest.include(path);
-                            path = Cost::default();
-                        }
+                    let mut next = cost;
+                    for case in cases.iter().rev() {
+                        let tail = if case.fall_through { next } else { cost };
+                        next = self.block(&case.body, tail)?;
+                        largest.include(next);
                     }
-                    cost.add(largest);
+                    cost = largest;
                 }
                 S::Loop {
                     body, continuing, ..
                 } => {
-                    let mut iteration = self.block(body)?;
-                    iteration.add(self.block(continuing)?);
+                    let tail = self.block(continuing, Cost::default())?;
+                    let mut iteration = self.block(body, tail)?;
                     // The engine's ray traversal and atomic retry loops depend on the
                     // GPU. Count one pass through them, including pack callbacks.
                     if !self.prelude {
-                        let count = self.iterations(body, continuing, previous).ok_or(*span)?;
+                        let previous = i.checked_sub(1).map(|j| &block[j]);
+                        let count =
+                            self.iterations(body, continuing, previous).ok_or_else(|| {
+                                block
+                                    .span_iter()
+                                    .nth(i)
+                                    .map(|(_, span)| *span)
+                                    .unwrap_or_default()
+                            })?;
                         iteration.multiply(count);
                         // One final evaluation of the guard, even with zero iterations.
                         for stmt in body {
@@ -215,7 +221,6 @@ impl Invocation<'_> {
                 }
                 _ => {}
             }
-            previous = Some(stmt);
         }
         Ok(cost)
     }

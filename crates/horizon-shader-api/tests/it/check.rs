@@ -665,6 +665,29 @@ fn post(input: PostInput) -> vec4<f32> {
 }
 
 #[test]
+fn an_early_return_skips_the_following_texture_read() {
+    let shader = "fn tap(k: i32) -> vec4<f32> {
+    if k > 30 { return textureLoad(previous, vec2<i32>(k, 0), 0); }
+    return textureLoad(previous, vec2<i32>(0, k), 0);
+}
+fn post(input: PostInput) -> vec4<f32> {
+    var color = input.color;
+    for (var i = 0; i < 64; i++) { color += tap(i); }
+    return color / 65.0;
+}
+";
+    let shader = format!("{GRADE_OPTIONS}{shader}");
+    let mut files = sample().files;
+    files.insert(GRADE.into(), shader.as_bytes().to_vec());
+    check(&Pack::from_files(files).unwrap()).expect("one texture read per call");
+    one(
+        GRADE,
+        &shader.replace("i < 64", "i < 65"),
+        "65 texture reads after expanding calls and loops",
+    );
+}
+
+#[test]
 fn each_helper_invocation_counts_toward_the_budgets() {
     let reads = "    color += tap();\n".repeat(65);
     one(
