@@ -2805,11 +2805,11 @@ fn object_skin_changed(published: &HashMap<String, String>, key: &str, skin: &st
 /// entity whose entry is gone the profile it kept. `kept` first takes, for each
 /// player entity without one, its entry's textures (`AbstractClientPlayer.getPlayerInfo`
 /// looks the PlayerInfo up once and holds it, removed from the list or not).
-fn skin_entries(
+fn skin_entries<'a>(
     level_players: &HashMap<i32, u128>,
-    listed: &HashMap<u128, StoredTextures>,
-    kept: &mut HashMap<i32, StoredTextures>,
-) -> Vec<(u128, StoredTextures)> {
+    listed: &'a HashMap<u128, StoredTextures>,
+    kept: &'a mut HashMap<i32, StoredTextures>,
+) -> Vec<(u128, &'a horizon_client::skins::Textures)> {
     for (id, uuid) in level_players {
         if !kept.contains_key(id)
             && let Some(textures) = listed.get(uuid)
@@ -2817,13 +2817,16 @@ fn skin_entries(
             kept.insert(*id, textures.clone());
         }
     }
-    let mut entries: Vec<_> = listed.iter().map(|(u, t)| (*u, t.clone())).collect();
-    for (id, textures) in kept.iter() {
+    // A frame needs only the textures, never another copy of their signed property.
+    let mut entries: Vec<_> = listed.iter().map(|(u, t)| (*u, &t.textures)).collect();
+    // Several NPCs can share a UUID. Keep the first in the same order as before.
+    let mut unlisted = std::collections::HashSet::new();
+    for (id, stored) in kept.iter() {
         if let Some(uuid) = level_players.get(id)
             && !listed.contains_key(uuid)
-            && !entries.iter().any(|(u, _)| u == uuid)
+            && unlisted.insert(*uuid)
         {
-            entries.push((*uuid, textures.clone()));
+            entries.push((*uuid, &stored.textures));
         }
     }
     entries
