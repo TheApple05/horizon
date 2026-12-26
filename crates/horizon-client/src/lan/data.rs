@@ -1067,12 +1067,11 @@ impl SyncData {
                 // without the gameplay-only exported damage catalog.
                 let mut files = horizon_world::damage_source::resource_files(resources, path)
                     .map_err(|e| e.to_string())?;
-                let packed: HashSet<_> = overlay.kind(path).map(|(id, _)| id).collect();
+                let mut packed = HashSet::new();
                 for (id, versions) in overlay.kind(path) {
-                    files.insert(
-                        id.into(),
-                        horizon_world::loot::PackOverlay::top(versions).to_vec(),
-                    );
+                    packed.insert(id);
+                    let top = horizon_world::loot::PackOverlay::top(versions);
+                    files.insert(id.into(), top.to_vec());
                 }
                 let mut decoded = Vec::new();
                 for (id, bytes) in files {

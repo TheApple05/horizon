@@ -1589,8 +1589,7 @@ fn register_mob_effects(
         let known = known_attribute_ids(prepared)?;
         validate_mob_effect_modifiers(&effects, &known)?;
     }
-    let ids: Vec<String> = effects.iter().map(|(_, e)| e.id.clone()).collect();
-    let set = brewing::register_mod_effects_full(effects.into_iter().map(|(owner, e)| {
+    let set = brewing::register_mod_effects_full(effects.iter().copied().map(|(owner, e)| {
         let category = match e.category {
             EffectCategory::Beneficial => Category::Beneficial,
             EffectCategory::Harmful => Category::Harmful,
@@ -1618,7 +1617,7 @@ fn register_mob_effects(
         && brewing::mod_effects()
             .iter()
             .map(|e| e.id)
-            .ne(ids.iter().map(String::as_str))
+            .ne(effects.iter().map(|(_, e)| e.id.as_str()))
     {
         log::warn!("Horizon: the mods' mob effects changed; restart the game to use them");
     }
