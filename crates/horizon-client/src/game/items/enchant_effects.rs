@@ -2884,7 +2884,9 @@ pub(super) fn soul_speed_tick(
 mod tests {
     use crate::game::damage_item_tests::{Rule, with_wear_part};
     use horizon_client::mobs::{Mob, finalize};
+    use horizon_client::motion::PlayerMotion;
     use horizon_core::geometry::Vec3;
+    use std::sync::Arc;
 
     #[test]
     #[ignore = "daily"]
@@ -3016,7 +3018,6 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn thorns_and_boots_wear_break_the_equipped_piece() {
-        use horizon_client::motion::PlayerMotion;
         super::super::native_entity_refs::tests::with_game(|game| {
             game.player = Some(PlayerMotion::new(game.motion, Vec3::ZERO).unwrap());
             let mut chest = ItemStack::new("minecraft:diamond_chestplate", 1);
@@ -3042,8 +3043,6 @@ mod tests {
     fn leaving_spectator_runs_the_worn_armor_location_effects_at_once() {
         use horizon_client::chunk::Chunk;
         use horizon_client::command::args::GameMode;
-        use horizon_client::motion::PlayerMotion;
-        use std::sync::Arc;
         let mut resources = None;
         let mut game = crate::game::native_machines::tests::server_game(&mut resources);
         game.build_registries();
@@ -3090,8 +3089,6 @@ mod tests {
     fn leaving_spectator_applies_soul_speed_at_once() {
         use horizon_client::chunk::Chunk;
         use horizon_client::command::args::GameMode;
-        use horizon_client::motion::PlayerMotion;
-        use std::sync::Arc;
         let mut resources = None;
         let mut game = crate::game::native_machines::tests::server_game(&mut resources);
         game.build_registries();
@@ -3651,7 +3648,6 @@ mod tests {
     #[test]
     fn weapon_post_attack_judges_each_attacker_and_victim() {
         use super::{EffectContext, weapon_post_attack};
-        use std::sync::Arc;
 
         let plain = Enchantments::default();
         assert!(!plain.has_native_post_attack());
