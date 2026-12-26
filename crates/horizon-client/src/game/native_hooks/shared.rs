@@ -5017,6 +5017,13 @@ fn packet_view(
 
 #[cfg(test)]
 mod tests {
+    use super::super::{
+        Audio, Progress, Settings, load_resources, native_entity_refs::tests::with_game,
+    };
+    use crate::game::execution_role::ExecutionRole;
+    use horizon_world::registry::BlockStateId;
+    use std::sync::Arc;
+
     #[test]
     fn a_content_blocks_named_menu_becomes_a_container() {
         assert!(horizon_client::containers::register_mod_block_menus([(
@@ -5188,12 +5195,10 @@ mod tests {
     }
 
     fn assert_synced_enchantment_reads(game: &mut super::Game<'_>) {
-        use crate::game::execution_role::ExecutionRole;
         use horizon_protocol::connection::Pipe;
         use horizon_protocol::packets::configuration::{
             RegistryData, RegistryEntry, RegistryTags, TagEntry, UpdateTags,
         };
-        use std::sync::Arc;
 
         game.options.execution_role = ExecutionRole::Client;
         let (client, _server) = Pipe::pair();
@@ -5290,7 +5295,6 @@ mod tests {
     #[ignore = "daily"]
     fn a_trait_mod_measures_text_through_its_draw_context() {
         use super::super::host::draw::GameDrawContext;
-        use super::super::native_entity_refs::tests::with_game;
         use mod_api::DrawContext;
 
         with_game(|game| {
@@ -5309,7 +5313,6 @@ mod tests {
         use super::super::native_entity_refs::tests::{record_key, run_fresh_cases, with_game_at};
         use horizon_client::{chunk::Chunk, containers::BlockEntity, save};
         use mod_api::{self, *};
-        use std::sync::Arc;
 
         const CHILD: &str = "HORIZON_DECLARED_BE_GAME_CHILD";
         if run_fresh_cases(
@@ -5568,9 +5571,6 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn client_host_reads_current_pause_state() {
-        use super::super::native_entity_refs::tests::with_game;
-        use crate::game::execution_role::ExecutionRole;
-
         with_game(|game| {
             game.options.execution_role = ExecutionRole::Client;
             game.pause = false;
@@ -5584,8 +5584,6 @@ mod tests {
     #[ignore = "daily"]
     fn client_host_reads_playing_and_key_mappings() {
         use super::super::Screen;
-        use super::super::native_entity_refs::tests::with_game;
-        use crate::game::execution_role::ExecutionRole;
 
         use winit::keyboard::KeyCode;
 
@@ -5629,11 +5627,9 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn replacing_mod_block_entity_payload_keeps_its_type_and_saved_identity() {
-        use super::super::native_entity_refs::tests::with_game;
         use horizon_client::chunk::Chunk;
         use horizon_client::containers::{BlockEntity, ModBlockEntity, ModBlockEntityFields};
         use horizon_client::save::{block_entity_encode, decode_block_entity};
-        use std::sync::Arc;
 
         with_game(|game| {
             game.world
@@ -5720,7 +5716,7 @@ mod tests {
         ) {
             return;
         }
-        use super::super::{Audio, Game, Options, Progress, Settings, load_resources};
+        use super::super::{Game, Options};
         use horizon_client::mod_content::{ContentMod, build};
         use horizon_mod_package::content::{Block, Content};
 
@@ -5842,9 +5838,9 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn generated_fire_matches_dispatch() {
-        use super::super::{Audio, Game, Options, Progress, Settings, load_resources};
+        use super::super::{Game, Options};
         use mod_api::{ClientHost, Flow, Hooks, ModEntry};
-        use std::sync::{Arc, Mutex};
+        use std::sync::Mutex;
 
         #[derive(Default)]
         struct Listener(usize, Arc<Mutex<Vec<usize>>>);
@@ -5973,7 +5969,7 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn no_item_is_hovered_without_a_window() {
-        use super::super::{Audio, Game, Options, Progress, Settings, load_resources};
+        use super::super::{Game, Options};
 
         let root = std::path::PathBuf::from(std::env::var_os("HORIZON_TEST_RESOURCES").unwrap());
         let settings = Settings::default();
@@ -6256,7 +6252,6 @@ mod tests {
             ["crop1",false,false,"",{"id":"test:crop","properties":{"age":"1"}}]
         ]}"#;
         let registry = horizon_world::registry::BlockRegistry::from_facts_json(&facts[..]).unwrap();
-        use horizon_world::registry::BlockStateId;
         let (age0, age1) = (BlockStateId(1), BlockStateId(2));
         assert_eq!(
             super::with_property(&registry, age0, "age", "0"),
@@ -6292,7 +6287,6 @@ mod tests {
             ["east_items",false,false,"",{"id":"test:pipe","properties":{"carries":"items","facing":"east"}}]
         ]}"#;
         let registry = horizon_world::registry::BlockRegistry::from_facts_json(&facts[..]).unwrap();
-        use horizon_world::registry::BlockStateId;
         let (north_gas, east_gas, east_items) = (BlockStateId(1), BlockStateId(2), BlockStateId(4));
         // The declared property changes, and `carries` stays as it was.
         assert_eq!(
@@ -6318,7 +6312,6 @@ mod tests {
             ["north_gas",false,false,"",{"id":"test:pipe","properties":{"carries":"gas","facing":"north"}}]
         ]}"#;
         let registry = horizon_world::registry::BlockRegistry::from_facts_json(&facts[..]).unwrap();
-        use horizon_world::registry::BlockStateId;
         let (north_gas, unknown) = (BlockStateId(1), BlockStateId(99));
         assert_eq!(
             super::state_property(&registry, north_gas, "facing"),

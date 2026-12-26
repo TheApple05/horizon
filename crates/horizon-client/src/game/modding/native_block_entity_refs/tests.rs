@@ -1,6 +1,8 @@
+use super::super::native_entity_refs::tests::with_game;
 use super::*;
 use horizon_client::chunk::Chunk;
 use horizon_world::registry::BlockStateId;
+use mod_api::BlockUpdateFlags;
 use mod_api::HostTransaction;
 use mod_api::ServerHost;
 use std::sync::Arc;
@@ -19,7 +21,7 @@ fn saved_data_omits_metadata_but_keeps_contents() {
 #[test]
 #[ignore = "daily"]
 fn retained_handles_reject_replacements_and_rollback_restores_identity() {
-    use super::super::native_entity_refs::tests::{run_fresh_cases, with_game};
+    use super::super::native_entity_refs::tests::run_fresh_cases;
     use horizon_client::block_entity_types::{self, BlockEntityTypes};
     if run_fresh_cases(
         "game::native_block_entity_refs::tests::retained_handles_reject_replacements_and_rollback_restores_identity",
@@ -99,7 +101,6 @@ fn retained_handles_reject_replacements_and_rollback_restores_identity() {
 #[test]
 #[ignore = "daily"]
 fn block_entities_in_a_box_are_listed_by_position() {
-    use super::super::native_entity_refs::tests::with_game;
     with_game(|game| {
         game.options.dedicated = Some(Vec::new());
         for chunk in [(0, 0), (1, 0)] {
@@ -173,7 +174,6 @@ fn block_entities_in_a_box_are_listed_by_position() {
 #[test]
 #[ignore = "daily"]
 fn reads_a_loaded_block_entity_by_position_from_level_views() {
-    use super::super::native_entity_refs::tests::with_game;
     use mod_api::LevelHost;
     with_game(|game| {
         game.options.dedicated = Some(Vec::new());
@@ -224,7 +224,6 @@ fn reads_a_loaded_block_entity_by_position_from_level_views() {
 #[test]
 #[ignore = "daily"]
 fn removing_a_block_entity_keeps_its_block() {
-    use super::super::native_entity_refs::tests::with_game;
     with_game(|game| {
         game.options.dedicated = Some(Vec::new());
         game.world
@@ -705,7 +704,7 @@ fn player_opens_provider_and_refuses_non_provider() {
 fn viewers_follow_open_menus_per_level_and_leave_out_fake_players() {
     use super::super::Dim;
     use horizon_world::chunk::BlockState;
-    use mod_api::{BlockUpdateFlags, EntityRef, Host};
+    use mod_api::{EntityRef, Host};
     super::super::native_guest_turn_tests::with_guests(|game| {
         game.options.dedicated = Some(Vec::new());
         game.world
@@ -818,7 +817,6 @@ fn viewers_follow_open_menus_per_level_and_leave_out_fake_players() {
 #[ignore = "daily"]
 fn writes_merge_data_name_and_roll_back_with_a_transaction() {
     use super::super::native_entity_refs::tests::{run_fresh_cases, with_game_at};
-    use mod_api::BlockUpdateFlags;
     if run_fresh_cases(
         "game::native_block_entity_refs::tests::writes_merge_data_name_and_roll_back_with_a_transaction",
         "HORIZON_VANILLA_BE_REGISTRY_CHILD",
@@ -977,8 +975,6 @@ fn writes_merge_data_name_and_roll_back_with_a_transaction() {
 #[test]
 #[ignore = "daily"]
 fn an_abort_puts_back_the_lock_and_the_loot_table_roll() {
-    use super::super::native_entity_refs::tests::with_game;
-    use mod_api::BlockUpdateFlags;
     with_game(|game| {
         game.options.dedicated = Some(Vec::new());
         game.world
@@ -1029,9 +1025,8 @@ fn an_abort_puts_back_the_lock_and_the_loot_table_roll() {
 #[ignore = "daily"]
 fn a_level_hook_set_block_replaces_whole_states_and_their_block_entities() {
     use super::super::mod_api_host::LevelTicks;
-    use super::super::native_entity_refs::tests::with_game;
     use horizon_world::chunk::BlockState;
-    use mod_api::{BlockUpdateFlags, LevelWriteHost};
+    use mod_api::LevelWriteHost;
 
     fn write(
         game: &mut Game<'_>,

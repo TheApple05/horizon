@@ -3,6 +3,7 @@ use super::*;
 use horizon_client::{entities::ArmorStand, mobs::Mob};
 use horizon_core::geometry::Vec3;
 use mod_api::WorldEpoch;
+use std::sync::Arc;
 
 fn add_mob(game: &mut Game<'_>, id: u32, name: &str) -> MobRef {
     let kind = game.res.mob_types().get(name).unwrap().clone();
@@ -13,7 +14,7 @@ fn add_mob(game: &mut Game<'_>, id: u32, name: &str) -> MobRef {
 #[test]
 #[ignore = "daily"]
 fn redirected_fake_target_is_refused_with_the_original_target_intact() {
-    use std::sync::{Arc, Mutex};
+    use std::sync::Mutex;
     struct Redirect(Arc<Mutex<Option<LivingRef>>>);
     #[mod_api::__subscriptions]
     impl mod_api::Hooks for Redirect {
@@ -61,10 +62,7 @@ fn leash_holder_reads_live_state() {
     use horizon_protocol::packets::configuration::ClientInformation;
     use mobs::leash::{Holder, Pending};
     use mod_api::LeashHolder;
-    use std::sync::{
-        Arc,
-        atomic::{AtomicI32, AtomicUsize},
-    };
+    use std::sync::atomic::{AtomicI32, AtomicUsize};
 
     with_game(|game| {
         let settings = LanSettings {
@@ -359,7 +357,7 @@ fn mob_flags_baby_setter_refuses_no_baby_species_and_unavailable_mobs() {
 fn player_target_round_trips_through_the_mob_binding() {
     use horizon_client::lan::{Joined, NetConfig, PlayerSender, guest::Guest, hub::HubConfig};
     use horizon_protocol::packets::configuration::ClientInformation;
-    use std::sync::{Arc, atomic::AtomicI32, mpsc};
+    use std::sync::{atomic::AtomicI32, mpsc};
 
     with_game(|game| {
         let settings = super::super::lan::LanSettings {
