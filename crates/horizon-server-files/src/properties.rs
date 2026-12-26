@@ -112,7 +112,7 @@ pub trait Entropy {
 }
 /// Entropy from the operating system's cross-platform random generator.
 #[derive(Default)]
-pub struct SystemEntropy;
+pub struct SystemEntropy {}
 impl SystemEntropy {
     fn next() -> Result<u64, String> {
         let mut bytes = [0u8; 8];
@@ -125,6 +125,9 @@ impl Entropy for SystemEntropy {
         Self::next().map(|value| value as i64)
     }
     fn next_int(&mut self, bound: u32) -> Result<u32, String> {
+        if bound == 0 {
+            return Err("random bound must be positive".into());
+        }
         let bound = u128::from(bound);
         let range = u128::from(u64::MAX) + 1;
         let unbiased = range - range % bound;
@@ -276,10 +279,7 @@ impl ServerProperties {
         let management_server_host = r.string("management-server-host", "localhost");
         let management_server_port = r.int("management-server-port", 0);
         let management_server_secret = match r.raw("management-server-secret") {
-            Some(secret) => {
-                r.p.put("management-server-secret", secret.clone());
-                secret
-            }
+            Some(secret) => secret,
             None => {
                 let secret = generate_secret_key(entropy)?;
                 r.p.put("management-server-secret", secret.clone());
@@ -650,6 +650,22 @@ mod tests {
             ServerProperties::new(missing_secret, &mut Failing).unwrap_err(),
             "secure entropy unavailable"
         );
+
+        let mut missing_seed = Properties::default();
+        missing_seed.put("management-server-secret", "A".repeat(40));
+        assert_eq!(
+            ServerProperties::new(missing_seed, &mut Failing).unwrap_err(),
+            "secure entropy unavailable"
+        );
+    }
+
+    #[test]
+    fn system_entropy_produces_a_management_secret_in_the_server_format() {
+        let mut entropy = SystemEntropy::default();
+        assert!(entropy.next_int(0).is_err());
+        let secret = generate_secret_key(&mut entropy).unwrap();
+        assert_eq!(secret.len(), 40);
+        assert!(secret.bytes().all(|c| c.is_ascii_alphanumeric()));
     }
     #[test]
     fn parses_like_vanilla() {
