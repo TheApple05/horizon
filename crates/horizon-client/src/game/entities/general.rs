@@ -406,6 +406,13 @@ pub(super) fn nbt_size(tag: &Tag) -> u64 {
     }
 }
 
+fn record_uuid(tag: &Tag) -> Option<[i32; 4]> {
+    let Tag::IntArray(words) = tag.get(format::UUID)? else {
+        return None;
+    };
+    words.as_slice().try_into().ok()
+}
+
 /// One record compound as the save format reads it: the common fields (their
 /// vanilla defaults when absent), the type envelope and the passenger tree.
 /// The record's own data must nest no deeper than [`limits::MAX_NESTING`];
@@ -445,18 +452,9 @@ fn record_from_compound(tag: &Tag) -> Result<GeneralEntityRecord, GeneralRecordE
             });
         }
     };
-    let uuid = match tag.get(format::UUID) {
-        Some(Tag::IntArray(ints)) if ints.len() == 4 => {
-            let mut out = [0i32; 4];
-            out.copy_from_slice(ints);
-            out
-        }
-        _ => {
-            return Err(GeneralRecordError::InvalidEnvelope {
-                field: format::UUID,
-            });
-        }
-    };
+    let uuid = record_uuid(tag).ok_or(GeneralRecordError::InvalidEnvelope {
+        field: format::UUID,
+    })?;
     let custom_name = tag
         .get(format::CUSTOM_NAME)
         .map(horizon_client::entity_nbt::name_text);
@@ -980,13 +978,9 @@ impl Game<'_> {
             return;
         };
         for rider in riders.iter_mut() {
-            let Some(Tag::IntArray(words)) = rider.get(format::UUID) else {
+            let Some(uuid) = record_uuid(rider) else {
                 continue;
             };
-            if words.len() != 4 {
-                continue;
-            }
-            let uuid = [words[0], words[1], words[2], words[3]];
             let Some(rider_id) = self
                 .general_riders(vehicle)
                 .find(|row| row.uuid == uuid)
@@ -1044,13 +1038,9 @@ impl Game<'_> {
             return;
         };
         for rider in riders.iter_mut() {
-            let Some(Tag::IntArray(words)) = rider.get(format::UUID) else {
+            let Some(uuid) = record_uuid(rider) else {
                 continue;
             };
-            if words.len() != 4 {
-                continue;
-            }
-            let uuid = [words[0], words[1], words[2], words[3]];
             let Some(row) = self.general_riders(root).find(|row| row.uuid == uuid) else {
                 continue;
             };
