@@ -194,6 +194,12 @@ fn refuses_broken_indexes() {
     let text = std::fs::read_to_string(fixtures().join("index-v1.json")).unwrap();
     let newer = text.replacen("\"schema\": 1", "\"schema\": 2", 1);
     assert!(Index::parse(&newer).unwrap_err().contains("schema 2"));
+    let changed = r#"{"projects":{},"schema":2}"#;
+    assert!(
+        Index::parse(changed)
+            .unwrap_err()
+            .contains("update Horizon")
+    );
     let broken = |edit: &dyn Fn(&mut Index)| {
         let mut index = sample();
         edit(&mut index);

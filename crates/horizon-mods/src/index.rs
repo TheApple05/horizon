@@ -256,7 +256,7 @@ where
                     None => return Ok(values),
                 }
             }
-            match sequence.next_element::<T>()? {
+            match sequence.next_element::<serde::de::IgnoredAny>()? {
                 Some(_) => Err(<A::Error as serde::de::Error>::custom(format!(
                     "list has more than {LIMIT} entries"
                 ))),
@@ -340,13 +340,27 @@ impl Index {
 
     fn parse_with(text: &str, local_files: bool) -> Result<Index, String> {
         check_json_shape(text)?;
-        let index: Index = serde_json::from_str(text).map_err(|e| format!("mod index: {e}"))?;
-        if index.schema > SCHEMA {
+        let decoded = serde_json::from_str::<Index>(text);
+        let schema = match &decoded {
+            Ok(index) => index.schema,
+            // A future schema can change the shape of any field. Recover the
+            // update hint without parsing supported indexes a second time.
+            Err(_) => {
+                #[derive(Deserialize)]
+                struct Head {
+                    schema: u32,
+                }
+                serde_json::from_str::<Head>(text)
+                    .map_err(|e| format!("not a mod index: {e}"))?
+                    .schema
+            }
+        };
+        if schema > SCHEMA {
             return Err(format!(
-                "the mod index is schema {}; this build reads {SCHEMA}: update Horizon",
-                index.schema
+                "the mod index is schema {schema}; this build reads {SCHEMA}: update Horizon"
             ));
         }
+        let index = decoded.map_err(|e| format!("mod index: {e}"))?;
         index.check_with(local_files)?;
         Ok(index)
     }
@@ -604,27 +618,16 @@ fn check_json_shape(text: &str) -> Result<(), String> {
     let mut escaped = false;
     for (offset, byte) in text.bytes().enumerate() {
         if let Some(start) = string_start {
-            if escaped {
+            if !escaped && byte == b'"' {
+                string_start = None;
+            } else {
                 if offset - start >= MAX_JSON_STRING_BYTES {
                     return Err(format!(
                         "mod index contains a string longer than {} KiB",
                         MAX_JSON_STRING_BYTES >> 10
                     ));
                 }
-                escaped = false;
-                continue;
-            }
-            match byte {
-                b'"' => string_start = None,
-                _ => {
-                    if offset - start >= MAX_JSON_STRING_BYTES {
-                        return Err(format!(
-                            "mod index contains a string longer than {} KiB",
-                            MAX_JSON_STRING_BYTES >> 10
-                        ));
-                    }
-                    escaped = byte == b'\\';
-                }
+                escaped = !escaped && byte == b'\\';
             }
             continue;
         }

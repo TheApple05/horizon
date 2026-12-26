@@ -55,6 +55,10 @@ Level: preview ([stability.md](stability.md)). Schema 1.
 Readers ignore fields they don't know, so an optional field can be added to schema 1. Renaming or removing a field, or
 changing what one means, makes schema 2.
 
+The launcher and `registry build` limit the encoded index to 8 MiB, 32 nesting levels and 64 KiB per JSON
+string, including escapes. The index supports up to 4,096 projects, 16,384 revocations, 2,048 versions per project
+(32,768 total) and 1,024 requirements per version (65,536 total). Field-specific limits are in `horizon_mods::index`.
+
 ## Before a file is installed
 
 `index::check_file` runs on the downloaded file, before it reaches the game folder:

@@ -144,7 +144,17 @@ fn builds_the_sample_index() {
     assert_eq!(built.revoked, sample.revoked);
     assert_eq!(built.generated, sample.generated);
     // What it writes reads back.
-    Index::parse(&serde_json::to_string_pretty(&built).unwrap()).unwrap();
+    assert_eq!(Index::parse(&encode(&built).unwrap()).unwrap(), built);
+}
+
+#[test]
+fn published_strings_must_fit_after_json_escaping() {
+    let mut index = sample();
+    index.projects[0].description = "\"\\".repeat(super::super::MAX_JSON_STRING_BYTES / 4);
+    assert_eq!(Index::parse(&encode(&index).unwrap()).unwrap(), index);
+    index.projects[0].description.push('x');
+    assert!(index.check().is_ok());
+    assert!(encode(&index).unwrap_err().contains("string longer"));
 }
 
 #[test]
