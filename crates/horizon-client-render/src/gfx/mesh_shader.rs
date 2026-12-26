@@ -2362,6 +2362,11 @@ impl MeshTerrain {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mesher::{
+        OPAQUE_LAYER, TerrainVertex, UV_STEPS,
+        meshlet::build_section_meshlets,
+        packed::{PACKED_BASE, layout},
+    };
 
     #[test]
     fn mesh_dispatch_capacity_applies_per_page() {
@@ -2931,8 +2936,6 @@ mod tests {
 
     #[test]
     fn meshlet_table_stages_rebased_gpu_meshlets_per_page() {
-        use crate::mesher::packed::PACKED_BASE;
-
         let mut table = MeshletTable::new();
         let m0 = MeshletDesc::new(0, 16, 2, 0, 0, [0, 0, 0, 4, 4, 4]);
         let m1 = MeshletDesc::new(16, 24, 3, MeshletDesc::FLAG_CUTOUT, 10, [4, 4, 4, 8, 8, 8]);
@@ -3026,11 +3029,6 @@ mod tests {
 
     #[test]
     fn direct_mesh_pipeline_and_hiz_occlusion_hardware_parity() {
-        use crate::mesher::packed::{PACKED_BASE, layout};
-        use crate::mesher::{
-            OPAQUE_LAYER, TerrainVertex, UV_STEPS, meshlet::build_section_meshlets,
-        };
-
         let _gpu = crate::gfx::test_gpu::lock();
         let Some(adapter) = mesh_shader_adapter() else {
             return;
@@ -3532,10 +3530,7 @@ mod tests {
 
     #[test]
     fn direct_mesh_full_framebuffer_and_visbuffer_hardware_parity() {
-        use crate::mesher::packed::{FULL, PACKED_BASE, layout};
-        use crate::mesher::{
-            OPAQUE_LAYER, TerrainVertex, UV_STEPS, meshlet::build_section_meshlets,
-        };
+        use crate::mesher::packed::FULL;
 
         let _gpu = crate::gfx::test_gpu::lock();
         let Some(adapter) = mesh_shader_adapter() else {
@@ -4704,11 +4699,6 @@ mod tests {
 
     #[test]
     fn deterministic_cutout_intra_band_order_across_phase1_and_scrambled_phase2() {
-        use crate::mesher::packed::{PACKED_BASE, layout};
-        use crate::mesher::{
-            OPAQUE_LAYER, TerrainVertex, UV_STEPS, meshlet::build_section_meshlets,
-        };
-
         let _gpu = crate::gfx::test_gpu::lock();
         let Some(adapter) = mesh_shader_adapter() else {
             return;
@@ -5259,10 +5249,7 @@ mod tests {
     fn pack_material_mesh_hardware_parity() {
         use crate::gfx::native_material::{SURFACE_FORMAT, TerrainShape};
         use crate::gfx::native_pack::NativePack;
-        use crate::mesher::packed::{FULL, PACKED_BASE, layout};
-        use crate::mesher::{
-            OPAQUE_LAYER, TerrainVertex, UV_STEPS, meshlet::build_section_meshlets,
-        };
+        use crate::mesher::packed::FULL;
         use horizon_shader_api::{Pack, check};
         use std::collections::BTreeMap;
 

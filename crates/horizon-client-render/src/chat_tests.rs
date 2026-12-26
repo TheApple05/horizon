@@ -1,6 +1,7 @@
 use super::*;
 use crate::{font::Font, hud::Rect};
 use std::collections::HashMap;
+use winit::keyboard::KeyCode as K;
 
 /// The Chat option's default: no restriction.
 fn full() -> ChatAbilities {
@@ -19,7 +20,6 @@ fn a_multi_line_message_is_one_marked_log_line() {
 
 #[test]
 fn accepted_suggestions_report_utf16_ranges_and_tab_cycles() {
-    use winit::keyboard::KeyCode as K;
     let font = font();
     let m = Measure(&font);
     let registries = Registries {
@@ -66,7 +66,6 @@ fn accepted_suggestions_report_utf16_ranges_and_tab_cycles() {
 
 #[test]
 fn clicked_suggestion_reports_the_actual_length_limited_input() {
-    use winit::keyboard::KeyCode as K;
     let font = font();
     let m = Measure(&font);
     let registries = Registries {
@@ -1673,7 +1672,6 @@ fn shown(screen: &ChatScreen) -> Vec<&str> {
 /// those starting with the typed word, compared as typed.
 #[test]
 fn mods_chat_suggestions_join_the_players_in_vanillas_order() {
-    use winit::keyboard::KeyCode as K;
     let font = font();
     let m = Measure(&font);
     let registries = Registries {
@@ -1712,7 +1710,6 @@ fn mods_chat_suggestions_join_the_players_in_vanillas_order() {
 /// cursor). It is shown whether or not it starts with that word.
 #[test]
 fn a_mods_chat_suggestion_replaces_the_word_before_the_cursor() {
-    use winit::keyboard::KeyCode as K;
     let font = font();
     let m = Measure(&font);
     let registries = Registries::default();
@@ -1746,7 +1743,6 @@ fn a_mods_chat_suggestion_replaces_the_word_before_the_cursor() {
 /// opens on does; an answer for text that has since changed joins nothing.
 #[test]
 fn chat_suggestions_leave_commands_blank_text_and_stale_answers_alone() {
-    use winit::keyboard::KeyCode as K;
     let font = font();
     let m = Measure(&font);
     let registries = Registries {
@@ -1795,7 +1791,6 @@ fn chat_suggestions_leave_commands_blank_text_and_stale_answers_alone() {
 /// names for the same word.
 #[test]
 fn after_a_completion_mods_are_asked_at_the_lists_cursor() {
-    use winit::keyboard::KeyCode as K;
     let font = font();
     let m = Measure(&font);
     let registries = Registries {

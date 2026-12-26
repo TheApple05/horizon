@@ -1376,7 +1376,6 @@ pub fn process_skin(width: u32, height: u32, rgba: &[u8]) -> Option<Vec<u8>> {
 
 /// The first answer of `processors` of the skin's 64×64 length; one that panics is asked no more.
 fn processed(processors: &[Processor], width: u32, height: u32, rgba: &[u8]) -> Option<Vec<u8>> {
-    use std::sync::atomic::Ordering;
     processors.iter().find_map(|p| {
         if p.failed.load(Ordering::Relaxed) {
             return None;

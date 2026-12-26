@@ -710,7 +710,6 @@ pub fn polytone_choices_file() -> std::path::PathBuf {
 
 /// Reads the choices from `path` (none when it is missing or broken).
 pub fn load_polytone_choices(path: &Path) -> BTreeMap<String, horizon_polytone::pack::ConfigValue> {
-    use horizon_polytone::pack::ConfigValue;
     let Ok(bytes) = fs::read(path) else {
         return BTreeMap::new();
     };
@@ -736,7 +735,6 @@ pub fn save_polytone_choices(
     path: &Path,
     choices: &BTreeMap<String, horizon_polytone::pack::ConfigValue>,
 ) -> std::io::Result<()> {
-    use horizon_polytone::pack::ConfigValue;
     let map: serde_json::Map<String, serde_json::Value> = choices
         .iter()
         .map(|(id, v)| {

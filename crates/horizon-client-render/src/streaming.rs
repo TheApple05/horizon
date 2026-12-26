@@ -6361,6 +6361,7 @@ fn checkout_protos(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use horizon_world::registry::BlockStateId;
 
     /// A save while a light view holds a written proto chunk leaves that chunk out and keeps its
     /// mark, so the save after the chunk is back has it; marks of chunks that are gone go.
@@ -6622,7 +6623,6 @@ mod tests {
             assets::Assets, biome::Biomes, light::LightTables, mesher::MeshTables, models,
         };
         use horizon_items::blocks::BlockFacts;
-        use horizon_world::registry::BlockStateId;
         use std::path::PathBuf;
 
         #[derive(Default)]
@@ -6774,7 +6774,6 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_streamer_reads_a_saved_column_it_does_not_own_once() {
-        use horizon_world::registry::BlockStateId;
         /// Every column is saved; how often each was read.
         #[derive(Default)]
         struct Saved(std::sync::Mutex<FxHashMap<(i32, i32), u32>>);
@@ -6823,7 +6822,6 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_region_lights_the_chunks_at_its_edge() {
-        use horizon_world::registry::BlockStateId;
         struct Saved;
         impl ChunkGenerator for Saved {
             type Worker = ();
@@ -6879,7 +6877,6 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn passes_between_ticks_do_not_bring_the_unload_sweep_forward() {
-        use horizon_world::registry::BlockStateId;
         struct Unused;
         impl ChunkGenerator for Unused {
             type Worker = ();
@@ -7806,8 +7803,6 @@ mod tests {
 
     #[test]
     fn split_mesh_batches_reuse_a_drawn_region_until_its_inputs_change() {
-        use horizon_world::registry::BlockStateId;
-
         let mut world = World::new(BlockStateId(0), 0);
         for z in -1..=1 {
             for x in -1..=1 {
@@ -9263,7 +9258,6 @@ mod tests {
     /// work settles, and has failed from then on. Without a failure it loads.
     #[test]
     fn a_failed_load_is_told_from_one_still_in_flight() {
-        use horizon_world::registry::BlockStateId;
         use std::time::{Duration, Instant};
 
         struct FailsAt(Option<(i32, i32)>);
@@ -10138,6 +10132,11 @@ mod cover_tests {
 #[cfg(test)]
 mod reload_tests {
     use super::*;
+    use horizon_world::registry::BlockStateId;
+    use std::{
+        sync::atomic::Ordering,
+        time::{Duration, Instant},
+    };
 
     #[test]
     fn reload_marks_every_section_of_loaded_lit_columns() {
@@ -10211,9 +10210,7 @@ mod reload_tests {
 
     #[test]
     fn disabled_radius_streams_only_ticket_areas_without_origin_work() {
-        use horizon_world::registry::BlockStateId;
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        use std::time::{Duration, Instant};
+        use std::sync::atomic::AtomicUsize;
 
         struct PortalLevel {
             portals: Vec<(i32, i32)>,
@@ -10550,8 +10547,6 @@ mod reload_tests {
         until: impl Fn(&Streaming, &SharedLevel) -> bool,
         then: Tenure,
     ) -> u32 {
-        use horizon_world::registry::BlockStateId;
-        use std::time::{Duration, Instant};
         let level = Arc::new(SharedLevel::new(saved, hold, closed));
         let mut streaming = streamer_of(&level);
         let mut world = World::new(BlockStateId(0), 0);
@@ -10579,7 +10574,6 @@ mod reload_tests {
     /// over since: it is read again.
     #[test]
     fn a_read_from_before_a_hand_over_is_not_used_after_it() {
-        use std::sync::atomic::Ordering;
         let tenure = |since, open| Tenure { since, open };
         for (name, hold, then) in [
             ("somebody else's", None, tenure(3, true)),
@@ -10613,9 +10607,6 @@ mod reload_tests {
     /// entities saved for it alone join the ones it was generated with, as the last holder left them.
     #[test]
     fn a_chunk_generated_across_a_hand_over_is_checked_off_the_tick_and_not_generated_again() {
-        use horizon_world::registry::BlockStateId;
-        use std::sync::atomic::Ordering;
-        use std::time::{Duration, Instant};
         let held = |since| Some(Tenure { since, open: true });
         for (name, saved, reads) in [("nobody saved it", None, 1), ("somebody did", Some(42), 2)] {
             let level = Arc::new(SharedLevel::new(None, held(2), false));
@@ -10667,10 +10658,8 @@ mod reload_tests {
     #[test]
     fn receive_generated_ignores_stale_disk_chunk_adopted_while_in_flight() {
         use horizon_core::nbt::Tag;
-        use horizon_world::registry::BlockStateId;
-        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::atomic::AtomicBool;
         use std::sync::{Condvar, Mutex};
-        use std::time::{Duration, Instant};
 
         struct GatedLoad {
             entered: Arc<(Mutex<bool>, Condvar)>,
@@ -10873,10 +10862,8 @@ mod reload_tests {
 
     #[test]
     fn done_proto_ignores_column_adopted_while_in_flight() {
-        use horizon_world::registry::BlockStateId;
-        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::atomic::AtomicBool;
         use std::sync::{Condvar, Mutex};
-        use std::time::{Duration, Instant};
 
         struct GatedProto {
             entered: Arc<(Mutex<bool>, Condvar)>,
@@ -11090,7 +11077,6 @@ mod reload_tests {
 
     #[test]
     fn a_streamer_and_its_forks_keep_one_generator_worker_per_pool_worker() {
-        use horizon_world::registry::BlockStateId;
         /// The thread each generator worker was made on: a pool worker is one thread.
         #[derive(Default)]
         struct Made(std::sync::Mutex<Vec<std::thread::ThreadId>>);
@@ -11140,7 +11126,6 @@ mod reload_tests {
 
     #[test]
     fn decorated_mark_of_a_column_that_left_the_world_is_dropped_on_the_next_update() {
-        use horizon_world::registry::BlockStateId;
         struct NoopGen;
         impl ChunkGenerator for NoopGen {
             type Worker = ();

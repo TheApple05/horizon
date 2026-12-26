@@ -2918,6 +2918,7 @@ mod tests {
 #[cfg(test)]
 mod png_size_tests {
     use crate::hud::{claimed_size_png, grey_png};
+    use horizon_assets::resource_source::Resource;
 
     /// A block texture whose header claims more pixels than a full atlas is refused from its
     /// header, as an undecodable one is, before memory for its pixels is reserved.
@@ -3025,8 +3026,6 @@ mod png_size_tests {
 
     #[test]
     fn prefetch_accounts_for_split_scratch_before_decoding_an_animation() {
-        use horizon_assets::resource_source::Resource;
-
         let path = "assets/demo/textures/block/strip.png";
         let image = pattern(16, 32);
         let mut sprites = super::Sprites::new(super::ResourceSource::indexed(
@@ -3054,8 +3053,6 @@ mod png_size_tests {
 
     #[test]
     fn saturated_prefetch_keeps_insert_order_and_cannot_bypass_native_budget() {
-        use horizon_assets::resource_source::Resource;
-
         let mut files = std::collections::BTreeMap::new();
         let ids = [
             "demo:block/a",
@@ -3435,7 +3432,6 @@ mod png_size_tests {
     /// registers its synthetic white layer instead of reusing those pixels.
     #[test]
     fn insert_flat_never_reuses_a_resource_texture_under_its_name() {
-        use horizon_assets::resource_source::Resource;
         let name = crate::fluid_render::FLAT_SPRITE;
         let path = crate::atlas_sources::texture_resource(name, "textures");
         let mut sprites = super::Sprites::new(super::ResourceSource::indexed(
