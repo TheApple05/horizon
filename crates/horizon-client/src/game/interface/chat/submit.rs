@@ -60,10 +60,7 @@ impl ChatSubmitHost for Game<'_> {
     fn clear_in_bed_chat_box(&mut self) {
         if let Some(mut screen) = self.ui.chat_screen.take() {
             let m = Measure(&self.gui.atlas.font);
-            let c = Commands {
-                dispatcher: chat_tree(&self.remote),
-                registries: &self.ui.registries,
-            };
+            let c = chat_commands(&self.remote, &self.ui.registries);
             screen.suggest_command(&m, &c, "");
             self.ui.chat_screen = Some(screen);
         }

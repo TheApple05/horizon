@@ -39,6 +39,16 @@ pub(super) fn chat_tree(
         None => horizon_client::command::vanilla::game_dispatcher(),
     }
 }
+pub(super) fn chat_commands<'a>(
+    remote: &'a Option<super::remote::Remote>,
+    registries: &'a Registries,
+) -> Commands<'a> {
+    Commands {
+        dispatcher: chat_tree(remote),
+        registries,
+    }
+}
+
 /// `SharedSuggestionProvider.suggest` of `TagCommand.getTags`: the tags
 /// `SharedSuggestionProvider.matchesSubStr` matches the word at `start`.
 pub(in crate::game) fn tag_suggestions(
@@ -1155,10 +1165,7 @@ impl Game<'_> {
             .map_or([1280, 720], |r| [r.config.width, r.config.height]);
         let b = HudBatch::new(size, self.settings.gui_scale_inputs());
         let m = Measure(&self.gui.atlas.font);
-        let c = Commands {
-            dispatcher: chat_tree(&self.remote),
-            registries: &self.ui.registries,
-        };
+        let c = chat_commands(&self.remote, &self.ui.registries);
         let mut screen = ChatScreen::new(
             &m,
             &c,
@@ -1472,10 +1479,7 @@ impl Game<'_> {
     pub(super) fn chat_key(&mut self, event: &KeyEvent) {
         if let Some(shortcut) = self.edit_shortcut(event) {
             let m = Measure(&self.gui.atlas.font);
-            let c = Commands {
-                dispatcher: chat_tree(&self.remote),
-                registries: &self.ui.registries,
-            };
+            let c = chat_commands(&self.remote, &self.ui.registries);
             if let Some(screen) = self.ui.chat_screen.as_mut() {
                 screen.shortcut(&m, &c, shortcut, &mut self.clipboard);
             }
@@ -1527,10 +1531,7 @@ impl Game<'_> {
             return;
         };
         let m = Measure(&self.gui.atlas.font);
-        let c = Commands {
-            dispatcher: chat_tree(&self.remote),
-            registries: &self.ui.registries,
-        };
+        let c = chat_commands(&self.remote, &self.ui.registries);
         match screen.key(&m, &c, &self.ui.chat.recent, key, shift, ctrl) {
             ChatAction::Close => {
                 // Escape: the box still holds its text, which close_chat keeps as the draft
@@ -1599,10 +1600,7 @@ impl Game<'_> {
         list: Vec<(String, Option<String>)>,
     ) {
         let m = Measure(&self.gui.atlas.font);
-        let c = Commands {
-            dispatcher: chat_tree(&self.remote),
-            registries: &self.ui.registries,
-        };
+        let c = chat_commands(&self.remote, &self.ui.registries);
         if let Some(screen) = self.ui.chat_screen.as_mut() {
             screen.server_suggestions(&m, &c, id, range, list);
         }
@@ -1610,10 +1608,7 @@ impl Game<'_> {
     /// Text typed into the chat box (control socket `chat`).
     pub(super) fn chat_type(&mut self, text: &str) {
         let m = Measure(&self.gui.atlas.font);
-        let c = Commands {
-            dispatcher: chat_tree(&self.remote),
-            registries: &self.ui.registries,
-        };
+        let c = chat_commands(&self.remote, &self.ui.registries);
         if let Some(screen) = self.ui.chat_screen.as_mut() {
             screen.type_text(&m, &c, text);
         }
@@ -1710,10 +1705,7 @@ impl Game<'_> {
             .height
         });
         let m = Measure(&self.gui.atlas.font);
-        let c = Commands {
-            dispatcher: chat_tree(&self.remote),
-            registries: &self.ui.registries,
-        };
+        let c = chat_commands(&self.remote, &self.ui.registries);
         if self.ui.in_bed_chat && self.sleeping.is_some() {
             let width = self.renderer.as_ref().map_or(1280.0, |r| {
                 HudBatch::new(
@@ -1944,10 +1936,7 @@ impl Game<'_> {
         };
         self.pvp.chat_search = !self.pvp.chat_search;
         let m = Measure(&self.gui.atlas.font);
-        let c = Commands {
-            dispatcher: chat_tree(&self.remote),
-            registries: &self.ui.registries,
-        };
+        let c = chat_commands(&self.remote, &self.ui.registries);
         if let Some(screen) = self.ui.chat_screen.as_mut() {
             screen.suggest_command(&m, &c, &next);
         }
