@@ -636,6 +636,12 @@ fn air_under_a_canopy_stays_open_through_a_clearing() {
             .iter()
             .all(|spans| spans.as_slice() == [span(0, 20, 1)])
     );
+    // One column can hold several gaps. A low neighbour opens only
+    // the upper one, leaving the lower cave sealed.
+    let cave = 5 * CELLS + 5;
+    rock[cave] = column(vec![span(0, 4, 1), span(6, 8, 1), span(12, 20, 1)]);
+    rock[cave + 1] = column(vec![span(0, 10, 1)]);
+    assert_eq!(fill(&rock)[cave], [span(0, 8, 1), span(12, 20, 1)]);
 }
 #[test]
 fn caves_no_neighbor_sees_into_add_no_faces() {
