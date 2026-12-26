@@ -1136,7 +1136,9 @@ mod tests {
     };
     use crate::mobs::MobEvent;
     use crate::mobs::Species;
+    use crate::mobs::world::with_test_world;
     use horizon_core::geometry::Vec3;
+    use std::sync::Arc;
 
     fn spear_zombie() -> Mob {
         let mut m = Mob::new(1, crate::mobs::sensor_scan_tests::kind(), Vec3::ZERO, 0.0);
@@ -1186,8 +1188,7 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_stabs_knockback_counts_the_attack_knockback_attribute() {
-        use crate::mobs::{Who, gear, world::with_test_world};
-        use std::sync::Arc;
+        use crate::mobs::{Who, gear};
         let mut powers: Vec<f64> = Vec::new();
         let ran = with_test_world(&[], |w, types| {
             let mut m = Mob::new(
@@ -1231,9 +1232,8 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_stab_reads_the_stacks_damage_type_component() {
-        use crate::mobs::{DamageKind, Who, world::with_test_world};
+        use crate::mobs::{DamageKind, Who};
         use horizon_core::nbt::Tag;
-        use std::sync::Arc;
         let mut out: Vec<String> = Vec::new();
         let ran = with_test_world(&[], |w, types| {
             let mut spear = crate::items::ItemStack::new("minecraft:iron_spear", 1);
@@ -1308,8 +1308,7 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_stab_of_the_player_ignites_only_if_the_hit_lands() {
-        use crate::mobs::{Who, gear, world::with_test_world};
-        use std::sync::Arc;
+        use crate::mobs::{Who, gear};
         let mut ignites: Vec<String> = Vec::new();
         let ran = with_test_world(&[], |w, types| {
             let mut m = Mob::new(
@@ -1355,8 +1354,7 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_stab_plays_the_attackers_attack_sound() {
-        use crate::mobs::{Who, world::with_test_world};
-        use std::sync::Arc;
+        use crate::mobs::Who;
         let mut heard: Vec<Vec<&'static str>> = Vec::new();
         let ran = with_test_world(&[], |w, types| {
             for (kind, silent, who, deals_damage) in [

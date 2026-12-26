@@ -1416,6 +1416,7 @@ fn brain_seed(id: u32, game_time: i64) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use horizon_core::nbt::Tag;
 
     // 26.3 VillagerProfession.bootstrap, PoiTypes.bootstrap and TradeSets.
     #[test]
@@ -1747,7 +1748,6 @@ mod tests {
 
     #[test]
     fn villager_memory_nbt_shape() {
-        use horizon_core::nbt::Tag;
         let m = memory_fixture();
         let mut entries = Vec::new();
         write_memories(&m, &mut entries);
@@ -1786,7 +1786,6 @@ mod tests {
     /// an int is narrowed (`(byte)(value & 255)`), so 300 is 44 and 200 -56.
     #[test]
     fn a_villagers_food_level_is_narrowed_to_a_byte() {
-        use horizon_core::nbt::Tag;
         for (saved, expected) in [
             (Tag::Int(300), 44),
             (Tag::Int(200), -56),
@@ -1800,7 +1799,6 @@ mod tests {
 
     #[test]
     fn villager_memory_round_trip() {
-        use horizon_core::nbt::Tag;
         let m = memory_fixture();
         let mut entries = Vec::new();
         write_memories(&m, &mut entries);
@@ -1981,7 +1979,6 @@ mod tests {
     }
     #[test]
     fn saved_sleeping_position_follows_live_state_over_stale_input() {
-        use horizon_core::nbt::Tag;
         for asleep in [false, true] {
             let mut m = villager();
             if asleep {
@@ -2261,7 +2258,6 @@ mod tests {
 
     #[test]
     fn villager_data_finalized_matches_vanilla_load_and_save() {
-        use horizon_core::nbt::Tag;
         let finalized_byte = |m: &Mob| {
             crate::entity_nbt::mob_to_nbt(m, [1, 2, 3, 4], None, None, |_| None)
                 .get("VillagerDataFinalized")

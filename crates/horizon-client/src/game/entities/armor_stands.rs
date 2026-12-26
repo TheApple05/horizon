@@ -4349,6 +4349,7 @@ mod worn_equipment_tests {
     use horizon_client::items::Items;
     use horizon_client::mobs::{MobType, Species};
     use horizon_core::nbt::Tag;
+    use horizon_items::equipment::CHEST;
 
     /// The equipment table the tests resolve against, built here: two assets
     /// with the same layers under different names, iron's three layer types
@@ -4510,7 +4511,6 @@ mod worn_equipment_tests {
     #[test]
     fn the_worn_texture_comes_from_the_stacks_equippable_asset() {
         let assets = assets();
-        use horizon_items::equipment::CHEST;
         let mut m = husk();
         let mut red = husk();
         red.extra.equipment.set(
@@ -4543,7 +4543,7 @@ mod worn_equipment_tests {
     /// `humanoid_baby` layers draw none (#20884).
     #[test]
     fn a_mobs_trimmed_armour_draws_the_trim_over_it_except_on_a_baby() {
-        use horizon_items::equipment::{CHEST, LEGS};
+        use horizon_items::equipment::LEGS;
         let assets = assets();
         let mut m = husk();
         let mut chest = worn("minecraft:iron_chestplate", "chest", Some("minecraft:iron"));
@@ -4581,7 +4581,6 @@ mod worn_equipment_tests {
     /// in the gear store: the trim still draws over the armour.
     #[test]
     fn a_spawned_mobs_store_only_trim_still_draws() {
-        use horizon_items::equipment::CHEST;
         let assets = assets();
         let mut m = husk();
         let chest = worn("minecraft:iron_chestplate", "chest", Some("minecraft:iron"));
