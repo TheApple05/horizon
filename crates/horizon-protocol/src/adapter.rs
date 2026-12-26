@@ -462,6 +462,15 @@ impl ServerVersion {
     }
 }
 
+/// Whether a checked local send reached this connection's wire protocol.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SendDisposition {
+    Sent,
+    #[default]
+    Consumed,
+    LocallyRejected,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -617,13 +626,4 @@ mod tests {
             Some(body)
         );
     }
-}
-
-/// Whether a checked local send reached this connection's wire protocol.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum SendDisposition {
-    Sent,
-    #[default]
-    Consumed,
-    LocallyRejected,
 }
