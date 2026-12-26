@@ -776,6 +776,15 @@ pub fn build(src: &Sources) -> Result<Index, Vec<String>> {
     Ok(index)
 }
 
+/// Format a built index for publication. JSON escapes, indentation and the final
+/// newline count towards the same document limits as on the reader.
+pub fn encode(index: &Index) -> Result<String, String> {
+    let mut text = serde_json::to_string_pretty(index).map_err(|e| e.to_string())?;
+    text.push('\n');
+    super::validation::document(&text)?;
+    Ok(text)
+}
+
 /// What a pull request changes, for its reviewers.
 #[derive(Debug, Default, PartialEq)]
 pub struct Review {

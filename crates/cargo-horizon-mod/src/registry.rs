@@ -108,8 +108,8 @@ pub fn main(args: &[String]) -> Result<(), String> {
                 generated,
             })
             .map_err(lines)?;
-            let text = serde_json::to_string_pretty(&index).map_err(|e| e.to_string())?;
-            std::fs::write(out, text + "\n").map_err(|e| format!("{out}: {e}"))?;
+            let text = registry::encode(&index)?;
+            std::fs::write(out, text).map_err(|e| format!("{out}: {e}"))?;
             println!(
                 "Wrote {out}: {} project(s), {} taken down",
                 index.projects.len(),
