@@ -2778,8 +2778,8 @@ impl Plan {
     fn planned_leaf(&self, (x, z): (i32, i32)) -> Option<TileKey> {
         (0..=MAX_LEVEL)
             .map(|level| TileKey {
-                x: (x * 16).div_euclid(16 << level),
-                z: (z * 16).div_euclid(16 << level),
+                x: x >> level,
+                z: z >> level,
                 level,
             })
             .find(|key| self.nodes.contains(key))
@@ -4234,25 +4234,16 @@ impl Lod {
         }
     }
     pub fn invalidate_chunk(&mut self, x: i32, z: i32) {
-        // The tiles touching the chunk: a few per level, not every active one.
+        // A touching tile covers this chunk or one of its eight neighbours.
+        // Shift chunk coordinates (floor division even west/north of zero).
         for level in 0..=MAX_LEVEL {
-            let size = 16 << level;
-            for kz in (z * 16).div_euclid(size) - 1..=((z + 1) * 16).div_euclid(size) {
-                for kx in (x * 16).div_euclid(size) - 1..=((x + 1) * 16).div_euclid(size) {
-                    let key = TileKey {
+            for kz in ((z - 1) >> level)..=((z + 1) >> level) {
+                for kx in ((x - 1) >> level)..=((x + 1) >> level) {
+                    self.mark_mesh(TileKey {
                         x: kx,
                         z: kz,
                         level,
-                    };
-                    let [ox, _, oz] = key.origin();
-                    if x * 16 <= ox + size
-                        && (x + 1) * 16 >= ox
-                        && z * 16 <= oz + size
-                        && (z + 1) * 16 >= oz
-                        && self.active.contains(&key)
-                    {
-                        self.mark_mesh(key);
-                    }
+                    });
                 }
             }
         }
@@ -5294,40 +5285,52 @@ impl Lod {
     /// Releases retiring columns whose replacement is ready, then leaves out
     /// the full-detail and retiring columns: tiles touching a change remesh.
     fn prune_retiring(&mut self) {
-        if self.retiring.is_empty() {
+        // Every queued ask is a retiring column still in the plan. Both
+        // re-entry and replanning drop asks that no longer qualify.
+        if self.retiring.len() == self.summary_asks.len() {
             return;
         }
         let (plan, ready, masks) = (&self.plan, &self.ready, &self.detail_masks);
-        let keep: FxHashSet<_> = self
+        let released: Vec<_> = self
             .retiring
-            .iter()
-            .copied()
-            .filter(|&column| {
-                // Keep a retiring column while its observed summary is still
-                // pending for a planned far tile, even if an earlier visit
-                // left a complete detail mask behind. A saved summary alone is
-                // not detail: the tile may still be the empty covered stand-in.
-                (plan.planned_leaf(column).is_some() && self.summary_on_its_way(column))
-                    || !plan.replaces(column, ready, |key| masks.get(&key) == Some(&[u64::MAX; 4]))
+            .extract_if(|&column| {
+                // A queued observation can outlive the plan. While in range,
+                // wait for it even if an earlier visit left a complete mask.
+                if self.summary_asks.contains(&column) {
+                    false
+                } else if self.summarizing.contains_key(&column) {
+                    plan.planned_leaf(column).is_none()
+                } else {
+                    plan.replaces(column, ready, |key| masks.get(&key) == Some(&[u64::MAX; 4]))
+                }
             })
             .collect();
-        if keep.len() != self.retiring.len() {
-            self.retiring = keep;
-            self.leave_out();
+        if !released.is_empty() {
+            let covered = Arc::make_mut(&mut self.covered);
+            for column in &released {
+                covered.remove(column);
+            }
+            // Give back spare buckets after a long flight or view-distance drop.
+            for set in [covered, &mut self.retiring] {
+                if set.capacity() > 4 * set.len().max(64) {
+                    set.shrink_to_fit();
+                }
+            }
+            self.coverage_changed(&released);
         }
     }
+    /// Departures move from full to retiring; returning columns move back.
+    /// Only new full columns can change their union here. Only pruning
+    /// removes columns. Preserve snapshots already held by mesh workers.
     fn leave_out(&mut self) {
-        let covered: FxHashSet<_> = self.full.union(&self.retiring).copied().collect();
-        if *self.covered == covered {
+        if self.full.len() + self.retiring.len() == self.covered.len() {
             return;
         }
-        let added: Vec<_> = covered.difference(&self.covered).copied().collect();
-        let changes: Vec<_> = self
-            .covered
-            .symmetric_difference(&covered)
-            .copied()
-            .collect();
-        self.covered = Arc::new(covered);
+        let added: Vec<_> = self.full.difference(&self.covered).copied().collect();
+        Arc::make_mut(&mut self.covered).extend(added.iter().copied());
+        self.coverage_changed(&added);
+    }
+    fn coverage_changed(&mut self, changes: &[(i32, i32)]) {
         self.covered_bounds = self.covered.iter().fold(None, |bounds, &(x, z)| {
             Some(match bounds {
                 None => [x * 16, z * 16, (x + 1) * 16, (z + 1) * 16],
@@ -5339,12 +5342,15 @@ impl Lod {
                 ],
             })
         });
-        for &(x, z) in &changes {
+        for &(x, z) in changes {
             self.invalidate_chunk(x, z);
         }
         let mut standins = Vec::new();
         let mut empty_standin: Option<Arc<TileColumns>> = None;
-        for &(x, z) in &added {
+        for &(x, z) in changes {
+            if !self.covered.contains(&(x, z)) {
+                continue;
+            }
             let key = TileKey { x, z, level: 0 };
             if self.plan.nodes.contains(&key) && !self.ready.contains_key(&key) {
                 let standin = empty_standin.get_or_insert_with(TileColumns::empty).clone();
@@ -5355,7 +5361,7 @@ impl Lod {
         for key in standins {
             self.refresh_path(key);
         }
-        for &(x, z) in &changes {
+        for &(x, z) in changes {
             self.refresh_path(TileKey { x, z, level: 0 });
         }
         self.cutout_pending = Some(self.covered.clone());
@@ -6631,6 +6637,62 @@ mod tests {
         assert!(!lod.retiring.contains(&column));
         assert!(!lod.covered.contains(&column));
     }
+    #[test]
+    fn returning_columns_and_replans_preserve_the_cutout_until_release() {
+        let mut lod = Lod::scheduler_for_test();
+        let west = (-1, 0);
+        let east = (1, 0);
+        let north = (0, -1);
+        Arc::make_mut(&mut lod.plan.nodes).extend([west, east, north].map(|(x, z)| TileKey {
+            x,
+            z,
+            level: 0,
+        }));
+        lod.cover(Some([west, east].into_iter().collect()));
+        lod.cover(Some([east].into_iter().collect()));
+        lod.prune_retiring();
+        assert!(lod.covered.contains(&west));
+
+        // One column returns, one leaves and one is newly covered.
+        lod.cover(Some([west, north].into_iter().collect()));
+        assert_eq!(*lod.covered, [west, east, north].into_iter().collect());
+        assert_eq!(lod.take_summary_asks(OBSERVE_AHEAD), [east]);
+        lod.summarizing.insert(east, 1);
+        let previous = lod.covered.clone();
+        lod.replan([10_000, 0], 2, 32, 0, None);
+        lod.prune_retiring();
+        assert_eq!(*lod.covered, [west, north].into_iter().collect());
+        assert_eq!(lod.covered_bounds, Some([-16, -16, 16, 16]));
+        assert!(
+            previous.contains(&east),
+            "the running mesh keeps its cutout"
+        );
+    }
+
+    #[test]
+    fn invalidation_includes_edge_and_corner_contacts_at_negative_coordinates() {
+        let mut lod = Lod::scheduler_for_test();
+        for level in 0..=3 {
+            for z in -4..=1 {
+                for x in -4..=1 {
+                    lod.active.insert(TileKey { x, z, level });
+                }
+            }
+        }
+        for (x, z) in [(-3, -2), (-2, -1), (-1, 0), (0, 0), (1, 1)] {
+            lod.dirty.clear();
+            lod.invalidate_chunk(x, z);
+            for &key in &lod.active {
+                let [ox, _, oz] = key.origin();
+                let touches = x * 16 <= ox + key.size()
+                    && (x + 1) * 16 >= ox
+                    && z * 16 <= oz + key.size()
+                    && (z + 1) * 16 >= oz;
+                assert_eq!(lod.dirty.contains_key(&key), touches, "{key:?} at {x}, {z}");
+            }
+        }
+    }
+
     /// Re-entering coverage leaves the previous detail mask intact; on the next
     /// departure, `prune_retiring` must keep holding the column until its new
     /// observed summary arrives instead of flashing the stale far silhouette.
