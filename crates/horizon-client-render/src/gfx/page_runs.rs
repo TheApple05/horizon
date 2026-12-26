@@ -14,8 +14,11 @@
 //! against it, so their order only decides which of two fragments at the
 //! same depth stays, and sections do not share faces.
 
-/// The width of a band, in blocks.
+/// The width of a near band, in blocks.
 const BAND: f64 = 64.0;
+/// Keep the first 1,024 blocks in the usual bands. Farther out, each
+/// doubling of distance gets one band, like the widening terrain tiles.
+const NEAR_BANDS: u64 = 16;
 /// Exact reciprocal of `BAND` (power of two).
 const INV_BAND: f64 = 1.0 / BAND;
 /// Where a run's group sits in its sort key, above band and page.
@@ -37,6 +40,7 @@ pub(super) struct Run {
 
 #[derive(Default)]
 pub(super) struct PageRuns {
+    wide_bands: bool,
     runs: Vec<Run>,
     sorted_runs: Vec<Run>,
     counts: Vec<u32>,
@@ -54,6 +58,17 @@ pub(super) struct PageRuns {
 }
 
 impl PageRuns {
+    /// Only the camera's solid passes. At long view distances, 64-block
+    /// bands split the same arena page across hundreds of tiny draws and
+    /// compute dispatches. Keep depth order between the larger bands and
+    /// the original order within each page. Shadow lists stay linear.
+    pub(super) fn terrain() -> Self {
+        Self {
+            wide_bands: true,
+            ..Self::default()
+        }
+    }
+
     pub fn clear(&mut self) {
         self.runs.clear();
         self.total_draws = 0;
@@ -119,7 +134,10 @@ impl PageRuns {
         tag: [u32; 3],
     ) {
         if len > 0 {
-            let band = self.band_of(distance);
+            let mut band = self.band_of(distance);
+            if self.wide_bands && band >= NEAR_BANDS {
+                band = NEAR_BANDS + u64::from((band / NEAR_BANDS).ilog2());
+            }
             let gp = u64::from(group) << GROUP_SHIFT | u64::from(page);
             if self.runs.is_empty() {
                 self.first_gp = gp;
@@ -299,6 +317,40 @@ mod tests {
         grouped.regroup(&mut draws, &mut pages, 0);
         let order: Vec<_> = draws.iter().map(|d| d[0]).collect();
         assert_eq!(order, [0, 1, 2]);
+    }
+
+    #[test]
+    fn distant_terrain_groups_pages_and_keeps_their_culling_tags() {
+        let input = [
+            (890., 2),
+            (980., 1),
+            (1024., 2),
+            (1152., 1),
+            (1536., 2),
+            (2047., 1),
+            (2048., 0),
+            (32768., 2),
+            (64000., 0),
+        ];
+        for (mut groups, order) in [
+            (PageRuns::default(), [0, 1, 2, 3, 4, 5, 6, 7, 8]),
+            (PageRuns::terrain(), [0, 1, 3, 5, 2, 4, 6, 8, 7]),
+        ] {
+            let mut draws = Vec::new();
+            let mut pages = Vec::new();
+            for (i, &(distance, page)) in input.iter().enumerate() {
+                groups.push(bits(distance), page, i, 1, [i as u32, 0, 0]);
+                draws.push([i as u32; 5]);
+                pages.push((page, None));
+            }
+            let runs = groups.regroup(&mut draws, &mut pages, 0);
+            assert_eq!(runs.len(), order.len());
+            for (i, original) in order.into_iter().enumerate() {
+                assert_eq!(draws[i], [original; 5]);
+                assert_eq!(pages[i].0, input[original as usize].1);
+                assert_eq!((runs[i].tag[0], runs[i].start), (original, i as u32));
+            }
+        }
     }
 
     /// Metal's two solid passes draw a prefix and a suffix of the list:
