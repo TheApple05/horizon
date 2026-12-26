@@ -104,8 +104,8 @@ impl Pack {
                 MAX_ARCHIVE_BYTES >> 20
             )));
         }
-        let mut archive = ZipArchive::new(Cursor::new(bytes))
-            .map_err(|e| PackError::Zip(e.to_string()))?;
+        let mut archive =
+            ZipArchive::new(Cursor::new(bytes)).map_err(|e| PackError::Zip(e.to_string()))?;
         if archive.len() > MAX_ENTRIES {
             return Err(PackError::Zip(format!(
                 "archive has over {MAX_ENTRIES} entries"
@@ -114,11 +114,11 @@ impl Pack {
         let mut files = BTreeMap::new();
         let mut total = 0;
         for i in 0..archive.len() {
-            let mut entry = archive
-                .by_index(i)
-                .map_err(|e| PackError::Zip(e.to_string()))?;
-            let name = entry
-                .name()
+            // Root-level extras are outside the pack. Don't require a decoder for them.
+            let Some(name) = archive.name_for_index(i) else {
+                continue;
+            };
+            let name = name
                 .map_err(|e| PackError::Zip(e.to_string()))?
                 .replace('\\', "/");
             if name.len() > MAX_PATH_BYTES {
@@ -129,21 +129,27 @@ impl Pack {
             if let Some(inner) = name.strip_prefix(ROOT).and_then(|n| n.strip_prefix('/'))
                 && !inner.is_empty()
                 && !inner.ends_with('/')
-                && !entry.is_dir()
             {
-                check_expansion(inner, entry.size(), entry.compressed_size(), total)?;
-                let remaining = MAX_FILE_BYTES.min(MAX_TOTAL_BYTES.saturating_sub(total));
+                let entry = archive
+                    .by_index(i)
+                    .map_err(|e| PackError::Zip(e.to_string()))?;
+                if entry.is_dir() {
+                    continue;
+                }
+                let ratio_limit = entry
+                    .compressed_size()
+                    .saturating_mul(MAX_COMPRESSION_RATIO)
+                    .saturating_add(COMPRESSION_RATIO_ALLOWANCE);
+                check_expansion(inner, entry.size(), ratio_limit, total)?;
+                let remaining = MAX_FILE_BYTES
+                    .min(MAX_TOTAL_BYTES.saturating_sub(total))
+                    .min(ratio_limit);
                 let mut bytes = Vec::new();
-                (&mut entry)
+                entry
                     .take(remaining + 1)
                     .read_to_end(&mut bytes)
                     .map_err(|e| PackError::Zip(format!("{inner}: {e}")))?;
-                total = check_expansion(
-                    inner,
-                    bytes.len() as u64,
-                    entry.compressed_size(),
-                    total,
-                )?;
+                total = check_expansion(inner, bytes.len() as u64, ratio_limit, total)?;
                 files.insert(inner.to_owned(), bytes);
             }
         }
@@ -273,7 +279,7 @@ impl Pack {
 fn check_expansion(
     name: &str,
     expanded: u64,
-    compressed: u64,
+    ratio_limit: u64,
     total: u64,
 ) -> Result<u64, PackError> {
     if expanded > MAX_FILE_BYTES {
@@ -291,9 +297,6 @@ fn check_expansion(
                 MAX_TOTAL_BYTES >> 20
             ))
         })?;
-    let ratio_limit = compressed
-        .saturating_mul(MAX_COMPRESSION_RATIO)
-        .saturating_add(COMPRESSION_RATIO_ALLOWANCE);
     if expanded > ratio_limit {
         return Err(PackError::Zip(format!(
             "{name} exceeds the {MAX_COMPRESSION_RATIO}:1 compression ratio"
@@ -393,9 +396,7 @@ pub(crate) mod tests {
         let mut archive = zip::ZipWriter::new(Cursor::new(Vec::new()));
         let options = zip::write::SimpleFileOptions::default();
         for i in 0..=MAX_ENTRIES {
-            archive
-                .start_file(format!("ignored/{i}"), options)
-                .unwrap();
+            archive.start_file(format!("ignored/{i}"), options).unwrap();
         }
         let bytes = archive.finish().unwrap().into_inner();
         let Err(PackError::Zip(error)) = Pack::from_zip_bytes("entries.zip", bytes) else {
@@ -409,6 +410,25 @@ pub(crate) mod tests {
             panic!("an archive with an oversized path was accepted");
         };
         assert!(error.contains("path is over 1024 bytes"));
+    }
+
+    #[test]
+    fn disk_zip_reads_files_at_the_limit_and_ignores_unrelated_contents() {
+        let dir = temp_dir("disk-zip");
+        let path = dir.join("pack.zip");
+        let file = vec![b'x'; MAX_FILE_BYTES as usize];
+        let bytes = zip_with_method(
+            &[
+                ("extras/preview.png", vec![0; file.len() + 1]),
+                ("shaders/noise.raw", file.clone()),
+            ],
+            zip::CompressionMethod::Stored,
+        );
+        fs::write(&path, bytes).unwrap();
+        let pack = Pack::open(&path).unwrap();
+        assert_eq!(pack.all_files(), ["noise.raw"]);
+        assert_eq!(pack.read("noise.raw").unwrap(), file);
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
