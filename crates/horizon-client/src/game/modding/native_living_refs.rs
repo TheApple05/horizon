@@ -1405,7 +1405,7 @@ impl Game<'_> {
 mod tests {
     use super::super::api_values::TryIntoApi;
     use super::*;
-    use horizon_client::{entities::ArmorStand, mobs::Mob, motion::PlayerMotion};
+    use horizon_client::{entities::ArmorStand, motion::PlayerMotion};
     use horizon_core::geometry::Vec3;
 
     #[test]
@@ -1613,7 +1613,6 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn immutable_host_attribute_read_refreshes_live_cache() {
-        use horizon_world::attributes::{Modifier, Operation};
         use mod_api::Host;
         super::super::native_entity_refs::tests::with_game(|game| {
             game.player = Some(PlayerMotion::new(game.motion, Vec3::ZERO).unwrap());
@@ -3058,7 +3057,7 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_sleepers_bed_orientation() {
-        use mod_api::{Direction, Host};
+        use mod_api::Host;
         super::super::native_entity_refs::tests::with_game(|game| {
             // A floor with a red bed on it, facing north.
             for (x, z) in (-1..=1).flat_map(|x| (-1..=1).map(move |z| (x, z))) {

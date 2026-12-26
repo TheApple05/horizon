@@ -2759,7 +2759,6 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn prepared_instance_matches_cpu_pixels() {
-        use glam::DVec3;
         use horizon_client::gfx::fail_next_prepared_upload;
         use mod_api::__private::game::Fields;
         let _fixture =
@@ -3085,7 +3084,7 @@ mod tests {
     fn model_tint_alpha_agrees_on_keep_deferred_and_batch() {
         use super::super::host::draw::GameWorldDrawContext;
         use horizon_client::gfx::entity_pixel_test::{self, PreparedInstanceDraw};
-        use mod_api::{Identifier, LightCoords, ModelInstance, Overlay, WorldDrawContext};
+        use mod_api::{LightCoords, ModelInstance, Overlay, WorldDrawContext};
         struct Restore;
         impl Drop for Restore {
             fn drop(&mut self) {
@@ -3250,7 +3249,7 @@ mod tests {
     fn a_pack_shades_batch_and_per_copy_models_with_one_program() {
         use super::super::host::draw::GameWorldDrawContext;
         use horizon_client::gfx::entity_pixel_test::{self, PACK_COLOURS};
-        use mod_api::{Identifier, WorldDrawContext};
+        use mod_api::WorldDrawContext;
         use mod_api::{LightCoords, ModelInstance, Overlay};
         let _fixture =
             horizon_client::models::standalone_fixture(vec!["minecraft:block/grass_block".into()]);

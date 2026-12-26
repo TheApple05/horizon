@@ -841,7 +841,7 @@ mod tests {
     use super::super::{HudBatch, Screen, native_entity_refs::tests::with_client_game};
     use super::super::{lan::LanSettings, native_entity_refs::tests::with_game};
     use super::*;
-    use horizon_client::lan::{Joined, NetConfig, PlayerSender, guest::Guest, hub::HubConfig};
+    use horizon_client::lan::{Joined, NetConfig, PlayerSender, hub::HubConfig};
     use horizon_client::motion::PlayerMotion;
     use horizon_core::{geometry::Vec3, nbt::Tag};
     use horizon_protocol::packets::configuration::ClientInformation;
@@ -2014,7 +2014,6 @@ mod tests {
             host.hub.guests.replace(0, guest());
             assert_eq!(inventory.slot_count(game), None);
 
-            use horizon_client::{containers::BlockEntity, lan::menu::Slots};
             let a = (1, 2, 3);
             let b = (2, 2, 3);
             let stone = ItemStack::new("minecraft:stone", 3);

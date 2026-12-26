@@ -2965,7 +2965,7 @@ mod tests {
     #[test]
     fn a_mods_attribute_addition_reaches_new_vanilla_zombies() {
         use horizon_world::attribute_map::ValueKind;
-        use mod_api::{Hooks, Registrar, RegistrationContext};
+        use mod_api::{Hooks, Registrar};
 
         struct Lucky;
         #[mod_api::__subscriptions]

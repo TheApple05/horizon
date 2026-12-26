@@ -1325,7 +1325,7 @@ pub(super) mod tests {
     #[ignore = "daily"]
     fn title_and_boss_bar_reads_follow_what_the_server_sent() {
         use horizon_core::nbt::Tag;
-        use horizon_protocol::packets::play::{self, Clientbound as C};
+        use horizon_protocol::packets::play::Clientbound as C;
 
         fn s(text: &str) -> Tag {
             Tag::String(text.into())
@@ -1473,7 +1473,7 @@ pub(super) mod tests {
     fn fishing_hook_read_follows_the_local_players_bobber() {
         use horizon_protocol::{
             entity_data::{Value, serializer},
-            packets::play::{self, Clientbound as C},
+            packets::play::Clientbound as C,
         };
 
         with_client_game(|game| {

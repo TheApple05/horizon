@@ -1565,7 +1565,6 @@ mod tests {
     #[ignore = "daily"]
     fn portal_cooldown_write_blocks_entry_and_counts_down() {
         use horizon_client::chunk::Chunk;
-        use horizon_client::motion::PlayerMotion;
         use std::sync::Arc;
 
         with_game(|game| {

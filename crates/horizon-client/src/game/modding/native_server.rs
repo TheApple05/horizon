@@ -2990,7 +2990,6 @@ impl Drop for Acting {
 mod tests {
     use super::*;
     use horizon_client::chunk::block_entity::BlockEntity;
-    use horizon_client::items::ItemStack;
 
     /// A stack the API can't express is kept for the world instead of ending the action:
     /// an item it has no key for, or components it has no value for; the rest converts.
@@ -3287,10 +3286,7 @@ mod tests {
     fn player_guest() -> Guest {
         use horizon_client::lan::{Joined, PlayerSender};
         use horizon_protocol::packets::configuration::ClientInformation;
-        use std::sync::{
-            Arc,
-            atomic::{AtomicI32, AtomicUsize},
-        };
+        use std::sync::atomic::{AtomicI32, AtomicUsize};
         let (tx, _rx) = std::sync::mpsc::channel();
         Guest::new(
             Joined {
@@ -4915,7 +4911,7 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn command_refresh_rebuilds_the_typed_dispatcher_only_on_request() {
-        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        use std::sync::atomic::AtomicUsize;
         struct ChangingCommands {
             changed: Arc<AtomicBool>,
             registrations: Arc<AtomicUsize>,
@@ -5574,7 +5570,6 @@ mod tests {
     #[ignore = "daily"]
     fn native_commands_keep_function_block_and_cart_sources() {
         use horizon_client::datapack::{Function, FunctionLine};
-        use horizon_core::position::BlockPos;
         use mod_api::{CommandSource, PermissionLevel as Permission};
         struct Commands(Arc<Mutex<Vec<CommandSource>>>);
         #[mod_api::__subscriptions]
@@ -8249,14 +8244,13 @@ mod network_settings_tests {
             Joined, Lan, NetConfig, PlayerSender,
             chunks::ChunkEncoder,
             data::SyncData,
-            guest::Guest,
             hub::{Hub, HubConfig},
         };
         use horizon_protocol::packets::configuration::ClientInformation;
         use horizon_world::native_load_context::{
             DataLoadOrigin, LoadContext, LoadInputs, LoopSide,
         };
-        use std::sync::{Arc, atomic::AtomicI32, mpsc};
+        use std::sync::{atomic::AtomicI32, mpsc};
 
         let config = NetConfig {
             announce: false,
