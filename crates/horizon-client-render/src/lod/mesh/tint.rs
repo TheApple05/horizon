@@ -31,7 +31,7 @@ impl<'a> TileTints<'a> {
         let radius = (i32::from(blend.min(7)) / stride) as u8;
         let mut grid = [&[][..]; SIDE * SIDE];
         if radius > 0 {
-            for (z, row) in columns.chunks_exact(CELLS).enumerate() {
+            for (z, row) in columns.as_chunks::<CELLS>().0.iter().enumerate() {
                 let start = (z + 1) * SIDE + 1;
                 grid[start..start + CELLS].copy_from_slice(row);
             }
