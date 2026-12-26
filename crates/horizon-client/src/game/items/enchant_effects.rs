@@ -1116,7 +1116,6 @@ impl Game<'_> {
     /// and timed from the player's own random (`ApplyMobEffect` rolls on the
     /// affected entity), as `apply_mob_effect` does for a mob.
     fn apply_player_mob_effect(&mut self, effect: &Value, level: u32) {
-        use horizon_client::enchant::level_value;
         let ids: Vec<&str> = match &effect["to_apply"] {
             Value::String(id) => vec![id.as_str()],
             Value::Array(list) => list.iter().filter_map(|v| v.as_str()).collect(),
@@ -1514,7 +1513,6 @@ impl Game<'_> {
     /// `ApplyMobEffect.apply`: one of `to_apply` (a single id or a list) for a
     /// random duration and amplifier between the level-based bounds.
     fn apply_mob_effect(&mut self, mob: usize, effect: &serde_json::Value, level: u32) {
-        use horizon_client::enchant::level_value;
         let Some(m) = self.mobs.get_mut(mob) else {
             return;
         };
@@ -3018,9 +3016,7 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn thorns_and_boots_wear_break_the_equipped_piece() {
-        use horizon_client::items::ItemStack;
         use horizon_client::motion::PlayerMotion;
-        use horizon_core::geometry::Vec3;
         super::super::native_entity_refs::tests::with_game(|game| {
             game.player = Some(PlayerMotion::new(game.motion, Vec3::ZERO).unwrap());
             let mut chest = ItemStack::new("minecraft:diamond_chestplate", 1);
@@ -3160,7 +3156,6 @@ mod tests {
     #[ignore = "daily"]
     fn a_mob_spear_stab_runs_its_post_attack_effects_on_the_victim() {
         use horizon_client::mobs::{Damage, DamageKind, MobEvent, Species, Who};
-        use horizon_core::geometry::Vec3;
         super::super::native_entity_refs::tests::with_game(|game| {
             use horizon_client::motion::PlayerMotion;
             game.player = Some(PlayerMotion::new(game.motion, Vec3::ZERO).unwrap());
@@ -3226,7 +3221,6 @@ mod tests {
     #[ignore = "daily"]
     fn a_refused_stab_of_the_player_does_not_ignite() {
         use horizon_client::mobs::{MobEvent, Who};
-        use horizon_core::geometry::Vec3;
         super::super::native_entity_refs::tests::with_game(|game| {
             use horizon_client::motion::PlayerMotion;
             game.player = Some(PlayerMotion::new(game.motion, Vec3::ZERO).unwrap());
@@ -3423,7 +3417,7 @@ mod tests {
 
     #[test]
     fn mending_pick_counts_each_matching_enchantment() {
-        use super::{Enchantments, PLAYER_SLOTS, PlayerSlot};
+        use super::{PLAYER_SLOTS, PlayerSlot};
         let definition = serde_json::json!({
             "description": "Repair", "supported_items": "minecraft:diamond_pickaxe",
             "weight": 1, "max_level": 1, "anvil_cost": 1,
@@ -3656,8 +3650,7 @@ mod tests {
 
     #[test]
     fn weapon_post_attack_judges_each_attacker_and_victim() {
-        use super::{EffectContext, Enchantments, weapon_post_attack};
-        use horizon_core::random::LegacyRandom;
+        use super::{EffectContext, weapon_post_attack};
         use std::sync::Arc;
 
         let plain = Enchantments::default();

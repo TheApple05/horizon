@@ -2875,7 +2875,7 @@ mod tests {
     }
     #[test]
     fn a_breeze_deflects_the_hook_without_attaching_it() {
-        use super::{EntityCollision, Hook, State};
+        use super::{EntityCollision, State};
         let mut hook = Hook::remote(1, Vec3::ZERO, [0, 0, 0, 1]);
         hook.velocity = Vec3::new(2.0, -0.4, 1.0);
         assert_eq!(
@@ -2899,7 +2899,7 @@ mod tests {
 
     #[test]
     fn ordinary_targets_still_hook_and_a_deflection_is_tracked_immediately() {
-        use super::{EntityCollision, Hook, State};
+        use super::{EntityCollision, State};
         let mut hook = Hook::remote(1, Vec3::ZERO, [0, 0, 0, 1]);
         hook.velocity = Vec3::new(2.0, 0.0, 0.0);
         hook.hit_entity(10, true);
@@ -2917,7 +2917,7 @@ mod tests {
     #[test]
     #[ignore = "run by tools/test_breeze_hook_parity.py"]
     fn breeze_hook_parity_fixture() {
-        use super::{EntityCollision, Hook, State};
+        use super::{EntityCollision, State};
         use std::io::Write;
         let input =
             std::fs::read_to_string(std::env::var("HORIZON_BREEZE_HOOK_INPUT").unwrap()).unwrap();
