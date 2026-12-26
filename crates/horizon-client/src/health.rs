@@ -2885,7 +2885,6 @@ mod tests {
     /// Normal it stays 4, and a non-mob source is never scaled.
     #[test]
     fn hard_scales_a_mob_hit_by_one_and_a_half() {
-        use horizon_world::food::Difficulty;
         let Some((_assets, resources)) = motion_resources() else {
             return;
         };

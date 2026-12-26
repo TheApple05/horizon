@@ -2185,7 +2185,6 @@ mod tests {
             world::{test_player, with_test_world},
         },
     };
-    use horizon_core::geometry::Vec3;
     use std::sync::Arc;
 
     /// The cat bed check answers the same through the grid as by a full scan.
@@ -2511,7 +2510,6 @@ mod tests {
     }
     #[test]
     fn a_cat_lying_near_a_sleeper_lies_on_top_of_them() {
-        use horizon_core::geometry::Aabb;
         let sleeper = Aabb::new(Vec3::new(2.4, 64.0, 0.4), Vec3::new(2.6, 64.2, 0.6));
         let far = Aabb::new(Vec3::new(5.4, 64.0, 0.4), Vec3::new(5.6, 64.2, 0.6));
         let mut m = cat();
@@ -3205,7 +3203,6 @@ mod universal_anger_tests {
 mod cat_tempt_tests {
     use super::*;
     use crate::mobs::world::{test_player, with_test_world};
-    use horizon_core::geometry::Vec3;
     use std::sync::Arc;
 
     /// `CatTemptGoal` overrides `canUse` with `!cat.isTame()`, and inherits
@@ -3335,7 +3332,6 @@ mod tamable_panic_tests {
     use super::*;
     use crate::mobs::world::with_built_test_world;
     use crate::mobs::{Damage, DamageKind};
-    use horizon_core::geometry::Vec3;
     use std::sync::Arc;
 
     /// Whether the mob's `TamePanic` starts after `damage`, or `None` when
@@ -3407,7 +3403,6 @@ mod tamable_panic_tests {
 mod non_tame_tests {
     use super::*;
     use crate::mobs::world::with_test_world;
-    use horizon_core::geometry::Vec3;
     use std::sync::Arc;
 
     /// `NonTameRandomTargetGoal.canContinueToUse` re-tests the subclass

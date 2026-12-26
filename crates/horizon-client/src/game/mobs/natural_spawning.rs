@@ -2391,8 +2391,7 @@ impl<'a> Game<'a> {
 mod tests {
     use super::super::native_entity_refs::tests::with_game;
     use super::*;
-    use horizon_client::{chunk::Chunk, motion::PlayerMotion};
-    use std::sync::Arc;
+    use horizon_client::motion::PlayerMotion;
 
     /// `Level.hasNearbyAlivePlayer` as spawners ask it, against the same
     /// test on every player's full record (`level_players`).
@@ -2595,7 +2594,6 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn authoritative_world_border_gates_positions_and_whole_chunks() {
-        use horizon_core::position::BlockPos;
         use horizon_world::level::LevelAccess;
         crate::game::native_entity_refs::tests::with_game(|game| {
             game.options.dedicated = Some(Vec::new());

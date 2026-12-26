@@ -4292,7 +4292,7 @@ mod trail_tests {
 #[cfg(test)]
 mod deflect_tests {
     use super::*;
-    use horizon_core::random::{LegacyRandom, RandomSource};
+    use horizon_core::random::LegacyRandom;
 
     struct Empty(Vec<(Who, Aabb)>);
     impl ProjectileWorld for Empty {

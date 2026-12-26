@@ -3459,8 +3459,6 @@ impl MoveToBlock {
 mod breeding_variant_tests {
     use super::*;
     use crate::mobs::{BreedExperience, world::with_test_world};
-    use horizon_core::{geometry::Vec3, random::RandomSource};
-    use std::sync::Arc;
 
     #[test]
     #[ignore = "daily"]
@@ -3839,8 +3837,6 @@ mod built_by_player_tests {
 mod remove_all_tests {
     use super::*;
     use crate::mobs::world::with_built_test_world_rules;
-    use horizon_core::geometry::Vec3;
-    use std::sync::Arc;
 
     /// A goal that always wants to walk and leaves a mark while it runs, so
     /// `removeAllGoals` has one running to stop.
@@ -3926,7 +3922,6 @@ mod avoid_entity_targeting_tests {
     use super::*;
     use crate::mobs::world::test_player;
     use crate::mobs::world::{with_built_test_world, with_test_world};
-    use std::sync::Arc;
 
     /// `(the player is inside the plain distance range, the goal picks them)`.
     /// The wall stands at z 5..6, between the rabbit at z 0.5 and the player at
@@ -4437,8 +4432,6 @@ mod hurt_by_ally_tests {
     use super::*;
     use crate::health::TestLevel;
     use crate::mobs::world::with_test_world;
-    use horizon_core::geometry::Vec3;
-    use std::sync::Arc;
 
     /// `HurtByTargetGoal.canUse` refuses an attacker on the victim's scoreboard team before
     /// `alertOthers`, so a team mate's hit neither starts retaliation nor wakes nearby allies.
@@ -4924,8 +4917,6 @@ mod melee_range_tests {
 mod melee_continue_tests {
     use super::*;
     use crate::mobs::world::{test_player, with_test_world};
-    use horizon_core::geometry::Vec3;
-    use std::sync::Arc;
 
     /// Tick one `<MeleeAttack>` goal through the real selector.
     fn tick(goals: &mut GoalSelector, m: &mut Mob, world: &MobWorld) {
@@ -5028,8 +5019,6 @@ mod breath_air_tests {
 mod hurt_by_anger_tests {
     use super::*;
     use crate::mobs::world::{test_player, with_test_world};
-    use horizon_core::geometry::Vec3;
-    use std::sync::Arc;
 
     /// `HurtByTargetGoal.canUse` refuses a player when the `universal_anger`
     /// game rule is on: the anger target goals handle that hit instead.
@@ -5090,8 +5079,6 @@ impl Mob {
 mod breed_continue_tests {
     use super::*;
     use crate::mobs::world::with_test_world;
-    use horizon_core::geometry::Vec3;
-    use std::sync::Arc;
 
     /// `BreedGoal.canContinueToUse` refuses a partner that is panicking. The
     /// goal starts with a calm partner and must stop when the partner panics.
@@ -5208,11 +5195,7 @@ mod breed_continue_tests {
 #[cfg(test)]
 mod random_pos_tests {
     use super::*;
-    use horizon_core::{
-        geometry::Vec3,
-        random::{EntityRandom, LegacyRandom, RandomSource},
-    };
-    use std::sync::Arc;
+    use horizon_core::random::{EntityRandom, LegacyRandom};
 
     /// A grass shelf: grass at y63 over the chunks around the origin, air
     /// above and below, so the only standable cells near the origin are the

@@ -12204,7 +12204,7 @@ mod damage_type_tests {
     /// A cow's type with only what a hurt and a push read: armor enough to
     /// show a source that bypasses it.
     fn cow_type() -> std::sync::Arc<horizon_client::mobs::MobType> {
-        use horizon_client::mobs::{Anim, Brain, MobType, Part, Species};
+        use horizon_client::mobs::{Anim, Brain, MobType, Part};
         std::sync::Arc::new(MobType {
             shadow: None,
             id: "minecraft:cow".into(),
@@ -12670,7 +12670,6 @@ mod cat_gift_loot_tests {
     #[test]
     #[ignore = "daily"]
     fn a_cats_morning_gift_is_rolled_from_the_tables_random_sequence() {
-        use horizon_core::random::RandomSource;
         use horizon_world::loot::EntityLootParams;
         super::super::native_entity_refs::tests::with_game(|game| {
             game.load_server_loot();
@@ -13102,7 +13101,6 @@ mod loaded_mob_arrow_permission_tests {
     use crate::game::native_entity_refs::tests::with_game;
     use horizon_client::{entity_nbt, save};
     use horizon_core::nbt::Tag;
-    use horizon_core::position::BlockPos;
 
     fn parse(text: &str) -> Tag {
         let (tag, used) = horizon_core::nbt::parse_snbt(text).unwrap();

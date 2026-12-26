@@ -1391,7 +1391,7 @@ mod bolt_pos_tests;
 mod goal_timing_tests {
     use super::*;
     use crate::mobs::sensor_scan_tests::kind;
-    use horizon_core::random::{EntityRandom, LegacyRandom, RandomSource};
+    use horizon_core::random::{EntityRandom, LegacyRandom};
 
     /// `RunAroundLikeCrazyGoal` has no `requiresUpdateEveryTick`, so its `tick`
     /// runs on the full selector updates only, and the roll there is

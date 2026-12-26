@@ -869,7 +869,6 @@ mod tests {
     use super::*;
     use crate::mobs::{Anim, Brain, Damage, DamageKind, Flags, MobType, Part, Species};
     use crate::mobs::{leash::Holder, world::with_test_world};
-    use horizon_core::geometry::Vec3;
     use serde_json::json;
     use std::sync::Arc;
 

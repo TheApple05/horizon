@@ -4347,7 +4347,7 @@ mod layer_color_tests {
 mod worn_equipment_tests {
     use super::*;
     use horizon_client::items::Items;
-    use horizon_client::mobs::{MobType, Species};
+    use horizon_client::mobs::MobType;
     use horizon_core::nbt::Tag;
     use horizon_items::equipment::CHEST;
 

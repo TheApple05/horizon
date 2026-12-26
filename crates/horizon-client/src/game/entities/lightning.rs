@@ -1021,8 +1021,7 @@ impl Game<'_> {
 mod tests {
     use super::*;
     use horizon_client::entities::ArmorStand;
-    use horizon_client::mobs::{Anim, Brain, Mob, MobType, Part, Species};
-    use horizon_core::geometry::Vec3;
+    use horizon_client::mobs::{Anim, Brain, Mob, MobType, Part};
     use horizon_core::random::LegacyRandom;
     use mod_api::{self, ServerHost};
     use std::sync::Arc;

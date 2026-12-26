@@ -10165,7 +10165,6 @@ mod hidden_absorption_promotion_tests {
 mod baby_speed_tests {
     use super::*;
     use crate::mobs::{finalize, sensor_scan_tests::kind};
-    use horizon_core::geometry::Vec3;
     use std::sync::Arc;
 
     fn baby(species: Species, id: &str) -> Mob {
@@ -10206,7 +10205,6 @@ mod baby_speed_tests {
 #[cfg(test)]
 mod walk_target_tests {
     use super::*;
-    use horizon_core::geometry::Vec3;
     use std::sync::Arc;
 
     /// `PathfinderMob.getWalkTargetValue` and its overrides, at three positions

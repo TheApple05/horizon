@@ -6311,7 +6311,6 @@ mod elytra_tests {
 mod spear_knockback_tests {
     use super::sensor_scan_tests::kind;
     use super::*;
-    use horizon_core::geometry::Vec3;
 
     /// `spear` is in `#no_knockback`: the stab's hurt deals no default
     /// knockback (the spear pushes with `causeExtraKnockback` itself).
@@ -6415,7 +6414,6 @@ mod teams_tests {
 #[cfg(test)]
 pub(crate) mod sensor_scan_tests {
     use super::*;
-    use horizon_core::geometry::Vec3;
     use serde_json::json;
 
     pub(crate) fn kind() -> Arc<MobType> {
@@ -6674,7 +6672,6 @@ pub(crate) mod sensor_scan_tests {
 mod push_tests {
     use super::sensor_scan_tests::kind;
     use super::*;
-    use horizon_core::geometry::Vec3;
 
     /// The pending pushes as one list, scanned for each mob, as before.
     fn take_old(events: &mut Vec<MobEvent>, from: usize, pending: &mut Vec<(u32, Vec3)>) {
@@ -7064,7 +7061,6 @@ mod fire_resistance_damage_tests {
 mod magic_absorb_tests {
     use super::sensor_scan_tests::kind;
     use super::*;
-    use horizon_core::geometry::Vec3;
 
     fn witch() -> Mob {
         let mut kind = kind();

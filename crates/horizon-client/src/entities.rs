@@ -505,7 +505,6 @@ impl crate::entity_rules::EntityRules for ArmorStand {
 #[cfg(test)]
 mod armor_stand_gravity_tests {
     use super::*;
-    use crate::entity_rules::EntityRules;
     use horizon_world::attributes::{Modifier, Operation};
     use std::sync::Arc;
 

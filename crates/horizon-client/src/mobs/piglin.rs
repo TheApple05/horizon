@@ -5485,7 +5485,6 @@ mod crossbow_tests {
     use super::*;
     use crate::mobs::sensor_scan_tests::kind;
     use crate::mobs::world::level_random;
-    use horizon_core::geometry::Vec3;
     use std::sync::Arc;
 
     fn piglin() -> Mob {
