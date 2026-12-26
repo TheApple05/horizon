@@ -3126,13 +3126,7 @@ fn a_dirty_open_keeps_its_own_crash_state() {
         ("checkpoint", true, false),
         ("twice", false, true),
     ] {
-        let config = Config {
-            enabled: true,
-            track: Track::Valuables,
-            log: String::new(),
-            checkpoint_mb: 0,
-            ..Config::default()
-        };
+        let config = checkpoint_config();
         let chest = |cx: i32| Location::Block {
             dim: 0,
             pos: [cx * 16, 64, 150],
@@ -3184,49 +3178,38 @@ fn a_dirty_open_keeps_its_own_crash_state() {
     }
 }
 
-/// A kill at any point of a checkpoint's publication (copies of the store as each step leaves
-/// it, not a drop, which waits and binds again) leaves a crash state the store continues: a dirty
-/// open of each keeps it.
-#[test]
-fn a_kill_anywhere_in_a_checkpoint_keeps_the_crash_state() {
-    let config = Config {
+fn checkpoint_config() -> Config {
+    Config {
         enabled: true,
         track: Track::Valuables,
         log: String::new(),
         checkpoint_mb: 0,
         ..Config::default()
-    };
-    let census = |sink: &dyn Sink, tick, pass, cx: i32| {
-        sink.census(&Census {
-            tick,
-            pass,
-            place: Place::Chunk { dim: 0, cx, cz: 9 },
-            held: &[diamond(
-                3,
-                Location::Block {
-                    dim: 0,
-                    pos: [cx * 16, 64, 150],
-                    slot: 0,
-                },
-            )],
-        })
-    };
+    }
+}
+
+/// A kill at any point of a checkpoint's publication (copies of the store as each step leaves
+/// it, not a drop, which waits and binds again) leaves a crash state the store continues: a dirty
+/// open of each keeps it.
+#[test]
+fn a_kill_anywhere_in_a_checkpoint_keeps_the_crash_state() {
+    let config = checkpoint_config();
     let ours = Scratch::new();
     let open =
         |world: &std::path::Path| crate::ledger::Ledger::open(config.clone(), world).unwrap();
     // A crash, then a clean stop that keeps chunk 31 in doubt.
     let ledger = open(&ours.world());
-    census(&ledger, 1, Pass::Load, 31);
-    census(&ledger, 2, Pass::Save, 31);
-    census(&ledger, 3, Pass::Unload, 31);
+    census_chunk(&ledger, 1, Pass::Load, 31);
+    census_chunk(&ledger, 2, Pass::Save, 31);
+    census_chunk(&ledger, 3, Pass::Unload, 31);
     drop(ledger);
     let after = open(&ours.world());
     after.flush(Flush::Shutdown);
     drop(after);
     // A clean start plays on and checkpoints, copied at each step of its publication.
     let clean = open(&ours.world());
-    census(&clean, 4, Pass::Load, 33);
-    census(&clean, 5, Pass::Save, 33);
+    census_chunk(&clean, 4, Pass::Load, 33);
+    census_chunk(&clean, 5, Pass::Save, 33);
     assert!(drain(&clean).is_empty());
     fs::write(ours.storage().join("test-kill-points"), b"").unwrap();
     clean.flush(Flush::Save);
@@ -3307,13 +3290,7 @@ fn wait_for(path: &std::path::Path, limit: Duration) -> bool {
 /// the previous checkpoint landed) holds before it writes.
 #[test]
 fn a_rebind_during_a_checkpoint_never_replaces_its_crash_state() {
-    let config = Config {
-        enabled: true,
-        track: Track::Valuables,
-        log: String::new(),
-        checkpoint_mb: 0,
-        ..Config::default()
-    };
+    let config = checkpoint_config();
     let (ours, own) = crash_state_with_a_place_of_its_own(&config);
     let store = ours.storage();
     let open =
@@ -3387,13 +3364,7 @@ fn a_rebind_during_a_checkpoint_never_replaces_its_crash_state() {
 /// checkpoint tries again.
 #[test]
 fn a_checkpoint_that_cannot_keep_its_crash_state_waits() {
-    let config = Config {
-        enabled: true,
-        track: Track::Valuables,
-        log: String::new(),
-        checkpoint_mb: 0,
-        ..Config::default()
-    };
+    let config = checkpoint_config();
     let (ours, own) = crash_state_with_a_place_of_its_own(&config);
     let store = ours.storage();
     let clean = crate::ledger::Ledger::open(config.clone(), &ours.world()).unwrap();
@@ -3508,13 +3479,7 @@ fn an_rc8_crash_state_is_kept_and_written_anew() {
 /// in no log) keeps it degraded until a checkpoint lands.
 #[test]
 fn a_checkpoint_put_off_keeps_a_degraded_writer_degraded() {
-    let config = Config {
-        enabled: true,
-        track: Track::Valuables,
-        log: String::new(),
-        checkpoint_mb: 0,
-        ..Config::default()
-    };
+    let config = checkpoint_config();
     let (ours, _) = crash_state_with_a_place_of_its_own(&config);
     let store = ours.storage();
     let clean = crate::ledger::Ledger::open(config, &ours.world()).unwrap();
@@ -3539,13 +3504,7 @@ fn a_checkpoint_put_off_keeps_a_degraded_writer_degraded() {
 /// queued behind it: the log reopens as it was before the refusal, nothing written after the gap.
 #[test]
 fn a_put_off_checkpoint_writes_nothing_after_the_records_it_needed() {
-    let config = Config {
-        enabled: true,
-        track: Track::Valuables,
-        log: String::new(),
-        checkpoint_mb: 0,
-        ..Config::default()
-    };
+    let config = checkpoint_config();
     let (ours, _) = crash_state_with_a_place_of_its_own(&config);
     let store = ours.storage();
     let clean = crate::ledger::Ledger::open(config, &ours.world()).unwrap();
@@ -3590,13 +3549,7 @@ fn a_put_off_checkpoint_writes_nothing_after_the_records_it_needed() {
 /// place, its old log named by its marker.
 #[test]
 fn a_checkpoint_after_a_failed_log_sync_keeps_the_crash_state_through_a_power_loss() {
-    let config = Config {
-        enabled: true,
-        track: Track::Valuables,
-        log: String::new(),
-        checkpoint_mb: 0,
-        ..Config::default()
-    };
+    let config = checkpoint_config();
     let (ours, own) = crash_state_with_a_place_of_its_own(&config);
     let store = ours.storage();
     let open =

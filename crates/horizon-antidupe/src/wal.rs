@@ -2024,27 +2024,42 @@ pub(crate) fn kill_point(_: &Path, _: &str) {}
 mod tests {
     use super::*;
 
+    fn recovery_case(name: &str, run: impl FnOnce(&Path, Duration) + std::panic::UnwindSafe) {
+        let root = std::env::temp_dir().join(format!("{name}-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let result = std::panic::catch_unwind(|| run(&root, Duration::from_secs(60)));
+        for name in [WAL_FILE, SNAPSHOT_FILE, STATE_FILE, "ledger.lock"] {
+            if let Err(err) = fs::remove_file(root.join(name)) {
+                assert_eq!(err.kind(), io::ErrorKind::NotFound);
+            }
+        }
+        fs::remove_dir_all(&root).unwrap();
+        if let Err(panic) = result {
+            std::panic::resume_unwind(panic);
+        }
+    }
+
+    fn readonly_writer(root: &Path, period: Duration) -> (State, Allocator, Writer) {
+        let (state, allocator, writer, _) = open(root, 0, period).unwrap();
+        drop(writer);
+        // A read-only file descriptor deterministically fails actual WAL writes.
+        let readonly = File::open(root.join(WAL_FILE)).unwrap();
+        let writer = Writer::start(
+            root.to_owned(),
+            readonly,
+            0,
+            period,
+            (&crate::Config::default()).into(),
+            State::new(0),
+        )
+        .unwrap();
+        (state, allocator, writer)
+    }
+
     #[test]
     fn provenance_save_recovers_a_failed_below_threshold_wal() {
-        let root =
-            std::env::temp_dir().join(format!("horizon-antidupe-writer-{}", std::process::id()));
-        fs::create_dir(&root).unwrap();
-        let result = std::panic::catch_unwind(|| {
-            let period = Duration::from_secs(60);
-            let (mut state, mut allocator, writer, _) = open(&root, 0, period).unwrap();
-            let generation = 0;
-            drop(writer);
-            // A read-only file descriptor deterministically fails actual WAL writes.
-            let readonly = File::open(root.join(WAL_FILE)).unwrap();
-            let mut writer = Writer::start(
-                root.clone(),
-                readonly,
-                generation,
-                period,
-                (&crate::Config::default()).into(),
-                State::new(0),
-            )
-            .unwrap();
+        recovery_case("horizon-antidupe-writer", |root, period| {
+            let (mut state, mut allocator, mut writer) = readonly_writer(root, period);
             let id = allocator.reserve(2).unwrap().start;
             writer
                 .append_batch(Batch::census(1), vec![RecordKind::Retire { id }])
@@ -2068,45 +2083,18 @@ mod tests {
                 .unwrap();
             drop(writer);
             drop(allocator);
-            let (recovered, _, _, _) = open(&root, 0, period).unwrap();
+            let (recovered, _, _, _) = open(root, 0, period).unwrap();
             assert_eq!(recovered.high_water_seq, id + 1);
             assert!(recovered.terminal.contains_key(&(id + 1)));
         });
-        for name in [WAL_FILE, SNAPSHOT_FILE, STATE_FILE, "ledger.lock"] {
-            if let Err(err) = fs::remove_file(root.join(name)) {
-                assert_eq!(err.kind(), io::ErrorKind::NotFound);
-            }
-        }
-        fs::remove_dir_all(&root).unwrap();
-        if let Err(panic) = result {
-            std::panic::resume_unwind(panic);
-        }
     }
 
     /// The records made while a recovery checkpoint is written are newer than its snapshot, so
     /// they must reach the WAL that follows it, and survive a crash.
     #[test]
     fn provenance_records_made_during_a_recovery_checkpoint_survive_a_crash() {
-        let root = std::env::temp_dir().join(format!(
-            "horizon-antidupe-writer-gap-{}",
-            std::process::id()
-        ));
-        fs::create_dir(&root).unwrap();
-        let result = std::panic::catch_unwind(|| {
-            let period = Duration::from_secs(60);
-            let (mut state, mut allocator, writer, _) = open(&root, 0, period).unwrap();
-            drop(writer);
-            // A read-only file descriptor deterministically fails actual WAL writes.
-            let readonly = File::open(root.join(WAL_FILE)).unwrap();
-            let mut writer = Writer::start(
-                root.clone(),
-                readonly,
-                0,
-                period,
-                (&crate::Config::default()).into(),
-                State::new(0),
-            )
-            .unwrap();
+        recovery_case("horizon-antidupe-writer-gap", |root, period| {
+            let (mut state, mut allocator, mut writer) = readonly_writer(root, period);
             let id = allocator.reserve(2).unwrap().start;
             let _ = writer.append(1, vec![RecordKind::Retire { id }]);
             state.apply(1, &RecordKind::Retire { id });
@@ -2123,18 +2111,9 @@ mod tests {
             // A crash: no clean shutdown of the allocator, no checkpoint at the end.
             drop(writer);
             drop(allocator);
-            let (recovered, _, _, _) = open(&root, 0, period).unwrap();
+            let (recovered, _, _, _) = open(root, 0, period).unwrap();
             assert!(recovered.terminal.contains_key(&(id + 1)));
         });
-        for name in [WAL_FILE, SNAPSHOT_FILE, STATE_FILE, "ledger.lock"] {
-            if let Err(err) = fs::remove_file(root.join(name)) {
-                assert_eq!(err.kind(), io::ErrorKind::NotFound);
-            }
-        }
-        fs::remove_dir_all(&root).unwrap();
-        if let Err(panic) = result {
-            std::panic::resume_unwind(panic);
-        }
     }
 }
 
