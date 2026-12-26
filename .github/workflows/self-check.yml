@@ -6,6 +6,11 @@ name: self-check
 # crates in the fork's Actions cache (docs/ci-runners.md#forks).
 on:
   workflow_call:
+  workflow_dispatch:
+    inputs:
+      upstream:
+        description: The repository the pull request goes to
+        default: horizon-rust/horizon
 permissions:
   contents: read
 concurrency:

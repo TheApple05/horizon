@@ -295,7 +295,17 @@ impl Instance {
             fs::write(home.join("options.txt"), "onboardAccessibility:false\n").map_err(io)?;
             (root, id)
         };
-        for subdir in ["tmp", "cache", "home"] {
+        // Create parents first so a retained session cannot redirect a child through a link.
+        let dirs = ["tmp", "cache", "home"].into_iter();
+        #[cfg(windows)]
+        let dirs = dirs.chain([
+            "profile",
+            "profile/AppData",
+            "profile/AppData/Local",
+            "profile/AppData/LocalLow",
+            "profile/AppData/Roaming",
+        ]);
+        for subdir in dirs {
             let path = root.join(subdir);
             if !path.exists() {
                 secure_temp::create_dir(&path).map_err(io)?;
@@ -366,14 +376,25 @@ impl Instance {
         }
         for key in [
             "HOME",
-            "USERPROFILE",
-            "LOCALAPPDATA",
-            "APPDATA",
             "XDG_DATA_HOME",
             "XDG_CONFIG_HOME",
             "XDG_STATE_HOME",
             "HORIZON_HOME",
         ] {
+            cmd.env(key, &self.home);
+        }
+        // NVIDIA's DX12 cache manager also derives paths relative to the profile.
+        // Aliasing both AppData folders to USERPROFILE can hang D3D12CreateDevice.
+        #[cfg(windows)]
+        {
+            let profile = self.root.join("profile");
+            let data = profile.join("AppData");
+            cmd.env("USERPROFILE", &profile)
+                .env("LOCALAPPDATA", data.join("Local"))
+                .env("APPDATA", data.join("Roaming"));
+        }
+        #[cfg(not(windows))]
+        for key in ["USERPROFILE", "LOCALAPPDATA", "APPDATA"] {
             cmd.env(key, &self.home);
         }
         for key in ["TEMP", "TMP", "TMPDIR", "XDG_RUNTIME_DIR"] {
@@ -920,6 +941,8 @@ mod tests {
             "HORIZON_LAUNCHER_HOME",
             "TEMP",
             "APPDATA",
+            "LOCALAPPDATA",
+            "USERPROFILE",
             "XDG_RUNTIME_DIR",
             "XDG_CACHE_HOME",
             "MESA_SHADER_CACHE_DIR",
@@ -927,6 +950,18 @@ mod tests {
             let value = cmd.get_envs().find(|(k, _)| *k == key).unwrap().1.unwrap();
             assert!(Path::new(value).starts_with(&run.root), "{key}");
             assert!(Path::new(value).is_dir(), "{key}");
+        }
+        #[cfg(windows)]
+        {
+            let path = |key: &str| {
+                PathBuf::from(cmd.get_envs().find(|(k, _)| *k == key).unwrap().1.unwrap())
+            };
+            let profile = path("USERPROFILE");
+            let data = profile.join("AppData");
+            assert!(!profile.starts_with(&run.home));
+            assert_eq!(path("LOCALAPPDATA"), data.join("Local"));
+            assert_eq!(path("APPDATA"), data.join("Roaming"));
+            assert!(data.join("LocalLow").is_dir());
         }
     }
 

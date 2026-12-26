@@ -1,0 +1,18 @@
+name: Agent qualification
+# Only the disposable fork branch uses this dispatcher. The mergeable sources retain Horizon's CI.
+on:
+  push:
+    branches: [agent-ci-headless-4a030670]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  platform:
+    if: github.repository == 'TheApple05/horizon' && github.ref == 'refs/heads/agent-ci-headless-4a030670'
+    uses: ./.github/workflows/agent-platform.yml
+  sdk:
+    if: github.repository == 'TheApple05/horizon' && github.ref == 'refs/heads/agent-ci-headless-4a030670'
+    uses: ./.github/workflows/agent-sdk.yml
+  checks:
+    if: github.repository == 'TheApple05/horizon' && github.ref == 'refs/heads/agent-ci-headless-4a030670'
+    uses: ./.github/workflows/self-check.yml

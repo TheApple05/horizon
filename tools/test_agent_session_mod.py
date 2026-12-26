@@ -34,6 +34,20 @@ def save(path, value):
     path.write_text(json.dumps(value, indent=2) + '\n', encoding='utf-8')
 
 
+def rendered_options(parser):
+    parser.add_argument('--fixture-game', type=Path,
+                        help='use this matching client with agentprobe@1.0.0 installed')
+    parser.add_argument('--backend', choices=('dx12', 'metal', 'vulkan', 'gl'),
+                        help='force this backend and check it on every rendered launch')
+
+
+def check_backend(capture, expected):
+    renderer = capture['data']['render']['renderer']
+    require(renderer and renderer['backend'].lower() == expected,
+            f'expected {expected}, got {renderer}')
+    print(f"Verified {renderer['backend']} on {renderer['gpu']}", flush=True)
+
+
 def controller_base():
     # The controller reads No AI here at startup and during play. Resolve
     # logging::game_home before lab replaces XDG paths with scratch folders.
@@ -58,7 +72,8 @@ def controller_base():
 class Run:
     def __init__(self, args):
         self.ctl = lab.binary(args.bin_dir, 'horizon-ctl').resolve(strict=True)
-        game = lab.binary(args.bin_dir, 'horizon-agent-session-game').resolve(strict=True)
+        self.backend = args.backend
+        game = (args.fixture_game or lab.binary(args.bin_dir, 'horizon-agent-session-game')).resolve(strict=True)
         self.start = [self.ctl, 'session', '--mode', 'rendered', '--game', game,
                       '--resources', args.resources.resolve(strict=True), '--world', 'Lab',
                       '--creative', '--seed', '42', '--render-distance', '4',
@@ -68,6 +83,8 @@ class Run:
         self.out = Path(tempfile.mkdtemp(prefix='hza-', dir=args.out)).resolve()
         print(f'Evidence: {self.out}', flush=True)
         env = lab.game_env(controller_base())
+        if self.backend:
+            env['WGPU_BACKEND'] = self.backend
         env['HORIZON_HOME'] = str(Path(env['HORIZON_HOME']).resolve())
         for name in ('DISPLAY', 'WAYLAND_DISPLAY', 'HORIZON_CONTROL_SOCKET'):
             env.pop(name, None)
@@ -134,6 +151,10 @@ class Run:
                             'stale session after resume')
                     require(any(m['id'] == 'agentprobe' and m['version'] == '1.0.0' and m['enabled']
                                 for m in hello['mods']), 'wrong fixture or version')
+                    if self.backend:
+                        capture = self.command('observe', '--fields', 'render')
+                        check_backend(capture, self.backend)
+                        save(self.out / f'{name}-renderer.json', capture)
                     state = self.state()
                     require(state['world'] and state['player'], 'world or player not ready')
                     record = {k: info[k] for k in ('run_id', 'session_id', 'pid',
@@ -243,6 +264,7 @@ def main():
     parser.add_argument('--bin-dir', type=Path, default=lab.cargo_target() / 'fast')
     parser.add_argument('--resources', type=Path, default=lab.RESOURCES)
     parser.add_argument('--out', type=Path)
+    rendered_options(parser)
     args = parser.parse_args()
     require(importlib.util.find_spec('PIL') is not None, 'Pillow is required to verify rendered PNGs')
     Run(args).exercise()

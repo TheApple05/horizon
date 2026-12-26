@@ -33,6 +33,17 @@ python tools/test_agent_session.py --bin-dir target/fast --resources <prepared> 
 python tools/test_agent_session_mod.py --bin-dir target/fast --resources <prepared>
 ```
 
+Add `--backend dx12`, `--backend vulkan`, `--backend metal` or `--backend gl` to a
+rendered test to force the backend and verify the renderer's report after each launch.
+Both drivers accept `--fixture-game <path>` for a separately staged client containing
+`agentprobe@1.0.0`. Use `--game` for the reference client in the logic and content tests.
+
+For a quick check without game files, set `HORIZON_GPU_TESTS_REQUIRE_ADAPTER=1`
+and `WGPU_BACKEND` to a single backend, then run
+`cargo test --locked -p horizon-client-render --lib windowless_frame_round_trip -- --nocapture`.
+Check the printed backend and device type. A CPU adapter tests software rendering only.
+The test opens the windowless device, clears a texture and checks the screenshot bytes.
+
 Use Python with Pillow for image assertions. The scripts print the private evidence directory.
 The content scenario crafts a recipe from a folder, then reopens the world using a packaged mod.
 The [native counter](../tools/fixtures/agent_session/src/main.rs) registers a key and a screen.
@@ -44,6 +55,11 @@ Use `--scenario isolation` to exercise two clients and an
 abrupt owner exit. This pairs the ordinary game and the fixture in independent worlds
 with the same name. `--scenario all` includes that extra load. `--scenario failures`
 checks opt-out during play, loss of a client and recovery on the same MCP connection.
+
+For a matching signed SDK, add `--agent-bin-dir target/fast` to the
+[render registry test](../tools/test_native_render_registry.py). This runs the same
+patch registration, remeshing and tint assertions through a private controller.
+It requires a build containing `fnr_render_registry@0.1.0` and retains the test logs.
 
 For a WebAssembly mod, follow the build steps in
 [the view-center driver](../tools/test_agent_session_wasm.py), then pass `--bin-dir`,

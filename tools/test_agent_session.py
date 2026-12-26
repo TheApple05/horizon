@@ -5,7 +5,8 @@
 
 Uses horizon-client for logic and content, overridable with --game. The content
 scenario crafts with a dev folder, then reopens the save with the packed .hmod.
-Only rendered and all need horizon-agent-session-game and Pillow. Two clients
+The rendered scenarios need Pillow. Rendered and isolation scenarios need the
+agentprobe fixture, overridable with --fixture-game. Two clients
 overlap only for logic isolation.
 No default socket, desktop, resource download or build step is used.
 """
@@ -23,9 +24,9 @@ import time
 import zipfile
 
 try:
-    from .test_agent_session_mod import Run, controller_base, lab, require, save
+    from .test_agent_session_mod import Run, check_backend, controller_base, lab, rendered_options, require, save
 except ImportError:
-    from test_agent_session_mod import Run, controller_base, lab, require, save
+    from test_agent_session_mod import Run, check_backend, controller_base, lab, rendered_options, require, save
 
 
 def read_reply(owner, timeout):
@@ -165,6 +166,8 @@ class RenderedProbe(Run):
             require(not self.mcp.call('input_log', origin='user')['events'], 'physical input')
             capture = self.mcp.call('observe', fields='render,events,mods')
             save(self.out / f'{name}-rendered.json', capture)
+            if self.suite.backend:
+                check_backend(capture, self.suite.backend)
             require(capture['frame'] > 0 and
                     capture['data']['render']['renderer']['size'] == [960, 540],
                     'renderer did not adopt the requested dimensions')
@@ -191,16 +194,19 @@ class RenderedProbe(Run):
 
 
 class Suite:
-    def __init__(self, args):
+    def __init__(self, args, *, fixture_game=None, backend=None):
         self.ctl = lab.binary(args.bin_dir, 'horizon-ctl').resolve(strict=True)
         self.game = args.game or lab.binary(args.bin_dir, 'horizon-client')
-        self.fixture = lab.binary(args.bin_dir, 'horizon-agent-session-game')
+        self.fixture = fixture_game or lab.binary(args.bin_dir, 'horizon-agent-session-game')
+        self.backend = backend
         self.resources = args.resources.resolve(strict=True)
         if args.out:
             args.out.mkdir(parents=True, exist_ok=True)
         self.out = Path(tempfile.mkdtemp(prefix='hza-', dir=args.out)).resolve()
         print(f'Evidence: {self.out}', flush=True)
         env = lab.game_env(controller_base())
+        if backend:
+            env['WGPU_BACKEND'] = backend
         for key in ('HORIZON_CONTROL_SOCKET', 'DISPLAY', 'WAYLAND_DISPLAY'):
             env.pop(key, None)
         if env.get('HORIZON_HOME'):
@@ -236,16 +242,17 @@ class Suite:
                         child.wait(timeout=10)
                 child.stdout.close()
 
-    def run(self, *words, exit_code=0, env=None):
+    def run(self, *words, exit_code=0, env=None, timeout=90):
         options = self.options if env is None else dict(self.options, env=env)
-        result = subprocess.run([self.ctl, *words], **options, timeout=90,
+        result = subprocess.run([self.ctl, *words], **options, timeout=timeout,
                                 stdin=subprocess.DEVNULL, stderr=subprocess.PIPE)
         require(result.returncode == exit_code,
                 f'{words}: status {result.returncode}, {result.stdout} {result.stderr}')
         return result
 
-    def command(self, *words, exit_code=0):
-        return json.loads(self.run('--socket', self.socket, *words, exit_code=exit_code).stdout)
+    def command(self, *words, exit_code=0, timeout=90):
+        reply = self.run('--socket', self.socket, *words, exit_code=exit_code, timeout=timeout)
+        return json.loads(reply.stdout)
 
     def start(self, mode='logic'):
         return ['session', '--mode', mode, '--game', self.game.resolve(strict=True),
@@ -565,8 +572,11 @@ def main():
     parser.add_argument('--out', type=Path)
     parser.add_argument('--scenario', default='all',
                         choices=['all', 'no-ai', 'logic', 'isolation', 'failures', 'content', 'rendered'])
+    rendered_options(parser)
     args = parser.parse_args()
-    suite = Suite(args)
+    if args.backend and args.scenario not in ('all', 'rendered'):
+        parser.error('--backend needs --scenario rendered or all')
+    suite = Suite(args, fixture_game=args.fixture_game, backend=args.backend)
     if args.scenario in ('all', 'no-ai'):
         suite.no_ai()
     if args.scenario in ('all', 'logic', 'isolation'):
