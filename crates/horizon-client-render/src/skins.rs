@@ -691,9 +691,6 @@ impl Resolver {
         self.state_with(key, false)
     }
     fn state_with(&mut self, key: &NameOrId, paced: bool) -> Resolve {
-        if OFFLINE.load(std::sync::atomic::Ordering::Relaxed) {
-            return Resolve::Done(None);
-        }
         while let Ok((key, resolved)) = self.done.try_recv() {
             self.entries.insert(
                 key,
@@ -711,9 +708,12 @@ impl Resolver {
                 None => Resolve::Pending,
             };
         }
-        // `fetchByName` refuses an invalid name without a fetch. Answer without
-        // caching: distinct invalid names must not fill the cache between sweeps.
-        if matches!(key, NameOrId::Name(name) if !valid_player_name(name)) {
+        // A local-only client can reuse a resolved profile but must never
+        // start a request. Invalid names also get a negative answer without
+        // filling the cache or reserving a fetch slot.
+        if OFFLINE.load(Ordering::Relaxed)
+            || matches!(key, NameOrId::Name(name) if !valid_player_name(name))
+        {
             return Resolve::Done(None);
         }
         // At the cap, leave the key uncached and answer `Pending`: the caller polls, and a later
