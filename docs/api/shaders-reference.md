@@ -310,7 +310,8 @@ Each `[[options]]` entry sets the WGSL `override` of the same name when the pipe
 - 12 post passes, 64 options, `budget.gpu_ms` up to 16.
 - 256 KiB per WGSL file, 8 MiB per pack.
 - Per stage: 20000 naga expressions over all its functions, 64 texture reads (samples,
-  gathers and loads, the prelude's included).
+  gathers and loads, the prelude's included). The same limits apply to each entry point after expanding calls and loops.
+  Use an integer counter with a constant start, limit and step, such as `for (var i = 0; i < 8; i++)`. Other loops are refused.
 
 ## The check
 
