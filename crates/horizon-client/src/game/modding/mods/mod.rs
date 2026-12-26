@@ -1271,11 +1271,15 @@ fn register_content(
             mod_api::__private::set_effect_owner(key, owner);
         }
     }
-    let behavior: serde_json::Value =
+    // Skip the block and state tables while registering fluid keys before the title screen.
+    #[derive(serde::Deserialize)]
+    struct FluidRegistry {
+        #[serde(default)]
+        fluids: serde_json::Value,
+    }
+    let behavior: FluidRegistry =
         horizon_world::json_file::read(&overlay.root.prepared().join("block-behaviours.json"))?;
-    let fluids = behavior["fluids"]
-        .as_array()
-        .ok_or("missing fluid registry")?;
+    let fluids = behavior.fluids.as_array().ok_or("missing fluid registry")?;
     let mut fluids = fluids
         .iter()
         .map(|value| value.as_str().ok_or("invalid fluid registry entry"))
