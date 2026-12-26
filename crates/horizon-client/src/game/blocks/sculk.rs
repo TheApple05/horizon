@@ -4400,7 +4400,6 @@ mod tests {
             let mut cart = Minecart::new(71, CartKind::Rideable, Vec3::new(0.5, 64.0625, 1.5));
             cart.on_rails = true;
             game.carts.push(cart);
-            use horizon_client::items::ItemStack;
             game.spawn_item(
                 ItemStack::new("minecraft:stone", 1),
                 [0.5, 70.0, 0.5],
