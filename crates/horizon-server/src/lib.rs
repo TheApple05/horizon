@@ -19,6 +19,7 @@ mod management_schema;
 mod management_tls;
 mod mcp;
 mod panel;
+mod permissions;
 mod process;
 mod proxy;
 mod prune;
@@ -91,6 +92,20 @@ Usage: horizon-server [--dir DIR] [--backups-path DIR] <command>
               it; goes back by itself if the game isn't up within the timeout (300 s).
               --archive FILE --version NAME installs an archive you have, unverified
   rollback    Back to the release used before the update
+  permissions review
+              List pending mod web destinations and the selected engine fingerprint.
+  permissions allow|deny|revoke REQUEST
+              Decide one mod HTTP request. Restart a running engine to apply changes.
+  permissions delegate NAME REQUEST
+              Issue a private review key for this request in the local panel. A new key for
+              that name replaces the old one. Keep keys private and out of server logs.
+  permissions withdraw NAME
+              Revoke the named panel key immediately. This leaves its past decisions in place.
+  permissions unrestricted FINGERPRINT --accept-risk
+              Allow the whole native engine and its mods to run with the server account's rights.
+              All can access its files, credentials and network. Review the code first.
+  permissions block
+              Remove that override. Stop the running engine to end its current access.
   config [--json]
               The settings in server.toml
   config set KEY=VALUE... [--json]
@@ -168,6 +183,7 @@ pub fn main() -> ExitCode {
         Some("console") => console::run(&dir),
         Some("mcp") => mcp::serve(&dir),
         Some("panel") => cli::panel(&dir),
+        Some("permissions") => permissions::command(&dir, &args[1..]),
         Some("backup") => cli::backup(&dir, args.get(1).map(String::as_str)),
         Some("backups") => cli::backups(&dir, args[1..].iter().any(|a| a == "--json")),
         Some("service") => service::command(&dir, &args[1..]),

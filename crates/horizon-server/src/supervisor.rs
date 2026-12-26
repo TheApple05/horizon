@@ -259,7 +259,7 @@ pub fn run(dir: &Path) -> Result<(), String> {
     // Half-copied game files would only crash the engine again at every restart: name what is missing.
     engine::check_prepared(&resources)?;
     // A game the system can't load would only crash again at every restart: say why at once.
-    engine::check_starts(&program)?;
+    engine::check_starts(&program, dir, &config)?;
     let _lock = lock_world(dir)?;
     let shared = Shared::new(dir);
     // This thread runs the supervise loop.
@@ -327,7 +327,6 @@ pub fn run(dir: &Path) -> Result<(), String> {
     println!("[horizon] force-stop-v1");
     let mut crashes: Vec<Instant> = Vec::new();
     let mut watch: Option<Watch> = None;
-    let (mut program, mut resources) = (program, resources);
     loop {
         let backup_gate = shared.backing_up.lock().unwrap();
         // Read again before every start: edits to server.toml apply on the next restart, and so does a
@@ -339,6 +338,10 @@ pub fn run(dir: &Path) -> Result<(), String> {
         }
         // Queued while the game ran, stopped or was already stopping: applied before this start,
         // whatever ended the last game, not left for some later restart.
+        if shared.restore.lock().unwrap().is_some() {
+            let selected = launch::program_in(&config, dir, shared.install.as_ref())?;
+            crate::permissions::check(dir, &config, &selected)?;
+        }
         if let Some(w) = apply_queued(&shared, dir, &config) {
             watch = Some(w);
         }
@@ -347,11 +350,9 @@ pub fn run(dir: &Path) -> Result<(), String> {
             note(&shared, "ERROR", &format!("Not starting: {e}"));
             return Err(e);
         }
-        if let Ok(found) = launch::program_in(&config, dir, shared.install.as_ref())
-            && let Ok(found_resources) = launch::resources(&config, dir, Some(&found))
-        {
-            (program, resources) = (found, found_resources);
-        }
+        let program = launch::program_in(&config, dir, shared.install.as_ref())?;
+        crate::permissions::check(dir, &config, &program)?;
+        let resources = launch::resources(&config, dir, Some(&program))?;
         let written = config
             .write_properties(dir)
             .map_err(|e| format!("server.properties: {e}"))?;
@@ -593,8 +594,8 @@ fn switch(
         shared.finish_update(false, format!("Stayed on {from}: {e}"));
         return None;
     }
-    if let Err(e) =
-        launch::program_in(config, dir, Some(install)).and_then(|p| engine::check_starts(&p))
+    if let Err(e) = launch::program_in(config, dir, Some(install))
+        .and_then(|p| engine::check_starts(&p, dir, config))
     {
         let back = install
             .switch_back(&from, previous.as_deref())

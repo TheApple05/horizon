@@ -21,8 +21,26 @@ pub const RESTART_EXIT_CODE: i32 = 75;
 /// Checks that the game program starts at all: `--help` loads no game files, so it fails only when the
 /// system can't load the program, as on a Linux without the ALSA and udev libraries the full game links
 /// (the server build doesn't). The reason, with what to install.
-pub fn check_starts(program: &Path) -> Result<(), String> {
+pub fn check_starts(
+    program: &Path,
+    dir: &Path,
+    config: &crate::config::Config,
+) -> Result<(), String> {
+    let reviewed = crate::permissions::reviewed_record(dir, config, program)?;
+    probe(program, reviewed.as_deref())
+}
+
+fn probe(program: &Path, reviewed: Option<&str>) -> Result<(), String> {
     let mut command = crate::process::command(program);
+    command.env_remove("HORIZON_REVIEWED_NATIVE_RECORD");
+    if let Some(hash) = reviewed {
+        command.env("HORIZON_REVIEWED_NATIVE_RECORD", hash);
+    }
+    command
+        .env_remove("HORIZON_APPROVED_MOD_HTTP")
+        .env_remove("HORIZON_SUPERVISED")
+        .env_remove("HORIZON_CLIENT_WEB_GRANTS")
+        .env_remove("HORIZON_CLIENT_WEB_REVIEW");
     let output = command
         .arg("--help")
         .stdin(Stdio::null())
@@ -169,6 +187,7 @@ pub fn spawn(
     )
     .map_err(|e| format!("{}: {e}", program.display()))?;
     let claims = lease(program, &command, dir)?;
+    crate::permissions::prepare(dir, program, &mut command)?;
     let child = command
         .spawn()
         .map_err(|e| format!("{}: {e}", program.display()))?;
@@ -735,14 +754,14 @@ mod tests {
     #[cfg(unix)]
     fn check_written(program: &Path) -> Result<(), String> {
         for _ in 0..50 {
-            match check_starts(program) {
+            match probe(program, None) {
                 Err(e) if e.contains("Text file busy") => {
                     std::thread::sleep(std::time::Duration::from_millis(20))
                 }
                 other => return other,
             }
         }
-        check_starts(program)
+        probe(program, None)
     }
 
     #[cfg(unix)]

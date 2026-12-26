@@ -667,6 +667,9 @@ pub fn restore(dir: &Path, name: &str, dimension: Option<&str>, yes: bool) -> Re
         );
         return Ok(());
     }
+    if let Ok(program) = horizon_server_launch::program(&config, dir) {
+        crate::permissions::check(dir, &config, &program)?;
+    }
     let _lock = supervisor::lock_world(dir)?;
     let done = match &dimension {
         Some(d) => backup::restore_dimension(dir, &config, &name, d)?,
@@ -725,6 +728,7 @@ pub fn convert(dir: &Path, args: &[String]) -> Result<(), String> {
     let resources = horizon_server_launch::resources(&config, dir, Some(&program))?;
     let world = world.unwrap_or_else(|| dir.join(&config.world.name));
     let mut command = convert_command(&program, dir, &resources, &world, into, keep_staging);
+    crate::permissions::prepare(dir, &program, &mut command)?;
     let status = command
         .status()
         .map_err(|e| format!("running {}: {e}", program.display()))?;

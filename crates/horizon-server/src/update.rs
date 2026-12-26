@@ -955,8 +955,8 @@ fn switch_stopped(dir: &Path, install: &Install, tag: &str) -> Result<(), String
     };
     let previous = install.previous();
     install.switch(tag)?;
-    if let Err(e) =
-        launch::program_in(&config, dir, Some(install)).and_then(|p| engine::check_starts(&p))
+    if let Err(e) = launch::program_in(&config, dir, Some(install))
+        .and_then(|p| engine::check_starts(&p, dir, &config))
     {
         install.switch_back(&from, previous.as_deref())?;
         return Err(format!("stayed on {from}: {e}"));

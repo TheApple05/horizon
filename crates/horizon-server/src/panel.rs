@@ -332,6 +332,17 @@ fn handle(shared: &Arc<Shared>, address: SocketAddr, request: &Request) -> Respo
     if path == "/api/v1/panel/login" {
         return Response::error(403, "login links come from `horizon-server panel` only");
     }
+    // A normal panel login or API token never authorizes a host permission.
+    // Keep review keys off network-facing HTTP connections.
+    if path == "/api/v1/panel/mod-permissions" {
+        if method != "POST" || !address.ip().is_loopback() || request.body.len() > 1024 {
+            return Response::error(403, "Use the loopback panel or the host terminal");
+        }
+        return match crate::permissions::panel(&shared.dir, &request.body) {
+            Ok(value) => Response::json(200, &value),
+            Err(e) => Response::error(403, &e),
+        };
+    }
     api::route(shared, request)
 }
 
@@ -417,6 +428,39 @@ mod tests {
         assert!(auth.use_session(&token, t0 + 2 * eleven_hours));
         // ...but a full idle window after the last use ends it.
         assert!(!auth.use_session(&token, t0 + 2 * eleven_hours + SESSION_IDLE));
+    }
+
+    #[test]
+    fn web_approval_is_separate_from_the_api_and_a_signed_in_panel() {
+        let shared = Shared::with_install(std::path::Path::new("."), None);
+        let address: SocketAddr = "127.0.0.1:8130".parse().unwrap();
+        let mut request = Request {
+            method: "POST".into(),
+            path: "/api/v1/panel/mod-permissions".into(),
+            query: String::new(),
+            headers: vec![
+                ("Host".into(), address.to_string()),
+                ("X-Horizon".into(), "1".into()),
+            ],
+            body: br#"{"action":"allow","id":"audit"}"#.to_vec(),
+        };
+        // Even an authenticated API user cannot invoke this route. A panel session
+        // still needs a distinct review key, and only on a loopback-bound panel.
+        assert_eq!(api::route(&shared, &request).status, 404);
+        assert_eq!(handle(&shared, address, &request).status, 401);
+        let session = shared.panel.lock().unwrap().open_session(Instant::now());
+        request.headers.push((SESSION_HEADER.into(), session));
+        assert_eq!(handle(&shared, address, &request).status, 403);
+        let remote: SocketAddr = "192.0.2.1:8130".parse().unwrap();
+        request.headers[0].1 = remote.to_string();
+        request.body = br#"{"action":"review","key":"unused"}"#.to_vec();
+        assert_eq!(handle(&shared, remote, &request).status, 403);
+        request.headers[0].1 = address.to_string();
+        request.method = "PATCH".into();
+        request.path = "/api/v1/config".into();
+        request.body = br#"{"changes":{"mod_http.audit.hosts":"web.example.org"}}"#.to_vec();
+        assert_eq!(api::route(&shared, &request).status, 403);
+        assert_eq!(handle(&shared, address, &request).status, 403);
     }
 
     #[test]
