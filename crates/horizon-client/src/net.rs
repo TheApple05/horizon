@@ -3436,7 +3436,7 @@ fn lan_target(address: &str) -> Option<(String, u16)> {
 
 #[cfg(test)]
 mod tests {
-    use horizon_protocol::payload_negotiation::{Control, Manifest};
+    use horizon_protocol::payload_negotiation::{CHANNEL, Control, Manifest};
 
     #[test]
     fn a_lan_join_takes_only_an_ip_and_a_port() {
@@ -4229,7 +4229,7 @@ mod tests {
 
     #[test]
     fn configuration_holds_mod_payload_negotiation_until_server_initiates() {
-        use horizon_protocol::payload_negotiation::{CHANNEL, Flow, Phase, RegistrationPhase};
+        use horizon_protocol::payload_negotiation::{Flow, Phase, RegistrationPhase};
         let mut builder = Manifest::builder();
         builder
             .register(
@@ -4469,7 +4469,6 @@ mod tests {
                 )
                 .unwrap();
             if expected_mods {
-                use horizon_protocol::payload_negotiation::{CHANNEL, Control};
                 server
                     .send(
                         &cfg::Clientbound::CustomPayload(cfg::CustomPayload {
@@ -4494,7 +4493,6 @@ mod tests {
                     cfg::Serverbound::CustomPayload(p)
                         if p.channel == horizon_protocol::payload_negotiation::CHANNEL =>
                     {
-                        use horizon_protocol::payload_negotiation::{CHANNEL, Control, Manifest};
                         if Control::decode(&p.data).unwrap() == Control::Query {
                             server
                                 .send(
@@ -4919,7 +4917,6 @@ mod tests {
                 continue;
             }
             if expects_offer {
-                use horizon_protocol::payload_negotiation::{CHANNEL, Control};
                 server
                     .send(
                         &cfg::Clientbound::CustomPayload(cfg::CustomPayload {
@@ -4937,7 +4934,6 @@ mod tests {
                 )
                 .unwrap();
             if expects_offer {
-                use horizon_protocol::payload_negotiation::{CHANNEL, Control, Manifest};
                 let (id, body) = server.recv().unwrap();
                 assert_eq!(
                     cfg::Serverbound::decode(id, &body).unwrap(),
@@ -4982,7 +4978,6 @@ mod tests {
                     cfg::Serverbound::CustomPayload(p) => {
                         assert_ne!(p.channel, "minecraft:brand");
                         if p.channel == horizon_protocol::payload_negotiation::CHANNEL {
-                            use horizon_protocol::payload_negotiation::Control;
                             // A client with no mods offers the engine's declarations.
                             let local = crate::raw_payloads::Local::capture(
                                 crate::raw_payloads::Side::Client,

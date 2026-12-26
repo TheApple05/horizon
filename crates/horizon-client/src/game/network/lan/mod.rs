@@ -4506,7 +4506,6 @@ impl Game<'_> {
                 && !dead
                 && let Some((source, _)) = m.last_damage
             {
-                use horizon_client::mobs::Who;
                 let kind = super::creatures::source_damage_type(source);
                 // The player a mob sees is the guest acting.
                 let cause = source.attacker.and_then(|who| match who {

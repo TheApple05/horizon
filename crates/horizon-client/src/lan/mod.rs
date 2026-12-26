@@ -3185,8 +3185,6 @@ mod tests {
             socket.read(&mut byte).unwrap()
         };
         let modern_status = |address: &str, port: u16| -> Result<String, String> {
-            use horizon_protocol::packets::{Empty, handshake, status};
-
             let mut c = Connection::connect("127.0.0.1", port, timeout)
                 .map_err(|error| error.to_string())?;
             c.reader

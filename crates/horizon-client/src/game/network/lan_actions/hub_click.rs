@@ -639,7 +639,10 @@ mod quarantine_tests {
     use crate::game::minecarts::{CartKind, Minecart};
     use crate::game::native_guest_turn_tests::with_guests;
     use horizon_client::lan::playerdata;
-    use horizon_core::provenance::{Actor, Loaded, Location, MintSource, Minted, Query, StackId};
+    use horizon_core::provenance::{
+        Actor, Cause, Held, Loaded, Location, MintSource, Minted, Origin, Query, StackId,
+        Transaction,
+    };
 
     #[test]
     #[ignore = "daily"]
@@ -1479,7 +1482,6 @@ mod quarantine_tests {
     fn provenance_a_duplicating_vehicle_click_raises_count_inflation() {
         crate::entry::install_client_hooks();
         with_guests(|game| {
-            use crate::game::minecarts::{CartKind, Minecart};
             let (_dir, sink) = vehicle_game(game, "alert");
             game.next_entity += 1;
             let id = game.next_entity;
@@ -1642,7 +1644,7 @@ mod quarantine_tests {
     #[ignore = "daily"]
     fn provenance_a_hopper_take_from_a_vehicle_records_only_the_stack_it_moves() {
         with_guests(|game| {
-            use horizon_core::provenance::{Cause, Destroy, Held, Location, Origin, Transaction};
+            use horizon_core::provenance::Destroy;
             let (_dir, sink) = vehicle_game(game, "alert");
             let mut pickaxe = ItemStack::new("minecraft:diamond_pickaxe", 1);
             pickaxe.stack_id = StackId::from_raw(sink.reserve(1).start);
@@ -1696,7 +1698,6 @@ mod quarantine_tests {
     #[ignore = "daily"]
     fn provenance_a_hopper_merge_from_a_vehicle_ends_the_merged_id() {
         with_guests(|game| {
-            use horizon_core::provenance::{Cause, Held, Location, Origin, Transaction};
             let (_dir, sink) = vehicle_game_tracking(game, "alert", "all");
             let ids = sink.reserve(2);
             let mut single = ItemStack::new("minecraft:diamond", 1);
@@ -1760,9 +1761,7 @@ mod quarantine_tests {
     /// it ended: rc11's click that put the stack in the cart left the cart's slot out of its
     /// after. A hopper's take of that stack, whole or one of it, moves it and raises nothing.
     fn a_hopper_take_of_a_stack_an_rc11_click_ended(game: &mut Game<'_>, stack: ItemStack) {
-        use horizon_core::provenance::{
-            Cause, Census, Flush, Held, Origin, Pass, Place, Transaction,
-        };
+        use horizon_core::provenance::{Census, Flush, Pass, Place};
         let (dir, sink) = vehicle_game(game, "alert");
         let mut stack = stack;
         stack.stack_id = StackId::from_raw(sink.reserve(1).start);
