@@ -862,6 +862,13 @@ impl RayScene {
                 return;
             }
         }
+        // Only trim the retained store once we know the TLAS will be rebuilt.
+        // The old TLAS may still address sections that left this frame.
+        if let Some(e) = &mut self.entities
+            && e.retained.shrink(device, encoder)
+        {
+            self.generation += 1;
+        }
         // One growth a frame, for all it builds: each store before the last one stays in memory
         // until the frame is submitted.
         let mut counted = FxHashSet::default();
