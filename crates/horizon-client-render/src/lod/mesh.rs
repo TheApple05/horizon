@@ -83,6 +83,7 @@ impl Look for [u32; 2] {
 }
 #[derive(Default)]
 pub(super) struct Mesher {
+    pub(super) spare: SectionMesh,
     styles: FxHashMap<(BlockStateId, u8), Styles>,
     /// The block whose top is drawn where snow lies (`SNOW_ON_TOP`).
     snow: Option<BlockStateId>,
@@ -105,14 +106,15 @@ impl Mesher {
         finer: &[TileKey],
     ) -> SectionMesh {
         let (c, b) = (covered, covered_bounds);
+        let mesh = std::mem::take(&mut self.spare);
         match self.looks != 0 {
             false => {
                 let material = |s: &Span, d, at| self.material(s, d, at, context);
-                mesh_columns_with_edges::<()>(key, columns, c, b, neighbors, finer, material)
+                mesh_into::<()>(mesh, key, columns, c, b, neighbors, finer, material)
             }
             true => {
                 let material = |s: &Span, d, at| self.material(s, d, at, context);
-                mesh_columns_with_edges::<[u32; 2]>(key, columns, c, b, neighbors, finer, material)
+                mesh_into::<[u32; 2]>(mesh, key, columns, c, b, neighbors, finer, material)
             }
         }
     }
@@ -522,7 +524,30 @@ fn heightmap(column: &[Span], mut fluid: impl FnMut(&Span) -> bool) -> Spans {
     }
     spans
 }
+#[cfg(test)]
 fn mesh_columns_with_edges<L: Look>(
+    key: TileKey,
+    columns: &[&[Span]],
+    covered: &FxHashSet<(i32, i32)>,
+    covered_bounds: Option<[i32; 4]>,
+    neighbors: &[Vec<EdgeColumn<'_>>; 4],
+    finer: &[TileKey],
+    material: impl FnMut(&Span, Direction, [i32; 2]) -> Material<L>,
+) -> SectionMesh {
+    mesh_into(
+        SectionMesh::default(),
+        key,
+        columns,
+        covered,
+        covered_bounds,
+        neighbors,
+        finer,
+        material,
+    )
+}
+
+fn mesh_into<L: Look>(
+    mut mesh: SectionMesh,
     key: TileKey,
     columns: &[&[Span]],
     covered: &FxHashSet<(i32, i32)>,
@@ -862,7 +887,6 @@ fn mesh_columns_with_edges<L: Look>(
             }
         }
     }
-    let mut mesh = SectionMesh::default();
     // Merged first, to size the vertex lists once; only a face `emit` cuts
     // into pieces grows them.
     let mut quads = [0usize; 2];

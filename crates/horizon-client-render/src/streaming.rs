@@ -464,20 +464,20 @@ struct Shared {
     emergency: std::sync::OnceLock<Arc<std::sync::atomic::AtomicBool>>,
 }
 #[derive(Default)]
-struct MeshPool {
+pub(crate) struct MeshPool {
     meshes: Vec<SectionMesh>,
     bytes: usize,
 }
 impl MeshPool {
     const BYTES: usize = 16 << 20;
     const COUNT: usize = 128;
-    fn take(&mut self) -> SectionMesh {
+    pub(crate) fn take(&mut self) -> SectionMesh {
         let mesh = self.meshes.pop().unwrap_or_default();
         self.bytes -= mesh.capacity_bytes();
         mesh
     }
     /// A rejected mesh is dropped by the caller, after releasing the lock.
-    fn put(&mut self, mut mesh: SectionMesh) -> Option<SectionMesh> {
+    pub(crate) fn put(&mut self, mut mesh: SectionMesh) -> Option<SectionMesh> {
         let bytes = mesh.capacity_bytes();
         if bytes == 0 || self.meshes.len() == Self::COUNT || bytes > Self::BYTES - self.bytes {
             return Some(mesh);

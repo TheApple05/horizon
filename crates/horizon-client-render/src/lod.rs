@@ -3163,6 +3163,9 @@ struct Wanted {
 }
 struct Shared {
     jobs: Mutex<VecDeque<Job>>,
+    /// Per-world, separate from the near sections. The renderer gives back
+    /// the CPU vertices once it has copied them into the upload belt.
+    meshes: Mutex<crate::streaming::MeshPool>,
     /// Tile meshes, nearest and most urgent first.
     mesh_jobs: Mutex<std::collections::BinaryHeap<MeshQueued>>,
     /// The latest chunk to summarize per column, queued as `Job::Observe`
@@ -3483,6 +3486,12 @@ pub struct Counters {
     pub mesh_jobs: u64,
 }
 impl Lod {
+    pub(crate) fn recycle_mesh(&self, mesh: SectionMesh) {
+        // Free oversized buffers outside the lock.
+        let rejected = self.shared.meshes.lock().unwrap().put(mesh);
+        drop(rejected);
+    }
+
     /// Tiles meshed from now on carry their quads' looks for a shader pack that reads them
     /// (`Mesher::looks`), with the Nether's face shades where `nether`.
     pub fn set_looks(&self, looks: bool, nether: bool) {
@@ -3526,6 +3535,7 @@ impl Lod {
         let sampler_threads = sampler_threads(cores, waiting);
         let shared = Arc::new(Shared {
             jobs: Mutex::new(VecDeque::new()),
+            meshes: Mutex::default(),
             mesh_jobs: Mutex::new(std::collections::BinaryHeap::new()),
             observed: Mutex::new(FxHashMap::default()),
             kinds: std::sync::OnceLock::new(),
@@ -3587,6 +3597,7 @@ impl Lod {
                                 let edges = input.edges();
                                 mesher.looks = shared.looks.load(Ordering::Relaxed);
                                 mesher.shader_pack = shared.shader_pack.load(Ordering::Relaxed);
+                                mesher.spare = shared.meshes.lock().unwrap().take();
                                 let mut mesh = mesher.mesh(
                                     job.key,
                                     &columns,

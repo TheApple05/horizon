@@ -1080,7 +1080,7 @@ impl Game<'_> {
                 // A finished job can hold hundreds of tiles: spread them
                 // over frames rather than stall one.
                 horizon_client::spans::time("lod_upload", || {
-                    renderer.upload_lods(std::time::Duration::from_millis(2))
+                    renderer.upload_lods_with_pool(std::time::Duration::from_millis(2), Some(lod))
                 });
             }
         }

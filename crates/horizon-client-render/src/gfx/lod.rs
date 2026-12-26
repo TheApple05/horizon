@@ -697,6 +697,11 @@ impl Renderer {
     /// Uploads queued tile meshes for about `budget` (at least one), then,
     /// once all are in, fades them in over the tiles they replace.
     pub fn upload_lods(&mut self, budget: Duration) {
+        self.upload_lods_with_pool(budget, None);
+    }
+
+    /// Live worlds can reuse the uploaded buffers on the next meshing job.
+    pub fn upload_lods_with_pool(&mut self, budget: Duration, lod: Option<&crate::lod::Lod>) {
         let start = Instant::now();
         if self.lod_pending.is_some() {
             // Far tiles fill the arenas too: large translucent pages wait for them.
@@ -750,6 +755,9 @@ impl Renderer {
                 || around_new.contains(&key)
                 || taken.overlaps(key, pending.cutout.as_ref(), &self.lod_cutout);
             self.upload_lod(key, &mesh, keep);
+            if let Some(lod) = lod {
+                lod.recycle_mesh(mesh);
+            }
             if start.elapsed() >= budget {
                 return;
             }

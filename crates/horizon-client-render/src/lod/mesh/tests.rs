@@ -425,6 +425,19 @@ fn tiles_without_looks_keep_their_sizes_and_their_mesh() {
         );
     }
     assert!(plain_mesh.solid_looks.is_empty() && plain_mesh.translucent_looks.is_empty());
+
+    // A live view can switch back from a shader pack while old buffers are in the pool.
+    let mut pool = crate::streaming::MeshPool::default();
+    let vertices = looked.solid.as_ptr();
+    assert!(pool.put(looked).is_none());
+    let reused = mesh_into::<()>(pool.take(), key, &refs, &set, None, &no_edges, &[], plain);
+    assert_eq!(vertices, reused.solid.as_ptr());
+    assert!(reused.solid_looks.is_empty() && reused.translucent_looks.is_empty());
+    assert_eq!(
+        super::super::digest_mesh(&reused),
+        super::super::digest_mesh(&plain_mesh)
+    );
+    assert_eq!(reused.sprite_layers, plain_mesh.sprite_layers);
 }
 /// Every solid quad the mesher emits packs into a far record, and the
 /// record gives the quad back bit for bit (`lod::packed`).
