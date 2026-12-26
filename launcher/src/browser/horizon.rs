@@ -587,15 +587,14 @@ fn blocked_single(index: &Index, p: &index::Project) -> Option<Blocked> {
         .iter()
         .filter(|v| v.targets(&p.kind, GAME))
         .collect();
-    if for_game.is_empty()
-        && p.kind == index::Kind::Mod
-        && p.versions
-            .iter()
-            .any(|v| index::previous_game(&v.game, GAME))
-    {
-        return Some(Blocked::EarlierSystem);
+    if for_game.is_empty() {
+        let earlier = p.kind == index::Kind::Mod
+            && p.versions
+                .iter()
+                .any(|v| index::previous_game(&v.game, GAME));
+        return earlier.then_some(Blocked::EarlierSystem);
     }
-    if for_game.is_empty() || installable(index, p).is_some() {
+    if installable(index, p).is_some() {
         return None;
     }
     if p.kind == index::Kind::Shader {
@@ -1211,9 +1210,7 @@ impl Source for Registry {
 
     fn versions(&self, project: &Project) -> Result<Vec<Version>, String> {
         let index = index()?;
-        let p = index
-            .project(&project.id)
-            .ok_or_else(|| format!("{} isn't in Horizon's registry.", project.title))?;
+        let p = project_in(&index, project)?;
         Ok(p.versions
             .iter()
             .map(|v| version_of(&index, p, v))
@@ -1239,9 +1236,7 @@ impl Source for Registry {
     fn details(&self, project: &Project) -> Result<Details, String> {
         refresh_ratings();
         let index = index()?;
-        let p = index
-            .project(&project.id)
-            .ok_or_else(|| format!("{} isn't in Horizon's registry.", project.title))?;
+        let p = project_in(&index, project)?;
         let newest_any = p.versions.first();
         let body = details_body(&index, p);
         // Who publishes it: the GitHub accounts the registry checked at submission.

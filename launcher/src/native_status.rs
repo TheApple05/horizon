@@ -205,18 +205,15 @@ pub fn migrate_native_consents(settings: &mut backend::Settings) -> bool {
     if settings.native_consents_migrated {
         return false;
     }
-    let mut homes: Vec<PathBuf> = crate::instances::list_with_removed()
+    let instances = crate::instances::list_with_removed()
         .into_iter()
-        .map(|instance| instance.home)
-        .collect();
-    homes.extend(
-        crate::browser::horizon::pack::list()
-            .into_iter()
-            .map(|installed| crate::browser::horizon::pack::home(&installed.work)),
-    );
-    let mods: Vec<(String, String)> = homes
-        .iter()
-        .flat_map(|home| enabled_consents(home))
+        .map(|i| i.home);
+    let packs = crate::browser::horizon::pack::list()
+        .into_iter()
+        .map(|p| crate::browser::horizon::pack::home(&p.work));
+    let mods: Vec<_> = instances
+        .chain(packs)
+        .flat_map(|home| enabled_consents(&home))
         .filter_map(|(id, digest)| digest.map(|digest| (id, digest)))
         .collect();
     settings.grandfather_native_mods(&mods);
