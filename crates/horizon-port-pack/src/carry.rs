@@ -2993,7 +2993,7 @@ mod tests {
             key: "example".into(),
             class: "content".into(),
             tier: "data".into(),
-            jar: Some(jar.clone()),
+            jar: Some(jar),
             ..Default::default()
         }];
         // Even a green harness leaves it partial: it checks blocks and items only.
@@ -3021,22 +3021,17 @@ mod tests {
 
         // The recipe count is left out when no result names `item`, and plural past one.
         let report_file = out.join("carry-report.json");
-        let carried_report: Value =
+        let mut carried_report: Value =
             serde_json::from_slice(&fs::read(&report_file).unwrap()).unwrap();
         for (n, says) in [(0, "(NBT in loot"), (2, "(2 recipe results name `item`")] {
-            let mut c = carried_report.clone();
-            c["recipes_old_result"] = json!(n);
-            fs::write(&report_file, serde_json::to_vec(&c).unwrap()).unwrap();
+            carried_report["recipes_old_result"] = json!(n);
+            fs::write(&report_file, serde_json::to_vec(&carried_report).unwrap()).unwrap();
             let reason = &report::build(&records, &work)[0].reason;
             assert!(reason.contains(says), "{reason}");
         }
 
         // An older build's report of the same jar carried nothing: not one Port can carry.
-        fs::write(
-            out.join("carry-report.json"),
-            br#"{"old_layout":true,"copied":0}"#,
-        )
-        .unwrap();
+        fs::write(report_file, br#"{"old_layout":true,"copied":0}"#).unwrap();
         let rows = report::build(&records, &work);
         assert_eq!(rows[0].status, Status::NotYet);
         assert!(rows[0].plain.contains("1.20 or older"), "{}", rows[0].plain);
@@ -3442,7 +3437,7 @@ mod tests {
     #[test]
     fn a_recipe_already_in_26_3_form_is_kept() {
         let list = json!(["minecraft:coal", "minecraft:charcoal"]);
-        assert_eq!(ingredient(&list), Some(list.clone()));
+        assert_eq!(ingredient(&list), Some(list));
         let mut torch = json!({"type": "minecraft:crafting_shaped", "pattern": ["X", "#"],
             "key": {"#": "minecraft:stick", "X": ["minecraft:coal", "minecraft:charcoal"]},
             "result": {"id": "m:torch", "count": 4}});
