@@ -1852,9 +1852,6 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn own_random_brain_tick_keeps_the_entity_random_sequence() {
-        use horizon_core::geometry::Vec3;
-        use horizon_core::random::LegacyRandom;
-        use std::sync::Arc;
         let ran = crate::mobs::world::with_test_world(&[], |w, types| {
             let make = || {
                 Mob::new(
@@ -1889,7 +1886,6 @@ mod tests {
 
     fn villager() -> Mob {
         use crate::mobs::{Anim, Brain, Flags, MobType, Part, Species};
-        use std::sync::Arc;
         let kind = Arc::new(MobType {
             shadow: None,
             id: "minecraft:villager".into(),

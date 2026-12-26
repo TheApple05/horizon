@@ -3099,7 +3099,6 @@ mod tests {
         use crate::mobs::goals::Cx;
         use crate::mobs::path::{Path, PathNode, PathType};
         use crate::mobs::world::with_test_world;
-        use std::sync::Arc;
         let mut outcomes = Vec::new();
         if !with_test_world(&[], |w, _| {
             for tame in [false, true] {

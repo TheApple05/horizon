@@ -1186,9 +1186,7 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_stabs_knockback_counts_the_attack_knockback_attribute() {
-        use super::stab_attack;
-        use crate::mobs::{MobEvent, Who, gear, world::with_test_world};
-        use horizon_core::geometry::Vec3;
+        use crate::mobs::{Who, gear, world::with_test_world};
         use std::sync::Arc;
         let mut powers: Vec<f64> = Vec::new();
         let ran = with_test_world(&[], |w, types| {
@@ -1233,9 +1231,7 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_stab_reads_the_stacks_damage_type_component() {
-        use super::stab_attack;
-        use crate::mobs::{DamageKind, MobEvent, Who, world::with_test_world};
-        use horizon_core::geometry::Vec3;
+        use crate::mobs::{DamageKind, Who, world::with_test_world};
         use horizon_core::nbt::Tag;
         use std::sync::Arc;
         let mut out: Vec<String> = Vec::new();
@@ -1312,9 +1308,7 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_stab_of_the_player_ignites_only_if_the_hit_lands() {
-        use super::stab_attack;
-        use crate::mobs::{MobEvent, Who, gear, world::with_test_world};
-        use horizon_core::geometry::Vec3;
+        use crate::mobs::{Who, gear, world::with_test_world};
         use std::sync::Arc;
         let mut ignites: Vec<String> = Vec::new();
         let ran = with_test_world(&[], |w, types| {
@@ -1361,9 +1355,7 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_stab_plays_the_attackers_attack_sound() {
-        use super::stab_attack;
-        use crate::mobs::{MobEvent, Who, world::with_test_world};
-        use horizon_core::geometry::Vec3;
+        use crate::mobs::{Who, world::with_test_world};
         use std::sync::Arc;
         let mut heard: Vec<Vec<&'static str>> = Vec::new();
         let ran = with_test_world(&[], |w, types| {

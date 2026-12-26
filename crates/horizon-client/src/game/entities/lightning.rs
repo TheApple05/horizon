@@ -1470,7 +1470,7 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn thunder_rolls_draw_from_the_pass_random_in_chunk_order() {
-        use horizon_core::random::{LegacyRandom, LevelRandom};
+        use horizon_core::random::LevelRandom;
         let mut resources = None;
         let mut game = crate::game::game_tests::tests::server_game(&mut resources);
         // A seed whose first roll hits (0 of 100000) and second misses.
@@ -1506,7 +1506,7 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_weather_bolt_ticks_in_the_tick_it_spawned() {
-        use horizon_core::random::{LegacyRandom, LevelRandom};
+        use horizon_core::random::LevelRandom;
         let mut resources = None;
         let mut game = crate::game::game_tests::tests::server_game(&mut resources);
         let mut seed = 0;
