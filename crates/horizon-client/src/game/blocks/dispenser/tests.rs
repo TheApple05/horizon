@@ -1,4 +1,6 @@
 use super::*;
+use horizon_client::chunk::Chunk;
+use horizon_core::nbt::Tag;
 
 /// What a dispense probe part heard: which part, and the dispenser it was for.
 #[derive(Clone, Default)]
@@ -67,9 +69,6 @@ impl mod_api::Hooks for Probe {
 #[test]
 #[ignore = "daily"]
 fn the_faced_block_answers_before_the_item_and_vanilla_stands_when_no_part_listens() {
-    use horizon_client::chunk::Chunk;
-    use std::sync::Arc;
-
     let heard = Heard::default();
     let mods: mod_api::Mods = vec![mod_api::ModEntry::new(
         "dispense_probe",
@@ -162,9 +161,6 @@ fn the_faced_block_answers_before_the_item_and_vanilla_stands_when_no_part_liste
 #[test]
 #[ignore = "daily"]
 fn a_dispensed_snowball_gains_no_can_break_but_a_dispensed_arrow_keeps_its_stacks() {
-    use horizon_client::chunk::Chunk;
-    use std::sync::Arc;
-
     super::super::native_entity_refs::tests::with_game(|game| {
         game.options.dedicated = Some(Vec::new());
         game.world
@@ -216,9 +212,6 @@ fn a_dispensed_snowball_gains_no_can_break_but_a_dispensed_arrow_keeps_its_stack
 #[test]
 #[ignore = "daily"]
 fn a_feature_the_level_does_not_enable_drops_instead_of_launching() {
-    use horizon_client::chunk::Chunk;
-    use std::sync::Arc;
-
     super::super::native_entity_refs::tests::with_game(|game| {
         game.options.dedicated = Some(Vec::new());
         game.world
@@ -344,7 +337,6 @@ fn dress(game: &mut Game<'_>, row: u32, stack: ItemStack) -> (bool, Option<Slot>
 
 /// An iron helmet whose `equippable` is removed (`fields` None) or replaced by `fields`.
 fn helmet_with(fields: Option<Vec<(&str, horizon_core::nbt::Tag)>>) -> ItemStack {
-    use horizon_core::nbt::Tag;
     let mut helmet = ItemStack::new("minecraft:iron_helmet", 1);
     let (id, value) = match fields {
         Some(fields) => ("minecraft:equippable", Tag::compound(fields)),
@@ -415,7 +407,6 @@ fn a_can_equip_part_decides_which_entity_a_dispenser_dresses() {
 #[test]
 #[ignore = "daily"]
 fn a_dispenser_reads_the_stacks_own_equippable() {
-    use horizon_core::nbt::Tag;
     super::super::native_entity_refs::tests::with_game(|game| {
         game.options.dedicated = Some(Vec::new());
         let slot = |name: &str| ("slot", Tag::String(name.into()));
@@ -488,7 +479,6 @@ fn a_dispensed_helmet_is_a_guaranteed_drop() {
 #[test]
 #[ignore = "daily"]
 fn a_can_equip_part_decides_whether_a_dispenser_dresses_a_guest() {
-    use horizon_core::nbt::Tag;
     let fits = Fits::new("minecraft:armor_stand");
     fits.installed(|| {
         let mut resources = None;
@@ -533,7 +523,7 @@ fn bucket_ambient_extraction_keeps_the_bound_mob_owner() {
     use horizon_mod_runtime::attachments::{
         AttachmentType, Attachments, HasAttachmentLifetime, Holder, index::AttachmentIndex,
     };
-    use std::sync::{Arc, Mutex};
+    use std::sync::Mutex;
     static VALUE: AttachmentType<i32> = AttachmentType {
         namespace: "test",
         name: "ambient_lifetime",
@@ -844,8 +834,7 @@ fn mod_dispenser_answers_preserve_fallback_and_own_consumption() {
 #[test]
 #[ignore = "daily"]
 fn a_dispenser_brush_rolls_its_table_against_the_armadillo() {
-    use horizon_client::chunk::Chunk;
-    use std::sync::{Arc, Mutex};
+    use std::sync::Mutex;
 
     // (table, entity, player, used, tool item)
     type Heard = (
@@ -1251,7 +1240,6 @@ fn sections_sort_as_their_packed_keys() {
 #[test]
 #[ignore = "daily"]
 fn a_dispensed_equip_sound_plays_on_the_wearers_source() {
-    use horizon_core::nbt::Tag;
     super::super::native_entity_refs::tests::with_game(|game| {
         game.options.dedicated = Some(Vec::new());
         let equips = |game: &mut Game<'_>| -> Vec<usize> {

@@ -3843,6 +3843,10 @@ fn event_cause(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::game::native_entity_refs::tests::with_game;
+    use horizon_client::{chunk::Chunk, items::ItemStack, mobs::Mob, motion::PlayerMotion};
+    use horizon_core::geometry::Vec3;
+    use std::sync::Arc;
 
     #[test]
     #[ignore = "daily"]
@@ -3926,10 +3930,7 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn redstone_ore_passes_only_when_the_held_block_can_be_placed() {
-        use crate::game::native_entity_refs::tests::with_game;
-        use horizon_client::{chunk::Chunk, items::ItemStack};
         use mod_api::InteractionResult;
-        use std::sync::Arc;
 
         with_game(|game| {
             game.options.dedicated = Some(Vec::new());
@@ -4006,10 +4007,9 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn world_tag_reload_changes_sensor_events_and_loot_membership() {
-        use horizon_client::chunk::Chunk;
         use horizon_world::loot::{LootData, LootTags};
         use serde_json::json;
-        use std::{fs, sync::Arc};
+        use std::fs;
 
         crate::game::native_entity_refs::tests::with_game(|game| {
             let temp = tempfile::tempdir().unwrap();
@@ -4139,10 +4139,6 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn dropped_wool_dampens_its_own_vibrations() {
-        use crate::game::native_entity_refs::tests::with_game;
-        use horizon_client::{chunk::Chunk, items::ItemStack};
-        use std::sync::Arc;
-
         with_game(|game| {
             game.options.dedicated = Some(Vec::new());
             game.sculk_prepare();
@@ -4208,9 +4204,6 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_warden_spares_its_allies_the_darkness() {
-        use crate::game::native_entity_refs::tests::with_game;
-        use horizon_client::motion::PlayerMotion;
-
         with_game(|game| {
             game.options.dedicated = Some(Vec::new());
             game.player = Some(PlayerMotion::new(game.motion, Vec3::new(0.5, 64.0, 0.5)).unwrap());
@@ -4253,10 +4246,7 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_players_wind_charge_blast_sets_off_a_shrieker_through_a_sensor() {
-        use crate::game::native_entity_refs::tests::with_game;
-        use horizon_client::chunk::Chunk;
         use horizon_client::projectiles::{Hit, Projectile, ProjectileKind};
-        use std::sync::Arc;
 
         with_game(|game| {
             game.options.dedicated = Some(Vec::new());
@@ -4341,10 +4331,7 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_minecart_rolling_on_rails_steps_for_a_sensor() {
-        use crate::game::native_entity_refs::tests::with_game;
-        use horizon_client::chunk::Chunk;
         use horizon_gameplay::minecarts::{CartKind, Minecart};
-        use std::sync::Arc;
 
         with_game(|game| {
             game.options.dedicated = Some(Vec::new());
@@ -4383,10 +4370,7 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_minecart_keeps_its_sculk_steps_across_level_swaps() {
-        use crate::game::native_entity_refs::tests::with_game;
-        use horizon_client::chunk::Chunk;
         use horizon_gameplay::minecarts::{CartKind, Minecart};
-        use std::sync::Arc;
 
         with_game(|game| {
             game.options.dedicated = Some(Vec::new());
@@ -4466,10 +4450,7 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_boat_moving_on_water_swims_for_a_sensor() {
-        use crate::game::native_entity_refs::tests::with_game;
-        use horizon_client::chunk::Chunk;
         use horizon_gameplay::boats::{Boat, Status};
-        use std::sync::Arc;
 
         with_game(|game| {
             game.options.dedicated = Some(Vec::new());
@@ -4504,11 +4485,6 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn sculk_step_on_skips_empty_index_and_detects_sensor_steps() {
-        use crate::game::native_entity_refs::tests::with_game;
-        use horizon_client::{chunk::Chunk, mobs::Mob, motion::PlayerMotion};
-        use horizon_core::geometry::Vec3;
-        use std::sync::Arc;
-
         with_game(|game| {
             game.options.dedicated = Some(Vec::new());
             game.sculk_prepare();
@@ -4558,10 +4534,6 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn idle_sculk_tick_drops_trackers_and_a_placed_sensor_primes_steps() {
-        use crate::game::native_entity_refs::tests::with_game;
-        use horizon_client::mobs::Mob;
-        use horizon_core::geometry::Vec3;
-
         with_game(|game| {
             step_on_world(game);
             game.player.as_mut().unwrap().position = Vec3::new(1.5, 65.0, 1.5);
@@ -4686,10 +4658,6 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn idle_sculk_tick_still_lights_redstone_ore_under_a_mob() {
-        use crate::game::native_entity_refs::tests::with_game;
-        use horizon_client::mobs::Mob;
-        use horizon_core::geometry::Vec3;
-
         with_game(|game| {
             step_on_world(game);
             let registry = game.pack.assets.registry;
@@ -4720,8 +4688,6 @@ mod tests {
     /// A grounded test world around chunk (0, 0), with the player standing
     /// off to the side so the chunk is entity-ticking.
     fn step_on_world(game: &mut Game<'_>) {
-        use horizon_client::{chunk::Chunk, motion::PlayerMotion};
-        use std::sync::Arc;
         game.options.dedicated = Some(Vec::new());
         game.sculk_prepare();
         for x in -2..=2 {
@@ -4742,8 +4708,7 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn items_and_orbs_lying_on_a_sensor_step_on_it() {
-        use crate::game::native_entity_refs::tests::with_game;
-        use horizon_client::{entities::ExperienceOrb, items::ItemStack};
+        use horizon_client::entities::ExperienceOrb;
 
         with_game(|game| {
             step_on_world(game);
@@ -4789,8 +4754,7 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn an_item_its_thrower_dropped_on_a_shrieker_sets_it_off() {
-        use crate::game::native_entity_refs::tests::with_game;
-        use horizon_client::{entities::ExperienceOrb, items::ItemStack};
+        use horizon_client::entities::ExperienceOrb;
 
         with_game(|game| {
             step_on_world(game);
@@ -4836,8 +4800,6 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_warden_summon_stays_inside_the_world_border() {
-        use crate::game::native_entity_refs::tests::with_game;
-
         with_game(|game| {
             step_on_world(game);
             let stone = game
@@ -4875,10 +4837,9 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn vanilla_game_event_carries_the_affected_state() {
-        use crate::game::native_entity_refs::tests::with_game;
         use mod_api::{Hooks, ModEntry, VanillaGameEventEvent};
         use mod_platform::testing::with_mods;
-        use std::sync::{Arc, Mutex};
+        use std::sync::Mutex;
 
         struct Heard(Arc<Mutex<Vec<Option<BlockStateId>>>>);
         #[mod_api::__subscriptions]
@@ -5364,9 +5325,8 @@ mod shriek_capture_tests {
     #[ignore = "daily"]
     fn a_ridden_mob_shrieks_only_for_a_rider_that_steers_it() {
         use crate::game::native_entity_refs::tests::with_game;
-        use horizon_client::{chunk::Chunk, mobs::equine::Rider};
+        use horizon_client::mobs::equine::Rider;
         use horizon_core::geometry::Vec3;
-        use std::sync::Arc;
 
         with_game(|game| {
             game.options.dedicated = Some(Vec::new());
