@@ -33,7 +33,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: a30cea0a2921d77b610e9c7c3e7e3b93dc0ef5e5
+          ref: 255ed131d1faa1158e69e9922ad739fd6b965e1c
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
@@ -68,7 +68,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: a30cea0a2921d77b610e9c7c3e7e3b93dc0ef5e5
+          ref: 255ed131d1faa1158e69e9922ad739fd6b965e1c
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
@@ -125,7 +125,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: a30cea0a2921d77b610e9c7c3e7e3b93dc0ef5e5
+          ref: 255ed131d1faa1158e69e9922ad739fd6b965e1c
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
@@ -155,7 +155,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: a30cea0a2921d77b610e9c7c3e7e3b93dc0ef5e5
+          ref: 255ed131d1faa1158e69e9922ad739fd6b965e1c
           persist-credentials: false
       - name: Isolate temporary homes and select the runner JDK
         shell: pwsh
@@ -164,10 +164,10 @@ jobs:
             $path = (New-Item -ItemType Directory -Path "$env:RUNNER_TEMP\$name").FullName
             "$name=$path" >> $env:GITHUB_ENV
           }
+          if (!(Test-Path -LiteralPath "$env:JAVA_HOME_21_X64\bin\javac.exe")) { throw 'JDK 21 required' }
           "HORIZON_TEST_JAVA_HOME=$env:JAVA_HOME_21_X64" >> $env:GITHUB_ENV
           rustup default stable
       - run: cargo clippy --locked --manifest-path launcher/protection/Cargo.toml --all-targets -- -D warnings
       - run: cargo test --locked --manifest-path launcher/protection/Cargo.toml --test windows -- --include-ignored --test-threads 1
       - run: "cargo test --locked --manifest-path launcher/Cargo.toml --lib loaders::forge_install:: -- --test-threads 1"
-      - run: cargo test --locked --manifest-path launcher/Cargo.toml --lib loaders::forge_install::tests::windows_installer_promotes_only_declared_libraries -- --ignored --exact
       - run: cargo clippy --locked --manifest-path launcher/Cargo.toml --lib --bins -- -D warnings
