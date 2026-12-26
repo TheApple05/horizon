@@ -8010,9 +8010,51 @@ mod tests {
         let assets = Arc::clone(&context.assets);
         let biomes = Arc::clone(&context.biomes);
         let source = Arc::new(TestTerrain::new(assets.registry, &biomes)?);
-        let mut lod = Lod::new(source, context);
         let stone = assets.registry.default_state("minecraft:stone").unwrap();
         let water = assets.registry.default_state("minecraft:water").unwrap();
+        // A shallow stream and falling water over a source have different
+        // exposed heights. Both retain the flow sprite on their walls.
+        let kinds = state_kinds(&facts);
+        let still = context.render.sprite_layers["minecraft:block/water_still"] as u16;
+        let flow = context.render.sprite_layers["minecraft:block/water_flow"] as u16;
+        let mut stream = Chunk::empty(0, 0);
+        stream.set(7, 93, 3, stone.0);
+        stream.set(7, 94, 3, water.0);
+        let mut state = assets.registry.state(water).unwrap().clone();
+        for (level, amount) in [("7", 1.), ("8", 8.)] {
+            state.properties.insert("level".into(), level.into());
+            stream.set(7, 95, 3, assets.registry.id(&state).unwrap().0);
+            let columns = summarize(&stream, &kinds);
+            let mesh = mesh::Mesher::default().mesh(
+                ORIGIN,
+                &columns
+                    .iter()
+                    .map(|c| c.spans.as_slice())
+                    .collect::<Vec<_>>(),
+                &FxHashSet::default(),
+                None,
+                &context,
+                &Default::default(),
+                &[],
+            );
+            let mut cap = false;
+            let mut wall = false;
+            for q in mesh.translucent.as_chunks::<4>().0 {
+                let horizontal = q.iter().all(|v| v.pos[1] == q[0].pos[1]);
+                assert!(
+                    q.iter()
+                        .all(|v| v.layer == if horizontal { still } else { flow })
+                );
+                if horizontal {
+                    assert!((q[0].pos[1] - (95. + amount / 9. - 0.001)).abs() < 0.00001);
+                    cap = true;
+                } else {
+                    wall = true;
+                }
+            }
+            assert!(cap && wall);
+        }
+        let mut lod = Lod::new(source, context);
         let key = TileKey {
             x: -1,
             z: -1,
@@ -8063,7 +8105,10 @@ mod tests {
         };
         let expected = (key.size() * key.size() - 16 * 16) as f32;
         assert_eq!(top_area(&mesh.solid, 70.0), expected);
-        assert_eq!(top_area(&mesh.translucent, 80.0 - 1.0 / 9.0), expected);
+        assert_eq!(
+            top_area(&mesh.translucent, 79.0 + 8.0 / 9.0 - 0.001),
+            expected
+        );
         assert!(mesh.translucent.iter().all(|v| v.light == 240));
         let side = |axis: usize, plane: f32, low: f32, high: f32| {
             let other = if axis == 0 { 2 } else { 0 };
