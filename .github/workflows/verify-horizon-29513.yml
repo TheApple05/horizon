@@ -33,7 +33,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: a4e1437c967e10f9b4fa1409f7c96a4dc2dc7632
+          ref: 00c8e1436028d65c80089007f0ea742da004b5d8
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
@@ -68,7 +68,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: a4e1437c967e10f9b4fa1409f7c96a4dc2dc7632
+          ref: 00c8e1436028d65c80089007f0ea742da004b5d8
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
@@ -125,7 +125,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: a4e1437c967e10f9b4fa1409f7c96a4dc2dc7632
+          ref: 00c8e1436028d65c80089007f0ea742da004b5d8
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
@@ -152,7 +152,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: a4e1437c967e10f9b4fa1409f7c96a4dc2dc7632
+          ref: 00c8e1436028d65c80089007f0ea742da004b5d8
           persist-credentials: false
       - name: Prepare Rust
         env:
@@ -164,8 +164,8 @@ jobs:
       - name: Build supervisor and run permission tests
         run: |
           cargo build --locked -p horizon-server
-          cargo test --locked -p horizon-server --lib permissions::tests
-          cargo test --locked -p horizon-server --lib web_approval_is_separate_from_the_api_and_a_signed_in_panel
+          cargo test --locked -p horizon-server --lib
+          cargo test --locked -p horizon-server --lib -- --ignored a_queued_restore_is_done_before_the_next_start a_switch_backs_up_then_rolls_back_world_and_release a_game_that_comes_up_ends_the_update_and_prunes_old_releases a_game_that_cant_load_is_never_switched_to a_relative_folder_reaches_the_game_whole an_archive_unpacks_beside_the_others_with_the_game_files_linked
       - name: Verify scope, revocation and changed files via the real supervisor CLI
         shell: python
         run: |
