@@ -65,13 +65,16 @@ pub(super) struct LodTracker {
     unshown: FxHashSet<TileKey>,
 }
 
+fn insert_ancestors(mut key: TileKey, above: &mut FxHashSet<TileKey>) {
+    while key.level < MAX_LEVEL && above.insert(key.parent()) {
+        key = key.parent();
+    }
+}
+
 fn ancestors_of<'a>(keys: impl IntoIterator<Item = &'a TileKey>) -> FxHashSet<TileKey> {
     let mut above = FxHashSet::default();
     for &key in keys {
-        let mut key = key;
-        while key.level < MAX_LEVEL && above.insert(key.parent()) {
-            key = key.parent();
-        }
+        insert_ancestors(key, &mut above);
     }
     above
 }
@@ -291,15 +294,22 @@ impl LodTracker {
                 // a column of, leaves the plan (out of range): it fades out.
                 // Over near chunks fading in it stays whole: two patterns
                 // fading at once left holes between them.
-                // Two tiles overlap when one is the other or its ancestor:
-                // `kept` holds the new tiles and the near chunks' columns
-                // (level 0), `above` their ancestors.
-                let mut kept = unshown;
                 let cut = pending_cutout.unwrap_or(current_cutout);
-                kept.extend(cut.iter().map(|&(x, z)| TileKey { x, z, level: 0 }));
-                let above = ancestors_of(&kept);
+                let mut above = ancestors_of(&unshown);
+                let mut indexed_cut = false;
                 for key in newly_dying {
-                    let alone = !overlaps_set(key, &kept, &above);
+                    // A level-zero tile covers exactly one cutout column.
+                    let covered = key.level == 0 && cut.contains(&(key.x, key.z));
+                    let mut alone = !covered && !overlaps_set(key, &unshown, &above);
+                    // Only a coarser tile can contain a cutout column. Index
+                    // those ancestors once, on the first unresolved coarse tile.
+                    if alone && key.level > 0 && !indexed_cut {
+                        for &(x, z) in cut {
+                            insert_ancestors(TileKey { x, z, level: 0 }, &mut above);
+                        }
+                        indexed_cut = true;
+                        alone = !above.contains(&key);
+                    }
                     if let Some(tile) = lods.get_mut(&key)
                         && tile.dying.is_none()
                     {
@@ -1426,6 +1436,36 @@ mod tests {
         assert_eq!(snapshot(&fast), ref_lods);
         assert_tracker_matches(&tracker, &fast);
         assert_eq!(fast[&distant].dying, Some(t1));
+    }
+
+    #[test]
+    fn finish_batch_matches_full_cutout_for_leaf_and_coarse_removals() {
+        let now = Instant::now();
+        let tile = |x, level| TileKey { x, z: -1, level };
+        let mut lods = Tiles::default();
+        let mut tracker = LodTracker::default();
+        let removed: FxHashSet<_> = [tile(-2, 0), tile(1, 0), tile(2, 0), tile(-3, 1), tile(3, 1)]
+            .into_iter()
+            .collect();
+        for &key in &removed {
+            lods.insert(key, whole_tile(1, Some(now)));
+        }
+        let incoming = tile(-1, 1);
+        lods.insert(incoming, whole_tile(2, None));
+        tracker.record_uploaded(incoming, false, false);
+
+        let current = [(2, -1), (7, -1)].into_iter().collect();
+        let pending = [(1, -1), (-5, -1)].into_iter().collect();
+        let mut expected = snapshot(&lods);
+        reference_finish_batch(&mut expected, &removed, Some(&pending), &current, now);
+        tracker.finish_batch(&mut lods, removed, Some(&pending), &current, now);
+        assert_eq!(snapshot(&lods), expected);
+        assert_tracker_matches(&tracker, &lods);
+        assert!(!lods[&tile(-2, 0)].alone, "incoming parent");
+        assert!(!lods[&tile(1, 0)].alone, "pending cutout column");
+        assert!(!lods[&tile(-3, 1)].alone, "pending cutout descendant");
+        assert!(lods[&tile(2, 0)].alone, "superseded cutout column");
+        assert!(lods[&tile(3, 1)].alone, "superseded cutout descendant");
     }
 
     #[test]
