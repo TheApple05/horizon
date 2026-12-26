@@ -1279,19 +1279,18 @@ fn emit_quad(
     } else {
         &mut mesh.solid
     };
-    // Tile origins are integer multiples of a block, so local coordinates
-    // retain the world texture phase without distant-coordinate precision loss;
-    // a whole number of blocks off each UV keeps it (terrain.wgsl's `tile_uv`
-    // repeats the sprite per block) and counts it from the face's corner.
-    // FluidRenderer maps +Z on horizontal faces. Its flow sprite uses
-    // half a texture per block and reverses U on south and west walls.
+    // Tile origins are multiples of 16, so local coordinates retain the
+    // world texture phase. FluidRenderer maps +Z on horizontal faces and
+    // reverses U on south and west walls.
     let water = key.kind == FaceKind::Water;
-    let flow = water && !matches!(key.direction, Direction::Up | Direction::Down);
-    let uv_scale = if flow { uv_scale * 0.5 } else { uv_scale };
     let uvs = points.map(|pos| match key.direction {
         Direction::Up | Direction::Down if water => [pos[0], pos[2]],
-        Direction::South if flow => [-pos[0], -pos[1]],
-        Direction::West if flow => [-pos[2], -pos[1]],
+        // A flow sprite spans two blocks. Convert to sprite units before
+        // subtracting whole repeats so splits at odd X, Y or Z keep phase.
+        Direction::North if water => [pos[0] * 0.5, -pos[1] * 0.5],
+        Direction::South if water => [-pos[0] * 0.5, -pos[1] * 0.5],
+        Direction::West if water => [-pos[2] * 0.5, -pos[1] * 0.5],
+        Direction::East if water => [pos[2] * 0.5, -pos[1] * 0.5],
         Direction::Up | Direction::Down => [pos[0], -pos[2]],
         Direction::North | Direction::South => [pos[0], -pos[1]],
         Direction::West | Direction::East => [pos[2], -pos[1]],

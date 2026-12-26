@@ -816,17 +816,59 @@ fn merged_water_has_a_surface_from_below_and_flow_oriented_walls() {
                     } else if n.z > 0. {
                         2. * width - x
                     } else if n.x < 0. {
-                        width - z
+                        2. - z
                     } else {
                         z
                     };
-                    [u * 0.5, (-1. - y) * 0.5]
+                    [u * 0.5, -y * 0.5]
                 };
                 for (uv, want) in tiled_uv(v).into_iter().zip(expected) {
                     assert!((uv - want).abs() <= 1. / 64.);
                 }
             }
         }
+    }
+}
+#[test]
+fn flow_texture_phase_survives_light_splits_along_both_wall_axes() {
+    for split in [false, true] {
+        let mut grid = columns();
+        for (x, column) in grid[..2].iter_mut().enumerate() {
+            for y in 0..2 {
+                let mut water = span(y, y + 1, 2);
+                if split {
+                    water.light |= (2 * x as u16 + y as u16) << 12;
+                }
+                column.spans.push(water);
+            }
+        }
+        let mesh = mesh_columns(
+            TileKey {
+                x: -1,
+                z: -1,
+                level: 0,
+            },
+            &grid,
+            &FxHashSet::default(),
+            None,
+            material,
+        );
+        // A single repeat on the north and south walls, merged or split at
+        // x=1 and y=1. Check both windings after fixed-point UV conversion.
+        let mut walls = 0;
+        for q in mesh.translucent.as_chunks::<4>().0 {
+            if normal(q).z == 0. {
+                continue;
+            }
+            walls += 1;
+            for vertex in q {
+                let [x, y, z] = vertex.pos;
+                let [u, v] = tiled_uv(vertex);
+                assert_eq!(u, if z == 0. { x * 0.5 } else { 1. - x * 0.5 });
+                assert!((v - (1. - y * 0.5)).abs() <= 1. / 64.);
+            }
+        }
+        assert_eq!(walls, if split { 16 } else { 4 });
     }
 }
 #[test]
