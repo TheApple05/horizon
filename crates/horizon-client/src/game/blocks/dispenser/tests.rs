@@ -306,7 +306,7 @@ impl Fits {
 /// zombie's slot that took it, whether the stand took it, and where the two stand.
 fn dress(game: &mut Game<'_>, row: u32, stack: ItemStack) -> (bool, Option<Slot>, bool, [f64; 3]) {
     use horizon_core::geometry::Vec3;
-    (game.world.chunks).insert((0, 0), Arc::new(horizon_client::chunk::Chunk::empty(0, 0)));
+    (game.world.chunks).insert((0, 0), Arc::new(Chunk::empty(0, 0)));
     let kind = game
         .res
         .mob_types()
@@ -685,10 +685,9 @@ fn a_sulfur_cubes_swallow_posts_an_unequip_each_time() {
 #[ignore = "daily"]
 fn a_dispenser_primes_a_sulfur_cube_once() {
     super::super::native_entity_refs::tests::with_game(|game| {
-        game.world.chunks.insert(
-            (0, 0),
-            std::sync::Arc::new(horizon_client::chunk::Chunk::empty(0, 0)),
-        );
+        game.world
+            .chunks
+            .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
         let kind = game
             .res
             .mob_types()
@@ -742,10 +741,9 @@ fn a_dispenser_primes_a_sulfur_cube_once() {
 #[ignore = "daily"]
 fn tnt_explodes_off_gates_priming_but_not_swallowing() {
     super::super::native_entity_refs::tests::with_game(|game| {
-        game.world.chunks.insert(
-            (0, 0),
-            std::sync::Arc::new(horizon_client::chunk::Chunk::empty(0, 0)),
-        );
+        game.world
+            .chunks
+            .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
         assert!(game.ui.rules.set(
             "tnt_explodes",
             horizon_client::gamerules::Value::Bool(false)
@@ -1274,10 +1272,9 @@ fn a_dispensed_equip_sound_plays_on_the_wearers_source() {
 fn a_dispensed_vehicle_is_the_type_its_entity_data_names() {
     super::super::native_entity_refs::tests::with_game(|game| {
         game.options.dedicated = Some(Vec::new());
-        game.world.chunks.insert(
-            (0, 0),
-            std::sync::Arc::new(horizon_client::chunk::Chunk::empty(0, 0)),
-        );
+        game.world
+            .chunks
+            .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
         let registry = &game.pack.assets.registry;
         let water = registry.default_state("minecraft:water").unwrap();
         let rail = registry.default_state("minecraft:rail").unwrap();

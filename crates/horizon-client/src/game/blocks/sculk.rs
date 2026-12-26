@@ -4011,7 +4011,7 @@ mod tests {
         use serde_json::json;
         use std::fs;
 
-        crate::game::native_entity_refs::tests::with_game(|game| {
+        with_game(|game| {
             let temp = tempfile::tempdir().unwrap();
             game.options.dedicated = Some(Vec::new());
             game.world_root = temp.path().to_owned();
@@ -4928,7 +4928,7 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn wardens_hear_events_however_the_list_changed_between_them() {
-        crate::game::native_entity_refs::tests::with_game(|game| {
+        with_game(|game| {
             game.sculk_prepare();
             let warden = game
                 .res
