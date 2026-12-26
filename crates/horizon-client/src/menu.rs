@@ -3281,7 +3281,6 @@ impl Menu {
 pub(crate) mod tests {
     use super::*;
     use crate::crafting::{Ingredient, Recipe, Template};
-    use crate::{banner::Banners, brewing::Brewing, crafting::Recipes};
     use horizon_world::loot::PackOverlay;
 
     pub(crate) fn stack(item: &str, count: u32) -> Option<ItemStack> {

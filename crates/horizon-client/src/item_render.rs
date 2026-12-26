@@ -2963,7 +2963,6 @@ mod tests {
     fn items_posed_on_the_gpu_draw_what_the_cpu_draws() {
         use crate::gfx::entity_skin::{SkinFrame, expand};
         use crate::mobs::skin::{Skin, SkinModels};
-        use horizon_assets::item_model::StackView;
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../.local/horizon-client")
             .join(horizon_core::VANILLA_VERSION);

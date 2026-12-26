@@ -4029,7 +4029,7 @@ mod tests {
         }
         effect_test_mod();
         super::super::native_entity_refs::tests::with_game(|game| {
-            use horizon_client::{chunk::Chunk, mobs::Who};
+            use horizon_client::chunk::Chunk;
             use std::sync::Arc;
             game.world
                 .chunks
