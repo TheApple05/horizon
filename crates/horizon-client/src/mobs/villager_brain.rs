@@ -398,7 +398,7 @@ impl Brain {
             activity: Act::Idle,
             default_activity: Act::Idle,
             last_schedule_update: -9999,
-            list: Vec::new(),
+            list: packages(baby, shuffle_seed, farmer),
             shuffle_seed,
             baby,
             bed_cache: Vec::new(),
@@ -407,7 +407,6 @@ impl Brain {
             golem_detected_at: None,
             panic_next_check: i64::MIN,
         };
-        b.list = packages(baby, shuffle_seed, farmer);
         // The parts' behaviors join before the sort, so each lands after
         // vanilla's of its priority and activity (arismoko/horizon#824). Nothing joins a
         // type no part attached to, and nothing is asked or built then.

@@ -1290,7 +1290,7 @@ impl Ticker<'_, '_, '_, '_> {
             // AbstractArrow.onHitEntity: past pierce level + 1 entities the
             // arrow is discarded before it hurts the next one.
             if (self.st.pierce as i8) > 0 {
-                self.st.pierced_and_killed.get_or_insert_with(Vec::new);
+                self.st.pierced_and_killed.get_or_insert_default();
                 if self.st.pierced.len() > usize::from(self.st.pierce) {
                     self.st.removed = true;
                     return Hit::None;

@@ -401,7 +401,7 @@ impl SpawnRegistries {
             }
             VariantRegistry::from_entries(&entries, &structure_tag)
         };
-        let mut registries = Self {
+        Self {
             pig: r("pig_variant"),
             cow: r("cow_variant"),
             chicken: r("chicken_variant"),
@@ -414,13 +414,10 @@ impl SpawnRegistries {
             chicken_sound: r("chicken_sound_variant"),
             cat_sound: r("cat_sound_variant"),
             wolf_sound: r("wolf_sound_variant"),
-            sound_sets: Vec::new(),
-            world_names: Vec::new(),
+            sound_sets,
+            world_names,
             biome_tags: std::sync::RwLock::new(biome_tags.clone()),
-        };
-        registries.sound_sets = sound_sets;
-        registries.world_names = world_names;
-        registries
+        }
     }
     /// Makes this world's sound variants the ones mobs play and breed: the
     /// sound sets a pack or a mod gave (`variant_sound`) and the registries'
@@ -3130,7 +3127,7 @@ pub fn variant_sound(m: &Mob, kind: &str) -> Option<&'static str> {
     // A handful of ids in all: keep each one as a `&'static str`.
     static IDS: Mutex<Option<HashMap<String, &'static str>>> = Mutex::new(None);
     let mut ids = IDS.lock().ok()?;
-    let ids = ids.get_or_insert_with(HashMap::new);
+    let ids = ids.get_or_insert_default();
     Some(
         *ids.entry(id)
             .or_insert_with_key(|k| Box::leak(k.clone().into_boxed_str())),

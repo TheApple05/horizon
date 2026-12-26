@@ -220,7 +220,6 @@ impl<'a> MobWorld<'a> {
             others_solid: None,
             solid_entities: &[],
             player: None,
-            teams: std::sync::Arc::clone(&self.teams),
             ..self.clone()
         }
     }

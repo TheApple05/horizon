@@ -406,7 +406,7 @@ pub fn ext(m: &Mob) -> Option<&Ext> {
     m.extra.villager.as_deref()
 }
 pub fn ext_mut(m: &mut Mob) -> &mut Ext {
-    m.extra.villager.get_or_insert_with(Box::default)
+    m.extra.villager.get_or_insert_default()
 }
 /// Slot of a `GlobalPos` memory in `Ext::memory_dimensions`.
 fn memory_dimension_slot(key: &str) -> Option<usize> {

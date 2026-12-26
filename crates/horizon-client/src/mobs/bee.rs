@@ -109,7 +109,7 @@ impl Default for Bee {
 }
 
 fn st(m: &mut Mob) -> &mut Bee {
-    m.extra.bee.get_or_insert_with(Default::default)
+    m.extra.bee.get_or_insert_default()
 }
 pub fn get(m: &Mob) -> Option<&Bee> {
     m.extra.bee.as_deref()
