@@ -50,11 +50,13 @@ fn a_restart_refusal_retries_the_automatic_backup_at_the_next_tick() {
 fn a_queued_restore_is_done_before_the_next_start() {
     let dir = std::env::temp_dir().join(format!("horizon-server-queued-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    let config = Config::default();
+    let mut config = Config::default();
+    config.engine.path = "blocked-engine".into();
     let world = dir.join("world");
     std::fs::create_dir_all(&world).unwrap();
     std::fs::write(world.join("level.dat"), b"before").unwrap();
     std::fs::write(dir.join("server.toml"), config::TEMPLATE).unwrap();
+    std::fs::write(dir.join("blocked-engine"), "not executable").unwrap();
     let name = backup::file_name(std::time::SystemTime::now(), None).unwrap();
     backup::create(&dir, &config, &name).unwrap();
     std::fs::write(world.join("level.dat"), b"after").unwrap();
@@ -65,12 +67,12 @@ fn a_queued_restore_is_done_before_the_next_start() {
         dimension: None,
         backups,
     });
-    assert!(apply_queued(&shared, &dir, &config).is_none());
+    assert!(apply_queued(&shared, &dir, &config).unwrap().is_none());
     assert_eq!(std::fs::read(world.join("level.dat")).unwrap(), b"before");
     assert!(shared.restore.lock().unwrap().is_none(), "no longer queued");
     // Nothing queued: nothing done.
     std::fs::write(world.join("level.dat"), b"again").unwrap();
-    assert!(apply_queued(&shared, &dir, &config).is_none());
+    assert!(apply_queued(&shared, &dir, &config).unwrap().is_none());
     assert_eq!(std::fs::read(world.join("level.dat")).unwrap(), b"again");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -105,7 +107,7 @@ fn a_queued_restore_keeps_the_folder_chosen_when_accepted() {
         backups,
     });
     // The setting now points at the other folder; the accepted restore still uses archive-a.
-    assert!(apply_queued(&shared, &dir, &second).is_none());
+    assert!(apply_queued(&shared, &dir, &second).unwrap().is_none());
     assert_eq!(std::fs::read(world.join("level.dat")).unwrap(), b"from-a");
     let _ = std::fs::remove_dir_all(&root);
 }
@@ -344,6 +346,69 @@ fn installed(name: &str, releases: &[(&str, i32)]) -> (Arc<Shared>, std::path::P
     (Shared::with_install(&dir, Some(install)), dir)
 }
 
+/// Simulate the interval between the successful probe and launch, without executing
+/// a game or a probe. Both resource lookup and a changed native record can fail here.
+#[cfg(unix)]
+#[test]
+fn failed_setup_reselects_the_previous_release_and_finishes_the_update() {
+    for (case, changed) in [("resources", false), ("record", true)] {
+        let (shared, dir) = installed(case, &[("v1", 0), ("v2", 0)]);
+        let install = shared.install.as_ref().unwrap();
+        let mut config = Config::default();
+        config.engine.resources = "missing-resources".into();
+        let backup = backup::file_name(std::time::SystemTime::now(), None).unwrap();
+        backup::create(&dir, &config, &backup).unwrap();
+        install.switch("v2").unwrap();
+        if changed {
+            std::fs::write(install.release("v2").join("native-mods.json"), "invalid").unwrap();
+        }
+        shared.update.lock().unwrap().busy = Some("Starting v2".into());
+        let mut watch = Some(Watch {
+            from: "v1".into(),
+            to: "v2".into(),
+            previous: None,
+            backup,
+            timeout: Duration::from_secs(10),
+            deadline: Instant::now(),
+            keep: 1,
+        });
+        let attempt = |watch: &mut Option<Watch>| {
+            start_game(
+                &shared,
+                &config,
+                shared.backing_up.lock().unwrap(),
+                &AtomicBool::new(false),
+                watch,
+            )
+        };
+        assert!(attempt(&mut watch).unwrap().is_none());
+        assert!(watch.is_none());
+        assert_eq!(install.current().as_deref(), Some("v1"));
+        assert_eq!(install.previous(), None);
+        let selected = launch::program_in(&config, &dir, Some(install)).unwrap();
+        assert_eq!(
+            selected.canonicalize().unwrap(),
+            install.release("v1").join("horizon-engine")
+        );
+        let update = shared.update.lock().unwrap();
+        assert!(!update.ok && update.busy.is_none() && update.finished == 1);
+        let last = update.last.as_deref().unwrap();
+        assert!(
+            last.contains(if changed {
+                "native-mods.json"
+            } else {
+                "missing-resources"
+            }),
+            "{last}"
+        );
+        drop(update);
+        // The retry must also check the old release's current inputs.
+        std::fs::write(install.release("v1").join("native-mods.json"), "invalid").unwrap();
+        assert!(matches!(attempt(&mut watch), Err(e) if e.contains("native-mods.json")));
+        std::fs::remove_dir_all(&install.root).unwrap();
+    }
+}
+
 #[cfg(unix)]
 #[test]
 #[ignore = "daily"]
@@ -364,7 +429,9 @@ fn a_switch_backs_up_then_rolls_back_world_and_release() {
     };
     let mut config = Config::default();
     config.backups.path = archive.to_string_lossy().into_owned();
-    let watch = switch(&shared, &dir, &config, "v2", Duration::from_secs(60)).unwrap();
+    let watch = switch(&shared, &dir, &config, "v2", Duration::from_secs(60))
+        .unwrap()
+        .unwrap();
     assert_eq!((watch.from.as_str(), watch.to.as_str()), ("v1", "v2"));
     assert!(watch.backup.ends_with("-before-v2.zip"), "{}", watch.backup);
     assert!(archive.join(&watch.backup).is_file());
@@ -381,7 +448,8 @@ fn a_switch_backs_up_then_rolls_back_world_and_release() {
         &config,
         &watch,
         "the game stopped (exit status: 1)",
-    );
+    )
+    .unwrap();
     assert_eq!(install.current().as_deref(), Some("v1"));
     // `rollback` won't go to the release that failed.
     assert_eq!(install.previous(), None);
@@ -414,7 +482,9 @@ fn a_game_that_comes_up_ends_the_update_and_prunes_old_releases() {
     let install = shared.install.clone().unwrap();
     let mut config = Config::default();
     config.updates.keep = 0;
-    let watch = switch(&shared, &dir, &config, "v3", Duration::from_secs(60)).unwrap();
+    let watch = switch(&shared, &dir, &config, "v3", Duration::from_secs(60))
+        .unwrap()
+        .unwrap();
     came_up(&shared, &watch);
     assert_eq!(install.current().as_deref(), Some("v3"));
     // The release before stays for `rollback`; the other one goes.
@@ -444,6 +514,7 @@ fn a_game_that_cant_load_is_never_switched_to() {
             "v2",
             Duration::from_secs(60)
         )
+        .unwrap()
         .is_none()
     );
     assert_eq!(install.current().as_deref(), Some("v1"));

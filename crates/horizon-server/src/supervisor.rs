@@ -326,7 +326,6 @@ pub fn run(dir: &Path) -> Result<(), String> {
     // to distinguish this protocol from older supervisors.
     println!("[horizon] force-stop-v1");
     let mut crashes: Vec<Instant> = Vec::new();
-    let mut watch: Option<Watch> = None;
     loop {
         let backup_gate = shared.backing_up.lock().unwrap();
         // Read again before every start: edits to server.toml apply on the next restart, and so does a
@@ -338,67 +337,18 @@ pub fn run(dir: &Path) -> Result<(), String> {
         }
         // Queued while the game ran, stopped or was already stopping: applied before this start,
         // whatever ended the last game, not left for some later restart.
-        if shared.restore.lock().unwrap().is_some() {
-            let selected = launch::program_in(&config, dir, shared.install.as_ref())?;
-            crate::permissions::check(dir, &config, &selected)?;
-        }
-        if let Some(w) = apply_queued(&shared, dir, &config) {
-            watch = Some(w);
-        }
-        // Only if a restore above failed and could not put the world back either.
-        if let Err(e) = backup::recover(dir) {
-            note(&shared, "ERROR", &format!("Not starting: {e}"));
-            return Err(e);
-        }
-        let program = launch::program_in(&config, dir, shared.install.as_ref())?;
-        crate::permissions::check(dir, &config, &program)?;
-        let resources = launch::resources(&config, dir, Some(&program))?;
-        let written = config
-            .write_properties(dir)
-            .map_err(|e| format!("server.properties: {e}"))?;
-        prepare_world(&shared, dir, &config)?;
-        note(
-            &shared,
-            "INFO",
-            &format!(
-                "Starting {} with the game files in {}",
-                program.display(),
-                resources.display()
-            ),
-        );
-        shared.set_phase(Phase::Starting);
-        drop(backup_gate);
-        if force_stop.load(Ordering::SeqCst) {
-            handle_force_stop(&shared);
-            return Ok(());
-        }
-        let transfers = config.transfer.engine_arg();
-        // The claims on the folders the game leases live as long as the game: the next start takes
-        // them again on the release `current` points at then.
-        let spawned = engine::spawn(
-            &program,
-            &resources,
-            dir,
-            config.engine.low_memory,
-            config.engine.parallel_tick,
-            &config.entities,
-            &config.regions,
-            transfers.as_deref(),
-        );
-        let (mut child, _leases) = match spawned {
-            Ok(spawned) => spawned,
-            // `apply_queued` has already moved `current` to the new release, so a start that never
-            // produced a game goes back like a game that came up and stopped.
-            Err(error) => match watch.take() {
-                Some(w) => {
-                    roll_back(&shared, dir, &config, &w, &error);
-                    if shared.shutdown.load(Ordering::SeqCst) {
-                        return Ok(());
-                    }
-                    continue;
-                }
-                None => return Err(error),
-            },
+        let mut watch = apply_queued(&shared, dir, &config)?;
+        let Some(Started {
+            mut child,
+            leases: _leases,
+            written,
+        }) = start_game(&shared, &config, backup_gate, &force_stop, &mut watch)?
+        else {
+            if shared.shutdown.load(Ordering::SeqCst) {
+                return Ok(());
+            }
+            // Resolve the restored release afresh, including its current host permissions.
+            continue;
         };
         {
             let mut state = shared.state.lock().unwrap();
@@ -444,7 +394,7 @@ pub fn run(dir: &Path) -> Result<(), String> {
                 Exit::Stopped => "the game stopped before it was up".into(),
                 Exit::Restart => "the game was restarted before it was up".into(),
             };
-            roll_back(&shared, dir, &config, &w, &reason);
+            roll_back(&shared, dir, &config, &w, &reason)?;
             if matches!(exit, Exit::Stopped) && shared.shutdown.load(Ordering::SeqCst) {
                 return Ok(());
             }
@@ -515,9 +465,80 @@ pub fn run(dir: &Path) -> Result<(), String> {
     }
 }
 
+struct Started {
+    child: Child,
+    leases: Vec<horizon_platform::mod_package::runtime_leases::Claim>,
+    written: Vec<(String, String)>,
+}
+
+/// Everything after switching releases belongs to the same startup attempt. Even if
+/// the new game cannot be located or approved, the supervisor must finish the update
+/// and return to the previous release before retrying. An ordinary failure is final.
+fn start_game(
+    shared: &Arc<Shared>,
+    config: &Config,
+    backup_gate: std::sync::MutexGuard<'_, ()>,
+    force_stop: &AtomicBool,
+    watch: &mut Option<Watch>,
+) -> Result<Option<Started>, String> {
+    let dir = &shared.dir;
+    let start = || -> Result<_, String> {
+        let program = launch::program_in(config, dir, shared.install.as_ref())?;
+        crate::permissions::check(dir, config, &program)?;
+        let resources = launch::resources(config, dir, Some(&program))?;
+        let written = config
+            .write_properties(dir)
+            .map_err(|e| format!("server.properties: {e}"))?;
+        prepare_world(shared, dir, config)?;
+        note(
+            shared,
+            "INFO",
+            &format!(
+                "Starting {} with the game files in {}",
+                program.display(),
+                resources.display()
+            ),
+        );
+        shared.set_phase(Phase::Starting);
+        drop(backup_gate);
+        if force_stop.load(Ordering::SeqCst) {
+            handle_force_stop(shared);
+            return Ok(None);
+        }
+        let transfers = config.transfer.engine_arg();
+        // The claims on the folders the game leases live as long as the game: the next start takes
+        // them again on the release `current` points at then.
+        let (child, leases) = engine::spawn(
+            &program,
+            &resources,
+            dir,
+            config.engine.low_memory,
+            config.engine.parallel_tick,
+            &config.entities,
+            &config.regions,
+            transfers.as_deref(),
+        )?;
+        Ok(Some(Started {
+            child,
+            leases,
+            written,
+        }))
+    };
+    match start() {
+        Err(error) => {
+            let Some(w) = watch.take() else {
+                return Err(error);
+            };
+            roll_back(shared, dir, config, &w, &error)?;
+            Ok(None)
+        }
+        Ok(started) => Ok(started),
+    }
+}
+
 /// The restore and the release switch asked for since the last start, done now: the world is
 /// replaced and `current` moved before the next game starts. The switch's [`Watch`], if any.
-fn apply_queued(shared: &Shared, dir: &Path, config: &Config) -> Option<Watch> {
+fn apply_queued(shared: &Shared, dir: &Path, config: &Config) -> Result<Option<Watch>, String> {
     let restore = shared.restore.lock().unwrap().take();
     if let Some(crate::api::PendingRestore {
         name,
@@ -546,8 +567,16 @@ fn apply_queued(shared: &Shared, dir: &Path, config: &Config) -> Option<Watch> {
             Err(e) => note(shared, "ERROR", &format!("Could not restore {name}: {e}")),
         }
     }
+    // Finish recovery of an interrupted restore before backing up or switching releases.
+    if let Err(e) = backup::recover(dir) {
+        note(shared, "ERROR", &format!("Not starting: {e}"));
+        return Err(e);
+    }
     let pending = shared.update.lock().unwrap().pending.take();
-    pending.and_then(|(to, timeout)| switch(shared, dir, config, &to, timeout))
+    match pending {
+        Some((to, timeout)) => switch(shared, dir, config, &to, timeout),
+        None => Ok(None),
+    }
 }
 
 /// With the game stopped: backs the world up, points `current` at the release `to` and checks that its game
@@ -558,7 +587,7 @@ fn switch(
     config: &Config,
     to: &str,
     timeout: Duration,
-) -> Option<Watch> {
+) -> Result<Option<Watch>, String> {
     // `Instant + Duration` panics past its range: this runs after nothing is switched yet.
     let timeout = timeout.min(crate::api::MAX_UPDATE_TIMEOUT);
     let Some(install) = shared.install.as_ref() else {
@@ -566,11 +595,11 @@ fn switch(
             false,
             "Not updated: this horizon-server wasn't installed".into(),
         );
-        return None;
+        return Ok(None);
     };
     let Some(from) = install.current() else {
         shared.finish_update(false, "Not updated: `current` points at no release".into());
-        return None;
+        return Ok(None);
     };
     let made = backup::file_name(std::time::SystemTime::now(), Some(&update::backup_name(to)))
         .and_then(|file| backup::create(dir, config, &file).map(|_| file));
@@ -578,7 +607,7 @@ fn switch(
         Ok(file) => file,
         Err(e) => {
             shared.finish_update(false, format!("Stayed on {from}: the backup failed: {e}"));
-            return None;
+            return Ok(None);
         }
     };
     note(
@@ -592,20 +621,21 @@ fn switch(
     let previous = install.previous();
     if let Err(e) = install.switch(to) {
         shared.finish_update(false, format!("Stayed on {from}: {e}"));
-        return None;
+        return Ok(None);
     }
     if let Err(e) = launch::program_in(config, dir, Some(install))
         .and_then(|p| engine::check_starts(&p, dir, config))
     {
-        let back = install
-            .switch_back(&from, previous.as_deref())
-            .err()
-            .map_or(String::new(), |e| format!(" ({e})"));
-        shared.finish_update(false, format!("Stayed on {from}{back}: {e}"));
-        return None;
+        if let Err(back) = install.switch_back(&from, previous.as_deref()) {
+            let message = format!("Could not start {to} ({e}) or return to {from}: {back}");
+            shared.finish_update(false, message.clone());
+            return Err(message);
+        }
+        shared.finish_update(false, format!("Stayed on {from}: {e}"));
+        return Ok(None);
     }
     shared.update.lock().unwrap().busy = Some(format!("Starting the game on {to}"));
-    Some(Watch {
+    Ok(Some(Watch {
         from,
         to: to.to_owned(),
         previous,
@@ -613,7 +643,7 @@ fn switch(
         timeout,
         deadline: Instant::now() + timeout,
         keep: config.updates.keep,
-    })
+    }))
 }
 
 /// The game is up on the release switched to: the update is done, and the old releases beyond the ones
@@ -632,7 +662,13 @@ fn came_up(shared: &Shared, w: &Watch) {
 
 /// Undoes a switch whose game never came up: `current` back on the release before, and the world as it
 /// was just before the switch (the one the new game left is kept in the backups folder).
-fn roll_back(shared: &Shared, dir: &Path, config: &Config, w: &Watch, reason: &str) {
+fn roll_back(
+    shared: &Shared,
+    dir: &Path,
+    config: &Config,
+    w: &Watch,
+    reason: &str,
+) -> Result<(), String> {
     note(
         shared,
         "ERROR",
@@ -641,18 +677,17 @@ fn roll_back(shared: &Shared, dir: &Path, config: &Config, w: &Watch, reason: &s
             w.to, w.from
         ),
     );
-    let Some(install) = shared.install.as_ref() else {
-        return;
-    };
+    let install = shared
+        .install
+        .as_ref()
+        .ok_or("Missing install during rollback")?;
     if let Err(e) = install.switch_back(&w.from, w.previous.as_deref()) {
-        shared.finish_update(
-            false,
-            format!(
-                "{} didn't come up ({reason}), and going back to {} failed: {e}",
-                w.to, w.from
-            ),
+        let message = format!(
+            "{} didn't come up ({reason}), and going back to {} failed: {e}",
+            w.to, w.from
         );
-        return;
+        shared.finish_update(false, message.clone());
+        return Err(message);
     }
     let world = match backup::restore(dir, config, &w.backup) {
         Ok(Some(old)) => format!(
@@ -661,7 +696,14 @@ fn roll_back(shared: &Shared, dir: &Path, config: &Config, w: &Watch, reason: &s
             old.display()
         ),
         Ok(None) => "; the world is back as it was before the switch".into(),
-        Err(e) => format!("; the world couldn't be put back from {}: {e}", w.backup),
+        Err(e) => {
+            let message = format!(
+                "Returned to {} after {reason}, but the world couldn't be put back from {}: {e}",
+                w.from, w.backup
+            );
+            shared.finish_update(false, message.clone());
+            return Err(message);
+        }
     };
     shared.finish_update(
         false,
@@ -670,6 +712,7 @@ fn roll_back(shared: &Shared, dir: &Path, config: &Config, w: &Watch, reason: &s
             w.from, w.to
         ),
     );
+    Ok(())
 }
 
 /// Readiness was confirmed for the current game process after its `Done` line.

@@ -81,7 +81,16 @@ impl UpdateInstall for Install {
     /// Undoes a [`UpdateInstall::switch`]: `current` back on `from` and `previous` as it was before, so a later
     /// rollback doesn't go to the release that failed.
     fn switch_back(&self, from: &str, previous: Option<&str>) -> Result<(), String> {
-        point(&self.root.join("current"), &self.release(from))
+        // A symlink can be created successfully even when its target disappeared.
+        // Never report recovery or retry a PATH fallback with a dangling current.
+        let target = self.release(from);
+        if !target.join(exe("horizon-server")).is_file() {
+            return Err(format!(
+                "Cannot roll back: {} holds no horizon-server",
+                target.display()
+            ));
+        }
+        point(&self.root.join("current"), &target)
             .map_err(|e| format!("switching current back to {from}: {e}"))?;
         let file = self.root.join("previous");
         match previous {
@@ -1196,6 +1205,8 @@ mod tests {
                 .unwrap_err()
                 .contains("no horizon-server")
         );
+        assert!(install.switch_back("missing", None).is_err());
+        assert_eq!(install.previous().as_deref(), Some("v2"));
         assert_eq!(install.current().as_deref(), Some("v1"));
         std::fs::remove_dir_all(&install.root).unwrap();
     }
