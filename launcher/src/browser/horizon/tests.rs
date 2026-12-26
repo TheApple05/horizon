@@ -19,6 +19,17 @@ fn sample() -> Index {
     index
 }
 
+#[test]
+fn index_reader_detects_the_overflow_byte() {
+    use std::io::Cursor;
+
+    let exact = read_index_text(Cursor::new(vec![b' '; index::MAX_INDEX_BYTES])).unwrap();
+    assert_eq!(exact.len(), index::MAX_INDEX_BYTES);
+
+    let e = read_index_text(Cursor::new(vec![b' '; index::MAX_INDEX_BYTES + 1])).unwrap_err();
+    assert!(e.contains("larger than"), "{e}");
+}
+
 fn scratch(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
         "horizon-launcher-registry-{name}-{}",

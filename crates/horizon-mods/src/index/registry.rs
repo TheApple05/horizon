@@ -558,6 +558,15 @@ impl Entry {
     }
 }
 
+/// Format a built index for publication. Escaping, indentation and the final
+/// newline all count towards the launcher's limits on the encoded document.
+pub fn encode(index: &Index) -> Result<String, String> {
+    let mut text = serde_json::to_string_pretty(index).map_err(|e| e.to_string())?;
+    text.push('\n');
+    super::check_json_shape(&text)?;
+    Ok(text)
+}
+
 /// The index of the whole registry: every entry and file checked, then the
 /// index's own rules ([`Index::check`]: names, a modpack's mods present).
 pub fn build(src: &Sources) -> Result<Index, Vec<String>> {

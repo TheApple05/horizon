@@ -11,17 +11,37 @@ use crate::{
     Capability, Package, Side,
     modpack::{self, Modpack},
 };
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::SeqAccess};
 use sha2::{Digest, Sha256};
-use std::{io::Read, path::Path};
+use std::{
+    collections::{HashMap, HashSet},
+    io::Read,
+    marker::PhantomData,
+    path::Path,
+};
 
 /// The index format this build reads and writes. A reader refuses a newer
 /// one rather than misread it.
 pub const SCHEMA: u32 = 1;
+/// The most JSON an index reader accepts. Registry metadata is kept compact so a
+/// compromised registry cannot turn browsing into a large allocation.
+pub const MAX_INDEX_BYTES: usize = 8 << 20;
 /// The biggest file the registry takes (a `.hmod` with content, a `.hpack`).
 pub const MAX_FILE: u64 = 64 << 20;
 /// Where files may be downloaded from: the registry's release assets.
 pub const FILE_HOST: &str = "https://github.com/horizon-rust/horizon-mods/releases/download/";
+
+const MAX_JSON_DEPTH: usize = 32;
+const MAX_JSON_STRING_BYTES: usize = 64 << 10;
+const MAX_PROJECTS: usize = 4096;
+const MAX_REVOKED: usize = 16_384;
+const MAX_VERSIONS_PER_PROJECT: usize = 2048;
+const MAX_TOTAL_VERSIONS: usize = 32_768;
+const MAX_REQUIREMENTS_PER_VERSION: usize = 1024;
+const MAX_TOTAL_REQUIREMENTS: usize = 65_536;
+const MAX_AUTHORS: usize = 64;
+const MAX_OWNERS: usize = 64;
+const MAX_CAPABILITIES: usize = 64;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Index {
@@ -29,9 +49,9 @@ pub struct Index {
     /// When CI built it, RFC 3339.
     #[serde(default)]
     pub generated: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_projects")]
     pub projects: Vec<Project>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_revoked")]
     pub revoked: Vec<Revoked>,
 }
 
@@ -111,10 +131,10 @@ pub struct Project {
     /// Markdown, for the project's page.
     #[serde(default)]
     pub description: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_authors")]
     pub authors: Vec<String>,
     /// The GitHub logins allowed to publish its updates.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_owners")]
     pub owners: Vec<String>,
     /// An SPDX expression.
     pub license: String,
@@ -127,6 +147,7 @@ pub struct Project {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key: Option<String>,
     /// Newest first.
+    #[serde(deserialize_with = "deserialize_versions")]
     pub versions: Vec<Version>,
     /// Its files' downloads from their releases, all versions together:
     /// GitHub's counts, added by the registry's publish job (hourly).
@@ -150,7 +171,11 @@ pub struct Version {
     pub api: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub side: Option<Side>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deserialize_capabilities"
+    )]
     pub capabilities: Vec<Capability>,
     /// The mod API level a mod's code needs ([`crate::api_level`]), read
     /// from its file; none for content and other kinds, and in indexes
@@ -160,7 +185,11 @@ pub struct Version {
     /// The Minecraft version it is for.
     pub game: String,
     /// A modpack's mods, as its manifest lists them.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deserialize_requirements"
+    )]
     pub requires: Vec<Requirement>,
     pub file: File,
 }
@@ -196,6 +225,98 @@ pub struct Revoked {
     pub date: String,
 }
 
+fn deserialize_bounded_vec<'de, D, T, const LIMIT: usize>(
+    deserializer: D,
+) -> Result<Vec<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    struct BoundedVecVisitor<T, const LIMIT: usize>(PhantomData<T>);
+
+    impl<'de, T, const LIMIT: usize> serde::de::Visitor<'de> for BoundedVecVisitor<T, LIMIT>
+    where
+        T: Deserialize<'de>,
+    {
+        type Value = Vec<T>;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(formatter, "a list with at most {LIMIT} entries")
+        }
+
+        fn visit_seq<A>(self, mut sequence: A) -> Result<Self::Value, A::Error>
+        where
+            A: SeqAccess<'de>,
+        {
+            let capacity = sequence.size_hint().unwrap_or(0).min(LIMIT);
+            let mut values = Vec::with_capacity(capacity);
+            while values.len() < LIMIT {
+                match sequence.next_element()? {
+                    Some(value) => values.push(value),
+                    None => return Ok(values),
+                }
+            }
+            match sequence.next_element::<serde::de::IgnoredAny>()? {
+                Some(_) => Err(<A::Error as serde::de::Error>::custom(format!(
+                    "list has more than {LIMIT} entries"
+                ))),
+                None => Ok(values),
+            }
+        }
+    }
+
+    deserializer.deserialize_seq(BoundedVecVisitor::<T, LIMIT>(PhantomData))
+}
+
+fn deserialize_projects<'de, D>(deserializer: D) -> Result<Vec<Project>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    deserialize_bounded_vec::<D, Project, MAX_PROJECTS>(deserializer)
+}
+
+fn deserialize_revoked<'de, D>(deserializer: D) -> Result<Vec<Revoked>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    deserialize_bounded_vec::<D, Revoked, MAX_REVOKED>(deserializer)
+}
+
+fn deserialize_authors<'de, D>(deserializer: D) -> Result<Vec<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    deserialize_bounded_vec::<D, String, MAX_AUTHORS>(deserializer)
+}
+
+fn deserialize_owners<'de, D>(deserializer: D) -> Result<Vec<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    deserialize_bounded_vec::<D, String, MAX_OWNERS>(deserializer)
+}
+
+fn deserialize_versions<'de, D>(deserializer: D) -> Result<Vec<Version>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    deserialize_bounded_vec::<D, Version, MAX_VERSIONS_PER_PROJECT>(deserializer)
+}
+
+fn deserialize_capabilities<'de, D>(deserializer: D) -> Result<Vec<Capability>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    deserialize_bounded_vec::<D, Capability, MAX_CAPABILITIES>(deserializer)
+}
+
+fn deserialize_requirements<'de, D>(deserializer: D) -> Result<Vec<Requirement>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    deserialize_bounded_vec::<D, Requirement, MAX_REQUIREMENTS_PER_VERSION>(deserializer)
+}
+
 /// How far a checked file is trusted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Trust {
@@ -218,18 +339,28 @@ impl Index {
     }
 
     fn parse_with(text: &str, local_files: bool) -> Result<Index, String> {
-        #[derive(Deserialize)]
-        struct Head {
-            schema: u32,
-        }
-        let head: Head = serde_json::from_str(text).map_err(|e| format!("not a mod index: {e}"))?;
-        if head.schema > SCHEMA {
+        check_json_shape(text)?;
+        let decoded = serde_json::from_str::<Index>(text);
+        let schema = match &decoded {
+            Ok(index) => index.schema,
+            // A future schema can change the shape of any field. Recover the
+            // update hint without parsing supported indexes a second time.
+            Err(_) => {
+                #[derive(Deserialize)]
+                struct Head {
+                    schema: u32,
+                }
+                serde_json::from_str::<Head>(text)
+                    .map_err(|e| format!("not a mod index: {e}"))?
+                    .schema
+            }
+        };
+        if schema > SCHEMA {
             return Err(format!(
-                "the mod index is schema {}; this build reads {SCHEMA}: update Horizon",
-                head.schema
+                "the mod index is schema {schema}; this build reads {SCHEMA}: update Horizon"
             ));
         }
-        let index: Index = serde_json::from_str(text).map_err(|e| format!("mod index: {e}"))?;
+        let index = decoded.map_err(|e| format!("mod index: {e}"))?;
         index.check_with(local_files)?;
         Ok(index)
     }
@@ -243,12 +374,25 @@ impl Index {
     }
 
     fn check_with(&self, local_files: bool) -> Result<(), String> {
-        for (i, p) in self.projects.iter().enumerate() {
+        self.check_limits()?;
+
+        let total_versions = self.projects.iter().map(|p| p.versions.len()).sum();
+        let mut versions = HashMap::with_capacity(total_versions);
+        for p in &self.projects {
+            for v in &p.versions {
+                versions
+                    .entry((p.id.as_str(), v.version.as_str()))
+                    .or_insert(v);
+            }
+        }
+
+        let mut seen_projects = HashSet::with_capacity(self.projects.len());
+        for p in &self.projects {
             let at = |e: String| format!("{}: {e}", p.id);
             if !valid_id(&p.id) {
                 return Err(format!("project id {:?} is not [a-z0-9_]{{1,64}}", p.id));
             }
-            if self.projects[..i].iter().any(|q| q.id == p.id) {
+            if !seen_projects.insert(p.id.as_str()) {
                 return Err(at("listed twice".into()));
             }
             if p.name.trim().is_empty() || p.license.trim().is_empty() {
@@ -265,11 +409,10 @@ impl Index {
             if p.versions.is_empty() {
                 return Err(at("has no version".into()));
             }
-            for (j, v) in p.versions.iter().enumerate() {
+            let mut seen_versions = HashSet::with_capacity(p.versions.len());
+            for v in &p.versions {
                 let at = |e: String| format!("{} {}: {e}", p.id, v.version);
-                if v.version.trim().is_empty()
-                    || p.versions[..j].iter().any(|w| w.version == v.version)
-                {
+                if v.version.trim().is_empty() || !seen_versions.insert(v.version.as_str()) {
                     return Err(at("empty or repeated version".into()));
                 }
                 let f = &v.file;
@@ -308,10 +451,7 @@ impl Index {
                     (None, None) => {}
                 }
                 for r in &v.requires {
-                    let found = self
-                        .project(&r.id)
-                        .and_then(|q| q.versions.iter().find(|w| w.version == r.version));
-                    match found {
+                    match versions.get(&(r.id.as_str(), r.version.as_str())) {
                         Some(w) if w.file.sha256 == r.sha256 => {}
                         Some(_) => {
                             return Err(at(format!(
@@ -333,6 +473,97 @@ impl Index {
             if let Some(h) = &r.sha256 {
                 hex64(h).map_err(|e| format!("revoked {}: {e}", r.id))?;
             }
+        }
+        Ok(())
+    }
+
+    fn check_limits(&self) -> Result<(), String> {
+        bounded_text(&self.generated, 128).map_err(|e| format!("index generated timestamp {e}"))?;
+        bounded_count(self.projects.len(), MAX_PROJECTS, "projects")?;
+        bounded_count(self.revoked.len(), MAX_REVOKED, "revocations")?;
+
+        let mut total_versions = 0usize;
+        let mut total_requirements = 0usize;
+        for p in &self.projects {
+            let at = |field: &str, error: String| format!("{}: {field} {error}", p.id);
+            bounded_text(&p.id, 64).map_err(|e| at("id", e))?;
+            bounded_text(p.kind.name(), 128).map_err(|e| at("kind", e))?;
+            bounded_text(&p.name, 256).map_err(|e| at("name", e))?;
+            bounded_text(&p.summary, 1024).map_err(|e| at("summary", e))?;
+            bounded_text(&p.description, MAX_JSON_STRING_BYTES)
+                .map_err(|e| at("description", e))?;
+            bounded_count(p.authors.len(), MAX_AUTHORS, "authors")
+                .map_err(|e| format!("{}: {e}", p.id))?;
+            for author in &p.authors {
+                bounded_text(author, 256).map_err(|e| at("author", e))?;
+            }
+            bounded_count(p.owners.len(), MAX_OWNERS, "owners")
+                .map_err(|e| format!("{}: {e}", p.id))?;
+            for owner in &p.owners {
+                bounded_text(owner, 128).map_err(|e| at("owner", e))?;
+            }
+            bounded_text(&p.license, 512).map_err(|e| at("license", e))?;
+            bounded_text(&p.source, 2048).map_err(|e| at("source", e))?;
+            if let Some(icon) = &p.icon {
+                bounded_text(icon, 2048).map_err(|e| at("icon", e))?;
+            }
+            if let Some(key) = &p.key {
+                bounded_text(key, 1024).map_err(|e| at("key", e))?;
+            }
+            bounded_count(p.versions.len(), MAX_VERSIONS_PER_PROJECT, "versions")
+                .map_err(|e| format!("{}: {e}", p.id))?;
+            total_versions = total_versions
+                .checked_add(p.versions.len())
+                .filter(|&n| n <= MAX_TOTAL_VERSIONS)
+                .ok_or_else(|| {
+                    format!("index has more than {MAX_TOTAL_VERSIONS} versions in total")
+                })?;
+
+            for v in &p.versions {
+                let at =
+                    |field: &str, error: String| format!("{} {}: {field} {error}", p.id, v.version);
+                bounded_text(&v.version, 128).map_err(|e| at("version", e))?;
+                bounded_text(&v.published, 64).map_err(|e| at("published", e))?;
+                bounded_text(&v.changelog, 32 << 10).map_err(|e| at("changelog", e))?;
+                bounded_text(&v.api, 128).map_err(|e| at("api", e))?;
+                bounded_count(v.capabilities.len(), MAX_CAPABILITIES, "capabilities")
+                    .map_err(|e| format!("{} {}: {e}", p.id, v.version))?;
+                bounded_text(&v.game, 128).map_err(|e| at("game", e))?;
+                bounded_count(
+                    v.requires.len(),
+                    MAX_REQUIREMENTS_PER_VERSION,
+                    "requirements",
+                )
+                .map_err(|e| format!("{} {}: {e}", p.id, v.version))?;
+                total_requirements = total_requirements
+                    .checked_add(v.requires.len())
+                    .filter(|&n| n <= MAX_TOTAL_REQUIREMENTS)
+                    .ok_or_else(|| {
+                        format!(
+                            "index has more than {MAX_TOTAL_REQUIREMENTS} requirements in total"
+                        )
+                    })?;
+                for r in &v.requires {
+                    bounded_text(&r.id, 64).map_err(|e| at("requirement id", e))?;
+                    bounded_text(&r.version, 128).map_err(|e| at("requirement version", e))?;
+                    bounded_text(&r.sha256, 64).map_err(|e| at("requirement SHA-256", e))?;
+                }
+                bounded_text(&v.file.name, 128).map_err(|e| at("file name", e))?;
+                bounded_text(&v.file.url, 2048).map_err(|e| at("file URL", e))?;
+                bounded_text(&v.file.sha256, 64).map_err(|e| at("file SHA-256", e))?;
+                if let Some(signature) = &v.file.signature {
+                    bounded_text(signature, 4096).map_err(|e| at("signature", e))?;
+                }
+            }
+        }
+        for r in &self.revoked {
+            let at = |field: &str, error: String| format!("revoked {}: {field} {error}", r.id);
+            bounded_text(&r.id, 64).map_err(|e| at("id", e))?;
+            if let Some(hash) = &r.sha256 {
+                bounded_text(hash, 64).map_err(|e| at("SHA-256", e))?;
+            }
+            bounded_text(&r.reason, 4096).map_err(|e| at("reason", e))?;
+            bounded_text(&r.date, 64).map_err(|e| at("date", e))?;
         }
         Ok(())
     }
@@ -364,6 +595,72 @@ impl Index {
                     .as_ref()
                     .is_none_or(|h| h.eq_ignore_ascii_case(sha256))
         })
+    }
+}
+
+/// Rejects an oversized document. Transport readers keep one extra byte and call
+/// this so a prefix truncated at the limit cannot be mistaken for a complete index.
+pub fn check_index_size(bytes: usize) -> Result<(), String> {
+    if bytes > MAX_INDEX_BYTES {
+        Err(format!(
+            "mod index is larger than {} MiB",
+            MAX_INDEX_BYTES >> 20
+        ))
+    } else {
+        Ok(())
+    }
+}
+
+fn check_json_shape(text: &str) -> Result<(), String> {
+    check_index_size(text.len())?;
+    let mut depth = 0usize;
+    let mut string_start = None;
+    let mut escaped = false;
+    for (offset, byte) in text.bytes().enumerate() {
+        if let Some(start) = string_start {
+            if !escaped && byte == b'"' {
+                string_start = None;
+            } else {
+                if offset - start >= MAX_JSON_STRING_BYTES {
+                    return Err(format!(
+                        "mod index contains a string longer than {} KiB",
+                        MAX_JSON_STRING_BYTES >> 10
+                    ));
+                }
+                escaped = !escaped && byte == b'\\';
+            }
+            continue;
+        }
+        match byte {
+            b'"' => string_start = Some(offset + 1),
+            b'{' | b'[' => {
+                depth += 1;
+                if depth > MAX_JSON_DEPTH {
+                    return Err(format!(
+                        "mod index nesting is deeper than {MAX_JSON_DEPTH} levels"
+                    ));
+                }
+            }
+            b'}' | b']' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+fn bounded_text(value: &str, max: usize) -> Result<(), String> {
+    if value.len() > max {
+        Err(format!("is longer than {max} bytes"))
+    } else {
+        Ok(())
+    }
+}
+
+fn bounded_count(len: usize, max: usize, what: &str) -> Result<(), String> {
+    if len > max {
+        Err(format!("index has more than {max} {what}"))
+    } else {
+        Ok(())
     }
 }
 
