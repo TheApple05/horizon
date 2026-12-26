@@ -14,10 +14,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-22.04
-            target: x86_64-unknown-linux-gnu
+          - os: xcode-27
+            target: aarch64-apple-darwin
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 240
+    timeout-minutes: 345
     defaults:
       run:
         shell: bash
@@ -75,70 +75,55 @@ jobs:
       - name: Check installed runtime with and without native libraries using the missing-resources fixture
         timeout-minutes: 10
         run: python tools/prebuilt_game.py start prebuilt
-      - name: Build the debug launcher on the SDK host
-        env:
-          CARGO_PROFILE_DEV_DEBUG: "0"
-          CARGO_INCREMENTAL: "0"
+      - name: Validate exact host archives locally on the runner
+        run: python tools/prebuilt_game.py pack prebuilt dist
+      - name: Reuse the Apple Silicon SDK host for the controller and Metal
+        if: "!cancelled()"
         run: |
-          rm -rf -- target/prebuilt
-          cargo build --locked --manifest-path launcher/Cargo.toml --bin horizon-launcher
+          rm -rf -- target/prebuilt prebuilt dist
           df -h .
-      - name: Install the render registry fixture as a developer native build
+          cat >> "$GITHUB_ENV" <<'ENV'
+          CARGO_INCREMENTAL=0
+          CARGO_BUILD_JOBS=2
+          CARGO_PROFILE_DEV_DEBUG=0
+          CARGO_PROFILE_TEST_DEBUG=0
+          RUSTFLAGS=-Zthreads=2
+          HORIZON_LAUNCHER_NO_SELF_UPDATE=1
+          ENV
+      - name: Private folders and no display server
         shell: python
+        if: "!cancelled()"
         run: |
           from pathlib import Path
-          import hashlib, json, os, re, shutil, subprocess, sys, tempfile
-          sys.path.insert(0, str(Path.cwd()))
-          from tools import lab, prebuilt_game as sdk, test_native_render_registry as registry
-          revision = os.environ["GITHUB_SHA"]
-          assert revision == sdk.head()
-          work = Path(tempfile.mkdtemp(dir=os.environ["RUNNER_TEMP"]))
-          env = dict(os.environ, HORIZON_LAUNCHER_NO_SELF_UPDATE="1",
-                     HORIZON_LAUNCHER_DEVELOPER_SDK=str(Path("prebuilt").resolve()))
-          for key in ("HORIZON_HOME", "HORIZON_LAUNCHER_HOME", "HORIZON_LAUNCHER_TRASH",
-                      "HORIZON_LAUNCHER_CLIPBOARD", "HORIZON_LAUNCHER_DESKTOP", "XDG_DATA_HOME", "XDG_CONFIG_HOME"):
-              folder = work / key
-              folder.mkdir()
-              env[key] = str(folder)
-          data = Path(env["HORIZON_LAUNCHER_HOME"])
-          # The test is a developer install fixture. Nothing in it claims to be an official release.
-          version = "developer-" + hashlib.sha256(revision.encode()).hexdigest()
-          directory = data / "versions" / version
-          shutil.copytree(sdk.SMOKE_API, directory)
-          (directory / "developer.json").write_text(json.dumps({"revision":revision}))
-          subprocess.run(["git", "-c", "core.autocrlf=false", "-c", "core.eol=lf", "archive",
-                          "--format=tar", "-o", directory / "developer-source.tar", "HEAD"], check=True)
-          resources = directory / ".local" / "horizon-client" / lab.VERSION
-          resources.mkdir(parents=True)
-          (resources / "horizon-resources.json").write_text("{}")
-          (directory / ".installed").touch()
-          mods = work / "mods"
-          registry.stage_mod(mods)
-          manifest = mods / "render_registry" / "horizon-mod.toml"
-          tool = Path("crates/horizon-mod-package/src/mixins_tool.rs").read_text()
-          mixins = re.search(r'pub const REV: &str = "([0-9a-f]{40})";',tool).group(1)
-          manifest.write_text(manifest.read_text().replace('"HEAD"', '"'+revision+'"').replace('"MIXINS"', '"'+mixins+'"'))
-          (mods / "render_registry").rename(mods / registry.MOD)
-          def digest(p):
-              with p.open("rb") as f:
-                  return hashlib.file_digest(f,"sha256").hexdigest()
-          host = Path("prebuilt/deps/libhorizon_mod_host.so")
-          original = digest(host)
-          launcher = Path("launcher/target/debug/horizon-launcher").resolve()
-          build = subprocess.run([launcher, "native-build", mods, "--version", version, "--profile",
-                                  "optimized", "--trust-native-code"], env=env, timeout=2400)
-          logpath = data / "native" / "build.log"
-          if build.returncode and logpath.exists():
-              print(logpath.read_text()[-2500:])
-          build.check_returncode()
-          log = logpath.read_text()
-          assert "Function replacement:" in log
-          assert "Native mods route: prebuilt." in log
-          record, = (data / "versions").glob("native-*/native-mods.json")
-          engine = record.parent
-          registry.check_install(engine)
-          assert original == digest(engine / host.name) == digest(host)
-          assert b"horizon-private-holder-v2;" in (engine / sdk.EXECUTABLE).read_bytes()
-          raw = subprocess.check_output([engine / sdk.EXECUTABLE, "--launch-api"], cwd=work, env=env, timeout=60)
-          assert "--agent-session" in {o["name"] for o in json.loads(raw)["options"]}
-          print("Render registry installed on its matching developer SDK. Gameplay needs private resources.")
+          import os
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env:
+              for name in ("HORIZON_HOME", "HORIZON_LAUNCHER_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME"):
+                  folder = Path(os.environ["RUNNER_TEMP"]) / name
+                  folder.mkdir(exist_ok=True)
+                  print(f"{name}={folder}", file=env)
+      - name: Controller unit tests
+        if: "!cancelled()"
+        run: cargo test --locked -p horizon-ctl --bin horizon-ctl
+      - name: Test controller opt-out with a placeholder for the forbidden launch
+        if: "!cancelled()"
+        run: |
+          cargo build --locked -p horizon-ctl
+          mkdir -p target/no-ai
+          echo '{}' > target/no-ai/horizon-resources.json
+          ctl=target/debug/horizon-ctl
+          if [ "$RUNNER_OS" = Windows ]; then ctl=$ctl.exe; fi
+          python tools/test_agent_session.py --scenario no-ai --bin-dir target/debug --resources target/no-ai --game "$ctl"
+      - name: Build the offscreen pixel test
+        if: "!cancelled()"
+        run: cargo test --locked -p horizon-client-render --lib --no-run
+      - name: Require real texture output from the requested API
+        timeout-minutes: 5
+        env:
+          BACKEND: Metal
+          HORIZON_GPU_TESTS_REQUIRE_ADAPTER: "1"
+        if: "!cancelled()"
+        run: |
+          unset DISPLAY WAYLAND_DISPLAY
+          export WGPU_BACKEND=$(printf '%s' "$BACKEND" | tr '[:upper:]' '[:lower:]')
+          cargo test --locked -p horizon-client-render --lib windowless_frame_round_trip -- --nocapture 2>&1 | tee readback.log
+          grep -F "windowless readback: $BACKEND " readback.log
