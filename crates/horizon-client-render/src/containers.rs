@@ -317,7 +317,6 @@ impl StockContainer {
     const BARREL: Self = Self {
         menu_type: Some("minecraft:generic_9x3"),
         slots: Some(27),
-        chest_pairing: false,
         ..Self::titled("container.barrel")
     };
     const ENDER_CHEST: Self = Self {
@@ -330,19 +329,16 @@ impl StockContainer {
     const DISPENSER: Self = Self {
         menu_type: Some("minecraft:generic_3x3"),
         slots: Some(9),
-        chest_pairing: false,
         ..Self::titled("container.dispenser")
     };
     const DROPPER: Self = Self {
         menu_type: Some("minecraft:generic_3x3"),
         slots: Some(9),
-        chest_pairing: false,
         ..Self::titled("container.dropper")
     };
     const HOPPER: Self = Self {
         menu_type: Some("minecraft:hopper"),
         slots: Some(HOPPER_SLOTS),
-        chest_pairing: false,
         ..Self::titled("container.hopper")
     };
     const SHULKER_BOX: Self = Self {
@@ -481,9 +477,11 @@ pub fn locked_message(title: &horizon_core::nbt::Tag) -> horizon_core::nbt::Tag 
 /// `HopperMenu` (five slots). `None` for any other entity type.
 pub fn vehicle_menu(entity_type: &str) -> Option<(&'static str, usize)> {
     match entity_type {
-        "minecraft:chest_minecart" => Some(("minecraft:generic_9x3", 27)),
         "minecraft:hopper_minecart" => Some(("minecraft:hopper", HOPPER_SLOTS)),
-        n if n.ends_with("_chest_boat") || n.ends_with("_chest_raft") => {
+        n if n == "minecraft:chest_minecart"
+            || n.ends_with("_chest_boat")
+            || n.ends_with("_chest_raft") =>
+        {
             Some(("minecraft:generic_9x3", 27))
         }
         _ => None,
