@@ -1874,7 +1874,7 @@ pub fn launch_for_game(
 
 /// Write the session for the game, readable by this user only, in a fresh file it deletes
 /// when it reads it.
-pub fn write_session_file(
+fn write_session_file(
     dir: &Path,
     account: &Account,
     secrets: &Secrets,

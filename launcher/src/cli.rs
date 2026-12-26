@@ -120,9 +120,6 @@ enum AccountCmd {
     },
     /// Renew an account's session now, even when its access token is still fresh
     Refresh { who: String },
-    /// Renew an account's session for a game already running: prints the read-once session file
-    /// it hands over (`--json`: {"session_file"} or {"authentication"} when it can't)
-    Session { who: String },
     /// Sign out: the account's tokens leave the keychain (and the secrets file, where it kept them)
     SignOut {
         /// Its name or UUID
@@ -1964,15 +1961,6 @@ fn account_command(action: AccountCmd, as_json: bool) -> Result<(), String> {
                 println!("{}: {}", status.label(), status.message);
             }
         }
-        AccountCmd::Session { who } => {
-            let dir = backend::game_home().join("sessions");
-            match (account::session::renew_for_game(&dir, &who), as_json) {
-                (Ok(file), true) => json(serde_json::json!({ "session_file": file })),
-                (Ok(file), false) => println!("{}", file.display()),
-                (Err(status), true) => json(serde_json::json!({ "authentication": status })),
-                (Err(status), false) => return Err(status.message),
-            }
-        }
         AccountCmd::SignIn { target: Some(who) } => {
             let a = find(&accounts, &who)?;
             let sign_in = account::SignIn::start_for(a.clone());
@@ -3809,6 +3797,16 @@ mod tests {
             Some(Cmd::Play { account, .. }) => assert_eq!(account.as_deref(), Some("Alex")),
             _ => panic!("not play"),
         }
+    }
+
+    #[test]
+    fn account_session_export_is_not_a_cli_command() {
+        assert!(
+            Cli::try_parse_from(["horizon-launcher", "account", "session", "Alex"]).is_err()
+        );
+        assert!(
+            Cli::try_parse_from(["horizon-launcher", "account", "refresh", "Alex"]).is_ok()
+        );
     }
 
     #[test]
