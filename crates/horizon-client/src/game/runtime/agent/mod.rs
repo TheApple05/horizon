@@ -155,6 +155,18 @@ impl Args<'_> {
     }
 }
 
+pub(super) fn block_box(p: [i32; 3], q: [i32; 3]) -> Result<([i32; 3], [i32; 3])> {
+    let lo = [0, 1, 2].map(|i| p[i].min(q[i]));
+    let hi = [0, 1, 2].map(|i| p[i].max(q[i]));
+    let volume: u128 = (0..3)
+        .map(|i| u128::from(hi[i].abs_diff(lo[i])) + 1)
+        .product();
+    if volume > 32768 {
+        return Err(format!("{volume} blocks; at most 32768 per request").into());
+    }
+    Ok((lo, hi))
+}
+
 fn namespaced(name: &str) -> String {
     if name.contains(':') {
         name.to_owned()
@@ -1186,24 +1198,12 @@ impl Game<'_> {
             }
             "blocks" => {
                 self.need_world()?;
-                let (p, q) = (a.block_pos(0)?, a.block_pos(3)?);
-                let lo = [0, 1, 2].map(|i| p[i].min(q[i]));
-                let hi = [0, 1, 2].map(|i| p[i].max(q[i]));
-                let volume: i64 = (0..3).map(|i| i64::from(hi[i] - lo[i] + 1)).product();
-                if volume > 32768 {
-                    return Err(format!("{volume} blocks; at most 32768 per request").into());
-                }
+                let (lo, hi) = block_box(a.block_pos(0)?, a.block_pos(3)?)?;
                 ok(self.blocks_json(lo, hi))
             }
             "light" => {
                 self.need_world()?;
-                let (p, q) = (a.block_pos(0)?, a.block_pos(3)?);
-                let lo = [0, 1, 2].map(|i| p[i].min(q[i]));
-                let hi = [0, 1, 2].map(|i| p[i].max(q[i]));
-                let volume: i64 = (0..3).map(|i| i64::from(hi[i] - lo[i] + 1)).product();
-                if volume > 32768 {
-                    return Err(format!("{volume} blocks; at most 32768 per request").into());
-                }
+                let (lo, hi) = block_box(a.block_pos(0)?, a.block_pos(3)?)?;
                 // One hex digit per block, x fastest, then z, then y; `.`
                 // outside the loaded chunks.
                 let (mut sky, mut block) = (String::new(), String::new());
@@ -2511,6 +2511,17 @@ mod tests {
             from_y: 64.0,
         };
         assert!(jump.releases_input());
+    }
+
+    #[test]
+    fn block_box_limits_inclusive_volume_without_overflow() {
+        assert_eq!(
+            block_box([31, 0, 31], [0, 31, 0]).unwrap(),
+            ([0; 3], [31; 3])
+        );
+        assert!(block_box([0; 3], [32768, 0, 0]).is_err());
+        assert!(block_box([0; 3], [2_097_151; 3]).is_err());
+        assert!(block_box([i32::MIN; 3], [i32::MAX; 3]).is_err());
     }
 
     #[test]
