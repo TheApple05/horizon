@@ -2406,6 +2406,8 @@ struct BuildOptions<'a> {
     external_source: bool,
     /// A window can present a second prompt for newly resolved code.
     interactive: bool,
+    /// Shared only by the automatic retries within one client build.
+    first_attempt: Option<&'a mut Option<approval::BuildAuthorization>>,
     skip: &'a [LeftOut],
     registry_consent: Option<&'a dyn Fn(&RegistryInventory) -> bool>,
     /// The game folder whose worlds a mod switched off for this build must not be lost from:
@@ -2746,21 +2748,15 @@ fn pipeline(
             (id.clone(), Some(digests[id].clone()))
         })
         .collect();
+    let mut single_attempt = None;
     let authorization = check_mod_consents(
         options.worlds.unwrap_or(folder),
         target,
         options.external_source,
         &inputs,
-    )?;
-    let consent = |inventory: &RegistryInventory, lock: &str, sdk: &str| {
-        authorization.registry(
-            inventory,
-            lock,
-            sdk,
-            options.interactive,
-            options.registry_consent,
-        )
-    };
+    )?
+    .for_attempt(options.first_attempt.unwrap_or(&mut single_attempt))
+    .ok_or_else(|| Failed::Unconsented(inputs.into_iter().map(|(id, _)| id).collect()))?;
     timed("native.consent", consenting)?;
     let resolving = std::time::Instant::now();
     // The cache identifies every requested input, including a mod left out after a failure:
@@ -3219,14 +3215,14 @@ fn pipeline(
     }
     timed("Planning the build", started)?;
     let fetching = std::time::Instant::now();
-    let game = {
+    let (game, sdk_index_sha256) = {
         let local = developer_key
             .is_some()
             .then(|| std::env::var_os(prebuilt::DEVELOPER_SDK))
             .flatten()
             .map(PathBuf::from);
         match (local, &sdk) {
-            (Some(local), _) => prebuilt::developer(&revision, target, &local)?,
+            (Some(local), _) => (prebuilt::developer(&revision, target, &local)?, None),
             (None, sdk) => {
                 // A developer install without its own prebuilt game uses its commit's SDK
                 // release, when one is published.
@@ -3241,7 +3237,7 @@ fn pipeline(
                     }
                 };
                 let shown = sdk.shown();
-                sdk_cache::slices(
+                let package = sdk_cache::slices(
                     lease,
                     sdk,
                     &sdk_base,
@@ -3263,7 +3259,10 @@ fn pipeline(
                     },
                     &check_cancelled,
                 )
-                .map_err(refused)?
+                .map_err(refused)?;
+                // Include the index actually used for these slices, even when
+                // a developer checkout fell back to the published SDK.
+                (package, Some(sdk.sha256().to_owned()))
             }
         }
     };
@@ -3357,7 +3356,8 @@ fn pipeline(
             .map(api::Project::read)
             .collect::<Result<Vec<_>, _>>()
             .map_err(|error| error.to_string())?;
-        let compile = |projects: &[api::Project<'_>],
+        let compile = |purpose: approval::Compilation,
+                       projects: &[api::Project<'_>],
                        declared: &[Vec<dependencies::Dependency>],
                        resolution: &dependencies::Resolution,
                        progress: &dyn Fn(Step)| {
@@ -3374,7 +3374,16 @@ fn pipeline(
                 projects,
                 declared,
                 resolution,
-                &consent,
+                &|inventory, lock, commit| {
+                    authorization.registry(
+                        inventory,
+                        lock,
+                        (commit, sdk_index_sha256.as_deref()),
+                        purpose,
+                        options.interactive,
+                        options.registry_consent,
+                    )
+                },
                 options.diagnostics,
                 &|report| {
                     let step = Step::Timings(report);
@@ -3423,13 +3432,26 @@ fn pipeline(
                     progress(step);
                 }
             };
-            let built = compile(&projects, &declared, &resolution, &timings).map(drop);
+            let built = compile(
+                approval::Compilation::Diagnostic,
+                &projects,
+                &declared,
+                &resolution,
+                &timings,
+            )
+            .map(drop);
             if let Err(error) = &built {
                 append_log(&format!("That build failed too: {error}"))?;
             }
             built
         };
-        let (binary, libraries) = match compile(&projects, &declared, &resolution, progress) {
+        let (binary, libraries) = match compile(
+            approval::Compilation::Build,
+            &projects,
+            &declared,
+            &resolution,
+            progress,
+        ) {
             Ok(built) => built,
             // A server export leaves nothing out.
             Err(error) if target == Target::Server => return Err(error.into()),
@@ -3705,6 +3727,7 @@ pub fn build_then<R>(
         // once, rather than first judging the unprotected source folder for a route preview.
         check_cancelled()?;
         let profile = profile.unwrap_or_default();
+        let mut first_attempt = None;
         let built = isolated(
             |skip| {
                 pipeline(
@@ -3716,6 +3739,7 @@ pub fn build_then<R>(
                     BuildOptions {
                         external_source: !installed,
                         interactive: caller == Caller::Window,
+                        first_attempt: Some(&mut first_attempt),
                         skip,
                         registry_consent: Some(&registry_consent),
                         worlds: Some(&instance.home),
