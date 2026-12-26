@@ -422,7 +422,7 @@ impl Launcher {
     pub(crate) fn cancel_native_consent(&mut self) {
         self.play_after_build = None;
         self.native_consent_build = None;
-        // An update's: only its own copies of the mods are turned off, not the installed ones.
+        // Release any staged update, leaving the installed selection unchanged.
         let _along = self.native_along.take();
         if let Err(error) = native_consent::resolve(
             &mut self.pending_consent,
@@ -469,8 +469,9 @@ impl Launcher {
             .child(plate(&t).w(px(520.)).p(px(28.)).bg(t.surface).rounded(px(16.)).shadow_lg().flex().flex_col().gap(px(18.))
                 .child(div().size(px(48.)).rounded(px(12.)).bg(t.warn.opacity(0.12)).flex().items_center().justify_center().child(crate::glass_ui::icon("information-circle", 26., t.warn)))
                 .child(div().text_size(px(24.)).font_weight(FontWeight::BOLD).child(tr("Allow native mods?")))
-                .children(name.map(|name| div().w_full().font_weight(FontWeight::BOLD).child(name)))
+                .children(name.map(|name| div().id("native-review").w_full().max_h(px(120.)).overflow_y_scroll().font_weight(FontWeight::BOLD).child(name)))
                 .child(tr("These mods are programs that run inside your game. Like any program you install, they can read and change your files. Allow them only if you trust who made them."))
+                .children(build.then(|| tr("Registry dependencies are native code. Their build scripts and proc macros run during compilation, before the game starts.")))
                 .children(horizon_launcher::rust_toolchain::installed().is_none().then(|| trf("Horizon will first download a compiler ({size}) to build them.", &[("size", &size)])))
                 .children(bytes.is_some().then(|| {
                     div().flex().flex_col().gap(px(4.))

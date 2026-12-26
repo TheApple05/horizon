@@ -870,7 +870,8 @@ enum Cmd {
         /// plays (rebuilds the mods for that pinned SDK)
         #[arg(long, conflicts_with = "version")]
         update: bool,
-        /// Allow native code for this install (remembered; revoke in Settings, Storage)
+        /// Trust the current native sources and their resolved dependencies for this
+        /// build. Changes need fresh approval. Revoke in Settings > Storage.
         #[arg(long)]
         trust_native_code: bool,
         /// Native mods use the pinned SDK's optimized compilation settings.
@@ -1281,7 +1282,7 @@ pub fn run() -> Option<i32> {
         _ => false,
     };
     if !settings_only {
-        // A build or a pack install retries this migration and requires its save to succeed.
+        // Retire the old permission format for launchers sharing this home.
         let _ = horizon_launcher::native_status::migrate_native_consents_on_disk();
     }
     held_update::finish_started();
@@ -1504,6 +1505,9 @@ fn execute(command: Cmd, as_json: bool) -> Result<i32, String> {
                 );
                 return Ok(0);
             }
+            if trust_native_code {
+                native_mods::trust_native_code();
+            }
             let diagnostics = native_mods::Diagnostics { timings, verbose };
             let progress = native_progress(std::io::stderr().is_terminal());
             let steps = |step| {
@@ -1512,8 +1516,8 @@ fn execute(command: Cmd, as_json: bool) -> Result<i32, String> {
                 }
             };
             if let Some(output) = server_output {
-                // Export mode: a standalone server engine in `output`. No instance is read
-                // or changed, and no launcher config is written; `folder` is required (clap).
+                // Export mode records approval against the required source folder.
+                // It does not read or change any instance.
                 let folder = folder.unwrap();
                 let base = match &version {
                     Some(v) => backend::resolve_version(Some(v))?,

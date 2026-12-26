@@ -533,8 +533,13 @@ impl Launcher {
                                     self.native_consent_build = (self.native_along.is_some())
                                         .then(|| request.map(|(_, base, back_up)| (base, back_up)))
                                         .flatten();
-                                    self.pending_consent =
-                                        Some(PendingConsent::build(named, home.clone()));
+                                    self.pending_consent = Some(PendingConsent::build_for(
+                                        named,
+                                        home.clone(),
+                                        self.selected_instance()
+                                            .map(|i| i.home.clone())
+                                            .unwrap_or_else(|| home.clone()),
+                                    ));
                                     no_consent = true;
                                 } else if let Some(id) = self.native_for.clone() {
                                     no_consent = self.refuse_unreadable(&id, home);

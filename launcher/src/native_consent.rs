@@ -19,7 +19,10 @@ fn clean(raw: &str) -> String {
     let mut out = String::new();
     let mut spaced = true;
     for ch in raw.chars() {
-        if ch.is_whitespace() || ch.is_control() {
+        if ch.is_whitespace()
+            || ch.is_control()
+            || matches!(ch, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        {
             if !spaced && !out.is_empty() {
                 out.push(' ');
             }
@@ -78,7 +81,12 @@ pub(super) enum PendingConsent {
     /// carried with the request so allowing or cancelling can never land on the instance
     /// selected by the time the prompt is answered. With the digest of each as it was asked
     /// about: only those files can be allowed.
-    Build(Vec<NamedMod>, PathBuf, Vec<(String, Option<String>)>),
+    Build(
+        Vec<NamedMod>,
+        PathBuf,
+        Vec<(String, Option<String>)>,
+        PathBuf,
+    ),
     Toggle(Entry),
     Install(crate::mods_page::InstallRequest),
     Github(Resolved, Option<String>),
@@ -88,8 +96,12 @@ pub(super) enum PendingConsent {
 impl PendingConsent {
     /// Asks about `mods` as they stand in `home` now.
     pub(super) fn build(mods: Vec<NamedMod>, home: PathBuf) -> Self {
-        let asked = asked_about(&mods, &home);
-        Self::Build(mods, home, asked)
+        Self::build_for(mods, home.clone(), home)
+    }
+
+    pub(super) fn build_for(mods: Vec<NamedMod>, source: PathBuf, home: PathBuf) -> Self {
+        let asked = horizon_launcher::native_status::enabled_consents(&source);
+        Self::Build(mods, source, asked, home)
     }
 
     pub(super) fn name(&self) -> String {
@@ -105,13 +117,6 @@ impl PendingConsent {
             Self::Github(found, _) => found.label(),
         }
     }
-}
-
-/// The mods of `mods` turned on in `home`, each with its digest.
-fn asked_about(mods: &[NamedMod], home: &Path) -> Vec<(String, Option<String>)> {
-    let mut on = horizon_launcher::native_status::enabled_consents(home);
-    on.retain(|(id, _)| mods.iter().any(|m| m.id == *id));
-    on
 }
 
 /// Consume exactly one request. Permission is persisted before returning an action to execute.
@@ -132,7 +137,14 @@ pub(super) fn resolve(
             return Err(crate::i18n::tr("Unavailable on this platform").into());
         }
         let changed = pending.as_ref().is_some_and(|action| match action {
-            PendingConsent::Build(mods, home, asked) => asked_about(mods, home) != *asked,
+            PendingConsent::Build(mods, source, asked, _) => {
+                let current = horizon_launcher::native_status::enabled_consents(source);
+                current != *asked
+                    || mods.len() != asked.len()
+                    || asked
+                        .iter()
+                        .any(|(id, digest)| digest.is_none() || !mods.iter().any(|m| &m.id == id))
+            }
             _ => false,
         });
         if changed {
@@ -148,10 +160,17 @@ pub(super) fn resolve(
         let consented = pending
             .as_ref()
             .map_or_else(Vec::new, |action| match action {
-                PendingConsent::Build(_, _, asked) => asked
-                    .iter()
-                    .filter_map(|(id, digest)| Some((id.clone(), digest.clone()?)))
-                    .collect(),
+                PendingConsent::Build(_, _, asked, scope) => {
+                    // Retain per-package state for pack toggles. Only the
+                    // scoped group grant below permits a build.
+                    asked
+                        .iter()
+                        .filter_map(|(id, digest)| Some((id.clone(), digest.clone()?)))
+                        .chain(horizon_launcher::native_mods::installed_build_grant(
+                            scope, asked,
+                        ))
+                        .collect()
+                }
                 PendingConsent::Toggle(entry) => horizon_launcher::browser::horizon::mod_id(entry)
                     .and_then(|id| {
                         horizon_launcher::native_status::digest_of_archive(&home.join(&entry.file))
@@ -176,12 +195,9 @@ pub(super) fn resolve(
     }
     if let Some(action) = pending.take() {
         match action {
-            PendingConsent::Build(mods, build_home, _) => {
-                // One rewrite, in the build's own instance: a failure can never leave some
-                // declined mods on, and none in another instance is turned off.
-                let ids: Vec<&str> = mods.iter().map(|m| m.id.as_str()).collect();
-                java::set_all_enabled(&build_home, &ids, false)?;
-            }
+            // Declining a build declines the whole group. Leave the player's
+            // selection alone, including dependencies previously in use.
+            PendingConsent::Build(..) => {}
             PendingConsent::Toggle(entry) => {
                 if let Some(id) = horizon_launcher::browser::horizon::mod_id(&entry) {
                     java::set_enabled(home, id, false)?;
@@ -324,8 +340,8 @@ mod tests {
         ));
         resolve(&mut pending, false, true, &mut settings, home.path()).unwrap();
         assert!(
-            !java::is_enabled(home.path(), "sample") && !java::is_enabled(home.path(), "second"),
-            "NoConsent cancellation turns every one of the build's mods off"
+            java::is_enabled(home.path(), "sample") && java::is_enabled(home.path(), "second"),
+            "declining a group must not disable previously selected mods"
         );
         assert!(java::is_enabled(home.path(), "unrelated"));
         let mut unsupported = Some(PendingConsent::Local(NamedMod::new("sample", "Sample Mod")));
@@ -405,7 +421,20 @@ mod tests {
             let mut pending = ask();
             let allowed = resolve(&mut pending, true, true, &mut settings, home.path());
             assert!(allowed.unwrap().is_some());
-            assert!(Settings::load().native_mod_consented("gems", &digest()));
+            let saved = Settings::load();
+            assert!(saved.native_mod_consented("gems", &digest()));
+            assert!(
+                horizon_launcher::native_status::unconsented_enabled(&saved, home.path())
+                    .is_empty()
+            );
+            assert_eq!(
+                horizon_launcher::native_status::unconsented_build(
+                    &saved,
+                    home.path(),
+                    &home.path().join("other")
+                ),
+                ["gems"]
+            );
         }
     }
 }

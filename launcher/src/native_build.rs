@@ -170,18 +170,17 @@ impl Launcher {
         if self.refuse_unreadable(&instance.id, &home) {
             return;
         }
-        // Consent binds to each native mod as it now stands: a mod never consented to (a
-        // new one, say one a modpack turned on, or one whose files changed since) asks by
-        // name first, even when native mods were allowed before. The card stays under the
-        // question: Cancel goes back to it and turns just those mods off.
-        let unconsented = native_status::unconsented_enabled(&self.settings, &home);
+        // The whole group runs together. A new member, dependency or edit
+        // needs a fresh decision, without changing the selection on Cancel.
+        let unconsented = native_status::unconsented_build(&self.settings, &home, &instance.home);
         if !unconsented.is_empty() {
             let mods = native_status::enabled_names(&home)
                 .into_iter()
                 .filter(|(id, _)| unconsented.contains(id))
                 .map(|(id, manifest_name)| self.native_mod_named(&id, Some(&manifest_name)))
                 .collect();
-            self.pending_consent = Some(PendingConsent::build(mods, home));
+            self.pending_consent =
+                Some(PendingConsent::build_for(mods, home, instance.home.clone()));
             self.native_consent_build = Some((base, back_up));
             return;
         }
@@ -327,7 +326,8 @@ impl Launcher {
     ) -> Snapshot {
         let plays = self.version_of(instance).cloned();
         let home = self.native_home(instance, Some(&base));
-        let consent = native_status::unconsented_enabled(&self.settings, &home).is_empty();
+        let consent =
+            native_status::unconsented_build(&self.settings, &home, &instance.home).is_empty();
         Snapshot::of(instance, plays, base, back_up, consent)
     }
 
