@@ -3746,7 +3746,12 @@ fn strip_launcher_render_env(cmd: &mut Command) {
 }
 
 pub fn client_command(tag: &str) -> Command {
-    let home = game_home();
+    client_command_in(tag, game_home())
+}
+
+/// A supervised launch leases a separate runtime slot and never uses the
+/// player's game folder for that slot.
+pub fn client_command_in(tag: &str, home: PathBuf) -> Command {
     let _ = fs::create_dir_all(&home);
     let mut cmd = Command::new(client_program(tag));
     if crate::developer_install::uses_developer(tag) {

@@ -510,6 +510,35 @@ fn run_in_home(root: &Path, test: &str, key: &str, value: impl AsRef<std::ffi::O
 }
 
 #[test]
+fn isolated_selection_leaves_an_unfinished_install_and_player_files_alone() {
+    if std::env::var_os("HORIZON_TEST_ISOLATED_SELECTION").is_none() {
+        let root = tempfile::tempdir().unwrap();
+        run_in_home(
+            root.path(),
+            "instances::tests::isolated_selection_leaves_an_unfinished_install_and_player_files_alone",
+            "HORIZON_TEST_ISOLATED_SELECTION", "1",
+        );
+        return;
+    }
+    let home = backend::game_home().join(OWN).join("example");
+    put(&home.join(horizon_platform::no_ai::FILE), "noAi:true\n");
+    assert!(for_isolated_launch(Some("example")).is_err());
+    put(&home.join(horizon_platform::no_ai::FILE), "noAi:false\n");
+    assert_eq!(for_isolated_launch(Some("example")).unwrap().home, home);
+    put(
+        &home.join("mod-browser/downloads/in-progress/payload"),
+        "untouched",
+    );
+    put(
+        &home.join("mod-browser/pending/moves.json"),
+        r#"[{"new":"mods/new.jar"}]"#,
+    );
+    let before = files(&home);
+    assert!(for_isolated_launch(Some("example")).is_err());
+    assert_eq!(files(&home), before);
+}
+
+#[test]
 fn use_version_pins_only_the_selected_horizon_instance_and_newest_clears_it() {
     let Some(root) = std::env::var_os("HORIZON_TEST_USE_VERSION") else {
         let root = tempfile::tempdir().unwrap();
