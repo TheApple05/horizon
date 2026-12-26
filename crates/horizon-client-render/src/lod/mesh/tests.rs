@@ -428,6 +428,9 @@ fn tiles_without_looks_keep_their_sizes_and_their_mesh() {
 
     // A live view can switch back from a shader pack while old buffers are in the pool.
     let mut pool = crate::streaming::MeshPool::default();
+    let mut looked = looked;
+    looked.solid_looks.push(crate::mesher::QuadLook([1, 2]));
+    looked.translucent_looks.push(crate::mesher::QuadLook([3, 4]));
     let vertices = looked.solid.as_ptr();
     assert!(pool.put(looked).is_none());
     let reused = mesh_into::<()>(pool.take(), key, &refs, &set, None, &no_edges, &[], plain);
