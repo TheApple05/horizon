@@ -1972,7 +1972,7 @@ impl GpuCulling {
 mod tests {
     use super::*;
     use crate::streaming::in_view_distance;
-    use glam::{Mat4, Vec4};
+    use glam::Vec4;
     use std::collections::BTreeMap;
 
     /// xorshift64*.

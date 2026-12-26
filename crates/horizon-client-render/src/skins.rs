@@ -3022,7 +3022,7 @@ mod tests {
     #[test]
     fn a_textures_signature_verifies_against_the_property_keys() {
         use base64::Engine;
-        use horizon_protocol::rsa::{RsaPrivateKey, SignatureHash};
+        use horizon_protocol::rsa::RsaPrivateKey;
         let key = RsaPrivateKey::generate(1024).unwrap();
         let value = super::pack(&super::Textures {
             skin: Some("https://textures.minecraft.net/texture/skin1".into()),
@@ -3080,7 +3080,7 @@ mod tests {
     #[test]
     fn a_remembered_signature_does_not_outlive_its_keys() {
         use base64::Engine;
-        use horizon_protocol::rsa::{RsaPrivateKey, SignatureHash};
+        use horizon_protocol::rsa::RsaPrivateKey;
         let key = RsaPrivateKey::generate(1024).unwrap();
         let other = RsaPrivateKey::generate(1024).unwrap();
         let signature = base64::engine::general_purpose::STANDARD
@@ -3118,7 +3118,7 @@ mod tests {
     #[test]
     fn a_forged_textures_signature_resolves_to_the_default_skin() {
         use base64::Engine;
-        use horizon_protocol::rsa::{RsaPrivateKey, SignatureHash};
+        use horizon_protocol::rsa::RsaPrivateKey;
         let key = RsaPrivateKey::generate(1024).unwrap();
         let other = RsaPrivateKey::generate(1024).unwrap();
         let value = super::pack(&super::Textures {
@@ -3290,7 +3290,6 @@ mod tests {
     #[ignore = "daily"]
     fn a_failed_download_is_retried_after_the_wait() {
         use std::io::{BufRead, BufReader, Write};
-        use std::sync::atomic::{AtomicUsize, Ordering};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let body = png([1, 2, 3, 4]);
@@ -3650,8 +3649,6 @@ mod download_bound_tests {
 #[cfg(test)]
 mod processor_tests {
     use super::*;
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicUsize, Ordering};
 
     struct Answer(Option<usize>);
     impl mod_api::SkinProcessor for Answer {

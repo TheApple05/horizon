@@ -6619,9 +6619,7 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn late_generated_saves_yield_before_writing_in_all_receive_loops() {
-        use crate::{
-            assets::Assets, biome::Biomes, light::LightTables, mesher::MeshTables, models,
-        };
+        use crate::{assets::Assets, biome::Biomes, models};
         use horizon_items::blocks::BlockFacts;
         use std::path::PathBuf;
 
@@ -6739,9 +6737,7 @@ mod tests {
 
     /// The tables a streamer's workers need, from the prepared game files.
     fn resources_context() -> Arc<WorkerContext> {
-        use crate::{
-            assets::Assets, biome::Biomes, light::LightTables, mesher::MeshTables, models,
-        };
+        use crate::{assets::Assets, biome::Biomes, models};
         use horizon_items::blocks::BlockFacts;
         use std::path::PathBuf;
         let root = PathBuf::from(std::env::var_os("HORIZON_TEST_RESOURCES").unwrap());
@@ -9258,7 +9254,7 @@ mod tests {
     /// work settles, and has failed from then on. Without a failure it loads.
     #[test]
     fn a_failed_load_is_told_from_one_still_in_flight() {
-        use std::time::{Duration, Instant};
+        use std::time::Duration;
 
         struct FailsAt(Option<(i32, i32)>);
         impl ChunkGenerator for FailsAt {
@@ -9414,7 +9410,7 @@ mod tests {
     #[test]
     #[ignore = "reproducible actual generation scheduler benchmark; run with --ignored --nocapture"]
     fn generation_scan_benchmark() {
-        use std::{hint::black_box, time::Instant};
+        use std::hint::black_box;
         let mut f = GenerationFixture::new(32, true);
         f.fill_steady();
         let mut gate = GenerationScan::default();
@@ -10133,10 +10129,7 @@ mod cover_tests {
 mod reload_tests {
     use super::*;
     use horizon_world::registry::BlockStateId;
-    use std::{
-        sync::atomic::Ordering,
-        time::{Duration, Instant},
-    };
+    use std::{sync::atomic::Ordering, time::Duration};
 
     #[test]
     fn reload_marks_every_section_of_loaded_lit_columns() {
@@ -10658,7 +10651,6 @@ mod reload_tests {
     fn receive_generated_ignores_stale_disk_chunk_adopted_while_in_flight() {
         use horizon_core::nbt::Tag;
         use std::sync::atomic::AtomicBool;
-        use std::sync::{Condvar, Mutex};
 
         struct GatedLoad {
             entered: Arc<(Mutex<bool>, Condvar)>,
@@ -10862,7 +10854,6 @@ mod reload_tests {
     #[test]
     fn done_proto_ignores_column_adopted_while_in_flight() {
         use std::sync::atomic::AtomicBool;
-        use std::sync::{Condvar, Mutex};
 
         struct GatedProto {
             entered: Arc<(Mutex<bool>, Condvar)>,

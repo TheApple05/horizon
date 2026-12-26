@@ -2051,8 +2051,6 @@ pub struct BlockEntityExtras {
 #[cfg(test)]
 mod region_tests {
     use super::*;
-    use crate::chunk::Chunk;
-    use std::sync::Arc;
 
     /// An edit lit at the edge of a region's part of the level, beside a chunk another region holds, sent light
     /// that way that was not applied. When the chunk comes into the world, the chunks around the edit are lit
@@ -2145,8 +2143,6 @@ mod region_tests {
 #[cfg(test)]
 mod region_stamp_tests {
     use super::*;
-    use crate::chunk::Chunk;
-    use std::sync::Arc;
 
     fn world() -> World {
         let mut w = World::new(BlockStateId(0), 0);
