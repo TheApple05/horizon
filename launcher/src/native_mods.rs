@@ -3937,6 +3937,7 @@ fn carried_over(name: &std::ffi::OsStr, target: Target) -> bool {
 pub(crate) mod tests {
     use super::*;
     use crate::instances;
+    use horizon_platform::world::nbt::{self, Limits, Tag};
 
     #[test]
     fn nothing_to_build_says_so() {
@@ -3989,7 +3990,6 @@ pub(crate) mod tests {
     /// A stop during a downloaded archive's unpack removes what was unpacked of it (#19300).
     #[test]
     fn a_stopped_archive_download_keeps_no_partial_folder() {
-        use std::io::{Read, Write};
         let mut archive = tar::Builder::new(flate2::write::GzEncoder::new(
             Vec::new(),
             flate2::Compression::fast(),
@@ -4037,7 +4037,6 @@ pub(crate) mod tests {
     /// (#19300).
     #[test]
     fn a_failed_request_while_stopping_ends_as_the_stop() {
-        use std::io::{Read, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}/source.tar.gz", listener.local_addr().unwrap());
         std::thread::spawn(move || {
@@ -4139,7 +4138,6 @@ pub(crate) mod tests {
     }
     /// `tag` installed by the launcher's own install, from a local server.
     pub(crate) fn install_release(tag: &str, install: &str) -> Result<(), String> {
-        use std::io::Write;
         let (body, sha256) = archive(install);
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let pinned = backend::Pinned {
@@ -4591,7 +4589,6 @@ pub(crate) mod tests {
     /// release and a switch to it. The native build reads its base's resources throughout.
     #[test]
     fn a_native_build_starts_from_a_release_the_launcher_installed() {
-        use std::io::Write;
         use std::net::TcpListener;
         if std::env::var_os("HORIZON_PLAYER_FLOW_CHILD").is_none() {
             let home = tempfile::tempdir().unwrap();
@@ -4834,7 +4831,6 @@ pub(crate) mod tests {
 
     /// Saves a world `name` with the mod `id` into the game folder `home`.
     fn save_world(home: &Path, name: &str, id: &str) {
-        use horizon_platform::world::nbt::{self, Limits, Tag};
         let world = home.join("saves").join(name);
         fs::create_dir_all(&world).unwrap();
         let record = Tag::compound([
@@ -5177,7 +5173,6 @@ pub(crate) mod tests {
     /// that world instead of repeating the full paragraph per mod.
     #[test]
     fn several_unfit_mods_in_one_world_warn_once_per_world() {
-        use horizon_platform::world::nbt::{self, Limits, Tag};
         let _guard = scratch_state();
         let home = dir("guard-worlds-grouped");
         let world = home.join("saves").join("Home");
@@ -5286,7 +5281,6 @@ pub(crate) mod tests {
     /// mods saved into the same world still keep their per-mod paragraphs.
     #[test]
     fn grouped_world_still_names_newer_and_unbuilt_mods() {
-        use horizon_platform::world::nbt::{self, Limits, Tag};
         let _guard = scratch_state();
         let home = dir("guard-worlds-grouped-mixed");
         let world = home.join("saves").join("Home");
@@ -5377,7 +5371,6 @@ pub(crate) mod tests {
     /// the same LevelName is not suppressed by the grouped world.
     #[test]
     fn grouped_world_does_not_suppress_another_world_with_same_display_name() {
-        use horizon_platform::world::nbt::{self, Limits, Tag};
         let _guard = scratch_state();
         let home = dir("guard-worlds-grouped-same-name");
         let record = |id: &str| {
