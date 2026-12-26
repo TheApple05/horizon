@@ -7,6 +7,6 @@ on:
 permissions:
   contents: read
 jobs:
-  platform:
+  sdk:
     if: github.repository == 'TheApple05/horizon' && github.ref == 'refs/heads/agent-ci-headless-4a030670'
-    uses: ./.github/workflows/agent-platform.yml
+    uses: ./.github/workflows/agent-sdk.yml
