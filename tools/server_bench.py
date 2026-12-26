@@ -6,7 +6,7 @@ offline, creative so the bots can fly), waits for `Done`, lets `horizon-bots` jo
 then measures for a while:
 
 - MSPT (average, P50, P95, P99) from each server's own `/tick query`, asked every 5 seconds on the console:
-  vanilla's ServerTickRateManager numbers, which Horizon reproduces, so both measure themselves the same way;
+  with regions on, these times cover only the global server thread (see region_windows for worker timings).
 - RSS and CPU of the server's whole process tree, once a second; on Linux also its anonymous memory, peak RSS and
   job pool workers (threads named `horizon-worker-*`: how many, and their CPU over the window), Horizon's own memory
   report (`memory` on the engine's control endpoint) and the resident part of the guest-sized thread stacks at the end
@@ -1513,10 +1513,9 @@ def region_pairs(runs):
         elif not work([off, on])[0]['equal']:
             row['excluded'] = 'unequal chunk throughput'
         else:
-            for key, getter in [('cpu', lambda r: r['cpu_percent']), ('rss', lambda r: r['rss_mb']['mean']),
-                                ('mspt', lambda r: r['mspt']['average']), ('p95', lambda r: r['mspt']['p95']),
-                                ('p99', lambda r: r['mspt']['p99'])]:
-                before, after = getter(off), getter(on)
+            # Only process-wide costs cover the same work with and without region workers.
+            for key, before, after in [('cpu', off['cpu_percent'], on['cpu_percent']),
+                                       ('rss', off['rss_mb']['mean'], on['rss_mb']['mean'])]:
                 if before and after is not None:
                     row[key + '_change_pct'] = round(100 * (after / before - 1), 2)
     return rows
@@ -1711,7 +1710,7 @@ def main():
     path = args.out or out / 'report.json'
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(report, indent=2) + '\n')
-    print(f'\n{"server":20} {"pass":8} {"bots":>4} {"start s":>8} {"MSPT":>6} {"P95":>6} {"P99":>6} {"RSS MB":>7} '
+    print(f'\n{"server":20} {"pass":8} {"bots":>4} {"start s":>8} {"scope":6} {"MSPT":>6} {"P95":>6} {"P99":>6} {"RSS MB":>7} '
           f'{"CPU %":>6} {"chunks/s":>8} {"/bot":>6} {"resent":>6} {"pulled":>6} {"joined":>6} {"join ms":>7}')
     for r in runs:
         if 'error' in r:
@@ -1719,7 +1718,8 @@ def main():
             continue
         # A mixed pass: every bot's.
         per_bot = r['chunks_per_bot'].get(r['behaviour']) or round((r['chunks_total'] or 0) / max(r['bots'], 1))
-        print(f'{r["server"]:20} {r["behaviour"]:8} {r["bots"]:>4} {r["start_seconds"]:>8} {r["mspt"]["average"]!s:>6} '
+        scope = 'global' if r.get('mspt_scope') == 'global_server_thread' else 'server'
+        print(f'{r["server"]:20} {r["behaviour"]:8} {r["bots"]:>4} {r["start_seconds"]:>8} {scope:6} {r["mspt"]["average"]!s:>6} '
               f'{r["mspt"]["p95"]!s:>6} {r["mspt"]["p99"]!s:>6} {r["rss_mb"]["mean"]!s:>7} {r["cpu_percent"]!s:>6} '
               f'{r["chunks_per_second"]!s:>8} {per_bot!s:>6} {r["resent"]!s:>6} {r["pulled_back"]!s:>6} '
               f'{r["bots_joined"]!s:>6} {(r.get("join_ms") or {}).get("p50_ms")!s:>7}')
