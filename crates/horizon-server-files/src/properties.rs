@@ -106,49 +106,49 @@ pub const GAME_MODES: [&str; 4] = ["survival", "creative", "adventure", "spectat
 /// Sources of the values vanilla draws at random.
 pub trait Entropy {
     /// RandomSource.create().nextLong() (WorldOptions.randomSeed).
-    fn next_long(&mut self) -> i64;
+    fn next_long(&mut self) -> Result<i64, String>;
     /// SecureRandom.nextInt(bound).
-    fn next_int(&mut self, bound: u32) -> u32;
+    fn next_int(&mut self, bound: u32) -> Result<u32, String>;
 }
-/// Entropy from the operating system (/dev/urandom), else the clock.
-pub struct SystemEntropy(u64);
-impl Default for SystemEntropy {
-    fn default() -> Self {
-        let mut seed = [0u8; 8];
-        let ok = std::fs::File::open("/dev/urandom")
-            .and_then(|mut f| std::io::Read::read_exact(&mut f, &mut seed))
-            .is_ok();
-        let mut s = u64::from_le_bytes(seed);
-        if !ok || s == 0 {
-            s = now_millis() as u64 ^ 0x9E37_79B9_7F4A_7C15;
-        }
-        Self(s)
-    }
-}
+/// Entropy from the operating system's cross-platform random generator.
+#[derive(Default)]
+pub struct SystemEntropy {}
 impl SystemEntropy {
-    fn next(&mut self) -> u64 {
-        // splitmix64
-        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut z = self.0;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        z ^ (z >> 31)
+    fn next() -> Result<u64, String> {
+        let mut bytes = [0u8; 8];
+        getrandom::fill(&mut bytes).map_err(|e| format!("OS random generator: {e}"))?;
+        Ok(u64::from_le_bytes(bytes))
     }
 }
 impl Entropy for SystemEntropy {
-    fn next_long(&mut self) -> i64 {
-        self.next() as i64
+    fn next_long(&mut self) -> Result<i64, String> {
+        Self::next().map(|value| value as i64)
     }
-    fn next_int(&mut self, bound: u32) -> u32 {
-        (self.next() % u64::from(bound)) as u32
+    fn next_int(&mut self, bound: u32) -> Result<u32, String> {
+        if bound == 0 {
+            return Err("random bound must be positive".into());
+        }
+        let bound = u128::from(bound);
+        let range = u128::from(u64::MAX) + 1;
+        let unbiased = range - range % bound;
+        loop {
+            let value = u128::from(Self::next()?);
+            if value < unbiased {
+                return Ok((value % bound) as u32);
+            }
+        }
     }
 }
 
 /// SecurityConfig.generateSecretKey.
-pub fn generate_secret_key(entropy: &mut dyn Entropy) -> String {
+pub fn generate_secret_key(entropy: &mut dyn Entropy) -> Result<String, String> {
     const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
     (0..40)
-        .map(|_| char::from(ALPHABET[entropy.next_int(ALPHABET.len() as u32) as usize]))
+        .map(|_| {
+            entropy
+                .next_int(ALPHABET.len() as u32)
+                .map(|i| char::from(ALPHABET[i as usize]))
+        })
         .collect()
 }
 
@@ -278,8 +278,14 @@ impl ServerProperties {
         let management_server_enabled = r.boolean("management-server-enabled", false);
         let management_server_host = r.string("management-server-host", "localhost");
         let management_server_port = r.int("management-server-port", 0);
-        let secret = generate_secret_key(entropy);
-        let management_server_secret = r.string("management-server-secret", &secret);
+        let management_server_secret = match r.raw("management-server-secret") {
+            Some(secret) => secret,
+            None => {
+                let secret = generate_secret_key(entropy)?;
+                r.p.put("management-server-secret", secret.clone());
+                secret
+            }
+        };
         let management_server_tls_enabled = r.boolean("management-server-tls-enabled", true);
         let management_server_tls_keystore = r.string("management-server-tls-keystore", "");
         let management_server_tls_keystore_password =
@@ -345,7 +351,7 @@ impl ServerProperties {
         let generate_structures = r.boolean("generate-structures", true);
         let (seed, random_seed) = match parse_seed(&level_seed) {
             Some(s) => (s, false),
-            None => (entropy.next_long(), true),
+            None => (entropy.next_long()?, true),
         };
         let generator_settings = match r.raw("generator-settings") {
             Some(s) => {
@@ -595,11 +601,20 @@ mod tests {
     use crate::java_properties::line_separator;
     struct Fixed;
     impl Entropy for Fixed {
-        fn next_long(&mut self) -> i64 {
-            7
+        fn next_long(&mut self) -> Result<i64, String> {
+            Ok(7)
         }
-        fn next_int(&mut self, _: u32) -> u32 {
-            0
+        fn next_int(&mut self, _: u32) -> Result<u32, String> {
+            Ok(0)
+        }
+    }
+    struct Failing;
+    impl Entropy for Failing {
+        fn next_long(&mut self) -> Result<i64, String> {
+            Err("secure entropy unavailable".into())
+        }
+        fn next_int(&mut self, _: u32) -> Result<u32, String> {
+            Err("secure entropy unavailable".into())
         }
     }
     #[test]
@@ -619,6 +634,38 @@ mod tests {
         assert_eq!(stored.lines().count(), 71);
         assert!(p.random_seed);
         assert_eq!(p.seed, 7);
+    }
+    #[test]
+    fn entropy_failure_is_not_replaced_or_required_for_configured_values() {
+        let mut configured = Properties::default();
+        configured.put("management-server-secret", "A".repeat(40));
+        configured.put("level-seed", "1".into());
+        let p = ServerProperties::new(configured, &mut Failing).unwrap();
+        assert_eq!(p.management_server_secret, "A".repeat(40));
+        assert_eq!(p.seed, 1);
+
+        let mut missing_secret = Properties::default();
+        missing_secret.put("level-seed", "1".into());
+        assert_eq!(
+            ServerProperties::new(missing_secret, &mut Failing).unwrap_err(),
+            "secure entropy unavailable"
+        );
+
+        let mut missing_seed = Properties::default();
+        missing_seed.put("management-server-secret", "A".repeat(40));
+        assert_eq!(
+            ServerProperties::new(missing_seed, &mut Failing).unwrap_err(),
+            "secure entropy unavailable"
+        );
+    }
+
+    #[test]
+    fn system_entropy_produces_a_management_secret_in_the_server_format() {
+        let mut entropy = SystemEntropy::default();
+        assert!(entropy.next_int(0).is_err());
+        let secret = generate_secret_key(&mut entropy).unwrap();
+        assert_eq!(secret.len(), 40);
+        assert!(secret.bytes().all(|c| c.is_ascii_alphanumeric()));
     }
     #[test]
     fn parses_like_vanilla() {

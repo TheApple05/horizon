@@ -10,6 +10,8 @@ description = "The dedicated server's vanilla files: server.properties, eula.txt
 horizon-core = { path = "../horizon-core" }
 horizon-protocol = { path = "../horizon-protocol" }
 horizon-world = { path = "../horizon-world" }
+# SecureRandom equivalents for generated management credentials and random world seeds.
+getrandom = "0.3"
 log = "0.4"
 # Online mode: finding accounts by name (the services' profiles endpoint).
 # Secure chat: the services' public keys arrive base64-encoded.
