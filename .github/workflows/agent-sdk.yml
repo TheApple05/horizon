@@ -2,7 +2,8 @@ name: Agent SDK checks
 on:
   push:
     branches: [agent-ci-headless-4a030670]
-    paths: ['.github/workflows/agent-sdk.yml']
+    paths:
+      - '.github/workflows/agent-sdk.yml'
 permissions:
   contents: read
 env:
