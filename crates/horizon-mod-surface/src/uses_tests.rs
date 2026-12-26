@@ -59,6 +59,20 @@ fn field(id: &str, ty: &str, refs: &[&str]) -> Field {
     )
 }
 
+fn type_contract(kind: TypeKind, constructible: bool) -> TypeContract {
+    TypeContract {
+        kind,
+        generics: String::new(),
+        wire: false,
+        wire_form: None,
+        constructible,
+        non_exhaustive: false,
+        target: None,
+        members: vec![],
+        refs: vec![],
+    }
+}
+
 /// A struct mods can build when `constructible`.
 pub(crate) fn api_type(id: &str, generics: &str, constructible: bool, fields: Vec<Field>) -> Type {
     Type::new(
@@ -66,15 +80,8 @@ pub(crate) fn api_type(id: &str, generics: &str, constructible: bool, fields: Ve
         "",
         None,
         TypeContract {
-            kind: TypeKind::Struct,
             generics: generics.into(),
-            wire: false,
-            wire_form: None,
-            constructible,
-            non_exhaustive: false,
-            target: None,
-            members: vec![],
-            refs: vec![],
+            ..type_contract(TypeKind::Struct, constructible)
         },
         fields,
         vec![],
@@ -88,15 +95,8 @@ fn api_enum(id: &str, variants: &[&str]) -> Type {
         "",
         None,
         TypeContract {
-            kind: TypeKind::Enum,
-            generics: String::new(),
-            wire: false,
-            wire_form: None,
-            constructible: true,
-            non_exhaustive: false,
-            target: None,
-            members: variants.iter().map(|v| v.to_string()).collect(),
-            refs: vec![],
+            members: strings(variants),
+            ..type_contract(TypeKind::Enum, true)
         },
         vec![],
         variants
@@ -300,17 +300,7 @@ pub(crate) fn api_tuple(id: &str, types: &[&str]) -> Type {
         id,
         "",
         None,
-        TypeContract {
-            kind: TypeKind::TupleStruct,
-            generics: String::new(),
-            wire: false,
-            wire_form: None,
-            constructible: true,
-            non_exhaustive: false,
-            target: None,
-            members: vec![],
-            refs: vec![],
-        },
+        type_contract(TypeKind::TupleStruct, true),
         types
             .iter()
             .enumerate()
@@ -321,16 +311,20 @@ pub(crate) fn api_tuple(id: &str, types: &[&str]) -> Type {
 }
 
 pub(crate) fn settings(fields: &[(&str, &str)], impls: &[&str]) -> Type {
+    settings_type(fields, impls, true)
+}
+
+fn settings_type(fields: &[(&str, &str)], impls: &[&str], constructible: bool) -> Type {
     let mut record = api_type(
         "type:Settings",
         "",
-        true,
+        constructible,
         fields
             .iter()
             .map(|(name, ty)| field(&format!("type:Settings.{name}"), ty, &["type:Settings"]))
             .collect(),
     );
-    record.impls = impls.iter().map(|i| i.to_string()).collect();
+    record.impls = strings(impls);
     record
 }
 
@@ -1306,45 +1300,38 @@ fn a_union_literal_is_not_a_full_build() {
     assert_eq!(entry(&uses, "type:Bits").built, Some(Built::Base));
 }
 
+fn unbuildable_settings() -> Surface {
+    let mut target = wider();
+    target.replace_type(settings_type(
+        &[("height", "i32")],
+        &["Clone", "Default"],
+        false,
+    ));
+    target.build()
+}
+
 #[test]
 fn a_struct_the_mod_builds_that_can_no_longer_be_built_is_named() {
-    let unbuildable = || {
-        let mut target = wider();
-        let mut record = settings(&[("height", "i32")], &["Clone", "Default"]);
-        record = Type::new(
-            record.id.clone(),
-            "",
-            None,
-            TypeContract {
-                constructible: false,
-                ..record.contract.clone()
-            },
-            record.fields.clone(),
-            vec![],
-        );
-        record.impls = vec!["Clone".into(), "Default".into()];
-        target.replace_type(record);
-        target.build()
-    };
     let builds = scan_on(
         wider(),
         "\nfn t() { let s = Settings { height: 1, ..Default::default() }; }",
     );
     assert_eq!(
-        words(fits(builds.entries(), &unbuildable())),
+        words(fits(builds.entries(), &unbuildable_settings())),
         ["the type `Settings` can no longer be built with a literal, and `src/lib.rs:2` builds it"]
     );
     let reads = scan_on(wider(), "fn f(s: &Settings) -> i32 { s.height }");
-    assert_eq!(fits(reads.entries(), &unbuildable()), Fit::Fits);
+    assert_eq!(fits(reads.entries(), &unbuildable_settings()), Fit::Fits);
+}
+
+fn biome(paths: &[&str]) -> Type {
+    let mut record = api_type("type:world::Biome", "", false, vec![]);
+    record.paths = strings(paths);
+    record
 }
 
 #[test]
 fn a_path_the_mod_writes_must_still_be_exported() {
-    let biome = |paths: &[&str]| {
-        let mut record = api_type("type:world::Biome", "", false, vec![]);
-        record.paths = paths.iter().map(|p| p.to_string()).collect();
-        record
-    };
     let mut made_for = wider();
     made_for.types.push(biome(&["Biome", "world::Biome"]));
     let uses = scan_on(made_for, "use mod_api::Biome;\nfn f(b: Biome) {}");
@@ -1503,11 +1490,6 @@ fn the_mods_own_type_wins_only_when_no_file_can_see_the_apis() {
 
 #[test]
 fn a_glob_import_records_the_paths_of_the_names_the_mod_uses() {
-    let biome = |paths: &[&str]| {
-        let mut record = api_type("type:world::Biome", "", false, vec![]);
-        record.paths = paths.iter().map(|p| p.to_string()).collect();
-        record
-    };
     let mut made_for = wider();
     made_for.types.push(biome(&["Biome", "world::Biome"]));
     let uses = scan_files(
@@ -1525,26 +1507,11 @@ fn a_glob_import_records_the_paths_of_the_names_the_mod_uses() {
 
 #[test]
 fn a_read_pattern_fits_a_struct_that_can_no_longer_be_built() {
-    let mut target = wider();
-    let mut record = settings(&[("height", "i32")], &["Clone", "Default"]);
-    record = Type::new(
-        record.id.clone(),
-        "",
-        None,
-        TypeContract {
-            constructible: false,
-            ..record.contract.clone()
-        },
-        record.fields.clone(),
-        vec![],
-    );
-    record.impls = vec!["Clone".into(), "Default".into()];
-    target.replace_type(record);
     let reads = scan_on(
         wider(),
         "fn f(s: Settings) { let Settings { height, .. } = s; }",
     );
-    assert_eq!(fits(reads.entries(), &target.build()), Fit::Fits);
+    assert_eq!(fits(reads.entries(), &unbuildable_settings()), Fit::Fits);
 }
 
 #[test]
@@ -2208,11 +2175,6 @@ fn aliases_resolve_to_every_api_item_they_may_name() {
 
 #[test]
 fn a_path_through_an_imported_api_module_records_the_public_path() {
-    let biome = |paths: &[&str]| {
-        let mut record = api_type("type:world::Biome", "", false, vec![]);
-        record.paths = paths.iter().map(|p| p.to_string()).collect();
-        record
-    };
     for source in [
         "use mod_api::prelude as p;\nfn f(_: p::Biome) {}",
         "use mod_api::prelude;\nfn f(_: prelude::Biome) {}",
@@ -2253,6 +2215,19 @@ fn a_path_through_an_imported_api_module_records_the_public_path() {
         entry(&uses, "type:world::Biome").paths,
         ["world::prelude::Biome"]
     );
+}
+
+fn with_marker() -> Pieces {
+    let mut pieces = wider();
+    pieces.types.push(Type::new(
+        "type:Marker",
+        "",
+        None,
+        type_contract(TypeKind::UnitStruct, true),
+        vec![],
+        vec![],
+    ));
+    pieces
 }
 
 #[test]
@@ -2371,22 +2346,8 @@ fn parser_names_are_read_as_written() {
     );
     // A named struct's name as a value builds nothing; a unit struct matched by name does.
     assert_eq!(settings("fn f() { let s = Settings; }"), Some(Built::None));
-    let mut pieces = wider();
-    let mut record = api_type("type:Marker", "", true, vec![]);
-    record = Type::new(
-        record.id.clone(),
-        "",
-        None,
-        TypeContract {
-            kind: TypeKind::UnitStruct,
-            ..record.contract.clone()
-        },
-        vec![],
-        vec![],
-    );
-    pieces.types.push(record);
     let matched = scan_files(
-        pieces,
+        with_marker(),
         &[(
             "src/lib.rs",
             "use mod_api::Marker;\nfn f(m: Marker) { match m { Marker => {} } }",
@@ -2410,26 +2371,9 @@ fn a_macro_body_builds_a_tuple_or_unit_struct_named_where_a_value_may_stand() {
         );
     }
     // A unit struct as a block's value or behind `&` in a macro body; as a type it is none.
-    let marker = || {
-        let mut pieces = wider();
-        let mut record = api_type("type:Marker", "", true, vec![]);
-        record = Type::new(
-            record.id.clone(),
-            "",
-            None,
-            TypeContract {
-                kind: TypeKind::UnitStruct,
-                ..record.contract.clone()
-            },
-            vec![],
-            vec![],
-        );
-        pieces.types.push(record);
-        pieces
-    };
     let marker_built = |source: &str| {
         entry(
-            &scan_files(marker(), &[("src/lib.rs", source)]),
+            &scan_files(with_marker(), &[("src/lib.rs", source)]),
             "type:Marker",
         )
         .built
