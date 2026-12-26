@@ -3175,6 +3175,8 @@ struct Shared {
     stop: AtomicBool,
     /// Reduced far detail: samplers approximate wide cells.
     approximate: AtomicBool,
+    /// The near view's biome blend radius in blocks.
+    biome_blend: std::sync::atomic::AtomicU8,
     /// Tiles' quads get their looks: `mesh::Mesher::looks`.
     looks: std::sync::atomic::AtomicU8,
     /// A `shaders/` pack draws the terrain: `mesh::Mesher::shader_pack`.
@@ -3483,6 +3485,12 @@ pub struct Counters {
     pub mesh_jobs: u64,
 }
 impl Lod {
+    /// Set before the first update. A graphics reload replaces both mesh pools.
+    pub fn set_biome_blend(&self, radius: i32) {
+        self.shared
+            .biome_blend
+            .store(radius.clamp(0, 7) as u8, Ordering::Relaxed);
+    }
     /// Tiles meshed from now on carry their quads' looks for a shader pack that reads them
     /// (`Mesher::looks`), with the Nether's face shades where `nether`.
     pub fn set_looks(&self, looks: bool, nether: bool) {
@@ -3533,6 +3541,7 @@ impl Lod {
             mesh_wake: Condvar::new(),
             stop: AtomicBool::new(false),
             approximate: AtomicBool::new(false),
+            biome_blend: Default::default(),
             looks: Default::default(),
             shader_pack: AtomicBool::new(false),
             detail_widths: std::sync::atomic::AtomicU8::new(0),
@@ -3585,6 +3594,7 @@ impl Lod {
                                 let input = job.snapshot.mesh_input(job.key, job.finer);
                                 let columns = input.columns();
                                 let edges = input.edges();
+                                mesher.biome_blend = shared.biome_blend.load(Ordering::Relaxed);
                                 mesher.looks = shared.looks.load(Ordering::Relaxed);
                                 mesher.shader_pack = shared.shader_pack.load(Ordering::Relaxed);
                                 let mut mesh = mesher.mesh(
