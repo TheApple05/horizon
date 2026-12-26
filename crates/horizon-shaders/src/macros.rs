@@ -251,10 +251,29 @@ impl Macros {
     /// expansion, so `A` defined as `A + 1` stops. Function-like macros take their arguments
     /// (expanded first, raw beside `##`, which pastes) when a `(` follows their name.
     pub fn expand(&self, text: &str) -> String {
-        self.expand_hiding(text, &mut Vec::new())
+        self.expand_with_limits(text, usize::MAX, usize::MAX)
+            .expect("unlimited macro expansion")
     }
 
-    fn expand_hiding<'a>(&'a self, text: &str, hidden: &mut Vec<&'a str>) -> String {
+    /// Charge all text visited, including intermediate substitutions that disappear
+    /// from the result. Argument expansion recurses before its macro is hidden.
+    pub(crate) fn expand_with_limits(
+        &self,
+        text: &str,
+        depth: usize,
+        mut bytes: usize,
+    ) -> Option<String> {
+        self.expand_hiding(text, &mut Vec::new(), depth, &mut bytes)
+    }
+
+    fn expand_hiding<'a>(
+        &'a self,
+        text: &str,
+        hidden: &mut Vec<&'a str>,
+        depth: usize,
+        bytes: &mut usize,
+    ) -> Option<String> {
+        *bytes = bytes.checked_sub(text.len())?;
         let mut out = String::with_capacity(text.len());
         let tokens = lex(text);
         let mut i = 0;
@@ -269,22 +288,31 @@ impl Macros {
                 out.push_str(word);
                 continue;
             }
+            let substituted;
             let body = match &m.params {
-                None => m.body.clone(),
+                None => m.body.as_str(),
                 Some(params) => {
                     let Some((args, next)) = arguments(&tokens, i) else {
                         out.push_str(word);
                         continue;
                     };
                     i = next;
-                    self.substitute(params, &args, &m.body, hidden)
+                    substituted = self.substitute(
+                        params,
+                        &args,
+                        &m.body,
+                        hidden,
+                        depth.checked_sub(1)?,
+                        bytes,
+                    )?;
+                    &substituted
                 }
             };
             hidden.push(name);
-            out.push_str(&self.expand_hiding(&body, hidden));
+            out.push_str(&self.expand_hiding(body, hidden, depth.checked_sub(1)?, bytes)?);
             hidden.pop();
         }
-        out
+        Some(out)
     }
 
     /// A function-like macro's body with its parameters replaced.
@@ -294,7 +322,10 @@ impl Macros {
         args: &[String],
         body: &str,
         hidden: &mut Vec<&'a str>,
-    ) -> String {
+        depth: usize,
+        bytes: &mut usize,
+    ) -> Option<String> {
+        *bytes = bytes.checked_sub(body.len())?;
         let tokens = lex(body);
         let pasted = |at: usize, step: isize| {
             let mut j = at as isize + step;
@@ -309,9 +340,10 @@ impl Macros {
                 Some(k) => {
                     let arg = args.get(k).map_or("", |a| a.trim());
                     if pasted(at, -1) || pasted(at, 1) {
+                        *bytes = bytes.checked_sub(arg.len())?;
                         out.push_str(arg);
                     } else {
-                        out.push_str(&self.expand_hiding(arg, hidden));
+                        out.push_str(&self.expand_hiding(arg, hidden, depth, bytes)?);
                     }
                 }
                 None => out.push_str(token),
@@ -322,7 +354,7 @@ impl Macros {
         for (k, part) in out.split("##").enumerate() {
             joined.push_str(if k == 0 { part.trim_end() } else { part.trim() });
         }
-        if out.contains("##") { joined } else { out }
+        Some(if out.contains("##") { joined } else { out })
     }
 }
 

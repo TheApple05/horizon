@@ -213,7 +213,11 @@ const OPS: [&str; 22] = [
 ];
 
 fn tokens(expr: &str, macros: &Macros) -> Result<Vec<Token>, String> {
-    let expanded = macros.expand(expr);
+    // Bound the expansion itself before checking the resulting directive. Allow
+    // extra work for the input, function bodies and substituted arguments.
+    let expanded = macros
+        .expand_with_limits(expr, MAX_CONDITION_NESTING, 4 * MAX_CONDITION_BYTES)
+        .ok_or_else(|| "condition exceeds the macro expansion limit".to_owned())?;
     if expanded.len() > MAX_CONDITION_BYTES {
         return Err(format!(
             "expanded condition is longer than {MAX_CONDITION_BYTES} bytes"
@@ -238,10 +242,7 @@ fn tokens(expr: &str, macros: &Macros) -> Result<Vec<Token>, String> {
                 push_token(&mut out, Token::Num(n))?;
                 rest = &rest[len..];
             } else {
-                push_token(
-                    &mut out,
-                    Token::Num(int_literal(&rest[..len])? as f64),
-                )?;
+                push_token(&mut out, Token::Num(int_literal(&rest[..len])? as f64))?;
                 rest = &rest[len..];
             }
         } else if is_ident_start(c) {
@@ -482,6 +483,26 @@ mod tests {
     }
 
     #[test]
+    fn macro_expansion_is_bounded_before_parsing() {
+        let mut macros = Macros::default();
+        macros.define_function("ID", vec!["arg".to_owned()], "arg");
+        assert_eq!(eval_condition("ID(ID(3)) + 1", &macros), Ok(4));
+        let nested = MAX_CONDITION_NESTING + 1;
+        let expr = format!("{}1{}", "ID(".repeat(nested), ")".repeat(nested));
+        assert!(
+            eval_condition(&expr, &macros)
+                .unwrap_err()
+                .contains("macro expansion")
+        );
+        macros.define("BODY", " ".repeat(MAX_CONDITION_BYTES));
+        assert!(
+            eval_condition("BODY BODY BODY BODY", &macros)
+                .unwrap_err()
+                .contains("macro expansion")
+        );
+    }
+
+    #[test]
     fn excessive_conditions_are_rejected_at_the_parser_boundary() {
         let macros = Macros::default();
 
@@ -522,7 +543,11 @@ mod tests {
         );
 
         let too_long = " ".repeat(MAX_CONDITION_BYTES + 1);
-        assert!(eval_condition(&too_long, &macros).unwrap_err().contains("longer"));
+        assert!(
+            eval_condition(&too_long, &macros)
+                .unwrap_err()
+                .contains("longer")
+        );
 
         let mut expanded = Macros::default();
         expanded.define(
