@@ -2984,6 +2984,39 @@ mod tests {
         crate::gfx::test_gpu::request_device(adapter, &desc)
     }
 
+    struct TestCamera {
+        globals: wgpu::Buffer,
+        planes: [[f32; 4]; 6],
+        view_proj: [[f32; 4]; 4],
+    }
+
+    fn downward_camera(device: &wgpu::Device, queue: &wgpu::Queue, label: &str) -> TestCamera {
+        // Camera at origin looking -Y with -Z as up (FOV 90 deg, aspect 1.0).
+        let proj = crate::gfx::world_projection(90.0, 1.0, 256.0);
+        let view = glam::Mat4::look_at_rh(glam::Vec3::ZERO, glam::Vec3::NEG_Y, glam::Vec3::NEG_Z);
+        let view_proj = proj * view;
+        let frustum = crate::gfx::Frustum::from_view_projection(view_proj);
+        let planes = frustum.planes().map(|p| p.to_array());
+
+        let mut globals: crate::gfx::Globals = bytemuck::Zeroable::zeroed();
+        globals.view_proj = view_proj.to_cols_array_2d();
+        globals.fog = [1000.0, 2000.0, 1000.0, 2000.0];
+        globals.filtering = [0.0, 16.0, 0.0, 0.0];
+        globals.world_view = [1.0, 0.0, 0.0, 0.0];
+        let globals_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some(label),
+            size: std::mem::size_of::<crate::gfx::Globals>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        queue.write_buffer(&globals_buf, 0, bytemuck::bytes_of(&globals));
+        TestCamera {
+            globals: globals_buf,
+            planes,
+            view_proj: globals.view_proj,
+        }
+    }
+
     fn read_buffer_u32(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
@@ -3064,25 +3097,7 @@ mod tests {
         .expect("MeshTerrain initialized");
         assert!(terrain.uses_hiz());
 
-        // Camera at origin looking -Y with -Z as up (FOV 90 deg, aspect 1.0).
-        let proj = crate::gfx::world_projection(90.0, 1.0, 256.0);
-        let view = glam::Mat4::look_at_rh(glam::Vec3::ZERO, glam::Vec3::NEG_Y, glam::Vec3::NEG_Z);
-        let view_proj = proj * view;
-        let frustum = crate::gfx::Frustum::from_view_projection(view_proj);
-        let planes = frustum.planes().map(|p| p.to_array());
-
-        let mut globals: crate::gfx::Globals = bytemuck::Zeroable::zeroed();
-        globals.view_proj = view_proj.to_cols_array_2d();
-        globals.fog = [1000.0, 2000.0, 1000.0, 2000.0];
-        globals.filtering = [0.0, 16.0, 0.0, 0.0];
-        globals.world_view = [1.0, 0.0, 0.0, 0.0];
-        let globals_buf = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Mesh test globals"),
-            size: std::mem::size_of::<crate::gfx::Globals>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        queue.write_buffer(&globals_buf, 0, bytemuck::bytes_of(&globals));
+        let camera = downward_camera(&device, &queue, "Mesh test globals");
 
         let make_white = |label: &str, layers: u32| {
             let tex = device.create_texture(&wgpu::TextureDescriptor {
@@ -3139,7 +3154,7 @@ mod tests {
             &device,
             "Mesh test group0",
             &g0_layout,
-            &globals_buf,
+            &camera.globals,
             &sprite_views,
             &sampler,
             &lightmap_view,
@@ -3307,8 +3322,8 @@ mod tests {
                 &mut enc,
                 |p| (p == 0).then_some(&group1),
                 cam,
-                planes,
-                view_proj.to_cols_array_2d(),
+                camera.planes,
+                camera.view_proj,
                 [0.0; 4],
                 [64.0, 64.0],
                 false,
@@ -3411,8 +3426,8 @@ mod tests {
             &mut enc,
             |p| (p == 0).then_some(&group1),
             cam,
-            planes,
-            view_proj.to_cols_array_2d(),
+            camera.planes,
+            camera.view_proj,
             [0.0; 4],
             [64.0, 64.0],
             false,
@@ -3656,24 +3671,7 @@ mod tests {
 
         // Camera at origin looking -Y with -Z up (FOV 90 deg, aspect 1.0):
         // at world y = -8.0, visible frustum covers x in [-8, +8], z in [-8, +8].
-        let proj = crate::gfx::world_projection(90.0, 1.0, 256.0);
-        let view = glam::Mat4::look_at_rh(glam::Vec3::ZERO, glam::Vec3::NEG_Y, glam::Vec3::NEG_Z);
-        let view_proj = proj * view;
-        let frustum = crate::gfx::Frustum::from_view_projection(view_proj);
-        let planes = frustum.planes().map(|p| p.to_array());
-
-        let mut globals: crate::gfx::Globals = bytemuck::Zeroable::zeroed();
-        globals.view_proj = view_proj.to_cols_array_2d();
-        globals.fog = [1000.0, 2000.0, 1000.0, 2000.0];
-        globals.filtering = [0.0, 16.0, 0.0, 0.0];
-        globals.world_view = [1.0, 0.0, 0.0, 0.0];
-        let globals_buf = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Mesh parity globals"),
-            size: std::mem::size_of::<crate::gfx::Globals>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        queue.write_buffer(&globals_buf, 0, bytemuck::bytes_of(&globals));
+        let camera = downward_camera(&device, &queue, "Mesh parity globals");
 
         // 2x2 sprite array with 2 layers:
         // - layer 0: solid white (alpha = 255)
@@ -3770,7 +3768,7 @@ mod tests {
             &device,
             "Mesh parity group0",
             &g0_layout,
-            &globals_buf,
+            &camera.globals,
             &sprite_views,
             &sampler,
             &lightmap_view,
@@ -4270,8 +4268,8 @@ mod tests {
                     &mut enc,
                     |p| page_groups.get(p as usize),
                     glam::DVec3::ZERO,
-                    planes,
-                    view_proj.to_cols_array_2d(),
+                    camera.planes,
+                    camera.view_proj,
                     [0.0; 4],
                     [W as f32, H as f32],
                     false,
@@ -4743,24 +4741,7 @@ mod tests {
         .expect("MeshTerrain initialized");
         assert!(terrain.uses_hiz());
 
-        let proj = crate::gfx::world_projection(90.0, 1.0, 256.0);
-        let view = glam::Mat4::look_at_rh(glam::Vec3::ZERO, glam::Vec3::NEG_Y, glam::Vec3::NEG_Z);
-        let view_proj = proj * view;
-        let frustum = crate::gfx::Frustum::from_view_projection(view_proj);
-        let planes = frustum.planes().map(|p| p.to_array());
-
-        let mut globals: crate::gfx::Globals = bytemuck::Zeroable::zeroed();
-        globals.view_proj = view_proj.to_cols_array_2d();
-        globals.fog = [1000.0, 2000.0, 1000.0, 2000.0];
-        globals.filtering = [0.0, 16.0, 0.0, 0.0];
-        globals.world_view = [1.0, 0.0, 0.0, 0.0];
-        let globals_buf = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Cutout order test globals"),
-            size: std::mem::size_of::<crate::gfx::Globals>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        queue.write_buffer(&globals_buf, 0, bytemuck::bytes_of(&globals));
+        let camera = downward_camera(&device, &queue, "Cutout order test globals");
 
         let make_white = |label: &str, layers: u32| {
             let tex = device.create_texture(&wgpu::TextureDescriptor {
@@ -4817,7 +4798,7 @@ mod tests {
             &device,
             "Cutout order test group0",
             &g0_layout,
-            &globals_buf,
+            &camera.globals,
             &sprite_views,
             &sampler,
             &lightmap_view,
@@ -5059,8 +5040,8 @@ mod tests {
                 &mut enc,
                 |p| (p == 0).then_some(&group1),
                 glam::DVec3::ZERO,
-                planes,
-                view_proj.to_cols_array_2d(),
+                camera.planes,
+                camera.view_proj,
                 [0.0; 4],
                 [64.0, 64.0],
                 false,
@@ -5434,24 +5415,7 @@ mod tests {
         });
         queue.write_buffer(&index_buf, 0, bytemuck::cast_slice(&quad_indices));
 
-        let proj = crate::gfx::world_projection(90.0, 1.0, 256.0);
-        let view = glam::Mat4::look_at_rh(glam::Vec3::ZERO, glam::Vec3::NEG_Y, glam::Vec3::NEG_Z);
-        let view_proj = proj * view;
-        let frustum = crate::gfx::Frustum::from_view_projection(view_proj);
-        let planes = frustum.planes().map(|p| p.to_array());
-
-        let mut globals: crate::gfx::Globals = bytemuck::Zeroable::zeroed();
-        globals.view_proj = view_proj.to_cols_array_2d();
-        globals.fog = [1000.0, 2000.0, 1000.0, 2000.0];
-        globals.filtering = [0.0, 16.0, 0.0, 0.0];
-        globals.world_view = [1.0, 0.0, 0.0, 0.0];
-        let globals_buf = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Pack parity globals"),
-            size: std::mem::size_of::<crate::gfx::Globals>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        queue.write_buffer(&globals_buf, 0, bytemuck::bytes_of(&globals));
+        let camera = downward_camera(&device, &queue, "Pack parity globals");
 
         let make_1x1_white = |label: &str| {
             let tex = device.create_texture(&wgpu::TextureDescriptor {
@@ -5497,7 +5461,7 @@ mod tests {
             &device,
             "Pack parity group0",
             &g0_layout,
-            &globals_buf,
+            &camera.globals,
             &sprite_views,
             &sampler,
             &lightmap_view,
@@ -5829,8 +5793,8 @@ mod tests {
                     &mut enc,
                     |p| (p == 0).then_some(&page0_group),
                     glam::DVec3::ZERO,
-                    planes,
-                    view_proj.to_cols_array_2d(),
+                    camera.planes,
+                    camera.view_proj,
                     [0.0, 0.0, 0.0, 0.0],
                     [W as f32, H as f32],
                     false,
