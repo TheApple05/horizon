@@ -2385,13 +2385,14 @@ impl Codec<Option<Hashed>> for HashedSlot {
 }
 
 // Generated retained-allocation traversals; regenerate with protocol-retained-gen.
-impl crate::retained::OwnedHeap for Nested {
+use crate::retained::OwnedHeap;
+impl OwnedHeap for Nested {
     fn owned_heap_bytes(&self) -> usize {
         let Self = self;
         0usize
     }
 }
-impl crate::retained::OwnedHeap for WrittenBook {
+impl OwnedHeap for WrittenBook {
     fn owned_heap_bytes(&self) -> usize {
         let Self {
             title,
@@ -2402,116 +2403,73 @@ impl crate::retained::OwnedHeap for WrittenBook {
             pages_filtered,
             resolved,
         } = self;
-        0usize
-            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(title))
-            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(title_filtered))
-            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(author))
-            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(generation))
-            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(pages))
-            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(pages_filtered))
-            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(resolved))
+        OwnedHeap::owned_heap_bytes(title)
+            .saturating_add(OwnedHeap::owned_heap_bytes(title_filtered))
+            .saturating_add(OwnedHeap::owned_heap_bytes(author))
+            .saturating_add(OwnedHeap::owned_heap_bytes(generation))
+            .saturating_add(OwnedHeap::owned_heap_bytes(pages))
+            .saturating_add(OwnedHeap::owned_heap_bytes(pages_filtered))
+            .saturating_add(OwnedHeap::owned_heap_bytes(resolved))
     }
 }
-impl crate::retained::OwnedHeap for Component {
+impl OwnedHeap for Component {
     fn owned_heap_bytes(&self) -> usize {
         match self {
-            Self::Int(field_0) => {
-                0usize.saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(field_0))
-            }
+            Self::Int(field_0) => OwnedHeap::owned_heap_bytes(field_0),
             Self::Unit => 0usize,
-            Self::Bool(field_0) => {
-                0usize.saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(field_0))
-            }
-            Self::Text(field_0) => {
-                0usize.saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(field_0))
-            }
-            Self::Nbt(field_0) => {
-                0usize.saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(field_0))
-            }
-            Self::Ident(field_0) => {
-                0usize.saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(field_0))
-            }
-            Self::Lore(field_0) => {
-                0usize.saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(field_0))
-            }
-            Self::Enchantments(field_0) => {
-                0usize.saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(field_0))
-            }
-            Self::AttackRange(field_0) => {
-                0usize.saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(field_0))
-            }
+            Self::Bool(field_0) => OwnedHeap::owned_heap_bytes(field_0),
+            Self::Text(field_0) => OwnedHeap::owned_heap_bytes(field_0),
+            Self::Nbt(field_0) => OwnedHeap::owned_heap_bytes(field_0),
+            Self::Ident(field_0) => OwnedHeap::owned_heap_bytes(field_0),
+            Self::Lore(field_0) => OwnedHeap::owned_heap_bytes(field_0),
+            Self::Enchantments(field_0) => OwnedHeap::owned_heap_bytes(field_0),
+            Self::AttackRange(field_0) => OwnedHeap::owned_heap_bytes(field_0),
             Self::Potion {
                 potion,
                 color,
                 rest,
-            } => 0usize
-                .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(potion))
-                .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(color))
-                .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(rest)),
-            Self::Profile(field_0) => {
-                0usize.saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(field_0))
-            }
+            } => OwnedHeap::owned_heap_bytes(potion)
+                .saturating_add(OwnedHeap::owned_heap_bytes(color))
+                .saturating_add(OwnedHeap::owned_heap_bytes(rest)),
+            Self::Profile(field_0) => OwnedHeap::owned_heap_bytes(field_0),
             Self::CustomModelData {
                 floats,
                 flags,
                 strings,
                 colors,
-            } => 0usize
-                .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(floats))
-                .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(flags))
-                .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(strings))
-                .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(colors)),
+            } => OwnedHeap::owned_heap_bytes(floats)
+                .saturating_add(OwnedHeap::owned_heap_bytes(flags))
+                .saturating_add(OwnedHeap::owned_heap_bytes(strings))
+                .saturating_add(OwnedHeap::owned_heap_bytes(colors)),
             Self::TooltipDisplay {
                 split,
                 hide,
                 hidden,
-            } => 0usize
-                .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(split))
-                .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(hide))
-                .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(hidden)),
-            Self::WritableBook { pages, filtered } => 0usize
-                .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(pages))
-                .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(filtered)),
-            Self::WrittenBook(field_0) => {
-                0usize.saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(field_0))
-            }
-            Self::Stacks(field_0) => {
-                0usize.saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(field_0))
-            }
-            Self::Fireworks { flight, explosions } => 0usize
-                .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(flight))
-                .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(explosions)),
-            Self::FireworkExplosion(field_0) => {
-                0usize.saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(field_0))
-            }
-            Self::LodestoneTracker { target, tracked } => 0usize
-                .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(target))
-                .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(tracked)),
-            Self::Trim { material, pattern } => 0usize
-                .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(material))
-                .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(pattern)),
-            Self::TrimDirect { material, pattern } => 0usize
-                .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(material))
-                .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(pattern)),
-            Self::StewEffects(field_0) => {
-                0usize.saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(field_0))
-            }
-            Self::Instrument(field_0) => {
-                0usize.saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(field_0))
-            }
-            Self::BannerPatterns(field_0) => {
-                0usize.saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(field_0))
-            }
-            Self::PaintingVariant(field_0) => {
-                0usize.saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(field_0))
-            }
-            Self::Raw(field_0) => {
-                0usize.saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(field_0))
-            }
+            } => OwnedHeap::owned_heap_bytes(split)
+                .saturating_add(OwnedHeap::owned_heap_bytes(hide))
+                .saturating_add(OwnedHeap::owned_heap_bytes(hidden)),
+            Self::WritableBook { pages, filtered } => OwnedHeap::owned_heap_bytes(pages)
+                .saturating_add(OwnedHeap::owned_heap_bytes(filtered)),
+            Self::WrittenBook(field_0) => OwnedHeap::owned_heap_bytes(field_0),
+            Self::Stacks(field_0) => OwnedHeap::owned_heap_bytes(field_0),
+            Self::Fireworks { flight, explosions } => OwnedHeap::owned_heap_bytes(flight)
+                .saturating_add(OwnedHeap::owned_heap_bytes(explosions)),
+            Self::FireworkExplosion(field_0) => OwnedHeap::owned_heap_bytes(field_0),
+            Self::LodestoneTracker { target, tracked } => OwnedHeap::owned_heap_bytes(target)
+                .saturating_add(OwnedHeap::owned_heap_bytes(tracked)),
+            Self::Trim { material, pattern } => OwnedHeap::owned_heap_bytes(material)
+                .saturating_add(OwnedHeap::owned_heap_bytes(pattern)),
+            Self::TrimDirect { material, pattern } => OwnedHeap::owned_heap_bytes(material)
+                .saturating_add(OwnedHeap::owned_heap_bytes(pattern)),
+            Self::StewEffects(field_0) => OwnedHeap::owned_heap_bytes(field_0),
+            Self::Instrument(field_0) => OwnedHeap::owned_heap_bytes(field_0),
+            Self::BannerPatterns(field_0) => OwnedHeap::owned_heap_bytes(field_0),
+            Self::PaintingVariant(field_0) => OwnedHeap::owned_heap_bytes(field_0),
+            Self::Raw(field_0) => OwnedHeap::owned_heap_bytes(field_0),
         }
     }
 }
-impl crate::retained::OwnedHeap for FireworkExplosion {
+impl OwnedHeap for FireworkExplosion {
     fn owned_heap_bytes(&self) -> usize {
         let Self {
             shape,
@@ -2520,15 +2478,14 @@ impl crate::retained::OwnedHeap for FireworkExplosion {
             trail,
             twinkle,
         } = self;
-        0usize
-            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(shape))
-            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(colors))
-            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(fade))
-            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(trail))
-            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(twinkle))
+        OwnedHeap::owned_heap_bytes(shape)
+            .saturating_add(OwnedHeap::owned_heap_bytes(colors))
+            .saturating_add(OwnedHeap::owned_heap_bytes(fade))
+            .saturating_add(OwnedHeap::owned_heap_bytes(trail))
+            .saturating_add(OwnedHeap::owned_heap_bytes(twinkle))
     }
 }
-impl crate::retained::OwnedHeap for Profile {
+impl OwnedHeap for Profile {
     fn owned_heap_bytes(&self) -> usize {
         let Self {
             name,
@@ -2536,14 +2493,13 @@ impl crate::retained::OwnedHeap for Profile {
             properties,
             skin,
         } = self;
-        0usize
-            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(name))
-            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(id))
-            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(properties))
-            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(skin))
+        OwnedHeap::owned_heap_bytes(name)
+            .saturating_add(OwnedHeap::owned_heap_bytes(id))
+            .saturating_add(OwnedHeap::owned_heap_bytes(properties))
+            .saturating_add(OwnedHeap::owned_heap_bytes(skin))
     }
 }
-impl crate::retained::OwnedHeap for SkinPatch {
+impl OwnedHeap for SkinPatch {
     fn owned_heap_bytes(&self) -> usize {
         let Self {
             body,
@@ -2551,31 +2507,28 @@ impl crate::retained::OwnedHeap for SkinPatch {
             elytra,
             slim,
         } = self;
-        0usize
-            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(body))
-            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(cape))
-            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(elytra))
-            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(slim))
+        OwnedHeap::owned_heap_bytes(body)
+            .saturating_add(OwnedHeap::owned_heap_bytes(cape))
+            .saturating_add(OwnedHeap::owned_heap_bytes(elytra))
+            .saturating_add(OwnedHeap::owned_heap_bytes(slim))
     }
 }
-impl crate::retained::OwnedHeap for WirePatch {
+impl OwnedHeap for WirePatch {
     fn owned_heap_bytes(&self) -> usize {
         let Self(field_0) = self;
-        0usize.saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(field_0))
+        OwnedHeap::owned_heap_bytes(field_0)
     }
 }
-impl crate::retained::OwnedHeap for Older {
+impl OwnedHeap for Older {
     fn owned_heap_bytes(&self) -> usize {
         match self {
             Self::Pinned => 0usize,
             Self::Dropped => 0usize,
-            Self::Rewritten(field_0) => {
-                0usize.saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(field_0))
-            }
+            Self::Rewritten(field_0) => OwnedHeap::owned_heap_bytes(field_0),
         }
     }
 }
-impl crate::retained::OwnedHeap for Stack {
+impl OwnedHeap for Stack {
     fn owned_heap_bytes(&self) -> usize {
         let Self {
             item,
@@ -2584,33 +2537,32 @@ impl crate::retained::OwnedHeap for Stack {
             removed,
             wire,
         } = self;
-        0usize
-            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(item))
-            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(count))
-            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(added))
-            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(removed))
-            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(wire))
+        OwnedHeap::owned_heap_bytes(item)
+            .saturating_add(OwnedHeap::owned_heap_bytes(count))
+            .saturating_add(OwnedHeap::owned_heap_bytes(added))
+            .saturating_add(OwnedHeap::owned_heap_bytes(removed))
+            .saturating_add(OwnedHeap::owned_heap_bytes(wire))
     }
 }
-impl crate::retained::OwnedHeap for Slot {
+impl OwnedHeap for Slot {
     fn owned_heap_bytes(&self) -> usize {
         let Self = self;
         0usize
     }
 }
-impl crate::retained::OwnedHeap for DelimitedSlot {
+impl OwnedHeap for DelimitedSlot {
     fn owned_heap_bytes(&self) -> usize {
         let Self = self;
         0usize
     }
 }
-impl crate::retained::OwnedHeap for Template {
+impl OwnedHeap for Template {
     fn owned_heap_bytes(&self) -> usize {
         let Self = self;
         0usize
     }
 }
-impl crate::retained::OwnedHeap for Hashed {
+impl OwnedHeap for Hashed {
     fn owned_heap_bytes(&self) -> usize {
         let Self {
             item,
@@ -2618,14 +2570,13 @@ impl crate::retained::OwnedHeap for Hashed {
             added,
             removed,
         } = self;
-        0usize
-            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(item))
-            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(count))
-            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(added))
-            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(removed))
+        OwnedHeap::owned_heap_bytes(item)
+            .saturating_add(OwnedHeap::owned_heap_bytes(count))
+            .saturating_add(OwnedHeap::owned_heap_bytes(added))
+            .saturating_add(OwnedHeap::owned_heap_bytes(removed))
     }
 }
-impl crate::retained::OwnedHeap for HashedSlot {
+impl OwnedHeap for HashedSlot {
     fn owned_heap_bytes(&self) -> usize {
         let Self = self;
         0usize
