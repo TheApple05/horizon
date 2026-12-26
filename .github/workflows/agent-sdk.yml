@@ -1,0 +1,78 @@
+name: Agent SDK checks
+on:
+  push:
+    branches: [agent-ci-headless-4a030670]
+    paths: ['.github/workflows/agent-sdk.yml']
+permissions:
+  contents: read
+env:
+  HORIZON_TELEMETRY_URL: "off"
+  HORIZON_NO_AUDIO: "1"
+jobs:
+  sdk:
+    if: github.repository == 'TheApple05/horizon'
+    name: SDK ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+          - os: windows-2025
+            target: x86_64-pc-windows-gnu
+          - os: macos-15
+            target: aarch64-apple-darwin
+          - os: macos-15-intel
+            target: x86_64-apple-darwin
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 240
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: rust
+        run: echo "version=$(cat tools/ci/rust-version)" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
+        with:
+          toolchain: ${{ steps.rust.outputs.version }}-${{ matrix.target }}
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Exact compiler host
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          rustc -vV | grep -Fx "host: $TARGET"
+      - name: ALSA and udev headers
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libasound2-dev libudev-dev
+      - name: Build SDK from this revision
+        run: python tools/prebuilt_game.py build prebuilt
+      - name: Check SDK exports
+        run: python tools/prebuilt_game.py exports prebuilt
+      - name: Link two dependent starter mods against the SDK alone
+        run: python tools/prebuilt_game.py smoke prebuilt
+      - name: Check launch contract on the installed client
+        timeout-minutes: 5
+        shell: python
+        run: |
+          import subprocess, json, os, pathlib, tempfile
+          import sys
+          sys.path.insert(0, str(pathlib.Path("tools").resolve()))
+          import prebuilt_game as sdk
+          for installation in (sdk.SMOKE, sdk.SMOKE_API):
+              path = pathlib.Path(installation, sdk.EXECUTABLE).resolve()
+              with tempfile.TemporaryDirectory() as home:
+                  env = dict(os.environ, HORIZON_HOME=home, HORIZON_LAUNCHER_HOME=home)
+                  raw = subprocess.check_output([path, "--launch-api"], env=env, cwd=home, timeout=60)
+                  flags = {v["name"] for v in json.loads(raw)["options"]}
+                  assert {"--agent-session", "--agent-fps", "--control-socket"} <= flags
+                  print(installation, "supports agent sessions")
+      - name: Check installed runtime with and without native libraries using the missing-resources fixture
+        timeout-minutes: 10
+        run: python tools/prebuilt_game.py start prebuilt
+      - name: Validate exact host archives locally on the runner
+        run: python tools/prebuilt_game.py pack prebuilt dist
