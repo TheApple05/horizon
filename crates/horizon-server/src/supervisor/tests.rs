@@ -317,7 +317,14 @@ fn backoff_doubles_up_to_five_minutes() {
 
 /// An install with releases whose game exits with `code` on `--help`, and a server folder with a world.
 #[cfg(unix)]
-fn installed(name: &str, releases: &[(&str, i32)]) -> (Arc<Shared>, std::path::PathBuf) {
+fn installed(
+    name: &str,
+    releases: &[(&str, i32)],
+) -> (
+    Arc<Shared>,
+    std::path::PathBuf,
+    crate::permissions::tests::FixtureOwner,
+) {
     use std::os::unix::fs::PermissionsExt;
     let root =
         std::env::temp_dir().join(format!("horizon-server-sw-{name}-{}", std::process::id()));
@@ -331,7 +338,7 @@ fn installed(name: &str, releases: &[(&str, i32)]) -> (Arc<Shared>, std::path::P
         std::fs::create_dir_all(&release).unwrap();
         std::fs::write(release.join("horizon-server"), "").unwrap();
         let engine = release.join("horizon-engine");
-        std::fs::write(&engine, format!("#!/bin/sh\nexit {code}\n")).unwrap();
+        std::fs::write(&engine, format!("#!/bin/sh\n# {tag}\nexit {code}\n")).unwrap();
         std::fs::set_permissions(&engine, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
     std::os::unix::fs::symlink(
@@ -343,7 +350,13 @@ fn installed(name: &str, releases: &[(&str, i32)]) -> (Arc<Shared>, std::path::P
     std::fs::create_dir_all(dir.join("world")).unwrap();
     std::fs::write(dir.join("world/level.dat"), "before").unwrap();
     let install = launch::Install { root };
-    (Shared::with_install(&dir, Some(install)), dir)
+    let engine = |tag| install.release(tag).join("horizon-engine");
+    let owner = crate::permissions::tests::approve_fixture_engines(
+        &install.root,
+        &dir,
+        &[engine(releases[0].0), engine(releases.last().unwrap().0)],
+    );
+    (Shared::with_install(&dir, Some(install)), dir, owner)
 }
 
 /// Simulate the interval between the successful probe and launch, without executing
@@ -352,7 +365,7 @@ fn installed(name: &str, releases: &[(&str, i32)]) -> (Arc<Shared>, std::path::P
 #[test]
 fn failed_setup_reselects_the_previous_release_and_finishes_the_update() {
     for (case, changed) in [("resources", false), ("record", true)] {
-        let (shared, dir) = installed(case, &[("v1", 0), ("v2", 0)]);
+        let (shared, dir, _owner) = installed(case, &[("v1", 0), ("v2", 0)]);
         let install = shared.install.as_ref().unwrap();
         let mut config = Config::default();
         config.engine.resources = "missing-resources".into();
@@ -402,6 +415,7 @@ fn failed_setup_reselects_the_previous_release_and_finishes_the_update() {
             "{last}"
         );
         drop(update);
+        crate::permissions::check(&dir, &config, &selected).unwrap();
         // The retry must also check the old release's current inputs.
         std::fs::write(install.release("v1").join("native-mods.json"), "invalid").unwrap();
         assert!(matches!(attempt(&mut watch), Err(e) if e.contains("native-mods.json")));
@@ -413,7 +427,7 @@ fn failed_setup_reselects_the_previous_release_and_finishes_the_update() {
 #[test]
 #[ignore = "daily"]
 fn a_switch_backs_up_then_rolls_back_world_and_release() {
-    let (shared, dir) = installed("rollback", &[("v1", 0), ("v2", 0)]);
+    let (shared, dir, _owner) = installed("rollback", &[("v1", 0), ("v2", 0)]);
     let install = shared.install.clone().unwrap();
     // A backup drive outside the server folder when one is available here (`/dev/shm` is a
     // separate filesystem on Linux, so the world move exercises the cross-device fallback).
@@ -478,7 +492,7 @@ fn a_switch_backs_up_then_rolls_back_world_and_release() {
 #[test]
 #[ignore = "daily"]
 fn a_game_that_comes_up_ends_the_update_and_prunes_old_releases() {
-    let (shared, dir) = installed("prune", &[("v1", 0), ("v2", 0), ("v3", 0)]);
+    let (shared, dir, _owner) = installed("prune", &[("v1", 0), ("v2", 0), ("v3", 0)]);
     let install = shared.install.clone().unwrap();
     let mut config = Config::default();
     config.updates.keep = 0;
@@ -504,7 +518,7 @@ fn a_game_that_comes_up_ends_the_update_and_prunes_old_releases() {
 #[test]
 #[ignore = "daily"]
 fn a_game_that_cant_load_is_never_switched_to() {
-    let (shared, dir) = installed("unloadable", &[("v1", 0), ("v2", 127)]);
+    let (shared, dir, _owner) = installed("unloadable", &[("v1", 0), ("v2", 127)]);
     let install = shared.install.clone().unwrap();
     assert!(
         switch(

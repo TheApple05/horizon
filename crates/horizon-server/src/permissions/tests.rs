@@ -252,3 +252,32 @@ fn host_permissions_are_not_imported_from_an_export_or_copied_server() {
     assert!(review.approved(&fresh.state).is_default());
     assert!(Store::at(&other.join("untrusted"), &other).is_err());
 }
+
+/// A test's owner profile outlives the supervised child and is reset even on panic.
+#[cfg(unix)]
+pub(crate) struct FixtureOwner(Option<PathBuf>);
+
+#[cfg(unix)]
+impl Drop for FixtureOwner {
+    fn drop(&mut self) {
+        PROFILE.set(self.0.take());
+    }
+}
+
+/// The only executables approved are the exact synthetic builds the test wrote.
+/// Keep the old grant when testing a switch, as a real server does for rollback.
+#[cfg(unix)]
+pub(crate) fn approve_fixture_engines(
+    profile: &Path,
+    server: &Path,
+    programs: &[PathBuf],
+) -> FixtureOwner {
+    let owner = FixtureOwner(PROFILE.replace(Some(profile.canonicalize().unwrap())));
+    let mut store = Store::open(server).unwrap();
+    for program in programs {
+        let code = Engine::inspect(program).unwrap().code;
+        store.state.previous = store.state.unrestricted.replace(code);
+    }
+    store.save().unwrap();
+    owner
+}

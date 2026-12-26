@@ -719,6 +719,11 @@ mod tests {
         .unwrap();
         std::fs::set_permissions(&game, std::fs::Permissions::from_mode(0o755)).unwrap();
         std::fs::write(server.join("server.toml"), "").unwrap();
+        let _owner = crate::permissions::tests::approve_fixture_engines(
+            &root,
+            &server,
+            std::slice::from_ref(&game),
+        );
         // ETXTBSY: see `check_written`.
         let mut tries = 0;
         let status = loop {

@@ -26,6 +26,7 @@ import http.client
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -303,6 +304,33 @@ def scenario(bins, folder, server, port):
     api('POST', '/api/v1/stop')
 
 
+def approve_test_engine(bins, folder):
+    """Review the harness's own engine via the owner CLI, in its disposable profile."""
+    owner = folder.parent / 'test-owner'
+    owner.mkdir(mode=0o700, exist_ok=True)
+    homes = {name: owner / name for name in ('HORIZON_HOME', 'HORIZON_LAUNCHER_HOME', 'XDG_DATA_HOME', 'XDG_CONFIG_HOME')}
+    for home in homes.values():
+        home.mkdir(mode=0o700, exist_ok=True)
+    env = lab.game_env(HOME=owner, USERPROFILE=owner, LOCALAPPDATA=owner, **homes)
+    command = [bins / f'horizon-server{EXE}', '--dir', folder, 'permissions']
+
+    def permissions(*args):
+        result = subprocess.run([*command, *args], capture_output=True, text=True, env=env, timeout=120)
+        if result.returncode:
+            raise RuntimeError(f'test engine {args[0]} failed: {result.stderr.strip()}')
+        return result.stdout.partition('\n')[0]
+
+    before = permissions('review')
+    match = re.fullmatch(r'Server engine \(blocked\) ([0-9a-f]{64})', before)
+    if not match:
+        raise RuntimeError(f'expected a new test engine awaiting owner approval, got {before!r}')
+    fingerprint = match.group(1)
+    permissions('unrestricted', fingerprint, '--accept-risk')
+    if permissions('review') != f'Server engine (unrestricted) {fingerprint}':
+        raise RuntimeError('the test engine changed or the approval was not recorded')
+    return env
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--bin-dir', default=str(lab.ROOT / 'target/fast'))
@@ -311,7 +339,6 @@ def main():
     bins, out = Path(args.bin_dir).resolve(), Path(args.out)
     shutil.rmtree(out, ignore_errors=True)
     out.mkdir(parents=True)
-    os.environ.update(lab.game_env())
     work = Path(tempfile.mkdtemp(prefix='hz-server-admin-'))
     folder = work / 'server'
     folder.mkdir()
@@ -344,8 +371,10 @@ bind = ""
 bind = "127.0.0.1:{api_port}"
 token = "{TOKEN}"
 ''')
-    server = Server([bins / f'horizon-server{EXE}', '--dir', folder, 'run'], folder, out / 'server.log')
+    server = None
     try:
+        os.environ.update(approve_test_engine(bins, folder))
+        server = Server([bins / f'horizon-server{EXE}', '--dir', folder, 'run'], folder, out / 'server.log')
         server.wait_for(DONE, 300)
         endpoint = json.loads((folder / '.horizon' / 'api.json').read_text())
         if (endpoint['address'], endpoint['token']) != (f'127.0.0.1:{api_port}', TOKEN):
@@ -355,7 +384,8 @@ token = "{TOKEN}"
     except (Failed, RuntimeError, OSError, subprocess.TimeoutExpired) as e:
         sys.exit(f'server_admin_e2e failed (logs in {out}): {e}')
     finally:
-        server.stop()
+        if server is not None:
+            server.stop()
         shutil.rmtree(work, ignore_errors=True)
     print('server_admin_e2e: the admin API listed, opped, whitelisted, banned, pardoned and kicked as vanilla does, '
           'changed settings and backups, and streamed what happened')

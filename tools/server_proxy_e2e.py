@@ -44,6 +44,7 @@ import zlib
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import lab  # noqa: E402
+from server_admin_e2e import approve_test_engine  # noqa: E402
 from server_bench import DONE, Server  # noqa: E402
 
 EXE = '.exe' if os.name == 'nt' else ''
@@ -327,6 +328,8 @@ def scenario_never_back(bins, folder, server, engine, player):
     stub.write_text('#!/bin/sh\nexit 1\n')
     stub.chmod(0o755)
     swap(engine, stub)
+    # The controlled failure must execute. An authorization refusal would test a different exit.
+    approve_test_engine(bins, folder)
     cli(bins, folder, 'cmd', 'restart')
     wait_for(player.closed.is_set, f'{NAME} to be disconnected when the game does not come back', 120)
     kind, payload = player.reason if isinstance(player.reason, tuple) else (None, b'')
@@ -342,7 +345,6 @@ def main():
     bins, out = Path(args.bin_dir).resolve(), Path(args.out)
     shutil.rmtree(out, ignore_errors=True)
     out.mkdir(parents=True)
-    os.environ.update(lab.game_env())
     work = Path(tempfile.mkdtemp(prefix='hz-server-proxy-'))
     folder = work / 'server'
     folder.mkdir()
@@ -381,9 +383,11 @@ enabled = true
 game_port = {game_port}
 hold_seconds = 20
 ''')
-    server = Server([bins / f'horizon-server{EXE}', '--dir', folder, 'run'], folder, out / 'server.log')
+    server = None
     player = None
     try:
+        os.environ.update(approve_test_engine(bins, folder))
+        server = Server([bins / f'horizon-server{EXE}', '--dir', folder, 'run'], folder, out / 'server.log')
         server.wait_for(DONE, 300)
         player = scenario_join(bins, folder, port, game_port)
         scenario_restart(bins, folder, server, port, engine, player)
@@ -395,7 +399,8 @@ hold_seconds = 20
     finally:
         if player:
             player.close()
-        server.stop()
+        if server is not None:
+            server.stop()
         shutil.rmtree(work, ignore_errors=True)
     print('server_proxy_e2e: a player joined through the proxy and chatted a command the game ran for them; the '
           'engine was swapped and /restart ran with the player on the same TCP connection, back in play with their '
