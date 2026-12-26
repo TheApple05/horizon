@@ -108,15 +108,15 @@ impl Mesher {
         columns: &[&[Span]],
         covered: &FxHashSet<(i32, i32)>,
         covered_bounds: Option<[i32; 4]>,
-        worker: &WorkerContext,
+        context: &WorkerContext,
         neighbors: &[Vec<EdgeColumn<'_>>; 4],
         finer: &[TileKey],
     ) -> SectionMesh {
+        let (c, b) = (covered, covered_bounds);
         let context = &mut TileContext {
-            worker,
+            worker: context,
             tints: TileTints::new(key, columns, neighbors, self.biome_blend),
         };
-        let (c, b) = (covered, covered_bounds);
         match self.looks != 0 {
             false => {
                 let material = |s: &Span, d, at| self.material(s, d, at, context);
@@ -537,8 +537,7 @@ fn mesh_columns_with_edges<L: Look>(
 ) -> SectionMesh {
     assert_eq!(columns.len(), CELLS * CELLS);
     let [ox, _, oz] = key.origin();
-    // Neighbours and gap probes only classify materials. Keep them out of
-    // the cache for the first face in the tile.
+    // Neighbour and heightmap lookups only classify materials.
     let probe = [ox - 1, oz];
     // The heightmap columns are built here and borrowed like the tile's own.
     let heightmap_columns: Vec<Spans>;
@@ -604,7 +603,7 @@ fn mesh_columns_with_edges<L: Look>(
         neighbors,
         stride,
         |x, z| cell_step(x, z) == stride,
-        |span| material(span, Direction::Up, probe).fluid != 0,
+        |span| material(span, Direction::Up, [ox, oz]).fluid != 0,
     );
     // The tile's own faces sample at cell centres.
     let centre = |i: usize| {

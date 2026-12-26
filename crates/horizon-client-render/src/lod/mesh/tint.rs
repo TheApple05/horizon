@@ -76,7 +76,9 @@ impl<'a> TileTints<'a> {
         };
         if matches!(tint, Tint::None | Tint::Constant(_))
             || self.radius == 0
-            || at[0] < self.origin[0]
+            // Neighbour probes are outside the tile. Gap probes use the
+            // origin, which is a real cell centre only at block scale.
+            || at[0] < self.origin[0] + self.stride / 2
         {
             return color(span.biome, at[0], at[1]);
         }
@@ -200,6 +202,7 @@ mod tests {
         let mut tints = TileTints::new(key, &columns, &edges, 3);
         let mut water = |at| tints.resolve(Tint::Water, &plain[0], at, &biomes);
         assert_eq!(water([-33, -32]), 0x00ff00);
+        assert_eq!(water([-32, -32]), 0x00ff00);
         // Three blocks reach one whole cell. Three of nine samples are river.
         assert_eq!(water([-31, -31]), 0x00aa55);
         assert_eq!(water([-29, -31]), 0x00ff00);
