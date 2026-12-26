@@ -2090,8 +2090,7 @@ mod tests {
         });
     }
 
-    use horizon_client::{block_entity_item, item_data, mobs::raider, save};
-    use horizon_core::nbt::Tag;
+    use horizon_client::mobs::raider;
 
     #[test]
     fn a_used_run_is_retold_in_place() {

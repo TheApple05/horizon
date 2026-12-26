@@ -1106,7 +1106,6 @@ mod styled_name_model_tests {
     #[test]
     #[ignore = "daily"]
     fn provenance_eager_save_seals_chunk_before_unload_and_still_flags_inflation() {
-        use horizon_client::containers::BlockEntity;
         let dir = tempfile::tempdir().unwrap();
         let Loaded::Active(sink) = horizon_antidupe::load_from_server_toml(
             "[antidupe]\nenabled=true\ntrack='valuables'\nlog=''",

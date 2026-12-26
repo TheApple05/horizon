@@ -3844,8 +3844,7 @@ fn event_cause(
 mod tests {
     use super::*;
     use crate::game::native_entity_refs::tests::with_game;
-    use horizon_client::{chunk::Chunk, items::ItemStack, mobs::Mob, motion::PlayerMotion};
-    use horizon_core::geometry::Vec3;
+    use horizon_client::{chunk::Chunk, items::ItemStack, motion::PlayerMotion};
     use std::sync::Arc;
 
     #[test]
@@ -5325,7 +5324,6 @@ mod shriek_capture_tests {
     fn a_ridden_mob_shrieks_only_for_a_rider_that_steers_it() {
         use crate::game::native_entity_refs::tests::with_game;
         use horizon_client::mobs::equine::Rider;
-        use horizon_core::geometry::Vec3;
 
         with_game(|game| {
             game.options.dedicated = Some(Vec::new());

@@ -4172,8 +4172,6 @@ mod hopper_cart_transfer_tests {
 mod pot_hopper_insertion_tests {
     use super::*;
     use crate::game::{game_tests::tests::server_game, spill};
-    use horizon_client::save;
-    use horizon_core::nbt::Tag;
 
     fn count(game: &Game<'_>, pos: Pos, slot: usize) -> u32 {
         let Some(BlockEntity::Chest(slots)) = game.world.block_entities.get(&pos) else {
@@ -5055,12 +5053,11 @@ mod stack_size_tests {
             return;
         }
         use crate::game::api_values::install_parts;
-        use horizon_client::containers::{ModBlockEntity, ModContainer};
+        use horizon_client::containers::ModBlockEntity;
         use mod_api::{
             BlockEntityPart, BlockPart, CanPlaceItemEvent, Hooks, ItemKey, ModEntry, Mods,
             Registrar, RegistrationContext,
         };
-        use std::sync::Arc;
 
         struct SmelterFilter(ItemKey);
         #[mod_api::horizon_part]
@@ -5166,14 +5163,13 @@ mod stack_size_tests {
             return;
         }
         use crate::game::api_values::{TryIntoEngine, install_parts};
-        use horizon_client::containers::{ModBlockEntity, ModContainer};
-        use horizon_world::registry::BlockStateId;
+        use horizon_client::containers::ModBlockEntity;
         use mod_api::BlockState as ApiBlockState;
         use mod_api::{
             BlockEntityPart, BlockKey, BlockPart, BlockPos as ApiBlockPos, CanPlaceItemEvent,
             Hooks, ItemKey, ModEntry, Mods, Registrar, RegistrationContext,
         };
-        use std::sync::{Arc, Mutex};
+        use std::sync::Mutex;
 
         struct StateAwareFilter {
             stone_block: BlockKey,

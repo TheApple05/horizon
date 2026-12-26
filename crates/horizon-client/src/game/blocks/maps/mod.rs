@@ -2579,7 +2579,6 @@ mod tests {
     #[ignore = "daily"]
     fn map_on_banner_in_adventure_mode_honours_can_place_on() {
         use horizon_client::{chunk::Chunk, command::args::GameMode};
-        use std::sync::Arc;
 
         let Some(root) = std::env::var_os("HORIZON_TEST_RESOURCES") else {
             return;

@@ -2833,7 +2833,7 @@ impl Game<'_> {
 
 #[cfg(test)]
 mod tests {
-    use mod_api::{ItemTooltipEvent, ModEntry, Mods, TooltipElement};
+    use mod_api::{ItemTooltipEvent, ModEntry, Mods};
     use std::sync::{Arc, atomic::Ordering};
 
     #[test]
@@ -3467,8 +3467,7 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn gathered_tooltip_components_wrap_only_when_a_mod_sets_the_width() {
-        use horizon_client::text::Text;
-        use mod_api::{self, ClientHost, Hooks, RenderTooltipGatherComponentsEvent, TooltipImage};
+        use mod_api::{self, ClientHost, Hooks, RenderTooltipGatherComponentsEvent};
         use std::sync::atomic::AtomicU8;
 
         static MODE: AtomicU8 = AtomicU8::new(0);
@@ -3811,10 +3810,7 @@ mod cycling_tests {
     #[test]
     #[ignore = "daily"]
     fn a_tooltip_pre_answer_moves_or_cancels_the_tooltip() {
-        use horizon_client::text::Text;
-        use mod_api::{
-            self, ClientHost, Hooks, ModEntry, Mods, RenderTooltipPreEvent, TooltipElement,
-        };
+        use mod_api::{self, ClientHost, Hooks, ModEntry, Mods, RenderTooltipPreEvent};
         use std::sync::atomic::{AtomicU8, Ordering};
 
         static MODE: AtomicU8 = AtomicU8::new(0);
