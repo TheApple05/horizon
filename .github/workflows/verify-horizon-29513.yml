@@ -33,7 +33,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: 5f932620d9f12e3076f4ea2dbbe9b2b0bb85bacb
+          ref: 60276fcc8c65b3202d29e0cc0e2a97b36c801e48
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
@@ -68,7 +68,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: 5f932620d9f12e3076f4ea2dbbe9b2b0bb85bacb
+          ref: 60276fcc8c65b3202d29e0cc0e2a97b36c801e48
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
@@ -125,7 +125,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: 5f932620d9f12e3076f4ea2dbbe9b2b0bb85bacb
+          ref: 60276fcc8c65b3202d29e0cc0e2a97b36c801e48
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
@@ -152,7 +152,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 5f932620d9f12e3076f4ea2dbbe9b2b0bb85bacb
+          ref: 60276fcc8c65b3202d29e0cc0e2a97b36c801e48
           persist-credentials: false
       - name: Prepare Rust
         env:
@@ -161,10 +161,10 @@ jobs:
         run: |
           tools/ci/install_rust.sh libasound2-dev libudev-dev libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev libfontconfig-dev libvulkan-dev
           rustup default stable
-      - name: Check the previous PR and upstream main before integrating the candidate
+      - name: Build upstream main separately and integrate the candidate in scratch
         run: |
           git fetch --no-tags --depth=800 https://github.com/horizon-rust/horizon.git f89761fe53ef65dd029d3608aebd6227d6d8a342
-          git fetch --no-tags --depth=20 origin 5f932620d9f12e3076f4ea2dbbe9b2b0bb85bacb
+          git fetch --no-tags --depth=20 origin 60276fcc8c65b3202d29e0cc0e2a97b36c801e48
           git worktree add --detach "$RUNNER_TEMP/upstream" f89761fe53ef65dd029d3608aebd6227d6d8a342
           mkdir -p target/debug
           (cd "$RUNNER_TEMP/upstream" && cargo build --locked -p horizon-server --target-dir "$RUNNER_TEMP/main-build")
@@ -174,7 +174,7 @@ jobs:
         run: |
           cargo build --locked -p horizon-server
           cargo test --locked -p horizon-server --lib
-          cargo test --locked -p horizon-server --lib -- --ignored a_queued_restore_is_done_before_the_next_start a_switch_backs_up_then_rolls_back_world_and_release a_game_that_comes_up_ends_the_update_and_prunes_old_releases a_game_that_cant_load_is_never_switched_to a_relative_folder_reaches_the_game_whole an_archive_unpacks_beside_the_others_with_the_game_files_linked
+          cargo test --locked -p horizon-server --lib -- --ignored a_linux_reader_can_start_from_its_held_executable a_queued_restore_is_done_before_the_next_start a_switch_backs_up_then_rolls_back_world_and_release a_game_that_comes_up_ends_the_update_and_prunes_old_releases a_game_that_cant_load_is_never_switched_to a_relative_folder_reaches_the_game_whole an_archive_unpacks_beside_the_others_with_the_game_files_linked
       - name: Verify scope, revocation and changed files via the real supervisor CLI
         shell: python
         run: |
