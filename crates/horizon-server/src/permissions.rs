@@ -5,7 +5,7 @@ mod identity;
 mod store;
 
 use crate::api;
-use horizon_platform::server_files::mod_http::ModHttp;
+use horizon_platform::server_files::mod_http::{ModHttp, canonical_host_entry};
 use horizon_server_launch::{self as launch, config::Config};
 use identity::Engine;
 use serde::{Deserialize, Serialize};
@@ -78,7 +78,7 @@ impl Review {
             }
             for (local, hosts) in [(false, &rule.hosts), (true, &rule.local_hosts)] {
                 for host in hosts {
-                    let host = host.to_ascii_lowercase();
+                    let host = canonical_host_entry(host)?;
                     let literal = host.starts_with('[')
                         || host
                             .split(':')
@@ -166,6 +166,11 @@ impl Review {
                 request.max_body_kib,
                 request.timeout_seconds
             );
+        }
+        for id in state.web.keys() {
+            if !self.requests.contains_key(id) {
+                println!("{id}  {}  inactive", state.status(id));
+            }
         }
         for (name, grant) in &state.delegates {
             println!("Reviewer {name}  {}", grant.service);
@@ -275,6 +280,16 @@ pub fn command(dir: &Path, args: &[String]) -> Result<(), String> {
     }
     let mut store = Store::open(dir)?;
     match args.as_slice() {
+        ["revoke", id] => {
+            // Unlike a delegate resetting the current decision in the panel,
+            // the owner can also retire an older engine's keys before rollback.
+            let state = &mut store.state;
+            let previous = state.delegates.len();
+            state.delegates.retain(|_, grant| grant.service != *id);
+            if state.web.remove(*id).is_none() && state.delegates.len() == previous {
+                return Err("No saved decision or reviewer for that request".into());
+            }
+        }
         ["withdraw", name] => {
             if store.state.delegates.remove(*name).is_none() {
                 return Err("No reviewer by that name".into());
@@ -290,7 +305,7 @@ pub fn command(dir: &Path, args: &[String]) -> Result<(), String> {
                     review.print(&store.state);
                     return Ok(());
                 }
-                ["allow" | "deny" | "revoke", id] => store.state.decide(&review, args[0], id)?,
+                ["allow" | "deny", id] => store.state.decide(&review, args[0], id)?,
                 ["delegate", name, id] => {
                     let key = store.state.delegate(&review, name, id)?;
                     store.save()?;

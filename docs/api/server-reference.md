@@ -55,12 +55,15 @@ Usage: horizon-server [--dir DIR] [--backups-path DIR] <command>
               --archive FILE --version NAME installs an archive you have, unverified
   rollback    Back to the release used before the update
   permissions review
-              List pending mod web destinations and the selected engine fingerprint.
+              List mod web destinations, inactive decisions and the selected engine fingerprint.
               With no [mod_http] requests, startup and review need no owner profile.
               If HOME is the server folder, set HORIZON_SERVER_PERMISSIONS_HOME to a private
               directory outside it for the supervisor and owner commands.
-  permissions allow|deny|revoke REQUEST
+  permissions allow|deny REQUEST
               Decide one mod HTTP request. Restart a running engine to apply changes.
+  permissions revoke REQUEST
+              Remove the saved decision and review keys for this request, even for an older
+              engine. Restart a running engine to apply changes.
   permissions delegate NAME REQUEST
               Issue a private review key for this request in the local panel. A new key for
               that name replaces the old one. Keep keys private and out of server logs.

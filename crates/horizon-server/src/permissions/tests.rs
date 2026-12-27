@@ -179,6 +179,43 @@ fn oversized_approval_leaves_the_previous_policy_and_decision_intact() {
 }
 
 #[test]
+fn equivalent_host_entries_share_one_decision() {
+    let mut f = Fixture::new();
+    f.config.mod_http = serde_json::from_value(json!({"audit":{"hosts":[
+        "[0:0:0:0:0:0:0:1]:08080", "[::1]:8080",
+        "[::ffff:127.0.0.1]:8080", "[::ffff:7f00:1]:8080",
+        "API.example.com:0443", "api.example.com:443", "api.example.com"
+    ]}}))
+    .unwrap();
+    let review = f.review();
+    assert_eq!(review.requests.len(), 4);
+    let mut state = State::default();
+    for id in review.requests.keys() {
+        state.decide(&review, "allow", id).unwrap();
+    }
+    let rules = review.approved(&state);
+    let audit = rules.rule("audit").unwrap();
+    assert!(audit.allow("http://[::1]:8080").is_ok());
+    assert!(audit.allow("http://[::ffff:127.0.0.1]:8080").is_ok());
+    assert!(audit.allow("http://api.example.com:443").is_ok());
+    assert!(audit.allow("http://api.example.com").is_ok());
+    let loopback = review
+        .requests
+        .values()
+        .find(|r| r.host == "[::1]:8080")
+        .unwrap();
+    state.decide(&review, "deny", &loopback.id).unwrap();
+    let rules = review.approved(&state);
+    assert!(
+        rules
+            .rule("audit")
+            .unwrap()
+            .allow("http://[0:0:0:0:0:0:0:1]:8080")
+            .is_err()
+    );
+}
+
+#[test]
 fn a_service_grant_does_not_expand_to_another_mod_host_or_local_address() {
     let mut f = Fixture::new();
     let review = f.review();
@@ -225,6 +262,33 @@ fn one_reviewer_one_service_and_revocation_applies_to_an_open_session() {
     command(&f.server, &["withdraw".into(), "alex".into()]).unwrap();
     assert!(decide(&key, "deny", &id).is_err());
     assert_eq!(f.store().state.status(&id), "allowed");
+}
+
+#[test]
+fn owner_can_revoke_an_inactive_decision_and_its_keys_before_rollback() {
+    let f = Fixture::new();
+    let first = f.review();
+    let id = service(&first);
+    let mut store = f.store();
+    store.state.decide(&first, "allow", &id).unwrap();
+    let key = store.state.delegate(&first, "alex", &id).unwrap();
+    store.save().unwrap();
+    drop(store);
+
+    fs::write(&f.program, b"updated engine").unwrap();
+    let current = service(&f.review());
+    assert_ne!(current, id);
+    command(&f.server, &["allow".into(), current.clone()]).unwrap();
+    assert!(command(&f.server, &["allow".into(), id.clone()]).is_err());
+    command(&f.server, &["revoke".into(), id.clone()]).unwrap();
+    assert_eq!(f.store().state.status(&current), "allowed");
+
+    fs::write(&f.program, b"mock engine").unwrap();
+    let rollback = f.review();
+    assert_eq!(service(&rollback), id);
+    let store = f.store();
+    assert!(rollback.approved(&store.state).is_default());
+    assert!(authorized(&store.state, &key).is_err());
 }
 
 #[test]
