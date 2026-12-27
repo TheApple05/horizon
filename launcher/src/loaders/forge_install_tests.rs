@@ -184,7 +184,8 @@ fn split_client_keeps_fml_runtime_jars_without_publishing_intermediates() {
     ))
     .unwrap();
     let game = json!({"arguments":{"game":["--fml.mcpVersion", "20230612.114412"]}});
-    let files = |profile| isolated::split_client(profile, &game, Kind::Forge, "1.20.1", "47.4.0");
+    let files =
+        |profile: &Value| isolated::split_client(profile, &game, Kind::Forge, "1.20.1", "47.4.0");
     assert_eq!(files(&profile).unwrap(), [
         PathBuf::from("net/minecraft/client/1.20.1-20230612.114412/client-1.20.1-20230612.114412-extra.jar"),
         PathBuf::from("net/minecraft/client/1.20.1-20230612.114412/client-1.20.1-20230612.114412-srg.jar"),
