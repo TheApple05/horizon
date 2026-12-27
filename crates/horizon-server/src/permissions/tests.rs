@@ -120,7 +120,12 @@ fn stock_restarts_without_an_owner_profile_or_mod_record() {
             fs::write(&f.program, release).unwrap();
             let mut cmd = Command::new(&f.program);
             cmd.env(ENV, "stale");
-            assert!(!prepare(&f.server, &f.program, &mut cmd).unwrap());
+            prepare(
+                &f.server,
+                &f.program,
+                &Config::load(&f.server).unwrap(),
+                &mut cmd,
+            );
             assert!(cmd.get_envs().any(|(name, v)| name == ENV && v.is_none()));
             command(&f.server, &["review".into()]).unwrap();
         }
@@ -134,7 +139,7 @@ fn private_state_failure_disables_web_access_without_blocking_execution() {
     PROFILE.set(Some(f.server.clone()));
     let mut cmd = Command::new(&f.program);
     cmd.env(ENV, "stale");
-    assert!(prepare(&f.server, &f.program, &mut cmd).unwrap());
+    prepare(&f.server, &f.program, &f.config, &mut cmd);
     assert!(cmd.get_envs().any(|(name, v)| name == ENV && v.is_none()));
     assert!(command(&f.server, &["allow".into(), service(&f.review())]).is_err());
     assert!(!f.server.join(".horizon-server-permissions").exists());
@@ -308,7 +313,7 @@ fn only_current_destination_grants_reach_a_restart() {
         cmd.env(ENV, "stale")
             .env("HORIZON_CLIENT_WEB_GRANTS", "stale")
             .env("HORIZON_CLIENT_WEB_REVIEW", "stale");
-        assert!(prepare(&f.server, &f.program, &mut cmd)?);
+        prepare(&f.server, &f.program, &Config::load(&f.server)?, &mut cmd);
         let value = |name: &str| {
             cmd.get_envs()
                 .find(|(k, _)| *k == name)

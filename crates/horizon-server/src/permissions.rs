@@ -180,28 +180,26 @@ impl Review {
 
 /// Re-read the selected inputs after taking the runtime leases. Pass only the approved
 /// GET destinations to this engine. An exported server carries no host approvals.
-pub fn prepare(dir: &Path, program: &Path, command: &mut Command) -> Result<bool, String> {
+pub fn prepare(dir: &Path, program: &Path, config: &Config, command: &mut Command) {
     command
         .env_remove(ENV)
         .env_remove("HORIZON_SERVER_PERMISSIONS_HOME")
         .env_remove("HORIZON_CLIENT_WEB_GRANTS")
         .env_remove("HORIZON_CLIENT_WEB_REVIEW");
-    let config = Config::load(dir)?;
     if config.mod_http.is_default() {
         // No HTTP requests means no host state or engine inspection, even on
         // an upgrade or a fresh container where HOME is also the server root.
-        return Ok(false);
+        return;
     }
     // A missing private profile or unreadable decisions disable web requests,
     // not the engine. The reader must honor an empty handoff even then.
-    match approved_policy(dir, &config, program) {
+    match approved_policy(dir, config, program) {
         Ok(Some(text)) => {
             command.env(ENV, text);
         }
         Ok(None) => {}
         Err(error) => eprintln!("Horizon: mod HTTP disabled: {error}"),
     }
-    Ok(true)
 }
 
 fn approved_policy(dir: &Path, config: &Config, program: &Path) -> Result<Option<String>, String> {

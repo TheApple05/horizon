@@ -67,6 +67,7 @@ Usage: horizon-server [--dir DIR] [--backups-path DIR] <command>
   permissions delegate NAME REQUEST
               Issue a private review key for this request in the local panel. A new key for
               that name replaces the old one. Keep keys private and out of server logs.
+              Exclude /api/v1/panel/mod-permissions from any reverse proxy.
   permissions withdraw NAME
               Revoke the named panel key immediately. This leaves its past decisions in place.
   config [--json]
