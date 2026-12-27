@@ -59,7 +59,7 @@ pub fn set_sync_chunk_writes(writes: bool) {
 /// normal chunk decodes to well under this, and a crafted one that expands
 /// toward [`Limits::saved`]'s byte cap must not pin that much per thread for
 /// the thread's life.
-const RETAINED_DECODE_BYTES: usize = 1 << 20;
+pub const RETAINED_DECODE_BYTES: usize = 1 << 20;
 
 #[derive(Clone, Debug)]
 pub struct ChunkRecord {
@@ -75,22 +75,57 @@ impl ChunkRecord {
         limits: Limits,
     ) -> io::Result<Self> {
         let bytes = nbt::write_named(root, limits).map_err(|e| invalid(e.to_string()))?;
+        Self::from_bytes(&bytes, compression, timestamp)
+    }
+    /// The record of a root already written as NBT.
+    pub fn from_bytes(bytes: &[u8], compression: Compression, timestamp: u32) -> io::Result<Self> {
         Ok(Self {
             compression,
-            compressed: compression.encode(&bytes)?,
+            compressed: compression.encode(bytes)?,
             timestamp,
         })
     }
     /// `RegionFileStorage.read`: the root read straight off the decompressing
     /// stream, so bytes after it, and a damaged stream past it, are never read.
     pub fn nbt(&self, limits: Limits) -> io::Result<NamedTag> {
+        self.decoded(limits, |bytes| {
+            nbt::read_named(bytes, limits).map(|(root, _)| root)
+        })
+    }
+    /// [`nbt`](Self::nbt) with only the root's entries named in `keys`; the others are read past
+    /// with the same checks, not built. It reads and refuses the same records.
+    pub fn nbt_entries(&self, limits: Limits, keys: &[&str]) -> io::Result<NamedTag> {
+        self.decoded(limits, |bytes| {
+            let Some(mut file) = nbt::Cursor::file(bytes, limits)? else {
+                return nbt::read_named(bytes, limits).map(|(root, _)| root);
+            };
+            let mut root = nbt::Compound::new();
+            while let Some((key, id)) = file.next_key()? {
+                match keys.iter().find(|name| key.is(name)) {
+                    Some(&name) => {
+                        root.insert(name.into(), file.tag(id, 1)?);
+                    }
+                    None => file.skip(id, 1)?,
+                }
+            }
+            Ok(NamedTag {
+                name: Default::default(),
+                tag: nbt::Tag::Compound(root),
+            })
+        })
+    }
+    fn decoded(
+        &self,
+        limits: Limits,
+        read: impl FnOnce(&[u8]) -> Result<NamedTag, nbt::Error>,
+    ) -> io::Result<NamedTag> {
         NBT_DECODE_BUFFER.with_borrow_mut(|bytes| {
             bytes.clear();
             let decoded = self
                 .compression
                 .decode_into(&self.compressed, limits.max_bytes, bytes);
-            let result = match nbt::read_named(bytes, limits) {
-                Ok((root, _)) => Ok(root),
+            let result = match read(bytes) {
+                Ok(root) => Ok(root),
                 Err(e) => Err(decoded.err().unwrap_or_else(|| invalid(e.to_string()))),
             };
             // The decoded bytes are no longer needed; do not retain a large
@@ -1086,6 +1121,7 @@ impl RegionFile {
         if !region.header_staged {
             (region, synced) = sync_data(region);
             synced?;
+            region.sectors_written = false;
             region.sync_folder()?;
             return region.remove_unused_externals();
         }
@@ -1172,6 +1208,17 @@ impl RegionFile {
     /// put in the file yet, a failed one included.
     pub fn has_staged_changes(&self) -> bool {
         self.header_staged
+    }
+
+    /// Whether anything is left for the next `sync`, after one that failed: a
+    /// header, sectors or `.mcc` names not on the disk yet, or old `.mcc`
+    /// files to remove. Another handle on the file would not know.
+    pub fn needs_sync(&self) -> bool {
+        self.header_staged
+            || self.sectors_written
+            || self.externals_written
+            || self.commit_unfinished.is_some()
+            || !self.pending_removals.is_empty()
     }
 
     /// A header commit that failed partway finished the way it started,

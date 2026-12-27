@@ -204,6 +204,9 @@ pub struct HudAtlas {
 }
 /// Atlas rows reserved for glyphs rasterized at run time.
 pub const GLYPH_ROWS: u32 = 512;
+/// The atlas's height is a multiple of this. Whole pages of [`paged_maps`](crate::paged_maps)
+/// and few enough spare rows: at 4096 texels wide, 1024 rows are 16 MB.
+const ROW_STEP: u32 = 256;
 /// The largest atlas side of the GPUs Horizon runs on: Apple silicon, RADV and
 /// Intel allow 16384; NVIDIA 32768. Also the side the atlas falls back to until
 /// a renderer has opened (a headless test), before the device's own limit is
@@ -1029,8 +1032,8 @@ fn galactic_widths(
     };
     let cell = sheet.texels((width, height)).0 / 16;
     let (px, py) = (
-        (sheet.u0 * width as f32) as u32,
-        (sheet.v0 * height as f32) as u32,
+        (sheet.u0 * width as f32).round() as u32,
+        (sheet.v0 * height as f32).round() as u32,
     );
     for code in (0x41..=0x5Au32).chain(0x61..=0x7A) {
         let (cx, cy) = (px + code % 16 * cell, py + code / 16 * cell);
@@ -1502,8 +1505,8 @@ impl HudAtlas {
                 .into_iter()
                 .filter(|(_, glyph_region)| {
                     let rows = glyph_region + GLYPH_ROWS;
-                    // `pack` rounds the height up to a multiple of 1024.
-                    rows <= max && atlas_bytes(width, rows.next_multiple_of(1024)).is_some()
+                    // `pack` rounds the height up to a multiple of `ROW_STEP`.
+                    rows <= max && atlas_bytes(width, rows.next_multiple_of(ROW_STEP)).is_some()
                 })
                 .min_by_key(|&(_, glyph_region)| glyph_region);
                 if let Some((placements, glyph_region)) = best {
@@ -2125,9 +2128,8 @@ impl HudAtlas {
             places.len(),
             images.len() - places.len()
         );
-        // A multiple of 1024 rather than a power of two: the default resources
-        // need 4096x5120 (8192 rows before), Faithful 32x 4096x12288 (16384).
-        let height = (glyph_region + GLYPH_ROWS).next_multiple_of(1024);
+        // Not a power of two: the default resources need 4776 rows, so 4864, not 8192.
+        let height = (glyph_region + GLYPH_ROWS).next_multiple_of(ROW_STEP);
         let bytes = atlas_bytes(width, height)
             .ok_or_else(|| format!("a {width}x{height} atlas is past the 1 GiB limit"))?;
         let mut pixels = vec![0u8; bytes];
@@ -2344,10 +2346,11 @@ const NATIVE_HUD_TEXT: u32 = 1;
 /// The font page of a GUI-atlas sprite glyph in world text (an atlas `ObjectInfo`): a pack's
 /// `core/text` draws it over the atlas (`gfx::core_text`), as vanilla's
 /// `RenderTypes.text(atlas)` does. No font page reaches this number.
-pub(crate) const ATLAS_PAGE: u32 = u32::MAX - NATIVE_HUD_TEXT;
+pub const ATLAS_PAGE: u32 = u32::MAX - NATIVE_HUD_TEXT;
 
 impl HudVertex {
-    pub(crate) fn set_font_page(&mut self, page: u32) {
+    /// Draw from texture page `page` (at `glint_uv`) where a pack's `core/text` runs.
+    pub fn set_font_page(&mut self, page: u32) {
         self.text = page + NATIVE_HUD_TEXT;
     }
 
@@ -4395,7 +4398,6 @@ pub struct HudRenderer {
     cit_glint: Option<cit_glint::CitGlintPass>,
     uniform: wgpu::Buffer,
     buffer: wgpu::Buffer,
-    capacity: u64,
     format: wgpu::TextureFormat,
     coverage: bool,
     atlas_view: wgpu::TextureView,
@@ -4718,7 +4720,6 @@ impl HudRenderer {
             cit_glint: None,
             uniform,
             buffer,
-            capacity,
             format,
             coverage,
             atlas_view: view.clone(),
@@ -4881,8 +4882,33 @@ impl HudRenderer {
             }
         }
     }
-    /// Stage the batch's atlas patches, vertices and uniform: before the
-    /// frame's first pass, so the copies share one command buffer.
+    /// Before taking a swapchain image or staging uploads, ensure the batch fits. The
+    /// buffer itself records capacity, so a failed growth leaves the old size intact.
+    #[must_use]
+    pub(crate) fn reserve_vertices(&mut self, device: &wgpu::Device, count: usize) -> bool {
+        use crate::gfx::frame_targets::{Kind, checked};
+
+        let stride = std::mem::size_of::<HudVertex>() as u64;
+        let count = count as u64;
+        if count * stride <= self.buffer.size() {
+            return true;
+        }
+        let Some(buffer) = checked(device, Kind::Buffers, || {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("HUD vertices"),
+                size: count.next_power_of_two() * stride,
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
+        }) else {
+            return false;
+        };
+        self.buffer = buffer;
+        true
+    }
+
+    /// Stage the batch's atlas patches, vertices and uniform before the first pass.
+    /// The window reserves space ahead of time so it can skip a frame on allocation failure.
     pub fn prepare(
         &mut self,
         device: &wgpu::Device,
@@ -4898,16 +4924,10 @@ impl HudRenderer {
             return;
         }
         self.prepare_font_groups(device);
-        let count = batch.vertices.len() as u64;
-        if count > self.capacity {
-            self.capacity = count.next_power_of_two();
-            self.buffer = device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("HUD vertices"),
-                size: self.capacity * std::mem::size_of::<HudVertex>() as u64,
-                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            });
-        }
+        assert!(
+            self.reserve_vertices(device, batch.vertices.len()),
+            "not enough memory for HUD vertices"
+        );
         uploads.buffer(
             encoder,
             &self.buffer,
@@ -5185,6 +5205,14 @@ fn hud_pass_runs(runs: &[(std::ops::Range<u32>, Blend)]) -> (Option<[u32; 4]>, u
 }
 
 #[cfg(test)]
+pub(crate) fn test_atlas() -> HudAtlas {
+    HudAtlas::build(&ResourceSource::directory(
+        "/nonexistent/horizon-test-assets".into(),
+    ))
+    .unwrap()
+}
+
+#[cfg(test)]
 #[path = "hud/coverage_tests.rs"]
 mod coverage_tests;
 
@@ -5268,10 +5296,7 @@ mod tests {
     }
     #[test]
     fn scaled_text_grows_from_its_top_left_and_a_bad_scale_draws_nothing() {
-        let atlas = HudAtlas::build(&ResourceSource::directory(
-            "/nonexistent/horizon-test-assets".into(),
-        ))
-        .unwrap();
+        let atlas = test_atlas();
         let text = crate::text::Text::literal("FPS: 60");
         let bounds = |batch: &HudBatch| {
             batch.vertices.iter().fold(
@@ -5454,20 +5479,33 @@ mod tests {
         assert!(check_fetched_size(16_383, 16_383).is_err());
     }
 
+    fn rgba_encoder<W: std::io::Write>(
+        out: W,
+        width: u32,
+        height: u32,
+    ) -> png::Encoder<'static, W> {
+        let mut encoder = png::Encoder::new(out, width, height);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        encoder
+    }
+
+    fn encoded_rgba(width: u32, height: u32, pixels: &[u8]) -> Vec<u8> {
+        let mut encoded = Vec::new();
+        let mut writer = rgba_encoder(&mut encoded, width, height)
+            .write_header()
+            .unwrap();
+        writer.write_image_data(pixels).unwrap();
+        writer.finish().unwrap();
+        encoded
+    }
+
     /// A fetched PNG is refused by the size its own header claims, before the
     /// reader makes the pixel buffer: a few hundred bytes of payload would
     /// otherwise ask for 64 MiB or much more.
     #[test]
     fn a_fetched_png_is_refused_by_the_size_its_header_claims() {
-        let mut encoded = Vec::new();
-        {
-            let mut encoder = png::Encoder::new(&mut encoded, 2, 2);
-            encoder.set_color(png::ColorType::Rgba);
-            encoder.set_depth(png::BitDepth::Eight);
-            let mut writer = encoder.write_header().unwrap();
-            writer.write_image_data(&[7; 16]).unwrap();
-            writer.finish().unwrap();
-        }
+        let mut encoded = encoded_rgba(2, 2, &[7; 16]);
         assert!(matches!(
             ImageFormat::sniff(&encoded),
             Some(ImageFormat::Png)
@@ -5546,19 +5584,13 @@ mod tests {
 
     #[test]
     fn decode_bytes_ignores_crc_checksum_error() {
-        let mut encoded = Vec::new();
-        {
-            let mut encoder = png::Encoder::new(&mut encoded, 2, 2);
-            encoder.set_color(png::ColorType::Rgba);
-            encoder.set_depth(png::BitDepth::Eight);
-            let mut writer = encoder.write_header().unwrap();
-            writer
-                .write_image_data(&[
-                    255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255,
-                ])
-                .unwrap();
-            writer.finish().unwrap();
-        }
+        let mut encoded = encoded_rgba(
+            2,
+            2,
+            &[
+                255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255,
+            ],
+        );
         let idat_pos = encoded
             .windows(4)
             .position(|w| w == b"IDAT")
@@ -5580,15 +5612,7 @@ mod tests {
 
     #[test]
     fn decode_bytes_ignores_a_bad_ihdr_checksum() {
-        let mut encoded = Vec::new();
-        {
-            let mut encoder = png::Encoder::new(&mut encoded, 2, 2);
-            encoder.set_color(png::ColorType::Rgba);
-            encoder.set_depth(png::BitDepth::Eight);
-            let mut writer = encoder.write_header().unwrap();
-            writer.write_image_data(&[7; 16]).unwrap();
-            writer.finish().unwrap();
-        }
+        let mut encoded = encoded_rgba(2, 2, &[7; 16]);
         // The IHDR chunk's CRC is the 4 bytes after its 13 data bytes.
         let ihdr = encoded.windows(4).position(|w| w == b"IHDR").unwrap();
         encoded[ihdr + 4 + 13] ^= 0xFF;
@@ -5908,9 +5932,7 @@ mod tests {
     /// colours, then its mcmeta beside it.
     fn write_strip(path: &Path, width: u32, height: u32, frames: &[[u8; 4]], mcmeta: Option<&str>) {
         let file = std::io::BufWriter::new(fs::File::create(path).unwrap());
-        let mut encoder = png::Encoder::new(file, width, height);
-        encoder.set_color(png::ColorType::Rgba);
-        encoder.set_depth(png::BitDepth::Eight);
+        let encoder = rgba_encoder(file, width, height);
         let mut writer = encoder.write_header().unwrap();
         let mut pixels = Vec::with_capacity((width * height * 4) as usize);
         for frame in frames {
@@ -6028,9 +6050,7 @@ mod tests {
         ] {
             let mut bytes = Vec::new();
             {
-                let mut encoder = png::Encoder::new(&mut bytes, w, h);
-                encoder.set_color(png::ColorType::Rgba);
-                encoder.set_depth(png::BitDepth::Eight);
+                let encoder = rgba_encoder(&mut bytes, w, h);
                 encoder
                     .write_header()
                     .unwrap()
@@ -7413,9 +7433,7 @@ texture=wide",
         fs::create_dir_all(&defaults).unwrap();
         let art = pack.join("assets/horizon/textures/gui/controller/xb_a.png");
         fs::create_dir_all(art.parent().unwrap()).unwrap();
-        let mut encoder = png::Encoder::new(fs::File::create(&art).unwrap(), 32, 32);
-        encoder.set_color(png::ColorType::Rgba);
-        encoder.set_depth(png::BitDepth::Eight);
+        let encoder = rgba_encoder(fs::File::create(&art).unwrap(), 32, 32);
         // Four 16x16 quarters in their own colours: each filtered texel keeps its quarter's.
         let quarters = [
             [255, 0, 0, 255],
@@ -7471,11 +7489,16 @@ texture=wide",
         }
     }
     fn write_png(root: &Path, name: &str, w: u32, h: u32) {
-        let path = root.join(format!("assets/minecraft/textures/{name}.png"));
+        white_texture(
+            &root.join(format!("assets/minecraft/textures/{name}.png")),
+            w,
+            h,
+        );
+    }
+
+    fn white_texture(path: &Path, w: u32, h: u32) {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
-        let mut encoder = png::Encoder::new(fs::File::create(path).unwrap(), w, h);
-        encoder.set_color(png::ColorType::Rgba);
-        encoder.set_depth(png::BitDepth::Eight);
+        let encoder = rgba_encoder(fs::File::create(path).unwrap(), w, h);
         let pixels = vec![255; (w * h * 4) as usize];
         encoder
             .write_header()
@@ -7608,21 +7631,16 @@ texture=wide",
     fn a_content_mods_gui_textures_are_sprites_under_its_namespace() {
         let root = std::env::temp_dir().join(format!("horizon-mod-gui-{}", std::process::id()));
         write_png(&root, "gui/container/furnace", 256, 256);
-        let png = |rel: &str, w: u32, h: u32| {
-            let path = root.join(rel);
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
-            let mut encoder = png::Encoder::new(fs::File::create(path).unwrap(), w, h);
-            encoder.set_color(png::ColorType::Rgba);
-            encoder.set_depth(png::BitDepth::Eight);
-            let pixels = vec![255; (w * h * 4) as usize];
-            encoder
-                .write_header()
-                .unwrap()
-                .write_image_data(&pixels)
-                .unwrap();
-        };
-        png("assets/mymod/textures/gui/container/machine.png", 176, 166);
-        png("assets/mymod/textures/block/machine.png", 16, 16);
+        white_texture(
+            &root.join("assets/mymod/textures/gui/container/machine.png"),
+            176,
+            166,
+        );
+        white_texture(
+            &root.join("assets/mymod/textures/block/machine.png"),
+            16,
+            16,
+        );
         let atlas = HudAtlas::build(&horizon_assets::resource_source::ResourceSource::directory(
             root.to_path_buf(),
         ))
@@ -7640,15 +7658,7 @@ texture=wide",
         let tmp = tempfile::tempdir().unwrap();
         let archive = tmp.path().join("example.hmod");
         let mut zip = zip::ZipWriter::new(fs::File::create(&archive).unwrap());
-        let mut png = Vec::new();
-        let mut encoder = png::Encoder::new(&mut png, 1230, 216);
-        encoder.set_color(png::ColorType::Rgba);
-        encoder.set_depth(png::BitDepth::Eight);
-        let mut writer = encoder.write_header().unwrap();
-        writer
-            .write_image_data(&[19, 71, 131, 255].repeat(1230 * 216))
-            .unwrap();
-        writer.finish().unwrap();
+        let png = encoded_rgba(1230, 216, &[19, 71, 131, 255].repeat(1230 * 216));
         zip.start_file(
             "assets/example/textures/gui/title/panorama.png",
             zip::write::SimpleFileOptions::default(),
@@ -8173,10 +8183,7 @@ texture=wide",
                 pixels[(y * 16 + x) * 4 + 3] = 255;
             }
         }
-        let mut encoder =
-            png::Encoder::new(fs::File::create(textures.join("test.png")).unwrap(), 16, 8);
-        encoder.set_color(png::ColorType::Rgba);
-        encoder.set_depth(png::BitDepth::Eight);
+        let encoder = rgba_encoder(fs::File::create(textures.join("test.png")).unwrap(), 16, 8);
         encoder
             .write_header()
             .unwrap()
@@ -8207,13 +8214,11 @@ texture=wide",
                 pixels[(y * 16 + x) * 4 + 3] = 255;
             }
         }
-        let mut encoder = png::Encoder::new(
+        let encoder = rgba_encoder(
             fs::File::create(vanilla.join("assets/minecraft/textures/font/test.png")).unwrap(),
             16,
             8,
         );
-        encoder.set_color(png::ColorType::Rgba);
-        encoder.set_depth(png::BitDepth::Eight);
         encoder
             .write_header()
             .unwrap()
@@ -8443,9 +8448,7 @@ texture=wide",
                 .flat_map(|i| [255, 255, 255, if i % w < used { 255 } else { 0 }])
                 .collect();
             let file = fs::File::create(textures.join(format!("{name}.png"))).unwrap();
-            let mut encoder = png::Encoder::new(file, w, h);
-            encoder.set_color(png::ColorType::Rgba);
-            encoder.set_depth(png::BitDepth::Eight);
+            let encoder = rgba_encoder(file, w, h);
             let mut writer = encoder.write_header().unwrap();
             writer.write_image_data(&pixels).unwrap();
         }
@@ -8497,16 +8500,7 @@ texture=wide",
             ("gui/sprites/hud/effect_background", 24),
             ("gui/sprites/container/inventory/effect_background", 32),
         ] {
-            let path = root.join(format!("assets/minecraft/textures/{name}.png"));
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
-            let mut encoder = png::Encoder::new(fs::File::create(path).unwrap(), size, size);
-            encoder.set_color(png::ColorType::Rgba);
-            encoder.set_depth(png::BitDepth::Eight);
-            encoder
-                .write_header()
-                .unwrap()
-                .write_image_data(&vec![255; (size * size * 4) as usize])
-                .unwrap();
+            write_png(&root, name, size, size);
         }
         let atlas = HudAtlas::build(&horizon_assets::resource_source::ResourceSource::directory(
             root.to_path_buf(),

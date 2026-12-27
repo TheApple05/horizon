@@ -6,7 +6,9 @@ use horizon_client::{
     entities::ItemEntity,
     gossip::{self, GossipType},
     items::{ItemStack, Items},
-    mobs::{Mob, Species, Who, villager, villager_brain, villager_types::VillagerType},
+    mobs::{
+        Mob, Species, Who, position_by_id, villager, villager_brain, villager_types::VillagerType,
+    },
 };
 use horizon_core::{
     geometry::{Aabb, Vec3},
@@ -18,9 +20,8 @@ fn block_of(p: Vec3) -> [i32; 3] {
 }
 
 pub fn villager_index<L: MobLevel + ?Sized>(l: &L, id: u32) -> Option<usize> {
-    l.mobs()
-        .iter()
-        .position(|m| m.id == id && m.species() == Species::Villager)
+    let mobs = l.mobs();
+    position_by_id(mobs, id).filter(|&i| mobs[i].species() == Species::Villager)
 }
 
 pub fn item_max_stack(items: &Items, item: &str) -> u32 {
@@ -388,7 +389,11 @@ pub fn villager_pickups<L: VillagerLevel + ?Sized>(l: &mut L) {
     for i in 0..l.mobs().len() {
         let p = l.parts();
         let m = &p.mobs[i];
-        if m.species() != Species::Villager || !m.alive() || !p.ticked.contains(&m.id) {
+        if m.species() != Species::Villager
+            || !m.alive()
+            || !m.can_pick_up_loot()
+            || !p.ticked.contains(&m.id)
+        {
             continue;
         }
         // `Mob.aiStep`: the item's box against the villager's grown by

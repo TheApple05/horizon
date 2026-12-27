@@ -212,6 +212,8 @@ struct Sched {
 type Spawner = Box<dyn Fn(Arc<Inner>, usize) -> std::io::Result<()> + Send + Sync>;
 
 struct Inner {
+    /// Pool and registrations only: workers keep the allocation alive, not the pool.
+    owners: AtomicUsize,
     /// Read by every choice, written only to add or take out a source.
     sources: RwLock<Vec<Arc<Entry>>>,
     next_id: AtomicU64,
@@ -290,16 +292,49 @@ pub struct PoolStats {
     pub busy: Duration,
 }
 
+struct Owner(Arc<Inner>);
+
+impl std::ops::Deref for Owner {
+    type Target = Arc<Inner>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl Clone for Owner {
+    fn clone(&self) -> Self {
+        self.owners.fetch_add(1, Ordering::Relaxed);
+        Self(self.0.clone())
+    }
+}
+
+impl Drop for Owner {
+    fn drop(&mut self) {
+        if self.owners.fetch_sub(1, Ordering::AcqRel) != 1 {
+            return;
+        }
+        // A worker not yet listed will see zero under this same lock in park.
+        let mut sched = lock(&self.sched);
+        for worker in sched.idle.drain(..) {
+            self.parkers[worker].unpark();
+        }
+        self.sleepers.store(0, Ordering::SeqCst);
+    }
+}
+
 /// The pool: [`pool`] for the process's own, [`Pool::new`] for a test's.
 pub struct Pool {
-    inner: Arc<Inner>,
+    inner: Owner,
 }
 
 /// A source's place in the pool; dropping it takes the source out and waits
-/// for the jobs of it that are running (so never drop it in one of its own jobs).
+/// for the jobs of it that are running (so never drop it in one of its own jobs),
+/// unless [`Self::leave_running`] was called.
 pub struct Registration {
-    inner: Arc<Inner>,
+    inner: Owner,
     id: u64,
+    leaves_running: bool,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -440,7 +475,8 @@ impl Pool {
             .min(idle_release / 2)
             .as_nanos()
             .min(u64::MAX as u128) as u64;
-        let inner = Arc::new(Inner {
+        let inner = Owner(Arc::new(Inner {
+            owners: AtomicUsize::new(1),
             sources: RwLock::new(Vec::new()),
             next_id: AtomicU64::new(0),
             epoch: Padded::new(AtomicU64::new(0)),
@@ -482,7 +518,7 @@ impl Pool {
             started: AtomicU64::new(0),
             ended: AtomicU64::new(0),
             peak_live: AtomicUsize::new(0),
-        });
+        }));
         let mut last_error = None;
         for _ in 0..MIN_LIVE.min(max) {
             if let Err(error) = inner.start_worker() {
@@ -513,6 +549,17 @@ impl Pool {
         if inner.max.swap(max, Ordering::SeqCst) > max {
             inner.target.fetch_min(max, Ordering::SeqCst);
         }
+    }
+
+    /// How many times jobs were queued so far, and how many workers run one now: a count that
+    /// stayed the same with nothing running means the pool was quiet in between. Two atomic
+    /// loads, for a caller that asks every frame. A job pushed but not yet notified, or one that
+    /// ends between the two loads, shows only at the next call.
+    pub fn activity(&self) -> (u64, usize) {
+        (
+            self.inner.epoch.load(Ordering::SeqCst),
+            self.inner.running.load(Ordering::SeqCst),
+        )
     }
 
     /// What the pool has done so far.
@@ -550,6 +597,7 @@ impl Pool {
         Registration {
             inner: self.inner.clone(),
             id,
+            leaves_running: false,
         }
     }
 
@@ -567,6 +615,8 @@ impl Pool {
 
 /// How a worker's sleep ended.
 enum Parked {
+    /// No pool or registration can submit more work.
+    Shutdown,
     /// Woken for work, or work came while it was going to sleep.
     Woken,
     /// Its wait ran out with no work.
@@ -681,6 +731,9 @@ impl Inner {
     fn start_worker(self: &Arc<Self>) -> std::io::Result<()> {
         let slot = {
             let mut sched = lock(&self.sched);
+            if self.owners.load(Ordering::Acquire) == 0 {
+                return Err(std::io::Error::other("pool shut down"));
+            }
             let Some(slot) = sched.live.iter().position(|l| !l) else {
                 return Err(std::io::Error::other("every worker is running"));
             };
@@ -707,6 +760,9 @@ impl Inner {
     fn park(&self, worker: usize, epoch: u64, wait: Duration) -> Parked {
         {
             let mut sched = lock(&self.sched);
+            if self.owners.load(Ordering::Acquire) == 0 {
+                return Parked::Shutdown;
+            }
             // Counted asleep before the epoch is read again: a notify that
             // bumps the epoch after that read sees the count and takes `sched`,
             // so it finds this worker listed.
@@ -805,6 +861,11 @@ impl Registration {
     pub fn notify_all(&self) {
         self.inner.notify(true);
     }
+    /// Dropping it no longer waits for a running job, for a process about to end
+    /// whose job may never return. The job keeps its source until it does.
+    pub fn leave_running(&mut self) {
+        self.leaves_running = true;
+    }
 }
 
 impl Drop for Registration {
@@ -823,6 +884,9 @@ impl Drop for Registration {
         // No worker takes a job of it now (a worker counts itself running
         // while it holds the sources' read lock); wait for those that did.
         entry.retired.store(true, Ordering::SeqCst);
+        if self.leaves_running {
+            return;
+        }
         let mut done = lock(&self.inner.done);
         while entry.running.load(Ordering::SeqCst) > 0 {
             done = self
@@ -1039,8 +1103,11 @@ fn work(inner: &Arc<Inner>, worker: usize) {
             // Work waits for the target: one worker sleeps a growth step and
             // raises it if the work still waits; the others sleep as usual.
             if !inner.watching.swap(true, Ordering::SeqCst) {
-                let _ = inner.park(worker, epoch, GROW_AFTER);
+                let parked = inner.park(worker, epoch, GROW_AFTER);
                 inner.watching.store(false, Ordering::SeqCst);
+                if let Parked::Shutdown = parked {
+                    return;
+                }
                 inner.adjust();
                 continue;
             }
@@ -1116,8 +1183,10 @@ fn work(inner: &Arc<Inner>, worker: usize) {
         } else {
             inner.idle_release.saturating_sub(idle_since.elapsed())
         };
-        if let Parked::Woken = inner.park(worker, epoch, wait) {
-            continue;
+        match inner.park(worker, epoch, wait) {
+            Parked::Shutdown => return,
+            Parked::Woken => continue,
+            Parked::TimedOut => {}
         }
         if released {
             if idle_since.elapsed() >= inner.idle_retire && inner.retire(epoch) {

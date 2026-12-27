@@ -908,6 +908,16 @@ fn is_air(registry: &BlockRegistry, state: BlockStateId) -> bool {
         )
     })
 }
+
+/// Whether a saved villager's gossips show it was cured from a zombie villager.
+pub fn was_cured(tag: &Tag) -> bool {
+    tag.get("Gossips").is_some_and(|gossips| {
+        crate::gossip::Gossips::from_nbt(gossips)
+            .entries()
+            .any(|(_, kind, value)| kind == crate::gossip::GossipType::MajorPositive && value > 0)
+    })
+}
+
 /// The mob's entity compound. `registry` is what writes a field holding a block
 /// state (an enderman's `carriedBlockState`): without one, a caller that has no
 /// resources (unit tests, structure templates) keeps whatever the loaded
@@ -1956,6 +1966,15 @@ pub fn mob_to_nbt(
     {
         for key in MOB_ONLY_KEYS {
             map.remove(&horizon_core::nbt::JavaString::from(key));
+        }
+    }
+    // Only a cured villager needs telling apart from one an older build saved with pickup off
+    // (`repair_legacy_villager_pickup`); any other is written as vanilla writes it.
+    if m.species() == S::Villager {
+        if !m.can_pick_up_loot() && was_cured(&tag) {
+            put_tag(&mut tag, "horizon:pickup_off", Tag::Byte(1));
+        } else if let Tag::Compound(map) = &mut tag {
+            map.remove(&"horizon:pickup_off".into());
         }
     }
     tag
