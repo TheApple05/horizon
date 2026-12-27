@@ -282,7 +282,10 @@ impl DiskCache {
                 );
                 at += RECORD + u64::from(len);
             }
-            if at < size {
+            // A malformed length can look like a torn append while hiding
+            // an intact suffix. Reading must never discard those bytes.
+            // A new put reopens a changed tail in write mode before repair.
+            if create && at < size {
                 file.set_len(at).ok()?;
             }
         } else {
@@ -606,11 +609,11 @@ mod tests {
         let cache = DiskCache::new(dir.clone(), 7);
         assert_eq!(*cache.get(3, -40).unwrap(), columns(0));
         assert_eq!(*cache.get(4, -40).unwrap(), columns(1));
-        assert_eq!(
-            std::fs::metadata(&path).unwrap().len(),
-            size,
-            "torn tail cut"
-        );
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), size + 7);
+        cache.put(7, -40, &columns(4));
+        let repaired = size + RECORD + encode(&columns(4)).len() as u64;
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), repaired);
+        assert_eq!(*cache.get(7, -40).unwrap(), columns(4));
         drop(cache);
 
         // Reading with a different key must leave the old file byte-identical.
@@ -743,6 +746,23 @@ mod tests {
             assert_eq!(*reopened.get(x, 0).unwrap(), columns(x as u32));
         }
         drop(reopened);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_damaged_length_cannot_truncate_a_region_on_read() {
+        let dir = std::env::temp_dir().join(format!("horizon-lod-length-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("r.0.0.hlod");
+        let cache = DiskCache::new(dir.clone(), 7);
+        cache.put(0, 0, &columns(0));
+        cache.put(1, 0, &columns(1));
+        drop(cache);
+        let mut original = std::fs::read(&path).unwrap();
+        original[HEADER as usize + 3] ^= 128;
+        std::fs::write(&path, &original).unwrap();
+        assert!(DiskCache::new(dir.clone(), 7).get(1, 0).is_none());
+        assert_eq!(std::fs::read(&path).unwrap(), original);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
