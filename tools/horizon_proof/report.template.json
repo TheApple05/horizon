@@ -1,0 +1,124 @@
+{
+  "schema": "horizon-review-1",
+  "base": "7535b39bb4c7a82ed45527ef67f60c3ab458b831",
+  "candidate": null,
+  "binary_sha256": null,
+  "verifier_sha256": "574c7e6c14b147e3c3a3f31b2c0017084916906e3bbbd2d5370929e8453ff971",
+  "plan_sha256": null,
+  "cells": {
+    "replace-with-cell-id": {
+      "device": null,
+      "workload": null,
+      "settings": null,
+      "reference": null,
+      "parity_diffs": null,
+      "missing_cells": null,
+      "unknown_cells": null,
+      "stale_cells": null,
+      "invented_cells": null,
+      "multiple_owners": null,
+      "wrong_reductions": null,
+      "wrong_visual_samples": null,
+      "deferred_required_jobs": null,
+      "trace_losses": null,
+      "generated_frames": null,
+      "duplicates": null,
+      "incorrect_frames": null,
+      "missed_deadlines": null,
+      "missed_ticks": null,
+      "lost_inputs": null,
+      "avoidable_delay_ns": null,
+      "dropped_required_presents": null,
+      "mixed_updates": null,
+      "lost_settings": null,
+      "lost_saves": null,
+      "unapproved_actions": null,
+      "terminal_steps": null,
+      "unexplained_bytes": null,
+      "allocated_lod_bytes": null,
+      "temp_disk_peak_bytes": null,
+      "host_peak_bytes": null,
+      "device_peak_bytes": null,
+      "cpu_core_ns": null,
+      "gpu_busy_ns": null,
+      "energy_uj": null,
+      "native_frames": null,
+      "input_to_photon_max_ns": null,
+      "exact_source": null,
+      "materialized": null,
+      "durable_reopen": null,
+      "quality_match": null,
+      "full_resolution": null,
+      "visible_handoff": null,
+      "clock_verified": null,
+      "input_to_photon_verified": null,
+      "measured_device_residency": null,
+      "native_window": null,
+      "simultaneous_load": null,
+      "rollback_verified": null,
+      "min_rolling_native_frames_lower": null,
+      "observed_ns": null,
+      "map_ns_upper": null,
+      "combined_peak_bytes_upper": null,
+      "max_gap_ns_upper": null,
+      "update_actions": null,
+      "undo_actions": null,
+      "ceiling": "OPEN",
+      "next_test": null,
+      "evidence": {
+        "authority": {
+          "file": null,
+          "sha256": null
+        },
+        "parity": {
+          "file": null,
+          "sha256": null
+        },
+        "mapping": {
+          "file": null,
+          "sha256": null
+        },
+        "storage": {
+          "file": null,
+          "sha256": null
+        },
+        "native_frames": {
+          "file": null,
+          "sha256": null
+        },
+        "presentation": {
+          "file": null,
+          "sha256": null
+        },
+        "input": {
+          "file": null,
+          "sha256": null
+        },
+        "residency": {
+          "file": null,
+          "sha256": null
+        },
+        "compute": {
+          "file": null,
+          "sha256": null
+        },
+        "mods": {
+          "file": null,
+          "sha256": null
+        },
+        "comparisons": {
+          "file": null,
+          "sha256": null
+        },
+        "bound_review": {
+          "file": null,
+          "sha256": null
+        },
+        "counterexample_search": {
+          "file": null,
+          "sha256": null
+        }
+      }
+    }
+  }
+}

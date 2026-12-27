@@ -1,0 +1,16 @@
+{
+  "schema": "horizon-review-1",
+  "base": "7535b39bb4c7a82ed45527ef67f60c3ab458b831",
+  "candidate": null,
+  "binary_sha256": null,
+  "verifier_sha256": "574c7e6c14b147e3c3a3f31b2c0017084916906e3bbbd2d5370929e8453ff971",
+  "cells": {
+    "replace-with-cell-id": {
+      "device": null,
+      "workload": null,
+      "settings": null,
+      "reference": null,
+      "duration_ns": null
+    }
+  }
+}
