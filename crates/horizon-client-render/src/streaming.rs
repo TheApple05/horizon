@@ -6359,6 +6359,21 @@ fn checkout_protos(
 }
 
 #[cfg(test)]
+fn worker_fixture() -> (crate::mesher::source_tests::Scratch, Arc<WorkerContext>) {
+    let (scratch, assets, render, tables, biomes) = crate::mesher::source_tests::fixture();
+    let context = Arc::new(WorkerContext {
+        assets: Arc::new(assets),
+        render: Arc::new(render),
+        tables: Arc::new(tables),
+        biomes: Arc::new(biomes),
+        light: Arc::new(crate::light::tests::tables()),
+        hidden_states: Arc::from([]),
+        part_tables: Default::default(),
+    });
+    (scratch, context)
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use horizon_world::registry::BlockStateId;
@@ -6733,20 +6748,6 @@ mod tests {
             *generator.0.lock().unwrap(),
             [(100, 0), (101, 0), (102, 0), (104, 0), (103, 0)]
         );
-    }
-
-    fn worker_fixture() -> (crate::mesher::source_tests::Scratch, Arc<WorkerContext>) {
-        let (scratch, assets, render, tables, biomes) = crate::mesher::source_tests::fixture();
-        let context = Arc::new(WorkerContext {
-            assets: Arc::new(assets),
-            render: Arc::new(render),
-            tables: Arc::new(tables),
-            biomes: Arc::new(biomes),
-            light: Arc::new(crate::light::tests::tables()),
-            hidden_states: Arc::from([]),
-            part_tables: Default::default(),
-        });
-        (scratch, context)
     }
 
     /// The tables a streamer's workers need, from the prepared game files.
