@@ -29,6 +29,24 @@ def all_plans(n):
 
 
 class StorageTests(unittest.TestCase):
+    def test_signed_packed_slots_check_key_address_length_and_payload(self):
+        old = record(-1, 32, WET)
+        v1 = struct.pack("<4sIQ", b"HLOD", 1, 7) + old
+        crc = zlib.crc32(struct.pack("<Q", 7) + old)
+        descriptor = ((len(old) - 13) << 10) | 31
+        v2 = struct.pack("<4sIQiiII", b"HLOD", 2, 7, -1, 1, descriptor, crc) + old[12:]
+        key, rows, info = bench.read_hlod(io.BytesIO(v2))
+        self.assertEqual(rows, [(-1, 32, WET)])
+        self.assertEqual(key, 7)
+        self.assertEqual(info["live_hlod_bytes"], len(v1) + 4)
+        reports = [bench.benchmark(io.BytesIO(b), 4096) for b in (v1, v2)]
+        self.assertEqual(reports[0]["canonical_sha256"], reports[1]["canonical_sha256"])
+        for bit in range(8 * len(v2)):
+            damaged = bytearray(v2)
+            damaged[bit // 8] ^= 1 << (bit % 8)
+            with self.subTest(bit=bit), self.assertRaises((ValueError, struct.error, zlib.error)):
+                bench.read_hlod(io.BytesIO(damaged))
+
     def test_live_bytes_signed_order_and_metadata(self):
         header = struct.pack("<4sIQ", b"HLOD", 1, 0xffffffffffffffff)
         live = record(-1, -1, EMPTY) + record(-32, -2, WET)

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Lossless storage experiment for one closed HLOD v1 region, or a synthetic fixture.
+"""Lossless storage experiment for one closed HLOD region, or a synthetic fixture.
 
 The experimental HLP2 layout is little-endian and byte aligned. One header
 (magic, cache key, region x/z, page count) precedes a directory of page records
@@ -69,14 +69,26 @@ def validate(data):
 
 def read_hlod(stream):
     magic, version, key = SOURCE.unpack(stream.read(SOURCE.size))
-    check((magic, version) == (b"HLOD", 1), "expected HLOD v1")
+    check(magic == b"HLOD" and version in (1, 2), "expected HLOD v1 or v2")
+    if version == 2:
+        rx, rz = struct.unpack("<ii", stream.read(8))
+        check(all(-(1 << 26) <= v < 1 << 26 for v in (rx, rz)), "invalid region")
+    stride = 8 if version == 2 else RECORD.size
+    file_header = 24 if version == 2 else SOURCE.size
     live = {}
     total = count = 0
-    while header := stream.read(RECORD.size):
-        x, z, n = RECORD.unpack(header)
+    while header := stream.read(stride):
+        if version == 2:
+            word, checksum = struct.unpack("<II", header)
+            x, z, n = rx * 32 + (word & 31), rz * 32 + ((word >> 5) & 31), (word >> 10) + 1
+        else:
+            x, z, n = RECORD.unpack(header)
         check(0 < n <= MAX_RECORD, "record size")
         compressed = stream.read(n)
         check(len(compressed) == n, "short record")
+        if version == 2:
+            prefix = struct.pack("<QiiI", key, x, z, n)
+            check(zlib.crc32(compressed, zlib.crc32(prefix)) == checksum, "bad HLOD checksum")
         raw = inflate(compressed, min(8 * MAX_RECORD, MAX_INPUT - total))
         validate(raw)
         total += len(raw)
@@ -84,8 +96,8 @@ def read_hlod(stream):
         count += 1
     check(len({(x >> 5, z >> 5) for z, x in live}) == 1, "expected one nonempty region")
     rows = [(x, z, live[z, x][0]) for z, x in sorted(live)]
-    info = dict(source_bytes=stream.tell(), obsolete_records=count - len(rows),
-                live_hlod_bytes=SOURCE.size + sum(RECORD.size + n for _, n in live.values()))
+    info = dict(hlod_version=version, source_bytes=stream.tell(), obsolete_records=count - len(rows),
+                live_hlod_bytes=file_header + sum(stride + n for _, n in live.values()))
     return key, rows, info
 
 
@@ -286,7 +298,7 @@ def benchmark(stream, cap):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("region", type=Path, nargs="?", help="read one HLOD v1 file")
+    parser.add_argument("region", type=Path, nargs="?", help="read one HLOD v1 or v2 file")
     parser.add_argument("--page-bytes", type=int, default=1 << 20, help="decoded page size limit")
     args = parser.parse_args()
     try:
@@ -294,7 +306,7 @@ def main():
             result = benchmark(stream, args.page_bytes)
     except (OSError, ValueError, zlib.error, struct.error) as e:
         parser.error(str(e))
-    result["source"] = "HLOD v1 file" if args.region else "synthetic seed 1234, zlib DEFLATE level 6"
+    result["source"] = f"HLOD v{result['hlod_version']} file" if args.region else "synthetic seed 1234, zlib DEFLATE level 6"
     print(json.dumps(result, indent=2))
 
 

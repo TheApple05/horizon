@@ -14,10 +14,11 @@ use std::{
 };
 
 const MAGIC: &[u8; 4] = b"HLOD";
-const FORMAT: u32 = 1;
-const HEADER: u64 = 16;
-/// A record: chunk x and z, then the deflated columns' length.
-const RECORD: u64 = 12;
+const FORMAT: u32 = 2;
+// Store the signed region once. Each record packs its 10-bit local address
+// and 22-bit (compressed length - 1) into one word followed by a CRC32.
+const HEADER: u64 = 24;
+const RECORD: u64 = 8;
 /// Columns of a chunk are a few kilobytes deflated; anything larger is damage.
 const MAX_RECORD: u32 = 1 << 22;
 
@@ -32,10 +33,27 @@ type Columns = Arc<[Column; 256]>;
 struct Entry {
     offset: u64,
     len: u32,
+    checksum: u32,
     checked: bool,
 }
 
+fn record_crc(key: u64, (x, z): (i32, i32), bytes: &[u8]) -> u32 {
+    let mut crc = flate2::Crc::new();
+    crc.update(&key.to_le_bytes());
+    crc.update(&x.to_le_bytes());
+    crc.update(&z.to_le_bytes());
+    crc.update(&(bytes.len() as u32).to_le_bytes());
+    crc.update(bytes);
+    crc.sum()
+}
+
+fn descriptor(x: i32, z: i32, len: u32) -> u32 {
+    debug_assert!((1..=MAX_RECORD).contains(&len));
+    ((len - 1) << 10) | ((z as u32 & 31) << 5) | (x as u32 & 31)
+}
+
 struct Region {
+    key: u64,
     file: File,
     /// Each chunk's latest record: the offset of its deflated columns, and
     /// their length.
@@ -62,7 +80,7 @@ impl Region {
             let Some(bytes) = self.read(entry) else {
                 return true; // An I/O failure is not evidence of corrupt data.
             };
-            if decode(&bytes).is_none() {
+            if record_crc(self.key, key, &bytes) != entry.checksum || decode(&bytes).is_none() {
                 self.index.remove(&key);
                 return false;
             }
@@ -102,7 +120,11 @@ impl DiskCache {
         let entry = *region.index.get(&(x, z))?;
         let bytes = region.read(entry)?;
         drop(regions);
-        let result = decode(&bytes).map(Arc::new);
+        let result = if record_crc(self.key, (x, z), &bytes) == entry.checksum {
+            decode(&bytes).map(Arc::new)
+        } else {
+            None
+        };
         // Decode outside the lock. A racing repair may already have appended
         // a replacement, so update only the record we actually examined.
         if (!entry.checked || result.is_none())
@@ -110,6 +132,7 @@ impl DiskCache {
             && let Some((_, Some(current))) = regions.iter_mut().find(|r| r.0 == (x >> 5, z >> 5))
             && let Some(prior) = current.index.get_mut(&(x, z))
             && prior.offset == entry.offset
+            && prior.checksum == entry.checksum
         {
             if result.is_some() {
                 prior.checked = true;
@@ -137,13 +160,13 @@ impl DiskCache {
             return;
         }
         let bytes = encode(columns);
-        if bytes.len() > MAX_RECORD as usize {
+        if bytes.is_empty() || bytes.len() > MAX_RECORD as usize {
             return;
         }
         let mut record = Vec::with_capacity(RECORD as usize + bytes.len());
-        record.extend_from_slice(&x.to_le_bytes());
-        record.extend_from_slice(&z.to_le_bytes());
-        record.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
+        let checksum = record_crc(self.key, (x, z), &bytes);
+        record.extend_from_slice(&descriptor(x, z, bytes.len() as u32).to_le_bytes());
+        record.extend_from_slice(&checksum.to_le_bytes());
         record.extend_from_slice(&bytes);
         let Ok(mut regions) = self.shard(x, z).lock() else {
             return;
@@ -171,6 +194,7 @@ impl DiskCache {
                 Entry {
                     offset: region.end + RECORD,
                     len: bytes.len() as u32,
+                    checksum,
                     checked: true,
                 },
             );
@@ -217,6 +241,11 @@ impl DiskCache {
             .truncate(false)
             .open(&path)
             .ok()?;
+        // Hold a nonblocking OS lock for the entire lifetime of the index.
+        // A second sampler must never truncate the region beneath our cursor,
+        // even if the replacement would have exactly the same length.
+        // Contention or an unsupported lock means an uncached region.
+        file.try_lock().ok()?;
         let mut header = [0; HEADER as usize];
         let size = file.metadata().ok()?.len();
         if size >= HEADER {
@@ -224,7 +253,9 @@ impl DiskCache {
         }
         let current = header[..4] == *MAGIC
             && header[4..8] == FORMAT.to_le_bytes()
-            && header[8..] == self.key.to_le_bytes();
+            && header[8..16] == self.key.to_le_bytes()
+            && header[16..20] == rx.to_le_bytes()
+            && header[20..24] == rz.to_le_bytes();
         let mut index = FxHashMap::default();
         let mut at = HEADER;
         if current {
@@ -233,23 +264,22 @@ impl DiskCache {
                 file.seek(SeekFrom::Start(at)).ok()?;
                 file.read_exact(&mut record).ok()?;
                 let field = |i: usize| u32::from_le_bytes(record[i..i + 4].try_into().unwrap());
-                let len = field(8);
-                if len > MAX_RECORD || at + RECORD + u64::from(len) > size {
+                let word = field(0);
+                let len = (word >> 10) + 1;
+                if at + RECORD + u64::from(len) > size {
                     break;
                 }
-                // Out-of-region coordinates can never be read via this file.
-                // Even a malformed log must not index more than its 1024 chunks.
-                let chunk = (field(0) as i32, field(4) as i32);
-                if (chunk.0 >> 5, chunk.1 >> 5) == (rx, rz) {
-                    index.insert(
-                        chunk,
-                        Entry {
-                            offset: at + RECORD,
-                            len,
-                            checked: false,
-                        },
-                    );
-                }
+                let x = rx * 32 + (word & 31) as i32;
+                let z = rz * 32 + ((word >> 5) & 31) as i32;
+                index.insert(
+                    (x, z),
+                    Entry {
+                        offset: at + RECORD,
+                        len,
+                        checksum: field(4),
+                        checked: false,
+                    },
+                );
                 at += RECORD + u64::from(len);
             }
             if at < size {
@@ -265,9 +295,12 @@ impl DiskCache {
             header.extend_from_slice(MAGIC);
             header.extend_from_slice(&FORMAT.to_le_bytes());
             header.extend_from_slice(&self.key.to_le_bytes());
+            header.extend_from_slice(&rx.to_le_bytes());
+            header.extend_from_slice(&rz.to_le_bytes());
             file.write_all(&header).ok()?;
         }
         Some(Region {
+            key: self.key,
             file,
             index,
             end: at,
@@ -659,18 +692,17 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let cache = DiskCache::new(dir.clone(), 7);
         cache.put(0, 0, &columns(0));
-        let path = dir.join("r.0.0.hlod");
         // Simulate short writes both within the header and within a payload
         // while this sampler still holds the pre-write index.
         let mut partial = [0; 15];
-        partial[8..12].copy_from_slice(&100_u32.to_le_bytes());
+        partial[..4].copy_from_slice(&descriptor(0, 0, 100).to_le_bytes());
         for n in 1..=partial.len() {
-            OpenOptions::new()
-                .append(true)
-                .open(&path)
-                .unwrap()
-                .write_all(&partial[..n])
-                .unwrap();
+            {
+                let mut regions = cache.shard(0, 0).lock().unwrap();
+                let file = &mut regions[0].1.as_mut().unwrap().file;
+                file.seek(SeekFrom::End(0)).unwrap();
+                file.write_all(&partial[..n]).unwrap();
+            }
             cache.put(n as i32, 0, &columns(n as u32));
         }
         drop(cache);
@@ -689,15 +721,17 @@ mod tests {
         let cache = DiskCache::new(dir.clone(), 7);
         cache.put(0, 0, &columns(0));
         let path = dir.join("r.0.0.hlod");
+        drop(cache);
         // Two complete records with malformed DEFLATE followed by a good one.
         let mut f = OpenOptions::new().append(true).open(&path).unwrap();
         for x in [1_i32, 2] {
-            for number in [x, 0, 3] {
-                f.write_all(&number.to_le_bytes()).unwrap();
-            }
+            let header = descriptor(x, 0, 3);
+            let checksum = record_crc(7, (x, 0), &[255; 3]);
+            f.write_all(&header.to_le_bytes()).unwrap();
+            f.write_all(&checksum.to_le_bytes()).unwrap();
             f.write_all(&[255; 3]).unwrap();
         }
-        drop((cache, f));
+        drop(f);
         let cache = DiskCache::new(dir.clone(), 7);
         cache.put(3, 0, &columns(3));
         assert!(cache.get(1, 0).is_none());
@@ -709,6 +743,47 @@ mod tests {
             assert_eq!(*reopened.get(x, 0).unwrap(), columns(x as u32));
         }
         drop(reopened);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn address_damage_never_turns_one_valid_chunk_into_another() {
+        let dir = std::env::temp_dir().join(format!("horizon-lod-slot-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("r.-1.0.hlod");
+        DiskCache::new(dir.clone(), 7).put(-32, 0, &columns(2));
+        let original = std::fs::read(&path).unwrap();
+        for bit in 0..10 {
+            let mut damaged = original.clone();
+            damaged[HEADER as usize + bit / 8] ^= 1 << (bit % 8);
+            std::fs::write(&path, damaged).unwrap();
+            let cache = DiskCache::new(dir.clone(), 7);
+            let x = -32 + ((1 << bit) & 31);
+            let z = (1 << bit) >> 5;
+            assert!(cache.get(x, z).is_none());
+            assert!(cache.get(-32, 0).is_none());
+            cache.put(x, z, &columns(3));
+            assert_eq!(*cache.get(x, z).unwrap(), columns(3));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn independent_indexes_cannot_mix_keys_and_retry_after_release() {
+        let dir = std::env::temp_dir().join(format!("horizon-lod-owner-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let first = DiskCache::new(dir.clone(), 7);
+        let next = DiskCache::new(dir.clone(), 8);
+        first.put(0, 0, &columns(1));
+        next.put(0, 0, &columns(2));
+        assert!(next.get(0, 0).is_none());
+        first.put(1, 0, &columns(3));
+        assert_eq!(*first.get(0, 0).unwrap(), columns(1));
+        drop(first);
+        next.put(0, 0, &columns(2));
+        assert!(next.get(1, 0).is_none());
+        assert_eq!(*next.get(0, 0).unwrap(), columns(2));
+        drop(next);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

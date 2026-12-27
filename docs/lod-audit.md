@@ -29,7 +29,7 @@ python3 tools/lod_storage_bench.py "$REGION" --page-bytes 1048576
 ```
 
 The first command generates an in-memory synthetic region. The second reads
-one closed HLOD v1 file. Compare canonical payload digest, live and obsolete
+one closed HLOD v1 or v2 file. Compare canonical payload digest, live and obsolete
 bytes, framing, index size, largest decoded page and CPU time. The optimizer
 searches every legal page partition in the declared order with power-of-two
 widths through 64 chunks. Each page chooses raw bytes, DEFLATE at 6 or 9,
@@ -51,7 +51,27 @@ The 21.1% reduction at the largest cap fell to just 74 bytes at the smallest.
 The cap measures decoded payload, excluding decoder scratch. Repeat on real
 snapshots and measure random reads, temporary bytes, recovery, physical
 allocation and frame effects before selecting any shipped format. HLP2 is
-an experiment only. The game continues to read and write HLOD v1.
+an experiment only.
+
+## Runtime HLOD v2
+
+Horizon stores a regenerable cache. It treats v1 or a mismatched key as a
+miss and replaces that region only when writing fresh data. The offline
+readers retain v1 support. Never use either cache as the authoritative save.
+
+The 24-byte little-endian header adds signed region coordinates to v1.
+Each record uses a 32-bit word with five low bits for local X, the next
+five for local Z and the top 22 for compressed length minus one. A CRC32
+follows, computed over the 64-bit build key, signed global 32-bit chunk X
+and Z, 32-bit compressed length and the raw DEFLATE payload. The payload
+comes last. Metadata changes from 16 + 12n to 24 + 8n bytes for n records.
+A one-record file grows by four bytes. A complete region of 1,024 unique
+chunks saves 4,088 bytes at equal payload sizes.
+
+Each open region holds a nonblocking exclusive OS lock. A competing
+sampler skips a busy region and can retry on write. A checksum failure is
+a cache miss. Test contention, unsupported locks, truncated writes and
+reconstruction cost on every filesystem used for release.
 
 ## Splitting a chunk into column pages
 
@@ -85,4 +105,4 @@ compares every canonical byte. Local synthetic seed 1234 results with zlib
 
 HLC1 saved 5,770 bytes at 8 KiB and cost 394 extra bytes at 32 KiB.
 Measure random access and rebuild cost on actual workloads. This greedy
-split does not exhaust all partitions. Both experiments leave HLOD v1 alone.
+split does not exhaust all partitions. Neither experiment modifies its input.

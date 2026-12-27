@@ -273,7 +273,7 @@ def main():
             result = benchmark(stream, args.page_bytes)
     except (ValueError, OSError, struct.error, zlib.error) as exc:
         parser.error(str(exc))
-    print(json.dumps(dict(result, source="HLOD v1" if args.region else "synthetic seed 1234"), indent=2))
+    print(json.dumps(dict(result, source=f"HLOD v{result['hlod_version']}" if args.region else "synthetic seed 1234"), indent=2))
 
 
 if __name__ == "__main__":
