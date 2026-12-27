@@ -86,6 +86,9 @@ impl Game<'_> {
     }
 
     pub(super) fn memory_report(&self) -> Value {
+        // Take process counters before the detailed census allocates scratch.
+        let resident = horizon_threads::process_memory::resident_bytes();
+        let peak_resident = horizon_threads::process_memory::peak_resident_bytes();
         let (commit, peak_commit) = horizon_threads::allocator_commit();
         let client = self.level_census();
         // The single-player server thread's own levels: a second copy of the
@@ -133,6 +136,8 @@ impl Game<'_> {
                 .gpu_memory_by_label()
                 .map(|(allocated, reserved, labels)| {
                     json!({
+                        "allocated_bytes": allocated,
+                        "reserved_bytes": reserved,
                         "allocated_mb": mb(allocated),
                         "reserved_mb": mb(reserved),
                         "by_label_mb": labels
@@ -143,6 +148,8 @@ impl Game<'_> {
                     })
                 });
             json!({
+                "section_arenas_bytes": arenas,
+                "section_vertices_bytes": vertices,
                 "section_arenas_mb": mb(arenas),
                 "section_vertices_mb": mb(vertices),
                 "cpu": cpu,
@@ -151,7 +158,11 @@ impl Game<'_> {
         });
         json!({
             "process": {
-                "resident_mb": horizon_threads::process_memory::resident_bytes().map(mb),
+                "resident_bytes": resident,
+                "peak_resident_bytes": peak_resident,
+                "allocator_commit_bytes": commit,
+                "allocator_peak_commit_bytes": peak_commit,
+                "resident_mb": resident.map(mb),
                 "allocator_commit_mb": mb(commit),
                 "allocator_peak_commit_mb": mb(peak_commit),
             },

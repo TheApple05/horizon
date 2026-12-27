@@ -62,6 +62,44 @@ pub fn resident_bytes() -> Option<u64> {
     None
 }
 
+/// Process-lifetime peak resident set, in bytes. A platform that does not
+/// report this must leave it unknown, never substitute allocator commit.
+#[cfg(windows)]
+pub fn peak_resident_bytes() -> Option<u64> {
+    Some(counters()?.PeakWorkingSetSize as u64)
+}
+
+#[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
+pub fn peak_resident_bytes() -> Option<u64> {
+    let mut usage = std::mem::MaybeUninit::<libc::rusage>::uninit();
+    // SAFETY: getrusage initializes the output on success. No pointer escapes.
+    let peak = unsafe {
+        if libc::getrusage(libc::RUSAGE_SELF, usage.as_mut_ptr()) != 0 {
+            return None;
+        }
+        usage.assume_init().ru_maxrss
+    };
+    let bytes_per_unit = if cfg!(target_vendor = "apple") {
+        1
+    } else {
+        1024
+    };
+    u64::try_from(peak)
+        .ok()?
+        .checked_mul(bytes_per_unit)
+        .filter(|&n| n > 0)
+}
+
+#[cfg(not(any(
+    windows,
+    target_os = "linux",
+    target_os = "android",
+    target_vendor = "apple"
+)))]
+pub fn peak_resident_bytes() -> Option<u64> {
+    None
+}
+
 #[cfg(all(test, any(windows, target_os = "linux", target_vendor = "apple")))]
 mod tests {
     use super::*;
@@ -73,6 +111,12 @@ mod tests {
         let block = vec![1u8; SIZE];
         let during = resident_bytes().unwrap();
         std::hint::black_box(&block);
+        let high = peak_resident_bytes().unwrap();
+        drop(block);
+        // Peak RSS must still include the transient allocation after release.
+        // Allow for differences between current RSS and kernel high-water accounting.
+        assert!(high >= SIZE as u64 / 2);
+        assert!(peak_resident_bytes().unwrap() >= high);
         assert!(
             during >= before + SIZE as u64 / 2,
             "{before} then {during} bytes"

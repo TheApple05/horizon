@@ -130,3 +130,21 @@ identifies the player, the machine's name or the world: no host name, user name,
 - The launcher: `benchmarks/` in the launcher's data folder.
 - `tools/perf_bench.py`: one report per game and render distance, `benchmarks/perf/<label>-rd<N>.json` in the
   repository checkout.
+
+### Cross-check the process high-water mark
+
+For a fresh game process, capture `horizon-ctl memory` before and after each
+workload. The process object exposes `resident_bytes`, `peak_resident_bytes`,
+`allocator_commit_bytes` and `allocator_peak_commit_bytes` without rounding.
+The peak resident set covers the entire process lifetime, including startup
+and allocations between polls. Unsupported OS counters are null. The legacy
+`_mb` fields use 2²⁰ bytes and round to one decimal place.
+
+The renderer reports `section_arenas_bytes` and `section_vertices_bytes`
+and, where available, `gpu.allocated_bytes` and `gpu.reserved_bytes`.
+These are overlapping accounting categories. Device allocations do not
+measure physical residency, and shared pages can appear in both CPU and GPU
+figures. A process peak at or above 512,000,000 bytes already fails the
+1:1+ limit. A smaller value still needs simultaneous, deduplicated coverage
+of the device and other processes. The detailed census itself does work,
+so measure its overhead outside timed frames too.
