@@ -332,20 +332,36 @@ fn run_processors(
             n + 1,
             steps.len()
         ));
+        #[cfg(windows)]
+        let drive = horizon_protection::windows::InstallerDrive::new(dir)
+            .map_err(|e| format!("Cannot prepare the isolated installer drive: {e}"))?;
+        // Only translate paths given to the JVM. A drive alias must never
+        // determine what the launcher reads, validates or publishes.
+        #[cfg(windows)]
+        let child_path = |path: &Path| {
+            path.strip_prefix(dir)
+                .map(|relative| drive.root().join(relative))
+                .unwrap_or_else(|_| path.to_owned())
+        };
         let separator = if cfg!(windows) { ";" } else { ":" };
         let classpath: Vec<String> = std::iter::once(&step.jar)
             .chain(&step.classpath)
-            .map(|p| p.to_string_lossy().into_owned())
+            .map(|p| {
+                #[cfg(windows)]
+                let p = child_path(p);
+                p.to_string_lossy().into_owned()
+            })
             .collect();
         let mut command = Command::new(java);
         command
             .arg("-cp")
             .arg(classpath.join(separator))
-            .arg(main_class(&step.jar)?)
-            .args(&step.args)
-            .current_dir(dir);
+            .arg(main_class(&step.jar)?);
         #[cfg(windows)]
         {
+            command
+                .args(step.args.iter().map(|arg| child_path(Path::new(arg))))
+                .current_dir(drive.root());
             let runtime = java
                 .parent()
                 .and_then(Path::parent)
@@ -356,6 +372,9 @@ fn run_processors(
                 &[dir.to_owned()],
             )
             .map_err(|e| format!("Could not isolate the installer: {e}"))?;
+            drive
+                .close()
+                .map_err(|e| format!("Cannot remove the installer drive: {e}"))?;
             if !status.success() {
                 let mut error = format!(
                     "Isolated installer step {} ({tool}) failed ({status})",
@@ -370,6 +389,7 @@ fn run_processors(
         }
         #[cfg(not(windows))]
         {
+            command.args(&step.args).current_dir(dir);
             let out = command
                 .output()
                 .map_err(|e| format!("{}: {e}", java.display()))?;

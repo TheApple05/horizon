@@ -313,6 +313,91 @@ fn local(path: &Path) -> io::Result<PathBuf> {
     Ok(resolved)
 }
 
+/// The Windows JDK's ZIP filesystem resolves each ancestor of an absolute
+/// path with FindFirstFile. Giving it directory listing access above the
+/// staging tree would expose user files. Use a temporary drive root for the
+/// child's arguments only. All grants, checks and publication use real paths.
+pub struct InstallerDrive {
+    name: Vec<u16>,
+    target: Vec<u16>,
+    root: PathBuf,
+    active: bool,
+}
+
+impl InstallerDrive {
+    /// Only map the disposable writable staging directory. No shell, elevation,
+    /// persisted mapping or change notification is needed.
+    pub fn new(stage: &Path) -> io::Result<Self> {
+        let canonical = local(stage)?;
+        if !stage.is_dir()
+            || stage.symlink_metadata()?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+        {
+            return Err(invalid("expected a staged directory"));
+        }
+        let target = wide(stage.as_os_str())?;
+        let mut buffer = [0u16; 1024];
+        for letter in (b'D'..=b'Z').rev() {
+            let drive = format!("{}:", char::from(letter));
+            let name = wide(OsStr::new(&drive))?;
+            // SAFETY: the terminated device name and output buffer live through the call.
+            let n =
+                unsafe { QueryDosDeviceW(name.as_ptr(), buffer.as_mut_ptr(), buffer.len() as u32) };
+            if n != 0
+                || io::Error::last_os_error().raw_os_error() != Some(ERROR_FILE_NOT_FOUND as i32)
+            {
+                continue;
+            }
+            // SAFETY: both strings are NUL terminated and kept for exact removal.
+            check(unsafe {
+                DefineDosDeviceW(DDD_NO_BROADCAST_SYSTEM, name.as_ptr(), target.as_ptr())
+            })?;
+            let alias = Self {
+                name,
+                target,
+                root: PathBuf::from(format!("{drive}\\")),
+                active: true,
+            };
+            if alias.root.canonicalize()? != canonical {
+                return Err(invalid("installer drive does not match staging"));
+            }
+            return Ok(alias);
+        }
+        Err(io::Error::other(
+            "No free drive letter for the isolated installer",
+        ))
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    pub fn close(mut self) -> io::Result<()> {
+        self.remove()
+    }
+
+    fn remove(&mut self) -> io::Result<()> {
+        if self.active {
+            // SAFETY: only remove the exact association we made. Never pop an
+            // unrelated drive definition if another process changed the name.
+            check(unsafe {
+                DefineDosDeviceW(
+                    DDD_NO_BROADCAST_SYSTEM | DDD_REMOVE_DEFINITION | DDD_EXACT_MATCH_ON_REMOVE,
+                    self.name.as_ptr(),
+                    self.target.as_ptr(),
+                )
+            })?;
+            self.active = false;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for InstallerDrive {
+    fn drop(&mut self) {
+        let _ = self.remove();
+    }
+}
+
 /// Budget and copy independent inputs into a fresh, trusted staging directory.
 /// Keep the same budget across all inputs of an installation or launch.
 pub struct Staging {

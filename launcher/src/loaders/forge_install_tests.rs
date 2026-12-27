@@ -366,6 +366,13 @@ public class Patch {
             // The host file exists, but the processor has no access to it.
         }
         if (Files.exists(Path.of("private.txt"))) throw new AssertionError("copied private file");
+        // JarSplitter opens a ZIP filesystem. On Windows the JDK resolves
+        // every ancestor when closing it, even if opening the jar succeeded.
+        Path processor = Path.of(System.getProperty("java.class.path"));
+        try (FileSystem zip = FileSystems.newFileSystem(processor)) {
+            if (!Files.exists(zip.getPath("/Patch.class"))) throw new AssertionError();
+        }
+        Path.of(args[1]).toRealPath();
         Path output = Path.of(args[2]);
         Files.createDirectories(output.getParent());
         Files.writeString(output.resolveSibling("extra.jar"), "undeclared");
