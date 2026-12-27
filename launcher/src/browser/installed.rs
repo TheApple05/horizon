@@ -9,6 +9,10 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+mod transaction;
+pub use transaction::ensure_ready;
+pub mod updates;
+
 const MANIFEST: &str = "mod-browser.json";
 /// How deep required dependencies are followed.
 const MAX_DEPTH: usize = 4;
@@ -26,6 +30,9 @@ pub struct Entry {
     pub file: String,
     /// The checksum the download was checked against: `SHA-512:<hex>`.
     pub checksum: String,
+    /// A Java port installs a directory instead of the downloaded jar. Preserve both identities.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port_sha256: Option<String>,
     pub page: String,
     /// Installed because another pack needs it.
     #[serde(default)]
@@ -244,6 +251,7 @@ pub(super) fn put(
             number: step.version.number.clone(),
             file: relative,
             checksum: format!("{algo}:{hash}"),
+            port_sha256: None,
             page: p.page.clone(),
             // Asked for by the player once: it stays theirs.
             dependency: step.dependency && old.as_ref().is_none_or(|o| o.dependency),

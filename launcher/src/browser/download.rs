@@ -119,6 +119,36 @@ impl Hasher {
     }
 }
 
+/// Reject replacements of files edited locally since the browser installed them.
+pub(super) fn matches_installed(path: &Path, checksum: &str) -> Result<bool, String> {
+    let Some((algo, expected)) = checksum.split_once(':') else {
+        return Ok(false);
+    };
+    let mut digest = match algo {
+        "SHA-512" => Hasher::Sha512(Sha512::new()),
+        "SHA-256" => Hasher::Sha256(Sha256::new()),
+        "SHA-1" => Hasher::Sha1(Sha1::new()),
+        _ => return Ok(false),
+    };
+    if !path
+        .symlink_metadata()
+        .map_err(|e| e.to_string())?
+        .is_file()
+    {
+        return Ok(false);
+    }
+    let mut input = fs::File::open(path).map_err(|e| e.to_string())?;
+    let mut buf = vec![0; 1 << 16];
+    loop {
+        let n = input.read(&mut buf).map_err(|e| e.to_string())?;
+        if n == 0 {
+            break;
+        }
+        digest.update(&buf[..n]);
+    }
+    Ok(digest.hex().eq_ignore_ascii_case(expected))
+}
+
 /// Copies `reader` into `<folder>/<file.name>`, hashing on the way, and keeps it only when the
 /// size and checksum match: until then it is `.<name>.part`, removed on any failure.
 /// `progress` gets the fraction done.

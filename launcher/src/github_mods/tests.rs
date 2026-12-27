@@ -371,6 +371,17 @@ fn installing_records_the_origin_and_updates_follow_releases_or_the_head() {
     };
     assert!(is_update(&origin, &newer));
     assert!(!is_update(&origin, &found));
+    java::set_enabled(&home, "zoom", false).unwrap();
+    let ready = checked(&bytes, &source.join("out")).unwrap();
+    let changed = Resolved {
+        owner: "other".into(),
+        ..newer.clone()
+    };
+    assert!(install(&home, &changed, &ready).is_err());
+    assert_eq!(self::origin(&home, "zoom"), Some(origin.clone()));
+    install(&home, &newer, &ready).unwrap();
+    assert_eq!(self::origin(&home, "zoom").unwrap().commit, SHA2);
+    assert!(!java::is_enabled(&home, "zoom"));
     // A release's mod follows the latest release.
     let release = Origin {
         tag: Some("v1".into()),

@@ -664,6 +664,7 @@ pub fn play_time(played: Duration) -> String {
 /// player's answers that hold everywhere follow it in: data collection and No AI as the
 /// launcher has them, and options.txt and the offline name when it has none yet.
 pub fn apply(cmd: &mut Command, instance: &Instance) -> Result<(), String> {
+    crate::browser::installed::ensure_ready(&instance.home)?;
     instance.horizon()?;
     match instance.kind {
         Kind::Default => return Ok(()),

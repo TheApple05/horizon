@@ -307,6 +307,7 @@ mod tests {
                 number: "1.2".into(),
                 file: format!("{}/registry.hnmod", native_mods::INSTALLED),
                 checksum: String::new(),
+                port_sha256: None,
                 page: String::new(),
                 dependency: false,
                 verdict: None,

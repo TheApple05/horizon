@@ -66,6 +66,21 @@ pub fn home(work: &Path) -> PathBuf {
     work.join("home")
 }
 
+/// Registry packages pinned by this profile must move with their pack.
+pub(in crate::browser) fn pinned(dir: &Path) -> Vec<String> {
+    dir.parent()
+        .filter(|work| home(work) == dir)
+        .and_then(read)
+        .map(|record| {
+            record
+                .mods
+                .iter()
+                .filter_map(|entry| entry.split_once(' ').map(|(id, _)| id.to_owned()))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// Installs the registry modpack `id`: its newest version for this game, then each of its mods.
 /// Installing it again updates it; its saves and options stay.
 pub fn install(id: &str, progress: &dyn Fn(&str, f32)) -> Result<Installed, String> {
@@ -122,6 +137,7 @@ fn install_version_in(
     let pack = Modpack::read(&path)?;
     let home = home(work);
     fs::create_dir_all(&home).map_err(|e| format!("{}: {e}", home.display()))?;
+    let existing = crate::browser::installed::Installed::load(&home);
     let mut mods = Vec::new();
     for m in &pack.manifest.mods {
         let found = index
@@ -134,7 +150,12 @@ fn install_version_in(
             ));
         };
         install_version(index, local, mp, mv, &home, progress)?;
-        java::set_enabled(&home, &m.id, m.on)?;
+        if existing
+            .find(crate::browser::SourceId::Horizon, &m.id)
+            .is_none()
+        {
+            java::set_enabled(&home, &m.id, m.on)?;
+        }
         mods.push(format!("{} {}", m.id, m.version));
     }
     // Settings once: the player's own changes to the profile stay on updates.
@@ -273,13 +294,16 @@ mod tests {
                 ..pack
             }]
         );
+        assert_eq!(pinned(&home), ["coords_hud"]);
         // Settings the player changed stay on an update.
+        java::set_enabled(&home, "coords_hud", true).unwrap();
         fs::write(home.join("options.txt"), "renderDistance:12\n").unwrap();
         install_in(&index, true, "cozy", &packs, &|_, _| {}).unwrap();
         assert_eq!(
             fs::read_to_string(home.join("options.txt")).unwrap(),
             "renderDistance:12\n"
         );
+        assert!(java::is_enabled(&home, "coords_hud"));
         // Not a modpack, and not there.
         assert!(install_in(&index, true, "coords_hud", &packs, &|_, _| {})
             .unwrap_err()
