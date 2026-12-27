@@ -181,6 +181,8 @@ fn base_attachment_at(v: &Mob, index: usize) -> [f64; 3] {
         }
         Species::Llama | Species::TraderLlama => pt(0.0, 1.37, -0.3),
         Species::Turtle => pt(0.0, 0.55625, -0.25),
+        // `Wolf.BABY_DIMENSIONS`.
+        Species::Wolf if baby => pt32(0.0, 0.4375, 0.0),
         Species::Wolf => pt(0.0, 0.81875, -0.0625),
         Species::Witch => up(2.2625),
         Species::Evoker | Species::Illusioner | Species::Pillager | Species::Vindicator => up(2.0),

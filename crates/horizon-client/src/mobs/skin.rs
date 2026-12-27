@@ -562,13 +562,9 @@ impl Retained {
         // Most frames only the place changes: add it, and multiply only for a turn.
         if glam::Mat3::from_mat4(base) == glam::Mat3::from_mat4(self.base) {
             let by = (base.w_axis - self.base.w_axis).truncate();
-            frame.parts.extend(self.parts.iter().map(|p| {
-                let mut p = *p;
-                p.matrix[12] += by.x;
-                p.matrix[13] += by.y;
-                p.matrix[14] += by.z;
-                p
-            }));
+            frame
+                .parts
+                .extend(self.parts.iter().map(|p| p.translated(by)));
             return self.bounds.map(|(lo, hi)| (lo + by, hi + by));
         }
         let moved = base * self.base.inverse();
@@ -583,9 +579,11 @@ impl Retained {
         };
         let turn = unit(base) * unit(self.base).transpose();
         let turned = glam::Mat3::from_mat4(moved);
-        frame.parts.extend(self.parts.iter().map(|p| SkinPart {
-            matrix: (moved * glam::Mat4::from_cols_array(&p.matrix)).to_cols_array(),
-            normal: (turn * glam::Mat3::from_cols_array(&p.normal)).to_cols_array(),
+        frame.parts.extend(self.parts.iter().map(|p| {
+            SkinPart::new(
+                moved * p.transform(),
+                turn * glam::Mat3::from_cols_array(&p.normal),
+            )
         }));
         self.bounds.map(|(lo, hi)| {
             let center = moved.transform_point3((lo + hi) * 0.5);
@@ -682,13 +680,9 @@ impl<'a> Skin<'a> {
     pub fn replay(&mut self, retained: &Retained, at: glam::Vec3) {
         let part = self.frame.parts.len() as u32;
         let dst = self.frame.vertices;
-        self.frame.parts.extend(retained.parts.iter().map(|p| {
-            let mut p = *p;
-            p.matrix[12] += at.x;
-            p.matrix[13] += at.y;
-            p.matrix[14] += at.z;
-            p
-        }));
+        self.frame
+            .parts
+            .extend(retained.parts.iter().map(|p| p.translated(at)));
         self.frame
             .jobs
             .extend(retained.jobs.iter().map(|job| SkinJob {
@@ -885,10 +879,7 @@ impl Walk<'_> {
                 normals.matrix.z_axis.normalize_or_zero(),
             )
         };
-        self.parts[index as usize] = SkinPart {
-            matrix: m.to_cols_array(),
-            normal: n.to_cols_array(),
-        };
+        self.parts[index as usize] = SkinPart::new(m, n);
         let skipped = if self.direct {
             self.poses.is_skipped_slot(stored.slot as usize, stored.key)
         } else {
@@ -999,10 +990,7 @@ impl CachedWalk<'_> {
                 normals.matrix.z_axis.normalize_or_zero(),
             )
         };
-        self.parts[index as usize] = SkinPart {
-            matrix: m.to_cols_array(),
-            normal: n.to_cols_array(),
-        };
+        self.parts[index as usize] = SkinPart::new(m, n);
         let skipped = if self.direct {
             self.poses.is_skipped_slot(stored.slot as usize, stored.key)
         } else {
@@ -1318,10 +1306,9 @@ mod tests {
         let mut models = SkinModels::default();
         let mut frame = SkinFrame::default();
         frame.jobs.push(Default::default());
-        frame.parts.push(SkinPart {
-            matrix: [0.0; 16],
-            normal: [0.0; 9],
-        });
+        frame
+            .parts
+            .push(SkinPart::new(glam::Mat4::ZERO, glam::Mat3::ZERO));
         frame.vertices = 4;
         frame.outline_jobs.push(Default::default());
         frame.outline_vertices = 4;

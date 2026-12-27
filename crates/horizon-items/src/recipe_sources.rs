@@ -243,8 +243,20 @@ pub fn collect_checked(
     root: &Path,
     overlay: &PackOverlay,
     errors: &mut Vec<String>,
-    mut checked: CheckedRecipes,
+    checked: CheckedRecipes,
 ) -> Result<Vec<(String, Value)>> {
+    collect_checked_as(root, overlay, errors, checked, std::convert::identity)
+}
+
+/// Store each accepted file as soon as it is parsed. A second load can then
+/// share live files without first collecting a second set of JSON trees.
+pub fn collect_checked_as<T>(
+    root: &Path,
+    overlay: &PackOverlay,
+    errors: &mut Vec<String>,
+    mut checked: CheckedRecipes,
+    store: impl Fn(Value) -> T,
+) -> Result<Vec<(String, T)>> {
     // Vanilla's recipes by bare name, then content mods' as `<ns>:<name>`.
     let mut sources = Vec::new();
     let reader = Reader::new(root, overlay)?;
@@ -297,7 +309,7 @@ pub fn collect_checked(
             Err(e) => Err(format!("recipe {}: {e}", source_path(&name))),
         };
         match read {
-            Ok(Some(file)) => parsed.push((name, file)),
+            Ok(Some(file)) => parsed.push((name, store(file))),
             Ok(None) => {}
             Err(error) => errors.push(error),
         }

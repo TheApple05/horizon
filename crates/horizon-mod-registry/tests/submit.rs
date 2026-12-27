@@ -244,6 +244,10 @@ fn fixtures() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../horizon-mod-package/tests/index")
 }
 
+fn coords_hud() -> Vec<u8> {
+    std::fs::read(fixtures().join("coords_hud-0.1.0.hmod")).unwrap()
+}
+
 struct Client {
     app: Router,
     cookies: HashMap<String, String>,
@@ -453,7 +457,7 @@ async fn setup_keyed(
 #[tokio::test(flavor = "multi_thread")]
 async fn a_submission_becomes_a_pull_request() {
     let (mut client, mock) = setup().await;
-    let file = std::fs::read(fixtures().join("coords_hud-0.1.0.hmod")).unwrap();
+    let file = coords_hud();
     // Not signed in.
     let (status, _) = client.submit("x", &form(), &file).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
@@ -550,7 +554,7 @@ async fn update(
         .unwrap()
         .main
         .insert("mods/coords_hud.toml".into(), main);
-    let file = std::fs::read(fixtures().join("coords_hud-0.1.0.hmod")).unwrap();
+    let file = coords_hud();
     let csrf = client.sign_in().await;
     // An update uploads no image: an owner's version alone.
     client.images.clear();
@@ -598,7 +602,7 @@ async fn everything_else_waits_for_a_reviewer() {
     };
     // A new project, not an update (alice isn't in a missing entry's owners).
     let (mut client, mock) = setup().await;
-    let file = std::fs::read(fixtures().join("coords_hud-0.1.0.hmod")).unwrap();
+    let file = coords_hud();
     let csrf = client.sign_in().await;
     client.submit(&csrf, &form(), &file).await;
     {
@@ -673,7 +677,7 @@ async fn a_reclaimed_login_is_not_the_owner() {
         "mods/coords_hud.toml".into(),
         published_with_ids("alice", true, &[99]),
     );
-    let file = std::fs::read(fixtures().join("coords_hud-0.1.0.hmod")).unwrap();
+    let file = coords_hud();
     let csrf = client.sign_in().await;
     let (status, json) = client.submit(&csrf, &form(), &file).await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{json}");
@@ -701,7 +705,7 @@ async fn a_renamed_owner_keeps_publishing_by_id() {
 #[tokio::test(flavor = "multi_thread")]
 async fn what_the_form_refuses() {
     let (mut client, mock) = setup().await;
-    let file = std::fs::read(fixtures().join("coords_hud-0.1.0.hmod")).unwrap();
+    let file = coords_hud();
     let csrf = client.sign_in().await;
     let refused = |status: StatusCode, json: &Value, part: &str| {
         assert!(
@@ -778,7 +782,7 @@ async fn what_the_form_refuses() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_zip_with_a_symlink_is_refused() {
     let (mut client, _mock) = setup().await;
-    let file = std::fs::read(fixtures().join("coords_hud-0.1.0.hmod")).unwrap();
+    let file = coords_hud();
     let mut zip = zip::ZipWriter::new_append(std::io::Cursor::new(file)).unwrap();
     zip.add_symlink(
         "assets/link",
@@ -954,7 +958,7 @@ async fn a_slow_github_is_named() {
     let (mut client, mock) =
         setup_with(|gh| gh.call_timeout = std::time::Duration::from_millis(300)).await;
     mock.lock().unwrap().slow = Some(std::time::Duration::from_secs(3));
-    let file = std::fs::read(fixtures().join("coords_hud-0.1.0.hmod")).unwrap();
+    let file = coords_hud();
     let csrf = client.sign_in().await;
     let (status, json) = client.submit(&csrf, &form(), &file).await;
     assert_eq!(status, StatusCode::GATEWAY_TIMEOUT, "{json}");
@@ -1003,7 +1007,7 @@ async fn a_refusal_waits_for_the_upload() {
 async fn a_retry_takes_up_its_own_branch() {
     let (mut client, mock) =
         setup_with(|gh| gh.call_timeout = std::time::Duration::from_millis(300)).await;
-    let file = std::fs::read(fixtures().join("coords_hud-0.1.0.hmod")).unwrap();
+    let file = coords_hud();
     let branch = "submit/coords_hud-0.1.0".to_owned();
     let key = (branch.clone(), "mods/coords_hud.toml".to_owned());
 
@@ -1153,7 +1157,7 @@ async fn the_registry_follows_no_repository() {
         .unwrap()
         .main
         .insert("mods/coords_hud.toml".into(), main);
-    let file = std::fs::read(fixtures().join("coords_hud-0.1.0.hmod")).unwrap();
+    let file = coords_hud();
     let (status, json) = client.submit(&csrf, &form(), &file).await;
     assert_eq!(status, StatusCode::CONFLICT, "{json}");
     assert!(mock.lock().unwrap().pulls.is_empty());
@@ -1162,7 +1166,7 @@ async fn the_registry_follows_no_repository() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_new_project_has_a_page_and_its_images_go_in_the_registry() {
     let (mut client, mock) = setup().await;
-    let file = std::fs::read(fixtures().join("coords_hud-0.1.0.hmod")).unwrap();
+    let file = coords_hud();
     let csrf = client.sign_in().await;
     // What a new project lacks, each refused before anything reaches GitHub.
     let refusals = [

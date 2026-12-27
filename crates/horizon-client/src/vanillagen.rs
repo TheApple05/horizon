@@ -1109,20 +1109,18 @@ pub fn shared_data_from(
     source: &horizon_assets::resource_source::ResourceSource,
 ) -> crate::Result<Arc<GeneratorData>> {
     let mut resolved = overrides.clone();
-    {
-        for name in source.list_under("data", &["structure"]) {
-            if let Some((namespace, path)) = name
-                .strip_prefix("data/")
-                .and_then(|rest| rest.split_once("/structure/"))
-                .and_then(|(ns, path)| Some((ns, path.strip_suffix(".nbt")?)))
-            {
-                let id = format!("{namespace}:{path}");
-                if !resolved.templates().contains_key(&id) {
-                    resolved.set_template(
-                        id,
-                        horizon_assets::resource_source::Resource::file(source.clone(), name),
-                    );
-                }
+    for name in source.list_under("data", &["structure"]) {
+        if let Some((namespace, path)) = name
+            .strip_prefix("data/")
+            .and_then(|rest| rest.strip_suffix(".nbt"))
+            .and_then(|rest| rest.split_once("/structure/"))
+        {
+            let id = format!("{namespace}:{path}");
+            if !resolved.templates().contains_key(&id) {
+                resolved.set_template(
+                    id,
+                    horizon_assets::resource_source::Resource::file(source.clone(), name),
+                );
             }
         }
     }
@@ -1259,6 +1257,9 @@ impl ChunkGenerator for VanillaTerrain {
     }
     fn forget_starts_of(&self, which: &dyn Fn(i32, i32) -> bool) {
         self.generator.forget_structure_starts_of(which);
+    }
+    fn forget_samples_of(&self, which: &dyn Fn(i32, i32) -> bool) {
+        self.generator.forget_samples_of(which);
     }
     fn lod_surface(
         &self,
@@ -1682,12 +1683,23 @@ impl ChunkGenerator for VanillaTerrain {
             chunk.terrain.min_y().max(column.min_y()),
             (chunk.terrain.min_y() + chunk.terrain.height()).min(column.max_y()),
         );
-        for y in lo..hi {
-            for z in 0..16 {
-                for x in 0..16 {
-                    let state = column.block(x, y, z);
-                    if chunk.block(bx + x, y, bz + z) != state {
-                        let _ = chunk.terrain.set_block_raw(bx + x, y, bz + z, state);
+        let mut states = [0u32; 4096];
+        for (section, bottom) in column.sections.iter().zip((column.min_y()..).step_by(16)) {
+            let whole = bottom >= lo && bottom + 16 <= hi;
+            if whole {
+                section.unpack(&mut states);
+                if chunk.terrain.fill_air_section(bottom, &states) {
+                    continue;
+                }
+            }
+            // Over generated terrain, or a section the level only covers in part.
+            for y in bottom.max(lo)..(bottom + 16).min(hi) {
+                for z in 0..16 {
+                    for x in 0..16 {
+                        let state = column.block(x, y, z);
+                        if chunk.block(bx + x, y, bz + z) != state {
+                            let _ = chunk.terrain.set_block_raw(bx + x, y, bz + z, state);
+                        }
                     }
                 }
             }

@@ -485,6 +485,14 @@ impl Game<'_> {
                     Some(t @ (Target::Player | Target::Guest(_))) => Some(self.target_name(t)),
                     _ => None,
                 };
+                // `getLastHurtByMob` names the causing player; the victim's
+                // tame wolf reads this to defend its owner.
+                let player_attacker = match cause.or(by) {
+                    Some(t @ (Target::Player | Target::Guest(_))) => self
+                        .network_entity_id(t)
+                        .and_then(|id| u32::try_from(id).ok()),
+                    _ => None,
+                };
                 let attacker = match cause.or(by) {
                     Some(Target::Mob(i)) => Some(Some(i)),
                     _ => Some(None),
@@ -504,8 +512,8 @@ impl Game<'_> {
                 let attack = self.current_attack();
                 self.for_player(target, |g| {
                     g.with_attack(attack, |g| {
-                        if let Some(name) = named {
-                            g.note_direct_entity(ty, name);
+                        if let (Some(name), Some(id)) = (named, player_attacker) {
+                            g.note_player_attacker(ty, id, name, None);
                         }
                         let hurt = g.hurt_player_from(amount, from, ty, attacker, creative_source);
                         if hurt && let Some(credit) = by_player {
@@ -580,8 +588,8 @@ impl Game<'_> {
                             hurt
                         })
                         .unwrap_or(false);
-                    if hurt && let Some(host) = self.lan.as_mut() {
-                        host.mob_players.insert(id, conn);
+                    if hurt {
+                        self.bind_mob_attacker(id, Some(conn));
                     }
                     hurt
                 } else {
@@ -888,16 +896,7 @@ impl Game<'_> {
             self.resolve_player_responsible(id, damage);
             if damage.attacker == Some(Who::Player) {
                 self.remember_mob_player_credit(id);
-                if let Some(host) = self.lan.as_mut() {
-                    match self.lan_acting {
-                        Some(conn) => {
-                            host.mob_players.insert(id, conn);
-                        }
-                        None => {
-                            host.mob_players.remove(&id);
-                        }
-                    }
-                }
+                self.bind_mob_attacker(id, self.lan_acting);
             }
             if health_changed {
                 self.mob_damage_event(id);
@@ -3105,46 +3104,19 @@ mod tests {
 
 #[cfg(test)]
 mod vehicle_damage_command_tests {
-    use crate::game::{Audio, Game, Options, Progress, Settings, load_resources};
+    use crate::game::Game;
     use horizon_client::chunk::Chunk;
     use horizon_core::position::ChunkPos;
     use std::sync::Arc;
     /// A server game with commands allowed and chunk 0 0 force-loaded.
     pub(super) fn with_game(test: impl FnOnce(&mut Game<'_>)) {
         let root = std::path::PathBuf::from(std::env::var_os("HORIZON_TEST_RESOURCES").unwrap());
-        let settings = Settings::default();
-        let loaded = load_resources(
-            horizon_assets::resource_source::ResourceRoot::directory(root.clone()),
-            Vec::new(),
-            None,
-            &root,
-            &settings,
-            std::time::Instant::now(),
-            false,
-            crate::game::execution_role::ExecutionRole::IntegratedServer,
-            &Progress::new(),
-            &mut |_, _| unreachable!(),
-        )
-        .unwrap();
-        let mut options = Options::parse(std::iter::empty()).unwrap().unwrap();
-        options.resources = root.clone();
-        options.game_dir = Some(
+        crate::game::resource_load::integrated_test_game!(
+            game,
+            root,
             std::path::PathBuf::from(std::env::var_os("HORIZON_HOME").unwrap())
-                .join(format!("h050-{:?}", std::thread::current().id())),
+                .join(format!("h050-{:?}", std::thread::current().id()))
         );
-        options.execution_role = crate::game::execution_role::ExecutionRole::IntegratedServer;
-        let mut game = Game::new(
-            &loaded.resources,
-            loaded.pack,
-            loaded.gui.unwrap(),
-            options,
-            settings,
-            Audio::silent(&horizon_assets::resource_source::ResourceSource::directory(
-                root.clone(),
-            )),
-            None,
-        )
-        .unwrap();
         game.build_registries();
         game.set_allow_commands(true);
 
@@ -3535,7 +3507,7 @@ mod attribute_tests;
 
 #[cfg(test)]
 mod attribute_modifier_command_tests {
-    use crate::game::{Audio, Game, Options, Progress, Settings, load_resources};
+    use crate::game::Game;
     use horizon_client::chunk::Chunk;
     use horizon_client::motion::PlayerMotion;
     use horizon_client_core::nbt_value::text;
@@ -3546,41 +3518,14 @@ mod attribute_modifier_command_tests {
 
     fn with_game(test: impl FnOnce(&mut Game<'_>)) {
         let root = std::path::PathBuf::from(std::env::var_os("HORIZON_TEST_RESOURCES").unwrap());
-        let settings = Settings::default();
-        let loaded = load_resources(
-            horizon_assets::resource_source::ResourceRoot::directory(root.clone()),
-            Vec::new(),
-            None,
-            &root,
-            &settings,
-            std::time::Instant::now(),
-            false,
-            crate::game::execution_role::ExecutionRole::IntegratedServer,
-            &Progress::new(),
-            &mut |_, _| unreachable!(),
-        )
-        .unwrap();
-        let mut options = Options::parse(std::iter::empty()).unwrap().unwrap();
-        options.resources = root.clone();
-        options.game_dir = Some(
+        crate::game::resource_load::integrated_test_game!(
+            game,
+            root,
             std::path::PathBuf::from(std::env::var_os("HORIZON_HOME").unwrap()).join(format!(
                 "attribute-modifier-{:?}",
                 std::thread::current().id()
-            )),
+            ))
         );
-        options.execution_role = crate::game::execution_role::ExecutionRole::IntegratedServer;
-        let mut game = Game::new(
-            &loaded.resources,
-            loaded.pack,
-            loaded.gui.unwrap(),
-            options,
-            settings,
-            Audio::silent(&horizon_assets::resource_source::ResourceSource::directory(
-                root.clone(),
-            )),
-            None,
-        )
-        .unwrap();
         game.build_registries();
         game.set_allow_commands(true);
         game.world

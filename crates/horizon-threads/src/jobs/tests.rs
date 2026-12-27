@@ -308,6 +308,69 @@ fn idle_workers_free_their_state() {
 }
 
 #[test]
+fn local_workers_exit_only_after_the_last_pool_or_registration_drops() {
+    for pool_first in [false, true] {
+        let pool = Pool::with_idle_release(2, "test-shutdown", Duration::from_secs(60));
+        let inner = Arc::downgrade(&pool.inner);
+        let (tx, rx) = mpsc::channel();
+        let source = fixed(&[], tx);
+        let registration = pool.register(source.clone());
+        let wait_parked = || {
+            wait_until("workers did not park", || {
+                let pool = inner.upgrade().unwrap();
+                pool.sleepers.load(Ordering::SeqCst) == pool.live.load(Ordering::SeqCst)
+            });
+        };
+        wait_parked();
+        if pool_first {
+            drop(pool);
+            lock(&source.jobs).push_back((Rank::new(Class::Near, 0), "registered"));
+            registration.notify();
+            assert_eq!(recv_n(&rx, 1), ["registered"]);
+            wait_parked();
+            drop(registration);
+        } else {
+            drop(registration);
+            lock(&source.jobs).push_back((Rank::new(Class::Near, 0), "new"));
+            let second = pool.register(source);
+            assert_eq!(recv_n(&rx, 1), ["new"]);
+            drop(second);
+            wait_parked();
+            drop(pool);
+        }
+        wait_until("workers retained a closed pool", || {
+            inner.upgrade().is_none()
+        });
+    }
+}
+
+#[test]
+fn a_registration_can_leave_a_job_that_never_returns() {
+    let pool = Pool::new(1, "test-job");
+    let (tx, rx) = mpsc::channel();
+    let gate = Arc::new((Mutex::new(false), Condvar::new()));
+    let source = Arc::new(Fixed {
+        jobs: Mutex::new([(Rank::new(Class::Near, 0), "stuck")].into()),
+        ran: tx,
+        hold: Some(gate.clone()),
+    });
+    let mut registration = pool.register(source.clone());
+    wait_until("the job runs", || lock(&source.jobs).is_empty());
+    registration.leave_running();
+    let (dropped, was_dropped) = mpsc::channel();
+    std::thread::spawn(move || {
+        drop(registration);
+        dropped.send(()).unwrap();
+    });
+    let left = was_dropped.recv_timeout(Duration::from_secs(10));
+    // The job was running all along, and still ends as it would have.
+    assert!(rx.try_recv().is_err());
+    open_gate(&gate);
+    assert_eq!(left, Ok(()), "the drop waited for the job");
+    assert_eq!(recv_n(&rx, 1), ["stuck"]);
+}
+
+#[test]
 fn dropping_a_registration_waits_for_its_running_job() {
     let pool = Pool::new(2, "test-job");
     let gate = Arc::new((Mutex::new(false), Condvar::new()));

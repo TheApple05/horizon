@@ -147,6 +147,30 @@ pub mod tests {
         );
     }
 
+    macro_rules! empty_slots {
+        ($capacity:expr) => {
+            fn resource(&self, _: &mut dyn ServerHost, _: usize) -> Option<ItemResource> {
+                None
+            }
+            fn amount(&self, _: &mut dyn ServerHost, _: usize) -> u32 {
+                0
+            }
+            fn capacity(&self, _: &mut dyn ServerHost, _: usize, _: &ItemResource) -> u32 {
+                $capacity
+            }
+            fn extract(
+                &self,
+                _: &mut dyn ServerHost,
+                _: &Transaction,
+                _: usize,
+                _: &ItemResource,
+                _: u32,
+            ) -> u32 {
+                0
+            }
+        };
+    }
+
     /// A pipe's item capability, reached through `.0`: one slot from every side but its top,
     /// and what goes in is handed to the container east of it, through that container's west
     /// side.
@@ -155,15 +179,7 @@ pub mod tests {
         fn size(&self, _: &mut dyn ServerHost) -> usize {
             usize::from(self.0.side != Some(Direction::Up))
         }
-        fn resource(&self, _: &mut dyn ServerHost, _: usize) -> Option<ItemResource> {
-            None
-        }
-        fn amount(&self, _: &mut dyn ServerHost, _: usize) -> u32 {
-            0
-        }
-        fn capacity(&self, _: &mut dyn ServerHost, _: usize, _: &ItemResource) -> u32 {
-            0
-        }
+        empty_slots!(0);
         fn insert(
             &self,
             host: &mut dyn ServerHost,
@@ -183,16 +199,6 @@ pub mod tests {
             };
             next.insert(host, tx, 0, resource, amount)
         }
-        fn extract(
-            &self,
-            _: &mut dyn ServerHost,
-            _: &Transaction,
-            _: usize,
-            _: &ItemResource,
-            _: u32,
-        ) -> u32 {
-            0
-        }
     }
 
     /// A pipe that hands what it's offered on as [`Pipe`] does, and answers one more than went.
@@ -201,15 +207,7 @@ pub mod tests {
         fn size(&self, _: &mut dyn ServerHost) -> usize {
             1
         }
-        fn resource(&self, _: &mut dyn ServerHost, _: usize) -> Option<ItemResource> {
-            None
-        }
-        fn amount(&self, _: &mut dyn ServerHost, _: usize) -> u32 {
-            0
-        }
-        fn capacity(&self, _: &mut dyn ServerHost, _: usize, _: &ItemResource) -> u32 {
-            0
-        }
+        empty_slots!(0);
         fn insert(
             &self,
             host: &mut dyn ServerHost,
@@ -219,16 +217,6 @@ pub mod tests {
             amount: u32,
         ) -> u32 {
             Pipe(self.0).insert(host, tx, index, resource, amount) + 1
-        }
-        fn extract(
-            &self,
-            _: &mut dyn ServerHost,
-            _: &Transaction,
-            _: usize,
-            _: &ItemResource,
-            _: u32,
-        ) -> u32 {
-            0
         }
     }
 
@@ -514,26 +502,8 @@ pub mod tests {
         fn size(&self, _: &mut dyn ServerHost) -> usize {
             3
         }
-        fn resource(&self, _: &mut dyn ServerHost, _: usize) -> Option<ItemResource> {
-            None
-        }
-        fn amount(&self, _: &mut dyn ServerHost, _: usize) -> u32 {
-            0
-        }
-        fn capacity(&self, _: &mut dyn ServerHost, _: usize, _: &ItemResource) -> u32 {
-            0
-        }
+        empty_slots!(0);
         fn insert(
-            &self,
-            _: &mut dyn ServerHost,
-            _: &Transaction,
-            _: usize,
-            _: &ItemResource,
-            _: u32,
-        ) -> u32 {
-            0
-        }
-        fn extract(
             &self,
             _: &mut dyn ServerHost,
             _: &Transaction,
@@ -1334,15 +1304,7 @@ pub mod tests {
         fn size(&self, _: &mut dyn ServerHost) -> usize {
             1
         }
-        fn resource(&self, _: &mut dyn ServerHost, _: usize) -> Option<ItemResource> {
-            None
-        }
-        fn amount(&self, _: &mut dyn ServerHost, _: usize) -> u32 {
-            0
-        }
-        fn capacity(&self, _: &mut dyn ServerHost, _: usize, _: &ItemResource) -> u32 {
-            64
-        }
+        empty_slots!(64);
         fn insert(
             &self,
             _: &mut dyn ServerHost,
@@ -1352,16 +1314,6 @@ pub mod tests {
             n: u32,
         ) -> u32 {
             n + 1
-        }
-        fn extract(
-            &self,
-            _: &mut dyn ServerHost,
-            _: &Transaction,
-            _: usize,
-            _: &ItemResource,
-            _: u32,
-        ) -> u32 {
-            0
         }
     }
 

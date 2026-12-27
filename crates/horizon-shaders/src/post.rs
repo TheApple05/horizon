@@ -735,6 +735,9 @@ pub struct GameInputs {
     pub weather: Option<GbuffersInputs>,
     /// Lines: the block outline.
     pub lines: Option<GbuffersInputs>,
+    /// `lines` for a program that reads `gl_VertexID`: it widens the line itself, as vanilla's
+    /// rendertype_lines.vsh does by the vertex's number.
+    pub lines_widened_by_pack: Option<GbuffersInputs>,
     /// The first-person hand and held items.
     pub hand: Option<GbuffersInputs>,
     /// `terrain`, drawing only its solid quads, then only its cutout ones: given, a pack with
@@ -1099,7 +1102,10 @@ pub fn load_post(
     let lines = inputs
         .lines
         .as_ref()
-        .and_then(|i| gbuffers_dyn(&LINES, i))
+        .and_then(|i| {
+            let widened = inputs.lines_widened_by_pack.as_ref();
+            loader.load_gbuffers_or(&LINES, Group::Gbuffers, i, widened)
+        })
         .map(|mut p| {
             p.blend = blend(properties, &p.name).unwrap_or(Some(TRANSLUCENT_BLEND));
             p
@@ -1835,19 +1841,33 @@ impl Loader<'_> {
         group: Group,
         inputs: &GbuffersInputs,
     ) -> Option<PostProgram> {
+        self.load_gbuffers_or(names, group, inputs, None)
+    }
+
+    /// `load_gbuffers`, with `numbered` in place of `inputs` for a program whose vertex stage
+    /// reads `gl_VertexID`.
+    fn load_gbuffers_or(
+        &mut self,
+        names: &[&str],
+        group: Group,
+        inputs: &GbuffersInputs,
+        numbered: Option<&GbuffersInputs>,
+    ) -> Option<PostProgram> {
         names.iter().find_map(|name| {
             // `alphaTest.<program>` replaces the geometry's default test (OQ-23).
             let key = self.properties.get(&format!("alphaTest.{name}"));
             let test = key.and_then(|v| crate::AlphaTest::parse(v.trim()));
-            let mut inputs = inputs.clone();
-            if let Some(test) = test {
-                inputs.alpha_test = test;
-                // One program's solid and cutout parts in one pass: both, as in two.
-                if let Some(parts) = &mut inputs.parts {
-                    parts.cutout_alpha_test = test;
-                }
-            }
             self.load(name.to_string(), group, |v, f| {
+                let numbered =
+                    numbered.filter(|_| crate::translate::uses_name(&v.code, "gl_VertexID"));
+                let mut inputs = numbered.unwrap_or(inputs).clone();
+                if let Some(test) = test {
+                    inputs.alpha_test = test;
+                    // One program's solid and cutout parts in one pass: both, as in two.
+                    if let Some(parts) = &mut inputs.parts {
+                        parts.cutout_alpha_test = test;
+                    }
+                }
                 translate_gbuffers(v, f, Target::Buffers, &inputs)
             })
         })
@@ -2313,6 +2333,10 @@ fn enabled(
     let Some(expr) = keys.iter().find_map(|k| properties.get(k)) else {
         return true;
     };
+    // Check the original property before lexing it or expanding names into defined(...).
+    if expr.len() > crate::condition::MAX_CONDITION_BYTES {
+        return false;
+    }
     // `true`/`false` as numbers, every other name as `defined(name)`, then the `#if` arithmetic.
     let mut condition = String::new();
     for token in crate::macros::lex(expr) {
@@ -2326,7 +2350,8 @@ fn enabled(
             t => condition.push_str(t),
         }
     }
-    eval_condition(&condition, macros).ok() != Some(0)
+    // Omission enables the program. An explicit condition must evaluate to true.
+    eval_condition(&condition, macros).is_ok_and(|value| value != 0)
 }
 
 /// `blend.<program>`: `Some(None)` for `off`, `Some(factors)`, or `None` when absent or not
@@ -2415,6 +2440,26 @@ fn flips(properties: &Properties, program: &str) -> Vec<(u32, bool)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_rejected_condition_does_not_enable_a_program() {
+        let macros = Macros::default();
+        let on = |text: &str| {
+            let properties = Properties::parse(text, &macros);
+            enabled(
+                &properties,
+                "world0",
+                "composite",
+                &macros,
+                &BTreeSet::new(),
+            )
+        };
+        assert!(on(""));
+        assert!(on("program.composite.enabled = true"));
+        assert!(!on("program.composite.enabled = false"));
+        let flat = " || false".repeat(512);
+        assert!(!on(&format!("program.composite.enabled = false{flat}")));
+    }
 
     #[test]
     fn invalid_indirect_requests_skip_the_compute_instead_of_dispatching_directly() {
@@ -4358,6 +4403,7 @@ blend.composite1.colortex3 = ONE ONE ONE ONE
             clouds: Some(inputs.clone()),
             weather: Some(inputs.clone()),
             lines: Some(inputs.clone()),
+            lines_widened_by_pack: None,
             hand: Some(inputs),
             terrain_parts: None,
             terrain_one_pass: None,

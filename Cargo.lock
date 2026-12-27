@@ -2335,6 +2335,7 @@ name = "horizon-anticheat"
 version = "0.1.0"
 dependencies = [
  "serde",
+ "serde_json",
  "toml",
 ]
 
@@ -2488,6 +2489,7 @@ dependencies = [
  "horizon-telemetry",
  "horizon-test-macros",
  "horizon-threads",
+ "horizon-winit-ios",
  "horizon-world",
  "log",
  "naga",
@@ -2546,6 +2548,7 @@ dependencies = [
  "horizon-mod-api-macros",
  "horizon-theme",
  "horizon-threads",
+ "horizon-winit-ios",
  "log",
  "png",
  "winit",
@@ -2600,6 +2603,7 @@ dependencies = [
  "horizon-telemetry",
  "horizon-theme",
  "horizon-threads",
+ "horizon-winit-ios",
  "horizon-world",
  "log",
  "mio",
@@ -2690,6 +2694,7 @@ dependencies = [
  "horizon-system",
  "horizon-theme",
  "horizon-threads",
+ "horizon-winit-ios",
  "horizon-world",
  "image-webp",
  "indexmap",
@@ -2933,6 +2938,18 @@ name = "horizon-inventory"
 version = "0.1.0"
 dependencies = [
  "horizon-mod-api",
+]
+
+[[package]]
+name = "horizon-ios"
+version = "0.1.0"
+dependencies = [
+ "horizon-client",
+ "horizon-game",
+ "horizon-mod-host",
+ "horizon-mod-package",
+ "objc2 0.6.5",
+ "objc2-foundation 0.3.2",
 ]
 
 [[package]]
@@ -3414,6 +3431,7 @@ version = "0.1.0"
 dependencies = [
  "horizon-addresses",
  "horizon-port-pack",
+ "serde_json",
 ]
 
 [[package]]
@@ -3461,6 +3479,7 @@ dependencies = [
  "idna_adapter",
  "ipconfig",
  "log",
+ "mio",
  "nix 0.31.4",
  "serde_json",
  "sha1 0.10.7",
@@ -3596,6 +3615,7 @@ version = "0.1.0"
 name = "horizon-splitscreen"
 version = "0.1.0"
 dependencies = [
+ "horizon-winit-ios",
  "winit",
 ]
 
@@ -3654,6 +3674,24 @@ dependencies = [
  "object 0.39.1",
  "rustc-demangle",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "horizon-winit-ios"
+version = "0.30.13"
+dependencies = [
+ "bitflags 2.13.2",
+ "block2 0.5.1",
+ "cfg_aliases",
+ "core-foundation 0.9.4",
+ "cursor-icon",
+ "dpi",
+ "objc2 0.5.3",
+ "objc2-foundation 0.2.2",
+ "objc2-ui-kit",
+ "raw-window-handle",
+ "smol_str",
+ "tracing",
 ]
 
 [[package]]
@@ -9018,6 +9056,7 @@ dependencies = [
  "horizon-mod-api-gen",
  "horizon-mod-package",
  "horizon-theme",
+ "serde_json",
 ]
 
 [[package]]
