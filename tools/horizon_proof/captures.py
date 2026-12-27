@@ -46,8 +46,12 @@ def replay(root: Path, cell, planned, summary):
     events = evidence("residency")
     process = load(profile(events.with_name("residency-profile.json"), "residency"))
     require(process["kind"] == "capture" and process["run"] == cell, "foreign or synthetic residency")
+    window = process.get("gameplay")
+    require(type(window) is dict and window.get("duration_ns") == summary["observed_ns"]
+            and window.get("workload_sha256") == locked["workload"], "wrong gameplay interval or workload")
     with events.open("rb") as data:
         r = residency.reduce_trace(process, data)
+    require(not any(r["gameplay_gaps_ns"].values()), "incomplete gameplay residency")
     require(r["status"] == "BELOW_LIMIT", "unresolved residency or memory limit")
     compare(
         summary,
@@ -55,7 +59,6 @@ def replay(root: Path, cell, planned, summary):
         ["host_peak_bytes", "device_peak_bytes", "unexplained_bytes"],
         ["combined_peak_bytes_upper"],
     )
-    require(r["observed_ns"] >= summary["observed_ns"], "short residency trace")
 
     capture = evidence("presentation")
     require(capture.name == "capture.json", "wrong frame metadata")

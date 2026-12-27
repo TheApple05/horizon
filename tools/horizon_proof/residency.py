@@ -5,6 +5,7 @@ from collections import Counter, deque
 import hashlib
 import json
 from pathlib import Path
+import re
 import sys
 
 LIMIT = 512_000_000
@@ -46,7 +47,8 @@ def profile_hash(profile):
 
 
 def inventory(profile):
-    fields(profile, "schema run kind duration_ns clock_error_ns counter_error_bytes processes")
+    extra = " gameplay" if type(profile) is dict and "gameplay" in profile else ""
+    fields(profile, "schema run kind duration_ns clock_error_ns counter_error_bytes processes" + extra)
     require(profile["schema"] == "horizon-residency-1", "wrong schema")
     require(profile["kind"] in ("capture", "synthetic"), "invalid source")
     identity(profile["run"])
@@ -67,6 +69,17 @@ def inventory(profile):
                 require(space in ("host", "device") and lane not in lanes, "invalid memory space")
                 lanes.add(lane)
     require({space for _, _, space in lanes} == {"host", "device"}, "need host and device")
+    if extra:
+        window = profile["gameplay"]
+        fields(window, "start_ns duration_ns host device workload_sha256")
+        end = number(window["start_ns"]) + number(window["duration_ns"], 1)
+        require(end <= profile["duration_ns"], "gameplay outside trace")
+        for space in ("host", "device"):
+            require(any(p == window[space] and s == space for p, _, s in lanes),
+                    "missing gameplay process for " + space)
+        lock = window["workload_sha256"]
+        require(type(lock) is str and re.fullmatch("[0-9a-f]{64}", lock) and len(set(lock)) > 1,
+                "invalid gameplay lock")
     return lanes
 
 
@@ -83,6 +96,8 @@ class Ledger:
         groups = ["combined", space, "process:" + process, (process, owner)]
         if backing > 0:
             groups.append("known")
+            if owner != "unknown":
+                groups.append(("resident", process, space))
         if backing < 0 or owner == "unknown":
             groups.append("unknown")
         for group in groups:
@@ -110,6 +125,11 @@ EXTRA = {
 def reduce_trace(profile, lines):
     """Read JSONL once. State scales with live mappings and the clock-error window."""
     expected = inventory(profile)
+    window = profile.get("gameplay")
+    if window:
+        begin = window["start_ns"]
+        end = begin + window["duration_ns"]
+    gaps = {"host": 0, "device": 0}
     fingerprint = profile_hash(profile)
     error, skew = profile["counter_error_bytes"], profile["clock_error_ns"]
     seen, active, sizes, retiring = set(), {}, {}, {}
@@ -134,6 +154,14 @@ def reduce_trace(profile, lines):
         ns = number(row["ns"])
         require(number(row["seq"]) == seq, "lost or repeated event")
         require(last_ns <= ns <= profile["duration_ns"], "invalid event time")
+        # The preceding ledger state held throughout [last_ns, ns). An
+        # unrelated helper cannot cover a gap in the frozen gameplay process.
+        if window and ns > last_ns:
+            overlap = min(end, ns) - max(begin, last_ns)
+            if overlap > 0:
+                for space in gaps:
+                    if not ledger.current["resident", window[space], space]:
+                        gaps[space] += overlap
         last_ns = ns
         # At an admission at t, an earlier release at r can still overlap if
         # r + skew >= t - skew. The exact trace uses its committed sequence.
@@ -222,6 +250,8 @@ def reduce_trace(profile, lines):
         issues.append("swap activity")
     if growth:
         issues.append("growth at steady checkpoints")
+    if window and (skew or any(gaps.values())):
+        issues.append("uncertain or missing gameplay residency")
     if lower >= LIMIT:
         status = "EXCEEDED"
     elif issues or upper >= LIMIT:
@@ -238,7 +268,7 @@ def reduce_trace(profile, lines):
                 recorded_peak=peak, upper_witness=witness, combined_peak_bytes_lower=lower,
                 combined_peak_bytes_upper=None if missing else upper, unexplained_bytes=unexplained,
                 missing_platform_events=missing, swap_out_bytes=swap, max_release_delay_ns=max_delay,
-                steady_growth_bytes=growth)
+                steady_growth_bytes=growth, gameplay_gaps_ns=gaps if window else None)
 
 
 def demo():

@@ -121,6 +121,29 @@ class FrameTests(unittest.TestCase):
         self.assertEqual(r["status"], "MISSED")
         self.assertEqual((r["late_inputs"], r["avoidable_delay_ns"], r["late_presents"]), (1, 1, 1))
 
+    def test_skipped_tick_cannot_redefine_its_own_deadline(self):
+        # Show only old images on scans 6..10. Tick 2's first physical
+        # view at 110 ms would follow the publication of tick 3 at 105 ms.
+        for pid in range(6, 11):
+            self.edit("present", pid - 1, {1: 1000 + pid, 2: 1008 + pid})
+        self.edit("present", 10, {1: 2099, 2: 2107})
+        with self.assertRaisesRegex(ValueError, "after replacement"):
+            self.result()
+        self.edit("ticks", 1, {2: 11})
+        self.edit("ticks", 2, {2: 12})
+        with self.assertRaisesRegex(ValueError, "invalid tick opportunity"):
+            self.result()
+
+    def test_late_tick_visible_before_replacement_counts_as_a_miss(self):
+        self.edit("present", 5, {1: 1100, 2: 1108})
+        result = self.result()
+        self.assertEqual(result["status"], "MISSED")
+        self.assertEqual(result["late_tick_views"], 1)
+        self.assertEqual(result["avoidable_delay_ns"], 10_000_000)
+        self.edit("ticks", 1, {2: 7})
+        with self.assertRaisesRegex(ValueError, "invalid tick opportunity"):
+            self.result()
+
     def test_missing_events_and_untrusted_timing(self):
         path = self.root / "capture.json"
         state = json.loads(path.read_text())

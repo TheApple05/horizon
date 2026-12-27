@@ -42,6 +42,24 @@ A reviewer must bind the profile, observer, raw sources, device, binary and work
 
 Use `kind` equal to `capture` for observed data. Supply documented error bounds for the clocks and independent physical counter. Both errors are nonnegative integers. Use `unknown` as an owner for unresolved attribution. The profile must include at least one host and one device lane. Hash the profile using the module's `profile_hash` function, which uses SHA-256 over sorted, compact Python JSON with ASCII escapes. Identity strings use printable ASCII, up to 128 characters with no edge whitespace. The profile and each JSONL line are limited to 65,536 bytes. Keep the protected profile separate from the candidate.
 
+## Align registered gameplay captures
+
+For [combined review](CODEX.md#raw-captures-required-for-registered-review), add a `gameplay` object to the protected residency profile before recording. Set the profile's `run` to the cell ID. The following example starts a one-second frame measurement two seconds into a longer residency trace.
+
+```json
+{
+  "start_ns": 2000000000,
+  "duration_ns": 1000000000,
+  "host": "game",
+  "device": "game",
+  "workload_sha256": "<same workload digest as the frame profile>"
+}
+```
+
+Bind `host` and `device` to the corresponding process identities in `processes`. The start offset must be the frame clock's zero on the residency timeline. The duration must match the full active frame interval. Preserve the independent clock alignment and evidence of joint capture for review.
+
+For each space, `gameplay_gaps_ns` totals the time without a known resident backing in that process during the half-open interval from start to end. A shared physical extent can cover both spaces. A helper's allocations cannot mask a missing game allocation. The reducer leaves any positive gap or uncertain clock alignment open. It still charges the full trace's peak, including launch and shutdown. Standalone diagnostics may omit `gameplay` and then return null for coverage. A continuous allocation alone cannot establish the workload's authenticity.
+
 ## Normalize the raw trace
 
 Each line is one atomic transition with exactly `seq`, `ns`, `op`, `platform_bytes` and the fields below. Use unsigned 64-bit integers for all numbers. Sequence starts at zero and increases by one per event. Times are nondecreasing nanoseconds. Equal timestamps use the observer's actual sequence order. If order is uncertain, supply a positive clock error that covers it. Capture from before first residency through final teardown. Emit explicit transitions for all physical arrivals and departures including evictions and migrations.

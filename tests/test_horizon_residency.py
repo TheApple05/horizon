@@ -26,6 +26,36 @@ def seal(profile, events):
 
 
 class ResidencyTests(unittest.TestCase):
+    def test_gameplay_window_is_process_specific_and_half_open(self):
+        profile, rows = below()
+        profile["gameplay"] = dict(start_ns=2, duration_ns=1, host="game", device="game",
+                                   workload_sha256="ab" * 32)
+        seal(profile, rows)
+        report = reduce(profile, rows)
+        self.assertEqual(report["gameplay_gaps_ns"], {"host": 0, "device": 0})
+        self.assertEqual(report["status"], "BELOW_LIMIT")
+        # The helper's live host copy during [5,6) cannot cover the game's gap.
+        profile["gameplay"].update(start_ns=1, duration_ns=6)
+        seal(profile, rows)
+        report = reduce(profile, rows)
+        self.assertEqual(report["gameplay_gaps_ns"], {"host": 4, "device": 1})
+        self.assertEqual(report["status"], "OPEN")
+        profile["gameplay"].update(start_ns=2, duration_ns=1)
+        profile["clock_error_ns"] = 1
+        seal(profile, rows)
+        self.assertIn("uncertain or missing gameplay residency", reduce(profile, rows)["issues"])
+
+    def test_gameplay_window_rejects_out_of_bounds_or_foreign_processes(self):
+        for change in (dict(start_ns=10), dict(duration_ns=0), dict(host="alien"),
+                       dict(device="helper"), dict(workload_sha256="identical")):
+            profile, rows = below()
+            profile["gameplay"] = dict(start_ns=2, duration_ns=1, host="game", device="game",
+                                       workload_sha256="ab" * 32)
+            profile["gameplay"].update(change)
+            seal(profile, rows)
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                reduce(profile, rows)
+
     def test_transient_between_polls_and_exact_decimal_limit(self):
         report = reduce(*residency.demo())
         self.assertEqual(report["status"], "EXCEEDED")

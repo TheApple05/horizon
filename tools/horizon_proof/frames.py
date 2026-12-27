@@ -110,13 +110,16 @@ class Response:
             "input_to_photon_max_ns", "tick_to_view_max_ns", "sample_delay_max_ns",
         ), 0)
 
-    def sample(self, frame, sample_ns, snapshot):
+    def sample(self, frame, sample_ns, snapshot, retire):
         c = self.counters
         while self.tick and self.tick[1] <= sample_ns:
             tick, ready, due = self.tick
             require(tick == self.ticks + 1 and max(self.published, (tick - 1) * TICK) <= ready,
                     "missing or unordered tick")
-            require(due > self.presents and due * self.period >= ready, "invalid tick opportunity")
+            # This is the first native completion sampling the publication.
+            # A delayed presentation cannot redefine its own deadline.
+            first_due = (retire + self.period - 1) // self.period
+            require(due == first_due, "invalid tick opportunity")
             self.ticks, self.published = tick, ready
             c["missed_ticks"] += ready > tick * TICK
             self.pending_ticks.append((tick, ready, due))
@@ -157,13 +160,15 @@ class Response:
         require(len(self.pending_ticks) <= 1, "skipped physical tick view")
         if self.pending_ticks:
             tick, ready, due = self.pending_ticks.popleft()
+            require(self.tick is None or scanned < self.tick[1],
+                    f"tick {tick} first scanned after replacement")
             require(pid >= due, f"tick {tick} precedes declared opportunity")
             c["late_tick_views"] += pid > due
             c["tick_to_view_max_ns"] = max(c["tick_to_view_max_ns"], scanned - ready)
             c["avoidable_delay_ns"] = max(c["avoidable_delay_ns"], (pid - due) * self.period)
         while self.pending_inputs and self.pending_inputs[0][0] == pid:
             _, photon, os_ns = self.pending_inputs.popleft()
-            require(photon >= scanned, "photon before scanout")
+            require(scanned <= photon <= duration, "photon before scanout or outside capture")
             c["input_to_photon_max_ns"] = max(c["input_to_photon_max_ns"], photon - os_ns)
         self.presents, self.last_scan, self.last_call = pid, scanned, call
         self.present = next(self.files["present"], None)
@@ -218,7 +223,7 @@ def reduce_frames(profile_path, folder, *, native_csv=None):
                         "reordered frame stages")
                 gaps.add(retire - last, frame, sample, encoded, submitted, start, end, retire, query)
             if 0 < retire <= duration:
-                response.sample(frame, sample, snapshot)
+                response.sample(frame, sample, snapshot, retire)
                 response.display(frame, generation, submitted, retire, duration)
             prev = generation, camera, sample, submitted, retire
             if native_csv is not None:

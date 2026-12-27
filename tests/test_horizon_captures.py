@@ -25,15 +25,24 @@ class Replay(unittest.TestCase):
         native.write_text("".join(f"{i},{i * 50000}\n" for i in range(20002)))
         # Synthetic capture-format data local to the test. No fixture is ever
         # registered as hardware evidence.
+        result = frames.reduce_frames(root / "profile.json", root)
         profile, events = residency.demo()
         profile.update(kind="capture", run="fixture", duration_ns=10**9)
+        profile["gameplay"] = dict(start_ns=0, duration_ns=10**9, host="game", device="game",
+                                   workload_sha256=result["workload_sha256"])
         events[0]["profile_sha256"] = residency.profile_hash(profile)
         events[5].update(bytes=190000000, platform_bytes=490000000)
-        events[-1]["ns"] = 10**9
+        # Hold both aliases through gameplay, with an overlapping helper copy.
+        events = [events[i] for i in (0, 1, 2, 5, 6, 4, 3, 7, 8)]
+        for seq, event in enumerate(events):
+            event["seq"] = seq
+            if seq <= 2:
+                event["ns"] = 0
+            if seq >= 5:
+                event["ns"] = 10**9
         (root / "residency-profile.json").write_text(json.dumps(profile))
         memory = root / "memory.jsonl"
         memory.write_text("".join(json.dumps(event) + "\n" for event in events))
-        result = frames.reduce_frames(root / "profile.json", root)
         self.plan = dict(
             workload="W08",
             captures=dict(
@@ -44,7 +53,7 @@ class Replay(unittest.TestCase):
             ),
         )
         self.row = dict(
-            host_peak_bytes=300000000,
+            host_peak_bytes=490000000,
             device_peak_bytes=300000000,
             combined_peak_bytes_upper=490000000,
             unexplained_bytes=0,
@@ -73,6 +82,26 @@ class Replay(unittest.TestCase):
 
     def test_matched_traces(self):
         self.replay()
+
+    def test_empty_gameplay_after_complete_startup_is_not_coverage(self):
+        memory = self.root / "memory.jsonl"
+        events = [json.loads(line) for line in memory.read_text().splitlines()]
+        for event in events[:-1]:
+            event["ns"] = 0
+        memory.write_text("".join(json.dumps(event) + "\n" for event in events))
+        self.row["evidence"]["residency"]["sha256"] = digest(memory)
+        with self.assertRaisesRegex(ValueError, "incomplete gameplay residency"):
+            self.replay()
+
+    def test_gameplay_needs_the_frozen_duration_and_lock(self):
+        path = self.root / "residency-profile.json"
+        profile = json.loads(path.read_text())
+        for replacement in ({"duration_ns": 10**9 - 1}, {"workload_sha256": "cd" * 32}):
+            modified = dict(profile, gameplay={**profile["gameplay"], **replacement})
+            path.write_text(json.dumps(modified))
+            self.plan["captures"]["residency"] = digest(path)
+            with self.assertRaisesRegex(ValueError, "wrong gameplay"):
+                self.replay()
 
     def test_individually_valid_summaries_must_agree_with_events(self):
         for key in ("map_ns_upper", "combined_peak_bytes_upper", "input_to_photon_max_ns"):
