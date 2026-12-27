@@ -24,7 +24,13 @@ pub(crate) fn check_vectors() -> usize {
     }
     assert!(vectors::EXP.len() >= 500);
     for &(x, expected) in vectors::EXP {
-        exact(strict_math::exp(f64::from_bits(x)), expected, "exp", x, None);
+        exact(
+            strict_math::exp(f64::from_bits(x)),
+            expected,
+            "exp",
+            x,
+            None,
+        );
         checked += 1;
     }
     assert!(vectors::POW.len() >= 500);
