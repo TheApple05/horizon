@@ -33,7 +33,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: 60276fcc8c65b3202d29e0cc0e2a97b36c801e48
+          ref: 643c18de8c426c6f5f361de962e18552d60e14ab
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
@@ -68,7 +68,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: 60276fcc8c65b3202d29e0cc0e2a97b36c801e48
+          ref: 643c18de8c426c6f5f361de962e18552d60e14ab
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
@@ -125,7 +125,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: 60276fcc8c65b3202d29e0cc0e2a97b36c801e48
+          ref: 643c18de8c426c6f5f361de962e18552d60e14ab
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
@@ -152,7 +152,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 60276fcc8c65b3202d29e0cc0e2a97b36c801e48
+          ref: 643c18de8c426c6f5f361de962e18552d60e14ab
           persist-credentials: false
       - name: Prepare Rust
         env:
@@ -163,13 +163,13 @@ jobs:
           rustup default stable
       - name: Build upstream main separately and integrate the candidate in scratch
         run: |
-          git fetch --no-tags --depth=800 https://github.com/horizon-rust/horizon.git f89761fe53ef65dd029d3608aebd6227d6d8a342
-          git fetch --no-tags --depth=20 origin 60276fcc8c65b3202d29e0cc0e2a97b36c801e48
-          git worktree add --detach "$RUNNER_TEMP/upstream" f89761fe53ef65dd029d3608aebd6227d6d8a342
+          git fetch --no-tags --depth=800 https://github.com/horizon-rust/horizon.git af5e52d4f59b8db2009f02cf86cb60b924d21049
+          git fetch --no-tags --depth=20 origin 643c18de8c426c6f5f361de962e18552d60e14ab
+          git worktree add --detach "$RUNNER_TEMP/upstream" af5e52d4f59b8db2009f02cf86cb60b924d21049
           mkdir -p target/debug
           (cd "$RUNNER_TEMP/upstream" && cargo build --locked -p horizon-server --target-dir "$RUNNER_TEMP/main-build")
           cp "$RUNNER_TEMP/main-build/debug/horizon-server" target/debug/main-server
-          git -c user.name=CI -c user.email=ci@localhost merge --no-commit --no-ff f89761fe53ef65dd029d3608aebd6227d6d8a342
+          git -c user.name=CI -c user.email=ci@localhost merge --no-commit --no-ff af5e52d4f59b8db2009f02cf86cb60b924d21049
       - name: Build supervisor and run permission tests
         run: |
           cargo build --locked -p horizon-server
