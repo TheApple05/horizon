@@ -1,0 +1,64 @@
+# Time the last correct mapping result
+
+Use the frozen plan from the independent content oracle and a lossless capture
+of one mapping request. Keep both files off the public tree when they describe
+a player's world.
+
+```sh
+python3 -B -m tools.horizon_proof.mapping PLAN.jsonl EVENTS.jsonl
+python3 -B -m unittest discover -s tests -p test_horizon_mapping.py -v
+```
+
+Exit 0 means a complete declared inventory finished within the time budget.
+Exit 1 means it missed the deadline. Exit 2 means the trace failed validation.
+The tool prints the last job, longest individual job, longest dependency chain
+by active work and per-stage completion times. Waiting time is included in
+elapsed time. Independent work may overlap. The total is the last completion
+minus T0 plus both endpoint uncertainties. Exactly ten seconds fails.
+
+## Freeze before capture
+
+Both files use one UTF-8 JSON object per line and at most 65,536 bytes per
+line. Use a single monotonic timebase with integer nanoseconds. For example,
+the plan begins with a scope followed by one row per required result.
+
+```jsonl
+{"schema":"mapping-1","dimensions":["overworld"],"epoch":22,"revision":"edit-17","workload":"W08","cache":"cold"}
+{"id":"o-index","dimension":"overworld","stage":"T1","after":[],"expected":"b2c7ca7acaccc58711f77c253c50f3dcae55e5990824540b4e0742949890d779"}
+```
+
+Use unique job IDs in dependency order. Record the independently expected
+SHA-256 of canonical output at each boundary. Include all required dimensions,
+leaves, edits, parent reductions, edges, durable roots, visible handoffs and
+readbacks. Every dimension needs all six stages. Where a dimension has no
+visible work, the oracle must independently verify the empty visible set.
+A camera index alone cannot supply this inventory.
+
+| Stage | Required predecessor | Counters that must all be zero |
+| --- | --- | --- |
+| T1 inventory | T0 request | unresolved_records, multiple_owners |
+| T2 samples | T1 | unknown_cells, stale_cells, pending_samples, pending_detail |
+| T3 reductions | T2 | dirty_parents, dirty_edges, pending_edits |
+| T4 durable publish | T3 | unsynced_writes, pending_index |
+| T5 presented handoff | T3 | pending_meshes, pending_jobs, transitions, pending_fences, unpresented |
+| T6 independent reopen | T4 | repairs, failed_queries, unchecked_queries |
+
+## Capture completions
+
+The first event has exactly `plan_sha256` over the original plan bytes,
+`request_ns`, `uncertainty_ns`, `epoch` and `revision`. Record T0 when the
+request is accepted, before discovery and sampling. Give each completion
+its continuous sequence number starting at one. Order by completion time.
+Read the actual output independently, including the revision. End T5 at
+presentation and T6 after reopen with repair disabled. A completion looks
+like this if the T1 output matches the example plan.
+
+```jsonl
+{"id":"o-index","seq":1,"epoch":22,"revision":"edit-17","begin_ns":500,"end_ns":510,"actual":"b2c7ca7acaccc58711f77c253c50f3dcae55e5990824540b4e0742949890d779","pending":{"unresolved_records":0,"multiple_owners":0}}
+```
+
+These fragments are intentionally incomplete. The tests include a complete
+synthetic plan with T5 and T6 completing in either order. Always retain failed
+and incomplete runs. The reducer checks consistency of declared evidence.
+Independently audit source coverage, dependency completeness, correctness,
+collector accuracy and the observer's cost before making any product claim.
