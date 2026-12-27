@@ -1295,6 +1295,11 @@ pub struct Lod {
     cutout_pending: Option<FxHashSet<(i32, i32)>>,
     /// Active tiles whose mesh must be accepted before the cutout publishes.
     cutout_waiting: FxHashSet<TileKey>,
+    /// Accepted replacements can change again before the cutout publishes.
+    cutout_accepted: FxHashSet<TileKey>,
+    /// One entry per chunk with unfinished Observe jobs, including the
+    /// worker's current job and results waiting in the receive queue.
+    observations: FxHashMap<(i32, i32), usize>,
     /// Unsample final tiles, nearest first. Rebuilt when the view changes,
     /// not scanned every frame.
     wanted: std::collections::BinaryHeap<std::cmp::Reverse<Wanted>>,
@@ -1630,6 +1635,8 @@ impl Lod {
             cutout: None,
             cutout_pending: None,
             cutout_waiting: FxHashSet::default(),
+            cutout_accepted: FxHashSet::default(),
+            observations: FxHashMap::default(),
             wanted: std::collections::BinaryHeap::new(),
             wanted_at: None,
             wanted_stale: true,
@@ -1736,6 +1743,9 @@ impl Lod {
     fn mark_mesh(&mut self, key: TileKey) {
         if !self.active.contains(&key) {
             return;
+        }
+        if self.cutout_accepted.remove(&key) {
+            self.cutout_waiting.insert(key);
         }
         let version = self.next_version;
         self.next_version += 1;
@@ -2043,6 +2053,9 @@ impl Lod {
     /// milliseconds a chunk), then `finish_observed` keeps it.
     pub fn observe(&mut self, chunk: Arc<Chunk>, facts: &BlockFacts) {
         self.shared.kinds.get_or_init(|| state_kinds(facts));
+        self.queue_observation(chunk);
+    }
+    fn queue_observation(&mut self, chunk: Arc<Chunk>) {
         let key = (chunk.x, chunk.z);
         if self
             .shared
@@ -2052,6 +2065,9 @@ impl Lod {
             .insert(key, chunk)
             .is_none()
         {
+            // Replacing the queued chunk coalesces with its existing job.
+            // Once the worker takes it, another enqueue needs a second reply.
+            *self.observations.entry(key).or_default() += 1;
             self.shared
                 .jobs
                 .lock()
@@ -2073,6 +2089,14 @@ impl Lod {
     }
     /// Keeps a visited chunk's summary, unless it is unchanged.
     fn finish_observed(&mut self, key: (i32, i32), columns: ReducedColumns) {
+        // A single worker sends summaries in order. Even an unchanged
+        // summary counts as a reply and can release a retiring column.
+        if let Some(jobs) = self.observations.get_mut(&key) {
+            *jobs -= 1;
+            if *jobs == 0 {
+                self.observations.remove(&key);
+            }
+        }
         if self
             .saved
             .get(&key)
@@ -2552,7 +2576,7 @@ impl Lod {
         self.unmeshed.retain(|key| self.active.contains(key));
         let inactive_waiting: Vec<_> = self
             .cutout_waiting
-            .iter()
+            .union(&self.cutout_accepted)
             .copied()
             .filter(|key| !self.active.contains(key))
             .collect();
@@ -2637,7 +2661,9 @@ impl Lod {
         if newest {
             self.mesh_cancel.remove(&key);
             self.unmeshed.remove(&key);
-            self.cutout_waiting.remove(&key);
+            if self.cutout_waiting.remove(&key) {
+                self.cutout_accepted.insert(key);
+            }
         }
     }
     /// Takes the new full-detail columns, when they changed (`None`: not).
@@ -2684,7 +2710,10 @@ impl Lod {
                 // A saved summary alone is not detail: the tile may still be
                 // the empty covered stand-in. Only a completed mask proves
                 // its columns replaced the full-detail mesh.
-                !plan.replaces(column, ready, |key| masks.get(&key) == Some(&[u64::MAX; 4]))
+                !plan.replaces(column, ready, |key| {
+                    !self.observations.contains_key(&column)
+                        && masks.get(&key) == Some(&[u64::MAX; 4])
+                })
             })
             .collect();
         if keep.len() != self.retiring.len() {
@@ -2754,7 +2783,7 @@ impl Lod {
     }
     /// Transfer a departing tile's wait to the meshes replacing it.
     fn transfer_cutout_wait(&mut self, key: TileKey) {
-        if !self.cutout_waiting.remove(&key) {
+        if !self.cutout_waiting.remove(&key) && !self.cutout_accepted.remove(&key) {
             return;
         }
         if self.awaiting_coarse_leaf(key) {
@@ -2787,6 +2816,7 @@ impl Lod {
         if self.cutout_pending.is_none() || !self.cutout_waiting.is_empty() {
             return;
         }
+        self.cutout_accepted.clear();
         self.cutout = self.cutout_pending.take();
     }
     /// Releases tiles whose every overlapping replacement already has a mesh.

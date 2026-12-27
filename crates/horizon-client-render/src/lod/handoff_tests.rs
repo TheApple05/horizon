@@ -429,3 +429,120 @@ fn returning_to_full_detail_replaces_cached_and_running_reduced_samples_once() {
     lod.set_reduced_detail(true); // Full is already adequate for Reduced
     assert_eq!(lod.progress(), (4, 4));
 }
+
+fn revisited_air() -> Lod {
+    let mut lod = Lod::scheduler_for_test();
+    lod.finish_observed(
+        (0, 0),
+        ReducedColumns::new(Arc::new(std::array::from_fn(|_| Column::default()))),
+    );
+    lod.replan([0, 0], 2, 32, 0, None);
+    lod.cover(Some([(0, 0)].into_iter().collect()));
+    lod.publish_cutout_if_ready();
+    assert_eq!(lod.take_cutout(), Some([(0, 0)].into_iter().collect()));
+    lod
+}
+
+#[test]
+fn retiring_waits_for_the_last_queued_or_running_observation() {
+    let key = (0, 0);
+    let fine = tile(0, 0, 0);
+    for changed in [false, true] {
+        let mut lod = revisited_air();
+        let queue = |lod: &mut Lod| lod.queue_observation(Arc::new(Chunk::empty(0, 0)));
+        let begin = |lod: &Lod| {
+            let job = lod.shared.jobs.lock().unwrap().pop_front();
+            assert!(matches!(job, Some(Job::Observe((0, 0)))));
+            lod.shared.observed.lock().unwrap().remove(&key).unwrap();
+        };
+        queue(&mut lod);
+        begin(&lod);
+        queue(&mut lod);
+        queue(&mut lod); // coalesces with the job that has not started
+        assert_eq!(lod.observing(), 1);
+        lod.cover(Some(FxHashSet::default()));
+        lod.prune_retiring();
+        assert!(lod.retiring.contains(&key), "older saved terrain won");
+        let mut latest = lod.saved[&key].clone();
+        lod.finish_observed(key, ReducedColumns::new(latest.clone()));
+        begin(&lod);
+        assert_eq!(lod.observing(), 0);
+        lod.prune_retiring();
+        assert!(lod.retiring.contains(&key), "summary still running");
+        if changed {
+            Arc::make_mut(&mut latest)[7] = column(101);
+        }
+        lod.finish_observed(key, ReducedColumns::new(latest.clone()));
+        lod.prune_retiring();
+        assert!(lod.retiring.is_empty());
+        assert_eq!(lod.ready[&fine][..], latest[..]);
+        lod.publish_cutout_if_ready();
+        assert!(lod.take_cutout().is_none());
+        lod.accept_mesh(
+            fine,
+            lod.mesh_version[&fine],
+            SectionMesh::default(),
+            false,
+            &mut Vec::new(),
+        );
+        lod.publish_cutout_if_ready();
+        assert_eq!(lod.take_cutout(), Some(FxHashSet::default()));
+    }
+}
+
+#[test]
+fn edits_after_mesh_acceptance_rearm_only_the_affected_cutout() {
+    let mut lod = revisited_air();
+    let fine = tile(0, 0, 0);
+    lod.cover(Some(FxHashSet::default()));
+    lod.prune_retiring();
+    let old = lod.mesh_version[&fine];
+    lod.accept_mesh(fine, old, SectionMesh::default(), false, &mut Vec::new());
+    // The same receive loop can accept a mesh before a changed summary.
+    let mut edited = lod.saved[&(0, 0)].clone();
+    Arc::make_mut(&mut edited)[7] = column(101);
+    lod.finish_observed((0, 0), ReducedColumns::new(edited));
+    let latest = lod.mesh_version[&fine];
+    assert!(latest > old);
+    lod.publish_cutout_if_ready();
+    assert!(
+        lod.take_cutout().is_none(),
+        "released against the empty mesh"
+    );
+    let other = tile(18, 0, 0);
+    lod.active.insert(other);
+    lod.mark_mesh(other);
+    lod.accept_mesh(fine, latest, SectionMesh::default(), false, &mut Vec::new());
+    lod.publish_cutout_if_ready();
+    assert_eq!(lod.take_cutout(), Some(FxHashSet::default()));
+}
+
+#[test]
+fn a_pending_observation_cannot_hold_unrelated_or_departed_terrain() {
+    let mut lod = revisited_air();
+    lod.queue_observation(Arc::new(Chunk::empty(77, 77)));
+    lod.cover(Some(FxHashSet::default()));
+    lod.prune_retiring();
+    assert!(lod.retiring.is_empty());
+    let fine = tile(0, 0, 0);
+    lod.accept_mesh(
+        fine,
+        lod.mesh_version[&fine],
+        SectionMesh::default(),
+        false,
+        &mut Vec::new(),
+    );
+    lod.publish_cutout_if_ready();
+    assert_eq!(lod.take_cutout(), Some(FxHashSet::default()));
+    assert!(lod.cutout_accepted.is_empty());
+
+    let mut lod = revisited_air();
+    lod.queue_observation(Arc::new(Chunk::empty(0, 0)));
+    lod.cover(Some(FxHashSet::default()));
+    lod.prune_retiring();
+    assert!(lod.retiring.contains(&(0, 0)));
+    lod.replan([100_000, 100_000], 2, 32, 0, None);
+    lod.prune_retiring();
+    assert!(lod.retiring.is_empty());
+    assert_eq!(lod.observing(), 1);
+}
