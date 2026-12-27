@@ -635,6 +635,7 @@ pub fn origins(home: &Path) -> Vec<Origin> {
 /// it came from. A mod from the registry or the player's own is never replaced; one from GitHub
 /// is (that is how it updates).
 pub fn install(home: &Path, found: &Resolved, packed: &Packed) -> Result<Origin, String> {
+    let _guard = crate::browser::installed::lock_instance(home)?;
     let target = home.join(INSTALLED).join(format!("{}.hnmod", packed.id));
     let alternate = home.join(INSTALLED).join(format!("{}.hmod", packed.id));
     let previous = origin(home, &packed.id);
@@ -685,6 +686,7 @@ pub fn install(home: &Path, found: &Resolved, packed: &Packed) -> Result<Origin,
 
 /// Removes mod `id` installed from GitHub; false when it wasn't.
 pub fn remove(home: &Path, id: &str) -> Result<bool, String> {
+    let _guard = crate::browser::installed::lock_instance(home)?;
     if origin(home, id).is_none() {
         return Ok(false);
     }

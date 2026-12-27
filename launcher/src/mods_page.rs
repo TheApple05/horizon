@@ -45,6 +45,7 @@ pub(super) enum Event {
     Found(u64, usize, Result<Vec<Project>, String>),
     Progress(String, f32),
     Done(Result<String, String>, bool),
+    Recovered(PathBuf, Result<(), String>),
     Updates(u64, Result<installed::updates::Updates, String>),
     /// A Java mod's check: its jar read, or why it couldn't be.
     Checked((SourceId, String), Result<Box<Check>, String>),
@@ -365,6 +366,14 @@ impl Launcher {
                         busy.2 = f;
                     }
                 }
+                Event::Recovered(home, result) => {
+                    if m.home() == home {
+                        match result {
+                            Ok(()) => m.loaded = false,
+                            Err(error) => m.message = Some(Err(error)),
+                        }
+                    }
+                }
                 Event::Done(result, modpack) => {
                     done = true;
                     m.busy = None;
@@ -522,6 +531,13 @@ impl Launcher {
     /// in a Java instance, renames its file.
     pub(super) fn mods_switch(&mut self, e: &installed::Entry) {
         let home = self.mods.home();
+        let _guard = match installed::lock_instance(&home) {
+            Ok(guard) => guard,
+            Err(error) => {
+                self.mods.message = Some(Err(error));
+                return;
+            }
+        };
         if self.mods.java.is_some() {
             let on = !java_instance::is_on(&home, e);
             self.mods.message = Some(java_instance::set_on(&home, e, on).map(|()| {
@@ -907,7 +923,20 @@ impl Launcher {
         if !self.mods.loaded || (home.is_some() && self.mods.home != home) {
             self.mods.home = home;
             self.mods.message = None;
-            self.mods.installed = installed::Installed::load(&self.mods.home()).entries;
+            let dir = self.mods.home();
+            if installed::needs_recovery(&dir) {
+                self.mods.installed.clear();
+                self.mods.updates.clear();
+                self.mods.update_check += 1;
+                self.mods.loaded = true;
+                let tx = self.mods.tx.clone();
+                std::thread::spawn(move || {
+                    let result = installed::ensure_ready(&dir);
+                    let _ = tx.send(Event::Recovered(dir, result));
+                });
+                return;
+            }
+            self.mods.installed = installed::Installed::load(&dir).entries;
             self.mods.installed_list.reset();
             self.mods.updates.clear();
             self.mods.confirm_remove = None;

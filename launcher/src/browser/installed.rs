@@ -10,7 +10,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 mod transaction;
-pub use transaction::ensure_ready;
+pub use transaction::{ensure_ready, lock_instance, needs_recovery};
 pub mod updates;
 
 const MANIFEST: &str = "mod-browser.json";
@@ -177,6 +177,7 @@ pub fn install(
     home: &Path,
     progress: &dyn Fn(&str, f32),
 ) -> Result<Vec<Entry>, String> {
+    let _guard = lock_instance(home)?;
     if project.source == SourceId::Horizon {
         return super::horizon::install(project, home, progress);
     }
@@ -272,6 +273,7 @@ pub(super) fn put(
 
 /// Removes what the browser installed for `name` (a project id or slug): its file and its entry.
 pub fn remove(home: &Path, name: &str) -> Result<Entry, String> {
+    let _guard = lock_instance(home)?;
     let mut installed = Installed::load(home);
     let entry = installed
         .lookup(name)

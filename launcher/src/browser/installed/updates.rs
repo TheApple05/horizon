@@ -68,7 +68,7 @@ fn managed(path: &str) -> Result<(), String> {
     }
 }
 
-fn validate_owners(entries: &[Entry]) -> Result<(), String> {
+pub(super) fn validate_owners(entries: &[Entry]) -> Result<(), String> {
     use std::collections::HashSet;
     let mut ids = HashSet::new();
     let mut paths = HashSet::new();
@@ -85,12 +85,11 @@ fn validate_owners(entries: &[Entry]) -> Result<(), String> {
     Ok(())
 }
 
-fn check_live(home: &Path, entry: &Entry, file: &str) -> Result<(), String> {
-    let path = home.join(file);
-    let matches = if entry.source != SourceId::Horizon && file.starts_with("horizon-mods/") {
-        java::port_hash(&path)? == java::original_port_hash(home, entry)?
+pub(super) fn check_file(home: &Path, entry: &Entry, path: &Path) -> Result<(), String> {
+    let matches = if entry.source != SourceId::Horizon && entry.file.starts_with("horizon-mods/") {
+        java::port_hash(path)? == java::original_port_hash(home, entry)?
     } else {
-        browser::download::matches_installed(&path, &entry.checksum)?
+        browser::download::matches_installed(path, &entry.checksum)?
     };
     if !matches {
         return Err(format!("{} ≠ {}", entry.file, entry.checksum));
@@ -218,8 +217,7 @@ pub(in crate::browser) fn apply_with(
     {
         return Err(MANIFEST.into());
     }
-    let mut old = vec![];
-    let mut new = vec![];
+    let mut changes = vec![];
     let mut result = vec![];
     for e in done {
         let v = &selected[&(e.source, e.project.clone())];
@@ -253,9 +251,7 @@ pub(in crate::browser) fn apply_with(
             return Err(e.title.clone());
         }
         let previous = package(home, e);
-        check_live(home, e, &previous)?;
-        old.push(previous);
-        new.push(package(stage, next));
+        changes.push((e.source, e.project.clone(), previous != e.file));
         result.push(next.clone());
     }
     now.save(stage)?;
@@ -267,8 +263,6 @@ pub(in crate::browser) fn apply_with(
     if read_optional(&stage.join(java::MODS_LIST))? != flags {
         return Err(java::MODS_LIST.into());
     }
-    old.push(MANIFEST.into());
-    new.push(MANIFEST.into());
-    tx.publish(&old, &new)?;
+    tx.publish(changes, &manifest, flags.as_deref())?;
     Ok(result)
 }

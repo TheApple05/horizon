@@ -4,6 +4,7 @@
 //! trust it. Mods installed that way list where they came from, with "Check for updates".
 use super::line_edit::{self, Key, LineEdit};
 use super::*;
+use horizon_launcher::browser::installed::lock_instance;
 use horizon_launcher::github_mods::{self, Origin, Packed, Resolved};
 use std::path::{Path, PathBuf};
 
@@ -472,10 +473,13 @@ impl Launcher {
         right = right.child(
             switch(format!("native-switch-{id}"), on, &t).on_click(cx.listener(
                 move |this, _: &ClickEvent, _, cx| {
-                    this.mods.message =
-                        horizon_launcher::browser::java::set_enabled(&this.mods.home(), &id, !on)
-                            .err()
-                            .map(Err);
+                    let home = this.mods.home();
+                    this.mods.message = lock_instance(&home)
+                        .and_then(|_guard| {
+                            horizon_launcher::browser::java::set_enabled(&home, &id, !on)
+                        })
+                        .err()
+                        .map(Err);
                     this.instance_mods_changed();
                     cx.notify();
                 },
@@ -503,7 +507,9 @@ impl Launcher {
                     let result = if row.origin.is_some() {
                         github_mods::remove(&home, &row.id).map(|_| ())
                     } else {
-                        std::fs::remove_file(home.join(&row.file)).map_err(|e| e.to_string())
+                        lock_instance(&home).and_then(|_guard| {
+                            std::fs::remove_file(home.join(&row.file)).map_err(|e| e.to_string())
+                        })
                     };
                     this.mods.message =
                         Some(result.map(|_| trf("Removed {name}.", &[("name", &row.id)])));

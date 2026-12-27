@@ -2386,6 +2386,7 @@ fn mods(action: ModsCmd, as_json: bool) -> Result<(), String> {
         (ModsCmd::Search { .. }, _) | (_, None) => backend::game_home(),
         (_, Some(i)) => i.home,
     };
+    installed::ensure_ready(&home)?;
     let entry_json = |e: &installed::Entry| serde_json::to_value(e).unwrap_or_default();
     let line = |label: &str, f: f32| progress(label.to_string())(f);
     let from_registry = installed::Installed::load(&home)
@@ -2399,6 +2400,10 @@ fn mods(action: ModsCmd, as_json: bool) -> Result<(), String> {
             }
         }
     }
+    let _toggle = match action {
+        ModsCmd::Enable { .. } | ModsCmd::Disable { .. } => Some(installed::lock_instance(&home)?),
+        _ => None,
+    };
     let on = matches!(action, ModsCmd::Enable { .. });
     match action {
         ModsCmd::List { .. } => {

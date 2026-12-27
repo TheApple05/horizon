@@ -1,160 +1,331 @@
-//! Install into a private home. Publish only changed package paths and the two browser
-//! metadata files. The exclusive directory also keeps a second updater out. If the process
-//! dies mid-rename, retain the plan and original files and refuse another update.
-use std::fs;
+//! Only a sealed, fully staged publication is visible at UPDATE. Its presence means undo,
+//! even if the process died after the last rename. Moving that directory out of the way
+//! commits a verified generation before any original can be discarded.
+use super::{updates, Entry, MANIFEST};
+use crate::browser::{java, SourceId};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::collections::HashSet;
+use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-const UPDATE: &str = ".mod-browser-update";
+mod storage;
+use storage::{directory, exists, move_into_empty, read, sync_dir, sync_tree};
 
-/// Once active files may have moved, new game launches must wait. If rollback itself
-/// fails or the updater is interrupted, preserve originals and the journal for recovery.
-pub fn ensure_ready(home: &Path) -> Result<(), String> {
-    let journal = home.join(UPDATE).join("moves");
-    match journal.try_exists() {
-        Ok(false) => Ok(()),
-        _ => Err(journal.display().to_string()),
+const UPDATE: &str = ".mod-browser-update";
+const LOCK: &str = ".mod-browser-update.lock";
+
+/// Keep the lock inode across updates. A crashed process releases its OS lock.
+pub struct InstanceLock(File);
+
+impl Drop for InstanceLock {
+    fn drop(&mut self) {
+        // A concurrent fork can briefly inherit a copy. Closing just this descriptor
+        // would keep the lock until the child execs, breaking an immediate retry.
+        let _ = self.0.unlock();
     }
+}
+
+pub fn lock_instance(home: &Path) -> Result<InstanceLock, String> {
+    fs::create_dir_all(home).map_err(|e| format!("{}: {e}", home.display()))?;
+    let path = home.join(LOCK);
+    let lock = InstanceLock(storage::lock(&path).map_err(|e| format!("{}: {e}", path.display()))?);
+    recover(home).map_err(|e| format!("{}: {e}", home.join(UPDATE).display()))?;
+    Ok(lock)
+}
+
+/// Even an unreadable transaction or dangling link needs attention.
+pub fn needs_recovery(home: &Path) -> bool {
+    !matches!(exists(&home.join(UPDATE)), Ok(false))
+}
+
+/// Ordinary startup does not create files. Never interpret an old text journal as paths.
+pub fn ensure_ready(home: &Path) -> Result<(), String> {
+    if needs_recovery(home) || !matches!(exists(&home.join(LOCK)), Ok(false)) {
+        drop(lock_instance(home)?);
+    }
+    Ok(())
+}
+
+fn scratch(home: &Path) -> io::Result<PathBuf> {
+    let mut nonce = [0; 16];
+    getrandom::fill(&mut nonce).map_err(|e| io::Error::other(e.to_string()))?;
+    Ok(home.join(format!("{UPDATE}-{:032x}", u128::from_le_bytes(nonce))))
 }
 
 pub(super) struct Transaction<'a> {
     home: &'a Path,
+    _lock: InstanceLock,
     root: PathBuf,
     pub stage: PathBuf,
-    retain: bool,
 }
 
 impl Drop for Transaction<'_> {
     fn drop(&mut self) {
-        if !self.retain {
-            let _ = fs::remove_dir_all(&self.root);
-        }
+        // The visible transaction is a different name and is never deleted by Drop.
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+pub(super) type Selection = (SourceId, String, bool);
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Journal {
+    schema: u8,
+    instance: String,
+    previous: String,
+    next: String,
+    flags: Option<String>,
+    selected: Vec<Selection>,
+}
+
+fn digest(data: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(data))
+}
+
+fn instance(home: &Path) -> io::Result<String> {
+    Ok(digest(home.canonicalize()?.as_os_str().as_encoded_bytes()))
+}
+
+fn require(valid: bool) -> io::Result<()> {
+    valid.then_some(()).ok_or(io::ErrorKind::InvalidData.into())
+}
+
+fn package(entry: &Entry, disabled: bool) -> io::Result<String> {
+    if disabled {
+        require(entry.file.starts_with("mods/"))?;
+        Ok(format!("{}.disabled", entry.file))
+    } else {
+        Ok(entry.file.clone())
     }
 }
 
 impl<'a> Transaction<'a> {
     pub fn begin(home: &'a Path) -> Result<Self, String> {
-        let root = home.join(UPDATE);
-        fs::create_dir(&root).map_err(|e| format!("{}: {e}", root.display()))?;
+        let lock = lock_instance(home)?;
+        let root = scratch(home).map_err(|e| e.to_string())?;
+        fs::create_dir(&root).map_err(|e| e.to_string())?;
         let tx = Self {
             home,
-            stage: root.join("next"),
+            _lock: lock,
+            stage: root.join("stage"),
             root,
-            retain: false,
         };
         fs::create_dir(&tx.stage).map_err(|e| e.to_string())?;
         Ok(tx)
     }
 
-    // Paths are validated by the planner. Never follow a link in the live package tree
-    // or replace a file this browser doesn't own, including a dangling symlink.
-    fn move_paths(&self, old: &[String], new: &[String]) -> io::Result<Vec<(PathBuf, PathBuf)>> {
-        let mut moves = Vec::new();
-        for path in old.iter().chain(new) {
-            let live = self.home.join(path);
-            let parent = live.parent().unwrap();
-            if parent != self.home {
-                fs::create_dir_all(parent)?;
-                if !parent.symlink_metadata()?.is_dir() {
-                    return Err(io::Error::other(parent.display().to_string()));
-                }
-            }
-            match live.symlink_metadata() {
-                Ok(m) if m.is_symlink() || !old.contains(path) => {
-                    return Err(io::Error::other(live.display().to_string()))
-                }
-                Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
-                _ => {}
-            }
+    fn prepare(
+        &self,
+        selected: Vec<Selection>,
+        manifest: &[u8],
+        flags: Option<&[u8]>,
+    ) -> io::Result<()> {
+        let next = read(&self.stage.join(MANIFEST))?;
+        let entries = strict_entries(&next)?;
+        let journal = Journal {
+            schema: 1,
+            instance: instance(self.home)?,
+            previous: digest(manifest),
+            next: digest(&next),
+            flags: flags.map(digest),
+            selected,
+        };
+        for (i, (source, id, disabled)) in journal.selected.iter().enumerate() {
+            let entry = find(&entries, *source, id)?;
+            let path = self.stage.join(package(entry, *disabled)?);
+            directory(path.parent().unwrap())?;
+            move_into_empty(&path, &self.root.join(format!("new-{i}")))?;
         }
-        for path in old {
-            let live = self.home.join(path);
-            if live.try_exists()? {
-                let backup = self.root.join("original").join(path);
-                fs::create_dir_all(backup.parent().unwrap())?;
-                moves.push((live, backup));
-            }
-        }
-        for path in new {
-            moves.push((self.stage.join(path), self.home.join(path)));
-        }
-        Ok(moves)
+        move_into_empty(&self.stage.join(MANIFEST), &self.root.join("new"))?;
+        fs::remove_dir_all(&self.stage)?;
+        let bytes = serde_json::to_vec(&journal)?;
+        File::create_new(self.root.join("moves"))?.write_all(&bytes)?;
+        File::create_new(self.root.join("seal"))?.write_all(digest(&bytes).as_bytes())?;
+        sync_tree(&self.root)?;
+        require(inspect(self.home, &self.root)?.completed == 0)?;
+        move_into_empty(&self.root, &self.home.join(UPDATE))?;
+        sync_dir(self.home)
     }
 
-    pub fn publish(mut self, old: &[String], new: &[String]) -> Result<(), String> {
-        let moves = self.move_paths(old, new).map_err(|e| e.to_string())?;
-        let journal = self.root.join("moves");
-        let mut file = fs::File::create_new(&journal).map_err(|e| e.to_string())?;
-        for (from, to) in &moves {
-            writeln!(
-                file,
-                "{}\t{}",
-                from.strip_prefix(self.home).unwrap().display(),
-                to.strip_prefix(self.home).unwrap().display()
-            )
+    pub fn publish(
+        self,
+        selected: Vec<Selection>,
+        manifest: &[u8],
+        flags: Option<&[u8]>,
+    ) -> Result<(), String> {
+        self.prepare(selected, manifest, flags)
             .map_err(|e| e.to_string())?;
-        }
-        file.sync_all().map_err(|e| e.to_string())?;
-        drop(file);
-        self.retain = true;
-        for (i, (from, to)) in moves.iter().enumerate() {
-            if let Err(e) = move_into_empty(from, to) {
-                for (src, dst) in moves[..i].iter().rev() {
-                    move_into_empty(dst, src).map_err(|undo| {
-                        format!("{e}. {}: {undo}. {}", src.display(), journal.display())
-                    })?;
-                }
-                self.retain = false;
+        let root = self.home.join(UPDATE);
+        let plan = inspect(self.home, &root).map_err(|e| e.to_string())?;
+        for (from, to) in &plan.moves {
+            if let Err(e) = relocate(from, to) {
+                recover(self.home).map_err(|undo| format!("{}: {e}. {undo}", root.display()))?;
                 return Err(format!("{}: {e}", to.display()));
             }
         }
-        self.retain = false;
-        Ok(())
+        finish(self.home, plan.moves.len()).map_err(|e| e.to_string())
     }
 }
 
-fn move_into_empty(from: &Path, to: &Path) -> io::Result<()> {
-    match to.symlink_metadata() {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => fs::rename(from, to),
-        Err(e) => Err(e),
-        Ok(_) => Err(io::Error::other(to.display().to_string())),
+// Deserialize all entries strictly. Browsing tolerates unknown entries, recovery must not.
+fn strict_entries(bytes: &[u8]) -> io::Result<Vec<Entry>> {
+    #[derive(Deserialize)]
+    struct Manifest {
+        entries: Vec<Entry>,
     }
+    let entries = serde_json::from_slice::<Manifest>(bytes)?.entries;
+    updates::validate_owners(&entries).map_err(io::Error::other)?;
+    Ok(entries)
+}
+
+fn find<'a>(entries: &'a [Entry], source: SourceId, id: &str) -> io::Result<&'a Entry> {
+    entries
+        .iter()
+        .find(|e| e.source == source && e.project == id)
+        .ok_or(io::ErrorKind::InvalidData.into())
+}
+
+struct Plan {
+    moves: Vec<(PathBuf, PathBuf)>,
+    completed: usize,
+}
+
+/// The private slot for each old file is full iff that move happened. A new slot is
+/// empty iff its move happened. This also describes every prefix reached during undo.
+/// Verify *all* live and private bytes before the first reverse rename.
+fn inspect(home: &Path, root: &Path) -> io::Result<Plan> {
+    directory(home)?;
+    directory(root)?;
+    let bytes = read(&root.join("moves"))?;
+    require(read(&root.join("seal"))? == digest(&bytes).as_bytes())?;
+    let journal: Journal = serde_json::from_slice(&bytes)?;
+    require(
+        journal.schema == 1 && journal.instance == instance(home)? && !journal.selected.is_empty(),
+    )?;
+    let flags = home.join(java::MODS_LIST);
+    require(
+        if exists(&flags)? {
+            Some(digest(&read(&flags)?))
+        } else {
+            None
+        } == journal.flags,
+    )?;
+    let manifest = |slot: &str, hash: &str| {
+        let file = root.join(slot);
+        let path = if exists(&file)? {
+            file
+        } else {
+            home.join(MANIFEST)
+        };
+        let data = read(&path)?;
+        require(digest(&data) == hash)?;
+        strict_entries(&data)
+    };
+    let old = manifest("old", &journal.previous)?;
+    let new = manifest("new", &journal.next)?;
+    let mut selected = HashSet::new();
+    for (source, id, _) in &journal.selected {
+        require(selected.insert((*source, id)))?;
+    }
+    require(old.len() == new.len())?;
+    for e in &old {
+        let next = find(&new, e.source, &e.project)?;
+        require(if selected.contains(&(e.source, &e.project)) {
+            e.kind == next.kind
+                && e.version != next.version
+                && e.dependency == next.dependency
+                && crate::browser::horizon::mod_id(e) == crate::browser::horizon::mod_id(next)
+                && crate::native_status::is_native_file(&e.file)
+                    == crate::native_status::is_native_file(&next.file)
+                && (e.verdict.as_deref() != Some("Verified") || next.verdict == e.verdict)
+        } else {
+            e == next
+        })?;
+    }
+    let mut plan = Plan {
+        moves: vec![],
+        completed: 0,
+    };
+    let mut private_count = 2; // moves and seal
+    let mut paths = HashSet::new();
+    let mut occupied = HashSet::new();
+    for (saving, slot, entries) in [(true, "old", old), (false, "new", new)] {
+        let mut steps = vec![];
+        for (i, (source, id, disabled)) in journal.selected.iter().enumerate() {
+            let entry = find(&entries, *source, id)?;
+            let name = package(entry, *disabled)?;
+            let live = home.join(&name);
+            directory(live.parent().unwrap())?;
+            if entry.file.starts_with("mods/") {
+                paths.insert(home.join(&entry.file));
+                paths.insert(home.join(format!("{}.disabled", entry.file)));
+            }
+            steps.push((live, root.join(format!("{slot}-{i}")), Some(entry)));
+        }
+        steps.push((home.join(MANIFEST), root.join(slot), None));
+        for (live, private, entry) in steps {
+            let stored = exists(&private)?;
+            if stored == saving {
+                require(plan.completed == plan.moves.len())?;
+                plan.completed += 1;
+            }
+            paths.insert(live.clone());
+            if stored {
+                private_count += 1;
+            } else {
+                require(occupied.insert(live.clone()))?;
+            }
+            if let Some(entry) = entry {
+                let path = if stored { &private } else { &live };
+                require(exists(path)?)?;
+                updates::check_file(home, entry, path).map_err(io::Error::other)?;
+            }
+            plan.moves.push(if saving {
+                (live, private)
+            } else {
+                (private, live)
+            });
+        }
+    }
+    for unused in paths.difference(&occupied) {
+        require(!exists(unused)?)?;
+    }
+    require(fs::read_dir(root)?.collect::<io::Result<Vec<_>>>()?.len() == private_count)?;
+    Ok(plan)
+}
+
+fn relocate(from: &Path, to: &Path) -> io::Result<()> {
+    directory(from.parent().unwrap())?;
+    directory(to.parent().unwrap())?;
+    move_into_empty(from, to)?;
+    sync_dir(to.parent().unwrap())?;
+    sync_dir(from.parent().unwrap())
+}
+
+fn recover(home: &Path) -> io::Result<()> {
+    let root = home.join(UPDATE);
+    if !exists(&root)? {
+        return Ok(());
+    }
+    let plan = inspect(home, &root)?;
+    for (from, to) in plan.moves[..plan.completed].iter().rev() {
+        relocate(to, from)?;
+    }
+    finish(home, 0)
+}
+
+fn finish(home: &Path, expected: usize) -> io::Result<()> {
+    let root = home.join(UPDATE);
+    require(inspect(home, &root)?.completed == expected)?;
+    let retired = scratch(home)?;
+    move_into_empty(&root, &retired)?;
+    sync_dir(home)?;
+    let _ = fs::remove_dir_all(retired);
+    Ok(())
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_failed_second_move_restores_the_original_files_and_unlocks() {
-        let home = std::env::temp_dir().join(format!("horizon-update-{}", std::process::id()));
-        fs::create_dir(&home).unwrap();
-        let paths = ["mods/a.jar".to_string(), "mods/b.jar".to_string()];
-        fs::create_dir(home.join("mods")).unwrap();
-        for path in &paths {
-            fs::write(home.join(path), path).unwrap();
-        }
-        let tx = Transaction::begin(&home).unwrap();
-        assert!(Transaction::begin(&home).is_err());
-        assert!(ensure_ready(&home).is_ok());
-        fs::write(tx.root.join("moves"), b"interrupted").unwrap();
-        assert!(ensure_ready(&home).is_err());
-        fs::remove_file(tx.root.join("moves")).unwrap();
-        fs::create_dir(tx.stage.join("mods")).unwrap();
-        fs::write(tx.stage.join(&paths[0]), b"new").unwrap();
-        assert!(tx.publish(&paths, &paths).is_err());
-        for path in &paths {
-            assert_eq!(fs::read_to_string(home.join(path)).unwrap(), *path);
-        }
-        let tx = Transaction::begin(&home).unwrap();
-        fs::create_dir(tx.stage.join("mods")).unwrap();
-        for path in &paths {
-            fs::write(tx.stage.join(path), b"new").unwrap();
-        }
-        tx.publish(&paths, &paths).unwrap();
-        for path in &paths {
-            assert_eq!(fs::read(home.join(path)).unwrap(), b"new");
-        }
-        fs::remove_dir_all(home).unwrap();
-    }
-}
+mod tests;

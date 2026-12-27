@@ -161,6 +161,14 @@ pub(super) fn port_hash(dir: &Path) -> Result<String, String> {
         hash.update((name.len() as u64).to_le_bytes());
         hash.update(name.as_bytes());
         let kind = child.file_type().map_err(|e| e.to_string())?;
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            let meta = child.path().symlink_metadata().map_err(|e| e.to_string())?;
+            if meta.file_attributes() & 0x400 != 0 {
+                return Err(child.path().display().to_string());
+            }
+        }
         if kind.is_file() {
             hash.update(b"f");
             hash.update(horizon_mods::index::sha256_file(&child.path())?);

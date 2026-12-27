@@ -819,7 +819,16 @@ pub fn turn_off_revoked(index: &Index, home: &Path) -> Vec<String> {
             continue;
         };
         if let (Kind::Mod, Some(id)) = (e.kind, mod_id(&e)) {
-            if java::is_enabled(home, id) && java::set_enabled(home, id, false).is_ok() {
+            if !java::is_enabled(home, id) {
+                continue;
+            }
+            let Ok(_guard) = installed::lock_instance(home) else {
+                continue;
+            };
+            // A recovery or update could have changed the version since the initial read.
+            if installed::Installed::load(home).find(e.source, &e.project) == Some(&e)
+                && java::set_enabled(home, id, false).is_ok()
+            {
                 out.push(format!(
                     "{} was taken down and is off: {}",
                     e.title, r.reason
@@ -839,6 +848,10 @@ pub fn turn_off_revoked(index: &Index, home: &Path) -> Vec<String> {
 /// time (no waiting on the network), and the index is fetched again in the background for the
 /// next start. Nothing happens when nothing came from the registry.
 pub fn before_play(home: &Path) {
+    if installed::needs_recovery(home) && installed::ensure_ready(home).is_err() {
+        // The instance launch gate reports the pending transaction.
+        return;
+    }
     let from_registry = installed::Installed::load(home)
         .entries
         .iter()

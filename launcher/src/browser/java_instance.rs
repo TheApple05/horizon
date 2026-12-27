@@ -163,6 +163,7 @@ pub fn install(
     progress: &dyn Fn(&str, f32),
 ) -> Result<Vec<Entry>, String> {
     let steps = plan(source, target, project)?;
+    let _guard = installed::lock_instance(home)?;
     let folder = |kind| target.folder(kind).expect("plan checks every kind");
     let was = Installed::load(home).entries;
     let done = installed::put(source, steps, home, &folder, progress)?;
@@ -227,6 +228,7 @@ pub fn update_for(
 
 /// Removes what the browser installed in the instance for `name` (a project id or slug).
 pub fn remove(home: &Path, name: &str) -> Result<Entry, String> {
+    let _guard = installed::lock_instance(home)?;
     let mut installed = Installed::load(home);
     let entry = installed
         .lookup(name)

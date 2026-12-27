@@ -137,6 +137,7 @@ fn install_version_in(
     let pack = Modpack::read(&path)?;
     let home = home(work);
     fs::create_dir_all(&home).map_err(|e| format!("{}: {e}", home.display()))?;
+    let _guard = crate::browser::installed::lock_instance(&home)?;
     let existing = crate::browser::installed::Installed::load(&home);
     let mut mods = Vec::new();
     for m in &pack.manifest.mods {
