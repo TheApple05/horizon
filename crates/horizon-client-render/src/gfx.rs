@@ -11884,7 +11884,9 @@ impl Renderer {
             );
             pass.set_bind_group(0, &self.group, &[]);
             pack_frame(&mut pass);
-            if !defer_sky && (frame.title || (sky_visible && (frame.skybox || frame.end_sky))) {
+            let draw_sky =
+                !defer_sky && (frame.title || (sky_visible && (frame.skybox || frame.end_sky)));
+            if draw_sky {
                 pass.stage(self.own_timing.as_mut(), "sky");
                 let native_sky = !frame.title
                     && frame.skybox
@@ -11994,7 +11996,8 @@ impl Renderer {
             // route does not draw its part of the world at goes with the next one it reaches.
             let mut primitive_stage = 0;
             // RenderLevelStageEvent.AfterSky: behind every terrain, once this pass drew the sky.
-            if pass_primitives && !pack_draws_sky && !pack_draws_terrain {
+            let after_sky = pass_primitives && !pack_draws_sky && !pack_draws_terrain;
+            if after_sky {
                 self.world_primitives
                     .draw_through(&mut pass, &mut primitive_stage, 0);
                 pass.set_bind_group(0, &self.group, &[]);
@@ -12035,11 +12038,29 @@ impl Renderer {
             };
             if let Some(msaa) = msaa {
                 drop(pass);
-                msaa.seed(&self.device, &mut encoder, world_view, world_depth);
-                let mut multisampled = msaa.begin(&mut encoder).forget_lifetime();
+                // With the sky blocked or absent, a clear may be all the world pass did.
+                // Keep a pack's earlier sky and any AfterSky primitives, including their depth.
+                let background = if native_sky_pass || draw_sky || after_sky {
+                    msaa::Background::World(world_view, world_depth)
+                } else {
+                    msaa::Background::Clear(clear)
+                };
+                let mut multisampled = msaa
+                    .begin(
+                        &self.device,
+                        &mut encoder,
+                        background,
+                        self.own_timing.as_mut(),
+                    )
+                    .forget_lifetime();
                 multisampled.set_bind_group(0, &self.group, &[]);
                 pack_frame(&mut multisampled);
-                pass = pack_timing::CountedPass::plain(multisampled);
+                pass = pack_timing::counted(
+                    self.own_timing.as_mut(),
+                    multisampled,
+                    world_pixels,
+                    "terrain",
+                );
             } else if let Some(surface) = &surface {
                 drop(pass);
                 pass = terrain_pass(
@@ -12605,7 +12626,13 @@ impl Renderer {
             }
             if let Some(msaa) = msaa {
                 drop(pass);
-                msaa.resolve(&mut encoder, world_view, world_depth, surface);
+                msaa.resolve(
+                    &mut encoder,
+                    world_view,
+                    world_depth,
+                    surface,
+                    self.own_timing.as_mut(),
+                );
                 pass = plain_pass(&mut encoder);
             } else if surface.is_some() {
                 drop(pass);

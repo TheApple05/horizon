@@ -5,7 +5,10 @@
 //! Its pipelines come with a renderer made while the setting is on, so a start with it off
 //! compiles none (`Renderer::take_msaa_rebuild`); its targets live only while it draws.
 
-use super::{Renderer, SolidPipeline, native_material::SURFACE_FORMAT, reuse, texture_bytes};
+use super::{
+    Renderer, SolidPipeline, native_material::SURFACE_FORMAT, pack_timing::PassTiming, reuse,
+    texture_bytes,
+};
 
 #[cfg(test)]
 #[path = "msaa_tests.rs"]
@@ -224,6 +227,12 @@ pub(super) struct Passes {
     failed: Option<([u32; 2], bool)>,
 }
 
+/// The world immediately before terrain. A clear alone needs no fullscreen copy.
+pub(super) enum Background<'a> {
+    Clear(wgpu::Color),
+    World(&'a wgpu::TextureView, &'a wgpu::TextureView),
+}
+
 impl Passes {
     /// `linear`: the frame holds linear light, which resolves tone-weighted.
     fn new(
@@ -430,12 +439,13 @@ impl Passes {
 
     /// Every sample starts as the world pass left `color` and `depth`: the sky at the far depth,
     /// and whatever a mod pipeline drew and wrote depth for at `AfterSky` (#19057).
-    pub(super) fn seed(
+    fn seed(
         &self,
         device: &wgpu::Device,
         encoder: &mut wgpu::CommandEncoder,
         color: &wgpu::TextureView,
         depth: &wgpu::TextureView,
+        timing: Option<&mut PassTiming>,
     ) {
         let t = self.targets.as_ref().expect("MSAA targets fitted");
         let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -454,6 +464,7 @@ impl Passes {
         });
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("Seed terrain MSAA"),
+            timestamp_writes: timing.and_then(|t| t.writes("MSAA seed")),
             color_attachments: &[Some(attachment(
                 &t.color,
                 wgpu::LoadOp::Clear(wgpu::Color::BLACK),
@@ -466,11 +477,24 @@ impl Passes {
         pass.draw(0..3, 0..1);
     }
 
-    /// The terrain's pass over the seeded samples.
-    pub(super) fn begin<'a>(&self, encoder: &'a mut wgpu::CommandEncoder) -> wgpu::RenderPass<'a> {
+    /// Start the terrain with the world's colour and depth in every sample.
+    pub(super) fn begin<'a>(
+        &self,
+        device: &wgpu::Device,
+        encoder: &'a mut wgpu::CommandEncoder,
+        background: Background<'_>,
+        mut timing: Option<&mut PassTiming>,
+    ) -> wgpu::RenderPass<'a> {
+        let (color, depth) = match background {
+            Background::Clear(clear) => (wgpu::LoadOp::Clear(clear), wgpu::LoadOp::Clear(0.0)),
+            Background::World(color, depth) => {
+                self.seed(device, encoder, color, depth, timing.as_deref_mut());
+                (wgpu::LoadOp::Load, wgpu::LoadOp::Load)
+            }
+        };
         let t = self.targets.as_ref().expect("MSAA targets fitted");
         let colors = [
-            Some(attachment(&t.color, wgpu::LoadOp::Load)),
+            Some(attachment(&t.color, color)),
             Some(attachment(
                 &t.metadata,
                 wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
@@ -478,8 +502,9 @@ impl Passes {
         ];
         encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("4x MSAA terrain"),
+            timestamp_writes: timing.and_then(|t| t.writes("MSAA terrain")),
             color_attachments: &colors[..if t.surface { 2 } else { 1 }],
-            depth_stencil_attachment: Some(depth_attachment(&t.depth, wgpu::LoadOp::Load)),
+            depth_stencil_attachment: Some(depth_attachment(&t.depth, depth)),
             ..Default::default()
         })
     }
@@ -491,6 +516,7 @@ impl Passes {
         color: &wgpu::TextureView,
         depth: &wgpu::TextureView,
         surface: Option<&wgpu::TextureView>,
+        timing: Option<&mut PassTiming>,
     ) {
         let t = self.targets.as_ref().expect("MSAA targets fitted");
         let colors = [
@@ -499,6 +525,7 @@ impl Passes {
         ];
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("Resolve terrain MSAA"),
+            timestamp_writes: timing.and_then(|t| t.writes("MSAA resolve")),
             color_attachments: &colors[..if surface.is_some() { 2 } else { 1 }],
             depth_stencil_attachment: Some(depth_attachment(depth, wgpu::LoadOp::Clear(0.0))),
             ..Default::default()

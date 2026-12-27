@@ -68,6 +68,7 @@ fn split_screen_offers_it_only_with_its_pipelines() {
 /// Without an adapter that multisamples these formats (CI's runners) it returns early.
 #[test]
 fn coverage_resolves_hdr_depth_and_native_surfaces() {
+    let _gpu = crate::gfx::test_gpu::lock();
     let Some(adapter) = crate::gfx::test_gpu::adapter() else {
         return;
     };
@@ -83,7 +84,8 @@ fn coverage_resolves_hdr_depth_and_native_surfaces() {
         &adapter,
         &wgpu::DeviceDescriptor {
             required_features: adapter.features()
-                & wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES,
+                & (wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES
+                    | wgpu::Features::TIMESTAMP_QUERY),
             ..Default::default()
         },
     ) else {
@@ -146,11 +148,11 @@ struct Color {
     // The gamma passes keep their targets from one case to the next: a new size or surface
     // makes them again. Sky 2.0 and terrain 8.0 average to 5.0 as stored, and to 3.5 weighted
     // (2/3 and 8/9, whose mean 7/9 turns back into 3.5).
-    for (linear, surface, height, half) in [
-        (false, false, 4, 5.0),
-        (false, true, 6, 5.0),
-        (false, false, 4, 5.0),
-        (true, false, 4, 3.5),
+    for (linear, surface, height, half, clear_only) in [
+        (false, false, 4, 5.0, false),
+        (false, true, 6, 5.0, false),
+        (false, false, 4, 5.0, true),
+        (true, false, 4, 3.5, false),
     ] {
         let passes = &mut both[usize::from(linear)];
         let size = wgpu::Extent3d {
@@ -222,25 +224,29 @@ struct Color {
             cache: None,
         });
         let mut encoder = device.create_command_encoder(&Default::default());
-        {
-            // Sky's light, above paper white, must survive both seeding and resolution.
+        // Sky's light, above paper white, must survive both paths through the resolve.
+        let sky = wgpu::Color {
+            r: 2.0,
+            g: 2.0,
+            b: 2.0,
+            a: 1.0,
+        };
+        let background = if clear_only {
+            Background::Clear(sky)
+        } else {
             let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                color_attachments: &[Some(attachment(
-                    &color_view,
-                    wgpu::LoadOp::Clear(wgpu::Color {
-                        r: 2.0,
-                        g: 2.0,
-                        b: 2.0,
-                        a: 1.0,
-                    }),
-                ))],
+                color_attachments: &[Some(attachment(&color_view, wgpu::LoadOp::Clear(sky)))],
                 ..Default::default()
             });
+            Background::World(&color_view, &depth_view)
+        };
+        let mut timing = PassTiming::new(&device, &queue);
+        if let Some(t) = &mut timing {
+            t.begin(&device, &queue);
         }
         assert!(passes.fit(&device, [8, height], surface));
-        passes.seed(&device, &mut encoder, &color_view, &depth_view);
         {
-            let mut pass = passes.begin(&mut encoder);
+            let mut pass = passes.begin(&device, &mut encoder, background, timing.as_mut());
             pass.set_pipeline(&pipeline);
             pass.draw(0..6, 0..1);
         }
@@ -249,6 +255,7 @@ struct Color {
             &color_view,
             &depth_view,
             surface.then_some(&metadata_view),
+            timing.as_mut(),
         );
         let stride = 256;
         let plane = u64::from(stride * height);
@@ -285,10 +292,23 @@ struct Color {
             );
         }
         queue.submit([encoder.finish()]);
+        if let Some(t) = &mut timing {
+            t.submitted(&queue);
+        }
         let (tx, rx) = std::sync::mpsc::channel();
         readback.map_async(wgpu::MapMode::Read, .., move |r| tx.send(r).unwrap());
         device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
         rx.recv().unwrap().unwrap();
+        if let Some(mut t) = timing {
+            // Resolve the submitted queries, then collect the readback.
+            t.begin(&device, &queue);
+            device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+            t.begin(&device, &queue);
+            let readings = t.medians();
+            let names: Vec<_> = readings.iter().map(|(name, _)| name.as_str()).collect();
+            let expected = ["MSAA seed", "MSAA terrain", "MSAA resolve"];
+            assert_eq!(names, &expected[usize::from(clear_only)..]);
+        }
         let bytes = readback.get_mapped_range(..).unwrap();
         let word =
             |offset: usize| u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap());
@@ -420,9 +440,9 @@ fn the_seed_keeps_the_depth_drawn_before_it() {
         ..Default::default()
     }));
     assert!(passes.fit(&device, [64, 4], false));
-    passes.seed(&device, &mut encoder, &color_view, &depth_view);
-    drop(passes.begin(&mut encoder));
-    passes.resolve(&mut encoder, &color_view, &depth_view, None);
+    let background = Background::World(&color_view, &depth_view);
+    drop(passes.begin(&device, &mut encoder, background, None));
+    passes.resolve(&mut encoder, &color_view, &depth_view, None, None);
     let readback = device.create_buffer(&wgpu::BufferDescriptor {
         label: None,
         size: 256 * 4,
