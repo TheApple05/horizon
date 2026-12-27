@@ -1336,8 +1336,10 @@ mod tests {
                 _ => {}
             }
             let mut frame = SkinFrame::default();
-            let mut models = SkinModels::default();
-            models.creeper_poses = true;
+            let mut models = SkinModels {
+                creeper_poses: true,
+                ..Default::default()
+            };
             let mut skin = Skin::new(&mut models, &mut frame);
             assert!(skin.draw(&model, base, &poses, paint));
             let (lo, hi) = skin.bounds.unwrap();
