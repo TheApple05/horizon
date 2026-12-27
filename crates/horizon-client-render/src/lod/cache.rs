@@ -9,7 +9,7 @@ use std::{
     fs::{File, OpenOptions},
     hash::BuildHasher,
     io::{Read, Seek, SeekFrom, Write},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
 
@@ -24,10 +24,10 @@ const MAX_RECORD: u32 = 1 << 22;
 const MAX_RAW: usize = MAX_RECORD as usize * 8;
 
 // A single DiskCache keeps at most 64 region handles, including during a miss.
-// Missing regions share the same slots so exploring empty space is bounded too.
+// Only locked, current files belong in the index.
 const SHARDS: usize = 8;
 const REGIONS_PER_SHARD: usize = 8;
-type Regions = Vec<((i32, i32), Option<Region>)>;
+type Regions = Vec<((i32, i32), Region)>;
 type Columns = Arc<[Column; 256]>;
 
 mod entries;
@@ -133,7 +133,7 @@ impl DiskCache {
         // a replacement, so update only the record we actually examined.
         if (!entry.checked() || result.is_none())
             && let Ok(mut regions) = self.shard(x, z).lock()
-            && let Some((_, Some(current))) = regions.iter_mut().find(|r| r.0 == (x >> 5, z >> 5))
+            && let Some((_, current)) = regions.iter_mut().find(|r| r.0 == (x >> 5, z >> 5))
             && let Some(prior) = current.index.get_mut((x, z))
             && prior.offset == entry.offset
             && prior.checksum == entry.checksum
@@ -206,32 +206,32 @@ impl DiskCache {
         z: i32,
         create: bool,
     ) -> Option<&'a mut Region> {
-        let at = (x >> 5, z >> 5);
+        let at @ (rx, rz) = (x >> 5, z >> 5);
         // Most recent first. A hit on the current region moves nothing.
         if let Some(i) = regions.iter().position(|entry| entry.0 == at) {
             regions[..=i].rotate_right(1);
-            if !create || regions[0].1.is_some() {
-                return regions[0].1.as_mut();
-            }
-            // The write will retry a missing region. Forget the old miss
-            // even if another process now owns the file and open fails.
-            regions.remove(0);
+            return Some(&mut regions[0].1);
+        }
+        // A different sampler may publish a region immediately after a miss.
+        // Probe again on each read, before evicting a useful open file.
+        let path = self.dir.join(format!("r.{rx}.{rz}.hlod"));
+        if !create && !path.try_exists().ok()? {
+            return None;
         }
         if regions.len() == REGIONS_PER_SHARD {
             regions.pop(); // Close the oldest before opening the replacement.
         }
-        // Only cache a definite miss. A busy lock or an I/O error must
-        // allow the next read to reopen the region without a local write.
-        let region = self.open(at, create).ok()?;
+        let region = self.open(&path, at, create).ok()??;
         regions.insert(0, (at, region));
-        regions[0].1.as_mut()
+        Some(&mut regions[0].1)
     }
 
-    fn open(&self, (rx, rz): (i32, i32), create: bool) -> std::io::Result<Option<Region>> {
-        let path = self.dir.join(format!("r.{rx}.{rz}.hlod"));
-        if !create && !path.try_exists()? {
-            return Ok(None);
-        }
+    fn open(
+        &self,
+        path: &Path,
+        (rx, rz): (i32, i32),
+        create: bool,
+    ) -> std::io::Result<Option<Region>> {
         if create {
             std::fs::create_dir_all(&self.dir)?;
         }
@@ -240,7 +240,7 @@ impl DiskCache {
             .write(true)
             .create(create)
             .truncate(false)
-            .open(&path)?;
+            .open(path)?;
         // Hold a nonblocking OS lock for the entire lifetime of the index.
         // A second sampler must never truncate the region beneath our cursor,
         // even if the replacement would have exactly the same length.
@@ -547,7 +547,7 @@ mod tests {
     }
 
     #[test]
-    fn open_files_and_cached_misses_stay_bounded_across_evictions() {
+    fn missing_files_preserve_the_bounded_open_regions() {
         let dir = std::env::temp_dir().join(format!("horizon-lod-evict-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let cache = DiskCache::new(dir.clone(), 7);
@@ -562,9 +562,24 @@ mod tests {
             cache.put(-1 - i * 32, 0, &columns(i as u32));
             check_limit();
         }
-        for i in 0..count {
-            assert!(cache.get(32 * i, 0).is_none());
-            check_limit();
+        let keys = || {
+            cache.regions.each_ref().map(|shard| {
+                shard
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .map(|r| r.0)
+                    .collect::<Vec<_>>()
+            })
+        };
+        let before = keys();
+        assert!(before.iter().any(|keys| keys.len() == REGIONS_PER_SHARD));
+        for _ in 0..2 {
+            for i in 0..count {
+                assert!(cache.get(32 * i, 0).is_none());
+                check_limit();
+            }
+            assert_eq!(keys(), before);
         }
         // A miss can become a hit without waiting for eviction.
         cache.put((count - 1) * 32, 0, &columns(9));
@@ -739,7 +754,7 @@ mod tests {
         for n in 1..=partial.len() {
             {
                 let mut regions = cache.shard(0, 0).lock().unwrap();
-                let file = &mut regions[0].1.as_mut().unwrap().file;
+                let file = &mut regions[0].1.file;
                 file.seek(SeekFrom::End(0)).unwrap();
                 file.write_all(&partial[..n]).unwrap();
             }
@@ -822,6 +837,29 @@ mod tests {
             cache.put(x, z, &columns(3));
             assert_eq!(*cache.get(x, z).unwrap(), columns(3));
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn next_read_observes_an_external_write_after_a_missing_or_stale_region() {
+        let dir = std::env::temp_dir().join(format!("horizon-lod-publish-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let reader = DiskCache::new(dir.clone(), 7);
+        for x in [-7, 32] {
+            if x == 32 {
+                DiskCache::new(dir.clone(), 8).put(x, 19, &columns(2));
+            }
+            assert!(reader.get(x, 19).is_none());
+            let writer = DiskCache::new(dir.clone(), 7);
+            writer.put(x, 19, &columns(1));
+            assert_eq!(*writer.get(x, 19).unwrap(), columns(1));
+            drop(writer);
+            assert_eq!(
+                *reader.get(x, 19).expect("external publication"),
+                columns(1)
+            );
+        }
+        drop(reader);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

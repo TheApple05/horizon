@@ -73,6 +73,23 @@ sampler skips a busy region and can retry on the next read or write. A checksum 
 a cache miss. Test contention, unsupported locks, truncated writes and
 reconstruction cost on every filesystem used for release.
 
+### Reading after another sampler writes
+
+Keep only locked files with current headers in the eight shards of eight
+regions each. After a miss, another process can create the file or replace
+a stale header and release its lock. The next read checks the path again.
+Check existence before evicting an open region so a walk through empty
+space preserves the current files and their order. A missing chunk inside
+an already locked region still uses its in-memory index.
+
+This costs a filesystem metadata query on every repeated lookup of an
+absent file. Measure that path separately from a sweep of distinct misses
+and from alternating full-shard hits and misses. Count file opens as well
+as elapsed time. An existing but contended file can still displace a
+region when the shard is full, because a free handle is needed before
+opening the replacement. Do not infer network filesystem consistency
+or whole-world throughput from local tests.
+
 ### Index memory and writer limits
 
 Only after verifying both signed region coordinates, map a chunk to the
