@@ -320,3 +320,36 @@ fn the_page_search_keeps_the_players_filters_but_not_their_version() {
     assert_eq!(t.describe(Kind::Mod), "Minecraft 1.21.1 with fabric");
     assert_eq!(t.describe(Kind::ResourcePack), "Minecraft 1.21.1");
 }
+
+#[test]
+fn staged_updates_keep_disabled_jars_and_leave_the_unselected_set_untouched() {
+    use crate::browser::installed::updates;
+    let home = home("batch");
+    let t = target("1.21.1", Some("fabric"));
+    let mut fake = Fake::default();
+    for id in ["one", "two", "three"] {
+        fake.release(id, Kind::Mod, "1", &["1.21.1"], &["fabric"], &[]);
+        install(&fake, &t, &fake.project(id).unwrap(), &home, NONE).unwrap();
+        if id != "three" {
+            fake.release(id, Kind::Mod, "2", &["1.21.1"], &["fabric"], &[]);
+        }
+    }
+    let entries = Installed::load(&home).entries;
+    set_on(&home, &entries[0], false).unwrap();
+    set_on(&home, &entries[2], false).unwrap();
+    let sources: Vec<Box<dyn Source>> = vec![Box::new(fake)];
+    let offers = updates::check_with(&sources, &entries, Some(&t)).unwrap();
+    updates::apply_with(&sources, &home, &entries, Some(&t), &offers, NONE).unwrap();
+    assert_eq!(
+        fs::read(home.join("mods/one-2.jar.disabled")).unwrap(),
+        b"one 2"
+    );
+    assert!(!home.join("mods/one-2.jar").exists());
+    assert!(!home.join("mods/one-1.jar.disabled").exists());
+    assert_eq!(fs::read(home.join("mods/two-2.jar")).unwrap(), b"two 2");
+    assert_eq!(
+        fs::read(home.join("mods/three-1.jar.disabled")).unwrap(),
+        b"three 1"
+    );
+    fs::remove_dir_all(home).unwrap();
+}

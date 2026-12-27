@@ -360,6 +360,7 @@ fn fill(arg: &str, vars: &HashMap<&str, String>) -> String {
 /// The command that starts `version` (its JSON) as `launch` says, run in the game folder.
 /// Unpacks natives and lays out old assets first.
 pub fn command(version: &Value, launch: &Launch) -> Result<Command, String> {
+    crate::browser::installed::ensure_ready(launch.game_dir)?;
     let id = version["id"].as_str().ok_or("The version file has no id")?;
     let main = version["mainClass"]
         .as_str()

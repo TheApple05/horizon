@@ -165,7 +165,7 @@ impl Launcher {
         };
         let update = row.entry.as_ref().and_then(|e| {
             let key = (e.source, e.project.clone());
-            let number = self.mods.updates.get(&key)?.clone();
+            let number = self.mods.updates.get(&key)?.number.clone();
             let (source, id) = key;
             let chip = ui::quiet(
                 SharedString::from(format!("mod-update-{id}")),

@@ -637,7 +637,25 @@ pub fn origins(home: &Path) -> Vec<Origin> {
 pub fn install(home: &Path, found: &Resolved, packed: &Packed) -> Result<Origin, String> {
     let target = home.join(INSTALLED).join(format!("{}.hnmod", packed.id));
     let alternate = home.join(INSTALLED).join(format!("{}.hmod", packed.id));
-    if alternate.exists() || target.exists() && origin(home, &packed.id).is_none() {
+    let previous = origin(home, &packed.id);
+    if let Some(prior) = &previous {
+        if prior.id != packed.id
+            || !prior.owner.eq_ignore_ascii_case(&found.owner)
+            || !prior.repo.eq_ignore_ascii_case(&found.repo)
+        {
+            return Err(format!(
+                "{} · {} ≠ {}/{}",
+                packed.id,
+                prior.label(),
+                found.owner,
+                found.repo
+            ));
+        }
+        if target.exists() && horizon_mods::index::sha256_file(&target)? != prior.sha256 {
+            return Err(format!("{} · SHA-256 ≠ {}", target.display(), prior.sha256));
+        }
+    }
+    if alternate.exists() || target.exists() && previous.is_none() {
         return Err(format!(
             "{} is already installed and not from GitHub: remove it first.",
             packed.id
@@ -658,7 +676,9 @@ pub fn install(home: &Path, found: &Resolved, packed: &Packed) -> Result<Origin,
     let text = serde_json::to_string_pretty(&record).map_err(|e| e.to_string())?;
     let path = origin_path(home, &packed.id);
     fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
-    java::set_enabled(home, &packed.id, true)?;
+    if previous.is_none() {
+        java::set_enabled(home, &packed.id, true)?;
+    }
     let _ = fs::remove_file(&packed.file);
     Ok(record)
 }

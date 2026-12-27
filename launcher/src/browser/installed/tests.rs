@@ -337,6 +337,25 @@ fn java_mods_are_ported_turned_on_refused_on_clashes_and_removed() {
     assert!(clash.contains("shares its id or namespace"), "{clash}");
     assert!(!home.join("horizon-mods/gem").exists());
 
+    super::super::java::set_enabled(&home, "ruby", false).unwrap();
+    fake.release("ruby", "2", &[], &ruby, false);
+    install(&fake, &fake.project("ruby").unwrap(), false, &home, NONE).unwrap();
+    assert_eq!(Installed::load(&home).lookup("ruby").unwrap().number, "2");
+    assert!(!super::super::java::is_enabled(&home, "ruby"));
+
+    let entries = Installed::load(&home).entries;
+    fake.release("ruby", "3", &[], &ruby, false);
+    let sources: Vec<Box<dyn Source>> = vec![Box::new(fake)];
+    let offers = updates::check_with(&sources, &entries, None).unwrap();
+    let edit = home.join("horizon-mods/ruby/player-edit.txt");
+    fs::write(&edit, b"keep me").unwrap();
+    assert!(updates::apply_with(&sources, &home, &entries, None, &offers, NONE).is_err());
+    assert_eq!(fs::read(&edit).unwrap(), b"keep me");
+    fs::remove_file(edit).unwrap();
+    updates::apply_with(&sources, &home, &entries, None, &offers, NONE).unwrap();
+    assert!(!super::super::java::is_enabled(&home, "ruby"));
+    assert_eq!(Installed::load(&home).lookup("ruby").unwrap().number, "3");
+
     let removed = remove(&home, "ruby").unwrap();
     assert_eq!(removed.kind, Kind::Mod);
     assert!(!home.join("horizon-mods/ruby").exists());
@@ -457,4 +476,159 @@ fn data_packs_go_into_a_world_when_something_in_them_runs() {
         .collect();
     assert_eq!(names.len(), 2, "{names:?}");
     fs::remove_dir_all(world.parent().unwrap().parent().unwrap()).unwrap();
+}
+
+#[test]
+fn update_all_isolates_failed_downloads_and_catalog_drift() {
+    let home = home("staged");
+    let mut fake = Fake::default();
+    fake.add(project("base", Kind::ResourcePack));
+    fake.add(project("addon", Kind::ResourcePack));
+    fake.release("base", "1", &[], b"base 1", false);
+    fake.release("addon", "1", &["base"], b"addon 1", false);
+    install(&fake, &fake.project("addon").unwrap(), false, &home, NONE).unwrap();
+    let entries = Installed::load(&home).entries;
+    let original = fs::read(home.join(MANIFEST)).unwrap();
+    fs::write(home.join("horizon-mods.txt"), b"mod.demo:false\n").unwrap();
+    fake.release("base", "2", &[], b"base 2", false);
+    fake.release("addon", "2", &["base"], b"addon 2", true);
+    let bad: Vec<Box<dyn Source>> = vec![Box::new(fake)];
+    let selected = updates::check_with(&bad, &entries, None).unwrap();
+    let apply = |sources: &[Box<dyn Source>], selected: &updates::Updates| {
+        updates::apply_with(sources, &home, &entries, None, selected, NONE)
+    };
+    let unchanged = || {
+        assert_eq!(fs::read(home.join(MANIFEST)).unwrap(), original);
+        for name in ["base", "addon"] {
+            let dir = home.join("resourcepacks");
+            assert_eq!(
+                fs::read_to_string(dir.join(format!("{name}-1.zip"))).unwrap(),
+                format!("{name} 1")
+            );
+            assert!(!dir.join(format!("{name}-2.zip")).exists());
+        }
+        assert_eq!(
+            fs::read(home.join("horizon-mods.txt")).unwrap(),
+            b"mod.demo:false\n"
+        );
+    };
+    assert!(updates::check_with(&[], &entries, None).is_err());
+    assert!(apply(&bad, &selected).unwrap_err().contains("checksum"));
+    unchanged();
+
+    // Even two levels down, an unlisted project cannot quietly join the instance.
+    let mut expanded = Fake::default();
+    for id in ["base", "addon", "unlisted"] {
+        expanded.add(project(id, Kind::ResourcePack));
+    }
+    expanded.release("unlisted", "1", &[], b"extra", false);
+    expanded.release("base", "2", &["unlisted"], b"base 2", false);
+    expanded.release("addon", "2", &["base"], b"addon 2", false);
+    let extra: Vec<Box<dyn Source>> = vec![Box::new(expanded)];
+    let offers = updates::check_with(&extra, &entries, None).unwrap();
+    assert!(apply(&extra, &offers).is_err());
+    assert!(!home.join("resourcepacks/unlisted-1.zip").exists());
+    unchanged();
+
+    let mut fixed = Fake::default();
+    fixed.add(project("base", Kind::ResourcePack));
+    fixed.add(project("addon", Kind::ResourcePack));
+    fixed.release("base", "2", &[], b"base 2", false);
+    // Same project, version id and number. Different bytes after the offer.
+    fixed.release("addon", "2", &["base"], b"new addon 2", false);
+    let good: Vec<Box<dyn Source>> = vec![Box::new(fixed)];
+    assert!(apply(&good, &selected).is_err());
+    unchanged();
+
+    let checked = updates::check_with(&good, &entries, None).unwrap();
+    let mut ambiguous = entries.clone();
+    ambiguous[1].file = ambiguous[0].file.clone();
+    Installed {
+        entries: ambiguous.clone(),
+    }
+    .save(&home)
+    .unwrap();
+    let one = checked
+        .iter()
+        .filter(|((_, project), _)| project == "base")
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    assert!(updates::apply_with(&good, &home, &ambiguous, None, &one, NONE).is_err());
+    fs::write(home.join(MANIFEST), &original).unwrap();
+    unchanged();
+
+    // A local editor races a download after the plan was frozen. Never overwrite it.
+    let local_edit = home.join("resourcepacks/base-1.zip");
+    let edit = |_: &str, _: f32| fs::write(&local_edit, b"my edit").unwrap();
+    assert!(updates::apply_with(&good, &home, &entries, None, &checked, &edit).is_err());
+    assert_eq!(fs::read(&local_edit).unwrap(), b"my edit");
+    assert_eq!(fs::read(home.join(MANIFEST)).unwrap(), original);
+    fs::write(local_edit, b"base 1").unwrap();
+    unchanged();
+
+    let mut only_addon = checked.clone();
+    only_addon.remove(&(SourceId::Modrinth, "base".into()));
+    assert!(apply(&good, &only_addon).is_err(), "base was not selected");
+    unchanged();
+    // The staged home cannot see an unmanaged collision. Publication must still refuse it.
+    let local = home.join("resourcepacks/addon-2.zip");
+    fs::write(&local, b"local override").unwrap();
+    assert!(apply(&good, &checked).is_err());
+    assert_eq!(fs::read(&local).unwrap(), b"local override");
+    fs::remove_file(local).unwrap();
+    unchanged();
+
+    assert_eq!(apply(&good, &checked).unwrap().len(), 2);
+    assert_eq!(
+        fs::read(home.join("resourcepacks/addon-2.zip")).unwrap(),
+        b"new addon 2"
+    );
+    assert_eq!(
+        fs::read(home.join("resourcepacks/base-2.zip")).unwrap(),
+        b"base 2"
+    );
+    assert_eq!(
+        fs::read(home.join("horizon-mods.txt")).unwrap(),
+        b"mod.demo:false\n"
+    );
+    assert!(Installed::load(&home)
+        .entries
+        .iter()
+        .all(|e| e.number == "2"));
+    assert!(Installed::load(&home).lookup("base").unwrap().dependency);
+    assert!(apply(&good, &checked).is_err(), "the old manifest is stale");
+    fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn update_batches_keep_every_offered_file_at_one_ten_and_a_hundred_projects() {
+    for count in [1, 10, 100] {
+        let home = home(&format!("batch-{count}"));
+        let mut fake = Fake::default();
+        for i in 0..count {
+            let id = format!("p{i}");
+            fake.add(project(&id, Kind::ResourcePack));
+            fake.release(&id, "1", &[], b"old", false);
+            install(&fake, &fake.project(&id).unwrap(), false, &home, NONE).unwrap();
+            fake.release(&id, "2", &[], id.as_bytes(), false);
+        }
+        let entries = Installed::load(&home).entries;
+        let sources: Vec<Box<dyn Source>> = vec![Box::new(fake)];
+        let selected = updates::check_with(&sources, &entries, None).unwrap();
+        assert_eq!(selected.len(), count);
+        updates::apply_with(&sources, &home, &entries, None, &selected, NONE).unwrap();
+        assert!(
+            updates::check_with(&sources, &Installed::load(&home).entries, None)
+                .unwrap()
+                .is_empty()
+        );
+        for i in 0..count {
+            assert_eq!(
+                fs::read_to_string(home.join(format!("resourcepacks/p{i}-2.zip"))).unwrap(),
+                format!("p{i}")
+            );
+            assert!(!home.join(format!("resourcepacks/p{i}-1.zip")).exists());
+        }
+        fs::remove_dir_all(home).unwrap();
+    }
 }

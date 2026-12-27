@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 const CHECKS: &str = "mod-browser/checks-1";
 /// The game's mod folder and on-list, beside `options.txt` (`horizon_client::mod_list`).
 pub const MODS_DIR: &str = "horizon-mods";
-const MODS_LIST: &str = "horizon-mods.txt";
+pub(super) const MODS_LIST: &str = "horizon-mods.txt";
 /// How deep required mods are followed.
 const MAX_DEPTH: usize = 3;
 
@@ -140,6 +140,55 @@ pub fn set_enabled(home: &Path, id: &str, on: bool) -> Result<(), String> {
     fs::write(&path, out).map_err(|e| format!("{}: {e}", path.display()))
 }
 
+/// Hash the complete installed port, including names, empty directories and file types.
+/// Do not follow links or silently drop a path we cannot represent.
+pub(super) fn port_hash(dir: &Path) -> Result<String, String> {
+    use sha2::{Digest, Sha256};
+    if !dir.symlink_metadata().map_err(|e| e.to_string())?.is_dir() {
+        return Err(dir.display().to_string());
+    }
+    let mut children = fs::read_dir(dir)
+        .map_err(|e| e.to_string())?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())?;
+    children.sort_by_key(|e| e.file_name());
+    let mut hash = Sha256::new();
+    for child in children {
+        let name = child
+            .file_name()
+            .into_string()
+            .map_err(|_| child.path().display().to_string())?;
+        hash.update((name.len() as u64).to_le_bytes());
+        hash.update(name.as_bytes());
+        let kind = child.file_type().map_err(|e| e.to_string())?;
+        if kind.is_file() {
+            hash.update(b"f");
+            hash.update(horizon_mods::index::sha256_file(&child.path())?);
+        } else if kind.is_dir() {
+            hash.update(b"d");
+            hash.update(port_hash(&child.path())?);
+        } else {
+            return Err(child.path().display().to_string());
+        }
+    }
+    Ok(format!("{:x}", hash.finalize()))
+}
+
+pub(super) fn original_port_hash(home: &Path, entry: &Entry) -> Result<String, String> {
+    if let Some(digest) = &entry.port_sha256 {
+        return Ok(digest.clone());
+    }
+    // Pre-fingerprint installs can still be checked against the cached, unmodified carry.
+    let (_, hex) = entry
+        .checksum
+        .split_once(':')
+        .ok_or_else(|| entry.file.clone())?;
+    if hex.len() < 32 || !hex.bytes().all(|c| c.is_ascii_hexdigit()) {
+        return Err(entry.file.clone());
+    }
+    port_hash(&checks(home).join(&hex[..hex.len().min(40)]).join("carry"))
+}
+
 fn copy_dir(from: &Path, to: &Path) -> Result<(), String> {
     fs::create_dir_all(to).map_err(|e| format!("{}: {e}", to.display()))?;
     for entry in fs::read_dir(from).map_err(|e| format!("{}: {e}", from.display()))? {
@@ -253,14 +302,20 @@ impl Job<'_> {
         copy_dir(&carry, &part).inspect_err(|_| {
             let _ = fs::remove_dir_all(&part);
         })?;
+        let port_sha256 = Some(port_hash(&part)?);
+        let mut enable = old.is_none();
         if let Some(old) = &old {
             let _ = fs::remove_dir_all(home.join(&old.file));
             if old.file != relative {
-                let _ = set_enabled(home, old.file.trim_start_matches("horizon-mods/"), false);
+                let previous = old.file.trim_start_matches("horizon-mods/");
+                enable = is_enabled(home, previous);
+                set_enabled(home, previous, false)?;
             }
         }
         fs::rename(&part, &target).map_err(|e| format!("{}: {e}", target.display()))?;
-        set_enabled(home, &check.mod_id, true)?;
+        if enable {
+            set_enabled(home, &check.mod_id, true)?;
+        }
         let (algo, hash) = file.checksum().expect("checked files have one");
         let entry = Entry {
             source: project.source,
@@ -272,6 +327,7 @@ impl Job<'_> {
             number: version.number.clone(),
             file: relative,
             checksum: format!("{algo}:{hash}"),
+            port_sha256,
             page: project.page.clone(),
             dependency: dependency && old.as_ref().is_none_or(|o| o.dependency),
             verdict: Some(check.verdict.label().to_owned()),
