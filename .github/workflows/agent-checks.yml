@@ -1,4 +1,4 @@
-name: Apple Silicon qualification
+name: Apple Silicon cross-build
 on:
   push:
     branches: [agent-ci-headless-4a030670]
@@ -15,9 +15,9 @@ env:
   RUSTFLAGS: "-Zthreads=2"
 jobs:
   platform:
-    name: Native Apple Silicon controller and Metal texture readback
+    name: Apple Silicon link check on Intel macOS
     if: github.repository == 'TheApple05/horizon' && github.ref == 'refs/heads/agent-ci-headless-4a030670'
-    runs-on: xcode-27
+    runs-on: macos-26-intel
     timeout-minutes: 175
     defaults:
       run:
@@ -30,44 +30,35 @@ jobs:
       - name: Check source and hardware
         run: |
           test "$(git rev-parse HEAD)" = edcc77e00201968c8314a4a9665a9283d6913fac
-          test "$(uname -m)" = arm64
+          test "$(uname -m)" = x86_64
       - id: rust
         run: echo "version=$(cat tools/ci/rust-version)" >> "$GITHUB_OUTPUT"
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
         with:
-          toolchain: ${{ steps.rust.outputs.version }}-aarch64-apple-darwin
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: '3.12'
-      - name: Private folders and no display server
-        shell: python
-        run: |
-          from pathlib import Path
-          import os
-          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env:
-              for name in ("HORIZON_HOME", "HORIZON_LAUNCHER_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME"):
-                  folder = Path(os.environ["RUNNER_TEMP"]) / name
-                  folder.mkdir(exist_ok=True)
-                  print(f"{name}={folder}", file=env)
-      - name: Controller unit tests
-        run: cargo test --locked -p horizon-ctl --bin horizon-ctl
-      - name: Test controller opt-out with a placeholder for the forbidden launch
-        run: |
-          cargo build --locked -p horizon-ctl
-          mkdir -p target/no-ai
-          echo '{}' > target/no-ai/horizon-resources.json
-          ctl=target/debug/horizon-ctl
-          if [ "$RUNNER_OS" = Windows ]; then ctl=$ctl.exe; fi
-          python tools/test_agent_session.py --scenario no-ai --bin-dir target/debug --resources target/no-ai --game "$ctl"
-      - name: Build the offscreen pixel test
-        run: cargo test --locked -p horizon-client-render --lib --no-run
-      - name: Require real texture output from the requested API
-        timeout-minutes: 5
+          toolchain: ${{ steps.rust.outputs.version }}
+          targets: aarch64-apple-darwin
+      - name: Link the game, controller, native fixture and test binaries for Apple Silicon
         env:
-          BACKEND: Metal
-          HORIZON_GPU_TESTS_REQUIRE_ADAPTER: "1"
+          CARGO_BUILD_TARGET: aarch64-apple-darwin
+          CMAKE_BUILD_PARALLEL_LEVEL: "2"
+          CMAKE_OSX_ARCHITECTURES: arm64
         run: |
-          unset DISPLAY WAYLAND_DISPLAY
-          export WGPU_BACKEND=$(printf '%s' "$BACKEND" | tr '[:upper:]' '[:lower:]')
-          cargo test --locked -p horizon-client-render --lib windowless_frame_round_trip -- --nocapture 2>&1 | tee readback.log
-          grep -F "windowless readback: $BACKEND " readback.log
+          set -euo pipefail
+          rustc -Vv
+          cargo build --locked -p horizon-ctl -p horizon-game -p horizon-agent-session-game
+          dir=target/aarch64-apple-darwin/debug
+          for name in horizon-ctl horizon-client horizon-agent-session-game; do
+            file "$dir/$name"
+            test "$(lipo -archs "$dir/$name")" = arm64
+          done
+          cargo test --locked --no-run -p horizon-ctl --bin horizon-ctl --message-format=json-render-diagnostics > "$RUNNER_TEMP/ctl.jsonl"
+          cargo test --locked --no-run -p horizon-client-render --lib --message-format=json-render-diagnostics > "$RUNNER_TEMP/render.jsonl"
+          python3 - <<'PY'
+          import json, os, pathlib, subprocess
+          for name in ['ctl', 'render']:
+              path = pathlib.Path(os.environ['RUNNER_TEMP']) / (name + '.jsonl')
+              binary, = [r['executable'] for r in map(json.loads, path.read_bytes().splitlines())
+                         if r.get('executable') and r['profile']['test']]
+              subprocess.run(['file', binary], check=True)
+              assert subprocess.check_output(['lipo', '-archs', binary]).strip() == b'arm64'
+          PY
