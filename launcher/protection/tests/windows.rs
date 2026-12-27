@@ -129,6 +129,7 @@ fn processor_failure_keeps_a_private_bounded_tail() -> io::Result<()> {
     let mut processor = Command::new(exe);
     processor
         .args([
+            "--include-ignored",
             "--exact",
             "processor_failure_keeps_a_private_bounded_tail",
             "--nocapture",
