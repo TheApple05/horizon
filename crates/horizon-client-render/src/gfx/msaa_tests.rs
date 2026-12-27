@@ -130,10 +130,12 @@ fn shade(in: Vertex) -> Surface {
 struct Color {
     @location(0) color: vec4<f32>,
     @builtin(sample_mask) coverage: u32,
+    @builtin(frag_depth) depth: f32,
 }
 @fragment fn color(in: Vertex) -> Color {
     let result = shade(in);
-    return Color(result.color, result.coverage);
+    // Column 3 covers the pixel at the far depth. It must not turn into sky.
+    return Color(result.color, result.coverage, select(in.p.z, 0.0, u32(in.p.x) == 3u));
 }
 "#
             )
@@ -148,11 +150,13 @@ struct Color {
     // The gamma passes keep their targets from one case to the next: a new size or surface
     // makes them again. Sky 2.0 and terrain 8.0 average to 5.0 as stored, and to 3.5 weighted
     // (2/3 and 8/9, whose mean 7/9 turns back into 3.5).
-    for (linear, surface, height, half, clear_only) in [
-        (false, false, 4, 5.0, false),
-        (false, true, 6, 5.0, false),
-        (false, false, 4, 5.0, true),
-        (true, false, 4, 3.5, false),
+    for (linear, surface, height, half, clear_only, resolve_sky) in [
+        (false, false, 4, 5.0, false, false),
+        (false, true, 6, 5.0, false, false),
+        (false, false, 4, 5.0, true, false),
+        (false, false, 4, 5.0, false, true),
+        (true, false, 4, 3.5, false, false),
+        (true, false, 4, 3.5, false, true),
     ] {
         let passes = &mut both[usize::from(linear)];
         let size = wgpu::Extent3d {
@@ -231,20 +235,28 @@ struct Color {
             b: 2.0,
             a: 1.0,
         };
+        assert!(passes.fit(&device, [8, height], surface));
+        let input = resolve_sky.then(|| passes.sky(&device).unwrap());
         let background = if clear_only {
             Background::Clear(sky)
         } else {
             let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                color_attachments: &[Some(attachment(&color_view, wgpu::LoadOp::Clear(sky)))],
+                color_attachments: &[Some(attachment(
+                    input.map_or(&color_view, |s| &s.color),
+                    wgpu::LoadOp::Clear(sky),
+                ))],
                 ..Default::default()
             });
-            Background::World(&color_view, &depth_view)
+            if resolve_sky {
+                Background::Clear(wgpu::Color::TRANSPARENT)
+            } else {
+                Background::World(&color_view, &depth_view)
+            }
         };
         let mut timing = PassTiming::new(&device, &queue);
         if let Some(t) = &mut timing {
             t.begin(&device, &queue);
         }
-        assert!(passes.fit(&device, [8, height], surface));
         {
             let mut pass = passes.begin(&device, &mut encoder, background, timing.as_mut());
             pass.set_pipeline(&pipeline);
@@ -255,6 +267,7 @@ struct Color {
             &color_view,
             &depth_view,
             surface.then_some(&metadata_view),
+            input,
             timing.as_mut(),
         );
         let stride = 256;
@@ -307,7 +320,7 @@ struct Color {
             let readings = t.medians();
             let names: Vec<_> = readings.iter().map(|(name, _)| name.as_str()).collect();
             let expected = ["MSAA seed", "MSAA terrain", "MSAA resolve"];
-            assert_eq!(names, &expected[usize::from(clear_only)..]);
+            assert_eq!(names, &expected[usize::from(clear_only || resolve_sky)..]);
         }
         let bytes = readback.get_mapped_range(..).unwrap();
         let word =
@@ -341,7 +354,14 @@ struct Color {
                         if x == 0 { 1.0 } else { 0.25 },
                         "HDR light code must not be averaged"
                     );
-                    assert_eq!(depth, if x == 0 { 0.0 } else { 0.75 });
+                    assert_eq!(
+                        depth,
+                        if x == 0 || (x == 3 && !surface) {
+                            0.0
+                        } else {
+                            0.75
+                        }
+                    );
                 } else if color[0] > 2.0 && color[0] < 8.0 {
                     geometric_edges += 1;
                     // Geometry covering half the pixel or more (its colour at `half` or past
@@ -442,7 +462,7 @@ fn the_seed_keeps_the_depth_drawn_before_it() {
     assert!(passes.fit(&device, [64, 4], false));
     let background = Background::World(&color_view, &depth_view);
     drop(passes.begin(&device, &mut encoder, background, None));
-    passes.resolve(&mut encoder, &color_view, &depth_view, None, None);
+    passes.resolve(&mut encoder, &color_view, &depth_view, None, None, None);
     let readback = device.create_buffer(&wgpu::BufferDescriptor {
         label: None,
         size: 256 * 4,

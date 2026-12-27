@@ -1,5 +1,5 @@
 //! 4x terrain MSAA (`msaa4x`, docs/graphics.md): opaque and cutout terrain, near and far, draws
-//! into four-sample targets seeded with the sky, which resolve into the world's colour, depth and
+//! into four-sample targets, which resolve with the sky into the world's colour, depth and
 //! a native pack's surface target before the single-sample entities, translucency and post
 //! passes. Cutout coverage goes out through the sample mask, never HDR's light marks in alpha.
 //! Its pipelines come with a renderer made while the setting is on, so a start with it off
@@ -153,7 +153,11 @@ impl Msaa {
     /// Bytes of the targets (`gpu_census`).
     pub(super) fn bytes(&self) -> u64 {
         let targets = self.passes.as_ref().and_then(|p| p.targets.as_ref());
-        targets.map_or(0, |t| t.textures.iter().map(texture_bytes).sum())
+        targets.map_or(0, |t| {
+            let sky = t.sky.get().and_then(Option::as_ref);
+            t.textures.iter().map(texture_bytes).sum::<u64>()
+                + sky.map_or(0, |s| texture_bytes(s.color.texture()))
+        })
     }
 }
 
@@ -212,6 +216,14 @@ struct Targets {
     depth: wgpu::TextureView,
     metadata: wgpu::TextureView,
     group: wgpu::BindGroup,
+    sky: std::sync::OnceLock<Option<Sky>>,
+}
+
+/// The sky pass writes this instead of the world target when only its colour
+/// is needed. The resolve can then read it while writing the finished world.
+pub(super) struct Sky {
+    pub color: wgpu::TextureView,
+    group: wgpu::BindGroup,
 }
 
 /// The sky's seed and the resolve, with the targets they draw.
@@ -221,6 +233,7 @@ pub(super) struct Passes {
     resolve_layout: wgpu::BindGroupLayout,
     seed: wgpu::RenderPipeline,
     resolve: [wgpu::RenderPipeline; 2],
+    resolve_sky: wgpu::RenderPipeline,
     empty: wgpu::BindGroup,
     targets: Option<Targets>,
     /// The size and surface whose targets ran out of memory: not tried again until they change.
@@ -331,6 +344,10 @@ impl Passes {
             })
         };
         let resolve_groups = [Some(&empty_layout), Some(&resolve_layout)];
+        let sky_layout = kept.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("MSAA sky colour"),
+            entries: &[texture(0, float, false)],
+        });
         Self {
             format,
             seed: pipeline("seed", &[Some(&seed_layout)], SAMPLES, false),
@@ -338,6 +355,12 @@ impl Passes {
                 pipeline("resolve_color", &resolve_groups, 1, false),
                 pipeline("resolve_surface", &resolve_groups, 1, true),
             ],
+            resolve_sky: pipeline(
+                "resolve_sky",
+                &[Some(&sky_layout), Some(&resolve_layout)],
+                1,
+                false,
+            ),
             seed_layout,
             resolve_layout,
             empty,
@@ -434,7 +457,50 @@ impl Passes {
             depth,
             metadata,
             group,
+            sky: Default::default(),
         }
+    }
+
+    /// Allocate only for a depth-free sky. If it does not fit, keep seeding
+    /// from the world until the targets change, without disabling MSAA.
+    pub(super) fn sky(&self, device: &wgpu::Device) -> Option<&Sky> {
+        let t = self.targets.as_ref()?;
+        t.sky
+            .get_or_init(|| {
+                let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+                let memory = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+                let color = device
+                    .create_texture(&wgpu::TextureDescriptor {
+                        label: Some("MSAA sky"),
+                        size: t.color.texture().size(),
+                        mip_level_count: 1,
+                        sample_count: 1,
+                        dimension: wgpu::TextureDimension::D2,
+                        format: self.format,
+                        usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                            | wgpu::TextureUsages::TEXTURE_BINDING,
+                        view_formats: &[],
+                        texture_binding_view_dimension: None,
+                    })
+                    .create_view(&Default::default());
+                let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("MSAA sky"),
+                    layout: &self.resolve_sky.get_bind_group_layout(0),
+                    entries: &[wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(&color),
+                    }],
+                });
+                let error =
+                    pollster::block_on(memory.pop()).or(pollster::block_on(validation.pop()));
+                if let Some(error) = error {
+                    log::warn!("Horizon renderer: seeding MSAA from the world ({error})");
+                    None
+                } else {
+                    Some(Sky { color, group })
+                }
+            })
+            .as_ref()
     }
 
     /// Every sample starts as the world pass left `color` and `depth`: the sky at the far depth,
@@ -516,6 +582,7 @@ impl Passes {
         color: &wgpu::TextureView,
         depth: &wgpu::TextureView,
         surface: Option<&wgpu::TextureView>,
+        sky: Option<&Sky>,
         timing: Option<&mut PassTiming>,
     ) {
         let t = self.targets.as_ref().expect("MSAA targets fitted");
@@ -530,8 +597,14 @@ impl Passes {
             depth_stencil_attachment: Some(depth_attachment(depth, wgpu::LoadOp::Clear(0.0))),
             ..Default::default()
         });
-        pass.set_pipeline(&self.resolve[usize::from(surface.is_some())]);
-        pass.set_bind_group(0, &self.empty, &[]);
+        if let Some(sky) = sky {
+            debug_assert!(surface.is_none());
+            pass.set_pipeline(&self.resolve_sky);
+            pass.set_bind_group(0, &sky.group, &[]);
+        } else {
+            pass.set_pipeline(&self.resolve[usize::from(surface.is_some())]);
+            pass.set_bind_group(0, &self.empty, &[]);
+        }
         pass.set_bind_group(1, &t.group, &[]);
         pass.draw(0..3, 0..1);
     }
