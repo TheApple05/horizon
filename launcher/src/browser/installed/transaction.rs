@@ -11,7 +11,8 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 mod storage;
-use storage::{directory, exists, move_into_empty, read, sync_dir, sync_tree};
+pub(in crate::browser) use storage::{directory, exists, move_into_empty};
+use storage::{read, sync_dir, sync_tree};
 
 const UPDATE: &str = ".mod-browser-update";
 const LOCK: &str = ".mod-browser-update.lock";
@@ -48,7 +49,7 @@ pub fn ensure_ready(home: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn scratch(home: &Path) -> io::Result<PathBuf> {
+pub(in crate::browser) fn scratch(home: &Path) -> io::Result<PathBuf> {
     let mut nonce = [0; 16];
     getrandom::fill(&mut nonce).map_err(|e| io::Error::other(e.to_string()))?;
     Ok(home.join(format!("{UPDATE}-{:032x}", u128::from_le_bytes(nonce))))

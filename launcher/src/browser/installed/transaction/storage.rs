@@ -19,7 +19,7 @@ fn metadata(path: &Path) -> io::Result<fs::Metadata> {
     Ok(meta)
 }
 
-pub(super) fn exists(path: &Path) -> io::Result<bool> {
+pub(in crate::browser) fn exists(path: &Path) -> io::Result<bool> {
     match metadata(path) {
         Ok(_) => Ok(true),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
@@ -27,7 +27,7 @@ pub(super) fn exists(path: &Path) -> io::Result<bool> {
     }
 }
 
-pub(super) fn directory(path: &Path) -> io::Result<()> {
+pub(in crate::browser) fn directory(path: &Path) -> io::Result<()> {
     super::require(metadata(path)?.is_dir())
 }
 
@@ -79,7 +79,7 @@ pub(super) fn sync_tree(path: &Path) -> io::Result<()> {
     sync_dir(path)
 }
 
-pub(super) fn move_into_empty(from: &Path, to: &Path) -> io::Result<()> {
+pub(in crate::browser) fn move_into_empty(from: &Path, to: &Path) -> io::Result<()> {
     metadata(from)?;
     if exists(to)? {
         return Err(io::ErrorKind::AlreadyExists.into());

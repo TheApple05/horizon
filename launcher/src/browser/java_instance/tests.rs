@@ -266,6 +266,61 @@ fn installs_jars_with_dependencies_then_updates_and_removes() {
 }
 
 #[test]
+fn direct_installs_toggles_and_removals_preserve_ambiguous_siblings() {
+    let home = home("siblings");
+    let t = target("1.21.1", Some("fabric"));
+    let mut fake = Fake::default();
+    fake.release("map", Kind::Mod, "1", &["1.21.1"], &["fabric"], &[]);
+    let map = fake.project("map").unwrap();
+    let jar = home.join("mods/map-1.jar");
+    let disabled = home.join("mods/map-1.jar.disabled");
+    fs::create_dir(home.join("mods")).unwrap();
+    fs::write(&disabled, b"local").unwrap();
+    assert!(install(&fake, &t, &map, &home, NONE).is_err());
+    assert!(!jar.exists());
+    assert_eq!(fs::read(&disabled).unwrap(), b"local");
+    fs::remove_file(&disabled).unwrap();
+    let entry = install(&fake, &t, &map, &home, NONE).unwrap().remove(0);
+    fs::write(&disabled, b"local").unwrap();
+    assert!(set_on(&home, &entry, false).is_err());
+    assert!(set_on(&home, &entry, true).is_err());
+    assert!(remove(&home, "map").is_err());
+    assert_eq!(fs::read(jar).unwrap(), b"map 1");
+    assert_eq!(fs::read(disabled).unwrap(), b"local");
+    assert_eq!(Installed::load(&home).entries, [entry]);
+    fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn direct_java_update_stages_before_retiring_a_disabled_jar() {
+    let home = home("direct");
+    let t = target("1.21.1", Some("fabric"));
+    let mut fake = Fake::default();
+    fake.release("map", Kind::Mod, "1", &["1.21.1"], &["fabric"], &[]);
+    let map = fake.project("map").unwrap();
+    let entry = install(&fake, &t, &map, &home, NONE).unwrap().remove(0);
+    set_on(&home, &entry, false).unwrap();
+    fake.release("map", Kind::Mod, "2", &["1.21.1"], &["fabric"], &[]);
+    let old = home.join("mods/map-1.jar.disabled");
+    let next = home.join("mods/map-2.jar.disabled");
+    let during_download = |_: &str, _: f32| {
+        fs::write(&next, b"local").unwrap();
+    };
+    assert!(install(&fake, &t, &map, &home, &during_download).is_err());
+    assert_eq!(fs::read(&next).unwrap(), b"local");
+    assert_eq!(fs::read(&old).unwrap(), b"map 1");
+    assert_eq!(Installed::load(&home).entries, [entry]);
+    assert!(!home.join("mods/map-2.jar").exists());
+    // A release with an unchanged jar name can safely replace its own disabled file.
+    fake.versions.get_mut("map").unwrap()[0].files[0].name = "map-1.jar".into();
+    install(&fake, &t, &map, &home, NONE).unwrap();
+    assert_eq!(fs::read(old).unwrap(), b"map 2");
+    assert_eq!(fs::read(next).unwrap(), b"local");
+    assert!(!home.join("mods/map-1.jar").exists());
+    fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
 fn refuses_what_the_instance_cannot_run() {
     let home = home("refuse");
     let mut fake = Fake::default();

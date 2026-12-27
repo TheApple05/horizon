@@ -11,6 +11,8 @@ use std::path::{Path, PathBuf};
 
 mod transaction;
 pub use transaction::{ensure_ready, lock_instance, needs_recovery};
+
+pub(super) use transaction::{directory, exists, move_into_empty, scratch};
 pub mod updates;
 
 const MANIFEST: &str = "mod-browser.json";

@@ -1,7 +1,7 @@
 //! Mods and resource packs for a Java Edition instance: the source's own files, for the
 //! instance's Minecraft version and loader, put in its `mods/` and `resourcepacks/` as they are
 //! (nothing is ported). The instance's `mod-browser.json` lists them, as for Horizon's folder.
-use super::installed::{self, Entry, Installed, Step};
+use super::installed::{self, updates, Entry, Installed, Step};
 use super::{details, Kind, Project, Query, Source, Version};
 use std::fs;
 use std::path::Path;
@@ -163,7 +163,65 @@ pub fn install(
     progress: &dyn Fn(&str, f32),
 ) -> Result<Vec<Entry>, String> {
     let steps = plan(source, target, project)?;
-    let _guard = installed::lock_instance(home)?;
+    let guard = installed::lock_instance(home)?;
+    let was = Installed::load(home);
+    updates::validate_owners(&was.entries)?;
+    let mut kept = Vec::new();
+    for step in &steps {
+        let p = &step.project;
+        if let Some(old) = was.find(p.source, &p.id) {
+            if old.version == step.version.id {
+                kept.push(old.clone());
+                continue;
+            }
+            // Reinstalling an existing project is an update. Only the requested
+            // project was selected here. Dependency changes need a batch update.
+            if step.dependency || p.source != source.id() {
+                let number = &step.version.number;
+                return Err(format!("{} {} → {number}", old.title, old.number));
+            }
+            let key = (p.source, p.id.clone());
+            let selected = updates::Updates::from([(key, step.version.clone())]);
+            // The transaction revalidates the entire manifest under its own lock.
+            drop(guard);
+            kept.extend(updates::apply_from(
+                |_| Ok(source),
+                home,
+                &was.entries,
+                Some(target),
+                &selected,
+                progress,
+            )?);
+            return Ok(kept);
+        }
+        if p.kind == Kind::Mod {
+            let file = step.version.file().expect("plan checks every version");
+            let name = super::safe_name(&file.name).ok_or_else(|| file.name.clone())?;
+            let relative = format!("mods/{name}");
+            let sibling = home.join(format!("{relative}{OFF}"));
+            let owns = |e: &Entry| e.file.eq_ignore_ascii_case(&relative);
+            if !name.to_ascii_lowercase().ends_with(".jar")
+                || was.entries.iter().any(owns)
+                || installed::exists(&sibling).map_err(|e| e.to_string())?
+            {
+                return Err(relative);
+            }
+        }
+    }
+    let folder = |kind| target.folder(kind).expect("plan checks every kind");
+    installed::put(source, steps, home, &folder, progress)
+}
+
+/// Only called inside an update's private stage. Disabled siblings here are
+/// placeholder files created by the transaction, never a player's jars.
+pub(super) fn stage_install(
+    source: &dyn Source,
+    target: &Target,
+    project: &Project,
+    home: &Path,
+    progress: &dyn Fn(&str, f32),
+) -> Result<Vec<Entry>, String> {
+    let steps = plan(source, target, project)?;
     let folder = |kind| target.folder(kind).expect("plan checks every kind");
     let was = Installed::load(home).entries;
     let done = installed::put(source, steps, home, &folder, progress)?;
@@ -175,8 +233,8 @@ pub fn install(
         else {
             continue;
         };
-        if old.file != e.file {
-            let _ = fs::remove_file(off(home, old));
+        if old.version != e.version {
+            fs::remove_file(off(home, old)).map_err(|e| e.to_string())?;
         }
         set_on(home, e, false)?;
     }
@@ -204,12 +262,22 @@ pub fn set_on(home: &Path, entry: &Entry, on: bool) -> Result<(), String> {
             entry.title
         ));
     }
+    updates::validate_owners(std::slice::from_ref(entry))?;
+    if !entry.file.starts_with("mods/") {
+        return Err(entry.file.clone());
+    }
     let (jar, off) = (home.join(&entry.file), off(home, entry));
     let (from, to) = if on { (off, jar) } else { (jar, off) };
-    if !from.exists() && to.is_file() {
+    let error = |e| format!("{}: {e}", from.display());
+    installed::directory(from.parent().unwrap()).map_err(error)?;
+    let present = installed::exists(&from).map_err(error)?;
+    if !present && installed::exists(&to).map_err(error)? && to.is_file() {
         return Ok(());
     }
-    fs::rename(&from, &to).map_err(|e| format!("{}: {e}", from.display()))
+    if !from.is_file() {
+        return Err(from.display().to_string());
+    }
+    installed::move_into_empty(&from, &to).map_err(error)
 }
 
 /// The newer version `entry` can be updated to, if any.
@@ -234,12 +302,19 @@ pub fn remove(home: &Path, name: &str) -> Result<Entry, String> {
         .lookup(name)
         .cloned()
         .ok_or_else(|| format!("{name} wasn't installed by the browser."))?;
-    for path in [home.join(&entry.file), off(home, &entry)] {
-        match fs::remove_file(&path) {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(format!("{}: {e}", path.display())),
+    updates::validate_owners(&installed.entries)?;
+    let mut path = home.join(&entry.file);
+    let disabled = off(home, &entry);
+    if entry.kind == Kind::Mod && installed::exists(&disabled).map_err(|e| e.to_string())? {
+        if installed::exists(&path).map_err(|e| e.to_string())? {
+            return Err(entry.file);
         }
+        path = disabled;
+    }
+    if installed::exists(&path).map_err(|e| e.to_string())? {
+        installed::directory(path.parent().unwrap()).map_err(|e| e.to_string())?;
+        updates::check_file(home, &entry, &path)?;
+        fs::remove_file(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     }
     installed
         .entries

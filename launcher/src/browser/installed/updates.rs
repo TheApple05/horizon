@@ -68,7 +68,7 @@ fn managed(path: &str) -> Result<(), String> {
     }
 }
 
-pub(super) fn validate_owners(entries: &[Entry]) -> Result<(), String> {
+pub(in crate::browser) fn validate_owners(entries: &[Entry]) -> Result<(), String> {
     use std::collections::HashSet;
     let mut ids = HashSet::new();
     let mut paths = HashSet::new();
@@ -85,7 +85,11 @@ pub(super) fn validate_owners(entries: &[Entry]) -> Result<(), String> {
     Ok(())
 }
 
-pub(super) fn check_file(home: &Path, entry: &Entry, path: &Path) -> Result<(), String> {
+pub(in crate::browser) fn check_file(
+    home: &Path,
+    entry: &Entry,
+    path: &Path,
+) -> Result<(), String> {
     let matches = if entry.source != SourceId::Horizon && entry.file.starts_with("horizon-mods/") {
         java::port_hash(path)? == java::original_port_hash(home, entry)?
     } else {
@@ -116,6 +120,18 @@ fn package(home: &Path, e: &Entry) -> String {
 
 pub(in crate::browser) fn apply_with(
     sources: &[Box<dyn Source>],
+    home: &Path,
+    entries: &[Entry],
+    java: Option<&java_instance::Target>,
+    selected: &Updates,
+    progress: &dyn Fn(&str, f32),
+) -> Result<Vec<Entry>, String> {
+    let lookup = |e: &Entry| source(sources, e);
+    apply_from(lookup, home, entries, java, selected, progress)
+}
+
+pub(in crate::browser) fn apply_from<'a>(
+    lookup: impl Fn(&Entry) -> Result<&'a dyn Source, String>,
     home: &Path,
     entries: &[Entry],
     java: Option<&java_instance::Target>,
@@ -157,7 +173,7 @@ pub(in crate::browser) fn apply_with(
         let Some(v) = selected.get(&(e.source, e.project.clone())) else {
             continue;
         };
-        let src = source(sources, e)?;
+        let src = lookup(e)?;
         if e.source == SourceId::Horizon {
             if pinned.iter().any(|id| id == &e.project) {
                 return Err(format!("{} · {}", e.title, crate::i18n::tr("Modpacks")));
@@ -185,7 +201,7 @@ pub(in crate::browser) fn apply_with(
         // The installer's latest choice can change during a download. Pin the actual
         // returned records below, including when a later project updated a dependency.
         match java {
-            Some(target) => java_instance::install(src, target, &p, stage, &step),
+            Some(target) => java_instance::stage_install(src, target, &p, stage, &step),
             None => super::install(src, &p, true, stage, &step),
         }
         .map_err(|err| format!("{} {}: {err}", e.title, v.number))?;
