@@ -85,7 +85,8 @@ pub struct SkinJob {
     pub color: u32,
     pub light: u32,
     pub overlay: u32,
-    /// 1 when the overlay is the armour glint: the model UV rides in `glint_uv`.
+    /// 1 for armour glint. For a standalone cutout this holds its handle
+    /// until [`SkinFrame::separate_cutouts`] takes it out before upload.
     pub glint: u32,
     /// How the vertices are finished: [`SkinJob::MODEL`], [`SkinJob::ITEM`] or
     /// [`SkinJob::FLAT`].
@@ -139,6 +140,10 @@ pub struct SkinFrame {
     pub outline_jobs: Vec<SkinJob>,
     /// Vertices the outline jobs write.
     pub outline_vertices: u32,
+    /// Standalone skin texture and draw, placed after the outline vertices.
+    pub cutouts: Vec<(u32, SkinJob)>,
+    /// Whether the world draw has any standalone skins to separate.
+    pub has_cutouts: bool,
 }
 
 impl SkinFrame {
@@ -150,6 +155,8 @@ impl SkinFrame {
         self.vertices = 0;
         self.outline_jobs.clear();
         self.outline_vertices = 0;
+        self.cutouts.clear();
+        self.has_cutouts = false;
     }
 
     /// Copies the draws since job `first` into the glowing entities' outline
@@ -202,7 +209,47 @@ impl SkinFrame {
         self.reset
             || !self.new_model.is_empty()
             || !self.jobs.is_empty()
+            || !self.cutouts.is_empty()
             || !self.outline_jobs.is_empty()
+    }
+
+    /// A standalone skin takes the body's jobs only. The layers keep their
+    /// atlas texture and a culled mob can still be truncated as a whole.
+    pub fn cutout_since(&mut self, first: usize, handle: u32) {
+        self.has_cutouts = true;
+        for job in &mut self.jobs[first..] {
+            job.overlay = (job.overlay & !0xffff) | super::DYNAMIC_OPAQUE_OVERLAY;
+            job.glint = handle;
+        }
+    }
+
+    /// After culling and pose retention, keep the atlas draws contiguous.
+    /// The standalone skins use the same compute pass but bind a texture
+    /// per run. Their destinations count from the end of the outlines.
+    pub fn separate_cutouts(&mut self) {
+        if !std::mem::take(&mut self.has_cutouts) {
+            return;
+        }
+        let mut removed = 0;
+        self.jobs.retain_mut(|job| {
+            if job.overlay & 0xffff == super::DYNAMIC_OPAQUE_OVERLAY {
+                let handle = std::mem::take(&mut job.glint);
+                job.dst = removed;
+                removed += job.count;
+                self.cutouts.push((handle, *job));
+                false
+            } else {
+                job.dst -= removed;
+                true
+            }
+        });
+        self.vertices -= removed;
+    }
+
+    pub(super) fn cutout_vertices(&self) -> u32 {
+        self.cutouts
+            .last()
+            .map_or(0, |(_, job)| job.dst + job.count)
     }
 }
 
@@ -363,7 +410,8 @@ impl EntitySkin {
         }
         // Without its buffer (`forget_uploads`) a store with models is uploaded whole below.
         if frame.new_model.is_empty() && (self.model_buffer.is_some() || self.model.is_empty()) {
-            return self.model_buffer.is_some() || frame.jobs.is_empty();
+            return self.model_buffer.is_some()
+                || (frame.jobs.is_empty() && frame.cutouts.is_empty());
         }
         let old = self.model.len();
         self.model.extend_from_slice(&frame.new_model);
@@ -395,7 +443,8 @@ impl EntitySkin {
 
     /// Records the frame's jobs: they write `frame.vertices` vertices into
     /// `out` from vertex `base` on, and the outline jobs `frame.outline_vertices`
-    /// from vertex `outline_base` on. Call after the CPU vertices' upload. A job in one
+    /// from vertex `outline_base` on. The standalone cutouts follow the outlines.
+    /// Call after the CPU vertices' upload. A job in one
     /// of `kinds`' runs writes its kind into the layer, as `EntityBatch` does into the
     /// CPU copies' (a job is one draw: a run never splits it); the silhouettes take none.
     pub(super) fn dispatch(
@@ -436,6 +485,10 @@ impl EntitySkin {
                 })
                 .chain(frame.outline_jobs.iter().map(|job| SkinJob {
                     dst: job.dst + outline_base,
+                    ..*job
+                }))
+                .chain(frame.cutouts.iter().map(|(_, job)| SkinJob {
+                    dst: job.dst + outline_base + frame.outline_vertices,
                     ..*job
                 })),
             out,
@@ -645,6 +698,53 @@ pub(super) fn poses(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_culled_skin_leaves_no_run_and_other_layers_stay_on_the_atlas() {
+        let mut frame = SkinFrame::default();
+        let atlas = SkinJob {
+            count: 4,
+            ..Default::default()
+        };
+        let skin = SkinJob {
+            count: 8,
+            overlay: crate::gfx::DYNAMIC_OPAQUE_OVERLAY,
+            glint: 17,
+            ..Default::default()
+        };
+        for job in [atlas, skin, atlas, skin] {
+            frame.jobs.push(SkinJob {
+                dst: frame.vertices,
+                ..job
+            });
+            frame.vertices += job.count;
+        }
+        frame.has_cutouts = true;
+        let keep = frame.mark();
+        frame.jobs.push(SkinJob {
+            dst: frame.vertices,
+            glint: 9,
+            ..skin
+        });
+        frame.vertices += skin.count;
+        frame.truncate(keep);
+        frame.separate_cutouts();
+        assert_eq!(frame.vertices, 8);
+        assert_eq!(frame.cutout_vertices(), 16);
+        assert!(frame.jobs.iter().map(|job| job.dst).eq([0, 4]));
+        assert!(
+            frame
+                .cutouts
+                .iter()
+                .map(|(h, j)| (*h, j.dst, j.glint))
+                .eq([(17, 0, 0), (17, 8, 0)])
+        );
+        let mut runs = vec![(17, 0..2)];
+        super::super::entity_batch::append_cutout_runs(&mut runs, 5, &frame.cutouts);
+        assert_eq!(runs, [(17, 0..2), (17, 5..9)]);
+        frame.clear_draws();
+        assert!(!frame.pending());
+    }
 
     #[test]
     fn a_native_pack_poses_unless_a_mod_reads_the_cpu_entities() {
@@ -900,8 +1000,7 @@ mod tests {
                 },
             ],
             vertices: 120,
-            outline_jobs: Vec::new(),
-            outline_vertices: 0,
+            ..Default::default()
         };
         // A glowing entity's silhouette: the item job and the first job again,
         // in its team colour with no normal.

@@ -3358,7 +3358,7 @@ fn render_visible_with_packs(
     let mut skin = skin;
     let posable = match skin.as_deref_mut() {
         Some(skin) => {
-            dynamic_handle.is_none()
+            (dynamic_handle.is_none() || skin.models().tagged)
                 && custom_body.is_none()
                 && extra.is_empty()
                 && m.species() != Species::SulfurCube
@@ -3461,6 +3461,11 @@ fn render_visible_with_packs(
             );
             let body_end = out.len();
             if let Some(handle) = dynamic_handle {
+                if let (Some(skin), Some(first)) = (skin.as_deref_mut(), first_job) {
+                    // The world draw only sends standalone skins here for
+                    // depth-writing cutouts. Keep any other layers on the atlas.
+                    skin.frame.cutout_since(first, handle);
+                }
                 let dynamic_layer = if translucent_body(m) || tint >> 24 != 0xFF {
                     crate::gfx::DYNAMIC_TRANSLUCENT_OVERLAY
                 } else {
