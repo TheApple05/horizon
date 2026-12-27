@@ -637,7 +637,14 @@ impl Chunk {
         let Some(s) = self.section_index(y) else {
             return v;
         };
-        let previous = Arc::make_mut(&mut self.sections[s]).set(index(x, y, z), v);
+        let section = &mut self.sections[s];
+        let i = index(x, y, z);
+        // Replay of the same state needn't copy a shared section and its
+        // light. The count only gates a lookup. All edits still use make_mut.
+        if Arc::strong_count(section) > 1 && section.get(i) == v {
+            return v;
+        }
+        let previous = Arc::make_mut(section).set(i, v);
         // `Heightmap.update`: a write two or more below a map's height can't
         // move it. Any other change rebuilds that map on the next read.
         if previous != v {
@@ -774,11 +781,13 @@ impl Chunk {
     }
     /// Sets the biome of one quart cell (`qy` counts from the column's bottom).
     pub fn set_biome_cell(&mut self, qx: i32, qy: i32, qz: i32, biome: u16) {
-        let section = Arc::make_mut(&mut self.sections[(qy >> 2) as usize]);
-        section.biomes.set(
-            ((qy & 3) << 4 | (qz & 3) << 2 | (qx & 3)) as usize,
-            u32::from(biome),
-        );
+        let section = &mut self.sections[(qy >> 2) as usize];
+        let i = ((qy & 3) << 4 | (qz & 3) << 2 | (qx & 3)) as usize;
+        let value = u32::from(biome);
+        if Arc::strong_count(section) > 1 && section.biomes.get(i) == value {
+            return;
+        }
+        Arc::make_mut(section).biomes.set(i, value);
     }
 }
 
