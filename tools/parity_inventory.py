@@ -168,8 +168,7 @@ def collect(plan_data, only, jobs=None):
     cmd.extend(selected if only else ["--all"])
     start = int(time.time())
     with tempfile.TemporaryDirectory() as scratch:
-        env = dict(os.environ, PARITY_RUN_ID=run, PARITY_JAVA_CACHE="0",
-                   HORIZON_LAUNCHER_NO_SELF_UPDATE="1", HORIZON_NO_AUDIO="1", HORIZON_NO_DISCORD="1")
+        env = lab.game_env(PARITY_RUN_ID=run, PARITY_JAVA_CACHE="0", HORIZON_DISCORD_IPC_DIR="")
         # LocalExecutor assigns a separate clean game home per harness.
         env.pop("HORIZON_HOME", None)
         for var in ("HORIZON_LAUNCHER_HOME", "XDG_DATA_HOME", "XDG_CONFIG_HOME",
