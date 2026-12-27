@@ -54,6 +54,8 @@ pub const VERSION_NAME: &str = horizon_core::VANILLA_VERSION;
 
 mod gateway;
 #[cfg(test)]
+mod lod_tests;
+#[cfg(test)]
 mod loot_tests;
 
 /// Snapshot live block entities and custom names for a save batch without
@@ -2405,7 +2407,11 @@ pub struct SaveDir {
     /// The dimension's skylight and height, from its folder name.
     pub shape: LevelShape,
     /// Which chunks each region file holds, for far terrain (`lod_saved`).
-    lod_regions: Mutex<crate::fast_hash::FxHashMap<(i32, i32), LodRegion>>,
+    lod_regions: Arc<Mutex<crate::fast_hash::FxHashMap<(i32, i32), LodRegion>>>,
+    /// Save sequence per local chunk position. Another region at the
+    /// same position can cause a cache miss, never a stale hit. Bounded
+    /// even when travelling, with no lock on a sampler's hot lookup.
+    lod_revisions: Box<[AtomicU64; 1024]>,
     /// Saved chunks decoded for far terrain, shared by its sampling threads
     /// (`lod_surfaces_shared`), oldest first.
     lod_decoded: Mutex<LodDecoded>,
@@ -2417,11 +2423,11 @@ fn is_forced_ticket(ticket: &Tag) -> bool {
 }
 #[derive(Default)]
 struct LodDecoded {
-    chunks: crate::fast_hash::FxHashMap<(i32, i32), (std::time::Instant, LodSurfaces)>,
+    chunks: crate::fast_hash::FxHashMap<(i32, i32), (u64, std::time::Instant, LodSurfaces)>,
     order: std::collections::VecDeque<(i32, i32)>,
 }
 /// Saved chunks kept decoded for far terrain (each tens of kilobytes), and
-/// for how long: edits saved later show after it.
+/// for how long. Writes through this SaveDir invalidate them immediately.
 const LOD_DECODED: usize = 1024;
 const LOD_DECODED_TTL: std::time::Duration = std::time::Duration::from_secs(30);
 /// A region file's saved chunks (bit `x + z * 32`), `None` without the file,
@@ -2430,8 +2436,7 @@ struct LodRegion {
     checked: std::time::Instant,
     chunks: Option<[u64; 16]>,
 }
-/// How long far terrain trusts a region file's chunk list: chunks saved after
-/// it was read show in the far view this long after.
+/// How long far terrain trusts a region file's chunk list between writes.
 const LOD_REGION_TTL: std::time::Duration = std::time::Duration::from_secs(10);
 impl SaveDir {
     /// This dimension's server-owned mod attachments: `data/horizon/attachments.dat`, Horizon's
@@ -2501,6 +2506,7 @@ impl SaveDir {
             tables: OnceLock::new(),
             shape,
             lod_regions: Default::default(),
+            lod_revisions: Box::new([const { AtomicU64::new(0) }; 1024]),
             lod_decoded: Default::default(),
             datafix_context: OnceLock::new(),
         }
@@ -2548,6 +2554,9 @@ impl SaveDir {
         }));
         put(&mut data, "tickets", Tag::List(tickets));
         write_saved_data(&self.root, "chunk_tickets", data)
+    }
+    fn lod_revision(&self, (x, z): (i32, i32)) -> &AtomicU64 {
+        &self.lod_revisions[((x & 31) + (z & 31) * 32) as usize]
     }
     /// Whether chunk `x z` is in its region file, from a chunk list kept
     /// `LOD_REGION_TTL`. Far terrain asks for every column of the view: it
@@ -2788,6 +2797,12 @@ impl SaveDir {
                 for (key, record) in records {
                     let seq = self.sequence.fetch_add(1, Ordering::Relaxed);
                     pending.insert((folder, key.0, key.1), (seq, record.clone()));
+                    if folder == Folder::Region {
+                        // Pending writes already override the disk, even when
+                        // the eventual flush fails. Zero denotes never written.
+                        self.lod_revision(key)
+                            .store(seq.wrapping_add(1), Ordering::Release);
+                    }
                     batch.push((key, record, seq));
                 }
             }
@@ -2827,6 +2842,7 @@ impl SaveDir {
             self.poi_regions.clone(),
         );
         let pending = self.pending.clone();
+        let lod_regions = self.lod_regions.clone();
         let outstanding = self.outstanding.clone();
         let thread = std::thread::Builder::new()
             .name("horizon-region-writer".into())
@@ -2859,6 +2875,16 @@ impl SaveDir {
                         // `reportChunkSaveFailure` for each chunk of the batch.
                         for (k, _, _) in &batch {
                             crate::chunk_io::report_save_failure(&root, k.0, k.1, e);
+                        }
+                    }
+                    // Discard old occupancy (including a missing file) after
+                    // sync and before the pending record stops masking it.
+                    if result.is_ok()
+                        && kind == Folder::Region
+                        && let Ok(mut regions) = lod_regions.lock()
+                    {
+                        for ((x, z), _) in &records {
+                            regions.remove(&(x >> 5, z >> 5));
                         }
                     }
                     // Keep failed snapshots readable; never report them as durable.
@@ -4563,8 +4589,8 @@ const SAVED_LOD_STRIDE_REDUCED: i32 = 4;
 struct SavedLodSampler<G: ChunkGenerator> {
     generator: Arc<Persistent<G>>,
     inner: Box<dyn crate::streaming::LodSampler>,
-    cache: std::collections::VecDeque<((i32, i32), Option<LodSurfaces>)>,
-    details: Vec<crate::streaming::LodDetail>,
+    cache: std::collections::VecDeque<((i32, i32), u64, Option<LodSurfaces>)>,
+    details: Vec<(u64, crate::streaming::LodDetail)>,
     /// Reduced far detail: saved chunks only in tiles up to
     /// `SAVED_LOD_STRIDE_REDUCED` blocks a column.
     approximate: bool,
@@ -4574,20 +4600,27 @@ struct SavedLodSampler<G: ChunkGenerator> {
 }
 impl<G: ChunkGenerator> SavedLodSampler<G> {
     fn saved_columns(&mut self, key: (i32, i32)) -> Option<LodSurfaces> {
-        let cached = match self.cache.iter().position(|(at, _)| *at == key) {
-            Some(index) => self.cache.remove(index).unwrap(),
-            None => (
-                key,
-                self.generator.save.lod_surfaces_shared(
-                    key.0,
-                    key.1,
-                    &self.generator.registry,
-                    &self.generator.biomes,
-                ),
+        let revision = self
+            .generator
+            .save
+            .lod_revision(key)
+            .load(Ordering::Acquire);
+        let cached = self
+            .cache
+            .iter()
+            .position(|(at, _, _)| *at == key)
+            .and_then(|index| self.cache.remove(index))
+            .filter(|(_, version, _)| *version == revision);
+        let columns = match cached {
+            Some((_, _, columns)) => columns,
+            None => self.generator.save.lod_surfaces_shared(
+                key.0,
+                key.1,
+                &self.generator.registry,
+                &self.generator.biomes,
             ),
         };
-        let columns = cached.1.clone();
-        self.cache.push_front(cached);
+        self.cache.push_front((key, revision, columns.clone()));
         self.cache.truncate(128);
         columns
     }
@@ -4610,6 +4643,11 @@ impl<G: ChunkGenerator> crate::streaming::LodSampler for SavedLodSampler<G> {
     fn request_detail(&mut self, chunks: &[(i32, i32)], center: [i32; 2]) {
         let mut missing = Vec::new();
         for &key in chunks {
+            let revision = self
+                .generator
+                .save
+                .lod_revision(key)
+                .load(Ordering::Acquire);
             // Generated chunks from earlier sessions answer only these
             // requests: reading them for every sampled cell of a coarse tile
             // slowed sampling more than it saved.
@@ -4617,7 +4655,7 @@ impl<G: ChunkGenerator> crate::streaming::LodSampler for SavedLodSampler<G> {
                 .saved_columns(key)
                 .or_else(|| self.generated.get(key.0, key.1))
             {
-                self.details.push((key, columns));
+                self.details.push((revision, (key, columns)));
             } else {
                 missing.push(key);
             }
@@ -4625,7 +4663,25 @@ impl<G: ChunkGenerator> crate::streaming::LodSampler for SavedLodSampler<G> {
         self.inner.request_detail(&missing, center);
     }
     fn drain_details(&mut self) -> Vec<crate::streaming::LodDetail> {
-        let mut details = std::mem::take(&mut self.details);
+        let mut details = Vec::with_capacity(self.details.len());
+        for (revision, (key, columns)) in std::mem::take(&mut self.details) {
+            if revision
+                == self
+                    .generator
+                    .save
+                    .lod_revision(key)
+                    .load(Ordering::Acquire)
+            {
+                details.push((key, columns));
+            } else if let Some(newer) = self
+                .saved_columns(key)
+                .or_else(|| self.generated.get(key.0, key.1))
+            {
+                // Changed between request and delivery. With no replacement
+                // the detail stays missing and can be requested again.
+                details.push((key, newer));
+            }
+        }
         for (key, generated) in self.inner.drain_details() {
             // A generation batch also returns neighbouring, unrequested chunks.
             // Their saved builds must take precedence too.
@@ -4929,14 +4985,21 @@ impl SaveDir {
         assets: &crate::assets::Assets,
         biomes: &Biomes,
     ) -> Option<LodSurfaces> {
-        if let Some((at, columns)) = self.lod_decoded.lock().unwrap().chunks.get(&(x, z))
+        let revision = self.lod_revision((x, z)).load(Ordering::Acquire);
+        if let Some((version, at, columns)) = self.lod_decoded.lock().unwrap().chunks.get(&(x, z))
+            && *version == revision
             && at.elapsed() < LOD_DECODED_TTL
         {
             return Some(columns.clone());
         }
         let columns = self.lod_surfaces(x, z, assets, biomes)?;
         let mut decoded = self.lod_decoded.lock().unwrap();
-        let fresh = (std::time::Instant::now(), columns.clone());
+        // A decode that overlapped a save must never be cached under the
+        // new revision or replace another sampler's newer result.
+        if revision != self.lod_revision((x, z)).load(Ordering::Acquire) {
+            return Some(columns);
+        }
+        let fresh = (revision, std::time::Instant::now(), columns.clone());
         if decoded.chunks.insert((x, z), fresh).is_none() {
             decoded.order.push_back((x, z));
             while decoded.order.len() > LOD_DECODED {
