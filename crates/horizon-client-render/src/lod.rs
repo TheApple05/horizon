@@ -8,8 +8,10 @@ use crate::{
     streaming::{LodSource, WorkerContext},
 };
 pub mod cache;
+mod index;
 mod mesh;
 use horizon_world::registry::BlockStateId;
+pub use index::WorldIndex;
 use std::{
     collections::VecDeque,
     sync::{
@@ -766,9 +768,17 @@ impl Plan {
         if self.nodes.insert(key) {
             self.by_level[key.level as usize].push(key);
         }
+        if self.should_split(key, detail, reduced, previous.split.contains(&key)) {
+            self.split.insert(key);
+            for child in key.children() {
+                self.visit(child, camera, detail, range, previous, reduced);
+            }
+        }
+    }
+    fn should_split(&self, key: TileKey, detail: i32, reduced: bool, held: bool) -> bool {
+        let camera = self.camera;
         // Keep distant cells small on screen; finest tiles retain individual
         // blocks. Reduced keeps them twice as large (a quarter of the cells).
-        let held = previous.split.contains(&key);
         let split = if held { 10 } else { 8 };
         // Beyond the old 1024-chunk limit the cells are as large as `reduced`'s:
         // the whole world is 22 levels, not all of them worth full cells.
@@ -803,16 +813,10 @@ impl Plan {
             }
         };
         let distance = i64::from(key.distance(camera));
-        if key.level > 0
+        key.level > 0
             && (distance < hold(i64::from(detail) * 16 + 16)
                 || distance.max(i64::from(self.elevation))
                     < if world { hold(threshold) } else { threshold })
-        {
-            self.split.insert(key);
-            for child in key.children() {
-                self.visit(child, camera, detail, range, previous, reduced);
-            }
-        }
     }
     #[cfg(test)]
     fn select(
@@ -1065,18 +1069,36 @@ enum Job {
         refreshes: u64,
     },
 }
+/// Classify at the worker boundary. A complete grid of empty columns is a
+/// successful sample (for example, an empty part of the End).
+enum SampleOutcome {
+    Ready(Vec<Column>),
+    Waiting,
+    Failed,
+}
+impl SampleOutcome {
+    fn read(sampler: &mut dyn crate::streaming::LodSampler, key: TileKey) -> Self {
+        let [x, _, z] = key.origin();
+        let columns = sampler.grid(x, z, key.size() / CELLS as i32, CELLS);
+        Self::from_grid(columns, sampler.waited())
+    }
+    fn from_grid(columns: Vec<Column>, waited: bool) -> Self {
+        if waited {
+            Self::Waiting
+        } else if columns.len() == CELLS * CELLS {
+            Self::Ready(columns)
+        } else {
+            Self::Failed
+        }
+    }
+}
 enum Done {
     /// A chunk's detail, and the `refreshes` of the request it answers.
     Detail((i32, i32), ReducedColumns, u64),
     /// A visited chunk's summary (`Job::Observe`).
     Observed((i32, i32), ReducedColumns),
     DetailRequested,
-    Sample {
-        key: TileKey,
-        samples: Vec<Column>,
-        /// Some of it is still on its way (`LodSampler::waited`).
-        waited: bool,
-    },
+    Sample(TileKey, SampleOutcome),
     Mesh {
         key: TileKey,
         version: u64,
@@ -1164,6 +1186,21 @@ fn step_behind(shared: &Shared, behind: &mut bool) {
         *behind = loading;
     }
 }
+/// Scheduler diagnostics for one Lod instance. None imply GPU completion.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MappingProgress {
+    /// View plan number, incremented on each replan.
+    pub epoch: u64,
+    /// Source refresh notifications so far.
+    pub refreshes: u64,
+    /// Failed samples since creation, including successful retries' failures.
+    pub sample_failures: u64,
+    /// Planned tiles waiting for their retry time or a source refresh.
+    pub retry_tiles: usize,
+    pub stale_tiles: usize,
+    pub pending_samples: usize,
+}
+
 /// A background worker, sampling and meshing threads, and a bounded queue of
 /// sample jobs (`sample_jobs`). Only the current view's quadtree and a
 /// bounded set of visited summaries are retained.
@@ -1178,6 +1215,8 @@ pub struct Lod {
     reselect: bool,
     area: Option<([i32; 2], i32, u32, i32, bool, Option<ZoomAim>)>,
     plan: Plan,
+    epoch: u64,
+    sample_failures: u64,
     /// Reduced far detail (`set_reduced_detail`).
     reduced_detail: bool,
     pending: FxHashSet<TileKey>,
@@ -1439,24 +1478,14 @@ impl Lod {
                                                 }
                                             };
                                             step_behind(&shared, &mut behind);
-                                            let [x, _, z] = key.origin();
                                             sample.set_approximate(
                                                 shared.approximate.load(Ordering::Relaxed),
                                             );
-                                            let samples =
-                                                sample.grid(x, z, key.size() / CELLS as i32, CELLS);
+                                            let outcome = SampleOutcome::read(&mut *sample, key);
                                             if shared.stop.load(Ordering::Relaxed) {
                                                 return;
                                             }
-                                            let waited = sample.waited();
-                                            if tx
-                                                .send(Done::Sample {
-                                                    key,
-                                                    samples,
-                                                    waited,
-                                                })
-                                                .is_err()
-                                            {
+                                            if tx.send(Done::Sample(key, outcome)).is_err() {
                                                 return;
                                             }
                                         }
@@ -1526,18 +1555,10 @@ impl Lod {
                                     Done::DetailRequested
                                 }
                                 Job::Sample(key) => {
-                                    let [x, _, z] = key.origin();
                                     sampler.set_approximate(
                                         worker.approximate.load(Ordering::Relaxed),
                                     );
-                                    let samples =
-                                        sampler.grid(x, z, key.size() / CELLS as i32, CELLS);
-                                    let waited = sampler.waited();
-                                    Done::Sample {
-                                        key,
-                                        samples,
-                                        waited,
-                                    }
+                                    Done::Sample(key, SampleOutcome::read(&mut *sampler, key))
                                 }
                             };
                             if tx.send(done).is_err() {
@@ -1567,6 +1588,8 @@ impl Lod {
             area: None,
             reduced_detail: false,
             plan: Plan::default(),
+            epoch: 0,
+            sample_failures: 0,
             pending: FxHashSet::default(),
             detail_masks: FxHashMap::default(),
             detail_request_pending: false,
@@ -1632,13 +1655,31 @@ impl Lod {
     pub fn stats(&self) -> (usize, usize) {
         (self.active.len(), self.ready.len())
     }
+    /// Build a spatial index on demand for this dimension's declared source
+    /// extent. Returns None before the first view plan or on invalid bounds.
+    /// No samples are requested, and the render plan is left untouched.
+    pub fn world_index(&self, bounds: [i32; 4]) -> Option<WorldIndex> {
+        let (_, detail, _, _, reduced, _) = self.area?;
+        WorldIndex::new(&self.plan, detail, reduced, bounds)
+    }
+    pub fn mapping_progress(&self) -> MappingProgress {
+        MappingProgress {
+            epoch: self.epoch,
+            refreshes: self.refreshes,
+            sample_failures: self.sample_failures,
+            retry_tiles: self.retry.len(),
+            stale_tiles: self.stale.len(),
+            pending_samples: self.pending.len(),
+        }
+    }
+    /// View leaves and how many have current data or near-chunk stand-ins.
     pub fn progress(&self) -> (usize, usize) {
         let mut desired = 0;
         let mut sampled = 0;
         for key in &self.plan.nodes {
             if !self.plan.split.contains(key) {
                 desired += 1;
-                sampled += usize::from(self.ready.contains_key(key));
+                sampled += usize::from(self.sampled(*key));
             }
         }
         (desired, sampled)
@@ -2139,36 +2180,29 @@ impl Lod {
     /// `WAIT_RETRY`: a shorter wait let the retries of near tiles take every
     /// slot while the rest waited. One whose waiting cells BlueMap's coarser
     /// levels stood in for is drawn (`finish_any_sample`).
-    fn finish_waited(&mut self, key: TileKey) {
+    fn finish_waited(&mut self, key: TileKey, delay: std::time::Duration) {
         self.pending.remove(&key);
         if self.restale.remove(&key) {
             self.wanted_stale = true;
         } else if self.plan.nodes.contains(&key) {
-            self.retry
-                .insert(key, std::time::Instant::now() + WAIT_RETRY);
+            self.retry.insert(key, std::time::Instant::now() + delay);
         }
     }
     /// A sample in: thrown away when a cell of it is a hole, its data on its
     /// way (`finish_waited`); one whose waiting cells a coarser level stood
     /// in for is drawn (`LodSampler::waited`).
-    fn finish_any_sample(&mut self, key: TileKey, samples: Vec<Column>, waited: bool) {
-        if waited {
-            self.finish_waited(key);
-        } else {
-            self.finish_sample(key, samples);
+    fn finish_any_sample(&mut self, key: TileKey, outcome: SampleOutcome) {
+        match outcome {
+            SampleOutcome::Waiting => self.finish_waited(key, WAIT_RETRY),
+            SampleOutcome::Ready(samples) => self.finish_sample(key, samples),
+            SampleOutcome::Failed => {
+                self.sample_failures += 1;
+                self.finish_waited(key, RETRY);
+            }
         }
     }
     fn finish_sample(&mut self, key: TileKey, samples: Vec<Column>) {
         self.pending.remove(&key);
-        if samples.len() != CELLS * CELLS {
-            let now = std::time::Instant::now();
-            if self.retry.len() > 4096 {
-                self.retry.retain(|_, at| *at > now);
-            }
-            self.retry.insert(key, now + RETRY);
-            self.restale.remove(&key);
-            return;
-        }
         self.retry.remove(&key);
         if self.plan.nodes.contains(&key) {
             let mut samples = samples;
@@ -2416,6 +2450,8 @@ impl Lod {
             .copied()
             .collect();
         self.plan = plan;
+        self.epoch += 1;
+        self.retry.retain(|key, _| self.plan.nodes.contains(key));
         self.ready.retain(|key, _| self.plan.nodes.contains(key));
         // Queued tiles the view left are not sampled (a running one is
         // dropped when it finishes, `finish_sample`).
@@ -2507,11 +2543,7 @@ impl Lod {
                     crate::spans::time("lod_detail", || self.finish_observed(key, columns))
                 }
                 Done::DetailRequested => self.detail_request_pending = false,
-                Done::Sample {
-                    key,
-                    samples,
-                    waited,
-                } => self.finish_any_sample(key, samples, waited),
+                Done::Sample(key, outcome) => self.finish_any_sample(key, outcome),
                 Done::Mesh {
                     key,
                     version,
@@ -5396,6 +5428,91 @@ mod tests {
     const AREA: [i32; 4] = [0, 0, 128, 128];
     const ALL: (i32, i32) = (1, i32::MAX);
 
+    #[test]
+    fn a_failed_grid_waits_for_retry_and_a_real_void_completes_it() {
+        struct FailOnce(bool);
+        impl crate::streaming::LodSampler for FailOnce {
+            fn sample(&mut self, _: i32, _: i32) -> Option<Surface> {
+                None
+            }
+            fn grid(&mut self, _: i32, _: i32, _: i32, side: usize) -> Vec<Column> {
+                if std::mem::take(&mut self.0) {
+                    Vec::new()
+                } else {
+                    vec![Column::default(); side * side]
+                }
+            }
+        }
+        let mut source = FailOnce(true);
+        let mut lod = Lod::scheduler_for_test();
+        let key = TileKey {
+            x: 0,
+            z: 0,
+            level: 3,
+        };
+        lod.plan.nodes.insert(key);
+        assert_eq!(queued(&mut lod), [key]);
+        lod.finish_any_sample(key, SampleOutcome::read(&mut source, key));
+        assert_eq!(lod.progress(), (1, 0));
+        assert_eq!(lod.mapping_progress().sample_failures, 1);
+        assert_eq!(lod.mapping_progress().retry_tiles, 1);
+        assert!(lod.active.is_empty() && queued(&mut lod).is_empty());
+        // Expire just this timer without sleeping.
+        *lod.retry.get_mut(&key).unwrap() = std::time::Instant::now();
+        assert_eq!(queued(&mut lod), [key]);
+        lod.finish_any_sample(key, SampleOutcome::read(&mut source, key));
+        assert_eq!(lod.progress(), (1, 1));
+        assert_eq!(lod.mapping_progress().retry_tiles, 0);
+        assert_eq!(lod.mapping_progress().sample_failures, 1);
+        assert!(lod.ready[&key].iter().all(|col| col.spans.is_empty()));
+    }
+
+    #[test]
+    fn a_failed_refresh_keeps_drawn_data_and_a_retry_preserves_newer_edits() {
+        let mut lod = Lod::scheduler_for_test();
+        let key = TileKey {
+            x: 0,
+            z: 0,
+            level: 0,
+        };
+        lod.plan.nodes.insert(key);
+        lod.finish_sample(key, samples(70));
+        lod.refresh(AREA, ALL);
+        assert_eq!(queued(&mut lod), [key]);
+        lod.finish_any_sample(key, SampleOutcome::from_grid(vec![], false));
+        assert_eq!(lod.progress(), (1, 0));
+        assert_eq!(lod.mapping_progress().stale_tiles, 1);
+        assert!(lod.active.contains(&key));
+        assert_eq!(*lod.ready[&key], samples(70));
+        lod.refresh(AREA, ALL);
+        assert_eq!(queued(&mut lod), [key]);
+        let edited = samples(90).swap_remove(0);
+        let observed = Arc::new(std::array::from_fn(|_| edited.clone()));
+        lod.finish_observed((0, 0), ReducedColumns::new(observed));
+        lod.finish_any_sample(key, SampleOutcome::from_grid(samples(60), false));
+        assert_eq!(*lod.ready[&key], samples(90));
+        assert_eq!(lod.progress(), (1, 1));
+        assert_eq!(lod.mapping_progress().stale_tiles, 0);
+    }
+
+    #[test]
+    fn planning_the_world_never_enqueues_samples_or_changes_the_view() {
+        let mut lod = Lod::scheduler_for_test();
+        let bounds = [-29_999_984, -29_999_984, 29_999_984, 29_999_984];
+        assert!(lod.world_index(bounds).is_none());
+        lod.update([0., 64., 0.], 12, 128, None, None);
+        let before = lod.progress();
+        let pending = lod.pending.clone();
+        let epoch = lod.mapping_progress().epoch;
+        let map = lod.world_index(bounds).unwrap();
+        assert!(map.owner([-29_999_980, 29_999_980]).is_some());
+        assert_eq!(lod.progress(), before);
+        assert_eq!(lod.pending, pending);
+        assert_eq!(lod.mapping_progress().epoch, epoch);
+        lod.update([16., 64., 0.], 12, 128, None, None);
+        assert!(lod.mapping_progress().epoch > epoch);
+    }
+
     /// A first sample that read a map tile still downloading is thrown
     /// away; if the tile came while it was taken, it is sampled again at
     /// once, else after `WAIT_RETRY` or when the tile comes.
@@ -5409,7 +5526,10 @@ mod tests {
         };
         lod.plan.nodes.insert(key);
         assert_eq!(queued(&mut lod), [key]);
-        lod.finish_any_sample(key, vec![Column::default(); CELLS * CELLS], true);
+        lod.finish_any_sample(
+            key,
+            SampleOutcome::from_grid(vec![Column::default(); CELLS * CELLS], true),
+        );
         assert!(lod.retry.contains_key(&key) && !lod.ready.contains_key(&key));
         assert!(queued(&mut lod).is_empty(), "it waits for its data");
         lod.refresh(AREA, ALL);
@@ -5418,11 +5538,14 @@ mod tests {
 
         // The data comes while it is being sampled.
         lod.refresh(AREA, ALL);
-        lod.finish_any_sample(key, vec![Column::default(); CELLS * CELLS], true);
+        lod.finish_any_sample(
+            key,
+            SampleOutcome::from_grid(vec![Column::default(); CELLS * CELLS], true),
+        );
         assert!(!lod.retry.contains_key(&key));
         assert_eq!(queued(&mut lod), [key], "sampled again at once");
         // Coarser levels stood in for what waited: drawn.
-        lod.finish_any_sample(key, samples(70), false);
+        lod.finish_any_sample(key, SampleOutcome::from_grid(samples(70), false));
         assert!(lod.ready.contains_key(&key) && !lod.stale.contains(&key));
         assert!(queued(&mut lod).is_empty());
         // Refreshed, then sampled with a hole where a tile is still on its
@@ -5431,7 +5554,7 @@ mod tests {
         assert_eq!(queued(&mut lod), [key]);
         let mut holed = samples(80);
         holed[..CELLS].fill(Column::default());
-        lod.finish_any_sample(key, holed, true);
+        lod.finish_any_sample(key, SampleOutcome::from_grid(holed, true));
         assert_eq!(lod.ready[&key][0], samples(70)[0]);
         assert!(lod.retry.contains_key(&key));
     }

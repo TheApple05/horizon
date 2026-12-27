@@ -138,6 +138,7 @@ impl TraceKind {
 const READ_ONLY: &[&str] = &[
     "state",
     "status",
+    "lod-index",
     "events",
     "wait-for",
     "input-log",
