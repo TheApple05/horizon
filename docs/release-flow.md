@@ -114,6 +114,40 @@ run there (parity has none). It is also a parity host (`playhorizon` in `tools/p
 2026-10-26 it has the `horizon-game` label: pull requests' parity jobs run there, on the Mac mini or on the desktop, and
 `full-parity` ones only there.
 
+### Explain a Windows launcher preparation
+
+When a prepared Windows folder differs from CI, close the launcher and game.
+Run the following from a trusted checkout in PowerShell, using your own local
+files. The resources folder contains `horizon-resources.json`. Supply the
+pinned launcher version JSON, client JAR and the asset index copied into that
+preparation. Keep the files private.
+
+```powershell
+$resources = 'C:\path to\prepared resources'
+$versionJson = 'C:\path to\version.json'
+$clientJar = 'C:\path to\client.jar'
+$assetIndex = Join-Path $resources 'asset-index.json'
+py -3 -B -m tools.prepare_output_explain $resources --version-json $versionJson --client-jar $clientJar --asset-index $assetIndex
+```
+
+`raw_match` compares the uncached digest from `prepare_output.py` with the
+current output version. `projected_match` asks whether two known differences
+explain that result. The diagnostic checks the exact block-tag hash before
+projecting CRLF to LF in the manifest's hash field. It verifies the version
+JSON, client JAR and asset index against `research-lock.json`, including
+accepted republications. The client must also match the prepared manifest.
+
+For the 26.3 launcher layout, the tool verifies the indexed size and SHA-1
+of all fourteen files. It substitutes the JAR's six panorama faces, overlay
+and Unifont definition in memory. It omits the additional Unifont definition,
+three font archives and two built-in packs only after confirming their absence
+from the JAR. The JSON result lists the affected paths. No files are rewritten.
+
+Exit 0 means the projection matches. Exit 1 means a difference remains.
+Exit 2 means evidence was unavailable, inconsistent or unsupported.
+A projected match grants no CI credit. Continue using
+`python tools/prepare_output.py check` for the release check.
+
 ## Merging
 
 Pull requests merge with a merge commit, by hand: never `gh pr merge --auto`. Branch protection on main

@@ -55,6 +55,16 @@ For this fixed-cadence protocol, take the first native frame sampled at or after
 
 ## Interpret the output
 
+For display period P, each complete interval `((k−1) × P, k × P]` needs a measured scanout.
+`dropped_required_presents` counts empty intervals, including an empty final period.
+Two distinct images in one period cover only that period. At 100 Hz, scans at
+20, 29, 30 and 50 ms leave (30, 40] ms empty even if every listed presentation
+meets its own deadline. The reducer returns `MISSED` on this exact timeline.
+`late_presents` counts late IDs separately. These counts can overlap.
+`max_scanout_gap_ns` measures the longest observed gap between consecutive
+scanouts and excludes the time outside those observations. The native GPU
+completion gap and its 50,000 ns target remain separate.
+
 The join streams one row ahead, retains pending responses and passes verified completion IDs and times to the existing [rolling verifier](../../tools/horizon_proof/proof_check.py). It keeps a one-second rolling window and a bounded histogram. Gap percentiles use nearest ranks. Through 50,000 ns the histogram is exact. Above that it rounds durations upward to 12 significant binary digits. The reported 1% and 0.1% lows are rounded-down FPS from the mean of the slowest corresponding fraction. The worst gap, first violation and streak lengths always use the original integer timestamps. Gaps include the guard intervals. Recorded stage spans are wall-clock differences and cannot establish CPU thread cost or device utilization.
 
 `avoidable_delay_ns` is the largest observed excess in sampling, accepted tick opportunities, presentation opportunities and response deadlines. The report also gives absolute worst input-to-photon and publication-to-view times. Review the original slowest and first-missed frames with the observer's queue, I/O and scheduling traces. Capture full coverage of all transitions and repeat across required hardware and workload cells.
