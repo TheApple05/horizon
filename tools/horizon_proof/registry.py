@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 import re
 import subprocess
-from .proof_check import check, load, require, unique
+from .proof_check import Inventory, check, load, require, unique
 
 ROOT = Path(__file__).resolve().parents[2]
 PLAN = ROOT / "roadmap/1to1"
@@ -69,11 +69,12 @@ def verify():
             "unregistered or missing evidence",
         )
     total = 0
+    inventory = Inventory()
     for run in sorted(runs):
         folder = evidence / run
         plan, report = folder / "plan.json", folder / "report.json"
         require(all(p.resolve() == p for p in (plan, report)), "external evidence path")
-        total += check(plan, report)
+        total += check(plan, report, inventory)
         data = load(plan)
         # Both SHAs have already been verified as lowercase 40-hex strings.
         base, candidate = data["base"], data["candidate"]

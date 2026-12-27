@@ -62,7 +62,7 @@ def digest(file):
     return h.hexdigest()
 
 
-def frame_trace(lines, duration, window=1_000_000_000):
+def frame_trace(lines, duration, window=1_000_000_000, *, timeline=None):
     """Input CSV: increasing frame ID, completion time in ns relative to start.
     Include one guard completion on each side of the measured interval (0, duration].
     Between consecutive events a rolling count can only fall. Its minimum in
@@ -98,6 +98,9 @@ def frame_trace(lines, duration, window=1_000_000_000):
             if right >= window:
                 smallest = len(recent) if smallest is None else min(smallest, len(recent))
             if t <= duration:
+                if timeline is not None:
+                    # Independent of names, frame IDs, line endings and guard records.
+                    timeline.update(f"{t}\n".encode("ascii"))
                 recent.append(t)
                 observed += 1
         previous = (frame, t)
@@ -105,7 +108,24 @@ def frame_trace(lines, duration, window=1_000_000_000):
     return observed, smallest, worst
 
 
-def check(plan_file, report_file):
+class Inventory:
+    """One inventory across all cells and all packets in a review."""
+
+    def __init__(self):
+        self.roles = {}
+        self.timelines = set()
+
+    def artifact(self, checksum, role):
+        require(self.roles.setdefault(checksum, role) == role, "artifact used for multiple roles")
+
+    def frames(self, fingerprint):
+        require(fingerprint not in self.timelines, "reused native completion timeline")
+        self.timelines.add(fingerprint)
+
+
+def check(plan_file, report_file, inventory=None):
+    if inventory is None:
+        inventory = Inventory()
     plan, report = load(plan_file), load(report_file)
     require(isinstance(plan, dict) and isinstance(report, dict), "expected two objects")
     require(plan.get("schema") == report.get("schema") == "horizon-review-1", "wrong schema")
@@ -172,9 +192,12 @@ def check(plan_file, report_file):
                 and digest(p) == ref.get("sha256"),
                 cell + " bad artifact " + key,
             )
+            inventory.artifact(ref["sha256"], key)
             if key == "native_frames":
+                timeline = hashlib.sha256()
                 with p.open(encoding="ascii") as data:
-                    count, minimum, worst = frame_trace(data, row["observed_ns"])
+                    count, minimum, worst = frame_trace(data, row["observed_ns"], timeline=timeline)
+                inventory.frames(timeline.digest())
                 require(row["native_frames"] == count, cell + " raw frame count mismatch")
                 require(
                     row["min_rolling_native_frames_lower"] <= minimum, cell + " raw rolling rate too low"

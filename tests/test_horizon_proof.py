@@ -92,6 +92,34 @@ class Preflight(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.check(self.doc)
 
+    def test_renamed_trace_cannot_cover_two_roles(self):
+        refs = self.doc["cells"]["A"]["evidence"]
+        other = self.report.parent / "renamed.csv"
+        other.write_bytes((self.report.parent / refs["native_frames"]["file"]).read_bytes())
+        refs["authority"] = dict(file=other.name, sha256=pc.digest(other))
+        with self.assertRaisesRegex(ValueError, "multiple roles"):
+            self.check(self.doc)
+
+    def test_distinct_devices_need_independent_runs(self):
+        plan = pc.load(self.plan)
+        plan["cells"]["B"] = dict(plan["cells"]["A"], device="test-dgpu")
+        self.plan.write_text(json.dumps(plan))
+        self.doc["plan_sha256"] = pc.digest(self.plan)
+        b = copy.deepcopy(self.doc["cells"]["A"])
+        b["device"] = "test-dgpu"
+        self.doc["cells"]["B"] = b
+        with self.assertRaisesRegex(ValueError, "reused native"):
+            self.check(self.doc)
+        # Renumbering IDs and changing CSV line endings leaves the timeline unchanged.
+        path = self.report.parent / "second.csv"
+        path.write_bytes("".join(f"{i+9},{i*50000}\r\n" for i in range(20002)).encode())
+        b["evidence"]["native_frames"] = dict(file=path.name, sha256=pc.digest(path))
+        with self.assertRaisesRegex(ValueError, "reused native"):
+            self.check(self.doc)
+        path.write_text("".join(f"{i},{i*49999}\n" for i in range(20002)))
+        b["evidence"]["native_frames"]["sha256"] = pc.digest(path)
+        self.assertEqual(self.check(self.doc), 2)
+
     def test_wrong_binary(self):
         self.doc["binary_sha256"] = "12" * 32
         with self.assertRaises(ValueError):

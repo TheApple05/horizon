@@ -3,7 +3,7 @@
   "base": "7535b39bb4c7a82ed45527ef67f60c3ab458b831",
   "candidate": null,
   "binary_sha256": null,
-  "verifier_sha256": "574c7e6c14b147e3c3a3f31b2c0017084916906e3bbbd2d5370929e8453ff971",
+  "verifier_sha256": "3a1c34b046f31f8077071910b842f3cc896882afea131066be0c2991719c4dc9",
   "plan_sha256": null,
   "cells": {
     "replace-with-cell-id": {
