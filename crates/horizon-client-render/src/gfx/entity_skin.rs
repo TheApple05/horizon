@@ -827,7 +827,7 @@ mod tests {
             crate::gfx::test_gpu::skip_or_fail(format_args!("no compute shaders"));
             return;
         };
-        let model: Vec<SkinVertex> = cube(0).into_iter().chain(cube(1)).collect();
+        let model: Vec<SkinVertex> = (0..=6).flat_map(cube).collect();
         let turn =
             glam::Mat4::from_quat(glam::Quat::from_euler(glam::EulerRot::ZYX, 0.3, -1.1, 2.0));
         let base = glam::Mat4::from_translation(glam::Vec3::new(-3.7, 1.25, 9.1)) * turn;
@@ -939,15 +939,19 @@ mod tests {
         // Start at part 1, as the root has no vertices.
         let rotation = glam::Quat::from_euler(glam::EulerRot::ZYX, 0.0, 0.82, -0.65).to_array();
         let pose = CreeperPose {
-            pivots: [[-0.125, 0.375, 0.25]; 6],
+            pivots: std::array::from_fn(|i| [-0.125, 0.375, i as f32 * 0.0625]),
             rotation: [1, 2, 3, 0, 2, 3],
             head: [rotation; 2],
+            legs: [0.6, -0.4].map(|angle| {
+                let q = glam::Quat::from_rotation_x(angle);
+                [q.x, q.w, q.x, q.w]
+            }),
             ..Default::default()
         };
         let first = frame.jobs.len();
         frame.jobs.push(SkinJob {
             first: 24,
-            count: 24,
+            count: 6 * 24,
             part: frame.parts.len() as u32,
             dst: frame.vertices,
             mode: SkinJob::CREEPER,
@@ -955,7 +959,7 @@ mod tests {
         });
         frame.parts.push(frame.parts[0]);
         frame.parts.extend(bytemuck::cast::<_, [SkinPart; 2]>(pose));
-        frame.vertices += 24;
+        frame.vertices += 6 * 24;
         frame.outline_since(first, 0xff20_c0e0);
         let expected = expand(&model, &frame);
         let outline = expand_outline(&model, &frame);
