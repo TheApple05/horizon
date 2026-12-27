@@ -126,3 +126,10 @@ change without a new run. See [withdrawal and cost comparison](frontier.md)
 for the dependency replay. Every task past OPEN needs a local implementation
 record identifying that task. ACTIVE says work has started. It confers no
 measurement or completion verdict.
+
+Keep the task table and JSON contract in sync. CI checks the entry point,
+prerequisites, target list and acceptance text against the published roadmap.
+Add an explicit row to [implementation.md](implementation.md) with a local
+source or test link and a next challenge for any task that leaves OPEN.
+A MEASURED row also needs a `run` registered for each of its targets. CI
+replays that packet. Review its relevance to the task before changing status.

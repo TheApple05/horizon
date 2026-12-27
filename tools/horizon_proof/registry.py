@@ -19,7 +19,32 @@ IDS = {
 RUN = re.compile("[a-z0-9][a-z0-9_-]{0,79}")
 
 
-def validate_tasks(tasks):
+def implementation_ids():
+    # Only explicit implementation table entries count. The task list, the
+    # roadmap itself and mentions in adjacent prose cannot provide evidence.
+    path = PLAN / "implementation.md"
+    require(path.resolve() == path and path.is_file(), "missing implementation table")
+    ids = set()
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if not re.match(r"^\| [A-Z][0-9]{2}\b", line):
+            continue
+        fields = line.split("|")
+        require(len(fields) == 5 and fields[3].strip(), "missing implementation challenge")
+        names = fields[1].strip().split(", ")
+        links = re.findall(r"\]\(([^)#]+)(?:#[^)]*)?\)", fields[2])
+        require(links and set(names) <= IDS, "missing implementation link or unknown task")
+        for link in links:
+            target = (PLAN / link).resolve()
+            require(ROOT in target.parents and target.is_file() and target not in
+                    {path, PLAN / "tasks.json", PLAN / "README.md", PLAN / "claims.json"},
+                    "bad implementation link " + link)
+        ids.update(names)
+    return ids
+
+
+def validate_tasks(tasks, claims=None):
+    contracts = set((PLAN / "README.md").read_text(encoding="utf-8").splitlines())
+    records = implementation_ids()
     graph = {}
     covered = set()
     for row in tasks:
@@ -33,21 +58,26 @@ def validate_tasks(tasks):
             ),
             name + " missing contract",
         )
+        entry = ROOT / row["entry_point"]
+        require(entry.resolve() == entry and ROOT in entry.parents and entry.is_file()
+                and row["url"].endswith("/" + row["entry_point"]), name + " missing source")
         if row["status"] != "OPEN":
-            require(isinstance(row.get("record"), str) and row["record"].strip(), name + " missing record")
-            record = PLAN / row["record"]
-            require(
-                record.resolve() == record and PLAN in record.parents and record.is_file(),
-                name + " invalid record path",
-            )
-            require(
-                re.search(r"\b" + name + r"\b", record.read_text(encoding="utf-8")),
-                name + " missing from its own record",
-            )
+            require(row.get("record") == "implementation.md" and name in records,
+                    name + " missing implementation record")
+        if row["status"] == "MEASURED":
+            require(claims and all(row.get("run") in claims[t]["packets"] for t in row["targets"]),
+                    name + " no registered measurement for all targets")
+        else:
+            require("run" not in row, name + " unexpected measurement")
         require(
             isinstance(row["requires"], list) and set(row["requires"]) <= IDS, name + " bad prerequisite"
         )
         require(row["targets"] and set(row["targets"]) <= TARGETS, name + " unknown target")
+        # A JSON-only change must never weaken the reviewed dependency graph
+        # or acceptance test. Keep the human contract and machine input paired.
+        expected = ("| [{id}]({url}) · **{title}** · {qs} | {deps} | {deliverable} | {acceptance} |"
+                    .format(**row, qs=", ".join(row["targets"]), deps=", ".join(row["requires"]) or "Start"))
+        require(expected in contracts, name + " differs from the roadmap")
         graph[name] = row["requires"]
         covered.update(row["targets"])
     require(set(graph) == IDS and covered == TARGETS, "incomplete inventory")
@@ -75,16 +105,18 @@ def check_revision(paths):
     # collector change needs a new capture, even if its filename stays fixed.
     for path in paths:
         require(
-            path.startswith(("roadmap/1to1/evidence/", "docs/"))
-            or path.endswith(".md")
+            path.startswith("roadmap/1to1/evidence/")
+            # docs/ also contains a compiled mod table and launcher images.
+            or (path.endswith(".md") and ("/" not in path or path.startswith(("docs/", "roadmap/1to1/"))))
             or path in ("roadmap/1to1/claims.json", "roadmap/1to1/tasks.json"),
             "withdraw stale review after change to " + path,
         )
 
 
 def verify():
-    tasks = validate_tasks(load(PLAN / "tasks.json"))
-    runs = registered(load(PLAN / "claims.json"))
+    claims = load(PLAN / "claims.json")
+    runs = registered(claims)
+    tasks = validate_tasks(load(PLAN / "tasks.json"), claims)
     evidence = PLAN / "evidence"
     if evidence.exists():
         require(

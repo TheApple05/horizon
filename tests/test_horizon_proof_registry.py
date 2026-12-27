@@ -42,6 +42,9 @@ class Roadmap(unittest.TestCase):
             "roadmap/1to1/workloads/first.json",
             "research-lock.json",
             "launcher/src/main.rs",
+            "docs/modpacks/atm10-mods.csv",
+            "docs/media/village.webp",
+            "crates/game/data/table.md",
         ]:
             with self.subTest(path=path), self.assertRaisesRegex(ValueError, "withdraw stale"):
                 reg.check_revision([path])
@@ -52,6 +55,21 @@ class Roadmap(unittest.TestCase):
             rows[0].update(status="ACTIVE", record=path)
             with self.assertRaises(ValueError):
                 reg.validate_tasks(rows)
+
+    def test_task_contract_cannot_be_weakened_by_register_changes(self):
+        for name, change in [
+            ("E01", dict(status="MEASURED", record="tasks.json")),
+            ("E01", dict(status="MEASURED", run="missing")),
+            ("E01", dict(record="README.md")),
+            ("F04", dict(entry_point="crates/nonexistent.rs")),
+            ("X06", dict(requires=[])),
+            ("R04", dict(acceptance="Skipped.")),
+            ("M06", dict(targets=["Q7"])),
+        ]:
+            rows = pc.load(reg.PLAN / "tasks.json")
+            next(row for row in rows if row["id"] == name).update(change)
+            with self.subTest(name=name, change=change), self.assertRaises(ValueError):
+                reg.validate_tasks(rows, pc.load(reg.PLAN / "claims.json"))
 
     def test_no_ceiling_from_a_numeric_packet(self):
         doc = {name: dict(status="OPEN", packets=[]) for name in reg.TARGETS}
