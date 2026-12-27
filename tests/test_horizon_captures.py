@@ -83,6 +83,12 @@ class Replay(unittest.TestCase):
     def test_matched_traces(self):
         self.replay()
 
+    def test_rehashed_present_stream_cannot_hide_a_missed_scanout_period(self):
+        test_horizon_frames.bunch_scans(self.root)
+        self.row["frame_streams_sha256"]["present"] = digest(self.root / "present.csv")
+        with self.assertRaisesRegex(ValueError, "incomplete or missed"):
+            self.replay()
+
     def test_empty_gameplay_after_complete_startup_is_not_coverage(self):
         memory = self.root / "memory.jsonl"
         events = [json.loads(line) for line in memory.read_text().splitlines()]

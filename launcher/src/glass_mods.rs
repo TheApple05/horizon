@@ -102,7 +102,7 @@ impl Launcher {
                 .child(
                     crate::glass::plate(radius::PANEL)
                         .p(px(20.))
-                        .children(self.mods_busy_plate())
+                        .children(self.mods_busy_plate(cx))
                         .child(project),
                 );
         }
@@ -182,7 +182,7 @@ impl Launcher {
         // What the mockup doesn't have, as cards under the two.
         let card = |inner: Div| crate::glass::plate(radius::PANEL).p(px(20.)).child(inner);
         let mut more: Vec<Div> = Vec::new();
-        more.extend(self.mods_busy_plate().into_iter().map(card));
+        more.extend(self.mods_busy_plate(cx).into_iter().map(card));
         if self.mods.kind == PackKind::Modpack {
             more.push(card(self.imported_packs(cx)));
         }

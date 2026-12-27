@@ -69,9 +69,50 @@ A one-record file grows by four bytes. A complete region of 1,024 unique
 chunks saves 4,088 bytes at equal payload sizes.
 
 Each open region holds a nonblocking exclusive OS lock. A competing
-sampler skips a busy region and can retry on write. A checksum failure is
+sampler skips a busy region and can retry on the next read or write. A checksum failure is
 a cache miss. Test contention, unsupported locks, truncated writes and
 reconstruction cost on every filesystem used for release.
+
+### Reading after another sampler writes
+
+Keep only locked files with current headers in the eight shards of eight
+regions each. After a miss, another process can create the file or replace
+a stale header and release its lock. The next read checks the path again.
+Check existence before evicting an open region so a walk through empty
+space preserves the current files and their order. A missing chunk inside
+an already locked region still uses its in-memory index.
+
+This costs a filesystem metadata query on every repeated lookup of an
+absent file. Measure that path separately from a sweep of distinct misses
+and from alternating full-shard hits and misses. Count file opens as well
+as elapsed time. An existing but contended file can still displace a
+region when the shard is full, because a free handle is needed before
+opening the replacement. Do not infer network filesystem consistency
+or whole-world throughput from local tests.
+
+### Index memory and writer limits
+
+Only after verifying both signed region coordinates, map a chunk to the
+ten low coordinate bits in the record descriptor. A sparse map remembers
+up to 224 distinct addresses. On the 225th address, promote to 1,024
+direct slots. Keep invalidated sparse addresses as empty values until
+eviction so failed records cannot force another hash table growth. Length
+is always nonzero. A spare high bit inside the in-memory length records
+validation. Neither the flag nor any part of this index goes on disk.
+
+Reject more than 65,535 spans in one column, empty or reversed intervals,
+over 32 MiB of canonical data and over 4 MiB of compressed data. A rejected
+record must leave the previous bytes unchanged and allow a later valid put.
+The writer reserves the canonical length, compresses into the final buffer
+and fills the eight-byte frame header in place. The reader verifies that
+all advertised span bytes are present before reserving their storage.
+
+Run the portable regressions with
+`cargo test --locked -p horizon-client-render --lib lod::cache::`.
+They cover promotion, repairs, all 1,024 slots, extreme signed coordinates,
+a complete negative region reopened from disk, the largest span count
+and the first invalid count. Keep profile results separate from the
+[whole-client memory test](../roadmap/1to1/residency.md).
 
 ## Splitting a chunk into column pages
 
