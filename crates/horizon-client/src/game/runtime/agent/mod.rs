@@ -9,6 +9,8 @@ mod agent_deferred;
 mod aim;
 #[path = "agent_navigation.rs"]
 mod navigation;
+#[cfg(feature = "testing")]
+mod tnt_bench;
 
 use super::event_loop::EventLoopCtl;
 use super::{Game, Screen};
@@ -359,6 +361,10 @@ struct Glide {
 
 #[derive(Default)]
 pub(super) struct Agent {
+    #[cfg(feature = "testing")]
+    pub(in crate::game) tnt_probe: Option<tnt_bench::Probe>,
+    #[cfg(feature = "testing")]
+    tnt_feed: Option<tnt_bench::Reader>,
     task: Option<Task>,
     glide: Option<Glide>,
     drop: Option<agent_deferred::PendingDrop>,

@@ -1096,6 +1096,11 @@ impl Game<'_> {
                 std::thread::sleep(Duration::from_millis(millis));
                 ok()
             }
+            #[cfg(feature = "testing")]
+            "tnt-bench" => {
+                self.require_world()?;
+                self.tnt_bench(&words[1..]).map(Some)
+            }
             "simulation" => {
                 self.require_world()?;
                 // `simulation blocks X1 Y1 Z1 X2 Y2 Z2`: the server's own blocks in a box. `blocks` reads this

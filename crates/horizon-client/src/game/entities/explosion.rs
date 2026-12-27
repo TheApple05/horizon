@@ -2340,6 +2340,12 @@ impl Game<'_> {
         }
         // ServerExplosion.explode: the blast is heard from its source.
         self.explode_event(center, source.event);
+        #[cfg(feature = "testing")]
+        let mut timer = self
+            .agent
+            .tnt_probe
+            .as_ref()
+            .and_then(|probe| probe.timer());
         let mut targets =
             self.exploded_positions(center, radius, resists, source.portal_proof, &start);
         // `shouldBlockExplode`: a calculator that explodes no blocks keeps none.
@@ -2349,6 +2355,10 @@ impl Game<'_> {
         // The walks that hurt entities follow the list a listening
         // `explosion_detonate` leaves: a blast set off inside one of them
         // (its own detonate, a nested `level_explode`) keeps its own list.
+        #[cfg(feature = "testing")]
+        if let (Some(p), Some(t)) = (&mut self.agent.tnt_probe, &mut timer) {
+            p.lap(t, 1);
+        }
         let outer = std::mem::take(&mut self.combat.blast_hit_list);
         let outer_ids = std::mem::take(&mut self.combat.blast_hit_ids);
         self.explosion_detonate(center, radius, source.tnt_owner, &mut targets);
@@ -2362,7 +2372,15 @@ impl Game<'_> {
         );
         self.combat.blast_hit_list = outer;
         self.combat.blast_hit_ids = outer_ids;
-        self.explosion_block_step(&mut targets, radius, interaction, fire, &start)?;
+        #[cfg(feature = "testing")]
+        if let (Some(p), Some(t)) = (&mut self.agent.tnt_probe, &mut timer) {
+            p.lap(t, 2);
+        }
+        let _hits = self.explosion_block_step(&mut targets, radius, interaction, fire, &start)?;
+        #[cfg(feature = "testing")]
+        if let (Some(p), Some(t)) = (&mut self.agent.tnt_probe, &mut timer) {
+            p.lap(t, 3);
+        }
         let effects = self.blast_effects();
         if !source.silent {
             let pitch = (1.0 + (client_float() - client_float()) * 0.2) * 0.7;
@@ -2385,6 +2403,16 @@ impl Game<'_> {
             );
         }
         self.lan_explode(center, small, radius, block_count, pushed, effects);
+        #[cfg(feature = "testing")]
+        if self.dim == super::Dim::Overworld
+            && let Some((id, "minecraft:tnt")) = source.entity
+            && let Some(probe) = &mut self.agent.tnt_probe
+        {
+            if let Some(t) = &mut timer {
+                probe.lap(t, 4);
+            }
+            probe.blast(id, center, _hits, &targets);
+        }
         Ok(())
     }
     /// `InfestedBlock.spawnAfterBreak` without a tool that prevents it: while

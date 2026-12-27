@@ -171,6 +171,12 @@ impl Game<'_> {
             block_state: None,
             size_answer: None,
         });
+        #[cfg(feature = "testing")]
+        if self.dim == super::Dim::Overworld
+            && let Some(probe) = &mut self.agent.tnt_probe
+        {
+            probe.prime();
+        }
     }
     /// The end of a piston's `Entity.move(MoverType.PISTON, …)` for primed TNT
     /// `i`, after restitution, for a step of `moved` from `from` (which it
@@ -226,6 +232,12 @@ impl Game<'_> {
     pub(super) fn tick_one_tnt(&mut self, i: usize, entities: &[Aabb]) -> Result<()> {
         let blocks = world_movement!(self);
         let t = &mut self.tnts[i];
+        #[cfg(feature = "testing")]
+        let timer = self
+            .agent
+            .tnt_probe
+            .as_ref()
+            .and_then(|probe| probe.timer());
         let (tops, landed) = t.tick_among(
             &self.world,
             self.collision,
@@ -237,6 +249,15 @@ impl Game<'_> {
             Some(blocks),
             entities,
         )?;
+        #[cfg(feature = "testing")]
+        if self.dim == super::Dim::Overworld
+            && let Some(probe) = &mut self.agent.tnt_probe
+        {
+            if let Some(mut timer) = timer {
+                probe.lap(&mut timer, 0);
+            }
+            probe.moved(t);
+        }
         let (id, snow) = (t.id, (t.previous, t.position, t.bounds(), t.velocity));
         let support = t.support.supporting_block;
         // Entity.applyEffectsFromBlocks: TNT is fire immune, so it is never

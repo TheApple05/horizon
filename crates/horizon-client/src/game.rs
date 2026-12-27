@@ -5864,6 +5864,18 @@ impl Game<'_> {
             horizon_client::spans::time("lan_note_joined", || self.lan_note_joined());
         }
         self.regions.prof.add(region_profile::Step::Late, after_lan);
+        #[cfg(feature = "testing")]
+        if running
+            && self.dim == Dim::Overworld
+            && let Some(probe) = &mut self.agent.tnt_probe
+        {
+            probe.finish(
+                began,
+                self.world.game_time,
+                self.tnts.len(),
+                self.dropped.len(),
+            );
+        }
         Ok(())
     }
     /// The title remains the no-level sentinel while a screen of the game's own
