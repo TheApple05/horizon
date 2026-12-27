@@ -11,7 +11,8 @@ use super::*;
 use crate::plate::alpha;
 use crate::shell::{c, Action};
 use horizon_launcher::browser::{
-    horizon, images, installed, java, modrinth, Kind as PackKind, SourceId,
+    horizon, images, installed, java, java_instance::switch_jar, modrinth, Kind as PackKind,
+    SourceId,
 };
 use servers_page::Field;
 use std::collections::{HashMap, HashSet};
@@ -174,13 +175,6 @@ fn read(home: &Path, java_instance: bool) -> Vec<ModRow> {
     rows
 }
 
-/// Turns a Java instance's jar on or off by renaming it.
-fn switch_jar(home: &Path, file: &str, on: bool) -> Result<(), String> {
-    let (jar, off) = (home.join(file), home.join(format!("{file}{OFF}")));
-    let (from, to) = if on { (off, jar) } else { (jar, off) };
-    std::fs::rename(&from, &to).map_err(|e| format!("{}: {e}", from.display()))
-}
-
 impl Launcher {
     pub(super) fn instance_mods_changed(&mut self) {
         self.instance_mods.invalidate();
@@ -326,12 +320,17 @@ impl Launcher {
     }
 
     pub(super) fn switch_mod(&mut self, row: &ModRow) {
-        let home = self.instance_mods.home.clone().unwrap_or_default();
-        let java_instance = self.selected_instance().is_some_and(|i| i.java.is_some());
+        let Some(home) = self.instance_mods.home.as_ref() else {
+            return;
+        };
+        let Some(instance) = self.selected_instance().filter(|i| &i.home == home) else {
+            return;
+        };
+        let java_instance = instance.java.is_some();
         match &row.entry {
             Some(e) if !java_instance => self.mods_switch(e),
             _ => {
-                self.mods.message = switch_jar(&home, &row.file, !row.on).err().map(Err);
+                self.mods.message = switch_jar(home, &row.file, !row.on).err().map(Err);
             }
         }
         self.instance_mods.invalidate();
@@ -704,6 +703,47 @@ mod tests {
             "native mods stay out of Java instances"
         );
         std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn jar_switch_preserves_the_players_conflicting_sibling_in_both_directions() {
+        let scratch = TestHome::new();
+        let home = &scratch.0;
+        std::fs::create_dir(home.join("mods")).unwrap();
+        let jar = home.join("mods/user.jar");
+        let off = home.join("mods/user.jar.disabled");
+        std::fs::write(&jar, b"enabled").unwrap();
+        std::fs::write(&off, b"disabled").unwrap();
+        for on in [false, true] {
+            let result = switch_jar(home, "mods/user.jar", on);
+            assert_eq!(std::fs::read(&jar).unwrap(), b"enabled");
+            assert_eq!(std::fs::read(&off).unwrap(), b"disabled");
+            assert!(result.is_err());
+        }
+    }
+
+    #[test]
+    fn jar_switch_refuses_a_busy_updater_and_rejects_invalid_rows() {
+        let scratch = TestHome::new();
+        let home = &scratch.0;
+        std::fs::create_dir(home.join("mods")).unwrap();
+        let jar = home.join("mods/user.jar");
+        std::fs::write(&jar, b"mine").unwrap();
+        let guard = installed::lock_instance(home).unwrap();
+        assert!(switch_jar(home, "mods/user.jar", false).is_err());
+        assert_eq!(std::fs::read(&jar).unwrap(), b"mine");
+        drop(guard);
+        std::fs::write(home.join("options.txt"), b"settings").unwrap();
+        assert!(switch_jar(home, "mods/../options.txt", false).is_err());
+        assert_eq!(
+            std::fs::read(home.join("options.txt")).unwrap(),
+            b"settings"
+        );
+        switch_jar(home, "mods/user.jar", false).unwrap();
+        assert_eq!(
+            std::fs::read(home.join("mods/user.jar.disabled")).unwrap(),
+            b"mine"
+        );
     }
 
     #[test]
