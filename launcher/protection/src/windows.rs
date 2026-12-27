@@ -437,7 +437,11 @@ fn stdio(kind: STD_HANDLE) -> io::Result<OwnedHandle> {
         .read(kind == STD_INPUT_HANDLE)
         .write(kind != STD_INPUT_HANDLE)
         .open("NUL")?;
-    let source = nul.as_raw_handle();
+    inheritable(&nul)
+}
+
+fn inheritable(handle: &impl AsRawHandle) -> io::Result<OwnedHandle> {
+    let source = handle.as_raw_handle();
     let mut dup = null_mut();
     // SAFETY: duplicate, never transfer ownership of the helper's originals.
     unsafe {
@@ -597,7 +601,91 @@ fn registry_read() -> io::Result<Local> {
     }
 }
 
-fn launch(cmd: &Command, env: &[u16], profile: &Profile) -> io::Result<ExitStatus> {
+const DIAGNOSTIC_BYTES: usize = 16 * 1024;
+const DIAGNOSTIC_LINES: usize = 12;
+
+// Never buffer an entire line. A broken processor can print gigabytes without a newline.
+fn diagnostic_tail(mut reader: impl io::Read) -> io::Result<String> {
+    let mut ring = [0u8; DIAGNOSTIC_BYTES];
+    let mut end = 0;
+    let mut full = false;
+    loop {
+        match reader.read(&mut ring[end..]) {
+            Ok(0) => break,
+            Ok(count) => {
+                end += count;
+                if end == ring.len() {
+                    full = true;
+                    end = 0;
+                }
+            }
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) if e.kind() == io::ErrorKind::BrokenPipe => break,
+            Err(e) => return Err(e),
+        }
+    }
+    if full {
+        ring.rotate_left(end);
+        end = ring.len();
+    }
+
+    let text = String::from_utf8_lossy(&ring[..end]);
+    let mut lines: Vec<_> = text.lines().rev().take(DIAGNOSTIC_LINES).collect();
+    lines.reverse();
+    let mut tail = String::new();
+    for (i, line) in lines.into_iter().enumerate() {
+        if i > 0 {
+            tail.push('\n');
+        }
+        append_plain_text(&mut tail, line);
+    }
+    // Lossy UTF-8 decoding can expand an invalid byte into three bytes.
+    let start = tail.len().saturating_sub(DIAGNOSTIC_BYTES);
+    tail.drain(..tail.ceil_char_boundary(start));
+    Ok(tail)
+}
+
+// Treat diagnostics as untrusted text. Discard terminal commands, including
+// colour changes and OSC payloads, and keep bidirectional overrides out of UI.
+fn append_plain_text(out: &mut String, line: &str) {
+    let mut chars = line.chars().peekable();
+    while let Some(c) = chars.next() {
+        let c = match c {
+            '\x1b' => match chars.next() {
+                Some('[') => '\u{9b}',
+                Some(']' | 'P' | 'X' | '^' | '_') => '\u{9d}',
+                _ => continue,
+            },
+            c => c,
+        };
+        match c {
+            '\u{9b}' => {
+                chars.find(|c| ('@'..='~').contains(c));
+            }
+            '\u{90}' | '\u{98}' | '\u{9d}'..='\u{9f}' => {
+                let end = chars.find(|&c| matches!(c, '\x07' | '\x1b' | '\u{9c}'));
+                if end == Some('\x1b') {
+                    chars.next_if_eq(&'\\');
+                }
+            }
+            '\t' => out.push(' '),
+            '\u{061c}'
+            | '\u{200e}'
+            | '\u{200f}'
+            | '\u{2028}'..='\u{202e}'
+            | '\u{2066}'..='\u{2069}' => {}
+            c if c.is_control() => {}
+            c => out.push(c),
+        }
+    }
+}
+
+fn launch(
+    cmd: &Command,
+    env: &[u16],
+    profile: &Profile,
+    capture: bool,
+) -> io::Result<(ExitStatus, String)> {
     let program = wide(cmd.get_program())?;
     let mut args = command_line(cmd)?;
     let cwd = wide(
@@ -607,8 +695,14 @@ fn launch(cmd: &Command, env: &[u16], profile: &Profile) -> io::Result<ExitStatu
     )?;
     let job = job()?;
     let input = stdio(STD_INPUT_HANDLE)?;
-    let output = stdio(STD_OUTPUT_HANDLE)?;
-    let error = stdio(STD_ERROR_HANDLE)?;
+    let (reader, output, error) = if capture {
+        let (reader, writer) = io::pipe()?;
+        // Only the two write duplicates enter the inheritance list. The
+        // original writer closes at the end of this block.
+        (Some(reader), inheritable(&writer)?, inheritable(&writer)?)
+    } else {
+        (None, stdio(STD_OUTPUT_HANDLE)?, stdio(STD_ERROR_HANDLE)?)
+    };
     let handles = [
         input.as_raw_handle(),
         output.as_raw_handle(),
@@ -650,7 +744,7 @@ fn launch(cmd: &Command, env: &[u16], profile: &Profile) -> io::Result<ExitStatu
         lpAttributeList: attrs.0.as_mut_ptr().cast(),
     };
     // CREATE_NO_WINDOW still starts a hidden console host. The job allows
-    // just one process, so detach from the console and use private NUL handles.
+    // just one process, so detach from the console and use private handles.
     let flags = EXTENDED_STARTUPINFO_PRESENT
         | CREATE_UNICODE_ENVIRONMENT
         | CREATE_SUSPENDED
@@ -676,20 +770,32 @@ fn launch(cmd: &Command, env: &[u16], profile: &Profile) -> io::Result<ExitStatu
             OwnedHandle::from_raw_handle(child.hThread),
         )
     };
+    drop(attrs);
+    drop((input, output, error));
     // Any verification error drops the job and terminates the still-suspended process.
     verify_process(&process, profile)?;
+    // SAFETY: this is the verified child's still-suspended primary thread.
+    if unsafe { ResumeThread(thread.as_raw_handle()) } == u32::MAX {
+        return Err(io::Error::last_os_error());
+    }
+    // Drain before waiting: either stream can fill the pipe. Only this child
+    // owns writers now, so exit closes the last one and releases the read.
+    let tail = reader.map(diagnostic_tail).transpose()?.unwrap_or_default();
     let mut code = 0;
-    // SAFETY: handles returned by CreateProcessW remain owned here until exit.
+    // SAFETY: the process handle returned by CreateProcessW remains owned here.
     unsafe {
-        if ResumeThread(thread.as_raw_handle()) == u32::MAX {
-            return Err(io::Error::last_os_error());
-        }
         if WaitForSingleObject(process.as_raw_handle(), INFINITE) != WAIT_OBJECT_0 {
             return Err(io::Error::last_os_error());
         }
         check(GetExitCodeProcess(process.as_raw_handle(), &mut code))?;
     }
-    Ok(ExitStatus::from_raw(code))
+    let status = ExitStatus::from_raw(code);
+    let tail = if status.success() {
+        String::new()
+    } else {
+        tail
+    };
+    Ok((status, tail))
 }
 
 /// Run one game from a trusted, single-use helper process. No network capability,
@@ -701,6 +807,26 @@ fn launch(cmd: &Command, env: &[u16], profile: &Profile) -> io::Result<ExitStatu
 /// roots or modify staging concurrently. All three standard streams use NUL.
 /// Only explicit, reviewed Command args and environment values are used. No raw args.
 pub fn run(cmd: &Command, read_only: &[PathBuf], writable: &[PathBuf]) -> io::Result<ExitStatus> {
+    run_inner(cmd, read_only, writable, false).map(|(status, _)| status)
+}
+
+/// Apply the same restrictions as [`run`] with a private pipe for stdout and
+/// stderr. Return at most the final 12 lines (16 KiB) on failure and an empty
+/// string on success. The returned text is untrusted processor output.
+pub fn run_with_diagnostics(
+    cmd: &Command,
+    read_only: &[PathBuf],
+    writable: &[PathBuf],
+) -> io::Result<(ExitStatus, String)> {
+    run_inner(cmd, read_only, writable, true)
+}
+
+fn run_inner(
+    cmd: &Command,
+    read_only: &[PathBuf],
+    writable: &[PathBuf],
+    capture: bool,
+) -> io::Result<(ExitStatus, String)> {
     let home = writable
         .first()
         .ok_or_else(|| invalid("missing sandbox home"))?;
@@ -743,7 +869,7 @@ pub fn run(cmd: &Command, read_only: &[PathBuf], writable: &[PathBuf]) -> io::Re
         .enumerate()
         .map(|(i, path)| Grant::new(&profile, path, i >= read_only.len()))
         .collect::<io::Result<Vec<_>>>()?;
-    let status = launch(cmd, &env, &profile);
+    let status = launch(cmd, &env, &profile, capture);
     // Report cleanup errors even after a successful run. Drop remains a safety net
     // for early setup failures and ensures every other root is visited on error.
     for entry in &mut access {
@@ -759,4 +885,23 @@ pub fn run(cmd: &Command, read_only: &[PathBuf], writable: &[PathBuf]) -> io::Re
         }
     }
     status
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Read;
+
+    #[test]
+    fn diagnostics_bound_an_unterminated_line_even_after_utf8_replacement() {
+        let line = io::repeat(b'x').take(3 * DIAGNOSTIC_BYTES as u64 + 5);
+        let tail = diagnostic_tail(line.chain("end".as_bytes())).unwrap();
+        assert_eq!(tail.len(), DIAGNOSTIC_BYTES);
+        assert!(tail.ends_with("xxxend"));
+
+        let invalid = io::repeat(0xff).take(2 * DIAGNOSTIC_BYTES as u64);
+        let tail = diagnostic_tail(invalid.chain("bad\u{202e}\x1b[2Kfile".as_bytes())).unwrap();
+        assert!(tail.len() <= DIAGNOSTIC_BYTES);
+        assert!(tail.ends_with("badfile"));
+    }
 }

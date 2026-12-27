@@ -1,6 +1,6 @@
 #![cfg(windows)]
 
-use horizon_protection::windows::run;
+use horizon_protection::windows::{run, run_with_diagnostics};
 use std::{
     env, fs, io,
     net::{TcpListener, TcpStream},
@@ -84,6 +84,63 @@ fn protected_game_reads_allowed_files_only_and_keeps_settings() -> io::Result<()
     assert_eq!(fs::read_to_string(app.join("asset.txt"))?, "model");
     assert_eq!(fs::read_to_string(home.join("map.txt"))?, "new tile");
     assert_eq!(fs::read_to_string(home.join("done.txt"))?, "passed");
+    root.close()
+}
+
+#[test]
+fn processor_failure_keeps_a_private_bounded_tail() -> io::Result<()> {
+    if env::var_os("HORIZON_TEST_PROCESSOR").is_some() {
+        use io::Write;
+        assert!(env::var_os("CARGO_MANIFEST_DIR").is_none());
+        assert!(fs::read("../private.txt").is_err());
+        assert!(
+            Command::new(env::current_exe()?)
+                .arg("--list")
+                .spawn()
+                .is_err()
+        );
+
+        // An unterminated line much larger than an anonymous pipe. Waiting
+        // for exit before draining stdout would deadlock this processor.
+        let mut stdout = io::stdout().lock();
+        for _ in 0..128 {
+            stdout.write_all(&[b'x'; 8192])?;
+        }
+        stdout.write_all(b"\r\n")?;
+        for line in 0..14 {
+            writeln!(stdout, "step {line}")?;
+        }
+        stdout.flush()?;
+        let mut stderr = io::stderr().lock();
+        stderr.write_all(b"\x1b[31mfailed\x1b[0m\x1b]0;hidden title\x07\x00\r\n")?;
+        stderr.flush()?;
+        drop((stdout, stderr));
+        std::process::exit(23);
+    }
+
+    let root = tempfile::tempdir()?;
+    let app = root.path().join("runtime");
+    let home = root.path().join("work");
+    fs::create_dir(&app)?;
+    fs::create_dir(&home)?;
+    fs::write(root.path().join("private.txt"), "must stay private")?;
+    let exe = app.join("processor fixture.exe");
+    fs::copy(env::current_exe()?, &exe)?;
+    let mut processor = Command::new(exe);
+    processor
+        .args([
+            "--exact",
+            "processor_failure_keeps_a_private_bounded_tail",
+            "--nocapture",
+        ])
+        .current_dir(&home)
+        .env_clear()
+        .env("HORIZON_TEST_PROCESSOR", "1");
+    let (status, tail) = run_with_diagnostics(&processor, &[app], std::slice::from_ref(&home))?;
+    assert_eq!(status.code(), Some(23), "{tail}");
+    let mut expected: Vec<_> = (3..14).map(|line| format!("step {line}")).collect();
+    expected.push("failed".into());
+    assert_eq!(tail, expected.join("\n"));
     root.close()
 }
 
