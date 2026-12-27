@@ -176,7 +176,7 @@ class Response:
         require(self.present is None and self.presents == duration // self.period, "dropped required present")
 
 
-def reduce_frames(profile_path, folder):
+def reduce_frames(profile_path, folder, *, native_csv=None):
     data = profile_path.read_bytes()
     plan = header(data, "schema duration_ns present_period_ns inputs intents_sha256 workload_sha256")
     capture = header((folder / "capture.json").read_bytes(),
@@ -221,7 +221,11 @@ def reduce_frames(profile_path, folder):
                 response.sample(frame, sample, snapshot)
                 response.display(frame, generation, submitted, retire, duration)
             prev = generation, camera, sample, submitted, retire
+            if native_csv is not None:
+                require(next(native_csv, "").strip() == f"{frame},{retire}", "foreign native completion")
             yield f"{frame},{retire}"
+        if native_csv is not None:
+            require(next(native_csv, None) is None, "trailing native completions")
 
     timeline = hashlib.sha256()
     try:
@@ -234,6 +238,7 @@ def reduce_frames(profile_path, folder):
             stream.close()
     error = capture["clock_error_ns"]
     c = response.counters
+    c.setdefault("missed_ticks", 0)
     failed = (not error and (rolling < 20000 or worst > BUDGET or c["missed_ticks"]
                              or c["late_presents"] or c["late_tick_views"] or c["late_inputs"]))
     incomplete = error or queries["successful"] != count + 2

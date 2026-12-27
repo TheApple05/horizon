@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import re
 import subprocess
+from .captures import replay
 from .proof_check import Inventory, check, load, require, unique
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -84,6 +85,9 @@ def verify():
             ["git", "show", f"{base}:roadmap/1to1/workloads/{run}.json"], cwd=ROOT
         )
         require(json.loads(locked, object_pairs_hook=unique) == data["cells"], run + " changed workload")
+        summaries = load(report)["cells"]
+        for cell, planned in data["cells"].items():
+            replay(folder, cell, planned, summaries[cell])
     return len(tasks), len(runs), total
 
 
