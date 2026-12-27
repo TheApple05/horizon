@@ -417,7 +417,7 @@ class UntrustedBuildTests(unittest.TestCase):
     def test_every_build_job_runs_on_a_named_hosted_runner(self):
         # No persistent machine of ours, which keeps what an earlier job left behind (the Mac mini, gone since
         # 2026-12): only the named ephemeral images. The data jobs stay on GitHub.
-        hosted = {"blacksmith-16vcpu-ubuntu-2204", "ubuntu-24.04", "blacksmith-32vcpu-windows-2025", "windows-11-vs2026-arm",
+        hosted = {"blacksmith-16vcpu-ubuntu-2204", "ubuntu-24.04", "blacksmith-16vcpu-windows-2025", "windows-11-vs2026-arm",
                   "blacksmith-12vcpu-macos-15"}
 
         def problems(game):
@@ -436,7 +436,7 @@ class UntrustedBuildTests(unittest.TestCase):
         self.assertEqual(game["jobs"]["smoke"]["runs-on"], "ubuntu-24.04")
         # Both Mac builds: Apple Silicon, and Intel cross-built on the same runner.
         legs = {entry["name"]: entry for entry in game["jobs"]["build"]["strategy"]["matrix"]["include"]}
-        self.assertEqual(legs["windows"]["os"], "blacksmith-32vcpu-windows-2025")
+        self.assertEqual(legs["windows"]["os"], "blacksmith-16vcpu-windows-2025")
         self.assertEqual(legs["windows-arm64"]["os"], "windows-11-vs2026-arm")
         self.assertEqual((legs["macos"]["os"], legs["macos"].get("target")), ("blacksmith-12vcpu-macos-15", None))
         self.assertEqual((legs["macos-x64"]["os"], legs["macos-x64"]["target"]), ("blacksmith-12vcpu-macos-15", "x86_64-apple-darwin"))
@@ -503,7 +503,7 @@ class UntrustedBuildTests(unittest.TestCase):
         game = yaml.safe_load(self.game)
         nightly_build = yaml.safe_load((WORKFLOWS / "nightly-build.yml").read_text())
         job = game["jobs"]["polytone-windows"]
-        self.assertEqual(job["runs-on"], "blacksmith-32vcpu-windows-2025")
+        self.assertEqual(job["runs-on"], "blacksmith-16vcpu-windows-2025")
         self.assertEqual(job["env"]["RUSTFLAGS"], "-C target-feature=+crt-static")
         self.assertEqual(job["steps"][-1]["run"].strip(),
                          "cargo test --release --locked -p horizon-client-render --lib particles::polytone::tests::")
@@ -825,6 +825,44 @@ class ConcurrencyTests(unittest.TestCase):
 
 
 class SdkPairTests(unittest.TestCase):
+    @unittest.skipUnless(os.name == "posix" and BASH, "needs a POSIX bash")
+    def test_surface_comparison_uses_only_complete_layouts_for_the_fresh_predecessor(self):
+        steps = yaml.safe_load((WORKFLOWS / "sdk-publish.yml").read_text())["jobs"]["index"]["steps"]
+        compare = next(step["run"] for step in steps if step.get("id") == "previous")
+        # Feed the comparison two distinct pairs. Record the layout bytes that reach surface-diff.
+        commands = r'''
+            git() { return 1; }  # no previous notes
+            python3() {
+              if [[ "$2" == sdk-previous ]]; then
+                echo "$PREVIOUS"
+              else
+                echo "rebuilt $3" > "$4/base-layouts.json"
+                echo "rebuilt head" > "$4/head-layouts.json"
+              fi
+            }
+            cat > "$RUNNER_TEMP/inputs/horizon-stage" <<'EOF'
+#!/usr/bin/env bash
+while [[ $# -gt 0 && "$1" != --layouts ]]; do shift; done
+[[ $# -ge 3 ]] || exit 1
+cat "$2" "$3" > surface-diff.json
+EOF
+        '''
+        old, new = "a" * 40, "b" * 40
+        for previous, complete in [(old, True), (new, True), (old, False)]:
+            with self.subTest(previous=previous, complete=complete), tempfile.TemporaryDirectory() as tmp:
+                work = Path(tmp) / "inputs" / old
+                work.mkdir(parents=True)
+                (work / "base-layouts.json").write_text("prepared base\n")
+                if complete:
+                    (work / "head-layouts.json").write_text("prepared head\n")
+                env = dict(os.environ, PREVIOUS=previous, COMMIT="c" * 40, RUNNER_TEMP=tmp, TMPDIR=tmp,
+                           GITHUB_OUTPUT=os.devnull, GITHUB_STEP_SUMMARY=os.devnull)
+                subprocess.run([BASH, "-eo", "pipefail", "-c", commands + compare],
+                               cwd=tmp, env=env, check=True, stdout=subprocess.DEVNULL)
+                expected = ("prepared base\nprepared head\n" if previous == old and complete
+                            else f"rebuilt {previous}\nrebuilt head\n")
+                self.assertEqual((Path(tmp) / "surface-diff.json").read_text(), expected)
+
     def test_packing_matrix_matches_the_required_sdk_legs(self):
         workflow = yaml.safe_load((WORKFLOWS / "prebuilt-game-build.yml").read_text())
         legs = [*workflow["jobs"]["build"]["strategy"]["matrix"]["include"],
@@ -1431,7 +1469,7 @@ class PrebuiltGameCacheTests(unittest.TestCase):
     ROUTE = ("prebuilt-game.yml", "prebuilt-game-build.yml", "sdk-publish.yml")
     ACTIONS = {"actions/checkout", "actions/setup-python", "actions/upload-artifact", "actions/download-artifact",
                "dtolnay/rust-toolchain"}
-    HOSTED = {"ubuntu-latest", "blacksmith-32vcpu-windows-2025",
+    HOSTED = {"ubuntu-latest", "blacksmith-16vcpu-windows-2025",
               "blacksmith-12vcpu-macos-15", "blacksmith-16vcpu-ubuntu-2204"}
     WORDS = ("sccache", "RUSTC_WRAPPER", "runner-env.sh", "compiler-cache.sh", "stickydisk", "rust-cache")
 
@@ -1442,10 +1480,10 @@ class PrebuiltGameCacheTests(unittest.TestCase):
         self.assertEqual(len(legs), 4)
         by_name = {leg["name"]: leg for leg in legs}
         self.assertEqual(by_name["macos"]["os"], "blacksmith-12vcpu-macos-15")
-        self.assertEqual(by_name["windows"]["os"], "blacksmith-32vcpu-windows-2025")
+        self.assertEqual(by_name["windows"]["os"], "blacksmith-16vcpu-windows-2025")
         server = workflow["jobs"]["windows-server"]
         self.assertEqual(server["strategy"]["matrix"]["include"], [
-            {"name": "windows-server", "os": "blacksmith-32vcpu-windows-2025",
+            {"name": "windows-server", "os": "blacksmith-16vcpu-windows-2025",
              "target": "x86_64-pc-windows-gnu", "server": True}])
         self.assertEqual(server["steps"], build["steps"])
         self.assertEqual(server["if"], build["if"] + " && needs.fresh.outputs.windows_server == 'true'")
@@ -1479,9 +1517,13 @@ class PrebuiltGameCacheTests(unittest.TestCase):
                 runs_on = job["runs-on"]
                 if runs_on == "${{ matrix.os }}":
                     runs_on = {entry["os"] for entry in job["strategy"]["matrix"]["include"]}
-                if name == "sdk-publish.yml":
+                if name == "prebuilt-game-build.yml" and job_name == "inputs":
+                    self.assertEqual(runs_on, "blacksmith-8vcpu-ubuntu-2404")
+                    self.assertEqual(job["permissions"], {"contents": "read"})
+                    self.assertNotIn("secrets.", str(job))
+                elif name == "sdk-publish.yml":
                     if job_name == "index":
-                        self.assertEqual(runs_on, "blacksmith-32vcpu-ubuntu-2404")
+                        self.assertEqual(runs_on, "blacksmith-16vcpu-ubuntu-2404")
                         self.assertEqual(job["permissions"], {"contents": "read", "actions": "read", "issues": "read"})
                         self.assertNotIn("secrets.", str(job))
                     else:

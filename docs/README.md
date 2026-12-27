@@ -30,8 +30,7 @@ To play, use [the launcher](../launcher/README.md); the project site is [playhor
 - [Cosmetics](cosmetics.md): optional Horizon-only cosmetics, emotes and badges: rules, service protocol and settings.
 - [Play with Friends](play-with-friends.md): invite codes, encrypted tunnels and the relay for sharing a local world without port forwarding.
 - [Narrator](narrator.md): vanilla's text-to-speech (Ctrl+B): the voices per platform, how screens record what they narrate, `horizon-ctl narration`, and where it still differs from vanilla.
-- [Resource packs](resource-packs.md): everything a 26.3 resource pack can change, whether Horizon honours it, and the proof.
-- [Reusing resource-pack overlays](reuse-pack-overlays.md): historical benchmark baseline and notes for the previous materialising overlay loader (superseded by in-place resolution in [resource-packs.md](resource-packs.md)).
+- [Resource packs](resource-packs.md): everything a 26.4.1 resource pack can change, whether Horizon honours it, and the proof.
 - [Realms availability](realms-availability.md): vanilla's check that this client may use Realms, the five results, how a screen reads it (one `Pending`, kept), its caching, and how to test a consumer.
 - [Translations](translations.md): language coverage across ~85 languages and human review of machine-written strings.
 
@@ -68,7 +67,7 @@ To play, use [the launcher](../launcher/README.md); the project site is [playhor
 
 ## Performance and telemetry
 
-- [Benchmark](benchmark.md): Horizon against vanilla 26.3 and vanilla with performance mods, on the same machine, world, path and settings: what is measured, how it is kept fair, how to reproduce it.
+- [Benchmark](benchmark.md): Horizon against vanilla 26.4.1, on the same machine, world, path and settings: what is measured, how it is kept fair, how to reproduce it. The recorded comparison with performance mods is on 26.3.
 - [Benchmark report format](benchmark-report.md): the versioned JSON every benchmark writes (game, launcher, `tools/perf_bench.py`) and the local log.
 - [Region CPU baseline](performance/region-baseline/README.md) compares regions off and on for 0–200 bots, with per-round data, worker profiles and rerun guidance.
 - [Server benchmarks](performance/server-benchmarks.md): Horizon's server, vanilla 26.3, Paper, Fabric + Lithium and Pumpkin under the same bots at 0 to 100 players: tick time, CPU, memory, startup, chunk throughput and join; where Horizon loses, and how to run it again.
@@ -100,15 +99,8 @@ To play, use [the launcher](../launcher/README.md); the project site is [playhor
 - [Port ledger](port-ledger.md): `tools/port_ledger.py`, every vanilla method next to the Rust functions that port it, both ways, with the gaps where a port isn't wired like vanilla.
 - [Paper event parity](paper-parity.md): local trace comparisons, scenarios and tolerances against Paper 26.3.
 - [Paper and Bukkit porting ledger](paper-ledger.md): mapping of Paper/Bukkit plugin services to Horizon native-mod routes and limits.
-- [Fabric API mapping ledger](fabric-ledger.md): mapping of Fabric transfer, registry and data APIs onto Horizon's NeoForge-shaped parts and hooks.
 - [CI runners](ci-runners.md): which jobs run on GitHub's runners and which on ours (the CI VPS, playhorizon, the Mac mini), the `SELF_HOSTED_CI` switch, and where a fork's pull request may run.
 - Area notes: [block behaviours and ticking](parity/blocks.md), [section meshing](parity/meshing.md), [redstone machines tick by tick](parity/redstone-diff.md), [the same seed in vanilla and Horizon](parity/world-compare.md).
-- [GPU noise parity](gpu-noise-parity.md): the WGSL Perlin probe, the locked per-adapter FMA contract and its coverage limits.
-- [RADV divergence](radv-divergence.md): explicit-FMA tolerance, backend probes and the remaining scope.
-- [Density-program IR design](density-ir-design.md): the density-graph export subset, the CPU/GPU lowering plan and representability limits.
-- [GPU adapter enablement](gpu-adapter-enablement.md): host inventory, WGPU adapter selection and the device-passthrough blocker.
-- [GPU density progress](gpu-noise-parity-progress.md): phases 1–48, measured gates and the resume anchor for the exact-or-off tier.
-- [GPU density handoff](session-handoff.md): the short read-first list, the locked contract and the open next step.
 - [Version ports](version-ports.md): how a new Minecraft release is detected, diffed against the pinned one and ported, and what stays manual.
 - [Reading vanilla](parity-workflow.md#reading-vanilla): the local decompiled sources and bytecode queries the harnesses build on.
 
@@ -127,4 +119,3 @@ To play, use [the launcher](../launcher/README.md); the project site is [playhor
 - [Live mod reloading](design/mod-hotload.md): loading, enabling and updating mods from inside the game without a restart.
 - [Wasm group faults](design/wasm-group-faults.md): what a wasm dependency group does after a trap or an interruption, and how interruption counts guest work.
 - [Mod registry v2](design/registry-v2.md): project kinds, metadata, installation locations and the registry rollout.
-- [Scoped whole-stack rollback](design/stack-snapshot.md): transaction-scoped, same-place savepoints for internals mods; the real transaction lifetime must be confirmed before implementation, and provider-owned places are initially refused.

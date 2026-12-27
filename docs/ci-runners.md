@@ -27,7 +27,8 @@ runners were removed. playhorizon's runners are installed by `tools/ci/checks-ru
 while the runner is idle.
 
 Blacksmith's runners (outside GitHub's 20-job pool) took over from GitHub's on 2026-11-17 for jobs that hold no
-secret and neither publish nor release: `checks`' `verify` ([below](#verify-on-blacksmith)), `perf-wasm`,
+secret and neither publish nor release: `checks`' `verify` ([below](#verify-on-blacksmith)), `perf-wasm`, `launcher`'s
+`test` (Windows ARM64 on GitHub's),
 `cargo-horizon-mod`'s `plan`, `wasm std hosts`, `needs-info`, `stale pull requests`, `l10n (changed paths)`, and the bots whenever `SELF_HOSTED_CI=off` sends them away from ours.
 One exception holds secrets there: [hosted parity](#hosted-parity), started by hand, whose fetch step reads the
 maintainers' vanilla data.
@@ -49,7 +50,7 @@ maintainers' vanilla data.
   back to `ubuntu-22.04`, together with the runner pins and allowlists in tests/test_nightly.py that require the
   Blacksmith label, then cancelling any Nightly already queued on the retired pool and starting a new one from the
   corrected revision: a queued run keeps its old workflow revision, and the train starts no new build while one
-  waits), Windows x64 (game, Polytone and both GNU SDKs) on `blacksmith-32vcpu-windows-2025` and
+  waits), Windows x64 (game, Polytone and both GNU SDKs) on `blacksmith-16vcpu-windows-2025` and
   both Mac architectures on `blacksmith-12vcpu-macos-15`. Windows ARM64 stays on GitHub's `windows-11-vs2026-arm`.
   The Intel SDK runs x86-64 rustc under Rosetta and checks its host before compiling. The Intel game uses the
   ARM compiler with an x86-64 target. Both start their Intel binaries under Rosetta.
@@ -58,9 +59,10 @@ maintainers' vanilla data.
   executes the Blacksmith-built Linux archive against the private resources, so Blacksmith is trusted for the
   archive's contents, not only for producing the release bytes.
 
-- **SDK index**: `sdk-publish.yml` builds the API source, compares the compiled layouts and checks the archives on
-  `blacksmith-32vcpu-ubuntu-2404` after the platform builds. Its token only reads, and it has no signing credentials
-  or shared build cache. This runner produces the SDK release candidate, so it is trusted for the contents just as
+- **SDK index**: Alongside the platform builds, `prebuilt-game-build.yml` generates the API archive and builds
+  the comparison tool and wire layouts on `blacksmith-8vcpu-ubuntu-2404`. After the builds, `sdk-publish.yml` compares the layouts
+  and checks the archives on `blacksmith-16vcpu-ubuntu-2404`. Both jobs have read-only tokens, no signing
+  credentials and no shared build cache. They produce the SDK release candidate, so they are trusted for the contents just as
   the platform builders are. Signing, verification and publication stay on GitHub's runners.
 
 - **Native Clippy**: `checks` lints `horizon-client --no-default-features`, `horizon-threads`, `horizon-perf-format`,
@@ -69,7 +71,7 @@ maintainers' vanilla data.
   These two jobs run beside Linux `verify-lint`, skip documentation-only pull requests and run no tests or
   release builds. A pull request gets the macOS one only when it changes a Rust file that names a platform, a module only macOS builds, or what every
   crate is built with (`needs_macos_lint` in `tools/ci/rust_changes.py`). Their result feeds the required `verify` aggregate: a failure or cancellation blocks it, while a
-  skipped job passes. Main and manual runs also lint; main saves the per-OS Rust caches that pull requests read, which
+  skipped job passes. Main and manual runs also lint; main saves the per-OS Rust caches that pull requests read (between 04:00 and 05:00 UTC only: #30207), which
   Blacksmith's runners keep in Blacksmith's cache. The runners are disposable, so untrusted builds stay away from the
   Mac mini's game files and signing setup; their tokens are read-only.
   The merge queue skips them; each queued pull request was already linted.
@@ -106,7 +108,7 @@ entry again. Pull requests and main still lint. Delete the variable once main is
 
 Only `verify` is required, and it waits for all the parts. `SELF_HOSTED_CI=all` sends the Linux parts to our checks
 runners. The Windows part runs the `horizon-mod-wasm` `module_cache` tests and the `horizon-chunk-store` tests on a
-fresh Blacksmith runner; main's pushes save the Rust cache pull requests read. The chunk-store step runs its non-ignored tests, the `power_cut_windows` checker
+fresh Blacksmith runner; main's pushes save the Rust cache pull requests read, once a day as above. The chunk-store step runs its non-ignored tests, the `power_cut_windows` checker
 tests included, with `CARGO_PROFILE_TEST_OPT_LEVEL=2` so the crash and fault campaigns fit the job's budget. `verify`
 accepts a skipped part when `verify-scope` answers exactly `false`
 or the event excludes that part. A failed or cancelled `verify-scope` fails `verify`. The pooled Linux build parts end with a
