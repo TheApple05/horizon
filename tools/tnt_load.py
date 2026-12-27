@@ -248,6 +248,8 @@ def summarize(args, rows, report):
                   first_active=window[0]["index"], last_active=window[-1]["index"])
     cycles = [b["end_ms"] - a["end_ms"] for a, b in zip(rows, rows[1:]) if b['moved'] or b['blasts']]
     report["server_intervals_ms"] = distribution(cycles)
+    report["network_ms"] = distribution(r["network_ms"] for r in window)
+    report["total_network_ms"] = sum(r["network_ms"] for r in window)
     if cycles:
         report["observed_tps"] = 1000 / statistics.mean(cycles)
     if args.detail == "profile":
