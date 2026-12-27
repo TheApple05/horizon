@@ -1,6 +1,6 @@
 # Horizon 1:1+
 
-[Codex work order](CODEX.md) · [Task register](tasks.json) · [Evidence checks](../../tools/horizon_proof/) · [Planner measurements](plan_results.json)
+[Codex work order](CODEX.md) · [Task register](tasks.json) · [Implementation evidence](implementation.md) · [Evidence checks](../../tools/horizon_proof/) · [Planner measurements](plan_results.json)
 
 **Engineering plan · Rust and wgpu · Java Edition 26.3 · Revision 01**
 
