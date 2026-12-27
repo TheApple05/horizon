@@ -80,6 +80,10 @@ impl Index {
         match self {
             Self::Direct(t) => t[id as usize] = Some(value),
             Self::Sparse(m) if m.len() < SPARSE_LIMIT => {
+                // Tag only index storage. Counting all of DiskCache::get
+                // would include I/O buffers and the returned columns.
+                #[cfg(feature = "alloc-census")]
+                let _tag = horizon_threads::heap_tag("lod.index.sparse");
                 m.insert(id, Some(value));
             }
             Self::Sparse(m) => {
@@ -87,7 +91,11 @@ impl Index {
                     *previous = Some(value);
                     return;
                 }
-                let mut t = vec![None; SLOTS].into_boxed_slice();
+                let mut t = {
+                    #[cfg(feature = "alloc-census")]
+                    let _tag = horizon_threads::heap_tag("lod.index.direct");
+                    vec![None; SLOTS].into_boxed_slice()
+                };
                 for (&i, &e) in m.iter() {
                     t[i as usize] = e;
                 }

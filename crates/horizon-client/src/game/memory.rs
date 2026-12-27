@@ -90,6 +90,13 @@ impl Game<'_> {
         let resident = horizon_threads::process_memory::resident_bytes();
         let peak_resident = horizon_threads::process_memory::peak_resident_bytes();
         let (commit, peak_commit) = horizon_threads::allocator_commit();
+        // Match the global allocator in main.rs. Both views must refer to the
+        // same sample, before this report allocates its own census buffers.
+        let heap = cfg!(all(
+            feature = "alloc-census",
+            not(feature = "system-allocator")
+        ))
+        .then(horizon_threads::heap_census::census);
         let client = self.level_census();
         // The single-player server thread's own levels: a second copy of the
         // columns both hold, unless they share sections.
@@ -176,13 +183,13 @@ impl Game<'_> {
                 json!({ "active": active, "cached": cached })
             }),
             "renderer": renderer,
-            // A build with the `alloc-census` feature: the live heap by the
-            // startup step, span or pool job that allocated it, else its thread.
-            "heap_by_tag_mb": horizon_threads::HEAP_CENSUS.then(|| {
-                horizon_threads::heap_census::census()
-                    .into_iter()
+            // A single direct LOD index rounds to 0.0 MiB and may fall
+            // outside the top 60. Preserve every recorded tag in bytes.
+            "heap_requested_bytes_by_tag": heap,
+            "heap_by_tag_mb": heap.as_deref().map(|tags| {
+                tags.iter()
                     .take(60)
-                    .map(|(tag, bytes)| json!([tag, mb(bytes.max(0) as u64)]))
+                    .map(|&(tag, bytes)| json!([tag, mb(bytes.max(0) as u64)]))
                     .collect::<Vec<_>>()
             }),
         })
