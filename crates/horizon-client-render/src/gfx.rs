@@ -11119,25 +11119,35 @@ impl Renderer {
             // Only the camera's indirect lists. A split solid pass uses both of each box's
             // draw ranges already, and a pack can move water beyond its section's bounds.
             translucent_phase2 = !parts_split
+                && !pack_post
                 && self.external.is_none()
                 && shadow_view.is_none()
                 && (!self.flat_on || self.flat.as_ref().is_none_or(|f| listed < f.min_sections))
                 && phase1_draws < solid_draws
                 && section_translucent > 0
                 && cull.attach_translucent(
+                    &self.device,
                     &mut self.phase2_draws,
                     &self.draws[solid_draws as usize..section_draws],
                     visible.len(),
                     &mut self.translucent_scratch,
                 );
-            cull.upload(
+            if !cull.upload(
                 &self.device,
                 &mut self.uploads,
                 &mut encoder,
                 &self.phase2_draws,
                 &self.instances,
                 &self.globals,
-            );
+            ) {
+                return self.abandon_frame(frame_targets::Abandoned::grown(
+                    encoder,
+                    copies,
+                    surface_frame,
+                    fg_frames,
+                    backstop,
+                ));
+            }
         }
         // A `shaders/` pack's shadow pass draws its solid list with indirect multi-draws, as
         // frames without a pack draw theirs, not from the flat list (`pack_shadow_indirect`):

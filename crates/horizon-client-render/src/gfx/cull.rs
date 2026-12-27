@@ -1739,11 +1739,39 @@ impl Cull {
         self.test_indices.push(indices);
     }
 
+    fn reserve_phase2(&mut self, device: &wgpu::Device, draws: usize) -> bool {
+        if draws as u64 <= self.phase2_capacity {
+            return true;
+        }
+        let capacity = (draws as u64).next_power_of_two();
+        let bytes = capacity * WORDS;
+        let limits = device.limits();
+        if bytes > limits.max_buffer_size
+            || bytes > u64::from(limits.max_storage_buffer_binding_size)
+        {
+            return false;
+        }
+        // The buffer survives scaled screenshots too. Keep the previous buffer and group
+        // together until we know the larger allocation succeeded.
+        let Some(next) =
+            super::frame_targets::checked(device, super::frame_targets::Kind::Buffers, || {
+                buffer(device, "Section draws, phase 2", bytes, PHASE2_USAGE)
+            })
+        else {
+            return false;
+        };
+        self.phase2 = next;
+        self.phase2_capacity = capacity;
+        self.group = None;
+        true
+    }
+
     /// The camera's translucent list, in its final blend or OIT order. Only sections already
     /// waiting for a solid verdict use it. Keep untested water, tiles and phase 1 draws live.
     /// No readback here: the same box that lets the solid draws through enables these too.
     pub(super) fn attach_translucent(
         &mut self,
+        device: &wgpu::Device,
         phase2: &mut Vec<[u32; 5]>,
         draws: &[[u32; 5]],
         sections: usize,
@@ -1758,8 +1786,8 @@ impl Cull {
             }
         }
         let first = phase2.len();
-        for test in &mut self.test_data {
-            let [instance, _, counts, _] = test.data;
+        for at in 0..self.test_data.len() {
+            let [instance, _, counts, _] = self.test_data[at].data;
             // Zero is a periodic phase 1 retest. A split solid pass owns both ranges.
             if counts == 0 || counts >> 16 != 0 {
                 continue;
@@ -1771,9 +1799,14 @@ impl Cull {
                 continue;
             }
             if phase2.len() == first {
+                // On failure nothing has been paired. Draw water from the ordinary indirect list.
+                if !self.reserve_phase2(device, first + draws.len()) {
+                    return false;
+                }
                 phase2.extend_from_slice(draws);
             }
             phase2[first + i as usize][1] = 0;
+            let test = &mut self.test_data[at];
             test.data[2] |= 1 << 16;
             test.data[3] = first as u32 + i;
         }
@@ -1791,17 +1824,9 @@ impl Cull {
         phase2: &[[u32; 5]],
         origins: &wgpu::Buffer,
         globals: &wgpu::Buffer,
-    ) {
-        let draws = phase2.len() as u64;
-        if draws > self.phase2_capacity {
-            self.phase2_capacity = draws.next_power_of_two();
-            self.phase2 = buffer(
-                device,
-                "Section draws, phase 2",
-                self.phase2_capacity * WORDS,
-                PHASE2_USAGE,
-            );
-            self.group = None;
+    ) -> bool {
+        if !self.reserve_phase2(device, phase2.len()) {
+            return false;
         }
         let tests = self.test_data.len() as u64;
         if tests > self.tests_capacity {
@@ -1820,7 +1845,7 @@ impl Cull {
             );
             self.group = None;
         }
-        if draws > 0 {
+        if !phase2.is_empty() {
             uploads.buffer(encoder, &self.phase2, 0, bytemuck::cast_slice(phase2));
         }
         if tests > 0 {
@@ -1845,6 +1870,7 @@ impl Cull {
         {
             self.group = Some(self.make_group(device, origins, globals));
         }
+        true
     }
 
     /// In the world pass after phase 1 (`Early`): draw the tested boxes
@@ -2577,10 +2603,37 @@ struct Rect {
             let mut water = vec![[12, 1, 0, 0, boxes.len() as u32]];
             water.extend((0..boxes.len() as u32).rev().map(|i| [12, 1, 0, 0, i]));
             water.push([12, 1, 0, 0, boxes.len() as u32 + 1]);
-            assert!(cull.attach_translucent(&mut phase2, &water, boxes.len() + 1, &mut Vec::new()));
+            let mut slots = Vec::new();
+            if cull.phase2_capacity == 1 {
+                // A failed optional growth must leave even the first test unpaired.
+                let old = cull.phase2.clone();
+                let solid = phase2.clone();
+                let tests: Vec<_> = cull.test_data.iter().map(|t| t.data).collect();
+                super::super::frame_targets::NO_ROOM.set(1);
+                assert!(!cull.attach_translucent(
+                    &device,
+                    &mut phase2,
+                    &water,
+                    boxes.len() + 1,
+                    &mut slots
+                ));
+                assert_eq!(super::super::frame_targets::NO_ROOM.get(), 0);
+                assert_eq!(cull.phase2, old);
+                assert_eq!(cull.phase2_capacity, 1);
+                assert_eq!(phase2, solid);
+                assert!(cull.test_data.iter().map(|t| t.data).eq(tests));
+                super::super::frame_targets::begin_frame();
+            }
+            assert!(cull.attach_translucent(
+                &device,
+                &mut phase2,
+                &water,
+                boxes.len() + 1,
+                &mut slots
+            ));
             cull.bind_depth(&device, depth);
             let mut encoder = device.create_command_encoder(&Default::default());
-            cull.upload(&device, uploads, &mut encoder, &phase2, &origins, &globals);
+            assert!(cull.upload(&device, uploads, &mut encoder, &phase2, &origins, &globals));
             cull.test_pass(&mut encoder, None);
             uploads.finish(&encoder);
             queue.submit([encoder.finish()]);
@@ -3017,7 +3070,7 @@ struct Rect {
             }
             let phase2 = vec![[6u32, 1, 0, 0, 0]; count];
             let mut encoder = device.create_command_encoder(&Default::default());
-            cull.upload(&device, uploads, &mut encoder, &phase2, &origins, &globals);
+            assert!(cull.upload(&device, uploads, &mut encoder, &phase2, &origins, &globals));
             uploads.finish(&encoder);
             queue.submit([encoder.finish()]);
         };
@@ -3243,14 +3296,14 @@ struct Rect {
             }
             cull.bind_depth(&device, &depth);
             let mut encoder = device.create_command_encoder(&Default::default());
-            cull.upload(
+            assert!(cull.upload(
                 &device,
                 &mut uploads,
                 &mut encoder,
                 &phase2,
                 &origins,
                 &globals,
-            );
+            ));
             cull.test_pass(&mut encoder, None);
             uploads.finish(&encoder);
             queue.submit([encoder.finish()]);
