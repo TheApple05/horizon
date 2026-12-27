@@ -214,42 +214,46 @@ impl DiskCache {
         // Most recent first. A hit on the current region moves nothing.
         if let Some(i) = regions.iter().position(|entry| entry.0 == at) {
             regions[..=i].rotate_right(1);
-            if create && regions[0].1.is_none() {
-                regions[0].1 = self.open(at, true);
+            if !create || regions[0].1.is_some() {
+                return regions[0].1.as_mut();
             }
-        } else {
-            if regions.len() == REGIONS_PER_SHARD {
-                regions.pop(); // Close the oldest before opening the replacement.
-            }
-            regions.insert(0, (at, self.open(at, create)));
+            // The write will retry a missing region. Forget the old miss
+            // even if another process now owns the file and open fails.
+            regions.remove(0);
         }
+        if regions.len() == REGIONS_PER_SHARD {
+            regions.pop(); // Close the oldest before opening the replacement.
+        }
+        // Only cache a definite miss. A busy lock or an I/O error must
+        // allow the next read to reopen the region without a local write.
+        let region = self.open(at, create).ok()?;
+        regions.insert(0, (at, region));
         regions[0].1.as_mut()
     }
 
-    fn open(&self, (rx, rz): (i32, i32), create: bool) -> Option<Region> {
+    fn open(&self, (rx, rz): (i32, i32), create: bool) -> std::io::Result<Option<Region>> {
         let path = self.dir.join(format!("r.{rx}.{rz}.hlod"));
-        if !create && !path.exists() {
-            return None;
+        if !create && !path.try_exists()? {
+            return Ok(None);
         }
         if create {
-            std::fs::create_dir_all(&self.dir).ok()?;
+            std::fs::create_dir_all(&self.dir)?;
         }
         let mut file = OpenOptions::new()
             .read(true)
             .write(true)
             .create(create)
             .truncate(false)
-            .open(&path)
-            .ok()?;
+            .open(&path)?;
         // Hold a nonblocking OS lock for the entire lifetime of the index.
         // A second sampler must never truncate the region beneath our cursor,
         // even if the replacement would have exactly the same length.
         // Contention or an unsupported lock means an uncached region.
-        file.try_lock().ok()?;
+        file.try_lock()?;
         let mut header = [0; HEADER as usize];
-        let size = file.metadata().ok()?.len();
+        let size = file.metadata()?.len();
         if size >= HEADER {
-            file.read_exact(&mut header).ok()?;
+            file.read_exact(&mut header)?;
         }
         let current = header[..4] == *MAGIC
             && header[4..8] == FORMAT.to_le_bytes()
@@ -261,8 +265,8 @@ impl DiskCache {
         if current {
             let mut record = [0; RECORD as usize];
             while at + RECORD <= size {
-                file.seek(SeekFrom::Start(at)).ok()?;
-                file.read_exact(&mut record).ok()?;
+                file.seek(SeekFrom::Start(at))?;
+                file.read_exact(&mut record)?;
                 let field = |i: usize| u32::from_le_bytes(record[i..i + 4].try_into().unwrap());
                 let word = field(0);
                 let len = (word >> 10) + 1;
@@ -286,28 +290,28 @@ impl DiskCache {
             // an intact suffix. Reading must never discard those bytes.
             // A new put reopens a changed tail in write mode before repair.
             if create && at < size {
-                file.set_len(at).ok()?;
+                file.set_len(at)?;
             }
         } else {
             if !create {
-                return None;
+                return Ok(None);
             }
-            file.set_len(0).ok()?;
-            file.seek(SeekFrom::Start(0)).ok()?;
+            file.set_len(0)?;
+            file.seek(SeekFrom::Start(0))?;
             let mut header = Vec::with_capacity(HEADER as usize);
             header.extend_from_slice(MAGIC);
             header.extend_from_slice(&FORMAT.to_le_bytes());
             header.extend_from_slice(&self.key.to_le_bytes());
             header.extend_from_slice(&rx.to_le_bytes());
             header.extend_from_slice(&rz.to_le_bytes());
-            file.write_all(&header).ok()?;
+            file.write_all(&header)?;
         }
-        Some(Region {
+        Ok(Some(Region {
             key: self.key,
             file,
             index,
             end: at,
-        })
+        }))
     }
 }
 
@@ -785,6 +789,38 @@ mod tests {
             cache.put(x, z, &columns(3));
             assert_eq!(*cache.get(x, z).unwrap(), columns(3));
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reader_retries_after_a_busy_region_is_released_without_a_write() {
+        let dir = std::env::temp_dir().join(format!("horizon-lod-retry-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let owner = DiskCache::new(dir.clone(), 7);
+        let reader = DiskCache::new(dir.clone(), 7);
+        owner.put(-7, 19, &columns(1));
+        assert!(reader.get(-7, 19).is_none());
+        drop(owner);
+        assert_eq!(
+            *reader.get(-7, 19).expect("owner released the file"),
+            columns(1)
+        );
+        drop(reader);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn busy_write_does_not_leave_an_earlier_negative_entry_in_place() {
+        let dir = std::env::temp_dir().join(format!("horizon-lod-busy-put-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let reader = DiskCache::new(dir.clone(), 45);
+        assert!(reader.get(-7, 19).is_none());
+        let owner = DiskCache::new(dir.clone(), 45);
+        owner.put(-7, 19, &columns(1));
+        reader.put(-7, 19, &columns(2));
+        drop(owner);
+        assert_eq!(*reader.get(-7, 19).unwrap(), columns(1));
+        drop(reader);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
