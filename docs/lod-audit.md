@@ -132,3 +132,41 @@ expanding them into objects and continues hashing all stored bytes on failure.
 A successful structural audit can still have unknown or unfinished chunks.
 Retain their coordinates and investigate them before claiming generation
 coverage. A full status alone cannot establish terrain fidelity or LOD coverage.
+
+## Reproduce a finite HLC1 size bound
+
+`tools.lod_column_proof` checks the complete set of candidate pages on the
+built-in synthetic fixture. Keep the page cap, stride and sorted chunk
+number fixed between creation and independent verification. Specify a new
+output path. The certificate contains sizes and indexes, with no game data.
+
+```sh
+python3 -m tools.lod_column_proof chunk-32.json --create --chunk 32 --stride 1 --cap 1024
+python3 -m tools.lod_column_proof chunk-32.json --chunk 32 --stride 1 --cap 1024
+python3 -m unittest discover -s tests -p test_lod_column_proof.py
+```
+
+Each vertex of the search graph is a permitted column boundary. Stride 1
+allows every boundary. A larger stride includes the greedy cuts and grid
+multiples. An edge covers at least one column and respects the decoded page
+limit. For each edge, reproduce every eligible codec length using the same
+zlib version. Include the page header and preserve the original order.
+The verifier regenerates the boundary set and visits every legal edge. A
+missing option, altered byte cost or extra edge fails. The experiment has
+a 100,000-edge work limit. Reduce the fixture or use a coarser stride if a
+planned search exceeds it. Always report how the domain changed.
+
+The initial prefix cost must equal zero. For each edge from i to j, every
+eligible encoding must satisfy `prefix[j] <= prefix[i] + header + payload`.
+Adding those inequalities along any path gives a lower bound at the last
+boundary. The selected file must attain that bound after adding the fixed
+region header, slots and directory checksum. Reopen the serialized result
+in three page orders and compare the key, coordinates and every column byte.
+The independent tiny test enumerates all partitions and codec combinations.
+
+On the 64-chunk synthetic fixture using zlib 1.3.2, the 8,192-byte cap gave
+53,520 bytes with greedy cuts, 53,170 with stride 64 and 53,131 with stride 16.
+At a 1,024-byte cap, the stride-1 minima for sorted chunks 32 and 63 were
+858 and 3,183 bytes. These are finite results for HLC1, a fixed codec menu,
+DEFLATE settings and declared input order. Other codecs, different access
+costs and production data remain open.
