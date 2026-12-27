@@ -8,6 +8,8 @@ use crate::{
     streaming::{LodSource, WorkerContext},
 };
 pub mod cache;
+#[cfg(test)]
+mod handoff_tests;
 mod index;
 mod mesh;
 #[cfg(test)]
@@ -2130,8 +2132,9 @@ impl Lod {
         let mut modified = Vec::new();
         // A single generated chunk cannot describe a larger cell's area
         // (strides over 16 blocks, levels over 4); at each level up to that,
-        // only the tile holding the chunk overlaps it.
-        for level in 0..=4u8 {
+        // only the tile holding the chunk overlaps it. Level zero was already
+        // replaced and masked in full by apply_fine.
+        for level in 1..=4u8 {
             let size = 16 << level;
             let key = TileKey {
                 x: (cx * 16).div_euclid(size),
@@ -2234,8 +2237,18 @@ impl Lod {
         if let Some(visited) = self.saved.get(&key).cloned()
             && !Arc::ptr_eq(&visited, &columns.columns)
         {
-            // Its latest reduction is queued; never restore old edits or seed data.
-            self.apply_fine(key, &visited);
+            // A tile can arrive after the observation. Fill its masks from
+            // the current reduction, never from stale edits or seed data.
+            if let Some(latest) = self
+                .reduced
+                .get(&key)
+                .filter(|entry| Arc::ptr_eq(&entry.columns, &visited))
+                .cloned()
+            {
+                self.apply_detail(key, &latest);
+            } else {
+                self.apply_fine(key, &visited);
+            }
             return;
         }
         self.apply_detail(key, &columns);
@@ -2298,8 +2311,27 @@ impl Lod {
     /// replans when it changes, and tiles sampled from then on approximate
     /// wide cells (`GeneratorWorker::lod_grid`).
     pub fn set_reduced_detail(&mut self, reduced: bool) {
+        if self.reduced_detail == reduced {
+            return;
+        }
         self.reduced_detail = reduced;
         self.shared.approximate.store(reduced, Ordering::Relaxed);
+        if !reduced {
+            // Replanning can keep the same keys. Keep their old meshes until
+            // full samples replace them, preserving actual chunk detail.
+            self.stale.extend(self.ready.keys().copied().filter(|key| {
+                !(key.level == 0 && self.covered.contains(&(key.x, key.z)))
+                    && self.detail_masks.get(key) != Some(&[u64::MAX; 4])
+            }));
+            // Queued jobs restart with the new setting. Only jobs already
+            // running may return an approximation and need another pass.
+            for key in drop_queued_samples(&self.shared, &mut self.pending, |_| false) {
+                self.restale.remove(&key);
+            }
+            self.stale.extend(self.pending.iter().copied());
+            self.restale.extend(self.pending.iter().copied());
+            self.wanted_stale = true;
+        }
     }
     fn held(&self) -> bool {
         self.small && self.near_loading
@@ -2687,11 +2719,19 @@ impl Lod {
                 .copied(),
         );
     }
-    /// A waiting tile that left the selection is replaced by its active
-    /// descendants; the cutout must wait for those meshes instead.
+    /// Transfer a departing tile's wait to the meshes replacing it.
     fn transfer_cutout_wait(&mut self, key: TileKey) {
         if !self.cutout_waiting.remove(&key) {
             return;
+        }
+        // Coarsening exposes the old footprint on a fallback ancestor.
+        // mark_selection_changed remeshes it without the old clipping.
+        let mut ancestor = key;
+        while ancestor.level < MAX_LEVEL {
+            ancestor = ancestor.parent();
+            if self.active.contains(&ancestor) {
+                self.cutout_waiting.insert(ancestor);
+            }
         }
         if key.level == 0 {
             return;
