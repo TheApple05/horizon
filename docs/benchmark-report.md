@@ -148,3 +148,34 @@ figures. A process peak at or above 512,000,000 bytes already fails the
 1:1+ limit. A smaller value still needs simultaneous, deduplicated coverage
 of the device and other processes. The detailed census itself does work,
 so measure its overhead outside timed frames too.
+
+### Attribute live LOD index allocations (M01)
+
+Build the game with `--features alloc-census` and read `horizon-ctl memory`.
+`heap_requested_bytes_by_tag` lists every recorded `[tag, bytes]` pair
+from the same sample as the rounded, largest 60 in `heap_by_tag_mb`.
+Both fields are null without the census allocator, including when
+`system-allocator` overrides it. An absent tag has no measurement.
+The allocator has a fixed tag limit, so treat missing attribution as
+unknown. A recorded zero means the tag has no live bytes at that sample.
+
+`lod.index.sparse` covers the HLOD hash tables, including their bucket
+overhead. `lod.index.direct` covers the promoted arrays. Each tag counts
+requested allocations across all local caches in the process once, even
+when several workers share a cache. Region handles, shard vectors, codec
+scratch, returned columns, allocator padding and census headers are outside
+these two tags. Counters are read separately and may miss temporary overlap
+during promotion. Do not add them to process or GPU totals. A physical
+peak still needs a simultaneous residency trace.
+
+Run both controls against real region files without game assets.
+
+```sh
+cargo test --locked -p horizon-client-render --test lod_index_census -- --nocapture
+cargo test --locked -p horizon-client-render --features alloc-census --test lod_index_census -- --nocapture
+```
+
+On Linux x86-64 with rustc 1.101.0, the instrumented test measured 6,416
+requested bytes at 224 populated slots. At slot 225 the sparse tag fell
+to zero and the direct tag showed 16,384 bytes. The next check is to
+capture the overlap while a worker promotes a table during decoding.
