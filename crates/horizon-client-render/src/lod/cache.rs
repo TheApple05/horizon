@@ -62,6 +62,14 @@ struct Region {
     end: u64,
 }
 
+impl Drop for Region {
+    fn drop(&mut self) {
+        // Release before closing. A fork may have copied this descriptor
+        // into an unrelated child that has not reached exec yet.
+        let _ = self.file.unlock();
+    }
+}
+
 impl Region {
     fn read(&mut self, entry: Entry) -> Option<Vec<u8>> {
         let mut bytes = vec![0; entry.len as usize];
@@ -239,7 +247,7 @@ impl DiskCache {
         if create {
             std::fs::create_dir_all(&self.dir)?;
         }
-        let mut file = OpenOptions::new()
+        let file = OpenOptions::new()
             .read(true)
             .write(true)
             .create(create)
@@ -250,6 +258,14 @@ impl DiskCache {
         // even if the replacement would have exactly the same length.
         // Contention or an unsupported lock means an uncached region.
         file.try_lock()?;
+        // Acquire the guard before fallible I/O so errors also release it.
+        let mut region = Region {
+            key: self.key,
+            file,
+            index: FxHashMap::default(),
+            end: HEADER,
+        };
+        let file = &mut region.file;
         let mut header = [0; HEADER as usize];
         let size = file.metadata()?.len();
         if size >= HEADER {
@@ -260,7 +276,6 @@ impl DiskCache {
             && header[8..16] == self.key.to_le_bytes()
             && header[16..20] == rx.to_le_bytes()
             && header[20..24] == rz.to_le_bytes();
-        let mut index = FxHashMap::default();
         let mut at = HEADER;
         if current {
             let mut record = [0; RECORD as usize];
@@ -275,7 +290,7 @@ impl DiskCache {
                 }
                 let x = rx * 32 + (word & 31) as i32;
                 let z = rz * 32 + ((word >> 5) & 31) as i32;
-                index.insert(
+                region.index.insert(
                     (x, z),
                     Entry {
                         offset: at + RECORD,
@@ -306,12 +321,8 @@ impl DiskCache {
             header.extend_from_slice(&rz.to_le_bytes());
             file.write_all(&header)?;
         }
-        Ok(Some(Region {
-            key: self.key,
-            file,
-            index,
-            end: at,
-        }))
+        region.end = at;
+        Ok(Some(region))
     }
 }
 
@@ -803,6 +814,29 @@ mod tests {
         drop(owner);
         assert_eq!(
             *reader.get(-7, 19).expect("owner released the file"),
+            columns(1)
+        );
+        drop(reader);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_forked_descriptor_cannot_hold_a_dropped_region_lock() {
+        let dir = std::env::temp_dir().join(format!("horizon-lod-inherit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let owner = DiskCache::new(dir.clone(), 7);
+        let reader = DiskCache::new(dir.clone(), 7);
+        owner.put(-7, 19, &columns(1));
+        let _inherited = {
+            let mut shard = owner.shard(-7, 19).lock().unwrap();
+            let region = owner.region(&mut shard, -7, 19, false).unwrap();
+            region.file.try_clone().unwrap()
+        };
+        assert!(reader.get(-7, 19).is_none());
+        drop(owner);
+        assert_eq!(
+            *reader.get(-7, 19).expect("region lease dropped"),
             columns(1)
         );
         drop(reader);
