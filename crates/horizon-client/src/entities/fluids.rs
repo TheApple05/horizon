@@ -103,6 +103,22 @@ pub fn update_entity_fluids(
         bounds, position, eye_y, velocity, world, fluids, context, 4096,
     )
 }
+/// A negative palette query proves the freshly built interaction would
+/// create no trackers and apply no currents. Use the same deflated AABB
+/// (even for point entities), conservatively including an integer upper
+/// face. Never walk large palettes instead of a handful of block states.
+fn possibly_wet(world: &World, fluids: &FluidResources, bounds: Aabb) -> bool {
+    let (lo, hi) = crate::block_contact::cells(bounds, 0.001);
+    if (0..3).any(|i| lo[i] > hi[i] || lo[i] <= i32::MIN + 1 || hi[i] >= i32::MAX - 1) {
+        return true;
+    }
+    let mut inspected = 0;
+    crate::block_contact::may_hold_near(world, lo, hi, |state| {
+        inspected += 1;
+        inspected > 8 || fluids.fluid(state).kind() != FluidKind::Empty
+    })
+}
+
 /// [`update_entity_fluids`] with a caller-sized scan budget: an entity whose
 /// box spans more cells than the default budget (an area effect cloud at the
 /// maximum radius 32 spans 65x65 cells in one layer, more when its 0.5-high
@@ -118,6 +134,9 @@ pub fn update_entity_fluids_with_budget(
     context: &LoopContext,
     budget: usize,
 ) -> (f64, f64, bool) {
+    if !possibly_wet(world, fluids, bounds) {
+        return (0.0, 0.0, false);
+    }
     let mut interaction = EntityFluidInteraction::default();
     let mut scene = EntityFluidWorld {
         bounds,
@@ -151,6 +170,9 @@ pub fn update_entity_water(
     fluids: &FluidResources,
     context: &LoopContext,
 ) -> f64 {
+    if !possibly_wet(world, fluids, bounds) {
+        return 0.0;
+    }
     let mut interaction = EntityFluidInteraction::default();
     let mut scene = EntityFluidWorld {
         bounds,
@@ -447,6 +469,30 @@ mod tests {
         // A level-1 flow beside sources: the source is 1/9 higher to the west,
         // the air to the east on stone gives nothing, so the current is +x.
         let context = crate::test_resources::server_loop_context();
+        // The same thin box straddles two chunks and two vertical sections
+        // before, during and after an edit. The upper cell becomes wet.
+        let position = Vec3::new(15.95, 191.95, 18.5);
+        let bounds = Aabb::new(position, Vec3::new(16.05, 192.05, 18.6));
+        let baseline = Vec3::new(0.125, -0.3, -0.25);
+        let sample = |world: &World| {
+            let mut velocity = baseline;
+            let result = update_entity_fluids(
+                bounds,
+                position,
+                192.01,
+                &mut velocity,
+                world,
+                &fluids,
+                context,
+            );
+            (result, velocity)
+        };
+        assert_eq!(sample(&world), ((0.0, 0.0, false), baseline));
+        world.set(16, 192, 18, water).unwrap();
+        let (wet, _) = sample(&world);
+        assert!(wet.0 > 0.0);
+        world.set(16, 192, 18, world.air).unwrap();
+        assert_eq!(sample(&world), ((0.0, 0.0, false), baseline));
         assert_eq!(
             fluid_flow(&world, &fluids, context, BlockPos::new(20, 4, 18)),
             Vec3::new(1.0, 0.0, 0.0)
