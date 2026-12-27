@@ -47,6 +47,11 @@ pub(in crate::game) enum Slot {
     Frame(u32),
     /// An item display's item: `ItemDisplay.getSlot(0)`.
     Display(u32),
+    /// The item an arrow is picked up as or a fireball is drawn as:
+    /// `AbstractArrow.getSlot(0)`, `Fireball.getSlot(0)`.
+    Projectile(u32),
+    /// A thrown trident's stack, `AbstractArrow.getSlot(0)` too.
+    Trident(u32),
     /// A dropped item's stack: `ItemEntity.getSlot(0)`, the `contents` slot.
     Item(u32),
     /// A chest or hopper minecart's slot (`ContainerEntity.getChestVehicleSlot`).
@@ -341,6 +346,20 @@ impl Game<'_> {
                     add(Slot::Display(*id));
                 }
             }
+            // `AbstractArrow.getSlot(0)` and `Fireball.getSlot(0)`; no other projectile has a slot.
+            Owner::Entity(Target::Projectile(id)) => {
+                let mut projectiles = self.creatures.projectiles.iter();
+                if projectiles.any(|p| p.id == *id && p.slot_item().is_some())
+                    && container_slots(name, 1).next().is_some()
+                {
+                    add(Slot::Projectile(*id));
+                }
+            }
+            Owner::Entity(Target::Trident(id)) => {
+                if container_slots(name, 1).next().is_some() {
+                    add(Slot::Trident(*id));
+                }
+            }
             // `ItemEntity.getSlot(0)`: `contents`, `container.0` and `hotbar.0`
             // are all slot 0 (`SlotRanges`), and it holds the stack.
             Owner::Entity(Target::Item(id)) => {
@@ -601,6 +620,14 @@ impl Game<'_> {
                 horizon_client::lan::provenance::maybe_disk_codec(self.provenance_on(), || {
                     horizon_client::save::item_from_nbt(item)
                 })
+            }
+            Slot::Projectile(id) => {
+                let mut projectiles = self.creatures.projectiles.iter();
+                projectiles.find(|p| p.id == *id)?.slot_item().cloned()
+            }
+            Slot::Trident(id) => {
+                let trident = self.tridents.iter().find(|t| t.id == *id)?;
+                Some(trident.stack.clone())
             }
             Slot::Cart(id, i) => self
                 .edit_cart_slots(*id, |slots| slots.get(*i).cloned().flatten())
@@ -883,6 +910,12 @@ impl Game<'_> {
                 return self.slot_set_by_command(slot, stack);
             }
             self.limit_block_stack(pos, item);
+        }
+        // `Fireball.setItem` keeps one of the stack.
+        if let (Slot::Projectile(id), Some(item)) = (slot, &mut stack)
+            && (self.creatures.projectiles.iter()).any(|p| p.id == *id && p.kind.is_item_fireball())
+        {
+            item.count = item.count.min(1);
         }
         let event = stack
             .as_mut()
@@ -1192,6 +1225,24 @@ impl Game<'_> {
                 }
                 true
             }
+            Slot::Projectile(id) => {
+                let projectiles = &mut self.creatures.projectiles;
+                let Some(i) = projectiles.iter().position(|p| p.id == *id) else {
+                    return false;
+                };
+                projectiles.update(i, |p| {
+                    p.set_slot_item(stack, crate::game::dispenser::tipped_effect)
+                })
+            }
+            // `AbstractArrow.setPickupItemStack`: empty puts `ThrownTrident.getDefaultPickupItem`
+            // back. The synced loyalty is not read again.
+            Slot::Trident(id) => match self.tridents.iter_mut().find(|t| t.id == *id) {
+                Some(trident) => {
+                    trident.stack = stack.unwrap_or_else(|| ItemStack::new("minecraft:trident", 1));
+                    true
+                }
+                None => false,
+            },
             Slot::Cart(id, i) => self
                 .edit_cart_slots(*id, |slots| match slots.get_mut(*i) {
                     Some(slot) => {
@@ -1422,7 +1473,7 @@ impl Game<'_> {
             Value::Array(_) => modifier.elements().fold(stack, |s, f| {
                 self.apply_item_modifier(f, s, rng, this, origin, depth + 1)
             }),
-            Value::String(id) => match self.fns.store.item_modifiers.get(id).cloned() {
+            Value::String(id) => match self.fns.store.item_modifiers.get(&*full(id)).cloned() {
                 Some(f) => self.apply_item_modifier(
                     ItemModifier {
                         json: &f,
@@ -1612,7 +1663,7 @@ impl Game<'_> {
                             std::sync::Arc::make_mut(
                                 stack.extra.get_or_insert_with(Default::default),
                             )
-                            .potion = Some(p.into());
+                            .potion = Some(full(p).into());
                         }
                     }
                     "minecraft:set_lore" => {
@@ -1726,6 +1777,18 @@ impl Game<'_> {
                         );
                     }
                     "minecraft:discard" => stack.count = 0,
+                    // Every other function is the one a loot table runs.
+                    _ if stack.count > 0 => {
+                        self.items()
+                            .run_modifier_function(m, &mut stack, rng, &|condition| {
+                                self.conditions_hold(condition, this, origin)
+                            });
+                        // A failed search keeps the input here too.
+                        let before = stack.clone();
+                        if !self.search_loot_maps(&mut stack, Some(origin)) {
+                            stack = before;
+                        }
+                    }
                     _ => {}
                 }
                 (stack.count > 0).then_some(stack)
@@ -1768,11 +1831,7 @@ impl Game<'_> {
                 .map_err(|e| err("argument.nbt.invalid", &[&e]))?;
             return Ok((horizon_client::scoreboard::tag_to_json(&tag), Some(tag)));
         }
-        let id = if raw.contains(':') {
-            raw
-        } else {
-            format!("minecraft:{raw}")
-        };
+        let id = horizon_core::identifier::full(&raw).into_owned();
         self.fns
             .store
             .item_modifiers
@@ -1798,7 +1857,7 @@ impl Game<'_> {
             snbt: snbt.as_ref(),
         };
         let source = self.command_source.unwrap_or_else(|| self.player_source());
-        let view = source.entity.map(|t| self.entity_view_asked(t, &json));
+        let view = source.entity.map(|t| self.command_entity_view(t, &json));
         let seed = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos() as i64);
@@ -1977,7 +2036,7 @@ impl Game<'_> {
                     snbt: snbt.as_ref(),
                 };
                 let source = self.command_source.unwrap_or_else(|| self.player_source());
-                let view = source.entity.map(|t| self.entity_view_asked(t, &json));
+                let view = source.entity.map(|t| self.command_entity_view(t, &json));
                 let mut rng = horizon_core::random::LegacyRandom::new(0);
                 found = found
                     .into_iter()
@@ -2447,6 +2506,28 @@ mod ender_mint_tests {
         });
     }
 
+    /// `Fireball.setItem` keeps one of the stack, so one is what was made.
+    #[test]
+    #[ignore = "daily"]
+    fn a_command_mint_for_a_fireball_records_the_one_it_keeps() {
+        use horizon_client::projectiles::{Projectile, ProjectileKind};
+        with_guests(|game| {
+            let mints = Arc::new(Mutex::new(Vec::new()));
+            let sink: Arc<Mints> = Arc::new(Mints(mints.clone()));
+            game.lan.as_mut().unwrap().hub.set_provenance(Some(sink));
+            let at = horizon_core::geometry::Vec3::new(4.5, 70.0, 4.5);
+            let mut fireball = Projectile::new(ProjectileKind::SmallFireball, at, None);
+            fireball.id = 900;
+            game.creatures.projectiles.push(fireball);
+            assert!(game.slot_set_minted_by_command(
+                &Slot::Projectile(900),
+                Some(ItemStack::new("minecraft:dirt", 3)),
+                None,
+            ));
+            assert_eq!(*mints.lock().unwrap(), vec![("minecraft:dirt".into(), 1)]);
+        });
+    }
+
     /// The mint a command write records is the count the container accepted:
     /// 100 dirt written to an empty ender slot store 64 and record 64, never
     /// the requested 100 (`slot_set_minted_by_command` limits before it
@@ -2475,7 +2556,7 @@ mod ender_mint_tests {
 
 #[cfg(test)]
 mod stand_equip_event_tests {
-    use crate::game::{Audio, Game, Options, Progress, Settings, load_resources};
+    use crate::game::Game;
     use horizon_client::{chunk::Chunk, containers::BlockEntity, mobs::Who, sculk::Info};
     use horizon_core::position::ChunkPos;
     use std::sync::Arc;
@@ -2491,37 +2572,11 @@ mod stand_equip_event_tests {
     #[ignore = "daily"]
     fn commands_post_stand_equipment_events_after_its_first_tick() {
         let root = std::path::PathBuf::from(std::env::var_os("HORIZON_TEST_RESOURCES").unwrap());
-        let settings = Settings::default();
-        let loaded = load_resources(
-            horizon_assets::resource_source::ResourceRoot::directory(root.clone()),
-            Vec::new(),
-            None,
-            &root,
-            &settings,
-            std::time::Instant::now(),
-            false,
-            crate::game::execution_role::ExecutionRole::IntegratedServer,
-            &Progress::new(),
-            &mut |_, _| unreachable!(),
-        )
-        .unwrap();
-        let mut options = Options::parse(std::iter::empty()).unwrap().unwrap();
-        options.resources = root.clone();
-        options.game_dir =
-            Some(std::env::temp_dir().join(format!("horizon-h130-unit-{}", std::process::id())));
-        options.execution_role = crate::game::execution_role::ExecutionRole::IntegratedServer;
-        let mut game = Game::new(
-            &loaded.resources,
-            loaded.pack,
-            loaded.gui.unwrap(),
-            options,
-            settings,
-            Audio::silent(&horizon_assets::resource_source::ResourceSource::directory(
-                root.clone(),
-            )),
-            None,
-        )
-        .unwrap();
+        crate::game::resource_load::integrated_test_game!(
+            game,
+            root,
+            std::env::temp_dir().join(format!("horizon-h130-unit-{}", std::process::id()))
+        );
         game.build_registries();
         game.set_allow_commands(true);
         let registry = game.pack.assets.registry;
@@ -2580,47 +2635,20 @@ mod stand_equip_event_tests {
 
 #[cfg(test)]
 mod mob_equipment_command_tests {
+    use crate::game::Game;
     use crate::game::commands::{Target, data::DataRef};
-    use crate::game::{Audio, Game, Options, Progress, Settings, load_resources};
     use horizon_client::chunk::Chunk;
     use horizon_core::position::ChunkPos;
     use std::sync::Arc;
 
     fn with_game(test: impl FnOnce(&mut Game<'_>)) {
         let root = std::path::PathBuf::from(std::env::var_os("HORIZON_TEST_RESOURCES").unwrap());
-        let settings = Settings::default();
-        let loaded = load_resources(
-            horizon_assets::resource_source::ResourceRoot::directory(root.clone()),
-            Vec::new(),
-            None,
-            &root,
-            &settings,
-            std::time::Instant::now(),
-            false,
-            crate::game::execution_role::ExecutionRole::IntegratedServer,
-            &Progress::new(),
-            &mut |_, _| unreachable!(),
-        )
-        .unwrap();
-        let mut options = Options::parse(std::iter::empty()).unwrap().unwrap();
-        options.resources = root.clone();
-        options.game_dir = Some(
+        crate::game::resource_load::integrated_test_game!(
+            game,
+            root,
             std::path::PathBuf::from(std::env::var_os("HORIZON_HOME").unwrap())
-                .join(format!("h025-{:?}", std::thread::current().id())),
+                .join(format!("h025-{:?}", std::thread::current().id()))
         );
-        options.execution_role = crate::game::execution_role::ExecutionRole::IntegratedServer;
-        let mut game = Game::new(
-            &loaded.resources,
-            loaded.pack,
-            loaded.gui.unwrap(),
-            options,
-            settings,
-            Audio::silent(&horizon_assets::resource_source::ResourceSource::directory(
-                root.clone(),
-            )),
-            None,
-        )
-        .unwrap();
         game.build_registries();
         game.set_allow_commands(true);
 
@@ -3123,47 +3151,20 @@ mod mob_equipment_command_tests {
 
 #[cfg(test)]
 mod mob_equipment_stack_tests {
+    use crate::game::Game;
     use crate::game::commands::{Target, data::DataRef};
-    use crate::game::{Audio, Game, Options, Progress, Settings, load_resources};
     use horizon_client::{chunk::Chunk, mobs::finalize};
     use horizon_core::nbt::Tag;
     use horizon_core::position::ChunkPos;
     use std::sync::Arc;
     fn with_game(test: impl FnOnce(&mut Game<'_>)) {
         let root = std::path::PathBuf::from(std::env::var_os("HORIZON_TEST_RESOURCES").unwrap());
-        let settings = Settings::default();
-        let loaded = load_resources(
-            horizon_assets::resource_source::ResourceRoot::directory(root.clone()),
-            Vec::new(),
-            None,
-            &root,
-            &settings,
-            std::time::Instant::now(),
-            false,
-            crate::game::execution_role::ExecutionRole::IntegratedServer,
-            &Progress::new(),
-            &mut |_, _| unreachable!(),
-        )
-        .unwrap();
-        let mut options = Options::parse(std::iter::empty()).unwrap().unwrap();
-        options.resources = root.clone();
-        options.game_dir = Some(
+        crate::game::resource_load::integrated_test_game!(
+            game,
+            root,
             std::path::PathBuf::from(std::env::var_os("HORIZON_HOME").unwrap())
-                .join(format!("h023-{:?}", std::thread::current().id())),
+                .join(format!("h023-{:?}", std::thread::current().id()))
         );
-        options.execution_role = crate::game::execution_role::ExecutionRole::IntegratedServer;
-        let mut game = Game::new(
-            &loaded.resources,
-            loaded.pack,
-            loaded.gui.unwrap(),
-            options,
-            settings,
-            Audio::silent(&horizon_assets::resource_source::ResourceSource::directory(
-                root.clone(),
-            )),
-            None,
-        )
-        .unwrap();
         game.build_registries();
         game.set_allow_commands(true);
 
@@ -4065,6 +4066,8 @@ mod set_custom_data_tests {
 mod item_display_tests;
 #[cfg(test)]
 mod item_entity_contents_tests;
+#[cfg(test)]
+mod modifier_function_tests;
 
 #[cfg(test)]
 mod container_slots_tests {
@@ -4090,6 +4093,9 @@ mod container_slots_tests {
 
 #[cfg(test)]
 mod mount_chest_tests;
+
+#[cfg(test)]
+mod projectile_slot_tests;
 
 #[cfg(test)]
 mod set_enchantments_tests;

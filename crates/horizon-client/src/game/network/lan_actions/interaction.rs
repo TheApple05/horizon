@@ -196,10 +196,7 @@ impl Game<'_> {
         let (player, token) = hub.guests.update(index, |guest| {
             (
                 guest.uuid,
-                guest
-                    .provenance_observation
-                    .get_or_insert_with(Default::default)
-                    .clone(),
+                guest.provenance_observation.get_or_insert_default().clone(),
             )
         });
         let pickup = pickup.map(|id| (id, self.provenance_entity_uuid(id)));
@@ -685,13 +682,7 @@ impl Game<'_> {
         }
         let mut stacks: Vec<ItemStack> = Vec::new();
         if !cursor_held {
-            let carried = self.lan.as_mut().and_then(|host| {
-                host.hub.guests.update(gi, |g| {
-                    g.retained_cursor = false;
-                    g.carried.take()
-                })
-            });
-            stacks.extend(carried);
+            stacks.extend(self.guest_take_carried(gi));
         }
         stacks.extend(grid);
         if let Some(host) = self.lan.as_mut()
@@ -710,41 +701,53 @@ impl Game<'_> {
         if self.guest_return_held_cursor(gi) {
             return;
         }
-        let carried = self.lan.as_mut().and_then(|host| {
+        if let Some(c) = self.guest_take_carried(gi) {
+            self.drop_guest_items(gi, vec![c]);
+        }
+    }
+
+    /// The stack on the guest's own cursor, taken off it.
+    pub(in crate::game) fn guest_take_carried(&mut self, gi: usize) -> Option<ItemStack> {
+        self.with_own_items(gi, |host| {
             host.hub.guests.update(gi, |g| {
                 g.retained_cursor = false;
                 g.carried.take()
             })
-        });
-        if let Some(c) = carried {
-            self.drop_guest_items(gi, vec![c]);
-        }
+        })?
     }
 
     /// Recover a held cursor intact on a live menu close. Keep it on the
     /// inventory cursor if every slot is occupied, and correct client prediction.
     pub(in crate::game) fn guest_return_held_cursor(&mut self, gi: usize) -> bool {
-        let Some(stack) = self
+        let acting = self
             .lan
             .as_ref()
-            .and_then(|host| host.hub.guests[gi].carried.as_ref())
-        else {
+            .is_some_and(|host| self.lan_acting == Some(host.hub.guests[gi].conn));
+        let carried = if acting {
+            self.carried.as_ref()
+        } else {
+            self.lan
+                .as_ref()
+                .and_then(|host| host.hub.guests[gi].carried.as_ref())
+        };
+        let Some(stack) = carried else {
             return false;
         };
         if !self.quarantine_holds(stack) {
             return false;
         }
         let max = stack.max_stack_size(self.items());
-        let host = self.lan.as_mut().unwrap();
-        host.hub.guests.update(gi, |guest| {
-            if let Some(stack) = &guest.carried
-                && crate::game::place_whole_in_empty(&mut guest.inventory, max, stack)
-            {
-                guest.carried = None;
-            }
-            guest.retained_cursor = guest.carried.is_some();
+        self.with_own_items(gi, |host| {
+            host.hub.guests.update(gi, |guest| {
+                if let Some(stack) = &guest.carried
+                    && crate::game::place_whole_in_empty(&mut guest.inventory, max, stack)
+                {
+                    guest.carried = None;
+                }
+                guest.retained_cursor = guest.carried.is_some();
+            });
+            host.hub.send_inventory(gi);
         });
-        host.hub.send_inventory(gi);
         true
     }
 
@@ -757,18 +760,10 @@ impl Game<'_> {
             self.guest_return_retained_inputs(gi);
             return;
         }
-        let carried = self.lan.as_mut().and_then(|host| {
-            host.hub.guests.update(gi, |g| {
-                g.retained_cursor = false;
-                g.carried.take()
-            })
-        });
-        if let Some(c) = carried {
+        if let Some(c) = self.guest_take_carried(gi) {
             self.lan_place_back(gi, vec![c]);
             self.guest_return_retained_inputs(gi);
-            if let Some(host) = self.lan.as_mut() {
-                host.hub.send_inventory(gi);
-            }
+            self.with_own_items(gi, |host| host.hub.send_inventory(gi));
         } else {
             self.guest_return_retained_inputs(gi);
         }
@@ -1718,10 +1713,10 @@ impl Game<'_> {
             self.send_guest_motion(conn, sent);
             // The mob now answers to this guest (game/network/lan_mobs.rs).
             if let Ok(id) = u32::try_from(id)
-                && let Some(host) = self.lan.as_mut()
+                && let Some(host) = self.lan.as_ref()
                 && host.hub.guests[gi].participates_in_player_simulation()
             {
-                host.mob_players.insert(id, conn);
+                self.bind_mob_attacker(id, Some(conn));
             }
             return Ok(true);
         }
@@ -1762,14 +1757,15 @@ impl Game<'_> {
             .flatten();
         self.send_guest_motion(conn, sent);
         // The mob now answers to this guest (game/network/lan_mobs.rs).
+        if let Ok(id) = u32::try_from(id)
+            && let Some(host) = self.lan.as_ref()
+            && host.hub.guests[gi].participates_in_player_simulation()
+        {
+            self.bind_mob_attacker(id, Some(conn));
+        }
         let Some(host) = self.lan.as_mut() else {
             return Err(AttackRefused::Stale);
         };
-        if host.hub.guests[gi].participates_in_player_simulation()
-            && let Ok(id) = u32::try_from(id)
-        {
-            host.mob_players.insert(id, conn);
-        }
         {
             let value = old_yaw;
             host.hub.guests.update(gi, |guest| guest.yaw = value);
@@ -1871,7 +1867,7 @@ mod provenance_tests {
         lan::provenance::ProvenanceHost,
         mobs::{Mob, MobTypes},
     };
-    use horizon_core::provenance::{AlertKind, Loaded, Pass, Place, Transaction};
+    use horizon_core::provenance::{AlertKind, Loaded, Pass, Place};
     use std::sync::Arc;
 
     #[test]
@@ -2430,7 +2426,7 @@ mod provenance_tests {
 mod display_provenance_tests {
     use super::*;
     use crate::game::native_guest_turn_tests::with_guests;
-    use horizon_core::provenance::{Actor, Loaded, Pass, Query, Sink, StackId};
+    use horizon_core::provenance::{Loaded, Pass, Query, Sink, StackId};
     use std::sync::Arc;
 
     const JUKEBOX: [i32; 3] = [2, 64, 4];

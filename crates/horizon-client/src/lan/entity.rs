@@ -219,12 +219,14 @@ pub struct States {
     /// None until the slot resolves; every `i32` (including `i32::MIN`) is a
     /// valid entity id.
     resolved: Vec<Option<(i32, u128)>>,
+    drops: drop_stacks::Sources,
     slack: Slack,
 }
 
 impl States {
     /// Start a new tick's states.
     pub fn clear(&mut self) {
+        self.drops.next_tick();
         if self.slack.due(self.len, self.list.len()) {
             self.shrink_to_fit();
         }
@@ -278,6 +280,7 @@ impl States {
     /// Drops the states past this tick's, which are kept for the next ones to be written over:
     /// after a larger view they are the entities that left with it (#19332).
     pub fn shrink_to_fit(&mut self) {
+        self.drops = Default::default();
         self.list.truncate(self.len);
         self.list.shrink_to_fit();
         self.resolved.truncate(self.len);
@@ -287,6 +290,8 @@ impl States {
         &self.list[..self.len]
     }
     pub fn as_mut_slice(&mut self) -> &mut [EntityState] {
+        // A caller may replace the stack in any exported drop's metadata.
+        self.drops.forget_exported();
         &mut self.list[..self.len]
     }
 }
@@ -2439,6 +2444,7 @@ impl Entities {
 }
 
 mod cells;
+mod drop_stacks;
 #[cfg(test)]
 mod general_pair_tests;
 #[cfg(test)]

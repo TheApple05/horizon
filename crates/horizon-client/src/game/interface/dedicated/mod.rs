@@ -2897,6 +2897,11 @@ impl Game<'_> {
         // Nothing is kept around the spawn while nobody is on.
         self.streaming.radius = -1;
         startup::time("server.settle_spawn", || self.settle_spawn())?;
+        if self.level.spawn.is_none() {
+            // A stop signal ended the search: the ordinary teardown saves, and the next start
+            // searches again.
+            return Ok(());
+        }
         startup::time("server.prepare_levels", || self.prepare_levels())?;
         let net_step = startup::step("server.net_config");
         let gate_lists = lists.clone();
@@ -3113,6 +3118,13 @@ impl Game<'_> {
                 );
             }
             host.hub.set_anticheat(anticheat);
+            let folder = std::path::Path::new("");
+            if let Err(error) = host.hub.keep_anticheat_case_numbers(folder) {
+                log(
+                    "WARN",
+                    &format!("[Anticheat] a restart may use case numbers again: {error}"),
+                );
+            }
             host.hub.set_chat_filter(chat_filter);
             host.hub.set_provenance(provenance);
             warn_removed_filter();
@@ -3468,9 +3480,17 @@ impl Game<'_> {
     /// Load the spawn area and find the world spawn as single player does,
     /// without keeping a player there. A dedicated server only finds the world
     /// spawn (MinecraftServer.setInitialSpawn): a player's spawn is found as
-    /// one joins.
+    /// one joins. However long the terrain takes, as vanilla waits; a stop ends the wait. In
+    /// single player that is the player quitting or a crash saving the world, on a dedicated
+    /// server a stop signal, which leaves `level.spawn` unset.
     pub(super) fn settle_spawn(&mut self) -> Result<()> {
-        let deadline = Instant::now() + Duration::from_secs(600);
+        let mut told = Instant::now();
+        let mut still_loading = || {
+            if told.elapsed() >= Duration::from_secs(60) {
+                told = Instant::now();
+                log::warn!("Horizon: the spawn area is still loading");
+            }
+        };
         if self.is_dedicated_server() {
             if self.level.spawn.is_none() {
                 // `setInitialSpawn`'s `PREPARE_GLOBAL_SPAWN` start, as
@@ -3481,14 +3501,18 @@ impl Game<'_> {
                     if self.stopped_by_a_crash() {
                         return Err("a worker panicked while the world was loading".into());
                     }
+                    // The tick loop, which takes a stop signal otherwise (`stop_now`), hasn't begun.
+                    if horizon_threads::stop_requests() > 0 {
+                        // Neither the save nor the exit waits for terrain that may never finish.
+                        self.streaming.abandon_generation();
+                        return Ok(());
+                    }
                     self.update_world();
                     if let Some(pos) = self.find_world_spawn()? {
                         break pos;
                     }
                     self.update_world();
-                    if Instant::now() > deadline {
-                        return Err("the spawn area did not load".into());
-                    }
+                    still_loading();
                     std::thread::sleep(Duration::from_millis(2));
                 };
                 self.level.spawn = Some([f64::from(x), f64::from(y), f64::from(z)]);
@@ -3521,15 +3545,13 @@ impl Game<'_> {
                 .map(|s| horizon_core::geometry::Vec3::new(s[0] + 0.5, s[1], s[2] + 0.5));
             return Ok(());
         }
-        while self.player.is_none() {
+        while self.player.is_none() && !self.integrated_stop_requested() {
             self.spawn_player()?;
             if self.player.is_some() {
                 break;
             }
             self.update_world();
-            if Instant::now() > deadline {
-                return Err("the spawn area did not load".into());
-            }
+            still_loading();
             std::thread::sleep(Duration::from_millis(2));
         }
         self.player = None;
@@ -4705,6 +4727,12 @@ fn preferred_address(
 
 #[cfg(test)]
 mod tests {
+    use super::{
+        BanEntry, BanList, Lists, NameAndId, chat_filter_warning, removed_moderation_warning,
+    };
+    use horizon_server_files::duration::now_millis;
+    use std::time::{Duration, Instant};
+
     /// A cache-miss legacy owner name on an offline-mode dedicated server:
     /// vanilla's `lookupGameProfile` asks the profile service in both modes,
     /// and only a name nobody answers for takes the offline player of the
@@ -4894,7 +4922,6 @@ mod tests {
     /// or without `[chat_filter]`; once it is, nothing is said.
     #[test]
     fn a_server_without_chat_guard_is_told_at_each_start() {
-        use super::chat_filter_warning;
         let none = |_: &str| false;
         for toml in ["", "[chat_filter]\nenabled = true\n"] {
             let warning = chat_filter_warning(toml, none).expect("warned");
@@ -4909,7 +4936,6 @@ mod tests {
     /// false`, and the warning says so.
     #[test]
     fn a_server_that_turned_the_filter_off_is_not_told() {
-        use super::chat_filter_warning;
         let none = |_: &str| false;
         assert_eq!(
             chat_filter_warning("[chat_filter]\nenabled = false\n", none),
@@ -4934,7 +4960,7 @@ mod tests {
     /// package list when it is switched off or did not start, and that leaves the warning.
     #[test]
     fn a_chat_guard_that_did_not_start_still_warns() {
-        use super::{chat_filter_warning, running};
+        use super::running;
         use mod_api::{Flow, Hooks, ServerChatEvent, ServerHost};
         struct Guard;
         #[mod_api::__subscriptions]
@@ -5056,7 +5082,6 @@ mod tests {
     fn an_emergency_save_waits_for_the_run_and_gives_up_at_the_timeout() {
         use super::{EmergencyStop, Finished};
         use std::sync::atomic::Ordering;
-        use std::time::{Duration, Instant};
 
         // A run that saves when it is asked to: the guard marks it finished as
         // the server's teardown does on its way out.
@@ -5387,7 +5412,6 @@ mod tests {
     /// unlisted; a plain unlisted player is still both refused and kickable.
     #[test]
     fn a_bypass_player_is_not_kicked_as_unlisted() {
-        use super::{Lists, NameAndId};
         let dir = std::env::temp_dir().join(format!("horizon-kick-bypass-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         let lists = Lists {
@@ -5542,7 +5566,6 @@ mod tests {
     /// then no more until someone has been on again (the loop then starts from None).
     #[test]
     fn an_empty_server_gives_memory_back_twice() {
-        use std::time::{Duration, Instant};
         let left = Instant::now();
         let at = |s: u64| left + Duration::from_secs(s);
         let due = |given_back, s| super::give_back_due(Some(left), given_back, at(s));
@@ -5558,7 +5581,6 @@ mod tests {
     /// run once it is over.
     #[test]
     fn a_pregeneration_puts_off_giving_memory_back() {
-        use std::time::{Duration, Instant};
         let start = Instant::now();
         let (mut since, mut given_back) = (None, 0);
         let mut due = |busy, s| {
@@ -5689,12 +5711,73 @@ mod tests {
         }
     }
 
+    /// One stop signal ends a dedicated server's search for its world spawn, though the terrain
+    /// never comes (this fixture streams none), and leaves no spawn. In a process of its own: the
+    /// signals are counted for the whole process, and a second one ends it.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    #[ignore = "daily"]
+    fn a_stop_signal_ends_the_search_for_the_world_spawn() {
+        const CHILD: &str = "HORIZON_TEST_SPAWN_STOP_CHILD";
+        const RETURNED: &str = "the search ended";
+        if std::env::var_os(CHILD).is_some() {
+            crate::game::native_entity_refs::tests::with_game(|game| {
+                game.options.execution_role =
+                    crate::game::execution_role::ExecutionRole::DedicatedServer;
+                game.level.spawn = None;
+                game.level.world_spawn = None;
+                horizon_threads::catch_stop_signals();
+                let asked = std::thread::spawn(|| {
+                    std::thread::sleep(Duration::from_millis(300));
+                    let sent = Command::new("kill")
+                        .args(["-TERM", &std::process::id().to_string()])
+                        .status()
+                        .unwrap();
+                    assert!(sent.success());
+                });
+                game.settle_spawn().unwrap();
+                assert_eq!(horizon_threads::stop_requests(), 1, "it ended on its own");
+                asked.join().unwrap();
+                assert_eq!((game.level.spawn, game.level.world_spawn), (None, None));
+                println!("{RETURNED}");
+            });
+            return;
+        }
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--include-ignored",
+                "--exact",
+                "game::dedicated::tests::a_stop_signal_ends_the_search_for_the_world_spawn",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(120);
+        while child.try_wait().unwrap().is_none() {
+            if std::time::Instant::now() >= deadline {
+                child.kill().unwrap();
+                child.wait().unwrap();
+                panic!("the signal did not end the search");
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let output = child.wait_with_output().unwrap();
+        let text = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && text.contains(RETURNED),
+            "{text}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
     /// `BanPlayerCommands.banPlayers` skips a player who `isBanned`, and `BanIpCommands.banIp` refuses an
     /// address that is: the console's `/ban` and `/ban-ip` of one banned already change nothing (the first
     /// reason stays, and the console hears "Nothing changed"), whatever reason they give.
     #[test]
     fn the_console_does_not_ban_again_who_is_banned_already() {
-        use super::{BanList, Lists, NameAndId};
         let dir = std::env::temp_dir().join(format!("horizon-console-ban-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         let mut lists = Lists {
@@ -5734,7 +5817,6 @@ mod tests {
     /// unmuted, and a file with no active mute left needs nothing.
     #[test]
     fn old_mutes_are_reported_while_the_file_holds_active_ones_whatever_is_installed() {
-        use super::{BanList, removed_moderation_warning};
         let dir = std::env::temp_dir().join(format!("horizon-mutes-left-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
@@ -5775,7 +5857,6 @@ mod tests {
     /// means there are no old mutes.
     #[test]
     fn an_old_mutes_file_that_cant_be_read_is_reported() {
-        use super::{BanList, removed_moderation_warning};
         let dir = std::env::temp_dir().join(format!("horizon-mutes-unread-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         // A folder where the file should be: reading it fails, and not with `NotFound`.
@@ -5791,7 +5872,6 @@ mod tests {
 
     #[test]
     fn old_mutes_and_temporary_bans_are_reported_until_punishments_is_installed() {
-        use super::{BanEntry, BanList, NameAndId, removed_moderation_warning};
         let dir = std::env::temp_dir().join(format!("horizon-moved-bans-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
@@ -5845,7 +5925,6 @@ mod tests {
     /// an installed mod may be the old `/tempban`'s all the same.
     #[test]
     fn every_running_temporary_ban_is_told_whatever_its_source_names() {
-        use super::{BanEntry, BanList, NameAndId, removed_moderation_warning};
         let dir = std::env::temp_dir().join(format!("horizon-any-source-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
@@ -5878,8 +5957,6 @@ mod tests {
     /// doesn't.
     #[test]
     fn a_legacy_temporary_ban_holds_after_a_restart_and_then_ends() {
-        use super::{BanList, Lists, NameAndId};
-        use horizon_server_files::duration::now_millis;
         use horizon_server_files::user_lists::format_date;
         let dir =
             std::env::temp_dir().join(format!("horizon-legacy-tempban-{}", std::process::id()));
@@ -5939,8 +6016,6 @@ mod tests {
     /// once it has ended, or after `/pardon`, they come in.
     #[test]
     fn a_temporarily_banned_player_is_refused_with_the_end_until_it_has_passed() {
-        use super::{BanEntry, BanList, Lists, NameAndId};
-        use horizon_server_files::duration::now_millis;
         let dir = std::env::temp_dir().join(format!("horizon-can-login-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         let mut lists = Lists {
@@ -6022,8 +6097,6 @@ mod tests {
     /// ban for good in another.
     #[test]
     fn an_ended_spelling_of_an_address_still_refuses_its_login() {
-        use super::{BanEntry, BanList, Lists, NameAndId};
-        use horizon_server_files::duration::now_millis;
         for (ended, forever) in [
             ("::ffff:203.0.113.7", "203.0.113.7"),
             ("0:0:0:0:0:0:0:1", "::1"),

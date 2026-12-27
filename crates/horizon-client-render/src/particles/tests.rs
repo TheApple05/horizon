@@ -1,4 +1,5 @@
 use super::*;
+use crate::gfx::{Frustum, JoinedFrusta, world_projection};
 
 #[path = "../../fixtures/empty_particle_level.rs"]
 mod empty_particle_level;
@@ -429,7 +430,6 @@ fn quad_vertices(engine: &ParticleEngine, view: Option<&crate::gfx::JoinedFrusta
 
 #[test]
 fn particles_outside_the_pulled_back_frustum_make_no_quads() {
-    use crate::gfx::{Frustum, JoinedFrusta, world_projection};
     let view = JoinedFrusta::from(Frustum::from_view_projection(world_projection(
         70.0,
         16.0 / 9.0,
@@ -467,7 +467,6 @@ fn particles_outside_the_pulled_back_frustum_make_no_quads() {
 
 #[test]
 fn the_culled_path_applies_the_same_frustum_test() {
-    use crate::gfx::{Frustum, JoinedFrusta, world_projection};
     let view = JoinedFrusta::from(Frustum::from_view_projection(world_projection(
         70.0,
         16.0 / 9.0,
@@ -495,7 +494,6 @@ fn the_culled_path_applies_the_same_frustum_test() {
 
 #[test]
 fn a_particle_is_tested_at_its_position_this_tick_not_an_interpolated_one() {
-    use crate::gfx::{Frustum, JoinedFrusta, world_projection};
     let view = JoinedFrusta::from(Frustum::from_view_projection(world_projection(
         70.0,
         16.0 / 9.0,

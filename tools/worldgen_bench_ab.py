@@ -619,10 +619,13 @@ def analyze_wall(results_dir, profile):
     for r in runs:
         try:
             measurements = read_measurements(r["_stdout"], r["_stderr"], profile)
-        except ValueError as exc:
-            oracle_ok = False
+        except (OSError, ValueError) as exc:
             notes.append(str(exc))
             measurements = []
+        if not measurements:
+            oracle_ok = False
+            notes.append(f"no wall measurements parsed for arm={r['arm']} seq={r['seq']} (bench {profile}); "
+                         "refusing to pass an unmeasured repeat")
         arm_measured[r["arm"]] = arm_measured.get(r["arm"], 0) + len(measurements)
         for m in measurements:
             phases.setdefault(m["phase"], {}).setdefault(r["arm"], []).append(m)

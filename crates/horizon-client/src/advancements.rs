@@ -89,6 +89,9 @@ pub struct Tree {
     /// Necessary pre-filters aligned with `by_trigger["minecraft:tick"]` so
     /// unmet tick advancements are skipped before building an `EntityView`.
     tick_filters: Vec<TickFilter>,
+    /// A load condition asked about the items or their tags, so a world whose
+    /// packs change item tags can't share this tree (`Tree::shared`).
+    asks_items: bool,
 }
 /// Necessary conjunctive requirements extracted from a `"minecraft:tick"`
 /// criterion's top-level player predicate. If any required flag or item slot is
@@ -101,18 +104,23 @@ pub struct TickFilter {
     pub requires_on_fire: bool,
     pub requires_vehicle: bool,
     pub requires_effects: bool,
-    /// Bitmask over `[mainhand, offhand, head, chest, legs, feet]`.
+    /// Bitmask over `[mainhand, offhand, head, chest, legs, feet]`: the slots that must hold an
+    /// item.
     pub requires_equipment_mask: u8,
     pub requires_location_block: Option<String>,
 }
 /// Which of `PlayerPredicate`'s level, `stats`, `advancements` and `recipes`
 /// a trigger's criteria may test: only those are filled in its player view.
+/// Of a command's predicate, also whether it may test what an entity rides
+/// and who rides it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct FactsAsked {
     pub level: bool,
     pub stats: bool,
     pub advancements: bool,
     pub recipes: bool,
+    pub vehicle: bool,
+    pub passengers: bool,
 }
 impl FactsAsked {
     pub const ALL: Self = Self {
@@ -120,6 +128,8 @@ impl FactsAsked {
         stats: true,
         advancements: true,
         recipes: true,
+        vehicle: true,
+        passengers: true,
     };
     /// Asked by either.
     pub fn or(self, other: Self) -> Self {
@@ -128,14 +138,16 @@ impl FactsAsked {
             stats: self.stats || other.stats,
             advancements: self.advancements || other.advancements,
             recipes: self.recipes || other.recipes,
+            vehicle: self.vehicle || other.vehicle,
+            passengers: self.passengers || other.passengers,
         }
     }
 }
 /// What `v` (a predicate, a list of conditions or an item modifier) may ask
 /// of the player's level, statistics, advancements and recipes: the fields
-/// of its player predicates, and all four for a `minecraft:reference` to a
-/// predicate file. Walked without reading anything else, for the commands
-/// that test a predicate on the player.
+/// of its player predicates; and of the entity's vehicle and passengers. All
+/// of it for a `minecraft:reference` to a predicate file. Walked without
+/// reading anything else, for the commands that test a predicate.
 pub fn facts_asked_in(v: &Value) -> FactsAsked {
     let mut asked = FactsAsked::default();
     let mut todo = vec![v];
@@ -153,6 +165,8 @@ pub fn facts_asked_in(v: &Value) -> FactsAsked {
                     return FactsAsked::ALL;
                 }
                 for (key, value) in o {
+                    asked.vehicle |= full(key) == "minecraft:vehicle";
+                    asked.passengers |= full(key) == "minecraft:passenger";
                     if full(key) == "minecraft:type_specific/player"
                         && let Some(p) = value.as_object()
                     {
@@ -161,6 +175,7 @@ pub fn facts_asked_in(v: &Value) -> FactsAsked {
                             stats: p.contains_key("stats"),
                             advancements: p.contains_key("advancements"),
                             recipes: p.contains_key("recipes"),
+                            ..FactsAsked::default()
                         });
                     }
                     todo.push(value);
@@ -170,6 +185,29 @@ pub fn facts_asked_in(v: &Value) -> FactsAsked {
         }
     }
     asked
+}
+/// Whether `v`, as in [`facts_asked_in`], may test an entity's `nbt`: it names the field, or the
+/// file of a predicate or an item modifier, which might.
+pub fn nbt_asked_in(v: &Value) -> bool {
+    match v {
+        // The id of such a file.
+        Value::String(_) => true,
+        Value::Array(list) => list.iter().any(nbt_asked_in),
+        Value::Object(o) => o.iter().any(|(key, value)| match key.as_str() {
+            _ if full(key) == "minecraft:nbt" => true,
+            "term" | "terms" | "functions" | "modifier" | "on_pass" | "on_fail" => {
+                nbt_asked_in(value)
+            }
+            // Before 26.3 `condition` was the type of a condition.
+            "condition" if o.contains_key("type") => nbt_asked_in(value),
+            _ => match value {
+                Value::String(id) => full(id) == "minecraft:reference",
+                Value::Array(list) => list.iter().any(|v| !v.is_string() && nbt_asked_in(v)),
+                _ => nbt_asked_in(value),
+            },
+        }),
+        _ => false,
+    }
 }
 fn frame(v: &Value) -> Frame {
     match v.as_str() {
@@ -181,13 +219,15 @@ fn frame(v: &Value) -> Frame {
 impl Tree {
     /// [`Tree::load`], shared while anyone holds it: a server's advancement packets
     /// (`ServerAdvancements`) and its game's criteria read the same files, and each kept its own
-    /// copy (7 MB). A world whose packs bring advancements gets its own ([`Tree::load_with`]).
+    /// copy (7 MB). A world whose packs bring advancements gets its own ([`Tree::load_with`]), and so
+    /// does one whose packs bring item tags when a load condition asks about items.
     pub fn shared(data: &Path, overlay: &horizon_world::loot::PackOverlay) -> Arc<Tree> {
         if overlay.kind("advancement").next().is_some() || !overlay.hidden.is_empty() {
             return Arc::new(Tree::load_with(data, overlay));
         }
         type TreeKey = (PathBuf, horizon_world::conditions::LoadConditions);
         static TREES: Mutex<Vec<(TreeKey, Weak<Tree>)>> = Mutex::new(Vec::new());
+        let own_item_tags = overlay.tag_kind("item").next().is_some();
         // Held while loading: a second reader waits for the first one's tree.
         let key = (data.to_path_buf(), overlay.conditions.clone());
         let mut trees = TREES.lock().unwrap_or_else(|e| e.into_inner());
@@ -196,10 +236,14 @@ impl Tree {
             .iter()
             .find(|(held, _)| held == &key)
             .and_then(|(_, tree)| tree.upgrade())
+            .filter(|tree| !(own_item_tags && tree.asks_items))
         {
             return tree;
         }
         let tree = Arc::new(Tree::load_with(data, overlay));
+        if own_item_tags && tree.asks_items {
+            return tree;
+        }
         trees.push((key, Arc::downgrade(&tree)));
         tree
     }
@@ -242,8 +286,14 @@ impl Tree {
                 Err(e) => log::warn!("Horizon: pack advancement {id} not loaded: {e}"),
             }
         }
+        // `items.json` and the item tags are the root's, beside its `data` folder.
+        let items =
+            horizon_items::recipe_sources::RootItems::new(data.parent().unwrap_or(data), overlay);
         for (id, v) in json {
-            if !overlay.conditions.allows_id(&v, "advancement", &id) {
+            if !overlay
+                .conditions
+                .allows_id_with_items(&v, "advancement", &id, Some(&items))
+            {
                 continue;
             }
             if let Some(a) = parse(&id, &v) {
@@ -258,6 +308,7 @@ impl Tree {
                 tree.list.push(a);
             }
         }
+        tree.asks_items = items.asked();
         tree.index_recipes();
         tree.index_looking_at();
         tree.index_nbt();
@@ -406,6 +457,7 @@ impl Tree {
                     stats: json.contains("\"stats\""),
                     advancements: json.contains("\"advancements\""),
                     recipes: json.contains("\"recipes\""),
+                    ..FactsAsked::default()
                 }
             } else {
                 continue;
@@ -1237,10 +1289,13 @@ pub fn item(v: &Value, it: &ItemView, w: &dyn World) -> bool {
     {
         return false;
     }
-    if let Some(d) = keyed(comps, "minecraft:damage").and_then(Value::as_u64)
-        && u64::from(it.damage) != d
-    {
-        return false;
+    if let Some(d) = keyed(comps, "minecraft:damage").and_then(Value::as_u64) {
+        // Only a stack that takes damage has the component: an empty slot and a stone have none.
+        let known = it.count == 0 || it.prototype.is_some();
+        let lacks = known && it.damage == 0 && it.component("minecraft:damage").is_none();
+        if lacks || u64::from(it.damage) != d {
+            return false;
+        }
     }
     // `DataComponentExactPredicate.test`: every other listed component equals
     // the stack's, both read the way a `set_components` patch is.
@@ -1549,8 +1604,25 @@ fn movement(p: &Value, m: MovementView) -> bool {
         && movement_range(&p["fall_distance"], m.fall_distance, false)
 }
 
+/// The vehicle whose passenger is being matched, and the one it was itself reached from.
+#[derive(Clone, Copy)]
+struct Ridden<'a> {
+    vehicle: &'a EntityView,
+    below: Option<&'a Ridden<'a>>,
+}
+
 /// `EntityPredicate` (26.x keyed sub-predicates).
 pub fn entity(v: &Value, e: &EntityView, w: &dyn World, origin: [f64; 3]) -> bool {
+    entity_on(v, e, None, w, origin)
+}
+/// [`entity`] for a passenger of `ridden`, whose own view leaves its vehicle out.
+fn entity_on(
+    v: &Value,
+    e: &EntityView,
+    ridden: Option<&Ridden<'_>>,
+    w: &dyn World,
+    origin: [f64; 3],
+) -> bool {
     if v.is_null() {
         return true;
     }
@@ -1600,15 +1672,23 @@ pub fn entity(v: &Value, e: &EntityView, w: &dyn World, origin: [f64; 3]) -> boo
                 })
             }
             "minecraft:slots" => slots(p, e, w),
-            "minecraft:vehicle" => e
-                .vehicle
-                .as_ref()
-                .is_some_and(|veh| entity(p, veh, w, origin)),
+            "minecraft:vehicle" => match ridden {
+                Some(on) => entity_on(p, on.vehicle, on.below, w, origin),
+                None => e
+                    .vehicle
+                    .as_ref()
+                    .is_some_and(|veh| entity(p, veh, w, origin)),
+            },
             // PassengerPredicate.matches: any passenger matches the nested predicate.
-            "minecraft:passenger" => e
-                .passengers
-                .iter()
-                .any(|passenger| entity(p, passenger, w, origin)),
+            "minecraft:passenger" => {
+                let on = Ridden {
+                    vehicle: e,
+                    below: ridden,
+                };
+                e.passengers
+                    .iter()
+                    .any(|passenger| entity_on(p, passenger, Some(&on), w, origin))
+            }
             // `TargetedEntityPredicate.matches`: the target of the Mob, when
             // it has one, matches the nested predicate (a null target fails).
             "minecraft:targeted_entity" => e
@@ -2125,6 +2205,15 @@ pub fn conditions(v: &Value, ctx: &Entities, w: &dyn World) -> bool {
     references_valid(v, w) && conditions_with(v, ctx, &mut |v, ctx| condition_leaf(v, ctx, w))
 }
 
+fn condition_kind(o: &serde_json::Map<String, Value>) -> std::borrow::Cow<'_, str> {
+    let kind = o
+        .get("condition")
+        .or_else(|| o.get("type"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    full(kind)
+}
+
 fn collect_tick_player_filter(v: &Value, filter: &mut TickFilter) {
     match v {
         Value::Array(list) => {
@@ -2133,12 +2222,7 @@ fn collect_tick_player_filter(v: &Value, filter: &mut TickFilter) {
             }
         }
         Value::Object(o) if o.contains_key("condition") || o.contains_key("type") => {
-            let ty = o
-                .get("condition")
-                .or_else(|| o.get("type"))
-                .and_then(Value::as_str)
-                .unwrap_or("");
-            match &*full(ty) {
+            match &*condition_kind(o) {
                 "minecraft:all_of" => {
                     for term in terms(v) {
                         collect_tick_player_filter(term, filter);
@@ -2188,7 +2272,7 @@ fn collect_entity_filter(predicate: &Value, filter: &mut TickFilter) {
             "minecraft:equipment" => {
                 const SLOTS: [&str; 6] = ["mainhand", "offhand", "head", "chest", "legs", "feet"];
                 for (bit, slot) in SLOTS.iter().enumerate() {
-                    if !p[*slot].is_null() {
+                    if !p[*slot].is_null() && !may_match_empty(&p[*slot]) {
                         filter.requires_equipment_mask |= 1 << bit;
                     }
                 }
@@ -2205,24 +2289,30 @@ fn collect_entity_filter(predicate: &Value, filter: &mut TickFilter) {
     }
 }
 
+/// Whether the `ItemPredicate` `p` may match `ItemStack.EMPTY`: it takes a count of 0 and names no
+/// `items`, or air among them (any tag may hold it).
+fn may_match_empty(p: &Value) -> bool {
+    let air = |id: &Value| {
+        id.as_str()
+            .is_some_and(|id| id.starts_with('#') || full(id) == "minecraft:air")
+    };
+    range_i(&p["count"], 0)
+        && match &p["items"] {
+            Value::Null => true,
+            Value::Array(ids) => ids.iter().any(air),
+            id => air(id),
+        }
+}
+
 fn has_string_reference(v: &Value) -> bool {
     match v {
         Value::String(_) => true,
         Value::Array(list) => list.iter().any(has_string_reference),
-        Value::Object(o) => {
-            let kind = o
-                .get("condition")
-                .or_else(|| o.get("type"))
-                .and_then(Value::as_str)
-                .unwrap_or("");
-            match &*full(kind) {
-                "minecraft:inverted" => has_string_reference(&v["term"]),
-                "minecraft:all_of" | "minecraft:any_of" => {
-                    terms(v).iter().any(has_string_reference)
-                }
-                _ => false,
-            }
-        }
+        Value::Object(o) => match &*condition_kind(o) {
+            "minecraft:inverted" => has_string_reference(&v["term"]),
+            "minecraft:all_of" | "minecraft:any_of" => terms(v).iter().any(has_string_reference),
+            _ => false,
+        },
         _ => false,
     }
 }
@@ -2275,20 +2365,13 @@ fn predicate_references(
         Value::Array(list) => list
             .iter()
             .try_for_each(|v| predicate_references(v, w, active)),
-        Value::Object(o) => {
-            let kind = o
-                .get("condition")
-                .or_else(|| o.get("type"))
-                .and_then(Value::as_str)
-                .unwrap_or("");
-            match &*full(kind) {
-                "minecraft:inverted" => predicate_references(&v["term"], w, active),
-                "minecraft:all_of" | "minecraft:any_of" => terms(v)
-                    .iter()
-                    .try_for_each(|v| predicate_references(v, w, active)),
-                _ => Ok(()),
-            }
-        }
+        Value::Object(o) => match &*condition_kind(o) {
+            "minecraft:inverted" => predicate_references(&v["term"], w, active),
+            "minecraft:all_of" | "minecraft:any_of" => terms(v)
+                .iter()
+                .try_for_each(|v| predicate_references(v, w, active)),
+            _ => Ok(()),
+        },
         _ => Ok(()),
     }
 }
@@ -2314,12 +2397,7 @@ pub fn conditions_with(
         Value::Null => true,
         Value::Array(list) => list.iter().all(|c| conditions_with(c, ctx, test)),
         Value::Object(o) if o.contains_key("condition") || o.contains_key("type") => {
-            let ty = o
-                .get("condition")
-                .or_else(|| o.get("type"))
-                .and_then(Value::as_str)
-                .unwrap_or("");
-            match &*full(ty) {
+            match &*condition_kind(o) {
                 "minecraft:inverted" => !conditions_with(&v["term"], ctx, test),
                 "minecraft:all_of" => terms(v).iter().all(|t| conditions_with(t, ctx, test)),
                 "minecraft:any_of" => terms(v).iter().any(|t| conditions_with(t, ctx, test)),
@@ -2350,12 +2428,7 @@ fn condition_leaf(v: &Value, ctx: &Entities, w: &dyn World) -> bool {
     use horizon_world::loot::level_checks;
     match v {
         Value::Object(o) if o.contains_key("condition") || o.contains_key("type") => {
-            let ty = o
-                .get("condition")
-                .or_else(|| o.get("type"))
-                .and_then(Value::as_str)
-                .unwrap_or("");
-            match &*full(ty) {
+            match &*condition_kind(o) {
                 // EntityHasScoreCondition.test/hasScore: missing objective or
                 // score fails; this bounded path supports constant integer ranges.
                 "minecraft:entity_scores" if v["entity"].as_str() == Some("this") => {

@@ -16,11 +16,11 @@ const MAX_EXTENSION_NAME_BYTES: usize = 256;
 /// Device extensions that alter `wgpu-hal` allocator or feature expectations when appended
 /// post-hoc after `physical_device_features` has already been queried
 /// (`third_party/wgpu-hal/src/vulkan/adapter.rs`), unless `wgpu-hal` itself enabled them.
+///
+/// `VK_KHR_buffer_device_address` is not one: it is opened with its feature
+/// ([`open_vulkan_device_with_extensions`]), as `wgpu-hal` does for ray tracing.
 #[cfg(any(not(target_vendor = "apple"), test))]
-const DENYLISTED_POSTHOC_DEVICE_EXTENSIONS: &[&str] = &[
-    "VK_KHR_buffer_device_address",
-    "VK_EXT_buffer_device_address",
-];
+const DENYLISTED_POSTHOC_DEVICE_EXTENSIONS: &[&str] = &["VK_EXT_buffer_device_address"];
 
 /// Callback signature for selecting a Vulkan physical device (`VkPhysicalDevice` as `u64`)
 /// given a raw `VkInstance` (`u64`), e.g. for OpenXR runtime GPU affinity (`#18325`).
@@ -289,6 +289,10 @@ pub fn adapter_physical_device(_adapter: &wgpu::Adapter) -> Option<u64> {
 ///
 /// If opening with extra mod extensions fails, falls back to [`crate::open_vulkan_device`] so
 /// `VK_EXT_hdr_metadata` is preserved.
+///
+/// `VK_KHR_buffer_device_address`, which vendor SDKs need, comes with its `bufferDeviceAddress`
+/// feature: `wgpu-hal` turns both on with ray queries only, and reads from the extension that
+/// its memory may have device addresses.
 #[cfg(not(target_vendor = "apple"))]
 pub fn open_vulkan_device_with_extensions(
     adapter: &wgpu::Adapter,
@@ -306,7 +310,11 @@ pub fn open_vulkan_device_with_extensions(
         return res;
     }
 
+    // Vulkan requires the feature wherever the extension is offered.
+    let mut addresses =
+        ash::vk::PhysicalDeviceBufferDeviceAddressFeatures::default().buffer_device_address(true);
     let open = {
+        let mut addresses = Some(&mut addresses);
         // Safety: only read and opened from here; dropped before wgpu takes ownership.
         let hal = unsafe { adapter.as_hal::<Vulkan>() }?;
         let instance = hal.shared_instance().raw_instance();
@@ -339,7 +347,8 @@ pub fn open_vulkan_device_with_extensions(
             return None;
         }
         // Safety: opens the HAL device with `desc`'s features/limits and appends only
-        // validated, offered, non-denylisted extensions without removing wgpu-hal's own.
+        // validated, offered, non-denylisted extensions without removing wgpu-hal's own. The
+        // address feature is chained only where wgpu-hal does not chain it itself.
         unsafe {
             hal.open_with_callback(
                 desc.required_features,
@@ -351,8 +360,15 @@ pub fn open_vulkan_device_with_extensions(
                             args.extensions.push(ash::ext::hdr_metadata::NAME);
                         }
                         for cstr in &extra_cstrs {
-                            if !args.extensions.contains(cstr) {
-                                args.extensions.push(cstr);
+                            if args.extensions.contains(cstr) {
+                                continue;
+                            }
+                            args.extensions.push(cstr);
+                            if *cstr == ash::khr::buffer_device_address::NAME
+                                && let Some(addresses) = addresses.take()
+                            {
+                                let info = std::mem::take(args.create_info);
+                                *args.create_info = info.push_next(addresses);
                             }
                         }
                     },
@@ -527,7 +543,7 @@ mod tests {
     }
 
     #[test]
-    fn denylist_blocks_posthoc_buffer_device_address() {
+    fn denylist_blocks_the_buffer_device_address_without_a_feature_of_its_own() {
         let inputs = vec![
             "VK_KHR_buffer_device_address".to_owned(),
             "VK_EXT_buffer_device_address".to_owned(),
@@ -535,7 +551,10 @@ mod tests {
         ];
         assert_eq!(
             filter_posthoc_device_extensions(&inputs),
-            vec!["VK_KHR_external_memory".to_owned()]
+            vec![
+                "VK_KHR_buffer_device_address".to_owned(),
+                "VK_KHR_external_memory".to_owned()
+            ]
         );
     }
 

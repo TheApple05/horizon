@@ -1499,11 +1499,8 @@ impl Hub {
             }
             return;
         }
-        let claimed: HashMap<usize, Option<Hashed>> = p
-            .changed
-            .iter()
-            .map(|(s, h)| (*s as usize, h.clone()))
-            .collect();
+        let claimed: HashMap<usize, &Option<Hashed>> =
+            p.changed.iter().map(|(s, h)| (*s as usize, h)).collect();
         let total = if in_menu {
             self.guests[i].menu.as_ref().map_or(0, Menu::slot_count)
         } else {
@@ -1548,8 +1545,7 @@ impl Hub {
         }
         // The client now believes this carried stack (told, or already
         // agreed): it is the last sent one.
-        self.guests
-            .update(i, |g| g.sent_carried = Some(carried.clone()));
+        self.guests.update(i, |g| g.sent_carried = Some(carried));
         // What the client now believes of the slots this click settled equals the
         // server's state (`handleContainerClick`'s `setRemoteSlotUnsafe` for the
         // claimed slots). A slot changed beside the click, such as a block's
@@ -1630,6 +1626,17 @@ impl Hub {
                     .chain([&c.is_triggered()])
                     .map(|&d| i32::from(d))
                     .collect(),
+                // `JukeboxBlockEntity.dataAccess`. The menu keeps the jukebox it opened with, so
+                // the position stays as it was once that is gone.
+                Some(BlockEntity::Chest(_))
+                    if &*m.registry_id == crate::containers::JUKEBOX_MENU =>
+                {
+                    let below = (pos.0, pos.1 - 1, pos.2);
+                    let Some(BlockEntity::Jukebox(j)) = world.block_entities.get(&below) else {
+                        return;
+                    };
+                    vec![j.playlist_slot.unwrap_or(-1)]
+                }
                 // A mod's menu: the data slots its tick set. A mod menu type's
                 // `ContainerData` has as many as it declares, all sent on open
                 // (`sendInitialData`), 0 where the tick set none.

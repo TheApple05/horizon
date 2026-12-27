@@ -2389,7 +2389,9 @@ impl<'a> Game<'a> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::native_entity_refs::tests::with_game;
     use super::*;
+    use horizon_client::motion::PlayerMotion;
 
     /// `Level.hasNearbyAlivePlayer` as spawners ask it, against the same
     /// test on every player's full record (`level_players`).
@@ -2398,7 +2400,7 @@ mod tests {
     fn alive_player_near_tests_guests_where_they_stand() {
         use horizon_client::lan::{Joined, NetConfig, PlayerSender, guest::Guest, hub::HubConfig};
         use horizon_protocol::packets::configuration::ClientInformation;
-        use std::sync::{Arc, atomic::AtomicI32, mpsc};
+        use std::sync::{atomic::AtomicI32, mpsc};
         let mut resources = None;
         let mut game = crate::game::game_tests::tests::server_game(&mut resources);
         let net = NetConfig {
@@ -2530,8 +2532,7 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn end_spawning_reads_the_level_range_not_the_widened_column() {
-        use horizon_client::chunk::{Chunk, LevelShape};
-        use std::sync::Arc;
+        use horizon_client::chunk::LevelShape;
         let mut resources = None;
         let mut game = crate::game::game_tests::tests::server_game(&mut resources);
         game.dim = Dim::End;
@@ -2570,7 +2571,7 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_level_lists_its_players_when_it_first_reads_them() {
-        use horizon_client::{lan::playerdata::uuid_ints, motion::PlayerMotion};
+        use horizon_client::lan::playerdata::uuid_ints;
         use mod_api::{PermissionNode, PermissionValueType};
         use std::cell::LazyCell;
 
@@ -2593,14 +2594,12 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn authoritative_world_border_gates_positions_and_whole_chunks() {
-        use horizon_core::position::BlockPos;
         use horizon_world::level::LevelAccess;
         crate::game::native_entity_refs::tests::with_game(|game| {
             game.options.dedicated = Some(Vec::new());
-            game.world.chunks.insert(
-                (0, 0),
-                std::sync::Arc::new(horizon_client::chunk::Chunk::empty(0, 0)),
-            );
+            game.world
+                .chunks
+                .insert((0, 0), Arc::new(horizon_client::chunk::Chunk::empty(0, 0)));
             game.border.set_center([8.0, 8.0]);
             game.border.set_size(16.0);
             assert!(game.natural_level().can_spawn_in_chunk(0, 0));
@@ -2623,8 +2622,6 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn world_border_outer_chunk_gate_keeps_attempt_randomness() {
-        use horizon_client::{chunk::Chunk, motion::PlayerMotion};
-        use std::sync::Arc;
         crate::game::native_entity_refs::tests::with_game(|game| {
             game.options.dedicated = Some(Vec::new());
             game.world.chunks.insert(
@@ -2680,8 +2677,6 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn far_monsters_past_vanillas_view_distance_leave_the_cap_open() {
-        use horizon_client::{chunk::Chunk, motion::PlayerMotion};
-        use std::sync::Arc;
         crate::game::native_entity_refs::tests::with_game(|game| {
             for x in [0, 34, 35] {
                 game.world
@@ -2724,8 +2719,7 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn spawn_mobs_off_keeps_inhabited_shuffle_thunder_and_counts() {
-        use horizon_client::{chunk::Chunk, gamerules::Value, motion::PlayerMotion};
-        use std::sync::Arc;
+        use horizon_client::gamerules::Value;
         crate::game::native_entity_refs::tests::with_game(|game| {
             game.options.dedicated = Some(Vec::new());
             // Two ticking candidate chunks `(0, 0)` and `(1, 0)` surrounded by
@@ -2803,8 +2797,6 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn thunder_rolls_interleave_per_chunk_with_natural_spawns() {
-        use horizon_client::{chunk::Chunk, motion::PlayerMotion};
-        use std::sync::Arc;
         crate::game::native_entity_refs::tests::with_game(|game| {
             game.options.dedicated = Some(Vec::new());
             let stone = game
@@ -3654,7 +3646,6 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn spawn_checks_pin_the_random_draws_of_both_halves() {
-        use super::super::native_entity_refs::tests::with_game;
         with_game(|game| {
             let level = game.natural_level();
             let placement = |random: &mut LegacyRandom| {
@@ -3852,8 +3843,6 @@ mod tests {
     }
     /// A survival player standing at `at`, and empty lit chunks around the origin.
     fn spawn_check_world(game: &mut Game<'_>, at: Vec3) {
-        use horizon_client::chunk::Chunk;
-        use std::sync::Arc;
         game.player = Some(horizon_client::motion::PlayerMotion::new(game.motion, at).unwrap());
         for cx in -2..=4 {
             for cz in -2..=4 {
@@ -3874,7 +3863,6 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn natural_spawn_checks_lend_the_mob_and_keep_the_draws() {
-        use super::super::native_entity_refs::tests::with_game;
         with_game(|game| {
             spawn_check_world(game, Vec3::new(0.5, 64.0, 0.5));
             let stone = game.pack.assets.registry.default_state("minecraft:stone");
@@ -3973,7 +3961,6 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_loner_tropical_fish_reports_its_group_is_full() {
-        use super::super::native_entity_refs::tests::with_game;
         with_game(|game| {
             let level = game.natural_level();
             let (mut loners, mut schools) = (0u32, 0u32);
@@ -4020,7 +4007,6 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn spawner_checks_tell_the_block_and_keep_the_draws() {
-        use super::super::native_entity_refs::tests::with_game;
         use horizon_client::chunk::block_entity::Next;
         use horizon_client::mobs::spawner::{SpawnData, SpawnDataExt};
         with_game(|game| {
@@ -4110,7 +4096,6 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn trial_spawner_checks_tell_the_block_and_keep_the_draws() {
-        use super::super::native_entity_refs::tests::with_game;
         use horizon_client::mobs::spawner::{SpawnData, SpawnDataExt};
         use horizon_client::mobs::trial_spawner::{TrialSpawner, TrialState};
         with_game(|game| {
@@ -4203,7 +4188,6 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn finalize_spawn_cancels_pin_the_draws_and_the_outcome() {
-        use super::super::native_entity_refs::tests::with_game;
         with_game(|game| {
             let kind = game
                 .res
@@ -4268,8 +4252,7 @@ mod tests {
     #[ignore = "daily"]
     fn finalize_spawn_is_told_only_where_vanilla_finalizes() {
         use super::super::creatures::SpawnSite;
-        use super::super::native_entity_refs::tests::with_game;
-        let heard = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let heard = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let mods = vec![mod_api::ModEntry::new(
             "count-finalize",
             Box::new(CountFinalize(heard.clone())),
@@ -4320,8 +4303,7 @@ mod tests {
     #[ignore = "daily"]
     fn jockeys_finalize_with_the_parents_reason() {
         use super::super::creatures::SpawnSite;
-        use super::super::native_entity_refs::tests::with_game;
-        let heard = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let heard = Arc::new(std::sync::Mutex::new(Vec::new()));
         let mods = vec![mod_api::ModEntry::new(
             "record-finalize",
             Box::new(RecordFinalize(heard.clone())),
@@ -4372,11 +4354,10 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn mob_despawn_answers_override_vanilla_and_default_passes_through() {
-        use super::super::native_entity_refs::tests::with_game;
         use mod_api::Despawn::{Allow, Default as Vanilla, Deny};
         use std::sync::atomic::Ordering::Relaxed;
-        let answer = std::sync::Arc::new(std::sync::Mutex::new(Vanilla));
-        let asked = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let answer = Arc::new(std::sync::Mutex::new(Vanilla));
+        let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let mods = vec![mod_api::ModEntry::new(
             "despawns",
             Box::new(Despawns(answer.clone(), asked.clone())),
@@ -4456,7 +4437,6 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn mob_despawn_with_no_listener_draws_as_vanilla() {
-        use super::super::native_entity_refs::tests::with_game;
         with_game(|game| {
             let id = game
                 .spawn_mob(
@@ -4544,7 +4524,7 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn entity_parts_answer_the_spawn_cluster_size() {
-        use super::super::native_entity_refs::tests::{run_fresh_cases, with_game};
+        use super::super::native_entity_refs::tests::run_fresh_cases;
         if run_fresh_cases(
             "game::natural_spawning::tests::entity_parts_answer_the_spawn_cluster_size",
             "HORIZON_SPAWN_CLUSTER_CHILD",

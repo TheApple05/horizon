@@ -1376,7 +1376,7 @@ impl Game<'_> {
     /// `CombatTracker.getDeathMessage` for a mob, from the hits it recorded
     /// (`Mob::combat`), told the way the player's own tracker tells them.
     pub(super) fn mob_death_message(&mut self, m: &Mob, killer: Option<Option<u32>>) -> Text {
-        use horizon_client::mobs::{DamageKind, Who};
+        use horizon_client::mobs::DamageKind;
         let me = mob_name(m);
         // The player behind a `Who::Player` hit: the last one to hurt it, or
         // the one in place (a server with nobody acting has none).

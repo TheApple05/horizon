@@ -33,16 +33,18 @@ try:
     from . import fast_bins, lab, test_rust_parity as base
     from .integration_env import run_game
     from . import command_exec_corpus as corpus_module
-    from .command_exec_groups import template_sources
+    from .command_exec_groups import mob_damage_protection, template_sources
     from . import seed_agent
+    from .command_exec_groups import equipment_drop_attacker
 except ImportError:
     import fast_bins
     import lab
     import seed_agent
     from integration_env import run_game
     import test_rust_parity as base
+    from command_exec_groups import equipment_drop_attacker
     import command_exec_corpus as corpus_module
-    from command_exec_groups import template_sources
+    from command_exec_groups import mob_damage_protection, template_sources
 
 SEED = 1
 
@@ -568,10 +570,10 @@ def main():
         advancements.update(contact_advancements())
 
     try:
-        from .command_exec_groups import loot_command_context
+        from .command_exec_groups import enchantment_short_names, loot_command_context
         from .command_exec_groups.crossbow_effects import ENCHANTMENT, GROUP
     except ImportError:
-        from command_exec_groups import loot_command_context
+        from command_exec_groups import enchantment_short_names, loot_command_context
         from command_exec_groups.crossbow_effects import ENCHANTMENT, GROUP
     loot_context_group = any(name == loot_command_context.GROUP for name, _ in groups)
     if loot_context_group:
@@ -579,13 +581,22 @@ def main():
         loot_tables.update(loot_command_context.LOOT_TABLES)
 
     def install_world_fixtures(world, saved_folder):
+        if any(name == mob_damage_protection.GROUP for name, _ in groups):
+            functions['mob_protection:ready'] = 'return 1\n'
+            mob_damage_protection.install(world)
         if any(name == template_sources.GROUP for name, _ in groups):
             template_sources.install(world, jars['server'], saved_folder)
+        if any(name == equipment_drop_attacker.GROUP for name, _ in groups):
+            functions['equipment_drops:ready'] = 'return 1\n'
+            equipment_drop_attacker.install(world)
         if any(name == GROUP for name, _ in groups):
             functions['crossbow_test:ready'] = 'return 1\n'
             path = world / 'datapacks/command-selector-fixture/data/crossbow_test/enchantment/volley.json'
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(json.dumps(ENCHANTMENT), encoding='utf-8')
+        if any(name == enchantment_short_names.GROUP for name, _ in groups):
+            functions['short_names:ready'] = 'return 1\n'
+            enchantment_short_names.install(world)
         install_datapack_fixtures(world, predicates, functions, jars['server'], advancements, loot_tables, recipes=recipes)
         if loot_context_group:
             loot_command_context.install(world)
@@ -782,7 +793,7 @@ ALWAYS_RECORDED_OPS = frozenset({
     'server_distances', 'map_state', 'frame_map_state', 'light',
     'player_state', 'player_loop', 'mob_anger', 'mob_repellent', 'projectile_saved_type',
     'raid_state', 'menu_state', 'craft_menu_state', 'map_files', 'block_states',
-    'merchant_state', 'merchant_saved_stats',
+    'merchant_state', 'merchant_saved_stats', 'second_sounds', 'mob_target', 'warden_disturbance',
 })
 
 

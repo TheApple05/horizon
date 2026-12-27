@@ -1724,7 +1724,7 @@ fn generate(
             );
             (stub, legacy(vec![piece]))
         }
-        StructureKind::Mansion => {
+        StructureKind::Mansion | StructureKind::EndCity => {
             let (x, z) = (chunk.x * 16 + 7, chunk.z * 16 + 7);
             if !context.column_has_valid_biome(x, z, context.min_y() - 1, context.max_y()) {
                 return None;
@@ -1744,8 +1744,29 @@ fn generate(
                 return None;
             }
             let start = [x, y, z];
-            let pieces = super::mansion::pieces(resources, start, rotation, &mut random)?;
-            (start, legacy(pieces))
+            let pieces = if matches!(&def.kind, StructureKind::EndCity) {
+                if !any_biome
+                    && !def
+                        .biomes
+                        .contains(&context.noise_biome(start.map(|v| v >> 2)))
+                {
+                    return None;
+                }
+                legacy(super::end_city::pieces(
+                    resources,
+                    start,
+                    rotation,
+                    &mut random,
+                )?)
+            } else {
+                legacy(super::mansion::pieces(
+                    resources,
+                    start,
+                    rotation,
+                    &mut random,
+                )?)
+            };
+            (start, pieces)
         }
         StructureKind::RuinedPortal(setups) => {
             let (position, piece) = super::ruined_portal::start(
@@ -1827,36 +1848,6 @@ fn generate(
             let pieces =
                 super::stronghold::generate(&mut random, seed, [chunk.x, chunk.z], sea, min);
             ([chunk.x * 16, 0, chunk.z * 16], legacy(pieces))
-        }
-        StructureKind::EndCity => {
-            let (x, z) = (chunk.x * 16 + 7, chunk.z * 16 + 7);
-            if !context.column_has_valid_biome(x, z, context.min_y() - 1, context.max_y()) {
-                return None;
-            }
-            let rotation = super::Rotation::random(&mut random);
-            let (sx, sz) = match rotation {
-                super::Rotation::None => (5, 5),
-                super::Rotation::Clockwise90 => (-5, 5),
-                super::Rotation::Clockwise180 => (-5, -5),
-                super::Rotation::Counterclockwise90 => (5, -5),
-            };
-            let y = corner_heights(context, x, sx, z, sz)
-                .into_iter()
-                .min()
-                .unwrap_or(0);
-            if y < 60 {
-                return None;
-            }
-            let start = [x, y, z];
-            if !any_biome
-                && !def
-                    .biomes
-                    .contains(&context.noise_biome(start.map(|v| v >> 2)))
-            {
-                return None;
-            }
-            let pieces = super::end_city::pieces(resources, start, rotation, &mut random)?;
-            (start, legacy(pieces))
         }
         StructureKind::Fortress => {
             let pieces = super::fortress::generate(&mut random, [chunk.x, chunk.z]);

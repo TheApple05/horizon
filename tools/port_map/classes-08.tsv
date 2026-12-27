@@ -110,7 +110,7 @@ CopyCustomDataFunction.CopyOperation.apply	missing		minor: part of copy_custom_d
 CopyNameFunction.run	missing		minor: no vanilla loot table uses copy_name
 EnchantedCountIncreaseFunction.run	port	crates/horizon-world/src/loot.rs::Context::run	enchanted_count_increase arm
 EnchantedCountIncreaseFunction.Builder.build	skip:java		builder
-FillPlayerHead.run	missing		minor: no vanilla loot table uses fill_player_head
+FillPlayerHead.run	port	crates/horizon-world/src/loot.rs::Context::run	fill_player_head arm
 FilteredFunction.run	port	crates/horizon-world/src/loot.rs::Context::run	filtered arm; the test is LootData::item_matches over horizon_world::item_predicate
 FilteredFunction.Builder.build	skip:java		builder
 FunctionUserBuilder	skip:java		builder interface (apply, buildFunction)

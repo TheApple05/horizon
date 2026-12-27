@@ -707,7 +707,7 @@ pub(in crate::game) mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_summons_join_write_survives_the_spawn() {
-        use mod_api::{EntityJoinLevelEvent, Flow, Hooks, ModEntry, ServerHost};
+        use mod_api::{EntityJoinLevelEvent, Flow, ModEntry, ServerHost};
         struct Joiner;
         #[mod_api::__subscriptions]
         impl Hooks for Joiner {
@@ -1293,7 +1293,7 @@ pub(in crate::game) mod tests {
     #[test]
     #[ignore = "daily"]
     fn living_flags_nested_guest_flags_restore_outer_and_refuse_fake_sleep() {
-        use horizon_client::{lan::guest::Guest, motion::PlayerMotion};
+        use horizon_client::lan::guest::Guest;
         with_game(|game| {
             guest_server(game, false, true);
             let (outer, _rx) = guest(game, 12);

@@ -574,7 +574,7 @@ impl World {
         if let Some(log) = self.block_log.as_mut() {
             for p in log.extract_if(.., |p| region_of((p.0 >> 4, p.2 >> 4)).is_some()) {
                 if let Some(r) = region_of((p.0 >> 4, p.2 >> 4)) {
-                    out[r].block_log.get_or_insert_with(Vec::new).push(p);
+                    out[r].block_log.get_or_insert_default().push(p);
                 }
             }
         }
@@ -594,10 +594,7 @@ impl World {
         if let Some(log) = self.light_log.as_mut() {
             for (key, mask) in log.extract_if(|key, _| region_of(*key).is_some()) {
                 if let Some(r) = region_of(key) {
-                    out[r]
-                        .light_log
-                        .get_or_insert_with(Default::default)
-                        .insert(key, mask);
+                    out[r].light_log.get_or_insert_default().insert(key, mask);
                 }
             }
         }
@@ -2051,8 +2048,6 @@ pub struct BlockEntityExtras {
 #[cfg(test)]
 mod region_tests {
     use super::*;
-    use crate::chunk::Chunk;
-    use std::sync::Arc;
 
     /// An edit lit at the edge of a region's part of the level, beside a chunk another region holds, sent light
     /// that way that was not applied. When the chunk comes into the world, the chunks around the edit are lit
@@ -2145,8 +2140,6 @@ mod region_tests {
 #[cfg(test)]
 mod region_stamp_tests {
     use super::*;
-    use crate::chunk::Chunk;
-    use std::sync::Arc;
 
     fn world() -> World {
         let mut w = World::new(BlockStateId(0), 0);

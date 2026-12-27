@@ -1700,8 +1700,13 @@ impl ResolvedSources {
     ) -> Result<Self> {
         let context = context.with_fluid_tags(horizon_items::items::fluid_tag_list(root, overlay)?);
         let mut errors = Vec::new();
-        let mut files =
-            horizon_items::recipe_sources::collect_checked(root, overlay, &mut errors, checked)?;
+        let mut files = horizon_items::recipe_sources::collect_checked_as(
+            root,
+            overlay,
+            &mut errors,
+            checked,
+            shared_file,
+        )?;
         files.retain(|(name, file)| {
             let Some(kind) = file["type"].as_str() else {
                 errors.push(format!(
@@ -1741,11 +1746,15 @@ impl ResolvedSources {
                 .iter()
                 .map(|(name, file)| (name.as_str(), file["type"].as_str())),
         )?;
+        let sources = sources
+            .into_iter()
+            .map(|(name, file)| (name, shared_file(file)))
+            .collect();
         Self::resolve_checked(sources, context, Vec::new())
     }
 
     fn resolve_checked(
-        mut sources: Vec<(String, Value)>,
+        mut sources: Vec<(String, Arc<Value>)>,
         context: &horizon_world::native_load_context::LoadContext,
         errors: Vec<String>,
     ) -> Result<Self> {
@@ -1755,7 +1764,7 @@ impl ResolvedSources {
         let recipes = sources
             .into_iter()
             .filter_map(|(name, file)| {
-                let mut resolved = file.clone();
+                let mut resolved = (*file).clone();
                 let parsed_here = resolved["type"]
                     .as_str()
                     .is_some_and(|t| t.starts_with("minecraft:"));
@@ -1805,7 +1814,6 @@ impl ResolvedSources {
                         );
                     }
                 }
-                let file = shared_file(&name, file);
                 let resolved = if changed {
                     Arc::new(resolved)
                 } else {
@@ -1827,23 +1835,38 @@ impl ResolvedSources {
     }
 }
 
-/// `file`, or the copy another live load already holds: an integrated game
-/// loads the recipes for its window and for its server.
-fn shared_file(name: &str, file: Value) -> Arc<Value> {
-    static FILES: std::sync::Mutex<BTreeMap<String, std::sync::Weak<Value>>> =
+/// The window, server and a reload can all hold different versions of one
+/// recipe. Index by content so a changed file doesn't displace a live version.
+/// A hash can match several files (for example, 0.0 and -0.0). Check each one.
+fn shared_file(file: Value) -> Arc<Value> {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    type Candidates = Vec<std::sync::Weak<Value>>;
+    static FILES: std::sync::Mutex<BTreeMap<u64, Candidates>> =
         std::sync::Mutex::new(BTreeMap::new());
+    let mut hash = DefaultHasher::new();
+    file.hash(&mut hash);
+    let key = hash.finish();
     let mut files = FILES.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(held) = files.get(name).and_then(std::sync::Weak::upgrade)
-        && same_file(&held, &file)
+    if let Some(held) = files
+        .get(&key)
+        .into_iter()
+        .flatten()
+        .filter_map(std::sync::Weak::upgrade)
+        .find(|held| same_file(held, &file))
     {
         return held;
     }
     let file = Arc::new(file);
-    // Now and then, forget the names that nothing holds any more.
+    // Periodically retire entries whose last load has gone away.
     if files.len().is_power_of_two() {
-        files.retain(|_, held| held.strong_count() > 0);
+        files.retain(|_, candidates| {
+            candidates.retain(|held| held.strong_count() > 0);
+            !candidates.is_empty()
+        });
     }
-    files.insert(name.to_owned(), Arc::downgrade(&file));
+    let candidates = files.entry(key).or_insert_with(|| Vec::with_capacity(1));
+    candidates.retain(|held| held.strong_count() > 0);
+    candidates.push(Arc::downgrade(&file));
     file
 }
 
@@ -4439,13 +4462,55 @@ mod shared_file_tests {
     /// A second load shares an unchanged file, and keeps its own when it differs.
     #[test]
     fn loads_share_unchanged_recipe_files() {
-        let first = shared_file("test:shared", serde_json::json!({"type": "a"}));
-        let same = shared_file("test:shared", serde_json::json!({"type": "a"}));
-        let other = shared_file("test:shared", serde_json::json!({"type": "b"}));
+        let first = shared_file(serde_json::json!({"type": "a"}));
+        let same = shared_file(serde_json::json!({"type": "a"}));
+        let other = shared_file(serde_json::json!({"type": "b"}));
         assert!(Arc::ptr_eq(&first, &same));
         assert_eq!((&first["type"], &other["type"]), (&"a".into(), &"b".into()));
-        let zero = shared_file("test:zero", serde_json::json!({"seconds": [0.0]}));
-        let negative = shared_file("test:zero", serde_json::json!({"seconds": [-0.0]}));
+        let zero = shared_file(serde_json::json!({"seconds": [0.0]}));
+        let negative = shared_file(serde_json::json!({"seconds": [-0.0]}));
         assert!(!Arc::ptr_eq(&zero, &negative));
+        assert!(Arc::ptr_eq(&zero, &shared_file((*zero).clone())));
+        assert!(Arc::ptr_eq(&negative, &shared_file((*negative).clone())));
+    }
+
+    #[test]
+    fn a_reload_can_return_to_a_still_live_recipe() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(root.path().join("data/minecraft/recipe")).unwrap();
+        let context = crate::test_resources::server_load();
+        let load = |result: &str| {
+            let recipe = serde_json::json!({
+                "type": "minecraft:crafting_shapeless",
+                "ingredients": ["minecraft:stone"],
+                "result": {"id": result},
+            });
+            let overlay = PackOverlay {
+                files: &[(
+                    "recipe/example:sample".into(),
+                    vec![recipe.to_string().into_bytes()],
+                )],
+                ..PackOverlay::NONE
+            };
+            ResolvedSources::load(root.path(), &overlay, &context).unwrap()
+        };
+        let window = load("example:original");
+        let server = load("example:replacement");
+        let reload = load("example:original");
+        assert_eq!(
+            server.recipes[0].resolved["result"]["id"],
+            "example:replacement"
+        );
+        assert_eq!(
+            window.recipes[0].resolved["result"]["id"],
+            "example:original"
+        );
+        assert!(Arc::ptr_eq(
+            &window.recipes[0].file,
+            &reload.recipes[0].file
+        ));
+        let released = Arc::downgrade(&server.recipes[0].file);
+        drop(server);
+        assert!(released.upgrade().is_none());
     }
 }

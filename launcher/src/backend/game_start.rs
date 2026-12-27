@@ -80,20 +80,12 @@ impl RunFolder {
             .map(|o| Box::new(o) as Box<dyn Read + Send>);
         let streams: Vec<Box<dyn Read + Send>> = [out, err].into_iter().flatten().collect();
         let child = Arc::new(Mutex::new(child));
-        let leases_refused = Arc::new(AtomicBool::new(false));
-        let monitor = process_output::MonitorConfig::new(
-            job,
-            direct,
-            leases_refused.clone(),
-            Some(runtime),
-            tx.clone(),
-        );
+        let monitor = process_output::MonitorConfig::new(job, direct, Some(runtime), tx.clone());
         Ok(Started {
             launched: Launched {
                 running: Running {
                     child: child.clone(),
                     stdin,
-                    leases_refused,
                 },
                 home,
                 spawned,
@@ -393,8 +385,8 @@ mod tests {
             source.join(crate::backend::CLIENT),
         )
         .unwrap();
-        fs::create_dir_all(source.join("tools")).unwrap();
-        fs::write(source.join("tools/tool.py"), b"print()").unwrap();
+        fs::create_dir_all(source.join("native-data")).unwrap();
+        fs::write(source.join("native-data/table"), b"data").unwrap();
         fs::write(source.join(".installed"), b"").unwrap();
         let game = || {
             let mut game = Command::new(source.join(crate::backend::CLIENT));
@@ -416,7 +408,10 @@ mod tests {
             .unwrap()
             .path()
             .join("game");
-        assert!(slot_game.join("tools/tool.py").is_file());
+        assert_eq!(
+            fs::read(slot_game.join("native-data/table")).unwrap(),
+            b"data"
+        );
 
         // The slot's lock went with the stopped start: the next Play sets it up and starts.
         let started = start_game(game(), &Arc::new(AtomicBool::new(false)), &tx);

@@ -130,7 +130,7 @@ Chicken.finalizeSpawn	port	crates/horizon-client/src/mobs/finalize.rs::Ctx::fina
 Chicken.defineSynchedData	port	crates/horizon-client/src/game/network/lan/mod.rs::mob_meta	gap: variant is synced, sound variant is not
 Chicken.readAdditionalSaveData	port	crates/horizon-client/src/entity_nbt/mob_load.rs::mob_from_nbt	EggLayTime on the Chicken branch, variant and sound_variant generic reads, IsChickenJockey via riders::read_nbt
 Chicken.addAdditionalSaveData	port	crates/horizon-client/src/entity_nbt.rs::mob_to_nbt
-Chicken.get	port	crates/horizon-client/src/mobs/finalize.rs::variant_component	gap: chicken/variant only, no chicken/sound_variant
+Chicken.get	port	crates/horizon-client/src/mobs/entity_components.rs::reported	chicken/variant and chicken/sound_variant, for entity predicates
 Chicken.applyImplicitComponents	port	crates/horizon-client/src/entity_nbt.rs::apply_item_components	chicken/variant and chicken/sound_variant from the stack that spawns or buckets it
 Chicken.applyImplicitComponent	port	crates/horizon-client/src/entity_nbt.rs::apply_item_components	the same fn reads both components
 Chicken.positionRider	port	crates/horizon-client/src/mobs/riders.rs::positions_living_body	the chicken's body yaw is copied to living riders including players

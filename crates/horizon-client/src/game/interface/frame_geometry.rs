@@ -721,9 +721,7 @@ impl Game<'_> {
         out: &mut Vec<Vertex>,
     ) {
         for m in &self.mobs {
-            // Blaze.isOnFire: a charged blaze burns.
-            let blazing = m.species() == horizon_client::mobs::Species::Blaze && m.extra.flag;
-            if (m.is_on_fire() || blazing) && !m.removed {
+            if m.is_on_fire_by_type() && !m.removed {
                 let at = m.previous.lerp(m.position, alpha);
                 if !fire_view.is_none_or(|view| {
                     horizon_client::fire_render::in_view(

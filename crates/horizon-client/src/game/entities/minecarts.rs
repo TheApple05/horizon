@@ -1510,8 +1510,6 @@ impl Game<'_> {
         vertical_collision: bool,
     ) -> bool {
         let mut picked_up = false;
-        // `Entity.startRiding` and `Entity.push` both refuse what carries the cart.
-        let carriers = self.vehicle_carriers(c.id);
         if c.kind == CartKind::Rideable && !self.cart_is_vehicle(c.id) {
             let hitbox = c
                 .bounds()
@@ -1523,13 +1521,14 @@ impl Game<'_> {
                 .find(|m| {
                     !m.removed
                         && m.extra.mount != Some(c.id)
-                        && !carriers.contains(&m.id)
                         && hitbox.intersects(m.bounds())
                         && offered_pickup(m.pushable(), m.species(), m.alive())
                         && pushable_by(own, teams.of(Who::Mob(m.id)), true)
                         && pickup_instead_of_push(m.species(), m.extra.mount.is_some(), false)
                         && &*m.kind.id != "minecraft:player"
                         && can_ride_cart(m.species(), m.extra.boarding_cooldown)
+                        // `Entity.startRiding` refuses what carries the cart.
+                        && !self.vehicle_carriers(c.id).contains(&m.id)
                 })
                 .map(|m| m.id);
             if let Some(mob) = candidate
@@ -1568,6 +1567,11 @@ impl Game<'_> {
                 })
                 .map(|m| m.id)
                 .collect();
+            let carriers = if ids.is_empty() {
+                Vec::new()
+            } else {
+                self.vehicle_carriers(c.id)
+            };
             for mob in ids {
                 let Some(j) = self.mobs.iter().position(|m| m.id == mob) else {
                     continue;
@@ -3447,6 +3451,19 @@ mod container_drop_tests {
         }
     }
 
+    fn place_fire(game: &mut super::Game<'_>) {
+        game.world
+            .chunks
+            .insert((0, 0), Arc::new(horizon_client::chunk::Chunk::empty(0, 0)));
+        let fire = game
+            .pack
+            .assets
+            .registry
+            .default_state("minecraft:fire")
+            .unwrap();
+        game.world.set(8, 64, 8, fire).unwrap();
+    }
+
     /// `BaseFireBlock.entityInside`: a cart in a fire block takes `inFire`
     /// damage every tick (1 damage is 10 on the cart's counter, which decays
     /// by 1 a tick) and breaks past 40.
@@ -3454,17 +3471,7 @@ mod container_drop_tests {
     #[ignore = "daily"]
     fn a_cart_in_fire_takes_fire_damage_and_breaks() {
         crate::game::native_entity_refs::tests::with_game(|game| {
-            game.world.chunks.insert(
-                (0, 0),
-                std::sync::Arc::new(horizon_client::chunk::Chunk::empty(0, 0)),
-            );
-            let fire = game
-                .pack
-                .assets
-                .registry
-                .default_state("minecraft:fire")
-                .unwrap();
-            game.world.set(8, 64, 8, fire).unwrap();
+            place_fire(game);
             game.carts.push(Minecart::new(
                 1,
                 CartKind::Rideable,
@@ -3487,17 +3494,7 @@ mod container_drop_tests {
     #[ignore = "daily"]
     fn an_invulnerable_cart_in_fire_is_lit_but_not_hurt() {
         crate::game::native_entity_refs::tests::with_game(|game| {
-            game.world.chunks.insert(
-                (0, 0),
-                std::sync::Arc::new(horizon_client::chunk::Chunk::empty(0, 0)),
-            );
-            let fire = game
-                .pack
-                .assets
-                .registry
-                .default_state("minecraft:fire")
-                .unwrap();
-            game.world.set(8, 64, 8, fire).unwrap();
+            place_fire(game);
             game.carts.push(Minecart::new(
                 1,
                 CartKind::Rideable,
@@ -3564,17 +3561,7 @@ mod container_drop_tests {
     #[ignore = "daily"]
     fn a_cart_is_hurt_by_fire_at_the_positions_the_effects_apply_at() {
         crate::game::native_entity_refs::tests::with_game(|game| {
-            game.world.chunks.insert(
-                (0, 0),
-                std::sync::Arc::new(horizon_client::chunk::Chunk::empty(0, 0)),
-            );
-            let fire = game
-                .pack
-                .assets
-                .registry
-                .default_state("minecraft:fire")
-                .unwrap();
-            game.world.set(8, 64, 8, fire).unwrap();
+            place_fire(game);
             // Started overlapping the fire, ended a block away: no hurt.
             let mut cart = Minecart::new(1, CartKind::Rideable, Vec3::new(10.5, 64.0, 8.5));
             cart.previous = Vec3::new(8.9, 64.0, 8.5);

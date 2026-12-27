@@ -173,6 +173,53 @@ fn book_functions_keep_filtered_text_and_reopen_resolution() {
     );
 }
 
+/// What vanilla 26.4.1's `/item modify` gives with them (`item_modify_functions.py`). The command
+/// has tested the `condition`, so it isn't tested again.
+#[test]
+fn a_function_runs_on_a_stack_without_a_table() {
+    let (items, _loot) = loaded("modifier", "beef", json!([]));
+    for (function, want) in [
+        (
+            json!({"type": "furnace_smelt"}),
+            json!({"id": "cooked_beef", "count": 5}),
+        ),
+        (
+            json!({"type": "minecraft:set_item", "item": "minecraft:diamond",
+                "condition": {"type": "minecraft:random_chance", "chance": 0}}),
+            json!({"id": "diamond", "count": 5}),
+        ),
+    ] {
+        let mut beef = ItemStack::new("minecraft:beef", 5);
+        items.run_modifier_function(&function, &mut beef, &mut LegacyRandom::new(1), &|_| false);
+        assert_eq!(Some(beef), stack(want), "{function}");
+    }
+}
+
+/// The command answers the conditions of a function inside another, and one that needs a tool
+/// does nothing there either.
+#[test]
+fn a_function_inside_a_commands_function_asks_the_command() {
+    let (items, _loot) = loaded("nested-modifier", "beef", json!([]));
+    let bonus = json!({"function": "minecraft:apply_bonus", "enchantment": "minecraft:fortune",
+        "formula": "minecraft:binomial_with_bonus_count",
+        "parameters": {"extra": 3, "probability": 1.0}});
+    let four = json!({"type": "minecraft:set_count", "count": 4,
+        "condition": {"type": "minecraft:entity_properties", "entity": "this"}});
+    for (modifier, holds, want) in [(&four, true, 4), (&four, false, 9), (&bonus, true, 9)] {
+        let mut bundle = ItemStack::new("minecraft:bundle", 1);
+        bundle.data_mut().bundle_contents = vec![ItemStack::new("minecraft:stone", 9)];
+        items.run_modifier_function(
+            &json!({"type": "minecraft:modify_contents",
+                "component": "minecraft:bundle_contents", "modifier": modifier}),
+            &mut bundle,
+            &mut LegacyRandom::new(1),
+            &|_| holds,
+        );
+        let count = bundle.data().unwrap().bundle_contents[0].count;
+        assert_eq!(count, want, "{modifier} {holds}");
+    }
+}
+
 /// Vanilla refuses a pack with such a modifier.
 #[test]
 fn a_modifier_that_names_itself_runs_once() {

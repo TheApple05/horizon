@@ -1253,6 +1253,64 @@ class PrReadyTests(unittest.TestCase):
             self.assertIn("=== tests/test_alpha.py ===", verbose_stderr.getvalue())
             self.assertIn("Failed files: tests/test_gamma.py", verbose_stderr.getvalue())
 
+    def test_parallel_python_tests_rejects_workers_without_completion(self):
+        with tempfile.TemporaryDirectory() as directory:
+            tests_dir = Path(directory) / "tests"
+            tests_dir.mkdir()
+            (tests_dir / "test_ok.py").write_text(
+                "import unittest\nclass Test(unittest.TestCase):\n"
+                "    def test_ok(self): pass\n", encoding="utf-8")
+            (tests_dir / "test_empty.py").write_text("", encoding="utf-8")
+
+            def run():
+                step = pr_ready.Step("Python tests", "", summary=pr_ready.unittest_passed)
+                with contextlib.redirect_stderr(io.StringIO()):
+                    pr_ready.run_python_tests(step, verbose=False, tests_dir=tests_dir, max_workers=2)
+                return step
+
+            control = run()
+            self.assertEqual(control.status, "pass")
+            self.assertIn("Ran 1 test across 2 files", control.output)
+            for source in (
+                    "import os, unittest\nclass Test(unittest.TestCase):\n"
+                    "    def test_abort(self): os._exit(0)\n"
+                    "    def test_later(self): self.fail('must not be lost')\n",
+                    "import os, unittest\nclass Test(unittest.TestCase):\n"
+                    "    def test_abort(self):\n"
+                    "        print('Ran 1 test in 0.000s\\n\\nOK', flush=True)\n"
+                    "        os._exit(0)\n"):
+                with self.subTest(source=source):
+                    (tests_dir / "test_early.py").write_text(source, encoding="utf-8")
+                    premature = run()
+                    self.assertEqual(premature.status, "fail")
+                    self.assertIn("1 run, FAILED (errors=1); failed: tests/test_early.py", premature.detail)
+                    self.assertIn("worker exited without a completed test run", premature.output)
+
+    def test_python_no_file_fallback_requires_completion(self):
+        with tempfile.TemporaryDirectory() as directory:
+            tests_dir = Path(directory) / "tests"
+            (tests_dir / "suite").mkdir(parents=True)
+            initializer = tests_dir / "suite" / "__init__.py"
+            initializer.write_text(
+                "import unittest\nclass Test(unittest.TestCase):\n"
+                "    def test_ok(self): pass\n", encoding="utf-8")
+
+            def run():
+                step = pr_ready.Step("Python tests", "", summary=pr_ready.unittest_passed)
+                with contextlib.redirect_stderr(io.StringIO()):
+                    pr_ready.run_python_tests(step, verbose=False, tests_dir=tests_dir, max_workers=2)
+                return step
+
+            self.assertEqual(pr_ready.discover_python_test_files(tests_dir), [])
+            self.assertEqual(run().status, "pass")
+            initializer.write_text(
+                "import os, unittest\nclass Test(unittest.TestCase):\n"
+                "    def test_abort(self): os._exit(0)\n"
+                "    def test_later(self): self.fail('must not be lost')\n", encoding="utf-8")
+            premature = run()
+            self.assertEqual(premature.status, "fail")
+            self.assertIn("worker exited without a completed test run", premature.output)
+
     def test_quiet_python_failures_keep_case_names_above_a_long_traceback(self):
         with tempfile.TemporaryDirectory() as directory:
             (Path(directory) / "test_cases.py").write_text(

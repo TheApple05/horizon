@@ -413,6 +413,7 @@ fn only_the_highest_resource_and_replaced_tag_entries_are_admitted() {
     let mod_data = ModData {
         source: &ResourceSource::default(),
         root: &dir,
+        items: None,
     };
     let conditions = LoadConditions::default();
     let check = |packs: &[&DataPack]| {
@@ -475,6 +476,7 @@ fn a_mods_bad_files_are_skipped_and_a_world_packs_refuse_the_load() {
     let mod_data = ModData {
         source: &source,
         root: vanilla.path(),
+        items: None,
     };
     let check = |id: &str| {
         let pack = DataPack::from_source(id.into(), source.clone());
@@ -558,6 +560,7 @@ fn a_mods_tag_entries_that_name_nothing_leave_the_others() {
     let mod_data = ModData {
         source: &source,
         root: std::path::Path::new(""),
+        items: None,
     };
     let conditions = LoadConditions::default();
     let check = |packs: &[&DataPack]| {
@@ -670,6 +673,7 @@ fn a_skipped_registered_override_respects_the_packs_filter() {
     let data = ModData {
         source: &ResourceSource::default(),
         root: root.path(),
+        items: None,
     };
     let (_, skipped) = check(
         &[&vanilla, &upper],
@@ -707,6 +711,7 @@ fn a_mod_predicate_leading_into_a_cycle_survives_the_override_being_skipped() {
         &ModData {
             source: &ResourceSource::indexed(Default::default()),
             root: std::path::Path::new(""),
+            items: None,
         },
         &BTreeMap::new(),
         &mut Default::default(),
@@ -739,6 +744,7 @@ fn loot_pack_binds_model_color_providers_alongside_rgb_triples() {
             &ModData {
                 source: &ResourceSource::default(),
                 root: std::path::Path::new(""),
+                items: None,
             },
             &BTreeMap::new(),
             &mut Default::default(),
@@ -759,5 +765,43 @@ fn loot_pack_binds_model_color_providers_alongside_rgb_triples() {
         json!("p:missing"),
     ] {
         assert!(load(json!([[1, 0, 0], invalid])).is_err(), "{invalid}");
+    }
+}
+
+/// An advancement whose load conditions ask about items is checked when they hold, as its own
+/// loader reads it then, and left alone when they don't.
+#[test]
+fn an_advancement_asking_about_items_is_checked_when_they_are_there() {
+    use horizon_assets::resource_source::Resource;
+    struct Cords {
+        empty: bool,
+    }
+    impl ItemFacts for Cords {
+        fn item_exists(&self, _: &str) -> Option<bool> {
+            None
+        }
+        fn item_tag_empty(&self, tag: &str) -> Option<bool> {
+            (tag == "p:cords").then_some(self.empty)
+        }
+    }
+    let no_criteria = json!({"criteria":{},"neoforge:conditions":[
+        {"type":"neoforge:not","value":{"type":"neoforge:tag_empty","tag":"p:cords"}}]});
+    let file = Resource::bytes(no_criteria.to_string().into_bytes()).owned_by("p".into());
+    let source = ResourceSource::indexed([("data/p/advancement/x.json".to_owned(), file)].into());
+    for empty in [false, true] {
+        let (_, skipped) = check(
+            &[&DataPack::from_source("vanilla".into(), source.clone())],
+            Registries::default(),
+            &LoadConditions::default(),
+            &ModData {
+                source: &source,
+                root: std::path::Path::new(""),
+                items: Some(&Cords { empty }),
+            },
+            &BTreeMap::new(),
+            &mut Default::default(),
+        )
+        .unwrap();
+        assert_eq!(skipped.contains("advancement/p:x"), !empty);
     }
 }

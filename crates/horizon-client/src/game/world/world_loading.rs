@@ -1913,6 +1913,7 @@ fn integrated_world_resources() -> (Loaded, Options, Settings) {
 
 #[cfg(test)]
 mod tests {
+    use super::super::native_entity_refs::tests::with_game;
     use super::*;
 
     /// A level takes its sky light and shading from its own type, not from the built-in level of
@@ -2014,7 +2015,6 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn creation_rule_selection_reaches_the_saved_world() {
-        use super::super::native_entity_refs::tests::with_game;
         use horizon_client::gamerules::{GameRules, Rule, RuleRegistry, Value};
         let rule = Rule {
             name: "example:enabled".into(),
@@ -2091,7 +2091,6 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_loaded_missing_biome_survives_a_game_save_with_an_enabled_biome_pack() {
-        use super::super::native_entity_refs::tests::with_game;
         let root = std::env::temp_dir().join(format!(
             "saved-biome-pack-{}-{}",
             std::process::id(),
@@ -2159,7 +2158,6 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn an_older_world_open_elsewhere_is_refused_as_it_was() {
-        use super::super::native_entity_refs::tests::with_game;
         use horizon_client::save::{SessionLock, write_dat};
         use horizon_core::nbt::Tag;
         let root =
@@ -2197,7 +2195,7 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_world_saved_with_other_mod_versions_fires_mod_mismatch() {
-        use super::super::native_entity_refs::tests::{run_fresh_cases, with_game};
+        use super::super::native_entity_refs::tests::run_fresh_cases;
         // The warning is read back from the process's logger and its last 50 lines. In the shared
         // test process another test may own the global logger, or flood those lines: this runs
         // in a process of its own.

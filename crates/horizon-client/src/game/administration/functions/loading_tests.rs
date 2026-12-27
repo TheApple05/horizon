@@ -365,6 +365,7 @@ mod broken_mod_files {
         let mod_data = registry_graph::ModData {
             source: stack.content.source(),
             root: root.path(),
+            items: None,
         };
         let (_, skipped) = registry_graph::check(
             &stack.selected_packs(),
@@ -401,6 +402,7 @@ mod broken_mod_files {
             let mod_data = registry_graph::ModData {
                 source: stack.content.source(),
                 root: root.path(),
+                items: None,
             };
             let (_, skipped) = registry_graph::check(
                 &stack.selected_packs(),

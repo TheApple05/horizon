@@ -220,6 +220,8 @@ is verified fixed on the current head, another `@horizon-rust/horizon-team` revi
 PRs do not collide.
 A bot, CodeRabbit, also comments when a pull request opens. Treat it like any reviewer: fix what's right, say why
 when it isn't, and resolve the thread. It can't block a merge; `@coderabbitai review` asks it to look again.
+A second bot, Greptile, reviews only when asked: comment `@greptileai` on a pull request with risky changes. Its
+reviews come from a small monthly allowance, and its findings are advice too.
 Stay with your pull request after opening it: watch it until CI passes and CodeRabbit's first round of comments
 is fixed or answered, so reviewers find it green and ready.
 

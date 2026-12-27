@@ -5078,16 +5078,32 @@ fn caret_field<'a>(
 mod classic_tests {
     use super::*;
 
+    fn empty_title() -> Title {
+        Title::new(
+            PathBuf::new(),
+            Path::new("/nonexistent/horizon-test-resources"),
+            "",
+        )
+    }
+
+    fn empty_realms() -> crate::realms::Screen {
+        let mut screen = crate::realms::Screen::with_saves(None);
+        screen.state = crate::realms::FetchState::Loaded(Vec::new());
+        screen
+    }
+
+    fn add_realm_screen() -> crate::realms::Screen {
+        let mut screen = empty_realms();
+        screen.click(Some(13), 0.0, 0.0, (854.0, 480.0));
+        screen
+    }
+
     /// Tab is how a keyboard player reaches the world list: from the search
     /// box it hands focus to the list (where the arrow keys pick a row and
     /// Enter joins it), and from the list it moves on to the buttons.
     #[test]
     fn tab_walks_from_the_search_box_to_the_world_list() {
-        let mut title = Title::new(
-            PathBuf::new(),
-            Path::new("/nonexistent/horizon-test-resources"),
-            "",
-        );
+        let mut title = empty_title();
         title.mode = Mode::Select {
             worlds: Vec::new(),
             selected: None,
@@ -5111,13 +5127,8 @@ mod classic_tests {
     /// `focused_button` every other screen uses.
     #[test]
     fn tab_reaches_the_realms_screens_buttons() {
-        let mut title = Title::new(
-            PathBuf::new(),
-            Path::new("/nonexistent/horizon-test-resources"),
-            "",
-        );
-        let mut screen = crate::realms::Screen::with_saves(None);
-        screen.state = crate::realms::FetchState::Loaded(Vec::new());
+        let mut title = empty_title();
+        let screen = empty_realms();
         title.mode = Mode::Realms(screen);
         title.focused_button = None;
         title.tab_dir(false, (854.0, 480.0));
@@ -5136,13 +5147,8 @@ mod classic_tests {
     /// its own list rather than `Title::buttons`.
     #[test]
     fn tab_skips_removed_realms_buttons() {
-        let mut title = Title::new(
-            PathBuf::new(),
-            Path::new("/nonexistent/horizon-test-resources"),
-            "",
-        );
-        let mut screen = crate::realms::Screen::with_saves(None);
-        screen.state = crate::realms::FetchState::Loaded(Vec::new());
+        let mut title = empty_title();
+        let screen = empty_realms();
         let removed_id = screen
             .buttons(854.0, 480.0)
             .into_iter()
@@ -5190,20 +5196,12 @@ mod classic_tests {
             _ => unreachable!(),
         };
         // Positive control: present, the wheel cycles it.
-        let mut title = Title::new(
-            PathBuf::new(),
-            Path::new("/nonexistent/horizon-test-resources"),
-            "",
-        );
+        let mut title = empty_title();
         create(&mut title);
         assert!(title.scroll_worlds(1.0, cursor, size));
         assert!(creative(&title), "the wheel cycled the game mode");
         // Removed: the same wheel stroke does nothing.
-        let mut title = Title::new(
-            PathBuf::new(),
-            Path::new("/nonexistent/horizon-test-resources"),
-            "",
-        );
+        let mut title = empty_title();
         create(&mut title);
         title.set_removed_children(["game-mode".to_owned()].into_iter().collect());
         assert!(!title.scroll_worlds(1.0, cursor, size));
@@ -5214,13 +5212,8 @@ mod classic_tests {
     /// does on every other screen.
     #[test]
     fn enter_presses_the_focused_realms_button() {
-        let mut title = Title::new(
-            PathBuf::new(),
-            Path::new("/nonexistent/horizon-test-resources"),
-            "",
-        );
-        let mut screen = crate::realms::Screen::with_saves(None);
-        screen.state = crate::realms::FetchState::Loaded(Vec::new());
+        let mut title = empty_title();
+        let screen = empty_realms();
         title.mode = Mode::Realms(screen);
         title.focused_button = Some(13);
         title.confirm_key_size((854.0, 480.0));
@@ -5238,14 +5231,8 @@ mod classic_tests {
     #[test]
     fn the_pdp_rows_take_the_arrow_keys() {
         use winit::keyboard::KeyCode;
-        let mut title = Title::new(
-            PathBuf::new(),
-            Path::new("/nonexistent/horizon-test-resources"),
-            "",
-        );
-        let mut screen = crate::realms::Screen::with_saves(None);
-        screen.state = crate::realms::FetchState::Loaded(Vec::new());
-        screen.click(Some(13), 0.0, 0.0, (854.0, 480.0));
+        let mut title = empty_title();
+        let screen = add_realm_screen();
         title.mode = Mode::Realms(screen);
         title.focused_button = None;
         title.arrow_key(KeyCode::ArrowDown, (854.0, 480.0), false);
@@ -5264,14 +5251,8 @@ mod classic_tests {
     /// and Tab from the list goes on to the first button.
     #[test]
     fn tab_reaches_the_pdp_list_and_back() {
-        let mut title = Title::new(
-            PathBuf::new(),
-            Path::new("/nonexistent/horizon-test-resources"),
-            "",
-        );
-        let mut screen = crate::realms::Screen::with_saves(None);
-        screen.state = crate::realms::FetchState::Loaded(Vec::new());
-        screen.click(Some(13), 0.0, 0.0, (854.0, 480.0));
+        let mut title = empty_title();
+        let screen = add_realm_screen();
         title.mode = Mode::Realms(screen);
         title.focused_button = None;
         for _ in 0..8 {
@@ -5295,14 +5276,8 @@ mod classic_tests {
     /// takes the keyboard focus from the buttons.
     #[test]
     fn clicking_a_pdp_row_takes_the_keyboard_focus() {
-        let mut title = Title::new(
-            PathBuf::new(),
-            Path::new("/nonexistent/horizon-test-resources"),
-            "",
-        );
-        let mut screen = crate::realms::Screen::with_saves(None);
-        screen.state = crate::realms::FetchState::Loaded(Vec::new());
-        screen.click(Some(13), 0.0, 0.0, (854.0, 480.0));
+        let mut title = empty_title();
+        let screen = add_realm_screen();
         if let crate::realms::SubScreen::AddRealm { rows, .. } = &screen.subscreen {
             // The draw fills these in; one row of the PDP's width at the list's top.
             rows.borrow_mut().push([282.0, 44.0, 290.0, 61.0]);
@@ -5322,11 +5297,7 @@ mod classic_tests {
     /// reacting to Space (which the box types).
     #[test]
     fn clicking_a_text_field_drops_the_focused_button() {
-        let mut title = Title::new(
-            PathBuf::new(),
-            Path::new("/nonexistent/horizon-test-resources"),
-            "",
-        );
+        let mut title = empty_title();
         title.mode = Mode::Create {
             name: String::new(),
             seed: String::new(),
@@ -5351,11 +5322,7 @@ mod classic_tests {
     #[test]
     fn ban_notices_chain_into_the_title_and_gate_multiplayer() {
         use crate::ban_notice::{BanDetails, Notice};
-        let mut title = Title::new(
-            PathBuf::new(),
-            Path::new("/nonexistent/horizon-test-resources"),
-            "",
-        );
+        let mut title = empty_title();
         let multiplayer = |title: &Title| {
             title
                 .buttons(427.0, 240.0)
@@ -5397,11 +5364,7 @@ mod classic_tests {
     #[test]
     fn the_bottom_text_button_opens_the_credits() {
         // TitleScreen.init's PlainTextButton: a press inside its drawn rect.
-        let mut title = Title::new(
-            PathBuf::new(),
-            Path::new("/nonexistent/horizon-test-resources"),
-            "",
-        );
+        let mut title = empty_title();
         title.credits_button.set([300.0, 230.0, 120.0, 10.0]);
         assert_eq!(
             title.click(310.0, 235.0, (427.0, 240.0)),
@@ -5416,11 +5379,7 @@ mod classic_tests {
     #[test]
     fn classic_main_menu_icons_route_friends_language_and_accessibility() {
         crate::net::JOINS_FRIENDS_IN_TEST.set(true);
-        let mut title = Title::new(
-            PathBuf::new(),
-            Path::new("/nonexistent/horizon-test-resources"),
-            "",
-        );
+        let mut title = empty_title();
         for (w, h) in [(960.0, 523.0), (480.0, 320.0), (427.0, 240.0)] {
             let buttons = title.buttons(w, h);
             let cx = (w / 2.0).floor();
@@ -5483,11 +5442,7 @@ mod classic_tests {
         static BUTTON: WhenMods = WhenMods;
         static REGISTERED: [&dyn horizon_hooks::title::Button; 1] = [&BUTTON];
 
-        let mut title = Title::new(
-            PathBuf::new(),
-            Path::new("/nonexistent/horizon-test-resources"),
-            "",
-        );
+        let mut title = empty_title();
         title.added_buttons_override = Some(&REGISTERED);
 
         // With 0 mods, the button is hidden and vanilla's exact layout is preserved.

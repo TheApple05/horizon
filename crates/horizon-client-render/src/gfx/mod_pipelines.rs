@@ -1687,7 +1687,6 @@ mod tests {
         let pass = |encoder: &mut wgpu::CommandEncoder, clear: bool| {
             encoder
                 .begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: None,
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                         view: &color_view,
                         depth_slice: None,

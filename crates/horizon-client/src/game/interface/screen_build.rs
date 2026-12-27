@@ -676,10 +676,7 @@ impl Game<'_> {
     /// another size; at its own size it compares and changes nothing.
     fn resize_text_screens(&mut self, w: f32, h: f32) {
         let m = horizon_client::screen_draw::Measure(&self.gui.atlas.font);
-        let c = horizon_client::chat::Commands {
-            dispatcher: super::chat::chat_tree(&self.remote),
-            registries: &self.ui.registries,
-        };
+        let c = super::chat::chat_commands(&self.remote, &self.ui.registries);
         match self.screen {
             Screen::Chat => {
                 if let Some(screen) = self.ui.chat_screen.as_mut() {

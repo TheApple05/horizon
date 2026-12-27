@@ -520,6 +520,16 @@ def tests_passed(output):
 
 UNITTEST_DETAIL_ORDER = ("failures", "errors", "skipped", "expected failures", "unexpected successes")
 PYTHON_TEST_MAX_WORKERS = 8
+PYTHON_TEST_COMPLETED = re.compile(r"^@@pr_ready:python-tests-complete@@$", re.M)
+PYTHON_TEST_WORKER = """
+import unittest
+class CompletedRunner(unittest.TextTestRunner):
+    def run(self, test):
+        result = super().run(test)
+        print("\\n@@pr_ready:python-tests-complete@@", flush=True)
+        return result
+unittest.main(module=None, testRunner=CompletedRunner)
+"""
 
 
 def _parse_unittest_counts(output):
@@ -1113,6 +1123,15 @@ class CheckProcesses:
                         raise
 
 
+def completed_python_output(output):
+    """Strip the actual runner's completion record; missing completion is never a successful test run."""
+    complete = len(PYTHON_TEST_COMPLETED.findall(output)) == 1
+    output = PYTHON_TEST_COMPLETED.sub("", output)
+    if not complete:
+        output += "\nparallel unittest worker exited without a completed test run\n"
+    return output, complete
+
+
 def run_python_tests(step, verbose, environment=None, tests_dir=None, max_workers=None, processes=None):
     """Run each discovered Python test file in its own subprocess across a bounded worker pool."""
     processes = processes or CheckProcesses()
@@ -1127,16 +1146,16 @@ def run_python_tests(step, verbose, environment=None, tests_dir=None, max_worker
     started = time.monotonic()
 
     if not files:
-        command = [sys.executable, "-m", "unittest", "discover", "-s", str(tests_root)]
+        command = [sys.executable, "-c", PYTHON_TEST_WORKER, "discover", "-s", str(tests_root)]
         try:
             with processes.output(command, cwd=ROOT, env=env) as process:
                 if process is None:
                     return
-                step.output = process.stdout.read()
+                step.output, complete = completed_python_output(process.stdout.read())
             if verbose and step.output:
                 for line in step.output.splitlines(keepends=True):
                     print("    " + line, end="", file=sys.stderr)
-            step.status = "pass" if process.returncode == 0 else "fail"
+            step.status = "pass" if process.returncode == 0 and complete else "fail"
         except OSError as error:
             step.status, step.detail = "fail", str(error)
         step.seconds = int(time.monotonic() - started)
@@ -1148,16 +1167,16 @@ def run_python_tests(step, verbose, environment=None, tests_dir=None, max_worker
 
     def run_one(path):
         label = _python_test_label(path, tests_root)
-        command = [sys.executable, "-m", "unittest", "discover", "-s", str(path.parent), "-t", str(tests_root),
+        command = [sys.executable, "-c", PYTHON_TEST_WORKER, "discover", "-s", str(path.parent), "-t", str(tests_root),
                    "-p", path.name]
         try:
             with processes.output(command, cwd=ROOT, env=env) as process:
                 if process is None:
                     return
-                output = process.stdout.read()
+                output, complete = completed_python_output(process.stdout.read())
             returncode = process.returncode
         except OSError as error:
-            returncode, output = 1, f"{error}\n"
+            returncode, output, complete = 1, f"{error}\n", False
         if verbose:
             with print_lock:
                 print(f"    === {label} ===", file=sys.stderr)
@@ -1166,7 +1185,7 @@ def run_python_tests(step, verbose, environment=None, tests_dir=None, max_worker
                 if output and not output.endswith("\n"):
                     print(file=sys.stderr)
                 sys.stderr.flush()
-        return label, returncode, output
+        return label, returncode, output, complete
 
     results = []
     pool = concurrent.futures.ThreadPoolExecutor(max_workers=workers)
@@ -1190,8 +1209,8 @@ def run_python_tests(step, verbose, environment=None, tests_dir=None, max_worker
     failed_files = []
     sections = []
 
-    for label, returncode, output in results:
-        ran, failed, counts = _parse_unittest_counts(output)
+    for label, returncode, output, complete in results:
+        ran, failed, counts = _parse_unittest_counts(output) if complete else (None, True, {})
         # Python 3.12+ exits 5 ("NO TESTS RAN") when an individual file has 0 tests; only fail if the whole suite does.
         empty_file = returncode == 5 and ran == 0 and not failed and "NO TESTS RAN" in output
         worker_failed = failed or (returncode != 0 and not empty_file)

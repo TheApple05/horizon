@@ -598,7 +598,7 @@ impl Game<'_> {
         tape.base = self.world.game_time;
         let mut restored: std::collections::HashSet<String> = std::collections::HashSet::new();
         let mut no_random: std::collections::HashSet<String> = std::collections::HashSet::new();
-        if let Some(initial) = tape.segments.get(&(0, "level".to_string())).cloned() {
+        if let Some(initial) = tape.segments.get(&(0, "level".to_string())) {
             restore_random(&mut self.world.random, initial.to);
             restored.insert("level".to_string());
         }
@@ -607,7 +607,7 @@ impl Game<'_> {
                 with_entity!(self, handle, e => self.persist.uuid_of(e.id()).map(uuid_string));
             let Some(uuid) = uuid else { continue };
             let source = format!("entity:{uuid}");
-            let Some(initial) = tape.segments.get(&(0, source.clone())).cloned() else {
+            let Some(initial) = tape.segments.get(&(0, source.clone())) else {
                 continue;
             };
             let has_random = with_entity!(self, handle, e => e.own_random().is_some());
@@ -755,7 +755,7 @@ static TAPE_REPORT_FAILED: AtomicBool = AtomicBool::new(false);
 
 /// One taped tick of one source: the generator at the previous tick's end (`from`, `None` on the
 /// source's first appearance), at this tick's end (`to`), and the primitive draw steps between.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 struct TapeSegment {
     from: Option<(u64, Option<u64>)>,
     to: (u64, Option<u64>),
@@ -1011,7 +1011,7 @@ fn tape_check_source(
     actual: Option<(u64, Option<u64>)>,
     resync: &mut Vec<(String, (u64, Option<u64>))>,
 ) {
-    let Some(segment) = tape.segments.get(&(rel_tick, source.to_string())).cloned() else {
+    let Some(segment) = tape.segments.get(&(rel_tick, source.to_string())) else {
         return;
     };
     let Some(actual) = actual else {
@@ -1026,7 +1026,7 @@ fn tape_check_source(
         return;
     };
     if actual != segment.to {
-        let divergence = tape_divergence(&segment, actual);
+        let divergence = tape_divergence(segment, actual);
         let line = format!(
             "tick={rel_tick} source={source} expected_steps={} expected_state={} actual_state={} {divergence}",
             segment
@@ -1793,7 +1793,6 @@ fn uuid_string(words: [i32; 4]) -> String {
 /// A block entity's saved payload without the `id`/`x`/`y`/`z` bookkeeping (vanilla's `saveWithoutMetadata`):
 /// the type, and the payload as shared-dump JSON. `keepPacked` is Horizon's chunk-save bookkeeping, not state.
 fn be_bookkeeping(tag: &horizon_core::nbt::Tag) -> (String, serde_json::Value) {
-    use horizon_core::nbt::Tag;
     let id = match tag.get("id") {
         Some(Tag::String(id)) => id.to_string_lossy(),
         _ => String::new(),
@@ -1819,7 +1818,6 @@ fn be_bookkeeping(tag: &horizon_core::nbt::Tag) -> (String, serde_json::Value) {
 
 /// A saved tag as shared-dump JSON (docs/shared-state-dump.md): the numeric type survives as a `$`-key.
 fn tag_json(tag: &horizon_core::nbt::Tag) -> serde_json::Value {
-    use horizon_core::nbt::Tag;
     match tag {
         Tag::End => serde_json::json!({"$end": null}),
         Tag::Byte(value) => serde_json::json!({"$b": value}),

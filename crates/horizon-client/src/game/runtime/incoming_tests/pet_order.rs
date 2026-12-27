@@ -125,3 +125,39 @@ fn the_collars_own_dye_leaves_a_wolf_as_it_was() {
     assert!(!wolf.extra.sitting);
     assert!(!wolf.extra.sitting_pose);
 }
+
+/// Dyeing a collar plays DYE_USE on the players' slider, bound to the pet.
+/// `Wolf.mobInteract` runs on both sides, so the server leaves out the player
+/// whose client played it; `Cat.mobInteract` plays it on the server, for
+/// everyone. The collar's own colour plays nothing.
+#[test]
+#[ignore = "daily"]
+fn a_dyed_collar_plays_the_dye_sound() {
+    let mut resources = None;
+    let mut game = game(&mut resources);
+    let actor = game.native_acting_entity();
+    for (kind, except) in [("minecraft:wolf", Some(actor)), ("minecraft:cat", None)] {
+        let ty = game.res.mob_types().get(kind).unwrap().clone();
+        let mut pet = Mob::new(WOLF, ty, Vec3::new(0.5, 64.0, 2.0), 0.0);
+        horizon_client::mobs::tame::set_tame(&mut pet, true);
+        pet.extra.owner = Some(game.acting_player_uuid());
+        game.mobs.clear();
+        game.mobs.push(pet);
+        let mut dyed = |item: &str| {
+            game.audio.capture = Some(Vec::new());
+            use_on_wolf(&mut game, item);
+            let sounds = game.audio.capture.take().unwrap();
+            sounds
+                .into_iter()
+                .filter(|s| s.event == "minecraft:item.dye.use")
+                .map(|s| (s.source, s.volume, s.pitch, s.entity, s.except_entity))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            dyed("minecraft:blue_dye"),
+            vec![(7, 1.0, 1.0, Some(WOLF), except)],
+            "{kind}"
+        );
+        assert_eq!(dyed("minecraft:blue_dye"), vec![], "{kind}: already blue");
+    }
+}

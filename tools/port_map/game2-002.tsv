@@ -130,7 +130,7 @@ Shulker.onSyncedDataUpdated	skip:other		network sync hook; the box is computed f
 Shulker.getRenderPosition	missing		no render slide: `client_tick` eases the lid and squares the body, and nothing interpolates the position across a teleport
 Shulker.setVariant	inline	crates/horizon-client/src/mobs/shulker.rs::register	colour comes from spawn data; NO_COLOR when unset
 Shulker.getColor	inline	crates/horizon-client/src/mobs/shulker.rs::texture	colour is read from extra.color for the texture
-Shulker.get	skip:other		component getter; Horizon reads extra.color directly
+Shulker.get	port	crates/horizon-client/src/mobs/entity_components.rs::reported	shulker/color, none on an undyed one, for entity predicates
 Shulker.applyImplicitComponent	port	crates/horizon-client/src/entity_nbt.rs::apply_item_components
 Shulker.ShulkerDefenseAttackGoal.getTargetSearchArea	port	crates/horizon-client/src/mobs/shulker.rs::defense_area	the goal is `defense_goal`, gated on a team by `on_team`; `NearestTarget` tests mob candidates against the box
 Shulker.ShulkerNearestAttackGoal.getTargetSearchArea	inline	crates/horizon-client/src/mobs/shulker.rs::register	the 4-deep search box is the when filter in register

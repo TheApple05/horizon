@@ -4873,7 +4873,6 @@ mod teleport_rider_tests {
 mod selector_bounds_tests {
     use super::*;
     use horizon_client::{entities::ArmorStand, mobs::Mob};
-    use horizon_core::geometry::Vec3;
 
     #[test]
     #[ignore = "daily"]
@@ -5074,13 +5073,15 @@ mod query_feedback_tests {
 
 #[cfg(test)]
 mod forced_respawn_tests {
+    use crate::game::native_entity_refs::tests::with_game;
+    use horizon_client::chunk::Chunk;
+    use horizon_core::geometry::Vec3;
+    use std::sync::Arc;
+
     #[test]
     #[ignore = "daily"]
     fn setworldspawn_reports_normalized_rotation() {
-        use crate::game::native_entity_refs::tests::with_game;
-        use horizon_client::{chunk::Chunk, motion::PlayerMotion, text::Text};
-        use horizon_core::geometry::Vec3;
-        use std::sync::Arc;
+        use horizon_client::{motion::PlayerMotion, text::Text};
 
         with_game(|game| {
             game.player = Some(PlayerMotion::new(game.motion, Vec3::new(5.5, 64.0, 5.5)).unwrap());
@@ -5108,10 +5109,7 @@ mod forced_respawn_tests {
     fn spawnpoint_keeps_and_prints_the_yaw_vanilla_wraps() {
         // SetSpawnCommand.setSpawn: `Mth.wrapDegrees(rotation.y)`, so 37.3 stays
         // 37.3f (not 37.300003f) and 200.2 becomes 200.2f % 360 - 360.
-        use crate::game::native_entity_refs::tests::with_game;
-        use horizon_client::{chunk::Chunk, motion::PlayerMotion, text::Text};
-        use horizon_core::geometry::Vec3;
-        use std::sync::Arc;
+        use horizon_client::{motion::PlayerMotion, text::Text};
 
         with_game(|game| {
             game.player = Some(PlayerMotion::new(game.motion, Vec3::new(5.5, 64.0, 5.5)).unwrap());
@@ -5147,8 +5145,6 @@ mod forced_respawn_tests {
     #[test]
     #[ignore = "daily"]
     fn setworldspawn_accepts_unloaded_spawnable_positions() {
-        use crate::game::native_entity_refs::tests::with_game;
-
         with_game(|game| {
             game.build_registries();
             game.set_allow_commands(true);
@@ -5179,9 +5175,6 @@ mod forced_respawn_tests {
     #[test]
     #[ignore = "daily"]
     fn overworld_spawnpoint_is_validated_at_both_player_blocks() {
-        use horizon_client::chunk::Chunk;
-        use horizon_core::geometry::Vec3;
-        use std::sync::Arc;
         let root = std::path::PathBuf::from(std::env::var_os("HORIZON_TEST_RESOURCES").unwrap());
         let mut resources = None;
         let mut game = crate::game::game_tests::tests::loaded_game(
@@ -5245,11 +5238,7 @@ mod forced_respawn_tests {
         // respawn at it, while the anchor keeps its charges
         // (ServerPlayer.findRespawnAndUseSpawnBlock only consumes one when the
         // config is not forced).
-        use crate::game::{
-            Dim, native_entity_refs::tests::with_game, respawn_anchor::RespawnConfig,
-        };
-        use horizon_client::chunk::Chunk;
-        use std::sync::Arc;
+        use crate::game::{Dim, respawn_anchor::RespawnConfig};
         with_game(|game| {
             game.world
                 .chunks
@@ -5434,45 +5423,17 @@ mod effective_presence_tests {
 #[cfg(test)]
 mod fill_note_instrument_tests {
     use super::*;
-    use crate::game::{Audio, Options, Progress, Settings, load_resources};
     use horizon_client::{chunk::Chunk, motion::PlayerMotion};
     use horizon_core::position::ChunkPos;
     use std::sync::Arc;
     fn with_game(test: impl FnOnce(&mut Game<'_>)) {
         let root = std::path::PathBuf::from(std::env::var_os("HORIZON_TEST_RESOURCES").unwrap());
-        let settings = Settings::default();
-        let loaded = load_resources(
-            horizon_assets::resource_source::ResourceRoot::directory(root.clone()),
-            Vec::new(),
-            None,
-            &root,
-            &settings,
-            std::time::Instant::now(),
-            false,
-            crate::game::execution_role::ExecutionRole::IntegratedServer,
-            &Progress::new(),
-            &mut |_, _| unreachable!(),
-        )
-        .unwrap();
-        let mut options = Options::parse(std::iter::empty()).unwrap().unwrap();
-        options.resources = root.clone();
-        options.game_dir = Some(
+        crate::game::resource_load::integrated_test_game!(
+            game,
+            root,
             std::path::PathBuf::from(std::env::var_os("HORIZON_HOME").unwrap())
-                .join(format!("h164-{:?}", std::thread::current().id())),
+                .join(format!("h164-{:?}", std::thread::current().id()))
         );
-        options.execution_role = crate::game::execution_role::ExecutionRole::IntegratedServer;
-        let mut game = Game::new(
-            &loaded.resources,
-            loaded.pack,
-            loaded.gui.unwrap(),
-            options,
-            settings,
-            Audio::silent(&horizon_assets::resource_source::ResourceSource::directory(
-                root.to_path_buf(),
-            )),
-            None,
-        )
-        .unwrap();
         game.build_registries();
         game.set_allow_commands(true);
 

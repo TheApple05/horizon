@@ -1,5 +1,4 @@
 //! Host method declarations; access defaults and game forwarders are generated.
-#![allow(unused_variables)]
 use crate::*;
 /// The host's methods both sides share of the `entities` area, implemented by the game and reached through [`Host`].
 #[horizon_mod_api_macros::host_area]
@@ -611,7 +610,7 @@ pub trait EntitiesBackend {
     fn entity_is_shift_key_down(&self, entity: EntityRef) -> Option<bool>;
     /// Side: both.
     /// Whether the entity crouches (`Entity.isCrouching`: the crouching
-    /// pose).
+    /// pose). A fox answers from its own flag and keeps its pose.
     /// On a client, the local player's own (`LocalPlayer`'s); None for any other entity there.
     #[access(WorldOnly)]
     fn entity_is_crouching(&self, entity: EntityRef) -> Option<bool>;
@@ -664,7 +663,8 @@ pub trait EntitiesBackend {
     /// Side: both.
     /// Whether the entity is on fire (`Entity.isOnFire`): not fire-immune, not
     /// overridden false (`WitherSkull`, `ShulkerBullet`), and either burning
-    /// (`fire_ticks > 0`) or carrying the client shared on-fire flag. Every
+    /// (`fire_ticks > 0`) or carrying the client shared on-fire flag. A
+    /// charged blaze is on fire too, though it is fire-immune. Every
     /// entity kind answers on a server; on a client, the local player's own
     /// fire state, and None for any other entity there. None for stale handles.
     #[access(WorldOnly)]

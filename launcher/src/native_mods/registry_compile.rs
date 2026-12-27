@@ -192,6 +192,8 @@ pub(super) struct Options<'a> {
     pub on_timings: &'a dyn Fn(Option<PathBuf>),
     /// Told cargo's units done and in all, as its progress bar counts them.
     pub on_units: &'a dyn Fn(usize, usize),
+    /// Told the steps of copying and patching the game's functions.
+    pub on_step: &'a dyn Fn(super::Step),
     /// Gets the mods that take the game's versions of crates they locked at others.
     pub moved: &'a std::cell::RefCell<std::collections::BTreeSet<String>>,
 }
@@ -503,6 +505,7 @@ pub(super) fn compile(
         projects,
         &sdk,
         options.diagnostics.verbose,
+        options.on_step,
     )?;
     if let Some(patch) = &patch {
         for name in &patch.names {
@@ -726,7 +729,7 @@ pub(super) fn compile(
         },
         |stdout| {
             streamed = Some(super::registry_runtime::Outputs::stream(
-                std::io::BufReader::new(stdout),
+                stdout,
                 &mut messages_file,
                 |rendered| {
                     if verbose {
@@ -738,6 +741,9 @@ pub(super) fn compile(
     );
     if options.diagnostics.timings {
         (options.on_timings)(timing_report_path(target_dir));
+    }
+    if matches!(&result, Err(failure) if failure.error == super::CANCELLED) {
+        return Err(super::CANCELLED.to_string().into());
     }
     let outputs = match (streamed.transpose(), &result) {
         (Ok(Some(outputs)), _) => outputs,
@@ -1303,6 +1309,7 @@ mod tests {
                 diagnostics: super::super::Diagnostics::default(),
                 on_timings: &|_| {},
                 on_units: &|_, _| {},
+                on_step: &|_| {},
                 moved: &Default::default(),
             },
         );

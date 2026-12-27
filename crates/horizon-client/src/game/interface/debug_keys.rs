@@ -477,10 +477,11 @@ impl Game<'_> {
             .renderer
             .as_ref()
             .and_then(|r| r.frame_generation_share())
-            .map_or(String::new(), |share| {
+            .map_or(String::new(), |(share, by_mod)| {
                 format!(
-                    " ({} fps FSR 3.1)",
-                    (self.fps * (1.0 + share)).round() as i32
+                    " ({} fps{})",
+                    (self.fps * (1.0 + share)).round() as i32,
+                    if by_mod { "" } else { " FSR 3.1" }
                 )
             });
         d.priority(format!(
@@ -1747,7 +1748,7 @@ mod tests {
     /// there is no local-server pass and no delta arrow.
     #[test]
     fn a_local_server_mob_gets_a_green_hitbox_with_its_delta_arrow() {
-        use horizon_client::gizmos::{Gizmos, WHITE, YELLOW};
+        use horizon_client::gizmos::{WHITE, YELLOW};
         let slab = Some(([0.5, 64.7, 0.5], 1.4, 0.6));
         let views = |singleplayer_server: bool, show_local_server: bool| {
             mob_hitbox_views(
@@ -1802,7 +1803,7 @@ mod tests {
     /// and with F3 held a number key is a debug key, not the chart's.
     #[test]
     fn f3_1_shows_the_pie_chart_and_number_keys_open_its_sections() {
-        use horizon_client::{debug_keys::KeyAction, spans::Span};
+        use horizon_client::spans::Span;
         if std::env::var_os("HORIZON_TEST_RESOURCES").is_none() {
             return;
         }

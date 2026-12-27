@@ -443,7 +443,7 @@ impl Trades {
             .get(set_id)?
             .get("random_sequence")?
             .as_str()
-            .map(str::to_owned)
+            .map(|id| full(id).into_owned())
     }
     /// Every trade set's random sequence, sorted.
     pub fn sequences(&self) -> Vec<String> {

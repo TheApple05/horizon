@@ -24,7 +24,7 @@ import traceback
 import types
 
 ROOT = Path(__file__).resolve().parents[2]
-RAN = re.compile(r"^Ran (\d+) tests? in ", re.M)
+COMPLETED = re.compile(r"^@@unittest_parallel:completed:(\d+)@@$", re.M)
 # unittest's status when a module has no test to run (Python 3.12+): not a failure.
 NO_TESTS = 5
 
@@ -37,7 +37,12 @@ if sys.argv[1] == "discover":
     from tools.ci.unittest_parallel import package_loader
     loader = package_loader()
 sys.path.insert(0, "tests")
-unittest.main(module=None, testLoader=loader)
+class CompletedRunner(unittest.TextTestRunner):
+    def run(self, test):
+        result = super().run(test)
+        print(f"\\n@@unittest_parallel:completed:{result.testsRun}@@", flush=True)
+        return result
+unittest.main(module=None, testLoader=loader, testRunner=CompletedRunner)
 """
 PACKAGE_HOOK = "\n@@unittest_parallel:package-hook@@\n"
 
@@ -112,6 +117,17 @@ def summarize(found, jobs, start, tests, times, failed):
     return 0
 
 
+def completed_result(status, output):
+    """Require the actual unittest runner to have returned, even for an empty workload."""
+    completed = COMPLETED.findall(output)
+    if len(completed) == 1:
+        return status, COMPLETED.sub("", output), int(completed[0])
+    if status in (0, NO_TESTS):
+        status = 1
+        output += "\nparallel unittest worker exited without a completed test run\n"
+    return status, output, 0
+
+
 def run(workload):
     """One workload in a fresh `python -c` interpreter (the no-fork platforms)."""
     name, _path = workload
@@ -120,8 +136,8 @@ def run(workload):
         [sys.executable, "-c", LOAD, *test_arguments(workload)],
         cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace",
     )
-    ran = RAN.search(result.stdout)
-    return name, result.returncode, result.stdout, int(ran.group(1)) if ran else 0, time.monotonic() - start
+    status, output, ran = completed_result(result.returncode, result.stdout)
+    return name, status, output, ran, time.monotonic() - start
 
 
 def run_all(found, jobs):
@@ -193,8 +209,8 @@ def finish(handle, status):
     output.seek(0)
     text = output.read()
     output.close()
-    ran = RAN.search(text)
-    return name, os.waitstatus_to_exitcode(status), text, int(ran.group(1)) if ran else 0, time.monotonic() - start
+    status, text, ran = completed_result(os.waitstatus_to_exitcode(status), text)
+    return name, status, text, ran, time.monotonic() - start
 
 
 def fork_all(found, jobs):

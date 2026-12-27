@@ -523,3 +523,34 @@ fn scoped_host_reads_collision_flags_and_fall_distance() {
         assert_eq!(player.fall_distance(&context), Some(2.75));
     });
 }
+
+#[test]
+#[ignore = "daily"]
+fn scoped_host_crouch_and_anger_follow_the_types_that_answer_for_themselves() {
+    with_game(|game| {
+        let mob = |kind: &str| Mob::new(9001, game.res.mob_types()[kind].clone(), Vec3::ZERO, 0.0);
+        let mut world = game.mob_world_base(&[]);
+        world.goal_host = Some(game);
+        let reads = |mut actor: Mob| {
+            let context = GoalCx {
+                m: &mut actor,
+                w: &world,
+                host: game,
+                blows: None,
+            };
+            let own = context.mob_handle();
+            let crouching = own.entity().is_crouching(&context).unwrap();
+            (crouching, own.is_aggressive(&context).unwrap())
+        };
+        assert_eq!(reads(mob("minecraft:fox")), (false, false));
+        let mut fox = mob("minecraft:fox");
+        fox.extra.ints[0] |= horizon_client::mobs::fox::CROUCHING;
+        assert_eq!(reads(fox), (true, false));
+        let mut panda = mob("minecraft:panda");
+        panda.ai.aggressive = true;
+        assert_eq!(reads(panda), (false, false));
+        let mut panda = mob("minecraft:panda");
+        panda.extra.variant = horizon_client::mobs::panda::AGGRESSIVE;
+        assert_eq!(reads(panda), (false, true));
+    });
+}

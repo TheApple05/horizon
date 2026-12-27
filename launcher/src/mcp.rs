@@ -116,6 +116,10 @@ fn play_needs_confirm(args: &Value) -> Result<(), String> {
 }
 
 impl Session {
+    fn client_runs(&self) -> bool {
+        self.client.as_ref().is_some_and(|c| c.finished().is_none())
+    }
+
     fn call(&mut self, name: &str, args: &Value) -> Result<String, String> {
         let allow_jar_downloads = args
             .get("allow_jar_downloads")
@@ -124,7 +128,7 @@ impl Session {
         match name {
             "play" => {
                 play_needs_confirm(args)?;
-                if self.client.as_ref().is_some_and(|c| c.finished().is_none()) {
+                if self.client_runs() {
                     return Err("The client is already running.".into());
                 }
                 let instance = instances::for_launch(arg_str(args, "instance"))?;
@@ -389,6 +393,10 @@ impl Session {
                     Ok(text) => (text, false),
                     Err(e) => (e, true),
                 };
+                // A start that does not happen leaves no session behind; a running game's stays.
+                if name == "play" && error && !self.client_runs() {
+                    account::discard_unread_sessions();
+                }
                 let text = match name {
                     // It renews sign-ins: one that wasn't kept is said with the answer.
                     "play" => account::with_unsaved(Some(text)).unwrap_or_default(),

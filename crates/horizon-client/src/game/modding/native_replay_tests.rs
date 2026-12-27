@@ -1102,12 +1102,7 @@ fn a_replay_ends_with_the_session_it_plays_on() {
     );
 }
 
-/// A recorded packet that makes the client leave its session (a chat deletion naming no
-/// message it holds) ends the replay where it plays: closed once, the rest of the batch not
-/// applied, and nothing heard after.
-#[test]
-#[ignore = "daily"]
-fn a_recorded_packet_that_leaves_the_session_ends_the_replay_once() {
+fn kick_recording() -> tempfile::TempDir {
     use horizon_protocol::packets::play;
     let root = tempfile::tempdir().unwrap();
     write_packets(
@@ -1124,6 +1119,16 @@ fn a_recorded_packet_that_leaves_the_session_ends_the_replay_once() {
             (500, chat_packet("said after the kick")),
         ],
     );
+    root
+}
+
+/// A recorded packet that makes the client leave its session (a chat deletion naming no
+/// message it holds) ends the replay where it plays: closed once, the rest of the batch not
+/// applied, and nothing heard after.
+#[test]
+#[ignore = "daily"]
+fn a_recorded_packet_that_leaves_the_session_ends_the_replay_once() {
+    let root = kick_recording();
     let mut request = 0;
     let heard = with_heard(|game| {
         game.replay.recordings_dir = Some(root.path().to_path_buf());
@@ -1420,6 +1425,32 @@ fn an_open_replay_persists_markers_and_owned_data() {
 const SAVE_AND_QUIT: &str =
     "game::native_replay_tests::save_and_quit_during_a_read_opens_no_replay";
 
+fn join_flat_world(
+    game: &mut crate::game::Game<'_>,
+    name: &str,
+    title: &str,
+) -> std::time::Instant {
+    game.settings.render_distance = 2;
+    game.settings.simulation_distance = 2;
+    let options = horizon_client::title::WorldOptions {
+        world_type: horizon_client::save::WorldPreset::Flat,
+        ..Default::default()
+    };
+    game.open_integrated(name, Some(title), Some(1), true, Some(&options))
+        .unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    while !game
+        .remote
+        .as_ref()
+        .is_some_and(|r| r.logged_in && r.joined)
+    {
+        game.poll_remote().unwrap();
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::yield_now();
+    }
+    deadline
+}
+
 /// A mod asks for a replay in a single-player world, and the person chooses Save and Quit while
 /// it is read: the world is left, and the request fails with `WorldBusy`, opening nothing.
 #[test]
@@ -1437,30 +1468,7 @@ fn save_and_quit_during_a_read_opens_no_replay() {
     let mut ids = Vec::new();
     let heard = with_heard(|game| {
         game.replay.recordings_dir = Some(root.path().to_path_buf());
-        game.settings.render_distance = 2;
-        game.settings.simulation_distance = 2;
-        let options = horizon_client::title::WorldOptions {
-            world_type: horizon_client::save::WorldPreset::Flat,
-            ..Default::default()
-        };
-        game.open_integrated(
-            "replay_quit",
-            Some("Replay quit"),
-            Some(1),
-            true,
-            Some(&options),
-        )
-        .unwrap();
-        let deadline = std::time::Instant::now() + Duration::from_secs(60);
-        while !game
-            .remote
-            .as_ref()
-            .is_some_and(|r| r.logged_in && r.joined)
-        {
-            game.poll_remote().unwrap();
-            assert!(std::time::Instant::now() < deadline);
-            std::thread::yield_now();
-        }
+        let deadline = join_flat_world(game, "replay_quit", "Replay quit");
 
         ids.push(game.replay_open("trip").unwrap());
         // Save and Quit, carried through before the frame's end takes up the read recording.
@@ -1822,22 +1830,7 @@ fn a_forward_seek_plays_on_and_only_a_backward_one_rebuilds() {
 #[test]
 #[ignore = "daily"]
 fn a_seek_to_the_clock_reports_it_and_a_seek_past_a_leave_ends_the_replay_once() {
-    use horizon_protocol::packets::play;
-    let root = tempfile::tempdir().unwrap();
-    write_packets(
-        &root.path().join("kick.mcpr"),
-        1_000,
-        vec![
-            (0, login_packet()),
-            (
-                500,
-                play::Clientbound::DeleteChat(play::DeleteChat {
-                    signature: (5, None),
-                }),
-            ),
-            (500, chat_packet("said after the kick")),
-        ],
-    );
+    let root = kick_recording();
     let mut request = 0;
     let heard = with_heard(|game| {
         game.replay.recordings_dir = Some(root.path().to_path_buf());
@@ -2201,30 +2194,7 @@ fn replay_open_fails_when_split_players_are_active() {
     write_recording(&root.path().join("split.mcpr"), 1_000, &[]);
     with_heard(|game| {
         game.replay.recordings_dir = Some(root.path().to_path_buf());
-        game.settings.render_distance = 2;
-        game.settings.simulation_distance = 2;
-        let options = horizon_client::title::WorldOptions {
-            world_type: horizon_client::save::WorldPreset::Flat,
-            ..Default::default()
-        };
-        game.open_integrated(
-            "replay_split",
-            Some("Replay split"),
-            Some(1),
-            true,
-            Some(&options),
-        )
-        .unwrap();
-        let deadline = std::time::Instant::now() + Duration::from_secs(60);
-        while !game
-            .remote
-            .as_ref()
-            .is_some_and(|r| r.logged_in && r.joined)
-        {
-            game.poll_remote().unwrap();
-            assert!(std::time::Instant::now() < deadline);
-            std::thread::yield_now();
-        }
+        let deadline = join_flat_world(game, "replay_split", "Replay split");
         let _split = game
             .integrated
             .as_ref()
@@ -2253,30 +2223,7 @@ fn opening_from_a_single_player_world_queues_prepared_replay_and_failed_entry_re
     let mut ids = Vec::new();
     let heard = with_heard(|game| {
         game.replay.recordings_dir = Some(root.path().to_path_buf());
-        game.settings.render_distance = 2;
-        game.settings.simulation_distance = 2;
-        let options = horizon_client::title::WorldOptions {
-            world_type: horizon_client::save::WorldPreset::Flat,
-            ..Default::default()
-        };
-        game.open_integrated(
-            "replay_sp_open",
-            Some("Replay SP open"),
-            Some(1),
-            true,
-            Some(&options),
-        )
-        .unwrap();
-        let deadline = std::time::Instant::now() + Duration::from_secs(60);
-        while !game
-            .remote
-            .as_ref()
-            .is_some_and(|r| r.logged_in && r.joined)
-        {
-            game.poll_remote().unwrap();
-            assert!(std::time::Instant::now() < deadline);
-            std::thread::yield_now();
-        }
+        let deadline = join_flat_world(game, "replay_sp_open", "Replay SP open");
 
         let req = game.replay_open("from_sp").unwrap();
         ids.push(req);

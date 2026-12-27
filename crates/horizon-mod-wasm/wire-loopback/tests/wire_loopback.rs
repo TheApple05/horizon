@@ -245,7 +245,7 @@ impl StructurePiece for Piece {
     }
     fn beardifier(&self) -> Option<mod_api::PieceBeardifier> {
         Some(mod_api::PieceBeardifier::new(
-            mod_api::BoundingBox::new([1, 2, 3], [4, 5, 6]),
+            self.bounding_box(),
             mod_api::TerrainAdjustment::BeardThin,
             2,
         ))

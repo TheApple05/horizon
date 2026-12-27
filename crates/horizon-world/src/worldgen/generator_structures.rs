@@ -1743,6 +1743,10 @@ pub(crate) fn tag_json(tag: &horizon_core::nbt::Tag) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::worldgen::structure::{
+        Rotation, StateTransforms, mod_types::mod_structure_types, start::StructureKind,
+    };
+    use horizon_core::{bounding_box::BoundingBox, density::TerrainAdjustment, nbt::Tag};
     /// A sibling's start cache keeps a bounded number of chunks however many it is asked for,
     /// and a lookup of a chunk it still holds answers as before.
     #[test]
@@ -1829,16 +1833,8 @@ mod tests {
     /// same tag and compares the whole rebuilt building.
     #[test]
     fn old_chunk_and_saved_chunk_monuments_read_the_same_first_piece() {
-        use crate::heightmap::HeightmapType;
         use crate::registry::BlockRegistry;
-        use crate::worldgen::anchor::WorldGenerationContext;
-        use crate::worldgen::{
-            blending::SavedStart,
-            structure::{
-                jigsaw::JigsawContext, mod_types::mod_structure_types, start::NoiseColumnTarget,
-            },
-        };
-        use horizon_core::nbt::Tag;
+        use crate::worldgen::blending::SavedStart;
 
         let def = r#"{"type":"minecraft:ocean_monument"}"#.to_owned();
         let registry = StructureRegistry::new(
@@ -2074,8 +2070,6 @@ mod tests {
     /// [`Silent`] registered, saved starts are the only ones built.
     fn saved_monument(saved_chunk: ChunkPos) -> StructureState {
         use crate::registry::BlockRegistry;
-        use crate::worldgen::structure::{StateTransforms, mod_types::mod_structure_types};
-        use horizon_core::nbt::Tag;
 
         let def = r#"{"type":"minecraft:ocean_monument"}"#.to_owned();
         let registry = StructureRegistry::new(
@@ -2180,8 +2174,6 @@ mod tests {
     }
 
     fn default_blocks(names: &[&str]) -> &'static crate::registry::BlockRegistry {
-        use horizon_core::nbt::Tag;
-
         Box::leak(Box::new(
             crate::registry::BlockRegistry::from_nbt(&Tag::compound([
                 ("DataVersion", Tag::Int(crate::DATA_VERSION)),
@@ -2211,12 +2203,7 @@ mod tests {
 
     #[test]
     fn a_new_start_keeps_no_slack_in_its_piece_lists() {
-        use crate::worldgen::structure::{
-            Rotation,
-            jigsaw::{Junction, PoolElement, Projection},
-            start::StructureKind,
-        };
-        use horizon_core::{bounding_box::BoundingBox, density::TerrainAdjustment};
+        use crate::worldgen::structure::jigsaw::{Junction, PoolElement, Projection};
         let def = StructureDef {
             name: "test:jigsaw".into(),
             kind: StructureKind::Unsupported("test".into()),
@@ -2256,12 +2243,7 @@ mod tests {
 
     #[test]
     fn saved_jigsaw_round_trip_and_whole_start_fallback() {
-        use crate::worldgen::structure::{
-            Rotation, StateTransforms,
-            jigsaw::{Junction, PoolElement, Projection},
-            start::StructureKind,
-        };
-        use horizon_core::{bounding_box::BoundingBox, density::TerrainAdjustment, nbt::Tag};
+        use crate::worldgen::structure::jigsaw::{Junction, PoolElement, Projection};
         let names = ["minecraft:air", "minecraft:cave_air", "minecraft:void_air"];
         let registry = default_blocks(&names);
         let transforms = StateTransforms::from_json(r#"{"rotate":[[0,0,0],[1,1,1],[2,2,2]],"mirror":[[0,0],[1,1],[2,2]],"full_block":[false,false,false]}"#, 3).unwrap();
@@ -2367,8 +2349,7 @@ mod tests {
     /// to the generator's rebuild.
     #[test]
     fn saved_scattered_pieces_and_a_buried_treasure_load_with_their_state() {
-        use crate::worldgen::structure::{StateTransforms, saved_legacy, start::StructureKind};
-        use horizon_core::{density::TerrainAdjustment, nbt::Tag};
+        use crate::worldgen::structure::saved_legacy;
         let names = ["minecraft:air", "minecraft:cave_air", "minecraft:void_air"];
         let registry = default_blocks(&names);
         let transforms = StateTransforms::from_json(
@@ -2475,13 +2456,11 @@ mod tests {
     #[test]
     fn an_old_chunks_saved_template_pieces_load_with_their_state() {
         use crate::worldgen::structure::{
-            Rotation, StateTransforms,
             legacy::LegacyPiece,
             ocean_ruin::{self, OceanRuinConfig},
             simple::shipwreck_piece,
-            start::StructureKind,
         };
-        use horizon_core::{density::TerrainAdjustment, nbt::Tag, random::XoroshiroRandom};
+        use horizon_core::random::XoroshiroRandom;
         let names = [
             "minecraft:air",
             "minecraft:cave_air",
@@ -3011,9 +2990,6 @@ mod tests {
     /// `LongOpenHashSet` per-structure reorder step runs).
     #[test]
     fn references_preserves_grid_order_across_busy_and_deferred_chunks() {
-        use crate::worldgen::structure::{StateTransforms, mod_types::mod_structure_types};
-        use horizon_core::bounding_box::BoundingBox;
-
         type CaseEntry<'a> = (ChunkPos, &'a [(usize, BoundingBox)]);
 
         let names = ["minecraft:air", "minecraft:cave_air", "minecraft:void_air"];
@@ -3267,8 +3243,6 @@ mod tests {
     /// for a chunk whose starts are already there.
     #[test]
     fn halo_helping_stays_off_below_the_gate_and_stops_at_the_cap() {
-        use crate::worldgen::structure::{StateTransforms, mod_types::mod_structure_types};
-
         let names = ["minecraft:air", "minecraft:cave_air", "minecraft:void_air"];
         let blocks = default_blocks(&names);
         let make_state = |contention: usize| {

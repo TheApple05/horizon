@@ -466,6 +466,22 @@ fn a_glide_ended_this_tick_reaches_its_client_a_tick_later() {
     );
 }
 
+fn guest_motion() -> Option<crate::motion::PlayerMotion> {
+    let root = std::env::var_os("HORIZON_TEST_RESOURCES")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| {
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../.local/horizon-client")
+                .join(horizon_core::VANILLA_VERSION)
+        });
+    if !root.join("movement-properties.nbt").exists() {
+        return None;
+    }
+    let assets = crate::assets::Assets::load(&root).unwrap();
+    let resources = crate::motion::MotionResources::load(&root, &assets).unwrap();
+    Some(crate::motion::PlayerMotion::new(&resources, horizon_core::geometry::Vec3::ZERO).unwrap())
+}
+
 /// A mod-held pose (`EntityRef::set_pose` with `hold`) outranks the glide-end delay in
 /// `own_pose`: landing from a glide while held publishes the held pose (what the watchers
 /// already see), not one tick of `FallFlying`, and the glide-end marker is still consumed.
@@ -491,20 +507,9 @@ fn a_held_pose_outranks_the_glide_end_pose_for_its_owner() {
         }
         sent
     }
-    let root = std::env::var_os("HORIZON_TEST_RESOURCES")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| {
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../../.local/horizon-client")
-                .join(horizon_core::VANILLA_VERSION)
-        });
-    if !root.join("movement-properties.nbt").exists() {
+    let Some(mut body) = guest_motion() else {
         return;
-    }
-    let assets = crate::assets::Assets::load(&root).unwrap();
-    let resources = crate::motion::MotionResources::load(&root, &assets).unwrap();
-    let mut body =
-        crate::motion::PlayerMotion::new(&resources, horizon_core::geometry::Vec3::ZERO).unwrap();
+    };
     body.set_held_pose(Pose::Crouching, true).unwrap();
     let (mut hub, rx) = hub_with_a_guest();
     hub.guests.update(0, |g| g.motion = Some(Box::new(body)));
@@ -2785,20 +2790,9 @@ fn sent_frozen(rx: &std::sync::mpsc::Receiver<crate::lan::Out>) -> Vec<i32> {
 
 #[test]
 fn a_guests_frozen_ticks_go_to_its_client() {
-    let root = std::env::var_os("HORIZON_TEST_RESOURCES")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| {
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../../.local/horizon-client")
-                .join(horizon_core::VANILLA_VERSION)
-        });
-    if !root.join("movement-properties.nbt").exists() {
+    let Some(mut body) = guest_motion() else {
         return;
-    }
-    let assets = crate::assets::Assets::load(&root).unwrap();
-    let resources = crate::motion::MotionResources::load(&root, &assets).unwrap();
-    let mut body =
-        crate::motion::PlayerMotion::new(&resources, horizon_core::geometry::Vec3::ZERO).unwrap();
+    };
     body.ticks_frozen = 140;
     let (mut hub, rx) = hub_with_a_guest();
     {
@@ -2820,20 +2814,9 @@ fn a_guests_frozen_ticks_go_to_its_client() {
 /// client's new player (built from zero data) is told again.
 #[test]
 fn a_guests_no_gravity_flag_reaches_its_client() {
-    let root = std::env::var_os("HORIZON_TEST_RESOURCES")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| {
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../../.local/horizon-client")
-                .join(horizon_core::VANILLA_VERSION)
-        });
-    if !root.join("movement-properties.nbt").exists() {
+    let Some(mut body) = guest_motion() else {
         return;
-    }
-    let assets = crate::assets::Assets::load(&root).unwrap();
-    let resources = crate::motion::MotionResources::load(&root, &assets).unwrap();
-    let mut body =
-        crate::motion::PlayerMotion::new(&resources, horizon_core::geometry::Vec3::ZERO).unwrap();
+    };
     body.no_gravity = true;
     let (mut hub, rx) = hub_with_a_guest();
     hub.guests.update(0, |g| g.motion = Some(Box::new(body)));
@@ -3356,6 +3339,195 @@ fn drain_then_move(
         })
         .collect();
     (hub, handled, before)
+}
+
+/// `Minecraft.startUseItem` tries the main hand, then the off hand, in one client tick, and vanilla
+/// handles every try in the tick it came in, before the move behind them.
+#[test]
+fn every_use_of_a_click_goes_before_the_move_behind_it() {
+    let use_on = |hand| {
+        S::UseItemOn(play::UseItemOn {
+            hand,
+            pos: [0; 3],
+            face: 1,
+            cursor: [0.5, 1.0, 0.5],
+            inside: false,
+            world_border: false,
+            sequence: 1,
+        })
+    };
+    let use_item = S::UseItem(play::UseItem {
+        hand: 0,
+        sequence: 2,
+        yaw: 0.0,
+        pitch: 0.0,
+    });
+    let (hub, handled, _) = drain_then_move(use_on(1), |guest| {
+        for packet in [use_on(0), use_item] {
+            guest.inbox.push_back(InboxItem::uncredited(packet));
+        }
+    });
+    assert!(
+        matches!(
+            handled[..],
+            [S::UseItemOn(_), S::UseItem(_), S::UseItemOn(_)]
+        ),
+        "the game was handed {handled:?}"
+    );
+    assert!(
+        matches!(
+            hub.guests[0].inbox.iter().collect::<Vec<_>>()[..],
+            [InboxItem::Packet(S::MovePlayerPos(_), _)]
+        ),
+        "the move did not wait for the next tick"
+    );
+}
+
+/// `passage_leg` holds a guest's remaining packets so nothing overtakes the game's crossing
+/// decision; a use behind the crossing must wait for the next drain, not run in the same pass.
+#[test]
+fn a_passage_hold_keeps_trailing_uses_for_the_next_tick() {
+    use horizon_client::lan::guest::InboxItem;
+    use horizon_protocol::packets::configuration::CustomPayload;
+    use horizon_protocol::passage_sync;
+
+    let (mut hub, _rx) = hub_with_a_guest();
+    hub.guests.update(0, |g| {
+        g.load_timeout = 0;
+        g.credits_pending = false;
+    });
+    assert!(hub.guests[0].client_loaded());
+    let from = hub.guests[0].position;
+    let data = passage_sync::encode_cross(&passage_sync::Cross { id: 1, from });
+    let use_on = S::UseItemOn(play::UseItemOn {
+        hand: 0,
+        pos: [0; 3],
+        face: 1,
+        cursor: [0.5, 1.0, 0.5],
+        inside: false,
+        world_border: false,
+        sequence: 1,
+    });
+    let use_item = S::UseItem(play::UseItem {
+        hand: 1,
+        sequence: 2,
+        yaw: 0.0,
+        pitch: 0.0,
+    });
+    hub.guests.update(0, |g| {
+        g.inbox
+            .push_back(InboxItem::uncredited(S::CustomPayload(CustomPayload {
+                channel: passage_sync::CROSS_CHANNEL.into(),
+                data,
+            })));
+        g.inbox.push_back(InboxItem::uncredited(use_on));
+        g.inbox.push_back(InboxItem::uncredited(use_item));
+    });
+
+    let drain = |hub: &mut Hub, world: &mut World| -> Vec<S> {
+        let mut next_entity = 2;
+        let border = crate::worldborder::WorldBorder::default();
+        let mut ctx = make_ctx(world, &mut next_entity, &border);
+        hub.drain_packets(&mut ctx)
+            .into_iter()
+            .filter_map(|e| match e {
+                HostEvent::Packet(_, p) => Some(*p),
+                _ => None,
+            })
+            .collect()
+    };
+
+    let mut world = World::new(horizon_world::registry::BlockStateId(0), 0);
+    let first = drain(&mut hub, &mut world);
+    assert!(
+        first.iter().any(|p| matches!(p, S::CustomPayload(_))),
+        "the crossing itself was not handed to the game: {first:?}"
+    );
+    assert!(
+        !first
+            .iter()
+            .any(|p| matches!(p, S::UseItemOn(_) | S::UseItem(_))),
+        "a use behind the passage crossing overtook it in the same pass: {first:?}"
+    );
+    assert!(
+        matches!(
+            hub.guests[0].inbox.iter().collect::<Vec<_>>()[..],
+            [
+                InboxItem::Packet(S::UseItemOn(_), _),
+                InboxItem::Packet(S::UseItem(_), _)
+            ]
+        ),
+        "the trailing uses were not kept in the inbox in order for next tick"
+    );
+
+    let second = drain(&mut hub, &mut world);
+    let on_at = second.iter().position(|p| matches!(p, S::UseItemOn(_)));
+    let item_at = second.iter().position(|p| matches!(p, S::UseItem(_)));
+    assert!(
+        matches!((on_at, item_at), (Some(a), Some(b)) if a < b),
+        "the deferred uses were not handled on the next drain: {second:?}"
+    );
+}
+
+/// A START or a drop behind a passage crossing passes the hold's gate to be handled, but
+/// the use behind it still waits for the game's passage decision.
+#[test]
+fn a_passage_hold_keeps_a_use_behind_the_start_or_drop_it_lets_through() {
+    use horizon_client::lan::guest::InboxItem;
+    use horizon_protocol::packets::configuration::CustomPayload;
+    use horizon_protocol::passage_sync;
+
+    for action in [0, 4] {
+        let use_on = S::UseItemOn(play::UseItemOn {
+            hand: 0,
+            pos: [0; 3],
+            face: 1,
+            cursor: [0.5, 1.0, 0.5],
+            inside: false,
+            world_border: false,
+            sequence: 1,
+        });
+        let (mut hub, _rx) = hub_with_a_guest();
+        hub.guests.update(0, |g| {
+            g.load_timeout = 0;
+            g.credits_pending = false;
+        });
+        let from = hub.guests[0].position;
+        let data = passage_sync::encode_cross(&passage_sync::Cross { id: 1, from });
+        hub.guests.update(0, |g| {
+            g.inbox
+                .push_back(InboxItem::uncredited(S::CustomPayload(CustomPayload {
+                    channel: passage_sync::CROSS_CHANNEL.into(),
+                    data,
+                })));
+            g.inbox
+                .push_back(InboxItem::uncredited(S::PlayerAction(play::PlayerAction {
+                    action,
+                    pos: [0; 3],
+                    direction: 0,
+                    sequence: 0,
+                })));
+            g.inbox.push_back(InboxItem::uncredited(use_on));
+        });
+        let mut world = World::new(horizon_world::registry::BlockStateId(0), 0);
+        let mut next_entity = 2;
+        let border = crate::worldborder::WorldBorder::default();
+        let mut ctx = make_ctx(&mut world, &mut next_entity, &border);
+        let handled: Vec<S> = hub
+            .drain_packets(&mut ctx)
+            .into_iter()
+            .filter_map(|e| match e {
+                HostEvent::Packet(_, p) => Some(*p),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            !handled
+                .iter()
+                .any(|p| matches!(p, S::UseItemOn(_) | S::UseItem(_))),
+            "action {action} cleared the crossing hold: a use overtook the passage decision"
+        );
+    }
 }
 
 /// #8423: a RELEASE_USE_ITEM shoots from the player's position and known
@@ -5110,11 +5282,8 @@ fn online_players_named_is_online_players_filtered_by_name() {
     assert!(conns("dave").is_empty());
 }
 
-#[test]
-fn blatant_setback_discards_unconsumed_movement() {
-    use crate::lan::prediction::Over;
-
-    let (mut hub, _rx) = hub_with_a_guest();
+fn hub_with_setbacks() -> (Hub, std::sync::mpsc::Receiver<crate::lan::Out>) {
+    let (mut hub, rx) = hub_with_a_guest();
     let mut config = horizon_anticheat::Config {
         log: String::new(),
         ..horizon_anticheat::Config::default()
@@ -5123,6 +5292,14 @@ fn blatant_setback_discards_unconsumed_movement() {
     config.blatant.restrict = 1.0;
     config.blatant.min_samples = 1;
     hub.anticheat = Some(Box::new(crate::lan::anticheat::Anticheat::new(config)));
+    (hub, rx)
+}
+
+#[test]
+fn blatant_setback_discards_unconsumed_movement() {
+    use crate::lan::prediction::Over;
+
+    let (mut hub, _rx) = hub_with_setbacks();
 
     let conn = hub.guests[0].conn;
     let trusted = [0.5, 65.0, 0.5];
@@ -5199,15 +5376,7 @@ fn blatant_setback_discards_unconsumed_movement() {
 fn blatant_setback_keeps_the_accepted_prefix() {
     use crate::lan::prediction::Over;
 
-    let (mut hub, _rx) = hub_with_a_guest();
-    let mut config = horizon_anticheat::Config {
-        log: String::new(),
-        ..horizon_anticheat::Config::default()
-    };
-    config.blatant.mode = horizon_anticheat::CheckMode::FlagAndTemporaryRestriction;
-    config.blatant.restrict = 1.0;
-    config.blatant.min_samples = 1;
-    hub.anticheat = Some(Box::new(crate::lan::anticheat::Anticheat::new(config)));
+    let (mut hub, _rx) = hub_with_setbacks();
     hub.guests.update(0, |g| g.load_timeout = 0);
 
     let conn = hub.guests[0].conn;
@@ -5260,15 +5429,7 @@ fn blatant_setback_keeps_the_accepted_prefix() {
 }
 
 fn setback_hub() -> Hub {
-    let (mut hub, _rx) = hub_with_a_guest();
-    let mut config = horizon_anticheat::Config {
-        log: String::new(),
-        ..horizon_anticheat::Config::default()
-    };
-    config.blatant.mode = horizon_anticheat::CheckMode::FlagAndTemporaryRestriction;
-    config.blatant.restrict = 1.0;
-    config.blatant.min_samples = 1;
-    hub.anticheat = Some(Box::new(crate::lan::anticheat::Anticheat::new(config)));
+    let (mut hub, _rx) = hub_with_setbacks();
     hub.guests.update(0, |g| g.load_timeout = 0);
     hub
 }
@@ -5556,15 +5717,7 @@ fn blatant_setback_keeps_positionless_landings() {
 fn blatant_setback_keeps_a_command_teleport_pending() {
     use crate::lan::prediction::Over;
 
-    let (mut hub, _rx) = hub_with_a_guest();
-    let mut config = horizon_anticheat::Config {
-        log: String::new(),
-        ..horizon_anticheat::Config::default()
-    };
-    config.blatant.mode = horizon_anticheat::CheckMode::FlagAndTemporaryRestriction;
-    config.blatant.restrict = 1.0;
-    config.blatant.min_samples = 1;
-    hub.anticheat = Some(Box::new(crate::lan::anticheat::Anticheat::new(config)));
+    let (mut hub, _rx) = hub_with_setbacks();
 
     let conn = hub.guests[0].conn;
     let before = hub.guests[0].position;

@@ -38,7 +38,7 @@ impl Game<'_> {
                     && hit.pos == pos
                     && (face.is_none() || hit.face == f)
                 {
-                    self.yaw = yaw;
+                    self.face_yaw(yaw);
                     self.pitch = pitch;
                     return Ok(hit.face);
                 }

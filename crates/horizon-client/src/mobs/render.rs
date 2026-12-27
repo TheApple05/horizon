@@ -99,6 +99,22 @@ fn translucent_layer(m: &Mob, layer: &Layer) -> bool {
         || layer.texture.starts_with("entity/horse/horse_markings")
 }
 
+/// The transform an `EquipmentLayerRenderer` layer draws under: `RenderTypes.armorCutoutNoCull`
+/// and `armorTrim` are `LayeringTransform.VIEW_OFFSET_Z_LAYERING`, which in the world
+/// (`ProjectionType.PERSPECTIVE`) scales by 4095/4096 about the camera, `base`'s origin. The
+/// horse armour's body is no larger than the horse's own (both inflated 0.05), so without it
+/// the markings, drawn after every opaque layer with improved transparency on, tie with the
+/// armour and cover it. A screen's preview keeps its transform: its origin is the mob's feet,
+/// and its quads are drawn in layer order.
+fn layer_base(layer: &Layer, base: glam::Mat4) -> glam::Mat4 {
+    let equipment = layer.worn.is_some() || layer.texture.starts_with("entity/equipment/");
+    if equipment && !super::cem_anim::drawing_in_gui() {
+        glam::Mat4::from_scale(glam::Vec3::splat(1.0 - 1.0 / 4096.0)) * base
+    } else {
+        base
+    }
+}
+
 /// Whether a layer is the eyes render type's (`RenderTypes.eyes`: full bright, no
 /// normal, at `EYES_TIER`) on a mob whose other draws are plain: spiders',
 /// endermen's, phantoms', the creaking's and the copper golem's. The GPU path
@@ -1597,19 +1613,16 @@ pub fn base_transform_at(m: &Mob, alpha: f32, origin: glam::Mat4) -> glam::Mat4 
         let ticks = (m.age as f32 + alpha).floor();
         body += (f64::from(ticks * 3.25).cos() * std::f64::consts::PI * 0.4) as f32;
     }
-    // A sleeping villager, or another player lying in their bed.
-    let sleep = (m.species() == Species::Villager || avatar(m))
-        .then(|| super::villager::sleep_pose(m))
-        .flatten()
-        // setupRotations with no bed orientation: a sleeping mannequin lies
-        // the way its body faces, and `submit` moves it toward no pillow.
-        // The death roll comes first: a dying one is not laid down too.
-        .or_else(|| {
-            (m.species() == Species::Mannequin
-                && m.extra.avatar_pose == crate::pose::Pose::Sleeping
-                && m.death_time == 0)
-                .then_some((body, [0.0, 0.0]))
-        });
+    // `state.hasPose(Pose.SLEEPING)`: a villager in its bed, or a player or
+    // mannequin whose pose is sleeping, a bed under it or not.
+    let asleep = if avatar(m) {
+        m.extra.avatar_pose == crate::pose::Pose::Sleeping
+    } else {
+        m.species() == Species::Villager && super::villager::sleeping(m)
+    };
+    // With no bed orientation a sleeper lies the way its body faces, and
+    // `submit` moves it toward no pillow.
+    let sleep = asleep.then(|| super::villager::sleep_pose(m).unwrap_or((body, [0.0, 0.0])));
     // `LivingEntityRenderer.submit` moves a sleeper toward the pillow before
     // it scales the model, so the bed offset is not scaled and the pose after
     // it is. Keep the two apart.
@@ -1631,10 +1644,16 @@ pub fn base_transform_at(m: &Mob, alpha: f32, origin: glam::Mat4) -> glam::Mat4 
                     0.0,
                     -step[1] * head,
                 )),
-                // setupRotations for Pose.SLEEPING.
-                glam::Mat4::from_rotation_y(angle.to_radians())
-                    * glam::Mat4::from_rotation_z(90.0_f32.to_radians())
-                    * glam::Mat4::from_rotation_y(270.0_f32.to_radians()),
+                // setupRotations for Pose.SLEEPING: the death roll and
+                // Riptide's spin come first, and neither lays the sleeper
+                // down or turns it by its body yaw.
+                if m.death_time > 0 || m.extra.auto_spin_attack {
+                    glam::Mat4::IDENTITY
+                } else {
+                    glam::Mat4::from_rotation_y(angle.to_radians())
+                        * glam::Mat4::from_rotation_z(90.0_f32.to_radians())
+                        * glam::Mat4::from_rotation_y(270.0_f32.to_radians())
+                },
             )
         }
         None => (
@@ -3732,6 +3751,7 @@ fn render_visible_with_packs(
             only_painted_by(part, &layer_painters, None, active_poses, sp);
             &*sp
         };
+        let base = layer_base(layer, base);
         let start = out.len();
         let first_job = skin.as_deref().map(|skin| skin.frame.jobs.len());
         put(
@@ -4368,6 +4388,18 @@ fn empty_mob_data() -> MobData {
         resolved: Default::default(),
         mod_spawns: Default::default(),
     }
+}
+
+#[cfg(test)]
+fn test_models() -> Option<(std::path::PathBuf, super::MobTypes)> {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../.local/horizon-client")
+        .join(horizon_core::VANILLA_VERSION);
+    if !root.join("entity-models.json").exists() {
+        return None;
+    }
+    let types = super::MobTypes::load(&root).unwrap();
+    Some((root, types))
 }
 
 #[cfg(test)]
@@ -5158,12 +5190,9 @@ mod tests {
     /// prepared resources: a missing one draws nothing.
     #[test]
     fn villager_layers_name_textures_that_exist() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../.local/horizon-client/26.4.1");
-        if !root.join("entity-models.json").exists() {
+        let Some((root, types)) = super::test_models() else {
             return;
-        }
-        let types = super::super::MobTypes::load(&root).unwrap();
+        };
         for kind in ["minecraft:villager", "minecraft:zombie_villager"] {
             let kind = std::sync::Arc::new(types.types[kind].clone());
             for baby in [false, true] {
@@ -5194,12 +5223,9 @@ mod tests {
 
     #[test]
     fn sulfur_cube_opaque_core_is_submitted_before_its_translucent_shell() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../.local/horizon-client/26.4.1");
-        if !root.join("entity-models.json").exists() {
+        let Some((_, mut types)) = super::test_models() else {
             return;
-        }
-        let mut types = super::super::MobTypes::load(&root).unwrap();
+        };
         let kind = std::sync::Arc::new(types.types.remove("minecraft:sulfur_cube").unwrap());
         let data = empty_mob_data();
         let atlas = |name: &str| {
@@ -5274,12 +5300,9 @@ mod tests {
     /// showed the body texture's black sockets.
     #[test]
     fn copper_golem_eyes_are_drawn_on_the_body_model() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../.local/horizon-client/26.4.1");
-        if !root.join("entity-models.json").exists() {
+        let Some((_, types)) = super::test_models() else {
             return;
-        }
-        let types = super::super::MobTypes::load(&root).unwrap();
+        };
         let kind = std::sync::Arc::new(types.types["minecraft:copper_golem"].clone());
         let data = empty_mob_data();
         let atlas = |name: &str| {
@@ -5316,12 +5339,9 @@ mod tests {
     /// vanilla shows. It was drawn at the full size, like a zombie's.
     #[test]
     fn the_vex_holds_its_item_at_the_small_scale() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../.local/horizon-client/26.4.1");
-        if !root.join("entity-models.json").exists() {
+        let Some((_, types)) = super::test_models() else {
             return;
-        }
-        let types = super::super::MobTypes::load(&root).unwrap();
+        };
         let kind = std::sync::Arc::new(types.types["minecraft:vex"].clone());
         let mob = Mob::new(1, kind, horizon_core::geometry::Vec3::ZERO, 0.0);
         let data = empty_mob_data();
@@ -5343,12 +5363,9 @@ mod tests {
     /// main hand's item over the folded arms, and nothing in the off hand.
     #[test]
     fn villagers_and_traders_hold_items_in_crossed_arms() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../.local/horizon-client/26.4.1");
-        if !root.join("entity-models.json").exists() {
+        let Some((root, types)) = super::test_models() else {
             return;
-        }
-        let types = super::super::MobTypes::load(&root).unwrap();
+        };
         let assets = crate::assets::Assets::load(&root).unwrap();
         let facts = crate::blocks::BlockFacts::load(&root, assets.registry).unwrap();
         let data = MobData::load(
@@ -5464,12 +5481,9 @@ mod tests {
     /// the size's scale), not 1.501 like other mobs (#3008).
     #[test]
     fn the_phantom_model_sits_in_its_box() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../.local/horizon-client/26.4.1");
-        if !root.join("entity-models.json").exists() {
+        let Some((_, types)) = super::test_models() else {
             return;
-        }
-        let types = super::super::MobTypes::load(&root).unwrap();
+        };
         let kind = std::sync::Arc::new(types.types["minecraft:phantom"].clone());
         let mut mob = Mob::new(1, kind, horizon_core::geometry::Vec3::ZERO, 0.0);
         for (size, scale) in [(0, 1.0f32), (5, 1.75)] {
@@ -5511,12 +5525,9 @@ mod tests {
             ]
             .contains(&ARMOR_GLINT)
         );
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../.local/horizon-client/26.4.1");
-        if !root.join("entity-models.json").exists() {
+        let Some((_, types)) = super::test_models() else {
             return;
-        }
-        let types = super::super::MobTypes::load(&root).unwrap();
+        };
         let kind = std::sync::Arc::new(types.types["minecraft:zombie"].clone());
         let mut mob = Mob::new(1, kind.clone(), horizon_core::geometry::Vec3::ZERO, 0.0);
         mob.hurt_time = 5;
@@ -5596,12 +5607,9 @@ mod tests {
     /// the dye colour, the baby model and the shears still win.
     #[test]
     fn a_jeb_sheep_cycles_its_wool_colour_and_keeps_the_undercoat() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../.local/horizon-client/26.4.1");
-        if !root.join("entity-models.json").exists() {
+        let Some((_, types)) = super::test_models() else {
             return;
-        }
-        let types = super::super::MobTypes::load(&root).unwrap();
+        };
         let kind = std::sync::Arc::new(types.types["minecraft:sheep"].clone());
         let mut mob = Mob::new(1, kind, horizon_core::geometry::Vec3::ZERO, 0.0);
         mob.custom_name = Some("jeb_".into());
@@ -5693,12 +5701,9 @@ mod scroll_tests {
     /// dyed sheep keeps its undercoat and loses only its wool.
     #[test]
     fn a_sheared_dyed_sheep_keeps_its_wool_undercoat() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../.local/horizon-client/26.4.1");
-        if !root.join("entity-models.json").exists() {
+        let Some((_, types)) = super::test_models() else {
             return;
-        }
-        let types = super::super::MobTypes::load(&root).unwrap();
+        };
         let kind = std::sync::Arc::new(types.types["minecraft:sheep"].clone());
         let sheep = |color: u8, sheared: bool, baby: bool| {
             let mut m = Mob::new(1, kind.clone(), horizon_core::geometry::Vec3::ZERO, 0.0);
@@ -5750,18 +5755,15 @@ mod scroll_tests {
     /// different names never share one (they would share a pose).
     #[test]
     fn no_two_part_names_share_a_key() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../.local/horizon-client/26.4.1");
-        if !root.join("entity-models.json").exists() {
+        let Some((_, types)) = super::test_models() else {
             return;
-        }
+        };
         fn names<'a>(p: &'a Part, out: &mut Vec<&'a str>) {
             out.push(&p.name);
             for c in &p.children {
                 names(c, out);
             }
         }
-        let types = super::super::MobTypes::load(&root).unwrap();
         let mut models = 0;
         for kind in types.types.values() {
             for model in std::iter::once(&kind.model).chain(kind.layers.values()) {
@@ -5787,12 +5789,9 @@ mod scroll_tests {
     #[ignore = "manual benchmark; needs the prepared resources"]
     fn benchmark_mob_farm_geometry() {
         use std::{hash::Hasher, hint::black_box, time::Instant};
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../.local/horizon-client/26.4.1");
-        if !root.join("entity-models.json").exists() {
+        let Some((_, types)) = super::test_models() else {
             return;
-        }
-        let types = super::super::MobTypes::load(&root).unwrap();
+        };
         let kinds = [
             "husk", "creeper", "cow", "pig", "sheep", "chicken", "villager", "spider",
         ]
@@ -6425,6 +6424,7 @@ mod emissive_tests {
 #[cfg(test)]
 mod random_texture_tests {
     use super::*;
+    use horizon_core::geometry::Vec3;
     use horizon_optifine::random_textures::RandomTextures;
     use std::sync::RwLock;
 
@@ -6507,7 +6507,6 @@ mod random_texture_tests {
     /// gaussian offset doubles, and at the default it is the old 0.02.
     #[test]
     fn a_scaled_creepy_endermans_render_offset_scales() {
-        use horizon_core::geometry::Vec3;
         let mut kind = (*crate::mobs::sensor_scan_tests::kind()).clone();
         kind.id = "minecraft:enderman".into();
         kind.species = Species::Enderman;
@@ -6532,7 +6531,6 @@ mod random_texture_tests {
     #[test]
     fn a_scaled_sleepers_bed_offset_is_not_scaled() {
         use crate::mobs::Species;
-        use horizon_core::geometry::Vec3;
         let mut kind = (*crate::mobs::sensor_scan_tests::kind()).clone();
         kind.id = "minecraft:villager".into();
         kind.species = Species::Villager;
@@ -6568,11 +6566,11 @@ mod random_texture_tests {
     /// bed offset is 3.14, not the type's 1.52, and the pose after it doubles.
     #[test]
     fn a_scaled_sleeping_avatar_uses_its_scaled_eye_height() {
-        use horizon_core::geometry::Vec3;
         let mut kind = (*crate::mobs::sensor_scan_tests::kind()).clone();
         kind.id = "minecraft:player".into();
         (kind.width, kind.height, kind.eye_height) = (0.6, 1.8, 1.62);
         let mut m = Mob::new(1, std::sync::Arc::new(kind), Vec3::ZERO, 0.0);
+        m.extra.avatar_pose = crate::pose::Pose::Sleeping;
         m.extra.ints[1] = 1;
         let bed = |m: &Mob| {
             let eye = m.kind.eye_height as f32 * m.model_scale();
@@ -6601,7 +6599,6 @@ mod random_texture_tests {
     /// the model's, not 3.75, so the submitted scale is not applied twice.
     #[test]
     fn an_avatar_at_scale_two_scales_its_model_once() {
-        use horizon_core::geometry::Vec3;
         let mut kind = (*crate::mobs::sensor_scan_tests::kind()).clone();
         kind.id = "minecraft:player".into();
         let mut m = Mob::new(1, std::sync::Arc::new(kind), Vec3::ZERO, 0.0);
@@ -7241,6 +7238,81 @@ mod texture_table_tests {
             [("nautilus_armor#main", "entity/equipment/nautilus_body/gold")]
         );
         assert!(super::layers(&nautilus, 0.0, &super::WornArmor::default()).is_empty());
+    }
+
+    /// horizon-rust/horizon#29147: the horse armour's body is the horse's own box, so it has to
+    /// draw nearer to the camera than the markings (`VIEW_OFFSET_Z_LAYERING`), which blend in
+    /// after it with improved transparency on. A screen's preview draws in layer order and has
+    /// no camera to move toward.
+    #[test]
+    fn horse_armour_draws_in_front_of_the_markings() {
+        let face = serde_json::json!({"children": {"body": {"polygons": [
+            [[-5.0, 3.0, -17.0, 0.0, 0.0], [5.0, 3.0, -17.0, 1.0, 0.0],
+             [5.0, 13.0, -17.0, 1.0, 1.0], [-5.0, 13.0, -17.0, 0.0, 1.0]]]}}});
+        let mut kind = (*crate::mobs::sensor_scan_tests::kind()).clone();
+        kind.id = "minecraft:horse".into();
+        kind.species = Species::Horse;
+        kind.model = Arc::new(Part::parse("root", &face));
+        for layer in ["horse#main", "horse#saddle", "horse_armor#main"] {
+            kind.layers.insert(layer.into(), kind.model.clone());
+        }
+        let mut horse = Mob::new(
+            1,
+            Arc::new(kind),
+            horizon_core::geometry::Vec3::new(3.0, 64.0, -5.0),
+            30.0,
+        );
+        // White dots, a saddle and leather armour: a dyed base and its overlay.
+        horse.extra.variant2 = 3;
+        horse.extra.set_saddled(true);
+        let leather = [
+            (
+                "entity/equipment/horse_body/leather".to_owned(),
+                Some(0x00FF_FFFF),
+            ),
+            (
+                "entity/equipment/horse_body/leather_overlay".to_owned(),
+                None,
+            ),
+        ];
+        let worn = super::WornArmor {
+            body: Some(&leather[..]),
+            ..Default::default()
+        };
+        let data = super::empty_mob_data();
+        let draw = || {
+            let mut out = Vec::new();
+            super::render_with(
+                &horse,
+                1.0,
+                glam::DVec3::new(0.0, 65.6, 0.0),
+                &|_| Some([0.0, 0.0, 1.0, 1.0]),
+                0xF0_00F0,
+                &data,
+                &worn,
+                &[],
+                &mut out,
+            );
+            // The body, the markings, the saddle and the armour's two layers.
+            assert_eq!(out.len(), 5 * 4);
+            out.chunks(4)
+                .map(|quad| std::array::from_fn::<_, 4, _>(|i| glam::Vec3::from_array(quad[i].pos)))
+                .collect::<Vec<_>>()
+        };
+        let world = draw();
+        assert_eq!(world[0], world[1], "the markings lie on the body");
+        for layer in &world[2..] {
+            for (equipment, marking) in layer.iter().zip(&world[1]) {
+                let expected = *marking * (4095.0 / 4096.0);
+                assert!(
+                    equipment.abs_diff_eq(expected, 2e-6),
+                    "{equipment} is not {marking} moved toward the camera"
+                );
+                assert!(equipment.length() < marking.length());
+            }
+        }
+        let preview = crate::mobs::cem_anim::in_gui(draw);
+        assert!(preview.iter().all(|layer| *layer == world[0]));
     }
 
     #[test]

@@ -86,6 +86,8 @@ POLICY_PATH = "tools/ci/ignored-tests"  # as messages name it
 RETIRED = Path(__file__).with_name("ignored-tests-known-failures.txt")
 RESULT = re.compile(r"^test (\S+)(?: - should panic)? \.\.\. (ok|FAILED)$")
 SUMMARY = re.compile(r"^test result: \S+\. (\d+) passed; (\d+) failed; (\d+) ignored; (\d+) measured;")
+NEEDS_PASSED = re.compile(r"test result: ok\. 1 passed; 0 failed; 0 ignored; 0 measured; "
+                          r"\d+ filtered out; finished in \d+(?:\.\d+)?s")
 # Cargo's line as a test executable starts: `Running unittests src/lib.rs (…)`, `Running tests/x.rs (…)`, or a
 # target whose source lives in another package's folder (`Running ../horizon-client/tests/lan_bot.rs (…)`).
 TARGET = re.compile(r"^\s+Running (?:unittests )?\S+ \(")
@@ -360,13 +362,23 @@ def run_one_process_each(variable, jobs=None, report=None):
         # afterwards, and the 16 MiB minimum thread stack), keeping the
         # required harness variable itself.
         with scratch_env() as env:
+            # Keep libtest's complete parent result record: uncaptured test output can
+            # split it or expose a nested test process with the same exact identity.
+            env.pop("RUST_TEST_NOCAPTURE", None)
             process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                                        encoding="utf-8", errors="replace", env=env)
-            passed = False
+            selected = command[-1]
+            selected_status, last = None, ""
             for line in process.stdout:
                 print(line, end="", flush=True)
-                passed |= line.startswith("test result: ok. 1 passed;")
-            if process.wait() or not passed:
+                text = line.rstrip("\r\n")
+                if text.strip():
+                    last = text
+                for _, status in listed_result_records(text, {selected}, len(selected)):
+                    selected_status = status if selected_status is None else "duplicate"
+            # Child processes can print their own successful footer: require the selected
+            # test's passing record and the complete final libtest summary instead.
+            if process.wait() or selected_status != "ok" or not NEEDS_PASSED.fullmatch(last):
                 print(f"::error::expected 1 passing test from: {shlex.join(command)}", flush=True)
                 failed.append(command)
                 verdict["problems"].append({**entry, "kind": "failed", "panic": None, "policy": None})

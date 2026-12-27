@@ -195,6 +195,7 @@ fn step(key: &str) -> Option<Step> {
             done: 2,
             total: 3,
         },
+        "finding" => Step::Finding,
         "install" => Step::Install,
         "left-out" => Step::LeftOut(left_out()[0].clone()),
         "done" => Step::Done {

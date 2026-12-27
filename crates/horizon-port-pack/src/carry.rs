@@ -304,13 +304,44 @@ pub fn properties(blockstate: &Value) -> BTreeSet<String> {
     out
 }
 
+/// The fields the game reads the others from in one of NeoForge's ingredients that are made of
+/// others; empty for any other ingredient.
+fn parts(o: &serde_json::Map<String, Value>) -> &'static [&'static str] {
+    let kind = o.get("neoforge:ingredient_type").or_else(|| o.get("type"));
+    match kind.and_then(Value::as_str) {
+        Some("neoforge:compound" | "neoforge:intersection") if o.contains_key("children") => {
+            &["children"]
+        }
+        Some("neoforge:compound" | "neoforge:intersection") => &["ingredients"],
+        Some("neoforge:difference") => &["base", "subtracted"],
+        _ => &[],
+    }
+}
+
 /// A 1.21.1 ingredient (`{"item": id}`, `{"tag": t}` or a list of those) as
 /// 26.3's (`"id"`, `"#t"`, `["id", ...]`); one already in 26.3's form as it
-/// is. `None` for what has no 26.3 form (custom ingredient types, tags inside
-/// lists).
+/// is. NeoForge's combined ones keep their kind, with their parts upgraded.
+/// `None` for what has no 26.3 form (other custom ingredient types, tags
+/// inside lists).
 pub fn ingredient(v: &Value) -> Option<Value> {
     match v {
         Value::String(_) => Some(v.clone()),
+        Value::Object(o) if !parts(o).is_empty() => {
+            let mut out = o.clone();
+            for (field, part) in out
+                .iter_mut()
+                .filter(|(k, _)| parts(o).contains(&k.as_str()))
+            {
+                // `children` are ingredients each; the others are one, which may be a list of items.
+                *part = match part.as_array() {
+                    Some(all) if matches!(field.as_str(), "children" | "ingredients") => {
+                        all.iter().map(ingredient).collect::<Option<_>>()?
+                    }
+                    _ => ingredient(part)?,
+                };
+            }
+            Some(Value::Object(out))
+        }
         Value::Object(o) if o.len() == 1 => {
             if let Some(Value::String(id)) = o.get("item") {
                 Some(json!(id))
@@ -1205,6 +1236,16 @@ fn unreadable(name: &str, bytes: &mut Vec<u8>) -> Option<String> {
             "its criteria name {key}, an item component or predicate of the mod's Java"
         ));
     }
+    // The same for a trigger only the mod's Java registers: the unknown name fails the
+    // data load, and the world with it.
+    if let Some(("data", _, rest)) = split(name)
+        && rest.starts_with("advancement/")
+        && let Some(trigger) = mod_trigger(&value["criteria"])
+    {
+        return Some(format!(
+            "its criteria wait for {trigger}, a trigger of the mod's Java"
+        ));
+    }
     None
 }
 
@@ -1222,6 +1263,14 @@ fn mod_item_predicate(v: &Value) -> Option<String> {
         Value::Array(a) => a.iter().find_map(mod_item_predicate),
         _ => None,
     }
+}
+
+/// The first trigger outside `minecraft:` among an advancement's criteria.
+fn mod_trigger(criteria: &Value) -> Option<&str> {
+    let triggers = criteria.as_object()?.values();
+    triggers
+        .filter_map(|c| c["trigger"].as_str())
+        .find(|t| t.split_once(':').is_some_and(|(ns, _)| ns != "minecraft"))
 }
 
 /// A data file's JSON as the carry reads it ([`unreadable`]): without a
@@ -1402,7 +1451,9 @@ pub fn carry(
         } else {
             None
         };
-        let off = keep && recipe_off(&name, &bytes, facts, loaded);
+        let off = keep
+            && (recipe_off(&name, &bytes, facts, loaded)
+                || renamed && recipe_never_read(&name, facts));
         if off {
             report.recipes_off.push(name.clone());
         }
@@ -1458,14 +1509,15 @@ pub fn carry(
                     tags_used(&recipe, &mut convention);
                     let renamed = renamed_ids(&mut recipe);
                     // Kept, so its conditions passed (`recipe_off`): 26.3 has no use for them.
-                    if recipe["type"]
+                    let vanillas = recipe["type"]
                         .as_str()
-                        .is_some_and(|t| t.starts_with("minecraft:"))
-                    {
-                        recipe
-                            .as_object_mut()
-                            .map(|o| o.remove("neoforge:conditions"));
-                    }
+                        .is_some_and(|t| t.starts_with("minecraft:"));
+                    let answered = if vanillas {
+                        (recipe.as_object_mut())
+                            .is_some_and(|o| o.remove("neoforge:conditions").is_some())
+                    } else {
+                        drop_unanswered_conditions(&mut recipe)
+                    };
                     let old_result = result_before_1_20_5(&recipe);
                     let upgraded = !old_result && upgrade_recipe(&mut recipe);
                     if upgraded {
@@ -1474,7 +1526,7 @@ pub fn carry(
                         report.recipes_old_result += usize::from(old_result);
                         report.recipes_kept.push(file.to_owned());
                     }
-                    if upgraded || renamed {
+                    if upgraded || renamed || answered {
                         bytes = serde_json::to_vec_pretty(&recipe).unwrap_or(bytes);
                     }
                     // A custom type of the mod's own is a machine's, if its
@@ -2088,6 +2140,35 @@ pub fn carry(
     Ok(report)
 }
 
+/// Drops the conditions of a kept recipe that only a mod's own code can answer (a config flag's):
+/// all of a kept recipe's passed (`recipe_off`), and Horizon refuses to start over a recipe with
+/// one it doesn't know. NeoForge's own stay. True when the recipe changed.
+fn drop_unanswered_conditions(recipe: &mut Value) -> bool {
+    fn known(condition: &Value) -> bool {
+        condition["type"]
+            .as_str()
+            .is_some_and(|t| t.starts_with("neoforge:"))
+            && (condition["values"].as_array().into_iter().flatten())
+                .chain(condition.get("value").filter(|v| v.is_object()))
+                .all(known)
+    }
+    let Some(list) = recipe
+        .get_mut("neoforge:conditions")
+        .and_then(Value::as_array_mut)
+    else {
+        return false;
+    };
+    let before = list.len();
+    list.retain(known);
+    let (after, empty) = (list.len(), list.is_empty());
+    if empty {
+        recipe
+            .as_object_mut()
+            .map(|o| o.remove("neoforge:conditions"));
+    }
+    after != before
+}
+
 /// A recipe of the mod's whose `neoforge:conditions` fail, so NeoForge never loads it: with the
 /// oracle, one it didn't load (a mod's own conditions, such as config flags, are only known
 /// there); without, NeoForge's own conditions read as the pack ports mods along.
@@ -2113,16 +2194,31 @@ fn recipe_off(
         return false;
     }
     let prefix = format!("{ns}:");
-    let ran = |f: &&Facts| {
-        f.recipes
-            .range(prefix.clone()..)
+    let of_mod = facts.and_then(|f| f.recipes.as_ref()).filter(|r| {
+        r.range(prefix.clone()..)
             .next()
             .is_some_and(|(k, _)| k.starts_with(&prefix))
-    };
-    match facts.filter(ran) {
-        Some(f) => !f.recipes.contains_key(&format!("{prefix}{path}")),
+    });
+    match of_mod {
+        Some(r) => !r.contains_key(&format!("{prefix}{path}")),
         None => !crate::lithostitched::conditions_pass(&recipe, loaded),
     }
+}
+
+/// A recipe of `data/<mod>/recipes/`, 1.20's folder, in a mod the oracle ran: 1.21 reads only
+/// `recipe/`, so the real game has none of them unless the oracle says otherwise.
+fn recipe_never_read(name: &str, facts: Option<&Facts>) -> bool {
+    let (Some(facts), Some(("data", ns, rest))) = (facts, split(name)) else {
+        return false;
+    };
+    let (Some(recipes), Some(path)) = (
+        &facts.recipes,
+        rest.strip_prefix("recipe/")
+            .and_then(|r| r.strip_suffix(".json")),
+    ) else {
+        return false;
+    };
+    facts.namespaces.contains(ns) && !recipes.contains_key(&format!("{ns}:{path}"))
 }
 
 /// The items a recipe makes, from every output key the machine converter reads
@@ -2191,6 +2287,10 @@ fn recipe_ingredients(recipe: &Value) -> Vec<&str> {
         match v {
             Value::String(item) if !item.starts_with('#') => out.push(item),
             Value::Array(list) => list.iter().for_each(|v| items(v, out)),
+            Value::Object(map) if !parts(map).is_empty() => parts(map)
+                .iter()
+                .filter_map(|field| map.get(*field))
+                .for_each(|v| items(v, out)),
             Value::Object(map) => out.extend(map.get("item").and_then(Value::as_str)),
             _ => {}
         }
@@ -2993,7 +3093,7 @@ mod tests {
             key: "example".into(),
             class: "content".into(),
             tier: "data".into(),
-            jar: Some(jar.clone()),
+            jar: Some(jar),
             ..Default::default()
         }];
         // Even a green harness leaves it partial: it checks blocks and items only.
@@ -3021,22 +3121,17 @@ mod tests {
 
         // The recipe count is left out when no result names `item`, and plural past one.
         let report_file = out.join("carry-report.json");
-        let carried_report: Value =
+        let mut carried_report: Value =
             serde_json::from_slice(&fs::read(&report_file).unwrap()).unwrap();
         for (n, says) in [(0, "(NBT in loot"), (2, "(2 recipe results name `item`")] {
-            let mut c = carried_report.clone();
-            c["recipes_old_result"] = json!(n);
-            fs::write(&report_file, serde_json::to_vec(&c).unwrap()).unwrap();
+            carried_report["recipes_old_result"] = json!(n);
+            fs::write(&report_file, serde_json::to_vec(&carried_report).unwrap()).unwrap();
             let reason = &report::build(&records, &work)[0].reason;
             assert!(reason.contains(says), "{reason}");
         }
 
         // An older build's report of the same jar carried nothing: not one Port can carry.
-        fs::write(
-            out.join("carry-report.json"),
-            br#"{"old_layout":true,"copied":0}"#,
-        )
-        .unwrap();
+        fs::write(report_file, br#"{"old_layout":true,"copied":0}"#).unwrap();
         let rows = report::build(&records, &work);
         assert_eq!(rows[0].status, Status::NotYet);
         assert!(rows[0].plain.contains("1.20 or older"), "{}", rows[0].plain);
@@ -3278,6 +3373,32 @@ mod tests {
         );
     }
 
+    /// An advancement with a trigger a mod registered in Java stays outside: one unknown
+    /// trigger stops the whole world from loading. Vanilla's triggers are carried, with or
+    /// without their namespace.
+    #[test]
+    fn advancements_with_a_mods_trigger_stay_outside() {
+        let mut ride = br#"{"criteria": {"a": {"trigger": "minecraft:impossible"},
+            "b": {"trigger": "m:ride_builtin"}}}"#
+            .to_vec();
+        let why = unreadable("data/m/advancement/ride.json", &mut ride).unwrap();
+        assert!(why.contains("m:ride_builtin"), "{why}");
+        for trigger in ["minecraft:tick", "tick"] {
+            let mut own =
+                format!(r#"{{"criteria": {{"a": {{"trigger": "{trigger}"}}}}}}"#).into_bytes();
+            assert_eq!(unreadable("data/m/advancement/own.json", &mut own), None);
+        }
+        // Only an advancement has triggers: the same words elsewhere are the mod's own business.
+        let text = br#"{"criteria": {"b": {"trigger": "m:ride_builtin"}}}"#;
+        for name in [
+            "data/m/quests/ride.json",
+            "data/m/quests/advancement/ride.json",
+            "assets/m/advancement/ride.json",
+        ] {
+            assert_eq!(unreadable(name, &mut text.to_vec()), None, "{name}");
+        }
+    }
+
     /// A death message type or effects a mod added in Java become vanilla's
     /// default; vanilla's own stay.
     #[test]
@@ -3437,12 +3558,64 @@ mod tests {
         assert!(!upgrade_recipe(&mut tag_list));
     }
 
+    /// NeoForge's ingredients made of others keep their kind; what they are made of is upgraded.
+    #[test]
+    fn upgrades_what_combined_ingredients_are_made_of() {
+        let old = |tag: &str| json!({"tag": tag});
+        assert_eq!(
+            ingredient(&json!({"type": "neoforge:intersection",
+                "children": [old("c:glass_blocks"), old("c:dyed/lime")]})),
+            Some(json!({"type": "neoforge:intersection",
+                "children": ["#c:glass_blocks", "#c:dyed/lime"]}))
+        );
+        assert_eq!(
+            ingredient(
+                &json!({"type": "neoforge:difference", "base": old("c:gems"),
+                "subtracted": {"type": "neoforge:compound",
+                    "children": [{"item": "gem:gem"}, [{"item": "gem:a"}, {"item": "gem:b"}]]}})
+            ),
+            Some(json!({"type": "neoforge:difference", "base": "#c:gems",
+                "subtracted": {"type": "neoforge:compound",
+                    "children": ["gem:gem", ["gem:a", "gem:b"]]}}))
+        );
+        // Only what the game reads counts: `ingredients` is the older name of `children`.
+        assert_eq!(
+            ingredient(
+                &json!({"type": "neoforge:compound", "children": [{"item": "gem:gem"}],
+                "ingredients": [{"type": "gem:any"}]})
+            ),
+            Some(json!({"type": "neoforge:compound", "children": ["gem:gem"],
+                "ingredients": [{"type": "gem:any"}]}))
+        );
+        // A part with no 26.3 form, or a kind of the mod's own, still leaves the recipe alone.
+        assert_eq!(
+            ingredient(&json!({"type": "neoforge:compound", "children": [{"type": "gem:any"}]})),
+            None
+        );
+        assert_eq!(
+            ingredient(&json!({"type": "gem:both", "children": [old("c:gems")]})),
+            None
+        );
+    }
+
+    /// An item inside a combined ingredient is one the recipe takes.
+    #[test]
+    fn a_combined_ingredient_names_its_items() {
+        let recipe = json!({"type": "minecraft:crafting_shaped", "key": {
+            "a": {"type": "neoforge:difference", "base": "gem:gem", "subtracted": "gem:dull"},
+            "b": {"type": "neoforge:compound", "children": ["#c:gems", {"item": "gem:old"}],
+                "ingredients": ["gem:unread"]}}});
+        let mut named = recipe_ingredients(&recipe);
+        named.sort_unstable();
+        assert_eq!(named, ["gem:dull", "gem:gem", "gem:old"]);
+    }
+
     /// A recipe already in 26.3's form, as a mod made for 26.3 writes it, is
     /// kept as it is and counted as one that loads: its list of items too.
     #[test]
     fn a_recipe_already_in_26_3_form_is_kept() {
         let list = json!(["minecraft:coal", "minecraft:charcoal"]);
-        assert_eq!(ingredient(&list), Some(list.clone()));
+        assert_eq!(ingredient(&list), Some(list));
         let mut torch = json!({"type": "minecraft:crafting_shaped", "pattern": ["X", "#"],
             "key": {"#": "minecraft:stick", "X": ["minecraft:coal", "minecraft:charcoal"]},
             "result": {"id": "m:torch", "count": 4}});
@@ -4796,6 +4969,53 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// A recipe left in 1.20's `recipes/` folder is carried under 1.21's name, but not where the
+    /// oracle ran the mod and the real game never read it.
+    #[test]
+    fn a_recipe_in_the_old_folder_is_left_out_when_the_oracle_never_loaded_it() {
+        let dir = temp_dir("old-recipe-folder");
+        let jar = dir.join("bench.jar");
+        let recipe = br##"{"type": "minecraft:crafting_shapeless", "ingredients": [{"item": "minecraft:stick"}], "result": {"id": "minecraft:stone", "count": 1}}"##;
+        write_jar(&jar, &[("data/example/recipes/saw.json", recipe)]);
+        let info = crate::jar::JarInfo {
+            mod_id: "example".into(),
+            ..Default::default()
+        };
+        let pack = Pack {
+            loaded: &|_| true,
+            mods: &|_| false,
+        };
+        let carried = |facts: Option<Value>| {
+            let facts: Option<Facts> = facts.map(|f| serde_json::from_value(f).unwrap());
+            let out = dir.join("out");
+            let conventions = BTreeMap::new();
+            let report = carry(
+                &jar,
+                &info,
+                &out,
+                facts.as_ref(),
+                &|_| true,
+                &pack,
+                &conventions,
+            );
+            let kept = out.join("carry/data/example/recipe/saw.json").exists();
+            assert_eq!(report.unwrap().recipes_off.is_empty(), kept);
+            kept
+        };
+        assert!(carried(None));
+        // The namespace may have recipes only, with no block or item of its own.
+        let facts = |namespace: &str, recipes: Value| json!({"namespaces": [namespace], "blocks": {}, "items": {}, "recipes": recipes});
+        assert!(!carried(Some(facts("example", json!({})))));
+        assert!(!carried(Some(facts("example", json!({"other:saw": {}})))));
+        assert!(carried(Some(facts("example", json!({"example:saw": {}})))));
+        // Facts of another mod, and facts that don't list recipes, say nothing about this one.
+        assert!(carried(Some(facts("other", json!({})))));
+        assert!(carried(Some(
+            json!({"namespaces": ["example"], "blocks": {}, "items": {}})
+        )));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// The oracle's recipes that passed `neoforge:conditions` are upgraded like any vanilla recipe;
     /// recipes absent from the oracle stay outside.
     #[test]
@@ -4873,6 +5093,89 @@ mod tests {
                 "data/gem/recipe/other.json"
             ]
         );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A machine's recipe behind a mod's own condition: what the oracle saw pass is dropped, NeoForge's own stays.
+    #[test]
+    fn conditions_only_a_mod_can_answer_are_dropped_from_kept_recipes() {
+        let dir = std::env::temp_dir().join(format!(
+            "horizon-port-pack-own-conditions-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let jar = dir.join("gem-1.0.jar");
+        let mut zip = zip::ZipWriter::new(fs::File::create(&jar).unwrap());
+        let own = json!({"type": "gem:flag", "flag": "on"});
+        let not_own = json!({"type": "neoforge:not", "value": {"type": "gem:flag", "flag": "off"}});
+        let any = json!({"type": "neoforge:or", "values": [own, {"type": "neoforge:false"}]});
+        let loaded = json!({"type": "neoforge:mod_loaded", "modid": "press"});
+        let present = json!({"type": "neoforge:not", "value": {"type": "neoforge:mod_loaded", "modid": "absent"}});
+        let recipe = |conditions: Value| {
+            json!({"type": "press:pressing", "ingredients": [{"item": "minecraft:stone"}],
+                "results": [{"id": "minecraft:gravel"}], "neoforge:conditions": conditions})
+            .to_string()
+        };
+        for (name, text) in [
+            (
+                "META-INF/neoforge.mods.toml",
+                "license = \"MIT\"\n[[mods]]\nmodId = \"gem\"\nversion = \"1.0\"\n".to_owned(),
+            ),
+            ("data/gem/recipe/own.json", recipe(json!([own]))),
+            (
+                "data/gem/recipe/mixed.json",
+                recipe(json!([own, loaded, not_own, any, present])),
+            ),
+            ("data/gem/recipe/plain.json", recipe(json!([loaded]))),
+            ("data/gem/recipe/off.json", recipe(json!([own]))),
+            (
+                "data/gem/recipe/old.json",
+                json!({"type": "minecraft:stonecutting", "ingredient": {"item": "minecraft:stone"},
+                    "result": {"item": "minecraft:gravel"}, "neoforge:conditions": [own]})
+                .to_string(),
+            ),
+        ] {
+            zip.start_file(name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(text.as_bytes()).unwrap();
+        }
+        zip.finish().unwrap();
+        let info = crate::jar::read(&jar).unwrap();
+        let pack = Pack {
+            loaded: &|m| m == "gem" || m == "press",
+            mods: &|_| false,
+        };
+        let ran = json!({"type": "press:pressing"});
+        let facts: Facts = serde_json::from_value(json!({"blocks": {}, "items": {},
+            "recipes": {"gem:own": ran, "gem:mixed": ran, "gem:plain": ran, "gem:old": {"type": "minecraft:stonecutting"}}}))
+        .unwrap();
+        let out = dir.join("out");
+        let report = carry(
+            &jar,
+            &info,
+            &out,
+            Some(&facts),
+            &|_| true,
+            &pack,
+            &BTreeMap::new(),
+        )
+        .unwrap();
+        let read = |name: &str| -> Value {
+            let file = out.join(format!("carry/data/gem/recipe/{name}.json"));
+            serde_json::from_slice(&fs::read(file).unwrap()).unwrap()
+        };
+        assert!(read("own").get("neoforge:conditions").is_none());
+        assert_eq!(read("own")["results"], json!([{"id": "minecraft:gravel"}]));
+        assert_eq!(
+            read("mixed")["neoforge:conditions"],
+            json!([loaded, present])
+        );
+        assert_eq!(read("plain")["neoforge:conditions"], json!([loaded]));
+        // One of vanilla's types that is otherwise carried as it was.
+        assert!(read("old").get("neoforge:conditions").is_none());
+        assert_eq!(read("old")["result"], json!({"item": "minecraft:gravel"}));
+        assert_eq!(report.recipes_off, ["data/gem/recipe/off.json"]);
         fs::remove_dir_all(&dir).unwrap();
     }
 

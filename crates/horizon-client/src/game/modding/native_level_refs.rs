@@ -1893,8 +1893,12 @@ fn horizontal_in_bounds(pos: [i32; 3]) -> bool {
 mod tests {
     use super::super::api_values::TryIntoApi;
     use super::super::{Dim, native_entity_refs::tests::with_game};
+    use horizon_client::chunk::Chunk;
+    use horizon_core::geometry::Direction;
     use horizon_core::position::BlockPos;
+    use mod_api::BlockUpdateFlags;
     use mod_api::{ChunkRef, LevelRef, LightLayer, WorldEpoch};
+    use std::sync::{Arc, Mutex};
 
     #[test]
     #[ignore = "daily"]
@@ -2029,9 +2033,8 @@ mod tests {
     #[ignore = "daily"]
     fn block_transform_preview_preserves_state_and_marks_simulation() {
         use super::super::native_guest_turn_tests::with_guests;
-        use horizon_client::{chunk::Chunk, items::ItemStack};
-        use mod_api::{BlockHit, BlockToolModificationEvent, Flow, Hand, Hooks, Host};
-        use std::sync::{Arc, Mutex};
+        use horizon_client::items::ItemStack;
+        use mod_api::{BlockHit, BlockToolModificationEvent, Flow, Hand, Host};
 
         struct Observer(Arc<Mutex<Vec<bool>>>);
         #[mod_api::__subscriptions]
@@ -2138,10 +2141,7 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn shared_level_signal_dispatches_and_clamps_part_output() {
-        use horizon_client::chunk::Chunk;
-        use horizon_core::geometry::Direction;
         use mod_api::Host;
-        use std::sync::Arc;
 
         mod_platform::__private::part_tests::signal_game_thread();
         with_game(|game| {
@@ -2169,10 +2169,7 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn shared_level_signal_reads_live_comparator_and_refuses_other_levels() {
-        use horizon_client::chunk::Chunk;
-        use horizon_core::geometry::Direction;
         use mod_api::Host;
-        use std::sync::Arc;
 
         with_game(|game| {
             game.world
@@ -2213,9 +2210,6 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn respawn_data_maps_and_ticks_write_through_the_handle_and_refuse_others() {
-        use horizon_client::chunk::Chunk;
-        use std::sync::Arc;
-
         with_game(|game| {
             let level = game.level("minecraft:overworld").unwrap();
             let stale = LevelRef::new(WorldEpoch::new(level.epoch().get() + 1), level.dimension());
@@ -2330,9 +2324,6 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn loaded_chunks_lists_the_level_in_order_without_loading() {
-        use horizon_client::chunk::Chunk;
-        use std::sync::Arc;
-
         with_game(|game| {
             let level = game.level("minecraft:overworld").unwrap();
             let before = level.loaded_chunks(game).unwrap().len();
@@ -2452,9 +2443,6 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn block_state_reads_stored_ids_and_refuses_unloaded_positions() {
-        use horizon_client::chunk::Chunk;
-        use std::sync::Arc;
-
         with_game(|game| {
             game.world
                 .chunks
@@ -2489,9 +2477,7 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn fluid_flow_reads_the_current_that_pushes_entities() {
-        use horizon_client::chunk::Chunk;
         use mod_api::Vec3;
-        use std::sync::Arc;
 
         with_game(|game| {
             game.world
@@ -2529,9 +2515,6 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn the_sky_from_below_water_stops_at_kelp_and_not_at_a_bubble_column() {
-        use horizon_client::chunk::Chunk;
-        use std::sync::Arc;
-
         with_game(|game| {
             game.world
                 .chunks
@@ -2573,9 +2556,6 @@ mod tests {
     /// `fluids` placed `dy` blocks above it: each a block id and its `level` property (0 is a
     /// source).
     fn pool(game: &mut super::super::Game<'_>, fluids: &[([i32; 3], &str, &str)]) -> i32 {
-        use horizon_client::chunk::Chunk;
-        use std::sync::Arc;
-
         game.world
             .chunks
             .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
@@ -2825,7 +2805,7 @@ mod tests {
         with_chunk_streaming(|game| {
             let stale_epoch = WorldEpoch::new(game.native_lifecycle.epoch().unwrap().get() + 1);
             let level = game.level(game.dim.id()).unwrap();
-            let stale_level = mod_api::LevelRef::new(stale_epoch, level.dimension());
+            let stale_level = LevelRef::new(stale_epoch, level.dimension());
             let stale = ChunkRef::new(stale_level, [0, 0]);
             assert_eq!(game.chunk_forced(stale), None);
             assert!(!game.chunk_set_forced(stale, true));
@@ -2837,7 +2817,7 @@ mod tests {
             } else {
                 Dim::Nether
             };
-            let parked = mod_api::LevelRef::new(level.epoch(), other.key());
+            let parked = LevelRef::new(level.epoch(), other.key());
             let chunk = ChunkRef::new(parked, [1, 1]);
             assert_eq!(game.chunk_forced(chunk), None);
             assert!(!game.chunk_set_forced(chunk, true));
@@ -2865,7 +2845,6 @@ mod tests {
     #[ignore = "daily"]
     fn a_level_ref_draws_from_its_levels_own_stream() {
         use horizon_core::random::RandomSource;
-        use mod_api::{LevelRef, ServerHost};
 
         with_game(|game| {
             let level = game.level(game.dim.id()).unwrap();
@@ -3069,13 +3048,11 @@ mod tests {
     fn chunk_ticket_diagnostics_distinguish_direct_sources_and_propagated_status() {
         use crate::game::execution_role::ExecutionRole;
         use horizon_client::{
-            chunk::Chunk,
             motion::PlayerMotion,
             ticket_levels::{Sources, ViewedTicket},
         };
         use horizon_core::geometry::Vec3;
         use mod_api::FullChunkStatus::{self, BlockTicking, EntityTicking, Full, Inaccessible};
-        use std::sync::Arc;
 
         with_machines(|game| {
             let insert = |game: &mut super::Game<'_>, level: LevelRef, [x, z]: [i32; 2]| {
@@ -3214,9 +3191,6 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn water_tickets_hydrate_real_farmland_and_preserve_vanilla_water_and_rain() {
-        use horizon_client::chunk::Chunk;
-        use std::sync::Arc;
-
         with_machines(|game| {
             game.install_live_features();
             let level = game.level(game.dim.id()).unwrap();
@@ -3394,8 +3368,7 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn water_tickets_are_not_restored_with_saved_farmland() {
-        use horizon_client::{chunk::Chunk, save::SaveDir, world::World};
-        use std::sync::Arc;
+        use horizon_client::{save::SaveDir, world::World};
 
         with_machines(|game| {
             let level = game.level(game.dim.id()).unwrap();
@@ -3595,7 +3568,7 @@ mod tests {
             let back = game.dim;
             game.enter_level(other).unwrap();
             game.enter_level(back).unwrap();
-            let parked = mod_api::LevelRef::new(level.epoch(), other.key());
+            let parked = LevelRef::new(level.epoch(), other.key());
             let chunk = ChunkRef::new(parked, [2, 2]);
             let _guard = in_mod("machines");
             let owner = mod_api::TicketOwner::Block([32, 64, 32]);
@@ -3713,12 +3686,10 @@ mod tests {
     #[ignore = "daily"]
     fn a_natural_spawning_ticket_far_from_every_player_runs_the_attempt_but_the_local_cap_refuses()
     {
-        use horizon_client::chunk::Chunk;
         use horizon_client::mobs::spawn_selection::{Category, SpawnPlayer, SpawnState};
         use horizon_client::motion::PlayerMotion;
         use horizon_core::geometry::Vec3;
         use mod_api::TicketOwner::Block;
-        use std::sync::Arc;
         with_machines(|game| {
             game.player = Some(PlayerMotion::new(game.motion, Vec3::ZERO).unwrap());
             for cx in 6..=10 {
@@ -4130,9 +4101,8 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn light_and_loaded_reads_match_the_games_query_and_load_nothing() {
-        use horizon_client::chunk::{Chunk, Light};
+        use horizon_client::chunk::Light;
         use mod_api::LevelHost;
-        use std::sync::Arc;
 
         with_game(|game| {
             let mut chunk = Chunk::empty(0, 0);
@@ -4187,9 +4157,6 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn check_light_queues_the_cell_with_the_light_edits() {
-        use horizon_client::chunk::Chunk;
-        use std::sync::Arc;
-
         with_game(|game| {
             game.world
                 .chunks
@@ -4215,10 +4182,7 @@ mod tests {
     fn load_chunk_brings_a_lit_full_chunk_under_a_ticket_that_expires_after_a_tick() {
         use crate::game::Dim;
         use horizon_client::streaming::MAX_CHUNK_COORDINATE;
-        use mod_api::{
-            ChunkLoadEvent, ChunkStatus, FullChunkStatus, Hooks, ModEntry, ServerHost, WorldEpoch,
-        };
-        use std::sync::{Arc, Mutex};
+        use mod_api::{ChunkLoadEvent, ChunkStatus, FullChunkStatus};
 
         struct Observer(Arc<Mutex<Vec<(String, [i32; 2], bool)>>>);
         #[mod_api::__subscriptions]
@@ -4348,7 +4312,6 @@ mod tests {
     #[ignore = "daily"]
     fn load_chunk_refuses_clients() {
         use super::super::native_entity_refs::tests::with_client_game;
-        use mod_api::WorldEpoch;
 
         with_client_game(|game| {
             let level = LevelRef::new(WorldEpoch::new(0), game.dim.key());
@@ -4359,13 +4322,9 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn brush_block_advances_dusted_unpacks_loot_and_completes_on_tenth_stroke() {
-        use horizon_client::chunk::Chunk;
         use horizon_client::containers::BlockEntity;
-        use horizon_core::geometry::Direction;
         use horizon_core::nbt::Tag;
         use horizon_items::items::ItemStack;
-        use mod_api::BlockUpdateFlags;
-        use std::sync::Arc;
 
         with_game(|game| {
             game.options.dedicated = Some(Vec::new());
@@ -4468,10 +4427,7 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn brush_block_refuses_invalid_targets_and_open_transactions() {
-        use horizon_client::chunk::Chunk;
-        use horizon_core::geometry::Direction;
-        use mod_api::{BlockUpdateFlags, HostTransaction};
-        use std::sync::Arc;
+        use mod_api::HostTransaction;
 
         with_game(|game| {
             game.options.dedicated = Some(Vec::new());
@@ -4532,12 +4488,9 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn brush_block_passes_explicit_player_and_detached_tool_to_loot_drops() {
-        use horizon_client::chunk::Chunk;
         use horizon_client::containers::BlockEntity;
-        use horizon_core::geometry::Direction;
         use horizon_items::items::ItemStack;
-        use mod_api::{BlockUpdateFlags, ItemKey};
-        use std::sync::{Arc, Mutex};
+        use mod_api::ItemKey;
 
         struct LootProbe(Arc<Mutex<Vec<(Option<u128>, Option<ItemKey>)>>>);
 
@@ -4636,9 +4589,12 @@ mod tests {
 
 #[cfg(test)]
 mod environment_read_tests {
+    use crate::game::execution_role::ExecutionRole;
     use crate::game::{Dim, native_entity_refs::tests::with_game};
     use horizon_client::chunk::Chunk;
     use horizon_client::vanillagen::{TerrainResources, VanillaTerrain};
+    use horizon_protocol::connection::Pipe;
+    use mod_api::StructureSearch;
     use mod_api::{BiomeSearch, LevelRef, WorldEpoch};
     use std::sync::Arc;
 
@@ -4658,9 +4614,6 @@ mod environment_read_tests {
     #[test]
     #[ignore = "daily"]
     fn biome_reads_follow_live_cells_parked_levels_and_client_login_without_loading() {
-        use crate::game::execution_role::ExecutionRole;
-        use horizon_protocol::connection::Pipe;
-
         with_game(|game| {
             let overworld = game.level("minecraft:overworld").unwrap();
             paint_biome(game, "minecraft:plains");
@@ -4765,9 +4718,6 @@ mod environment_read_tests {
     #[test]
     #[ignore = "daily"]
     fn environment_floats_read_time_weather_and_the_biome_at_a_position() {
-        use crate::game::execution_role::ExecutionRole;
-        use horizon_protocol::connection::Pipe;
-
         with_game(|game| {
             let overworld = game.level("minecraft:overworld").unwrap();
             paint_biome(game, "minecraft:plains");
@@ -4844,8 +4794,6 @@ mod environment_read_tests {
     #[test]
     #[ignore = "daily"]
     fn environment_values_are_typed_and_answer_for_a_clients_level() {
-        use crate::game::execution_role::ExecutionRole;
-        use horizon_protocol::connection::Pipe;
         use mod_api::{EnvironmentValue as V, MoonPhase};
 
         with_game(|game| {
@@ -4943,9 +4891,7 @@ mod environment_read_tests {
     #[test]
     #[ignore = "daily"]
     fn sky_and_logical_height_read_the_named_dimension_and_client_state() {
-        use crate::game::execution_role::ExecutionRole;
         use horizon_client::chunk::LevelShape;
-        use horizon_protocol::connection::Pipe;
 
         with_game(|game| {
             let overworld = game.level("minecraft:overworld").unwrap();
@@ -5146,8 +5092,6 @@ mod environment_read_tests {
     #[test]
     #[ignore = "daily"]
     fn nearest_structure_uses_the_named_generator_without_loading_resident_chunks() {
-        use mod_api::StructureSearch;
-
         with_game(|game| {
             let terrain = terrain_locator(game, 12345, "minecraft:overworld");
             game.end.set_locator(Some(terrain));
@@ -5231,7 +5175,7 @@ mod environment_read_tests {
     #[test]
     #[ignore = "daily"]
     fn structures_at_names_the_starts_whose_box_holds_a_position() {
-        use mod_api::{StructureAt, StructureSearch};
+        use mod_api::StructureAt;
 
         with_game(|game| {
             let terrain = terrain_locator(game, 12345, "minecraft:overworld");
@@ -5310,8 +5254,6 @@ mod environment_read_tests {
     #[test]
     #[ignore = "daily"]
     fn structure_starts_gives_the_starts_a_chunk_refers_to_with_their_pieces() {
-        use mod_api::StructureSearch;
-
         with_game(|game| {
             let terrain = terrain_locator(game, 12345, "minecraft:overworld");
             game.end.set_locator(Some(terrain.clone()));

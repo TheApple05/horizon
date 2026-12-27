@@ -126,13 +126,15 @@ def use_paths(values, prefix=()):
     for part in parts:
         if not part:
             continue
+        # Keep an extern-prelude root through nested imports and alias expansion.
+        root = prefix + (("::",) if not prefix and part[0] == "::" else ())
         if "{" in part:
             at = part.index("{")
             head = tuple(v for v in part[:at] if v != "::")
-            yield from use_paths(part[at + 1:-1], prefix + head)
+            yield from use_paths(part[at + 1:-1], root + head)
         else:
             at = part.index("as") if "as" in part else len(part)
-            path = prefix + tuple(v for v in part[:at] if v != "::")
+            path = root + tuple(v for v in part[:at] if v != "::")
             alias = part[at + 1] if at < len(part) else path[-1]
             yield path, alias
 
@@ -165,20 +167,49 @@ def source_findings(path: Path, source: str):
             if expanded == (parts[0],):
                 break
             parts = expanded + parts[1:]
-        return parts
+        return parts[1:] if parts and parts[0] == "::" else parts
 
     findings = []
+
+    def starts_extern_path(segment, i):
+        # A leading :: names the extern prelude, unlike a separator inside a path.
+        if not i:
+            return True
+        previous = segment[i - 1].value
+        if previous in {">", ")", "]"}:
+            # A higher-ranked trait bound (for<'a>), restricted visibility (pub(crate))
+            # or field attribute (#[cfg(...)]) can introduce a type; an ordinary closing
+            # delimiter or a generic/qualified path's closing > does not.
+            opening, introducer = {">": ("<", "for"), ")": ("(", "pub"), "]": ("[", "#")}[previous]
+            depth = 0
+            for j in range(i - 1, -1, -1):
+                if segment[j].value == previous:
+                    depth += 1
+                elif segment[j].value == opening:
+                    depth -= 1
+                    if depth == 0:
+                        return j > 0 and segment[j - 1].value == introducer
+            return False
+        if re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*", previous):
+            return previous in {"as", "dyn", "impl", "mut", "const", "pub", "where"} or (
+                i >= 2 and segment[i - 2].value == "'")
+        return True
 
     def inspect(segment, aliases, function="", owner=""):
         for i, token in enumerate(segment):
             if i and segment[i - 1].value == "::":
                 continue
-            parts = [token.value]
-            j = i + 1
+            absolute = token.value == "::"
+            if absolute and (i + 1 == len(segment) or not starts_extern_path(segment, i)):
+                continue
+            first = i + int(absolute)
+            parts = [segment[first].value]
+            j = first + 1
             while j + 1 < len(segment) and segment[j].value == "::":
                 parts.append(segment[j + 1].value)
                 j += 2
-            parts = resolve(tuple(parts), aliases)
+            # An absolute extern-prelude name cannot be shadowed by a local import.
+            parts = tuple(parts) if absolute else resolve(tuple(parts), aliases)
             if not parts:
                 continue
             if parts[0] in ENGINE:
@@ -259,6 +290,8 @@ def source_findings(path: Path, source: str):
 
 
 def _join_path(parts):
+    if parts and parts[0] == "::":
+        return ["::", *_join_path(parts[1:])]
     return [v for i, part in enumerate(parts) for v in (("::", part) if i else (part,))]
 
 

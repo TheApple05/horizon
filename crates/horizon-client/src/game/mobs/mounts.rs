@@ -382,14 +382,17 @@ impl Game<'_> {
         (sneaking, dandelion)
     }
     /// Whether a click with `item` ends at the mount's own feeding without the
-    /// mount eating. `Horse`, `AbstractChestedHorse` and `ZombieHorse.mobInteract`
-    /// return `fedFood`'s result, which is `PASS` then: no swing, the food
-    /// stays. A mount with a passenger (`isVehicle`) never reaches `fedFood`:
-    /// `AbstractHorse.mobInteract` hands the click to `Animal.mobInteract`,
-    /// which feeds it like any other animal.
+    /// mount eating. `Horse`, `AbstractChestedHorse`, `ZombieHorse` and
+    /// `Camel.mobInteract` return `fedFood`'s result, which is `PASS` then: no
+    /// swing, the food stays. A mount with a passenger (`isVehicle`) never
+    /// reaches `fedFood`: `AbstractHorse.mobInteract` hands the click to
+    /// `Animal.mobInteract`, which feeds it like any other animal. A camel
+    /// does: `Camel.mobInteract` has no `isVehicle` check.
     pub(super) fn food_offered_to_mount(&self, index: usize, item: &str) -> bool {
         let m = &self.mobs[index];
-        if m.rider.is_some() || self.mount_passenger_count(m.id) > 0 {
+        if !matches!(m.species(), Species::Camel | Species::CamelHusk)
+            && (m.rider.is_some() || self.mount_passenger_count(m.id) > 0)
+        {
             return false;
         }
         let (sneaking, dandelion) = self.mount_hand();
@@ -431,8 +434,8 @@ impl Game<'_> {
             return false;
         }
         let (sneaking, dandelion) = self.mount_hand();
-        // Horse / ZombieHorse.mobInteract: food is fed, and anything else in
-        // hand makes an untamed one mad instead of seating the player.
+        // Horse / ZombieHorse / Camel.mobInteract: food is fed, and anything
+        // else in hand makes an untamed horse mad instead of seating the player.
         let mut events = Vec::new();
         match equine::held_item(
             &mut self.mobs[index],
@@ -1782,9 +1785,6 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn steering_stick_break_converts_to_fishing_rod() {
-        use horizon_client::mobs::Mob;
-        use horizon_client::motion::PlayerMotion;
-        use horizon_core::geometry::Vec3;
         super::super::native_entity_refs::tests::with_game(|game| {
             game.player = Some(PlayerMotion::new(game.motion, Vec3::ZERO).unwrap());
             let kind = game.res.mob_types().get("minecraft:pig").unwrap().clone();
@@ -2811,6 +2811,62 @@ mod tests {
             Some(1),
             "and takes one"
         );
+    }
+
+    /// `Camel.mobInteract` returns `fedFood`'s result for the camel's food, and
+    /// that is `PASS` when it eats nothing: a whole camel that has just bred
+    /// leaves the cactus, and a whole camel husk, which never falls in love,
+    /// leaves the rabbit's foot. Nobody is seated, with or without a passenger
+    /// aboard, and the arm does not swing. A hurt one still eats.
+    #[test]
+    #[ignore = "daily"]
+    fn a_camel_offered_food_it_does_not_eat_seats_nobody() {
+        let mut resources = None;
+        let Some(mut game) = server_game(&mut resources) else {
+            return;
+        };
+        let click = || {
+            Some(crate::game::InteractTarget {
+                id: 7,
+                location: [0.0; 3],
+            })
+        };
+        for (kind, food, age) in [
+            ("minecraft:camel", "minecraft:cactus", 6000),
+            ("minecraft:camel_husk", "minecraft:rabbit_foot", 0),
+        ] {
+            for passenger in [false, true] {
+                let case = format!("{kind}, passenger: {passenger}");
+                mount(&mut game, kind, 7, [1.5, 64.0, -2.5], 7);
+                game.mobs[0].extra.age = age;
+                if passenger {
+                    let husk = game.res.mob_types().get("minecraft:husk").unwrap().clone();
+                    let mut rider =
+                        horizon_client::mobs::Mob::new(8, husk, Vec3::new(1.5, 64.0, -2.5), 0.0);
+                    rider.extra.mount = Some(7);
+                    game.mobs.push(rider);
+                }
+                let held = |game: &Game<'_>| {
+                    game.inventory[game.selected]
+                        .as_ref()
+                        .map(|s| (s.item.to_string(), s.count))
+                };
+                game.inventory[game.selected] = Some(ItemStack::new(food, 5));
+                let swings = game.swings_started;
+                assert!(game.interact_mob(click()).unwrap(), "{case}: click ends");
+                assert_eq!(game.riding, None, "{case}: nobody is seated");
+                assert_eq!(held(&game), Some((food.to_string(), 5)), "{case}");
+                assert_eq!(game.mobs[0].extra.in_love, 0, "{case}");
+                assert_eq!(game.swings_started, swings, "{case}: no swing");
+
+                let max = game.mobs[0].attrs.max_health;
+                game.mobs[0].health = max - 4.0;
+                assert!(game.interact_mob(click()).unwrap(), "{case}: it eats");
+                assert_eq!(game.mobs[0].health, max - 2.0, "{case}: heals 2");
+                assert_eq!(held(&game), Some((food.to_string(), 4)), "{case}");
+                assert_eq!(game.riding, None, "{case}: eating seats nobody");
+            }
+        }
     }
 }
 

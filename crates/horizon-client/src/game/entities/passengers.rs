@@ -1277,7 +1277,6 @@ mod trap_scatter_tests;
 #[cfg(test)]
 mod lazy_passenger_tests {
     use super::*;
-    use horizon_client::mobs::Mob;
 
     fn ticking_neighborhood(game: &mut Game<'_>) {
         game.settings.simulation_distance = 4;

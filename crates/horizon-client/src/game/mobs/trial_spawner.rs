@@ -169,11 +169,7 @@ impl Game<'_> {
     }
     /// The trial spawner block at `key`: its state and ominous flag.
     pub(super) fn trial_spawner_block(&self, key: Pos) -> Option<(TrialState, bool)> {
-        let block = self
-            .pack
-            .assets
-            .registry
-            .state(self.world.block(key.0, key.1, key.2))?;
+        let block = self.pack.assets.registry.state(self.trial_block(key))?;
         if horizon_client::block_entity_types::factory_block(&block.name)
             != "minecraft:trial_spawner"
         {

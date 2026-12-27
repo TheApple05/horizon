@@ -563,6 +563,14 @@ def official_link(artifacts: list[dict], target: Path, folder: Path) -> Path:
     return folder
 
 
+def one_unit(manifest: str) -> list[str]:
+    """Cargo's arguments that build every crate as one unit again. The release profile splits the largest crates to build
+    faster and relies on LTO to optimise across the pieces; the SDK's game is built without LTO."""
+    packages = tomllib.loads(manifest)["profile"][PROFILE].get("package", {})
+    return [word for name, settings in packages.items() if "codegen-units" in settings
+            for word in ("--config", f"profile.{PROFILE}.package.{name}.codegen-units=1")]
+
+
 def build(out: Path, server: bool) -> None:
     layout = package_format(ROOT)
     # Resolved here: the staging and build steps run from the staged copy.
@@ -582,9 +590,13 @@ def build(out: Path, server: bool) -> None:
     rpath = ["-C", "link-arg=-Wl,-rpath,$ORIGIN"] if sys.platform == "linux" else []
     # Encoded flags take precedence over RUSTFLAGS in Cargo.
     environment = {key: value for key, value in os.environ.items() if key != "CARGO_ENCODED_RUSTFLAGS"}
+    if host.endswith("-windows-gnu"):
+        # MinGW has no EGL headers, so SDL's own (which MSVC builds already use) must stand in.
+        for flags_variable in ("CFLAGS_", "CXXFLAGS_"):
+            environment[flags_variable + host.replace("-", "_")] = "-DSDL_USE_BUILTIN_OPENGL_DEFINITIONS"
     # --timings writes target/prebuilt/cargo-timings/, outside the package; the workflow uploads it on its own.
     common = [*(["--timings"] if os.environ.get(TIMINGS) else []), "--target", host, "--profile", PROFILE,
-              "--message-format", "json-render-diagnostics"]
+              "--message-format", "json-render-diagnostics", *one_unit((staged / "Cargo.toml").read_text(encoding="utf-8"))]
     flags = " ".join([rustflags, *rpath])
     if server:
         # The dedicated server's game is horizon-client's, with no Horizon part (docs/layers.md, "What players get").

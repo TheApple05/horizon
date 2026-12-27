@@ -1101,3 +1101,32 @@ fn nested_edits_preserve_oversized_parents_without_signalling() {
         );
     });
 }
+
+/// `AbstractFurnaceBlockEntity.setItem` calls `setChanged` only for the input
+/// slot, so writing the fuel or result slot leaves a comparator asleep.
+#[test]
+#[ignore = "daily"]
+fn item_replace_furnace_fuel_and_result_leave_the_comparator() {
+    for kind in ["furnace", "blast_furnace", "smoker"] {
+        with_game(|game| {
+            beside_comparator(game, kind);
+            for (slot, item) in [(1, "lava_bucket 1"), (2, "raw_iron 9")] {
+                assert!(game.run_command(&format!(
+                    "item replace block 4 200 4 container.{slot} with minecraft:{item}"
+                )));
+                assert!(!comparator_pending(game), "{kind} slot {slot}: the write");
+                for tick in 0..4 {
+                    game.tick_furnace((4, 200, 4)).unwrap();
+                    assert!(!comparator_pending(game), "{kind} slot {slot}: tick {tick}");
+                }
+            }
+            // The input slot does call `setChanged`.
+            assert!(
+                game.run_command(
+                    "item replace block 4 200 4 container.0 with minecraft:raw_iron 1"
+                )
+            );
+            assert!(comparator_pending(game), "{kind}: input");
+        });
+    }
+}

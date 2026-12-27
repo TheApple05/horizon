@@ -470,7 +470,13 @@ impl Game<'_> {
         });
         let outside = self.players_outside(id);
         // AbstractBoat.tick leaves out what carries it (`entity.hasPassenger(this)`).
-        let carriers = self.vehicle_carriers(id);
+        // Looked up once, and only when something is near enough to need it.
+        let carriers = std::cell::OnceCell::new();
+        let carried_by = |other: u32| {
+            carriers
+                .get_or_init(|| self.vehicle_carriers(id))
+                .contains(&other)
+        };
         let touching = !near.is_empty()
             || outside
                 .iter()
@@ -489,7 +495,7 @@ impl Game<'_> {
                 let m = &self.mobs[j];
                 if !pushable(m)
                     || m.extra.mount.is_some() && self.mob_root_vehicle(j) == Some(id)
-                    || carriers.contains(&m.id)
+                    || carried_by(m.id)
                 {
                     return None;
                 }
@@ -507,14 +513,12 @@ impl Game<'_> {
             (k != i
                 && ob.bounds().intersects(area)
                 && boat_pushes(bb, ob.bounds(), true)
-                && !carriers.contains(&ob.id))
+                && !carried_by(ob.id))
             .then_some((ob.join, Met::Boat(ob.id)))
         }));
         met.extend(self.carts.iter().filter_map(|c| {
-            (c.bounds().intersects(area)
-                && boat_pushes(bb, c.bounds(), false)
-                && !carriers.contains(&c.id))
-            .then_some((c.join, Met::Cart(c.id)))
+            (c.bounds().intersects(area) && boat_pushes(bb, c.bounds(), false) && !carried_by(c.id))
+                .then_some((c.join, Met::Cart(c.id)))
         }));
         met.sort_by_key(|&(join, _)| join);
         let player_team = teams.of(Who::Player);

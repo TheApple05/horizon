@@ -1405,12 +1405,12 @@ impl Game<'_> {
 mod tests {
     use super::super::api_values::TryIntoApi;
     use super::*;
+    use horizon_client::{entities::ArmorStand, motion::PlayerMotion};
     use horizon_core::geometry::Vec3;
 
     #[test]
     #[ignore = "daily"]
     fn durability_handle_and_held_path_share_rng_and_damage() {
-        use horizon_client::motion::PlayerMotion;
         use horizon_core::random::RandomSource;
         use mod_api::ServerHost;
         super::super::native_entity_refs::tests::with_game(|game| {
@@ -1510,7 +1510,6 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn armor_hit_matches_old_draws_and_break_order() {
-        use horizon_client::motion::PlayerMotion;
         use horizon_core::random::RandomSource;
         super::super::native_entity_refs::tests::with_game(|game| {
             game.player = Some(PlayerMotion::new(game.motion, Vec3::ZERO).unwrap());
@@ -1614,8 +1613,6 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn immutable_host_attribute_read_refreshes_live_cache() {
-        use horizon_client::motion::PlayerMotion;
-        use horizon_world::attributes::{Modifier, Operation};
         use mod_api::Host;
         super::super::native_entity_refs::tests::with_game(|game| {
             game.player = Some(PlayerMotion::new(game.motion, Vec3::ZERO).unwrap());
@@ -1672,9 +1669,6 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_handle_lists_its_attributes_and_reads_its_modifiers() {
-        use horizon_client::entities::ArmorStand;
-        use horizon_client::mobs::Mob;
-        use horizon_client::motion::PlayerMotion;
         use horizon_items::equipment::HEAD;
         use mod_api::{AttributeOperation, AttributeOperation::*, Identifier, ModifierLifetime::*};
         let modifier = |id: &str, amount: f64, operation: AttributeOperation| {
@@ -1793,9 +1787,6 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn living_reads_answer_the_vanilla_defaults_and_a_gone_entity_reads_none() {
-        use horizon_client::entities::ArmorStand;
-        use horizon_client::mobs::Mob;
-        use horizon_client::motion::PlayerMotion;
         super::super::native_entity_refs::tests::with_game(|game| {
             let zombie = game
                 .res
@@ -1849,7 +1840,7 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn kill_credit_prefers_the_player_reference_and_never_falls_back_when_unresolved() {
-        use horizon_client::mobs::{Damage, Mob};
+        use horizon_client::mobs::Damage;
 
         super::super::native_guest_turn_tests::with_guests(|game| {
             let pig = game.res.mob_types().get("minecraft:pig").unwrap().clone();
@@ -1907,8 +1898,6 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn kill_credit_resolves_high_bit_player_id() {
-        use horizon_client::mobs::Mob;
-
         super::super::native_guest_turn_tests::with_guests(|game| {
             let high_bit_id: u32 = 0x8000_0007;
             let wire_id = super::super::entity_id_to_wire(high_bit_id);
@@ -1932,8 +1921,6 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_mobs_last_attacker_names_a_mob_the_host_and_none_when_displaced() {
-        use horizon_client::mobs::Mob;
-        use horizon_client::motion::PlayerMotion;
         super::super::native_entity_refs::tests::with_game(|game| {
             let pig = game.res.mob_types().get("minecraft:pig").unwrap().clone();
             game.mobs.push(Mob::new(12, pig, Vec3::ZERO, 0.0));
@@ -1970,7 +1957,6 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn set_health_can_store_zero() {
-        use horizon_client::mobs::Mob;
         super::super::native_entity_refs::tests::with_game(|game| {
             let zombie = game
                 .res
@@ -1990,7 +1976,6 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn set_health_journal_restores_nested_player_and_mob_writes() {
-        use horizon_client::motion::PlayerMotion;
         super::super::native_entity_refs::tests::with_game(|game| {
             let zombie = game
                 .res
@@ -2077,7 +2062,6 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn heal_uses_the_vanilla_signed_sum() {
-        use horizon_client::mobs::Mob;
         super::super::native_entity_refs::tests::with_game(|game| {
             let zombie = game
                 .res
@@ -2098,8 +2082,6 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn absorbed_player_hit_still_remembers_the_living_attacker() {
-        use horizon_client::mobs::Mob;
-        use horizon_client::motion::PlayerMotion;
         super::super::native_entity_refs::tests::with_game(|game| {
             let zombie = game
                 .res
@@ -2171,8 +2153,6 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn raw_health_write_can_change_a_dead_entity_but_heal_cannot() {
-        use horizon_client::mobs::Mob;
-        use horizon_client::motion::PlayerMotion;
         super::super::native_entity_refs::tests::with_game(|game| {
             let pig = game.res.mob_types().get("minecraft:pig").unwrap().clone();
             game.mobs.push(Mob::new(12, pig, Vec3::ZERO, 0.0));
@@ -2206,8 +2186,6 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn set_hand_item_writes_the_hands_slot() {
-        use horizon_client::mobs::Mob;
-        use horizon_client::motion::PlayerMotion;
         use mod_api::ServerHost;
         super::super::native_entity_refs::tests::with_game(|game| {
             game.player = Some(PlayerMotion::new(game.motion, Vec3::ZERO).unwrap());
@@ -2270,7 +2248,6 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn mob_equipment_writes_emit_vanilla_equip_events() {
-        use horizon_client::mobs::Mob;
         super::super::native_entity_refs::tests::with_game(|game| {
             let kind = game
                 .res
@@ -2332,7 +2309,7 @@ mod tests {
                 (0, 0),
                 std::sync::Arc::new(horizon_client::chunk::Chunk::empty(0, 0)),
             );
-            let mut stand = horizon_client::entities::ArmorStand::new(16, Vec3::ZERO, 0.0);
+            let mut stand = ArmorStand::new(16, Vec3::ZERO, 0.0);
             stand.id = 16;
             game.armor_stands.push(stand);
             let mut dragon = super::super::dragon::Dragon::new(Vec3::ZERO, 0.0, 0);
@@ -2379,7 +2356,6 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn enchantment_level_reads_a_mobs_worn_stack() {
-        use horizon_client::mobs::Mob;
         super::super::native_entity_refs::tests::with_game(|game| {
             let kind = game
                 .res
@@ -2448,7 +2424,6 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn mob_equipment_writes_keep_full_stacks() {
-        use horizon_client::mobs::Mob;
         super::super::native_entity_refs::tests::with_game(|game| {
             for (id, kind) in [
                 (12, "minecraft:zombie"),
@@ -2552,7 +2527,7 @@ mod tests {
             let dragon = game.living(game.entity(40).unwrap()).unwrap();
             // The dragon and an armor stand store all eight slots, full
             // stacks included, and save them through the real codecs.
-            let mut stand = horizon_client::entities::ArmorStand::new(16, Vec3::ZERO, 0.0);
+            let mut stand = ArmorStand::new(16, Vec3::ZERO, 0.0);
             stand.id = 16;
             game.armor_stands.push(stand);
             let stand = game.living(game.entity(16).unwrap()).unwrap();
@@ -2595,13 +2570,7 @@ mod tests {
             body.damage = 4;
             body.data_mut().custom_name = Some(horizon_core::nbt::Tag::String("armor".into()));
             let saddle = ItemStack::new("minecraft:saddle", 1);
-            game.player = Some(
-                horizon_client::motion::PlayerMotion::new(
-                    game.motion,
-                    horizon_core::geometry::Vec3::ZERO,
-                )
-                .unwrap(),
-            );
+            game.player = Some(PlayerMotion::new(game.motion, Vec3::ZERO).unwrap());
             game.audio.capture = Some(Vec::new());
             for (name, stack) in [("armor.body", &body), ("saddle", &saddle)] {
                 let slots = game.slots_named(&owner, name);
@@ -2674,11 +2643,7 @@ mod tests {
             vec![ModEntry::new("first_tick_equipment", Box::new(Reequip))].into(),
             || {
                 super::super::native_entity_refs::tests::with_game(|game| {
-                    let mut stand = horizon_client::entities::ArmorStand::new(
-                        18,
-                        Vec3::new(0.5, 70.0, 0.5),
-                        0.0,
-                    );
+                    let mut stand = ArmorStand::new(18, Vec3::new(0.5, 70.0, 0.5), 0.0);
                     stand.no_gravity = true;
                     stand.equipment[0] = Some(ItemStack::new("minecraft:stone", 1));
                     game.armor_stands.push(stand);
@@ -2752,22 +2717,13 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_wolf_throws_and_reads_tamed_and_owner() {
-        use horizon_client::{chunk::Chunk, entities::ArmorStand};
+        use horizon_client::chunk::Chunk;
 
         super::super::native_entity_refs::tests::with_game(|game| {
             game.world
                 .chunks
                 .insert((0, 0), std::sync::Arc::new(Chunk::empty(0, 0)));
-            let id = game
-                .spawn_mob(
-                    "minecraft:wolf",
-                    [2.5, 64.0, 2.5],
-                    true,
-                    super::super::creatures::SpawnSite::Finalizing(
-                        horizon_client::mobs::spawn_rules::Reason::Command,
-                    ),
-                )
-                .unwrap();
+            let id = super::spawn_test_mob(game, "minecraft:wolf", [2.5, 64.0, 2.5]);
             let wolf = game.living(game.entity(id).unwrap()).unwrap();
             assert_eq!(game.living_is_tamed(wolf), Some(false));
             assert_eq!(game.living_owner(wolf), None);
@@ -2817,13 +2773,7 @@ mod tests {
     #[ignore = "daily"]
     fn player_mod_drop_and_drop_key_have_equivalent_motion() {
         super::super::native_entity_refs::tests::with_game(|game| {
-            game.player = Some(
-                horizon_client::motion::PlayerMotion::new(
-                    game.motion,
-                    horizon_core::geometry::Vec3::ZERO,
-                )
-                .unwrap(),
-            );
+            game.player = Some(PlayerMotion::new(game.motion, Vec3::ZERO).unwrap());
             game.world.chunks.insert(
                 (0, 0),
                 std::sync::Arc::new(horizon_client::chunk::Chunk::empty(0, 0)),
@@ -2880,9 +2830,7 @@ mod tests {
             };
             mod_platform::testing::with_mods(mods, || {
                 super::super::native_entity_refs::tests::with_game(|game| {
-                    game.player = Some(
-                        horizon_client::motion::PlayerMotion::new(game.motion, Vec3::ZERO).unwrap(),
-                    );
+                    game.player = Some(PlayerMotion::new(game.motion, Vec3::ZERO).unwrap());
                     super::super::native_entity_refs::tests::bind_local_player(game, 42, 123);
                     game.yaw = 0.0;
                     game.pitch = 0.0;
@@ -2940,12 +2888,7 @@ mod tests {
     #[ignore = "daily"]
     fn armor_stand_drop_does_not_swing() {
         super::super::native_entity_refs::tests::with_game(|game| {
-            game.armor_stands
-                .push(horizon_client::entities::ArmorStand::new(
-                    90,
-                    horizon_core::geometry::Vec3::ZERO,
-                    0.0,
-                ));
+            game.armor_stands.push(ArmorStand::new(90, Vec3::ZERO, 0.0));
             let stand = game.living(game.entity(90).unwrap()).unwrap();
             let before = game.swings_started;
             assert!(
@@ -2968,8 +2911,6 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn the_engines_own_portal_melee_freeze_and_air_answers() {
-        use horizon_client::mobs::Mob;
-        use horizon_client::motion::PlayerMotion;
         use mod_api::Host;
         super::super::native_entity_refs::tests::with_game(|game| {
             // Two piglins an arm's length apart, and one a stride away.
@@ -3107,8 +3048,7 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_sleepers_bed_orientation() {
-        use horizon_client::mobs::Mob;
-        use mod_api::{Direction, Host};
+        use mod_api::Host;
         super::super::native_entity_refs::tests::with_game(|game| {
             // A floor with a red bed on it, facing north.
             for (x, z) in (-1..=1).flat_map(|x| (-1..=1).map(move |z| (x, z))) {
@@ -3162,8 +3102,7 @@ mod tests {
             let host: &dyn Host = game;
             assert_eq!(sleeper.bed_orientation(host), None);
             // A player asleep in the same bed answers the same facing.
-            game.player =
-                Some(horizon_client::motion::PlayerMotion::new(game.motion, Vec3::ZERO).unwrap());
+            game.player = Some(PlayerMotion::new(game.motion, Vec3::ZERO).unwrap());
             crate::game::native_entity_refs::tests::bind_local_player(game, 20, 123);
             game.sleeping = Some([2, 63, 2]);
             let player = game.living(game.entity(20).unwrap()).unwrap();
@@ -3198,11 +3137,7 @@ mod tests {
             // joined player's server record keeps.
             game.lan.as_mut().unwrap().hub.update_guest(12, |g| {
                 g.motion = Some(Box::new(
-                    horizon_client::motion::PlayerMotion::new(
-                        game.motion,
-                        horizon_core::geometry::Vec3::new(3.0, 64.0, 5.0),
-                    )
-                    .unwrap(),
+                    PlayerMotion::new(game.motion, Vec3::new(3.0, 64.0, 5.0)).unwrap(),
                 ))
             });
             let living = game.living(game.entity(12).unwrap()).unwrap();
@@ -3247,6 +3182,17 @@ mod tests {
 }
 
 #[cfg(test)]
+fn spawn_test_mob(game: &mut Game<'_>, kind: &str, pos: [f64; 3]) -> u32 {
+    game.spawn_mob(
+        kind,
+        pos,
+        true,
+        super::creatures::SpawnSite::Finalizing(horizon_client::mobs::spawn_rules::Reason::Command),
+    )
+    .unwrap()
+}
+
+#[cfg(test)]
 mod set_tamed_tests {
     use horizon_client::chunk::Chunk;
 
@@ -3257,16 +3203,7 @@ mod set_tamed_tests {
             game.world
                 .chunks
                 .insert((0, 0), std::sync::Arc::new(Chunk::empty(0, 0)));
-            let id = game
-                .spawn_mob(
-                    "minecraft:wolf",
-                    [2.5, 64.0, 2.5],
-                    true,
-                    super::super::creatures::SpawnSite::Finalizing(
-                        horizon_client::mobs::spawn_rules::Reason::Command,
-                    ),
-                )
-                .unwrap();
+            let id = super::spawn_test_mob(game, "minecraft:wolf", [2.5, 64.0, 2.5]);
             let wolf = game.living(game.entity(id).unwrap()).unwrap();
             assert!(game.living_set_tamed(wolf, true));
             assert_eq!(game.living_is_tamed(wolf), Some(true));
@@ -3353,19 +3290,7 @@ mod sitting_pose_tests {
             game.world
                 .chunks
                 .insert((0, 0), std::sync::Arc::new(Chunk::empty(0, 0)));
-            let spawn = |game: &mut crate::game::Game, kind: &str, pos: [f64; 3]| {
-                game.spawn_mob(
-                    kind,
-                    pos,
-                    true,
-                    super::super::creatures::SpawnSite::Finalizing(
-                        horizon_client::mobs::spawn_rules::Reason::Command,
-                    ),
-                )
-                .unwrap()
-            };
-
-            let wolf_id = spawn(game, "minecraft:wolf", [2.5, 64.0, 2.5]);
+            let wolf_id = super::spawn_test_mob(game, "minecraft:wolf", [2.5, 64.0, 2.5]);
             let wolf = game.living(game.entity(wolf_id).unwrap()).unwrap();
             assert_eq!(game.living_is_in_sitting_pose(wolf), Some(false));
             game.mobs
@@ -3393,7 +3318,7 @@ mod sitting_pose_tests {
                 assert!(mob.extra.sitting);
             }
 
-            let cat_id = spawn(game, "minecraft:cat", [4.5, 64.0, 2.5]);
+            let cat_id = super::spawn_test_mob(game, "minecraft:cat", [4.5, 64.0, 2.5]);
             let cat = game.living(game.entity(cat_id).unwrap()).unwrap();
             assert_eq!(game.living_is_in_sitting_pose(cat), Some(false));
             assert!(game.living_set_in_sitting_pose(cat, true));
@@ -3401,7 +3326,7 @@ mod sitting_pose_tests {
             assert!(game.living_set_in_sitting_pose(cat, false));
             assert_eq!(game.living_is_in_sitting_pose(cat), Some(false));
 
-            let horse_id = spawn(game, "minecraft:horse", [6.5, 64.0, 2.5]);
+            let horse_id = super::spawn_test_mob(game, "minecraft:horse", [6.5, 64.0, 2.5]);
             let horse = game.living(game.entity(horse_id).unwrap()).unwrap();
             assert_eq!(game.living_is_in_sitting_pose(horse), None);
             assert!(!game.living_set_in_sitting_pose(horse, true));

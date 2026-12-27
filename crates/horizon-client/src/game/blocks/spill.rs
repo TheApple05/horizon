@@ -245,7 +245,6 @@ impl Pending {
     }
     /// Remember a decorated pot's sherds from its saved block entity.
     pub(super) fn record_saved(&mut self, pos: [i32; 3], tag: &horizon_core::nbt::Tag) {
-        use horizon_core::nbt::Tag;
         if tag.get("id") != Some(&Tag::String("minecraft:decorated_pot".into())) {
             return;
         }
@@ -593,7 +592,6 @@ pub(super) fn saved_entity(
     world: &horizon_client::world::World,
     pos: [i32; 3],
 ) -> Option<horizon_core::nbt::Tag> {
-    use horizon_core::nbt::Tag;
     let saved = world
         .chunks
         .get(&(pos[0] >> 4, pos[2] >> 4))?
@@ -617,7 +615,6 @@ pub(super) fn put_saved_entity(
     pos: [i32; 3],
     tag: horizon_core::nbt::Tag,
 ) {
-    use horizon_core::nbt::Tag;
     world
         .chunks
         .mutate_chunk((pos[0] >> 4, pos[2] >> 4), |chunk| {
@@ -642,7 +639,6 @@ pub(super) fn restore_saved_entity(
     pos: [i32; 3],
     tag: Option<horizon_core::nbt::Tag>,
 ) {
-    use horizon_core::nbt::Tag;
     match tag {
         Some(tag) => put_saved_entity(world, pos, tag),
         None => {
@@ -1264,7 +1260,6 @@ impl GameLevel<'_> {
         old: BlockStateId,
         side_effects: bool,
     ) -> bool {
-        use horizon_core::nbt::Tag;
         let chunk_key = (pos.x >> 4, pos.z >> 4);
         let at = |t: &Tag| {
             let int = |k: &str| match t.get(k) {
@@ -1663,6 +1658,11 @@ mod level_break_loot_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use horizon_client::{
+        chunk::Chunk,
+        containers::{ModBlockEntity, ModBlockEntityFields, ModContainer},
+    };
+    use std::sync::Arc;
 
     #[test]
     fn contents_no_drop_took_spill_from_a_mods_box_only() {
@@ -1743,7 +1743,6 @@ mod tests {
     #[ignore = "daily"]
     fn block_drops_draws_before_the_event_and_cancel_empties_the_break() {
         use horizon_core::random::LegacyRandom;
-        use std::sync::Arc;
         crate::game::native_entity_refs::tests::with_game(|game| {
             game.options.dedicated = Some(Vec::new());
             game.world
@@ -1798,11 +1797,8 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_block_entity_part_gives_back_what_it_held_when_removed() {
-        use horizon_client::chunk::Chunk;
-        use horizon_client::containers::{ModBlockEntity, ModBlockEntityFields};
         use mod_api::Holder;
         use mod_platform::__private::part_tests::{HOARD, HOARD_ASKED, game_thread};
-        use std::sync::Arc;
         use std::sync::atomic::Ordering;
         crate::game::native_entity_refs::tests::with_game(|game| {
             let _mods = game_thread();
@@ -1875,9 +1871,6 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_kept_container_keeps_its_stacks_on_removal_and_an_unmarked_one_scatters() {
-        use horizon_client::chunk::Chunk;
-        use horizon_client::containers::{ModBlockEntity, ModBlockEntityFields, ModContainer};
-        use std::sync::Arc;
         struct Keeper;
         #[mod_api::__subscriptions]
         impl mod_api::Hooks for Keeper {
@@ -1941,11 +1934,8 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_block_entity_removing_itself_in_its_tick_is_not_asked() {
-        use horizon_client::chunk::Chunk;
-        use horizon_client::containers::{ModBlockEntity, ModBlockEntityFields, ModContainer};
         use mod_api::Holder;
         use mod_platform::__private::part_tests::{HOARD, HOARD_ASKED};
-        use std::sync::Arc;
         use std::sync::atomic::Ordering;
         let Some(root) = crate::game::native_entity_refs::tests::declared_part_root(
             "game::spill::tests::a_block_entity_removing_itself_in_its_tick_is_not_asked",
@@ -2009,10 +1999,7 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_kept_block_replaced_in_its_own_tick_drops_nothing() {
-        use horizon_client::chunk::Chunk;
-        use horizon_client::containers::{ModBlockEntity, ModBlockEntityFields, ModContainer};
         use mod_api::HostBlockStates;
-        use std::sync::Arc;
         /// With data `[1]`, it replaces its own block with granite.
         struct Replacer(mod_api::BlockKey);
         #[mod_api::horizon_part]
@@ -2103,8 +2090,7 @@ mod tests {
         });
     }
 
-    use horizon_client::{block_entity_item, item_data, mobs::raider, save};
-    use horizon_core::nbt::Tag;
+    use horizon_client::mobs::raider;
 
     #[test]
     fn a_used_run_is_retold_in_place() {

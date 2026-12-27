@@ -386,7 +386,7 @@ impl Game<'_> {
     }
     /// The saved compound an entity's components and command tags are read
     /// from (`Entity.saveWithoutId`); `None` without one.
-    fn saved_entity(&self, t: Target) -> Option<&Tag> {
+    pub(super) fn saved_entity(&self, t: Target) -> Option<&Tag> {
         match t {
             Target::Mob(id)
             | Target::Item(id)
@@ -530,7 +530,13 @@ impl Game<'_> {
                         horizon_client::advancements::FactsAsked::default(),
                         |all, json| all.or(horizon_client::advancements::facts_asked_in(json)),
                     );
-                let view = self.entity_view_asking(t, asked);
+                let nbt_asked = (s.predicates.iter())
+                    .filter_map(|(id, _)| self.fns.store.predicates.get(id))
+                    .any(horizon_client::advancements::nbt_asked_in);
+                let mut view = self.entity_view_asking(t, asked);
+                if nbt_asked {
+                    view.nbt = self.command_target_nbt(t);
+                }
                 let origin = self.target_position(t).unwrap_or_default();
                 for (id, negated) in &s.predicates {
                     // EntitySelectorOptions rejects a missing registry entry
@@ -934,6 +940,10 @@ impl Game<'_> {
                     let owner = || tame_owners.get(id).copied();
                     Some((*id, self.team_with_owner(*id, owner)?))
                 })
+                .chain(self.command_players().filter_map(|guest| {
+                    let id = u32::try_from(guest.entity_id).ok()?;
+                    Some((id, self.score.board.players_team(&guest.name)?))
+                }))
                 .collect(),
         }
     }

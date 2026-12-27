@@ -166,20 +166,37 @@ fn saved_amplifier(details: &Tag) -> i32 {
         .map_or(0, |n| i32::from(n.byte_value() as u8))
 }
 
-fn hidden_effect_from_nbt(effect: &'static str, tag: &Tag) -> crate::effects::EffectInstance {
+fn effect_from_nbt(effect: &'static str, tag: &Tag) -> crate::effects::EffectInstance {
     let mut instance = crate::effects::EffectInstance::new(
         effect,
         number(tag.get("duration")).unwrap_or(0) as i32,
         saved_amplifier(tag),
     );
+    // Details.CODEC defaults particles to true, the icon to particles, and ambient to false.
     instance.ambient = number(tag.get("ambient")).is_some_and(|v| v != 0);
     instance.visible = number(tag.get("show_particles")) != Some(0);
     instance.show_icon = number(tag.get("show_icon")).map_or(instance.visible, |v| v != 0);
     instance.hidden = tag
         .get("hidden_effect")
-        .map(|hidden| Box::new(hidden_effect_from_nbt(effect, hidden)));
+        .map(|hidden| Box::new(effect_from_nbt(effect, hidden)));
     instance
 }
+
+fn read_stored_effect(
+    tag: &Tag,
+    ambient: &mut Vec<&'static str>,
+    hidden: &mut Vec<&'static str>,
+    chains: &mut Vec<crate::effects::EffectInstance>,
+) -> Option<crate::mobs::StoredEffect> {
+    let def = text(tag.get("id")).and_then(|id| crate::brewing::effect(&id))?;
+    let effect = crate::brewing::namespaced(def.id);
+    let active = effect_from_nbt(effect, tag);
+    let stored = crate::mobs::StoredEffect::from_instance(effect, &active);
+    chains.retain(|e| e.id != effect);
+    crate::mobs::store_effect_details(effect, active, ambient, hidden, chains);
+    Some(stored)
+}
+
 /// Entity type ID (`id`).
 pub fn kind(tag: &Tag) -> Option<String> {
     horizon_client_core::identifier::normalize_id(&text(tag.get("id"))?)
@@ -891,6 +908,16 @@ fn is_air(registry: &BlockRegistry, state: BlockStateId) -> bool {
         )
     })
 }
+
+/// Whether a saved villager's gossips show it was cured from a zombie villager.
+pub fn was_cured(tag: &Tag) -> bool {
+    tag.get("Gossips").is_some_and(|gossips| {
+        crate::gossip::Gossips::from_nbt(gossips)
+            .entries()
+            .any(|(_, kind, value)| kind == crate::gossip::GossipType::MajorPositive && value > 0)
+    })
+}
+
 /// The mob's entity compound. `registry` is what writes a field holding a block
 /// state (an enderman's `carriedBlockState`): without one, a caller that has no
 /// resources (unit tests, structure templates) keeps whatever the loaded
@@ -1941,6 +1968,15 @@ pub fn mob_to_nbt(
             map.remove(&horizon_core::nbt::JavaString::from(key));
         }
     }
+    // Only a cured villager needs telling apart from one an older build saved with pickup off
+    // (`repair_legacy_villager_pickup`); any other is written as vanilla writes it.
+    if m.species() == S::Villager {
+        if !m.can_pick_up_loot() && was_cured(&tag) {
+            put_tag(&mut tag, "horizon:pickup_off", Tag::Byte(1));
+        } else if let Tag::Compound(map) = &mut tag {
+            map.remove(&"horizon:pickup_off".into());
+        }
+    }
     tag
 }
 const MODEL_PARTS: [&str; 7] = [
@@ -2583,7 +2619,9 @@ fn mob_from_nbt_at(
         m.extra.drop_chances = Some(Box::new(chances));
     }
     if saves_age(m.species()) {
-        m.extra.age = tag.get("Age").and_then(int_value).unwrap_or(0);
+        // AgeableMob.readAdditionalSaveData: `setAge`, so a baby goat or hoglin hits like one.
+        let age = tag.get("Age").and_then(int_value).unwrap_or(0);
+        crate::mobs::finalize::set_age(&mut m, age, None);
         m.extra.forced_age = tag.get("ForcedAge").and_then(int_value).unwrap_or(0);
         m.extra.age_locked = flag(tag, "AgeLocked");
     }
@@ -2603,31 +2641,13 @@ fn mob_from_nbt_at(
     // entry of an effect winning.
     if let Some(Tag::List(effects)) = tag.get("active_effects") {
         for e in effects {
-            let Some(def) = text(e.get("id")).and_then(|id| crate::brewing::effect(&id)) else {
-                continue;
-            };
-            let effect = crate::brewing::namespaced(def.id);
-            let duration = number(e.get("duration")).unwrap_or(0) as i32;
-            let amplifier = saved_amplifier(e);
-            // Details.CODEC: `show_particles` defaults to true, `show_icon` to `show_particles`.
-            let particles = number(e.get("show_particles")) != Some(0);
-            let mut stored = crate::mobs::StoredEffect::new(effect, duration, amplifier);
-            stored.show_icon = number(e.get("show_icon")).map_or(particles, |v| v != 0);
-            m.load_effect(stored);
-            m.extra.effect_chains.retain(|e| e.id != effect);
-            if let Some(hidden) = e.get("hidden_effect") {
-                m.extra
-                    .effect_chains
-                    .push(hidden_effect_from_nbt(effect, hidden));
-            }
-            m.extra.hidden_effects.retain(|h| *h != effect);
-            if !particles {
-                m.extra.hidden_effects.push(effect);
-            }
-            // Details.CODEC: `ambient` defaults to false.
-            m.extra.ambient_effects.retain(|h| *h != effect);
-            if number(e.get("ambient")).is_some_and(|a| a != 0) {
-                m.extra.ambient_effects.push(effect);
+            if let Some(stored) = read_stored_effect(
+                e,
+                &mut m.extra.ambient_effects,
+                &mut m.extra.hidden_effects,
+                &mut m.extra.effect_chains,
+            ) {
+                m.load_effect(stored);
             }
         }
         if m.extra
@@ -4577,30 +4597,14 @@ pub fn armor_stand_from_nbt(tag: &Tag, id: u32) -> Option<ArmorStand> {
     // last entry of an effect winning (as the mob load reads them).
     if let Some(Tag::List(effects)) = tag.get("active_effects") {
         for e in effects {
-            let Some(def) = text(e.get("id")).and_then(|id| crate::brewing::effect(&id)) else {
-                continue;
-            };
-            let effect = crate::brewing::namespaced(def.id);
-            let duration = number(e.get("duration")).unwrap_or(0) as i32;
-            let amplifier = saved_amplifier(e);
-            // Details.CODEC: `show_particles` defaults to true, `show_icon` to `show_particles`.
-            let particles = number(e.get("show_particles")) != Some(0);
-            let mut stored = crate::mobs::StoredEffect::new(effect, duration, amplifier);
-            stored.show_icon = number(e.get("show_icon")).map_or(particles, |v| v != 0);
-            a.effects.retain(|x| x.id != effect);
-            a.effects.push(stored);
-            a.effect_chains.retain(|x| x.id != effect);
-            if let Some(hidden) = e.get("hidden_effect") {
-                a.effect_chains.push(hidden_effect_from_nbt(effect, hidden));
-            }
-            a.hidden_effects.retain(|h| *h != effect);
-            if !particles {
-                a.hidden_effects.push(effect);
-            }
-            // Details.CODEC: `ambient` defaults to false.
-            a.ambient_effects.retain(|h| *h != effect);
-            if number(e.get("ambient")).is_some_and(|v| v != 0) {
-                a.ambient_effects.push(effect);
+            if let Some(stored) = read_stored_effect(
+                e,
+                &mut a.ambient_effects,
+                &mut a.hidden_effects,
+                &mut a.effect_chains,
+            ) {
+                a.effects.retain(|x| x.id != stored.id);
+                a.effects.push(stored);
             }
         }
     }

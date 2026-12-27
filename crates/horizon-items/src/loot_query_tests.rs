@@ -361,6 +361,7 @@ fn queried_ability_tags_use_prepared_item_sets() {
         location: None,
         keep_empty: false,
         dynamic: &[],
+        command: None,
     };
     assert!(context.condition(&guard, &mut LegacyRandom::new(9)));
     for invalid in [
@@ -491,6 +492,101 @@ fn a_type_without_a_namespace_is_minecrafts() {
     }
 }
 
+/// `Identifier.CODEC` reads the ids in loot data, so one written without a namespace, or with an
+/// empty one, is `minecraft`'s.
+#[test]
+fn an_id_without_a_namespace_is_minecrafts() {
+    let table = |entry: Value| json!({"pools":[{"rolls":1,"entries":[entry]}]});
+    let stone = |field: &str, value: Value| {
+        let mut entry = json!({"type":"minecraft:item","name":"minecraft:stone"});
+        entry[field] = value;
+        entry
+    };
+    let clay = json!({"type":"minecraft:item","name":"minecraft:clay"});
+    let mut data = data(vec![("minecraft:blocks/clay", table(clay))]);
+    data.item_tag_order
+        .insert("minecraft:mud".into(), vec!["minecraft:mud".into()]);
+    data.predicates = Arc::new(HashMap::from([(
+        "minecraft:always".to_owned(),
+        json!({"type":"minecraft:all_of","terms":[]}),
+    )]));
+    let pickaxe = crate::item_data::stack_from_hover(&json!({"id":"minecraft:diamond_pickaxe",
+        "components":{"minecraft:enchantments":{"minecraft:fortune":3}}}))
+    .unwrap();
+    let roll = |entry: Value| {
+        let mut random = LegacyRandom::new(7);
+        let mut drops =
+            data.inline_loot_table_with_tool(&table(entry), Some(&pickaxe), &mut random);
+        assert_eq!(drops.len(), 1);
+        drops.remove(0)
+    };
+    for empty in ["", ":"] {
+        let id = |path: &str| format!("{empty}{path}");
+        for (entry, item, count) in [
+            (
+                json!({"type":"minecraft:item","name":id("dirt")}),
+                "minecraft:dirt",
+                1,
+            ),
+            (
+                json!({"type":"minecraft:tag","items":id("dirt")}),
+                "minecraft:dirt",
+                1,
+            ),
+            (
+                json!({"type":"minecraft:tag","items":[id("dirt")],"expand":true}),
+                "minecraft:dirt",
+                1,
+            ),
+            (
+                json!({"type":"minecraft:tag","items":format!("#{}", id("mud"))}),
+                "minecraft:mud",
+                1,
+            ),
+            (
+                json!({"type":"minecraft:loot_table","value":id("blocks/clay")}),
+                "minecraft:clay",
+                1,
+            ),
+            (
+                stone("condition", json!(id("always"))),
+                "minecraft:stone",
+                1,
+            ),
+            (
+                stone(
+                    "condition",
+                    json!({"type":"minecraft:table_bonus","enchantment":id("fortune"),
+                        "chances":[0.0,0.0,0.0,1.0]}),
+                ),
+                "minecraft:stone",
+                1,
+            ),
+            (
+                stone(
+                    "modifier",
+                    json!({"type":"minecraft:apply_bonus","enchantment":id("fortune"),
+                        "formula":"minecraft:binomial_with_bonus_count",
+                        "parameters":{"extra":0,"probability":1.0}}),
+                ),
+                "minecraft:stone",
+                4,
+            ),
+        ] {
+            let text = entry.to_string();
+            let given = roll(entry);
+            assert_eq!((&*given.item, given.count), (item, count), "{text}");
+        }
+        let potion = json!({"type":"minecraft:set_potion","id":id("swiftness")});
+        let potion = roll(stone("modifier", potion));
+        assert_eq!(potion.potion(), Some("minecraft:swiftness"));
+    }
+    let glass = json!({"blocks":"glass"});
+    let props = horizon_world::chunk::BlockProperties::new();
+    assert!(data.matches_block_state(&glass, "minecraft:glass", &props));
+    assert!(!data.matches_block_state(&glass, "minecraft:dirt", &props));
+}
+
 /// `LootPool.addRandomItems`: base `rolls` draws before `bonus_rolls`
 /// (`rolls.getInt(context) + Mth.floor(bonusRolls.getFloat(context) * context.getLuck())`).
 #[test]
@@ -523,6 +619,7 @@ fn pool_draws_base_rolls_before_bonus_rolls() {
         location: None,
         keep_empty: false,
         dynamic: &[],
+        command: None,
     };
     let mut saw_order_difference = false;
     for seed in 0..32_i64 {
@@ -592,6 +689,7 @@ fn luck_context<'a>(
         location: None,
         keep_empty: false,
         dynamic: &[],
+        command: None,
     }
 }
 

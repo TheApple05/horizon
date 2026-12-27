@@ -388,7 +388,6 @@ impl Game<'_> {
         use horizon_world::{
             collision_context::{CollisionContext, EntityContextKind},
             collision_exclusions::Excluding,
-            entity_move::MoverType,
             ground_support::{GroundState, find_supporting_block},
         };
         let acting = self.lan_acting == Some(conn);
@@ -1072,12 +1071,15 @@ fn shift_memories(mem: &mut horizon_client::mobs::villager_brain::Memories, offs
 
 #[cfg(test)]
 mod tests {
+    use super::super::native_entity_refs::tests::with_game;
+    use horizon_client::mobs::Mob;
+    use horizon_core::geometry::Vec3;
+
     #[test]
     #[ignore = "daily"]
     fn physical_move_adds_to_outstanding_player_walk_and_stops_at_a_wall() {
         use super::super::native_entity_refs::tests::with_client_game;
         use horizon_client::{lan::guest::InboxItem, save::WorldPreset, title::WorldOptions};
-        use horizon_core::geometry::Vec3;
         use horizon_protocol::packets::{Empty, configuration::CustomPayload, play};
         use std::time::{Duration, Instant};
 
@@ -1354,13 +1356,24 @@ mod tests {
         });
     }
 
+    fn painting() -> horizon_client::entities::Painting {
+        horizon_client::entities::Painting {
+            attachment_lifetime: Default::default(),
+            join: Default::default(),
+            id: 15,
+            pos: [0, 64, 0],
+            facing: 0,
+            variant: "minecraft:kebab".into(),
+            width: 1,
+            height: 1,
+            check_interval: 0,
+            size_answer: None,
+        }
+    }
+
     #[test]
     #[ignore = "daily"]
     fn moves_and_pushes_a_live_mob() {
-        use super::super::native_entity_refs::tests::with_game;
-        use horizon_client::mobs::Mob;
-        use horizon_core::geometry::Vec3;
-
         with_game(|game| {
             let kind = game
                 .res
@@ -1434,18 +1447,7 @@ mod tests {
             let marker = game.entity(14).unwrap();
             assert_eq!(marker.head_yaw(game), Some(0.0));
             assert!(!marker.set_head_yaw(game, 10.0));
-            game.paintings.push(horizon_client::entities::Painting {
-                attachment_lifetime: Default::default(),
-                join: Default::default(),
-                id: 15,
-                pos: [0, 64, 0],
-                facing: 0,
-                variant: "minecraft:kebab".into(),
-                width: 1,
-                height: 1,
-                check_interval: 0,
-                size_answer: None,
-            });
+            game.paintings.push(painting());
             let painting = game.entity(15).unwrap();
             assert!(!painting.teleport_to(game, [1.0, 64.0, 0.0], None));
             assert!(!painting.set_rotation(game, 30.0, 10.0));
@@ -1455,9 +1457,7 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_move_by_takes_the_riders_the_leash_knot_and_what_the_mob_remembers() {
-        use super::super::native_entity_refs::tests::with_game;
-        use horizon_client::mobs::{Mob, leash::Holder};
-        use horizon_core::geometry::Vec3;
+        use horizon_client::mobs::leash::Holder;
 
         with_game(|game| {
             let kind =
@@ -1610,30 +1610,32 @@ mod tests {
         }
     }
 
+    fn place_wall(game: &mut crate::game::Game<'_>) -> horizon_world::registry::BlockStateId {
+        game.world.chunks.insert(
+            (0, 0),
+            std::sync::Arc::new(horizon_client::chunk::Chunk::empty(0, 0)),
+        );
+        let stone = game
+            .pack
+            .assets
+            .registry
+            .default_state("minecraft:stone")
+            .unwrap();
+        for y in 64..67 {
+            game.world.set(2, y, 0, stone).unwrap();
+        }
+        stone
+    }
+
     #[test]
     #[ignore = "daily"]
     fn entity_displace_moves_entities_with_collision_no_physics_and_piston_limit() {
-        use super::super::native_entity_refs::tests::with_game;
         use horizon_client::entities::{ArmorStand, Painting};
-        use horizon_client::mobs::Mob;
-        use horizon_core::geometry::Vec3;
         use mod_api::MoveCause;
 
         with_game(|game| {
             game.options.dedicated = Some(Vec::new());
-            game.world.chunks.insert(
-                (0, 0),
-                std::sync::Arc::new(horizon_client::chunk::Chunk::empty(0, 0)),
-            );
-            let stone = game
-                .pack
-                .assets
-                .registry
-                .default_state("minecraft:stone")
-                .unwrap();
-            for y in 64..67 {
-                game.world.set(2, y, 0, stone).unwrap();
-            }
+            place_wall(game);
 
             // Armor stand at x=0.5 (width 0.5 -> half-width 0.25): wall at x=2 stops it at x=1.75 (moved 1.25).
             let mut stand = ArmorStand::new(30, Vec3::new(0.5, 64.0, 0.5), 0.0);
@@ -1769,16 +1771,9 @@ mod tests {
                 None
             );
             game.paintings.push(Painting {
-                attachment_lifetime: Default::default(),
-                join: Default::default(),
                 id: 33,
                 pos: [0, 64, 5],
-                facing: 0,
-                variant: "minecraft:kebab".into(),
-                width: 1,
-                height: 1,
-                check_interval: 0,
-                size_answer: None,
+                ..painting()
             });
             let painting_ref = game.entity(33).unwrap();
             assert_eq!(
@@ -1816,19 +1811,7 @@ mod tests {
                 });
             }
             // Wall at x=2 stops a player (width 0.6 -> half 0.3) at x=1.7 (moved 1.2).
-            game.world.chunks.insert(
-                (0, 0),
-                std::sync::Arc::new(horizon_client::chunk::Chunk::empty(0, 0)),
-            );
-            let stone = game
-                .pack
-                .assets
-                .registry
-                .default_state("minecraft:stone")
-                .unwrap();
-            for y in 64..67 {
-                game.world.set(2, y, 0, stone).unwrap();
-            }
+            let stone = place_wall(game);
             let player_ref = game.entity(12).unwrap();
             let moved = player_ref
                 .displace(game, [3.0, 0.0, 0.0], MoveCause::SelfMovement)
@@ -1930,10 +1913,6 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn entity_set_body_yaw_targets_living_owners_and_respects_overrides() {
-        use super::super::native_entity_refs::tests::with_game;
-        use horizon_client::mobs::Mob;
-        use horizon_core::geometry::Vec3;
-
         with_game(|game| {
             let zombie_kind = game
                 .res

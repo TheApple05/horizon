@@ -7,7 +7,9 @@ functions, on a random sequence of its own. `/loot replace block` rolls it into 
 and `data get` reports the whole block entity. The block cases replace a wool's own
 table, break it and read the dropped item. The tool cases mine one wool with each tool:
 its table has a pool per `match_tool` predicate, so the chest shows which ones hold. A black
-wool does the same for the component predicates, each of which vanilla must pass and fail. Every record is compared whole, with no
+wool does the same for the component predicates, each of which vanilla must pass and fail. The mob
+cases roll `/loot ... kill` for a mob whose table copies its components, and an explosion breaks
+armor stands with such a table. Every record is compared whole, with no
 masks. `test_loot_functions_parity` holds the same functions in the world's engine.
 """
 import sys
@@ -212,6 +214,24 @@ COMPONENT_TOOLS = [
     'iron_axe[enchantments={sharpness:2}]', 'iron_axe[!enchantments]',
     'chest[container=[{slot:0,item:{id:"stick",components:{custom_data:{h:1b}}}}]]',
     'chest[container=[{slot:0,item:{id:"stick",components:{custom_data:{h:1}}}}]]']
+# What a killed mob drops, and which of the mob's components `copy_components` puts on it.
+MOB_DROPS = {
+    'chicken': ('egg', {'include': ['chicken/variant', 'minecraft:custom_data']}),
+    'sheep': ('stick', {'include': ['sheep/color']}),
+    'frog': ('stick', {'include': ['frog/variant']}),
+    'villager': ('stick', {'include': ['villager/variant']}),
+    'zombie': ('stick', {'exclude': ['custom_data']}),
+    'armor_stand': ('stick', {}),
+}
+MOBS = [
+    ('chicken', 'variant:"minecraft:cold",data:{boss:1}'),
+    # An egg has this variant already, and this chicken has no data.
+    ('chicken', 'variant:"minecraft:temperate"'),
+    ('sheep', 'Color:14b'),
+    ('frog', 'variant:"minecraft:warm"'),
+    ('villager', 'VillagerData:{type:"minecraft:desert",profession:"minecraft:none",level:1}'),
+    ('zombie', 'CustomName:"Bob"'),
+]
 PACK_FILES = {
     **shared.PACK_FILES,
     'item_modifier/lf_drop.json': DISCARD,
@@ -230,6 +250,9 @@ def loot_tables():
               for i, (_, name, functions) in enumerate(CASES)}
     for color, name, functions in BLOCKS:
         tables[f'minecraft:blocks/{color}_wool'] = table('block', name, functions, f'parity:{color}')
+    for mob, (name, listed) in MOB_DROPS.items():
+        tables[f'minecraft:entities/{mob}'] = table(
+            'entity', name, fn('copy_components', source='this', **listed), f'parity:{mob}')
     tables['minecraft:blocks/brown_wool'] = {'type': 'minecraft:block', 'pools': [
         {'rolls': 1, 'condition': {'type': 'minecraft:match_tool', 'predicate': predicate},
          'entries': [{'type': 'minecraft:item', 'name': f'minecraft:{drop}'}]}
@@ -289,6 +312,21 @@ def program():
         cmd(f'/setblock {at} chest', f'{tool}: place', 1)
         cmd(f'/loot replace block {at} container.0 27 mine 14 211 30 {tool}', f'{tool}: roll', admission=False)
         cmd(f'/data get block {at}', f'{tool}: components', admission=False)
+    for i, (mob, nbt) in enumerate(MOBS):
+        at = f'{1 + 2 * i} 215 1'
+        label = f'{i} {mob}'
+        cmd(f'/summon {mob} {1 + 2 * i}.5 215 5.5 {{NoAI:1b,NoGravity:1b,Tags:["lf_mob_{i}"],{nbt}}}',
+            f'{label}: summon', 1)
+        cmd(f'/setblock {at} chest', f'{label}: place', 1)
+        cmd(f'/loot replace block {at} container.0 kill @e[tag=lf_mob_{i},limit=1]', f'{label}: roll', admission=False)
+        cmd(f'/data get block {at}', f'{label}: chest', admission=False)
+    drops = '@e[type=item,x=1,y=219,z=1,distance=..3,limit=1]'
+    for i, nbt in enumerate(['CustomName:"Bob",data:{boss:1}', '']):
+        label = f'{i} armor stand'
+        cmd(f'/summon armor_stand 1.5 219 1.5 {{NoGravity:1b,Tags:["lf_stand"],{nbt}}}', f'{label}: summon', 1)
+        cmd('/damage @e[tag=lf_stand,limit=1] 1 explosion', f'{label}: break', admission=False)
+        cmd(f'/data get entity {drops} Item', f'{label}: drop', admission=False)
+        cmd(f'/kill {drops}', f'{label}: clear', admission=False)
     cmd('/forceload remove 0 0 15 31', 'cleanup-force', 2)
     return ops
 

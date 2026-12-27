@@ -91,7 +91,7 @@ fn parse(text: &str) -> Vec<Scenario> {
         if f.is_empty() || f[0].starts_with('#') {
             continue;
         }
-        let s = cur.get_or_insert_with(Scenario::default);
+        let s = cur.get_or_insert_default();
         match f[0] {
             "scenario" => {
                 s.name = f[1].to_owned();
@@ -305,7 +305,7 @@ fn villager_flag(m: &mut Mob, flag: &str) {
         }
         "level" => m.extra.villager_level = v.parse().unwrap(),
         "xp" => {
-            m.extra.trade.get_or_insert_with(Default::default).xp = v.parse().unwrap();
+            m.extra.trade.get_or_insert_default().xp = v.parse().unwrap();
         }
         "food" => villager::ext_mut(m).food_level = v.parse().unwrap(),
         "inv" => {
@@ -1277,6 +1277,7 @@ pub fn main() -> horizon_client::Result<()> {
                 legs: None,
                 feet: None,
                 armor_cover: 0.0,
+                mob_visibility: Vec::new(),
                 invisible: false,
                 spectator: false,
                 hidden: false,
@@ -1359,6 +1360,7 @@ pub fn main() -> horizon_client::Result<()> {
                     species_slots: None,
                     others_solid: None,
                     solid_entities: &[],
+                    vehicles: None,
                     daylight: (world.day_time.rem_euclid(24000)) < 12000,
                     monsters_burn: !(12542..23460).contains(&world.day_time.rem_euclid(24000)),
                     entity_tags: None,

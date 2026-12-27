@@ -168,7 +168,19 @@ fn builds_the_sample_index() {
     assert_eq!(built.revoked, sample.revoked);
     assert_eq!(built.generated, sample.generated);
     // What it writes reads back.
-    Index::parse(&serde_json::to_string_pretty(&built).unwrap()).unwrap();
+    assert_eq!(Index::parse(&encode(&built).unwrap()).unwrap(), built);
+}
+
+#[test]
+fn publication_checks_the_encoded_document_before_writing() {
+    let mut index = sample();
+    index.projects[0].description = "\"\\".repeat(16 << 10);
+    assert_eq!(Index::parse(&encode(&index).unwrap()).unwrap(), index);
+    index.projects[0].description.push('x');
+    assert!(encode(&index).unwrap_err().contains("64 KiB"));
+
+    index.generated = " ".repeat(super::super::record::MAX_INDEX as usize);
+    assert!(encode(&index).unwrap_err().contains("bytes"));
 }
 
 #[test]

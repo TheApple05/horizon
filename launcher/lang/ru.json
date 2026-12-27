@@ -2243,5 +2243,6 @@
   "{mod} is switched off here: it uses {crate}, a part of the game that mods can't use directly. Its author has to change that.": "{mod} здесь отключён: он использует {crate} — часть игры, недоступную модам напрямую. Автору нужно это исправить.",
   "{mod} is switched off here: it only takes {crate} {version}, which doesn't go together with the newer one this game has. Its author has to allow that one.": "{mod} здесь отключён: он принимает только {crate} {version}, а эта версия несовместима с более новой, которая есть в игре. Автору нужно разрешить более новую версию.",
   "It stays switched off until its author changes that.": "Он останется отключённым, пока автор это не изменит.",
-  "The mod's listing in your browser": "Страница мода в браузере"
+  "The mod's listing in your browser": "Страница мода в браузере",
+  "Finding the mod that stops the build": "Ищем мод, который мешает компиляции"
 }
