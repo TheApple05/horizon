@@ -320,6 +320,27 @@ fn stale_worker_cannot_commit_after_successful_migration() {
     f.migrated(&roots);
 }
 
+#[cfg(unix)]
+#[test]
+fn migration_lease_releases_even_with_inherited_descriptors() {
+    let f = Fixture::new("build");
+    let first = acquire_lock_at(&f.bootstrap).unwrap();
+    let second = acquire_lock_at(&f.bootstrap).unwrap();
+    // Duplicate the descriptors a child inherits before exec. The child
+    // must not keep a dropped lease alive, or unlock a different reader.
+    let _copy_a = first.0.try_clone().unwrap();
+    let _copy_b = second.0.try_clone().unwrap();
+    drop(first);
+    assert!(lock_at(&f.bootstrap, true).is_err());
+    drop(second);
+    let exclusive = lock_at(&f.bootstrap, true).expect("all readers released");
+    let _copy_writer = exclusive.0.try_clone().unwrap();
+    assert!(acquire_lock_at(&f.bootstrap).is_err());
+    drop(exclusive);
+    drop(acquire_lock_at(&f.bootstrap).expect("writer released"));
+    f.old_pointer();
+}
+
 #[test]
 fn shared_lock_blocks_migration_until_all_readers_release() {
     let f = Fixture::new("build");

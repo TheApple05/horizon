@@ -53,7 +53,7 @@ static LOCATION: Mutex<Option<Result<Option<Roots>>>> = Mutex::new(None);
 /// A startup failure falls back to the default folders, so a window can still open.
 static FORCE_DEFAULT: AtomicBool = AtomicBool::new(false);
 static STARTUP_ERROR: Mutex<Option<String>> = Mutex::new(None);
-static STARTUP_LEASE: Mutex<Option<File>> = Mutex::new(None);
+static STARTUP_LEASE: Mutex<Option<LocationLease>> = Mutex::new(None);
 
 fn location() -> std::sync::MutexGuard<'static, Option<Result<Option<Roots>>>> {
     LOCATION
@@ -214,9 +214,22 @@ pub fn resolve_at(bootstrap: &Path) -> Result<Option<Roots>> {
     Ok(Some(canonical))
 }
 
+/// Holds the migration lock until the owner drops it. A fork can leave
+/// another copy of the descriptor in a child until exec. Closing just our
+/// copy would keep the next reader or migration locked out in that window.
+#[must_use]
+#[derive(Debug)]
+pub struct LocationLease(File);
+
+impl Drop for LocationLease {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 /// Hold until process exit. Workers must enter before acquiring this shared lease.
 /// Override-based isolated runs do not touch the user's bootstrap lock.
-pub fn acquire_startup_lock() -> Result<Option<File>> {
+pub fn acquire_startup_lock() -> Result<Option<LocationLease>> {
     if overridden("HORIZON_LAUNCHER_HOME") && overridden("HORIZON_HOME") {
         Ok(None)
     } else {
@@ -224,11 +237,11 @@ pub fn acquire_startup_lock() -> Result<Option<File>> {
     }
 }
 
-pub fn acquire_lock_at(bootstrap: &Path) -> Result<File> {
+pub fn acquire_lock_at(bootstrap: &Path) -> Result<LocationLease> {
     lock_at(bootstrap, false)
 }
 
-fn lock_at(bootstrap: &Path, exclusive: bool) -> Result<File> {
+fn lock_at(bootstrap: &Path, exclusive: bool) -> Result<LocationLease> {
     let bootstrap = &pointer_path(bootstrap)?;
     let parent = bootstrap
         .parent()
@@ -253,7 +266,7 @@ fn lock_at(bootstrap: &Path, exclusive: bool) -> Result<File> {
             path.display()
         )
     })?;
-    Ok(file)
+    Ok(LocationLease(file))
 }
 
 pub fn migrate_current(source: &Roots, target: &Path, progress: impl FnMut(&str)) -> Result<Roots> {
@@ -311,7 +324,7 @@ fn migrate_locked(
     bootstrap: &Path,
     mut progress: impl FnMut(&str),
     prepare: impl FnOnce(&Roots, &Roots) -> Result<()>,
-    _lease: &File,
+    _lease: &LocationLease,
 ) -> Result<Roots> {
     let source = validate_roots(source)?;
     if let Some(current) = resolve_at(bootstrap)? {
