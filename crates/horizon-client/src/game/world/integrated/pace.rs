@@ -64,6 +64,15 @@ impl Pace {
         !self.held
     }
 
+    pub(crate) fn receiving(&self) -> bool {
+        self.started.is_some()
+    }
+
+    #[cfg(feature = "testing")]
+    pub(crate) fn completed(&self) -> u64 {
+        self.completed
+    }
+
     pub(crate) fn held(&self) -> bool {
         self.held
     }

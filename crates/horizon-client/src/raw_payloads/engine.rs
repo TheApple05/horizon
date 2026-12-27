@@ -26,7 +26,7 @@ pub(super) struct Declaration {
 }
 
 /// Every engine declaration a Horizon installation always offers. Attachment sync and head
-/// rotation sync: play, clientbound only. Exhaustion sync is offered separately: a server
+/// rotation sync and level timing apply in play, clientbound only. For exhaustion sync a server
 /// always offers it, and a client offers it only when a loaded mod asked for the value.
 pub(super) const DECLARATIONS: &[Declaration] = &[
     Declaration {
@@ -111,6 +111,14 @@ pub fn negotiated(transport: &super::Transport, id: &str) -> bool {
     transport
         .epoch()
         .is_some_and(|epoch| epoch.phase == Phase::Play && epoch.peer.engine_sends(Phase::Play, id))
+}
+
+/// A client processing a queued message must still be in play with the
+/// matching incoming service. A sending permission has the opposite direction.
+pub fn receives(transport: &super::Transport, id: &str) -> bool {
+    transport.epoch().is_some_and(|epoch| {
+        epoch.phase == Phase::Play && epoch.peer.engine_receives(Phase::Play, id)
+    })
 }
 
 /// Whether `id` in `phase` is an engine declaration.

@@ -566,6 +566,7 @@ impl RegionCell {
                     return Ok(());
                 }
                 detail_lap(Phase::Inbox);
+                let had_tnt = !w.tnts.is_empty();
                 w.with_residency_tick(|w| w.tick_region_phases())
                     .map_err(|e| e.to_string())?;
                 steps.skip();
@@ -580,6 +581,8 @@ impl RegionCell {
                 steps.lap("region_topology");
                 w.fill_region_report(&mut report);
                 w.post_level_owned_copies();
+                let has_tnt = had_tnt || !w.tnts.is_empty();
+                w.send_level_step(true, has_tnt, began.elapsed());
                 detail_lap(Phase::Report);
                 steps.lap("region_report");
                 Ok(())

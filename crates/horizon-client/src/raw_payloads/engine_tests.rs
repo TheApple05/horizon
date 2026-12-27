@@ -82,6 +82,39 @@ fn a_horizon_peer_gets_the_channel_and_a_vanilla_peer_gets_unsupported_peer() {
 }
 
 #[test]
+fn level_step_is_optional_and_only_the_negotiated_client_receives_it_in_play() {
+    use horizon_protocol::level_step::{self, CHANNEL};
+    let local = engine_only();
+    let both = accepted(&local, Some(&local.manifest));
+    let client = Transport::new(local.clone(), Side::Client);
+    client.accept(&both).unwrap();
+    assert!(!receives(&client, CHANNEL));
+    client.finish_configuration().unwrap();
+    let server = playing(&local, Side::Server, &both);
+    assert!(negotiated(&server, CHANNEL));
+    assert!(!receives(&server, CHANNEL));
+    assert!(receives(&client, CHANNEL));
+    assert!(!negotiated(&client, CHANNEL));
+    let packet = || CustomPayload {
+        channel: CHANNEL.into(),
+        data: level_step::encode(Some(std::time::Duration::from_millis(140))),
+    };
+    assert!(matches!(
+        Incoming::classify(&client, Phase::Play, packet()),
+        Ok(Classified::Other(body)) if body.data == packet().data
+    ));
+    assert!(Incoming::classify(&server, Phase::Play, packet()).is_err());
+    let vanilla = accepted(&local, None);
+    assert!(!negotiated(
+        &playing(&local, Side::Server, &vanilla),
+        CHANNEL
+    ));
+    assert!(!receives(&playing(&local, Side::Client, &vanilla), CHANNEL));
+    client.close();
+    assert!(!receives(&client, CHANNEL));
+}
+
+#[test]
 fn a_negotiated_engine_message_reaches_the_engine_decoder_and_nothing_else_does() {
     let local = engine_only();
     let both = accepted(&local, Some(&local.manifest));

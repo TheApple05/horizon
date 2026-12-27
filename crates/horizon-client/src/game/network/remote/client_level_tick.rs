@@ -14,6 +14,17 @@ pub(in crate::game) fn advance_clock(clock: &mut play::ClockState, delta: i64) -
     Some(())
 }
 
+impl Remote {
+    pub(super) fn receives_level_timing(&self) -> bool {
+        self.external_server
+            && self.loaded_sent
+            && horizon_client::raw_payloads::receives(
+                self.session.payload_transport(),
+                horizon_protocol::level_step::CHANNEL,
+            )
+    }
+}
+
 /// Per-level client work bracketed by the shared LevelTickEvent hooks.
 /// No level means no event; failed ticks never emit the post event.
 impl Game<'_> {
@@ -87,7 +98,9 @@ impl Game<'_> {
         let advance = if let Some(server) = &self.integrated {
             server.advance_presentation(automatic.then(|| self.clock.tick_duration()))
         } else if let Some(remote) = &mut self.remote {
-            if automatic {
+            // A transfer or a new configuration can withdraw the service
+            // before a final release arrives. Drop any old hold as well.
+            if automatic && (!remote.level_pace.receiving() || remote.receives_level_timing()) {
                 remote
                     .level_pace
                     .step(std::time::Instant::now(), self.clock.tick_duration())

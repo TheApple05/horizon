@@ -1866,6 +1866,7 @@ impl Game<'_> {
                 }
             });
             drop(tick_span);
+            has_tnt |= !self.tnts.is_empty();
             if result.is_err() {
                 break;
             }
@@ -1942,20 +1943,20 @@ impl Game<'_> {
         }
         self.regions.prof.end();
         if server {
-            let elapsed = started.elapsed();
-            // One marker per server turn, after all levels. Don't send the
-            // integrated owner a second clock or change any vanilla traffic.
-            let sync = running == Some(true)
-                && !self.clock.sprinting()
-                && !self.clock.frozen()
-                && !self.clock.still()
-                && (has_tnt || elapsed > self.clock.tick_duration());
-            self.send_level_step(sync.then_some(elapsed));
+            self.send_level_step(running == Some(true), has_tnt, started.elapsed());
         }
         Ok(())
     }
 
-    fn send_level_step(&mut self, cost: Option<std::time::Duration>) {
+    /// Only the turn which owns a guest sends that guest its timing. A
+    /// resident region has a different clock from the global tick. Never
+    /// block one on another, or send the integrated owner a second clock.
+    pub(in crate::game) fn send_level_step(
+        &mut self,
+        running: bool,
+        has_tnt: bool,
+        elapsed: std::time::Duration,
+    ) {
         use horizon_protocol::{
             level_step::{self, CHANNEL},
             packets::{configuration::CustomPayload, play::Clientbound},
@@ -1963,6 +1964,12 @@ impl Game<'_> {
         let Some(host) = self.lan.as_mut() else {
             return;
         };
+        let cost = (running
+            && !self.clock.sprinting()
+            && !self.clock.frozen()
+            && !self.clock.still()
+            && (has_tnt || elapsed > self.clock.tick_duration()))
+        .then_some(elapsed);
         let mut packet = None;
         for index in 0..host.hub.guests.len() {
             let guest = &host.hub.guests[index];

@@ -3,7 +3,7 @@
 pub mod connection;
 mod encode;
 mod engine;
-pub use engine::{is_engine, negotiated};
+pub use engine::{is_engine, negotiated, receives};
 #[cfg(test)]
 mod engine_tests;
 pub use encode::{encode, encoded_len};

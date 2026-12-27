@@ -267,6 +267,9 @@ impl Game<'_> {
             });
             return Ok(
                 json!({"rows":rows, "overflow":overflow, "tracked":self.tnts.len(), "first":first, "pose":pose,
+                    "external_markers":self.remote.as_ref().map_or(0, |r| r.level_pace.completed()),
+                    "holding":self.integrated.as_ref().is_some_and(|s| s.holding_presentation())
+                        || self.remote.as_ref().is_some_and(|r| r.level_pace.held()),
                     "expired_waiting":self.pending_tnt_discards(),
                     "explosion_sounds":self.audio.heard.get("minecraft:entity.generic.explode").copied().unwrap_or(0),
                     "frame":self.frames, "recorded":self.frame_stats.recorded_frames()}),
