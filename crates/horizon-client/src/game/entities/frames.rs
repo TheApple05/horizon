@@ -235,6 +235,13 @@ fn frame_facing_rotations() -> &'static [glam::DMat4; 6] {
     ROTATIONS.get_or_init(|| std::array::from_fn(frame_facing_rotation_for))
 }
 
+fn frame_item_rotations() -> &'static [glam::DMat4; 8] {
+    static ROTATIONS: std::sync::OnceLock<[glam::DMat4; 8]> = std::sync::OnceLock::new();
+    ROTATIONS.get_or_init(|| {
+        std::array::from_fn(|r| glam::DMat4::from_rotation_z((r as f64 * 45.0).to_radians()))
+    })
+}
+
 fn frame_item_pose(
     origin: glam::DVec3,
     facing: usize,
@@ -246,10 +253,12 @@ fn frame_item_pose(
     static AXES: std::sync::OnceLock<[[glam::Mat4; 15]; 6]> = std::sync::OnceLock::new();
     let faces = frame_facing_rotations();
     let axes = |face: usize, r: i8| {
-        (faces[face]
-            * glam::DMat4::from_rotation_z((f64::from(r) * 45.0).to_radians())
-            * glam::DMat4::from_scale(glam::DVec3::splat(0.5)))
-        .as_mat4()
+        let turn = if (0..8).contains(&r) {
+            frame_item_rotations()[r as usize]
+        } else {
+            glam::DMat4::from_rotation_z((f64::from(r) * 45.0).to_radians())
+        };
+        (faces[face] * turn * glam::DMat4::from_scale(glam::DVec3::splat(0.5))).as_mat4()
     };
     let mut m = if (-7..=7).contains(&rotation) {
         let table = AXES
