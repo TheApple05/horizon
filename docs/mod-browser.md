@@ -93,8 +93,8 @@ downloads, source and licence, how well it runs (and why), **Page** (the project
 **Install** (**Import** for a modpack). The Modpacks tab lists the imported packs first, with their coverage
 report, **Port** and **Play** ([modpacks.md](modpacks.md)). Installed packs are listed above the results with their version, source,
 file and the checksum they were checked against, with **Update to …** when a newer version runs and **Remove**
-(asked twice). **Update all (N)** above the list updates every pack a newer version was found for, of every kind,
-one after the other; one that fails is named and doesn't stop the others.
+(asked twice). **Update all (N)** above the list stages the offered updates across all tabs as one batch.
+If any download or verification fails, the batch stops before it changes the active files.
 
 ### Project pages, filters and icons
 
@@ -148,8 +148,13 @@ same name the player put there is never overwritten.
   dependency that isn't a pack Horizon loads (a Java mod) stops the install. Dependencies go in first. A resource
   pack still has to be turned on in the game's Resource Packs screen, as in vanilla, and a shader pack picked in
   the game's Shader Packs page.
-- **Update** installs the newer version and removes the old file.
-- **Update all** does the same for each pack with a newer version (`horizon-launcher mods update` with no pack name).
+- **Update** and **Update all** verify the offered versions in a temporary folder and keep disabled mods off.
+  The CLI uses the same checks (`horizon-launcher mods update` with no name selects all offers). A dependency
+  outside the selected changes, a pinned pack member or a local file conflict can stop the batch.
+- **Check again** appears with a failed check or recovery on the Mods page and Home’s Mods tab, even if there
+  are no rows. Once another launcher finishes updating, use it to retry recovery, reread the selected instance
+  and check its installed versions. If a journal or file no longer matches, the launcher keeps it for review.
+  Do not delete a pending update folder to clear the message.
 - **Remove** deletes the file and its entry. Packs installed as dependencies stay.
 - **A modpack** is downloaded (checked the same way) into `ports/downloads/`, imported, and ported straight away
   for the selected version when it is prepared (`modpacks::import_and_port`): the jars of the mods Horizon can carry
@@ -169,6 +174,23 @@ horizon-launcher mods list                            # --json
 horizon-launcher mods update [faithful-32x] [--check]
 horizon-launcher mods remove faithful-32x
 ```
+
+### Future work · undo a completed update
+
+Interrupted browser updates can roll back before the next launch. A completed update has no retained undo
+copy today. Installing a registry modpack again still replaces members individually. New Java installs that
+add several packages also lack a single commit for the whole set.
+
+A first **Undo** action would cover only independent, non-executable resource packs. Keep it off by default.
+Ask the player to opt into a per-instance storage limit before retaining one previous generation. Count all
+retained bytes and leave the last good copy intact on failure. Show when an update would exceed the limit.
+
+Under the instance lock, bind the retained generation to the user's approved plan and the current manifest.
+Before restoring, verify both generations, file ownership, disabled flags, current pins, source trust and
+revocation status. Refuse an unknown or changed state. Journal the restore so a crash can resume it safely.
+Keep saves and player settings outside the restore. Test edits made after the update, unavailable catalogs,
+a newly revoked package, low space and interruption at each rename. Native builds, Java code, dependencies
+and save migrations need separate compatibility and recovery tests before extending Undo to them.
 
 ## Sources
 

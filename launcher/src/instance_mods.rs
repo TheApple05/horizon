@@ -54,7 +54,8 @@ fn project_icons_file() -> PathBuf {
 pub(super) struct InstanceMods {
     home: Option<PathBuf>,
     pub(super) fresh: bool,
-    reading: bool,
+    revision: u64,
+    reading: Option<u64>,
     pub(super) list: Vec<ModRow>,
     /// The browser was installing at the last draw: its end changes the list.
     was_busy: bool,
@@ -67,6 +68,7 @@ pub(super) struct InstanceMods {
 
 impl InstanceMods {
     fn invalidate(&mut self) {
+        self.revision += 1;
         self.fresh = false;
     }
 
@@ -78,18 +80,21 @@ impl InstanceMods {
         }
     }
 
-    /// Marks a read pending and returns the fingerprint its result must match.
-    fn begin_read(&mut self) -> String {
-        self.reading = true;
-        self.fingerprint.clone()
+    /// A manual refresh or completed recovery may change jars without changing the
+    /// native fingerprint. Keep one read in flight and discard its result if invalidated.
+    fn begin_read(&mut self) -> u64 {
+        self.reading = Some(self.revision);
+        self.revision
     }
 
-    /// Delivers a read, marking it fresh only if its fingerprint is still current.
-    fn complete_read(&mut self, home: &Path, fingerprint: &str, list: Vec<ModRow>) {
-        self.reading = false;
-        if self.home.as_deref() == Some(home) {
+    fn complete_read(&mut self, home: &Path, revision: u64, list: Vec<ModRow>) {
+        if self.home.as_deref() != Some(home) || self.reading != Some(revision) {
+            return;
+        }
+        self.reading = None;
+        if self.revision == revision {
             self.list = list;
-            self.fresh = self.fingerprint == fingerprint;
+            self.fresh = true;
         }
     }
 }
@@ -198,6 +203,7 @@ impl Launcher {
         if m.home.as_ref() != Some(&home) {
             *m = InstanceMods {
                 home: Some(home.clone()),
+                revision: m.revision + 1,
                 ..InstanceMods::default()
             };
         }
@@ -212,10 +218,10 @@ impl Launcher {
             native_status::fingerprint(&home, None)
         };
         m.observe_fingerprint(fingerprint);
-        if m.fresh || m.reading {
+        if m.fresh || m.reading.is_some() || self.mods.awaiting_recovery() {
             return;
         }
-        let read_fingerprint = m.begin_read();
+        let revision = m.begin_read();
         let task = cx
             .background_executor()
             .spawn(async move { (home.clone(), read(&home, java_instance)) });
@@ -223,7 +229,7 @@ impl Launcher {
             let (home, list) = task.await;
             let _ = this.update(cx, |this, cx| {
                 let m = &mut this.instance_mods;
-                m.complete_read(&home, &read_fingerprint, list);
+                m.complete_read(&home, revision, list);
                 let ids = this
                     .instance_mods
                     .list
@@ -456,7 +462,7 @@ impl Launcher {
                 .flex()
                 .flex_col()
                 .gap(px(12.))
-                .children(self.mods_busy_plate())
+                .children(self.mods_busy_plate(cx))
                 .child(card),
         )
     }
@@ -596,6 +602,30 @@ mod tests {
     }
 
     #[test]
+    fn a_read_started_before_recovery_cannot_replace_a_refreshed_java_list() {
+        let scratch = TestHome::new();
+        let home = &scratch.0;
+        std::fs::create_dir(home.join("mods")).unwrap();
+        let jar = home.join("mods/test.jar");
+        std::fs::write(&jar, b"test").unwrap();
+        let mut mods = InstanceMods {
+            home: Some(home.clone()),
+            ..InstanceMods::default()
+        };
+        let started = mods.begin_read();
+        let stale = read(home, true);
+        assert!(stale[0].on);
+        std::fs::rename(jar, home.join("mods/test.jar.disabled")).unwrap();
+        mods.invalidate();
+        mods.complete_read(home, started, stale);
+        assert!(!mods.fresh && mods.reading.is_none());
+        let retry = mods.begin_read();
+        mods.complete_read(home, retry, read(home, true));
+        assert!(mods.fresh);
+        assert!(!mods.list[0].on);
+    }
+
+    #[test]
     fn native_mod_changes_during_read_trigger_a_fresh_read() {
         let scratch = TestHome::new();
         let home = &scratch.0;
@@ -609,20 +639,23 @@ mod tests {
         };
         mods.observe_fingerprint(native_status::fingerprint(home, None));
         assert!(!mods.fresh);
-        let read_fingerprint = mods.begin_read();
+        let revision = mods.begin_read();
         let old_list = read(home, false);
         assert_eq!(old_list.len(), 1);
 
         std::fs::write(installed.join("second.hnmod"), b"unreadable").unwrap();
         mods.observe_fingerprint(native_status::fingerprint(home, None));
         assert!(!mods.fresh);
-        assert!(mods.reading, "the first read must still be pending");
+        assert!(
+            mods.reading.is_some(),
+            "the first read must still be pending"
+        );
 
-        mods.complete_read(home, &read_fingerprint, old_list);
-        let another_read_needed = !mods.fresh && !mods.reading;
+        mods.complete_read(home, revision, old_list);
+        let another_read_needed = !mods.fresh && mods.reading.is_none();
         if another_read_needed {
-            let read_fingerprint = mods.begin_read();
-            mods.complete_read(home, &read_fingerprint, read(home, false));
+            let revision = mods.begin_read();
+            mods.complete_read(home, revision, read(home, false));
         }
         let final_files: Vec<_> = mods.list.iter().map(|row| row.file.as_str()).collect();
         let final_listing_is_fresh = mods.fresh
