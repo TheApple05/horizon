@@ -12,18 +12,21 @@ pub(super) use entity_registry::entity_type_saves;
 use horizon_client::{
     Result,
     containers::BlockEntity,
+    fast_hash::FxHashMap,
     mobs::{
         Mob, Who,
         spawner::{SpawnDataExt, Spawner, SpawnerAdded, SpawnerEvent, SpawnerExt, SpawnerSpawn},
         trial_spawner::{TrialSpawnerExt, TrialState},
     },
     particles::{ParticleOptions, ParticleType},
+    world::World,
 };
 use horizon_core::nbt::{Compound, Tag};
 use horizon_core::{
     geometry::Vec3,
     random::{LegacyRandom, LevelRandom, RandomSource},
 };
+use horizon_world::registry::BlockStateId;
 use std::collections::{HashMap, HashSet};
 
 type Pos = (i32, i32, i32);
@@ -52,16 +55,67 @@ pub(super) struct SpawnerState {
     /// The mob shown in each spawner and the spawn data's entity compound it
     /// was loaded from (`getOrCreateDisplayEntity`).
     displays: HashMap<Pos, (Compound, Mob)>,
+    trial_blocks: TrialBlocks,
+}
+
+/// A distant trial spawner or vault needs one block from a packed section
+/// every tick. Remember that block without keeping the section unpacked.
+#[derive(Default)]
+struct TrialBlocks(FxHashMap<Pos, ((u64, u32), BlockStateId)>);
+
+impl TrialBlocks {
+    fn prepare(&mut self, world: &World, trials: &[Pos], vaults: &[Pos]) {
+        self.0.retain(|key, _| {
+            matches!(
+                world.block_entities.get(key),
+                Some(BlockEntity::TrialSpawner(_) | BlockEntity::Vault(_))
+            )
+        });
+        for &key in trials.iter().chain(vaults) {
+            let (x, y, z) = key;
+            let Some(chunk) = world.chunks.get_chunk(x >> 4, z >> 4) else {
+                continue;
+            };
+            let Some((_, blocks)) = chunk.section_blocks(y) else {
+                continue;
+            };
+            if !blocks.is_compressed() {
+                continue;
+            }
+            let stamp = blocks.stamp();
+            if self.0.get(&key).is_none_or(|(old, _)| *old != stamp) {
+                self.0.insert(key, (stamp, chunk.block(x & 15, y, z & 15)));
+            }
+        }
+    }
+
+    // Display updates also read the block outside the tick. A write, section
+    // replacement or unload must take effect before the next preparation.
+    fn block(&self, world: &World, key @ (x, y, z): Pos) -> BlockStateId {
+        if let Some(&(stamp, state)) = self.0.get(&key)
+            && let Some(chunk) = world.chunks.get_chunk(x >> 4, z >> 4)
+            && let Some((_, blocks)) = chunk.section_blocks(y)
+            && blocks.stamp() == stamp
+        {
+            return state;
+        }
+        world.block(x, y, z)
+    }
 }
 
 impl SpawnerState {
     /// Gives back the room the shown mobs' table kept from a larger view.
     pub(in crate::game) fn shrink_to_fit(&mut self) {
         self.displays.shrink_to_fit();
+        self.trial_blocks.0.shrink_to_fit();
     }
 }
 
 impl Game<'_> {
+    pub(super) fn trial_block(&self, key: Pos) -> BlockStateId {
+        self.spawners.trial_blocks.block(&self.world, key)
+    }
+
     /// The server tick of the spawner at `key`. Its client tick comes after
     /// every block entity's (`client_tick_spawners`).
     ///
@@ -770,6 +824,9 @@ impl Game<'_> {
             )
         };
         self.client_tick_spawners(&keys);
+        self.spawners
+            .trial_blocks
+            .prepare(&self.world, &trial_keys, &vault_keys);
         for key in trial_keys {
             self.client_tick_trial_spawner(key);
         }
@@ -872,6 +929,46 @@ fn has_nearby_alive_player(players: &[[f64; 3]], at: [f64; 3], range: f64) -> bo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn packed_trial_blocks_follow_writes_replacements_and_unloads() {
+        use horizon_client::chunk::Chunk;
+        use std::sync::Arc;
+
+        let key = (-3, -23, 34);
+        let column = (-1, 2);
+        let packed = |value| {
+            let mut chunk = Chunk::empty(column.0, column.1);
+            chunk.set(13, key.1, 2, value);
+            let section = chunk.section_index(key.1).unwrap();
+            assert!(
+                Arc::make_mut(&mut chunk.sections[section])
+                    .blocks
+                    .compress_words()
+            );
+            Arc::new(chunk)
+        };
+        let mut world = World::new(BlockStateId(0), 0);
+        let mut states = TrialBlocks::default();
+        world.chunks.insert(column, packed(4));
+        world
+            .block_entities
+            .insert(key, BlockEntity::Vault(Box::default()));
+        states.prepare(&world, &[], &[key]);
+        // A fallback read would also return 4. Distinguish a hit from that
+        // read, then check that the next edit invalidates the cached value.
+        let (_, cached) = states.0.get_mut(&key).unwrap();
+        assert_eq!(*cached, BlockStateId(4));
+        *cached = BlockStateId(7);
+        assert_eq!(states.block(&world, key), BlockStateId(7));
+        Arc::make_mut(world.chunks.get_mut(&column).unwrap()).set(13, key.1, 2, 5);
+        assert_eq!(states.block(&world, key), BlockStateId(5));
+        world.chunks.insert(column, packed(6));
+        assert_eq!(states.block(&world, key), BlockStateId(6));
+        states.prepare(&world, &[], &[key]);
+        world.chunks.remove(&column);
+        assert_eq!(states.block(&world, key), BlockStateId(0));
+    }
 
     fn spawner_world(game: &mut Game<'_>) {
         let mut chunk = horizon_client::chunk::Chunk::empty(0, 0);

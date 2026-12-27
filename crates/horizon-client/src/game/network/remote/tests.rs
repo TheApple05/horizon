@@ -5851,15 +5851,15 @@ fn a_player_entity_keeps_the_skin_its_entry_gave() {
         ..Textures::default()
     });
     let (mut listed, mut kept) = (HashMap::from([(7u128, npc.clone())]), HashMap::new());
-    let mut players = HashMap::from([(2i32, 7u128), (3, 8)]);
+    let mut players = HashMap::from([(2i32, 7u128), (3, 8), (4, 7)]);
     assert_eq!(
         super::skin_entries(&players, &listed, &mut kept),
-        [(7, npc.clone())]
+        [(7, &npc.textures)]
     );
     listed.remove(&7);
     assert_eq!(
         super::skin_entries(&players, &listed, &mut kept),
-        [(7, npc.clone())]
+        [(7, &npc.textures)]
     );
     // Player 8's entry comes after its entity.
     let late = stored(Textures {
@@ -5869,11 +5869,22 @@ fn a_player_entity_keeps_the_skin_its_entry_gave() {
     listed.insert(8, late.clone());
     let mut entries = super::skin_entries(&players, &listed, &mut kept);
     entries.sort_by_key(|(u, _)| *u);
-    assert_eq!(entries, [(7, npc), (8, late)]);
+    assert_eq!(entries, [(7, &npc.textures), (8, &late.textures)]);
+    // Both NPCs with UUID 7 use its new list entry while present, then
+    // share one retained answer again.
+    listed.clear();
+    listed.insert(7, late.clone());
+    let entries = super::skin_entries(&players, &listed, &mut kept);
+    assert_eq!(entries, [(7, &late.textures), (8, &late.textures)]);
+    listed.clear();
+    let mut entries = super::skin_entries(&players, &listed, &mut kept);
+    entries.sort_by_key(|(u, _)| *u);
+    assert_eq!(entries, [(7, &npc.textures), (8, &late.textures)]);
     // A removed entity forgets its profile with it.
     players.remove(&2);
     kept.remove(&2);
-    listed.clear();
+    players.remove(&4);
+    kept.remove(&4);
     assert_eq!(super::skin_entries(&players, &listed, &mut kept).len(), 1);
 }
 

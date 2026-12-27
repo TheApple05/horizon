@@ -6,6 +6,8 @@ permissions:
 env:
   HORIZON_TELEMETRY_URL: "off"
   HORIZON_NO_AUDIO: "1"
+  CARGO_BUILD_JOBS: "2"
+  CMAKE_BUILD_PARALLEL_LEVEL: "2"
 jobs:
   sdk:
     if: github.repository == 'TheApple05/horizon'
@@ -14,10 +16,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-26-intel
-            target: x86_64-apple-darwin
+          - os: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 345
+    timeout-minutes: 240
     defaults:
       run:
         shell: bash
@@ -45,12 +47,16 @@ jobs:
           sudo apt-get install -y --no-install-recommends libasound2-dev libudev-dev libx11-dev libxext-dev \
             libxrandr-dev libxcursor-dev libxfixes-dev libxi-dev libxss-dev libxtst-dev libxkbcommon-dev \
             libxkbcommon-x11-dev libx11-xcb-dev libwayland-dev wayland-protocols libfontconfig-dev libvulkan-dev
-      - name: Use SDL's own Khronos declarations with the MinGW toolchain
-        if: runner.os == 'Windows'
+      - name: Allow memory headroom on this disposable Linux runner
         run: |
-          echo 'CFLAGS_x86_64_pc_windows_gnu=-DSDL_USE_BUILTIN_OPENGL_DEFINITIONS=1' >> "$GITHUB_ENV"
-          echo 'CXXFLAGS_x86_64_pc_windows_gnu=-DSDL_USE_BUILTIN_OPENGL_DEFINITIONS=1' >> "$GITHUB_ENV"
+          sudo fallocate -l 8G /mnt/horizon-sdk.swap
+          sudo chmod 600 /mnt/horizon-sdk.swap
+          sudo mkswap /mnt/horizon-sdk.swap >/dev/null
+          sudo swapon /mnt/horizon-sdk.swap
+          free -h
+          df -h .
       - name: Build SDK from this revision
+        timeout-minutes: 175
         run: python tools/prebuilt_game.py build prebuilt
       - name: Check SDK exports
         run: python tools/prebuilt_game.py exports prebuilt
@@ -75,45 +81,70 @@ jobs:
       - name: Check installed runtime with and without native libraries using the missing-resources fixture
         timeout-minutes: 10
         run: python tools/prebuilt_game.py start prebuilt
-      - name: Validate exact host archives locally on the runner
-        run: python tools/prebuilt_game.py pack prebuilt dist
-      - name: Install the actual render registry mod with the Linux SDK and a disposable test key
-        if: runner.os == 'Linux'
-        timeout-minutes: 60
+      - name: Build the debug launcher on the SDK host
         env:
           CARGO_PROFILE_DEV_DEBUG: "0"
           CARGO_INCREMENTAL: "0"
-          FNR_SIDE: client
-          FNR_TARGET: x86_64-unknown-linux-gnu
-          FNR_ROUTE: prebuilt
-          FNR_MODS: render_registry
         run: |
-          set -euo pipefail
-          # The SDK and all signatures stay in this runner. No publication step.
-          work=$(mktemp -d "$RUNNER_TEMP/registry.XXXXXXXX")
-          sdk="$work/sdk/sdk-$GITHUB_SHA"
-          mkdir -p "$work/sdk"
-          mv dist "$sdk"
-          # Keep the archive, discard only build outputs from this disposable job.
-          rm -rf -- target/prebuilt prebuilt
-          df -h .
-          python tools/prebuilt_game.py index "$sdk"
-          EPHEMERAL=yes bash tools/ci/sign_release.sh "sdk-$GITHUB_SHA" "$sdk"/*
-          export HORIZON_SDK_TRUSTED_KEY="$(cat "$sdk/ephemeral.pub")"
-          export FNR_MOD_ROOT="$work/source"
-          python -c 'import os, pathlib; from tools.test_native_render_registry import stage_mod; stage_mod(pathlib.Path(os.environ["FNR_MOD_ROOT"]))'
+          rm -rf -- target/prebuilt
           cargo build --locked --manifest-path launcher/Cargo.toml --bin horizon-launcher
           df -h .
-          bash tools/ci/fn_replace_check.sh launcher/target/debug/horizon-launcher "$work/sdk" "$work/install"
-          python - "$work/install/engine" <<'PY'
-          import json, os, subprocess, sys, tempfile
+      - name: Install the render registry fixture as a developer native build
+        shell: python
+        run: |
           from pathlib import Path
-          from tools.test_native_render_registry import check_install
-          engine = Path(sys.argv[1])
-          check_install(engine)
-          with tempfile.TemporaryDirectory() as home:
-              env = dict(os.environ, HORIZON_HOME=home, HORIZON_LAUNCHER_HOME=home, XDG_DATA_HOME=home, XDG_CONFIG_HOME=home)
-              result = subprocess.check_output([engine / "horizon-client", "--launch-api"], cwd=home, env=env, timeout=60)
-              assert "--agent-session" in {v["name"] for v in json.loads(result)["options"]}
-          print("Render registry patch installed and agent contract checked. Gameplay requires private resources.")
-          PY
+          import hashlib, json, os, re, shutil, subprocess, sys, tempfile
+          sys.path.insert(0, str(Path.cwd()))
+          from tools import lab, prebuilt_game as sdk, test_native_render_registry as registry
+          revision = os.environ["GITHUB_SHA"]
+          assert revision == sdk.head()
+          work = Path(tempfile.mkdtemp(dir=os.environ["RUNNER_TEMP"]))
+          env = dict(os.environ, HORIZON_LAUNCHER_NO_SELF_UPDATE="1",
+                     HORIZON_LAUNCHER_DEVELOPER_SDK=str(Path("prebuilt").resolve()))
+          for key in ("HORIZON_HOME", "HORIZON_LAUNCHER_HOME", "HORIZON_LAUNCHER_TRASH",
+                      "HORIZON_LAUNCHER_CLIPBOARD", "HORIZON_LAUNCHER_DESKTOP", "XDG_DATA_HOME", "XDG_CONFIG_HOME"):
+              folder = work / key
+              folder.mkdir()
+              env[key] = str(folder)
+          data = Path(env["HORIZON_LAUNCHER_HOME"])
+          # The test is a developer install fixture. Nothing in it claims to be an official release.
+          version = "developer-" + hashlib.sha256(revision.encode()).hexdigest()
+          directory = data / "versions" / version
+          shutil.copytree(sdk.SMOKE_API, directory)
+          (directory / "developer.json").write_text(json.dumps({"revision":revision}))
+          subprocess.run(["git", "-c", "core.autocrlf=false", "-c", "core.eol=lf", "archive",
+                          "--format=tar", "-o", directory / "developer-source.tar", "HEAD"], check=True)
+          resources = directory / ".local" / "horizon-client" / lab.VERSION
+          resources.mkdir(parents=True)
+          (resources / "horizon-resources.json").write_text("{}")
+          (directory / ".installed").touch()
+          mods = work / "mods"
+          registry.stage_mod(mods)
+          manifest = mods / "render_registry" / "horizon-mod.toml"
+          tool = Path("crates/horizon-mod-package/src/mixins_tool.rs").read_text()
+          mixins = re.search(r'pub const REV: &str = "([0-9a-f]{40})";',tool).group(1)
+          manifest.write_text(manifest.read_text().replace('"HEAD"', '"'+revision+'"').replace('"MIXINS"', '"'+mixins+'"'))
+          (mods / "render_registry").rename(mods / registry.MOD)
+          def digest(p):
+              with p.open("rb") as f:
+                  return hashlib.file_digest(f,"sha256").hexdigest()
+          host = Path("prebuilt/deps/libhorizon_mod_host.so")
+          original = digest(host)
+          launcher = Path("launcher/target/debug/horizon-launcher").resolve()
+          build = subprocess.run([launcher, "native-build", mods, "--version", version, "--profile",
+                                  "optimized", "--trust-native-code"], env=env, timeout=2400)
+          logpath = data / "native" / "build.log"
+          if build.returncode and logpath.exists():
+              print(logpath.read_text()[-2500:])
+          build.check_returncode()
+          log = logpath.read_text()
+          assert "Function replacement:" in log
+          assert "Native mods route: prebuilt." in log
+          record, = (data / "versions").glob("native-*/native-mods.json")
+          engine = record.parent
+          registry.check_install(engine)
+          assert original == digest(engine / host.name) == digest(host)
+          assert b"horizon-private-holder-v2;" in (engine / sdk.EXECUTABLE).read_bytes()
+          raw = subprocess.check_output([engine / sdk.EXECUTABLE, "--launch-api"], cwd=work, env=env, timeout=60)
+          assert "--agent-session" in {o["name"] for o in json.loads(raw)["options"]}
+          print("Render registry installed on its matching developer SDK. Gameplay needs private resources.")

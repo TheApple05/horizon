@@ -2480,7 +2480,7 @@ impl Game<'_> {
             states.fill(self, &self.mobs, host.hub.sync_data(), out);
         }
         for d in self.dropped.iter().filter(|d| d.id > after) {
-            let Some(host) = self.lan.as_ref() else {
+            let Some(host) = self.lan.as_mut() else {
                 return;
             };
             let idle = idle_at(d.position);
@@ -2498,7 +2498,12 @@ impl Game<'_> {
                     .is_some_and(|k| k.bare(&host.hub, d.id as i32, shown_kind, &place))
                 && !d.needs_sync
                 && !host.hub.disguise_repair_pending(uuid);
-            let e = out.add(d.id as i32, entity_uuid(d.id), "minecraft:item");
+            let (e, stack) = out.add_drop(
+                d.id as i32,
+                uuid,
+                (!bare).then_some(&d.stack),
+                &mut host.hub,
+            );
             e.position = place.position;
             (e.yaw, e.pitch, e.head_yaw) = place.rotation;
             e.on_ground = place.on_ground;
@@ -2507,10 +2512,6 @@ impl Game<'_> {
             if bare {
                 continue;
             }
-            let Some(host) = self.lan.as_mut() else {
-                return;
-            };
-            let stack = host.hub.stack(&Some(d.stack.clone()));
             // `ServerEntity.getRequiresPrecisePosition` is false for an item:
             // `needs_sync` asks for its data again, not for an exact position.
             // The collision case is `full_precision_required` in the tracker.
@@ -3425,6 +3426,9 @@ impl Game<'_> {
             };
             let has_guests = !host.hub.guests.is_empty();
             let mut states = std::mem::take(&mut host.states);
+            // Only this pass keeps its states for next tick. One-off views and
+            // early pairing do not need a cache.
+            states.reuse_drop_stacks(if has_guests { self.dropped.len() } else { 0 });
             if has_guests {
                 self.lan_assign_ids();
                 let Some(host) = self.lan.as_mut() else {

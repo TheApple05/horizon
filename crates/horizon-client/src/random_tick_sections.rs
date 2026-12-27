@@ -284,6 +284,9 @@ impl RandomTickSections {
             masks: Vec::new(),
         })
     }
+    /// The fewest ticking chunks [`Self::prefetch_ahead`] is worth calling for. A few players'
+    /// chunks stay in the CPU's caches from tick to tick, and there asking for them only costs.
+    pub const PREFETCH_FROM: usize = 2048;
     /// Starts loading what the random ticks a few chunks on read, `rest` being the tick's chunks
     /// from the current one on: a chunk's record and section list first, then the block storage
     /// and palettes of the sections that ticked in it last. The chunks lie far apart in memory, so

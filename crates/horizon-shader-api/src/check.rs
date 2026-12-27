@@ -114,9 +114,9 @@ impl CheckedStage {
         })
     }
 
-    /// Whether the stage against the scene reads the light sources: its own files name them
-    /// (`[ray_tracing] lights = true`, `stages::names_lights`), so the renderer binds their list in
-    /// this pass's layout (binding 80) and keeps it for the pack.
+    /// Whether the stage reads light sources from the scene. When the pack enables
+    /// `ray_tracing.lights` and this stage names a light function, the renderer binds
+    /// the list at binding 80 and keeps it for the pack.
     pub fn traces_lights(&self) -> bool {
         (self.scene.as_ref()).is_some_and(|module| binds(module, RAY_LIGHTS_BINDING))
     }
@@ -393,7 +393,7 @@ pub(crate) fn reads_hit_looks(text: &str, step: bool) -> bool {
     let mut validator = Validator::new(ValidationFlags::all(), Capabilities::default());
     let tint = |module: &naga::Module| {
         (module.entry_points.iter())
-            .any(|e| reached_call(module, &e.function.body, &["candidate_tint"]).is_some())
+            .any(|e| reached_call(module, &e.function.body, |n| n == "candidate_tint").is_some())
     };
     validator.validate(&module).is_ok_and(|info| {
         reads_fields(&module, &info, &RAY_LOOK_FIELDS, true) || step && tint(&module)
@@ -1594,14 +1594,14 @@ fn step_rules(module: &naga::Module, own: &Composed) -> Vec<Problem> {
         .get_span(handle)
         .to_range()
         .map(|r| r.start);
-    let args: Vec<_> = step.arguments.iter().map(|a| a.ty).collect();
+    let args = &step.arguments;
     let result = step.result.as_ref().map(|r| type_name(module, r.ty));
     let typed = args.len() == 2
-        && type_name(module, args[0]) == "RayCandidate"
-        && Some(args[1]) == trace_step.arguments.get(4).map(|a| a.ty)
+        && type_name(module, args[0].ty) == "RayCandidate"
+        && Some(args[1].ty) == trace_step.arguments.get(4).map(|a| a.ty)
         && result.as_deref() == Some("u32");
     if !typed {
-        let args: Vec<_> = args.iter().map(|&ty| type_name(module, ty)).collect();
+        let args: Vec<_> = args.iter().map(|a| type_name(module, a.ty)).collect();
         let message = format!(
             "`fn ray_step({}) -> {}` should be `{STEP_SIGNATURE}`",
             args.join(", "),
@@ -1610,8 +1610,8 @@ fn step_rules(module: &naga::Module, own: &Composed) -> Vec<Problem> {
         return vec![located(own, at, message)];
     }
     // A step runs inside one ray query and starts no other.
-    let tracing: Vec<&str> = TRACE_NAMES.iter().copied().chain(["trace_step"]).collect();
-    match reached_call(module, &step.body, &tracing) {
+    let traces = |name: &str| TRACE_NAMES.contains(&name) || name == "trace_step";
+    match reached_call(module, &step.body, traces) {
         Some(name) => vec![located(
             own,
             at,
@@ -1624,9 +1624,12 @@ fn step_rules(module: &naga::Module, own: &Composed) -> Vec<Problem> {
     }
 }
 
-/// The first function of `names` that `body` calls, itself or through the functions it calls,
-/// however deep.
-fn reached_call(module: &naga::Module, body: &naga::Block, names: &[&str]) -> Option<String> {
+/// The first matching function called directly or indirectly by this body.
+fn reached_call<'a>(
+    module: &'a naga::Module,
+    body: &naga::Block,
+    matches: impl Fn(&str) -> bool,
+) -> Option<&'a str> {
     let (mut blocks, mut seen) = (vec![body], HashSet::new());
     while let Some(block) = blocks.pop() {
         let mut found = None;
@@ -1634,12 +1637,12 @@ fn reached_call(module: &naga::Module, body: &naga::Block, names: &[&str]) -> Op
             let naga::Statement::Call { function, .. } = *statement else {
                 return false;
             };
-            let name = module.functions[function]
+            if let Some(name) = module.functions[function]
                 .name
                 .as_deref()
-                .unwrap_or_default();
-            if names.contains(&name) {
-                found = Some(name.to_owned());
+                .filter(|n| matches(n))
+            {
+                found = Some(name);
                 return true;
             }
             if seen.insert(function) {

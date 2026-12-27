@@ -1347,18 +1347,13 @@ impl Game<'_> {
         state.cooldown = 0;
         // Most ticks only advance the cooldown: the block is checked when the
         // hopper is about to move, not on every tick it waits.
-        let hopper = horizon_client::block_entity_types::factory_block(
-            &self
-                .res
-                .facts()
-                .get(self.world.block(pos.0, pos.1, pos.2))
-                .name,
-        ) == "minecraft:hopper";
-        if !hopper {
+        let state = self.world.block(pos.0, pos.1, pos.2);
+        if horizon_client::block_entity_types::factory_block(&self.res.facts().get(state).name)
+            != "minecraft:hopper"
+        {
             self.hoppers.remove(&self.world.block_entities.stored(pos));
             return;
         }
-        let state = self.world.block(pos.0, pos.1, pos.2);
         self.hopper_try_move_items_with_state(pos, state);
         self.sleep_idle_hopper(pos, state);
     }

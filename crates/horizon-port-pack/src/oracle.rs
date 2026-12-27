@@ -4,7 +4,7 @@
 //! them. Carry-over uses them in place of guesses: a block's template is the
 //! vanilla block of the same class and states whose shapes and sounds match
 //! best, and the declared properties are the mod's own numbers.
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -428,10 +428,13 @@ pub struct Choice {
     pub differences: Vec<String>,
 }
 
-/// A content block's shape table (`shapes`, `collision_shapes`) giving every state of `block` the
-/// boxes `of` reads: only the properties the boxes depend on, the commonest boxes as the default.
-fn shape_table(block: &Block, of: fn(&State) -> &Value) -> Value {
-    let states: Vec<(Vec<(&str, &str)>, &Value)> = block
+/// A content block's table (`shapes`, `collision_shapes`, `state_light`) giving every state of
+/// `block` the value `of` reads: only the properties it depends on, the commonest as the default.
+fn state_table<'a, T: Copy + PartialEq + Serialize>(
+    block: &'a Block,
+    of: fn(&'a State) -> T,
+) -> Value {
+    let states: Vec<(Vec<(&str, &str)>, T)> = block
         .states
         .iter()
         .map(|(key, s)| {
@@ -441,13 +444,13 @@ fn shape_table(block: &Block, of: fn(&State) -> &Value) -> Value {
             )
         })
         .collect();
-    // Each tuple of the properties' values with its boxes; `None` when one tuple has two shapes.
+    // Each tuple of the properties' values with its value; `None` when one tuple has two.
     let tuples = |names: &[&str]| {
-        let mut out: BTreeMap<String, &Value> = BTreeMap::new();
-        for (state, boxes) in &states {
+        let mut out: BTreeMap<String, T> = BTreeMap::new();
+        for (state, given) in &states {
             let value = |name: &&str| state.iter().find(|(k, _)| k == name).map(|(_, v)| *v);
             let key = names.iter().filter_map(value).collect::<Vec<_>>().join(",");
-            if *out.entry(key).or_insert(boxes) != *boxes {
+            if *out.entry(key).or_insert(*given) != *given {
                 return None;
             }
         }
@@ -461,8 +464,8 @@ fn shape_table(block: &Block, of: fn(&State) -> &Value) -> Value {
         }
     }
     let mut values = tuples(&names).unwrap_or_default();
-    let count = |boxes: &Value| values.values().filter(|v| **v == boxes).count();
-    let Some(default) = values.values().copied().max_by_key(|v| count(v)) else {
+    let count = |given: T| values.values().filter(|v| **v == given).count();
+    let Some(default) = values.values().copied().max_by_key(|v| count(*v)) else {
         return Value::Null;
     };
     values.retain(|_, v| *v != default);
@@ -483,6 +486,13 @@ fn same(a: &Value, b: &Value) -> bool {
             x.len() == y.len() && x.iter().all(|(k, v)| y.get(k).is_some_and(|w| same(v, w)))
         }
         _ => a == b,
+    }
+}
+
+impl State {
+    /// The light the state gives. A content block with more than 15, the game's brightest, is refused.
+    fn light(&self) -> u8 {
+        self.emission.min(15)
     }
 }
 
@@ -596,7 +606,7 @@ impl Facts {
                 "explosion_resistance".into(),
                 json!(block.explosion_resistance),
             );
-            properties.insert("light".into(), json!(s.emission));
+            properties.insert("light".into(), json!(s.light()));
             properties.insert("requires_tool".into(), json!(s.requires_tool));
             properties.insert("friction".into(), json!(block.friction));
             // 26.3's MapColor ids end at 61; the game refuses the whole mod for one past them.
@@ -642,26 +652,34 @@ impl Facts {
         let theirs = t.by_key();
         let (mut outlines, mut collisions) = (false, false);
         let mut varying = BTreeSet::new();
-        let first = ours.map(|s| (s.hardness, s.emission, s.requires_tool, s.map_color_id));
+        let first = ours.map(|s| (s.hardness, s.requires_tool, s.map_color_id));
         for (k, s) in block.by_key() {
             let Some(v) = theirs.get(&project(&k, &t.properties)) else {
                 continue;
             };
             outlines |= v.outline != s.outline;
             collisions |= v.collision != s.collision;
-            if Some((s.hardness, s.emission, s.requires_tool, s.map_color_id)) != first {
-                varying.insert("per-state hardness, light or map colour");
+            if Some((s.hardness, s.requires_tool, s.map_color_id)) != first {
+                varying.insert("per-state hardness or map colour");
             }
         }
         let mut shapes = Map::new();
         if outlines {
-            shapes.insert("shapes".into(), shape_table(block, |s| &s.outline));
+            shapes.insert("shapes".into(), state_table(block, |s| &s.outline));
             // A declared outline is the collision too, unless that is declared.
             collisions = block.states.values().any(|s| s.collision != s.outline);
         }
         if collisions {
-            let table = shape_table(block, |s| &s.collision);
+            let table = state_table(block, |s| &s.collision);
             shapes.insert("collision_shapes".into(), table);
+        }
+        // `light` is one number for the whole block: a lamp's default state would leave it dark.
+        if block
+            .states
+            .values()
+            .any(|s| ours.is_some_and(|o| o.light() != s.light()))
+        {
+            shapes.insert("state_light".into(), state_table(block, State::light));
         }
         differences.extend(varying.into_iter().map(str::to_owned));
         if block.custom_class() {
@@ -1285,6 +1303,65 @@ mod tests {
             json!({"collision_shapes": {"default": []}})
         );
         assert_eq!(shapes("m:cube"), json!({}));
+    }
+
+    /// A block that is lit in some of its states declares the light of each, by the properties it
+    /// depends on; one that shines alike in all of them needs no table.
+    #[test]
+    fn light_that_depends_on_the_state_is_declared_per_state() {
+        let class = "net.minecraft.world.level.block.Block";
+        let s = |light: u8| {
+            let mut state = state(2.0, "wood", json!([[0, 0, 0, 1, 1, 1]]));
+            state["emission"] = json!(light);
+            state
+        };
+        let props = json!({"lit": ["true", "false"], "waterlogged": ["true", "false"]});
+        let lamp = |wet: u8| {
+            json!({"lit=false,waterlogged=false": s(0), "lit=false,waterlogged=true": s(0),
+                "lit=true,waterlogged=false": s(15), "lit=true,waterlogged=true": s(wet)})
+        };
+        let facts: Facts = serde_json::from_value(json!({
+            "blocks": {
+                "minecraft:oak_planks": block(&[class], json!({}), json!({"": s(0)})),
+                "m:hearth": block(&["m.Hearth", class], props.clone(), lamp(15)),
+                "m:torch": block(&["m.Torch", class], props, lamp(0)),
+                "m:glow": block(&["m.Glow", class], json!({}), json!({"": s(9)})),
+                "m:glare": block(&["m.Glare", class], json!({"lit": ["true", "false"]}),
+                    json!({"lit=false": s(16), "lit=true": s(200)})),
+                "m:flash": block(&["m.Flash", class], json!({"lit": ["true", "false"]}),
+                    json!({"lit=false": s(0), "lit=true": s(16)})),
+            },
+            "items": {}
+        }))
+        .unwrap();
+        let choice = |id: &str| facts.template(id, &|_| true).unwrap();
+        let light = |id: &str, key: &str| {
+            let table = &choice(id).shapes["state_light"];
+            table["values"]
+                .get(key)
+                .unwrap_or(&table["default"])
+                .clone()
+        };
+        assert_eq!(
+            choice("m:hearth").shapes["state_light"]["properties"],
+            json!(["lit"])
+        );
+        assert_eq!(
+            (light("m:hearth", "true"), light("m:hearth", "false")),
+            (json!(15), json!(0))
+        );
+        assert_eq!(
+            choice("m:torch").shapes["state_light"],
+            json!({"properties": ["lit", "waterlogged"], "values": {"true,false": 15}, "default": 0})
+        );
+        let glow = choice("m:glow");
+        assert!(!glow.shapes.contains_key("state_light"));
+        assert_eq!(glow.properties["light"], json!(9));
+        // Nothing is brighter than 15, and the game refuses a block that says so.
+        let glare = choice("m:glare");
+        assert!(!glare.shapes.contains_key("state_light"));
+        assert_eq!(glare.properties["light"], json!(15));
+        assert_eq!(light("m:flash", "true"), json!(15));
     }
 
     /// A block whose own properties no vanilla block of its class has takes the

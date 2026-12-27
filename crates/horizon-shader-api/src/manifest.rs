@@ -589,16 +589,18 @@ pub struct EntityMaterial {
 /// numbered as `EntityInput.kind`: an entity type (0), a block entity's block (1) or an item (2);
 /// 0 when none does, and for every other kind.
 pub fn entity_material(materials: &[EntityMaterial], name: &str, kind: u32) -> u32 {
-    let names = |m: &EntityMaterial| {
+    for m in materials {
         let patterns = match kind {
             0 => &m.entities,
             1 => &m.block_entities,
             2 => &m.items,
-            _ => return false,
+            _ => return 0,
         };
-        patterns.iter().any(|pattern| sprite_matches(pattern, name))
-    };
-    materials.iter().find(|m| names(m)).map_or(0, |m| m.id)
+        if patterns.iter().any(|p| sprite_matches(p, name)) {
+            return m.id;
+        }
+    }
+    0
 }
 
 /// `[[biomes]]`: `frame.biome_key` is `key` while the camera is in one of the biomes the entry

@@ -1927,7 +1927,8 @@ impl Game<'_> {
         self.drain_entity_inside();
         laps.lap("creature_events");
         self.ordered_before(super::ordered_tick::Batch::Projectiles)?;
-        self.tick_projectiles()?;
+        let late_cut = self.ordered.late_stand_cut();
+        self.tick_projectiles_until(horizon_client::join_seq::JoinSeq::UNJOINED, late_cut, true)?;
         self.drain_entity_inside();
         self.tick_fangs();
         laps.lap("creature_projectiles");
@@ -5498,17 +5499,35 @@ impl Game<'_> {
         }
     }
 
+    #[cfg(test)]
     pub(in crate::game) fn tick_projectiles_now(&mut self) -> Result<()> {
+        self.tick_projectiles_until(
+            horizon_client::join_seq::JoinSeq::UNJOINED,
+            horizon_client::join_seq::JoinSeq::MAX,
+            true,
+        )
+    }
+
+    /// Ticks the projectiles whose join is in `lo..hi`, leaving the others for
+    /// another pass (a waiting armor stand splits the batch at its join).
+    pub(in crate::game) fn tick_projectiles_until(
+        &mut self,
+        lo: horizon_client::join_seq::JoinSeq,
+        hi: horizon_client::join_seq::JoinSeq,
+        sizes: bool,
+    ) -> Result<()> {
         if self.creatures.projectiles.is_empty() {
             self.flush_lan_explosions();
             return self.flush_wind_bursts();
         }
-        self.native_projectile_sizes();
+        if sizes {
+            self.native_projectile_sizes();
+        }
         let ticking = self.entity_ticking_area();
         // `EntityTickList.forEach`: a projectile that joined during this
         // tick's entity pass (a mob's shot) first ticks on the next one; a
         // player's or a dispenser's, which join before the pass, tick now.
-        let (mut round, has_each) = self.native_projectile_pre_batch(&ticking);
+        let (mut round, has_each) = self.native_projectile_pre_batch(&ticking, lo, hi);
         // `ShulkerBullet.tick`: the bullet resolves its `EntityReference`
         // (`Target`) at the top of its tick, and a lookup that answers
         // nothing latches — `finalTarget` stays null for good, the bullet
@@ -5527,6 +5546,8 @@ impl Game<'_> {
                 continue;
             };
             if !matches!(p.kind, ProjectileKind::ShulkerBullet { .. })
+                || p.join < lo
+                || p.join >= hi
                 || self.entity_joined_this_pass(p.id)
                 || !ticking(p.position.x.floor() as i32, p.position.z.floor() as i32)
             {
@@ -5604,6 +5625,10 @@ impl Game<'_> {
         let portal_sections = std::cell::RefCell::new(portal_sections);
         let mut i = 0;
         while i < projectiles.len() {
+            if projectiles[i].join < lo || projectiles[i].join >= hi {
+                i += 1;
+                continue;
+            }
             if self.entity_joined_this_pass(projectiles[i].id) {
                 i += 1;
                 continue;
@@ -6125,7 +6150,11 @@ impl Game<'_> {
         for (block, position, movement) in snow_contacts {
             self.powder_snow_particle(block, position, movement);
         }
-        let last_ticked_join = projectiles.iter().map(|p| p.join).max();
+        let last_ticked_join = projectiles
+            .iter()
+            .filter(|p| p.join >= lo && p.join < hi)
+            .map(|p| p.join)
+            .max();
         let listed = keep_flags.clone();
         let mut idx = 0;
         if impacts.is_empty() {
@@ -6176,7 +6205,9 @@ impl Game<'_> {
         // settlement can remove rows or append hook spawns. Contacts need the lent
         // level here, after the read-only borrow, each still in this batch's tick.
         for i in 0..projectiles.len() {
-            if last_ticked_join.is_none_or(|last| projectiles[i].join > last) {
+            if projectiles[i].join < lo
+                || last_ticked_join.is_none_or(|last| projectiles[i].join > last)
+            {
                 continue;
             }
             // A canceled tick skips the flight and its block contacts alike:
@@ -9265,7 +9296,9 @@ impl Game<'_> {
             // Mob.shearItem: PLAYER_SHEARED_EQUIPMENT with the armor and the wolf.
             let target = self.mob_entity(&self.mobs[index]);
             self.trigger_item_entity("minecraft:player_sheared_equipment", &stack, &target);
-            self.spawn_item(stack, [center[0], center[1] + 0.5, center[2]], [0.0; 3], 10);
+            // It leaves at the wolf's average passenger attachment, unturned.
+            let offset = horizon_client::mobs::riders::average_attachment(&self.mobs[index]);
+            self.spawn_item_own(stack, std::array::from_fn(|k| feet[k] + offset[k]), 10);
         }
         if let Some(equip) = equip_event {
             let id = self.mobs[index].id;

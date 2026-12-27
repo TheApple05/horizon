@@ -7,41 +7,67 @@ on:
 permissions:
   contents: read
 jobs:
+  platform:
+    if: github.repository == 'TheApple05/horizon' && github.ref == 'refs/heads/agent-ci-headless-4a030670'
+    uses: ./.github/workflows/agent-platform.yml
   sdk:
     if: github.repository == 'TheApple05/horizon' && github.ref == 'refs/heads/agent-ci-headless-4a030670'
     uses: ./.github/workflows/agent-sdk.yml
-  merged-render:
+  checks:
+    if: github.repository == 'TheApple05/horizon' && github.ref == 'refs/heads/agent-ci-headless-4a030670'
+    uses: ./.github/workflows/self-check.yml
+  baseline:
     if: github.repository == 'TheApple05/horizon' && github.ref == 'refs/heads/agent-ci-headless-4a030670'
     runs-on: ubuntu-24.04
-    name: Profile resolution and windowless pixels on the merged sources
-    timeout-minutes: 100
-    env:
-      UPSTREAM: 784b2fc12ccb5c76bea3d87ba87a30d9243cfa4e
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      CARGO_INCREMENTAL: "0"
-      RUSTFLAGS: "-Zthreads=2"
-      HORIZON_NO_AUDIO: "1"
-      HORIZON_TELEMETRY_URL: "off"
+    name: Compare stable rustfmt to the clean parent
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
-      - name: Trial merge with the upstream skin cache change
+      - name: Check the full workspace on both revisions
         run: |
-          git fetch --no-tags --filter=blob:none https://github.com/horizon-rust/horizon.git "$UPSTREAM"
-          git -c user.name=CI -c user.email=ci.invalid merge --no-commit --no-ff "$UPSTREAM"
-          git diff --check --cached "$UPSTREAM"
-      - name: Test the merged resolver and display-free rendering
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libasound2-dev libudev-dev mesa-vulkan-drivers libvulkan1
-          rustup toolchain install stable --profile minimal --component clippy
-          cargo +stable clippy --locked -p horizon-client-render --all-targets -- -D warnings
-          cargo +stable test --locked -p horizon-client-render --lib skins:: 2>&1 | tee "$RUNNER_TEMP/skins.log"
-          grep -E 'test result: ok. [1-9][0-9]* passed' "$RUNNER_TEMP/skins.log"
-          unset DISPLAY WAYLAND_DISPLAY
-          export WGPU_BACKEND=vulkan HORIZON_GPU_TESTS_REQUIRE_ADAPTER=1
-          cargo +stable test --locked -p horizon-client-render --lib windowless_frame_round_trip -- --nocapture 2>&1 | tee "$RUNNER_TEMP/readback.log"
-          grep -F 'windowless readback: Vulkan ' "$RUNNER_TEMP/readback.log"
+          set -euo pipefail
+          rustup toolchain install stable --profile minimal --component rustfmt
+          rustup default stable
+          rustfmt --version
+          git worktree add --detach "$RUNNER_TEMP/base" 41d7da901b727a418796422c37b9c8cbb523a863
+          python3 - <<'PY'
+          import collections, os, pathlib, subprocess
+          def scan(folder, tag):
+              def git(*args):
+                  return subprocess.check_output(['git', *args], cwd=folder)
+              assert not git('diff', '--name-only')
+              # Compare every edit, including any in files edited by this branch.
+              subprocess.run(['python3','tools/ci/format_scan.py','--fix'],cwd=folder,check=True)
+              changes = collections.Counter()
+              names = git('diff','--name-only','-z').decode().split('\0')[:-1]
+              for name in names:
+                  for line in git('diff', '--no-color', '-U0','--',name).splitlines():
+                      if line.startswith((b'+',b'-')) and not line.startswith((b'+++ ',b'--- ')):
+                          changes[name, line] += 1
+              print(tag, len(names), "files", sum(changes.values()), "changed lines")
+              return changes
+          before = scan(pathlib.Path(os.environ["RUNNER_TEMP"])/"base", "Parent")
+          after = scan(pathlib.Path.cwd(), "Candidate")
+          for label, delta in [("New",after-before),("Resolved",before-after)]:
+              print(label, sorted({path for path,_ in delta}))
+          if after:
+              print("::warning::Existing upstream formatting failures persist in this checkout")
+          if after-before:
+              raise SystemExit("The candidate introduces new rustfmt edits")
+          PY
+  upstream-fmt:
+    if: github.repository == 'TheApple05/horizon' && github.ref == 'refs/heads/agent-ci-headless-4a030670'
+    runs-on: ubuntu-24.04
+    name: Unmodified upstream workspace formatting gate
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: |
+          rustup toolchain install stable --profile minimal --component rustfmt
+          cargo +stable fmt --all -- --check

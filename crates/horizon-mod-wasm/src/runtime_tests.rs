@@ -699,18 +699,22 @@ fn linker_heap_symbols_follow_all_members_static_data() {
     })
 }
 
-#[test]
-fn boundary_exports_are_per_member_but_other_horizon_symbols_are_not() {
-    crate::test_stack::on_guest_stack(|| {
-        let bytes = guest_with_exports(
-            *mod_api::wire::LAYOUT,
-            "i64.const 0",
-            r#"
+fn equipment_guest() -> Vec<u8> {
+    guest_with_exports(
+        *mod_api::wire::LAYOUT,
+        "i64.const 0",
+        r#"
             (func (export "prepare_can_equip") (result i64) i64.const 2199023255560)
             (func (export "ask_can_equip") (result i64) i64.const 0)
             (func (export "release_can_equip") (result i64) i64.const 0)
         "#,
-        );
+    )
+}
+
+#[test]
+fn boundary_exports_are_per_member_but_other_horizon_symbols_are_not() {
+    crate::test_stack::on_guest_stack(|| {
+        let bytes = equipment_guest();
         let engine = engine().unwrap();
         let modules = WasmMod::instantiate(
             &engine,
@@ -2187,15 +2191,7 @@ fn a_guest_call_that_answers_nothing_names_why() {
 fn prepared_runtime_writes_payload_once_for_eight_scalar_asks() {
     crate::test_stack::on_guest_stack(|| {
         // Protocol-only guest: slice B supplies the owned-stack slot dispatcher.
-        let bytes = guest_with_exports(
-            *mod_api::wire::LAYOUT,
-            "i64.const 0",
-            r#"
-            (func (export "prepare_can_equip") (result i64) i64.const 2199023255560)
-            (func (export "ask_can_equip") (result i64) i64.const 0)
-            (func (export "release_can_equip") (result i64) i64.const 0)
-        "#,
-        );
+        let bytes = equipment_guest();
         let engine = engine().unwrap();
         let module = WasmMod::instantiate(
             &engine,

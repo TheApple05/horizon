@@ -195,10 +195,9 @@ impl Game<'_> {
             self.position_riders();
         }
         for stack in drops {
-            self.spawn_item(
+            self.spawn_item_own(
                 stack,
                 [old.position.x, old.position.y, old.position.z],
-                [0.0; 3],
                 10,
             );
         }

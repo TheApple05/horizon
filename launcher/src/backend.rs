@@ -825,7 +825,10 @@ fn game_releases_with(
     asset: Option<&str>,
     fallback: Option<&str>,
 ) -> Vec<Release> {
-    let keep = |tag: &str| is_game_tag(tag) || horizon_release_sign::is_nightly(tag);
+    let keep = |tag: &str| {
+        (is_game_tag(tag) || horizon_release_sign::is_nightly(tag))
+            && crate::browser::safe_name(tag).is_some()
+    };
     let mut out = parse_releases(list, asset, keep);
     if fallback.is_some() {
         // The same releases in the same order: only the asset looked for differs.
@@ -835,12 +838,18 @@ fn game_releases_with(
             }
         }
     }
-    for r in &mut out {
+    out.retain_mut(|r| {
         if horizon_release_sign::is_nightly(&r.tag) {
-            let version = crate::nightly::version_of(r);
+            let Some(version) = crate::nightly::version_of(r) else {
+                return false;
+            };
+            if crate::browser::safe_name(&version).is_none() {
+                return false;
+            }
             r.nightly = Some(std::mem::replace(&mut r.tag, version));
         }
-    }
+        true
+    });
     // Nightlies of one day keep the list's order. `parse_releases` sorted the `nightly` alias by
     // its tag, which has no date, so ties go back to the list's order, not the stable one.
     let rank = |r: &Release| {
@@ -3771,12 +3780,9 @@ pub fn client_command_in(tag: &str, home: PathBuf) -> Command {
     cmd.current_dir(&home)
         .env("HORIZON_HOME", &home)
         .env_remove("HORIZON_ACCOUNT_SESSIONS")
+        .env_remove("HORIZON_LAUNCHER_EXE")
         .arg("--resources")
         .arg(resources(tag));
-    // How the game asks for a renewed session (`account session`) while it runs.
-    if let Ok(exe) = std::env::current_exe() {
-        cmd.env("HORIZON_LAUNCHER_EXE", exe);
-    }
     // PipeWire remembers volume and mute per application name. The game's own name is
     // "PipeWire ALSA [horizon-client]", shared with development and test runs, where
     // muting it once left every later game silent: played from here it is "Horizon".
@@ -7008,6 +7014,14 @@ pub fn {f}("
     }
 
     #[test]
+    fn game_launch_omits_the_launcher_path() {
+        let cmd = client_command("v2026.10.13");
+        assert!(cmd
+            .get_envs()
+            .any(|(key, value)| key == "HORIZON_LAUNCHER_EXE" && value.is_none()));
+    }
+
+    #[test]
     fn the_game_plays_under_its_own_audio_stream_name() {
         if std::env::var_os("PIPEWIRE_PROPS").is_some() {
             return;
@@ -8521,6 +8535,18 @@ pub fn {f}("
             assert!(!newest_first(&mut tags, |_| None));
             assert_eq!(tags, [b, a]);
         }
+    }
+
+    #[test]
+    fn game_releases_require_safe_install_names_and_valid_nightly_dates() {
+        let list = serde_json::json!([
+            {"tag_name":"nightly","name":"Nightly 2026-02-30 · abc","assets":[]},
+            {"tag_name":"v1./bad","assets":[]},
+            {"tag_name":"v1.2","assets":[]}
+        ]);
+        let releases = game_releases_with(&listed(&list), None, None);
+        assert_eq!(releases.len(), 1);
+        assert_eq!(releases[0].tag, "v1.2");
     }
 
     /// The Nightly is the only build Horizon ships (docs/release-flow.md): every launcher takes the

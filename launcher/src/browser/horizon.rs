@@ -27,8 +27,8 @@ const REPORT: &str = "https://github.com/horizon-rust/horizon-mods/issues/new?te
 pub const LOADER: &str = "horizon";
 /// How long the registry list (or a test registry's index) is used before it is fetched again.
 const FRESH: Duration = Duration::from_secs(600);
-/// Larger than any index (or ratings file) should be.
-const MAX_INDEX: u64 = index::record::MAX_INDEX;
+/// Larger than any ratings file should be.
+const MAX_RATINGS: u64 = 16 << 20;
 /// Where games from before the signed registry list read the index: written for them, never read.
 const CACHE: &str = "mod-browser/horizon-index.json";
 /// Players' ratings of every project (the registry service, crates/horizon-mod-registry).
@@ -221,21 +221,15 @@ pub(super) fn from_list(
 
 /// A test registry's index, at `at`.
 fn fetch_index(at: &str) -> Result<Index, String> {
-    use std::io::Read;
     let text = if at.starts_with("https://") {
         let response = download::agent(at).get(at).call().map_err(|e| match e {
             ureq::Error::Status(code, _) => format!("The mod registry answered {code}."),
             ureq::Error::Transport(t) => format!("The mod registry can't be reached: {t}"),
         })?;
-        let mut text = String::new();
-        response
-            .into_reader()
-            .take(MAX_INDEX)
-            .read_to_string(&mut text)
-            .map_err(|e| e.to_string())?;
-        text
+        index::read_index_text(response.into_reader())?
     } else {
-        fs::read_to_string(at).map_err(|e| format!("{at}: {e}"))?
+        let file = fs::File::open(at).map_err(|e| format!("{at}: {e}"))?;
+        index::read_index_text(file).map_err(|e| format!("{at}: {e}"))?
     };
     match local() {
         true => Index::parse_local(&text),
@@ -291,7 +285,7 @@ fn refresh_ratings() {
             use std::io::Read;
             let mut text = String::new();
             r.into_reader()
-                .take(MAX_INDEX)
+                .take(MAX_RATINGS)
                 .read_to_string(&mut text)
                 .ok()
                 .map(|_| text)
@@ -587,15 +581,14 @@ fn blocked_single(index: &Index, p: &index::Project) -> Option<Blocked> {
         .iter()
         .filter(|v| v.targets(&p.kind, GAME))
         .collect();
-    if for_game.is_empty()
-        && p.kind == index::Kind::Mod
-        && p.versions
-            .iter()
-            .any(|v| index::previous_game(&v.game, GAME))
-    {
-        return Some(Blocked::EarlierSystem);
+    if for_game.is_empty() {
+        let earlier = p.kind == index::Kind::Mod
+            && p.versions
+                .iter()
+                .any(|v| index::previous_game(&v.game, GAME));
+        return earlier.then_some(Blocked::EarlierSystem);
     }
-    if for_game.is_empty() || installable(index, p).is_some() {
+    if installable(index, p).is_some() {
         return None;
     }
     if p.kind == index::Kind::Shader {
@@ -1211,9 +1204,7 @@ impl Source for Registry {
 
     fn versions(&self, project: &Project) -> Result<Vec<Version>, String> {
         let index = index()?;
-        let p = index
-            .project(&project.id)
-            .ok_or_else(|| format!("{} isn't in Horizon's registry.", project.title))?;
+        let p = project_in(&index, project)?;
         Ok(p.versions
             .iter()
             .map(|v| version_of(&index, p, v))
@@ -1239,9 +1230,7 @@ impl Source for Registry {
     fn details(&self, project: &Project) -> Result<Details, String> {
         refresh_ratings();
         let index = index()?;
-        let p = index
-            .project(&project.id)
-            .ok_or_else(|| format!("{} isn't in Horizon's registry.", project.title))?;
+        let p = project_in(&index, project)?;
         let newest_any = p.versions.first();
         let body = details_body(&index, p);
         // Who publishes it: the GitHub accounts the registry checked at submission.

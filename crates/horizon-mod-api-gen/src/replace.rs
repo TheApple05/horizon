@@ -1371,7 +1371,7 @@ pub fn targets(
 mod tests {
     use super::*;
 
-    fn staged(source: &str) -> String {
+    fn rewrite_example(source: &str, count: &mut usize) -> Result<Option<String>, String> {
         let file = syn::parse_file(source).unwrap();
         let mut found = Vec::new();
         functions(
@@ -1381,8 +1381,11 @@ mod tests {
             &OwnerTypes::default(),
             &mut found,
         );
-        let mut count = 0;
-        rewrite(Path::new("k.rs"), source, &found, &mut count)
+        rewrite(Path::new("k.rs"), source, &found, count)
+    }
+
+    fn staged(source: &str) -> String {
+        rewrite_example(source, &mut 0)
             .unwrap()
             .unwrap_or_else(|| source.to_owned())
     }
@@ -1589,19 +1592,8 @@ mod tests {
     #[test]
     fn slots_are_numbered_per_crate_and_replaced_reads_the_slot() {
         let source = "macro_rules! replaced { ($name:ident) => { false }; }\npub fn world_drawn(view: &mut View) { let _ = view; }\npub fn hooked() -> bool { replaced!(world_drawn) }\n";
-        let file = syn::parse_file(source).unwrap();
-        let mut found = Vec::new();
-        functions(
-            "k",
-            &file.items,
-            &BTreeSet::new(),
-            &OwnerTypes::default(),
-            &mut found,
-        );
         let mut count = 7;
-        let out = rewrite(Path::new("k.rs"), source, &found, &mut count)
-            .unwrap()
-            .unwrap();
+        let out = rewrite_example(source, &mut count).unwrap().unwrap();
         assert_eq!(count, 9);
         assert!(!out.contains("macro_rules!"));
         assert_eq!(source.lines().count(), out.lines().count());
@@ -1617,16 +1609,7 @@ mod tests {
     #[test]
     fn replaced_of_a_function_the_file_does_not_stage_is_refused() {
         let source = "pub fn hooked() -> bool { replaced!(elsewhere) }\n";
-        let file = syn::parse_file(source).unwrap();
-        let mut found = Vec::new();
-        functions(
-            "k",
-            &file.items,
-            &BTreeSet::new(),
-            &OwnerTypes::default(),
-            &mut found,
-        );
-        let error = rewrite(Path::new("k.rs"), source, &found, &mut 0).unwrap_err();
+        let error = rewrite_example(source, &mut 0).unwrap_err();
         assert!(error.contains("replaced!(elsewhere)"), "{error}");
     }
 
@@ -1911,11 +1894,9 @@ mod tests {
         );
     }
 
-    #[test]
-    fn the_pass_gives_each_crate_one_array_and_refuses_an_ineligible_marked_function() {
-        let root = tempfile::tempdir().unwrap();
-        let write = |path: &str, text: &str| {
-            let path = root.path().join(path);
+    fn game_crate_writer(root: &Path) -> impl Fn(&str, &str) + '_ {
+        let write = move |path: &str, text: &str| {
+            let path = root.join(path);
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(path, text).unwrap();
         };
@@ -1923,6 +1904,13 @@ mod tests {
             "crates/horizon-client/Cargo.toml",
             "[package]\nname = 'horizon-client'\n",
         );
+        write
+    }
+
+    #[test]
+    fn the_pass_gives_each_crate_one_array_and_refuses_an_ineligible_marked_function() {
+        let root = tempfile::tempdir().unwrap();
+        let write = game_crate_writer(root.path());
         write(
             "crates/horizon-client/src/lib.rs",
             "#![forbid(unsafe_code)]\nmod game;\n",
@@ -1983,15 +1971,7 @@ mod tests {
     #[test]
     fn a_marked_crate_built_on_the_game_crate_is_refused_by_name() {
         let root = tempfile::tempdir().unwrap();
-        let write = |path: &str, text: &str| {
-            let path = root.path().join(path);
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::write(path, text).unwrap();
-        };
-        write(
-            "crates/horizon-client/Cargo.toml",
-            "[package]\nname = 'horizon-client'\n",
-        );
+        let write = game_crate_writer(root.path());
         write("crates/horizon-client/src/lib.rs", "mod game;\n");
         write("crates/horizon-client/src/game.rs", "");
         // Through a crate in between, as a cycle usually hides.

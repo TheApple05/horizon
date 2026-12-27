@@ -1273,6 +1273,7 @@
   "horizon.health.minutes": "%sm",
   "horizon.health.tps": "Server health: TPS (%s): %s",
   "horizon.health.mspt": "MSPT (%s): %s",
+  "horizon.health.tick_query.scope": "These tick times cover only the global server thread. Use /tps for region timings.",
   "horizon.health.regions": "Regions: %s (last tick slowest %s ms, average %s ms; %s still running)",
   "horizon.health.region": "  %s near %s, %s: %s ms (%s TPS), %s chunks, %s players%s",
   "horizon.health.region.late": ", running late",

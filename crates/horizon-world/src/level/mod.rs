@@ -276,27 +276,25 @@ pub fn vanilla_sea_level(level: LevelKey) -> i32 {
 static SEA_LEVELS: std::sync::LazyLock<RwLock<HashMap<LevelKey, i32>>> =
     std::sync::LazyLock::new(Default::default);
 
+fn sea_levels_mut() -> std::sync::RwLockWriteGuard<'static, HashMap<LevelKey, i32>> {
+    SEA_LEVELS.write().unwrap_or_else(|e| e.into_inner())
+}
+
 /// Replaces every registered sea level, as a world opens.
 pub fn set_sea_levels(levels: Vec<(LevelKey, i32)>) {
-    *SEA_LEVELS.write().unwrap_or_else(|e| e.into_inner()) = levels.into_iter().collect();
+    *sea_levels_mut() = levels.into_iter().collect();
 }
 
 /// Registers one level's sea level: its generator's, or the one a server sent
 /// (`CommonPlayerSpawnInfo.seaLevel`).
 pub fn register_sea_level(level: LevelKey, sea_level: i32) {
-    SEA_LEVELS
-        .write()
-        .unwrap_or_else(|e| e.into_inner())
-        .insert(level, sea_level);
+    sea_levels_mut().insert(level, sea_level);
 }
 
 /// Removes one level's registered sea level, as a runtime level is unpublished: a later
 /// open of the same id must not inherit the previous generator's sea level.
 pub fn remove_sea_level(level: LevelKey) {
-    SEA_LEVELS
-        .write()
-        .unwrap_or_else(|e| e.into_inner())
-        .remove(&level);
+    sea_levels_mut().remove(&level);
 }
 
 /// The sea level a mod's level was registered with, if it has one.
@@ -2400,8 +2398,7 @@ mod dimension_key_tests {
             let lock = SEA_LEVEL_TEST_LOCK
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
-            let previous =
-                std::mem::take(&mut *SEA_LEVELS.write().unwrap_or_else(|e| e.into_inner()));
+            let previous = std::mem::take(&mut *sea_levels_mut());
             Self {
                 _lock: lock,
                 previous,
@@ -2411,8 +2408,7 @@ mod dimension_key_tests {
 
     impl Drop for SeaLevelTestGuard {
         fn drop(&mut self) {
-            *SEA_LEVELS.write().unwrap_or_else(|e| e.into_inner()) =
-                std::mem::take(&mut self.previous);
+            *sea_levels_mut() = std::mem::take(&mut self.previous);
         }
     }
 

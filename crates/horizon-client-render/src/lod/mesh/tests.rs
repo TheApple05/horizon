@@ -30,6 +30,7 @@ fn material(span: &Span, _: Direction, _: [i32; 2]) -> Material<()> {
             None,
         ],
         fluid: u8::from(water),
+        water_amount: if water { 8 } else { 0 },
         opaque: !water,
     }
 }
@@ -59,7 +60,7 @@ fn wide_faces_split_and_keep_their_texture_phase() {
         layer: 1,
         light: 0,
         color: 0,
-        translucent: false,
+        kind: FaceKind::Solid,
     };
     emit(
         &mut mesh,
@@ -70,6 +71,7 @@ fn wide_faces_split_and_keep_their_texture_phase() {
             u1: 2500.0,
             v1: 16.0,
         },
+        false,
     );
     // 2500 blocks: 1024 + 1024 + 452.
     assert_eq!(mesh.solid.len(), 3 * 4);
@@ -136,7 +138,7 @@ fn world_sized_faces_are_one_quad_with_uvs_that_fit() {
         layer: 1,
         light: 0,
         color: 0,
-        translucent: false,
+        kind: FaceKind::Solid,
     };
     let size = 4_194_304.0;
     emit(
@@ -148,6 +150,7 @@ fn world_sized_faces_are_one_quad_with_uvs_that_fit() {
             u1: size,
             v1: size / 2.0,
         },
+        false,
     );
     assert_eq!(mesh.solid.len(), 4);
     let corners: Vec<[f32; 3]> = mesh.solid.iter().map(|v| v.pos).collect();
@@ -187,6 +190,7 @@ fn far_faces_of_other_light_levels_stay_apart() {
         Material {
             faces: [Some(paint), None],
             fluid: 0,
+            water_amount: 0,
             opaque: true,
         }
     }
@@ -292,6 +296,7 @@ fn far_looks_follow_their_quads_and_give_back_their_colour() {
         Material {
             faces: [Some(paint), None],
             fluid: u8::from(water),
+            water_amount: if water { 8 } else { 0 },
             opaque: !water,
         }
     };
@@ -392,6 +397,7 @@ fn tiles_without_looks_keep_their_sizes_and_their_mesh() {
         Material {
             faces: [Some(paint), None],
             fluid: u8::from(water),
+            water_amount: if water { 8 } else { 0 },
             opaque: !water,
         }
     }
@@ -730,9 +736,140 @@ fn water_keeps_ground_surface_and_culls_shared_fluid_faces() {
     );
     assert!(mesh.translucent.as_chunks::<4>().0.iter().any(|q| {
         q.iter()
-            .all(|v| (v.pos[1] - (6.0 - 1.0 / 9.0)).abs() < 0.001)
+            .all(|v| (v.pos[1] - (5.0 + 8.0 / 9.0 - 0.001)).abs() < 0.00001)
             && normal(q).y > 0.0
     }));
+}
+#[test]
+fn shallow_water_exposes_only_the_step_between_levels() {
+    let mut grid = columns();
+    grid[0].spans = vec![span(0, 1, 1), span(1, 3, 2)].into();
+    grid[1].spans = vec![span(0, 1, 1), span(1, 2, 2), span(2, 3, 3)].into();
+    let mesh = mesh_columns(
+        TileKey {
+            x: 0,
+            z: 0,
+            level: 0,
+        },
+        &grid,
+        &FxHashSet::default(),
+        None,
+        |s, dir, at| {
+            if s.state.0 == 3 {
+                Material {
+                    water_amount: 1,
+                    ..material(&span(2, 3, 2), dir, at)
+                }
+            } else {
+                material(s, dir, at)
+            }
+        },
+    );
+    let quads = mesh.translucent.as_chunks::<4>().0;
+    // The source beneath the stream has no internal cap.
+    assert!(!quads.iter().any(|q| q.iter().all(|v| v.pos[1] == 2.)));
+    let mut step = quads.iter().filter(|q| q.iter().all(|v| v.pos[0] == 1.));
+    for _ in 0..2 {
+        let wall = step.next().unwrap();
+        let y = wall.map(|v| v.pos[1]);
+        let low = y.into_iter().fold(f32::INFINITY, f32::min);
+        let high = y.into_iter().fold(f32::NEG_INFINITY, f32::max);
+        assert!((low - (2. + 1. / 9. - 0.001)).abs() < 0.00001);
+        assert!((high - (2. + 8. / 9. - 0.001)).abs() < 0.00001);
+    }
+    assert!(step.next().is_none());
+}
+#[test]
+fn merged_water_has_a_surface_from_below_and_flow_oriented_walls() {
+    let mut grid = columns();
+    for column in &mut grid[..2] {
+        column.spans = vec![span(-3, -2, 1), span(-2, -1, 2)].into();
+    }
+    for level in [0, 1, 2] {
+        let mesh = mesh_columns(
+            TileKey { x: 0, z: 0, level },
+            &grid,
+            &FxHashSet::default(),
+            None,
+            material,
+        );
+        let quads = mesh.translucent.as_chunks::<4>().0;
+        // One merged top, four outer walls, no bottom against the bed.
+        if level == 2 {
+            assert_eq!(quads.len(), 5);
+            continue;
+        }
+        assert_eq!(quads.len(), 10);
+        let width = (1 << level) as f32;
+        for [front, back] in quads.as_chunks::<2>().0 {
+            let n = normal(front);
+            assert_eq!(n, -normal(back));
+            for (v, other) in front.iter().zip([&back[0], &back[3], &back[2], &back[1]]) {
+                // Both windings use the same diagonal and texture samples.
+                assert_eq!(bytemuck::bytes_of(v), bytemuck::bytes_of(other));
+                let [x, y, z] = v.pos;
+                let expected = if n.y > 0. {
+                    [x, z]
+                } else {
+                    let u = if n.z < 0. {
+                        x
+                    } else if n.z > 0. {
+                        2. * width - x
+                    } else if n.x < 0. {
+                        2. - z
+                    } else {
+                        z
+                    };
+                    [u * 0.5, -y * 0.5]
+                };
+                for (uv, want) in tiled_uv(v).into_iter().zip(expected) {
+                    assert!((uv - want).abs() <= 1. / 64.);
+                }
+            }
+        }
+    }
+}
+#[test]
+fn flow_texture_phase_survives_light_splits_along_both_wall_axes() {
+    for split in [false, true] {
+        let mut grid = columns();
+        for (x, column) in grid[..2].iter_mut().enumerate() {
+            for y in 0..2 {
+                let mut water = span(y, y + 1, 2);
+                if split {
+                    water.light |= (2 * x as u16 + y as u16) << 12;
+                }
+                column.spans.push(water);
+            }
+        }
+        let mesh = mesh_columns(
+            TileKey {
+                x: -1,
+                z: -1,
+                level: 0,
+            },
+            &grid,
+            &FxHashSet::default(),
+            None,
+            material,
+        );
+        // A single repeat on the north and south walls, merged or split at
+        // x=1 and y=1. Check both windings after fixed-point UV conversion.
+        let mut walls = 0;
+        for q in mesh.translucent.as_chunks::<4>().0 {
+            if normal(q).z == 0. {
+                continue;
+            }
+            walls += 1;
+            for vertex in q {
+                let [x, y, z] = vertex.pos;
+                let [u, v] = tiled_uv(vertex);
+                assert_eq!(u, if z == 0. { x * 0.5 } else { 1. - x * 0.5 });
+                assert!((v - (1. - y * 0.5)).abs() <= 1. / 64.);
+            }
+        }
+        assert_eq!(walls, if split { 16 } else { 4 });
+    }
 }
 #[test]
 fn coarse_edge_clips_separate_fine_neighbor_heights() {

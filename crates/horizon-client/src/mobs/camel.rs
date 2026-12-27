@@ -1267,6 +1267,31 @@ mod tests {
         assert!(m.outbox.is_empty(), "no sound: {:?}", m.outbox);
     }
 
+    fn with_look_world(run: impl FnOnce(&mut Cx)) -> bool {
+        with_test_world(&[], |w, _| {
+            let mut test_level = crate::health::TestLevel::new(7);
+            let mut level = test_level.level();
+            let mut events = Vec::new();
+            let mut cx = Cx {
+                w,
+                level: &mut level,
+                events: &mut events,
+            };
+            run(&mut cx);
+        })
+    }
+
+    fn tick_look_goals(goals: &mut crate::mobs::goals::GoalSelector, m: &mut Mob, cx: &mut Cx) {
+        // Mob.serverAiStep's cadence: the selector runs every other
+        // tick, the goals that want every tick run on both.
+        let id_based = i64::from(m.age) + i64::from(m.id);
+        if id_based % 2 != 0 && m.age > 1 {
+            goals.tick_running(m, cx, false);
+        } else {
+            goals.tick(m, cx);
+        }
+    }
+
     /// `CamelAi`'s brain `RandomLookAround(UniformInt.of(150, 250), 30.0F,
     /// 0.0F, 0.0F)`: a new look every 150 to 250 ticks, at most 30 degrees
     /// off the body's yaw, held by `LookAtTargetSink` for 45 to 90 ticks.
@@ -1278,26 +1303,11 @@ mod tests {
         m.head_yaw = 40.0;
         let mut looks: Vec<(i64, f32)> = Vec::new();
         let mut wanted = m.ai.look.wanted;
-        let ran = with_test_world(&[], |w, _| {
-            let mut test_level = crate::health::TestLevel::new(7);
-            let mut level = test_level.level();
-            let mut events = Vec::new();
-            let mut cx = Cx {
-                w,
-                level: &mut level,
-                events: &mut events,
-            };
+        let ran = with_look_world(|cx| {
             let mut goals = std::mem::take(&mut m.ai.goals);
             for tick in 0..1000 {
                 m.age += 1;
-                // Mob.serverAiStep's cadence: the selector runs every other
-                // tick, the goals that want every tick run on both.
-                let id_based = i64::from(m.age) + i64::from(m.id);
-                if id_based % 2 != 0 && m.age > 1 {
-                    goals.tick_running(&mut m, &mut cx, false);
-                } else {
-                    goals.tick(&mut m, &mut cx);
-                }
+                tick_look_goals(&mut goals, &mut m, cx);
                 if m.ai.look.wanted != wanted {
                     wanted = m.ai.look.wanted;
                     let (dx, dz) = (wanted[0] - m.position.x, wanted[2] - m.position.z);
@@ -1361,25 +1371,13 @@ mod tests {
         let start = m.ai.look.wanted;
         // (tick, wanted) after each tick.
         let mut seen: Vec<(u32, [f64; 3])> = Vec::new();
-        let ran = with_test_world(&[], |w, _| {
-            let mut test_level = crate::health::TestLevel::new(7);
-            let mut level = test_level.level();
-            let mut events = Vec::new();
-            let mut cx = Cx {
-                w,
-                level: &mut level,
-                events: &mut events,
-            };
+        let ran = with_look_world(|cx| {
             for tick in 1..=400u32 {
                 // The player turns up after the first look, and leaves once
                 // its cooldown (at most 251 ticks) is long over.
                 on.store((20..300).contains(&tick), Ordering::Relaxed);
                 m.age = tick;
-                if (i64::from(m.age) + i64::from(m.id)) % 2 != 0 && m.age > 1 {
-                    goals.tick_running(&mut m, &mut cx, false);
-                } else {
-                    goals.tick(&mut m, &mut cx);
-                }
+                tick_look_goals(&mut goals, &mut m, cx);
                 seen.push((tick, m.ai.look.wanted));
             }
         });

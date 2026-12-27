@@ -2085,16 +2085,11 @@ impl Game<'_> {
         }
         let ticking = self.entity_ticking_area();
         let ticks = |at: Vec3| ticking(at.x.floor() as i32, at.z.floor() as i32);
-        let items: Vec<(u32, Vec3, f32, f32)> = self
-            .dropped
-            .iter()
-            .filter(|e| ticks(e.position))
-            .map(|e| {
-                let [width, height, _] = e.dims();
-                (e.id, e.position, width, height)
-            })
-            .collect();
-        let mobs: Vec<(u32, Vec3, f32, f32)> = self
+        let items = self.dropped.iter().filter(|e| ticks(e.position)).map(|e| {
+            let [width, height, _] = e.dims();
+            (e.id, e.position, width, height)
+        });
+        let mobs = self
             .mobs
             .iter()
             .filter(|m| ticks(m.position) && self.mob_portal_eligible(m))
@@ -2116,10 +2111,10 @@ impl Game<'_> {
                         let [width, height, _] = c.dims();
                         (c.id, c.position, width, height)
                     }),
-            )
-            .collect();
+            );
+        let candidates: Vec<_> = items.chain(mobs).collect();
         let mut inside: Vec<(u32, BlockPos)> = Vec::new();
-        for (id, to, width, height) in items.into_iter().chain(mobs) {
+        for (id, to, width, height) in candidates {
             let from = self.portals.before.get(&id).copied().unwrap_or(to);
             if !self.gateway_may_hold(from, to, width, height) {
                 continue;

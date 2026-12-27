@@ -2041,7 +2041,7 @@ impl Game<'_> {
 /// `HORIZON_REGIONS=1` (`[regions] enabled = true` in `server.toml` sets it; `0` or unset is off), so the generic
 /// parallel tick setting never splits a world. It also needs the parallel tick on (`HORIZON_PARALLEL_TICK=0`
 /// keeps every tick serial) and `HORIZON_REGION_THREADS=0` turns it off.
-fn region_threads_on() -> bool {
+pub(super) fn region_threads_on() -> bool {
     #[cfg(test)]
     if tests::REGIONS_FORCED.with(std::cell::Cell::get) {
         return true;
@@ -3357,6 +3357,7 @@ impl Game<'_> {
         self.handle_vehicle_portals();
         self.ordered_before(super::ordered_tick::Batch::ArmorStands)?;
         let late_stands = self.late_armor_stand_joins();
+        self.ordered.hold_after_late_stands(&late_stands);
         self.tick_armor_stands_if(|a| !late_stands.contains(&a.join))?;
         self.tick_cushions();
         self.ordered_before(super::ordered_tick::Batch::Boats)?;
@@ -3398,13 +3399,32 @@ impl Game<'_> {
         if self.region_abandoned() {
             return Ok(());
         }
-        if !late_stands.is_empty() {
-            let born = self.ordered.born;
-            let moved =
-                self.tick_armor_stands_if(|a| late_stands.contains(&a.join) && a.join < born)?;
-            if !moved.is_empty() {
-                self.position_stand_riders(&moved);
-            }
+        let late_cut = self.ordered.late_stand_cut();
+        let mut late_joins: Vec<_> = late_stands.iter().copied().collect();
+        late_joins.sort_unstable();
+        let born = self.ordered.born;
+        let mut moved_stands = Vec::new();
+        for join in late_joins {
+            let cut = join.min(self.ordered.general_min());
+            self.ordered_before_cut(cut)?;
+            let moved = self.tick_armor_stands_if(|a| a.join == join && a.join < born)?;
+            moved_stands.extend(moved);
+        }
+        if !moved_stands.is_empty() {
+            self.position_stand_riders(&moved_stands);
+        }
+        if late_cut < horizon_client::join_seq::JoinSeq::MAX {
+            let late_projectile_min = self
+                .creatures
+                .projectiles
+                .iter()
+                .filter(|p| p.join >= late_cut)
+                .map(|p| p.join)
+                .min()
+                .unwrap_or(horizon_client::join_seq::JoinSeq::MAX);
+            let cut = late_projectile_min.min(self.ordered.general_min());
+            self.ordered_before_cut(cut)?;
+            self.tick_projectiles_until(late_cut, horizon_client::join_seq::JoinSeq::MAX, false)?;
         }
         self.native_leaves_flush();
         self.recheck_golem_openers();

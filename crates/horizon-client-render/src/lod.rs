@@ -3175,6 +3175,8 @@ struct Shared {
     stop: AtomicBool,
     /// Reduced far detail: samplers approximate wide cells.
     approximate: AtomicBool,
+    /// The near view's biome blend radius in blocks.
+    biome_blend: std::sync::atomic::AtomicU8,
     /// Tiles' quads get their looks: `mesh::Mesher::looks`.
     looks: std::sync::atomic::AtomicU8,
     /// A `shaders/` pack draws the terrain: `mesh::Mesher::shader_pack`.
@@ -3483,6 +3485,12 @@ pub struct Counters {
     pub mesh_jobs: u64,
 }
 impl Lod {
+    /// Set before the first update. A graphics reload replaces both mesh pools.
+    pub fn set_biome_blend(&self, radius: i32) {
+        self.shared
+            .biome_blend
+            .store(radius.clamp(0, 7) as u8, Ordering::Relaxed);
+    }
     /// Tiles meshed from now on carry their quads' looks for a shader pack that reads them
     /// (`Mesher::looks`), with the Nether's face shades where `nether`.
     pub fn set_looks(&self, looks: bool, nether: bool) {
@@ -3533,6 +3541,7 @@ impl Lod {
             mesh_wake: Condvar::new(),
             stop: AtomicBool::new(false),
             approximate: AtomicBool::new(false),
+            biome_blend: Default::default(),
             looks: Default::default(),
             shader_pack: AtomicBool::new(false),
             detail_widths: std::sync::atomic::AtomicU8::new(0),
@@ -3585,6 +3594,7 @@ impl Lod {
                                 let input = job.snapshot.mesh_input(job.key, job.finer);
                                 let columns = input.columns();
                                 let edges = input.edges();
+                                mesher.biome_blend = shared.biome_blend.load(Ordering::Relaxed);
                                 mesher.looks = shared.looks.load(Ordering::Relaxed);
                                 mesher.shader_pack = shared.shader_pack.load(Ordering::Relaxed);
                                 let mut mesh = mesher.mesh(
@@ -5394,6 +5404,28 @@ impl Lod {
         }
         self.cutout = self.cutout_pending.take();
     }
+    /// A coarser leaf without its first sample is not active yet. Two
+    /// replans before sampling completes can move that leaf more than
+    /// one level above the drawn tile. A reversal can request the tile itself.
+    fn awaiting_replacement_sample(&self, key: TileKey) -> bool {
+        let Some((_, _, distance, ..)) = self.area else {
+            return false;
+        };
+        // A parent at the edge of the view may reach farther than the plan.
+        if key.reach(self.plan.camera) > (i64::from(distance.min(MAX_CHUNKS)) * 16).pow(2) {
+            return false;
+        }
+        let mut leaf = key;
+        while !self.plan.nodes.contains(&leaf) {
+            if leaf.level >= MAX_LEVEL {
+                return false;
+            }
+            leaf = leaf.parent();
+        }
+        self.complete.get(&leaf) == Some(&false)
+            && !self.plan.split.contains(&leaf)
+            && !self.retry.contains_key(&leaf)
+    }
     /// Releases tiles whose every overlapping replacement already has a mesh.
     /// Quadtree tiles are nested or disjoint, so blocking is an ancestor test:
     /// O(pending + unm meshed active) tree walks, not pending x active.
@@ -5401,18 +5433,31 @@ impl Lod {
         if self.removed_pending.is_empty() {
             return;
         }
+        // A server may never supply a missing column or answer a request.
+        let local = !self.keeps_observed
+            && self
+                .source
+                .as_ref()
+                .is_none_or(|source| source.waiting_samplers().is_none());
         let mut blocked = FxHashSet::default();
         for &removed in &self.removed_pending {
             let mut node = removed;
+            let mut covered = false;
             loop {
-                if self.active.contains(&node) && !self.meshed.contains(&node) {
-                    blocked.insert(removed);
-                    break;
+                if self.active.contains(&node) {
+                    covered = true;
+                    if !self.meshed.contains(&node) {
+                        blocked.insert(removed);
+                        break;
+                    }
                 }
                 if node.level >= MAX_LEVEL {
                     break;
                 }
                 node = node.parent();
+            }
+            if !covered && local && self.awaiting_replacement_sample(removed) {
+                blocked.insert(removed);
             }
         }
         for &active in &self.unmeshed {
@@ -8010,9 +8055,51 @@ mod tests {
         let assets = Arc::clone(&context.assets);
         let biomes = Arc::clone(&context.biomes);
         let source = Arc::new(TestTerrain::new(assets.registry, &biomes)?);
-        let mut lod = Lod::new(source, context);
         let stone = assets.registry.default_state("minecraft:stone").unwrap();
         let water = assets.registry.default_state("minecraft:water").unwrap();
+        // A shallow stream and falling water over a source have different
+        // exposed heights. Both retain the flow sprite on their walls.
+        let kinds = state_kinds(&facts);
+        let still = context.render.sprite_layers["minecraft:block/water_still"] as u16;
+        let flow = context.render.sprite_layers["minecraft:block/water_flow"] as u16;
+        let mut stream = Chunk::empty(0, 0);
+        stream.set(7, 93, 3, stone.0);
+        stream.set(7, 94, 3, water.0);
+        let mut state = assets.registry.state(water).unwrap().clone();
+        for (level, amount) in [("7", 1.), ("8", 8.)] {
+            state.properties.insert("level".into(), level.into());
+            stream.set(7, 95, 3, assets.registry.id(&state).unwrap().0);
+            let columns = summarize(&stream, &kinds);
+            let mesh = mesh::Mesher::default().mesh(
+                ORIGIN,
+                &columns
+                    .iter()
+                    .map(|c| c.spans.as_slice())
+                    .collect::<Vec<_>>(),
+                &FxHashSet::default(),
+                None,
+                &context,
+                &Default::default(),
+                &[],
+            );
+            let mut cap = false;
+            let mut wall = false;
+            for q in mesh.translucent.as_chunks::<4>().0 {
+                let horizontal = q.iter().all(|v| v.pos[1] == q[0].pos[1]);
+                assert!(
+                    q.iter()
+                        .all(|v| v.layer == if horizontal { still } else { flow })
+                );
+                if horizontal {
+                    assert!((q[0].pos[1] - (95. + amount / 9. - 0.001)).abs() < 0.00001);
+                    cap = true;
+                } else {
+                    wall = true;
+                }
+            }
+            assert!(cap && wall);
+        }
+        let mut lod = Lod::new(source, context);
         let key = TileKey {
             x: -1,
             z: -1,
@@ -8063,7 +8150,10 @@ mod tests {
         };
         let expected = (key.size() * key.size() - 16 * 16) as f32;
         assert_eq!(top_area(&mesh.solid, 70.0), expected);
-        assert_eq!(top_area(&mesh.translucent, 80.0 - 1.0 / 9.0), expected);
+        assert_eq!(
+            top_area(&mesh.translucent, 79.0 + 8.0 / 9.0 - 0.001),
+            expected
+        );
         assert!(mesh.translucent.iter().all(|v| v.light == 240));
         let side = |axis: usize, plane: f32, low: f32, high: f32| {
             let other = if axis == 0 { 2 } else { 0 };
@@ -9490,6 +9580,112 @@ mod tests {
         assert!(lod.dirty.is_empty(), "completion remeshed descendants");
         assert!(lod.complete[&parent]);
         assert!(!lod.active.contains(&parent));
+    }
+
+    #[test]
+    fn seam_keeps_drawn_children_until_the_unsampled_parent_is_meshed() {
+        let mut lod = Lod::scheduler_for_test();
+        lod.set_reduced_detail(true);
+        let parent = TileKey {
+            x: 0,
+            z: 9,
+            level: 1,
+        };
+        let children = parent.children();
+        let step = |lod: &mut Lod, z| {
+            lod.update([16., 100., z], 16, 64, None, None);
+        };
+        let sample = || vec![Column::default(); CELLS * CELLS];
+        let accept = |lod: &mut Lod, key| {
+            let mut meshes = Vec::new();
+            lod.accept_mesh(
+                key,
+                lod.mesh_version[&key],
+                SectionMesh::default(),
+                false,
+                &mut meshes,
+            );
+            assert_eq!(meshes.len(), 1);
+        };
+
+        // The parent is 271 blocks away, inside the fine ring. It has
+        // never been sampled as a backdrop because it is at the seam.
+        step(&mut lod, 17.);
+        assert!(lod.plan.split.contains(&parent));
+        assert!(!lod.plan.stands_in(parent));
+        for child in children {
+            lod.finish_sample(child, sample());
+        }
+        for child in children {
+            accept(&mut lod, child);
+        }
+
+        // At 288 blocks the fine ring lets go. Reverse direction before
+        // the new leaf arrives, then cross the boundary once more.
+        step(&mut lod, 0.);
+        assert_eq!(lod.plan.planned_leaf((0, 18)), Some(parent));
+        assert!(!lod.ready.contains_key(&parent));
+        assert!(lod.removed().is_empty(), "released before sampling");
+        step(&mut lod, -256.);
+        assert_eq!(lod.plan.planned_leaf((0, 18)), Some(parent.parent()));
+        assert!(!lod.plan.nodes.contains(&parent));
+        assert!(
+            lod.removed().is_empty(),
+            "released after a second coarsening"
+        );
+        step(&mut lod, 17.);
+        assert!(lod.removed().is_empty(), "released during reversal");
+        step(&mut lod, 0.);
+        assert!(lod.removed().is_empty());
+        lod.finish_sample(parent, sample());
+        lod.release_removed();
+        assert!(lod.removed().is_empty(), "released before meshing");
+        accept(&mut lod, parent);
+        lod.release_removed();
+        let removed: FxHashSet<_> = lod.removed().into_iter().collect();
+        assert_eq!(removed, children.into_iter().collect::<FxHashSet<_>>());
+        assert!(!lod.has_pending_removals());
+    }
+
+    #[test]
+    fn unsampled_parent_does_not_pin_failed_remote_or_out_of_range_tiles() {
+        struct Remote;
+        impl LodSource for Remote {
+            fn sampler(self: Arc<Self>) -> Box<dyn LodSampler> {
+                unreachable!("scheduler test runs without workers")
+            }
+            fn waiting_samplers(&self) -> Option<usize> {
+                Some(1)
+            }
+        }
+        let mut lod = Lod::scheduler_for_test();
+        lod.set_reduced_detail(true);
+        let parent = TileKey {
+            x: 0,
+            z: 9,
+            level: 1,
+        };
+        let child = parent.children()[2];
+        let release = |lod: &mut Lod| {
+            lod.removed_pending.insert(child);
+            lod.release_removed();
+            assert_eq!(lod.removed(), [child]);
+        };
+        lod.update([16., 100., 0.], 16, 64, None, None);
+        assert_eq!(lod.plan.planned_leaf((0, 19)), Some(parent));
+        lod.finish_sample(parent, Vec::new());
+        release(&mut lod);
+        lod.retry.clear();
+        lod.keeps_observed = true;
+        release(&mut lod);
+        lod.keeps_observed = false;
+        lod.source = Some(Arc::new(Remote));
+        release(&mut lod);
+        lod.source = None;
+        // Only the near half of the parent is still inside 18 chunks.
+        lod.update([16., 100., 0.], 16, 18, None, None);
+        assert_eq!(lod.plan.planned_leaf((0, 18)), Some(parent));
+        release(&mut lod);
     }
 
     #[test]

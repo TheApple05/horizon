@@ -1217,8 +1217,28 @@ pub(super) fn compute_hiz_supported(adapter: &wgpu::Adapter, device: &wgpu::Devi
             .contains(wgpu::TextureUsages::TEXTURE_BINDING)
 }
 
+/// Count completed compute tests, including probes. A capture can divide the change
+/// in hidden indices by the change in readbacks even when several arrive together.
+/// Register once so that the render thread need not lock the registry per readback.
+fn record_hiz(hidden: u64, total: u64) {
+    use horizon_perf_format::{Counter, counter};
+    use std::sync::LazyLock;
+
+    static COUNTERS: LazyLock<[Counter; 3]> = LazyLock::new(|| {
+        [
+            counter("hiz.readbacks", &[]),
+            counter("hiz.hidden_indices", &[]),
+            counter("hiz.solid_indices", &[]),
+        ]
+    });
+    let [readbacks, hidden_indices, solid_indices] = &*COUNTERS;
+    readbacks.add(1);
+    hidden_indices.add(hidden);
+    solid_indices.add(total);
+}
+
 /// Decodes one mapped occlusion readback buffer in a single zero-allocation pass, updating
-/// `seen` / `seen_tiles` and returning `([hidden_count, total_results], hidden_index_share)`.
+/// `seen` / `seen_tiles` and returning box counts, hidden index share and exact hidden indices.
 ///
 /// The mapped byte range is not guaranteed to be 4-byte aligned (a Vega 11 on Windows panicked in
 /// `bytemuck::cast_slice`), so words are decoded via `u32::from_ne_bytes` from `as_chunks::<4>()`.
@@ -1230,7 +1250,7 @@ fn apply_readback(
     total: u64,
     seen: &mut Vec<bool>,
     seen_tiles: &mut Vec<bool>,
-) -> ([usize; 2], f32) {
+) -> ([usize; 2], f32, u64) {
     let chunks = data.as_chunks::<4>().0;
     let results_len = chunks.len();
     let (mut hidden, mut hidden_indices) = (0usize, 0u64);
@@ -1256,7 +1276,7 @@ fn apply_readback(
         }
     }
     let share = hidden_indices as f32 / total.max(1) as f32;
-    ([hidden, results_len], share)
+    ([hidden, results_len], share, hidden_indices)
 }
 
 impl Cull {
@@ -1625,7 +1645,7 @@ impl Cull {
             }
             let mapped = r.buffer.slice(..r.slots.len() as u64 * 4);
             if let Ok(data) = mapped.get_mapped_range() {
-                self.hidden = apply_readback(
+                let (counts, share, hidden) = apply_readback(
                     &data,
                     &r.slots,
                     &r.indices,
@@ -1634,7 +1654,11 @@ impl Cull {
                     &mut self.seen,
                     &mut self.seen_tiles,
                 );
-                self.gated = worth(self.hidden.1, r.total);
+                self.hidden = (counts, share);
+                self.gated = worth(share, r.total);
+                if self.depth_test == DepthTest::Compute {
+                    record_hiz(hidden, r.total);
+                }
             }
             r.buffer.unmap();
             r.state.store(FREE, Ordering::Release);
@@ -2816,7 +2840,7 @@ struct Rect {
         for offset in 0..4 {
             padded[offset..offset + raw_aligned.len()].copy_from_slice(&raw_aligned);
             let slice = &padded[offset..offset + raw_aligned.len()];
-            let (counts, share) = apply_readback(
+            let (counts, share, hidden) = apply_readback(
                 slice,
                 &slots,
                 &indices,
@@ -2826,6 +2850,7 @@ struct Rect {
                 &mut seen_tiles,
             );
             assert_eq!(counts, [ref_hidden, ref_results.len()]);
+            assert_eq!(hidden, ref_indices);
             assert_eq!(share.to_bits(), ref_share.to_bits());
             assert_eq!(seen, ref_seen);
             assert_eq!(seen_tiles, ref_tiles);

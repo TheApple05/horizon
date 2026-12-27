@@ -1271,11 +1271,17 @@ fn register_content(
             mod_api::__private::set_effect_owner(key, owner);
         }
     }
-    let behavior: serde_json::Value =
-        horizon_world::json_file::read(&overlay.root.prepared().join("block-behaviours.json"))?;
-    let fluids = behavior["fluids"]
-        .as_array()
-        .ok_or("missing fluid registry")?;
+    // Borrow the large block and state tables without building their JSON trees.
+    // A map keeps the last occurrence of a repeated key, as the full JSON read did.
+    let registry: serde_json::Value = {
+        let path = overlay.root.prepared().join("block-behaviours.json");
+        let bytes = horizon_world::json_file::read_bytes(&path)?;
+        let fields: BTreeMap<String, &serde_json::value::RawValue> =
+            horizon_world::json_file::parse(&path, &bytes)?;
+        let raw = fields.get("fluids").ok_or("missing fluid registry")?;
+        horizon_world::json_file::parse(&path, raw.get().as_bytes())?
+    };
+    let fluids = registry.as_array().ok_or("missing fluid registry")?;
     let mut fluids = fluids
         .iter()
         .map(|value| value.as_str().ok_or("invalid fluid registry entry"))
@@ -1589,8 +1595,7 @@ fn register_mob_effects(
         let known = known_attribute_ids(prepared)?;
         validate_mob_effect_modifiers(&effects, &known)?;
     }
-    let ids: Vec<String> = effects.iter().map(|(_, e)| e.id.clone()).collect();
-    let set = brewing::register_mod_effects_full(effects.into_iter().map(|(owner, e)| {
+    let set = brewing::register_mod_effects_full(effects.iter().copied().map(|(owner, e)| {
         let category = match e.category {
             EffectCategory::Beneficial => Category::Beneficial,
             EffectCategory::Harmful => Category::Harmful,
@@ -1618,7 +1623,7 @@ fn register_mob_effects(
         && brewing::mod_effects()
             .iter()
             .map(|e| e.id)
-            .ne(ids.iter().map(String::as_str))
+            .ne(effects.iter().map(|(_, e)| e.id.as_str()))
     {
         log::warn!("Horizon: the mods' mob effects changed; restart the game to use them");
     }

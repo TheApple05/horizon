@@ -1030,12 +1030,17 @@ impl FluidLook {
                 .unwrap_or_else(|| format!("{}_bucket", self.id))
         })
     }
-    /// The block a world fluid is in the world: water's behaviour and states under its own id.
+    /// The block a world fluid is in the world: water's behaviour and states under its own id,
+    /// emitting the fluid's `light_level`.
     pub fn world_block(&self) -> Option<Block> {
-        self.world.as_ref().map(|_| Block {
-            id: self.id.clone(),
-            template: "minecraft:water".into(),
-            ..Block::default()
+        self.world.as_ref().map(|_| {
+            let mut block = Block {
+                id: self.id.clone(),
+                template: "minecraft:water".into(),
+                ..Block::default()
+            };
+            block.properties.light = (self.light_level > 0).then_some(self.light_level);
+            block
         })
     }
     /// The item its bucket is: a water bucket's under its own id, leaving the empty bucket.
@@ -5130,6 +5135,20 @@ capabilities = ["registries"]
             let err = hmod("bad-custom-fluid", MANIFEST_TEXT, bad).unwrap_err();
             assert!(err.contains(expected), "{err}");
         }
+    }
+
+    #[test]
+    fn a_world_fluid_block_emits_the_fluids_light() {
+        let look = |light_level| FluidLook {
+            id: "ruby:molten".into(),
+            sprite: None,
+            tint: None,
+            bucket_item: None,
+            light_level,
+            world: Some(WorldFluid::default()),
+        };
+        assert_eq!(look(15).world_block().unwrap().properties.light, Some(15));
+        assert_eq!(look(0).world_block().unwrap().properties.light, None);
     }
 
     #[test]

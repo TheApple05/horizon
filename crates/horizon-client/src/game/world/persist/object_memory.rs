@@ -1058,11 +1058,15 @@ impl Game<'_> {
             };
         }
         self.mob_at_mut(object).extra.angry_at = if anger > 0 {
-            // A wolf and an iron golem keep their anger's target themselves,
-            // also once the target is gone (`tame::update_persistent_anger`).
+            // `NeutralMob.updatePersistentAnger` keeps the anger target after
+            // the mob loses its target (`tame::update_persistent_anger`, the
+            // zombified piglin's step), as a wolf and an iron golem do.
             if matches!(
                 self.mob_at(object).species(),
-                horizon_client::mobs::Species::Wolf | horizon_client::mobs::Species::IronGolem
+                horizon_client::mobs::Species::Wolf
+                    | horizon_client::mobs::Species::IronGolem
+                    | horizon_client::mobs::Species::Enderman
+                    | horizon_client::mobs::Species::ZombifiedPiglin
             ) {
                 self.mob_at(object).extra.angry_at
             } else {

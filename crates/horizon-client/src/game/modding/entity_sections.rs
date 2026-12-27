@@ -614,6 +614,7 @@ impl Game<'_> {
     }
 
     /// The projectiles tick ([`Game::tick_projectiles_now`]), and each one's move is filed.
+    #[cfg(test)]
     pub(super) fn tick_projectiles(&mut self) -> super::Result<()> {
         self.tick_projectiles_now()
     }

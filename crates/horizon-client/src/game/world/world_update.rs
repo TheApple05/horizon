@@ -349,6 +349,7 @@ impl Game<'_> {
             if arm_first_load {
                 lod.arm_first_load();
             }
+            lod.set_biome_blend(self.streaming.biome_blend);
             // Far tiles are never in the ray scene: the arenas' looks alone.
             lod.set_looks(self.streaming.looks, self.streaming.nether_shading);
             lod.set_shader_pack(self.streaming.shader_pack);

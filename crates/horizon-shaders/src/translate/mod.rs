@@ -367,7 +367,7 @@ fn with_declaration(pp: &Preprocessed, declaration: &str) -> Preprocessed {
 }
 
 /// Whether `code` names `name` (a whole identifier).
-fn uses_name(code: &str, name: &str) -> bool {
+pub(crate) fn uses_name(code: &str, name: &str) -> bool {
     let ident = |c: char| c.is_ascii_alphanumeric() || c == '_';
     code.match_indices(name)
         .any(|(at, _)| !code[..at].ends_with(ident) && !code[at + name.len()..].starts_with(ident))

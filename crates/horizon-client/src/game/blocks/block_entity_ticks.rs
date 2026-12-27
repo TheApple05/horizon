@@ -496,25 +496,20 @@ impl Game<'_> {
             }
             // Ticks before this one can remove it (`TickingBlockEntity.isRemoved`).
             if this.world.block_entities.is_asleep(&pos)
-                || !this.world.block_entities.is_live(ticker)
                 || !this.border_holds(&viewers, pos.0, pos.2)
             {
                 continue;
             }
-            let ticked = this
-                .world
-                .block_entities
-                .get(&pos)
-                .and_then(TickedKind::with_type);
-            let Some((kind, mod_type)) = ticked else {
+            let Some(entity) = this.world.block_entities.live_entity(ticker) else {
+                continue;
+            };
+            let kind_name = ticker_name(entity);
+            let Some((kind, mod_type)) = TickedKind::with_type(entity) else {
                 // `BoundTickingBlockEntity.tick`: a block entity whose type
                 // is invalid for the block state at its position is skipped
                 // with one warning per ticker; a removed one (no entity
                 // here) stays silent, as vanilla's `isRemoved` check does.
-                if this.world.block_entities.get(&pos).is_some()
-                    && this.world.block_entities.warn_invalid_once(ticker)
-                {
-                    let kind_name = this.world.block_entities.get(&pos).map_or("?", ticker_name);
+                if this.world.block_entities.warn_invalid_once(ticker) {
                     let state = this.world.block(pos.0, pos.1, pos.2);
                     let state_name = this
                         .pack
@@ -546,21 +541,18 @@ impl Game<'_> {
             // `before` had the game: the entity it was asked about may be gone, another kind or a
             // mod's of another type.
             if S::RECHECK
-                && (!this.world.block_entities.is_live(ticker)
-                    || this
-                        .world
-                        .block_entities
-                        .get(&pos)
-                        .and_then(TickedKind::with_type)
-                        != Some((kind, mod_type)))
+                && this
+                    .world
+                    .block_entities
+                    .live_entity(ticker)
+                    .and_then(TickedKind::with_type)
+                    != Some((kind, mod_type))
             {
                 continue;
             }
             let pos = this.in_view(&viewers, pos);
             horizon_threads::work::set_chunk(chunk.0, chunk.1);
-            horizon_threads::work::set_entity(horizon_threads::work::entity_id(
-                this.world.block_entities.get(&pos).map_or("", ticker_name),
-            ));
+            horizon_threads::work::set_entity(horizon_threads::work::entity_id(kind_name));
             let suppressed = !matches!(kind, TickedKind::Mod)
                 && this.native_authoritative()
                 && crate::game::code_block_owners::suppressed(
@@ -816,8 +808,13 @@ impl Game<'_> {
     /// `AbstractFurnaceBlockEntity.serverTick` of the furnace at `pos`, and
     /// its block's `lit` following it.
     pub(super) fn tick_furnace(&mut self, pos: Pos) -> Result<()> {
-        if matches!(self.world.block_entities.get(&pos), Some(BlockEntity::Furnace(f))
-            if f.items[..2].iter().flatten().any(|stack| self.quarantine_holds(stack)))
+        let Some(BlockEntity::Furnace(original)) = self.world.block_entities.get(&pos) else {
+            return Ok(());
+        };
+        if original.items[..2]
+            .iter()
+            .flatten()
+            .any(|stack| self.quarantine_holds(stack))
         {
             return Ok(());
         }
@@ -825,29 +822,23 @@ impl Game<'_> {
         // fuel's id only while the furnace is out (it can light this tick), the
         // input's id (a last item is gone after it smelts), the fuel left and
         // the output count (the provenance mint counts only what this smelt added).
-        let before = match self.world.block_entities.get(&pos) {
-            Some(BlockEntity::Furnace(f)) => (
-                f.cooking_timer,
-                (f.lit_remaining == 0)
-                    .then(|| f.items[1].as_ref().map(|s| s.item.clone()))
-                    .flatten(),
-                f.items[0].as_ref().map(|s| s.item.clone()),
-                f.items[2].as_ref().map_or(0, |s| s.count),
-                f.lit_remaining,
-            ),
-            _ => return Ok(()),
-        };
+        let before = (
+            original.cooking_timer,
+            (original.lit_remaining == 0)
+                .then(|| original.items[1].as_ref().map(|s| s.item.clone()))
+                .flatten(),
+            original.items[0].as_ref().map(|s| s.item.clone()),
+            original.items[2].as_ref().map_or(0, |s| s.count),
+            original.lit_remaining,
+        );
         let mut drops = Vec::new();
         let (lit, burning, smelted, smelting, fueled) = {
             let needs_part = mod_api::__private::has_part_hook(mod_api::HookId::CraftingRemainder)
-                && matches!(self.world.block_entities.get(&pos), Some(BlockEntity::Furnace(f))
-                    if f.lit_remaining <= 1 && f.items[1].as_ref().is_some_and(|s|
-                        mod_api::__private::item_listens(mod_api::HookId::CraftingRemainder, &s.item)));
+                && original.lit_remaining <= 1
+                && original.items[1].as_ref().is_some_and(|s| {
+                    mod_api::__private::item_listens(mod_api::HookId::CraftingRemainder, &s.item)
+                });
             let (lit, cooked) = if needs_part {
-                let Some(BlockEntity::Furnace(original)) = self.world.block_entities.get(&pos)
-                else {
-                    return Ok(());
-                };
                 let mut furnace = original.clone();
                 let ticked = furnace.tick_to_burn(
                     &self.loop_context,

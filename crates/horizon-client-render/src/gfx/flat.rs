@@ -85,6 +85,35 @@ struct PageTable {
     arena: Option<wgpu::Buffer>,
 }
 
+/// A flat list that stays small for as long as the quad culler's index window
+/// can give back room. Keep at least 8 MiB of indices once grown that far.
+const INDEX_WINDOW: u32 = 1800;
+const MIN_INDICES: u64 = 2 << 20;
+
+#[derive(Default)]
+struct IndexUsage {
+    frames: u32,
+    peak: u64,
+}
+
+impl IndexUsage {
+    fn shrink(&mut self, capacity: u64, used: u64) -> Option<u64> {
+        if capacity <= MIN_INDICES {
+            return None;
+        }
+        self.peak = self.peak.max(used);
+        self.frames += 1;
+        if self.frames < INDEX_WINDOW {
+            return None;
+        }
+        // Leave a quarter of the peak spare for camera turns. Only replace the
+        // buffer to save at least half, and wait a full window even on failure.
+        let peak = std::mem::take(self).peak;
+        let fit = (peak + peak / 4).next_power_of_two().max(MIN_INDICES);
+        (fit <= capacity / 2).then_some(fit)
+    }
+}
+
 /// A run of the frame's index list drawn from one arena page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Call {
@@ -190,6 +219,7 @@ pub struct Flat {
     /// The frame's index list.
     pub indices: wgpu::Buffer,
     index_capacity: u64,
+    index_usage: IndexUsage,
     ranges: wgpu::Buffer,
     range_capacity: u64,
     range_data: Vec<Range>,
@@ -779,6 +809,7 @@ impl Flat {
                 wgpu::BufferUsages::INDEX | storage_usage,
             ),
             index_capacity: 4,
+            index_usage: IndexUsage::default(),
             ranges: buffer(device, "Flat section ranges", 16, storage_usage),
             range_capacity: 1,
             range_data: Vec::new(),
@@ -882,6 +913,7 @@ impl Flat {
     }
     pub fn clear(&mut self) {
         // The sorted pages go with the arenas': nothing here may keep them.
+        self.index_usage = IndexUsage::default();
         self.drop_direct();
         self.pages.clear();
         self.looks.clear();
@@ -1187,6 +1219,21 @@ impl Flat {
             (self.range_capacity, self.ranges) = (capacity, buffer);
         }
         if let Some((capacity, buffer)) = new_indices {
+            (self.index_capacity, self.indices) = (capacity, buffer);
+        }
+        // Count the frame that grew the list too. A peak anywhere in the
+        // window keeps its room, even when it was the first frame.
+        if list
+            && let Some(capacity) = self.index_usage.shrink(self.index_capacity, total)
+            && let Some(buffer) = super::arena::try_create(
+                device,
+                "Flat section indices",
+                capacity * 4,
+                self.indices.usage(),
+            )
+        {
+            // Flatten writes the whole list anew, including the mirror's copy.
+            // If the smaller buffer failed, the current one still fits.
             (self.index_capacity, self.indices) = (capacity, buffer);
         }
         if let Some((capacity, buffer)) = new_calls {
@@ -1821,6 +1868,35 @@ mod tests {
                 &mut self.segments,
                 &mut self.by_source,
             )
+        }
+    }
+
+    #[test]
+    fn flat_indices_shrink_only_after_sustained_low_use() {
+        let mut usage = IndexUsage::default();
+        let big = 8 * MIN_INDICES;
+        for _ in 1..INDEX_WINDOW {
+            assert_eq!(usage.shrink(big, MIN_INDICES), None);
+        }
+        // A brief return to the old view keeps the whole window's room.
+        assert_eq!(usage.shrink(big, big), None);
+        assert_eq!(usage.shrink(big, big), None);
+        for _ in 1..INDEX_WINDOW {
+            assert_eq!(usage.shrink(big, MIN_INDICES), None);
+        }
+        assert_eq!(usage.shrink(big, 2 * MIN_INDICES), None);
+        for _ in 2..INDEX_WINDOW {
+            assert_eq!(usage.shrink(big, MIN_INDICES / 2), None);
+        }
+        // Leave headroom above the window's peak, even on a much smaller last frame.
+        assert_eq!(usage.shrink(big, MIN_INDICES / 2), Some(4 * MIN_INDICES));
+        // A refused replacement keeps the old capacity and waits before trying again.
+        for _ in 1..INDEX_WINDOW {
+            assert_eq!(usage.shrink(big, 6), None);
+        }
+        assert_eq!(usage.shrink(big, 6), Some(MIN_INDICES));
+        for _ in 0..INDEX_WINDOW {
+            assert_eq!(usage.shrink(MIN_INDICES, 6), None);
         }
     }
 
