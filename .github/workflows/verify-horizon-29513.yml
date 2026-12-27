@@ -1,387 +1,89 @@
-name: Verify Horizon 29513
-# tools/pr_ready.py on a fork's free GitHub runners, one runner per part (pr_ready's PARTS), for contributors whose
-# machine is small or busy: `gh workflow run self-check.yml --repo <you>/horizon --ref <branch>`. The result job prints
-# the block to paste into the pull request, as one local run would. Started by hand and in forks only: this
-# repository's own branches have `checks`. A branch's first run compiles everything; later ones find their third-party
-# crates in the fork's Actions cache (docs/ci-runners.md#forks).
+name: Check packaged server startup
 on:
   push:
     branches: [agent-verify-horizon-29513]
-  workflow_dispatch:
-    inputs:
-      upstream:
-        description: The repository the pull request goes to
-        default: horizon-rust/horizon
 permissions:
   contents: read
-concurrency:
-  group: self-check-${{ github.sha }}
-  cancel-in-progress: true
-env:
-  UPSTREAM: ${{ inputs.upstream || 'horizon-rust/horizon' }}
-  HORIZON_TELEMETRY_URL: "off"
-  # A backend Linux lacks: GPU tests return early, as in `checks`. The result job's block says so.
-  WGPU_BACKEND: dx12
 jobs:
-  plan:
-    if: github.repository == 'TheApple05/horizon' && github.ref == 'refs/heads/agent-verify-horizon-29513'
+  packaged:
+    if: github.repository == 'TheApple05/horizon'
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    outputs:
-      parts: ${{ steps.parts.outputs.parts }}
-      base: ${{ steps.parts.outputs.base }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: 643c18de8c426c6f5f361de962e18552d60e14ab
-          fetch-depth: 0
-          filter: blob:none
-          persist-credentials: false
-      # Every job checks against this one commit, however far the main repository moves meanwhile.
-      - name: Which parts does this branch need?
-        id: parts
-        run: |
-          git fetch --no-tags --filter=blob:none "https://github.com/$UPSTREAM.git" main
-          base=$(git rev-parse FETCH_HEAD)
-          parts=$(python3 tools/pr_ready.py --base "$base" --list-parts)
-          printf 'base=%s\nparts=%s\n' "$base" "$parts" | tee -a "$GITHUB_OUTPUT"
-  part:
-    name: ${{ matrix.part }}
-    needs: plan
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        part: ${{ fromJSON(needs.plan.outputs.parts) }}
-    env:
-      BASE: ${{ needs.plan.outputs.base }}
-      PART: ${{ matrix.part }}
-      # Nothing is built twice here, so incremental state and debug info only cost time, memory and disk.
-      CARGO_INCREMENTAL: "0"
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      CARGO_NET_RETRY: "5"
-      # The launcher's tests read cargo's own output.
-      CARGO_TERM_COLOR: never
-      HORIZON_NO_AUDIO: "1"
-      HORIZON_LAUNCHER_NO_SELF_UPDATE: "1"
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: 643c18de8c426c6f5f361de962e18552d60e14ab
-          fetch-depth: 0
-          filter: blob:none
-          persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: '3.12'
-      - name: Install Rust and the headers the game and the launcher link against
-        env:
-          HOSTED: "true"
-          HORIZON_NO_SCCACHE: "1"
-        run: |
-          case "$PART" in
-            rules | python) tools/ci/install_rust.sh ;;
-            *) tools/ci/install_rust.sh libasound2-dev libudev-dev libxkbcommon-x11-dev libwayland-dev \
-                 libx11-xcb-dev libfontconfig-dev libvulkan-dev ;;
-          esac
-          rustup default stable
-      # The third-party crates only: Horizon's own are compiled every time. The test parts build the same ones with the
-      # same features, so they share one entry, saved by the part that builds nearly all of them.
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        if: ${{ !contains(fromJSON('["rules", "python", "mod-tools", "parity"]'), matrix.part) }}
-        with:
-          shared-key: self-check-${{ (endsWith(matrix.part, '-tests') && matrix.part != 'launcher-tests') && 'tests' || matrix.part }}
-          save-if: ${{ !endsWith(matrix.part, '-tests') || matrix.part == 'other-tests' || matrix.part == 'launcher-tests' }}
-          workspaces: ${{ startsWith(matrix.part, 'launcher-') && 'launcher -> target' || '. -> target' }}
-      # Optimizing the mod API generator holds up every crate after it for about two minutes; in these builds it runs
-      # for seconds. Here and not in Cargo.toml, whose level suits the jobs that run it on the whole game.
-      - name: Build the generator with light optimization
-        run: printf '[profile.dev.package.horizon-mod-api-gen]\nopt-level = 1\n' >> "${CARGO_HOME:-$HOME/.cargo}/config.toml"
-      # Compiling the client's unit tests comes close to these runners' 16 GB: swap instead of a killed job.
-      - name: Add swap
-        run: |
-          sudo fallocate -l 12G /mnt/self-check.swap
-          sudo chmod 600 /mnt/self-check.swap
-          sudo mkswap /mnt/self-check.swap > /dev/null
-          sudo swapon /mnt/self-check.swap
-      - name: Run this part
-        run: |
-          git fetch --no-tags --filter=blob:none "https://github.com/$UPSTREAM.git" "$BASE"
-          env -u GITHUB_REPOSITORY python3 tools/pr_ready.py --base "$BASE" --part "$PART" --results "$RUNNER_TEMP/results"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ !cancelled() }}
-        with:
-          name: self-check-${{ matrix.part }}
-          path: ${{ runner.temp }}/results
-          retention-days: 1
-  result:
-    needs: [plan, part]
-    if: ${{ !cancelled() && needs.plan.result == 'success' }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    env:
-      BASE: ${{ needs.plan.outputs.base }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: 643c18de8c426c6f5f361de962e18552d60e14ab
-          fetch-depth: 0
-          filter: blob:none
-          persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: self-check-*
-          path: ${{ runner.temp }}/results
-      - name: The block for the pull request
-        shell: bash # with pipefail: a failed check fails this job through tee
-        run: |
-          git fetch --no-tags --filter=blob:none "https://github.com/$UPSTREAM.git" "$BASE"
-          python3 tools/pr_ready.py --base "$BASE" --merge "$RUNNER_TEMP/results" | tee -a "$GITHUB_STEP_SUMMARY"
-
-  supervisor:
-    name: Owner CLI and local panel decisions
-    if: github.repository == 'TheApple05/horizon' && github.ref == 'refs/heads/agent-verify-horizon-29513'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    env:
-      CARGO_INCREMENTAL: "0"
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      CARGO_NET_RETRY: "5"
-      HORIZON_NO_AUDIO: "1"
+    timeout-minutes: 18
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: 643c18de8c426c6f5f361de962e18552d60e14ab
           persist-credentials: false
-      - name: Prepare Rust
-        env:
-          HOSTED: "true"
-          HORIZON_NO_SCCACHE: "1"
+      - name: Build the real supervisor with a synthetic engine and preconfigured data
         run: |
-          tools/ci/install_rust.sh libasound2-dev libudev-dev libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev libfontconfig-dev libvulkan-dev
-          rustup default stable
-      - name: Build upstream main separately and integrate the candidate in scratch
-        run: |
-          git fetch --no-tags --depth=800 https://github.com/horizon-rust/horizon.git af5e52d4f59b8db2009f02cf86cb60b924d21049
-          git fetch --no-tags --depth=20 origin 643c18de8c426c6f5f361de962e18552d60e14ab
-          git worktree add --detach "$RUNNER_TEMP/upstream" af5e52d4f59b8db2009f02cf86cb60b924d21049
-          mkdir -p target/debug
-          (cd "$RUNNER_TEMP/upstream" && cargo build --locked -p horizon-server --target-dir "$RUNNER_TEMP/main-build")
-          cp "$RUNNER_TEMP/main-build/debug/horizon-server" target/debug/main-server
-          git -c user.name=CI -c user.email=ci@localhost merge --no-commit --no-ff af5e52d4f59b8db2009f02cf86cb60b924d21049
-      - name: Build supervisor and run permission tests
-        run: |
-          cargo build --locked -p horizon-server
-          cargo test --locked -p horizon-server --lib
-          cargo test --locked -p horizon-server --lib -- --ignored a_linux_reader_can_start_from_its_held_executable a_queued_restore_is_done_before_the_next_start a_switch_backs_up_then_rolls_back_world_and_release a_game_that_comes_up_ends_the_update_and_prunes_old_releases a_game_that_cant_load_is_never_switched_to a_relative_folder_reaches_the_game_whole an_archive_unpacks_beside_the_others_with_the_game_files_linked
-      - name: Verify scope, revocation and changed files via the real supervisor CLI
-        shell: python
-        run: |
-          from pathlib import Path
-          import os, re, subprocess, tempfile, shutil
-          binary = Path("target/debug/horizon-server").resolve()
-          with tempfile.TemporaryDirectory() as d:
-              root = Path(d)
-              home,server,engine = root/"owner",root/"server",root/"export"
-              for p in [home,server,engine]:
-                  p.mkdir()
-              env = dict(os.environ, HOME=str(home), HORIZON_HOME=str(home/"data"), XDG_CONFIG_HOME=str(home/"config"), XDG_DATA_HOME=str(home/"share"))
-              program = engine/"engine"
-              program.write_bytes(b"fixture only")
-              (engine/"native-mods.json").write_text('{"mods":[{"id":"maps"}],"libraries":[]}')
-              (server/"server.toml").write_text(f'[engine]\npath = "{program}"\n[mod_http.maps]\nhosts = ["api.example.com","other.example.com"]\n')
-              def run(*args,folder=server,ok=True):
-                  p = subprocess.run([binary, "--dir", folder, "permissions", *args],env=env,cwd=folder,text=True,capture_output=True)
-                  if (p.returncode==0) != ok:
-                      raise RuntimeError((args[0],p.stderr[:400]))
-                  return p.stdout
-              review = run("review")
-              assert "Server engine " in review,review
-              ids = {line.split()[4]:line.split()[0] for line in review.splitlines() if " GET " in line}
-              assert len(ids)==2 and review.count("pending")==2,review
-              request = ids["api.example.com"]
-              run("allow",request)
-              assert run("review").count("allowed")==1
-              run("delegate","tester",request)
-              assert "Reviewer tester" in run("review")
-              run("withdraw","tester")
-              assert "Reviewer tester" not in run("review")
-              run("revoke",request)
-              assert run("review").count("pending")==2
-              run("allow",request)
-              copy = shutil.copytree(server,root/"restored")
-              assert run("review",folder=copy).count("pending")==2
-              program.write_bytes(b"updated fixture")
-              run("allow",request,ok=False)
-              assert run("review").count("pending")==2
-              print("PASS: one destination allowed, reviewer withdrawn, approval revoked, copied server and changed engine require fresh web review.")
-      - name: Start, upgrade and restart disposable supervisor containers with an inert test engine
-        shell: python
-        run: |
-          from pathlib import Path
-          import os, subprocess, tarfile, tempfile
-          import textwrap
-          target = Path("target/debug").resolve()
-          """Hosted Linux smoke test. Real horizon-server, synthetic resources and shell engine only."""
-          from pathlib import Path
-          import os
-          import subprocess
-          import tempfile
-          import uuid
-
-          ENGINE = r'''#!/bin/sh
+          set -eu
+          mkdir -p fixture/resources/assets/minecraft/{font,textures}
+          touch fixture/resources/assets/minecraft/{font,textures}/empty
+          for file in facts block-tags registries commands horizon-resources; do echo '{}' > "fixture/resources/$file.json"; done
+          printf '[engine]\nrestart_on_crash=false\n[panel]\nbind=""\n[backups]\nevery="0"\n' > fixture/server.toml
+          cat > engine-fixture <<'ENGINE'
+          #!/bin/sh
           set -eu
           if printenv HORIZON_APPROVED_MOD_HTTP >/dev/null || printenv HORIZON_CLIENT_WEB_GRANTS >/dev/null; then
               echo 'unexpected web permissions in the engine environment' >&2
               exit 41
           fi
           if [ "$1" = --help ]; then
-              echo probe >> /tmp/lifecycle
+              echo probe >> /data/lifecycle
               exit 0
           fi
           [ "$HORIZON_SUPERVISED" = 1 ]
-          [ "$PWD" = "$EXPECTED_DIR" ]
+          [ "$PWD" = "/data" ]
           case " $* " in *" --dedicated "*) ;; *) exit 42 ;; esac
-          echo "start $$" >> /tmp/lifecycle
+          echo "start $$" >> /data/lifecycle
           echo '[00:00:00] [Server thread/INFO]: Done (0.001s)! For help, type "help"'
           while IFS= read -r line; do
               if [ "$line" = stop ]; then
-                  echo "stop $$" >> /tmp/lifecycle
+                  echo "stop $$" >> /data/lifecycle
                   exit 0
               fi
           done
           exit 43
-          '''
-
-          CHECK = r'''
+          ENGINE
+          chmod +x engine-fixture
+          # Use both base images and the runtime instructions from the PR.
+          # Replace only the build step and seed disposable server data before VOLUME.
+          source=packaging/server/Dockerfile
+          sed '/^RUN cargo build/,$d' "$source" > Dockerfile.check
+          echo 'RUN CARGO_PROFILE_DEV_DEBUG=0 cargo build --locked -p horizon-server --bin horizon-server && mkdir /out && cp target/debug/horizon-server /out/ && cp engine-fixture /out/horizon-engine' >> Dockerfile.check
+          sed -n '/^FROM debian:/,$p' "$source" | sed '/^VOLUME /iCOPY --chown=horizon:horizon fixture/ /data/' >> Dockerfile.check
+          docker build --progress=plain -t checked-supervisor -f Dockerfile.check .
+      - name: Run the image command and the stock panel start script without a network or game files
+        run: |
           set -eu
-          test "$(id -un)" = horizon
-          test "$(id -u)" != 0
-          test "$PWD" = "$EXPECTED_DIR"
-          test "$HOME" = "$1"
-          test -w "$HOME"
-          test -w "$PWD"
-          test ! -e server.toml
-          test ! -e eula.txt
-          # Synthetic preconfigured server. No init, game assets, EULA or account.
-          printf '[engine]\nrestart_on_crash=false\n[panel]\nbind=""\n[backups]\nevery="0"\n' > server.toml
-          for name in font textures; do
-              dir="resources/assets/minecraft/$name"
-              mkdir -p "$dir"
-              echo dummy > "$dir/placeholder"
+          for name in packaged panel; do
+            args=()
+            if [ "$name" = panel ]; then
+              args=(sh -ec 'mkdir -p horizon && cp /opt/horizon/horizon-* horizon/ && cp /panel-start.sh . && exec sh panel-start.sh')
+            fi
+            docker run --name "$name" --network none --read-only --tmpfs /tmp:rw,size=32m \
+              --cap-drop ALL --security-opt=no-new-privileges -v "$PWD/packaging/server/panel-start.sh:/panel-start.sh:ro" \
+              -d checked-supervisor "${args[@]}"
+            trap 'docker logs "$name" | tail -n 25; docker rm -fv "$name"' EXIT
+            running() {
+              timeout 60 docker exec "$name" sh -ec 'test "$HOME" = /data; test "$(id -un)" = horizon
+              until horizon-server status --json 2>/dev/null | grep -Eq "\"phase\"[[:space:]]*:[[:space:]]*\"running\""; do sleep 1; done
+              test ! -e /data/.horizon-server-permissions; test ! -e /data/eula.txt
+              horizon-server permissions review'
+            }
+            running
+            docker exec "$name" horizon-server restart
+            running
+            docker stop -t 45 "$name"
+            test "$(docker inspect -f '{{.State.ExitCode}}' "$name")" = 0
+            docker start "$name"
+            running
+            docker stop -t 45 "$name"
+            test "$(docker inspect -f '{{.State.ExitCode}}' "$name")" = 0
+            docker cp "$name":/data/lifecycle "$name.log"
+            cat "$name.log"
+            test "$(awk '/^start |^stop / {print $1}' "$name.log" | xargs)" = "start stop start stop start stop"
+            docker rm -v "$name"
+            trap - EXIT
+            echo "PASS $name: non-root Bookworm, shared home, foreground run, supervisor restart, Docker stop, retained-volume start and clean stop"
           done
-          for name in facts block-tags registries commands horizon-resources; do
-              echo '{}' > "resources/$name.json"
-          done
-          no_state() {
-              test ! -e "$HOME/.horizon-server-permissions"
-              test ! -e "$PWD/.horizon-server-permissions"
-              test ! -e eula.txt
-          }
-          review() {
-              reply=$(horizon-server permissions review)
-              echo "$reply"
-              test "$reply" = "No mod web destinations configured."
-              no_state
-          }
-          phase() {
-              status=$(horizon-server status --json)
-              printf '%s\n' "$status" | grep -Eq '"phase"[[:space:]]*:[[:space:]]*"'"$1"'"'
-              no_state
-          }
-          review
-          horizon-server start
-          phase running
-          horizon-server restart
-          phase running
-          horizon-server stop
-          phase stopped
-          review
-          cat /tmp/lifecycle
-          grep -qx probe /tmp/lifecycle
-          events=$(grep -v '^probe$' /tmp/lifecycle)
-          first=$(printf '%s\n' "$events" | sed -n '1s/^start //p')
-          second=$(printf '%s\n' "$events" | sed -n '3s/^start //p')
-          test -n "$first"
-          test -n "$second"
-          test "$first" != "$second"
-          expected=$(printf 'start %s\nstop %s\nstart %s\nstop %s' "$first" "$first" "$second" "$second")
-          test "$events" = "$expected"
-          '''
-
-          server = (Path(os.environ.get("CARGO_TARGET_DIR", "target")) / "debug/horizon-server").resolve(strict=True)
-          if not server.is_file() or not os.access(server, os.X_OK):
-              raise RuntimeError("Expected an executable debug/horizon-server from the preceding build")
-
-          with tempfile.TemporaryDirectory() as tmp:
-              root = Path(tmp)
-              engine = root / "horizon-engine"
-              engine.write_text(ENGINE)
-              engine.chmod(0o755)
-              for home, work, binaries in [
-                  ("/data", "/data", "/opt/horizon"),
-                  ("/home/container", "/home/container", "/home/container/horizon"),
-                  ("/home/horizon", "/srv/server", "/opt/horizon"),
-              ]:
-                  print(f"Simulation: real supervisor + inert shell engine, HOME={home}, cwd={work}", flush=True)
-                  passwd = root / "passwd"
-                  passwd.write_text(f"root:x:0:0:root:/root:/bin/sh\nhorizon:x:10001:10001::{home}:/usr/sbin/nologin\n")
-                  passwd.chmod(0o644)
-                  name = "horizon-smoke-" + uuid.uuid4().hex
-                  command = [
-                      "docker", "run", "--rm", "--init", "--name", name, "--network", "none",
-                      "--read-only", "--user", "10001:10001", "--cap-drop", "ALL",
-                      "--security-opt", "no-new-privileges", "--workdir", work,
-                      "--tmpfs", "/tmp:rw,nosuid,nodev,size=16m,mode=1777",
-                      "-e", f"HOME={home}", "-e", f"EXPECTED_DIR={work}", "-e", "HORIZON_NO_AUDIO=1",
-                      "-e", f"PATH={binaries}:/usr/bin:/bin",
-                      "-e", "HORIZON_APPROVED_MOD_HTTP=synthetic-stale",
-                      "-e", "HORIZON_CLIENT_WEB_GRANTS=synthetic-stale",
-                      "-v", f"{passwd}:/etc/passwd:ro",
-                      "-v", f"{server}:{binaries}/horizon-server:ro",
-                      "-v", f"{engine}:{binaries}/horizon-engine:ro",
-                  ]
-                  for folder in dict.fromkeys((home, work)):
-                      command += ["--tmpfs", f"{folder}:rw,nosuid,nodev,size=32m,uid=10001,gid=10001,mode=0700"]
-                  # Match the hosted runner's glibc. Test the packaging layouts, not the release image.
-                  command += ["ubuntu:24.04", "/bin/sh", "-c", CHECK, "smoke", home]
-                  try:
-                      subprocess.run(command, check=True, timeout=90)
-                  except subprocess.TimeoutExpired:
-                      subprocess.run(["docker", "rm", "-f", name], check=False, timeout=15)
-                      raise
-                  print(f"PASS {work}: review, probe, start, restart, graceful stops, no web grants or state", flush=True)
-
-
-
-          # Actual distribution layout. The stock upstream supervisor upgrades to the
-          # patched binary and the new supervisor manages a restart with no saved grants.
-          with tempfile.TemporaryDirectory() as tmp:
-              root = Path(tmp)
-              dummy = root / "horizon-engine"
-              dummy.write_text(ENGINE)
-              dummy.chmod(0o755)
-              with tarfile.open(root/"update.tar.gz","w:gz") as tf:
-                  tf.add(server,arcname="new/horizon-server")
-                  tf.add(dummy,arcname="new/horizon-engine")
-              code = r'''
-          set -eu
-          mkdir -p /install/releases/v1
-          cp /fixture-base /install/releases/v1/horizon-server
-          cp /fixture-engine /install/releases/v1/horizon-engine
-          ln -s releases/v1 /install/current
-          export PATH=/install/current:/usr/bin:/bin
-          horizon-server update --archive /update.tar.gz --version v2
-          test "$(readlink -f /install/current)" = /install/releases/v2
-          test "$(cat /install/previous)" = v1
-          '''
-              subprocess.run(["docker","run","--rm","--init","--network","none","--read-only","--cap-drop","ALL",
-                  "--user","10001:10001","--workdir","/data","--security-opt","no-new-privileges",
-                  "--tmpfs","/install:rw,exec,nosuid,nodev,size=512m,uid=10001,gid=10001",
-                  "--tmpfs","/data:rw,size=32m,uid=10001,gid=10001","--tmpfs","/tmp:rw,size=16m",
-                  "-v",str(target/"main-server")+":/fixture-base:ro","-v",str(root/"update.tar.gz")+":/update.tar.gz:ro",
-                  "-v",str(dummy)+":/fixture-engine:ro","-e","HOME=/data","-e","EXPECTED_DIR=/data",
-                  "ubuntu:24.04","/bin/sh","-c",code+CHECK.replace('test "$(id -un)" = horizon','test "$(id -u)" = 10001'),"upgrade","/data"],
-                  check=True,timeout=120)
-              print("PASS: main supervisor switched to new archive, fresh launch and restart; synthetic engine only.")
