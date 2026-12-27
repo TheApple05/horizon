@@ -1,6 +1,7 @@
 import io
 import struct
 import unittest
+from unittest.mock import patch
 import zlib
 
 from tools import lod_storage_bench as bench
@@ -40,10 +41,60 @@ class StorageTests(unittest.TestCase):
         report = bench.benchmark(io.BytesIO(source), 1100)
         self.assertFalse(report["fixed"]["2/raw"]["eligible"])
         self.assertEqual(report["optimum"]["pages"], 2)
-        self.assertEqual(report["fixed"]["1/raw"]["bytes"], 22 + 2 * (15 + 6) + len(WET) + 768)
+        self.assertEqual(report["fixed"]["1/raw"]["bytes"], 22 + 2 * (15 + 6) + 4 + len(WET) + 768)
         self.assertEqual(report["source_bytes"], len(source))
         with self.assertRaisesRegex(ValueError, "cap"):
             bench.optimize(rows, 767)
+
+    def test_every_metadata_bit_flip_fails_before_inflation(self):
+        rows = [(0, 0, EMPTY), (1, 0, EMPTY)]
+        for plan in ([(2, "deflate6")], [(1, "deflate6")] * 2):
+            original = bench.frame(0x42, rows, plan)
+            end = 22 + len(plan) * 15 + 12 + 4
+            self.assertEqual(original[:4], b"HLP2")
+            self.assertEqual(bench.reopen(original, 4096), (0x42, rows))
+            with patch.object(bench, "inflate", side_effect=AssertionError("unverified metadata")):
+                for bit in range(end * 8):
+                    changed = bytearray(original)
+                    changed[bit // 8] ^= 1 << (bit % 8)
+                    with self.subTest(pages=len(plan), bit=bit), self.assertRaises(ValueError):
+                        bench.reopen(changed, 4096)
+
+    def test_duplicate_and_descending_slots_fail_even_with_correct_crc(self):
+        rows = [(0, 0, EMPTY), (1, 0, EMPTY)]
+        for plan in ([(2, "deflate6")], [(1, "deflate6")] * 2):
+            for a, b in ((0, 0), (1, 0)):
+                with self.assertRaisesRegex(ValueError, "strictly increase"):
+                    bench.frame(1, [(a, 0, EMPTY), (b, 0, EMPTY)], plan)
+                changed = bytearray(bench.frame(1, rows, plan))
+                changed[37] = a
+                changed[43 if len(plan) == 1 else 58] = b
+                crc_at = 22 + len(plan) * 15 + 12
+                struct.pack_into("<I", changed, crc_at, zlib.crc32(changed[:crc_at]))
+                with self.assertRaisesRegex(ValueError, "strictly increase"):
+                    bench.reopen(changed, 4096)
+        with self.assertRaisesRegex(ValueError, "mixed regions"):
+            bench.frame(1, [(0, 0, EMPTY), (33, 0, EMPTY)], [(2, "raw")])
+
+    def test_decode_budget_survives_valid_metadata_crc(self):
+        rows = [(0, 0, EMPTY), (1, 0, EMPTY)]
+        source = bytearray(bench.frame(1, rows, [(2, "deflate6")]))
+        # Shrinking a declared size must stop DEFLATE at the smaller limit.
+        struct.pack_into("<I", source, 39, 1)
+        struct.pack_into("<I", source, 49, zlib.crc32(source[:49]))
+        with self.assertRaisesRegex(ValueError, "oversized DEFLATE"):
+            bench.reopen(source, 4096)
+        # Oversized lengths are rejected before asking the codec to allocate.
+        struct.pack_into("<I", source, 39, 0xffffffff)
+        struct.pack_into("<I", source, 49, zlib.crc32(source[:49]))
+        with patch.object(bench, "inflate", side_effect=AssertionError("unchecked length")):
+            with self.assertRaisesRegex(ValueError, "chunk size"):
+                bench.reopen(source, 2**40)
+        two_pages = bench.frame(1, rows, [(1, "deflate6")] * 2)
+        with patch.object(bench, "MAX_INPUT", 1100), self.assertRaisesRegex(ValueError, "region over cap"):
+            bench.reopen(two_pages, 4096)
+        with self.assertRaisesRegex(ValueError, "inflate limit"):
+            bench.inflate(bench.deflate(EMPTY), -1)
 
     def test_dynamic_program_matches_every_serialized_partition_on_four_chunks(self):
         rows = [(i, 0, data) for i, data in enumerate([WET, WET, EMPTY, EMPTY])]

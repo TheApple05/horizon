@@ -34,19 +34,21 @@ bytes, framing, index size, largest decoded page and CPU time. The optimizer
 searches every legal page partition in the declared order with power-of-two
 widths through 64 chunks. Each page chooses raw bytes, DEFLATE at 6 or 9,
 or a reversible XOR predictor followed by DEFLATE at 6 or 9. The directory,
-checksums and framing are charged. A separate decoder verifies the bytes.
+checksums and framing are charged. HLP2 checks the header and directory
+with an extra four-byte CRC and requires unique, increasing slots. A separate
+decoder verifies the bytes with a 64 MiB aggregate decoded payload limit.
 
 In a local synthetic run with zlib 1.3.2, seed 1234 and 64 chunks, the HLOD
 control was 59,364 bytes. The complete experimental file sizes were as follows.
 
 | Page decode cap | Pages | Largest decoded page | File bytes |
 |---:|---:|---:|---:|
-| 8,192 | 53 | 6,656 | 59,286 |
-| 32,768 | 13 | 32,768 | 49,809 |
-| 1,048,576 | 4 | 102,400 | 46,834 |
+| 8,192 | 53 | 6,656 | 59,290 |
+| 32,768 | 13 | 32,768 | 49,813 |
+| 1,048,576 | 4 | 102,400 | 46,838 |
 
-The 21.1% reduction at the largest cap fell to just 78 bytes at the smallest.
+The 21.1% reduction at the largest cap fell to just 74 bytes at the smallest.
 The cap measures decoded payload, excluding decoder scratch. Repeat on real
 snapshots and measure random reads, temporary bytes, recovery, physical
-allocation and frame effects before selecting any shipped format. HLP1 is
+allocation and frame effects before selecting any shipped format. HLP2 is
 an experiment only. The game continues to read and write HLOD v1.

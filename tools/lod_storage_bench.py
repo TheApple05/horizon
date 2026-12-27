@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Lossless storage experiment for one closed HLOD v1 region, or a synthetic fixture.
 
-The experimental HLP1 layout is little-endian and byte aligned. One header
+The experimental HLP2 layout is little-endian and byte aligned. One header
 (magic, cache key, region x/z, page count) precedes a directory of page records
 (codec, chunk count, absolute offset, stored length, CRC32 of canonical bytes).
-Each page record is followed by its entries (local slot, raw length). Independent
-page payloads follow the directory. No external dictionary or shared state.
+Each page record is followed by its entries (local slot, raw length). Slots must
+increase across all pages. A CRC32 over the complete header and directory
+precedes independent page payloads. No external dictionary or shared state.
 The byte minimum applies only to this layout, order, size cap and codec menu.
 """
 import argparse
@@ -21,6 +22,7 @@ import zlib
 SOURCE = struct.Struct("<4sIQ")
 RECORD = struct.Struct("<iiI")
 HEADER = struct.Struct("<4sQiiH")
+DIRECTORY_CRC = struct.Struct("<I")
 PAGE = struct.Struct("<BHIII")
 ENTRY = struct.Struct("<HI")
 WIDTHS = (1, 2, 4, 8, 16, 32, 64)
@@ -40,6 +42,8 @@ def deflate(data, level=6):
 
 
 def inflate(data, limit):
+    # max_length=0 disables zlib's bound, so never accept a negative budget.
+    check(0 <= limit <= MAX_INPUT, "invalid inflate limit")
     codec = zlib.decompressobj(-15)
     raw = codec.decompress(data, limit + 1)
     check(len(raw) <= limit and codec.eof and not codec.unused_data, "invalid or oversized DEFLATE")
@@ -130,7 +134,7 @@ def encode(rows, codec):
 
 def optimize(rows, cap):
     # D[j] includes all metadata. Independent byte-aligned pages have additive cost.
-    best = [(HEADER.size, 0, "")]
+    best = [(HEADER.size + DIRECTORY_CRC.size, 0, "")]
     for j in range(1, len(rows) + 1):
         costs = []
         for width in WIDTHS:
@@ -152,47 +156,80 @@ def optimize(rows, cap):
     return best[-1][0], plan[::-1]
 
 
+def metadata_size(pages, chunks):
+    return HEADER.size + pages * PAGE.size + chunks * ENTRY.size + DIRECTORY_CRC.size
+
+
+def check_entry(previous, slot, size):
+    check(previous < slot < 1024, "region slots must strictly increase")
+    check(0 < size <= 8 * MAX_RECORD, "invalid chunk size")
+
+
 def frame(key, rows, plan):
+    check(1 <= len(plan) <= len(rows) <= 1024, "invalid partition size")
+    check(sum(len(raw) for _, _, raw in rows) <= MAX_INPUT, "region over cap")
     rx, rz = rows[0][0] >> 5, rows[0][1] >> 5
-    directory = bytearray(HEADER.pack(b"HLP1", key, rx, rz, len(plan)))
-    start = HEADER.size + len(plan) * PAGE.size + len(rows) * ENTRY.size
+    check(all(-(2**26) <= n < 2**26 for n in (rx, rz)), "chunk coordinate overflow")
+    directory = bytearray(HEADER.pack(b"HLP2", key, rx, rz, len(plan)))
+    start = metadata_size(len(plan), len(rows))
     payload = bytearray()
-    at = 0
+    at, previous = 0, -1
     for width, codec in plan:
+        check(width in WIDTHS and codec in CODECS and at + width <= len(rows), "bad page")
         part = rows[at:at + width]
         data = encode(part, codec)
         crc = zlib.crc32(b"".join(r[2] for r in part))
         directory.extend(PAGE.pack(CODECS.index(codec), width, start + len(payload), len(data), crc))
         for x, z, raw in part:
-            directory.extend(ENTRY.pack((z & 31) * 32 + (x & 31), len(raw)))
+            check((x >> 5, z >> 5) == (rx, rz), "mixed regions")
+            slot = (z & 31) * 32 + (x & 31)
+            check_entry(previous, slot, len(raw))
+            previous = slot
+            directory.extend(ENTRY.pack(slot, len(raw)))
         payload.extend(data)
         at += width
+    directory.extend(DIRECTORY_CRC.pack(zlib.crc32(directory)))
     check(len(directory) == start and at == len(rows), "bad partition")
     return bytes(directory + payload)
 
 
 def reopen(blob, cap):
+    check(len(blob) >= metadata_size(1, 1), "short header")
     magic, key, rx, rz, pages = HEADER.unpack_from(blob)
-    check(magic == b"HLP1" and 1 <= pages <= 1024, "invalid header")
-    cursor, end = HEADER.size, len(blob)
+    check(magic == b"HLP2" and 1 <= pages <= 1024, "invalid header")
+    check(all(-(2**26) <= n < 2**26 for n in (rx, rz)), "chunk coordinate overflow")
+    # The first absolute payload offset also delimits the metadata. Bound that
+    # offset independently before checking the CRC or decoding any payload.
+    end = PAGE.unpack_from(blob, HEADER.size)[2]
+    check(metadata_size(pages, pages) <= end <= min(len(blob), metadata_size(pages, 1024)),
+          "bad directory size")
+    directory_end = end - DIRECTORY_CRC.size
+    expected, = DIRECTORY_CRC.unpack_from(blob, directory_end)
+    check(zlib.crc32(blob[:directory_end]) == expected, "bad metadata checksum")
+    cursor, previous, total = HEADER.size, -1, 0
     rows = []
-    for p in range(pages):
+    for _ in range(pages):
+        check(cursor + PAGE.size <= directory_end, "short page directory")
         codec, width, start, stored, crc = PAGE.unpack_from(blob, cursor)
         check(codec < len(CODECS) and width in WIDTHS, "invalid page")
-        check((p == 0 or start == end) and start + stored <= len(blob), "bad offset")
-        if p == 0:
-            directory_size = start
+        check(start == end and 0 < stored <= 2 * MAX_INPUT and start + stored <= len(blob), "bad offset")
         end = start + stored
         cursor += PAGE.size
+        check(cursor + width * ENTRY.size <= directory_end, "short entries")
         entries = [ENTRY.unpack_from(blob, cursor + i * ENTRY.size) for i in range(width)]
         cursor += width * ENTRY.size
-        size = sum(n for slot, n in entries)
-        check(size <= cap, "decoded page over cap")
+        size = 0
+        for slot, n in entries:
+            check_entry(previous, slot, n)
+            previous = slot
+            size += n
+        total += size
+        check(size <= cap and total <= MAX_INPUT, "decoded page or region over cap")
+        check(codec or stored == size, "bad raw length")
         data = blob[start:end] if codec == 0 else inflate(blob[start:end], size)
         check(len(data) == size, "bad page length")
         parts, pos = [], 0
-        for slot, n in entries:
-            check(slot < 1024 and n > 0, "invalid chunk entry")
+        for _, n in entries:
             parts.append(data[pos:pos+n])
             pos += n
         if CODECS[codec].startswith("xor"):
@@ -200,7 +237,7 @@ def reopen(blob, cap):
         check(zlib.crc32(b"".join(parts)) == crc, "bad page checksum")
         for (slot, _), chunk in zip(entries, parts):
             rows.append((32 * rx + slot % 32, 32 * rz + slot // 32, chunk))
-    check(cursor == directory_size and end == len(blob), "bad framing")
+    check(cursor == directory_end and end == len(blob), "bad framing")
     return key, rows
 
 
@@ -218,7 +255,7 @@ def measure(key, rows, plan, cap):
     decoded = time.process_time_ns()
     check(restored == (key, rows), "failed byte-exact round trip")
     return dict(eligible=True, bytes=len(blob), pages=len(plan), max_decoded_page=peak,
-                metadata=HEADER.size + PAGE.size * len(plan) + ENTRY.size * len(rows),
+                metadata=metadata_size(len(plan), len(rows)),
                 encode_cpu_ns=encoded - begin, decode_cpu_ns=decoded - encoded)
 
 
@@ -241,7 +278,7 @@ def benchmark(stream, cap):
     for x, z, data in rows:
         canonical.update(RECORD.pack(x, z, len(data)))
         canonical.update(data)
-    return dict(info, live_chunks=n, column_bytes=sum(len(r[2]) for r in rows),
+    return dict(info, format="HLP2", live_chunks=n, column_bytes=sum(len(r[2]) for r in rows),
                 canonical_sha256=canonical.hexdigest(), zlib=zlib.ZLIB_RUNTIME_VERSION,
                 order="(z, x)", widths=WIDTHS, codecs=CODECS, decoded_page_cap=cap,
                 fixed=baseline, optimum=dict(winner, plan=plan))
