@@ -11730,6 +11730,7 @@ impl Game<'_> {
                                 frame_autotune::observe(
                                     &self.settings.horizon,
                                     settled,
+                                    self.view_arriving,
                                     (&mut self.gpu_culling_auto, &mut self.dynamic_resolution),
                                     &mut self.frame_graph,
                                     r,

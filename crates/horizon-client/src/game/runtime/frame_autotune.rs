@@ -10,11 +10,12 @@ use horizon_client::perf_overlay::FrameGraph;
 use std::collections::VecDeque;
 
 /// One rendered frame of `r`, its CPU and whole time in milliseconds. `settled`: the player is
-/// in a world that has loaded, the only frames either mode counts (a chunk load's slow frames
-/// would read as a slow scene).
+/// playing with no local terrain jobs outstanding. The server can still be sending the
+/// rest of this view between jobs (`view_arriving`).
 pub(super) fn observe(
     g: &Graphics,
     settled: bool,
+    view_arriving: bool,
     (culling, dynamic): (&mut GpuCullingAuto, &mut DynamicResolution),
     graph: &mut FrameGraph,
     r: &mut Renderer,
@@ -33,10 +34,10 @@ pub(super) fn observe(
         && horizon_client::graphics::gpu_culling_offer()
             .reason()
             .is_none()
-        && let Some(on) = culling.observe(cpu_ms, gpu_ms, frame_ms)
+        && let Some(on) = culling.observe_view(cpu_ms, gpu_ms, frame_ms, view_arriving)
     {
         log::info!(
-            "Horizon: GPU Culling Auto turns it {} ({})",
+            "Horizon: GPU Culling Auto turns it {} ({}), view arriving={view_arriving}",
             if on { "on" } else { "off" },
             culling.state()
         );

@@ -8,9 +8,9 @@
 //! where the CPU is clearly the slower one it tries GPU Culling, measures the frame again, and
 //! keeps it if the frame got faster: its busier side, and the whole frame too, which also holds
 //! the waits for the GPU and the display that neither side counts (a submit thread's, say). A
-//! trial that didn't help is undone and not repeated for minutes of play, then for longer, then
-//! not until the next start, so a machine or a scene it doesn't suit loses a few frames' time a
-//! few times, not every half minute.
+//! trial that didn't help is undone. A first trial that began while the server was sending
+//! terrain can be retried once the view fills. Other rejections wait minutes of play before
+//! another attempt. Three failed trials disable further trials until the next reset.
 //!
 //! A verdict is the medians of a window of frames (`WINDOW`), which a few slow frames (a chunk
 //! load, say) don't move. Nothing here reads the GPU or draws anything: the caller feeds it the
@@ -70,6 +70,9 @@ pub struct GpuCullingAuto {
     clock_ms: f64,
     /// When the next trial may start, on that clock.
     retry_at_ms: f64,
+    /// The first trial started before the server sent the whole view. Its two
+    /// windows can measure very different amounts of terrain.
+    retry_on_arrival: bool,
     /// Trials that didn't help.
     rejected: usize,
 }
@@ -100,6 +103,7 @@ impl GpuCullingAuto {
             settling: 0,
             clock_ms: 0.0,
             retry_at_ms: 0.0,
+            retry_on_arrival: false,
             rejected: 0,
         }
     }
@@ -132,6 +136,28 @@ impl GpuCullingAuto {
     /// One frame's CPU time, a GPU time where its timestamps have arrived, and its whole time,
     /// in milliseconds. Answers the new state when this frame completed a window that changed it.
     pub fn observe(&mut self, cpu_ms: f32, gpu_ms: Option<f32>, frame_ms: f32) -> Option<bool> {
+        self.observe_view(cpu_ms, gpu_ms, frame_ms, false)
+    }
+
+    /// As `observe`, including whether the server is still sending this view.
+    /// Don't wait for a full view to try culling: it can keep changing in flight.
+    pub fn observe_view(
+        &mut self,
+        cpu_ms: f32,
+        gpu_ms: Option<f32>,
+        frame_ms: f32,
+        view_arriving: bool,
+    ) -> Option<bool> {
+        if self.retry_on_arrival && self.state == State::Watching && !view_arriving {
+            self.retry_on_arrival = false;
+            // Only waive the first cooldown. Require fresh CPU-bound windows
+            // and count the rejection toward the normal backoff limit.
+            self.retry_at_ms = 0.0;
+            self.streak = 0;
+            self.cpu.clear();
+            self.gpu.clear();
+            self.frame.clear();
+        }
         self.clock_ms += f64::from(frame_ms);
         self.cpu.push(cpu_ms);
         self.frame.push(frame_ms);
@@ -148,10 +174,10 @@ impl GpuCullingAuto {
         self.cpu.clear();
         self.gpu.clear();
         self.frame.clear();
-        self.verdict(cpu, gpu?, frame)
+        self.verdict(cpu, gpu?, frame, view_arriving)
     }
 
-    fn verdict(&mut self, cpu: f32, gpu: f32, frame: f32) -> Option<bool> {
+    fn verdict(&mut self, cpu: f32, gpu: f32, frame: f32, view_arriving: bool) -> Option<bool> {
         if self.settling > 0 {
             self.settling -= 1;
             return None;
@@ -175,15 +201,23 @@ impl GpuCullingAuto {
                 self.streak = 0;
                 self.before = cpu.max(gpu);
                 self.before_frame = frame;
+                self.retry_on_arrival = self.rejected == 0 && view_arriving;
                 self.state = State::Trial;
                 self.settling = SETTLE;
                 self.on = true;
                 Some(true)
             }
             State::Trial => {
-                if cpu.max(gpu) < self.before * KEEP_BELOW
-                    && frame <= self.before_frame * FRAME_HOLDS
-                {
+                let faster = cpu.max(gpu) < self.before * KEEP_BELOW;
+                let holds = frame <= self.before_frame * FRAME_HOLDS;
+                log::info!(
+                    "Horizon: GPU Culling Auto trial medians, busy {:.3} -> {:.3} ms, frame {:.3} -> {:.3} ms, faster={faster}, holds={holds}",
+                    self.before,
+                    cpu.max(gpu),
+                    self.before_frame,
+                    frame,
+                );
+                if faster && holds {
                     self.state = State::Kept;
                     return None;
                 }
@@ -299,6 +333,56 @@ mod tests {
         // A third rejection is for good.
         for _ in 0..5000 {
             assert_eq!(window(&mut auto, 5.0, 2.0), None);
+        }
+        assert!(!auto.on());
+    }
+
+    // The old view cost less with culling off than the new one does with
+    // culling on. Both are CPU bound, but that first comparison rejects it.
+    fn growing_view() -> GpuCullingAuto {
+        let mut auto = GpuCullingAuto::new();
+        for ms in [2.0, 2.0, 3.0, 4.0] {
+            for _ in 0..WINDOW {
+                auto.observe_view(ms, Some(1.0), ms, true);
+            }
+        }
+        assert_eq!(auto.state(), "watching");
+        assert!(!auto.on());
+        auto
+    }
+
+    #[test]
+    fn an_arriving_view_gets_a_fresh_comparison_once_full() {
+        let mut auto = growing_view();
+        for _ in 0..3 * WINDOW + WINDOW / 2 {
+            assert_eq!(auto.observe_view(9.0, Some(2.0), 9.0, true), None);
+        }
+        // Even a partial window left from arrival must be discarded.
+        for _ in 0..2 * WINDOW - 1 {
+            assert_eq!(auto.observe(9.0, Some(2.0), 9.0), None);
+        }
+        assert_eq!(auto.observe(9.0, Some(2.0), 9.0), Some(true));
+        window(&mut auto, 7.0, 2.0);
+        window(&mut auto, 4.0, 2.0);
+        assert_eq!(auto.state(), "kept");
+    }
+
+    #[test]
+    fn arrival_does_not_force_a_gpu_bound_trial_or_repeat_failed_trials() {
+        let mut auto = growing_view();
+        for _ in 0..4 {
+            assert_eq!(window(&mut auto, 2.0, 6.0), None);
+        }
+        // A second trial can start during another arrival. Its rejection
+        // must keep the ordinary backoff even after that view fills.
+        for _ in 0..2 * WINDOW {
+            auto.observe_view(5.0, Some(2.0), 5.0, true);
+        }
+        assert_eq!(auto.state(), "trial");
+        window(&mut auto, 5.0, 2.0);
+        assert_eq!(window(&mut auto, 3.0, 6.0), Some(false));
+        for i in 0..8 * WINDOW {
+            assert_eq!(auto.observe_view(5.0, Some(2.0), 5.0, i < 4 * WINDOW), None);
         }
         assert!(!auto.on());
     }
