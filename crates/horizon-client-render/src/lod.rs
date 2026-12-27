@@ -2943,6 +2943,21 @@ struct MeshInput<'a> {
     columns: [&'a [Span]; CELLS * CELLS],
     neighbors: [Vec<mesh::EdgeColumn<'a>>; 4],
 }
+/// The finest drawn tile across an edge, or one visited chunk at the same
+/// resolution. Either grid is aligned to its own side length.
+struct EdgeTile<'a> {
+    columns: &'a TileColumns,
+    level: u8,
+    side: usize,
+}
+impl<'a> EdgeTile<'a> {
+    fn spans(&self, wx: i32, wz: i32) -> &'a [Span] {
+        // Both grid sides are powers of two, including west/north of zero.
+        let x = (wx >> self.level) as usize & (self.side - 1);
+        let z = (wz >> self.level) as usize & (self.side - 1);
+        self.columns.spans(z * self.side + x)
+    }
+}
 struct ReducedColumns {
     columns: Arc<TileColumns>,
     /// The chunk reduced to cells 2, 4, 8 and 16 blocks wide, each built the
@@ -5708,6 +5723,7 @@ impl Lod {
 impl Snapshot {
     /// Actual visited columns at this cell, when a saved/observed chunk has
     /// them. Sampled stand-ins are coarser.
+    #[cfg(test)]
     fn visited_source(&self, wx: i32, wz: i32, width: i32) -> Option<&[Span]> {
         let key = (wx.div_euclid(16), wz.div_euclid(16));
         let (x, z) = (wx.rem_euclid(16) as usize, wz.rem_euclid(16) as usize);
@@ -5723,26 +5739,38 @@ impl Snapshot {
             None
         }
     }
-    fn neighbor_source(&self, wx: i32, wz: i32) -> Option<(&[Span], i32)> {
+    fn neighbor_tile(&self, wx: i32, wz: i32) -> Option<EdgeTile<'_>> {
+        let chunk = (wx >> 4, wz >> 4);
         for level in 0..=MAX_LEVEL {
             let key = TileKey {
-                x: wx >> (4 + level),
-                z: wz >> (4 + level),
+                x: chunk.0 >> level,
+                z: chunk.1 >> level,
                 level,
             };
-            // `samples` holds exactly the active tiles.
             let Some(columns) = self.samples.get(&key) else {
                 continue;
             };
-            let stride = 1 << level;
-            let [ox, _, oz] = key.origin();
-            let x = (wx - ox) >> level;
-            let z = (wz - oz) >> level;
-            let (sx, sz) = (ox + x * stride, oz + z * stride);
-            if let Some(column) = self.visited_source(sx, sz, stride) {
-                return Some((column, stride));
+            if level == 0 {
+                return Some(EdgeTile {
+                    columns: self.saved.get(&chunk).unwrap_or(columns),
+                    level,
+                    side: CELLS,
+                });
             }
-            return Some((columns.spans((z * CELLS as i32 + x) as usize), stride));
+            if level <= 4
+                && let Some(visited) = self.reduced.get(&chunk)
+            {
+                return Some(EdgeTile {
+                    columns: visited.level(level as usize - 1),
+                    level,
+                    side: CELLS >> level,
+                });
+            }
+            return Some(EdgeTile {
+                columns,
+                level,
+                side: CELLS,
+            });
         }
         None
     }
@@ -5796,6 +5824,8 @@ impl Snapshot {
         }
         let neighbors = std::array::from_fn(|direction| {
             let mut edge = Vec::with_capacity(CELLS);
+            let mut neighbor = None;
+            let mut unknown = false;
             let mut offset = 0;
             while offset < key.size() {
                 let (wx, wz) = match direction {
@@ -5804,11 +5834,16 @@ impl Snapshot {
                     2 => (ox + offset, oz - 1),
                     _ => (ox + offset, oz + key.size()),
                 };
-                // Nothing drawn across the edge: still to come when planned,
-                // so no wall is drawn against it; empty past the plan.
-                let (spans, neighbor_stride, unknown) = match self.neighbor_source(wx, wz) {
-                    Some((column, stride)) => (column, stride, false),
-                    None => (&[][..], stride, self.planned_leaf(wx, wz)),
+                // Tile selection, overrides and plan membership can only
+                // change at chunk boundaries. A wider cell may skip entire
+                // chunks, but it too ends at a multiple of sixteen.
+                if offset % 16 == 0 {
+                    neighbor = self.neighbor_tile(wx, wz);
+                    unknown = neighbor.is_none() && self.planned_leaf(wx, wz);
+                }
+                let (spans, neighbor_stride) = match &neighbor {
+                    Some(tile) => (tile.spans(wx, wz), 1 << tile.level),
+                    None => (&[][..], stride),
                 };
                 let coordinate = if direction < 2 { wz } else { wx };
                 let width = (neighbor_stride - coordinate.rem_euclid(neighbor_stride))
@@ -8714,6 +8749,97 @@ mod tests {
         lod.active.remove(&key);
         lod.accept_mesh(key, next + 1, SectionMesh::default(), false, &mut meshes);
         assert_eq!(meshes.len(), 2, "a tile that left the view is dropped");
+    }
+
+    #[test]
+    fn edge_resolves_the_next_chunk_after_coarse_or_unknown_cells() {
+        let mut lod = Lod::scheduler_for_test();
+        let key = TileKey {
+            x: -1,
+            z: -1,
+            level: 3,
+        };
+        let west = TileKey {
+            x: -1,
+            z: -1,
+            level: 5,
+        };
+        lod.active.insert(west);
+        lod.ready
+            .insert(west, Arc::new(TileColumns::from_columns(&samples(72))));
+        Arc::make_mut(&mut lod.plan.nodes).insert(TileKey {
+            x: 0,
+            z: -8,
+            level: 0,
+        });
+        let snapshot = lod.snapshot();
+        let input = snapshot.mesh_input(key);
+        let west = &input.neighbors[0];
+        assert_eq!(west.len(), 4);
+        for (i, edge) in west.iter().enumerate() {
+            assert_eq!((edge.start, edge.end), (i as i32 * 32, (i as i32 + 1) * 32));
+            assert_eq!(edge.spans.last().unwrap().max, 72);
+        }
+        let east = &input.neighbors[1];
+        assert_eq!(east.len(), 16);
+        for edge in east {
+            assert!(edge.spans.is_empty());
+            assert_eq!(edge.unknown, edge.start < 16);
+        }
+    }
+
+    #[test]
+    fn edge_crosses_saved_reduced_and_fallback_chunks_at_negative_z() {
+        let mut lod = Lod::scheduler_for_test();
+        let key = TileKey {
+            x: -1,
+            z: -1,
+            level: 2,
+        };
+        let across = TileKey { x: 0, ..key };
+        let child = TileKey {
+            x: 0,
+            z: -3,
+            level: 0,
+        };
+        let mut coarse = samples(40);
+        for (i, column) in coarse.iter_mut().enumerate() {
+            column.spans[0].max += (i / CELLS) as i16;
+        }
+        let mut saved = samples(80);
+        saved[CELLS] = Column::default();
+        for (tile, columns) in [(across, coarse), (child, samples(60))] {
+            lod.active.insert(tile);
+            lod.ready
+                .insert(tile, Arc::new(TileColumns::from_columns(&columns)));
+        }
+        lod.saved
+            .insert((0, -3), Arc::new(TileColumns::from_columns(&saved)));
+        lod.reduced.insert(
+            (0, -2),
+            Arc::new(ReducedColumns::from_tile(Arc::new(
+                TileColumns::from_columns(&samples(96)),
+            ))),
+        );
+        let snapshot = lod.snapshot();
+        let input = snapshot.mesh_input(key);
+        let east = &input.neighbors[1];
+        assert_eq!(east.len(), 4 + 16 + 4 + 4);
+        let mut next = 0;
+        for edge in east {
+            assert!(!edge.unknown);
+            assert_eq!(edge.start, next);
+            let (width, height) = match edge.start {
+                17 => (1, None),
+                16..32 => (1, Some(80)),
+                32..48 => (4, Some(96)),
+                z => (4, Some(40 + (z / 4) as i16)),
+            };
+            next += width;
+            assert_eq!(edge.end, next);
+            assert_eq!(edge.spans.last().map(|s| s.max), height);
+        }
+        assert_eq!(next, key.size());
     }
 
     #[test]
