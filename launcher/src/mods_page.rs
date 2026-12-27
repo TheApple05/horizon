@@ -288,6 +288,35 @@ impl Mods {
     }
 }
 
+/// Both the status card and toast use this line. Bound registry text before copying it.
+fn update_summary(done: &[installed::Entry]) -> String {
+    const MAX_DETAILS_BYTES: usize = 96;
+    let updated = tr("Updated");
+    let total = || format!("{updated} ({})", done.len());
+    if !(1..=3).contains(&done.len()) {
+        return total();
+    }
+    let mut details = String::new();
+    for entry in done {
+        if !details.is_empty() {
+            details.push_str(", ");
+        }
+        if details.len() + entry.title.len() + 1 + entry.number.len() > MAX_DETAILS_BYTES {
+            return total();
+        }
+        details.push_str(&entry.title);
+        details.push(' ');
+        details.push_str(&entry.number);
+    }
+    if details
+        .chars()
+        .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+    {
+        return total();
+    }
+    format!("{updated} · {details}")
+}
+
 /// `51404735` → `51.4M`.
 fn count(n: u64) -> String {
     match n {
@@ -705,13 +734,7 @@ impl Launcher {
             };
             let result =
                 installed::updates::apply(&home, &entries, java.as_ref(), &selected, &progress)
-                    .map(|done| {
-                        let names: Vec<_> = done
-                            .iter()
-                            .map(|e| format!("{} {}", e.title, e.number))
-                            .collect();
-                        format!("{} · {}", tr("Updated"), names.join(", "))
-                    })
+                    .map(|done| update_summary(&done))
                     .map_err(|error| trf("the update failed: {error}", &[("error", &error)]));
             let _ = tx.send(Event::Done(result, false));
         });
@@ -1990,6 +2013,51 @@ fn source_switch(
 mod tests {
     use super::*;
 
+    fn updated(title: &str, number: &str) -> installed::Entry {
+        serde_json::from_value(serde_json::json!({
+            "source": "modrinth", "project": "map", "slug": "map", "title": title,
+            "kind": "mod", "version": "v1", "number": number, "file": "mods/map.jar",
+            "checksum": "", "page": ""
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn update_summary_keeps_small_updates_readable() {
+        assert_eq!(
+            update_summary(&[updated("Map", "1")]),
+            format!("{} · Map 1", tr("Updated"))
+        );
+        assert_eq!(
+            update_summary(&[updated("地図", "1"), updated("Sky", "2.0")]),
+            format!("{} · 地図 1, Sky 2.0", tr("Updated"))
+        );
+    }
+
+    #[test]
+    fn update_summary_shows_the_exact_batch_size() {
+        let entry = updated("Map", "1");
+        for n in [4, 60, 1_234] {
+            let summary = update_summary(&vec![entry.clone(); n]);
+            assert_eq!(summary, format!("{} ({n})", tr("Updated")));
+        }
+    }
+
+    #[test]
+    fn update_summary_limits_untrusted_titles_and_versions() {
+        let long = updated(&"a".repeat(48), "1");
+        assert_eq!(
+            update_summary(&[long.clone(), long]),
+            format!("{} (2)", tr("Updated"))
+        );
+        for text in ["名".repeat(4096), "Map\nMap".into(), "x\u{2028}y".into()] {
+            for entry in [updated(&text, "1"), updated("Map", &text)] {
+                let summary = update_summary(&[entry]);
+                assert_eq!(summary, format!("{} (1)", tr("Updated")));
+            }
+        }
+    }
+
     #[test]
     fn retry_after_a_busy_recovery_loads_the_released_instance_from_disk() {
         let dir = std::env::temp_dir().join(format!("retry-mods-{}", std::process::id()));
@@ -2019,12 +2087,7 @@ mod tests {
         assert!(pending.is_dir());
         std::fs::remove_dir(pending).unwrap();
         let restored = installed::Installed {
-            entries: vec![serde_json::from_value(serde_json::json!({
-                "source": "modrinth", "project": "map", "slug": "map", "title":"Map",
-                "kind":"mod", "version":"v1", "number":"1", "file":"mods/map.jar",
-                "checksum":"", "page":""
-            }))
-            .unwrap()],
+            entries: vec![updated("Map", "1")],
         };
         restored.save(&dir).unwrap();
         let checked = inventory.begin_check(dir.clone(), &tx);
