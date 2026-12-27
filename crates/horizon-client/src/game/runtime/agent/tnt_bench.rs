@@ -27,6 +27,9 @@ pub(in crate::game) type Reader = Arc<Mutex<Feed>>;
 struct Audit {
     moved: FxHashSet<u32>,
     exploded: FxHashSet<u32>,
+    touched: FxHashSet<[i32; 3]>,
+    contact_count: u64,
+    drop_count: u64,
     digest: FxHasher,
 }
 
@@ -74,6 +77,34 @@ impl Probe {
         }
     }
 
+    pub(in crate::game) fn block(&mut self, pos: [i32; 3], state: u32) {
+        if let Some(a) = &mut self.audit {
+            a.touched.insert(pos.map(|n| n >> 4));
+            (1u8, pos, state).hash(&mut a.digest);
+        }
+    }
+
+    pub(in crate::game) fn contact(&mut self, id: u32, exposure: f32, raw: f32, push: [f64; 3]) {
+        if let Some(a) = &mut self.audit {
+            a.contact_count += 1;
+            (
+                2u8,
+                id.wrapping_sub(self.first_id),
+                exposure.to_bits(),
+                raw.to_bits(),
+                push.map(f64::to_bits),
+            )
+                .hash(&mut a.digest);
+        }
+    }
+
+    pub(in crate::game) fn loot(&mut self, pos: [i32; 3], item: &str, count: u32, damage: u32) {
+        if let Some(a) = &mut self.audit {
+            a.drop_count += u64::from(count);
+            (3u8, pos, item, count, damage).hash(&mut a.digest);
+        }
+    }
+
     pub(in crate::game) fn blast(
         &mut self,
         id: u32,
@@ -102,7 +133,12 @@ impl Probe {
         let elapsed = began.elapsed().as_secs_f64() * 1e3;
         self.ticks += 1;
         let audit = self.audit.as_mut().map(|a| {
+            let mut sections: Vec<_> = a.touched.drain().collect();
+            sections.sort_unstable();
             let value = json!({
+                "hit_sections":sections,
+                "contacts":std::mem::take(&mut a.contact_count),
+                "drop_items":std::mem::take(&mut a.drop_count),
                 "distinct_moved": a.moved.len(), "distinct_blasts": a.exploded.len(),
                 "digest": format!("{:016x}", a.digest.finish()),
             });
