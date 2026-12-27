@@ -75,6 +75,55 @@ class PrePushTests(unittest.TestCase):
                                cwd=self.repo, env=self.env, text=True, capture_output=True)
         self.assert_private_rejected(audit)
 
+    def test_archived_tool_is_exact_and_only_applies_to_other_refs_in_full_audit(self):
+        path = "tools/JavaCharacterTables.java"
+        self.git("checkout", "-b", "archive")
+        commit = self.commit_file(path, "// original fixture\n")
+        oid = self.git("rev-parse", "HEAD:" + path)
+
+        def audit(*args):
+            # Use the fixture's identity without adding a single byte of
+            # historical Java to the public checkout under test.
+            code = ("from tools import check_public_tree as check; "
+                    f"check.ARCHIVED_TOOLS[{path!r}] = {{{oid!r}}}; "
+                    "raise SystemExit(check.main())")
+            return subprocess.run([sys.executable, "-c", code, *args], cwd=self.repo,
+                                  env=self.env, text=True, capture_output=True)
+
+        for check in (audit(), audit("--history"), audit("--range", f"{self.base}..{commit}"),
+                      self.push(self.update("refs/heads/archive", commit))):
+            self.assertNotEqual(check.returncode, 0)
+            self.assertIn(path, check.stderr)
+        self.git("rm", path)
+        self.git("commit", "-m", "Retire old generator")
+        self.assertIn(path, audit("--history").stderr)
+        self.git("checkout", "main")
+        self.assert_passed(audit("--history"))
+
+        # A changed version on another branch must fail even after deletion.
+        self.git("checkout", "archive")
+        altered = self.commit_file(path, "// changed fixture\n")
+        self.git("rm", path)
+        self.git("commit", "-m", "Delete the changed version")
+        self.git("checkout", "main")
+        self.git("replace", altered, commit)
+        check = audit("--history")
+        self.assertNotEqual(check.returncode, 0)
+        self.assertIn(path, check.stderr)
+
+    def test_unrecognized_archived_tool_is_always_rejected(self):
+        for index, path in enumerate(["tools/JavaCharacterTables.java",
+                                      "tools/fixtures/paper-trace-plugin/PaperTrace.java",
+                                      "tools/refactors/api-pr3/JsonNbtOracle.java"]):
+            self.git("checkout", "-b", f"tool-{index}", self.base)
+            self.commit_file(path, "// fixture\n")
+        self.git("checkout", "main")
+        result = subprocess.run([sys.executable, "tools/check_public_tree.py", "--history"],
+                                cwd=self.repo, env=self.env, text=True, capture_output=True)
+        self.assertNotEqual(result.returncode, 0)
+        for name in ["JavaCharacterTables.java", "PaperTrace.java", "JsonNbtOracle.java"]:
+            self.assertIn(name, result.stderr)
+
     def test_raw_revision_push_uses_supplied_oid(self):
         self.private_commit()
         self.assert_passed(self.push(self.update(self.base, self.base, "refs/heads/public")))

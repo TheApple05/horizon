@@ -48,6 +48,10 @@ and compares their outputs. There are about 290 of them.
   `tools/check_public_tree.py` rejects them (`git config core.hooksPath .githooks` runs it before every commit).
   The pre-push hook checks the full history reachable from the branches and tags being pushed. Run
   `python3 tools/check_public_tree.py --history` to audit the history of all local refs.
+  That audit recognizes five exact versions of three original development tools on other refs
+  (the character table generator, Paper trace observer and JSON/NBT oracle). Any changed version
+  is rejected. The exception does not apply to the checked-out branch's history, working tree,
+  pull request range or pushed commits. Do not add these historical sources to new changes.
 
 ## Only original code, or code whose license allows it
 
