@@ -1,64 +1,77 @@
-name: Apple Silicon cross-build
+name: Merge qualification
 on:
   push:
     branches: [agent-ci-headless-4a030670]
 permissions:
   contents: read
-env:
-  CARGO_INCREMENTAL: "0"
-  CARGO_PROFILE_DEV_DEBUG: "0"
-  CARGO_PROFILE_TEST_DEBUG: "0"
-  CARGO_BUILD_JOBS: "2"
-  HORIZON_NO_AUDIO: "1"
-  HORIZON_LAUNCHER_NO_SELF_UPDATE: "1"
-  HORIZON_TELEMETRY_URL: "off"
-  RUSTFLAGS: "-Zthreads=2"
 jobs:
-  platform:
-    name: Apple Silicon link check on Intel macOS
+  integration:
     if: github.repository == 'TheApple05/horizon' && github.ref == 'refs/heads/agent-ci-headless-4a030670'
-    runs-on: macos-26-intel
-    timeout-minutes: 175
-    defaults:
-      run:
-        shell: bash
+    runs-on: ubuntu-24.04
+    name: Test the application merged with Horizon 6f513771
+    timeout-minutes: 120
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_BUILD_JOBS: "3"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      RUSTFLAGS: "-Zthreads=2"
+      HORIZON_NO_AUDIO: "1"
+      HORIZON_LAUNCHER_NO_SELF_UPDATE: "1"
+      HORIZON_TELEMETRY_URL: "off"
+      UPSTREAM: 6f513771d02d994338b8925bad301ae5539827f5
+      PARENT: 445a5e164fcb8508a1eca5a66542d0b5033fc96f
+      CANDIDATE: edcc77e00201968c8314a4a9665a9283d6913fac
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          ref: ${{ env.CANDIDATE }}
           persist-credentials: false
-          ref: edcc77e00201968c8314a4a9665a9283d6913fac
-      - name: Check source and hardware
-        run: |
-          test "$(git rev-parse HEAD)" = edcc77e00201968c8314a4a9665a9283d6913fac
-          test "$(uname -m)" = x86_64
-      - id: rust
-        run: echo "version=$(cat tools/ci/rust-version)" >> "$GITHUB_OUTPUT"
-      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
-        with:
-          toolchain: ${{ steps.rust.outputs.version }}
-          targets: aarch64-apple-darwin
-      - name: Link the game, controller, native fixture and test binaries for Apple Silicon
-        env:
-          CARGO_BUILD_TARGET: aarch64-apple-darwin
-          CMAKE_BUILD_PARALLEL_LEVEL: "2"
-          CMAKE_OSX_ARCHITECTURES: arm64
+      - name: Exclude fork-only workflows and check both Git trees
         run: |
           set -euo pipefail
-          rustc -Vv
-          cargo build --locked -p horizon-ctl -p horizon-game -p horizon-agent-session-game
-          dir=target/aarch64-apple-darwin/debug
-          for name in horizon-ctl horizon-client horizon-agent-session-game; do
-            file "$dir/$name"
-            test "$(lipo -archs "$dir/$name")" = arm64
+          test "$(git rev-parse HEAD)" = "$CANDIDATE"
+          git fetch --depth=1 --no-tags https://github.com/horizon-rust/horizon.git "$PARENT" "$UPSTREAM"
+          git restore --source="$PARENT" --staged --worktree -- .github/workflows
+          tree=$(git write-tree)
+          test "$tree" = 17e2d30e42a3b723687758fbed6e2d33d7d7b602
+          git config user.name "Integration worker"
+          git config user.email "integration"
+          candidate=$(git commit-tree "$tree" -p "$PARENT" -m "Trial feature tree")
+          merged=$(git merge-tree --write-tree --merge-base="$PARENT" "$UPSTREAM" "$candidate")
+          test "$merged" = 3f67d543e0543b8191d15fea1f8b31f477882a8c
+          git diff --check "$UPSTREAM" "$merged"
+          git read-tree --reset -u "$merged"
+          test "$(git write-tree)" = "$merged"
+          git diff --exit-code
+          git diff --shortstat "$UPSTREAM" "$merged"
+          echo "Merged tree $merged"
+          for key in HORIZON_HOME HORIZON_LAUNCHER_HOME XDG_CONFIG_HOME XDG_DATA_HOME; do
+            mkdir "$RUNNER_TEMP/$key"
+            echo "$key=$RUNNER_TEMP/$key" >> "$GITHUB_ENV"
           done
-          cargo test --locked --no-run -p horizon-ctl --bin horizon-ctl --message-format=json-render-diagnostics > "$RUNNER_TEMP/ctl.jsonl"
-          cargo test --locked --no-run -p horizon-client-render --lib --message-format=json-render-diagnostics > "$RUNNER_TEMP/render.jsonl"
-          python3 - <<'PY'
-          import json, os, pathlib, subprocess
-          for name in ['ctl', 'render']:
-              path = pathlib.Path(os.environ['RUNNER_TEMP']) / (name + '.jsonl')
-              binary, = [r['executable'] for r in map(json.loads, path.read_bytes().splitlines())
-                         if r.get('executable') and r['profile']['test']]
-              subprocess.run(['file', binary], check=True)
-              assert subprocess.check_output(['lipo', '-archs', binary]).strip() == b'arm64'
-          PY
+          echo "RUST_VERSION=$(cat tools/ci/rust-version)" >> "$GITHUB_ENV"
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+      - name: Install build headers and software Vulkan
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libasound2-dev libudev-dev libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev libfontconfig-dev libvulkan-dev mesa-vulkan-drivers
+      - name: Controller and agent tests after integration
+        run: |
+          cargo test --locked -p horizon-ctl --bin horizon-ctl
+          cargo test --locked -p horizon-client --lib agent
+      - name: Require a real texture readback
+        env:
+          WGPU_BACKEND: vulkan
+          HORIZON_GPU_TESTS_REQUIRE_ADAPTER: "1"
+        run: |
+          set -euo pipefail
+          unset DISPLAY WAYLAND_DISPLAY
+          cargo test --locked -p horizon-client-render --lib windowless_frame_round_trip -- --nocapture 2>&1 | tee "$RUNNER_TEMP/readback.log"
+          grep -F 'windowless readback: Vulkan ' "$RUNNER_TEMP/readback.log"
+      - name: Compile the standard game and native mod
+        run: cargo check --locked -p horizon-game -p horizon-agent-session-game
+      - name: Launcher integration
+        run: cargo test --locked --manifest-path launcher/Cargo.toml agent
