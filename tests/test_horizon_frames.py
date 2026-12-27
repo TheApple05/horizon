@@ -1,6 +1,7 @@
 import contextlib
 import hashlib
 import io
+from itertools import combinations
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -38,6 +39,15 @@ def fixture(root):
     (root / "inputs.csv").write_text(csv([(1, 1000000, 2000000, 1, 101, 1, 10000001)]))
 
 
+def bunch_scans(root, fourth_ns=30_000_000):
+    """Two valid GPU images scan in period 3. Period 4 ends without a scan."""
+    path = root / "present.csv"
+    rows = path.read_text().splitlines()
+    rows[2] = "3,579,587,28940000,28951000,29000000"
+    rows[3] = f"4,599,607,29940000,29951000,{fourth_ns}"
+    path.write_text("\n".join(rows) + "\n")
+
+
 class FrameTests(unittest.TestCase):
     def setUp(self):
         temp = TemporaryDirectory()
@@ -69,6 +79,8 @@ class FrameTests(unittest.TestCase):
         self.assertEqual(r["min_rolling_native_frames_lower"], 20000)
         self.assertEqual(r["max_gap_ns_upper"], 50000)
         self.assertEqual(r["presents"], 100)
+        self.assertEqual(r["dropped_required_presents"], 0)
+        self.assertEqual(r["max_scanout_gap_ns"], 10_000_000)
         self.assertEqual(r["ticks"], 20)
         self.assertEqual(r["input_to_photon_max_ns"], 9000001)
         self.assertEqual(r["tick_to_view_max_ns"], 5000000)
@@ -120,6 +132,41 @@ class FrameTests(unittest.TestCase):
         r = self.result()
         self.assertEqual(r["status"], "MISSED")
         self.assertEqual((r["late_inputs"], r["avoidable_delay_ns"], r["late_presents"]), (1, 1, 1))
+        self.assertEqual(r["dropped_required_presents"], 1)
+
+    def test_two_scans_in_one_period_cannot_cover_an_empty_period(self):
+        bunch_scans(self.root)
+        result = self.result()
+        self.assertEqual(result["status"], "MISSED")
+        self.assertEqual((result["presents"], result["late_presents"]), (100, 0))
+        self.assertEqual(result["max_scanout_gap_ns"], 20_000_000)
+        self.assertEqual(result["dropped_required_presents"], 1)
+        self.assertEqual(result["min_rolling_native_frames_lower"], 20_000)
+        # A single ns after the previous deadline belongs to the next period.
+        bunch_scans(self.root, 30_000_001)
+        result = self.result()
+        self.assertEqual(result["status"], "WITHIN_TRACE")
+        self.assertEqual(result["dropped_required_presents"], 0)
+
+    def test_final_empty_period_is_counted_without_a_following_scan(self):
+        self.edit("present", 98, {1: 19779, 2: 19787, 3: 988940000, 4: 988951000, 5: 989000000})
+        self.edit("present", 99, {1: 19799, 2: 19807, 3: 989940000, 4: 989951000, 5: 990000000})
+        result = self.result()
+        self.assertEqual(result["status"], "MISSED")
+        self.assertEqual(result["dropped_required_presents"], 1)
+
+    def test_every_three_scan_schedule_with_a_partial_tail(self):
+        # Compare the streaming count to a direct search of all three complete
+        # periods. A scan in the final two ns cannot cover any of them.
+        for times in combinations(range(1, 12), 3):
+            files = {key: iter(()) for key in ("ticks", "inputs", "intents")}
+            files["present"] = ((i, i, i, t, t, t) for i, t in enumerate(times, 1))
+            response = frames.Response(files, period=3)
+            for i, t in enumerate(times, 1):
+                response.display(i, i, t - 1, t, duration=11)
+            response.finish(duration=11, inputs=0)
+            empty = sum(not any(start < t <= start + 3 for t in times) for start in (0, 3, 6))
+            self.assertEqual(response.counters["dropped_required_presents"], empty, times)
 
     def test_skipped_tick_cannot_redefine_its_own_deadline(self):
         # Show only old images on scans 6..10. Tick 2's first physical
