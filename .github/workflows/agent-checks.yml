@@ -3,6 +3,11 @@ name: Agent qualification
 on:
   push:
     branches: [agent-ci-headless-4a030670]
+    # The install fixture has its own SDK run. Source changes still get the full suite.
+    paths-ignore:
+      - tools/ci/fn_replace_check.sh
+      - .github/workflows/agent-sdk.yml
+      - .github/workflows/agent-checks.yml
   workflow_dispatch:
 permissions:
   contents: read

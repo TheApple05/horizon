@@ -1,6 +1,11 @@
 name: Agent SDK checks
 on:
   workflow_call:
+  push:
+    branches: [agent-ci-headless-4a030670]
+    paths:
+      - tools/ci/fn_replace_check.sh
+      - .github/workflows/agent-sdk.yml
 permissions:
   contents: read
 env:
@@ -35,6 +40,7 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
+      - run: bash -n tools/ci/fn_replace_check.sh
       - name: Exact compiler host
         env:
           TARGET: ${{ matrix.target }}
@@ -116,7 +122,9 @@ jobs:
                           "--format=tar", "-o", directory / "developer-source.tar", "HEAD"], check=True)
           resources = directory / ".local" / "horizon-client" / lab.VERSION
           resources.mkdir(parents=True)
-          (resources / "horizon-resources.json").write_text("{}")
+          # A synthetic installation for native-build only, matching the launcher test fixture.
+          for report in ("horizon-resources.json", "registries.json"):
+              (resources / report).write_text("{}")
           (directory / ".installed").touch()
           mods = work / "mods"
           registry.stage_mod(mods)
