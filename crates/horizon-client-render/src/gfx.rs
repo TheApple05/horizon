@@ -6538,6 +6538,16 @@ impl Renderer {
                 .terrain_inputs(self.pack_terrain_flat),
         )
     }
+    /// Frame timestamp coverage for this renderer, or `None` without query support.
+    /// Order: attempted, missing (slot busy or timer disabled), invalid timestamps,
+    /// successful samples, failed readbacks, unresolved attempts. The first five
+    /// are cumulative. The last includes samples awaiting collection. Together
+    /// the five outcomes sum to attempts, regardless of drains of `gpu_times`.
+    /// These counts do not establish frame retirement or presentation.
+    pub fn gpu_timing_counts(&self) -> Option<[u64; 6]> {
+        self.gpu_timer.as_ref().map(timing::GpuTimer::counts)
+    }
+
     /// Times the shader pack's passes on the GPU while `on` (the F3 overlay is open), or always
     /// with `HORIZON_SHADER_PACK_TIMING`.
     pub fn set_pass_timing(&mut self, on: bool) {

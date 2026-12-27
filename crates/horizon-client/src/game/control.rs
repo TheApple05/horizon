@@ -1384,6 +1384,7 @@ impl Game<'_> {
             let [arena_bytes, section_vertex_bytes] = r.section_vertex_bytes();
             // Device memory by the backend's allocator (Vulkan; absent elsewhere).
             let memory = r.device.generate_allocator_report();
+            let (meshes, transitions, job) = r.lod_backlog();
             json!({
                 "gpu": r.info.name,
                 "vendor": vendor_name(r.info.vendor),
@@ -1404,6 +1405,13 @@ impl Game<'_> {
                 "culled_sections": r.culled_sections(),
                 "gpu_culling": r.gpu_culling(),
                 "gpu_frame": r.gpu_frame(),
+                "lod_handoff": {"pending_meshes": meshes, "transitions": transitions, "pending_job": job},
+                "gpu_timing": r.gpu_timing_counts().map(
+                    |[attempted, missing, invalid, successful, failed, unresolved]| json!({
+                        "attempted": attempted, "missing": missing, "invalid": invalid,
+                        "successful": successful, "failed": failed, "unresolved": unresolved,
+                    })
+                ),
                 "gpu_fading": r.gpu_fading(),
                 "uploaded_bytes": r.uploaded_bytes,
                 "resident_sections": r.resident_sections(),

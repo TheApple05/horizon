@@ -20,7 +20,9 @@ pub(super) struct Pending {
     /// The order they go up in: as handed over (`Lod::update`: finer tiles
     /// first, so no tile clipped around a finer one is drawn before it).
     order: VecDeque<TileKey>,
-    removed: FxHashSet<TileKey>,
+    /// True while the removed key still has a slot in `order`. A mesh
+    /// arriving before that slot is consumed reuses its original priority.
+    removed: FxHashMap<TileKey, bool>,
     cutout: Option<FxHashSet<(i32, i32)>>,
 }
 
@@ -35,18 +37,29 @@ impl Pending {
         cutout: Option<FxHashSet<(i32, i32)>>,
     ) {
         for (key, mesh) in meshes {
-            self.removed.remove(&key);
-            if self.meshes.insert(key, mesh).is_none() {
+            let queued = self.removed.remove(&key).unwrap_or(false);
+            if self.meshes.insert(key, mesh).is_none() && !queued {
                 self.order.push_back(key);
             }
         }
         for key in removed {
-            self.meshes.remove(&key);
-            self.removed.insert(key);
+            // Repeated removal leaves the original slot intact.
+            let queued = self.meshes.remove(&key).is_some();
+            self.removed.entry(key).or_insert(queued);
         }
         if cutout.is_some() {
             self.cutout = cutout;
         }
+    }
+
+    fn pop_mesh(&mut self) -> Option<(TileKey, SectionMesh)> {
+        while let Some(key) = self.order.pop_front() {
+            if let Some(mesh) = self.meshes.remove(&key) {
+                return Some((key, mesh));
+            }
+            *self.removed.get_mut(&key).expect("removed tile") = false;
+        }
+        None
     }
 }
 
@@ -202,6 +215,42 @@ impl Tile {
 }
 
 impl Renderer {
+    /// Meshes awaiting upload, transitioning tiles and near sections (each
+    /// counted once), and whether a job still has to publish its handoff.
+    /// These are CPU-side diagnostics, independent of GPU fences.
+    pub fn lod_backlog(&self) -> (usize, usize, bool) {
+        let now = Instant::now();
+        let fading = |since| now.saturating_duration_since(since) < FADE;
+        let mut transitions = self
+            .lods
+            .values()
+            .filter(|tile| {
+                tile.dying.is_some() || tile.previous.is_some() || tile.shown.is_none_or(fading)
+            })
+            .count();
+        if self.sections_fading_over_lods(now) {
+            let in_flight = |section: &SectionGpu| {
+                section.leaving.is_some() || section.fading.is_some_and(fading)
+            };
+            transitions += self
+                .sections
+                .values()
+                .filter(|section| in_flight(section))
+                .count();
+            // A held section can still be fading in when the player turns.
+            transitions += self
+                .lod_retiring
+                .iter()
+                .filter(|&&key| self.sections.find(key).is_some_and(|s| !in_flight(s)))
+                .count();
+        }
+        (
+            self.lod_pending.as_ref().map_or(0, |p| p.meshes.len()),
+            transitions,
+            self.lod_pending.is_some(),
+        )
+    }
+
     /// A tile meshed again (finer detail) takes its place at once, but for
     /// one meshed around near chunks or finer tiles that are new (`keep`):
     /// its old mesh stands in while they fade in. A new one waits for the rest of its job
@@ -345,6 +394,9 @@ impl Renderer {
         for (previous, _) in stood_in {
             self.release_mesh(previous);
         }
+        if self.lod_pending.is_none() {
+            return;
+        }
         // The columns near chunks take in this job, and the tiles holding the
         // job's new finer ones: a tile meshed again around them keeps its
         // old mesh until they are in, so no hole shows through them.
@@ -374,17 +426,14 @@ impl Renderer {
             .copied()
             .collect();
         while let Some(pending) = &mut self.lod_pending {
-            // Keys meshed again keep their place; removed ones are skipped.
-            let next = std::iter::from_fn(|| pending.order.pop_front())
-                .find(|key| pending.meshes.contains_key(key));
-            let Some(key) = next else {
+            let Some((key, mesh)) = pending.pop_mesh() else {
                 let pending = self.lod_pending.take().expect("pending tiles");
                 // A tile fades in over the ones it replaces. One over nothing
                 // shows whole: its hidden chunks would open holes to the sky
                 // or the sea bed (dark patches, as far terrain first loads).
                 let replaced: FxHashSet<TileKey> = pending
                     .removed
-                    .iter()
+                    .keys()
                     .copied()
                     .filter(|key| self.lods.contains_key(key))
                     .collect();
@@ -444,7 +493,7 @@ impl Renderer {
                         since.get_or_insert(start);
                     }
                 }
-                for key in pending.removed {
+                for key in pending.removed.into_keys() {
                     let alone = alone(key);
                     if let Some(tile) = self.lods.get_mut(&key)
                         && tile.dying.is_none()
@@ -458,7 +507,6 @@ impl Renderer {
                 }
                 return;
             };
-            let mesh = pending.meshes.remove(&key).expect("pending tile");
             let [x, _, z] = key.origin();
             let size = key.size();
             let keep = mesh.keep
@@ -551,7 +599,7 @@ mod tests {
         pending.add(vec![(key(3), SectionMesh::default())], vec![key(2)], None);
         let mut meshes: Vec<_> = pending.meshes.keys().map(|k| k.x).collect();
         meshes.sort_unstable();
-        let mut removed: Vec<_> = pending.removed.iter().map(|k| k.x).collect();
+        let mut removed: Vec<_> = pending.removed.keys().map(|k| k.x).collect();
         removed.sort_unstable();
         assert_eq!((meshes, removed), (vec![1, 3], vec![2, 4]));
         assert!(pending.cutout.as_ref().is_some_and(|c| c.contains(&(0, 0))));
@@ -564,6 +612,52 @@ mod tests {
             .map(|k| k.x)
             .collect();
         assert_eq!(order, [1, 3]);
+    }
+
+    #[test]
+    fn repeated_replacement_uses_one_upload_slot_and_keeps_the_latest_mesh() {
+        let a = TileKey {
+            x: 1,
+            z: 0,
+            level: 0,
+        };
+        let b = TileKey { x: 2, ..a };
+        let mut job = Pending::default();
+        job.add(
+            vec![(a, SectionMesh::default()), (b, SectionMesh::default())],
+            vec![],
+            None,
+        );
+        for i in 0..1024 {
+            job.add(vec![], vec![a, a], None);
+            let mesh = SectionMesh {
+                keep: i == 1023,
+                ..Default::default()
+            };
+            job.add(vec![(a, mesh)], vec![], None);
+        }
+        assert_eq!(job.order.len(), 2);
+        let (first, mesh) = job.pop_mesh().unwrap();
+        assert_eq!(first, a);
+        assert!(mesh.keep);
+        assert_eq!(job.pop_mesh().unwrap().0, b);
+        assert!(job.pop_mesh().is_none() && job.removed.is_empty());
+    }
+
+    #[test]
+    fn removed_tile_queued_after_its_slot_was_skipped_goes_to_the_back() {
+        let key = |x| TileKey { x, z: 0, level: 0 };
+        let mut job = Pending::default();
+        job.add(
+            (0..3).map(|x| (key(x), SectionMesh::default())).collect(),
+            vec![key(0)],
+            None,
+        );
+        assert_eq!(job.pop_mesh().unwrap().0, key(1));
+        job.add(vec![(key(0), SectionMesh::default())], vec![], None);
+        assert_eq!(job.pop_mesh().unwrap().0, key(2));
+        assert_eq!(job.pop_mesh().unwrap().0, key(0));
+        assert!(job.pop_mesh().is_none() && job.meshes.is_empty());
     }
 
     #[test]
