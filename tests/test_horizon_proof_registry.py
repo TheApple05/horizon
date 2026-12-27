@@ -31,6 +31,28 @@ class Roadmap(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     reg.validate_tasks(rows)
 
+    def test_counterexample_or_changed_binary_requires_fresh_review(self):
+        reg.check_revision(
+            ["roadmap/1to1/evidence/first/plan.json", "roadmap/1to1/claims.json", "docs/benchmark.md"]
+        )
+        for path in [
+            "crates/game/src/lib.rs",
+            "tools/horizon_proof/frames.py",
+            "Cargo.lock",
+            "roadmap/1to1/workloads/first.json",
+            "research-lock.json",
+            "launcher/src/main.rs",
+        ]:
+            with self.subTest(path=path), self.assertRaisesRegex(ValueError, "withdraw stale"):
+                reg.check_revision([path])
+
+    def test_active_work_requires_an_existing_record(self):
+        for path in ["", "absent.md", "../README.md", "claims.json"]:
+            rows = pc.load(reg.PLAN / "tasks.json")
+            rows[0].update(status="ACTIVE", record=path)
+            with self.assertRaises(ValueError):
+                reg.validate_tasks(rows)
+
     def test_no_ceiling_from_a_numeric_packet(self):
         doc = {name: dict(status="OPEN", packets=[]) for name in reg.TARGETS}
         for status, packets in [

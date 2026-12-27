@@ -33,8 +33,17 @@ def validate_tasks(tasks):
             ),
             name + " missing contract",
         )
-        if row["status"] in ("MEASURED", "BLOCKED"):
+        if row["status"] != "OPEN":
             require(isinstance(row.get("record"), str) and row["record"].strip(), name + " missing record")
+            record = PLAN / row["record"]
+            require(
+                record.resolve() == record and PLAN in record.parents and record.is_file(),
+                name + " invalid record path",
+            )
+            require(
+                re.search(r"\b" + name + r"\b", record.read_text(encoding="utf-8")),
+                name + " missing from its own record",
+            )
         require(
             isinstance(row["requires"], list) and set(row["requires"]) <= IDS, name + " bad prerequisite"
         )
@@ -58,6 +67,19 @@ def registered(claims):
         require(row["status"] == ("REVIEW" if packets else "OPEN"), name + " unsupported claim")
         runs.update(packets)
     return runs
+
+
+def check_revision(paths):
+    # Only the packet, register and documentation may change between the
+    # measured candidate and its review. Any product, oracle, build, input or
+    # collector change needs a new capture, even if its filename stays fixed.
+    for path in paths:
+        require(
+            path.startswith(("roadmap/1to1/evidence/", "docs/"))
+            or path.endswith(".md")
+            or path in ("roadmap/1to1/claims.json", "roadmap/1to1/tasks.json"),
+            "withdraw stale review after change to " + path,
+        )
 
 
 def verify():
@@ -85,6 +107,11 @@ def verify():
             ["git", "show", f"{base}:roadmap/1to1/workloads/{run}.json"], cwd=ROOT
         )
         require(json.loads(locked, object_pairs_hook=unique) == data["cells"], run + " changed workload")
+        paths = subprocess.check_output(
+            ["git", "diff", "--no-renames", "--name-only", "-z", candidate, "HEAD", "--"],
+            cwd=ROOT,
+        ).decode("utf-8")
+        check_revision(filter(None, paths.split("\0")))
         summaries = load(report)["cells"]
         for cell, planned in data["cells"].items():
             replay(folder, cell, planned, summaries[cell])

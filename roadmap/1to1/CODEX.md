@@ -115,3 +115,14 @@ It checks the mapping deadline including both clock uncertainties. Even
 a successful replay still requires external review of provenance, scope,
 non-replayed roles, shared timelines and the lower bound. Never commit a
 player's save, licensed assets or personally identifying telemetry.
+
+### Reopen when the candidate changes
+
+The required check compares the measured candidate to the review head.
+A changed product, build recipe, independent oracle, workload lock or
+measurement tool invalidates the active packet. Withdraw it and retain its
+history. Only reports, the claim and task registers, and documentation may
+change without a new run. See [withdrawal and cost comparison](frontier.md)
+for the dependency replay. Every task past OPEN needs a local implementation
+record identifying that task. ACTIVE says work has started. It confers no
+measurement or completion verdict.

@@ -50,4 +50,62 @@ cargo test --locked --manifest-path launcher/Cargo.toml --lib browser::installed
 ```
 
 Retain the exact failing input and the build identity for every retry.
-Unlisted tasks are open. They remain part of the required dependency graph.
+The later experiments below extend the same dependency graph.
+
+## Further implementations and challenges
+
+These updates extend the initial tests. Active means there is now a concrete
+path to exercise. Fixtures, models and software-adapter checks leave the
+end-to-end acceptance tests outstanding.
+
+### Terrain and storage
+
+| Tasks | Change and evidence | Remaining check |
+| --- | --- | --- |
+| F05 | [Direct versus recursive](../../crates/horizon-client-render/src/lod/reduction_tests.rs) compares 12 revisions of 85 cells per revision with randomized child order and exact counts. Spans below −64 exposed an Overworld assumption. The sweep now begins at the first actual boundary. | Exercise complete modded dimension saves, fluids and edits alongside light propagation. |
+| F06, L03 | [Handoff and refresh](../../crates/horizon-client-render/src/lod/handoff_tests.rs) cover an observation arriving before a coarse tile, a retiring near mesh awaiting a new ancestor and a switch from reduced to full detail. | Compare moving-camera pixels, GPU fences, changed light halos and edit amplification during a cold build. |
+| F08 | [Replay audit](../../tools/lod_replay_audit.py) compares three routes with vanilla and LOD off and on. Generated save and frame mutations check that a shared client error still differs from the pinned reference. | Record all nine actual synchronized runs with prepared references. |
+| L04 | [Release density experiment](experiments/density/README.md) checks column and shared lattices. [Grid benchmark](../../crates/horizon-world/examples/lod_grid_bench.rs) splits kernel, diagnostic and dump time. | Run the resource-backed cases for each dimension on an idle machine. |
+| L05 | [Worker sweep](../../tools/horizon_proof/worker_sweep.py) replays arrivals, byte reservations, starvation protection and sampler, mesher and storage caps for 2, 4, 8, 12 and 16 workers including one reserved foreground slot. | Calibrate stage times against actual contention. A model cannot substitute for thread traces. |
+| L06 | [Transport regressions](../../crates/horizon-client/src/lod_net/client/transport_tests.rs) cover reordered replies, timeouts, cancellation and unsupported grids. The stalled sender previously emitted expired requests. Two-tile in-process fixtures exchanged 22 request and 8,738 response bytes for 512 columns. | Repeat through real sockets with server limits, packet loss, jitter and disconnects. |
+| S02 | [Whole-column pages](../../docs/lod-audit.md#splitting-a-chunk-into-column-pages) test per-page byte planes, signed height gaps, palettes, both light bytes and raw fallback. | Evaluate alternative split boundaries and latency on held-out regions. |
+| S05, S06 | [HLOD cache](../../crates/horizon-client-render/src/lod/cache.rs) compares ordered registry and generation inputs. Wrong-key reads preserve old files. Tests inject torn tails, damaged payloads and concurrent appends. | Valid-looking HLOD v1 corruption, power loss, changes to external mods and simultaneous independent writers still need coverage. |
+
+### Frame pacing and memory
+
+| Tasks | Change and evidence | Remaining check |
+| --- | --- | --- |
+| R01, R09 | [Joined traces](frames.md) pair GPU retirement with input, ticks and display. Two synthetic 50,001 ns gaps fail even with 20,000 frames in the measured second. | Capture continuous native windows during all W01–W09 scenarios. |
+| R02, M02 | [Ordered snapshots](../../crates/horizon-client-render/tests/chunk_snapshots.rs) compare synchronous values and retained copies through block, light and biome changes. A repeated write to a shared dense section now retains 12,352 backing bytes where the eager detach used 24,704 in the fixture. | Compare contention, actual physical pages, tick deadlines and parked worlds. |
+| R04, M04 | [Staging](../../crates/horizon-client-render/src/gfx/upload.rs) splits oversized buffer writes inside one encoder. A growing 64-frame test previously requested 262,144 bytes in one staging slice. Each slice fits 65,536 bytes now, with byte-checked readback on software Vulkan. | Measure total bytes in flight, extra commands, scratch, texture uploads and fence latency on physical devices. |
+| R05, R06, R07, R08, M05 | [Renderer audit](../../docs/renderer-coverage.md) measures submit waits, indirect calls, retained pipeline objects, entity scratch and arena space. Software Vulkan exercised the GPU culler, queue ordering, arena reuse and repeated uploads. | Replay native backends and compare no-cull pixels, pack rebuilds, queue depth, energy and presentation. |
+| M03 | [Rectangle packing](../../crates/horizon-client-render/src/mesher/packed/rectangle_tests.rs) uses eight formerly unused bits to encode both extents in a 24-byte record. The production WGSL function reconstructs 24,576 vertices in a 6,144-rectangle software Vulkan fixture. A nonrectangular quad keeps its original vertices. | Measure real-world packing rates and additional shader cost across materials, packs, levels and passes. |
+
+### Updates and review
+
+| Tasks | Change and evidence | Remaining check |
+| --- | --- | --- |
+| U04, U07 | [Recovery tests](../../launcher/src/browser/installed/transaction/tests.rs) interrupt publication and rollback. The [CLI smoke test](../../tools/mod_batch_smoke.py) exercises batches of 1, 10 and 100 generated packages. | Check OS-specific locks and storage barriers, power loss, game launch and one-action undo after a successful update. |
+| U05, U06 | [Hook audit](../../tools/mod_compat_audit.py) checks API changes. [Launcher fixtures](../../launcher/src/browser/installed/tests.rs) check generated compressed saves, settings and package continuity. | Exercise real native builds, world regeneration and server joins across versions. |
+| X01, X02, X03, X04, X06 | [Cross-device comparison](frontier.md) checks pinned artifacts and exact cell identities, catches missing held-out runs, exposes cost transfers and invalid bounds, and propagates a new counterexample through the task graph. | Run independent physical comparisons, preserve new failures, challenge the bounds and verify every ablation. All nine targets are open. |
+
+### Run a worker model
+
+The worker sweep accepts one JSON object with `budget_bytes`, `age_ns` and
+`jobs`. Each job contains a unique string `id` and integer `arrival_ns`,
+`priority`, `reserve_bytes`, `sample_ns`, `mesh_ns` and `store_ns`.
+Give a smaller priority number to urgent jobs. Keep the reservation until
+storage completes. The model excludes queue overhead, retries and CPU
+interference. Run `python3 -m tools.horizon_proof.worker_sweep jobs.json`.
+
+### Reproduce launcher checks
+
+```sh
+cargo build --locked --manifest-path launcher/Cargo.toml --bin horizon-launcher
+python3 -B -m tools.mod_batch_smoke launcher/target/debug/horizon-launcher
+python3 -B tools/mod_compat_audit.py native-hooks.json native-hooks.json
+```
+
+The smoke test creates temporary homes. For a compatibility comparison replace
+the first catalog with a reviewed earlier version. Never modify a player's
+installation or stage an update into a real game home for a test.
