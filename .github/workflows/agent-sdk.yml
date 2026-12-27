@@ -123,7 +123,13 @@ jobs:
           manifest = mods / "render_registry" / "horizon-mod.toml"
           tool = Path("crates/horizon-mod-package/src/mixins_tool.rs").read_text()
           mixins = re.search(r'pub const REV: &str = "([0-9a-f]{40})";',tool).group(1)
-          manifest.write_text(manifest.read_text().replace('"HEAD"', '"'+revision+'"').replace('"MIXINS"', '"'+mixins+'"'))
+          import tomllib
+          descriptor = manifest.read_text().replace('horizon = "HEAD"',f'horizon = "{revision}"')
+          descriptor = descriptor.replace('mixins = "MIXINS"',f'mixins = "{mixins}"')
+          native = tomllib.loads(descriptor)["native"]
+          assert native["horizon"] == revision and native["mixins"] == mixins
+          assert [(m["id"], m["kind"]) for m in native["mixin"]] == [(w, "HEAD") for w, _ in registry.WRITERS]
+          manifest.write_text(descriptor)
           (mods / "render_registry").rename(mods / registry.MOD)
           def digest(p):
               with p.open("rb") as f:

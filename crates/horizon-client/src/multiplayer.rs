@@ -395,6 +395,9 @@ fn favicon_bytes(json: &serde_json::Value) -> Option<Vec<u8>> {
     crate::skins::base64_decode(&base64)
 }
 fn ping_all(servers: &[ServerEntry], pings: &Pings, icons: &Icons, file: &Path) {
+    if crate::desktop::agent_session() {
+        return;
+    }
     for s in servers {
         let address = s.ip.clone();
         pings.lock().unwrap().insert(address.clone(), Ping::Pinging);
@@ -866,9 +869,7 @@ impl Screen {
         let servers = servers::load(&servers_file(saves));
         let pings: Pings = Arc::default();
         let icons: Icons = Arc::default();
-        if !crate::desktop::agent_session() {
-            ping_all(&servers, &pings, &icons, &servers_file(saves));
-        }
+        ping_all(&servers, &pings, &icons, &servers_file(saves));
         Self::List {
             servers,
             selected: None,
