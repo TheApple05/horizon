@@ -5062,9 +5062,34 @@ impl<G: ChunkGenerator> ChunkGenerator for Persistent<G> {
     }
     fn lod_sampler(self: Arc<Self>) -> Box<dyn crate::streaming::LodSampler> {
         let inner = ChunkGenerator::lod_sampler(self.inner.clone());
+        // One identity per sampler, shared by its forks. Saved generator
+        // settings include the seed and dimension definitions when present.
+        let world = self
+            .save
+            .root
+            .ancestors()
+            .find(|path| path.file_name().is_some_and(|name| name == "dimensions"));
+        let dimension = world.and_then(|base| self.save.root.strip_prefix(base).ok());
+        let settings = world.and_then(Path::parent).and_then(world_gen_settings);
+        let shape = self.save.shape;
+        let key = crate::lod::cache::build_key(
+            self.registry.registry,
+            &self.registry.properties,
+            &self.biomes.list,
+            (
+                std::any::type_name::<G>(),
+                dimension,
+                settings,
+                shape.min_y,
+                shape.height,
+                shape.logical_height,
+                shape.sky_light,
+                shape.has_ceiling,
+            ),
+        );
         let generated = Arc::new(crate::lod::cache::DiskCache::new(
             self.save.root.join("data/horizon_far_terrain"),
-            crate::lod::cache::build_key(self.registry.registry.len(), self.biomes.list.len()),
+            key,
         ));
         Box::new(SavedLodSampler {
             generator: self,

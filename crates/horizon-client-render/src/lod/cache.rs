@@ -1,7 +1,7 @@
 //! Decorated far-terrain chunks kept on disk, beside a dimension's save, so a
 //! world opened again shows them without generating them again. One append-only
 //! file per 32x32 chunk region; a file written by another build, block registry
-//! or format is cleared on first use.
+//! or format is replaced only on a write.
 use super::{Column, Span, Surface};
 use crate::fast_hash::{FxBuild, FxHashMap};
 use horizon_world::registry::BlockStateId;
@@ -28,11 +28,48 @@ const REGIONS_PER_SHARD: usize = 8;
 type Regions = Vec<((i32, i32), Option<Region>)>;
 type Columns = Arc<[Column; 256]>;
 
+#[derive(Clone, Copy)]
+struct Entry {
+    offset: u64,
+    len: u32,
+    checked: bool,
+}
+
 struct Region {
     file: File,
     /// Each chunk's latest record: the offset of its deflated columns, and
     /// their length.
-    index: FxHashMap<(i32, i32), (u64, u32)>,
+    index: FxHashMap<(i32, i32), Entry>,
+    /// Only a complete append advances this boundary.
+    end: u64,
+}
+
+impl Region {
+    fn read(&mut self, entry: Entry) -> Option<Vec<u8>> {
+        let mut bytes = vec![0; entry.len as usize];
+        self.file.seek(SeekFrom::Start(entry.offset)).ok()?;
+        self.file.read_exact(&mut bytes).ok()?;
+        Some(bytes)
+    }
+
+    // A complete record header alone cannot veto a replacement. Check a cold
+    // record once, including neighbours delivered without a preceding get.
+    fn contains(&mut self, key: (i32, i32)) -> bool {
+        let Some(&entry) = self.index.get(&key) else {
+            return false;
+        };
+        if !entry.checked {
+            let Some(bytes) = self.read(entry) else {
+                return true; // An I/O failure is not evidence of corrupt data.
+            };
+            if decode(&bytes).is_none() {
+                self.index.remove(&key);
+                return false;
+            }
+            self.index.get_mut(&key).unwrap().checked = true;
+        }
+        true
+    }
 }
 
 pub struct DiskCache {
@@ -45,7 +82,7 @@ pub struct DiskCache {
 
 impl DiskCache {
     /// `key`: what the cached columns depend on (`build_key`); files with
-    /// another are cleared.
+    /// another yield a miss and are replaced only when new data is written.
     pub fn new(dir: PathBuf, key: u64) -> Self {
         Self {
             dir,
@@ -62,12 +99,25 @@ impl DiskCache {
     pub fn get(&self, x: i32, z: i32) -> Option<Columns> {
         let mut regions = self.shard(x, z).lock().ok()?;
         let region = self.region(&mut regions, x, z, false)?;
-        let &(offset, len) = region.index.get(&(x, z))?;
-        let mut bytes = vec![0; len as usize];
-        region.file.seek(SeekFrom::Start(offset)).ok()?;
-        region.file.read_exact(&mut bytes).ok()?;
+        let entry = *region.index.get(&(x, z))?;
+        let bytes = region.read(entry)?;
         drop(regions);
-        decode(&bytes).map(Arc::new)
+        let result = decode(&bytes).map(Arc::new);
+        // Decode outside the lock. A racing repair may already have appended
+        // a replacement, so update only the record we actually examined.
+        if (!entry.checked || result.is_none())
+            && let Ok(mut regions) = self.shard(x, z).lock()
+            && let Some((_, Some(current))) = regions.iter_mut().find(|r| r.0 == (x >> 5, z >> 5))
+            && let Some(prior) = current.index.get_mut(&(x, z))
+            && prior.offset == entry.offset
+        {
+            if result.is_some() {
+                prior.checked = true;
+            } else {
+                current.index.remove(&(x, z));
+            }
+        }
+        result
     }
 
     fn contains(&self, x: i32, z: i32) -> bool {
@@ -75,7 +125,7 @@ impl DiskCache {
             return false;
         };
         self.region(&mut regions, x, z, false)
-            .is_some_and(|region| region.index.contains_key(&(x, z)))
+            .is_some_and(|region| region.contains((x, z)))
     }
 
     /// Writes a chunk not cached yet. One already cached stays as it is: the
@@ -87,14 +137,7 @@ impl DiskCache {
             return;
         }
         let bytes = encode(columns);
-        let Ok(mut regions) = self.shard(x, z).lock() else {
-            return;
-        };
-        let Some(region) = self.region(&mut regions, x, z, true) else {
-            return;
-        };
-        // Another sampler's thread may have written it while this one encoded.
-        if region.index.contains_key(&(x, z)) {
+        if bytes.len() > MAX_RECORD as usize {
             return;
         }
         let mut record = Vec::with_capacity(RECORD as usize + bytes.len());
@@ -102,15 +145,37 @@ impl DiskCache {
         record.extend_from_slice(&z.to_le_bytes());
         record.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
         record.extend_from_slice(&bytes);
-        let Ok(end) = region.file.seek(SeekFrom::End(0)) else {
+        let Ok(mut regions) = self.shard(x, z).lock() else {
             return;
         };
-        // One write, so a crash leaves at most a torn last record, which
-        // the next open cuts off.
-        if region.file.write_all(&record).is_ok() {
-            region
-                .index
-                .insert((x, z), (end + RECORD, bytes.len() as u32));
+        // Reopen once on a changed tail. A failed write may have written a
+        // prefix, which must be cut off before any later record can follow.
+        for _ in 0..2 {
+            let Some(region) = self.region(&mut regions, x, z, true) else {
+                return;
+            };
+            // Another sampler may have written it while this one encoded.
+            if region.contains((x, z)) {
+                return;
+            }
+            if region.file.seek(SeekFrom::End(0)).ok() != Some(region.end) {
+                regions.remove(0);
+                continue;
+            }
+            if region.file.write_all(&record).is_err() {
+                regions.remove(0);
+                return;
+            }
+            region.index.insert(
+                (x, z),
+                Entry {
+                    offset: region.end + RECORD,
+                    len: bytes.len() as u32,
+                    checked: true,
+                },
+            );
+            region.end += record.len() as u64;
+            return;
         }
     }
 
@@ -153,14 +218,16 @@ impl DiskCache {
             .open(&path)
             .ok()?;
         let mut header = [0; HEADER as usize];
-        let current = file.read_exact(&mut header).is_ok()
-            && header[..4] == *MAGIC
+        let size = file.metadata().ok()?.len();
+        if size >= HEADER {
+            file.read_exact(&mut header).ok()?;
+        }
+        let current = header[..4] == *MAGIC
             && header[4..8] == FORMAT.to_le_bytes()
             && header[8..] == self.key.to_le_bytes();
         let mut index = FxHashMap::default();
+        let mut at = HEADER;
         if current {
-            let size = file.metadata().ok()?.len();
-            let mut at = HEADER;
             let mut record = [0; RECORD as usize];
             while at + RECORD <= size {
                 file.seek(SeekFrom::Start(at)).ok()?;
@@ -174,7 +241,14 @@ impl DiskCache {
                 // Even a malformed log must not index more than its 1024 chunks.
                 let chunk = (field(0) as i32, field(4) as i32);
                 if (chunk.0 >> 5, chunk.1 >> 5) == (rx, rz) {
-                    index.insert(chunk, (at + RECORD, len));
+                    index.insert(
+                        chunk,
+                        Entry {
+                            offset: at + RECORD,
+                            len,
+                            checked: false,
+                        },
+                    );
                 }
                 at += RECORD + u64::from(len);
             }
@@ -182,6 +256,9 @@ impl DiskCache {
                 file.set_len(at).ok()?;
             }
         } else {
+            if !create {
+                return None;
+            }
             file.set_len(0).ok()?;
             file.seek(SeekFrom::Start(0)).ok()?;
             let mut header = Vec::with_capacity(HEADER as usize);
@@ -190,14 +267,24 @@ impl DiskCache {
             header.extend_from_slice(&self.key.to_le_bytes());
             file.write_all(&header).ok()?;
         }
-        Some(Region { file, index })
+        Some(Region {
+            file,
+            index,
+            end: at,
+        })
     }
 }
 
 /// What cached columns depend on: this build (its commit, or for a local
 /// build the executable's own time, so a rebuilt generator starts afresh),
 /// the block states and the biomes.
-pub fn build_key(states: usize, biomes: usize) -> u64 {
+pub fn build_key(
+    states: &horizon_world::registry::BlockRegistry,
+    properties: &crate::assets::Properties,
+    biomes: &[crate::biome::BiomeInfo],
+    generation: impl std::hash::Hash,
+) -> u64 {
+    use horizon_world::{heightmap::HeightmapState, worldgen::terrain::TerrainBlockStates};
     use std::hash::{Hash, Hasher};
     let mut hasher = std::hash::DefaultHasher::new();
     FORMAT.hash(&mut hasher);
@@ -209,8 +296,40 @@ pub fn build_key(states: usize, biomes: usize) -> u64 {
             .ok()
             .hash(&mut hasher),
     }
-    states.hash(&mut hasher);
-    biomes.hash(&mut hasher);
+    generation.hash(&mut hasher);
+    // Traverse in numeric ID order, independent of any randomized map order.
+    states.len().hash(&mut hasher);
+    for n in 0..states.len() {
+        let id = BlockStateId(n as u32);
+        let state = states.state(id).expect("registry state");
+        state.name.hash(&mut hasher);
+        state.properties.len().hash(&mut hasher);
+        for property in &state.properties {
+            property.hash(&mut hasher);
+        }
+        let facts = properties.heightmap_state(id);
+        (
+            states.default_state(&state.name) == Some(id),
+            facts.is_air(),
+            facts.is_air_block(),
+            facts.has_fluid(),
+            facts.blocks_motion_in_heightmap(),
+            facts.blocks_motion_in_heightmap_no_leaves(),
+        )
+            .hash(&mut hasher);
+    }
+    biomes.len().hash(&mut hasher);
+    for biome in biomes {
+        (
+            &biome.name,
+            biome.temperature.to_bits(),
+            biome.frozen,
+            biome.downfall.to_bits(),
+            biome.precipitation,
+            &biome.features,
+        )
+            .hash(&mut hasher);
+    }
     hasher.finish()
 }
 
@@ -247,11 +366,35 @@ fn encode(columns: &[Column; 256]) -> Vec<u8> {
 }
 
 fn decode(bytes: &[u8]) -> Option<[Column; 256]> {
-    let mut raw = Vec::new();
-    flate2::read::DeflateDecoder::new(bytes)
-        .take(u64::from(MAX_RECORD) * 8)
-        .read_to_end(&mut raw)
-        .ok()?;
+    // Require a complete stream consuming exactly the advertised payload.
+    // A short read can otherwise still contain 256 decodable columns.
+    let mut decoder = flate2::Decompress::new(false);
+    let mut raw = Vec::with_capacity(8192);
+    loop {
+        let before = (decoder.total_in(), decoder.total_out());
+        let status = decoder
+            .decompress_vec(
+                &bytes[before.0 as usize..],
+                &mut raw,
+                flate2::FlushDecompress::None,
+            )
+            .ok()?;
+        if raw.len() > MAX_RECORD as usize * 8 {
+            return None;
+        }
+        if status == flate2::Status::StreamEnd {
+            if decoder.total_in() as usize != bytes.len() {
+                return None;
+            }
+            break;
+        }
+        if before == (decoder.total_in(), decoder.total_out()) {
+            return None;
+        }
+        if raw.len() == raw.capacity() {
+            raw.reserve_exact(raw.len().min(MAX_RECORD as usize * 8 + 1 - raw.len()));
+        }
+    }
     let mut at = 0;
     let mut take = |n: usize| {
         let field = raw.get(at..at + n)?;
@@ -437,12 +580,135 @@ mod tests {
         );
         drop(cache);
 
-        // Another build's files are cleared, not read.
+        // Reading with a different key must leave the old file byte-identical.
+        let original = std::fs::read(&path).unwrap();
         let cache = DiskCache::new(dir.clone(), 8);
         assert!(cache.get(3, -40).is_none());
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+        assert_eq!(
+            *DiskCache::new(dir.clone(), 7).get(4, -40).unwrap(),
+            columns(1)
+        );
         cache.put(5, -40, &columns(3));
         assert!(cache.get(4, -40).is_none());
         assert_eq!(*cache.get(5, -40).unwrap(), columns(3));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn registry_and_generation_semantics_change_the_key_even_at_equal_counts() {
+        use crate::{
+            assets::Properties,
+            biome::{BiomeInfo, GrassModifier},
+        };
+        use horizon_world::registry::BlockRegistry;
+        let registry = |axis: [&str; 2], default: u32| {
+            let states = axis.map(|value| serde_json::json!(
+                ["test:block", false, false, "", {"id":"test:block", "properties":{"axis":value}}]
+            ));
+            let facts = serde_json::json!({"states":states, "defaults":{"test:block":default}});
+            BlockRegistry::from_facts_json(facts.to_string().as_bytes()).unwrap()
+        };
+        let biome = |name: &str| BiomeInfo {
+            spawns: Default::default(),
+            spawn_costs: Default::default(),
+            creature_probability: 0.0,
+            increased_fire_burnout: false,
+            name: name.into(),
+            temperature: 0.25,
+            frozen: false,
+            downfall: 0.5,
+            precipitation: true,
+            grass: 1,
+            modifier: GrassModifier::None,
+            foliage: 2,
+            dry_foliage: 3,
+            water: 4,
+            sky: None,
+            fog: None,
+            water_fog: 5,
+            features: vec![vec!["test:tree".into()]],
+        };
+        let states = registry(["x", "y"], 0);
+        let facts = Properties::for_tests(&[(false, false, true, true); 2]);
+        let mut biomes = [biome("test:a"), biome("test:b")];
+        let key = build_key(&states, &facts, &biomes, 42);
+        assert_eq!(
+            key,
+            build_key(&registry(["x", "y"], 0), &facts, &biomes, 42)
+        );
+        assert_ne!(
+            key,
+            build_key(&registry(["y", "x"], 0), &facts, &biomes, 42)
+        );
+        assert_ne!(
+            key,
+            build_key(&registry(["x", "y"], 1), &facts, &biomes, 42)
+        );
+        assert_ne!(key, build_key(&states, &facts, &biomes, 43));
+        biomes.swap(0, 1);
+        assert_ne!(key, build_key(&states, &facts, &biomes, 42));
+        biomes.swap(0, 1);
+        biomes[0].features[0][0] = "test:shrub".into();
+        assert_ne!(key, build_key(&states, &facts, &biomes, 42));
+    }
+
+    #[test]
+    fn interrupted_append_cannot_hide_the_next_good_record() {
+        let dir = std::env::temp_dir().join(format!("horizon-lod-torn-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let cache = DiskCache::new(dir.clone(), 7);
+        cache.put(0, 0, &columns(0));
+        let path = dir.join("r.0.0.hlod");
+        // Simulate short writes both within the header and within a payload
+        // while this sampler still holds the pre-write index.
+        let mut partial = [0; 15];
+        partial[8..12].copy_from_slice(&100_u32.to_le_bytes());
+        for n in 1..=partial.len() {
+            OpenOptions::new()
+                .append(true)
+                .open(&path)
+                .unwrap()
+                .write_all(&partial[..n])
+                .unwrap();
+            cache.put(n as i32, 0, &columns(n as u32));
+        }
+        drop(cache);
+        let reopened = DiskCache::new(dir.clone(), 7);
+        for n in 0..=partial.len() {
+            assert_eq!(*reopened.get(n as i32, 0).unwrap(), columns(n as u32));
+        }
+        drop(reopened);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bad_payload_is_replaced_even_when_put_precedes_get() {
+        let dir = std::env::temp_dir().join(format!("horizon-lod-repair-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let cache = DiskCache::new(dir.clone(), 7);
+        cache.put(0, 0, &columns(0));
+        let path = dir.join("r.0.0.hlod");
+        // Two complete records with malformed DEFLATE followed by a good one.
+        let mut f = OpenOptions::new().append(true).open(&path).unwrap();
+        for x in [1_i32, 2] {
+            for number in [x, 0, 3] {
+                f.write_all(&number.to_le_bytes()).unwrap();
+            }
+            f.write_all(&[255; 3]).unwrap();
+        }
+        drop((cache, f));
+        let cache = DiskCache::new(dir.clone(), 7);
+        cache.put(3, 0, &columns(3));
+        assert!(cache.get(1, 0).is_none());
+        cache.put(1, 0, &columns(1));
+        cache.put(2, 0, &columns(2));
+        drop(cache);
+        let reopened = DiskCache::new(dir.clone(), 7);
+        for x in 0..4 {
+            assert_eq!(*reopened.get(x, 0).unwrap(), columns(x as u32));
+        }
+        drop(reopened);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -452,5 +718,7 @@ mod tests {
         assert_eq!(decode(&bytes).unwrap(), columns(0));
         assert!(decode(&bytes[..bytes.len() / 2]).is_none());
         assert!(decode(b"not deflate").is_none());
+        assert!(decode(&bytes[..bytes.len() - 1]).is_none());
+        assert!(decode(&[&bytes[..], b"extra"].concat()).is_none());
     }
 }
