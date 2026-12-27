@@ -2598,7 +2598,7 @@ mod tests {
         use horizon_protocol::connection::Pipe;
         let (client, server) = Pipe::pair();
         let (reader, writer) = Connection::local(client).split();
-        let mut server = Connection::local(server);
+        let server = Connection::local(server);
         server
             .reader
             .set_read_timeout(Some(Duration::from_secs(2)))
