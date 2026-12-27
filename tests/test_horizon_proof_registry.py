@@ -1,0 +1,49 @@
+"""The required verify job exercises both the live register and the verifier."""
+
+from pathlib import Path
+import unittest
+from tools.horizon_proof import proof_check as pc, registry as reg
+
+
+class Roadmap(unittest.TestCase):
+    def test_live_contract_and_every_registered_packet(self):
+        count, _, _ = reg.verify()
+        self.assertEqual(count, 57)
+        folder = Path(pc.__file__).parent
+        for kind in ["plan", "report"]:
+            template = pc.load(folder / f"{kind}.template.json")
+            self.assertEqual(template["verifier_sha256"], pc.digest(Path(pc.__file__)))
+
+    def test_missing_cyclic_duplicate_and_unknown_tasks(self):
+        for fault in ["missing", "duplicate", "cycle", "unknown", "claim"]:
+            with self.subTest(fault=fault):
+                rows = pc.load(reg.PLAN / "tasks.json")
+                if fault == "missing":
+                    rows.pop()
+                elif fault == "duplicate":
+                    rows.append(rows[0])
+                elif fault == "cycle":
+                    rows[0]["requires"] = [rows[0]["id"]]
+                elif fault == "unknown":
+                    rows[0]["requires"] = ["Y77"]
+                else:
+                    rows[0]["status"] = "PROVEN"
+                with self.assertRaises(ValueError):
+                    reg.validate_tasks(rows)
+
+    def test_no_ceiling_from_a_numeric_packet(self):
+        doc = {name: dict(status="OPEN", packets=[]) for name in reg.TARGETS}
+        for status, packets in [
+            ("PROVEN", ["initial"]),
+            ("REVIEW", []),
+            ("OPEN", ["initial"]),
+            ("REVIEW", ["../bad"]),
+        ]:
+            doc["Q5"] = dict(status=status, packets=packets)
+            with self.assertRaises(ValueError):
+                reg.registered(doc)
+        doc["Q5"] = dict(status="REVIEW", packets=["gpu-test"])
+        self.assertEqual(reg.registered(doc), {"gpu-test"})
+        del doc["Q7"]
+        with self.assertRaises(ValueError):
+            reg.registered(doc)

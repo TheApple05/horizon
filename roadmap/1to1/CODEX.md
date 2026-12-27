@@ -1,0 +1,87 @@
+# Horizon 1:1+ • Codex work order
+
+This work order applies to the [1:1+ engineering plan](README.md). Keep the
+[task graph](tasks.json) and [claim register](claims.json) separate. A task can
+produce a useful failing baseline while a product claim stays open.
+
+## Start here
+
+Read the checkout's AGENTS.md and CONTRIBUTING.md. Resolve the exact version and target branch. Recheck paths after a rebase. Preserve player data, licensing boundaries, independent reference tests and repository release rules. Use disposable test homes. Only use the player's own legitimately prepared resources. Never include them in a public proof.
+
+Use the following as the task prompt.
+
+> Work on the Horizon 1:1+ roadmap. Read roadmap/1to1/CODEX.md and roadmap/1to1/README.md. Use roadmap/1to1/tasks.json as the dependency graph. Start with E01 or the highest-impact unblocked item in the current evidence register. For each item reproduce the failure, define an independent oracle, state a falsifiable hypothesis, implement the smallest reversible change within scope, run the affected checks and challenge the result. Protect the nine original targets. Do not silently trade away fidelity, distance, settings, deadlines, tested devices or cold-start work. Record raw evidence, unfavorable results, a lower bound or missing proof and the next strongest counterexample. Keep pursuing unblocked alternatives. A measured win, a green CI run or a plateau cannot certify a ceiling. Use the review and release rules in section 11. Do not publish or ship without authorization.
+
+## Required evidence per experiment
+
+Copy the following record into the project's working evidence log. Give each rejected hypothesis its own row. Keep the raw trace files and their digests separately.
+
+| Field | Record |
+|---|---|
+| Claim | Task ID, Q numbers, exact scope and verdict before the experiment |
+| Frozen inputs | Baseline and candidate commits, binary and tool hashes, oracle, fixtures, driver and settings |
+| Hypothesis | Mechanism, expected delta, strongest alternative and observation that would disprove it |
+| Control | Positive control, failing mutation and reference independent of the candidate |
+| Reproduction | Exact commands, order, repeats, isolation, cache status, workload and seed |
+| Evidence | Artifact names and digests, first and worst counterexample, missing and excluded runs |
+| Outcome | Per-cell hard-limit misses, paired deltas, uncertainty, transferred costs and remaining bound gap |
+| Decision | Keep, revert, isolate or continue. Name the rollback mechanism and scope of any accepted result. |
+| Next challenge | Strongest untested design, a concrete discriminating test and any required resource |
+
+Keep the source claim open if any required output is missing. If a hardware or data dependency blocks one test, retain the exact missing cell and continue another unblocked test. Preserve the full history whenever a result changes.
+
+## Reproduce the geometry finding
+
+From the repository root, with Python 3.10+ and rustc available, use a trusted checkout of TheApple05/horizon at 7535b39bb4c7a82ed45527ef67f60c3ab458b831.
+
+```sh
+python3 tools/horizon_proof/plan_probe.py /path/to/horizon > rerun.json
+python3 -c "import json; a,b=[json.load(open(p)) for p in ('roadmap/1to1/plan_results.json','rerun.json')]; assert a['cases']==b['cases']"
+python3 -B -m unittest discover -s tests -p 'test_horizon_proof*.py' -v
+```
+
+The planner probe refuses source drift. It extracts the reviewed Rust tile and planning definitions, uses the standard hash set, and compares the original range predicate with a square-only indexing experiment. The sweep uses integer half-open areas and counts multiply covered area separately. Geometry results do not measure runtime game performance. Port the test into the crate before testing changed code. Do not disable the hash guard to compile arbitrary source.
+
+## Numeric preflight for the combined review
+
+In `tools/horizon_proof/`, `proof_check.py` checks a **summary** from a future independent trace reducer. It is designed for a combined all-target review per declared test cell. Each cell can include multiple linked subruns of the same package, workload suite, configuration and device. Keep held-out and repeated cells distinct. Use component reports to guide work until this complete evidence exists.
+
+1. A separate reviewer controls the verifier version, the planned cells, expected identities and measurement duration. Use plan.template.json as a format guide. Fill in the real hashes and enumerate the full matrix before the run. Keep the protected copy outside the candidate change.
+2. A trusted collector should generate one report per protected plan. report.template.json has null metrics and deliberately fails. Copy the four immutable build fields and schema. Bind the report to the exact plan file with its SHA-256 digest. Use the same cell IDs and identity strings. Each evidence entry names a nonempty local file below the report directory and its SHA-256 digest. Use role-specific artifacts. One identical artifact cannot stand for different roles. Each cell needs an independently acquired native completion trace. CI rejects repeated in-window timestamps across cells and packets even if the trace is renamed or frame IDs are changed. This detects reuse, while independent collection and review establish provenance.
+3. Populate counts from complete event traces. Record native gameplay interval duration in nanoseconds and include boundary completions. Use conservative upper bounds for peak bytes and worst gap, and the conservative lower bound on native completions in any rolling second. All counts are integers. Report CPU core time, GPU busy time and energy in ns, ns and microjoules. Follow the roadmap for measurement scope and guards. Reject uncertain timing and memory attribution upstream. Never mark a required device or counter as measured without evidence.
+4. Run `python3 tools/horizon_proof/proof_check.py protected-plan.json path/to/candidate-report.json` using the trusted script. A nonzero exit rejects the packet. Exit zero means only that the summary is ready for independent review. Store the checker output and digest along with the evidence.
+5. Inspect the underlying trace, independent reference, smallest-file comparison and CPU/GPU lower bounds. Reviewers must verify provenance, compulsory work, uncertainty, device inventory and any proposed certificate. The checker cannot derive those facts from numbers or file hashes. It rejects a self-declared ceiling and always leaves the universal claim open.
+
+### Native completion trace
+
+The native_frames evidence file uses ASCII CSV with no header. Each row is a contiguous native frame ID and a GPU completion timestamp in integer nanoseconds relative to the measurement start, separated by a comma. The first row is the last completion at or before zero. The final row is the first completion strictly after the measured duration. Include exactly one guard per side, real timestamps only and every event in between. Keep the complete source trace linking native frame IDs to render input, output correctness, device timestamps and presentation in the other evidence files.
+
+The checker recomputes the frame count, worst gap including guards and minimum count across every rolling second ending inside the measured interval with a full second of observations. A reported lower bound may be more conservative than the trace, and an upper bound may be higher. It checks digests for all other artifacts and screens their summaries. Independent review is still required to detect misclassified frames, invalid timestamps, hidden workloads and altered measurements.
+
+### The required verify check
+
+The existing unconditional Python test discovery in the required GitHub Actions
+`verify` job runs the proof checker against boundary cases, mutated traces and the
+live claim register. It validates the 57 task IDs, prerequisites, coverage of all
+nine targets and evidence packets referenced by the register. A missing packet
+or an unsupported completion claim fails the check. An empty set of measured
+claims leaves every target open. The templates deliberately lack measurements.
+
+A new finite comparison must bind a plan to an earlier reviewed commit before the
+candidate. Keep a redacted, reproducible packet in `roadmap/1to1/evidence/<run>/`
+with plan.json and report.json and their relative evidence files. Never store
+private player data, proprietary game files or credentials there. Register
+the directory name under the appropriate target. A passing packet permits
+review of the named cells only. Separate review of the raw traces, search space
+and lower bounds is still required. Universal closure is intentionally unavailable
+through this numeric preflight.
+
+Run `python3 -m tools.horizon_proof.registry` to check the live register. Before
+testing a proposed run, have the exact cells object reviewed and committed at
+`roadmap/1to1/workloads/<run>.json` in the baseline. The candidate must descend
+from that baseline and the report commit must contain the candidate in its
+history. Use lowercase letters, numbers, underscores and dashes for run names.
+Add the run name to the target's `packets` and change that entry from OPEN to
+REVIEW. The check rejects dropped or changed workload cells, unregistered
+packets and attempts to mark a target proven. Keep the input histories available
+for the comparison. Full history is already fetched by the required verify job.
