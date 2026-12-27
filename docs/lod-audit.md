@@ -132,3 +132,74 @@ expanding them into objects and continues hashing all stored bytes on failure.
 A successful structural audit can still have unknown or unfinished chunks.
 Retain their coordinates and investigate them before claiming generation
 coverage. A full status alone cannot establish terrain fidelity or LOD coverage.
+
+## Reproduce a finite HLC1 size bound
+
+`tools.lod_column_proof` checks the complete set of candidate pages on the
+built-in synthetic fixture. Keep the page cap, stride and sorted chunk
+number fixed between creation and independent verification. Specify a new
+output path. The certificate contains sizes and indexes, with no game data.
+
+```sh
+python3 -m tools.lod_column_proof chunk-32.json --create --chunk 32 --stride 1 --cap 1024
+python3 -m tools.lod_column_proof chunk-32.json --chunk 32 --stride 1 --cap 1024
+python3 -m unittest discover -s tests -p test_lod_column_proof.py
+```
+
+Each vertex of the search graph is a permitted column boundary. Stride 1
+allows every boundary. A larger stride includes the greedy cuts and grid
+multiples. An edge covers at least one column and respects the decoded page
+limit. For each edge, reproduce every eligible codec length using the same
+zlib version. Include the page header and preserve the original order.
+The verifier regenerates the boundary set and visits every legal edge.
+It builds the planes separately from the search encoder and uses their
+actual lengths. Palettes assign indexes in first-occurrence order, up to
+255 entries. An inflated transform exactly as long as the raw page remains
+eligible. On zlib 1.3.2, the 277-byte cap and 16,384 stride expose a
+regression at columns [12285,12296). Including the equal-length transform
+reduced this file from 115,040 to 115,034 bytes. A
+missing option, altered byte cost or extra edge fails. The experiment has
+a 100,000-edge work limit. Reduce the fixture or use a coarser stride if a
+planned search exceeds it. Always report how the domain changed.
+
+The initial prefix cost must equal zero. For each edge from i to j, every
+eligible encoding must satisfy `prefix[j] <= prefix[i] + header + payload`.
+Adding those inequalities along any path gives a lower bound at the last
+boundary. The selected file must attain that bound after adding the fixed
+region header, slots and directory checksum. Reopen the serialized result
+in three page orders and compare the key, coordinates and every column byte.
+The independent tiny test enumerates all partitions and codec combinations.
+
+On the 64-chunk synthetic fixture using zlib 1.3.2, the 8,192-byte cap gave
+53,520 bytes with greedy cuts, 53,170 with stride 64 and 53,131 with stride 16.
+At a 1,024-byte cap, the stride-1 minima for sorted chunks 32 and 63 were
+858 and 3,183 bytes. These are finite results for HLC1, a fixed codec menu,
+DEFLATE settings and declared input order. Other codecs, different access
+costs and production data remain open.
+
+## Challenge the codec family with a surface predictor
+
+Run the opt-in HLX1 experiment on the same canonical columns and page cap.
+
+```sh
+python3 -m tools.lod_column_bench --page-bytes 32768
+python3 -m tools.lod_column_bench --page-bytes 32768 --surface-predictor
+```
+
+The sixth candidate separates surface, water and span fields into byte
+planes and XORs each span state with the surface state in that column.
+An absent surface predicts zero. Gaps wrap at 16 bits. Both light bytes
+and the full biome and state survive. The extra codec competes on each
+page with all five HLC1 options, including raw. Only smaller payloads win.
+A separate file magic keeps HLC1 certificates tied to the original menu.
+
+| Page cap | Greedy HLC1 | HLC1 minimum on the indicated grid | Greedy HLX1 |
+| ---: | ---: | ---: | ---: |
+| 8,192 | 53,520 | 53,131 at stride 16 | 31,490 |
+| 32,768 | 50,207 | 49,889 at stride 32 | 27,559 |
+
+These byte counts include all framing on synthetic seed 1234 with zlib
+1.3.2. The fixture frequently reuses surface states underground. The
+predictor can add CPU and scratch memory even if it wins no pages.
+Compare the canonical hash, decode cost and allocation peak on held-out
+regions before considering a runtime change. HLX1 has no minimum-size claim.

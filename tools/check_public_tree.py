@@ -13,6 +13,49 @@ ORIGINAL_JDK_TOOLS = {"tools/JfrSummary.java", "tests/java/JfrFixture.java"}
 PRIVATE_NAMES = {"horizon-data.bin"}
 
 
+# Older development branches carry original tooling absent from main. The
+# all-ref audit can identify those exact versions without granting a path
+# exception to current checkouts, pull requests or pushes.
+ARCHIVED_TOOLS = {
+    "tools/JavaCharacterTables.java": {"b13273ac4e9c1d07ccfcbc442dedbad10f2a9537"},
+    "tools/fixtures/paper-trace-plugin/PaperTrace.java": {
+        "1e6a5fbdf1bace2e331d813073fa2a20f387e64b",
+        "7cc3c14ab92dc1b7c6e673791fd2fc45263c9ed1",
+        "dfcb96b83e064220373e3ab5fbcb10018bb90d32",
+    },
+    "tools/refactors/api-pr3/JsonNbtOracle.java": {"a295e34d28203d94dc71576720f262a9c36e7654"},
+}
+
+
+def archived_tool_only(path):
+    accepted = ARCHIVED_TOOLS.get(path)
+    if not accepted:
+        return False
+    command = ["git", "--no-replace-objects", "log", "--full-history", "--no-renames", "-m", "--root"]
+    # Never excuse a file introduced in the checked out branch, even if it
+    # was later removed. Only other refs can contain these historical tools.
+    if subprocess.check_output([*command, "-1", "--format=%H", "HEAD", "--", path]):
+        return False
+    raw = subprocess.check_output([*command, "--format=", "--raw", "--no-abbrev", "-z",
+                                   "--all", "--", path])
+    fields = raw.split(b"\0")
+    if not raw or fields.pop() or len(fields) % 2:
+        return False
+    seen = False
+    for header, name in zip(fields[::2], fields[1::2]):
+        parts = header.lstrip(b"\n").split()
+        if name != path.encode() or len(parts) != 5 or not parts[0].startswith(b":"):
+            return False
+        before, after, old, new, _ = parts
+        for mode, oid in [(before[1:], old), (after, new)]:
+            if mode == b"000000" and oid == b"0" * 40:
+                continue
+            if mode != b"100644" or oid.decode("ascii") not in accepted:
+                return False
+            seen = True
+    return seen
+
+
 def prohibited(path):
     parsed = PurePosixPath(path)
     # Original JDK-only tools are an exact allowlist; recovered game Java stays private.
@@ -39,7 +82,7 @@ def paths_in_repository(history=False, revisions=None):
     # Include diffs against merge parents so merge-resolution-only artifacts are caught.
     # Git pushes the stored objects, not the history presented by local replace refs.
     result = subprocess.check_output(["git", "--no-replace-objects", "log", "--format=", "--name-only",
-                                      "-z", "-m", *roots, "--"])
+                                      "--no-renames", "-z", "-m", *roots, "--"])
     return [path.lstrip("\n") for path in result.decode("utf-8").split("\0")]
 
 
@@ -65,6 +108,8 @@ def main():
     history = args.history or args.pre_push or bool(args.range)
     rejected = sorted({path for path in paths_in_repository(history, revisions)
                        if path and prohibited(path)})
+    if args.history:
+        rejected = [path for path in rejected if not archived_tool_only(path)]
     if rejected:
         print("Private game/profiling artifacts must stay outside Git:", file=sys.stderr)
         for path in rejected:

@@ -1,6 +1,6 @@
-"""HLC1 lossless column-page experiment. Never writes the game's cache.
+"""HLC1 and HLX1 lossless column-page experiments. Never writes the game's cache.
 
-python3 -m tools.lod_column_bench [REGION] --page-bytes 32768
+python3 -m tools.lod_column_bench [REGION] --page-bytes 32768 [--surface-predictor]
 """
 
 import argparse
@@ -89,14 +89,85 @@ def transform(page, codec):
             previous = high
     width = 7 if codec == 4 else 12
     if codec == 4:
-        if 1 + 6 * len(palette) >= 5 * (len(spans) // width):
+        # The decoder bounds the inflated transform by the raw page size.
+        # Equal-size inputs are legal and can still win after DEFLATE.
+        if 1 + 6 * len(palette) > 5 * (len(spans) // width):
             return None
         heads.append(len(palette))
         heads.extend(b"".join(palette))
     return bytes(heads) + b"".join(spans[i::width] for i in range(width))
 
 
-def best(page):
+def surface_planes(page):
+    # Separate tags, counts, optional ground, optional water and cave spans
+    # into fixed-width byte lanes. Predict the state from the surface.
+    tags, counts, surfaces, water, spans = [], [], [], [], []
+    for column in page:
+        stop, count = prefix(column, 0)
+        tag = column[0]
+        tags.append(tag)
+        counts.append(column[stop-2:stop])
+        state = 0
+        if tag:
+            surfaces.append(column[1:11])
+            state = int.from_bytes(column[5:9], "little")
+        if tag == 2:
+            water.append(column[11:19])
+        prev = 0
+        for low, high, material, biome, light in struct.iter_unpack("<hhIHH", column[stop:]):
+            spans.append(struct.pack("<HHIHH", (low - prev) % 65536, (high - low) % 65536,
+                                     material ^ state, biome, light))
+            prev = high
+    result = bytearray(tags)
+    for records in [counts, surfaces, water, spans]:
+        for lane in zip(*records):
+            result.extend(lane)
+    check(len(result) == sum(map(len, page)), "transform must preserve byte budget")
+    return bytes(result)
+
+
+def restore_surface(buf, count):
+    check(0 < count and len(buf) >= 3 * count, "short header")
+    tags = buf[:count]
+    check(max(tags) <= 2, "bad tag")
+    n_surface = count - tags.count(0)
+    n_water = tags.count(2)
+    sizes = [buf[count+i] + 256 * buf[count*2+i] for i in range(count)]
+    n_span = sum(sizes)
+    surface = count * 3
+    water = surface + n_surface * 10
+    span = water + n_water * 8
+    check(span + n_span * 12 == len(buf), "incorrect plane size")
+
+    def row(start, n, i, width):
+        return bytes(buf[start + i + k*n] for k in range(width))
+
+    out = bytearray()
+    s = w = p = 0
+    for tag, n in zip(tags, sizes):
+        out.append(tag)
+        base = 0
+        if tag:
+            header = row(surface, n_surface, s, 10)
+            out.extend(header)
+            base = int.from_bytes(header[4:8], "little")
+            s += 1
+        if tag == 2:
+            out.extend(row(water, n_water, w, 8))
+            w += 1
+        out.extend(n.to_bytes(2, "little"))
+        prev = 0
+        for _ in range(n):
+            a, b, mask, biome, light = struct.unpack("<HHIHH", row(span, n_span, p, 12))
+            low = (prev + a) & 65535
+            high = (low + b) & 65535
+            out.extend(struct.pack("<HHIHH", low, high, mask ^ base, biome, light))
+            prev = high
+            p += 1
+    return bytes(out)
+
+
+def best(page, *, predictor=False):
     raw = b"".join(page)
     choices = [(len(raw), 0, raw)]
     for codec in range(1, len(CODECS)):
@@ -104,6 +175,9 @@ def best(page):
         if data is not None:
             packed = deflate(data)
             choices.append((len(packed), codec, packed))
+    if predictor:
+        packed = deflate(surface_planes(page))
+        choices.append((len(packed), 5, packed))
     length, codec, packed = min(choices)
     return PAGE.pack(codec, len(page), length, len(raw), zlib.crc32(raw)), packed
 
@@ -120,6 +194,10 @@ def unpack(data, codec, count, size):
         check(at == size, "trailing body")
         return raw
     buf = inflate(data, size)
+    if codec == 5:
+        raw = restore_surface(buf, count)
+        check(len(raw) == size, "surface page size")
+        return raw
     # Read prefixes independently, then invert the byte planes without a
     # previous page or a dictionary from a different page.
     at = total = 0
@@ -161,7 +239,7 @@ def unpack(data, codec, count, size):
     return bytes(out)
 
 
-def serialize(key, rows, cap):
+def serialize(key, rows, cap, *, predictor=False):
     rx, rz = (v >> 5 for v in rows[0][:2])
     slots = []
     for x, z, chunk in rows:
@@ -173,18 +251,22 @@ def serialize(key, rows, cap):
     directory = bytearray()
     payload = bytearray()
     for page in partition(rows, cap):
-        header, body = best(page)
+        header, body = best(page, predictor=predictor)
         directory.extend(header)
         payload.extend(body)
-    meta = HEADER.pack(b"HLC1", key, rx, rz, len(rows), len(directory) // PAGE.size)
+    meta = HEADER.pack(b"HLX1" if predictor else b"HLC1", key, rx, rz, len(rows), len(directory) // PAGE.size)
     meta += b"".join(SLOT.pack(slot) for slot in slots) + directory
     return meta + CRC.pack(zlib.crc32(meta)) + payload
 
 
-def reopen(blob, cap, seed=1234):
+def reopen(blob, cap, seed=1234, *, predictor=False):
     check(len(blob) >= HEADER.size and 0 < cap <= MAX_INPUT, "bad input")
     magic, key, rx, rz, chunks, pages = HEADER.unpack_from(blob)
-    check(magic == b"HLC1" and 1 <= chunks <= 1024 and 1 <= pages <= chunks * 256, "bad header")
+    # Keep HLC1 proofs confined to the original five codecs. The optional
+    # experiment has a separate magic, even on files with no winning pages.
+    names = CODECS + ("surface-xor",) if predictor else CODECS
+    expected = b"HLX1" if predictor else b"HLC1"
+    check(magic == expected and 1 <= chunks <= 1024 and 1 <= pages <= chunks * 256, "bad header")
     directory = HEADER.size + chunks * SLOT.size
     end = directory + pages * PAGE.size
     check(
@@ -198,7 +280,7 @@ def reopen(blob, cap, seed=1234):
     records = []
     for index in range(pages):
         c, count, length, size, crc = PAGE.unpack_from(blob, directory + index * PAGE.size)
-        check(c < len(CODECS) and count and 0 < length <= size <= cap and count * 3 <= size, "bad page")
+        check(c < len(names) and count and 0 < length <= size <= cap and count * 3 <= size, "bad page")
         total += size
         seen += count
         check(total <= MAX_INPUT and cursor + length <= len(blob), "region overflow")
@@ -229,18 +311,18 @@ def reopen(blob, cap, seed=1234):
         dict(
             pages=pages,
             metadata_bytes=end + CRC.size,
-            codecs=Counter(CODECS[r[2]] for r in records),
+            codecs=Counter(names[r[2]] for r in records),
             largest_page=max(r[5] for r in records),
         ),
     )
 
 
-def benchmark(stream, cap):
+def benchmark(stream, cap, *, predictor=False):
     key, rows, info = read_hlod(stream)
     begin = time.process_time_ns()
-    blob = serialize(key, rows, cap)
+    blob = serialize(key, rows, cap, predictor=predictor)
     middle = time.process_time_ns()
-    other_key, decoded, stats = reopen(blob, cap)
+    other_key, decoded, stats = reopen(blob, cap, predictor=predictor)
     end = time.process_time_ns()
     check(key == other_key and rows == decoded, "column page round trip failed")
     canonical = hashlib.sha256(SOURCE.pack(b"HLOD", 1, key))
@@ -250,7 +332,7 @@ def benchmark(stream, cap):
     return dict(
         info,
         **stats,
-        format="HLC1",
+        format="HLX1" if predictor else "HLC1",
         canonical_sha256=canonical.hexdigest(),
         live_chunks=len(rows),
         bytes=len(blob),
@@ -267,10 +349,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("region", type=Path, nargs="?")
     parser.add_argument("--page-bytes", type=int, default=32768)
+    parser.add_argument("--surface-predictor", action="store_true",
+                        help="also try the surface state predictor in the separate HLX1 format")
     args = parser.parse_args()
     try:
         with args.region.open("rb") if args.region else io.BytesIO(synthetic()) as stream:
-            result = benchmark(stream, args.page_bytes)
+            result = benchmark(stream, args.page_bytes, predictor=args.surface_predictor)
     except (ValueError, OSError, struct.error, zlib.error) as exc:
         parser.error(str(exc))
     print(json.dumps(dict(result, source=f"HLOD v{result['hlod_version']}" if args.region else "synthetic seed 1234"), indent=2))

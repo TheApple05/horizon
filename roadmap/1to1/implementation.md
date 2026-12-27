@@ -30,7 +30,8 @@ the baseline at `7535b39bb4c7a82ed45527ef67f60c3ab458b831`.
 
 | Tasks | Reproduction and result | Next counterexample |
 | --- | --- | --- |
-| S01, S03, S07 | [HLP2 experiment](../../docs/lod-audit.md) charges metadata, reopens canonical bytes and verifies a finite partition search. A header bit flip escaped payload-only checks. The revised decoder rejects it. | Test real regions larger than the single-page cap. Include random read cost and corruption recovery. No game format changed. |
+| S01, S03, S07 | [HLP2 experiment](../../docs/lod-audit.md) charges metadata, reopens canonical bytes and verifies a finite partition search. A header bit flip escaped payload-only checks. The revised decoder rejects it. | Test real regions larger than the single-page cap. Include random read cost and corruption recovery. HLP2 remains an offline experiment. |
+| S02, S07 | [HLC1 minimum-size verifier](../../tools/lod_column_proof.py) checks all edges and independently reopens the attaining layout. The [HLX1 experiment](../../docs/lod-audit.md#challenge-the-codec-family-with-a-surface-predictor) undercuts the five-codec bound on the same inputs by extending the codec menu. | Broaden the input family, test different codecs and include seek time, update costs and physical allocation. |
 | S04 | [Region cache](../../crates/horizon-client-render/src/lod/cache.rs) caps positive and negative entries at 64 per cache. | Quantify reopen churn and per-worker memory with many concurrent caches. |
 | U01, U02, U03, U04, U07 | [Browser update tests](../../launcher/src/browser/installed/tests.rs) and [move rollback](../../launcher/src/browser/installed/transaction.rs) check version, state, ownership and partial failure. Batches of 1, 10 and 100 generated local packages preserved active bytes after a corrupt last download. | Exercise crash recovery, actual updater UI, native rebuilds, world continuity, offline undo and the complete workflow including launch. |
 
