@@ -62,6 +62,46 @@ class ColumnCodec(unittest.TestCase):
             self.assertIsNotNone(encoded)
             self.assertEqual(c.unpack(c.deflate(encoded), mode, len(page), len(raw)), raw)
 
+    def test_surface_predictor_extremes_and_untrusted_counts(self):
+        first = struct.pack("<BHhhIHH", 0, 1, -32768, 32767, 0xFFFFFFFF, 123, 0xFEFF)
+        second = struct.pack("<BiIHHhhIHH", 1, -100, 0xABCD1234, 19, 1, -7, 0, 0xABCD1234, 1, 0)
+        page = [first, second, bytes(3)] + list(c.columns(dense(29)))[:4]
+        transformed = c.surface_planes(page)
+        raw = b"".join(page)
+        self.assertEqual(len(transformed), len(raw))
+        self.assertEqual(c.restore_surface(transformed, len(page)), raw)
+        for pos in (0, len(page), 2 * len(page)):
+            changed = bytearray(transformed)
+            changed[pos] = 255
+            with self.assertRaises(ValueError):
+                c.restore_surface(changed, len(page))
+        for bad in (transformed[:-1], transformed + b"x", b""):
+            with self.assertRaises(ValueError):
+                c.restore_surface(bad, len(page))
+
+    def test_separate_format_cannot_contaminate_five_codec_proofs(self):
+        key, rows, _ = c.read_hlod(io.BytesIO(c.synthetic()))
+        cap = 32768
+        original = c.serialize(key, rows, cap)
+        challenger = c.serialize(key, rows, cap, predictor=True)
+        self.assertLess(len(challenger), len(original))
+        for seed in (0, 1234, 79141):
+            other, recovered, report = c.reopen(challenger, cap, seed, predictor=True)
+            self.assertEqual((other, recovered), (key, rows))
+            self.assertGreater(report["codecs"]["surface-xor"], 0)
+        with self.assertRaisesRegex(ValueError, "bad header"):
+            c.reopen(challenger, cap)
+        with self.assertRaisesRegex(ValueError, "bad header"):
+            c.reopen(original, cap, predictor=True)
+        # Re-label the extended file and recompute its metadata CRC. HLC1
+        # must still reject the undeclared predictor at a page boundary.
+        bad = bytearray(challenger)
+        bad[:4] = b"HLC1"
+        offset = report["metadata_bytes"] - c.CRC.size
+        c.CRC.pack_into(bad, offset, c.zlib.crc32(bad[:offset]))
+        with self.assertRaisesRegex(ValueError, "bad page"):
+            c.reopen(bad, cap)
+
     def test_material_table_falls_back_without_truncation(self):
         data = b"".join(struct.pack("<BHhhIHH", 0, 1, -1, 0, i, 0, 15) for i in range(256))
         page = list(c.columns(data))

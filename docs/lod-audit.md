@@ -176,3 +176,30 @@ At a 1,024-byte cap, the stride-1 minima for sorted chunks 32 and 63 were
 858 and 3,183 bytes. These are finite results for HLC1, a fixed codec menu,
 DEFLATE settings and declared input order. Other codecs, different access
 costs and production data remain open.
+
+## Challenge the codec family with a surface predictor
+
+Run the opt-in HLX1 experiment on the same canonical columns and page cap.
+
+```sh
+python3 -m tools.lod_column_bench --page-bytes 32768
+python3 -m tools.lod_column_bench --page-bytes 32768 --surface-predictor
+```
+
+The sixth candidate separates surface, water and span fields into byte
+planes and XORs each span state with the surface state in that column.
+An absent surface predicts zero. Gaps wrap at 16 bits. Both light bytes
+and the full biome and state survive. The extra codec competes on each
+page with all five HLC1 options, including raw. Only smaller payloads win.
+A separate file magic keeps HLC1 certificates tied to the original menu.
+
+| Page cap | Greedy HLC1 | HLC1 minimum on the indicated grid | Greedy HLX1 |
+| ---: | ---: | ---: | ---: |
+| 8,192 | 53,520 | 53,131 at stride 16 | 31,490 |
+| 32,768 | 50,207 | 49,889 at stride 32 | 27,559 |
+
+These byte counts include all framing on synthetic seed 1234 with zlib
+1.3.2. The fixture frequently reuses surface states underground. The
+predictor can add CPU and scratch memory even if it wins no pages.
+Compare the canonical hash, decode cost and allocation peak on held-out
+regions before considering a runtime change. HLX1 has no minimum-size claim.
