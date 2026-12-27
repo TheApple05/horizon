@@ -49,3 +49,9 @@ counterexample. For 65,536 mixed-material quads the baseline took 5,077,117 ns
 per iteration and grouping took 12,087,288 ns. At the same count with one
 material the times were 5,160,043 and 1,135,039 ns. Both outputs agreed.
 Repeat with release builds and reversed trial order before changing policy.
+
+The follow-up [release comparison](../roadmap/1to1/experiments/entities/README.md)
+alternates order and preserves all 2,100 pairs, including the rejected
+prototype. The renderer caps recorded runs at 4,096 per call. Extra quads
+use stable placement by material. Track retained capacity separately from
+the count of live descriptors.
