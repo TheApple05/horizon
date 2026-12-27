@@ -2516,6 +2516,8 @@ impl Lod {
         for key in standins {
             self.refresh_path(key);
         }
+        // A retiring column may only now have a fine tile to receive it.
+        self.restore_retiring_detail();
         for key in gone {
             self.mark_side_neighbors_of(key);
         }
@@ -2647,6 +2649,24 @@ impl Lod {
             self.retiring.retain(|column| !full.contains(column));
             self.full = full;
             self.leave_out();
+            self.restore_retiring_detail();
+        }
+    }
+    /// Observations outlive the tiles they filled. On a revisit an unchanged
+    /// observation is skipped, and a remote sampler may never send detail.
+    /// Copy the actual columns into the new stand-in before asking for more.
+    fn restore_retiring_detail(&mut self) {
+        let cached: Vec<_> =
+            retiring_detail(&self.plan, &self.retiring, &self.saved, &self.detail_masks)
+                .filter_map(|tile| {
+                    let chunk = (tile.x, tile.z);
+                    self.saved
+                        .get(&chunk)
+                        .map(|columns| (chunk, columns.clone()))
+                })
+                .collect();
+        for (chunk, columns) in cached {
+            self.apply_fine(chunk, &columns);
         }
     }
     /// Releases retiring columns whose replacement is ready, then leaves out
