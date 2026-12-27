@@ -17,6 +17,11 @@ pub(in crate::game) fn advance_clock(clock: &mut play::ClockState, delta: i64) -
 /// Per-level client work bracketed by the shared LevelTickEvent hooks.
 /// No level means no event; failed ticks never emit the post event.
 impl Game<'_> {
+    #[cfg(feature = "testing")]
+    pub(in crate::game) fn pending_tnt_discards(&self) -> usize {
+        self.remote.as_ref().map_or(0, |r| r.discarded.len())
+    }
+
     pub(in crate::game) fn tick_remote_level(&mut self) -> Result<()> {
         self.tick_remote_level_with(Self::tick_remote_level_body)
     }

@@ -267,6 +267,8 @@ impl Game<'_> {
             });
             return Ok(
                 json!({"rows":rows, "overflow":overflow, "tracked":self.tnts.len(), "first":first, "pose":pose,
+                    "expired_waiting":self.pending_tnt_discards(),
+                    "explosion_sounds":self.audio.heard.get("minecraft:entity.generic.explode").copied().unwrap_or(0),
                     "frame":self.frames, "recorded":self.frame_stats.recorded_frames()}),
             );
         }
