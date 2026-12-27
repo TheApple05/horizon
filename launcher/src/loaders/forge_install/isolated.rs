@@ -8,6 +8,53 @@ use std::os::windows::fs::MetadataExt;
 mod mappings;
 mod publish;
 
+/// Split-client FML looks up three jars by Maven coordinate *after*
+/// BootstrapLauncher starts. They need not be in the launch classpath or
+/// the processor checksum list. Keep only the named runtime outputs for
+/// the selected game and loader, never arbitrary profile data or scratch.
+pub(super) fn split_client(
+    profile: &Value,
+    game: &Value,
+    kind: Kind,
+    minecraft: &str,
+    version: &str,
+) -> Result<Vec<PathBuf>, String> {
+    let data = &profile["data"];
+    if data["MC_EXTRA"]["client"].is_null() {
+        return Ok(Vec::new());
+    }
+    let stamp = game["arguments"]["game"].as_array().and_then(|args| {
+        args.windows(2)
+            .find(|pair| pair[0] == "--fml.mcpVersion" || pair[0] == "--fml.neoFormVersion")
+            .and_then(|pair| pair[1].as_str())
+    });
+    let Some(stamp) = stamp else {
+        return Ok(Vec::new());
+    };
+    if stamp.is_empty() || !stamp.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
+        return Err("Invalid client mappings version".into());
+    }
+    let (_, group, name) = artifact(kind, minecraft);
+    let group = group.replace('/', ".");
+    let full = maven_version(kind, minecraft, version);
+    let client = format!("net.minecraft:client:{minecraft}-{stamp}");
+    let mut paths = Vec::new();
+    for (key, coordinate) in [
+        ("MC_EXTRA", format!("{client}:extra")),
+        ("MC_SRG", format!("{client}:srg")),
+        ("PATCHED", format!("{group}:{name}:{full}:client")),
+    ] {
+        if data[key]["client"].is_null() {
+            continue;
+        }
+        if data[key]["client"] != format!("[{coordinate}]") {
+            return Err(format!("Unexpected {key} library for {minecraft}"));
+        }
+        paths.push(crate::mojang::relative(&maven_path(&coordinate)?)?);
+    }
+    Ok(paths)
+}
+
 /// Every profile shares libraries, so the lock must cover the cache rather
 /// than a single Forge version. Repair an interrupted handoff before trusting
 /// even an existing loader's completion marker.

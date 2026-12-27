@@ -176,6 +176,24 @@ fn real_install_profiles_plan_their_client_steps() {
     fs::remove_dir_all(&root).unwrap();
 }
 
+#[cfg(windows)]
+#[test]
+fn split_client_keeps_fml_runtime_jars_without_publishing_intermediates() {
+    let mut profile: Value = serde_json::from_str(include_str!(
+        "../../tests/fixtures/loaders/forge-1.20.1-47.4.0.install_profile.json"
+    ))
+    .unwrap();
+    let game = json!({"arguments":{"game":["--fml.mcpVersion", "20230612.114412"]}});
+    let files = |profile| isolated::split_client(profile, &game, Kind::Forge, "1.20.1", "47.4.0");
+    assert_eq!(files(&profile).unwrap(), [
+        PathBuf::from("net/minecraft/client/1.20.1-20230612.114412/client-1.20.1-20230612.114412-extra.jar"),
+        PathBuf::from("net/minecraft/client/1.20.1-20230612.114412/client-1.20.1-20230612.114412-srg.jar"),
+        PathBuf::from("net/minecraftforge/forge/1.20.1-47.4.0/forge-1.20.1-47.4.0-client.jar"),
+    ]);
+    profile["data"]["PATCHED"]["client"] = "[net.x:other:1:client]".into();
+    assert!(files(&profile).is_err());
+}
+
 /// A Forge installer: a library it carries, one to download, one its processor makes from the
 /// game's jar and the installer's patch, with that output's sha1.
 #[cfg(unix)]
@@ -511,6 +529,27 @@ fn a_real_installer_installs() {
     // Everything the loader puts on the classpath is there, its copy of the game's jar last.
     let file = dir.join(format!("versions/{id}/{id}.json"));
     let own = crate::java_launch::read(&file).unwrap();
+    // FML finds these by coordinate after the JVM's --dry-run ends.
+    // Check the real published archives independently of the installer plan.
+    let split = match (loader.kind, minecraft) {
+        (Kind::Forge, "1.20.1") => Some(("20230612.114412", "net.minecraftforge:forge")),
+        (Kind::NeoForge, "1.21.1") => Some(("20240808.144430", "net.neoforged:neoforge")),
+        _ => None,
+    };
+    if let Some((stamp, artifact)) = split {
+        let version = maven_version(loader.kind, minecraft, &loader.version);
+        for name in [
+            format!("net.minecraft:client:{minecraft}-{stamp}:extra"),
+            format!("net.minecraft:client:{minecraft}-{stamp}:srg"),
+            format!("{artifact}:{version}:client"),
+        ] {
+            let path = dir.join("libraries").join(maven_path(&name).unwrap());
+            let file = fs::File::open(&path).unwrap_or_else(|e| panic!("{name}: {e}"));
+            let mut archive = zip::ZipArchive::new(file).unwrap();
+            archive.by_index(0).unwrap();
+            eprintln!("Verified FML runtime jar {name}");
+        }
+    }
     let os = crate::java_launch::os_name();
     let mut on: Vec<PathBuf> = own["libraries"]
         .as_array()

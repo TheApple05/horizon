@@ -483,6 +483,14 @@ pub(super) fn install(
     ));
     let made = fetch_libraries(&libraries, dir, &mut installer, fetch)?;
     #[cfg(windows)]
+    let made = {
+        let mut made = made;
+        for path in isolated::split_client(&profile, &game, kind, minecraft, version)? {
+            made.push((dir.join("libraries").join(path), None));
+        }
+        made
+    };
+    #[cfg(windows)]
     isolated::Install {
         profile: &profile,
         libraries: &libraries,
