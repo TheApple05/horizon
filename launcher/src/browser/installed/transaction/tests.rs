@@ -381,3 +381,28 @@ fn retry_ignores_abandoned_private_staging_without_deleting_it() {
     );
     assert!(abandoned.join("stage").join(MANIFEST).is_file());
 }
+
+#[test]
+fn recovery_preserves_both_save_versions_and_player_settings_edited_after_interruption() {
+    let fixture = Home::new();
+    let home = &fixture.0;
+    let original = fs::read(home.join(MANIFEST)).unwrap();
+    let world = home.join("saves/Fixture");
+    fs::create_dir_all(&world).unwrap();
+    let save = world.join("level.dat");
+    let previous = world.join("level.dat_old");
+    let options = home.join("options.txt");
+    fs::write(&save, b"before update").unwrap();
+    fs::write(&options, b"renderDistance:12\n").unwrap();
+    interrupt(home, 5);
+    fs::rename(&save, &previous).unwrap();
+    fs::write(&save, b"saved after interruption").unwrap();
+    fs::write(&options, b"renderDistance:20\n").unwrap();
+    for _ in 0..2 {
+        ensure_ready(home).unwrap();
+        assert_generation(home, "old", &original);
+        assert_eq!(fs::read(&previous).unwrap(), b"before update");
+        assert_eq!(fs::read(&save).unwrap(), b"saved after interruption");
+        assert_eq!(fs::read(&options).unwrap(), b"renderDistance:20\n");
+    }
+}

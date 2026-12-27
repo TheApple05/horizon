@@ -632,3 +632,132 @@ fn update_batches_keep_every_offered_file_at_one_ten_and_a_hundred_projects() {
         fs::remove_dir_all(home).unwrap();
     }
 }
+
+#[test]
+fn staged_port_and_resource_pack_updates_preserve_world_and_settings() {
+    use horizon_core::position::ChunkPos;
+    use horizon_world::compression::Compression;
+    use horizon_world::nbt::{self, Limits, NamedTag, Tag};
+    use horizon_world::region::{ChunkRecord, RegionFile};
+
+    let home = home("world-continuity");
+    let world = home.join("saves/Fixture");
+    fs::create_dir_all(world.join("region")).unwrap();
+    fs::create_dir_all(world.join("data/horizon_far_terrain")).unwrap();
+    let level = NamedTag {
+        name: "".into(),
+        tag: Tag::compound([(
+            "Data",
+            Tag::compound([("LevelName", Tag::String("Test world".into()))]),
+        )]),
+    };
+    let level_bytes = nbt::write_named(&level, Limits::default()).unwrap();
+    fs::write(
+        world.join("level.dat"),
+        Compression::Gzip.encode(&level_bytes).unwrap(),
+    )
+    .unwrap();
+    let pos = ChunkPos::new(-1, 0);
+    let chunk = NamedTag {
+        name: "".into(),
+        tag: Tag::compound([
+            ("xPos", Tag::Int(-1)),
+            ("zPos", Tag::Int(0)),
+            ("fixture", Tag::String("ruby:ruby_block".into())),
+        ]),
+    };
+    let path = world.join("region/r.-1.0.mca");
+    let record = ChunkRecord::from_nbt(&chunk, Compression::Zlib, 1234, Limits::default()).unwrap();
+    RegionFile::open_writable(&path, true)
+        .unwrap()
+        .write(pos, &record)
+        .unwrap();
+    // Opaque cache bytes exercise ownership only. Terrain validity needs a game launch.
+    fs::write(
+        world.join("data/horizon_far_terrain/r.-1.0.hlod"),
+        b"cached fixture",
+    )
+    .unwrap();
+    fs::write(home.join("options.txt"), b"renderDistance:17\n").unwrap();
+
+    let catalog = |version: &str, corrupt: bool| {
+        let mut fake = Fake::default();
+        let mut ruby = project("ruby", Kind::Mod);
+        ruby.loaders = vec!["neoforge".into()];
+        fake.add(ruby);
+        fake.add(project("paint", Kind::ResourcePack));
+        let block = format!(r#"{{"variants": {{"": {{"model": "ruby:block/ruby_{version}"}}}}}}"#);
+        let port = mod_jar(
+            "ruby",
+            &[("assets/ruby/blockstates/ruby_block.json", &block)],
+        );
+        let pack = datapack_zip(&[&format!("assets/paint/models/block/paint_{version}.json")]);
+        fake.release("ruby", version, &[], &port, false);
+        fake.release("paint", version, &[], &pack, corrupt);
+        fake
+    };
+    let initial = catalog("1", false);
+    for name in ["ruby", "paint"] {
+        install(
+            &initial,
+            &initial.project(name).unwrap(),
+            false,
+            &home,
+            NONE,
+        )
+        .unwrap();
+    }
+    fs::write(
+        home.join("horizon-mods.txt"),
+        b"mod.unrelated:true\nmod.ruby:false\n",
+    )
+    .unwrap();
+    let entries = Installed::load(&home).entries;
+    let before = fs::read(home.join(MANIFEST)).unwrap();
+    let protected = [
+        world.join("level.dat"),
+        path.clone(),
+        world.join("data/horizon_far_terrain/r.-1.0.hlod"),
+        home.join("options.txt"),
+        home.join("horizon-mods.txt"),
+    ]
+    .map(|path| {
+        let bytes = fs::read(&path).unwrap();
+        (path, bytes)
+    });
+    let intact = || {
+        for (file, bytes) in &protected {
+            assert_eq!(&fs::read(file).unwrap(), bytes, "{}", file.display());
+        }
+        assert_eq!(
+            crate::worlds::find(&home, "Fixture").unwrap().name,
+            "Test world"
+        );
+        let loaded = RegionFile::open(&path).unwrap().read(pos).unwrap().unwrap();
+        assert_eq!(loaded.nbt(Limits::default()).unwrap(), chunk);
+        assert!(!crate::browser::java::is_enabled(&home, "ruby"));
+        assert!(crate::browser::java::is_enabled(&home, "unrelated"));
+    };
+    intact();
+    let apply = |corrupt| {
+        let sources: Vec<Box<dyn Source>> = vec![Box::new(catalog("2", corrupt))];
+        let offers = updates::check_with(&sources, &entries, None).unwrap();
+        assert_eq!(offers.len(), 2);
+        updates::apply_with(&sources, &home, &entries, None, &offers, NONE)
+    };
+    assert!(apply(true).unwrap_err().contains("checksum"));
+    assert_eq!(fs::read(home.join(MANIFEST)).unwrap(), before);
+    assert!(home.join("resourcepacks/paint-1.zip").is_file());
+    intact();
+    assert_eq!(apply(false).unwrap().len(), 2);
+    let now = Installed::load(&home);
+    assert!(now.entries.iter().all(|e| e.number == "2"));
+    assert_ne!(
+        now.lookup("ruby").unwrap().port_sha256,
+        entries[0].port_sha256
+    );
+    assert!(home.join("resourcepacks/paint-2.zip").is_file());
+    assert!(!home.join("resourcepacks/paint-1.zip").exists());
+    intact();
+    fs::remove_dir_all(home).unwrap();
+}
