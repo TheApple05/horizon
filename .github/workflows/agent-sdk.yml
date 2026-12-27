@@ -1,11 +1,6 @@
 name: Agent SDK checks
 on:
   workflow_call:
-  push:
-    branches: [agent-ci-headless-4a030670]
-    paths:
-      - tools/ci/fn_replace_check.sh
-      - .github/workflows/agent-sdk.yml
 permissions:
   contents: read
 env:
@@ -81,7 +76,9 @@ jobs:
               with tempfile.TemporaryDirectory() as home:
                   env = dict(os.environ, HORIZON_HOME=home, HORIZON_LAUNCHER_HOME=home)
                   raw = subprocess.check_output([path, "--launch-api"], env=env, cwd=home, timeout=60)
-                  flags = {v["name"] for v in json.loads(raw)["options"]}
+                  api = json.loads(raw)
+                  assert api["launch_api"] == "0.1.3" and api["server_mod_http"] == 1
+                  flags = {v["name"] for v in api["options"]}
                   assert {"--agent-session", "--agent-fps", "--control-socket"} <= flags
                   print(installation, "supports agent sessions")
       - name: Check installed runtime with and without native libraries using the missing-resources fixture

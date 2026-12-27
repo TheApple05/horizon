@@ -25,7 +25,7 @@ jobs:
           - os: windows-2025
             target: x86_64-pc-windows-gnu
             backend: Dx12
-          - os: macos-26
+          - os: macos-15
             target: aarch64-apple-darwin
             backend: Metal
           - os: macos-26-intel
@@ -90,7 +90,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     env:
-      BASE: f89761fe53ef65dd029d3608aebd6227d6d8a342
+      BASE: 445a5e164fcb8508a1eca5a66542d0b5033fc96f
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:

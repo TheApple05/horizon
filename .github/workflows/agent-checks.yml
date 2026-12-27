@@ -3,11 +3,6 @@ name: Agent qualification
 on:
   push:
     branches: [agent-ci-headless-4a030670]
-    # The install fixture has its own SDK run. Source changes still get the full suite.
-    paths-ignore:
-      - tools/ci/fn_replace_check.sh
-      - .github/workflows/agent-sdk.yml
-      - .github/workflows/agent-checks.yml
   workflow_dispatch:
 permissions:
   contents: read
@@ -38,7 +33,7 @@ jobs:
           rustup toolchain install stable --profile minimal --component rustfmt
           rustup default stable
           rustfmt --version
-          git worktree add --detach "$RUNNER_TEMP/base" f89761fe53ef65dd029d3608aebd6227d6d8a342
+          git worktree add --detach "$RUNNER_TEMP/base" 445a5e164fcb8508a1eca5a66542d0b5033fc96f
           python3 - <<'PY'
           import collections, os, pathlib, subprocess
           def scan(folder, tag):

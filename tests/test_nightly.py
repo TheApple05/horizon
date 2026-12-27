@@ -441,7 +441,8 @@ class UntrustedBuildTests(unittest.TestCase):
         self.assertEqual((legs["macos"]["os"], legs["macos"].get("target")), ("macos-15", None))
         self.assertEqual((legs["macos-x64"]["os"], legs["macos-x64"]["target"]), ("macos-15", "x86_64-apple-darwin"))
         # The Linux legs on Blacksmith's Ubuntu 22.04 image: glibc 2.35 baseline kept.
-        self.assertEqual((legs["linux"]["os"], legs["linux-musl"]["os"]),
+        linux, = game["jobs"]["linux"]["strategy"]["matrix"]["include"]
+        self.assertEqual((linux["os"], legs["linux-musl"]["os"]),
                          ("blacksmith-16vcpu-ubuntu-2204", "blacksmith-16vcpu-ubuntu-2204"))
         for change in ({"runs-on": ["self-hosted", "macOS", "horizon-nightly"]}, {"runs-on": "${{ vars.MAC_RUNNER }}"}):
             with self.subTest(change=change):
@@ -475,7 +476,16 @@ class UntrustedBuildTests(unittest.TestCase):
         # The callers' publish job refuses a Nightly without a passing smoke-test.json (release_train.py gate).
         game = yaml.safe_load(self.game)
         smoke = game["jobs"]["smoke"]
-        self.assertEqual(smoke["needs"], ["plan", "build"])
+        self.assertEqual(smoke["needs"], ["plan", "linux"])
+        linux = game["jobs"]["linux"]
+        self.assertEqual(linux["needs"], ["exporters", "wasm-std"])
+        self.assertNotIn("continue-on-error", linux)
+        leg, = linux["strategy"]["matrix"]["include"]
+        self.assertEqual((leg["name"], leg["asset"], leg["server_asset"]),
+                         ("linux", "horizon-linux-x86_64.tar.gz", "horizon-server-linux-x86_64.tar.gz"))
+        self.assertNotIn("linux", [entry["name"] for entry in game["jobs"]["build"]["strategy"]["matrix"]["include"]])
+        for key in ("env", "defaults", "steps"):
+            self.assertEqual(linux[key], game["jobs"]["build"][key])
         steps = {step.get("name"): step for step in smoke["steps"]}
         self.assertEqual(steps["The game runs (offscreen, a new world, 1500 frames)"],
                          {"name": "The game runs (offscreen, a new world, 1500 frames)",
@@ -866,6 +876,27 @@ class SdkPairTests(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 nightly.green_base("horizon-rust/horizon", "")
             automatic.assert_not_called()
+
+    def test_explicit_live_base_requires_both_passes_on_the_resolved_commit_before_building(self):
+        sha = "a" * 40
+        for dry, checks, parity, builds in ((False, False, True, False), (False, True, False, False),
+                                            (False, True, True, True), (True, False, False, True)):
+            with self.subTest(dry=dry, checks=checks, parity=parity), \
+                    patched_environment({"GITHUB_REPOSITORY": "horizon-rust/horizon", "NIGHTLY_BASE": sha[:12],
+                                         "DRY_RUN": str(dry).lower(), "NIGHTLY_PRS": "", "NIGHTLY_ISSUE": ""}), \
+                    mock.patch.object(nightly, "git", return_value=""), \
+                    mock.patch.object(nightly, "green_base", return_value=nightly.Ref("main", sha, T)), \
+                    mock.patch.object(nightly.train, "passed_on",
+                                      side_effect=lambda name, s: checks and name == "checks" and s == sha), \
+                    mock.patch.object(nightly.train.parity_gate(), "passed", side_effect=lambda s: parity and s == sha), \
+                    mock.patch.object(nightly, "build_set") as build:
+                if builds:
+                    nightly.pick(force=True)
+                    self.assertEqual(build.call_args.args[0].sha, sha)
+                else:
+                    with self.assertRaises(SystemExit):
+                        nightly.pick(force=True)
+                    build.assert_not_called()
 
     def test_a_final_source_that_is_not_mains_commit_stops_before_pushing(self):
         with patched_environment({"GITHUB_REPOSITORY": "horizon-rust/horizon"}), \
@@ -1435,7 +1466,15 @@ class PrebuiltGameCacheTests(unittest.TestCase):
                 runs_on = job["runs-on"]
                 if runs_on == "${{ matrix.os }}":
                     runs_on = {entry["os"] for entry in job["strategy"]["matrix"]["include"]}
-                self.assertLessEqual(set([runs_on] if isinstance(runs_on, str) else runs_on), self.HOSTED, where)
+                if name == "sdk-publish.yml":
+                    if job_name == "index":
+                        self.assertEqual(runs_on, "blacksmith-32vcpu-ubuntu-2404")
+                        self.assertEqual(job["permissions"], {"contents": "read", "actions": "read", "issues": "read"})
+                        self.assertNotIn("secrets.", str(job))
+                    else:
+                        self.assertEqual(runs_on, "ubuntu-latest", where)
+                else:
+                    self.assertLessEqual(set([runs_on] if isinstance(runs_on, str) else runs_on), self.HOSTED, where)
                 self.assertFalse(any(word in str(job.get("env", {})) for word in self.WORDS), where)
                 for step in job["steps"]:
                     if "uses" in step:

@@ -118,6 +118,20 @@ impl From<bool> for Wait<'_> {
 }
 
 impl Outstanding {
+    /// A replacement of a refused record is still pending until it reaches disk.
+    /// Use the latest intended entities even if the rejection predates them.
+    pub(super) fn refused_snapshots(&self, queue: &PendingWrites) -> Vec<((i32, i32), Record)> {
+        let pending = queue.lock().unwrap_or_else(|e| e.into_inner());
+        let rejected = self.rejected.lock().unwrap_or_else(|e| e.into_inner());
+        rejected
+            .keys()
+            .filter_map(|key| {
+                let (_, record) = pending.get(key)?;
+                (key.0 == Folder::Entities).then(|| ((key.1, key.2), record.clone()))
+            })
+            .collect()
+    }
+
     /// The entity records whose write failed and that nothing replaced.
     pub(super) fn refused_entities(&self) -> Vec<(i32, i32)> {
         let rejected = self.rejected.lock().unwrap_or_else(|e| e.into_inner());
@@ -286,9 +300,16 @@ impl SaveDir {
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
             });
-            for (key, record, on_persisted) in records {
+            for (key, mut record, on_persisted) in records {
+                // A second stop can have read the pending snapshot, which lacks the
+                // entity still owed to another file. Keep its original until settled.
+                if folder == Folder::Entities
+                    && let Some((_, Record::Limbo(_, prior))) = pending.get(&(folder, key.0, key.1))
+                {
+                    record = record.inherit_originals(prior);
+                }
                 if let Some(records) = entity_records.as_mut()
-                    && !matches!(record, Record::Delete)
+                    && !record.deletes()
                 {
                     records.insert(key);
                 }
@@ -318,7 +339,7 @@ impl SaveDir {
                         Record::Chunk(..) | Record::Tag(_) => {
                             columns.entry(region).or_default()[word] |= mask;
                         }
-                        Record::Poi(..) => unreachable!(),
+                        Record::Poi(..) | Record::Limbo(..) => unreachable!(),
                     }
                 }
                 let seq = self.sequence.fetch_add(1, Ordering::Relaxed);
@@ -510,6 +531,17 @@ impl SaveDir {
                         &records,
                         &mut failures,
                     );
+                    if kind == Folder::Entities {
+                        together::restore_transfers(
+                            &around,
+                            backend.as_deref(),
+                            batch.iter().filter_map(|(key, record, seq, _)| {
+                                current_seqs.contains(seq).then_some((*key, record))
+                            }),
+                            std::iter::empty(),
+                            &mut failures,
+                        );
+                    }
                     if !claims.is_empty() {
                         resolved.reserve(claims.len());
                         for (key, snapshot) in claims {
@@ -594,7 +626,9 @@ impl SaveDir {
                     }
                     if !storage_failed {
                         for (&(x, z), error) in &outcome.records {
-                            crate::chunk_io::report_save_failure(&root, x, z, error);
+                            if !outcome.deferred.contains(&(x, z)) {
+                                crate::chunk_io::report_save_failure(&root, x, z, error);
+                            }
                         }
                     }
                     if let Ok(mut pending) = pending.lock() {
@@ -632,7 +666,7 @@ impl SaveDir {
                                 } else {
                                     pending.remove(&key);
                                     rejected.remove(&key);
-                                    if matches!(record, Record::Delete)
+                                    if record.deletes()
                                         && let Some(records) = entity_records.as_mut()
                                     {
                                         records.remove(k);
@@ -771,7 +805,22 @@ impl SaveDir {
         drop(count);
         // The writes are on disk: their counters are final for this save.
         self.report_final_stats();
-        self.write_result()
+        self.write_result()?;
+        self.sync_behind()
+    }
+
+    /// Put on the disk the chunks saved with `syncChunkWrites` off.
+    fn sync_behind(&self) -> Result<()> {
+        let mut result = Ok(());
+        for (cache, folder) in [
+            (&self.regions, Folder::Region),
+            (&self.entity_regions, Folder::Entities),
+            (&self.poi_regions, Folder::Poi),
+        ] {
+            // Every folder, even after an error, keeping the first one.
+            result = result.and(super::sync_behind(&self.root, cache, folder.name()));
+        }
+        result
     }
     /// Print the save-palette counters for the writes now on disk, and mark
     /// the drain reported so a later [`Self::writes_finished`] poll at no
@@ -858,6 +907,9 @@ impl Drop for SaveDir {
         if let Some(writer) = self.writer.get_mut().ok().and_then(Option::take) {
             drop(writer.send);
             let _ = writer.thread.join();
+        }
+        if let Err(error) = self.sync_behind() {
+            log::warn!("Horizon: a level closed before its chunks reached the disk: {error}");
         }
     }
 }

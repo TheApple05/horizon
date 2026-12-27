@@ -1504,6 +1504,8 @@ struct Game<'a> {
     last_input: Instant,
     /// Controllers (Horizon's own).
     pad: pad::Pads,
+    /// Play touch controls (Android touch input, part 11a).
+    touch_play: android_touch::PlayTouch,
     /// The registered input source, this player's own (`None`: the pad modules answer).
     input_source: Option<Box<dyn horizon_client::input_source::InputSource>>,
     frames: u64,
@@ -1829,6 +1831,9 @@ struct Game<'a> {
     /// Swings of uses whose client predicts them (`SwingSource.PREDICTED`):
     /// a server does not send these back to the player who swung.
     predicted_swings: u32,
+    /// How many blocks `BlockItem.place` has set, for whoever ran a use to tell a placement from
+    /// a block the use changed.
+    blocks_placed: u32,
     /// How the main and off hand swing for a click (`swing_arm`): their stacks'
     /// `interact_animation` during a right click, else the default. None during a
     /// guest's attack, whose Punch swings the arm.
@@ -2433,6 +2438,8 @@ struct Game<'a> {
     /// (`LocalPlayer.raycastHitResult`: a spear's `attack_range`), before the
     /// tick's number keys change it.
     tick_mob: Option<Option<(usize, f64, [f64; 3])>>,
+    /// The hotbar slot the tick's pick read, before its number keys selected another.
+    tick_selected: usize,
     /// Number keys queued by mods via `ClientHost::click_mapping`: FIFO, 64 per drain, 1,024 max.
     hotbar_presses: horizon_client::input_queue::InputQueue<(u64, usize)>,
     /// Physical keyboard/gamepad hotbar number keys (`keyHotbarSlots[i].consumeClick`):
@@ -2869,7 +2876,12 @@ impl Game<'_> {
         if !self.res.behaviours().is_shulker_box(state) {
             return None;
         }
-        let progress = anims.shulkers.get(&pos).map_or(0.0, |s| s.progress);
+        // A ghost marked for targeting is drawn at rest, whatever lid the block it covers has.
+        let progress = if self.world.targeted_ghost_at(pos) == Some(state) {
+            0.0
+        } else {
+            anims.shulkers.get(&pos).map_or(0.0, |s| s.progress)
+        };
         let facing = self
             .pack
             .assets
@@ -8562,6 +8574,15 @@ impl Game<'_> {
                     ),
                 );
                 map.insert("Air".into(), horizon_core::nbt::Tag::Short(p.air as i16));
+                // Entity.saveWithoutId writes TicksFrozen only above 0.
+                if p.ticks_frozen > 0 {
+                    map.insert(
+                        "TicksFrozen".into(),
+                        horizon_core::nbt::Tag::Int(p.ticks_frozen),
+                    );
+                } else {
+                    map.remove(&"TicksFrozen".into());
+                }
                 // Entity.saveWithoutId: the live portal cooldown, as for Fire/Air.
                 map.insert(
                     "PortalCooldown".into(),
@@ -9550,13 +9571,13 @@ impl Game<'_> {
                 .as_ref()
                 .filter(|h| self.block_outline_allowed(h))
                 .filter(|h| {
-                    let state = self.world.block(h.pos[0], h.pos[1], h.pos[2]);
+                    let state = self.crosshair_state(h.pos);
                     let mut canceled = false;
                     self.native_block_highlight(h.pos, state, alpha as f32, &mut canceled);
                     !canceled
                 })
                 .map(|h| {
-                    let state = self.world.block(h.pos[0], h.pos[1], h.pos[2]);
+                    let state = self.crosshair_state(h.pos);
                     let f = self.res.facts().get(state);
                     outline_after_terrain = self
                         .pack
@@ -9844,8 +9865,7 @@ impl Game<'_> {
                 spectator_hit.or_else(|| self.pick())
             };
             pack_inputs.selected_block = selected_hit.map(|hit| {
-                let [x, y, z] = hit.pos;
-                let state = self.world.block(x, y, z);
+                let state = self.crosshair_state(hit.pos);
                 (hit.pos, Self::block_particle_layer(&self.pack, state))
             });
         }
@@ -12477,6 +12497,7 @@ impl<'a> Game<'a> {
             last_presented: horizon_client::perf_overlay::PresentedClock::new(now),
             last_input: now,
             pad: Default::default(),
+            touch_play: Default::default(),
             input_source: if isolated_desktop {
                 None
             } else {
@@ -12635,6 +12656,7 @@ impl<'a> Game<'a> {
             swings_asked: 0,
             host_swings_sent: 0,
             predicted_swings: 0,
+            blocks_placed: 0,
             click_animations: Some(Default::default()),
             heights: Default::default(),
             sway: Default::default(),
@@ -12948,6 +12970,7 @@ impl<'a> Game<'a> {
             forced_hit: None,
             tick_hit: Default::default(),
             tick_mob: None,
+            tick_selected: 0,
             hotbar_presses: horizon_client::input_queue::InputQueue::new(hand::HOTBAR_PRESSES),
             physical_hotbar_presses: horizon_client::input_queue::HotbarQueue::new(
                 hand::PHYSICAL_HOTBAR_PRESSES,
