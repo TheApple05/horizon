@@ -12,6 +12,60 @@ struct E {
 }
 crate::impl_joined!(E);
 
+#[test]
+fn a_velocity_edit_keeps_the_grid_and_an_unwinding_move_rebuilds_it() {
+    #[derive(Default)]
+    struct Point {
+        join: JoinSeq,
+        x: f64,
+        velocity: i32,
+        touches: u32,
+        reads: std::cell::Cell<u32>,
+    }
+    impl Joined for Point {
+        fn join_seq(&self) -> JoinSeq {
+            self.join
+        }
+        fn set_join_seq(&mut self, seq: JoinSeq) {
+            self.join = seq;
+        }
+        fn grid_point(&self) -> Option<[f64; 3]> {
+            self.reads.set(self.reads.get() + 1);
+            Some([self.x, 0.0, 0.0])
+        }
+        fn touch(&mut self) {
+            self.touches += 1;
+        }
+    }
+    let mut list: JoinList<Point> = (0..3).map(|_| Point::default()).collect();
+    let at = |list: &JoinList<Point>, x| {
+        list.grid_indices([x, 0.0, 0.0], [x, 0.0, 0.0], 0.0)
+            .unwrap()
+    };
+    assert_eq!(at(&list, 0.0), [0, 1, 2]);
+    let before = list.stamp();
+    let touches = list[1].touches;
+    list.update(1, |e| e.velocity += 1);
+    assert_ne!(list.stamp(), before);
+    assert_eq!(list[1].touches, touches + 1);
+    list[1].reads.set(0);
+    assert_eq!(at(&list, 0.0), [0, 1, 2]);
+    assert_eq!(list[1].reads.get(), 0, "no deferred position lookup");
+    list.update(1, |e| e.x = 128.0);
+    list.update_quiet(1, |e| e.velocity -= 1);
+    assert_eq!(list[1].touches, touches + 2);
+    assert_eq!(at(&list, 128.0), [1], "the pending move must survive");
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        list.update(1, |e| {
+            e.x = -128.0;
+            panic!("interrupted edit");
+        });
+    }));
+    assert!(result.is_err());
+    assert!(at(&list, 128.0).is_empty());
+    assert_eq!(at(&list, -128.0), [1]);
+}
+
 /// A numbered entity put back lands by its join number; a new one goes last.
 #[test]
 fn put_back_keeps_the_join_order() {

@@ -90,7 +90,7 @@ pub trait Joined {
     fn join_seq(&self) -> JoinSeq;
     fn set_join_seq(&mut self, seq: JoinSeq);
     /// Where a box query of the list's grid finds this entity (its position), or None for a kind that is not
-    /// queried by box. Read only while the grid is brought up to date.
+    /// queried by box. Read to keep an existing grid up to date.
     fn grid_point(&self) -> Option<[f64; 3]> {
         None
     }
@@ -994,23 +994,42 @@ impl<T: Joined> JoinList<T> {
     /// let escaped = list.update(0, |entity| entity);
     /// ```
     pub fn update<R>(&mut self, index: usize, edit: impl FnOnce(&mut T) -> R) -> R {
-        let join = self.0[index].join_seq();
-        self.written_at(join, index);
-        self.0[index].touch();
-        let result = edit(&mut self.0[index]);
-        if self.0[index].join_seq() != join {
-            self.6 = false;
-        }
-        result
+        self.update_quiet(index, |entity| {
+            entity.touch();
+            edit(entity)
+        })
     }
     /// Edit bookkeeping that does not change an entity's network state,
     /// without calling `Joined::touch`.
     pub fn update_quiet<R>(&mut self, index: usize, edit: impl FnOnce(&mut T) -> R) -> R {
-        let join = self.0[index].join_seq();
-        self.written_at(join, index);
-        let result = edit(&mut self.0[index]);
-        if self.0[index].join_seq() != join {
-            self.6 = false;
+        let len = self.0.len();
+        let row = &mut self.0[index];
+        let join = row.join_seq();
+        self.2.writes += 1;
+        // A velocity edit during an explosion can touch thousands of neighbours.
+        // Keep any pending move, but don't add a position lookup to the next
+        // query for each impulse. If the callback unwinds the next query rebuilds.
+        let grid = self
+            .5
+            .get_mut()
+            .ok()
+            .and_then(Option::as_mut)
+            .filter(|g| !g.all_dirty);
+        let filed = grid.map(|grid| {
+            grid.all_dirty = true;
+            (grid, row.grid_point())
+        });
+        let ordered = std::mem::take(&mut self.6);
+        let result = edit(row);
+        if row.join_seq() == join {
+            self.6 = ordered;
+            if let Some((grid, point)) = filed {
+                let moved = row.grid_point() != point;
+                grid.all_dirty = false;
+                if moved {
+                    grid.note(join, index, len);
+                }
+            }
         }
         result
     }
