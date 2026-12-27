@@ -337,3 +337,47 @@ fn recursive_port_tamper_blocks_undo_until_the_original_is_intact() {
     assert_eq!(fs::read(live).unwrap(), b"old");
     assert_eq!(fs::read(home.join(MANIFEST)).unwrap(), old);
 }
+
+#[cfg(windows)]
+#[test]
+fn windows_sharing_violation_releases_the_active_name_and_allows_retry() {
+    use std::os::windows::fs::OpenOptionsExt;
+    for staged in [true, false] {
+        for name in ["mods/b.jar.disabled", MANIFEST] {
+            let fixture = Home::new();
+            let home = &fixture.0;
+            let old = fs::read(home.join(MANIFEST)).unwrap();
+            let tx = Transaction::begin(home).unwrap();
+            populate(&tx.stage, "new");
+            let path = if staged { &tx.stage } else { home }.join(name);
+            // Read and write sharing, but no FILE_SHARE_DELETE. Hold through Drop.
+            let held = File::options().read(true).share_mode(3).open(path).unwrap();
+            assert!(tx.publish(selection(), &old, Some(FLAGS)).is_err());
+            assert_generation(home, "old", &old);
+            drop(held);
+            let retry = Transaction::begin(home).unwrap();
+            let new = populate(&retry.stage, "new");
+            retry.publish(selection(), &old, Some(FLAGS)).unwrap();
+            assert_generation(home, "new", &new);
+        }
+    }
+}
+
+#[test]
+fn retry_ignores_abandoned_private_staging_without_deleting_it() {
+    let fixture = Home::new();
+    let home = &fixture.0;
+    let old = fs::read(home.join(MANIFEST)).unwrap();
+    // Leave a private stage behind exactly as if the OS refused its cleanup.
+    let abandoned = scratch(home).unwrap();
+    populate(&abandoned.join("stage"), "abandoned");
+    let retry = Transaction::begin(home).unwrap();
+    let new = populate(&retry.stage, "new");
+    retry.publish(selection(), &old, Some(FLAGS)).unwrap();
+    assert_generation(home, "new", &new);
+    assert_eq!(
+        fs::read(abandoned.join("stage/mods/b.jar.disabled")).unwrap(),
+        b"b abandoned"
+    );
+    assert!(abandoned.join("stage").join(MANIFEST).is_file());
+}
