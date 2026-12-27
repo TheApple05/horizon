@@ -1813,6 +1813,10 @@ impl Game<'_> {
             }) = hit
             {
                 let amount = damage(dist, exposure);
+                #[cfg(feature = "testing")]
+                if let Some(probe) = &mut self.agent.tnt_probe {
+                    probe.contact(entity, exposure, amount, [push.x, push.y, push.z]);
+                }
                 match handle {
                     _ if !hurts => {}
                     EntityHandle::Mob(i) => {
@@ -2593,6 +2597,10 @@ impl Game<'_> {
         if self.res.facts().is_air(state) {
             return Ok(false);
         }
+        #[cfg(feature = "testing")]
+        if let Some(probe) = &mut self.agent.tnt_probe {
+            probe.block(pos, state.0);
+        }
         let name = self.res.facts().get(state).name.clone();
         let is_tnt = &*name == "minecraft:tnt";
         // CreakingHeartBlock.onExplosionHit: its creaking dies, and a blast
@@ -2774,6 +2782,12 @@ impl Game<'_> {
     /// it cannot take another block's loot. Unedited contributions rejoin their
     /// original entity; edited or added entities spawn exactly as returned.
     fn spawn_explosion_drops(&mut self, drops: ExplosionDrops) {
+        #[cfg(feature = "testing")]
+        if let Some(probe) = &mut self.agent.tnt_probe {
+            for (pos, stack) in &drops.stacks {
+                probe.loot(*pos, &stack.item, stack.count, stack.damage);
+            }
+        }
         if !mod_api::__private::listened(mod_api::HookId::BlockDrops) {
             for (pos, stack) in drops.stacks {
                 self.pop_resource(pos, stack);

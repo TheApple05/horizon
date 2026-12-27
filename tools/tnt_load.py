@@ -87,6 +87,13 @@ def effects(ctl, report, when):
             report["mixed_frames"] = n
 
 
+def affected_sections(rows):
+    """Every full 16-cube reached by a non-air blast hit, including terrain
+    outside the original fixture. Each inspection stays under the box limit."""
+    touched = {tuple(s) for row in rows for s in (row.get("audit") or {}).get("hit_sections", [])}
+    return [(16*x,16*y,16*z,16*x+15,16*y+15,16*z+15) for x,y,z in sorted(touched)]
+
+
 def stage(args, ctl, report):
     side = args.side
     lo = -(side // 2)
@@ -329,6 +336,8 @@ def summarize(args, rows, report):
             (r["audit"]["distinct_moved"] for r in rows if not report["first_blast"] or r["index"] < report["first_blast"]),
             default=0)
         report["max_distinct_blasts"] = max(r["audit"]["distinct_blasts"] for r in rows)
+        report["contacts"] = sum(r["audit"]["contacts"] for r in rows)
+        report["pre_hook_drop_items"] = sum(r["audit"]["drop_items"] for r in rows)
     if args.scene == "burst" and report["max_blasts"] != args.side ** 3:
         raise RuntimeError("the synchronized detonation did not complete in a single tick")
     if args.scene == "live" and window[0]["moved"] != args.side ** 3:
@@ -538,14 +547,27 @@ def run(args):
                 info["end"] = guest("tnt-bench view")
                 busy_frames(json.loads((args.out / "samples.json").read_text()), rows, raw, info, other=True)
             report["after"] = state(ctl, boxes(args.side, args.floor))
+            affected = affected_sections(rows)
+            if affected:
+                write_json(args.out / "affected.json", affected)
+                report["hit_sections"] = len(affected)
+                report["terrain"] = state(ctl, affected)
             time.sleep(.6)
             report["client_after"] = state(ctl, boxes(args.side, args.floor), client=True)
+            if affected:
+                report["client_terrain"] = state(ctl, affected, client=True)
+                if report["client_terrain"] != report["terrain"]:
+                    raise RuntimeError("client differs on blast-affected terrain")
             effects(ctl, report, "end")
             report["remaining"] = report["after"]["counts"].get("minecraft:tnt", 0)
             if args.shots:
                 ctl(f"screenshot {args.out / 'after.png'}")
             if other:
                 info["after"] = state(guest, boxes(args.side, args.floor), client=True)
+                if affected:
+                    info["terrain"] = state(guest, affected, client=True)
+                    if info["terrain"] != report["terrain"]:
+                        raise RuntimeError("observer differs on blast-affected terrain")
                 effects(guest, info, "end")
                 info["wire_end"] = connection(ctl)
                 if not info["wire_start"] or not info["wire_end"]:
@@ -565,6 +587,10 @@ def run(args):
             ctl("open Load")
             bench.wait_loaded(ctl, lambda p: True, 180, bench.view_chunks(12))
             report["reloaded"] = state(ctl, boxes(args.side, args.floor))
+            if affected:
+                report["saved_terrain"] = state(ctl, affected)
+                if report["terrain"] != report["saved_terrain"]:
+                    raise RuntimeError("blast-affected terrain changed on reload")
             if report["reloaded"] != report["after"]:
                 raise RuntimeError("scene changed across save/reload")
         report["completed"] = True
