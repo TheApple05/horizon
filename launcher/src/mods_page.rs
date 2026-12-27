@@ -45,7 +45,8 @@ pub(super) enum Event {
     Found(u64, usize, Result<Vec<Project>, String>),
     Progress(String, f32),
     Done(Result<String, String>, bool),
-    Updates(HashMap<(SourceId, String), String>),
+    Recovered(PathBuf, Result<(), String>),
+    Updates(u64, Result<installed::updates::Updates, String>),
     /// A Java mod's check: its jar read, or why it couldn't be.
     Checked((SourceId, String), Result<Box<Check>, String>),
     /// What a Horizon registry project says before install: signed or not, what it may do.
@@ -97,7 +98,8 @@ pub(super) struct Mods {
     /// The project being installed, and the line and fraction of its download.
     pub(super) busy: Option<(String, String, f32)>,
     pub(super) message: Option<Result<String, String>>,
-    pub(super) updates: HashMap<(SourceId, String), String>,
+    pub(super) updates: installed::updates::Updates,
+    update_check: u64,
     confirm_remove: Option<String>,
     /// The project the glass look's detail card shows; the first result when none is.
     pub(super) picked: Option<String>,
@@ -193,6 +195,7 @@ impl Mods {
             native_state: Default::default(),
             native_files: Default::default(),
             updates: HashMap::new(),
+            update_check: 0,
             confirm_remove: None,
             picked: None,
             shown: None,
@@ -363,6 +366,14 @@ impl Launcher {
                         busy.2 = f;
                     }
                 }
+                Event::Recovered(home, result) => {
+                    if m.home() == home {
+                        match result {
+                            Ok(()) => m.loaded = false,
+                            Err(error) => m.message = Some(Err(error)),
+                        }
+                    }
+                }
                 Event::Done(result, modpack) => {
                     done = true;
                     m.busy = None;
@@ -377,7 +388,17 @@ impl Launcher {
                         self.packs_loaded = None;
                     }
                 }
-                Event::Updates(found) => m.updates = found,
+                Event::Updates(check, result) if check == m.update_check => match result {
+                    Ok(found) => m.updates = found,
+                    Err(error) => {
+                        m.updates.clear();
+                        let message = trf("Not checked: {error}", &[("error", &error)]);
+                        if !matches!(m.message, Some(Err(_))) {
+                            m.message = Some(Err(message));
+                        }
+                    }
+                },
+                Event::Updates(..) => {}
                 Event::Checked(key, result) => {
                     let state = match result {
                         Ok(c) => Checking::Done(c),
@@ -418,6 +439,7 @@ impl Launcher {
         if done {
             // A data pack put into a world shows in its list on Home.
             self.world_packs.reread();
+            self.mods_check_updates();
         }
         for l in loaded {
             self.mods_loaded(l);
@@ -509,6 +531,13 @@ impl Launcher {
     /// in a Java instance, renames its file.
     pub(super) fn mods_switch(&mut self, e: &installed::Entry) {
         let home = self.mods.home();
+        let _guard = match installed::lock_instance(&home) {
+            Ok(guard) => guard,
+            Err(error) => {
+                self.mods.message = Some(Err(error));
+                return;
+            }
+        };
         if self.mods.java.is_some() {
             let on = !java_instance::is_on(&home, e);
             self.mods.message = Some(java_instance::set_on(&home, e, on).map(|()| {
@@ -596,6 +625,9 @@ impl Launcher {
 
     /// Looks for newer versions of what the browser installed.
     fn mods_check_updates(&mut self) {
+        self.mods.update_check += 1;
+        self.mods.updates.clear();
+        let check = self.mods.update_check;
         let entries = self.mods.installed.clone();
         if entries.is_empty() {
             return;
@@ -603,95 +635,50 @@ impl Launcher {
         let tx = self.mods.tx.clone();
         let java = self.mods.java.clone();
         std::thread::spawn(move || {
-            let mut found = HashMap::new();
-            for e in entries {
-                let Some(source) = browser::source(e.source) else {
-                    continue;
-                };
-                let newer = match &java {
-                    Some(target) => java_instance::update_for(&*source, target, &e),
-                    None => installed::update_for(&*source, &e),
-                };
-                if let Ok(Some(v)) = newer {
-                    found.insert((e.source, e.project.clone()), v.number);
-                }
-            }
-            let _ = tx.send(Event::Updates(found));
+            let result = installed::updates::check(&entries, java.as_ref());
+            let _ = tx.send(Event::Updates(check, result));
         });
     }
 
-    /// Updates every installed pack a newer version was found for, one after the other on a
-    /// thread, each checked as an install is. One failing doesn't stop the others.
     pub(super) fn mods_update_all(&mut self) {
+        self.mods_update(None);
+    }
+
+    fn mods_update(&mut self, only: Option<(SourceId, String)>) {
         if self.mods.busy.is_some() || self.mods.updates.is_empty() {
             return;
         }
-        let mut todo: Vec<(SourceId, String, String)> = self
-            .mods
-            .installed
-            .iter()
-            .filter(|e| {
-                self.mods
-                    .updates
-                    .contains_key(&(e.source, e.project.clone()))
-            })
-            .map(|e| (e.source, e.project.clone(), e.title.clone()))
-            .collect();
-        todo.dedup_by(|a, b| a.0 == b.0 && a.1 == b.1);
+        let mut selected = self.mods.updates.clone();
+        selected.retain(|key, _| only.as_ref().is_none_or(|want| want == key));
+        if selected.is_empty() {
+            return;
+        }
         self.mods.message = None;
-        self.mods.busy = Some(("all".into(), "Updating…".into(), 0.));
-        self.mods.updates.clear();
+        self.mods.busy = Some(("all".into(), tr("Updating").into(), 0.));
         let tx = self.mods.tx.clone();
         let home = self.mods.home();
+        let entries = self.mods.installed.clone();
         let java = self.mods.java.clone();
         std::thread::spawn(move || {
-            let count = todo.len();
-            let (mut done, mut failed) = (Vec::new(), Vec::new());
-            for (i, (source_id, id, title)) in todo.into_iter().enumerate() {
-                let step = |line: &str, f: f32| {
-                    let overall = (i as f32 + f) / count as f32;
-                    let _ = tx.send(Event::Progress(
-                        format!("{} of {count}: {line}", i + 1),
-                        overall,
-                    ));
-                };
-                let updated = browser::source(source_id)
-                    .ok_or_else(|| format!("{} isn't set up", source_id.label()))
-                    .and_then(|source| {
-                        let p = source.project(&id)?;
-                        match &java {
-                            Some(target) => {
-                                java_instance::install(&*source, target, &p, &home, &step)
-                            }
-                            None => installed::install(&*source, &p, true, &home, &step),
-                        }
-                    });
-                match updated {
-                    Ok(entries) => done.extend(
-                        entries
-                            .into_iter()
-                            .filter(|e| e.project == id)
-                            .map(|e| format!("{} {}", e.title, e.number)),
-                    ),
-                    Err(e) => failed.push(format!("{title}: {e}")),
-                }
-            }
-            let updated = match done.is_empty() {
-                true => String::new(),
-                false => format!("Updated {}, checksums checked.", done.join(", ")),
+            let progress = |line: &str, f| {
+                let _ = tx.send(Event::Progress(line.into(), f));
             };
-            let result = match failed.is_empty() {
-                true => Ok(updated),
-                false => Err(format!("{updated} Not updated: {}", failed.join("; "))
-                    .trim()
-                    .to_string()),
-            };
+            let result =
+                installed::updates::apply(&home, &entries, java.as_ref(), &selected, &progress)
+                    .map(|done| {
+                        let names: Vec<_> = done
+                            .iter()
+                            .map(|e| format!("{} {}", e.title, e.number))
+                            .collect();
+                        format!("{} · {}", tr("Updated"), names.join(", "))
+                    })
+                    .map_err(|error| trf("the update failed: {error}", &[("error", &error)]));
             let _ = tx.send(Event::Done(result, false));
         });
     }
 
     /// Installs (or updates) a project on a thread: a pack into its folder, a modpack into
-    /// Modpacks. `known` is the project when the page has it; else it is asked for first.
+    /// Modpacks. An update button passes no project and uses its cached offer.
     pub(super) fn mods_install(&mut self, source: SourceId, id: String, known: Option<Project>) {
         if self.mods.busy.is_some() {
             return;
@@ -708,6 +695,10 @@ impl Launcher {
             return;
         }
         self.mods.native_notice = None;
+        if known.is_none() || self.mods.updates.contains_key(&(source, id.clone())) {
+            self.mods_update(Some((source, id)));
+            return;
+        }
         self.mods.message = None;
         self.mods.busy = Some((id.clone(), format!("Asking {}…", source.label()), 0.));
         self.mods.updates.remove(&(source, id.clone()));
@@ -925,12 +916,27 @@ impl Launcher {
             .map(|j| j.target());
         // Another version or loader: other results, on the page's next draw.
         if java != self.mods.java {
+            self.mods.loaded = false;
             self.mods.asked = false;
         }
         self.mods.java = java;
         if !self.mods.loaded || (home.is_some() && self.mods.home != home) {
             self.mods.home = home;
-            self.mods.installed = installed::Installed::load(&self.mods.home()).entries;
+            self.mods.message = None;
+            let dir = self.mods.home();
+            if installed::needs_recovery(&dir) {
+                self.mods.installed.clear();
+                self.mods.updates.clear();
+                self.mods.update_check += 1;
+                self.mods.loaded = true;
+                let tx = self.mods.tx.clone();
+                std::thread::spawn(move || {
+                    let result = installed::ensure_ready(&dir);
+                    let _ = tx.send(Event::Recovered(dir, result));
+                });
+                return;
+            }
+            self.mods.installed = installed::Installed::load(&dir).entries;
             self.mods.installed_list.reset();
             self.mods.updates.clear();
             self.mods.confirm_remove = None;
@@ -1326,10 +1332,10 @@ impl Launcher {
             let key = (e.source, e.project.clone());
             let is_native = self.mods.java.is_none() && native_status::is_native_file(&e.file);
             let mut right = div().flex().items_center().gap(px(8.));
-            if let Some(number) = self.mods.updates.get(&key) {
+            if let Some(update) = self.mods.updates.get(&key) {
                 let mut update = button(
                     SharedString::from(format!("mods-update-{}", e.project)),
-                    trf("Update to {version}", &[("version", number)]),
+                    trf("Update to {version}", &[("version", &update.number)]),
                     Kind::Secondary,
                     &t,
                 );
@@ -1457,6 +1463,17 @@ impl Launcher {
             )
         };
         // Every kind's updates at once, whichever tab is open.
+        let retry =
+            (self.mods.updates.is_empty() && !busy && matches!(self.mods.message, Some(Err(_))))
+                .then(|| {
+                    button("mods-check-again", tr("Check again"), Kind::Secondary, &t).on_click(
+                        cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.mods.message = None;
+                            this.mods_check_updates();
+                            cx.notify();
+                        }),
+                    )
+                });
         let update_all = (!self.mods.updates.is_empty()).then(|| {
             let b = button(
                 "mods-update-all",
@@ -1498,7 +1515,8 @@ impl Launcher {
                         .items_center()
                         .justify_between()
                         .child(caps(tr("Installed")).text_color(t.muted))
-                        .children(update_all),
+                        .children(update_all)
+                        .children(retry),
                 )
                 .children(native.then(|| self.native_build(cx)).flatten())
                 .child(list),

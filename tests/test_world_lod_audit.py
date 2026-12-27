@@ -1,0 +1,176 @@
+import contextlib
+import gzip
+import hashlib
+import io
+import json
+from pathlib import Path
+import struct
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+import zlib
+
+from tools import world_lod_audit as audit
+
+
+def fixture(path, entries, sectors=3):
+    data = bytearray(sectors * 4096)
+    for slot, sector, count, codec, payload in entries:
+        struct.pack_into(">I", data, 4096 + 4 * slot, 123)
+        struct.pack_into(">I", data, 4 * slot, sector * 256 + count)
+        if 2 <= sector < sectors:
+            struct.pack_into(">IB", data, 4096 * sector, len(payload) + 1, codec)
+            offset = 4096 * sector + 5
+            data[offset:offset + len(payload)] = payload
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data)
+    return path
+
+
+def chunk(x, z, status, extra=b""):
+    coords = b"\x03\0\x04xPos" + struct.pack(">i", x) + b"\x03\0\x04zPos" + struct.pack(">i", z)
+    field = b"\x08\0\x06Status" + struct.pack(">H", len(status)) + status
+    return b"\x0a\0\0" + coords + field + extra + b"\0"
+
+
+class AuditTests(unittest.TestCase):
+    def setUp(self):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name) / "world"
+        self.region = self.root / "region" / "r.-1.-1.mca"
+
+    def inventory(self, bounds=None):
+        out = io.BytesIO()
+        result = audit.audit(self.root, out, bounds)
+        self.assertEqual(result["manifest_sha256"], hashlib.sha256(out.getvalue()).hexdigest())
+        self.assertEqual(result["manifest_bytes"], len(out.getvalue()))
+        return result, [json.loads(line) for line in out.getvalue().splitlines()]
+
+    def test_generation_status_is_separate_from_structural_coverage(self):
+        records = []
+        # The 5x5 status distribution observed on 26.3, with synthetic NBT.
+        for i, stage in enumerate([b"full"] + [b"terrain"] * 16 + [b"features"] * 8):
+            x, z = i % 5, i // 5
+            section = b"\x09\0\x08sections\x0a\0\0\0\1\x0c\0\x04data\0\0\0\1" + bytes(8) + b"\0"
+            raw = chunk(x - 32, z - 32, b"minecraft:" + stage, section)
+            codec = i % 3 + 1
+            encoded = (gzip.compress, zlib.compress, bytes)[codec - 1](raw)
+            records.append((z * 32 + x, i + 2, 1, codec, encoded))
+        fixture(self.region, records, 27)
+        result, rows = self.inventory(("minecraft:overworld", -32, -32, -27, -27))
+        self.assertTrue(result["ok"])
+        self.assertEqual((result["structural"], result["covered"]), (25, 25))
+        self.assertEqual(result["generation_statuses"], {
+            "minecraft:full": 1, "minecraft:terrain": 16, "minecraft:features": 8})
+        self.assertEqual((result["full_chunks"], result["proto_chunks"], result["unknown_status_chunks"]),
+                         (1, 24, 0))
+        self.assertEqual(rows[2]["generation_status"], "minecraft:full")
+        self.assertEqual(rows[-1]["generation_status"], "minecraft:features")
+
+    def test_malformed_or_unsupported_status_never_earns_full_credit(self):
+        raw = chunk(-32, -32, b"minecraft:full")
+        for codec, payload, reason in [
+            (3, raw[:-1], "invalid_nbt"),
+            (3, raw + b"extra", "invalid_nbt"),
+            (3, raw[:-1] + b"\x08\0\x06Status\0\x04full\0", "invalid_nbt"),
+            (3, raw[:-1] + b"\x0b\0\0\xff\xff\xff\xff\0", "invalid_nbt"),
+            (3, raw[:-1] + b"\x09\0\0\x0a\x7f\xff\xff\xff\0", "invalid_nbt"),
+            (3, raw[:-1] + b"\x0a\0\0" * 65 + bytes(66), "invalid_nbt"),
+            (3, chunk(0, 0, b"full"), "missing_or_wrong_position"),
+            (3, chunk(-32, -32, b"example:full"), "unknown_status"),
+            (2, zlib.compress(raw)[:-1], "invalid_compression"),
+            (1, gzip.compress(raw) + gzip.compress(raw), "invalid_compression"),
+            (4, raw, "unsupported_codec"),
+        ]:
+            with self.subTest(codec=codec, reason=reason):
+                fixture(self.region, [(0, 2, 1, codec, payload)])
+                result, rows = self.inventory()
+                self.assertTrue(result["ok"])
+                self.assertEqual(result["unknown_status_chunks"], 1)
+                self.assertEqual(result["full_chunks"], 0)
+                self.assertEqual(result["status_errors"], {reason: 1})
+                self.assertIsNone(rows[-1]["generation_status"])
+                self.assertEqual(rows[-1]["sha256"], hashlib.sha256(payload).hexdigest())
+
+    def test_bounded_external_decompression_at_exact_limit(self):
+        raw = chunk(-32, -32, b"full", b"\x07\0\x01x" + struct.pack(">i", 65536) + bytes(65536))
+        fixture(self.region, [(0, 2, 1, 130, b"")])
+        self.region.with_name("c.-32.-32.mcc").write_bytes(zlib.compress(raw))
+        with patch.object(audit, "MAX_NBT", len(raw)):
+            self.assertEqual(self.inventory()[0]["full_chunks"], 1)
+        with patch.object(audit, "MAX_NBT", len(raw) - 1):
+            result, _ = self.inventory()
+            self.assertEqual(result["status_errors"], {"nbt_limit": 1})
+            self.assertEqual(result["full_chunks"], 0)
+
+    def test_dimensions_slot_order_and_sparse_domain(self):
+        fixture(self.region, [(1023, 2, 1, 3, b"a"), (0, 0, 0, 0, b"")])
+        fixture(self.root / "dimensions/mod/sky/top/region/r.-1.-1.mca", [(31, 2, 1, 3, b"bb")])
+        fixture(self.root / "DIM-1/region/r.1.0.mca", [(32, 2, 1, 3, b"ccc")])
+        fixture(self.root / "DIM1/entities/r.0.0.mca", [(0, 2, 1, 3, b"ignore")])
+        result, rows = self.inventory(("minecraft:overworld", -1, -1, 1_000_000, 0))
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["gaps"], 1_000_000)
+        self.assertEqual(result["possible_deletions"], 1)
+        self.assertEqual(result["absent"], 3 * 1024 - 4)
+        self.assertEqual(result["region_bytes"], 3 * 12288)
+        self.assertEqual(result["peak_payload_bytes"], 3)
+        self.assertEqual(result["payload_bytes"], 6)
+        self.assertEqual([(r["dim"], r["x"], r["z"]) for r in rows if "sha256" in r],
+                         [("minecraft:overworld", -1, -1), ("minecraft:the_nether", 32, 1),
+                          ("mod:sky/top", -1, -32)])
+        full, _ = self.inventory(("minecraft:overworld", -1, -1, 0, 0))
+        self.assertTrue(full["ok"])
+        self.assertEqual(result["manifest_sha256"], full["manifest_sha256"])
+
+    def test_corrupt_slots_and_nested_overlaps_are_never_owners(self):
+        fixture(self.region, [(0, 2, 3, 1, b"a"), (1, 2, 1, 1, b"b"), (2, 4, 1, 1, b"c"),
+                              (3, 1, 1, 1, b""), (4, 9, 1, 1, b""), (5, 5, 0, 1, b""),
+                              (6, 6, 1, 0, b"bad"), (7, 7, 1, 3, b""), (8, 8, 1, 3, b"x")], 9)
+        result, _ = self.inventory(("minecraft:overworld", -32, -32, -23, -31))
+        self.assertEqual(result["errors"], {"overlap": 3, "invalid_extent": 3,
+                                           "unknown_codec": 1, "invalid_length": 1})
+        self.assertEqual((result["allocated"], result["corrupt"], result["covered"]), (9, 8, 1))
+        self.assertEqual(result["gaps"], 8)
+        self.assertFalse(result["ok"])
+
+    def test_external_missing_then_mutated_without_timestamp_change(self):
+        fixture(self.region, [(1, 2, 1, 131, b"")])
+        missing, _ = self.inventory()
+        self.assertEqual(missing["errors"]["missing_external"], 1)
+        external = self.region.with_name("c.-31.-32.mcc")
+        external.write_bytes(b"z" * 70000)
+        first, rows = self.inventory()
+        self.assertTrue(first["ok"])
+        self.assertEqual(first["external_bytes"], 70000)
+        self.assertEqual(rows[-1]["sha256"], hashlib.sha256(external.read_bytes()).hexdigest())
+        external.write_bytes(b"z" * 69999 + b"x")
+        self.assertNotEqual(first["manifest_sha256"], audit.audit(self.root)["manifest_sha256"])
+
+    def test_truncation_no_overwrite_and_duplicate_dimensions(self):
+        fixture(self.region, [])
+        self.region.write_bytes(b"short")
+        result, _ = self.inventory()
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["unknown_slots"], 1024)
+        target = self.root.parent / "inventory"
+        args = [str(self.root), "--manifest", str(target)]
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(audit.main(args), 1)
+        before = target.read_bytes()
+        with contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit):
+                audit.main(args)
+            with self.assertRaises(SystemExit):
+                audit.main([str(self.root), "--manifest", str(self.root / "new")])
+        self.assertFalse((self.root / "new").exists())
+        self.assertEqual(target.read_bytes(), before)
+        self.assertEqual(self.region.read_bytes(), b"short")
+        fixture(self.root / "dimensions/minecraft/overworld/region/r.-1.-1.mca", [])
+        with self.assertRaisesRegex(ValueError, "duplicate region"):
+            audit.audit(self.root)
+
+
+if __name__ == "__main__":
+    unittest.main()

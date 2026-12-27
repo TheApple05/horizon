@@ -50,7 +50,13 @@ pub fn local() -> bool {
     !location().starts_with("https://")
 }
 
-static LOADED: Mutex<Option<(Instant, Arc<Index>)>> = Mutex::new(None);
+struct Loaded {
+    at: Instant,
+    index: Arc<Index>,
+    offline: bool,
+}
+
+static LOADED: Mutex<Option<Loaded>> = Mutex::new(None);
 
 /// The index read last in this run, without asking the network: for what must not wait.
 pub fn known_index() -> Option<Arc<Index>> {
@@ -58,7 +64,7 @@ pub fn known_index() -> Option<Arc<Index>> {
         .lock()
         .unwrap()
         .as_ref()
-        .map(|(_, index)| index.clone())
+        .map(|loaded| loaded.index.clone())
 }
 
 /// Whether the registry's project `id` is a native mod, by the index already read (never the
@@ -72,11 +78,21 @@ pub fn is_native_mod(id: &str) -> bool {
 /// The index: the one fetched in the last ten minutes, else fetched again (and kept in the game
 /// folder), else the copy kept last time.
 pub fn index() -> Result<Arc<Index>, String> {
-    if let Some((at, index)) = LOADED.lock().unwrap().as_ref() {
-        if at.elapsed() < FRESH {
-            return Ok(index.clone());
+    read_index(false)
+}
+
+/// An offline copy is useful for browsing but cannot certify available updates or revocations.
+pub(super) fn update_index() -> Result<Arc<Index>, String> {
+    read_index(true)
+}
+
+fn read_index(updating: bool) -> Result<Arc<Index>, String> {
+    if let Some(loaded) = LOADED.lock().unwrap().as_ref() {
+        if loaded.at.elapsed() < FRESH && (!updating || !loaded.offline) {
+            return Ok(loaded.index.clone());
         }
     }
+    let mut offline = false;
     let cache = crate::backend::game_home().join(CACHE);
     let index = match fetch_index() {
         Ok((index, text)) => {
@@ -86,7 +102,9 @@ pub fn index() -> Result<Arc<Index>, String> {
             let _ = fs::write(&cache, text);
             index
         }
+        Err(e) if updating => return Err(e),
         Err(e) => {
+            offline = true;
             let kept = fs::read_to_string(&cache).map_err(|_| e.clone())?;
             match local() {
                 true => Index::parse_local(&kept),
@@ -96,7 +114,11 @@ pub fn index() -> Result<Arc<Index>, String> {
         }
     };
     let index = Arc::new(index);
-    *LOADED.lock().unwrap() = Some((Instant::now(), index.clone()));
+    *LOADED.lock().unwrap() = Some(Loaded {
+        at: Instant::now(),
+        index: index.clone(),
+        offline,
+    });
     Ok(index)
 }
 
@@ -735,7 +757,7 @@ fn install_version(
     }) {
         let _ = fs::remove_file(home.join(&old.file));
     }
-    if project.kind == Kind::Mod {
+    if project.kind == Kind::Mod && old.is_none() {
         java::set_enabled(home, &p.id, true)?;
     }
     let entry = installed::Entry {
@@ -748,6 +770,7 @@ fn install_version(
         number: v.version.clone(),
         file: relative,
         checksum: format!("SHA-256:{}", v.file.sha256),
+        port_sha256: None,
         page: project.page.clone(),
         dependency: false,
         verdict: Some(trust_label(trust).into()),
@@ -796,7 +819,16 @@ pub fn turn_off_revoked(index: &Index, home: &Path) -> Vec<String> {
             continue;
         };
         if let (Kind::Mod, Some(id)) = (e.kind, mod_id(&e)) {
-            if java::is_enabled(home, id) && java::set_enabled(home, id, false).is_ok() {
+            if !java::is_enabled(home, id) {
+                continue;
+            }
+            let Ok(_guard) = installed::lock_instance(home) else {
+                continue;
+            };
+            // A recovery or update could have changed the version since the initial read.
+            if installed::Installed::load(home).find(e.source, &e.project) == Some(&e)
+                && java::set_enabled(home, id, false).is_ok()
+            {
                 out.push(format!(
                     "{} was taken down and is off: {}",
                     e.title, r.reason
@@ -816,6 +848,10 @@ pub fn turn_off_revoked(index: &Index, home: &Path) -> Vec<String> {
 /// time (no waiting on the network), and the index is fetched again in the background for the
 /// next start. Nothing happens when nothing came from the registry.
 pub fn before_play(home: &Path) {
+    if installed::needs_recovery(home) && installed::ensure_ready(home).is_err() {
+        // The instance launch gate reports the pending transaction.
+        return;
+    }
     let from_registry = installed::Installed::load(home)
         .entries
         .iter()

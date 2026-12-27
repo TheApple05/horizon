@@ -1,5 +1,5 @@
-//! The compact layout of a section's solid quads in the arena: most of them are whole faces
-//! of a block's cube on the block grid, and those take one 24-byte record each instead of
+//! The compact layout of a section's solid quads in the arena: most of them are rectangles
+//! on the section's block grid, and those take one 24-byte record each instead of
 //! four 24-byte vertices. terrain.wgsl's `section_corner` expands a record into the very
 //! vertex words `TerrainVertex` would hold (`packed_vertex` here is the same on the CPU, and
 //! a record is kept only when it gives back the quad's four vertices bit for bit), so every
@@ -14,7 +14,7 @@
 //! - word 2: the UV rectangle in 1/32 of the sprite (u0, u1, v0, v1, 6 bits each) and, per
 //!   corner, which edge of it its u and v take;
 //! - word 3: the layer, and corner 0's light (sky and block light over 4, 6 bits each);
-//! - word 4: corners 1 and 2's light;
+//! - word 4: corners 1 and 2's light, width minus one and height minus one (4 bits each);
 //! - word 5: corner 3's light, the face (block x, y, z, the axis it faces along, which side
 //!   of the block, and where and which way its corners go round), and `FULL` clear.
 use super::TerrainVertex;
@@ -65,10 +65,22 @@ pub fn pack_quad(quad: &[TerrainVertex; 4], tint: u32) -> Option<[u32; 6]> {
     if lo.iter().any(|&l| l > 15) {
         return None;
     }
+    // A section spans at most 16 blocks. Encode both extents in the
+    // previously unused high byte of word 4. Unit squares still use zero.
+    let width = p.iter().map(|c| c[u]).max()? - lo[0];
+    let height = p.iter().map(|c| c[w]).max()? - lo[1];
+    if width == 0 || height == 0 {
+        return None;
+    }
     let mut steps = [0u32; 4];
     for (step, c) in steps.iter_mut().zip(&p) {
-        let d = [c[u] - lo[0], c[w] - lo[1]];
-        *step = ROUND.iter().position(|r| *r == d)? as u32;
+        let x = c[u] - lo[0];
+        let y = c[w] - lo[1];
+        if (x != 0 && x != width) || (y != 0 && y != height) {
+            return None;
+        }
+        let right = u32::from(x != 0);
+        *step = if y == 0 { right } else { 3 - right };
     }
     let (start, dir) = (0..8u32).map(|n| (n & 3, n >> 2)).find(|&(start, dir)| {
         (0..4u32).all(|i| {
@@ -138,7 +150,7 @@ pub fn pack_quad(quad: &[TerrainVertex; 4], tint: u32) -> Option<[u32; 6]> {
         grays,
         rect | select << 24,
         u32::from(quad[0].layer) | light[0] << 16,
-        light[1] | light[2] << 12,
+        light[1] | light[2] << 12 | (width - 1) << 24 | (height - 1) << 28,
         light[3] | orient << 12,
     ];
     let exact = (0..4).all(|c| {
@@ -180,8 +192,8 @@ pub fn packed_vertex(words: &[u32; 6], corner: usize) -> TerrainVertex {
     let [du, dw] = ROUND[step as usize];
     let mut pos = block;
     pos[axis] += side;
-    pos[(axis + 1) % 3] += du;
-    pos[(axis + 2) % 3] += dw;
+    pos[(axis + 1) % 3] += du * (1 + (w4 >> 24 & 15));
+    pos[(axis + 2) % 3] += dw * (1 + (w4 >> 28));
     let select = w2 >> 24;
     let us = select >> (2 * i) & 1;
     let vs = select >> (2 * i + 1) & 1;
@@ -341,3 +353,6 @@ mod tests {
         assert!(layout(&odd, &[TINT]).is_empty());
     }
 }
+
+#[cfg(test)]
+mod rectangle_tests;

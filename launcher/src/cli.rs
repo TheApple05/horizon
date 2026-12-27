@@ -2386,6 +2386,7 @@ fn mods(action: ModsCmd, as_json: bool) -> Result<(), String> {
         (ModsCmd::Search { .. }, _) | (_, None) => backend::game_home(),
         (_, Some(i)) => i.home,
     };
+    installed::ensure_ready(&home)?;
     let entry_json = |e: &installed::Entry| serde_json::to_value(e).unwrap_or_default();
     let line = |label: &str, f: f32| progress(label.to_string())(f);
     let from_registry = installed::Installed::load(&home)
@@ -2399,6 +2400,10 @@ fn mods(action: ModsCmd, as_json: bool) -> Result<(), String> {
             }
         }
     }
+    let _toggle = match action {
+        ModsCmd::Enable { .. } | ModsCmd::Disable { .. } => Some(installed::lock_instance(&home)?),
+        _ => None,
+    };
     let on = matches!(action, ModsCmd::Enable { .. });
     match action {
         ModsCmd::List { .. } => {
@@ -2663,6 +2668,7 @@ fn mods(action: ModsCmd, as_json: bool) -> Result<(), String> {
                         .as_deref()
                         .is_none_or(|n| e.project == n || e.slug == n)
                 })
+                .cloned()
                 .collect();
             if chosen.is_empty() {
                 return Err(match project {
@@ -2670,32 +2676,20 @@ fn mods(action: ModsCmd, as_json: bool) -> Result<(), String> {
                     None => "Nothing installed from the browser yet.".into(),
                 });
             }
-            for e in chosen {
-                let Some(source) = horizon_launcher::browser::source(e.source) else {
-                    println!("{}: {} isn't available here.", e.title, e.source.label());
-                    continue;
-                };
-                let newer = match &java {
-                    Some(target) => java_instance::update_for(&*source, target, e)?,
-                    None => installed::update_for(&*source, e)?,
-                };
-                match newer {
+            let updates = installed::updates::check(&chosen, java.as_ref())?;
+            for e in &chosen {
+                match updates.get(&(e.source, e.project.clone())) {
                     None => println!("{} {}: up to date.", e.title, e.number),
                     Some(v) if check => {
                         println!("{} {}: {} is available.", e.title, e.number, v.number)
                     }
-                    Some(_) => {
-                        let p = source.project(&e.project)?;
-                        let done = match &java {
-                            Some(target) => {
-                                java_instance::install(&*source, target, &p, &home, &line)?
-                            }
-                            None => installed::install(&*source, &p, true, &home, &line)?,
-                        };
-                        for done in done {
-                            println!("{} {}: {}", done.title, done.number, done.file);
-                        }
-                    }
+                    Some(_) => {}
+                }
+            }
+            if !check {
+                for done in installed::updates::apply(&home, &list, java.as_ref(), &updates, &line)?
+                {
+                    println!("{} {}: {}", done.title, done.number, done.file);
                 }
             }
         }

@@ -2287,6 +2287,29 @@ impl Renderer {
         }
         levels
     }
+    /// Snapshot of the most recent render and of retained CPU and arena
+    /// capacity. Does not submit work, poll the GPU or consume frame counters.
+    pub fn render_audit(&self) -> serde_json::Value {
+        let space = |arena: &arena::Arena| {
+            let [pages, free, largest] = arena.space();
+            serde_json::json!({"pages":pages, "reserved_bytes":arena.bytes(),
+                "free_bytes":free, "largest_free_bytes":largest})
+        };
+        serde_json::json!({
+            "submit_thread": self.queue.threaded(),
+            "submit_receives": self.queue.wait_totals().map(|[count, total, longest]| {
+                serde_json::json!({"count":count,"total_wait_ns":total,"max_wait_ns":longest})
+            }),
+            "frame_wait_ns": self.last_wait.as_nanos(),
+            "frame_encode_ns": self.last_encode.as_nanos(),
+            "gpu_culling_supported": self.gpu_culling_supported,
+            "indirect_draw_calls": self.gpu_culling.as_ref().map(|c| c.draw_calls()),
+            "retained_pipeline_objects": self.reuse.len(),
+            "entity_scratch_bytes": self.entity_batch.scratch_bytes(),
+            "solid_arena": space(&self.arena),
+            "translucent_arena": self.translucent_arena.as_ref().map(space),
+        })
+    }
     /// Bytes of the section vertex arenas' buffers, and of the vertices
     /// resident sections hold in them.
     pub fn section_vertex_bytes(&self) -> [u64; 2] {
@@ -6538,6 +6561,16 @@ impl Renderer {
                 .terrain_inputs(self.pack_terrain_flat),
         )
     }
+    /// Frame timestamp coverage for this renderer, or `None` without query support.
+    /// Order: attempted, missing (slot busy or timer disabled), invalid timestamps,
+    /// successful samples, failed readbacks, unresolved attempts. The first five
+    /// are cumulative. The last includes samples awaiting collection. Together
+    /// the five outcomes sum to attempts, regardless of drains of `gpu_times`.
+    /// These counts do not establish frame retirement or presentation.
+    pub fn gpu_timing_counts(&self) -> Option<[u64; 6]> {
+        self.gpu_timer.as_ref().map(timing::GpuTimer::counts)
+    }
+
     /// Times the shader pack's passes on the GPU while `on` (the F3 overlay is open), or always
     /// with `HORIZON_SHADER_PACK_TIMING`.
     pub fn set_pass_timing(&mut self, on: bool) {

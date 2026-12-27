@@ -10,7 +10,7 @@ use horizon_world::{
     registry::BlockStateId,
     worldgen::{
         decoration_order::vanilla_order,
-        generator::{GenBlockStates, GeneratorError},
+        generator::{GenBlockStates, GeneratorError, LodColumn},
     },
 };
 use std::{
@@ -485,6 +485,14 @@ impl VanillaLodSampler {
         }
     }
 }
+/// A failed tile has no columns in the LodSampler protocol. Returning a
+/// full grid of defaults would publish a successful, empty tile.
+fn grid_or_retry(result: Result<Vec<LodColumn>, GeneratorError>) -> Vec<LodColumn> {
+    result.unwrap_or_else(|error| {
+        log::warn!("Horizon: direct far sampling failed: {error}");
+        Vec::new()
+    })
+}
 impl LodSampler for VanillaLodSampler {
     fn fork(&self) -> Option<Box<dyn LodSampler>> {
         Some(Box::new(Self {
@@ -563,17 +571,13 @@ impl LodSampler for VanillaLodSampler {
         if let Some(columns) = cached_grid(&self.cache, x, z, width, side) {
             return columns;
         }
-        let samples =
-            match self
-                .worker
-                .lod_grid(x + width / 2, z + width / 2, width, side, self.approximate)
-            {
-                Ok(samples) => samples,
-                Err(error) => {
-                    log::warn!("Horizon: direct far sampling failed: {error}");
-                    return vec![Column::default(); side * side];
-                }
-            };
+        let samples = grid_or_retry(self.worker.lod_grid(
+            x + width / 2,
+            z + width / 2,
+            width,
+            side,
+            self.approximate,
+        ));
         samples
             .into_iter()
             .enumerate()
@@ -650,6 +654,18 @@ impl VanillaLodSampler {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn failed_generation_and_empty_end_terrain_have_distinct_grid_results() {
+        let failure = GeneratorError::Stage("far density", "injected failure".into());
+        assert!(grid_or_retry(Err(failure)).is_empty());
+        let void = grid_or_retry(Ok((0..256).map(|_| (None, Vec::new())).collect()));
+        assert_eq!(void.len(), 256);
+        assert!(
+            void.iter()
+                .all(|(surface, spans)| surface.is_none() && spans.is_empty())
+        );
+    }
+
     /// The all-cached path must return exactly the per-cell reductions the
     /// old override produced, including negative chunk coordinates.
     #[test]
@@ -700,6 +716,8 @@ mod tests {
         )?);
         let mut sampler = VanillaLodSampler::new(terrain.clone());
         let mut fork = sampler.fork().expect("independent far sampler");
+        // A zero stride is rejected by the real density generator.
+        assert!(fork.grid(-1024, 0, 0, 16).is_empty());
         let direct = sampler.grid(-1024, 0, 32, 16);
         assert_eq!(
             direct,

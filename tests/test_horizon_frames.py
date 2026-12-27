@@ -1,0 +1,175 @@
+import contextlib
+import hashlib
+import io
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+
+from tools.horizon_proof import frames
+
+
+def csv(rows):
+    return "".join(",".join(map(str, row)) + "\n" for row in rows)
+
+
+def fixture(root):
+    """A synthetic 20 kHz renderer, 100 Hz scanout and 20 Hz simulation."""
+    schedule = csv([(1, 2000000, 1, 1, 10100000)])
+    (root / "intents.csv").write_bytes(schedule.encode())
+    profile = dict(schema="horizon-frames-1", duration_ns=10**9, present_period_ns=10000000,
+                   inputs=1, intents_sha256=hashlib.sha256(schedule.encode()).hexdigest(),
+                   workload_sha256=hashlib.sha256(b"fixture").hexdigest())
+    (root / "profile.json").write_bytes(json.dumps(profile).encode())
+    (root / "capture.json").write_text(json.dumps(dict(
+        profile_sha256=hashlib.sha256(json.dumps(profile).encode()).hexdigest(), frames=20000,
+        lost_events=0, observer_overhead_ns=1200, clock_error_ns=0)))
+    with (root / "render.csv").open("w") as render, (root / "gpu.csv").open("w") as gpu:
+        for i in range(20002):
+            t = i * 50000
+            snapshot = (t - 40000 + 45000000) // 50000000
+            render.write(f"{i},{i+8},{i+3},{snapshot},{t-40000},{t-30000},{t-20000},1,1\n")
+            gpu.write(f"{i},{i+8},{t-15000},{t-5000},{t},0\n")
+    (root / "present.csv").write_text(csv(
+        (i, i*200-1, i*200+7, i*10000000-60000, i*10000000-49000, i*10000000)
+        for i in range(1, 101)))
+    (root / "ticks.csv").write_text(csv(
+        (i+1, i*50000000+5000000, i*5+1) for i in range(20)))
+    (root / "inputs.csv").write_text(csv([(1, 1000000, 2000000, 1, 101, 1, 10000001)]))
+
+
+class FrameTests(unittest.TestCase):
+    def setUp(self):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.profile = self.root / "profile.json"
+        fixture(self.root)
+
+    def result(self):
+        return frames.reduce_frames(self.profile, self.root)
+
+    def edit(self, file, index, updates):
+        path = self.root / (file + ".csv")
+        rows = path.read_text().splitlines()
+        if updates is None:
+            del rows[index]
+        else:
+            row = rows[index].split(",")
+            for field, value in updates.items():
+                row[field] = str(value)
+            rows[index] = ",".join(row)
+        path.write_text("\n".join(rows) + "\n")
+
+    def test_two_guards_native_present_and_latency_independently(self):
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(frames.main([str(self.profile), str(self.root)]), 0)
+        r = json.loads(out.getvalue())
+        self.assertEqual(r["status"], "WITHIN_TRACE")
+        self.assertEqual(r["min_rolling_native_frames_lower"], 20000)
+        self.assertEqual(r["max_gap_ns_upper"], 50000)
+        self.assertEqual(r["presents"], 100)
+        self.assertEqual(r["ticks"], 20)
+        self.assertEqual(r["input_to_photon_max_ns"], 9000001)
+        self.assertEqual(r["tick_to_view_max_ns"], 5000000)
+        self.assertEqual(r["queries"], {"successful": 20002})
+        self.assertEqual(r["fps_lows_lower"]["slowest_1_in_1000"], 20000)
+
+    def test_two_one_ns_misses_survive_high_average(self):
+        self.edit("gpu", 2, {4: 100001})
+        self.edit("gpu", 3, {4: 150002})
+        r = self.result()
+        self.assertEqual(r["status"], "MISSED")
+        self.assertEqual(r["first_miss"]["frame"], 2)
+        self.assertEqual(r["max_gap_ns_upper"], 50001)
+        self.assertEqual(r["longest_miss_streak"], 2)
+        self.assertEqual(r["rolling_observed"], 20000)
+
+    def test_missing_or_failed_queries_never_become_gpu_time(self):
+        for i in range(1, 5):
+            self.edit("gpu", i, {2: 0, 3: 0, 5: i})
+        r = self.result()
+        self.assertEqual(r["status"], "OPEN")
+        self.assertIsNone(r["worst"]["gpu_span_ns"])
+        self.assertEqual(r["queries"]["successful"], 19998)
+        self.assertEqual(r["queries"]["failed"], 1)
+        self.assertEqual(r["native_frames"], 20000)
+
+    def test_missing_ids_duplicate_generations_and_incorrect_buffers(self):
+        for file, index, changes in [
+            ("render", 1, {7: 0}), ("render", 1, {8: 0}), ("render", 1, {2: 3}),
+            ("render", 1, {3: 1}), ("gpu", 1, {1: 8}), ("gpu", 1, None),
+            ("gpu", 1, {2: 50000}), ("present", 0, {2: 999}), ("present", 0, None),
+            ("inputs", 0, {0: 2}), ("inputs", 0, {4: 102}), ("inputs", 0, {6: 3000000}),
+            ("ticks", 0, None), ("render", 0, None),
+        ]:
+            path = self.root / (file + ".csv")
+            original = path.read_bytes()
+            self.edit(file, index, changes)
+            with self.subTest(file=file, changes=changes), self.assertRaises(ValueError):
+                self.result()
+            path.write_bytes(original)
+        self.edit("gpu", 1, {1: 8})
+        self.edit("render", 1, {1: 8})
+        with self.assertRaisesRegex(ValueError, "duplicate buffer"):
+            self.result()
+
+    def test_late_sample_and_scanout(self):
+        self.edit("inputs", 0, {2: 2000001})
+        self.edit("present", 1, {5: 20000001})
+        r = self.result()
+        self.assertEqual(r["status"], "MISSED")
+        self.assertEqual((r["late_inputs"], r["avoidable_delay_ns"], r["late_presents"]), (1, 1, 1))
+
+    def test_skipped_tick_cannot_redefine_its_own_deadline(self):
+        # Show only old images on scans 6..10. Tick 2's first physical
+        # view at 110 ms would follow the publication of tick 3 at 105 ms.
+        for pid in range(6, 11):
+            self.edit("present", pid - 1, {1: 1000 + pid, 2: 1008 + pid})
+        self.edit("present", 10, {1: 2099, 2: 2107})
+        with self.assertRaisesRegex(ValueError, "after replacement"):
+            self.result()
+        self.edit("ticks", 1, {2: 11})
+        self.edit("ticks", 2, {2: 12})
+        with self.assertRaisesRegex(ValueError, "invalid tick opportunity"):
+            self.result()
+
+    def test_late_tick_visible_before_replacement_counts_as_a_miss(self):
+        self.edit("present", 5, {1: 1100, 2: 1108})
+        result = self.result()
+        self.assertEqual(result["status"], "MISSED")
+        self.assertEqual(result["late_tick_views"], 1)
+        self.assertEqual(result["avoidable_delay_ns"], 10_000_000)
+        self.edit("ticks", 1, {2: 7})
+        with self.assertRaisesRegex(ValueError, "invalid tick opportunity"):
+            self.result()
+
+    def test_missing_events_and_untrusted_timing(self):
+        path = self.root / "capture.json"
+        state = json.loads(path.read_text())
+        path.write_text(json.dumps(dict(state, lost_events=1)))
+        with self.assertRaisesRegex(ValueError, "trace losses"):
+            self.result()
+        path.write_text(json.dumps(dict(state, clock_error_ns=2)))
+        r = self.result()
+        self.assertEqual(r["status"], "OPEN")
+        self.assertIsNone(r["min_rolling_native_frames_lower"])
+        self.assertEqual(r["max_gap_ns_upper"], 50004)
+        path.write_text(json.dumps(state))
+        self.edit("inputs", 0, None)
+        with self.assertRaises(ValueError):
+            self.result()
+
+    def test_truncated_tick_and_missing_last_guard(self):
+        self.edit("ticks", -1, None)
+        with self.assertRaises(ValueError):
+            self.result()
+        fixture(self.root)
+        self.edit("render", -1, None)
+        self.edit("gpu", -1, None)
+        with self.assertRaisesRegex(ValueError, "final guard"):
+            self.result()
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,240 @@
+{
+  "commit": "7535b39bb4c7a82ed45527ef67f60c3ab458b831",
+  "source": "crates/horizon-client-render/src/lod.rs",
+  "source_sha256": "ab922f3d0cc07a48e4ab06b95bb94b905b13bc907cd94d1d4190a0879c801bea",
+  "lines": "23, 87-197, 628-816",
+  "compiler": "rustc 1.85.1 (4eb161250 2025-03-15) (built from a source tarball)",
+  "detail": 12,
+  "elevation": 0,
+  "reduced": false,
+  "zoom": false,
+  "history": "empty",
+  "distance_chunks": 4194304,
+  "square_half_open": [
+    -29999984,
+    29999984
+  ],
+  "total_area": 3599996160001024,
+  "cases": {
+    "view_radius": [
+      {
+        "camera": [
+          0,
+          0
+        ],
+        "nodes": 9244,
+        "leaves": 6928,
+        "missing_area": 0,
+        "missing_pct": 0.0,
+        "multiple_area": 0,
+        "opposite_point_owners": 1
+      },
+      {
+        "camera": [
+          29999980,
+          0
+        ],
+        "nodes": 10009,
+        "leaves": 7503,
+        "missing_area": 0,
+        "missing_pct": 0.0,
+        "multiple_area": 0,
+        "opposite_point_owners": 1
+      },
+      {
+        "camera": [
+          -29999980,
+          0
+        ],
+        "nodes": 10009,
+        "leaves": 7503,
+        "missing_area": 0,
+        "missing_pct": 0.0,
+        "multiple_area": 0,
+        "opposite_point_owners": 1
+      },
+      {
+        "camera": [
+          0,
+          29999980
+        ],
+        "nodes": 10009,
+        "leaves": 7503,
+        "missing_area": 0,
+        "missing_pct": 0.0,
+        "multiple_area": 0,
+        "opposite_point_owners": 1
+      },
+      {
+        "camera": [
+          0,
+          -29999980
+        ],
+        "nodes": 10009,
+        "leaves": 7503,
+        "missing_area": 0,
+        "missing_pct": 0.0,
+        "multiple_area": 0,
+        "opposite_point_owners": 1
+      },
+      {
+        "camera": [
+          -29999980,
+          -29999980
+        ],
+        "nodes": 10859,
+        "leaves": 8138,
+        "missing_area": 185576595902720,
+        "missing_pct": 5.15491094,
+        "multiple_area": 0,
+        "opposite_point_owners": 0
+      },
+      {
+        "camera": [
+          -29999980,
+          29999980
+        ],
+        "nodes": 10859,
+        "leaves": 8138,
+        "missing_area": 185576595902720,
+        "missing_pct": 5.15491094,
+        "multiple_area": 0,
+        "opposite_point_owners": 0
+      },
+      {
+        "camera": [
+          29999980,
+          -29999980
+        ],
+        "nodes": 10859,
+        "leaves": 8138,
+        "missing_area": 185576595902720,
+        "missing_pct": 5.15491094,
+        "multiple_area": 0,
+        "opposite_point_owners": 0
+      },
+      {
+        "camera": [
+          29999980,
+          29999980
+        ],
+        "nodes": 10859,
+        "leaves": 8138,
+        "missing_area": 185576595902720,
+        "missing_pct": 5.15491094,
+        "multiple_area": 0,
+        "opposite_point_owners": 0
+      }
+    ],
+    "square_index_trial": [
+      {
+        "camera": [
+          0,
+          0
+        ],
+        "nodes": 9096,
+        "leaves": 6820,
+        "missing_area": 0,
+        "missing_pct": 0.0,
+        "multiple_area": 0,
+        "opposite_point_owners": 1
+      },
+      {
+        "camera": [
+          29999980,
+          0
+        ],
+        "nodes": 5152,
+        "leaves": 3816,
+        "missing_area": 0,
+        "missing_pct": 0.0,
+        "multiple_area": 0,
+        "opposite_point_owners": 1
+      },
+      {
+        "camera": [
+          -29999980,
+          0
+        ],
+        "nodes": 5152,
+        "leaves": 3816,
+        "missing_area": 0,
+        "missing_pct": 0.0,
+        "multiple_area": 0,
+        "opposite_point_owners": 1
+      },
+      {
+        "camera": [
+          0,
+          29999980
+        ],
+        "nodes": 5152,
+        "leaves": 3816,
+        "missing_area": 0,
+        "missing_pct": 0.0,
+        "multiple_area": 0,
+        "opposite_point_owners": 1
+      },
+      {
+        "camera": [
+          0,
+          -29999980
+        ],
+        "nodes": 5152,
+        "leaves": 3816,
+        "missing_area": 0,
+        "missing_pct": 0.0,
+        "multiple_area": 0,
+        "opposite_point_owners": 1
+      },
+      {
+        "camera": [
+          -29999980,
+          -29999980
+        ],
+        "nodes": 2946,
+        "leaves": 2154,
+        "missing_area": 0,
+        "missing_pct": 0.0,
+        "multiple_area": 0,
+        "opposite_point_owners": 1
+      },
+      {
+        "camera": [
+          -29999980,
+          29999980
+        ],
+        "nodes": 2946,
+        "leaves": 2154,
+        "missing_area": 0,
+        "missing_pct": 0.0,
+        "multiple_area": 0,
+        "opposite_point_owners": 1
+      },
+      {
+        "camera": [
+          29999980,
+          -29999980
+        ],
+        "nodes": 2946,
+        "leaves": 2154,
+        "missing_area": 0,
+        "missing_pct": 0.0,
+        "multiple_area": 0,
+        "opposite_point_owners": 1
+      },
+      {
+        "camera": [
+          29999980,
+          29999980
+        ],
+        "nodes": 2946,
+        "leaves": 2154,
+        "missing_area": 0,
+        "missing_pct": 0.0,
+        "multiple_area": 0,
+        "opposite_point_owners": 1
+      }
+    ]
+  }
+}

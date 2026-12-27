@@ -258,6 +258,33 @@ fn native_registry(dir: &Path, extension: &str, version: &str, content: bool) ->
 }
 
 #[test]
+fn a_disabled_native_mod_stays_disabled_through_a_format_and_version_update() {
+    let home = scratch("native-disabled");
+    let source = home.join("source");
+    let first = native_registry(&source, "hnmod", "0.3.0", false);
+    let p = project_of(&first.projects[0]).unwrap();
+    install_from(&first, true, None, &p, &home, &|_, _| {}).unwrap();
+    java::set_enabled(&home, "demo", false).unwrap();
+    java::set_enabled(&home, "other", true).unwrap();
+
+    let next = native_registry(&source, "hmod", "0.4.0", true);
+    install_from(&next, true, None, &p, &home, &|_, _| {}).unwrap();
+    assert_eq!(
+        fs::read_to_string(home.join("horizon-mods.txt")).unwrap(),
+        "mod.other:true\n"
+    );
+    assert!(crate::native_status::enabled(&home).is_empty());
+    assert_eq!(
+        installed::Installed::load(&home)
+            .lookup("demo")
+            .unwrap()
+            .number,
+        "0.4.0"
+    );
+    fs::remove_dir_all(&home).unwrap();
+}
+
+#[test]
 fn native_install_keeps_combined_bytes_and_migrates_the_legacy_extension() {
     let home = scratch("combined-native");
     let source = home.join("source");

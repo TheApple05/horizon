@@ -11,18 +11,23 @@ const CHUNK: u64 = 1 << 20;
 pub struct Uploads {
     belt: wgpu::util::StagingBelt,
     chunk: u64,
+    #[cfg(test)]
+    largest_slice: u64,
 }
 
 impl Uploads {
     pub fn new(device: &wgpu::Device) -> Self {
         Self::with_chunk(device, CHUNK)
     }
-    /// A belt whose staging buffers hold `chunk` bytes (a larger write gets
-    /// a buffer of its own, rounded up to a power of two).
+    /// Split large buffer writes at this size. Texture copies may require
+    /// a larger, contiguous staging allocation for aligned rows.
     pub fn with_chunk(device: &wgpu::Device, chunk: u64) -> Self {
+        assert!(chunk > 0 && chunk.is_multiple_of(wgpu::COPY_BUFFER_ALIGNMENT));
         Self {
             belt: wgpu::util::StagingBelt::new(device.clone(), chunk),
             chunk,
+            #[cfg(test)]
+            largest_slice: 0,
         }
     }
     /// A mapped staging slice of at least `size` bytes. The belt gives a
@@ -38,6 +43,10 @@ impl Uploads {
         } else {
             size
         };
+        #[cfg(test)]
+        {
+            self.largest_slice = self.largest_slice.max(size.get());
+        }
         self.belt.allocate(size, alignment)
     }
     /// Copy tightly packed RGBA8 `pixels` (`width` by `height`) into one mip
@@ -105,13 +114,22 @@ impl Uploads {
             "buffer upload at {offset} of {size} bytes must be 4-byte aligned"
         );
         let alignment = NonZeroU64::new(wgpu::COPY_BUFFER_ALIGNMENT).expect("non-zero alignment");
-        let slice = self.allocate(size, alignment).slice(..size.get());
-        encoder.copy_buffer_to_buffer(slice.buffer(), slice.offset(), target, offset, size.get());
-        slice
-            .get_mapped_range_mut()
-            .expect("staging belt slices are mapped")
-            .slice(..)
-            .copy_from_slice(bytes);
+        // A single rounded-up allocation for each doubling can strand
+        // several generations of oversized staging buffers in the belt.
+        // Each slice now fits a normal chunk. All copies share the encoder
+        // and retire under the same submission, preserving write order.
+        let mut dest = offset;
+        for part in bytes.chunks(self.chunk as usize) {
+            let len = NonZeroU64::new(part.len() as u64).expect("nonempty chunk");
+            let slice = self.allocate(len, alignment);
+            encoder.copy_buffer_to_buffer(slice.buffer(), slice.offset(), target, dest, len.get());
+            slice
+                .get_mapped_range_mut()
+                .expect("staging belt slices are mapped")
+                .slice(..)
+                .copy_from_slice(part);
+            dest += len.get();
+        }
     }
     /// Close this frame's staging buffers: they come back for reuse once the
     /// encoder's submission finishes on the GPU.
@@ -310,10 +328,14 @@ mod tests {
             );
             readback.unmap();
         }
-        // A chunk for the small writes and a buffer per doubling of the large
-        // one (2 and 4 chunks), maybe one more where a small write took the
-        // start of a buffer the large one needed whole: not one per frame.
+        // The 4-byte write and the tail share a chunk. The largest transfer
+        // has three complete chunks, so four buffers suffice for all 64 frames.
         let kept = kept_buffers(&device, &mut uploads);
+        assert!(
+            uploads.largest_slice <= CHUNK,
+            "largest staging request was {} bytes for a {CHUNK}-byte chunk",
+            uploads.largest_slice
+        );
         assert!(
             kept <= 4,
             "the belt kept {kept} buffers over {frames} frames"

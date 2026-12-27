@@ -427,8 +427,8 @@ fn packed_corner(lo: vec3<u32>, hi: vec3<u32>, corner: u32) -> ArenaCorner {
     let start = (orient >> 15u) & 3u;
     let dir = (orient >> 17u) & 1u;
     let step = (start + select(corner, 4u - corner, dir == 1u)) & 3u;
-    let du = select(0u, 1u, step == 1u || step == 2u);
-    let dw = select(0u, 1u, step >= 2u);
+    let du = select(0u, 1u + ((hi.y >> 24u) & 15u), step == 1u || step == 2u);
+    let dw = select(0u, 1u + (hi.y >> 28u), step >= 2u);
     var pos = block;
     pos[axis] = block[axis] + side;
     pos[(axis + 1u) % 3u] = block[(axis + 1u) % 3u] + du;

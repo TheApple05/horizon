@@ -1,5 +1,7 @@
 # The roadmap
 
+The [Horizon 1:1+ engineering plan](1to1/README.md) and [Codex work order](1to1/CODEX.md) track the optimization experiments and their evidence separately from the public overview.
+
 `roadmap.toml` is the one source of the roadmap. `tools/roadmap.py build` turns it into
 [ROADMAP.md](../ROADMAP.md); the website's hub (playhorizon.dev/hub) and Kira read the same items. The work
 board stays the task-level view (every issue and pull request); the roadmap is the overview, and each pull

@@ -1,0 +1,89 @@
+"""The required verify job exercises both the live register and the verifier."""
+
+from pathlib import Path
+import unittest
+from tools.horizon_proof import proof_check as pc, registry as reg
+
+
+class Roadmap(unittest.TestCase):
+    def test_live_contract_and_every_registered_packet(self):
+        count, _, _ = reg.verify()
+        self.assertEqual(count, 57)
+        folder = Path(pc.__file__).parent
+        for kind in ["plan", "report"]:
+            template = pc.load(folder / f"{kind}.template.json")
+            self.assertEqual(template["verifier_sha256"], pc.digest(Path(pc.__file__)))
+
+    def test_missing_cyclic_duplicate_and_unknown_tasks(self):
+        for fault in ["missing", "duplicate", "cycle", "unknown", "claim"]:
+            with self.subTest(fault=fault):
+                rows = pc.load(reg.PLAN / "tasks.json")
+                if fault == "missing":
+                    rows.pop()
+                elif fault == "duplicate":
+                    rows.append(rows[0])
+                elif fault == "cycle":
+                    rows[0]["requires"] = [rows[0]["id"]]
+                elif fault == "unknown":
+                    rows[0]["requires"] = ["Y77"]
+                else:
+                    rows[0]["status"] = "PROVEN"
+                with self.assertRaises(ValueError):
+                    reg.validate_tasks(rows)
+
+    def test_counterexample_or_changed_binary_requires_fresh_review(self):
+        reg.check_revision(
+            ["roadmap/1to1/evidence/first/plan.json", "roadmap/1to1/claims.json", "docs/benchmark.md"]
+        )
+        for path in [
+            "crates/game/src/lib.rs",
+            "tools/horizon_proof/frames.py",
+            "Cargo.lock",
+            "roadmap/1to1/workloads/first.json",
+            "research-lock.json",
+            "launcher/src/main.rs",
+            "docs/modpacks/atm10-mods.csv",
+            "docs/media/village.webp",
+            "crates/game/data/table.md",
+        ]:
+            with self.subTest(path=path), self.assertRaisesRegex(ValueError, "withdraw stale"):
+                reg.check_revision([path])
+
+    def test_active_work_requires_an_existing_record(self):
+        for path in ["", "absent.md", "../README.md", "claims.json"]:
+            rows = pc.load(reg.PLAN / "tasks.json")
+            rows[0].update(status="ACTIVE", record=path)
+            with self.assertRaises(ValueError):
+                reg.validate_tasks(rows)
+
+    def test_task_contract_cannot_be_weakened_by_register_changes(self):
+        for name, change in [
+            ("E01", dict(status="MEASURED", record="tasks.json")),
+            ("E01", dict(status="MEASURED", run="missing")),
+            ("E01", dict(record="README.md")),
+            ("F04", dict(entry_point="crates/nonexistent.rs")),
+            ("X06", dict(requires=[])),
+            ("R04", dict(acceptance="Skipped.")),
+            ("M06", dict(targets=["Q7"])),
+        ]:
+            rows = pc.load(reg.PLAN / "tasks.json")
+            next(row for row in rows if row["id"] == name).update(change)
+            with self.subTest(name=name, change=change), self.assertRaises(ValueError):
+                reg.validate_tasks(rows, pc.load(reg.PLAN / "claims.json"))
+
+    def test_no_ceiling_from_a_numeric_packet(self):
+        doc = {name: dict(status="OPEN", packets=[]) for name in reg.TARGETS}
+        for status, packets in [
+            ("PROVEN", ["initial"]),
+            ("REVIEW", []),
+            ("OPEN", ["initial"]),
+            ("REVIEW", ["../bad"]),
+        ]:
+            doc["Q5"] = dict(status=status, packets=packets)
+            with self.assertRaises(ValueError):
+                reg.registered(doc)
+        doc["Q5"] = dict(status="REVIEW", packets=["gpu-test"])
+        self.assertEqual(reg.registered(doc), {"gpu-test"})
+        del doc["Q7"]
+        with self.assertRaises(ValueError):
+            reg.registered(doc)

@@ -4,6 +4,17 @@ Minecraft: Java Edition 26.3 rewritten in Rust (wgpu). Vanilla is the specificat
 feature. Read [CONTRIBUTING.md](CONTRIBUTING.md) once; this page tells you where things are.
 Feature → files → harness for the most-changed areas: [docs/architecture.md](docs/architecture.md).
 
+## Horizon 1:1+ proof requirements
+
+For every performance, LOD, memory, parity or mod update change, follow the
+[Codex work order](roadmap/1to1/CODEX.md) and [roadmap](roadmap/1to1/README.md).
+Use [the 57 tasks](roadmap/1to1/tasks.json) to identify affected claims and prerequisites.
+Preserve failures and uncertainty. Compare independent outputs at equal work, prove
+the check catches a bad run, and record the next experiment for any unresolved gap.
+Run `python3 -m unittest discover -s tests -p 'test_horizon_proof*.py' -v` plus the
+affected checks below. Never mark a ceiling proven from a benchmark, a skipped test
+or a successful CI run. Continue other unblocked experiments when one requires a missing device.
+
 ## Rules that bite
 
 - **Never commit Mojang's files**: game jars, assets, decompiled source, prepared resources (`.local/`).

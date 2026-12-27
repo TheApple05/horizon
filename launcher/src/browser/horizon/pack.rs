@@ -5,7 +5,7 @@
 //! registry mod, turned on or off as the pack says. The pack's overrides (settings, resource
 //! packs, a mod's saved settings) are copied in once, when it is installed.
 use super::{fetch, index, install_version, local, newest, Index};
-use crate::browser::{java, FileRef};
+use crate::browser::{installed, java, FileRef};
 use horizon_mods::{index as idx, modpack::Modpack};
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -66,6 +66,21 @@ pub fn home(work: &Path) -> PathBuf {
     work.join("home")
 }
 
+/// Registry packages pinned by this profile must move with their pack.
+pub(in crate::browser) fn pinned(dir: &Path) -> Vec<String> {
+    dir.parent()
+        .filter(|work| home(work) == dir)
+        .and_then(read)
+        .map(|record| {
+            record
+                .mods
+                .iter()
+                .filter_map(|entry| entry.split_once(' ').map(|(id, _)| id.to_owned()))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// Installs the registry modpack `id`: its newest version for this game, then each of its mods.
 /// Installing it again updates it; its saves and options stay.
 pub fn install(id: &str, progress: &dyn Fn(&str, f32)) -> Result<Installed, String> {
@@ -87,10 +102,31 @@ fn install_in(
     }
     let v = newest(index, p, None)?;
     let work = dir.join(&p.id);
-    let fresh = !work.exists();
-    let result = install_version_in(index, local, p, v, &work, progress);
-    if result.is_err() && fresh {
-        let _ = fs::remove_dir_all(&work);
+    let error = |e| format!("{}: {e}", work.display());
+    if installed::exists(&work).map_err(error)? {
+        installed::directory(&work).map_err(error)?;
+        installed::directory(&home(&work)).map_err(error)?;
+        let _guard = installed::lock_instance(&home(&work))?;
+        if read(&work).is_none_or(|record| record.id != p.id) {
+            return Err(work.join(RECORD).display().to_string());
+        }
+        return install_version_in(index, local, p, v, &work, false, progress);
+    }
+    // A first install owns only its private scratch tree. Another launcher can win
+    // the final name at any point, including during a failed download.
+    let staging = dir.join(".installing");
+    fs::create_dir_all(&staging).map_err(error)?;
+    installed::directory(&staging).map_err(error)?;
+    let private = installed::scratch(&staging).map_err(error)?;
+    fs::create_dir(&private).map_err(error)?;
+    let install = install_version_in(index, local, p, v, &private, true, progress);
+    let result = install.and_then(|mut record| {
+        installed::move_into_empty(&private, &work).map_err(error)?;
+        record.work = work.clone();
+        Ok(record)
+    });
+    if result.is_err() {
+        let _ = fs::remove_dir_all(private);
     }
     result
 }
@@ -101,6 +137,7 @@ fn install_version_in(
     p: &idx::Project,
     v: &idx::Version,
     work: &Path,
+    first: bool,
     progress: &dyn Fn(&str, f32),
 ) -> Result<Installed, String> {
     let line = format!("{} {}", p.name, v.version);
@@ -122,6 +159,7 @@ fn install_version_in(
     let pack = Modpack::read(&path)?;
     let home = home(work);
     fs::create_dir_all(&home).map_err(|e| format!("{}: {e}", home.display()))?;
+    let existing = crate::browser::installed::Installed::load(&home);
     let mut mods = Vec::new();
     for m in &pack.manifest.mods {
         let found = index
@@ -134,11 +172,15 @@ fn install_version_in(
             ));
         };
         install_version(index, local, mp, mv, &home, progress)?;
-        java::set_enabled(&home, &m.id, m.on)?;
+        if existing
+            .find(crate::browser::SourceId::Horizon, &m.id)
+            .is_none()
+        {
+            java::set_enabled(&home, &m.id, m.on)?;
+        }
         mods.push(format!("{} {}", m.id, m.version));
     }
     // Settings once: the player's own changes to the profile stay on updates.
-    let first = !work.join(RECORD).exists();
     if first {
         Modpack::extract_overrides(&path, &home)?;
     }
@@ -273,19 +315,48 @@ mod tests {
                 ..pack
             }]
         );
+        assert_eq!(pinned(&home), ["coords_hud"]);
         // Settings the player changed stay on an update.
+        java::set_enabled(&home, "coords_hud", true).unwrap();
         fs::write(home.join("options.txt"), "renderDistance:12\n").unwrap();
         install_in(&index, true, "cozy", &packs, &|_, _| {}).unwrap();
         assert_eq!(
             fs::read_to_string(home.join("options.txt")).unwrap(),
             "renderDistance:12\n"
         );
+        assert!(java::is_enabled(&home, "coords_hud"));
         // Not a modpack, and not there.
         assert!(install_in(&index, true, "coords_hud", &packs, &|_, _| {})
             .unwrap_err()
             .contains("not a modpack"));
         assert!(install_in(&index, true, "nope", &packs, &|_, _| {}).is_err());
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_failed_first_install_cannot_erase_a_concurrent_profile() {
+        let dir = scratch("concurrent");
+        let index = registry(
+            &dir,
+            true,
+            r#", "revoked": [{"id": "coords_hud", "reason": "Test."}]"#,
+        );
+        let packs = dir.join("horizon-packs");
+        let work = packs.join("cozy");
+        let save = home(&work).join("saves/other/level.dat");
+        let progress = |_: &str, _: f32| {
+            fs::create_dir_all(save.parent().unwrap()).unwrap();
+            fs::write(&save, b"other install").unwrap();
+        };
+        assert!(install_in(&index, true, "cozy", &packs, &progress).is_err());
+        assert_eq!(fs::read(&save).unwrap(), b"other install");
+        // A complete download cannot replace a profile that appeared mid-install either.
+        fs::rename(&work, dir.join("saved")).unwrap();
+        let index = registry(&dir, true, "");
+        assert!(install_in(&index, true, "cozy", &packs, &progress).is_err());
+        assert_eq!(fs::read(&save).unwrap(), b"other install");
+        assert!(!work.join(RECORD).exists());
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

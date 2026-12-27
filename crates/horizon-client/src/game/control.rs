@@ -44,7 +44,8 @@ const HELP: &[&str] = &[
     "hotbar 1-9                     select a hotbar slot",
     "give ITEM [COUNT]              add items to the inventory",
     "render-distance N              chunks, 2..128",
-    "lod-distance N                 far surface chunks, 0 disables, up to1024",
+    "lod-distance N                 far surface chunks, 0 disables, up to 4194304",
+    "lod-index X0 Z0 X1 Z1          local spatial plan for half-open block bounds, no terrain reads",
     "time TICKS                     set the time of day",
     "summon KIND [X Y Z] [baby]     spawn a mob (in front of the player without a position)",
     "mobs [RADIUS]                  list mobs near the player with their AI state",
@@ -499,6 +500,48 @@ impl Game<'_> {
             "hello" => Ok(Some(hello())),
             "status" => Ok(Some(self.control_status())),
             "memory" => Ok(Some(self.memory_report())),
+            "lod-index" => {
+                self.require_world()?;
+                if self.integrated.is_none() && self.remote.is_some() {
+                    return Err("lod-index needs a local world".into());
+                }
+                if words.len() != 5 {
+                    return Err("usage: lod-index X0 Z0 X1 Z1".into());
+                }
+                let bounds = [
+                    arg(1)?.parse()?,
+                    arg(2)?.parse()?,
+                    arg(3)?.parse()?,
+                    arg(4)?.parse()?,
+                ];
+                let lod = self.lod.as_ref().ok_or("far terrain is off")?;
+                let index = lod
+                    .world_index(bounds)
+                    .ok_or("invalid bounds or no view plan yet")?;
+                // Explicit opt-in: enumerating all leaves would distort every timed status poll.
+                let leaves = index
+                    .tiles()
+                    .map(|(key, clipped)| {
+                        [
+                            key.x,
+                            key.z,
+                            i32::from(key.level),
+                            clipped[0],
+                            clipped[1],
+                            clipped[2],
+                            clipped[3],
+                        ]
+                    })
+                    .collect::<Vec<_>>();
+                Ok(Some(json!({
+                    "scope": "planning-only",
+                    "dimension": self.dim.id(),
+                    "bounds": bounds,
+                    "view_epoch": lod.mapping_progress().epoch,
+                    "area_blocks": index.area(),
+                    "leaves": leaves,
+                })))
+            }
             "stall" => {
                 let millis: u64 = arg(1)?.parse()?;
                 if millis > 5000 {
@@ -1341,6 +1384,7 @@ impl Game<'_> {
             let [arena_bytes, section_vertex_bytes] = r.section_vertex_bytes();
             // Device memory by the backend's allocator (Vulkan; absent elsewhere).
             let memory = r.device.generate_allocator_report();
+            let (meshes, transitions, job) = r.lod_backlog();
             json!({
                 "gpu": r.info.name,
                 "vendor": vendor_name(r.info.vendor),
@@ -1361,6 +1405,14 @@ impl Game<'_> {
                 "culled_sections": r.culled_sections(),
                 "gpu_culling": r.gpu_culling(),
                 "gpu_frame": r.gpu_frame(),
+                "audit": r.render_audit(),
+                "lod_handoff": {"pending_meshes": meshes, "transitions": transitions, "pending_job": job},
+                "gpu_timing": r.gpu_timing_counts().map(
+                    |[attempted, missing, invalid, successful, failed, unresolved]| json!({
+                        "attempted": attempted, "missing": missing, "invalid": invalid,
+                        "successful": successful, "failed": failed, "unresolved": unresolved,
+                    })
+                ),
                 "gpu_fading": r.gpu_fading(),
                 "uploaded_bytes": r.uploaded_bytes,
                 "resident_sections": r.resident_sections(),
@@ -1458,6 +1510,17 @@ impl Game<'_> {
                 .map(|e| self.shown_name_tags(glam::DVec3::from_array(e))),
         });
         status["lod"] = lod;
+        if let Some(far) = &self.lod {
+            let progress = far.mapping_progress();
+            status["lod"]["mapping"] = json!({
+                "view_epoch": progress.epoch,
+                "refreshes": progress.refreshes,
+                "sample_failures": progress.sample_failures,
+                "retry_tiles": progress.retry_tiles,
+                "stale_tiles": progress.stale_tiles,
+                "pending_samples": progress.pending_samples,
+            });
+        }
         let (target, sampled) = self.lod.as_ref().map_or((0, 0), |lod| lod.progress());
         status["lod"]["target_tiles"] = target.into();
         status["lod"]["sampled_target_tiles"] = sampled.into();

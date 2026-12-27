@@ -15,6 +15,9 @@ use super::Vertex;
 /// (translucent, emissive, eyes and breeze wind entity models). Off, the tag is
 /// ignored and they stay in the first one, in their order.
 const MATERIALS: usize = 10;
+// Small batches benefit from copying contiguous model runs. Bound how
+// many run descriptors a single frame can add, even with alternating layers.
+const RUN_LIMIT: usize = 4096;
 /// A bit of `Vertex::layer`, above the overlay (low 16 bits) and the HDR tier
 /// (bits 16 to 23): the quad's render type has an `OitPipelineSet`
 /// (`RenderTypes.entityTranslucent`, `entityTranslucentEmissive`, `eyes`,
@@ -58,17 +61,20 @@ fn material(layer: u32, oit: bool) -> usize {
     if oit && layer & OIT_ENTITY != 0 {
         return 9;
     }
-    match layer & 0xffff {
-        TEXT_POLYGON_OFFSET_OVERLAY => 1,
-        11 => 2,
-        12 => 3,
-        WATER_MASK_OVERLAY => 4,
-        ENERGY_SWIRL_OVERLAY => 5,
-        SHADOW_OVERLAY => 6,
-        TRANSLUCENT_PARTICLE_OVERLAY => 7,
-        TRANSLUCENT_ITEM_OVERLAY | TRANSLUCENT_GLINT_ITEM_OVERLAY => 8,
-        _ => 0,
-    }
+    const LOOKUP: [u8; 36] = {
+        let mut m = [0; 36];
+        m[TEXT_POLYGON_OFFSET_OVERLAY as usize] = 1;
+        m[11] = 2;
+        m[12] = 3;
+        m[WATER_MASK_OVERLAY as usize] = 4;
+        m[ENERGY_SWIRL_OVERLAY as usize] = 5;
+        m[SHADOW_OVERLAY as usize] = 6;
+        m[TRANSLUCENT_PARTICLE_OVERLAY as usize] = 7;
+        m[TRANSLUCENT_ITEM_OVERLAY as usize] = 8;
+        m[TRANSLUCENT_GLINT_ITEM_OVERLAY as usize] = 8;
+        m
+    };
+    LOOKUP.get((layer & 0xffff) as usize).copied().unwrap_or(0) as usize
 }
 
 #[derive(Default)]
@@ -85,6 +91,14 @@ pub(super) struct EntityBatch {
 }
 
 impl EntityBatch {
+    pub(super) fn scratch_bytes(&self) -> usize {
+        self.combined.capacity() * std::mem::size_of::<Vertex>()
+            + self
+                .runs
+                .iter()
+                .map(|b| b.capacity() * std::mem::size_of::<(usize, usize)>())
+                .sum::<usize>()
+    }
     /// After `update`: quads only a native pack's shadow pass draws, at the buffer's end.
     pub(super) fn append_shadow_only(&mut self, shadow_only: &[Vertex]) {
         self.combined.extend_from_slice(shadow_only);
@@ -99,12 +113,19 @@ impl EntityBatch {
         oit: bool,
     ) -> [u32; MATERIALS] {
         let quads = entities.as_chunks::<4>().0;
+        let mut counts = [0usize; MATERIALS];
+        let entity_vertices = quads.len() * 4;
+        let total = entity_vertices + additive.len() + hand.len() + see_through.len();
+        self.combined
+            .reserve(total.saturating_sub(self.combined.len()));
         for runs in &mut self.runs {
             runs.clear();
         }
-        let mut counts = [0usize; MATERIALS];
         let mut start = 0;
-        while start < quads.len() {
+        for _ in 0..RUN_LIMIT {
+            if start == quads.len() {
+                break;
+            }
             let kind = material(quads[start][0].layer, oit);
             let end = quads[start + 1..]
                 .iter()
@@ -114,14 +135,38 @@ impl EntityBatch {
             counts[kind] += end - start;
             start = end;
         }
-        let entity_vertices = quads.len() * 4;
-        self.combined.clear();
-        self.combined
-            .reserve(entity_vertices + additive.len() + hand.len() + see_through.len());
-        for runs in &self.runs {
-            for &(first, count) in runs {
-                self.combined
-                    .extend_from_slice(&entities[first * 4..(first + count) * 4]);
+        if start == quads.len() {
+            self.combined.clear();
+            for runs in &self.runs {
+                for &(first, count) in runs {
+                    self.combined
+                        .extend_from_slice(&entities[first * 4..(first + count) * 4]);
+                }
+            }
+        } else {
+            for quad in &quads[start..] {
+                counts[material(quad[0].layer, oit)] += 1;
+            }
+            // A prefix sum assigns disjoint destinations. Copy the recorded
+            // runs first, then visit the remaining input in source order.
+            let mut first = 0;
+            let mut next = counts.map(|n| {
+                let offset = first;
+                first += n;
+                offset
+            });
+            self.combined.resize(entity_vertices, entities[0]);
+            let output = self.combined.as_chunks_mut::<4>().0;
+            for (runs, index) in self.runs.iter().zip(&mut next) {
+                for &(first, count) in runs {
+                    output[*index..*index + count].copy_from_slice(&quads[first..first + count]);
+                    *index += count;
+                }
+            }
+            for quad in &quads[start..] {
+                let index = &mut next[material(quad[0].layer, oit)];
+                output[*index] = *quad;
+                *index += 1;
             }
         }
         // `RenderTypes.eyes` is blended like the other entities, not added: with
@@ -219,6 +264,7 @@ mod tests {
     ) {
         let (expected, counts) = baseline(entities, additive, hand);
         assert_eq!(batch.update(entities, additive, hand, &[], false), counts);
+        assert!(batch.scratch_bytes() >= std::mem::size_of_val(expected.as_slice()));
         assert_eq!(
             bytemuck::cast_slice::<_, u8>(&batch.combined),
             bytemuck::cast_slice::<_, u8>(&expected)
@@ -333,6 +379,71 @@ mod tests {
     }
 
     #[test]
+    fn all_overlay_bits_keep_the_original_material_with_and_without_oit() {
+        for overlay in 0..=u16::MAX {
+            let expected = match overlay {
+                35 => 1,
+                11 => 2,
+                12 => 3,
+                13 => 4,
+                34 => 5,
+                14 => 6,
+                15 => 7,
+                32 | 33 => 8,
+                _ => 0,
+            };
+            let layer = u32::from(overlay) | (31 << 16);
+            assert_eq!(material(layer | OIT_ENTITY, false), expected);
+            assert_eq!(material(layer, true), expected);
+            assert_eq!(material(layer | OIT_ENTITY, true), 9);
+        }
+    }
+
+    #[test]
+    fn both_grouping_paths_match_a_stable_sort_without_extra_large_run_tables() {
+        let mut batch = EntityBatch::default();
+        let layers = [
+            0,
+            35,
+            11,
+            12,
+            13,
+            34,
+            14,
+            15,
+            32,
+            33,
+            OIT_ENTITY | 35,
+            0xffff,
+        ];
+        for n in [RUN_LIMIT + 1, RUN_LIMIT, RUN_LIMIT - 1, RUN_LIMIT * 5, 7] {
+            let mut entities = geometry(n, false);
+            for (i, quad) in entities.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                quad[0].layer = layers[i % layers.len()] | (3 << 16);
+            }
+            for oit in [false, true] {
+                let mut expected = entities.clone();
+                expected
+                    .as_chunks_mut::<4>()
+                    .0
+                    .sort_by_key(|q| material(q[0].layer, oit));
+                let mut counts = [0u32; MATERIALS];
+                for q in expected.as_chunks::<4>().0 {
+                    counts[material(q[0].layer, oit)] += 1;
+                }
+                entities.push(entities[0]); // incomplete quad
+                assert_eq!(batch.update(&entities, &[], &[], &[], oit), counts);
+                entities.pop();
+                assert_eq!(
+                    bytemuck::cast_slice::<_, u8>(&batch.combined),
+                    bytemuck::cast_slice::<_, u8>(&expected)
+                );
+            }
+            assert!(batch.runs.iter().map(Vec::len).sum::<usize>() <= RUN_LIMIT);
+        }
+    }
+
+    #[test]
     #[ignore = "manual production-helper microbenchmark"]
     fn benchmark_entity_batch() {
         let additive = geometry(16, false);
@@ -388,12 +499,7 @@ mod tests {
                 before[7],
                 after[7],
                 before[7] as f64 / after[7] as f64,
-                batch.combined.capacity() * std::mem::size_of::<Vertex>()
-                    + batch
-                        .runs
-                        .iter()
-                        .map(|b| b.capacity() * std::mem::size_of::<(usize, usize)>())
-                        .sum::<usize>()
+                batch.scratch_bytes()
             );
         }
     }

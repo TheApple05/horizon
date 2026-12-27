@@ -19,6 +19,8 @@ use std::{
 
 /// How long a client waits for a tile before asking again.
 const TIMEOUT: Duration = Duration::from_secs(30);
+#[cfg(test)]
+mod transport_tests;
 
 /// A connection's far terrain requests: their replies come in on the network
 /// thread ([`Self::deliver`]) and go to the sampler waiting for each. One per
@@ -31,7 +33,7 @@ pub struct Inbox {
 }
 #[derive(Default)]
 struct InboxState {
-    /// Requests sent and not answered: when each went, and the sampler
+    /// Requests queued or sent and not answered: when queued, and the sampler
     /// waiting for it (None once given up).
     waiting: HashMap<u32, (Instant, Option<mpsc::Sender<Vec<u8>>>)>,
     /// Requests for the game thread to send, by id.
@@ -40,6 +42,24 @@ struct InboxState {
     bucket: Option<Bucket>,
     /// Bumped by [`Inbox::cancel`]: samplers of an older one stop.
     epoch: u64,
+}
+impl InboxState {
+    fn expire(&mut self, now: Instant) {
+        self.waiting
+            .retain(|_, (sent, _)| now.duration_since(*sent) < TIMEOUT);
+        // A delayed game thread may not have sent the request before the
+        // sampler timed out. Reusing the slot must also retire its old bytes.
+        self.outbox.retain(|(id, _)| self.waiting.contains_key(id));
+    }
+    fn cancel(&mut self) {
+        self.epoch += 1;
+        for (id, _) in self.outbox.drain(..) {
+            self.waiting.remove(&id);
+        }
+        for (_, tx) in self.waiting.values_mut() {
+            *tx = None;
+        }
+    }
 }
 impl Inbox {
     /// A reply from the server: to its sampler, and its slot freed.
@@ -57,29 +77,25 @@ impl Inbox {
     /// The requests to send now, from the game thread.
     pub fn requests(&self) -> Vec<Vec<u8>> {
         let mut state = self.state.lock().unwrap();
+        if !state.outbox.is_empty() {
+            state.expire(Instant::now());
+        }
         state.outbox.drain(..).map(|(_, data)| data).collect()
     }
     /// The far terrain ends (another dimension, a disconnect): its samplers
     /// stop waiting at once. Requests still at the server keep their slot
     /// until it answers; those not sent yet never go.
     pub fn cancel(&self) {
-        let mut state = self.state.lock().unwrap();
-        state.epoch += 1;
-        for (id, _) in std::mem::take(&mut state.outbox) {
-            state.waiting.remove(&id);
-        }
-        for (_, tx) in state.waiting.values_mut() {
-            *tx = None;
-        }
-        drop(state);
+        self.state.lock().unwrap().cancel();
         self.changed.notify_all();
     }
     /// The connection now talks to another server (a proxy's reconfiguration):
     /// what the old one was asked can never come back, so its slots and its
     /// rate go too. Ids keep increasing, so a late reply matches nothing.
     pub fn reset(&self) {
-        self.cancel();
         let mut state = self.state.lock().unwrap();
+        // No new-epoch request may enter between cancellation and reset.
+        state.cancel();
         state.waiting.clear();
         state.bucket = None;
         drop(state);
@@ -105,9 +121,7 @@ impl Inbox {
             let now = Instant::now();
             // A request the server never answered (a reconfiguration lost
             // it) frees its slot in time.
-            state
-                .waiting
-                .retain(|_, (sent, _)| now.duration_since(*sent) < TIMEOUT);
+            state.expire(now);
             let rate = f64::from(offer.per_second);
             let free = state.waiting.len() < offer.in_flight as usize;
             let bucket = state
@@ -215,7 +229,7 @@ impl LodSampler for RemoteSampler {
     }
     fn grid(&mut self, x: i32, z: i32, stride: i32, side: usize) -> Vec<Column> {
         if side != SIDE {
-            return vec![Column::default(); side * side];
+            return Vec::new();
         }
         self.source.tile(x, z, stride, self.approximate)
     }

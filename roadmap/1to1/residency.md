@@ -1,0 +1,94 @@
+# Measure simultaneous physical residency
+
+E04, M01 and M06 use [residency.py](../../tools/horizon_proof/residency.py) to reduce a **single, complete capture** for Q7. The strict threshold is 512,000,000 bytes. The reducer consumes evidence from an independent observer. It does not collect platform data or turn allocator reservations into measurements of resident pages.
+
+```sh
+python3 -B -m tools.horizon_proof.residency --demo
+python3 -B -m unittest discover -s tests -p test_horizon_residency.py -v
+python3 -B -m tools.horizon_proof.residency profile.json events.jsonl
+```
+
+The demo exercises a one-nanosecond violation. Host and device each peak at 300,000,000 bytes. A shared 300,000,000-byte backing counts once. After the game requests retirement, a helper adds 212,000,000 bytes before the device actually releases its backing. The combined peak reaches exactly 512,000,000 bytes at event 5. The demo succeeds when the reducer detects the violation. To inspect the inputs, run the next block in an empty scratch directory where the module is importable.
+
+```python
+import json
+from tools.horizon_proof.residency import demo
+profile, events = demo()
+with open("profile.json", "x") as f:
+    json.dump(profile, f)
+with open("events.jsonl", "x") as f:
+    for event in events:
+        print(json.dumps(event), file=f)
+```
+
+## Freeze the observation before launch
+
+A reviewer must bind the profile, observer, raw sources, device, binary and workload to one run. Include all workers, the integrated server, child processes, shared libraries, driver allocations, mapped files, caches and helper processes. Use process incarnation IDs or stable observer aliases and retain their process-tree binding. The reducer checks that every declared owner and memory space was observed, and rejects additions. It cannot discover an omitted process on its own.
+
+```json
+{
+  "schema": "horizon-residency-1",
+  "kind": "synthetic",
+  "run": "shared-transfer",
+  "duration_ns": 10,
+  "clock_error_ns": 0,
+  "counter_error_bytes": 0,
+  "processes": {
+    "game": {"terrain": ["host", "device"]},
+    "helper": {"jobs": ["host"]}
+  }
+}
+```
+
+Use `kind` equal to `capture` for observed data. Supply documented error bounds for the clocks and independent physical counter. Both errors are nonnegative integers. Use `unknown` as an owner for unresolved attribution. The profile must include at least one host and one device lane. Hash the profile using the module's `profile_hash` function, which uses SHA-256 over sorted, compact Python JSON with ASCII escapes. Identity strings use printable ASCII, up to 128 characters with no edge whitespace. The profile and each JSONL line are limited to 65,536 bytes. Keep the protected profile separate from the candidate.
+
+## Align registered gameplay captures
+
+For [combined review](CODEX.md#raw-captures-required-for-registered-review), add a `gameplay` object to the protected residency profile before recording. Set the profile's `run` to the cell ID. The following example starts a one-second frame measurement two seconds into a longer residency trace.
+
+```json
+{
+  "start_ns": 2000000000,
+  "duration_ns": 1000000000,
+  "host": "game",
+  "device": "game",
+  "workload_sha256": "<same workload digest as the frame profile>"
+}
+```
+
+Bind `host` and `device` to the corresponding process identities in `processes`. The start offset must be the frame clock's zero on the residency timeline. The duration must match the full active frame interval. Preserve the independent clock alignment and evidence of joint capture for review.
+
+For each space, `gameplay_gaps_ns` totals the time without a known resident backing in that process during the half-open interval from start to end. A shared physical extent can cover both spaces. A helper's allocations cannot mask a missing game allocation. The reducer leaves any positive gap or uncertain clock alignment open. It still charges the full trace's peak, including launch and shutdown. Standalone diagnostics may omit `gameplay` and then return null for coverage. A continuous allocation alone cannot establish the workload's authenticity.
+
+## Normalize the raw trace
+
+Each line is one atomic transition with exactly `seq`, `ns`, `op`, `platform_bytes` and the fields below. Use unsigned 64-bit integers for all numbers. Sequence starts at zero and increases by one per event. Times are nondecreasing nanoseconds. Equal timestamps use the observer's actual sequence order. If order is uncertain, supply a positive clock error that covers it. Capture from before first residency through final teardown. Emit explicit transitions for all physical arrivals and departures including evictions and migrations.
+
+| Operation | Extra fields | Meaning |
+| --- | --- | --- |
+| `start` | `profile_sha256` | First event at zero on an empty ledger |
+| `map` | `id`, `process`, `owner`, `space`, `backing`, `bytes` | Admit a positive-sized resident extent or verified alias. Mapping IDs strictly increase from a positive value. |
+| `retire` | `id` | Optional release request. Charge the mapping until actual release. |
+| `unmap` | `id` | End one live mapping. Reject duplicate frees. |
+| `swap` | `bytes` | Positive observed swap-out traffic. Emit separate unmaps for lost residency. |
+| `steady` | none | Optional repeat of the same quiescent workload point. Track maximum growth above the first observation. |
+| `end` | `lost_events`, `swap_out_bytes` | Exact declared end time, no remaining mappings, zero losses, matching swap total |
+
+Normalize overlapping physical ranges into disjoint extents first. Give every new physical incarnation a strictly increasing positive `backing` integer. A live backing may be referenced at multiple addresses, in another process, or from host and device. Every alias must cover that **same entire extent** with the same byte count. Never infer aliasing from size, a virtual address or identical contents. Use `null` for unknown physical identity. It receives a separate full charge in the upper bound. A helper copy gets a fresh backing. A transfer that retains physical identity maps the receiving alias before releasing the sender's alias.
+
+`platform_bytes` is an independently observed, simultaneous, deduplicated physical total just after that transition. Include unrelated-to-allocator residency within the frozen process scope. Use `null` if unavailable. Never fill a gap with an interpolated RSS poll, a copied ledger value or an assumed zero. Any missing counter leaves the combined upper bound null. Keep OS and driver observations, calibrated error evidence, process inventory and evidence of loss-free event delivery for independent verification.
+
+## Read the result
+
+The reducer charges each backing once globally, once per relevant memory space, and separately per process and owner. These individual peaks can occur at different times. The global peak comes from the event sequence. An uncertainty sweep retains released references for twice the clock error, covering early admission and late release. The maximum over that sweep and the platform upper envelope gives the conservative combined upper bound. This assumes every transition has a matching independent counter with the stated accuracy. A missing counter precludes a finite result. The lower bound uses individual extents, the platform lower envelope and, with exact ordering, the simultaneous known backings.
+
+The output records the peak sequence, time, space breakdown, upper-bound witness, unexplained bytes, swap, maximum observed retirement delay, checkpoint growth and trace digest. Unknown identity, unknown ownership and discrepancies outside measurement error remain visible. The algorithm retains live records and releases in the clock-error window. Large errors can require retaining a substantial portion of the trace.
+
+| Result | Interpretation |
+| --- | --- |
+| `EXCEEDED` | The lower bound reaches the limit. Exit 1. |
+| `OPEN` | The upper bound is missing or reaches the limit, or attribution, swap or growth needs investigation. Exit 1. |
+| `BELOW_LIMIT` | This trace's upper bound is strictly below the limit and the listed guards are clean. Exit 0. |
+| Invalid input | The trace fails structural checks. Exit 2. |
+
+Repeat actual cold mapping, reload, rollback and stress runs with matching checkpoints on discrete and unified hardware. Keep each failed trace. Optional checkpoint growth is a diagnostic, and absent checkpoints say nothing about leaks. This reducer cannot establish energy, complete workload coverage, authenticity, or results for other devices or runs. Synthetic data is for verifier tests only.

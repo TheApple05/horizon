@@ -1,0 +1,222 @@
+//! Real region writes, decoder and saved-grid overlays, with three synthetic states.
+use super::*;
+use crate::{
+    assets::{Assets, Properties},
+    lod::Surface,
+    streaming::{LodSampler, Proto},
+};
+
+const KEY: (i32, i32) = (-33, 32);
+const STATES: [&str; 3] = ["minecraft:air", "test:stone", "test:dirt"];
+
+struct Seed;
+impl ChunkGenerator for Seed {
+    type Worker = ();
+    fn worker(&self) {}
+    fn proto(&self, _: &mut (), _: i32, _: i32) -> Proto {
+        panic!("far sampling must not create gameplay chunks")
+    }
+    fn finish(&self, _: Proto) -> Chunk {
+        unreachable!()
+    }
+    fn lod_surface(&self, _: &mut (), _: i32, _: i32) -> Option<Surface> {
+        Some(Surface {
+            height: 42,
+            state: BlockStateId(1),
+            biome: 0,
+            water: None,
+        })
+    }
+}
+
+struct Directory(PathBuf);
+impl Drop for Directory {
+    fn drop(&mut self) {
+        fs::remove_dir_all(&self.0).unwrap();
+    }
+}
+
+fn palette() -> Tag {
+    Tag::List(
+        STATES
+            .map(|name| Tag::compound([("id", string(name))]))
+            .into(),
+    )
+}
+
+fn fixture() -> (Directory, Arc<Persistent<Seed>>) {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let nonce = NEXT.fetch_add(1, Ordering::Relaxed);
+    let path =
+        std::env::temp_dir().join(format!("horizon-save-lod-{}-{nonce}", std::process::id()));
+    fs::create_dir(&path).unwrap();
+    let dir = Directory(path.clone());
+    let maps = path.join("assets/minecraft/textures/colormap");
+    fs::create_dir_all(&maps).unwrap();
+    for name in ["grass", "foliage", "dry_foliage"] {
+        let file = fs::File::create(maps.join(format!("{name}.png"))).unwrap();
+        let mut encoder = png::Encoder::new(file, 1, 1);
+        encoder.set_color(png::ColorType::Rgb);
+        encoder
+            .write_header()
+            .unwrap()
+            .write_image_data(&[1, 2, 3])
+            .unwrap();
+    }
+    let biomes = path.join("data/minecraft/worldgen/biome");
+    fs::create_dir_all(&biomes).unwrap();
+    fs::write(biomes.join("plains.json"), "{}").unwrap();
+    static REGISTRY: OnceLock<BlockRegistry> = OnceLock::new();
+    let registry = REGISTRY.get_or_init(|| {
+        BlockRegistry::from_nbt(&Tag::compound([
+            ("DataVersion", Tag::Int(DATA_VERSION)),
+            ("states", palette()),
+            (
+                "defaults",
+                Tag::compound([
+                    (STATES[0], Tag::Int(0)),
+                    (STATES[1], Tag::Int(1)),
+                    (STATES[2], Tag::Int(2)),
+                ]),
+            ),
+        ]))
+        .unwrap()
+    });
+    let assets = Assets {
+        registry,
+        properties: Properties::for_tests(&[
+            (true, false, false, false),
+            (false, false, true, true),
+            (false, false, true, true),
+        ]),
+        material_states: [BlockStateId(1); 6],
+        blocks_fluid_flow: Default::default(),
+    };
+    let world = Arc::new(Persistent {
+        inner: Arc::new(Seed),
+        save: Arc::new(SaveDir::new(path.clone(), LevelShape::OVERWORLD)),
+        registry: Arc::new(assets),
+        biomes: Arc::new(Biomes::load(&path).unwrap()),
+    });
+    (dir, world)
+}
+
+fn saved(y: Option<i32>) -> NamedTag {
+    let sections = y.map(|y| {
+        // One dense 4x4 dirt patch, then one stone in each of 15 other
+        // patches. Direct reduction must choose dirt 16:15. Reducing the
+        // width-4 winners again chooses stone 15:1 instead.
+        let mut packed = vec![0i64; 256];
+        for z in 0..16 {
+            for x in 0..16 {
+                let state = if x < 4 && z < 4 {
+                    2
+                } else {
+                    i64::from(x % 4 == 3 && z % 4 == 3)
+                };
+                packed[(y as usize % 16) * 16 + z] |= state << (4 * x);
+            }
+        }
+        Tag::compound([
+            ("Y", Tag::Byte((y / 16) as i8)),
+            (
+                "block_states",
+                Tag::compound([("palette", palette()), ("data", Tag::LongArray(packed))]),
+            ),
+        ])
+    });
+    NamedTag {
+        name: "".into(),
+        tag: Tag::compound([
+            ("DataVersion", Tag::Int(DATA_VERSION)),
+            ("Status", string("minecraft:full")),
+            ("xPos", Tag::Int(KEY.0)),
+            ("zPos", Tag::Int(KEY.1)),
+            ("sections", Tag::List(sections.into_iter().collect())),
+        ]),
+    }
+}
+
+fn write(world: &Persistent<Seed>, value: Option<NamedTag>) {
+    world
+        .save
+        .write_records("region", vec![(KEY, value)], true)
+        .unwrap();
+}
+
+fn check(sampler: &mut dyn LodSampler, y: Option<i16>) {
+    for (stride, reduced) in [(16, false), (4, false), (4, true)] {
+        sampler.set_approximate(reduced);
+        let side = 16 / stride as usize;
+        let grid = sampler.grid(KEY.0 * 16, KEY.1 * 16, stride, side);
+        assert_eq!(grid.len(), side * side);
+        for (i, column) in grid.iter().enumerate() {
+            let actual: Vec<_> = column
+                .spans
+                .iter()
+                .map(|s| (s.min, s.max, s.state.0))
+                .collect();
+            let expected: Vec<_> = y
+                .map(|y| (y, y + 1, if i == 0 { 2 } else { 1 }))
+                .into_iter()
+                .collect();
+            assert_eq!(
+                actual, expected,
+                "stride={stride} reduced={reduced} cell={i}"
+            );
+        }
+    }
+}
+
+#[test]
+fn new_region_replaces_cached_misses_and_preserves_exact_votes() {
+    let (_dir, world) = fixture();
+    let mut sampler = world.clone().lod_sampler();
+    assert_eq!(sampler.sample(KEY.0 * 16, KEY.1 * 16).unwrap().height, 42);
+    write(&world, Some(saved(Some(69))));
+    check(&mut *sampler, Some(69));
+    check(&mut *world.lod_sampler(), Some(69));
+}
+
+#[test]
+fn edits_and_empty_chunks_replace_decoded_and_worker_caches() {
+    let (_dir, world) = fixture();
+    write(&world, Some(saved(Some(67))));
+    let mut first = world.clone().lod_sampler();
+    let mut second = world.clone().lod_sampler();
+    check(&mut *first, Some(67));
+    check(&mut *second, Some(67));
+    write(&world, Some(saved(Some(90))));
+    check(&mut *world.clone().lod_sampler(), Some(90));
+    check(&mut *first, Some(90));
+    write(&world, Some(saved(None)));
+    check(&mut *second, None);
+    check(&mut *first, None);
+    write(&world, None);
+    assert_eq!(first.sample(KEY.0 * 16, KEY.1 * 16).unwrap().height, 42);
+    assert_eq!(second.sample(KEY.0 * 16, KEY.1 * 16).unwrap().height, 42);
+}
+
+#[test]
+fn pending_edit_beats_a_detail_already_queued_for_delivery() {
+    let (_dir, world) = fixture();
+    write(&world, Some(saved(Some(65))));
+    let mut sampler = world.clone().lod_sampler();
+    sampler.request_detail(&[KEY], [0, 0]);
+    // The writer needs this lock. Keep the new snapshot pending until
+    // the sampler reads it, without racing the disk or relying on sleeps.
+    let disk = world.save.regions.lock().unwrap();
+    world
+        .save
+        .write_records("region", vec![(KEY, Some(saved(Some(83))))], false)
+        .unwrap();
+    assert_eq!(world.save.pending_writes(), 1);
+    let details = sampler.drain_details();
+    assert_eq!(details.len(), 1);
+    assert_eq!(details[0].0, KEY);
+    assert_eq!(details[0].1[0].surface.unwrap().height, 84);
+    check(&mut *sampler, Some(83));
+    drop(disk);
+    world.save.flush().unwrap();
+    check(&mut *sampler, Some(83));
+}
