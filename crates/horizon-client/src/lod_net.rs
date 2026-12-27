@@ -185,7 +185,7 @@ pub fn encode_reply(id: u32, columns: Option<&[Column]>, biome_names: &[String])
     let mut w = Writer::new();
     w.varint(id as i32);
     let spans: usize = columns.map_or(0, |c| c.iter().map(|c| c.spans.len()).sum());
-    let Some(columns) = columns.filter(|_| spans <= MAX_SPANS) else {
+    let Some(columns) = columns.filter(|c| c.len() == SIDE * SIDE && spans <= MAX_SPANS) else {
         w.u8(1);
         return w.data;
     };
@@ -406,6 +406,19 @@ mod tests {
                 }]),
             })
             .collect()
+    }
+
+    #[test]
+    fn failed_or_partial_tiles_are_refused_while_a_complete_void_round_trips() {
+        let client = HashMap::new();
+        let empty = vec![Column::default(); SIDE * SIDE];
+        for columns in [&empty[..0], &empty[1..]] {
+            let reply = encode_reply(17, Some(columns), &[]);
+            assert_eq!(reply_id(&reply), Some(17));
+            assert_eq!(decode_reply(&reply, &client, 1).unwrap(), None);
+        }
+        let reply = encode_reply(18, Some(&empty), &[]);
+        assert_eq!(decode_reply(&reply, &client, 1).unwrap(), Some(empty));
     }
 
     #[test]
