@@ -1,0 +1,350 @@
+#!/usr/bin/env python3
+"""Exercise gameplay alongside TNT with the same launcher and server trace as tnt_load.py.
+
+Plain runs sprint a fixed number of ticks. Audits step one tick at a time, sampling
+the level thread between steps. Never compare their wall times. Chunk flights
+measure cold generation and a warm revisit separately. Each run owns one save.
+"""
+import argparse
+from collections import Counter
+import hashlib
+import json
+from pathlib import Path
+import time
+
+if __package__:
+    from . import stress_scenes as scenes, tnt_load as load
+else:
+    import stress_scenes as scenes
+    import tnt_load as load
+
+bench = load.bench
+Y, Z = 195, -24
+
+
+def items(*stacks):
+    return "{Items:[" + ",".join(
+        f'{{Slot:{slot}b,id:"minecraft:{name}",count:{n}}}' for slot, (name, n) in enumerate(stacks)) + "]}"
+
+
+def sorter(x, y=Y, z=Z):
+    """A 41+4 filter. Signal 3 unlocks the lower hopper. Signal 2 locks it."""
+    blocks = [
+        (0, -1, "obsidian"), (0, 0, "obsidian"), (0, 1, "obsidian"), (0, 2, "obsidian"),
+        (0, 3, "obsidian"), (0, 4, "obsidian"), (1, 2, "obsidian"), (1, 4, "obsidian"),
+        (1, 3, "repeater[facing=south]"), (1, 1, "redstone_wall_torch[facing=north]"),
+        (2, -1, "barrel"), (2, 0, "hopper[facing=north]"),
+        (2, 1, "obsidian"), (2, 2, "obsidian"), (2, 3, "obsidian"),
+        (3, 0, "hopper[facing=north]" + items(("iron_ingot", 41), ("diorite", 1),
+                                          ("granite", 1), ("andesite", 1), ("tuff", 1))),
+        (3, 1, "comparator[facing=north]"), (3, 2, "redstone_wire"),
+        (3, 3, "redstone_wire"), (2, 4, "redstone_wire"),
+        (4, 0, "barrel" + items(("iron_ingot", 32), ("cobblestone", 16))),
+    ]
+    return [f"setblock {x} {y + dy} {z + dz} {state}" for dy, dz, state in blocks]
+
+
+def machines(scene, n):
+    commands = [f"fill -16 {Y} -18 16 {Y + 10} -17 obsidian"]
+    for i in range(n):
+        commands.extend(sorter(-12 + 3 * i))
+    if scene == "farms":
+        commands += ["fill -14 195 -35 14 195 -27 obsidian", "fill -12 196 -33 12 196 -32 barrel",
+                     "fill -12 197 -33 12 197 -32 hopper[facing=down]"]
+        for i in range(32 * n):
+            x = i % 25 - 11.5
+            z = -32.5 + i // 25 % 2
+            commands.append(f'summon item {x} 198.3 {z} {{Item:{{id:"minecraft:wheat",count:3}}}}')
+            commands.append(f"summon experience_orb {x} 199 {z} {{Value:3s}}")
+    else:
+        commands += ["fill -14 195 -35 14 195 -27 obsidian"]
+        for i in range(n):
+            x = -12 + 3*i
+            for dz, state in [(-34, "redstone_lamp"), (-33, "observer[facing=south]"),
+                              (-32, "observer[facing=north]"), (-31, "sticky_piston[facing=south]"),
+                              (-30, "stone")]:
+                commands.append(f"setblock {x} 196 {dz} {state}")
+    return commands, (-15, 195, -36, 15, 205, -19), (0.5, 204, -47.5, 24)
+
+
+def physics(n):
+    commands = ["fill -23 289 -14 23 289 20 stone", "fill -22 304 -7 22 304 -7 stone",
+                f"fill -22 305 -7 22 {304+n} -7 sand", "fill -22 304 -7 22 304 -7 air"]
+    for i in range(n):
+        x = -18 + i * 4
+        commands.extend([f"fill {x} 289 -4 {x} 289 10 redstone_block",
+                         f"fill {x} 290 -4 {x} 290 10 powered_rail[shape=north_south]",
+                         f"fill {x} 290 11 {x} 290 15 rail[shape=north_south]",
+                         f"fill {x-2} 290 12 {x-1} 290 12 rail[shape=east_west]",
+                         f"setblock {x+1} 290 12 redstone_block",
+                         f"summon minecart {x+.5} 290.1 -3.5 {{Motion:[0.0d,0.0d,0.4d]}}",
+                         f"summon cow {x+.5} 290 17.5 {{PersistenceRequired:1b}}"])
+        for j in range(12):
+            commands.append(f"summon arrow {x+.5} {291+.06*j} 12 {{Motion:[0.0d,0.0d,1.5d]}}")
+    return commands, (-23, 289, -9, 23, 310, 19), (0.5, 297, -22.5, 14)
+
+
+def fluids(n):
+    commands = ["fill -16 287 -15 36 287 14 stone", "fill -16 288 -15 36 288 -15 stone",
+                "fill -16 288 14 36 288 14 stone", "fill -16 288 -14 5 290 13 stone",
+                "fill 6 288 -14 10 289 13 stone", "fill 11 288 -14 13 288 13 stone",
+                "fill 20 288 -14 33 289 13 stone"]
+    for i in range(n):
+        z = -13 + 3*i
+        commands += [f"setblock 12 289 {z} water", f"setblock 20 290 {z} lava",
+                     f"setblock 4 291 {z} water", f"setblock 15 288 {z} cobbled_deepslate"]
+    return commands, (-16, 287, -15, 36, 295, 14), (16.5, 301, -24.5, 25)
+
+
+def crowds(n):
+    commands = scenes.floor(0, -19) + scenes.mob_ai(0, -19)[:5 + n * 50]
+    for i in range(n):
+        x = 2*i - 10
+        commands.extend([f"setblock {x} 290 14 composter",
+                         f"summon villager {x+.5} 290 9.5 {{PersistenceRequired:1b}}",
+                         f"summon husk {x+.5} 290 5.5 {{PersistenceRequired:1b}}"])
+    return commands, (-24, 289, -17, 24, 304, 21), (0.5, 298, -19.5, 15)
+
+
+def effects(n):
+    commands = []
+    for x in (-32, 0, 32):
+        commands += scenes.floor(x, -19)
+    commands += scenes.frames(0, -19)[:1 + 50*n] + scenes.signs(-34, -19)
+    commands += scenes.chests(34, -19)
+    commands += ["fill -48 289 -15 48 289 -15 sea_lantern", "fill -48 289 0 48 289 0 glowstone"]
+    rocket = ('{LifeTime:18,FireworksItem:{id:"minecraft:firework_rocket",count:1,'
+              'components:{"minecraft:fireworks":{explosions:[{shape:"large_ball",'
+              'colors:[I;16711680,65280,255],has_trail:1b}]}}}}')
+    for i in range(n * 8):
+        commands.append(f"summon firework_rocket {i%45-22} 290 {-14+i//45} {rocket}")
+    return commands, (-50, 289, -15, 50, 305, 3), (0.5, 299, -39.5, 7)
+
+
+def inspect(ctl, area):
+    return ctl("tnt-bench inspect " + " ".join(map(str, area)), timeout=90)
+
+
+def compact(sample):
+    rows = sample["entities"]
+    return {
+        "counts": sample["counts"], "signals": sample["signals"],
+        "entities": dict(Counter(row["type"] for row in rows)),
+        "paths": sum(bool(row.get("path")) for row in rows),
+        "targets": sum(bool(row.get("target")) for row in rows),
+        "professions": dict(Counter(row["profession"] for row in rows if row.get("profession"))),
+        "ground_xp": sum(row.get("xp", 0) for row in rows),
+        "ground_items": sum(row.get("stack", {}).get("count", 0) for row in rows),
+        "stored": dict(sum((Counter({s["item"]: s["count"]}) for *_, slots in sample["inventory"]
+                             for s in slots if s), Counter())),
+        "output_iron": sum(s["count"] for _, y, z, slots in sample["inventory"] if y == Y+2 and z == Z-1
+                           for s in slots if s and s["item"] == "minecraft:iron_ingot"),
+        "block_digest": fingerprint(sample["blocks"]), "inventory_digest": fingerprint(sample["inventory"]),
+    }
+
+
+def fingerprint(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def check_output(args, report):
+    before, after = report["before"], report["after"]
+    if args.scene in ("farms", "redstone", "mixed"):
+        if len(before["signals"]) != args.scale:
+            raise RuntimeError("missing comparator")
+        if before["stored"].get("minecraft:iron_ingot") != 73 * args.scale:
+            raise RuntimeError("wrong filter or supply inventory")
+        if after["stored"].get("minecraft:iron_ingot") != 73 * args.scale:
+            raise RuntimeError("iron lost or duplicated")
+        if args.ticks >= 320 and after["output_iron"] != 32 * args.scale:
+            raise RuntimeError("sorters did not transfer exactly 32 ingots each")
+        if args.scene == "farms":
+            wheat = after["stored"].get("minecraft:wheat", 0)
+            if wheat == 0 or wheat + after["ground_items"] != 96 * args.scale:
+                raise RuntimeError("missing farm production")
+    elif args.scene == "physics":
+        if after["counts"].get("minecraft:sand") != 45 * args.scale:
+            raise RuntimeError("wrong landing count")
+        if before["entities"].get("minecraft:minecart") != args.scale:
+            raise RuntimeError("missing carts")
+    elif args.scene == "mobs":
+        if sum(before["entities"].values()) < 52 * args.scale:
+            raise RuntimeError("incomplete spawn")
+    elif args.scene == "fluids":
+        if before["block_digest"] == after["block_digest"] or not after["counts"].get("minecraft:water"):
+            raise RuntimeError("missing fluid updates")
+
+
+def watch(args, ctl, area, report):
+    """Lightweight trace in sprints. Sample full machine states only between steps in audits."""
+    rows = []
+    steps = args.detail == "audit"
+    deadline = time.monotonic() + args.timeout
+    markers = []
+    with (args.out / "steps.jsonl").open("w", encoding="utf-8") as log:
+        for goal in range(1, args.ticks + 1) if steps else [args.ticks]:
+            ctl("command tick step 1" if steps else f"command tick sprint {goal}", timeout=args.timeout)
+            while len(rows) < goal:
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    raise TimeoutError(f"no completion after {len(rows)} ticks")
+                sample = ctl("tnt-bench read", timeout=left)
+                if sample["overflow"]:
+                    raise RuntimeError("incomplete level trace")
+                rows.extend(sample["rows"])
+                if len(rows) < goal:
+                    time.sleep(.01 if steps else .1)
+            if len(rows) != goal:
+                raise RuntimeError("unexpected extra simulation ticks")
+            if steps:
+                state = inspect(ctl, area)
+                item = compact(state)
+                markers.append([item["block_digest"], item["inventory_digest"], item["signals"]])
+                log.write(json.dumps({"tick": goal, "sample": item, "entities": state["entities"]}) + "\n")
+                if args.shots and goal in (5, 15, 20, 25, 35, 50, 100, 150, 200, 250):
+                    ctl(f"screenshot {args.out / f'step-{goal:04}.png'}")
+    if markers:
+        report["machine_trace"] = fingerprint(markers)
+    if any(r["index"] != i+1 or r["game_time"] != rows[0]["game_time"] + i for i, r in enumerate(rows)):
+        raise RuntimeError("missing game tick")
+    load.write_json(args.out / "ticks.json", rows)
+    report["world_ms"] = load.distribution(r["world_ms"] for r in rows)
+    if args.scene == "mixed":
+        report["tnt"] = {}
+        load.summarize(argparse.Namespace(scene="chain", detail=args.detail, side=10), rows, report["tnt"])
+
+
+def setup(ctl, args, report):
+    if args.scene in ("farms", "redstone", "mixed"):
+        commands, area, view = machines(args.scene, args.scale)
+    else:
+        commands, area, view = {"physics": physics, "mobs": crowds, "fluids": fluids,
+                                "effects": effects}[args.scene](args.scale)
+    x, y, z, pitch = view
+    if args.view == "wide":
+        z -= 32
+        y += 14
+    ctl(f"fly {x} {y} {z} {x} {y} {z} 0.1 {pitch}")
+    ctl(f"look 0 {pitch}")
+    bench.wait_loaded(ctl, lambda p: abs(p[2]-z) < 1, 180, bench.view_chunks(12))
+    ctl("command tick freeze")
+    report["command_hash"] = fingerprint(commands)
+    with (args.out / "commands.jsonl").open("w", encoding="utf-8") as log:
+        for command in commands:
+            reply = ctl("command " + command)
+            log.write(json.dumps([command, reply.get("chat", [])[-1:]]) + "\n")
+    if args.scene == "mixed":
+        if ctl("fill -5 195 -5 4 204 4 tnt")["count"] != 1000:
+            raise RuntimeError("incomplete TNT volume")
+    sample = inspect(ctl, area)
+    load.write_json(args.out / "before.json", sample)
+    report["before"] = compact(sample)
+    report["start"] = ctl("tnt-bench start " + ("chain 10" if args.scene == "mixed" else "track 1")
+                          + (" audit" if args.detail == "audit" else ""))
+    time.sleep(.75)
+    if args.shots:
+        ctl(f"screenshot {args.out / 'before.png'}")
+    if args.scene == "mixed":
+        ctl("setblock 0 200 5 redstone_block")
+    return area
+
+
+def flight(ctl, args, report, sampler):
+    """Same start, route, duration, distance and options on the two visits."""
+    ctl("fill -15 200 -15 15 200 15 glowstone")
+    ctl("command summon armor_stand 0.5 201 0.5 {ShowArms:1b}")
+    area = (-15, 200, -15, 15, 201, 15)
+    initial = load.state(ctl, [area])
+    if initial["counts"].get("minecraft:glowstone") != 961:
+        raise RuntimeError("missing edits")
+    route = f"0.5 137 0.5 0.5 137 {64 * args.scale + .5} {args.seconds} 26 raw"
+    report["route"] = route
+    for visit in ("cold", "warm"):
+        ctl("fly 0.5 137 0.5 0.5 137 0.5 0.1 26")
+        bench.wait_loaded(ctl, lambda p: abs(p[2]-.5) < 2, 180, bench.view_chunks(12))
+        begin = time.time()
+        raw = ctl("fly " + route, timeout=args.timeout)
+        end = time.time()
+        load.write_json(args.out / (visit + ".json"), raw)
+        stats = {key: load.distribution(raw[key]) for key in ("frame_ms", "cpu_ms", "gpu_ms") if raw.get(key)}
+        stats.update(sampler.summary([(begin, end)]))
+        stats["elapsed_s"] = end - begin
+        status = ctl("status")
+        stats["endpoint"] = {k: status.get(k) for k in ("chunks", "pending_chunks", "meshed_sections",
+                                                         "streaming", "generated_chunks", "position")}
+        if args.shots:
+            ctl(f"screenshot {args.out / (visit + '.png')}")
+        ready = bench.wait_loaded(ctl, lambda p: abs(p[2]-64*args.scale-.5) < 2, 180, bench.view_chunks(12))
+        stats["settle_s"] = ready - end
+        since = time.monotonic()
+        ctl("save-all", timeout=90)
+        stats["save_s"] = time.monotonic() - since
+        report[visit] = stats
+        ctl("disconnect")
+        ctl("open Load", timeout=90)
+        bench.wait_loaded(ctl, lambda p: True, 180, bench.view_chunks(12))
+    ctl("fly 0.5 202 0.5 0.5 202 0.5 0.1 26")
+    bench.wait_loaded(ctl, lambda p: abs(p[2]-.5) < 2, 180, bench.view_chunks(12))
+    if initial != load.state(ctl, [area]):
+        raise RuntimeError("block mismatch after save")
+    report["saved_blocks"] = initial
+    report["entities"] = ctl("entities 16")["entities"]
+    if not any(e["type"] == "minecraft:armor_stand" for e in report["entities"]):
+        raise RuntimeError("saved armor stand missing")
+
+
+def run(args):
+    args.out = args.out.resolve()
+    args.out.mkdir(parents=True)
+    report = dict(scene=args.scene, scale=args.scale, ticks=args.ticks, detail=args.detail, view=args.view,
+                  seed=42, size=[args.width, args.height], shots=args.shots, binary=args.client.name,
+                  sha256=load.digest(args.client), completed=False)
+    with load.session(args, report) as (ctl, _, sampler):
+        bench.wait_loaded(ctl, lambda p: True, 180, bench.view_chunks(12))
+        report["renderer"] = ctl("status")["renderer"]
+        if args.scene == "chunks":
+            flight(ctl, args, report, sampler)
+        else:
+            area = setup(ctl, args, report)
+            ctl("stats reset")
+            begin = time.time()
+            watch(args, ctl, area, report)
+            end = time.time()
+            report.update(elapsed_s=end - begin, **sampler.summary([(begin, end)]))
+            raw = ctl("stats raw")
+            load.write_json(args.out / "stats.json", raw)
+            report["frame_ms"] = load.distribution(raw["frame_ms"])
+            sample = inspect(ctl, area)
+            load.write_json(args.out / "after.json", sample)
+            report["after"] = compact(sample)
+            if args.shots:
+                ctl(f"screenshot {args.out / 'after.png'}")
+            check_output(args, report)
+        report["completed"] = True
+    print(json.dumps(report, indent=2))
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--client", type=Path, required=True)
+    p.add_argument("--resources", type=Path, default=Path(".local/horizon-client/26.4.1"))
+    p.add_argument("--out", type=Path, required=True)
+    p.add_argument("--scene", required=True, choices=("mobs", "physics", "fluids", "effects", "chunks",
+                                                       "redstone", "farms", "mixed"))
+    p.add_argument("--scale", type=int, default=10, choices=range(1, 11))
+    p.add_argument("--ticks", type=int, default=320)
+    p.add_argument("--seconds", type=float, default=10)
+    p.add_argument("--view", choices=("close", "wide"), default="close")
+    p.add_argument("--detail", choices=("plain", "audit"), default="plain")
+    p.add_argument("--shots", action="store_true")
+    p.add_argument("--timeout", type=float, default=180)
+    p.add_argument("--width", type=int, default=1920)
+    p.add_argument("--height", type=int, default=1080)
+    args = p.parse_args()
+    if not 1 <= args.ticks <= 8192 or min(args.width, args.height, args.timeout, args.seconds) <= 0:
+        p.error("invalid size, ticks or time limit")
+    run(args)
+
+
+if __name__ == "__main__":
+    main()

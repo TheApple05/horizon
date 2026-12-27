@@ -127,10 +127,124 @@ impl Probe {
 }
 
 impl Game<'_> {
+    // A consistent server-side sample. Called only between test intervals or
+    // while stepping the game one tick at a time, never on the timed hot path.
+    fn inspect_load(&self, lo: [i32; 3], hi: [i32; 3]) -> Value {
+        let mut result = self.server_blocks_json(lo, hi);
+        result["time"] = json!(self.world.game_time);
+        let mut inventory = Vec::new();
+        for y in lo[1]..=hi[1] {
+            for z in lo[2]..=hi[2] {
+                for x in lo[0]..=hi[0] {
+                    if let Some(be) = self.world.block_entities.get(&(x, y, z))
+                        && !be.slots().is_empty()
+                    {
+                        let slots: Vec<_> = be
+                            .slots()
+                            .iter()
+                            .map(|s| s.as_ref().map(|s| self.stack_value(s)))
+                            .collect();
+                        inventory.push(json!([x, y, z, slots]));
+                    }
+                }
+            }
+        }
+        result["inventory"] = json!(inventory);
+        let inside = |x: f64, y: f64, z: f64| {
+            [x, y, z]
+                .into_iter()
+                .enumerate()
+                .all(|(i, v)| f64::from(lo[i]) <= v && v < f64::from(hi[i]) + 1.0)
+        };
+        let mut entities = Vec::new();
+        for m in self.mobs.iter().filter(|m| !m.removed) {
+            let p = m.position;
+            if inside(p.x, p.y, p.z) {
+                let kind = m.kind.id.as_str();
+                let profession = (kind == "minecraft:villager")
+                    .then(|| horizon_client::mobs::villager::reported_profession(m));
+                entities.push(json!({"id":m.id,"type":kind,"p":[p.x,p.y,p.z],
+                    "hp":m.health,"target":m.ai.target.is_some(),"path":m.ai.nav.path.is_some(),
+                    "profession":profession}));
+            }
+        }
+        for c in &self.carts {
+            let p = c.position;
+            if inside(p.x, p.y, p.z) {
+                entities.push(json!({"id":c.id,"type":"minecraft:minecart","p":[p.x,p.y,p.z]}));
+            }
+        }
+        for d in &self.dropped {
+            let p = d.position;
+            if inside(p.x, p.y, p.z) {
+                entities.push(json!({"id":d.id,"type":"minecraft:item","p":[p.x,p.y,p.z],
+                    "stack":self.stack_value(&d.stack)}));
+            }
+        }
+        for o in &self.orbs {
+            let p = o.position;
+            if inside(p.x, p.y, p.z) {
+                entities.push(
+                    json!({"id":o.id,"type":"minecraft:experience_orb","p":[p.x,p.y,p.z],
+                    "xp":i64::from(o.value) * i64::from(o.count)}),
+                );
+            }
+        }
+        result["entities"] = json!(entities);
+        result
+    }
+
     pub(in crate::game) fn tnt_bench(&mut self, args: &[&str]) -> Result<Value> {
-        if args == ["read"] {
-            let feed = self.agent.tnt_feed.as_ref().ok_or("no active TNT probe")?;
-            let Feed { rows, overflow } = std::mem::take(&mut *feed.lock().unwrap());
+        if let ["inspect", xyz @ ..] = args {
+            if xyz.len() != 6 {
+                return Err("inspect X Y Z X Y Z".into());
+            }
+            let mut corners = [[0; 3]; 2];
+            for (coord, n) in corners.iter_mut().flatten().zip(xyz) {
+                *coord = n.parse()?;
+            }
+            let (lo, hi) = super::block_box(corners[0], corners[1])?;
+            let server = self
+                .integrated
+                .as_ref()
+                .ok_or("requires an integrated test world")?;
+            return server
+                .call(move |g| g.in_owner_level(move |g| g.inspect_load(lo, hi)))
+                .ok_or_else(|| NO_ANSWER.into());
+        }
+        if args == ["wire"] {
+            let server = self
+                .integrated
+                .as_ref()
+                .ok_or("requires an integrated test world")?;
+            return server
+                .call(|g| {
+                    let mut samples = Vec::new();
+                    if let Some(host) = &g.lan {
+                        for guest in &host.hub.guests {
+                            if let Some((input, output)) = guest.sender.wire_bytes() {
+                                samples.push(
+                                    json!({"name":guest.name,"received":input,"sent":output}),
+                                );
+                            }
+                        }
+                    }
+                    json!({"connections":samples})
+                })
+                .ok_or_else(|| NO_ANSWER.into());
+        }
+        if args == ["read"] || args == ["view"] {
+            let Feed { rows, overflow } = if args == ["read"] {
+                let feed = self.agent.tnt_feed.as_ref().ok_or("no active TNT probe")?;
+                std::mem::take(&mut *feed.lock().unwrap())
+            } else {
+                Feed::default()
+            };
+            let first = self.tnts.first().map(|t| {
+                json!({
+                    "id":t.id, "fuse":t.fuse, "p":[t.position.x, t.position.y, t.position.z]
+                })
+            });
             let pose = self.player.as_ref().map(|p| {
                 json!({
                     "position":[p.position.x, p.position.y, p.position.z],
@@ -138,7 +252,7 @@ impl Game<'_> {
                 })
             });
             return Ok(
-                json!({"rows":rows, "overflow":overflow, "tracked":self.tnts.len(), "pose":pose}),
+                json!({"rows":rows, "overflow":overflow, "tracked":self.tnts.len(), "first":first, "pose":pose}),
             );
         }
         let ["start", kind, side, rest @ ..] = args else {
