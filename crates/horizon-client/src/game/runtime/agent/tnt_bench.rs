@@ -252,7 +252,8 @@ impl Game<'_> {
                 })
             });
             return Ok(
-                json!({"rows":rows, "overflow":overflow, "tracked":self.tnts.len(), "first":first, "pose":pose}),
+                json!({"rows":rows, "overflow":overflow, "tracked":self.tnts.len(), "first":first, "pose":pose,
+                    "frame":self.frames, "recorded":self.frame_stats.recorded_frames()}),
             );
         }
         let ["start", kind, side, rest @ ..] = args else {

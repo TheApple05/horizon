@@ -192,7 +192,43 @@ def observe(args, ctl, report, proc, observer=None):
         raise RuntimeError(f"expected {args.ticks} ticks, observed {len(rows)}")
     write_json(args.out / "ticks.json", rows)
     write_json(args.out / "samples.json", samples)
+    busy_frames(samples, rows, raw, report)
     return rows
+
+
+def busy_frames(samples, rows, raw, report, other=False):
+    """Include every observed frame enclosing the highest-density blast ticks.
+
+    Bracket each boundary by a control sample. A single long server tick
+    contributes its entire render interval. Never infer FPS from game time.
+    """
+    peak = max((row["blasts"] for row in rows), default=0)
+    busy = [r["index"] for r in rows if r["blasts"] * 10 >= peak and (peak or r["moved"])]
+    if not busy or not samples:
+        return
+    # During one long tick, many samples have the same completed index.
+    # Go back before that run of samples, and through the following update.
+    start = max((i for i, sample in enumerate(samples) if sample["ticks"] < busy[0] - 1), default=-1)
+    end = next((i for i, sample in enumerate(samples) if sample["ticks"] > busy[-1]), len(samples)-1)
+
+    def viewpoint(sample):
+        return sample["observer"] if other else sample
+
+    left = viewpoint(samples[start])["recorded"] if start >= 0 else 0
+    right = viewpoint(samples[end])["recorded"]
+    frames = raw["frame_ms"][left:right]
+    report["busy"] = dict(start_tick=busy[0], end_tick=busy[-1], first_frame=left, end_frame=right,
+                          frame_ms=distribution(frames), fps=1000/statistics.mean(frames) if frames else None)
+    views = [viewpoint(s) for s in samples[max(start,0):end+1]]
+    report["control_ms"] = distribution(v["reply_ms"] for v in views)
+    report["tracked_peak_busy"] = max((v["tracked"] for v in views), default=0)
+    if not other:
+        report["visible_gaps_to_check"] = [
+            s["t"] for s in samples if 0 < s["ticks"] <= len(rows)
+            and rows[s["ticks"]-1]["live"] > 0 and s["tracked"] == 0]
+        if report.get("input"):
+            report["command_ms"] = distribution(item["reply_ms"] for item in report["input"])
+            report["max_command_lateness_ms"] = max((v["sent"]-v["due"])*1000 for v in report["input"])
 
 
 def summarize(args, rows, report):
@@ -229,7 +265,7 @@ def summarize(args, rows, report):
         raise RuntimeError("the synchronized detonation did not complete in a single tick")
     if args.scene == "live" and window[0]["moved"] != args.side ** 3:
         raise RuntimeError("some initial fuses did not advance")
-    if args.scene == "chain" and report["primed"] <= 1:
+    if args.scene == "chain" and report["primed"] < min(2, args.side**3):
         raise RuntimeError("chain never propagated")
     if report["primed"] != report["blasts"] + report["final_live"]:
         raise RuntimeError("unexplained loss or extra priming")
@@ -416,6 +452,7 @@ def run(args):
                 write_json(args.out / "observer/stats.json", raw)
                 info.update(frame_ms=distribution(raw["frame_ms"]), **guest_memory.summary([(began, ended)]))
                 info["end"] = guest("tnt-bench view")
+                busy_frames(json.loads((args.out / "samples.json").read_text()), rows, raw, info, other=True)
             report["after"] = state(ctl, boxes(args.side, args.floor))
             time.sleep(.6)
             report["client_after"] = state(ctl, boxes(args.side, args.floor), client=True)
