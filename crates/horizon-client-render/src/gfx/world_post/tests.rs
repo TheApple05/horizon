@@ -638,6 +638,7 @@ fn picture(
         dimension: wgpu::TextureDimension::D2,
         format: HISTORY_FORMAT,
         usage: wgpu::TextureUsages::TEXTURE_BINDING
+            | wgpu::TextureUsages::RENDER_ATTACHMENT
             | wgpu::TextureUsages::COPY_SRC
             | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
@@ -661,8 +662,8 @@ fn picture(
     texture.create_view(&Default::default())
 }
 
-/// The red of an `Rgba16Float` texture 32 texels wide (a row is 256 bytes).
-fn reds(device: &wgpu::Device, queue: &wgpu::Queue, texture: &wgpu::Texture) -> Vec<f32> {
+/// An `Rgba16Float` texture 32 texels wide (a row is 256 bytes).
+fn pixels(device: &wgpu::Device, queue: &wgpu::Queue, texture: &wgpu::Texture) -> Vec<[f32; 4]> {
     let size = texture.size();
     assert_eq!(size.width, 32);
     let buffer = device.create_buffer(&wgpu::BufferDescriptor {
@@ -700,8 +701,68 @@ fn reds(device: &wgpu::Device, queue: &wgpu::Queue, texture: &wgpu::Texture) -> 
         .as_chunks::<4>()
         .0
         .iter()
-        .map(|c| half::f16::from_bits(c[0]).to_f32())
+        .map(|c| c.map(|v| half::f16::from_bits(v).to_f32()))
         .collect()
+}
+
+fn reds(device: &wgpu::Device, queue: &wgpu::Queue, texture: &wgpu::Texture) -> Vec<f32> {
+    pixels(device, queue, texture)
+        .into_iter()
+        .map(|c| c[0])
+        .collect()
+}
+
+/// Native TAA presents the resolved frame and retains the same HDR colour and alpha for
+/// the next frame. Check both slots across a cut, including the fallback on older devices.
+#[test]
+fn native_taa_keeps_the_picture_it_displays() {
+    let _gpu = crate::gfx::test_gpu::lock();
+    let Some((device, queue)) = test_device() else {
+        return;
+    };
+    let mut post = Post::new(&device, HISTORY_FORMAT);
+    if !post.supports_taa() {
+        return;
+    }
+    post.taa = true;
+    post.upscale = 1.0;
+    let size = [32, 16];
+    let screen = picture(&device, &queue, size, |_, _| 0.0);
+    let mut uploads = crate::gfx::upload::Uploads::new(&device);
+    for (red, cut) in [(2.5, false), (2.5, false), (0.5, true)] {
+        if cut {
+            post.forget_history();
+        }
+        post.jitter(size, true, false, Mat4::IDENTITY, DVec3::ZERO, None);
+        let (world, _) = post.prepare(&device, size, true, false).unwrap();
+        let mut encoder = device.create_command_encoder(&Default::default());
+        let color = wgpu::Color {
+            r: red,
+            g: 0.25,
+            b: 0.0,
+            a: 0.75,
+        };
+        drop(encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &world,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(color),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            ..Default::default()
+        }));
+        post.finish(&device, &queue, &mut uploads, &mut encoder, &screen, None);
+        uploads.finish(&encoder);
+        queue.submit([encoder.finish()]);
+        let (_, frame, history) = post.taa_frame().unwrap();
+        let saved = &history.history[(frame.index % 2) as usize];
+        let shown = pixels(&device, &queue, screen.texture());
+        assert!(shown.iter().all(|c| *c == [red as f32, 0.25, 0.0, 0.75]));
+        assert_eq!(pixels(&device, &queue, saved.texture()), shown);
+    }
 }
 
 /// Under `[frame] antialiasing = "engine"` TAA, and a hooked upscaler, read the pack's

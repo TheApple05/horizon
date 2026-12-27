@@ -183,7 +183,7 @@ fn clip_box(c: vec3<f32>, lo: vec3<f32>, hi: vec3<f32>) -> vec3<f32> {
 // It runs at the history's size, which upscaling makes larger than the world's.
 // The history is unjittered: each output pixel takes the world pixel whose
 // jittered sample lands nearest its centre, weighted by how near it lands.
-@fragment fn fs_taa(in: PostOut) -> @location(0) vec4<f32> {
+fn resolve_taa(in: PostOut) -> vec4<f32> {
     let size = vec2<f32>(textureDimensions(world));
     // The jitter moved the scene by `jitter` in clip space: where this pixel's
     // point was drawn, in world pixels.
@@ -245,4 +245,19 @@ fn clip_box(c: vec3<f32>, lo: vec3<f32>, hi: vec3<f32>) -> vec3<f32> {
     let off = (drawn - (vec2<f32>(p) + 0.5)) * vec2<f32>(textureDimensions(history)) / size;
     let share = mix(0.1, 0.3, moving) * exp(-2.0 * dot(off, off));
     return vec4(unweigh(mix(past, now, share)), centre.a);
+}
+
+@fragment fn fs_taa(in: PostOut) -> @location(0) vec4<f32> {
+    return resolve_taa(in);
+}
+
+struct TaaOutputs {
+    @location(0) history: vec4<f32>,
+    @location(1) screen: vec4<f32>,
+}
+
+// At 1:1 the screen used to sample the just-written half-float history.
+@fragment fn fs_taa_screen(in: PostOut) -> TaaOutputs {
+    let color = resolve_taa(in);
+    return TaaOutputs(color, quantizeToF16(color));
 }
