@@ -220,6 +220,12 @@ impl Game<'_> {
                 .call(move |g| g.in_owner_level(move |g| g.inspect_load(lo, hi)))
                 .ok_or_else(|| NO_ANSWER.into());
         }
+        if args == ["effects"] {
+            return Ok(json!({
+                "sounds": self.audio.census(), "heard": self.audio.heard,
+                "particles": self.particles.made(), "pickups": self.pickups.made(),
+            }));
+        }
         if args == ["wire"] {
             let server = self
                 .integrated

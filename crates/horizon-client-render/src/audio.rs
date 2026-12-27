@@ -2705,6 +2705,8 @@ fn build_stream<T: cpal::SizedSample + cpal::FromSample<f32>>(
     let mut scratch = Vec::new();
     let on_error = mixer.clone();
     let error_token = token.clone();
+    #[cfg(feature = "benchmark-output")]
+    let silent_sink = std::env::var("HORIZON_TEST_SILENT_SINK").is_ok_and(|v| v == "1");
     let stream = device.build_output_stream(
         stream_config,
         move |data: &mut [T], _| {
@@ -2726,6 +2728,12 @@ fn build_stream<T: cpal::SizedSample + cpal::FromSample<f32>>(
             }
             for (out, s) in data.iter_mut().zip(&scratch) {
                 *out = T::from_sample(*s);
+            }
+            // Keep lookup, decoding, spatialization, mixing and the regular
+            // device callback. Silence only this test process at its output.
+            #[cfg(feature = "benchmark-output")]
+            if silent_sink {
+                data.fill(T::from_sample(0.0));
             }
         },
         move |e| {
@@ -4061,6 +4069,13 @@ impl Audio {
     /// The engine's table sizes and the mixer's channels (`status`).
     pub fn census(&self) -> serde_json::Value {
         let mut census = self.engine.census();
+        #[cfg(feature = "benchmark-output")]
+        if let Ok(mixer) = self.backend.mixer.lock() {
+            census["output_frames"] = mixer.output_frames.into();
+            census["silent_sink"] = std::env::var("HORIZON_TEST_SILENT_SINK")
+                .is_ok_and(|v| v == "1")
+                .into();
+        }
         census["channels"] = self
             .backend
             .mixer

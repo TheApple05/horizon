@@ -139,7 +139,7 @@ wgpu = { version = "31.0.1", default-features = false, features = ["gles"] }
 upstream-parallel-mobs = ["horizon-gameplay/upstream-parallel-mobs"]
 default = ["audio", "controllers", "horizon-extras"]
 # Scoped trait-mod installation for a mod's own tests.
-testing = []
+testing = ["horizon-client-render/benchmark-output"]
 # The deterministic mob-tick microbenchmark harness (game/mobs/mob_tick_bench.rs):
 # off in every shipped build, on only for the mob_tick_bench example.
 mob-tick-bench = []
