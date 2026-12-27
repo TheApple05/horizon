@@ -92,3 +92,32 @@ The output records the peak sequence, time, space breakdown, upper-bound witness
 | Invalid input | The trace fails structural checks. Exit 2. |
 
 Repeat actual cold mapping, reload, rollback and stress runs with matching checkpoints on discrete and unified hardware. Keep each failed trace. Optional checkpoint growth is a diagnostic, and absent checkpoints say nothing about leaks. This reducer cannot establish energy, complete workload coverage, authenticity, or results for other devices or runs. Synthetic data is for verifier tests only.
+
+## Check retained meshes during a handoff
+
+Use the offscreen [Vulkan example](../../crates/horizon-client-render/examples/lod_handoff_memory.rs)
+in a disposable test home with a working window system. It creates its own
+geometry, textures and hidden window. From the repository root, run
+
+```sh
+D=$(mktemp -d)
+HORIZON_HOME="$D/game" HORIZON_LAUNCHER_HOME="$D/launcher" \
+XDG_DATA_HOME="$D/data" XDG_CONFIG_HOME="$D/config" HORIZON_NO_AUDIO=1 \
+HORIZON_LAUNCHER_NO_SELF_UPDATE=1 HORIZON_TELEMETRY_URL=off \
+cargo run --locked -p horizon-client-render --example lod_handoff_memory
+```
+
+The first mesh uses 36 slots. During replacement, the old mesh remains
+allocated alongside 12 new slots. A second replacement keeps the original
+36 and the latest 20. After the fade, only 20 remain. Removing the tile
+must leave no live vertices. Repeat 64 invalid uploads with missing bounds
+and check that arena occupancy stays unchanged. Each invalid upload once
+lost 6,144 bytes on the tested Linux software Vulkan configuration.
+
+Compare requested vertex bytes with the occupied ranges in the solid and
+translucent arenas. Packed solid quads occupy their actual packed length.
+Water quads use four slots. A range may include padding, and an empty page
+can stay reserved for reuse. The three values describe overlapping storage.
+Never add them together or substitute them for a simultaneous physical
+residency trace. The portable unit test also counts both animated layer
+lists until the stand-in is released.
