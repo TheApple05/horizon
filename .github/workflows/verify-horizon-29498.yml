@@ -15,7 +15,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: self-check-${{ github.ref }}
+  group: self-check-${{ github.sha }}
   cancel-in-progress: true
 env:
   UPSTREAM: ${{ inputs.upstream || 'horizon-rust/horizon' }}
@@ -33,7 +33,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: c02241d6afe9046cb579255a8eaa1e1627703588
+          ref: 127fa1d5b91ed88127370e4792a9a80e481616fe
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
@@ -68,7 +68,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: c02241d6afe9046cb579255a8eaa1e1627703588
+          ref: 127fa1d5b91ed88127370e4792a9a80e481616fe
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
@@ -125,7 +125,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: c02241d6afe9046cb579255a8eaa1e1627703588
+          ref: 127fa1d5b91ed88127370e4792a9a80e481616fe
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
@@ -155,7 +155,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: c02241d6afe9046cb579255a8eaa1e1627703588
+          ref: 127fa1d5b91ed88127370e4792a9a80e481616fe
           persist-credentials: false
       - name: Isolate temporary homes and select the runner JDK
         shell: pwsh
@@ -184,4 +184,6 @@ jobs:
           path: ${{ runner.temp }}/horizon-installer-tests.exe
           retention-days: 1
           if-no-files-found: error
+      - name: Run the stock client mapping stages without a game jar
+        run: cargo test --locked --manifest-path launcher/Cargo.toml --lib stock_client_mapping_processors_run_offline -- --ignored --nocapture --test-threads 1
       - run: cargo clippy --locked --manifest-path launcher/Cargo.toml --lib --bins -- -D warnings
