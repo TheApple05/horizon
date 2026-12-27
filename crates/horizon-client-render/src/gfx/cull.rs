@@ -1746,9 +1746,7 @@ impl Cull {
         let capacity = (draws as u64).next_power_of_two();
         let bytes = capacity * WORDS;
         let limits = device.limits();
-        if bytes > limits.max_buffer_size
-            || bytes > u64::from(limits.max_storage_buffer_binding_size)
-        {
+        if bytes > limits.max_buffer_size || bytes > limits.max_storage_buffer_binding_size {
             return false;
         }
         // The buffer survives scaled screenshots too. Keep the previous buffer and group
@@ -2603,33 +2601,12 @@ struct Rect {
             let mut water = vec![[12, 1, 0, 0, boxes.len() as u32]];
             water.extend((0..boxes.len() as u32).rev().map(|i| [12, 1, 0, 0, i]));
             water.push([12, 1, 0, 0, boxes.len() as u32 + 1]);
-            let mut slots = Vec::new();
-            if cull.phase2_capacity == 1 {
-                // A failed optional growth must leave even the first test unpaired.
-                let old = cull.phase2.clone();
-                let solid = phase2.clone();
-                let tests: Vec<_> = cull.test_data.iter().map(|t| t.data).collect();
-                super::super::frame_targets::NO_ROOM.set(1);
-                assert!(!cull.attach_translucent(
-                    &device,
-                    &mut phase2,
-                    &water,
-                    boxes.len() + 1,
-                    &mut slots
-                ));
-                assert_eq!(super::super::frame_targets::NO_ROOM.get(), 0);
-                assert_eq!(cull.phase2, old);
-                assert_eq!(cull.phase2_capacity, 1);
-                assert_eq!(phase2, solid);
-                assert!(cull.test_data.iter().map(|t| t.data).eq(tests));
-                super::super::frame_targets::begin_frame();
-            }
             assert!(cull.attach_translucent(
                 &device,
                 &mut phase2,
                 &water,
                 boxes.len() + 1,
-                &mut slots
+                &mut Vec::new()
             ));
             cull.bind_depth(&device, depth);
             let mut encoder = device.create_command_encoder(&Default::default());
@@ -3060,27 +3037,62 @@ struct Rect {
             mapped_at_creation: false,
         });
         let mut uploads = super::super::upload::Uploads::new(&device);
-        let frame = |cull: &mut Cull, uploads: &mut super::super::upload::Uploads, count: usize| {
+        let frame = |cull: &mut Cull,
+                     uploads: &mut super::super::upload::Uploads,
+                     count: usize,
+                     water: bool| {
+            super::super::frame_targets::begin_frame();
             let _ = cull.begin(&device, false);
+            let mut phase2 = Vec::new();
             for i in 0..count {
-                assert!(
-                    cull.deferred(i, i as u32, 1, 6, [[-0.5, 0.0, 0.25], [0.5, 1.0, 0.5]])
-                        .is_some()
-                );
+                let test = cull
+                    .deferred(i, i as u32, 1, 6, [[-0.5, 0.0, 0.25], [0.5, 1.0, 0.5]])
+                    .unwrap();
+                cull.place(test, 0, i as u32, 1);
+                phase2.push([6, 0, 0, 0, i as u32]);
             }
-            let phase2 = vec![[6u32, 1, 0, 0, 0]; count];
+            let paired = water
+                && cull.attach_translucent(
+                    &device,
+                    &mut phase2,
+                    &[[12, 1, 0, 0, 0]],
+                    count,
+                    &mut Vec::new(),
+                );
+            assert_eq!(phase2.len(), count + usize::from(paired));
             let mut encoder = device.create_command_encoder(&Default::default());
             assert!(cull.upload(&device, uploads, &mut encoder, &phase2, &origins, &globals));
             uploads.finish(&encoder);
             queue.submit([encoder.finish()]);
+            paired
         };
         // A world at its peak: more tests and phase 2 draws than the start buffers hold.
-        frame(&mut cull, &mut uploads, 8);
+        frame(&mut cull, &mut uploads, 8, false);
         assert_eq!((cull.phase2_capacity, cull.tests_capacity), (8, 8));
         assert_eq!(cull.phase2.size(), 8 * WORDS);
         assert_eq!(cull.tests.size(), 8 * TEST_BYTES);
         assert_eq!(cull.results.size(), 8 * 4);
         assert!(cull.group.is_some());
+
+        // One water draw would grow the buffer from eight to sixteen. With no room for
+        // it, this frame and the next smaller frame must still use the original eight.
+        let old = cull.phase2.clone();
+        let group = cull.group.as_ref().unwrap().group.clone();
+        super::super::frame_targets::NO_ROOM.set(1);
+        assert!(!frame(&mut cull, &mut uploads, 8, true));
+        assert_eq!(super::super::frame_targets::NO_ROOM.get(), 0);
+        assert!(cull.test_data.iter().all(|test| test.data[2] == 1));
+        assert_eq!(cull.phase2, old);
+        assert_eq!(cull.phase2_capacity, 8);
+        frame(&mut cull, &mut uploads, 4, false);
+        assert_eq!(cull.phase2, old);
+        assert_eq!(cull.group.as_ref().unwrap().group, group);
+        assert!(frame(&mut cull, &mut uploads, 8, true));
+        assert_eq!(cull.phase2_capacity, 16);
+        assert_ne!(cull.group.as_ref().unwrap().group, group);
+        let draws = read_u32_buffer(&device, &queue, &cull.phase2, 9 * 5);
+        assert_eq!(&draws[8 * 5..], &[12, 0, 0, 0, 0]);
+
         cull.release(&device);
         assert!(cull.group.is_none(), "the bind group that held the origins");
         assert_eq!((cull.phase2_capacity, cull.tests_capacity), (1, 1));
@@ -3092,7 +3104,7 @@ struct Rect {
             "the frame's test lists are empty"
         );
         // The next world's frame grows them again from the start.
-        frame(&mut cull, &mut uploads, 2);
+        frame(&mut cull, &mut uploads, 2, false);
         assert_eq!((cull.phase2_capacity, cull.tests_capacity), (2, 2));
         assert_eq!(cull.phase2.size(), 2 * WORDS);
         assert_eq!(cull.tests.size(), 2 * TEST_BYTES);

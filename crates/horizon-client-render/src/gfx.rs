@@ -11116,10 +11116,9 @@ impl Renderer {
         );
         let mut translucent_phase2 = false;
         if culling && let Some(cull) = &mut self.cull {
-            // Only the camera's indirect lists. A split solid pass uses both of each box's
-            // draw ranges already, and a pack can move water beyond its section's bounds.
+            // Only the camera's indirect lists. Culling already excludes pack terrain
+            // (including pack water). A split solid pass uses both draw ranges.
             translucent_phase2 = !parts_split
-                && !pack_post
                 && self.external.is_none()
                 && shadow_view.is_none()
                 && (!self.flat_on || self.flat.as_ref().is_none_or(|f| listed < f.min_sections))
