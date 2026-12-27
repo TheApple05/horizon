@@ -262,11 +262,22 @@ pub fn set_on(home: &Path, entry: &Entry, on: bool) -> Result<(), String> {
             entry.title
         ));
     }
-    updates::validate_owners(std::slice::from_ref(entry))?;
-    if !entry.file.starts_with("mods/") {
-        return Err(entry.file.clone());
+    rename_jar(home, &entry.file, on)
+}
+
+/// Home lists both managed and player-supplied jars. Its switches share the
+/// updater's instance lock and the same no-replace operation as the browser.
+pub fn switch_jar(home: &Path, file: &str, on: bool) -> Result<(), String> {
+    let _guard = installed::lock_instance(home)?;
+    rename_jar(home, file, on)
+}
+
+fn rename_jar(home: &Path, file: &str, on: bool) -> Result<(), String> {
+    let name = file.strip_prefix("mods/").and_then(super::safe_name);
+    if !name.is_some_and(|name| name.to_ascii_lowercase().ends_with(".jar")) {
+        return Err(file.to_owned());
     }
-    let (jar, off) = (home.join(&entry.file), off(home, entry));
+    let (jar, off) = (home.join(file), home.join(format!("{file}{OFF}")));
     let (from, to) = if on { (off, jar) } else { (jar, off) };
     let error = |e| format!("{}: {e}", from.display());
     installed::directory(from.parent().unwrap()).map_err(error)?;

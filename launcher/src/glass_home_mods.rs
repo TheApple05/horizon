@@ -22,7 +22,7 @@ impl Launcher {
         let m = &self.instance_mods;
         let (fresh, count) = (m.fresh, m.list.len());
         let mut body = div().flex().flex_col();
-        body = body.children(self.mods_busy_plate());
+        body = body.children(self.mods_busy_plate(cx));
         if !fresh {
             return body.child(ui::empty().child(tr("Reading the mods…")));
         }

@@ -45,14 +45,14 @@ pub(super) enum Event {
     Found(u64, usize, Result<Vec<Project>, String>),
     Progress(String, f32),
     Done(Result<String, String>, bool),
-    Recovered(PathBuf, Result<(), String>),
+    Recovered(u64, Result<(), String>),
     Updates(u64, Result<installed::updates::Updates, String>),
     /// A Java mod's check: its jar read, or why it couldn't be.
     Checked((SourceId, String), Result<Box<Check>, String>),
     /// What a Horizon registry project says before install: signed or not, what it may do.
     About(HashMap<String, Vec<String>>),
     /// Registry files taken down that the launcher turned off.
-    TakenDown(Vec<String>),
+    TakenDown(u64, Vec<String>),
     /// A project page's part, an image or a filter's values (`mods_project`).
     Loaded(super::mods_project::Loaded),
     /// The palette's registry mods for its search of that number.
@@ -64,6 +64,34 @@ pub(super) enum Checking {
     Running,
     Done(Box<Check>),
     Failed(String),
+}
+
+#[derive(Default)]
+struct Inventory {
+    entries: Vec<installed::Entry>,
+    check: u64,
+    awaiting_recovery: bool,
+}
+
+impl Inventory {
+    /// Use the same disk read for first load and Check again. The previous attempt
+    /// may have found the instance locked and deliberately cleared all entries.
+    fn begin_check(&mut self, home: PathBuf, tx: &Sender<Event>) -> Vec<installed::Entry> {
+        self.check += 1;
+        self.awaiting_recovery = installed::needs_recovery(&home);
+        if self.awaiting_recovery {
+            self.entries.clear();
+            let check = self.check;
+            let tx = tx.clone();
+            std::thread::spawn(move || {
+                let result = installed::ensure_ready(&home);
+                let _ = tx.send(Event::Recovered(check, result));
+            });
+        } else {
+            self.entries = installed::Installed::load(&home).entries;
+        }
+        self.entries.clone()
+    }
 }
 
 pub(super) struct Mods {
@@ -83,7 +111,7 @@ pub(super) struct Mods {
     pub(super) report_list: cull::Cull,
     more: bool,
     error: Option<String>,
-    pub(super) installed: Vec<installed::Entry>,
+    inventory: Inventory,
     loaded: bool,
     /// Whether the page searched for the instance as it is (its version and loader).
     asked: bool,
@@ -97,9 +125,10 @@ pub(super) struct Mods {
     world: Option<PathBuf>,
     /// The project being installed, and the line and fraction of its download.
     pub(super) busy: Option<(String, String, f32)>,
+    /// Only one installation runs at a time, including across instance switches.
+    busy_home: Option<PathBuf>,
     pub(super) message: Option<Result<String, String>>,
     pub(super) updates: installed::updates::Updates,
-    update_check: u64,
     confirm_remove: Option<String>,
     /// The project the glass look's detail card shows; the first result when none is.
     pub(super) picked: Option<String>,
@@ -124,6 +153,10 @@ pub(super) struct Mods {
 }
 
 impl Mods {
+    pub(super) fn awaiting_recovery(&self) -> bool {
+        self.inventory.awaiting_recovery
+    }
+
     pub(super) fn reset_lists(&self) {
         self.results_list.reset();
         self.installed_list.reset();
@@ -182,7 +215,7 @@ impl Mods {
             report_list: cull::Cull::default(),
             more: false,
             error: None,
-            installed: Vec::new(),
+            inventory: Inventory::default(),
             loaded: false,
             asked: false,
             home: None,
@@ -190,12 +223,12 @@ impl Mods {
             worlds: Vec::new(),
             world: None,
             busy: None,
+            busy_home: None,
             message: None,
             native_notice: None,
             native_state: Default::default(),
             native_files: Default::default(),
             updates: HashMap::new(),
-            update_check: 0,
             confirm_remove: None,
             picked: None,
             shown: None,
@@ -212,7 +245,8 @@ impl Mods {
     }
 
     pub(super) fn entry(&self, p: &Project) -> Option<&installed::Entry> {
-        self.installed
+        self.inventory
+            .entries
             .iter()
             .find(|e| e.source == p.source && e.project == p.id)
     }
@@ -252,6 +286,35 @@ impl Mods {
             _ => Support::Partial(tr("Checking its jar…").into()),
         }
     }
+}
+
+/// Both the status card and toast use this line. Bound registry text before copying it.
+fn update_summary(done: &[installed::Entry]) -> String {
+    const MAX_DETAILS_BYTES: usize = 96;
+    let updated = tr("Updated");
+    let total = || format!("{updated} ({})", done.len());
+    if !(1..=3).contains(&done.len()) {
+        return total();
+    }
+    let mut details = String::new();
+    for entry in done {
+        if !details.is_empty() {
+            details.push_str(", ");
+        }
+        if details.len() + entry.title.len() + 1 + entry.number.len() > MAX_DETAILS_BYTES {
+            return total();
+        }
+        details.push_str(&entry.title);
+        details.push(' ');
+        details.push_str(&entry.number);
+    }
+    if details
+        .chars()
+        .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+    {
+        return total();
+    }
+    format!("{updated} · {details}")
 }
 
 /// `51404735` → `51.4M`.
@@ -366,29 +429,27 @@ impl Launcher {
                         busy.2 = f;
                     }
                 }
-                Event::Recovered(home, result) => {
-                    if m.home() == home {
-                        match result {
-                            Ok(()) => m.loaded = false,
-                            Err(error) => m.message = Some(Err(error)),
-                        }
-                    }
-                }
+                Event::Recovered(check, result) if check == m.inventory.check => match result {
+                    Ok(()) => m.loaded = false,
+                    Err(error) => m.message = Some(Err(error)),
+                },
+                Event::Recovered(..) => {}
                 Event::Done(result, modpack) => {
-                    done = true;
                     m.busy = None;
-                    if let Ok(said) = &result {
-                        crate::glass_toast::say(said.clone());
-                    }
-                    m.message = Some(result);
-                    m.installed = installed::Installed::load(&m.home()).entries;
-                    m.installed_list.reset();
                     if modpack {
                         // The Modpacks page reads its list again.
                         self.packs_loaded = None;
                     }
+                    if m.busy_home.take().as_ref() != Some(&m.home()) {
+                        continue;
+                    }
+                    done = true;
+                    if let Ok(said) = &result {
+                        crate::glass_toast::say(said.clone());
+                    }
+                    m.message = Some(result);
                 }
-                Event::Updates(check, result) if check == m.update_check => match result {
+                Event::Updates(check, result) if check == m.inventory.check => match result {
                     Ok(found) => m.updates = found,
                     Err(error) => {
                         m.updates.clear();
@@ -412,11 +473,13 @@ impl Launcher {
                     m.about.extend(about);
                     m.results_list.reset();
                 }
-                Event::TakenDown(lines) => {
-                    m.message = Some(Ok(lines.join("\n")));
-                    m.installed = installed::Installed::load(&m.home()).entries;
-                    m.installed_list.reset();
+                Event::TakenDown(check, lines) if check == m.inventory.check => {
+                    if !matches!(m.message, Some(Err(_))) {
+                        m.message = Some(Ok(lines.join("\n")));
+                    }
+                    self.instance_mods_changed();
                 }
+                Event::TakenDown(..) => {}
             }
         }
         // `HORIZON_LAUNCHER_PROJECT=<slug>` (with `HORIZON_LAUNCHER_PAGE=mods`): opens that
@@ -508,7 +571,8 @@ impl Launcher {
     fn mods_taken_down(&mut self) {
         if !self
             .mods
-            .installed
+            .inventory
+            .entries
             .iter()
             .any(|e| e.source == SourceId::Horizon)
         {
@@ -516,13 +580,14 @@ impl Launcher {
         }
         let tx = self.mods.tx.clone();
         let home = self.mods.home();
+        let check = self.mods.inventory.check;
         std::thread::spawn(move || {
             let Ok(index) = horizon::index() else {
                 return;
             };
             let lines = horizon::turn_off_revoked(&index, &home);
             if !lines.is_empty() {
-                let _ = tx.send(Event::TakenDown(lines));
+                let _ = tx.send(Event::TakenDown(check, lines));
             }
         });
     }
@@ -625,10 +690,13 @@ impl Launcher {
 
     /// Looks for newer versions of what the browser installed.
     fn mods_check_updates(&mut self) {
-        self.mods.update_check += 1;
+        self.instance_mods_changed();
+        self.mods.installed_list.reset();
+        self.mods.confirm_remove = None;
         self.mods.updates.clear();
-        let check = self.mods.update_check;
-        let entries = self.mods.installed.clone();
+        let home = self.mods.home();
+        let entries = self.mods.inventory.begin_check(home, &self.mods.tx);
+        let check = self.mods.inventory.check;
         if entries.is_empty() {
             return;
         }
@@ -657,7 +725,8 @@ impl Launcher {
         self.mods.busy = Some(("all".into(), tr("Updating").into(), 0.));
         let tx = self.mods.tx.clone();
         let home = self.mods.home();
-        let entries = self.mods.installed.clone();
+        self.mods.busy_home = Some(home.clone());
+        let entries = self.mods.inventory.entries.clone();
         let java = self.mods.java.clone();
         std::thread::spawn(move || {
             let progress = |line: &str, f| {
@@ -665,13 +734,7 @@ impl Launcher {
             };
             let result =
                 installed::updates::apply(&home, &entries, java.as_ref(), &selected, &progress)
-                    .map(|done| {
-                        let names: Vec<_> = done
-                            .iter()
-                            .map(|e| format!("{} {}", e.title, e.number))
-                            .collect();
-                        format!("{} · {}", tr("Updated"), names.join(", "))
-                    })
+                    .map(|done| update_summary(&done))
                     .map_err(|error| trf("the update failed: {error}", &[("error", &error)]));
             let _ = tx.send(Event::Done(result, false));
         });
@@ -710,6 +773,7 @@ impl Launcher {
             .map(|tag| backend::resources(tag));
         let tx = self.mods.tx.clone();
         let home = self.mods.home();
+        self.mods.busy_home = Some(home.clone());
         let java = self.mods.java.clone();
         let instance = self
             .selected_instance()
@@ -920,29 +984,17 @@ impl Launcher {
             self.mods.asked = false;
         }
         self.mods.java = java;
-        if !self.mods.loaded || (home.is_some() && self.mods.home != home) {
+        if !self.mods.loaded || self.mods.home != home {
             self.mods.home = home;
             self.mods.message = None;
-            let dir = self.mods.home();
-            if installed::needs_recovery(&dir) {
-                self.mods.installed.clear();
-                self.mods.updates.clear();
-                self.mods.update_check += 1;
-                self.mods.loaded = true;
-                let tx = self.mods.tx.clone();
-                std::thread::spawn(move || {
-                    let result = installed::ensure_ready(&dir);
-                    let _ = tx.send(Event::Recovered(dir, result));
-                });
-                return;
-            }
-            self.mods.installed = installed::Installed::load(&dir).entries;
-            self.mods.installed_list.reset();
-            self.mods.updates.clear();
-            self.mods.confirm_remove = None;
-            self.mods.read_worlds();
             self.mods_check_updates();
-            self.mods_taken_down();
+            if !self.mods.awaiting_recovery() {
+                self.mods.read_worlds();
+                self.mods_taken_down();
+            } else {
+                self.mods.worlds.clear();
+                self.mods.world = None;
+            }
             self.mods.loaded = true;
         }
     }
@@ -986,9 +1038,7 @@ impl Launcher {
             crate::glass_toast::say(said.clone());
         }
         self.mods.message = Some(removed.clone());
-        self.mods.installed = installed::Installed::load(&home).entries;
-        self.mods.installed_list.reset();
-        self.mods.confirm_remove = None;
+        self.mods_check_updates();
         removed
     }
 
@@ -1104,9 +1154,9 @@ impl Launcher {
         };
         let body = body.children(self.native_notice(cx));
         if let Some(project) = self.mods_project_page(cx) {
-            return page(body.children(self.mods_busy_plate()).child(project));
+            return page(body.children(self.mods_busy_plate(cx)).child(project));
         }
-        let mut body = body.children(self.mods_busy_plate());
+        let mut body = body.children(self.mods_busy_plate(cx));
         if self.mods.kind == PackKind::Modpack {
             body = body
                 .child(self.imported_packs(cx))
@@ -1232,10 +1282,15 @@ impl Launcher {
         )
     }
 
-    pub(super) fn mods_busy_plate(&self) -> Vec<Div> {
+    pub(super) fn mods_busy_plate(&self, cx: &mut Context<Self>) -> Vec<Div> {
         let t = self.theme;
         let mut out = Vec::new();
-        if let Some((what, line, f)) = &self.mods.busy {
+        if let Some((what, line, f)) = self
+            .mods
+            .busy
+            .as_ref()
+            .filter(|_| self.mods.busy_home.as_ref() == Some(&self.mods.home()))
+        {
             let caption = if what == "all" {
                 tr("Updating")
             } else {
@@ -1265,7 +1320,22 @@ impl Launcher {
                     .text_color(t.ink)
                     .child(done.clone()),
             ),
-            Some(Err(e)) => out.push(notice(e.clone(), &t)),
+            Some(Err(e)) => {
+                // Recovery failures leave no installed list. Keep the action with
+                // the error, including in Home's Mods tab and the glass theme.
+                let mut error = notice(e.clone(), &t);
+                if self.mods.updates.is_empty() && self.mods.busy.is_none() {
+                    error = error.child(
+                        button("mods-check-again", tr("Check again"), Kind::Secondary, &t)
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.mods.loaded = false;
+                                this.mods_load();
+                                cx.notify();
+                            })),
+                    );
+                }
+                out.push(error);
+            }
             None => {}
         }
         out
@@ -1289,7 +1359,8 @@ impl Launcher {
         // Each project's own icon (Modrinth's, asked for once), at the row's size.
         let ids = self
             .mods
-            .installed
+            .inventory
+            .entries
             .iter()
             .filter(|e| e.kind == kind && e.source == SourceId::Modrinth)
             .map(|e| e.project.clone())
@@ -1297,7 +1368,8 @@ impl Launcher {
         self.ask_project_icons(ids, cx);
         let icons: Vec<Option<PathBuf>> = self
             .mods
-            .installed
+            .inventory
+            .entries
             .clone()
             .iter()
             .filter(|e| e.kind == kind)
@@ -1305,7 +1377,8 @@ impl Launcher {
             .collect();
         let entries: Vec<&installed::Entry> = self
             .mods
-            .installed
+            .inventory
+            .entries
             .iter()
             .filter(|e| e.kind == kind)
             .collect();
@@ -1463,17 +1536,6 @@ impl Launcher {
             )
         };
         // Every kind's updates at once, whichever tab is open.
-        let retry =
-            (self.mods.updates.is_empty() && !busy && matches!(self.mods.message, Some(Err(_))))
-                .then(|| {
-                    button("mods-check-again", tr("Check again"), Kind::Secondary, &t).on_click(
-                        cx.listener(|this, _: &ClickEvent, _, cx| {
-                            this.mods.message = None;
-                            this.mods_check_updates();
-                            cx.notify();
-                        }),
-                    )
-                });
         let update_all = (!self.mods.updates.is_empty()).then(|| {
             let b = button(
                 "mods-update-all",
@@ -1515,8 +1577,7 @@ impl Launcher {
                         .items_center()
                         .justify_between()
                         .child(caps(tr("Installed")).text_color(t.muted))
-                        .children(update_all)
-                        .children(retry),
+                        .children(update_all),
                 )
                 .children(native.then(|| self.native_build(cx)).flatten())
                 .child(list),
@@ -1951,6 +2012,93 @@ fn source_switch(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn updated(title: &str, number: &str) -> installed::Entry {
+        serde_json::from_value(serde_json::json!({
+            "source": "modrinth", "project": "map", "slug": "map", "title": title,
+            "kind": "mod", "version": "v1", "number": number, "file": "mods/map.jar",
+            "checksum": "", "page": ""
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn update_summary_keeps_small_updates_readable() {
+        assert_eq!(
+            update_summary(&[updated("Map", "1")]),
+            format!("{} · Map 1", tr("Updated"))
+        );
+        assert_eq!(
+            update_summary(&[updated("地図", "1"), updated("Sky", "2.0")]),
+            format!("{} · 地図 1, Sky 2.0", tr("Updated"))
+        );
+    }
+
+    #[test]
+    fn update_summary_shows_the_exact_batch_size() {
+        let entry = updated("Map", "1");
+        for n in [4, 60, 1_234] {
+            let summary = update_summary(&vec![entry.clone(); n]);
+            assert_eq!(summary, format!("{} ({n})", tr("Updated")));
+        }
+    }
+
+    #[test]
+    fn update_summary_limits_untrusted_titles_and_versions() {
+        let long = updated(&"a".repeat(48), "1");
+        assert_eq!(
+            update_summary(&[long.clone(), long]),
+            format!("{} (2)", tr("Updated"))
+        );
+        for text in ["名".repeat(4096), "Map\nMap".into(), "x\u{2028}y".into()] {
+            for entry in [updated(&text, "1"), updated("Map", &text)] {
+                let summary = update_summary(&[entry]);
+                assert_eq!(summary, format!("{} (1)", tr("Updated")));
+            }
+        }
+    }
+
+    #[test]
+    fn retry_after_a_busy_recovery_loads_the_released_instance_from_disk() {
+        let dir = std::env::temp_dir().join(format!("retry-mods-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let guard = installed::lock_instance(&dir).unwrap();
+        let mut inventory = Inventory::default();
+        let (tx, rx) = channel();
+        let pending = dir.join(".mod-browser-update");
+        std::fs::create_dir(&pending).unwrap();
+        assert!(inventory.begin_check(dir.clone(), &tx).is_empty());
+        assert!(inventory.awaiting_recovery);
+        let Event::Recovered(check, Err(_)) = rx.recv_timeout(Duration::from_secs(5)).unwrap()
+        else {
+            panic!("expected a locked updater");
+        };
+        assert_eq!(check, inventory.check);
+        drop(guard);
+        // A free lock alone is not enough. The incomplete journal must still
+        // block the listing and surface an error on the next attempt.
+        assert!(inventory.begin_check(dir.clone(), &tx).is_empty());
+        let Event::Recovered(retry, Err(_)) = rx.recv_timeout(Duration::from_secs(5)).unwrap()
+        else {
+            panic!("expected a malformed journal");
+        };
+        assert_ne!(check, retry);
+        assert_eq!(retry, inventory.check);
+        assert!(pending.is_dir());
+        std::fs::remove_dir(pending).unwrap();
+        let restored = installed::Installed {
+            entries: vec![updated("Map", "1")],
+        };
+        restored.save(&dir).unwrap();
+        let checked = inventory.begin_check(dir.clone(), &tx);
+        assert_eq!(checked, restored.entries);
+        assert!(!inventory.awaiting_recovery);
+        assert_ne!(check, inventory.check);
+        // A later check must also discard a cached version the CLI removed.
+        installed::Installed::default().save(&dir).unwrap();
+        assert!(inventory.begin_check(dir.clone(), &tx).is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn counts_and_checksums_read_short() {
