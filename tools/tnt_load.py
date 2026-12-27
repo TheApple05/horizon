@@ -12,6 +12,7 @@ from contextlib import contextmanager
 import hashlib
 import json
 import math
+import mmap
 from pathlib import Path
 import statistics
 import subprocess
@@ -69,6 +70,21 @@ def boxes(side, floor):
         yield (edge, 200 + edge - 3, edge, extent, 200 + edge - 1, extent)
 
 
+def effects(ctl, report, when):
+    snapshot = ctl("tnt-bench effects")
+    report["effects_" + when] = snapshot
+    if report.get("mix"):
+        speaker = ctl("audio status")
+        if not speaker["live"] or not snapshot["sounds"].get("silent_sink"):
+            raise RuntimeError("the full mixer is not running with a silent test sink")
+        report["audio_format"] = speaker["output"]
+        if when == "end":
+            n = snapshot["sounds"]["output_frames"] - report["effects_start"]["sounds"]["output_frames"]
+            if n <= 0:
+                raise RuntimeError("no live mixer output during the scene")
+            report["mixed_frames"] = n
+
+
 def stage(args, ctl, report):
     side = args.side
     lo = -(side // 2)
@@ -76,6 +92,7 @@ def stage(args, ctl, report):
     z = max(28, hi + 18) if args.view == "close" else 96
     chunks = bench.view_chunks(12)
     bench.wait_loaded(ctl, lambda p: True, 180, chunks)
+    effects(ctl, report, "start")
     ctl(f"setblock 0 198 {z} obsidian")
     ctl(f"tp 0.5 199 {z + .5}")
     ctl("look-at 0 200 0")
@@ -323,6 +340,17 @@ def session(args, report, world="Load"):
         env = lab.game_env(HORIZON_HOME=root / "home", HORIZON_LAUNCHER_HOME=root / "launcher",
                            XDG_CONFIG_HOME=root / "config", XDG_DATA_HOME=root / "data",
                            HORIZON_TEST_LOOPBACK=1)
+        report["mix"] = getattr(args, "mix", False)
+        if report["mix"]:
+            # Never enable speakers on a regular binary. Only our instrumented
+            # test driver consumes this marker after running the full mixer.
+            with args.client.open("rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as exe:
+                if exe.find(b"HORIZON_TEST_SILENT_SINK") < 0:
+                    raise RuntimeError("test output support missing from this binary")
+            env.pop("HORIZON_NO_AUDIO", None)
+            env["HORIZON_TEST_SILENT_SINK"] = "1"
+            report["options"] = report["options"].replace("soundCategory_master:0.0", "soundCategory_master:1.0")
+            (root / "options.txt").write_text(report["options"])
         if args.detail == "audit":
             env["HORIZON_TEST_SEEDS"] = "1"
             report["repeat_unseeded_rng"] = True
@@ -440,6 +468,7 @@ def run(args):
             if other:
                 guest, guest_memory = other
                 info = report["observer"]
+                effects(guest, info, "start")
                 info["wire_start"] = connection(ctl)
                 guest("stats reset")
                 handler = guest_controls(guest, args.out / "observer" if args.shots else None)
@@ -458,11 +487,13 @@ def run(args):
             report["after"] = state(ctl, boxes(args.side, args.floor))
             time.sleep(.6)
             report["client_after"] = state(ctl, boxes(args.side, args.floor), client=True)
+            effects(ctl, report, "end")
             report["remaining"] = report["after"]["counts"].get("minecraft:tnt", 0)
             if args.shots:
                 ctl(f"screenshot {args.out / 'after.png'}")
             if other:
                 info["after"] = state(guest, boxes(args.side, args.floor), client=True)
+                effects(guest, info, "end")
                 info["wire_end"] = connection(ctl)
                 if not info["wire_start"] or not info["wire_end"]:
                     raise RuntimeError("observer disconnected or missing traffic counters")
@@ -502,6 +533,7 @@ def main():
     p.add_argument("--reload", action="store_true")
     p.add_argument("--lan", action="store_true", help="second real game, loopback only")
     p.add_argument("--shots", action="store_true")
+    p.add_argument("--mix", action="store_true", help="full mixer with silent device output in testing builds")
     p.add_argument("--timeout", type=int, default=120)
     p.add_argument("--ticks", type=int)
     p.add_argument("--width", type=int, default=1920)

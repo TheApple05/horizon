@@ -302,6 +302,7 @@ def run(args):
     with load.session(args, report) as (ctl, _, sampler):
         bench.wait_loaded(ctl, lambda p: True, 180, bench.view_chunks(12))
         report["renderer"] = ctl("status")["renderer"]
+        load.effects(ctl, report, "start")
         if args.scene == "chunks":
             flight(ctl, args, report, sampler)
         else:
@@ -320,6 +321,7 @@ def run(args):
             if args.shots:
                 ctl(f"screenshot {args.out / 'after.png'}")
             check_output(args, report)
+        load.effects(ctl, report, "end")
         report["completed"] = True
     print(json.dumps(report, indent=2))
 
@@ -337,6 +339,7 @@ def main():
     p.add_argument("--view", choices=("close", "wide"), default="close")
     p.add_argument("--detail", choices=("plain", "audit"), default="plain")
     p.add_argument("--shots", action="store_true")
+    p.add_argument("--mix", action="store_true", help="full mixer with silent device output in testing builds")
     p.add_argument("--timeout", type=float, default=180)
     p.add_argument("--width", type=int, default=1920)
     p.add_argument("--height", type=int, default=1080)
