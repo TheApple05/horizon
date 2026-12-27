@@ -10,6 +10,8 @@ use crate::{
 pub mod cache;
 mod index;
 mod mesh;
+#[cfg(test)]
+mod reduction_tests;
 use horizon_world::registry::BlockStateId;
 pub use index::WorldIndex;
 use std::{
@@ -327,7 +329,9 @@ impl Column {
         let mut sky = [0i32; 16];
         let mut block = [0i32; 16];
         let mut occupied = 0;
-        let mut bottom = MIN_Y as i16;
+        // Custom dimensions can extend below the Overworld's floor. Start
+        // the sweep at the first actual boundary, including buried spans.
+        let mut bottom = events.first().map_or(0, |event| event.0);
         for (y, material, change) in events {
             if bottom < y {
                 if occupied > 0
