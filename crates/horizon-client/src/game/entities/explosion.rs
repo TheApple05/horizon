@@ -393,6 +393,9 @@ fn collider_memo_clear(
     }
     let a: [usize; 3] = std::array::from_fn(|k| (lo[k] - memo.lo[k]) as usize);
     let b: [usize; 3] = std::array::from_fn(|k| (hi[k] - memo.lo[k]) as usize + 1);
+    if memo.clear_box && (0..3).all(|k| b[k] <= memo.table.dims()[k]) {
+        return Some(true);
+    }
     let (at, height) = (memo.lo, memo.table.dims()[1] as i32);
     let held = memo.table.any(a, b, |x, z| {
         collider_column(world, collision, at, height, x, z)
@@ -432,6 +435,9 @@ fn collider_memo_marked(
         p.y.wrapping_sub(lo[1]) as u32 as usize,
         p.z.wrapping_sub(lo[2]) as u32 as usize,
     ];
+    if memo.clear_box && (0..3).all(|k| cell[k] < memo.table.dims()[k]) {
+        return Some(false);
+    }
     let height = memo.table.dims()[1] as i32;
     memo.table.marked(cell, || {
         collider_column(world, collision, lo, height, cell[0], cell[2])
@@ -878,6 +884,13 @@ impl Game<'_> {
         }
         let side = 2 * AIR_MEMO_REACH + 1;
         let lo = center.map(|v| floor_i32(v) - AIR_MEMO_REACH);
+        // A push edits only velocity. Validate the whole table
+        // in constant time until a block write, load or unload is possible.
+        // On any such change still compare every section as before.
+        let cursor = self.world.chunks.touch_cursor();
+        if memo.lo == lo && memo.cursor == Some(cursor) {
+            return Some(memo);
+        }
         let hi = lo.map(|v| v + side - 1);
         let (stamps, mut at) = (&memo.stamps, 0);
         let same = memo.lo == lo
@@ -895,7 +908,11 @@ impl Game<'_> {
             memo.stamps = stamps;
             memo.lo = lo;
             memo.table.reset([side as usize; 3]);
+            memo.clear_box = !self
+                .world
+                .may_hold(lo, hi, |s| self.collision.may_collide(s));
         }
+        memo.cursor = Some(cursor);
         Some(memo)
     }
     /// `ServerExplosion.getSeenPercent` for an entity box, by its rays.
@@ -4057,6 +4074,20 @@ mod exposure_shortcut_tests {
                 }
             }
         }
+        // Exercise the same table across a write in the blast's column
+        // range, with a stationary centre and no entity motion.
+        let center = [16.5, 230.5, 16.5];
+        let min = [20.25, 230.25, 16.25];
+        let max = [20.75, 230.75, 16.75];
+        for _ in 0..6 {
+            assert_eq!(game.seen_percent(center, min, max), 1.0);
+        }
+        assert!(game.combat.air_memo.borrow().clear_box);
+        assert!(game.run_command("setblock 18 230 16 stone"));
+        assert_eq!(game.seen_percent(center, min, max), 0.0);
+        assert!(!game.combat.air_memo.borrow().clear_box);
+        assert!(game.run_command("setblock 18 230 16 air"));
+        assert_eq!(game.seen_percent(center, min, max), 1.0);
         assert!(
             partial > 50 && open > 50 && hidden > 50,
             "the case must have open, hidden and half-hidden boxes: {open} {hidden} {partial}"

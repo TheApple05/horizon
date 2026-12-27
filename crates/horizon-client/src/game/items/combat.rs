@@ -82,6 +82,11 @@ pub(super) struct AirMemo {
     pub(super) center: [f64; 3],
     pub(super) asked: u32,
     pub(super) lo: [i32; 3],
+    /// Cheap validation between hits. The chunk map's identity or cursor
+    /// changes before any column is lent mutably, installed or removed.
+    pub(super) cursor: Option<(u64, u64)>,
+    /// The complete table was proven free of colliders by section palettes.
+    pub(super) clear_box: bool,
     /// `World::section_stamps` of the table's box when its columns were forgotten.
     pub(super) stamps: Vec<Option<(u64, u32)>>,
     pub(super) table: horizon_core::geometry::ColumnMask,
