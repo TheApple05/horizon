@@ -43,6 +43,35 @@ class Minimum(unittest.TestCase):
         self.assertEqual(verdict["edges"], 10)
         self.assertEqual(key, 17)
 
+    def test_palette_equal_to_raw_before_deflate(self):
+        # A strict pre-compression filter discarded the smallest representation
+        # at this exact boundary. Check the independent decoder as well.
+        _, _, units, cuts, _, _ = proof.domain(277, 16384, None)
+        self.assertEqual(cuts[807:809], [12285, 12296])
+        page = units[12285:12296]
+        raw = b"".join(page)
+        self.assertEqual(len(raw), 275)
+        packed = codec.transform(page, 4)
+        self.assertIsNotNone(packed)
+        self.assertEqual(len(packed), len(raw))
+        body = codec.deflate(packed)
+        self.assertEqual(codec.unpack(body, 4, len(page), len(raw)), raw)
+        self.assertEqual(proof.costs(page)[4], len(body))
+        report = proof.search(277, 16384)
+        proof.verify(report)
+        edge = next(e for e in report["edges"] if e[:2] == [807, 808])
+        self.assertEqual(edge[2][4], len(body))
+        edge[2][4] = None
+        with self.assertRaisesRegex(ValueError, "altered codec cost"):
+            proof.verify(report)
+
+    def test_compressor_drift_cannot_change_the_search_domain(self):
+        original = codec.deflate
+        with patch.object(codec, "deflate", lambda buf: original(buf, 0)):
+            wrong = proof.search(8192, 64, 32)
+            with self.assertRaisesRegex(ValueError, "altered codec cost"):
+                proof.verify(wrong)
+
     def test_bound_and_path_mutations(self):
         def corrupt(proof):
             proof["edges"][0][2][1] = None

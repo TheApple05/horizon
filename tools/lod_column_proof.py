@@ -9,6 +9,7 @@ import hashlib
 import io
 import itertools
 import json
+import struct
 from pathlib import Path
 import zlib
 
@@ -46,6 +47,44 @@ def costs(page):
             size = len(c.deflate(src))
             result.append(size if size <= len(original) else None)
     return result
+
+
+def reference_costs(page):
+    """Regenerate each plane from spans, without the encoder's pruning rules."""
+    raw = b"".join(page)
+    heads, planes, gaps, indexed = [], [], [], []
+    ids = {}
+    for col in page:
+        start, _ = c.prefix(col, 0)
+        heads.append(col[:start])
+        last = 0
+        for lo, hi, mat, light in c.SPAN.iter_unpack(col[start:]):
+            idx = ids.setdefault(mat, len(ids))
+            delta, height = (lo - last) % 65536, (hi - lo) % 65536
+            for target, a, b in ((planes, lo, hi), (gaps, delta, height)):
+                target.append(struct.pack("BB6sBB2s", a % 256, b % 256, mat, a // 256, b // 256, light))
+            if idx < 255:
+                indexed.append(bytes((delta % 256, height % 256, idx, delta // 256, height // 256)) + light)
+            last = hi
+
+    def transpose(rows):
+        return b"".join(map(bytes, zip(*rows)))
+
+    def length(buf):
+        if len(buf) <= len(raw):
+            # Pin the compressor here so a change to the encoder's helper
+            # cannot silently change the domain of an existing certificate.
+            encoder = zlib.compressobj(6, wbits=-15)
+            size = len(encoder.compress(buf)) + len(encoder.flush())
+            if size <= len(raw):
+                return size
+        return None
+
+    head = b"".join(heads)
+    palette = None
+    if len(ids) < 256:
+        palette = length(head + bytes([len(ids)]) + b"".join(ids) + transpose(indexed))
+    return [len(raw), length(raw), length(head + transpose(planes)), length(head + transpose(gaps)), palette]
 
 
 def domain(cap, stride, chunk):
@@ -143,7 +182,7 @@ def verify(proof):
             require((i, j) in edges, "missing edge")
             options = edges[i, j]
             page = units[left:cuts[j]]
-            require(costs(page) == options, "altered codec cost")
+            require(reference_costs(page) == options, "altered codec cost")
             for v in options:
                 if v is not None:
                     require(dist[j] <= dist[i] + c.PAGE.size + v, "lower bound exceeds a path")

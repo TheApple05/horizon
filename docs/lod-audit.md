@@ -151,7 +151,13 @@ allows every boundary. A larger stride includes the greedy cuts and grid
 multiples. An edge covers at least one column and respects the decoded page
 limit. For each edge, reproduce every eligible codec length using the same
 zlib version. Include the page header and preserve the original order.
-The verifier regenerates the boundary set and visits every legal edge. A
+The verifier regenerates the boundary set and visits every legal edge.
+It builds the planes separately from the search encoder and uses their
+actual lengths. Palettes assign indexes in first-occurrence order, up to
+255 entries. An inflated transform exactly as long as the raw page remains
+eligible. On zlib 1.3.2, the 277-byte cap and 16,384 stride expose a
+regression at columns [12285,12296). Including the equal-length transform
+reduced this file from 115,040 to 115,034 bytes. A
 missing option, altered byte cost or extra edge fails. The experiment has
 a 100,000-edge work limit. Reduce the fixture or use a coarser stride if a
 planned search exceeds it. Always report how the domain changed.

@@ -89,7 +89,9 @@ def transform(page, codec):
             previous = high
     width = 7 if codec == 4 else 12
     if codec == 4:
-        if 1 + 6 * len(palette) >= 5 * (len(spans) // width):
+        # The decoder bounds the inflated transform by the raw page size.
+        # Equal-size inputs are legal and can still win after DEFLATE.
+        if 1 + 6 * len(palette) > 5 * (len(spans) // width):
             return None
         heads.append(len(palette))
         heads.extend(b"".join(palette))
