@@ -85,6 +85,14 @@ pub(super) struct EntityBatch {
 }
 
 impl EntityBatch {
+    pub(super) fn scratch_bytes(&self) -> usize {
+        self.combined.capacity() * std::mem::size_of::<Vertex>()
+            + self
+                .runs
+                .iter()
+                .map(|b| b.capacity() * std::mem::size_of::<(usize, usize)>())
+                .sum::<usize>()
+    }
     /// After `update`: quads only a native pack's shadow pass draws, at the buffer's end.
     pub(super) fn append_shadow_only(&mut self, shadow_only: &[Vertex]) {
         self.combined.extend_from_slice(shadow_only);
@@ -219,6 +227,7 @@ mod tests {
     ) {
         let (expected, counts) = baseline(entities, additive, hand);
         assert_eq!(batch.update(entities, additive, hand, &[], false), counts);
+        assert!(batch.scratch_bytes() >= std::mem::size_of_val(expected.as_slice()));
         assert_eq!(
             bytemuck::cast_slice::<_, u8>(&batch.combined),
             bytemuck::cast_slice::<_, u8>(&expected)
@@ -388,12 +397,7 @@ mod tests {
                 before[7],
                 after[7],
                 before[7] as f64 / after[7] as f64,
-                batch.combined.capacity() * std::mem::size_of::<Vertex>()
-                    + batch
-                        .runs
-                        .iter()
-                        .map(|b| b.capacity() * std::mem::size_of::<(usize, usize)>())
-                        .sum::<usize>()
+                batch.scratch_bytes()
             );
         }
     }

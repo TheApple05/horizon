@@ -251,6 +251,21 @@ impl Arena {
     pub fn bytes(&self) -> u64 {
         self.pages.iter().flatten().map(|p| p.capacity).sum::<u64>() * self.stride
     }
+    /// Live pages, free bytes and largest contiguous free range on a single page.
+    /// Run only on request. Allocations awaiting reclamation remain charged.
+    pub(super) fn space(&self) -> [u64; 3] {
+        let mut pages = 0;
+        let mut free = 0;
+        let mut largest = 0;
+        for page in self.pages.iter().flatten() {
+            pages += 1;
+            for &range in page.free.0.values() {
+                free += range;
+                largest = largest.max(range);
+            }
+        }
+        [pages, free * self.stride, largest * self.stride]
+    }
     /// The most vertices a page holds.
     pub fn page_vertices(&self) -> u64 {
         self.page_limit
@@ -782,6 +797,10 @@ mod tests {
         };
         assert_eq!(free(first), vec![(0, 4 * GRAIN)]);
         assert_eq!(free(second), vec![(ranges[5].1, 2 * GRAIN)]);
+        let [live, free_bytes, largest] = arena.space();
+        assert_eq!(live, 2);
+        assert_eq!(free_bytes, 6 * GRAIN * arena.stride());
+        assert_eq!(largest, 4 * GRAIN * arena.stride());
         // The emptied page takes a whole page's range again, without growing.
         let pages = arena.pages.iter().flatten().count();
         assert_eq!(arena.alloc_existing(4 * GRAIN), Some((first, 0)));

@@ -42,6 +42,10 @@ struct Thread {
 struct Landing {
     done: mpsc::Receiver<wgpu::SubmissionIndex>,
     landed: Option<wgpu::SubmissionIndex>,
+    // Observed only when consuming a submission. No extra queue or poll.
+    landings: u64,
+    wait_ns: u64,
+    max_wait_ns: u64,
 }
 
 /// The device's queue, with frames submitted on the submit thread when it runs.
@@ -95,7 +99,13 @@ impl Queue {
                     jobs: Some(jobs),
                     handle: Some(handle),
                 });
-                *this.lock() = Some(Landing { done, landed: None });
+                *this.lock() = Some(Landing {
+                    done,
+                    landed: None,
+                    landings: 0,
+                    wait_ns: 0,
+                    max_wait_ns: 0,
+                });
             }
             Err(e) => log::warn!("Horizon renderer: no submit thread ({e}); submitting in place"),
         }
@@ -143,9 +153,19 @@ impl Queue {
                 .expect("Horizon renderer: the submit thread stopped");
             l.landed = Some(submission);
             let nanos = u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX);
+            l.landings = l.landings.saturating_add(1);
+            l.wait_ns = l.wait_ns.saturating_add(nanos);
+            l.max_wait_ns = l.max_wait_ns.max(nanos);
             self.waited.fetch_add(nanos, Ordering::Relaxed);
         }
         self.pending.store(false, Ordering::Release);
+    }
+    /// Cumulative completed receives, time in recv and the longest receive.
+    /// A contended snapshot is unavailable, never a reason to wait.
+    pub(super) fn wait_totals(&self) -> Option<[u64; 3]> {
+        let guard = self.landing.try_lock().ok()?;
+        let l = guard.as_ref()?;
+        Some([l.landings, l.wait_ns, l.max_wait_ns])
     }
     /// How long the window's thread waited for the submit thread since the last call: in a
     /// GPU-bound view, the previous frame's submission and present hold up every use of the
@@ -224,6 +244,12 @@ mod tests {
             assert!(queue.submit_later(job).is_ok());
             queue.write_buffer(&source, 0, &[frame + 10; 4]);
             assert!(queue.landed().is_some(), "frame {frame} submitted");
+            let [count, total, longest] = queue.wait_totals().unwrap();
+            assert_eq!(count, u64::from(frame) + 1);
+            assert!(longest <= total);
+            let _held = queue.lock();
+            assert!(queue.wait_totals().is_none());
+            drop(_held);
             let mut encoder = device.create_command_encoder(&Default::default());
             encoder.copy_buffer_to_buffer(&copy, 0, &read, 0, 4);
             queue.submit([encoder.finish()]);

@@ -21,3 +21,31 @@ The region cache separately holds at most eight entries on each of eight
 shards per cache. A missing region occupies one entry. Revisit hot regions
 and record reopen churn on a working set larger than that bound before
 choosing another capacity.
+
+## Retention and submit waits
+
+Take `status.renderer.audit` before and after the same camera path. Measure
+the cost of collecting it separately. Record every frame with the independent
+observer when analyzing a native throughput claim.
+
+| Field | Scope |
+| --- | --- |
+| submit_thread, submit_receives | Thread availability, cumulative completed receives, total and maximum nanoseconds inside the receive call. Null if unavailable or contended. This omits lock wait and work that overlaps the caller. |
+| frame_encode_ns, frame_wait_ns | Last CPU frame accounting. Display scanout and queue retirement need their own timestamps. |
+| gpu_culling_supported, indirect_draw_calls | Compare supported and active indirect drawing with the CPU path and an unculled reference. |
+| retained_pipeline_objects | Shader modules, layouts and pipelines still retained. Individual sizes and compile latency require separate observation. |
+| entity_scratch_bytes | Capacity of the grouped vertices and per-material run tables. Excludes allocator overhead. |
+| solid_arena, translucent_arena | Page count, reserved bytes, free bytes and largest contiguous free range. Memory retained after removal and actual residency require a physical trace. |
+
+Run the following on each available backend with isolated homes.
+
+```sh
+cargo test --locked -p horizon-client-render --lib -- gfx::upload:: gfx::arena:: gfx::submit:: gfx::gpu_culling:: gfx::reuse:: gfx::entity_batch:: mesher::packed:: --nocapture
+cargo test --locked -p horizon-client-render --lib -- --ignored --exact gfx::entity_batch::tests::benchmark_entity_batch --nocapture
+```
+
+An initial unoptimized Linux run under concurrent build load exposed a
+counterexample. For 65,536 mixed-material quads the baseline took 5,077,117 ns
+per iteration and grouping took 12,087,288 ns. At the same count with one
+material the times were 5,160,043 and 1,135,039 ns. Both outputs agreed.
+Repeat with release builds and reversed trial order before changing policy.

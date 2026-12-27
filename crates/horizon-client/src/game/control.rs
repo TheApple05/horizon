@@ -1405,6 +1405,7 @@ impl Game<'_> {
                 "culled_sections": r.culled_sections(),
                 "gpu_culling": r.gpu_culling(),
                 "gpu_frame": r.gpu_frame(),
+                "audit": r.render_audit(),
                 "lod_handoff": {"pending_meshes": meshes, "transitions": transitions, "pending_job": job},
                 "gpu_timing": r.gpu_timing_counts().map(
                     |[attempted, missing, invalid, successful, failed, unresolved]| json!({
