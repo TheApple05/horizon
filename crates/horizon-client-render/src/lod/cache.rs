@@ -3,10 +3,11 @@
 //! file per 32x32 chunk region; a file written by another build, block registry
 //! or format is cleared on first use.
 use super::{Column, Span, Surface};
-use crate::fast_hash::FxHashMap;
+use crate::fast_hash::{FxBuild, FxHashMap};
 use horizon_world::registry::BlockStateId;
 use std::{
     fs::{File, OpenOptions},
+    hash::BuildHasher,
     io::{Read, Seek, SeekFrom, Write},
     path::PathBuf,
     sync::{Arc, Mutex},
@@ -20,6 +21,11 @@ const RECORD: u64 = 12;
 /// Columns of a chunk are a few kilobytes deflated; anything larger is damage.
 const MAX_RECORD: u32 = 1 << 22;
 
+// A single DiskCache keeps at most 64 region handles, including during a miss.
+// Missing regions share the same slots so exploring empty space is bounded too.
+const SHARDS: usize = 8;
+const REGIONS_PER_SHARD: usize = 8;
+type Regions = Vec<((i32, i32), Option<Region>)>;
 type Columns = Arc<[Column; 256]>;
 
 struct Region {
@@ -32,9 +38,9 @@ struct Region {
 pub struct DiskCache {
     dir: PathBuf,
     key: u64,
-    // ponytail: one lock for every region, with file reads under it; per-region
-    // locks if the sampling threads ever wait on it.
-    regions: Mutex<FxHashMap<(i32, i32), Option<Region>>>,
+    // A region's file cursor, index, append and eviction all share one lock.
+    // Other shards can read and write while it waits for disk.
+    regions: [Mutex<Regions>; SHARDS],
 }
 
 impl DiskCache {
@@ -44,12 +50,17 @@ impl DiskCache {
         Self {
             dir,
             key,
-            regions: Mutex::default(),
+            regions: Default::default(),
         }
     }
 
+    fn shard(&self, x: i32, z: i32) -> &Mutex<Regions> {
+        let hash = FxBuild::default().hash_one((x >> 5, z >> 5));
+        &self.regions[hash as usize % SHARDS]
+    }
+
     pub fn get(&self, x: i32, z: i32) -> Option<Columns> {
-        let mut regions = self.regions.lock().ok()?;
+        let mut regions = self.shard(x, z).lock().ok()?;
         let region = self.region(&mut regions, x, z, false)?;
         let &(offset, len) = region.index.get(&(x, z))?;
         let mut bytes = vec![0; len as usize];
@@ -60,7 +71,7 @@ impl DiskCache {
     }
 
     fn contains(&self, x: i32, z: i32) -> bool {
-        let Ok(mut regions) = self.regions.lock() else {
+        let Ok(mut regions) = self.shard(x, z).lock() else {
             return false;
         };
         self.region(&mut regions, x, z, false)
@@ -76,7 +87,7 @@ impl DiskCache {
             return;
         }
         let bytes = encode(columns);
-        let Ok(mut regions) = self.regions.lock() else {
+        let Ok(mut regions) = self.shard(x, z).lock() else {
             return;
         };
         let Some(region) = self.region(&mut regions, x, z, true) else {
@@ -105,19 +116,25 @@ impl DiskCache {
 
     fn region<'a>(
         &self,
-        regions: &'a mut FxHashMap<(i32, i32), Option<Region>>,
+        regions: &'a mut Regions,
         x: i32,
         z: i32,
         create: bool,
     ) -> Option<&'a mut Region> {
         let at = (x >> 5, z >> 5);
-        if create && matches!(regions.get(&at), Some(None)) {
-            regions.remove(&at);
+        // Most recent first. A hit on the current region moves nothing.
+        if let Some(i) = regions.iter().position(|entry| entry.0 == at) {
+            regions[..=i].rotate_right(1);
+            if create && regions[0].1.is_none() {
+                regions[0].1 = self.open(at, true);
+            }
+        } else {
+            if regions.len() == REGIONS_PER_SHARD {
+                regions.pop(); // Close the oldest before opening the replacement.
+            }
+            regions.insert(0, (at, self.open(at, create)));
         }
-        regions
-            .entry(at)
-            .or_insert_with(|| self.open(at, create))
-            .as_mut()
+        regions[0].1.as_mut()
     }
 
     fn open(&self, (rx, rz): (i32, i32), create: bool) -> Option<Region> {
@@ -153,7 +170,12 @@ impl DiskCache {
                 if len > MAX_RECORD || at + RECORD + u64::from(len) > size {
                     break;
                 }
-                index.insert((field(0) as i32, field(4) as i32), (at + RECORD, len));
+                // Out-of-region coordinates can never be read via this file.
+                // Even a malformed log must not index more than its 1024 chunks.
+                let chunk = (field(0) as i32, field(4) as i32);
+                if (chunk.0 >> 5, chunk.1 >> 5) == (rx, rz) {
+                    index.insert(chunk, (at + RECORD, len));
+                }
                 at += RECORD + u64::from(len);
             }
             if at < size {
@@ -306,6 +328,84 @@ mod tests {
                     .collect(),
             }
         })
+    }
+
+    #[test]
+    fn open_files_and_cached_misses_stay_bounded_across_evictions() {
+        let dir = std::env::temp_dir().join(format!("horizon-lod-evict-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let cache = DiskCache::new(dir.clone(), 7);
+        let limit = SHARDS * REGIONS_PER_SHARD;
+        let count = (limit * 2) as i32;
+        let check_limit = || {
+            for shard in &cache.regions {
+                assert!(shard.lock().unwrap().len() <= REGIONS_PER_SHARD);
+            }
+        };
+        for i in 0..count {
+            cache.put(-1 - i * 32, 0, &columns(i as u32));
+            check_limit();
+        }
+        for i in 0..count {
+            assert!(cache.get(32 * i, 0).is_none());
+            check_limit();
+        }
+        // A miss can become a hit without waiting for eviction.
+        cache.put((count - 1) * 32, 0, &columns(9));
+        assert_eq!(*cache.get((count - 1) * 32, 0).unwrap(), columns(9));
+        // Reopening a displaced file must recover the original record and
+        // preserve first-writer-wins, even when the new put comes before get.
+        for i in 0..count {
+            let x = -1 - i * 32;
+            cache.put(x, 0, &columns(999));
+            assert_eq!(*cache.get(x, 0).unwrap(), columns(i as u32));
+            check_limit();
+        }
+        drop(cache);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn simultaneous_reads_and_appends_keep_one_record_per_chunk() {
+        let dir = std::env::temp_dir().join(format!("horizon-lod-race-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let cache = DiskCache::new(dir.clone(), 7);
+        let start = std::sync::Barrier::new(4);
+        std::thread::scope(|scope| {
+            for worker in 1..=4 {
+                let (cache, start) = (&cache, &start);
+                scope.spawn(move || {
+                    let mine = columns(worker);
+                    start.wait();
+                    for i in 0..8 {
+                        // Race for the same chunk and interleave writes to
+                        // distinct chunks that share its file cursor.
+                        cache.put(0, -1, &mine);
+                        cache.put(worker as i32, -1, &mine);
+                        cache.put((worker as i32 + i * 4) * 32, -1, &mine);
+                        assert_eq!(*cache.get(worker as i32, -1).unwrap(), mine);
+                        assert!(cache.get(0, -1).is_some());
+                    }
+                });
+            }
+        });
+        let first = cache.get(0, -1).unwrap();
+        assert!((1..=4).any(|seed| *first == columns(seed)));
+        drop(cache);
+        let reopened = DiskCache::new(dir.clone(), 7);
+        assert_eq!(reopened.get(0, -1).unwrap(), first);
+        let mut size = HEADER + RECORD + encode(&first).len() as u64;
+        for worker in 1..=4 {
+            let expected = columns(worker as u32);
+            assert_eq!(*reopened.get(worker, -1).unwrap(), expected);
+            size += RECORD + encode(&expected).len() as u64;
+        }
+        assert_eq!(
+            std::fs::metadata(dir.join("r.0.-1.hlod")).unwrap().len(),
+            size
+        );
+        drop(reopened);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
