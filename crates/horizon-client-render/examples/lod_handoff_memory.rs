@@ -67,6 +67,17 @@ fn fixture(window: Arc<Window>) -> Result<(), Box<dyn std::error::Error>> {
         false,
         true,
     ))?;
+    eprintln!(
+        "{}",
+        serde_json::json!({
+            "device": renderer.info.name,
+            "kind": format!("{:?}", renderer.info.device_type),
+            "backend": format!("{:?}", renderer.info.backend),
+            "driver": renderer.info.driver,
+            "driver_info": renderer.info.driver_info,
+        })
+    );
+    assert_eq!(renderer.info.backend, wgpu::Backend::Vulkan);
     let key = TileKey {
         x: -1,
         z: -1,
@@ -112,6 +123,32 @@ fn fixture(window: Arc<Window>) -> Result<(), Box<dyn std::error::Error>> {
     }
     record(&renderer, "missing_bounds", 0);
     assert_eq!(allocated(&renderer), before);
+
+    // Cycle small and full regions on this device. Both strides visit every
+    // address exactly once for these powers of two, in different orders.
+    for (batch, n) in [1, 64, 256, 1024, 1024, 256, 64, 1].into_iter().enumerate() {
+        let key = |i: i32| TileKey {
+            x: i % 32 - 32,
+            z: i / 32,
+            level: 1,
+        };
+        for (stage, solid, water, keep, slots) in [
+            ("first", 7, 2, false, 36),
+            ("both", 2, 1, true, 48),
+            ("superseded", 3, 2, true, 56),
+        ] {
+            let next = mesh(solid, water, keep);
+            for i in 0..n {
+                renderer.upload_lod(key(i * 809 % n), &next, keep);
+            }
+            record(&renderer, &format!("{batch}-{n}-{stage}"), slots * n as u64);
+        }
+        for i in 0..n {
+            renderer.remove_lod(key(i * 673 % n));
+        }
+        record(&renderer, &format!("{batch}-{n}-removed"), 0);
+        assert_eq!(allocated(&renderer), before);
+    }
     Ok(())
 }
 

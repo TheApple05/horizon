@@ -121,3 +121,11 @@ can stay reserved for reuse. The three values describe overlapping storage.
 Never add them together or substitute them for a simultaneous physical
 residency trace. The portable unit test also counts both animated layer
 lists until the stand-in is released.
+
+The example emits the Vulkan adapter, backend and driver as JSON on stderr.
+On stdout the initial seven rows are followed by eight batches with 1, 64,
+256 and 1,024 tiles in ascending and descending order. Each batch records
+the initial range, two overlapping generations, a third superseding the
+second, and removal in a different order. All removals must restore the
+initial occupied byte count. The large batches exercise arena ownership
+without rendering or waiting for a physical display.
