@@ -2211,6 +2211,7 @@ impl Lod {
     fn finish_sample(&mut self, key: TileKey, samples: Vec<Column>) {
         self.pending.remove(&key);
         self.retry.remove(&key);
+        let superseded = self.restale.remove(&key);
         if self.plan.nodes.contains(&key) {
             let mut samples = samples;
             if let (Some(old), Some(mask)) = (self.ready.get(&key), self.detail_masks.get(&key)) {
@@ -2220,8 +2221,9 @@ impl Lod {
                     }
                 }
             }
-            // Refreshed again meanwhile: sampled once more after this.
-            if self.restale.remove(&key) {
+            // The view may have left and returned while this job ran.
+            if superseded {
+                self.stale.insert(key);
                 self.wanted_stale = true;
             } else {
                 self.stale.remove(&key);
@@ -2495,7 +2497,7 @@ impl Lod {
             self.plan.nodes.contains(key)
         });
         self.stale.retain(|key| self.plan.nodes.contains(key));
-        self.restale.retain(|key| self.plan.nodes.contains(key));
+        self.restale.retain(|key| self.pending.contains(key));
         self.detail_masks
             .retain(|key, _| self.plan.nodes.contains(key));
         // Complete resident columns need no duplicate noise work.
@@ -2724,12 +2726,19 @@ impl Lod {
         if !self.cutout_waiting.remove(&key) {
             return;
         }
+        // An unsampled leaf has no active mesh yet. Keep the obligation
+        // through further replans until a replacement appears or leaves range.
+        if self.plan.nodes.contains(&key) && !self.plan.split.contains(&key) {
+            self.cutout_waiting.insert(key);
+        }
         // Coarsening exposes the old footprint on a fallback ancestor.
         // mark_selection_changed remeshes it without the old clipping.
         let mut ancestor = key;
         while ancestor.level < MAX_LEVEL {
             ancestor = ancestor.parent();
-            if self.active.contains(&ancestor) {
+            if self.active.contains(&ancestor)
+                || (self.plan.nodes.contains(&ancestor) && !self.plan.split.contains(&ancestor))
+            {
                 self.cutout_waiting.insert(ancestor);
             }
         }
@@ -2763,7 +2772,9 @@ impl Lod {
         for &removed in &self.removed_pending {
             let mut node = removed;
             loop {
-                if self.active.contains(&node) && !self.meshed.contains(&node) {
+                let owner = self.active.contains(&node)
+                    || (self.plan.nodes.contains(&node) && !self.plan.split.contains(&node));
+                if owner && (!self.meshed.contains(&node) || self.unmeshed.contains(&node)) {
                     blocked.insert(removed);
                     break;
                 }

@@ -347,7 +347,7 @@ fn heightmap(column: &Column, mut fluid: impl FnMut(&Span) -> bool) -> Column {
         return column.clone();
     };
     let ground = |span: &Span| Span {
-        min: crate::chunk::MIN_Y as i16,
+        min: (crate::chunk::MIN_Y as i16).min(column.spans[0].min),
         ..*span
     };
     let mut spans = Spans::with_capacity(2);
@@ -1317,6 +1317,16 @@ mod tests {
         let flat = heightmap(&sea, fluid);
         assert_eq!(flat.spans, [span(-64, 50, 1), span(50, 62, 2)]);
         assert!(heightmap(&columns()[0], fluid).spans.is_empty());
+        for wet in [false, true] {
+            let mut deep = Column {
+                surface: None,
+                spans: vec![span(-128, -100, 1)].into(),
+            };
+            if wet {
+                deep.spans.push(span(-100, -90, 2));
+            }
+            assert_eq!(heightmap(&deep, fluid).spans, deep.spans);
+        }
         // A rolling landscape of strata: far tiles need a fraction of the quads.
         let rolling: Vec<Column> = (0..CELLS * CELLS)
             .map(|i| {

@@ -140,8 +140,14 @@ fn coarsening_a_retiring_column_waits_for_the_new_ancestor_revision() {
     lod.plan.nodes.insert(parent);
     lod.plan.roots.push(parent);
     lod.ready.remove(&fine);
-    lod.ready.insert(parent, Arc::new(vec![column(40); 256]));
+    lod.pending.insert(parent);
     lod.rebuild_selection();
+    lod.release_removed();
+    lod.publish_cutout_if_ready();
+    assert!(lod.take_cutout().is_none());
+    assert!(lod.removed().is_empty());
+    assert!(lod.cutout_waiting.contains(&parent));
+    lod.finish_sample(parent, vec![column(40); 256]);
     lod.publish_cutout_if_ready();
     assert!(
         lod.take_cutout().is_none(),
@@ -159,12 +165,16 @@ fn coarsening_a_retiring_column_waits_for_the_new_ancestor_revision() {
             canceled,
             &mut meshes,
         );
+        lod.release_removed();
+        assert!(lod.removed().is_empty());
         lod.publish_cutout_if_ready();
         assert!(lod.take_cutout().is_none());
     }
     lod.accept_mesh(parent, latest, SectionMesh::default(), false, &mut meshes);
     lod.publish_cutout_if_ready();
     assert_eq!(lod.take_cutout(), Some(FxHashSet::default()));
+    lod.release_removed();
+    assert_eq!(lod.removed(), [fine]);
 }
 
 #[test]
@@ -212,4 +222,23 @@ fn returning_to_full_detail_replaces_cached_and_running_reduced_samples_once() {
     assert_eq!(lod.ready[&running][0], column(98));
     lod.set_reduced_detail(true); // Full is already adequate for Reduced
     assert_eq!(lod.progress(), (4, 4));
+}
+
+#[test]
+fn reduced_work_stays_superseded_across_a_round_trip() {
+    let mut lod = Lod::scheduler_for_test();
+    let key = tile(0, 0, 0);
+    lod.set_reduced_detail(true);
+    lod.plan.nodes.insert(key);
+    lod.pending.insert(key);
+    lod.set_reduced_detail(false);
+    lod.replan([100_000, 0], 0, 1, 0, None);
+    assert!(!lod.plan.nodes.contains(&key));
+    assert!(lod.restale.contains(&key));
+    lod.plan.nodes.insert(key);
+    lod.finish_sample(key, vec![column(41); 256]);
+    assert!(lod.stale.contains(&key));
+    assert!(!lod.restale.contains(&key));
+    lod.finish_sample(key, vec![column(83); 256]);
+    assert!(!lod.stale.contains(&key));
 }
