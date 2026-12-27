@@ -125,8 +125,7 @@ fn a_seed_reply_after_a_late_tile_cannot_skip_observed_coarse_detail() {
     }
 }
 
-#[test]
-fn coarsening_a_retiring_column_waits_for_the_new_ancestor_revision() {
+fn coarsen_retiring(ready: bool) -> (Lod, TileKey) {
     let fine = tile(-1, -1, 0);
     let parent = fine.parent();
     let mut lod = plan(&[fine]);
@@ -140,14 +139,18 @@ fn coarsening_a_retiring_column_waits_for_the_new_ancestor_revision() {
     lod.plan.nodes.insert(parent);
     lod.plan.roots.push(parent);
     lod.ready.remove(&fine);
-    lod.pending.insert(parent);
+    if ready {
+        lod.ready.insert(parent, Arc::new(vec![column(40); 256]));
+    } else {
+        lod.pending.insert(parent);
+    }
     lod.rebuild_selection();
-    lod.release_removed();
-    lod.publish_cutout_if_ready();
-    assert!(lod.take_cutout().is_none());
-    assert!(lod.removed().is_empty());
-    assert!(lod.cutout_waiting.contains(&parent));
-    lod.finish_sample(parent, vec![column(40); 256]);
+    (lod, parent)
+}
+
+#[test]
+fn coarsening_a_retiring_column_waits_for_the_new_ancestor_revision() {
+    let (mut lod, parent) = coarsen_retiring(true);
     lod.publish_cutout_if_ready();
     assert!(
         lod.take_cutout().is_none(),
@@ -165,16 +168,96 @@ fn coarsening_a_retiring_column_waits_for_the_new_ancestor_revision() {
             canceled,
             &mut meshes,
         );
-        lod.release_removed();
-        assert!(lod.removed().is_empty());
         lod.publish_cutout_if_ready();
         assert!(lod.take_cutout().is_none());
     }
     lod.accept_mesh(parent, latest, SectionMesh::default(), false, &mut meshes);
     lod.publish_cutout_if_ready();
     assert_eq!(lod.take_cutout(), Some(FxHashSet::default()));
+}
+
+#[test]
+fn pending_parent_keeps_the_old_tile_and_cutout_until_meshed_or_out_of_range() {
+    let fine = tile(-1, -1, 0);
+    for leaves_range in [false, true] {
+        let (mut lod, parent) = coarsen_retiring(false);
+        lod.rebuild_selection(); // another plan before the sample arrives
+        lod.release_removed();
+        lod.publish_cutout_if_ready();
+        assert!(lod.take_cutout().is_none());
+        assert!(lod.removed().is_empty());
+        if leaves_range {
+            lod.plan = Plan::default();
+            lod.rebuild_selection();
+        } else {
+            lod.finish_sample(parent, vec![column(52); 256]);
+            lod.release_removed();
+            lod.publish_cutout_if_ready();
+            assert!(lod.take_cutout().is_none());
+            assert!(lod.removed().is_empty());
+            lod.accept_mesh(
+                parent,
+                lod.mesh_version[&parent],
+                SectionMesh::default(),
+                false,
+                &mut Vec::new(),
+            );
+        }
+        lod.release_removed();
+        lod.publish_cutout_if_ready();
+        assert_eq!(lod.removed(), [fine]);
+        assert_eq!(lod.take_cutout(), Some(FxHashSet::default()));
+    }
+}
+
+#[test]
+fn a_parent_still_clipped_around_the_child_cannot_release_it() {
+    let fine = tile(-1, -1, 0);
+    let parent = fine.parent();
+    let mut lod = plan(&[parent]);
+    lod.plan.nodes.extend(parent.children());
+    lod.plan.split.insert(parent);
+    lod.finish_sample(fine, vec![column(44); 256]);
+    lod.rebuild_selection();
+    assert!(lod.active.contains(&fine) && lod.active.contains(&parent));
+    let clipped = lod.mesh_version[&parent];
+    lod.plan.split.remove(&parent);
+    lod.plan.nodes.retain(|key| *key == parent);
+    lod.rebuild_selection();
+    let uncut = lod.mesh_version[&parent];
+    assert!(uncut > clipped);
+    let mut meshes = Vec::new();
+    lod.accept_mesh(parent, clipped, SectionMesh::default(), false, &mut meshes);
+    assert_eq!(meshes.len(), 1, "older mesh can still fill the frame");
+    lod.release_removed();
+    assert!(lod.removed().is_empty());
+    lod.accept_mesh(parent, uncut, SectionMesh::default(), false, &mut meshes);
     lod.release_removed();
     assert_eq!(lod.removed(), [fine]);
+}
+
+#[test]
+fn leaving_and_returning_cannot_promote_a_running_reduced_sample_to_full() {
+    let mut lod = Lod::scheduler_for_test();
+    lod.set_reduced_detail(true);
+    lod.replan([0, 0], 2, 128, 0, None);
+    let key = tile(-1, -1, 0);
+    let discarded = tile(0, 0, 0);
+    assert!(lod.plan.nodes.contains(&key) && lod.plan.nodes.contains(&discarded));
+    lod.pending.extend([key, discarded]);
+    lod.set_reduced_detail(false);
+    lod.replan([100_000, 100_000], 2, 128, 0, None);
+    lod.finish_sample(discarded, vec![column(41); 256]);
+    assert!(!lod.restale.contains(&discarded));
+    assert!(!lod.ready.contains_key(&discarded));
+    lod.replan([0, 0], 2, 128, 0, None);
+    lod.finish_sample(key, vec![column(41); 256]);
+    assert!(!lod.sampled(key));
+    lod.request_samples([0, 0]);
+    assert!(lod.pending.contains(&key));
+    lod.finish_sample(key, vec![column(91); 256]);
+    assert!(lod.sampled(key));
+    assert_eq!(lod.ready[&key][0], column(91));
 }
 
 #[test]
@@ -222,23 +305,4 @@ fn returning_to_full_detail_replaces_cached_and_running_reduced_samples_once() {
     assert_eq!(lod.ready[&running][0], column(98));
     lod.set_reduced_detail(true); // Full is already adequate for Reduced
     assert_eq!(lod.progress(), (4, 4));
-}
-
-#[test]
-fn reduced_work_stays_superseded_across_a_round_trip() {
-    let mut lod = Lod::scheduler_for_test();
-    let key = tile(0, 0, 0);
-    lod.set_reduced_detail(true);
-    lod.plan.nodes.insert(key);
-    lod.pending.insert(key);
-    lod.set_reduced_detail(false);
-    lod.replan([100_000, 0], 0, 1, 0, None);
-    assert!(!lod.plan.nodes.contains(&key));
-    assert!(lod.restale.contains(&key));
-    lod.plan.nodes.insert(key);
-    lod.finish_sample(key, vec![column(41); 256]);
-    assert!(lod.stale.contains(&key));
-    assert!(!lod.restale.contains(&key));
-    lod.finish_sample(key, vec![column(83); 256]);
-    assert!(!lod.stale.contains(&key));
 }

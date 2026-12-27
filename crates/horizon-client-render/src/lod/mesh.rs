@@ -346,6 +346,8 @@ fn heightmap(column: &Column, mut fluid: impl FnMut(&Span) -> bool) -> Column {
     let Some((top, below)) = column.spans.split_last() else {
         return column.clone();
     };
+    // A custom dimension can extend below the Overworld. Never truncate
+    // its bed or invert a ground span whose top is already below MIN_Y.
     let ground = |span: &Span| Span {
         min: (crate::chunk::MIN_Y as i16).min(column.spans[0].min),
         ..*span
@@ -1302,6 +1304,22 @@ mod tests {
         assert_eq!(area, 2500.0 * 15.5);
     }
     #[test]
+    fn deep_ground_and_water_beds_survive_heightmap_conversion() {
+        let fluid = |s: &Span| s.state.0 == 2;
+        let mut deep = Column {
+            surface: None,
+            spans: vec![span(-128, -100, 1)].into(),
+        };
+        assert_eq!(heightmap(&deep, fluid).spans, [span(-128, -100, 1)]);
+        deep.push(span(-100, -80, 3));
+        deep.push(span(-80, -74, 2));
+        assert_eq!(
+            heightmap(&deep, fluid).spans,
+            [span(-128, -80, 3), span(-80, -74, 2)]
+        );
+    }
+
+    #[test]
     fn far_columns_are_heightmaps_of_their_surface_and_water() {
         let fluid = |s: &Span| s.state.0 == 2;
         let strata = Column {
@@ -1317,16 +1335,6 @@ mod tests {
         let flat = heightmap(&sea, fluid);
         assert_eq!(flat.spans, [span(-64, 50, 1), span(50, 62, 2)]);
         assert!(heightmap(&columns()[0], fluid).spans.is_empty());
-        for wet in [false, true] {
-            let mut deep = Column {
-                surface: None,
-                spans: vec![span(-128, -100, 1)].into(),
-            };
-            if wet {
-                deep.spans.push(span(-100, -90, 2));
-            }
-            assert_eq!(heightmap(&deep, fluid).spans, deep.spans);
-        }
         // A rolling landscape of strata: far tiles need a fraction of the quads.
         let rolling: Vec<Column> = (0..CELLS * CELLS)
             .map(|i| {

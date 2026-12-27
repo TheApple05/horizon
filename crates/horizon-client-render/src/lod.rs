@@ -2211,7 +2211,7 @@ impl Lod {
     fn finish_sample(&mut self, key: TileKey, samples: Vec<Column>) {
         self.pending.remove(&key);
         self.retry.remove(&key);
-        let superseded = self.restale.remove(&key);
+        let refreshed = self.restale.remove(&key);
         if self.plan.nodes.contains(&key) {
             let mut samples = samples;
             if let (Some(old), Some(mask)) = (self.ready.get(&key), self.detail_masks.get(&key)) {
@@ -2222,7 +2222,8 @@ impl Lod {
                 }
             }
             // The view may have left and returned while this job ran.
-            if superseded {
+            // Its stale flag went with the old view, so restore it here.
+            if refreshed {
                 self.stale.insert(key);
                 self.wanted_stale = true;
             } else {
@@ -2497,6 +2498,8 @@ impl Lod {
             self.plan.nodes.contains(key)
         });
         self.stale.retain(|key| self.plan.nodes.contains(key));
+        // A refresh or detail upgrade belongs to the running sample even
+        // while that tile is outside the plan. Dropped jobs need no marker.
         self.restale.retain(|key| self.pending.contains(key));
         self.detail_masks
             .retain(|key, _| self.plan.nodes.contains(key));
@@ -2721,24 +2724,29 @@ impl Lod {
                 .copied(),
         );
     }
+    /// After coarsening, the new leaf can be waiting for its first sample.
+    /// It does not appear in `active` until that sample arrives.
+    fn awaiting_coarse_leaf(&self, key: TileKey) -> bool {
+        key.level > 0
+            && self.plan.nodes.contains(&key)
+            && !self.plan.split.contains(&key)
+            && !self.ready.contains_key(&key)
+    }
     /// Transfer a departing tile's wait to the meshes replacing it.
     fn transfer_cutout_wait(&mut self, key: TileKey) {
         if !self.cutout_waiting.remove(&key) {
             return;
         }
-        // An unsampled leaf has no active mesh yet. Keep the obligation
-        // through further replans until a replacement appears or leaves range.
-        if self.plan.nodes.contains(&key) && !self.plan.split.contains(&key) {
+        if self.awaiting_coarse_leaf(key) {
             self.cutout_waiting.insert(key);
+            return;
         }
         // Coarsening exposes the old footprint on a fallback ancestor.
         // mark_selection_changed remeshes it without the old clipping.
         let mut ancestor = key;
         while ancestor.level < MAX_LEVEL {
             ancestor = ancestor.parent();
-            if self.active.contains(&ancestor)
-                || (self.plan.nodes.contains(&ancestor) && !self.plan.split.contains(&ancestor))
-            {
+            if self.active.contains(&ancestor) || self.awaiting_coarse_leaf(ancestor) {
                 self.cutout_waiting.insert(ancestor);
             }
         }
@@ -2772,9 +2780,12 @@ impl Lod {
         for &removed in &self.removed_pending {
             let mut node = removed;
             loop {
-                let owner = self.active.contains(&node)
-                    || (self.plan.nodes.contains(&node) && !self.plan.split.contains(&node));
-                if owner && (!self.meshed.contains(&node) || self.unmeshed.contains(&node)) {
+                // An earlier mesh can be shown while its newer revision
+                // runs, but may still clip around the departing child.
+                if self.awaiting_coarse_leaf(node)
+                    || (self.active.contains(&node)
+                        && (!self.meshed.contains(&node) || self.unmeshed.contains(&node)))
+                {
                     blocked.insert(removed);
                     break;
                 }
