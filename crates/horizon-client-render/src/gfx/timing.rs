@@ -38,6 +38,46 @@ struct Slot {
     state: Arc<AtomicU8>,
 }
 
+#[derive(Default)]
+struct Coverage {
+    attempted: u64,
+    missing: u64,
+    invalid: u64,
+    successful: u64,
+}
+
+impl Coverage {
+    fn begin(&mut self, available: bool) {
+        self.attempted += 1;
+        self.missing += u64::from(!available);
+    }
+
+    fn record(&mut self, [start, end]: [u64; 2], period_ns: f32, out: &mut Vec<f32>) {
+        // Metal can leave an unwritten marker at zero, or run the start late.
+        if start != 0 && end > start {
+            let ms = ((end - start) as f64 * f64::from(period_ns) / 1e6) as f32;
+            if ms.is_finite() && ms > 0.0 {
+                self.successful += 1;
+                out.push(ms);
+                return;
+            }
+        }
+        self.invalid += 1;
+    }
+
+    fn counts(&self, failed: u64) -> [u64; 6] {
+        let unresolved = self.attempted - self.missing - self.invalid - self.successful - failed;
+        [
+            self.attempted,
+            self.missing,
+            self.invalid,
+            self.successful,
+            failed,
+            unresolved,
+        ]
+    }
+}
+
 pub struct GpuTimer {
     queries: wgpu::QuerySet,
     resolve: wgpu::Buffer,
@@ -50,6 +90,7 @@ pub struct GpuTimer {
     markers: Option<Markers>,
     /// Slots resolved in this frame's commands, read back once it is submitted.
     resolved: Vec<usize>,
+    coverage: Coverage,
 }
 
 /// The marker passes: the start's compute pipeline, and the end's shader and
@@ -130,18 +171,26 @@ impl GpuTimer {
                 }
             }),
             resolved: Vec::new(),
+            coverage: Coverage::default(),
         })
     }
-    pub fn begin(&mut self, encoder: &mut wgpu::CommandEncoder) {
-        if self
+    pub(super) fn counts(&self) -> [u64; 6] {
+        // FAILED is terminal. Count each failed map once, including callbacks
+        // that have already failed since the last collect, without polling.
+        let failed = self
             .slots
             .iter()
-            .any(|slot| slot.state.load(Ordering::Acquire) == FAILED)
-        {
-            self.current = None;
-            return;
-        }
-        if self.markers.is_some() {
+            .filter(|s| s.state.load(Ordering::Acquire) == FAILED)
+            .count();
+        self.coverage.counts(failed as u64)
+    }
+
+    pub fn begin(&mut self, encoder: &mut wgpu::CommandEncoder) {
+        let disabled = self
+            .slots
+            .iter()
+            .any(|slot| slot.state.load(Ordering::Acquire) == FAILED);
+        if !disabled && self.markers.is_some() {
             for slot in 0..SLOTS {
                 if self.slots[slot].state.load(Ordering::Acquire) == DONE {
                     self.resolve(encoder, slot);
@@ -149,7 +198,9 @@ impl GpuTimer {
             }
         }
         let slot = self.next;
-        self.current = (self.slots[slot].state.load(Ordering::Acquire) == FREE).then_some(slot);
+        self.current =
+            (!disabled && self.slots[slot].state.load(Ordering::Acquire) == FREE).then_some(slot);
+        self.coverage.begin(self.current.is_some());
         let Some(slot) = self.current else { return };
         let index = 2 * slot as u32;
         let Some(markers) = &self.markers else {
@@ -260,10 +311,7 @@ impl GpuTimer {
                 };
                 // Read unaligned: the mapping isn't guaranteed to be 8-byte aligned.
                 let stamps: [u64; 2] = bytemuck::pod_read_unaligned(&data[..16]);
-                // A start marker that ran late (rare on Metal) leaves the frame untimed.
-                if let Some(ticks) = stamps[1].checked_sub(stamps[0]) {
-                    out.push((ticks as f64 * f64::from(self.period_ns) / 1e6) as f32);
-                }
+                self.coverage.record(stamps, self.period_ns, out);
             }
             slot.buffer.unmap();
             slot.state.store(FREE, Ordering::Release);
@@ -308,6 +356,31 @@ pub(super) fn end_pipeline(
 mod tests {
     use super::*;
 
+    #[test]
+    fn coverage_reconciles_missing_invalid_and_late_samples() {
+        let mut coverage = Coverage::default();
+        let mut samples = Vec::new();
+        coverage.begin(false);
+        for (stamps, period) in [
+            ([0, 100], 1.0),
+            ([100, 0], 1.0),
+            ([100, 99], 1.0),
+            ([100, 100], 1.0),
+            ([100, 101], f32::NAN),
+            ([100, 101], 0.0),
+        ] {
+            coverage.begin(true);
+            coverage.record(stamps, period, &mut samples);
+        }
+        assert!(samples.is_empty());
+        coverage.begin(true);
+        coverage.begin(true);
+        assert_eq!(coverage.counts(0), [9, 1, 6, 0, 0, 2]);
+        coverage.record([100, 500100], 2.0, &mut samples);
+        assert_eq!(samples, [1.0]);
+        assert_eq!(coverage.counts(1), [9, 1, 6, 1, 1, 0]);
+    }
+
     fn mapped_timer() -> Option<(wgpu::Device, wgpu::Queue, GpuTimer)> {
         let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
         // WGL can hang while creating a test instance on Windows (#5238).
@@ -329,6 +402,8 @@ mod tests {
             bytemuck::cast_slice(&[10_u64, 20]),
         );
         queue.submit([]);
+        // The fixture supplies one query result directly, bypassing begin.
+        timer.coverage.begin(true);
         timer.resolved.push(0);
         timer.submitted(&queue);
         device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
@@ -343,12 +418,16 @@ mod tests {
             return;
         };
         let mut samples = Vec::new();
+        // Slot zero is still mapped when the next frame requests it.
+        timer.begin(&mut device.create_command_encoder(&Default::default()));
+        assert_eq!(timer.counts(), [2, 1, 0, 0, 0, 1]);
         timer.collect(&device, &mut samples);
         assert_eq!(
             samples,
             vec![(10.0 * f64::from(timer.period_ns) / 1e6) as f32]
         );
         assert_eq!(timer.slots[0].state.load(Ordering::Acquire), FREE);
+        assert_eq!(timer.counts(), [2, 1, 0, 1, 0, 0]);
     }
 
     #[test]
@@ -363,6 +442,7 @@ mod tests {
         timer.collect(&device, &mut samples);
         assert!(samples.is_empty());
         assert_eq!(timer.slots[0].state.load(Ordering::Acquire), FAILED);
+        assert_eq!(timer.counts(), [1, 0, 0, 0, 1, 0]);
         // Later frames must not resolve or copy into the failed readback buffer.
         let mut encoder = device.create_command_encoder(&Default::default());
         timer.begin(&mut encoder);
@@ -372,5 +452,6 @@ mod tests {
         timer.submitted(&queue);
         timer.collect(&device, &mut samples);
         assert!(samples.is_empty());
+        assert_eq!(timer.counts(), [2, 1, 0, 0, 1, 0]);
     }
 }
