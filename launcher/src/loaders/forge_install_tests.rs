@@ -477,6 +477,95 @@ fn windows_installer_promotes_only_declared_libraries() {
     assert_eq!(fs::read(sentinel).unwrap(), b"private");
 }
 
+/// Exercise the actual client mappings pipeline on a Windows runner without
+/// a Minecraft account. Stop before any step that reads the game's jar.
+#[cfg(windows)]
+#[test]
+#[ignore = "downloads the two stock installers, their mapping tools and Mojang mappings"]
+fn stock_client_mapping_processors_run_offline() {
+    let java =
+        PathBuf::from(std::env::var_os("HORIZON_TEST_JAVA_HOME").unwrap()).join("bin/java.exe");
+    let fetch = &crate::backend::get_bytes;
+    for (kind, minecraft, build, pin) in [
+        (
+            Kind::Forge,
+            "1.20.1",
+            "47.4.0",
+            "b73203963ea70aee0c38dc58de1f6d16a766605b",
+        ),
+        (
+            Kind::NeoForge,
+            "1.21.1",
+            "21.1.172",
+            "73e00b7131d35fd3e3352884a64527b156cdaad1",
+        ),
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let (repo, group, name) = artifact(kind, minecraft);
+        let full = maven_version(kind, minecraft, build);
+        let url = format!("{repo}/{group}/{name}/{full}/{name}-{full}-installer.jar");
+        let path = dir.join("installer.jar");
+        write_file(&path, &fetch_checked(fetch, &url, pin).unwrap()).unwrap();
+        let zip = zip::ZipArchive::new(fs::File::open(&path).unwrap()).unwrap();
+        let mut installer = Installer { path, zip };
+        let mut profile = installer.json("install_profile.json").unwrap();
+        let processors = profile["processors"].as_array_mut().unwrap();
+        processors.retain(|p| {
+            p["sides"]
+                .as_array()
+                .is_none_or(|s| s.iter().any(|v| v == "client"))
+        });
+        processors.truncate(3);
+        assert_eq!(processors.len(), 3);
+        for (step, task) in processors
+            .iter()
+            .zip(["MCP_DATA", "DOWNLOAD_MOJMAPS", "MERGE_MAPPING"])
+        {
+            assert_eq!(step["args"][1], task);
+        }
+        let first = &profile["processors"][0];
+        let config = first["args"][3].as_str().unwrap().trim_matches(['[', ']']);
+        let classpath = first["classpath"].as_array().unwrap();
+        let libraries: Vec<_> = profile["libraries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|l| {
+                l["name"] == first["jar"] || classpath.contains(&l["name"]) || l["name"] == config
+            })
+            .cloned()
+            .collect();
+        assert!(fetch_libraries(&libraries, dir, &mut installer, fetch)
+            .unwrap()
+            .is_empty());
+        // The normal staging contract expects a version file. Neither
+        // processor should use it, so supply an empty fixture.
+        write_file(
+            &dir.join(format!("versions/{minecraft}/{minecraft}.jar")),
+            &[],
+        )
+        .unwrap();
+        let merged = profile["data"]["MERGED_MAPPINGS"]["client"]
+            .as_str()
+            .unwrap();
+        let merged = PathBuf::from(value(merged, &HashMap::new(), &dir.join("libraries")).unwrap());
+        isolated::Install {
+            profile: &profile,
+            libraries: &libraries,
+            launch: &[],
+            minecraft,
+            dir,
+            java: &java,
+            fetch,
+            log: &|line| eprintln!("{} {build}: {line}", kind.name()),
+        }
+        .run(&mut installer, &[(merged.clone(), None)])
+        .unwrap();
+        assert!(fs::metadata(merged).unwrap().len() > 0);
+    }
+}
+
 /// The real repositories and installers on the Java Mojang ships (network, the game's jar
 /// downloaded by the owner gate first): `cargo test a_real_installer_installs -- --ignored` with
 /// `HORIZON_FORGE_TEST_DIR` a game folder holding `versions/<mc>/`, `HORIZON_FORGE_TEST_JAVA`

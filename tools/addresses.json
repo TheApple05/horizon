@@ -13,6 +13,7 @@
     "pc.realms.minecraft.net": "Realms",
     "java.frontend.realms.minecraft-services.net": "Realms",
     "piston-meta.mojang.com": "version manifests",
+    "piston-data.mojang.com": "vanilla client files and mappings listed in the version manifests",
     "launchermeta.mojang.com": "version manifests (older address)",
     "resources.download.minecraft.net": "vanilla's assets",
     "libraries.minecraft.net": "vanilla's libraries",
