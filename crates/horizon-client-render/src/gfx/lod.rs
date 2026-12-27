@@ -188,6 +188,21 @@ impl Tile {
             ]
         })
     }
+    // The mesh chosen for drawing is only one of the allocations kept live.
+    fn resident_meshes(&self) -> impl Iterator<Item = &SectionGpu> {
+        std::iter::once(&self.mesh).chain(self.previous.as_ref().map(|(mesh, _)| mesh))
+    }
+
+    pub(super) fn vertex_bytes(&self) -> u64 {
+        self.resident_meshes().map(SectionGpu::vertex_bytes).sum()
+    }
+
+    pub(super) fn animated_layer_bytes(&self) -> usize {
+        self.resident_meshes()
+            .map(SectionGpu::animated_layer_bytes)
+            .sum()
+    }
+
     /// Both meshes it holds in the arena: its own and the stand-in, if any.
     pub fn meshes_mut(&mut self) -> impl Iterator<Item = &mut SectionGpu> {
         std::iter::once(&mut self.mesh).chain(self.previous.as_mut().map(|(mesh, _)| mesh))
@@ -278,7 +293,11 @@ impl Renderer {
             }
             None => (None, None),
         };
-        match Bounds::mesh(mesh).zip(self.upload_mesh(mesh)) {
+        // A tile without bounds cannot own an arena range. Uploading it
+        // before this check loses the range without ever releasing it.
+        let uploaded =
+            Bounds::mesh(mesh).and_then(|bounds| self.upload_mesh(mesh).map(|gpu| (bounds, gpu)));
+        match uploaded {
             Some((bounds, mesh)) => {
                 let cull_slot = old_slot.unwrap_or_else(|| {
                     self.lod_cull_free.pop().unwrap_or_else(|| {
@@ -551,6 +570,42 @@ impl Renderer {
 mod tests {
     use super::*;
     use crate::mesher::TerrainVertex;
+
+    #[test]
+    fn both_generations_occupy_memory_until_the_stand_in_is_released() {
+        use super::super::tests::section;
+        let mut current = section(3, 2, None);
+        current.animated_layers = vec![2, 4].into_boxed_slice();
+        let mut old = section(9, 1, None);
+        old.packed = true;
+        old.solid_slots = 11;
+        old.animated_layers = vec![4, 6, 8].into_boxed_slice();
+        let mut tile = Tile {
+            mesh: current,
+            bounds: Bounds {
+                min: Vec3::ZERO,
+                max: Vec3::ONE,
+            },
+            shown: None,
+            dying: None,
+            alone: false,
+            previous: Some((old, None)),
+            cull_slot: 0,
+        };
+        // 12 solid and 8 water slots plus the old 11 packed and 4 water.
+        // Each generation owns its own boxed list, including shared layer 4.
+        let stride = std::mem::size_of::<TerrainVertex>() as u64;
+        for since in [None, Some(Instant::now())] {
+            tile.previous.as_mut().unwrap().1 = since;
+            assert_eq!(tile.drawn().solid, 9);
+            assert_eq!(tile.vertex_bytes(), 35 * stride);
+            assert_eq!(tile.animated_layer_bytes(), 10);
+        }
+        tile.previous.take();
+        assert_eq!(tile.drawn().solid, 3);
+        assert_eq!(tile.vertex_bytes(), 20 * stride);
+        assert_eq!(tile.animated_layer_bytes(), 4);
+    }
 
     #[test]
     fn tiles_fade_in_on_their_own_grid() {

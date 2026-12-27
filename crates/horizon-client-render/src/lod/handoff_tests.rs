@@ -52,6 +52,129 @@ fn contents(
 }
 
 #[test]
+fn revisiting_a_chunk_restores_observed_columns_before_retiring_the_near_mesh() {
+    let chunk = (-1, -1);
+    let fine = tile(chunk.0, chunk.1, 0);
+    for covered_before_replan in [false, true] {
+        let mut lod = Lod::scheduler_for_test();
+        let near = || Some([chunk].into_iter().collect());
+        let observed = Arc::new(std::array::from_fn(|i| match i {
+            0 => column(91),
+            255 => column(123),
+            _ => Column::default(),
+        }));
+        lod.replan([0, 0], 2, 32, 0, None);
+        lod.finish_observed(chunk, ReducedColumns::new(observed.clone()));
+        lod.replan([100_000, 100_000], 2, 32, 0, None);
+        assert!(!lod.ready.contains_key(&fine));
+        assert!(!lod.detail_masks.contains_key(&fine));
+        assert!(lod.saved.contains_key(&chunk));
+
+        // The new covered stand-in can be created in replan or leave_out.
+        if covered_before_replan {
+            lod.cover(near());
+        }
+        lod.replan([0, 0], 2, 32, 0, None);
+        if !covered_before_replan {
+            lod.cover(near());
+        }
+        lod.publish_cutout_if_ready();
+        assert_eq!(lod.take_cutout(), near());
+        assert!(!lod.active.contains(&fine));
+        // Unloading resubmits the same observation. A server sampler has no
+        // detail channel, so no seed detail reply will rescue this handoff.
+        lod.finish_observed(chunk, ReducedColumns::new(Arc::new((*observed).clone())));
+        lod.cover(Some(FxHashSet::default()));
+        lod.prune_retiring();
+        assert!(
+            lod.retiring.is_empty(),
+            "visited column still waiting for detail"
+        );
+        assert!(lod.active.contains(&fine));
+        assert_eq!(lod.detail_masks[&fine], [u64::MAX; 4]);
+        assert_eq!(lod.ready[&fine][..], observed[..]);
+        lod.publish_cutout_if_ready();
+        assert!(lod.take_cutout().is_none(), "old mesh retired too soon");
+        lod.accept_mesh(
+            fine,
+            lod.mesh_version[&fine],
+            SectionMesh::default(),
+            false,
+            &mut Vec::new(),
+        );
+        lod.publish_cutout_if_ready();
+        assert_eq!(lod.take_cutout(), Some(FxHashSet::default()));
+    }
+}
+
+#[test]
+fn a_revisited_empty_chunk_replaces_seed_terrain_even_without_another_observation() {
+    let mut lod = Lod::scheduler_for_test();
+    let chunk = (0, 0);
+    let fine = tile(0, 0, 0);
+    let air = Arc::new(std::array::from_fn(|_| Column::default()));
+    lod.finish_observed(chunk, ReducedColumns::new(air.clone()));
+    lod.replan([0, 0], 2, 32, 0, None);
+    lod.finish_sample(fine, vec![column(40); 256]);
+    lod.cover(Some([chunk].into_iter().collect()));
+    lod.cover(Some(FxHashSet::default()));
+    lod.prune_retiring();
+    assert_eq!(lod.ready[&fine][0], Column::default());
+    assert_eq!(lod.ready[&fine][..], air[..]);
+    assert!(lod.retiring.is_empty());
+    assert!(lod.cutout_waiting.contains(&fine));
+
+    // A newer observation arriving during the handoff must win even if
+    // the mesh for the restored columns finishes first.
+    let restored = lod.mesh_version[&fine];
+    let mut edited = air;
+    Arc::make_mut(&mut edited)[7] = column(101);
+    lod.finish_observed(chunk, ReducedColumns::new(edited.clone()));
+    lod.accept_mesh(
+        fine,
+        restored,
+        SectionMesh::default(),
+        false,
+        &mut Vec::new(),
+    );
+    lod.publish_cutout_if_ready();
+    assert!(lod.take_cutout().is_none());
+    assert_eq!(lod.ready[&fine][..], edited[..]);
+    lod.accept_mesh(
+        fine,
+        lod.mesh_version[&fine],
+        SectionMesh::default(),
+        false,
+        &mut Vec::new(),
+    );
+    lod.publish_cutout_if_ready();
+    assert_eq!(lod.take_cutout(), Some(FxHashSet::default()));
+}
+
+#[test]
+fn a_retiring_chunk_that_becomes_fine_only_requests_detail_if_unobserved() {
+    let mut lod = Lod::scheduler_for_test();
+    let (visited, unknown) = ((-1, -1), (0, 0));
+    lod.replan([1000, 0], 2, 128, 0, None);
+    let seen = Arc::new(std::array::from_fn(|_| column(112)));
+    lod.finish_observed(visited, ReducedColumns::new(seen.clone()));
+    lod.cover(Some([visited, unknown].into_iter().collect()));
+    lod.cover(Some(FxHashSet::default()));
+    assert!(!lod.plan.nodes.contains(&tile(-1, -1, 0)));
+    lod.replan([0, 0], 2, 128, 0, None);
+    lod.prune_retiring();
+    assert_eq!(lod.retiring, [unknown].into_iter().collect());
+    assert_eq!(lod.ready[&tile(-1, -1, 0)][..], seen[..]);
+    lod.detail_request_at -= std::time::Duration::from_secs(1);
+    lod.request_detail([0, 0]);
+    let jobs = lod.shared.jobs.lock().unwrap();
+    let Some(Job::RequestDetail { chunks, .. }) = jobs.front() else {
+        panic!("missing detail request");
+    };
+    assert_eq!(chunks, &[unknown]);
+}
+
+#[test]
 fn mixed_resolution_edit_bursts_match_a_clean_rebuild_including_shared_edges() {
     let keys = [tile(-1, 0, 0), tile(-1, 1, 0), tile(0, 0, 1), tile(5, 5, 1)];
     let chunks = [(-1, 0), (-1, 1), (0, 0), (0, 1)];

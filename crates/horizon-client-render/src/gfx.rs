@@ -481,6 +481,15 @@ pub(crate) fn collect_animated_layers(
 }
 
 impl SectionGpu {
+    fn vertex_bytes(&self) -> u64 {
+        (self.solid_slots + u64::from(self.translucent) * 4)
+            * std::mem::size_of::<TerrainVertex>() as u64
+    }
+
+    fn animated_layer_bytes(&self) -> usize {
+        std::mem::size_of_val(&*self.animated_layers)
+    }
+
     /// Its fade code this frame (`lod::fade_code`), 0 once whole. `retiring`:
     /// its column has left the render distance, far terrain is coming in
     /// under it (`lod::HELD`).
@@ -2310,27 +2319,24 @@ impl Renderer {
             "translucent_arena": self.translucent_arena.as_ref().map(space),
         })
     }
-    /// Bytes of the section vertex arenas' buffers, and of the vertices
-    /// resident sections hold in them.
+    /// Reserved page bytes and the subset occupied by resident vertex slots.
+    /// A stand-in still owns its slots until the replacement finishes fading.
     pub fn section_vertex_bytes(&self) -> [u64; 2] {
-        let stride = std::mem::size_of::<TerrainVertex>() as u64;
         let vertices: u64 = self
             .sections
             .values()
-            .chain(self.lods.values().map(|tile| &tile.mesh))
-            .map(|s| s.solid_slots + u64::from(s.translucent) * 4)
-            .sum();
+            .map(SectionGpu::vertex_bytes)
+            .sum::<u64>()
+            + self.lods.values().map(lod::Tile::vertex_bytes).sum::<u64>();
         let translucent = self.translucent_arena.as_ref();
         let arenas = self.arena.bytes() + translucent.map_or(0, arena::Arena::bytes);
-        [arenas, vertices * stride]
+        [arenas, vertices]
     }
     /// Bytes of the renderer's largest GPU resources, by name (`scene_replay --memory`):
     /// the terrain arenas (their pages, and what resident sections and far tiles use of
     /// them), the quad indices, the block sprites with their mips, the LabPBR maps, flat
     /// draws' buffers and the visibility buffer's.
     pub fn gpu_census(&self) -> Vec<(&'static str, u64)> {
-        let stride = std::mem::size_of::<TerrainVertex>() as u64;
-        let used = |s: &SectionGpu| (s.solid_slots + u64::from(s.translucent) * 4) * stride;
         let textures = |t: &[wgpu::Texture]| t.iter().map(texture_bytes).sum::<u64>();
         let translucent = self.translucent_arena.as_ref();
         vec![
@@ -2342,11 +2348,11 @@ impl Renderer {
             ("sorted_index_pages", self.sorted_indices.bytes()),
             (
                 "near_section_vertices",
-                self.sections.values().map(used).sum(),
+                self.sections.values().map(SectionGpu::vertex_bytes).sum(),
             ),
             (
                 "far_tile_vertices",
-                self.lods.values().map(|tile| used(&tile.mesh)).sum(),
+                self.lods.values().map(lod::Tile::vertex_bytes).sum(),
             ),
             ("quad_indices", self.indices.size()),
             ("block_sprites", textures(&self.sprite_textures)),
@@ -2400,14 +2406,19 @@ impl Renderer {
         let animated: usize = self
             .sections
             .values()
-            .map(|s| s.animated_layers.len() * size_of::<u16>())
+            .map(SectionGpu::animated_layer_bytes)
             .sum();
         [
             ("resident_sections", self.sections.heap_bytes() + animated),
             (
                 "far_tiles",
                 self.lods.capacity()
-                    * (size_of::<crate::lod::TileKey>() + size_of::<lod::Tile>() + 1),
+                    * (size_of::<crate::lod::TileKey>() + size_of::<lod::Tile>() + 1)
+                    + self
+                        .lods
+                        .values()
+                        .map(lod::Tile::animated_layer_bytes)
+                        .sum::<usize>(),
             ),
             ("block_entities", lists(&self.block_entities)),
             ("light_sources", lists(&self.light_blocks)),
@@ -12018,7 +12029,7 @@ mod tests {
     }
     /// A section as `Renderer::upload_mesh` makes one, with `solid` and
     /// `translucent` quads, fading in over far terrain since `fading`.
-    fn section(
+    pub(super) fn section(
         solid: u32,
         translucent: u32,
         fading: Option<std::time::Instant>,

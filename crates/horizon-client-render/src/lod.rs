@@ -2516,6 +2516,8 @@ impl Lod {
         for key in standins {
             self.refresh_path(key);
         }
+        // A retiring column may only now have a fine tile to receive it.
+        self.restore_retiring_detail();
         for key in gone {
             self.mark_side_neighbors_of(key);
         }
@@ -2647,6 +2649,24 @@ impl Lod {
             self.retiring.retain(|column| !full.contains(column));
             self.full = full;
             self.leave_out();
+            self.restore_retiring_detail();
+        }
+    }
+    /// Observations outlive the tiles they filled. On a revisit an unchanged
+    /// observation is skipped, and a remote sampler may never send detail.
+    /// Copy the actual columns into the new stand-in before asking for more.
+    fn restore_retiring_detail(&mut self) {
+        let cached: Vec<_> =
+            retiring_detail(&self.plan, &self.retiring, &self.saved, &self.detail_masks)
+                .filter_map(|tile| {
+                    let chunk = (tile.x, tile.z);
+                    self.saved
+                        .get(&chunk)
+                        .map(|columns| (chunk, columns.clone()))
+                })
+                .collect();
+        for (chunk, columns) in cached {
+            self.apply_fine(chunk, &columns);
         }
     }
     /// Releases retiring columns whose replacement is ready, then leaves out
@@ -3878,7 +3898,11 @@ mod tests {
         // opaque terrain and water must leave precisely that 16² footprint.
         lod.covered.insert((-1, -2));
         lod.covered_bounds = Some([-16, -32, 0, -16]);
+        // The mesh snapshot contains selected tiles only. The later worker
+        // exercise starts from an empty selection and selects this tile anew.
+        lod.active.insert(key);
         let mesh = lod.mesh(key);
+        lod.active.remove(&key);
         let top_area = |vertices: &[TerrainVertex], y: f32| {
             vertices
                 .as_chunks::<4>()
@@ -4064,13 +4088,14 @@ mod tests {
             &lod.reduced[&(-1, -1)].columns,
             &lod.saved[&(-1, -1)]
         ));
-        assert!(
-            lod.snapshot()
-                .visited_source(-16, -16, 2)
-                .unwrap()
-                .get()
-                .spans
-                .is_empty()
+        // The 2x2 footprint contains just the stone placed at local (0,120,0).
+        // Even a single occupied column survives reduction.
+        let visited = lod.snapshot().visited_source(-16, -16, 2).unwrap();
+        let spans = &visited.get().spans;
+        assert_eq!(spans.len(), 1);
+        assert_eq!(
+            (spans[0].min, spans[0].max, spans[0].state),
+            (120, 121, stone)
         );
         let old = lod.saved[&(-1, -1)].clone();
         lod.observe(Arc::new(chunk.clone()), &facts);
@@ -4088,8 +4113,8 @@ mod tests {
         lod.finish_detail((-1, -1), ReducedColumns::new(old));
         assert_eq!(lod.ready[&fine][0].surface.unwrap().height, 131);
 
-        // Exercise the actual worker/update seam: a parent stays displayed
-        // until all four child meshes can replace it in the same update.
+        // Workers can finish in different updates. Selection moves to the
+        // children first, but the renderer keeps the parent until all arrive.
         let camera = [-256.0, 100.0, -256.0];
         lod.area = Some(([-16, -16], 2, 64, 0, false, None));
         lod.plan.roots = vec![key];
@@ -4118,13 +4143,18 @@ mod tests {
         }
         lod.reselect = true;
         assert!(lod.update(camera, 2, 64, None, None).is_empty());
-        assert!(
-            lod.active.contains(&key),
-            "parent retired before child meshes"
-        );
-        assert!(lod.removed().is_empty());
-        let uploaded = await_meshes(&mut lod);
-        assert_eq!(uploaded.len(), 4);
+        assert!(!lod.active.contains(&key));
+        let mut missing = FxHashSet::from_iter(key.children());
+        while !missing.is_empty() {
+            assert!(lod.removed_pending.contains(&key));
+            assert!(
+                lod.removed().is_empty(),
+                "parent retired before child meshes"
+            );
+            for (child, _) in await_meshes(&mut lod) {
+                assert!(missing.remove(&child), "unexpected mesh: {child:?}");
+            }
+        }
         assert!(
             key.children()
                 .iter()
@@ -4157,14 +4187,17 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
         assert_eq!(lod.progress(), (1, 1));
+        Ok(())
+    }
 
-        // Keep one sample outstanding, as on ordinary frames. Completing just
+    #[test]
+    fn loading_queues_progress_with_one_free_slot_and_after_plan_changes() {
+        // Keep one sample slot free, as on ordinary frames. Completing just
         // one job at a time must still let both loading queues make progress.
-        lod.shared.stop.store(true, Ordering::Relaxed);
-        lod.shared.wake.notify_all();
-        lod.thread.take().unwrap().join().unwrap();
-        while lod.results.try_recv().is_ok() {}
-        lod.shared.jobs.lock().unwrap().clear();
+        let mut lod = Lod::scheduler_for_test();
+        let camera = [-256.0, 100.0, -256.0];
+        lod.area = Some(([-16, -16], 2, 64, 0, false, None));
+        lod.reselect = false;
         lod.plan = Plan::new([-256, -256], 2, 64);
         let parent = TileKey {
             x: -2,
@@ -4172,7 +4205,6 @@ mod tests {
             level: 3,
         };
         lod.plan.roots = vec![parent];
-        lod.ready.clear();
         lod.ready
             .insert(parent, Arc::new(vec![Column::default(); 256]));
         lod.active = [parent].into_iter().collect();
@@ -4227,6 +4259,8 @@ mod tests {
                 .insert(parent, Arc::new(vec![Column::default(); 256]));
         }
         lod.active = [near, far].into_iter().collect();
+        // Replacing the plan by hand bypassed the usual queue invalidation.
+        lod.wanted_stale = true;
         lod.shared.jobs.lock().unwrap().clear();
         lod.sample_jobs = SAMPLE_JOBS;
         lod.pending = (0..SAMPLE_JOBS - 1)
@@ -4288,7 +4322,6 @@ mod tests {
         };
         assert_eq!(queued(&mut lod, true), SAMPLE_JOBS);
         assert_eq!(queued(&mut lod, false), SAMPLE_JOBS + 3);
-        Ok(())
     }
 
     #[test]
