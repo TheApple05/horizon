@@ -3,7 +3,7 @@
 //! file per 32x32 chunk region; a file written by another build, block registry
 //! or format is replaced only on a write.
 use super::{Column, Span, Surface};
-use crate::fast_hash::{FxBuild, FxHashMap};
+use crate::fast_hash::FxBuild;
 use horizon_world::registry::BlockStateId;
 use std::{
     fs::{File, OpenOptions},
@@ -21,6 +21,7 @@ const HEADER: u64 = 24;
 const RECORD: u64 = 8;
 /// Columns of a chunk are a few kilobytes deflated; anything larger is damage.
 const MAX_RECORD: u32 = 1 << 22;
+const MAX_RAW: usize = MAX_RECORD as usize * 8;
 
 // A single DiskCache keeps at most 64 region handles, including during a miss.
 // Missing regions share the same slots so exploring empty space is bounded too.
@@ -29,13 +30,8 @@ const REGIONS_PER_SHARD: usize = 8;
 type Regions = Vec<((i32, i32), Option<Region>)>;
 type Columns = Arc<[Column; 256]>;
 
-#[derive(Clone, Copy)]
-struct Entry {
-    offset: u64,
-    len: u32,
-    checksum: u32,
-    checked: bool,
-}
+mod entries;
+use entries::{Entry, Index};
 
 fn record_crc(key: u64, (x, z): (i32, i32), bytes: &[u8]) -> u32 {
     let mut crc = flate2::Crc::new();
@@ -57,7 +53,7 @@ struct Region {
     file: File,
     /// Each chunk's latest record: the offset of its deflated columns, and
     /// their length.
-    index: FxHashMap<(i32, i32), Entry>,
+    index: Index,
     /// Only a complete append advances this boundary.
     end: u64,
 }
@@ -72,7 +68,7 @@ impl Drop for Region {
 
 impl Region {
     fn read(&mut self, entry: Entry) -> Option<Vec<u8>> {
-        let mut bytes = vec![0; entry.len as usize];
+        let mut bytes = vec![0; entry.len()];
         self.file.seek(SeekFrom::Start(entry.offset)).ok()?;
         self.file.read_exact(&mut bytes).ok()?;
         Some(bytes)
@@ -81,18 +77,18 @@ impl Region {
     // A complete record header alone cannot veto a replacement. Check a cold
     // record once, including neighbours delivered without a preceding get.
     fn contains(&mut self, key: (i32, i32)) -> bool {
-        let Some(&entry) = self.index.get(&key) else {
+        let Some(entry) = self.index.get(key) else {
             return false;
         };
-        if !entry.checked {
+        if !entry.checked() {
             let Some(bytes) = self.read(entry) else {
                 return true; // An I/O failure is not evidence of corrupt data.
             };
             if record_crc(self.key, key, &bytes) != entry.checksum || decode(&bytes).is_none() {
-                self.index.remove(&key);
+                self.index.remove(key);
                 return false;
             }
-            self.index.get_mut(&key).unwrap().checked = true;
+            self.index.get_mut(key).unwrap().mark_checked();
         }
         true
     }
@@ -125,7 +121,7 @@ impl DiskCache {
     pub fn get(&self, x: i32, z: i32) -> Option<Columns> {
         let mut regions = self.shard(x, z).lock().ok()?;
         let region = self.region(&mut regions, x, z, false)?;
-        let entry = *region.index.get(&(x, z))?;
+        let entry = region.index.get((x, z))?;
         let bytes = region.read(entry)?;
         drop(regions);
         let result = if record_crc(self.key, (x, z), &bytes) == entry.checksum {
@@ -135,17 +131,17 @@ impl DiskCache {
         };
         // Decode outside the lock. A racing repair may already have appended
         // a replacement, so update only the record we actually examined.
-        if (!entry.checked || result.is_none())
+        if (!entry.checked() || result.is_none())
             && let Ok(mut regions) = self.shard(x, z).lock()
             && let Some((_, Some(current))) = regions.iter_mut().find(|r| r.0 == (x >> 5, z >> 5))
-            && let Some(prior) = current.index.get_mut(&(x, z))
+            && let Some(prior) = current.index.get_mut((x, z))
             && prior.offset == entry.offset
             && prior.checksum == entry.checksum
         {
             if result.is_some() {
-                prior.checked = true;
+                prior.mark_checked();
             } else {
-                current.index.remove(&(x, z));
+                current.index.remove((x, z));
             }
         }
         result
@@ -167,15 +163,9 @@ impl DiskCache {
         if self.contains(x, z) {
             return;
         }
-        let bytes = encode(columns);
-        if bytes.is_empty() || bytes.len() > MAX_RECORD as usize {
+        let Some((record, checksum)) = encode_record(self.key, x, z, columns) else {
             return;
-        }
-        let mut record = Vec::with_capacity(RECORD as usize + bytes.len());
-        let checksum = record_crc(self.key, (x, z), &bytes);
-        record.extend_from_slice(&descriptor(x, z, bytes.len() as u32).to_le_bytes());
-        record.extend_from_slice(&checksum.to_le_bytes());
-        record.extend_from_slice(&bytes);
+        };
         let Ok(mut regions) = self.shard(x, z).lock() else {
             return;
         };
@@ -197,15 +187,13 @@ impl DiskCache {
                 regions.remove(0);
                 return;
             }
-            region.index.insert(
-                (x, z),
-                Entry {
-                    offset: region.end + RECORD,
-                    len: bytes.len() as u32,
-                    checksum,
-                    checked: true,
-                },
+            let mut entry = Entry::new(
+                region.end + RECORD,
+                (record.len() - RECORD as usize) as u32,
+                checksum,
             );
+            entry.mark_checked();
+            region.index.insert((x, z), entry);
             region.end += record.len() as u64;
             return;
         }
@@ -262,7 +250,7 @@ impl DiskCache {
         let mut region = Region {
             key: self.key,
             file,
-            index: FxHashMap::default(),
+            index: Index::default(),
             end: HEADER,
         };
         let file = &mut region.file;
@@ -290,15 +278,9 @@ impl DiskCache {
                 }
                 let x = rx * 32 + (word & 31) as i32;
                 let z = rz * 32 + ((word >> 5) & 31) as i32;
-                region.index.insert(
-                    (x, z),
-                    Entry {
-                        offset: at + RECORD,
-                        len,
-                        checksum: field(4),
-                        checked: false,
-                    },
-                );
+                region
+                    .index
+                    .insert((x, z), Entry::new(at + RECORD, len, field(4)));
                 at += RECORD + u64::from(len);
             }
             // A malformed length can look like a torn append while hiding
@@ -384,8 +366,27 @@ pub fn build_key(
     hasher.finish()
 }
 
-fn encode(columns: &[Column; 256]) -> Vec<u8> {
-    let mut out = Vec::new();
+// Size the exact canonical buffer before allocating. A record that the
+// reader cannot represent must never suppress a later valid put.
+fn raw_size<'a>(columns: impl IntoIterator<Item = &'a Column>) -> Option<usize> {
+    let mut bytes = 0;
+    for column in columns {
+        let count = u16::try_from(column.spans.len()).ok()?;
+        let prefix = match column.surface {
+            None => 3,
+            Some(s) if s.water.is_none() => 13,
+            Some(_) => 21,
+        };
+        bytes += prefix + 12 * usize::from(count);
+        if bytes > MAX_RAW {
+            return None;
+        }
+    }
+    Some(bytes)
+}
+
+fn encode_record(key: u64, x: i32, z: i32, columns: &[Column; 256]) -> Option<(Vec<u8>, u32)> {
+    let mut out = Vec::with_capacity(raw_size(columns)?);
     for column in columns {
         match column.surface {
             None => out.push(0),
@@ -402,6 +403,9 @@ fn encode(columns: &[Column; 256]) -> Vec<u8> {
         }
         out.extend_from_slice(&(column.spans.len() as u16).to_le_bytes());
         for span in &column.spans {
+            if span.min >= span.max {
+                return None;
+            }
             out.extend_from_slice(&span.min.to_le_bytes());
             out.extend_from_slice(&span.max.to_le_bytes());
             out.extend_from_slice(&span.state.0.to_le_bytes());
@@ -409,11 +413,22 @@ fn encode(columns: &[Column; 256]) -> Vec<u8> {
             out.extend_from_slice(&span.light.to_le_bytes());
         }
     }
-    let mut deflate =
-        flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
-    // Writing to a Vec cannot fail.
-    deflate.write_all(&out).unwrap();
-    deflate.finish().unwrap()
+    // Compress directly into the framed record. The prefix stays outside
+    // the DEFLATE stream and CRC, exactly as in the original v2 layout.
+    let mut deflate = flate2::write::DeflateEncoder::new(
+        vec![0; RECORD as usize],
+        flate2::Compression::default(),
+    );
+    deflate.write_all(&out).ok()?;
+    let mut record = deflate.finish().ok()?;
+    let (header, bytes) = record.split_at_mut(RECORD as usize);
+    if bytes.is_empty() || bytes.len() > MAX_RECORD as usize {
+        return None;
+    }
+    let checksum = record_crc(key, (x, z), bytes);
+    header[..4].copy_from_slice(&descriptor(x, z, bytes.len() as u32).to_le_bytes());
+    header[4..].copy_from_slice(&checksum.to_le_bytes());
+    Some((record, checksum))
 }
 
 fn decode(bytes: &[u8]) -> Option<[Column; 256]> {
@@ -430,7 +445,7 @@ fn decode(bytes: &[u8]) -> Option<[Column; 256]> {
                 flate2::FlushDecompress::None,
             )
             .ok()?;
-        if raw.len() > MAX_RECORD as usize * 8 {
+        if raw.len() > MAX_RAW {
             return None;
         }
         if status == flate2::Status::StreamEnd {
@@ -443,7 +458,7 @@ fn decode(bytes: &[u8]) -> Option<[Column; 256]> {
             return None;
         }
         if raw.len() == raw.capacity() {
-            raw.reserve_exact(raw.len().min(MAX_RECORD as usize * 8 + 1 - raw.len()));
+            raw.reserve_exact(raw.len().min(MAX_RAW + 1 - raw.len()));
         }
     }
     let mut at = 0;
@@ -479,14 +494,16 @@ fn decode(bytes: &[u8]) -> Option<[Column; 256]> {
             });
         }
         let count = u16_(take(2)?);
+        // Reject a truncated length before reserving space for missing spans.
+        let spans = take(usize::from(count) * 12)?;
         column.spans.reserve(count.into());
-        for _ in 0..count {
+        for data in spans.as_chunks::<12>().0 {
             let span = Span {
-                min: i16_(take(2)?),
-                max: i16_(take(2)?),
-                state: BlockStateId(u32_(take(4)?)),
-                biome: u16_(take(2)?),
-                light: u16_(take(2)?),
+                min: i16_(&data[..2]),
+                max: i16_(&data[2..4]),
+                state: BlockStateId(u32_(&data[4..8])),
+                biome: u16_(&data[8..10]),
+                light: u16_(&data[10..]),
             };
             if span.min >= span.max {
                 return None;
@@ -500,6 +517,11 @@ fn decode(bytes: &[u8]) -> Option<[Column; 256]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn encode(columns: &[Column; 256]) -> Vec<u8> {
+        let (mut bytes, _) = encode_record(0, 0, 0, columns).unwrap();
+        bytes.split_off(RECORD as usize)
+    }
 
     fn columns(seed: u32) -> [Column; 256] {
         std::array::from_fn(|i| {
@@ -874,6 +896,83 @@ mod tests {
         assert!(next.get(1, 0).is_none());
         assert_eq!(*next.get(0, 0).unwrap(), columns(2));
         drop(next);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn full_negative_region_reopens_without_aliasing_or_duplicate_writes() {
+        let dir = std::env::temp_dir().join(format!("horizon-lod-dense-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let cache = DiskCache::new(dir.clone(), 29);
+        // All 1,024 slots in a scrambled order. Distinct last-column
+        // sentinels distinguish omissions from swaps between two addresses.
+        let sample = |i: i32| {
+            let mut data: [Column; 256] = std::array::from_fn(|_| Column::default());
+            data[255].surface = Some(Surface {
+                state: BlockStateId(11),
+                height: i - 512,
+                water: None,
+                biome: i as u16,
+            });
+            data
+        };
+        for i in 0..1024 {
+            let k = (i * 809) % 1024;
+            cache.put(-64 + k % 32, -32 + k / 32, &sample(k));
+        }
+        drop(cache);
+        let file = dir.join("r.-2.-1.hlod");
+        let before = std::fs::read(&file).unwrap();
+        let cache = DiskCache::new(dir.clone(), 29);
+        for k in (0..1024).rev() {
+            let (x, z) = (-64 + k % 32, -32 + k / 32);
+            cache.put(x, z, &sample(1025));
+            assert_eq!(*cache.get(x, z).unwrap(), sample(k));
+            assert!(cache.get(x + 32, z).is_none());
+        }
+        drop(cache);
+        assert_eq!(std::fs::read(&file).unwrap(), before);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unrepresentable_records_cannot_block_the_next_valid_put() {
+        let dir =
+            std::env::temp_dir().join(format!("horizon-lod-span-limit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let cache = DiskCache::new(dir.clone(), 7);
+        let mut values: [Column; 256] = std::array::from_fn(|_| Column::default());
+        let span = Span {
+            min: i16::MIN,
+            max: i16::MAX,
+            state: BlockStateId(u32::MAX),
+            biome: u16::MAX,
+            light: 0xbeef,
+        };
+        for _ in 0..u16::MAX {
+            values[0].spans.push(span);
+        }
+        assert!(raw_size(std::iter::repeat_n(&values[0], 42)).is_some());
+        assert!(raw_size(std::iter::repeat_n(&values[0], 43)).is_none());
+        cache.put(-1, 32, &values);
+        assert_eq!(*cache.get(-1, 32).unwrap(), values);
+        let file = dir.join("r.-1.1.hlod");
+        let before = std::fs::metadata(&file).unwrap().len();
+        values[0].spans.push(span);
+        cache.put(-2, 32, &values);
+        values[0] = Column::default();
+        values[0].spans.push(Span {
+            min: 8,
+            max: 8,
+            ..span
+        });
+        cache.put(-3, 32, &values);
+        assert_eq!(std::fs::metadata(&file).unwrap().len(), before);
+        for x in [-2, -3] {
+            cache.put(x, 32, &columns(9));
+            assert_eq!(*cache.get(x, 32).unwrap(), columns(9));
+        }
+        drop(cache);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
