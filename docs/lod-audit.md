@@ -52,3 +52,37 @@ The cap measures decoded payload, excluding decoder scratch. Repeat on real
 snapshots and measure random reads, temporary bytes, recovery, physical
 allocation and frame effects before selecting any shipped format. HLP2 is
 an experiment only. The game continues to read and write HLOD v1.
+
+## Splitting a chunk into column pages
+
+HLP2 needs at least one complete chunk per page. A chunk with 29 spans and
+a water surface per column takes 94,464 canonical bytes. At a 32 KiB limit
+it has no legal HLP2 encoding. Try the HLC1 experiment on the same input.
+
+```sh
+python3 -m tools.lod_column_bench --page-bytes 8192
+python3 -m tools.lod_column_bench "$REGION" --page-bytes 32768
+python3 -B -m unittest discover -s tests -p 'test_lod_column_bench.py'
+```
+
+HLC1 packs whole columns greedily in chunk order. The header and checksummed
+directory include a slot per chunk and a record per page with column count,
+stored length, canonical length, codec and CRC. Each page chooses the shortest
+of raw bytes, raw DEFLATE, byte planes, gap and width planes, or gaps with
+a page-local state and biome palette. Heights wrap reversibly at 16 bits.
+The previous height resets at every column. Both light bytes survive.
+An oversized single column is reported with its coordinates and byte count.
+
+Reopening decodes pages in shuffled order, reassembles chunk coordinates and
+compares every canonical byte. Local synthetic seed 1234 results with zlib
+1.3.2 include all framing and directory bytes.
+
+| Page limit | HLP2 bytes | HLC1 bytes | HLC1 pages | Largest HLC1 decoded page |
+| ---: | ---: | ---: | ---: | ---: |
+| 8,192 | 59,290 | 53,520 | 40 | 8,190 |
+| 32,768 | 49,813 | 50,207 | 10 | 32,768 |
+| 1,048,576 | 46,838 | 51,122 | 1 | 323,584 |
+
+HLC1 saved 5,770 bytes at 8 KiB and cost 394 extra bytes at 32 KiB.
+Measure random access and rebuild cost on actual workloads. This greedy
+split does not exhaust all partitions. Both experiments leave HLOD v1 alone.
