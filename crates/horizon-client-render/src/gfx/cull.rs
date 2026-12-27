@@ -1082,14 +1082,13 @@ pub struct Cull {
     depth_layout: Option<wgpu::BindGroupLayout>,
     depth_group: Option<DepthGroup>,
     params: wgpu::Buffer,
-    /// Phase 2's draws: the solid draws after phase 1's in the frame's list.
+    /// Phase 2's solid draws followed by the camera's translucent list where paired.
     pub phase2: wgpu::Buffer,
     phase2_capacity: u64,
     tests: wgpu::Buffer,
     tests_capacity: u64,
-    /// This frame's tests: visible index, then its phase 2 draws in each
-    /// solid pass (`place`): the first of the first pass's, both counts (the
-    /// second's in the high half), the first of the second pass's; and its box.
+    /// This frame's tests: visible index, then two phase 2 draw ranges (`place`):
+    /// first draw, both counts (the second's in the high half), second start, then its box.
     test_data: Vec<Test>,
     test_slots: Vec<u32>,
     test_indices: Vec<u32>,
@@ -1720,8 +1719,8 @@ impl Cull {
         })
     }
 
-    /// `test`'s draws in solid pass `pass` (0 or 1): `draws` from phase 2's
-    /// `first`. Each pass draws its own part of the section's quads.
+    /// `test`'s draws in range `pass` (0 or 1): `draws` from phase 2's
+    /// `first`. The second range holds cutouts or, without a split, a translucent draw.
     pub fn place(&mut self, test: u32, pass: u32, first: u32, draws: u32) {
         debug_assert!(pass < 2 && draws < 1 << 16);
         let t = &mut self.test_data[test as usize].data;
@@ -1740,7 +1739,48 @@ impl Cull {
         self.test_indices.push(indices);
     }
 
-    /// Stage this frame's inputs: phase 2's draws, with instance counts of 0,
+    /// The camera's translucent list, in its final blend or OIT order. Only sections already
+    /// waiting for a solid verdict use it. Keep untested water, tiles and phase 1 draws live.
+    /// No readback here: the same box that lets the solid draws through enables these too.
+    pub(super) fn attach_translucent(
+        &mut self,
+        phase2: &mut Vec<[u32; 5]>,
+        draws: &[[u32; 5]],
+        sections: usize,
+        scratch: &mut Vec<u32>,
+    ) -> bool {
+        // The draw's first instance indexes the visible list. One translucent draw per section.
+        scratch.clear();
+        scratch.resize(sections, u32::MAX);
+        for (i, draw) in draws.iter().enumerate() {
+            if let Some(slot) = scratch.get_mut(draw[4] as usize) {
+                *slot = i as u32;
+            }
+        }
+        let first = phase2.len();
+        for test in &mut self.test_data {
+            let [instance, _, counts, _] = test.data;
+            // Zero is a periodic phase 1 retest. A split solid pass owns both ranges.
+            if counts == 0 || counts >> 16 != 0 {
+                continue;
+            }
+            let Some(&i) = scratch.get(instance as usize) else {
+                continue;
+            };
+            if i == u32::MAX {
+                continue;
+            }
+            if phase2.len() == first {
+                phase2.extend_from_slice(draws);
+            }
+            phase2[first + i as usize][1] = 0;
+            test.data[2] |= 1 << 16;
+            test.data[3] = first as u32 + i;
+        }
+        phase2.len() > first
+    }
+
+    /// Stage this frame's inputs: phase 2's draws, with tested instance counts of 0,
     /// and the tests, which read the frame's camera-relative `origins` and
     /// view projection (the start of `globals`).
     pub fn upload(
@@ -2533,6 +2573,11 @@ struct Rect {
                 cull.place(test, 0, i as u32, 1);
                 phase2.push([6, 0, 0, 0, i as u32]);
             }
+            // Reverse the translucent list, with untested water in front and a tile last.
+            let mut water = vec![[12, 1, 0, 0, boxes.len() as u32]];
+            water.extend((0..boxes.len() as u32).rev().map(|i| [12, 1, 0, 0, i]));
+            water.push([12, 1, 0, 0, boxes.len() as u32 + 1]);
+            assert!(cull.attach_translucent(&mut phase2, &water, boxes.len() + 1, &mut Vec::new()));
             cull.bind_depth(&device, depth);
             let mut encoder = device.create_command_encoder(&Default::default());
             cull.upload(&device, uploads, &mut encoder, &phase2, &origins, &globals);
@@ -2541,9 +2586,14 @@ struct Rect {
             queue.submit([encoder.finish()]);
 
             let results = read_u32_buffer(&device, &queue, &cull.results, boxes.len());
-            let draws = read_u32_buffer(&device, &queue, &cull.phase2, boxes.len() * 5);
-            let instances: Vec<u32> = draws.as_chunks::<5>().0.iter().map(|d| d[1]).collect();
-            (stamp, results, instances)
+            let draws = read_u32_buffer(&device, &queue, &cull.phase2, phase2.len() * 5);
+            let (solid, translucent) = draws.as_chunks::<5>().0.split_at(boxes.len());
+            assert_eq!(translucent.first(), water.first());
+            assert_eq!(translucent.last(), water.last());
+            for (draw, &result) in translucent[1..=boxes.len()].iter().rev().zip(&results) {
+                assert_eq!(draw[1], u32::from(result == stamp));
+            }
+            (stamp, results, solid.iter().map(|d| d[1]).collect())
         };
 
         // Case 1: Even 64x36 reversed-Z perspective with a right-half wall at z = 0.002.

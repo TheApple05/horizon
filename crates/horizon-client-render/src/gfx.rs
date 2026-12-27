@@ -11114,12 +11114,27 @@ impl Renderer {
             ],
             frame.hand,
         );
+        let mut translucent_phase2 = false;
         if culling && let Some(cull) = &mut self.cull {
+            // Only the camera's indirect lists. A split solid pass uses both of each box's
+            // draw ranges already, and a pack can move water beyond its section's bounds.
+            translucent_phase2 = !parts_split
+                && self.external.is_none()
+                && shadow_view.is_none()
+                && (!self.flat_on || self.flat.as_ref().is_none_or(|f| listed < f.min_sections))
+                && phase1_draws < solid_draws
+                && section_translucent > 0
+                && cull.attach_translucent(
+                    &mut self.phase2_draws,
+                    &self.draws[solid_draws as usize..section_draws],
+                    visible.len(),
+                    &mut self.translucent_scratch,
+                );
             cull.upload(
                 &self.device,
                 &mut self.uploads,
                 &mut encoder,
-                &self.draws[phase1_draws as usize..solid_draws as usize],
+                &self.phase2_draws,
                 &self.instances,
                 &self.globals,
             );
@@ -11282,8 +11297,14 @@ impl Renderer {
         }
         self.water_tops_scratch = tops;
         let shadow = shadow_indirect.then(|| shadow_solid_draws.clone());
+        // With no other views the phase 2 buffer owns the entire tail.
+        let end = if translucent_phase2 && mirror.is_none() && self.draws.len() == section_draws {
+            phase1_draws as usize
+        } else {
+            self.draws.len()
+        };
         if let Some((offset, range)) =
-            indirect_upload(&mut self.draws, flat_frame, shadow, self.multi_draw)
+            indirect_upload(&mut self.draws[..end], flat_frame, shadow, self.multi_draw)
         {
             // A flat frame's shadow draws found their room before the flat list left them out.
             if !Self::grow_indirect(
@@ -12926,6 +12947,10 @@ impl Renderer {
                     pass
                 };
             }
+            let (water_draws, water_base) = match cull {
+                Some(cull) if translucent_phase2 => (&cull.phase2, phase1_draws),
+                _ => (&self.indirect, 0),
+            };
             match self.flat.as_ref().filter(|_| flat_frame) {
                 // The pack draws translucent terrain after its deferred programs.
                 _ if pack_draws_water => {}
@@ -13034,8 +13059,8 @@ impl Renderer {
                                 pass.set_vertex_buffer(1, self.instances.slice(..));
                                 self.draw_sections_from(
                                     pass,
-                                    &self.indirect,
-                                    0,
+                                    water_draws,
+                                    water_base,
                                     solid_draws,
                                     translucent_draws,
                                     self.translucent_pulled(),
@@ -13082,8 +13107,8 @@ impl Renderer {
                     pass.set_vertex_buffer(1, self.instances.slice(..));
                     self.draw_sections_from(
                         &mut pass,
-                        &self.indirect,
-                        0,
+                        water_draws,
+                        water_base,
                         solid_draws,
                         translucent_draws,
                         // A shader pack's own translucent pipeline takes the vertex buffer.
