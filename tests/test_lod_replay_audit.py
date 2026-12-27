@@ -101,7 +101,12 @@ class Replay(unittest.TestCase):
         self.assertEqual(report["routes"]["lan"]["off"]["events"], 13)
         self.assertEqual(report["routes"]["integrated"]["vanilla"]["counts"]["visual"], 2)
         save = self.on / "save-8"
-        self.assertEqual(self.cli(0, "save", save)["sha256"], self.read(self.on)[9]["sha256"])
+        snapshot = self.cli(0, "save", save)
+        self.assertEqual(snapshot["sha256"], self.read(self.on)[9]["sha256"])
+        self.assertEqual(snapshot["chunks"], 1)
+        self.assertEqual(snapshot["full_chunks"], 0)
+        self.assertEqual(snapshot["unknown_status_chunks"], 1)
+        self.assertEqual(snapshot["status_errors"], {"missing_or_invalid_status": 1})
         self.assertEqual(anvil_dump.read_named(gzip.decompress((save / "level.dat").read_bytes()))["Data"]["Time"], 32)
         region = (save / "region/r.-1.0.mca").read_bytes()
         loaded = anvil_dump.read_named(zlib.decompress(region[8197:]))

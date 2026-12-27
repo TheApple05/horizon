@@ -7,8 +7,8 @@ The optional half-open chunk rectangle requires a structural record at every
 coordinate, even in missing regions. Without bounds, only saved records are in
 scope. JSONL regions precede their records. Unlisted slots in a complete header
 are absent. A zero location with a timestamp is a possible deletion. Hashes cover
-headers and stored payloads, not free space. This does not decode NBT, distinguish
-protochunks or prove terrain fidelity. Use a frozen snapshot, never a live save.
+headers and stored payloads, not free space. Generation status is separate from
+structural coverage and terrain fidelity. Only inspect a frozen snapshot.
 """
 import argparse
 from collections import Counter
@@ -22,6 +22,11 @@ import sqlite3
 import stat
 import struct
 import sys
+import zlib
+
+MAX_NBT = 8 * 1024 * 1024
+# Mirrors the 26.3 registry in crates/horizon-world/src/chunk_status.rs.
+STAGES = set("empty structure_starts structure_references biomes terrain features initialize_light light spawn full".split())
 
 
 def catalog(db, root):
@@ -84,14 +89,117 @@ def overlaps(locations):
     return bad
 
 
-def payload(stream, length):
+def generation_status(data, x, z):
+    """Validate one complete named NBT compound without materializing its arrays or lists."""
+    pos = visits = 0
+    root = {}
+    widths = (0, 1, 2, 4, 8, 4, 8)
+
+    def take(n):
+        nonlocal pos
+        if n < 0 or pos + n > len(data):
+            raise ValueError
+        pos += n
+        return pos - n
+
+    def string():
+        n, = struct.unpack_from(">H", data, take(2))
+        start = take(n)
+        # Java's modified UTF-8 writes NUL in two bytes and encodes surrogate pairs.
+        return data[start:pos].replace(b"\xc0\x80", b"\0").decode("utf-8", "surrogatepass")
+
+    def count():
+        n, = struct.unpack_from(">i", data, take(4))
+        if n < 0:
+            raise ValueError
+        return n
+
+    def read(tag, depth):
+        nonlocal visits
+        visits += 1
+        if depth > 64 or visits > 100_000:
+            raise ValueError
+        if 1 <= tag <= 6:
+            start = take(widths[tag])
+            if tag == 3:
+                return struct.unpack_from(">i", data, start)[0]
+        elif tag in (7, 11, 12):
+            take(count() * {7: 1, 11: 4, 12: 8}[tag])
+        elif tag == 8:
+            return string()
+        elif tag == 9:
+            inner = data[take(1)]
+            n = count()
+            if inner > 12 or (not inner and n):
+                raise ValueError
+            if inner <= 6:
+                take(n * widths[inner])
+            else:
+                for _ in range(n):
+                    read(inner, depth + 1)
+        elif tag == 10:
+            seen = set()
+            while kind := data[take(1)]:
+                key = string()
+                if key in seen:
+                    raise ValueError
+                seen.add(key)
+                value = read(kind, depth + 1)
+                if not depth and key in ("Status", "xPos", "zPos"):
+                    root[key] = value
+        else:
+            raise ValueError
+
+    if data[take(1)] != 10:
+        raise ValueError
+    string()
+    read(10, 0)
+    if pos != len(data):
+        raise ValueError
+    if (root.get("xPos"), root.get("zPos")) != (x, z):
+        return None, "missing_or_wrong_position"
+    status = root.get("Status")
+    if not isinstance(status, str):
+        return None, "missing_or_invalid_status"
+    stage = status.removeprefix("minecraft:")
+    if stage not in STAGES:
+        return None, "unknown_status"
+    return "minecraft:" + stage, None
+
+
+def payload(stream, length, row):
+    # Keep hashing every stored byte even if the status decoder rejects the stream.
     digest = hashlib.sha256()
+    codec = row["codec"]
+    decoder = zlib.decompressobj(31 if codec == 1 else 15) if codec in (1, 2) else None
+    error = "unsupported_codec" if codec == 4 else None
+    data = bytearray()
     while length:
         block = stream.read(min(length, 65536))
         if not block:
             raise ValueError("short_payload")
         digest.update(block)
         length -= len(block)
+        if not error:
+            try:
+                data.extend(decoder.decompress(block, MAX_NBT + 1 - len(data)) if decoder else block)
+                if len(data) > MAX_NBT:
+                    error = "nbt_limit"
+                elif decoder and decoder.unused_data:
+                    error = "invalid_compression"
+            except zlib.error:
+                error = "invalid_compression"
+    if decoder and not error and not decoder.eof:
+        error = "invalid_compression"
+    status = None
+    if not error:
+        try:
+            status, error = generation_status(data, row["x"], row["z"])
+        except ValueError:
+            error = "invalid_nbt"
+    row["generation_status"] = status
+    if error:
+        row["status_error"] = error
     return digest.hexdigest()
 
 
@@ -119,12 +227,12 @@ def inspect_record(f, size, row, totals):
         if not 0 < n <= 64 * 1024 * 1024:
             raise ValueError("invalid_external_size")
         with path.open("rb") as data:
-            fingerprint = payload(data, n)
+            fingerprint = payload(data, n, row)
     else:
         if not 1 < length <= sectors * 4096 - 4:
             raise ValueError("invalid_length")
         n = length - 1
-        fingerprint = payload(f, n)
+        fingerprint = payload(f, n, row)
     row.update(payload_bytes=n, sha256=fingerprint)
     totals["payload_bytes"] += n
     totals["peak_payload_bytes"] = max(totals["peak_payload_bytes"], n)
@@ -138,6 +246,7 @@ def audit(root, manifest=None, bounds=None):
     ), 0))
     digest = hashlib.sha256()
     errors = Counter()
+    statuses, status_errors = Counter(), Counter()
 
     def emit(**row):
         line = (json.dumps(row, sort_keys=True, separators=(",", ":")) + "\n").encode()
@@ -153,7 +262,7 @@ def audit(root, manifest=None, bounds=None):
             raise ValueError("empty or inverted bounds")
     with closing(sqlite3.connect("")) as db:
         catalog(db, root)
-        emit(format="horizon-anvil-inventory-v1")
+        emit(format="horizon-anvil-inventory-v2")
         for dim, rx, rz, path in db.execute("SELECT * FROM files ORDER BY dim,rx,rz"):
             with open(path, "rb") as f:
                 size = os.fstat(f.fileno()).st_size
@@ -193,6 +302,10 @@ def audit(root, manifest=None, bounds=None):
                         totals["corrupt"] += 1
                     else:
                         totals["structural"] += 1
+                        if row["generation_status"] is None:
+                            status_errors[row["status_error"]] += 1
+                        else:
+                            statuses[row["generation_status"]] += 1
                         if bounds and dim == target and x0 <= x < x1 and z0 <= z < z1:
                             covered += 1
                     emit(**row)
@@ -202,7 +315,11 @@ def audit(root, manifest=None, bounds=None):
         totals["required"] = (x1 - x0) * (z1 - z0)
         totals["covered"] = covered
         totals["gaps"] = totals["required"] - covered
+    full = statuses["minecraft:full"]
     return dict(totals, bounds=bounds, errors=dict(errors), manifest_sha256=digest.hexdigest(),
+                generation_statuses=dict(statuses), status_errors=dict(status_errors),
+                full_chunks=full, proto_chunks=sum(statuses.values()) - full,
+                unknown_status_chunks=sum(status_errors.values()),
                 ok=not errors and not totals["gaps"])
 
 

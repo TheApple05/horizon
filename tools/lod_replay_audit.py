@@ -70,7 +70,9 @@ def snapshot(folder):
     tree = fingerprint(folder.parent, folder.name, directory=True)
     inventory = world_lod_audit.audit(folder)
     require(inventory["ok"], f"invalid Anvil regions in {folder} {inventory['errors']}")
-    return dict(sha256=tree, chunks=inventory["structural"], anvil_sha256=inventory["manifest_sha256"])
+    counts = ("generation_statuses", "status_errors", "full_chunks", "proto_chunks", "unknown_status_chunks")
+    return dict(sha256=tree, chunks=inventory["structural"], anvil_sha256=inventory["manifest_sha256"],
+                **{key: inventory[key] for key in counts})
 
 
 def plan_data(raw):

@@ -1,4 +1,5 @@
 import contextlib
+import gzip
 import hashlib
 import io
 import json
@@ -6,6 +7,8 @@ from pathlib import Path
 import struct
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
+import zlib
 
 from tools import world_lod_audit as audit
 
@@ -24,6 +27,12 @@ def fixture(path, entries, sectors=3):
     return path
 
 
+def chunk(x, z, status, extra=b""):
+    coords = b"\x03\0\x04xPos" + struct.pack(">i", x) + b"\x03\0\x04zPos" + struct.pack(">i", z)
+    field = b"\x08\0\x06Status" + struct.pack(">H", len(status)) + status
+    return b"\x0a\0\0" + coords + field + extra + b"\0"
+
+
 class AuditTests(unittest.TestCase):
     def setUp(self):
         temp = TemporaryDirectory()
@@ -37,6 +46,63 @@ class AuditTests(unittest.TestCase):
         self.assertEqual(result["manifest_sha256"], hashlib.sha256(out.getvalue()).hexdigest())
         self.assertEqual(result["manifest_bytes"], len(out.getvalue()))
         return result, [json.loads(line) for line in out.getvalue().splitlines()]
+
+    def test_generation_status_is_separate_from_structural_coverage(self):
+        records = []
+        # The 5x5 status distribution observed on 26.3, with synthetic NBT.
+        for i, stage in enumerate([b"full"] + [b"terrain"] * 16 + [b"features"] * 8):
+            x, z = i % 5, i // 5
+            section = b"\x09\0\x08sections\x0a\0\0\0\1\x0c\0\x04data\0\0\0\1" + bytes(8) + b"\0"
+            raw = chunk(x - 32, z - 32, b"minecraft:" + stage, section)
+            codec = i % 3 + 1
+            encoded = (gzip.compress, zlib.compress, bytes)[codec - 1](raw)
+            records.append((z * 32 + x, i + 2, 1, codec, encoded))
+        fixture(self.region, records, 27)
+        result, rows = self.inventory(("minecraft:overworld", -32, -32, -27, -27))
+        self.assertTrue(result["ok"])
+        self.assertEqual((result["structural"], result["covered"]), (25, 25))
+        self.assertEqual(result["generation_statuses"], {
+            "minecraft:full": 1, "minecraft:terrain": 16, "minecraft:features": 8})
+        self.assertEqual((result["full_chunks"], result["proto_chunks"], result["unknown_status_chunks"]),
+                         (1, 24, 0))
+        self.assertEqual(rows[2]["generation_status"], "minecraft:full")
+        self.assertEqual(rows[-1]["generation_status"], "minecraft:features")
+
+    def test_malformed_or_unsupported_status_never_earns_full_credit(self):
+        raw = chunk(-32, -32, b"minecraft:full")
+        for codec, payload, reason in [
+            (3, raw[:-1], "invalid_nbt"),
+            (3, raw + b"extra", "invalid_nbt"),
+            (3, raw[:-1] + b"\x08\0\x06Status\0\x04full\0", "invalid_nbt"),
+            (3, raw[:-1] + b"\x0b\0\0\xff\xff\xff\xff\0", "invalid_nbt"),
+            (3, raw[:-1] + b"\x09\0\0\x0a\x7f\xff\xff\xff\0", "invalid_nbt"),
+            (3, raw[:-1] + b"\x0a\0\0" * 65 + bytes(66), "invalid_nbt"),
+            (3, chunk(0, 0, b"full"), "missing_or_wrong_position"),
+            (3, chunk(-32, -32, b"example:full"), "unknown_status"),
+            (2, zlib.compress(raw)[:-1], "invalid_compression"),
+            (1, gzip.compress(raw) + gzip.compress(raw), "invalid_compression"),
+            (4, raw, "unsupported_codec"),
+        ]:
+            with self.subTest(codec=codec, reason=reason):
+                fixture(self.region, [(0, 2, 1, codec, payload)])
+                result, rows = self.inventory()
+                self.assertTrue(result["ok"])
+                self.assertEqual(result["unknown_status_chunks"], 1)
+                self.assertEqual(result["full_chunks"], 0)
+                self.assertEqual(result["status_errors"], {reason: 1})
+                self.assertIsNone(rows[-1]["generation_status"])
+                self.assertEqual(rows[-1]["sha256"], hashlib.sha256(payload).hexdigest())
+
+    def test_bounded_external_decompression_at_exact_limit(self):
+        raw = chunk(-32, -32, b"full", b"\x07\0\x01x" + struct.pack(">i", 65536) + bytes(65536))
+        fixture(self.region, [(0, 2, 1, 130, b"")])
+        self.region.with_name("c.-32.-32.mcc").write_bytes(zlib.compress(raw))
+        with patch.object(audit, "MAX_NBT", len(raw)):
+            self.assertEqual(self.inventory()[0]["full_chunks"], 1)
+        with patch.object(audit, "MAX_NBT", len(raw) - 1):
+            result, _ = self.inventory()
+            self.assertEqual(result["status_errors"], {"nbt_limit": 1})
+            self.assertEqual(result["full_chunks"], 0)
 
     def test_dimensions_slot_order_and_sparse_domain(self):
         fixture(self.region, [(1023, 2, 1, 3, b"a"), (0, 0, 0, 0, b"")])

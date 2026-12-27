@@ -106,3 +106,29 @@ compares every canonical byte. Local synthetic seed 1234 results with zlib
 HLC1 saved 5,770 bytes at 8 KiB and cost 394 extra bytes at 32 KiB.
 Measure random access and rebuild cost on actual workloads. This greedy
 split does not exhaust all partitions. Neither experiment modifies its input.
+
+## Separate saved records from generated chunks
+
+Both `world_lod_audit.py` and `lod_replay_audit.py save` retain their structural
+counts. The latter calls that count `chunks`. Each structurally valid record
+belongs to exactly one of `full_chunks`, `proto_chunks` or `unknown_status_chunks`.
+The `generation_statuses` histogram uses the ten 26.3 registry names.
+An unqualified name such as `full` is normalized to `minecraft:full`.
+Only that status earns full credit. A 25-record inventory containing one
+full chunk, sixteen terrain chunks and eight features chunks therefore has
+one full and twenty-four unfinished chunks. Bounds affect structural coverage
+only. Status totals cover every structural record in every audited dimension.
+
+The v2 JSONL inventory records `generation_status` per structural record.
+A null value has a `status_error` included in the summary's `status_errors`.
+The scanner validates the entire named NBT compound, checks root `xPos` and
+`zPos` against the slot, and reads the root `Status` string. It accepts gzip,
+zlib and raw payloads, including external chunks. LZ4, unknown registry names,
+incomplete streams, malformed NBT, mismatched coordinates and records beyond
+the decoder limits stay unknown. The decoder limits each record to 8 MiB of
+NBT, nesting depth 64 and 100,000 tag visits. It skips packed arrays without
+expanding them into objects and continues hashing all stored bytes on failure.
+
+A successful structural audit can still have unknown or unfinished chunks.
+Retain their coordinates and investigate them before claiming generation
+coverage. A full status alone cannot establish terrain fidelity or LOD coverage.
