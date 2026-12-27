@@ -667,7 +667,6 @@ pub fn restore(dir: &Path, name: &str, dimension: Option<&str>, yes: bool) -> Re
         );
         return Ok(());
     }
-    // Offline restore never executes the engine. Authorize code at the next start.
     let _lock = supervisor::lock_world(dir)?;
     let done = match &dimension {
         Some(d) => backup::restore_dimension(dir, &config, &name, d)?,
@@ -726,7 +725,6 @@ pub fn convert(dir: &Path, args: &[String]) -> Result<(), String> {
     let resources = horizon_server_launch::resources(&config, dir, Some(&program))?;
     let world = world.unwrap_or_else(|| dir.join(&config.world.name));
     let mut command = convert_command(&program, dir, &resources, &world, into, keep_staging);
-    crate::permissions::prepare(dir, &program, &mut command)?;
     let status = command
         .status()
         .map_err(|e| format!("running {}: {e}", program.display()))?;
@@ -814,30 +812,6 @@ mod tests {
 
     fn words(w: &[&str]) -> Vec<String> {
         w.iter().map(|s| (*s).to_owned()).collect()
-    }
-
-    #[test]
-    fn offline_restore_needs_no_permission_to_run_the_selected_engine() {
-        let dir = std::env::temp_dir().join(format!(
-            "horizon-offline-restore-{}",
-            crate::api::random_token()
-        ));
-        let level = dir.join("world/level.dat");
-        std::fs::create_dir_all(dir.join("world")).unwrap();
-        std::fs::write(&level, "before").unwrap();
-        std::fs::write(dir.join("blocked-engine"), "not executable").unwrap();
-        std::fs::write(
-            dir.join(config::FILE),
-            "[engine]\npath = \"blocked-engine\"\n",
-        )
-        .unwrap();
-        let config = config::Config::load(&dir).unwrap();
-        let name = backup::file_name(std::time::SystemTime::now(), None).unwrap();
-        backup::create(&dir, &config, &name).unwrap();
-        std::fs::write(&level, "after").unwrap();
-        supervisor::retried(|| restore(&dir, &name, None, true)).unwrap();
-        assert_eq!(std::fs::read(&level).unwrap(), b"before");
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

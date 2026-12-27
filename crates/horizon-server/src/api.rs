@@ -558,8 +558,7 @@ impl Shared {
                     shared.update.lock().unwrap().busy =
                         Some(format!("Downloading {} ({})", release.tag, release.asset));
                     let archive = update::download(&install, &release)?;
-                    let unpacked =
-                        update::unpack(&install, &archive, &release.tag, Some(&shared.dir));
+                    let unpacked = update::unpack(&install, &archive, &release.tag);
                     let _ = std::fs::remove_file(&archive);
                     unpacked.map(|_| Some(release.tag))
                 })();

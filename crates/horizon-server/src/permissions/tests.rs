@@ -84,85 +84,60 @@ fn service(review: &Review) -> String {
 }
 
 #[test]
-fn required_override_tracks_engine_and_shared_code_but_not_world_data() {
+fn web_approval_tracks_engine_and_shared_code_but_not_world_data() {
     let f = Fixture::new();
     let mut state = State::default();
     let reviewed = f.review();
-    assert!(reviewed.require_override(&state).is_err());
-    state.unrestricted = Some(reviewed.engine.code.clone());
     state
         .decide(&reviewed, "allow", &service(&reviewed))
         .unwrap();
     fs::write(f.server.join("tiles"), b"ordinary save").unwrap();
-    f.review().require_override(&state).unwrap();
+    assert!(!f.review().approved(&state).is_default());
     fs::write(f.export.join("helper.so"), b"new helper").unwrap();
     let new = f.review();
-    assert!(new.require_override(&state).is_err());
     assert!(new.approved(&state).is_default());
     fs::write(f.export.join("helper.so"), b"helper").unwrap();
     fs::write(&f.program, b"different executable").unwrap();
-    assert!(f.review().require_override(&state).is_err());
+    assert!(f.review().approved(&state).is_default());
     fs::write(&f.program, b"mock engine").unwrap();
     let path = f.export.join("native-mods.json");
     let mut record: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     record["mods"][1]["id"] = json!("different");
     fs::write(path, record.to_string()).unwrap();
-    assert!(f.review().require_override(&state).is_err());
+    assert!(f.review().approved(&state).is_default());
     fs::write(f.export.join("audit.dll"), b"replaced library").unwrap();
     assert!(Review::inspect(&f.config, &f.program).is_err());
 }
 
 #[test]
-fn default_resolution_and_missing_records_do_not_establish_trust() {
+fn stock_restarts_without_an_owner_profile_or_mod_record() {
     let f = Fixture::new();
-    let before = f.review();
     fs::remove_file(f.export.join("native-mods.json")).unwrap();
-    let auto = Review::inspect(&Config::default(), &f.program).unwrap();
-    assert!(f.review().requests.is_empty());
-    assert_eq!(auto.engine.code, f.review().engine.code);
-    assert_ne!(before.engine.code, auto.engine.code);
-    assert!(auto.require_override(&State::default()).is_err());
-    command(
-        &f.server,
-        &[
-            "unrestricted".into(),
-            auto.engine.code,
-            "--accept-risk".into(),
-        ],
-    )
-    .unwrap();
-    check(&f.server, &Config::default(), &f.program).unwrap();
-    fs::write(&f.program, b"different engine").unwrap();
-    assert!(check(&f.server, &Config::default(), &f.program).is_err());
+    fs::write(f.server.join(launch::config::FILE), "").unwrap();
+    for profile in [None, Some(f.server.clone())] {
+        PROFILE.set(profile);
+        for release in ["stock", "upgraded", "upgraded"] {
+            fs::write(&f.program, release).unwrap();
+            let mut cmd = Command::new(&f.program);
+            cmd.env(ENV, "stale");
+            assert!(!prepare(&f.server, &f.program, &mut cmd).unwrap());
+            assert!(cmd.get_envs().any(|(name, v)| name == ENV && v.is_none()));
+            command(&f.server, &["review".into()]).unwrap();
+        }
+        assert!(!f.server.join(".horizon-server-permissions").exists());
+    }
 }
 
 #[test]
-fn only_reviewed_servers_continue_on_verified_unmodified_updates() {
+fn private_state_failure_disables_web_access_without_blocking_execution() {
     let f = Fixture::new();
-    let stock = f.root.join("stock");
-    fs::create_dir(&stock).unwrap();
-    let program = stock.join("engine");
-    fs::write(&program, "new release").unwrap();
-    verified_update(&f.server, &program).unwrap();
-    assert!(check(&f.server, &Config::default(), &program).is_err());
-    command(
-        &f.server,
-        &[
-            "unrestricted".into(),
-            f.review().engine.code,
-            "--accept-risk".into(),
-        ],
-    )
-    .unwrap();
-    verified_update(&f.server, &f.program).unwrap();
-    assert!(f.store().state.verified_updates.is_empty());
-    verified_update(&f.server, &program).unwrap();
-    check(&f.server, &Config::default(), &program).unwrap();
-    fs::write(stock.join("addon.dll"), "new code").unwrap();
-    assert!(check(&f.server, &Config::default(), &program).is_err());
-    fs::remove_file(stock.join("addon.dll")).unwrap();
-    command(&f.server, &["block".into()]).unwrap();
-    assert!(check(&f.server, &Config::default(), &program).is_err());
+    PROFILE.set(Some(f.server.clone()));
+    let mut cmd = Command::new(&f.program);
+    cmd.env(ENV, "stale");
+    assert!(prepare(&f.server, &f.program, &mut cmd).unwrap());
+    assert!(cmd.get_envs().any(|(name, v)| name == ENV && v.is_none()));
+    assert!(command(&f.server, &["allow".into(), service(&f.review())]).is_err());
+    assert!(!f.server.join(".horizon-server-permissions").exists());
 }
 
 #[test]
@@ -179,32 +154,6 @@ fn sdk_library_rows_supply_mod_identities_without_a_top_level_list() {
     record["mods"] = json!([{"id":"maps"}]);
     fs::write(path, record.to_string()).unwrap();
     assert!(Engine::inspect(&f.program).is_err());
-}
-
-#[test]
-fn only_the_last_two_approvals_survive_for_rollback_and_block_clears_both() {
-    let f = Fixture::new();
-    for code in ["first", "second", "third", "third"] {
-        fs::write(&f.program, code).unwrap();
-        command(
-            &f.server,
-            &[
-                "unrestricted".into(),
-                f.review().engine.code,
-                "--accept-risk".into(),
-            ],
-        )
-        .unwrap();
-    }
-    for (code, allowed) in [("first", false), ("second", true), ("third", true)] {
-        fs::write(&f.program, code).unwrap();
-        assert_eq!(check(&f.server, &f.config, &f.program).is_ok(), allowed);
-    }
-    command(&f.server, &["block".into()]).unwrap();
-    for code in ["second", "third"] {
-        fs::write(&f.program, code).unwrap();
-        assert!(check(&f.server, &f.config, &f.program).is_err());
-    }
 }
 
 #[test]
@@ -271,7 +220,6 @@ fn one_reviewer_one_service_and_revocation_applies_to_an_open_session() {
     assert!(decide(&api::random_token(), "allow", &id).is_err());
     assert!(decide(&key, "allow", other).is_err());
     assert!(decide(&key, "unrestricted", &id).is_err());
-    assert!(f.store().state.unrestricted.is_none());
     assert_eq!(decide(&key, "review", &id).unwrap()["status"], "pending");
     assert_eq!(decide(&key, "allow", &id).unwrap()["status"], "allowed");
     command(&f.server, &["withdraw".into(), "alex".into()]).unwrap();
@@ -280,7 +228,7 @@ fn one_reviewer_one_service_and_revocation_applies_to_an_open_session() {
 }
 
 #[test]
-fn owner_must_approve_before_probe_and_only_current_grants_reach_a_restart() {
+fn only_current_destination_grants_reach_a_restart() {
     let f = Fixture::new();
     let review = f.review();
     let id = service(&review);
@@ -308,20 +256,14 @@ fn owner_must_approve_before_probe_and_only_current_grants_reach_a_restart() {
             value(ENV).map(|text| serde_json::from_str::<ModHttp>(text.to_str().unwrap()).unwrap()),
         )
     };
+    assert!(start().unwrap().is_none());
     owner(&["allow", &id]).unwrap();
-    assert!(reviewed_record(&f.server, &f.config, &f.program).is_err());
-    assert!(start().is_err());
-    assert!(owner(&["unrestricted", &review.engine.code]).is_err());
-    assert!(owner(&["unrestricted", "different", "--accept-risk"]).is_err());
-    owner(&["unrestricted", &review.engine.code, "--accept-risk"]).unwrap();
     let rules = start().unwrap().unwrap();
     assert_eq!(rules.0.len(), 1);
     assert_eq!(rules.0["audit"].hosts, ["api.example.com"]);
     assert!(rules.0["audit"].local_hosts.is_empty());
     owner(&["revoke", &id]).unwrap();
     assert!(start().unwrap().is_none());
-    owner(&["block"]).unwrap();
-    assert!(start().is_err());
 }
 
 #[test]
@@ -329,7 +271,6 @@ fn host_permissions_are_not_imported_from_an_export_or_copied_server() {
     let f = Fixture::new();
     let review = f.review();
     let mut store = f.store();
-    store.state.unrestricted = Some(review.engine.code.clone());
     store
         .state
         .decide(&review, "allow", &service(&review))
@@ -351,38 +292,7 @@ fn host_permissions_are_not_imported_from_an_export_or_copied_server() {
         .find(|p| p.extension().is_some_and(|e| e == "json"))
         .unwrap();
     fs::copy(source, other.join("permissions.json")).unwrap();
-    assert!(check(&other, &f.config, &f.program).is_err());
     let fresh = Store::open(&other).unwrap();
-    assert!(review.require_override(&fresh.state).is_err());
     assert!(review.approved(&fresh.state).is_default());
     assert!(Store::at(&other.join("untrusted"), &other).is_err());
-}
-
-/// A test's owner profile outlives the supervised child and is reset even on panic.
-#[cfg(unix)]
-pub(crate) struct FixtureOwner(Option<PathBuf>);
-
-#[cfg(unix)]
-impl Drop for FixtureOwner {
-    fn drop(&mut self) {
-        PROFILE.set(self.0.take());
-    }
-}
-
-/// The only executables approved are the exact synthetic builds the test wrote.
-/// Keep the old grant when testing a switch, as a real server does for rollback.
-#[cfg(unix)]
-pub(crate) fn approve_fixture_engines(
-    profile: &Path,
-    server: &Path,
-    programs: &[PathBuf],
-) -> FixtureOwner {
-    let owner = FixtureOwner(PROFILE.replace(Some(profile.canonicalize().unwrap())));
-    let mut store = Store::open(server).unwrap();
-    for program in programs {
-        let code = Engine::inspect(program).unwrap().code;
-        store.state.previous = store.state.unrestricted.replace(code);
-    }
-    store.save().unwrap();
-    owner
 }

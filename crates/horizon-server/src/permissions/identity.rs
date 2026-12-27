@@ -64,7 +64,6 @@ fn library_name(name: &str) -> bool {
 
 pub(super) struct Engine {
     pub code: String,
-    pub record_digest: Option<String>,
     pub mods: BTreeSet<String>,
 }
 
@@ -125,15 +124,10 @@ impl Engine {
                 files.insert(name, hash_file(&entry.path())?);
             }
         }
-        let record_digest = files.get("native-mods.json").cloned();
         let binary = hash_file(&exe)?;
         let code = digest(
             serde_json::to_vec(&("server-engine-v1", binary, files)).map_err(|e| e.to_string())?,
         );
-        Ok(Self {
-            code,
-            mods,
-            record_digest,
-        })
+        Ok(Self { code, mods })
     }
 }

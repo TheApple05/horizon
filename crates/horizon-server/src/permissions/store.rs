@@ -13,11 +13,6 @@ pub(super) struct Delegate {
 #[derive(Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct State {
-    pub unrestricted: Option<String>,
-    #[serde(default)]
-    pub previous: Option<String>,
-    #[serde(default)]
-    pub verified_updates: std::collections::BTreeSet<String>,
     pub web: BTreeMap<String, Decision>,
     pub delegates: BTreeMap<String, Delegate>,
 }
@@ -43,6 +38,10 @@ impl Store {
         let profile = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
         #[cfg(all(not(test), not(windows)))]
         let profile = std::env::home_dir();
+        #[cfg(not(test))]
+        let profile = std::env::var_os("HORIZON_SERVER_PERMISSIONS_HOME")
+            .map(PathBuf::from)
+            .or(profile);
         // Unit tests exercise the real CLI and panel on the same thread. They must
         // never create or read permission files in the developer's own profile.
         #[cfg(test)]
@@ -62,7 +61,7 @@ impl Store {
             .canonicalize()
             .map_err(|e| e.to_string())?;
         if parent.starts_with(&dir) {
-            return Err("The owner profile must be outside the server folder".into());
+            return Err("Set HORIZON_SERVER_PERMISSIONS_HOME to a private directory outside the server folder".into());
         }
         #[cfg_attr(not(unix), allow(unused_mut))]
         let mut builder = fs::DirBuilder::new();

@@ -1,6 +1,6 @@
 //! Server-owner decisions are independent of player permissions, launcher build
-//! consent, remote configuration and ordinary panel sessions. Native engines
-//! still require an explicit whole-process override until OS isolation is available.
+//! consent, remote configuration and ordinary panel sessions. These decisions cover
+//! only Horizon's HTTP service, never the authority to execute an engine.
 mod identity;
 mod store;
 
@@ -13,11 +13,10 @@ use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, fs, path::Path, process::Command};
 use store::{Delegate, State, Store};
 
-const WARNING: &str = "Unrestricted execution gives the entire engine and all its mods the server account's access to files, credentials, programs and network. Web decisions only limit Horizon's own HTTP API.";
+const WARNING: &str = "These decisions limit Horizon's HTTP API only. Native code can access the network and files with the server account's rights.";
 const RESTART: &str = "Restart the engine to apply changes to a running server.";
 const REVIEW: &str = "Run \x60horizon-server permissions review\x60 in the server folder.";
 const ENV: &str = "HORIZON_APPROVED_MOD_HTTP";
-const NATIVE_RECORD: &str = "HORIZON_REVIEWED_NATIVE_RECORD";
 
 fn digest(data: impl AsRef<[u8]>) -> String {
     format!("{:x}", Sha256::digest(data))
@@ -121,18 +120,6 @@ impl Review {
         Self::inspect(&config, &program)
     }
 
-    fn require_override(&self, state: &State) -> Result<(), String> {
-        if state.unrestricted.as_ref() != Some(&self.engine.code)
-            && state.previous.as_ref() != Some(&self.engine.code)
-            && !state.verified_updates.contains(&self.engine.code)
-        {
-            return Err(format!(
-                "Stopped before running an unapproved server engine. {REVIEW}"
-            ));
-        }
-        Ok(())
-    }
-
     fn approved(&self, state: &State) -> ModHttp {
         let mut rules = ModHttp::default();
         for req in self.requests.values() {
@@ -164,18 +151,9 @@ impl Review {
     }
 
     fn print(&self, state: &State) {
-        let status = if self.require_override(state).is_ok() {
-            "unrestricted"
-        } else {
-            "blocked"
-        };
         println!(
-            "Server engine ({status}) {}\nNative group {:?}\n{WARNING}",
+            "Server engine {}\nNative group {:?}\n{WARNING}",
             self.engine.code, self.engine.mods
-        );
-        println!(
-            "Only after reviewing all code, the owner can run \x60horizon-server permissions unrestricted {} --accept-risk\x60.",
-            self.engine.code
         );
         for request in self.requests.values() {
             println!(
@@ -195,52 +173,38 @@ impl Review {
     }
 }
 
-/// Called only inside the verified updater's fresh extraction, before publication.
-/// An update may carry on an approved stock installation, never authorize a mod
-/// record, restore a blocked server or take a program from PATH.
-pub(crate) fn verified_update(dir: &Path, program: &Path) -> Result<(), String> {
-    let engine = Engine::inspect(program)?;
-    if engine.record_digest.is_some() {
-        return Ok(());
-    }
-    let mut store = Store::open(dir)?;
-    if store.state.unrestricted.is_some() {
-        store.state.verified_updates.insert(engine.code);
-        store.save()?;
-    }
-    Ok(())
-}
-
-/// Called before engine probes, before world preparation and on every new engine selection.
-pub fn check(dir: &Path, config: &Config, program: &Path) -> Result<(), String> {
-    reviewed_record(dir, config, program).map(|_| ())
-}
-
-pub fn reviewed_record(
-    dir: &Path,
-    config: &Config,
-    program: &Path,
-) -> Result<Option<String>, String> {
-    let review = Review::inspect(config, program)?;
-    review.require_override(&Store::open(dir)?.state)?;
-    Ok(review.engine.record_digest)
-}
-
 /// Re-read the selected inputs after taking the runtime leases. Pass only the approved
 /// GET destinations to this engine. An exported server carries no host approvals.
 pub fn prepare(dir: &Path, program: &Path, command: &mut Command) -> Result<bool, String> {
     command
         .env_remove(ENV)
-        .env_remove(NATIVE_RECORD)
+        .env_remove("HORIZON_SERVER_PERMISSIONS_HOME")
         .env_remove("HORIZON_CLIENT_WEB_GRANTS")
         .env_remove("HORIZON_CLIENT_WEB_REVIEW");
     let config = Config::load(dir)?;
-    let review = Review::inspect(&config, program)?;
-    let store = Store::open(dir)?;
-    review.require_override(&store.state)?;
-    if let Some(hash) = &review.engine.record_digest {
-        command.env(NATIVE_RECORD, hash);
+    if config.mod_http.is_default() {
+        // No HTTP requests means no host state or engine inspection, even on
+        // an upgrade or a fresh container where HOME is also the server root.
+        return Ok(false);
     }
+    // A missing private profile or unreadable decisions disable web requests,
+    // not the engine. The reader must honor an empty handoff even then.
+    match approved_policy(dir, &config, program) {
+        Ok(Some(text)) => {
+            command.env(ENV, text);
+        }
+        Ok(None) => {}
+        Err(error) => eprintln!("Horizon: mod HTTP disabled: {error}"),
+    }
+    Ok(true)
+}
+
+fn approved_policy(dir: &Path, config: &Config, program: &Path) -> Result<Option<String>, String> {
+    let review = Review::inspect(config, program)?;
+    if review.requests.is_empty() {
+        return Ok(None);
+    }
+    let store = Store::open(dir)?;
     if review
         .requests
         .keys()
@@ -248,12 +212,7 @@ pub fn prepare(dir: &Path, program: &Path, command: &mut Command) -> Result<bool
     {
         eprintln!("Horizon: optional mod web requests are blocked pending review. {REVIEW}");
     }
-    if let Some(text) = review.policy(&store.state)? {
-        command.env(ENV, text);
-    }
-    // Even an empty approved set needs a compatible reader when the original
-    // file contains requests. Older engines read the whole file themselves.
-    Ok(!config.mod_http.is_default())
+    review.policy(&store.state)
 }
 
 impl State {
@@ -310,13 +269,12 @@ impl State {
 
 pub fn command(dir: &Path, args: &[String]) -> Result<(), String> {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    if (args.is_empty() || args == ["review"]) && Config::load(dir)?.mod_http.is_default() {
+        println!("No mod web destinations configured.");
+        return Ok(());
+    }
     let mut store = Store::open(dir)?;
     match args.as_slice() {
-        ["block"] => {
-            store.state.unrestricted = None;
-            store.state.previous = None;
-            store.state.verified_updates.clear();
-        }
         ["withdraw", name] => {
             if store.state.delegates.remove(*name).is_none() {
                 return Err("No reviewer by that name".into());
@@ -341,17 +299,8 @@ pub fn command(dir: &Path, args: &[String]) -> Result<(), String> {
                     );
                     return Ok(());
                 }
-                ["unrestricted", code, "--accept-risk"] if *code == review.engine.code => {
-                    eprintln!("{WARNING}");
-                    // An unattended rollback may need the last reviewed release.
-                    if store.state.unrestricted.as_ref() != Some(&review.engine.code) {
-                        store.state.previous = store.state.unrestricted.replace(review.engine.code);
-                    }
-                }
                 _ => {
-                    return Err(format!(
-                        "Use a current request ID or engine fingerprint from review. {REVIEW}"
-                    ));
+                    return Err(format!("Use a current request ID from review. {REVIEW}"));
                 }
             }
         }
@@ -419,4 +368,4 @@ pub fn panel(dir: &Path, body: &[u8]) -> Result<serde_json::Value, String> {
 }
 
 #[cfg(test)]
-pub(crate) mod tests;
+mod tests;

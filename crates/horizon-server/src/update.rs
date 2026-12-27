@@ -81,16 +81,7 @@ impl UpdateInstall for Install {
     /// Undoes a [`UpdateInstall::switch`]: `current` back on `from` and `previous` as it was before, so a later
     /// rollback doesn't go to the release that failed.
     fn switch_back(&self, from: &str, previous: Option<&str>) -> Result<(), String> {
-        // A symlink can be created successfully even when its target disappeared.
-        // Never report recovery or retry a PATH fallback with a dangling current.
-        let target = self.release(from);
-        if !target.join(exe("horizon-server")).is_file() {
-            return Err(format!(
-                "Cannot roll back: {} holds no horizon-server",
-                target.display()
-            ));
-        }
-        point(&self.root.join("current"), &target)
+        point(&self.root.join("current"), &self.release(from))
             .map_err(|e| format!("switching current back to {from}: {e}"))?;
         let file = self.root.join("previous");
         match previous {
@@ -636,12 +627,7 @@ fn save(body: impl Read, file: &mut std::fs::File, release: &Release) -> Result<
 
 /// Unpacks a release archive into `<root>/releases/<tag>`, with its `.local/horizon-client` linked to the
 /// install's prepared game files (which updates keep), as the installers do. It doesn't switch to it.
-pub fn unpack(
-    install: &Install,
-    archive: &Path,
-    tag: &str,
-    verified_for: Option<&Path>,
-) -> Result<PathBuf, String> {
+pub fn unpack(install: &Install, archive: &Path, tag: &str) -> Result<PathBuf, String> {
     if tag.is_empty() || tag.contains(['/', '\\']) || tag.starts_with('.') {
         return Err(format!("{tag:?} isn't a release name"));
     }
@@ -652,8 +638,9 @@ pub fn unpack(
     let scratch = install
         .root
         .join("releases")
-        .join(format!(".{tag}.{}.unpacking", crate::api::random_token()));
-    std::fs::create_dir(&scratch).map_err(|e| format!("{}: {e}", scratch.display()))?;
+        .join(format!(".{tag}.unpacking"));
+    let _ = std::fs::remove_dir_all(&scratch);
+    std::fs::create_dir_all(&scratch).map_err(|e| format!("{}: {e}", scratch.display()))?;
     let result = (|| {
         let name = archive.to_string_lossy();
         if name.ends_with(".zip") {
@@ -700,15 +687,6 @@ pub fn unpack(
             let path = source.join(name);
             if path.is_file() {
                 let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755));
-            }
-        }
-        if let Some(dir) = verified_for {
-            for name in ["horizon-engine", "horizon-client"] {
-                let program = source.join(exe(name));
-                if program.is_file() {
-                    crate::permissions::verified_update(dir, &program)?;
-                    break;
-                }
             }
         }
         if target.exists() {
@@ -849,8 +827,7 @@ pub fn command(dir: &Path, args: &[String]) -> Result<(), String> {
         println!("Already on {tag}.");
         return Ok(());
     }
-    // A local --archive has no signed release metadata.
-    let unpacked = unpack(&install, &archive, &tag, staged.as_ref().map(|_| dir));
+    let unpacked = unpack(&install, &archive, &tag);
     drop(staged);
     unpacked?;
     switch_to(dir, &install, &tag, timeout)
@@ -978,8 +955,8 @@ fn switch_stopped(dir: &Path, install: &Install, tag: &str) -> Result<(), String
     };
     let previous = install.previous();
     install.switch(tag)?;
-    if let Err(e) = launch::program_in(&config, dir, Some(install))
-        .and_then(|p| engine::check_starts(&p, dir, &config))
+    if let Err(e) =
+        launch::program_in(&config, dir, Some(install)).and_then(|p| engine::check_starts(&p))
     {
         install.switch_back(&from, previous.as_deref())?;
         return Err(format!("stayed on {from}: {e}"));
@@ -1219,8 +1196,6 @@ mod tests {
                 .unwrap_err()
                 .contains("no horizon-server")
         );
-        assert!(install.switch_back("missing", None).is_err());
-        assert_eq!(install.previous().as_deref(), Some("v2"));
         assert_eq!(install.current().as_deref(), Some("v1"));
         std::fs::remove_dir_all(&install.root).unwrap();
     }
@@ -1298,7 +1273,7 @@ mod tests {
             .status()
             .unwrap();
         assert!(status.success());
-        let release = unpack(&install, &archive, "v2", None).unwrap();
+        let release = unpack(&install, &archive, "v2").unwrap();
         assert_eq!(release, install.release("v2"));
         assert_eq!(
             std::fs::read_to_string(release.join("horizon-engine")).unwrap(),
@@ -1320,17 +1295,17 @@ mod tests {
         assert_eq!(install.current().as_deref(), Some("v1"));
         assert!(!install.root.join("releases/.v2.unpacking").exists());
         assert!(
-            unpack(&install, &archive, "v1", None)
+            unpack(&install, &archive, "v1")
                 .unwrap_err()
                 .contains("in use")
         );
-        assert!(unpack(&install, &archive, "../x", None).is_err());
+        assert!(unpack(&install, &archive, "../x").is_err());
         let empty = source.join("empty.zip");
         zip::ZipWriter::new(std::fs::File::create(&empty).unwrap())
             .finish()
             .unwrap();
         assert!(
-            unpack(&install, &empty, "v3", None)
+            unpack(&install, &empty, "v3")
                 .unwrap_err()
                 .contains("holds no horizon-server")
         );

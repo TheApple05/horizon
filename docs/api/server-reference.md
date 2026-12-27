@@ -56,7 +56,9 @@ Usage: horizon-server [--dir DIR] [--backups-path DIR] <command>
   rollback    Back to the release used before the update
   permissions review
               List pending mod web destinations and the selected engine fingerprint.
-              Review the engine even when it was found automatically or has no mod list.
+              With no [mod_http] requests, startup and review need no owner profile.
+              If HOME is the server folder, set HORIZON_SERVER_PERMISSIONS_HOME to a private
+              directory outside it for the supervisor and owner commands.
   permissions allow|deny|revoke REQUEST
               Decide one mod HTTP request. Restart a running engine to apply changes.
   permissions delegate NAME REQUEST
@@ -64,13 +66,6 @@ Usage: horizon-server [--dir DIR] [--backups-path DIR] <command>
               that name replaces the old one. Keep keys private and out of server logs.
   permissions withdraw NAME
               Revoke the named panel key immediately. This leaves its past decisions in place.
-  permissions unrestricted FINGERPRINT --accept-risk
-              Allow the whole native engine and its mods to run with the server account's rights.
-              All can access its files, credentials and network. Review the code first.
-              The preceding approved build stays authorized for rollback.
-              Verified stock updates can continue on this server without another decision.
-  permissions block
-              Clear all engine approvals. Stop the running engine to end its current access.
   config [--json]
               The settings in server.toml
   config set KEY=VALUE... [--json]

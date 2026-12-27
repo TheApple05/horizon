@@ -21,13 +21,8 @@ pub const RESTART_EXIT_CODE: i32 = 75;
 /// Checks that the game program starts at all: `--help` loads no game files, so it fails only when the
 /// system can't load the program, as on a Linux without the ALSA and udev libraries the full game links
 /// (the server build doesn't). The reason, with what to install.
-pub fn check_starts(
-    program: &Path,
-    dir: &Path,
-    config: &crate::config::Config,
-) -> Result<(), String> {
-    let reviewed = crate::permissions::reviewed_record(dir, config, program)?;
-    probe(program, reviewed.as_deref(), !config.mod_http.is_default())
+pub fn check_starts(program: &Path) -> Result<(), String> {
+    probe(program, false)
 }
 
 fn supports_web_policy(reply: &[u8]) -> bool {
@@ -35,12 +30,8 @@ fn supports_web_policy(reply: &[u8]) -> bool {
         .is_ok_and(|value| value["server_mod_http"].as_u64() == Some(1))
 }
 
-fn probe(program: &Path, reviewed: Option<&str>, web_policy: bool) -> Result<(), String> {
+fn probe(program: &Path, web_policy: bool) -> Result<(), String> {
     let mut command = crate::process::command(program);
-    command.env_remove("HORIZON_REVIEWED_NATIVE_RECORD");
-    if let Some(hash) = reviewed {
-        command.env("HORIZON_REVIEWED_NATIVE_RECORD", hash);
-    }
     command
         .env_remove("HORIZON_APPROVED_MOD_HTTP")
         .env_remove("HORIZON_SUPERVISED")
@@ -202,11 +193,7 @@ pub fn spawn(
     if crate::permissions::prepare(dir, program, &mut command)? {
         // A restart can select a different reader or add requests since the
         // startup probe. Check even when all of those requests were denied.
-        let record = command
-            .get_envs()
-            .find(|(name, _)| *name == "HORIZON_REVIEWED_NATIVE_RECORD")
-            .and_then(|(_, value)| value?.to_str());
-        probe(program, record, true)?;
+        probe(program, true)?;
     }
     let child = command
         .spawn()
@@ -739,11 +726,6 @@ mod tests {
         .unwrap();
         std::fs::set_permissions(&game, std::fs::Permissions::from_mode(0o755)).unwrap();
         std::fs::write(server.join("server.toml"), "").unwrap();
-        let _owner = crate::permissions::tests::approve_fixture_engines(
-            &root,
-            &server,
-            std::slice::from_ref(&game),
-        );
         // ETXTBSY: see `check_written`.
         let mut tries = 0;
         let status = loop {
@@ -787,14 +769,14 @@ mod tests {
     #[cfg(unix)]
     fn check_written(program: &Path) -> Result<(), String> {
         for _ in 0..50 {
-            match probe(program, None, false) {
+            match check_starts(program) {
                 Err(e) if e.contains("Text file busy") => {
                     std::thread::sleep(std::time::Duration::from_millis(20))
                 }
                 other => return other,
             }
         }
-        probe(program, None, false)
+        check_starts(program)
     }
 
     #[cfg(unix)]
