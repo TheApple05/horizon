@@ -91,7 +91,14 @@ impl Probe {
         }
     }
 
-    pub(in crate::game) fn finish(&mut self, began: Instant, time: i64, live: usize, drops: usize) {
+    pub(in crate::game) fn finish(
+        &mut self,
+        began: Instant,
+        network: std::time::Duration,
+        time: i64,
+        live: usize,
+        drops: usize,
+    ) {
         let elapsed = began.elapsed().as_secs_f64() * 1e3;
         self.ticks += 1;
         let audit = self.audit.as_mut().map(|a| {
@@ -106,6 +113,7 @@ impl Probe {
         });
         let row = json!({
             "stage_ms":self.stages, "index":self.ticks, "game_time":time, "world_ms":elapsed,
+            "network_ms":network.as_secs_f64() * 1e3,
             "end_ms":self.origin.elapsed().as_secs_f64() * 1e3,
             "primed":self.primed, "moved":self.moved, "blasts":self.exploded,
             "block_hits":self.hits, "live":live, "drops":drops, "audit":audit,
@@ -343,6 +351,7 @@ impl Game<'_> {
             })
             .ok_or(NO_ANSWER)??;
         self.agent.tnt_feed = Some(feed);
-        Ok(json!({"initial_live":count,"audit":audit}))
+        Ok(json!({"initial_live":count,"audit":audit,
+            "tnt_row_bytes":std::mem::size_of::<PrimedTnt>()}))
     }
 }
