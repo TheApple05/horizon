@@ -33,7 +33,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: 00c8e1436028d65c80089007f0ea742da004b5d8
+          ref: 345f9fae95df29584a219ce8b771d729109b68fc
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
@@ -68,7 +68,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: 00c8e1436028d65c80089007f0ea742da004b5d8
+          ref: 345f9fae95df29584a219ce8b771d729109b68fc
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
@@ -125,7 +125,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: 00c8e1436028d65c80089007f0ea742da004b5d8
+          ref: 345f9fae95df29584a219ce8b771d729109b68fc
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
@@ -152,7 +152,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 00c8e1436028d65c80089007f0ea742da004b5d8
+          ref: 345f9fae95df29584a219ce8b771d729109b68fc
           persist-credentials: false
       - name: Prepare Rust
         env:
@@ -161,6 +161,18 @@ jobs:
         run: |
           tools/ci/install_rust.sh libasound2-dev libudev-dev libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev libfontconfig-dev libvulkan-dev
           rustup default stable
+      - name: Check the previous PR and upstream main before integrating the candidate
+        run: |
+          git fetch --no-tags --depth=120 https://github.com/horizon-rust/horizon.git 8e7c352f80678612246c6f4a693481e55807517e
+          git fetch --no-tags --depth=20 origin 345f9fae95df29584a219ce8b771d729109b68fc
+          git worktree add --detach "$RUNNER_TEMP/before" 00c8e1436028d65c80089007f0ea742da004b5d8
+          git worktree add --detach "$RUNNER_TEMP/upstream" 8e7c352f80678612246c6f4a693481e55807517e
+          export CARGO_TARGET_DIR="$PWD/target"
+          (cd "$RUNNER_TEMP/before" && cargo build --locked -p horizon-server)
+          cp target/debug/horizon-server target/debug/old-pr
+          (cd "$RUNNER_TEMP/upstream" && cargo build --locked -p horizon-server)
+          cp target/debug/horizon-server target/debug/main-server
+          git -c user.name=CI -c user.email=ci@localhost merge --no-commit --no-ff 8e7c352f80678612246c6f4a693481e55807517e
       - name: Build supervisor and run permission tests
         run: |
           cargo build --locked -p horizon-server
@@ -188,7 +200,7 @@ jobs:
                       raise RuntimeError((args[0],p.stderr[:400]))
                   return p.stdout
               review = run("review")
-              assert "Server engine (blocked)" in review,review
+              assert "Server engine " in review,review
               ids = {line.split()[4]:line.split()[0] for line in review.splitlines() if " GET " in line}
               assert len(ids)==2 and review.count("pending")==2,review
               request = ids["api.example.com"]
@@ -206,4 +218,186 @@ jobs:
               program.write_bytes(b"updated fixture")
               run("allow",request,ok=False)
               assert run("review").count("pending")==2
-              print("PASS: engine blocked, one destination allowed, reviewer withdrawn, approval revoked, copied server and changed engine require review.")
+              print("PASS: one destination allowed, reviewer withdrawn, approval revoked, copied server and changed engine require fresh web review.")
+      - name: Start, upgrade and restart disposable supervisor containers with an inert test engine
+        shell: python
+        run: |
+          from pathlib import Path
+          import os, subprocess, tarfile, tempfile
+          import textwrap
+          target = Path("target/debug").resolve()
+          # Exercise the original regression with the previous PR revision in an empty Docker layout.
+          for layout, message in [("/data","owner profile"),("/home/demo","unapproved server engine")]:
+              result = subprocess.run(["docker","run","--rm","--network","none","--cap-drop","ALL","--user","10001:10001",
+                "--workdir","/data","-e","HOME="+layout,"--tmpfs","/data:rw,uid=10001,gid=10001",
+                "--tmpfs","/home/demo:rw,uid=10001,gid=10001","-v",str(target/"old-pr")+":/opt/horizon-server:ro",
+                "ubuntu:24.04","sh","-ec", """mkdir bin && cp /usr/bin/true bin/demo
+          printf '[engine]\npath="/data/bin/demo"\n' > server.toml
+          mkdir -p resources/assets/minecraft/font resources/assets/minecraft/textures
+          touch resources/assets/minecraft/font/file resources/assets/minecraft/textures/file
+          for n in horizon-resources facts block-tags commands registries; do echo '{}' > resources/$n.json; done
+          exec /opt/horizon-server run"""],text=True,capture_output=True,timeout=60)
+              print("previous PR",layout,result.returncode,result.stderr[-300:],flush=True)
+              assert result.returncode != 0 and message in result.stderr.lower()
+          """Hosted Linux smoke test. Real horizon-server, synthetic resources and shell engine only."""
+          from pathlib import Path
+          import os
+          import subprocess
+          import tempfile
+          import uuid
+
+          ENGINE = r'''#!/bin/sh
+          set -eu
+          if printenv HORIZON_APPROVED_MOD_HTTP >/dev/null || printenv HORIZON_CLIENT_WEB_GRANTS >/dev/null; then
+              echo 'unexpected web permissions in the engine environment' >&2
+              exit 41
+          fi
+          if [ "$1" = --help ]; then
+              echo probe >> /tmp/lifecycle
+              exit 0
+          fi
+          [ "$HORIZON_SUPERVISED" = 1 ]
+          [ "$PWD" = "$EXPECTED_DIR" ]
+          case " $* " in *" --dedicated "*) ;; *) exit 42 ;; esac
+          echo "start $$" >> /tmp/lifecycle
+          echo '[00:00:00] [Server thread/INFO]: Done (0.001s)! For help, type "help"'
+          while IFS= read -r line; do
+              if [ "$line" = stop ]; then
+                  echo "stop $$" >> /tmp/lifecycle
+                  exit 0
+              fi
+          done
+          exit 43
+          '''
+
+          CHECK = r'''
+          set -eu
+          test "$(id -un)" = horizon
+          test "$(id -u)" != 0
+          test "$PWD" = "$EXPECTED_DIR"
+          test "$HOME" = "$1"
+          test -w "$HOME"
+          test -w "$PWD"
+          test ! -e server.toml
+          test ! -e eula.txt
+          # Synthetic preconfigured server. No init, game assets, EULA or account.
+          printf '[engine]\nrestart_on_crash=false\n[panel]\nbind=""\n[backups]\nevery="0"\n' > server.toml
+          for name in font textures; do
+              dir="resources/assets/minecraft/$name"
+              mkdir -p "$dir"
+              echo dummy > "$dir/placeholder"
+          done
+          for name in facts block-tags registries commands horizon-resources; do
+              echo '{}' > "resources/$name.json"
+          done
+          no_state() {
+              test ! -e "$HOME/.horizon-server-permissions"
+              test ! -e "$PWD/.horizon-server-permissions"
+              test ! -e eula.txt
+          }
+          review() {
+              reply=$(horizon-server permissions review)
+              echo "$reply"
+              test "$reply" = "No mod web destinations configured."
+              no_state
+          }
+          phase() {
+              status=$(horizon-server status --json)
+              printf '%s\n' "$status" | grep -Eq '"phase"[[:space:]]*:[[:space:]]*"'"$1"'"'
+              no_state
+          }
+          review
+          horizon-server start
+          phase running
+          horizon-server restart
+          phase running
+          horizon-server stop
+          phase stopped
+          review
+          cat /tmp/lifecycle
+          grep -qx probe /tmp/lifecycle
+          events=$(grep -v '^probe$' /tmp/lifecycle)
+          first=$(printf '%s\n' "$events" | sed -n '1s/^start //p')
+          second=$(printf '%s\n' "$events" | sed -n '3s/^start //p')
+          test -n "$first"
+          test -n "$second"
+          test "$first" != "$second"
+          expected=$(printf 'start %s\nstop %s\nstart %s\nstop %s' "$first" "$first" "$second" "$second")
+          test "$events" = "$expected"
+          '''
+
+          server = (Path(os.environ.get("CARGO_TARGET_DIR", "target")) / "debug/horizon-server").resolve(strict=True)
+          if not server.is_file() or not os.access(server, os.X_OK):
+              raise RuntimeError("Expected an executable debug/horizon-server from the preceding build")
+
+          with tempfile.TemporaryDirectory() as tmp:
+              root = Path(tmp)
+              engine = root / "horizon-engine"
+              engine.write_text(ENGINE)
+              engine.chmod(0o755)
+              for home, work, binaries in [
+                  ("/data", "/data", "/opt/horizon"),
+                  ("/home/container", "/home/container", "/home/container/horizon"),
+                  ("/home/horizon", "/srv/server", "/opt/horizon"),
+              ]:
+                  print(f"Simulation: real supervisor + inert shell engine, HOME={home}, cwd={work}", flush=True)
+                  passwd = root / "passwd"
+                  passwd.write_text(f"root:x:0:0:root:/root:/bin/sh\nhorizon:x:10001:10001::{home}:/usr/sbin/nologin\n")
+                  passwd.chmod(0o644)
+                  name = "horizon-smoke-" + uuid.uuid4().hex
+                  command = [
+                      "docker", "run", "--rm", "--init", "--name", name, "--network", "none",
+                      "--read-only", "--user", "10001:10001", "--cap-drop", "ALL",
+                      "--security-opt", "no-new-privileges", "--workdir", work,
+                      "--tmpfs", "/tmp:rw,nosuid,nodev,size=16m,mode=1777",
+                      "-e", f"HOME={home}", "-e", f"EXPECTED_DIR={work}", "-e", "HORIZON_NO_AUDIO=1",
+                      "-e", f"PATH={binaries}:/usr/bin:/bin",
+                      "-e", "HORIZON_APPROVED_MOD_HTTP=synthetic-stale",
+                      "-e", "HORIZON_CLIENT_WEB_GRANTS=synthetic-stale",
+                      "-v", f"{passwd}:/etc/passwd:ro",
+                      "-v", f"{server}:{binaries}/horizon-server:ro",
+                      "-v", f"{engine}:{binaries}/horizon-engine:ro",
+                  ]
+                  for folder in dict.fromkeys((home, work)):
+                      command += ["--tmpfs", f"{folder}:rw,nosuid,nodev,size=32m,uid=10001,gid=10001,mode=0700"]
+                  # Match the hosted runner's glibc. Test the packaging layouts, not the release image.
+                  command += ["ubuntu:24.04", "/bin/sh", "-c", CHECK, "smoke", home]
+                  try:
+                      subprocess.run(command, check=True, timeout=90)
+                  except subprocess.TimeoutExpired:
+                      subprocess.run(["docker", "rm", "-f", name], check=False, timeout=15)
+                      raise
+                  print(f"PASS {work}: review, probe, start, restart, graceful stops, no web grants or state", flush=True)
+
+
+
+          # Actual distribution layout. The stock upstream supervisor upgrades to the
+          # patched binary and the new supervisor manages a restart with no saved grants.
+          with tempfile.TemporaryDirectory() as tmp:
+              root = Path(tmp)
+              dummy = root / "horizon-engine"
+              dummy.write_text(ENGINE)
+              dummy.chmod(0o755)
+              with tarfile.open(root/"update.tar.gz","w:gz") as tf:
+                  tf.add(server,arcname="new/horizon-server")
+                  tf.add(dummy,arcname="new/horizon-engine")
+              code = r'''
+          set -eu
+          mkdir -p /install/releases/v1
+          cp /fixture-base /install/releases/v1/horizon-server
+          cp /fixture-engine /install/releases/v1/horizon-engine
+          ln -s releases/v1 /install/current
+          export PATH=/install/current:/usr/bin:/bin
+          horizon-server update --archive /update.tar.gz --version v2
+          test "$(readlink -f /install/current)" = /install/releases/v2
+          test "$(cat /install/previous)" = v1
+          '''
+              subprocess.run(["docker","run","--rm","--init","--network","none","--read-only","--cap-drop","ALL",
+                  "--user","10001:10001","--workdir","/data","--security-opt","no-new-privileges",
+                  "--tmpfs","/install:rw,exec,nosuid,nodev,size=512m,uid=10001,gid=10001",
+                  "--tmpfs","/data:rw,size=32m,uid=10001,gid=10001","--tmpfs","/tmp:rw,size=16m",
+                  "-v",str(target/"main-server")+":/fixture-base:ro","-v",str(root/"update.tar.gz")+":/update.tar.gz:ro",
+                  "-v",str(dummy)+":/fixture-engine:ro","-e","HOME=/data","-e","EXPECTED_DIR=/data",
+                  "ubuntu:24.04","/bin/sh","-c",code+CHECK.replace('test "$(id -un)" = horizon','test "$(id -u)" = 10001'),"upgrade","/data"],
+                  check=True,timeout=120)
+              print("PASS: main supervisor switched to new archive, fresh launch and restart; synthetic engine only.")
