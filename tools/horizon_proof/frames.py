@@ -103,11 +103,11 @@ class Response:
         self.present = next(files["present"], None)
         self.pending_ticks = deque()
         self.pending_inputs = deque()
-        self.ticks = self.inputs = self.presents = 0
+        self.ticks = self.inputs = self.presents = self.covered_periods = 0
         self.published = self.last_scan = self.last_call = self.last_input = self.last_sampled = 0
         self.counters = dict.fromkeys((
             "missed_ticks", "late_tick_views", "late_inputs", "late_presents", "avoidable_delay_ns",
-            "input_to_photon_max_ns", "tick_to_view_max_ns", "sample_delay_max_ns",
+            "input_to_photon_max_ns", "tick_to_view_max_ns", "sample_delay_max_ns", "max_scanout_gap_ns",
         ), 0)
 
     def sample(self, frame, sample_ns, snapshot, retire):
@@ -157,6 +157,13 @@ class Response:
                 and scanned >= retire and scanned > self.last_scan, "invalid display path")
         c = self.counters
         c["late_presents"] += scanned > pid * self.period
+        # A scan at exactly k * period belongs to the interval ending there.
+        # With increasing timestamps, only a change of interval adds coverage.
+        slot = (scanned - 1) // self.period
+        if (self.last_scan - 1) // self.period < slot < duration // self.period:
+            self.covered_periods += 1
+        if self.last_scan:
+            c["max_scanout_gap_ns"] = max(c["max_scanout_gap_ns"], scanned - self.last_scan)
         require(len(self.pending_ticks) <= 1, "skipped physical tick view")
         if self.pending_ticks:
             tick, ready, due = self.pending_ticks.popleft()
@@ -179,6 +186,7 @@ class Response:
         require(self.input is None and not self.pending_inputs and self.inputs == inputs
                 and next(self.files["intents"], None) is None, "lost input or photon")
         require(self.present is None and self.presents == duration // self.period, "dropped required present")
+        self.counters["dropped_required_presents"] = duration // self.period - self.covered_periods
 
 
 def reduce_frames(profile_path, folder, *, native_csv=None):
@@ -245,7 +253,8 @@ def reduce_frames(profile_path, folder, *, native_csv=None):
     c = response.counters
     c.setdefault("missed_ticks", 0)
     failed = (not error and (rolling < 20000 or worst > BUDGET or c["missed_ticks"]
-                             or c["late_presents"] or c["late_tick_views"] or c["late_inputs"]))
+                             or c["late_presents"] or c["dropped_required_presents"]
+                             or c["late_tick_views"] or c["late_inputs"]))
     incomplete = error or queries["successful"] != count + 2
     tails, lows = gaps.tails()
     return dict(status="MISSED" if failed else "OPEN" if incomplete else "WITHIN_TRACE",
