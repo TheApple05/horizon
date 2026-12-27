@@ -859,6 +859,7 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
+    #[ignore = "daily"]
     fn a_linux_reader_can_start_from_its_held_executable() {
         let reader = WebReader::open(&std::env::current_exe().unwrap()).unwrap();
         reader.confirm().unwrap();
