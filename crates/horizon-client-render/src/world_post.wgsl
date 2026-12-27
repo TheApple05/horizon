@@ -256,8 +256,17 @@ struct TaaOutputs {
     @location(1) screen: vec4<f32>,
 }
 
+override taa_unorm: bool = false;
+
 // At 1:1 the screen used to sample the just-written half-float history.
 @fragment fn fs_taa_screen(in: PostOut) -> TaaOutputs {
     let color = resolve_taa(in);
-    return TaaOutputs(color, quantizeToF16(color));
+    // Two float targets can do the same conversion themselves. For an
+    // eight-bit screen, keep the ten fraction bits of a half-float store
+    // before unorm conversion. Half subnormals all display as zero here.
+    var screen = color;
+    if taa_unorm {
+        screen = bitcast<vec4<f32>>(bitcast<vec4<u32>>(color) & vec4(0xffffe000u));
+    }
+    return TaaOutputs(color, screen);
 }

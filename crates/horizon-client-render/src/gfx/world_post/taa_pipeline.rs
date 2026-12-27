@@ -51,7 +51,11 @@ pub(super) fn make(
     linear: bool,
     screen: Option<wgpu::TextureFormat>,
 ) -> wgpu::RenderPipeline {
-    let constants = [("linear_light", f64::from(u8::from(linear)))];
+    let unorm = screen.is_some_and(|f| f != HISTORY_FORMAT);
+    let constants = [
+        ("linear_light", f64::from(u8::from(linear))),
+        ("taa_unorm", f64::from(u8::from(unorm))),
+    ];
     let target = |format| wgpu::ColorTargetState {
         format,
         blend: None,
