@@ -2,6 +2,8 @@
 //! The installer never chooses a URL and never gets a network capability.
 use super::*;
 
+mod tsrg;
+
 fn destination(step: &Step, work: &Path, minecraft: &str) -> Option<PathBuf> {
     let libraries = work.join("libraries");
     if ![
@@ -14,35 +16,59 @@ fn destination(step: &Step, work: &Path, minecraft: &str) -> Option<PathBuf> {
     {
         return None;
     }
-    if step.args.len() != 8
-        || step.args[..7]
-            != [
-                "--task",
-                "DOWNLOAD_MOJMAPS",
-                "--version",
-                minecraft,
-                "--side",
-                "client",
-                "--output",
-            ]
-    {
+    let args = &step.args;
+    if args.get(..2)? != ["--task", "DOWNLOAD_MOJMAPS"] {
         return None;
     }
-    let path = Path::new(&step.args[7]);
-    let version = path.parent()?.file_name()?.to_str()?;
-    let stamp = version.strip_prefix(minecraft)?.strip_prefix('-')?;
-    let (date, time) = stamp.split_once('.')?;
-    if date.len() != 8
-        || time.len() != 6
-        || !date.bytes().chain(time.bytes()).all(|b| b.is_ascii_digit())
-    {
+    let (args, ext) = if args.get(2)? == "--sanitize" {
+        if !step
+            .jar
+            .starts_with(libraries.join("net/minecraftforge/installertools"))
+        {
+            return None;
+        }
+        (&args[3..], "tsrg")
+    } else {
+        (&args[2..], "txt")
+    };
+    if args.len() != 6 || args[..5] != ["--version", minecraft, "--side", "client", "--output"] {
         return None;
+    }
+    let path = Path::new(&args[5]);
+    let version = path.parent()?.file_name()?.to_str()?;
+    if version != minecraft {
+        let stamp = version.strip_prefix(minecraft)?.strip_prefix('-')?;
+        let (date, time) = stamp.split_once('.')?;
+        if date.len() != 8
+            || time.len() != 6
+            || !date.bytes().chain(time.bytes()).all(|b| b.is_ascii_digit())
+        {
+            return None;
+        }
     }
     let expected = libraries
         .join("net/minecraft/client")
         .join(version)
-        .join(format!("client-{version}-mappings.txt"));
+        .join(format!("client-{version}-mappings.{ext}"));
     (path == expected).then_some(expected)
+}
+
+fn supply(step: &mut Step, file: PathBuf, body: Vec<u8>, hash: String) -> Result<(), String> {
+    if file.extension().is_some_and(|ext| ext == "tsrg") {
+        let [(output, pin)] = step.outputs.as_slice() else {
+            return Err("Missing Forge client mappings checksum".into());
+        };
+        let converted = tsrg::convert(&body).ok_or("Invalid Minecraft client mappings")?;
+        if output != &file || crate::sources::sha1_hex(&converted) != *pin {
+            return Err("Converted Forge client mappings checksum mismatch".into());
+        }
+        return write_file(&file, &converted);
+    }
+    write_file(&file, &body)?;
+    // The normal processor loop skips the Java invocation only after
+    // checking every output, including this independent Mojang pin.
+    step.outputs.push((file, hash));
+    Ok(())
 }
 
 fn checked(manifest: &[u8], fetch: Fetch) -> Result<(Vec<u8>, String), String> {
@@ -103,11 +129,7 @@ pub(super) fn stage(install: &Install, work: &Path, steps: &mut [Step]) -> Resul
     ));
     let (body, hash) = checked(&manifest, install.fetch)
         .map_err(|e| format!("Minecraft {mc} client mappings: {e}"))?;
-    write_file(&file, &body)?;
-    // The normal processor loop skips the Java invocation only after
-    // checking every output, including this independent Mojang pin.
-    step.outputs.push((file, hash));
-    Ok(())
+    supply(step, file, body, hash)
 }
 
 #[cfg(test)]
@@ -144,6 +166,43 @@ mod tests {
             step.args[5] = "client".into();
             step.args[7] = work.join("libraries/other.jar").display().to_string();
             assert!(destination(&step, work, mc).is_none());
+        }
+    }
+
+    #[test]
+    fn sanitized_forge_mappings_need_the_declared_output_and_checksum() {
+        let dir = tempfile::tempdir().unwrap();
+        let work = dir.path();
+        let pin = crate::sources::sha1_hex(b"example/Test a\n");
+        for version in ["1.20.4-20231207.112700", "1.20.4"] {
+            let target = format!("[net.minecraft:client:{version}:mappings@tsrg]");
+            let profile = json!({"processors":[{
+                "jar": "net.minecraftforge:installertools:1.4.0",
+                "args":["--task","DOWNLOAD_MOJMAPS","--sanitize","--version","1.20.4",
+                        "--side","client","--output",target],
+                "outputs":{(target.clone()):pin}
+            }]});
+            let mut step = steps(&profile, &HashMap::new(), work)
+                .unwrap()
+                .pop()
+                .unwrap();
+            let file = destination(&step, work, "1.20.4").unwrap();
+            let apply = |step: &mut Step| {
+                supply(
+                    step,
+                    file.clone(),
+                    b"example.Test -> a:\n".to_vec(),
+                    String::new(),
+                )
+            };
+            let output = step.outputs.pop().unwrap();
+            assert!(apply(&mut step).is_err());
+            step.outputs.push((file.clone(), "bad".into()));
+            assert!(apply(&mut step).is_err());
+            assert!(!file.exists());
+            step.outputs[0] = output;
+            apply(&mut step).unwrap();
+            assert_eq!(fs::read(&file).unwrap(), b"example/Test a\n");
         }
     }
 
