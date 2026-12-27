@@ -350,17 +350,22 @@ fn run_processors(
                 .parent()
                 .and_then(Path::parent)
                 .ok_or("Missing staged runtime")?;
-            let status = horizon_protection::windows::run(
+            let (status, tail) = horizon_protection::windows::run_with_diagnostics(
                 &command,
                 &[runtime.to_owned()],
                 &[dir.to_owned()],
             )
             .map_err(|e| format!("Could not isolate the installer: {e}"))?;
             if !status.success() {
-                return Err(format!(
-                    "Isolated installer step {} failed ({status})",
+                let mut error = format!(
+                    "Isolated installer step {} ({tool}) failed ({status})",
                     n + 1
-                ));
+                );
+                if !tail.is_empty() {
+                    error.push('\n');
+                    error.push_str(&tail);
+                }
+                return Err(error);
             }
         }
         #[cfg(not(windows))]
@@ -465,6 +470,7 @@ pub(super) fn install(
         minecraft,
         dir,
         java,
+        fetch,
         log,
     }
     .run(&mut installer, &made)?;

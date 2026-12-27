@@ -1,0 +1,172 @@
+//! Supply Installertools' client mappings before starting any Java process.
+//! The installer never chooses a URL and never gets a network capability.
+use super::*;
+
+fn destination(step: &Step, work: &Path, minecraft: &str) -> Option<PathBuf> {
+    let libraries = work.join("libraries");
+    if ![
+        "net/minecraftforge/installertools",
+        "net/neoforged/installertools/installertools",
+    ]
+    .iter()
+    .any(|group| step.jar.starts_with(libraries.join(group)))
+        || step.tool != "installertools"
+    {
+        return None;
+    }
+    if step.args.len() != 8
+        || step.args[..7]
+            != [
+                "--task",
+                "DOWNLOAD_MOJMAPS",
+                "--version",
+                minecraft,
+                "--side",
+                "client",
+                "--output",
+            ]
+    {
+        return None;
+    }
+    let path = Path::new(&step.args[7]);
+    let version = path.parent()?.file_name()?.to_str()?;
+    let stamp = version.strip_prefix(minecraft)?.strip_prefix('-')?;
+    let (date, time) = stamp.split_once('.')?;
+    if date.len() != 8
+        || time.len() != 6
+        || !date.bytes().chain(time.bytes()).all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    let expected = libraries
+        .join("net/minecraft/client")
+        .join(version)
+        .join(format!("client-{version}-mappings.txt"));
+    (path == expected).then_some(expected)
+}
+
+fn checked(manifest: &[u8], fetch: Fetch) -> Result<(Vec<u8>, String), String> {
+    let version: Value = serde_json::from_slice(manifest).map_err(|e| e.to_string())?;
+    let file = &version["downloads"]["client_mappings"];
+    let hash = file["sha1"]
+        .as_str()
+        .filter(|h| h.len() == 40 && h.bytes().all(|b| b.is_ascii_hexdigit()))
+        .ok_or("Missing client mappings checksum")?;
+    let size = file["size"]
+        .as_u64()
+        .filter(|n| (1..=16_777_216).contains(n))
+        .ok_or("Invalid client mappings size")?;
+    let url = format!("https://piston-data.mojang.com/v1/objects/{hash}/client.txt");
+    if file["url"] != url {
+        return Err("Unexpected client mappings source".into());
+    }
+    let body = fetch_checked(fetch, &url, hash)?;
+    if body.len() as u64 != size {
+        return Err("Client mappings size mismatch".into());
+    }
+    Ok((body, hash.to_owned()))
+}
+
+pub(super) fn stage(install: &Install, work: &Path, steps: &mut [Step]) -> Result<(), String> {
+    let mc = install.minecraft;
+    let mut matches = steps
+        .iter_mut()
+        .filter_map(|step| destination(step, work, mc).map(|path| (step, path)));
+    let Some((step, file)) = matches.next() else {
+        return Ok(());
+    };
+    if matches.next().is_some() {
+        return Err("Multiple client mappings download steps".into());
+    }
+    check_path(work, &file)?;
+    let versions = crate::minecraft_versions::load()?;
+    let version = versions.find(mc)?;
+    let pins = crate::sources::Pins::for_version(mc, &version.sha1);
+    // Reuse only verified bytes from the owner's game. A refreshed version
+    // file belongs in scratch, never over a live launch profile.
+    let cached = install
+        .dir
+        .join("versions")
+        .join(mc)
+        .join(format!("{mc}.json"));
+    let manifest = match fs::read(cached) {
+        Ok(data) if crate::sources::sha1_hex(&data) == version.sha1 => data,
+        _ => crate::sources::fetch_manifest(
+            &pins,
+            &work.join(".horizon-install/version.json"),
+            install.fetch,
+            install.log,
+        )?,
+    };
+    (install.log)(format!(
+        "Downloading Minecraft {mc} client mappings from Mojang"
+    ));
+    let (body, hash) = checked(&manifest, install.fetch)
+        .map_err(|e| format!("Minecraft {mc} client mappings: {e}"))?;
+    write_file(&file, &body)?;
+    // The normal processor loop skips the Java invocation only after
+    // checking every output, including this independent Mojang pin.
+    step.outputs.push((file, hash));
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_matching_client_task_can_use_the_download() {
+        let dir = tempfile::tempdir().unwrap();
+        let work = dir.path();
+        for (jar, mc, version) in [
+            (
+                "net.minecraftforge:installertools:1.4.1",
+                "1.20.1",
+                "1.20.1-20230612.114412",
+            ),
+            (
+                "net.neoforged.installertools:installertools:2.1.2",
+                "1.21.1",
+                "1.21.1-20240808.144430",
+            ),
+        ] {
+            let profile = json!({"processors":[{"jar":jar, "args":["--task","DOWNLOAD_MOJMAPS",
+                "--version",mc,"--side","client","--output",format!("[net.minecraft:client:{version}:mappings@txt]")]}]});
+            let mut step = steps(&profile, &HashMap::new(), work)
+                .unwrap()
+                .pop()
+                .unwrap();
+            let output = destination(&step, work, mc).unwrap();
+            assert_eq!(output, Path::new(&step.args[7]));
+            assert!(destination(&step, work, "1.19").is_none());
+            step.args[5] = "server".into();
+            assert!(destination(&step, work, mc).is_none());
+            step.args[5] = "client".into();
+            step.args[7] = work.join("libraries/other.jar").display().to_string();
+            assert!(destination(&step, work, mc).is_none());
+        }
+    }
+
+    #[test]
+    fn client_mappings_must_match_mojang() {
+        let data = b"client mappings";
+        let hash = crate::sources::sha1_hex(data);
+        let url = format!("https://piston-data.mojang.com/v1/objects/{hash}/client.txt");
+        let mut v =
+            json!({"downloads":{"client_mappings":{"sha1":hash,"size":data.len(),"url":url}}});
+        let fetch = |requested: &str| {
+            assert_eq!(requested, url);
+            Ok(data.to_vec())
+        };
+        let bytes = v.to_string();
+        assert_eq!(
+            checked(bytes.as_bytes(), &fetch).unwrap(),
+            (data.to_vec(), hash)
+        );
+        assert!(checked(bytes.as_bytes(), &|_| Ok(b"other".to_vec())).is_err());
+        v["downloads"]["client_mappings"]["size"] = json!(1);
+        assert!(checked(v.to_string().as_bytes(), &fetch).is_err());
+        v["downloads"]["client_mappings"]["url"] = json!("https://example.invalid");
+        assert!(checked(v.to_string().as_bytes(), &|_| panic!("unexpected fetch")).is_err());
+    }
+}

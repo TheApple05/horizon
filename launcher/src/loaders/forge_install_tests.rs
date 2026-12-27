@@ -457,15 +457,21 @@ fn windows_installer_promotes_only_declared_libraries() {
     assert!(error.contains("Cannot stage Java"), "{error}");
     assert!(!libraries.join("patched-1.jar").try_exists().unwrap());
     assert_eq!(fs::read(&sentinel).unwrap(), b"private");
-    let Some(bin) = bin else {
+    if bin.is_none() {
         eprintln!("Set HORIZON_TEST_JAVA_HOME to also run the Java processor.");
         return;
-    };
+    }
     // With no launch-library hash, the download phase keeps this file.
     // Its processor's declaration still requires a rebuild and publication.
     fs::create_dir_all(&libraries).unwrap();
     fs::write(libraries.join("patched-1.jar"), b"stale").unwrap();
-    attempt(&bin.join("javaw.exe")).unwrap();
+    let current = root.path().join("current");
+    assert!(Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command",
+            "New-Item -ItemType Junction -Path $env:TEST_CURRENT -Target $env:HORIZON_TEST_JAVA_HOME -ErrorAction Stop | Out-Null"])
+        .env("TEST_CURRENT", &current)
+        .status().unwrap().success());
+    attempt(&current.join("bin/javaw.exe")).unwrap();
     assert_eq!(fs::read(libraries.join("patched-1.jar")).unwrap(), expected);
     assert!(!libraries.join("extra.jar").try_exists().unwrap());
     assert_eq!(fs::read(sentinel).unwrap(), b"private");
@@ -474,7 +480,8 @@ fn windows_installer_promotes_only_declared_libraries() {
 /// The real repositories and installers on the Java Mojang ships (network, the game's jar
 /// downloaded by the owner gate first): `cargo test a_real_installer_installs -- --ignored` with
 /// `HORIZON_FORGE_TEST_DIR` a game folder holding `versions/<mc>/`, `HORIZON_FORGE_TEST_JAVA`
-/// a `java`, and `HORIZON_FORGE_TEST` `kind:minecraft` (`neoforge:26.3`).
+/// a `java`, and `HORIZON_FORGE_TEST` `kind:minecraft` (`neoforge:26.3`). Optionally set
+/// `HORIZON_FORGE_TEST_VERSION` to pin a loader build, e.g. `47.4.0` on `forge:1.20.1`.
 #[test]
 #[ignore]
 fn a_real_installer_installs() {
@@ -482,7 +489,8 @@ fn a_real_installer_installs() {
     let java = PathBuf::from(std::env::var("HORIZON_FORGE_TEST_JAVA").unwrap());
     let wanted = std::env::var("HORIZON_FORGE_TEST").unwrap();
     let (kind, minecraft) = wanted.split_once(':').unwrap();
-    let loader = crate::loaders::choose(kind, minecraft, None).unwrap();
+    let build = std::env::var("HORIZON_FORGE_TEST_VERSION").ok();
+    let loader = crate::loaders::choose(kind, minecraft, build.as_deref()).unwrap();
     let id = crate::loaders::install(
         &loader,
         minecraft,
@@ -496,17 +504,18 @@ fn a_real_installer_installs() {
     // Everything the loader puts on the classpath is there, its copy of the game's jar last.
     let file = dir.join(format!("versions/{id}/{id}.json"));
     let own = crate::java_launch::read(&file).unwrap();
+    let os = crate::java_launch::os_name();
     let mut on: Vec<PathBuf> = own["libraries"]
         .as_array()
         .unwrap()
         .iter()
+        .filter(|lib| crate::java_launch::allowed(&lib["rules"], os, &[]))
         .map(|l| {
             dir.join("libraries")
                 .join(l["downloads"]["artifact"]["path"].as_str().unwrap())
         })
         .collect();
     let version = crate::java_launch::resolve(own, &dir).unwrap();
-    let os = crate::java_launch::os_name();
     let classpath = crate::java_launch::classpath(&version, &dir, os).unwrap();
     on.push(dir.join(format!("versions/{id}/{id}.jar")));
     assert_eq!(classpath.last(), on.last());
@@ -521,6 +530,7 @@ fn a_real_installer_installs() {
     // the classpath and loads the main class, and stops before the game's own code runs. No
     // account is involved: a made-up player, never the owner gate's.
     let game_dir = dir.join("instance");
+    fs::create_dir_all(&game_dir).unwrap();
     let player = crate::java_launch::Player {
         name: "Dev".into(),
         uuid: "00000000000000000000000000000000".into(),

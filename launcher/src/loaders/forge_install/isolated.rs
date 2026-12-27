@@ -5,6 +5,7 @@ use horizon_protection::windows::Staging;
 use std::collections::{BTreeMap, BTreeSet};
 use std::os::windows::fs::MetadataExt;
 
+mod mappings;
 mod publish;
 
 /// Every profile shares libraries, so the lock must cover the cache rather
@@ -66,6 +67,7 @@ pub(super) struct Install<'a> {
     pub minecraft: &'a str,
     pub dir: &'a Path,
     pub java: &'a Path,
+    pub fetch: Fetch<'a>,
     pub log: &'a dyn Fn(String),
 }
 
@@ -94,9 +96,15 @@ impl Install<'_> {
             .and_then(Path::parent)
             .ok_or("Missing Java runtime")?;
         let executable = runtime.join(self.java.strip_prefix(home).map_err(|e| e.to_string())?);
+        // Scoop selects a JDK through a "current" junction. Resolve that
+        // selection once. Links within the JDK still fail staging.
+        let home = crate::backend::plain(
+            home.canonicalize()
+                .map_err(|e| format!("Cannot stage Java: {e}"))?,
+        );
         let mut budget = Staging::new(8 << 30, 80_000);
         budget
-            .copy_runtime(home, &runtime)
+            .copy_runtime(&home, &runtime)
             .map_err(|e| format!("Cannot stage Java: {e}"))?;
         let mc = crate::mojang::relative(self.minecraft)?;
         let vanilla = Path::new("versions")
@@ -153,7 +161,8 @@ impl Install<'_> {
             &work,
             &work.join(".horizon-install"),
         )?;
-        let steps = steps(self.profile, &values, &work)?;
+        let mut steps = steps(self.profile, &values, &work)?;
+        mappings::stage(self, &work, &mut steps)?;
         run_processors(&steps, &work, &executable, self.log)?;
         promote(&work, self.dir, made, self.launch, &steps)?;
         temp.close().map_err(|e| e.to_string())
