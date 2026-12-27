@@ -87,8 +87,8 @@ pub struct SkinJob {
     pub overlay: u32,
     /// 1 when the overlay is the armour glint: the model UV rides in `glint_uv`.
     pub glint: u32,
-    /// How the vertices are finished: [`SkinJob::MODEL`], [`SkinJob::ITEM`] or
-    /// [`SkinJob::FLAT`].
+    /// The low two bits select the finish (model, item, flat or flat model).
+    /// The remaining bits describe how to read the pose, including for outlines.
     pub mode: u32,
     /// 1 for a model whose render type culls back faces (`mobs::Polygon::cull_back`):
     /// the normal's w is `mesher::SHADED_CULL_W` instead of -127.
@@ -98,6 +98,23 @@ pub struct SkinJob {
 }
 
 impl SkinJob {
+    /// Frame bodies and cutout items have neither scroll, glint nor a model
+    /// cull flag. Reuse those three words for a copy's translation, so all
+    /// copies can point to the same axes and face colours.
+    const PLACED: u32 = 8;
+
+    pub fn placed(self, at: glam::Vec3) -> Self {
+        debug_assert!(matches!(self.mode, Self::MODEL | Self::ITEM));
+        debug_assert!(self.scroll == 0.0 && self.glint == 0 && self.cull == 0);
+        Self {
+            mode: self.mode | Self::PLACED,
+            scroll: at.x,
+            glint: at.y.to_bits(),
+            cull: at.z.to_bits(),
+            ..self
+        }
+    }
+
     /// A model's polygons: the face normal posed, the job's colour.
     pub const MODEL: u32 = 0;
     /// An item model's quads (`item_render::WorldSink`): the colour by the face's
@@ -111,6 +128,7 @@ impl SkinJob {
     /// as [`SkinJob::MODEL`] does: the eyes render type's layers, which entity.wgsl
     /// leaves unshaded, and a model's glowing outline.
     pub const FLAT_MODEL: u32 = 3;
+    const FINISH_MASK: u32 = 3;
 }
 
 const _: () = assert!(std::mem::size_of::<Vertex>() == 44);
@@ -163,14 +181,14 @@ impl SkinFrame {
             if job.overlay & 0xffff == super::entity_batch::ARMOR_GLINT_ONLY_OVERLAY {
                 continue;
             }
+            let finish = match job.mode & SkinJob::FINISH_MASK {
+                SkinJob::MODEL | SkinJob::FLAT_MODEL => SkinJob::FLAT_MODEL,
+                _ => SkinJob::FLAT,
+            };
             self.outline_jobs.push(SkinJob {
                 dst: self.outline_vertices,
                 color,
-                mode: if matches!(job.mode, SkinJob::MODEL | SkinJob::FLAT_MODEL) {
-                    SkinJob::FLAT_MODEL
-                } else {
-                    SkinJob::FLAT
-                },
+                mode: (job.mode & !SkinJob::FINISH_MASK) | finish,
                 ..job
             });
             self.outline_vertices += job.count;
@@ -566,7 +584,19 @@ fn expand_jobs(
     vertices: u32,
 ) -> Vec<Vertex> {
     let mut out = vec![bytemuck::Zeroable::zeroed(); vertices as usize];
-    for job in jobs {
+    for mut job in jobs.iter().copied() {
+        let translation = (job.mode & SkinJob::PLACED != 0).then(|| {
+            let at = glam::Vec3::new(
+                job.scroll,
+                f32::from_bits(job.glint),
+                f32::from_bits(job.cull),
+            );
+            job.mode &= !SkinJob::PLACED;
+            job.scroll = 0.0;
+            job.glint = 0;
+            job.cull = 0;
+            at
+        });
         let r = job.rect;
         let core = matches!(job.mode, SkinJob::MODEL | SkinJob::FLAT_MODEL)
             && job.scroll == 0.0
@@ -578,7 +608,10 @@ fn expand_jobs(
         for k in 0..job.count {
             let v = model[(job.first + k) as usize];
             let part = &frame.parts[(job.part + v.part) as usize];
-            let m = part.transform();
+            let mut m = part.transform();
+            if let Some(at) = translation {
+                m.w_axis = at.extend(1.0);
+            }
             let pos = m.transform_point3(glam::Vec3::from_array(v.pos));
             let c = (v.axis % 3) as usize * 3;
             let column = glam::Vec3::from_slice(&part.normal[c..c + 3]);

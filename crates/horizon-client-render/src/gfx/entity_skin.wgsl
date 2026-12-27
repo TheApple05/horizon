@@ -16,7 +16,7 @@ const PART_WORDS: u32 = 21u;
 // A job (16 words): first model vertex, vertex count, first part, first output
 // vertex, the texture rect (4 floats), scroll, colour, light, overlay,
 // whether the overlay is the armour glint (its model UV in `glint_uv`), the mode
-// (`SkinJob::mode`: 0 a model, 1 an item's quads, 2 flat, 3 a flat model),
+// (low bits: 0 a model, 1 an item's quads, 2 flat, 3 a flat model),
 // whether its quads cull back faces (`SkinJob::cull`), 1 spare (0: `keep`'s).
 const JOB_WORDS: u32 = 16u;
 // `mesher::Vertex` (11 words): pos (3), uv (2), layer, color, light, normal
@@ -83,13 +83,17 @@ fn skin(
     let first_part = jobs[j + 2u];
     let dst = jobs[j + 3u];
     let rect = vec4(f(jobs[j + 4u]), f(jobs[j + 5u]), f(jobs[j + 6u]), f(jobs[j + 7u]));
-    let scroll = f(jobs[j + 8u]);
+    // SkinJob::placed uses a shared orientation. In these jobs the three
+    // unused words take the place of the part's translation column.
+    let placed = (jobs[j + 13u] & 8u) != 0u;
+    let at = vec3(f(jobs[j + 8u]), f(jobs[j + 12u]), f(jobs[j + 14u]));
+    let scroll = select(at.x, 0.0, placed);
     let color = jobs[j + 9u];
     let light = jobs[j + 10u];
     let overlay = jobs[j + 11u];
-    let glint = jobs[j + 12u] != 0u;
-    let mode = jobs[j + 13u];
-    let cull = jobs[j + 14u] != 0u;
+    let glint = !placed && jobs[j + 12u] != 0u;
+    let mode = jobs[j + 13u] & 3u;
+    let cull = !placed && jobs[j + 14u] != 0u;
     // Match the CPU model walk: signed V identifies the source rect for core/entity.
     // The overlay is the layer's low 16 bits: the HDR tier and `OIT_ENTITY` ride above it.
     let base = overlay & 0xffffu;
@@ -108,7 +112,8 @@ fn skin(
         var pos = r3(vec3(part_f(part, 0u), part_f(part, 1u), part_f(part, 2u)) * p.x);
         pos = r3(r3(vec3(part_f(part, 3u), part_f(part, 4u), part_f(part, 5u)) * p.y) + pos);
         pos = r3(r3(vec3(part_f(part, 6u), part_f(part, 7u), part_f(part, 8u)) * p.z) + pos);
-        pos = r3(vec3(part_f(part, 9u), part_f(part, 10u), part_f(part, 11u)) + pos);
+        let translation = vec3(part_f(part, 9u), part_f(part, 10u), part_f(part, 11u));
+        pos = r3(select(translation, at, placed) + pos);
         // An axis normal times the normal matrix is that column, exactly.
         let c = 12u + (axis % 3u) * 3u;
         var n = vec3(part_f(part, c), part_f(part, c + 1u), part_f(part, c + 2u));
