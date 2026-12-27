@@ -194,6 +194,36 @@ fn locate_finds_ordered_reordered_and_temporarily_absent_owners() {
 }
 
 #[test]
+fn join_windows_keep_every_eligible_owner_after_removal_and_reordering() {
+    let mut list: JoinList<Entity> = (0..8).map(entity).collect();
+    let mut bounds: Vec<_> = list.iter().map(Joined::join_seq).collect();
+    bounds.extend([JoinSeq::UNJOINED, JoinSeq::MAX]);
+    for change in 0..3 {
+        if change == 1 {
+            list.remove(3);
+        }
+        if change == 2 {
+            list.swap(0, 6);
+        }
+        for after in std::iter::once(None).chain(bounds.iter().copied().map(Some)) {
+            for &before in &bounds {
+                let wanted = |e: &&Entity| after.is_none_or(|a| a < e.join) && e.join < before;
+                let expected = list.iter().filter(wanted).map(|e| e.value);
+                let found = list
+                    .join_candidates(after, before)
+                    .iter()
+                    .filter(wanted)
+                    .map(|e| e.value);
+                assert!(
+                    expected.eq(found),
+                    "change {change}, bounds {after:?}..{before:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn min_join_and_missing_locate_follow_every_reordering() {
     let mut list: JoinList<Entity> = JoinList::default();
     assert_eq!(list.min_join(), None);

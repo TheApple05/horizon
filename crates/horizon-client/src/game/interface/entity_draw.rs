@@ -268,6 +268,15 @@ impl Game<'_> {
         }
     }
 
+    /// The stream must stay intact if a mod observes or replaces a draw,
+    /// or a glowing outline needs its vertices in a separate pass.
+    pub(super) fn instances_entity_blocks(&self) -> bool {
+        self.instances_blocks()
+            && !super::native_thing_draw::pre_listened()
+            && !super::native_thing_draw::post_listened()
+            && !self.remote.as_ref().is_some_and(|r| !r.glowing.is_empty())
+    }
+
     fn falling_drawer(
         &self,
         camera: glam::DVec3,
@@ -280,11 +289,7 @@ impl Game<'_> {
             .as_ref()
             .filter(|_| self.pack_ids.is_none() && self.native_shaders.picked.is_empty());
         let tables = &self.pack.context.tables;
-        // Nor as instances when a mod hooks the draw or an entity's outline is drawn.
-        let instanced = self.instances_blocks()
-            && !super::native_thing_draw::pre_listened()
-            && !super::native_thing_draw::post_listened()
-            && !self.remote.as_ref().is_some_and(|r| !r.glowing.is_empty());
+        let instanced = self.instances_entity_blocks();
         let falling_forward = self.camera_orientation() * -glam::Vec3::Z;
         // Blocks that fall together are mostly one state: keep the last one's tint instead of
         // looking its model up for each.

@@ -860,6 +860,10 @@ fn percentiles(values: &[f32]) -> serde_json::Value {
 
 impl FrameStats {
     const LIMIT: usize = 1 << 20;
+    /// Cursor into the raw frame-time series since the last reset.
+    pub fn recorded_frames(&self) -> usize {
+        self.millis.len()
+    }
     pub fn record(&mut self, millis: f32) {
         if self.millis.len() < Self::LIMIT {
             self.millis.push(millis);

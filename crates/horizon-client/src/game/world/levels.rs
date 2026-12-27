@@ -1740,6 +1740,8 @@ impl Game<'_> {
     }
 
     fn tick_server_body(&mut self, paused: bool) -> Result<()> {
+        let started = Instant::now();
+        let mut has_tnt = false;
         self.begin_game_tick();
         // `tickRateManager.tick()` once per server tick, before any level
         // (each `ServerLevel.tick` only reads `runsNormally`), and the native
@@ -1814,6 +1816,7 @@ impl Game<'_> {
                 result = Err(e);
                 break;
             }
+            has_tnt |= !self.tnts.is_empty();
             self.level_pass = Pass {
                 first: k == 0,
                 last: k + 1 == n,
@@ -1938,7 +1941,62 @@ impl Game<'_> {
             self.native_lifecycle_server_tick_end(paused);
         }
         self.regions.prof.end();
+        if server {
+            let elapsed = started.elapsed();
+            // One marker per server turn, after all levels. Don't send the
+            // integrated owner a second clock or change any vanilla traffic.
+            let sync = running == Some(true)
+                && !self.clock.sprinting()
+                && !self.clock.frozen()
+                && !self.clock.still()
+                && (has_tnt || elapsed > self.clock.tick_duration());
+            self.send_level_step(sync.then_some(elapsed));
+        }
         Ok(())
+    }
+
+    fn send_level_step(&mut self, cost: Option<std::time::Duration>) {
+        use horizon_protocol::{
+            level_step::{self, CHANNEL},
+            packets::{configuration::CustomPayload, play::Clientbound},
+        };
+        let Some(host) = self.lan.as_mut() else {
+            return;
+        };
+        let mut packet = None;
+        for index in 0..host.hub.guests.len() {
+            let guest = &host.hub.guests[index];
+            if (cost.is_none() && !guest.sent_level_step)
+                || guest.address == horizon_client::lan::conn::MEMORY_ADDRESS
+            {
+                continue;
+            }
+            if !guest.loaded
+                || !horizon_client::raw_payloads::negotiated(
+                    guest.sender.payload_transport(),
+                    CHANNEL,
+                )
+            {
+                if guest.sent_level_step {
+                    host.hub
+                        .guests
+                        .update_nameless(index, |g| g.sent_level_step = false);
+                }
+                continue;
+            }
+            let marker = packet.get_or_insert_with(|| {
+                Clientbound::CustomPayload(CustomPayload {
+                    channel: CHANNEL.into(),
+                    data: level_step::encode(cost),
+                })
+            });
+            guest.send(marker);
+            if guest.sent_level_step != cost.is_some() {
+                host.hub
+                    .guests
+                    .update_nameless(index, |g| g.sent_level_step = cost.is_some());
+            }
+        }
     }
 
     /// `tick_server` as a server thread runs it, timed whenever spans are on.

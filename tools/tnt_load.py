@@ -8,13 +8,16 @@ observation interval. Run audit, profile, flight and captures separately from
 plain timings. A sprint advances a fixed number of game ticks and is not FPS.
 """
 import argparse
+from contextlib import contextmanager
 import hashlib
 import json
 import math
 from pathlib import Path
 import statistics
 import subprocess
+import sys
 import tempfile
+import threading
 import time
 
 if __package__:
@@ -109,12 +112,18 @@ def stage(args, ctl, report):
         ctl(f"setblock 0 200 {hi + 1} redstone_block")
 
 
-def observe(args, ctl, report, proc):
-    actions = [(0, "key d down"), (.65, "key space down"), (1, "turn 24 19"),
-               (1.35, "key d up"), (1.4, "key a down"), (1.75, "key space up"),
-               (2, "turn -45 -10"), (2.6, "key a up"), (2.7, "turn 21 0")]
-    if args.flight == "still":
-        actions.clear()
+def maneuvers():
+    return [(0, "key d down"), (.65, "key space down"), (1, "turn 24 19"),
+            (1.35, "key d up"), (1.4, "key a down"), (1.75, "key space up"),
+            (2, "turn -45 -10"), (2.6, "key a up"), (2.7, "turn 21 -9")]
+
+
+def observe(args, ctl, report, proc, observer=None):
+    actions = []
+    # Begin at the same approach to ignition on both builds, including
+    # when it takes much longer than four seconds to reach game tick 64.
+    approach = 6 if args.scene == "burst" else 64
+    maneuver = args.flight != "still"
     rows, samples = [], []
     seen, peak, next_shot = 0, 0, 0
     start = time.monotonic()
@@ -129,15 +138,24 @@ def observe(args, ctl, report, proc):
                 raise TimeoutError(f"budget exceeded after {len(rows)} observed ticks")
             if proc.poll() is not None:
                 raise RuntimeError(f"game exited with {proc.returncode}")
+            if maneuver and (len(rows) >= approach or seen):
+                turn_start = now - start
+                actions = [(turn_start + t, key) for t, key in maneuvers()]
+                report["turn_start_tick"] = len(rows)
+                maneuver = False
             while actions and actions[0][0] <= now - start:
                 due, command = actions.pop(0)
                 before = time.monotonic()
                 ctl(command, timeout=left)
+                if observer:
+                    observer(command, left)
                 report.setdefault("input", []).append(dict(command=command, due=due, sent=before-start,
                                                           reply_ms=(time.monotonic()-before)*1e3))
             before = time.monotonic()
             sample = ctl("tnt-bench read", timeout=left)
             sample.update(t=time.monotonic()-start, reply_ms=(time.monotonic()-before)*1e3)
+            if observer:
+                sample["observer"] = observer(None, left)
             log.write(json.dumps(sample) + "\n")
             log.flush()
             if sample["overflow"]:
@@ -155,7 +173,7 @@ def observe(args, ctl, report, proc):
                 next_shot = now + .25
             if args.mode == "sprint" and len(rows) >= args.ticks:
                 break
-            if args.mode == "realtime" and seen and len(rows) >= 20 and not actions:
+            if args.mode == "realtime" and seen and len(rows) >= 20 and not actions and not maneuver:
                 if all(not r["live"] and not r["blasts"] for r in rows[-20:]):
                     break
             time.sleep(.08 if args.flight != "still" else .2)
@@ -174,7 +192,43 @@ def observe(args, ctl, report, proc):
         raise RuntimeError(f"expected {args.ticks} ticks, observed {len(rows)}")
     write_json(args.out / "ticks.json", rows)
     write_json(args.out / "samples.json", samples)
+    busy_frames(samples, rows, raw, report)
     return rows
+
+
+def busy_frames(samples, rows, raw, report, other=False):
+    """Include every observed frame enclosing the highest-density blast ticks.
+
+    Bracket each boundary by a control sample. A single long server tick
+    contributes its entire render interval. Never infer FPS from game time.
+    """
+    peak = max((row["blasts"] for row in rows), default=0)
+    busy = [r["index"] for r in rows if r["blasts"] * 10 >= peak and (peak or r["moved"])]
+    if not busy or not samples:
+        return
+    # During one long tick, many samples have the same completed index.
+    # Go back before that run of samples, and through the following update.
+    start = max((i for i, sample in enumerate(samples) if sample["ticks"] < busy[0] - 1), default=-1)
+    end = next((i for i, sample in enumerate(samples) if sample["ticks"] > busy[-1]), len(samples)-1)
+
+    def viewpoint(sample):
+        return sample["observer"] if other else sample
+
+    left = viewpoint(samples[start])["recorded"] if start >= 0 else 0
+    right = viewpoint(samples[end])["recorded"]
+    frames = raw["frame_ms"][left:right]
+    report["busy"] = dict(start_tick=busy[0], end_tick=busy[-1], first_frame=left, end_frame=right,
+                          frame_ms=distribution(frames), fps=1000/statistics.mean(frames) if frames else None)
+    views = [viewpoint(s) for s in samples[max(start,0):end+1]]
+    report["control_ms"] = distribution(v["reply_ms"] for v in views)
+    report["tracked_peak_busy"] = max((v["tracked"] for v in views), default=0)
+    if not other:
+        report["visible_gaps_to_check"] = [
+            s["t"] for s in samples if 0 < s["ticks"] <= len(rows)
+            and rows[s["ticks"]-1]["live"] > 0 and s["tracked"] == 0]
+        if report.get("input"):
+            report["command_ms"] = distribution(item["reply_ms"] for item in report["input"])
+            report["max_command_lateness_ms"] = max((v["sent"]-v["due"])*1000 for v in report["input"])
 
 
 def summarize(args, rows, report):
@@ -211,19 +265,55 @@ def summarize(args, rows, report):
         raise RuntimeError("the synchronized detonation did not complete in a single tick")
     if args.scene == "live" and window[0]["moved"] != args.side ** 3:
         raise RuntimeError("some initial fuses did not advance")
-    if args.scene == "chain" and report["primed"] <= 1:
+    if args.scene == "chain" and report["primed"] < min(2, args.side**3):
         raise RuntimeError("chain never propagated")
     if report["primed"] != report["blasts"] + report["final_live"]:
         raise RuntimeError("unexplained loss or extra priming")
 
 
-def run(args):
-    args.out = args.out.resolve()
-    args.out.mkdir(parents=True)
-    report = dict(scene=args.scene, side=args.side, count=args.side**3, mode=args.mode,
-                  detail=args.detail, flight=args.flight, view=args.view, floor=args.floor,
-                  shots=args.shots, seed=42, size=[args.width, args.height], offscreen=True,
-                  binary=args.client.name, sha256=digest(args.client), completed=False)
+def memory_available():
+    """Physical and commit headroom on a shared Windows host."""
+    if sys.platform == "win32":
+        import ctypes
+
+        class Status(ctypes.Structure):
+            _fields_ = [("length", ctypes.c_uint32), ("load", ctypes.c_uint32)] + [
+                (key, ctypes.c_uint64) for key in ("total", "available", "commit", "free_commit",
+                                                 "virtual", "free_virtual", "extended")]
+
+        status = Status(length=ctypes.sizeof(Status))
+        if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
+            return min(status.available, status.free_commit), status.total
+    if sys.platform == "linux":
+        data = Path("/proc/meminfo")
+        if data.exists():
+            fields = {k: int(v.split()[0])*1024 for k, v in
+                      (line.split(":", 1) for line in data.read_text().splitlines())}
+            if "MemAvailable" in fields:
+                return fields["MemAvailable"], fields["MemTotal"]
+    return None
+
+
+def guard(proc, stop, report):
+    # Every process here owns only a temporary save. Keep the machine
+    # usable even during an unresponsive spawn, render, save or long tick.
+    while not stop.wait(.5):
+        if proc.poll() is not None:
+            return
+        reading = memory_available()
+        if reading is not None:
+            available, total = reading
+            floor = min(6 * 2**30, total // 8)
+            report["min_free_mb"] = min(report.get("min_free_mb", float("inf")), available / 2**20)
+            if available < floor:
+                report["memory_stop"] = dict(floor_mb=floor / 2**20, available_mb=available / 2**20)
+                proc.kill()
+                return
+
+
+@contextmanager
+def session(args, report, world="Load"):
+    """One window with its own launcher home, save directory and control socket."""
     with tempfile.TemporaryDirectory(prefix="tnt-load-") as temp:
         root = Path(temp)
         sock = root / ("ctl" + bench.control_path().suffix)
@@ -231,59 +321,167 @@ def run(args):
         env = lab.game_env(HORIZON_HOME=root / "home", HORIZON_LAUNCHER_HOME=root / "launcher",
                            XDG_CONFIG_HOME=root / "config", XDG_DATA_HOME=root / "data",
                            HORIZON_TEST_LOOPBACK=1)
+        if args.detail == "audit":
+            env["HORIZON_TEST_SEEDS"] = "1"
+            report["repeat_unseeded_rng"] = True
         cmd = [str(args.client.resolve()), "--resources", str(args.resources.resolve()), "--game-dir", temp,
-               "--control-socket", str(sock), "--world", "Load", "--creative", "--seed", "42",
+               "--control-socket", str(sock),
                "--no-pause", "--weather", "clear", "--time", "6000", "--render-distance", "12",
                "--offscreen", "--width", str(args.width), "--height", str(args.height)]
+        if world:
+            cmd.extend(["--world", world, "--creative", "--seed", "42"])
         with (args.out / "client.log").open("w", encoding="utf-8") as log:
             proc = subprocess.Popen(cmd, cwd=root, env=env, stdout=log, stderr=subprocess.STDOUT)
             control = bench.Control(sock)
             sampler = bench.Sampler(proc.pid)
             sampler.start()
+            watchdog = threading.Thread(target=guard, args=(proc, sampler.stop, report), daemon=True)
+            watchdog.start()
+
             def ctl(line, timeout=30):
                 if proc.poll() is not None:
                     raise RuntimeError(f"game exited {proc.returncode} during {line}")
                 return control(line, timeout=timeout)
             try:
-                stage(args, ctl, report)
-                began = time.time()
-                rows = observe(args, ctl, report, proc)
-                ended = time.time()
-                report.update(sampler.summary([(began, ended)]))
-                summarize(args, rows, report)
-                report["after"] = state(ctl, boxes(args.side, args.floor))
-                time.sleep(.6)
-                report["client_after"] = state(ctl, boxes(args.side, args.floor), client=True)
-                report["remaining"] = report["after"]["counts"].get("minecraft:tnt", 0)
-                if args.shots:
-                    ctl(f"screenshot {args.out / 'after.png'}")
-                if args.reload:
-                    then = time.monotonic()
-                    ctl("save-all", timeout=90)
-                    report["save_s"] = time.monotonic() - then
-                    ctl("disconnect")
-                    ctl("open Load")
-                    bench.wait_loaded(ctl, lambda p: True, 180, bench.view_chunks(12))
-                    report["reloaded"] = state(ctl, boxes(args.side, args.floor))
-                    if report["reloaded"] != report["after"]:
-                        raise RuntimeError("scene changed across save/reload")
-                report["completed"] = True
+                yield ctl, proc, sampler
             except Exception as exc:
                 report["error"] = str(exc)
                 raise
             finally:
-                sampler.stop.set()
-                sampler.join(timeout=3)
+                report.update({k: v for k, v in sampler.summary([]).items() if k not in report})
                 if proc.poll() is None:
                     try:
                         control("quit", timeout=5)
                         proc.wait(timeout=20)
                     except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired):
                         if proc.poll() is None:
+                            report["forced_stop"] = True
                             proc.kill()
                             proc.wait()
+                sampler.stop.set()
+                sampler.join(timeout=3)
+                watchdog.join(timeout=3)
                 report["exit"] = proc.returncode
+                if proc.returncode or report.get("forced_stop"):
+                    report["completed"] = False
                 write_json(args.out / "report.json", report)
+
+
+def connection(ctl):
+    data = ctl("tnt-bench wire")["connections"]
+    return next((entry for entry in data if entry["name"] == "Observer"), None)
+
+
+def guest_controls(guest, shots):
+    """Descend while the near player climbs. Record both poses on the same clock."""
+    n = 0
+
+    def handle(command, left):
+        nonlocal n
+        if command:
+            guest(command.replace("space", "shift"), timeout=left)
+            return None
+        start = time.monotonic()
+        view = guest("tnt-bench view", timeout=left)
+        view["reply_ms"] = (time.monotonic() - start) * 1000
+        if not view.get("pose"):
+            raise RuntimeError("lost the observing player")
+        n += 1
+        if shots and n % 4 == 1 and n < 400:
+            guest(f"screenshot {shots / f'frame-{n:04}.png'}")
+        return view
+
+    return handle
+
+
+@contextmanager
+def other_player(args, host, report):
+    if not args.lan:
+        yield None
+        return
+    from copy import copy
+    bench.wait_loaded(host, lambda p: True, 180, bench.view_chunks(12))
+    port = host("lan open 0 commands")["port"]
+    if not port:
+        raise RuntimeError("no LAN port")
+    other = copy(args)
+    other.out = args.out / "observer"
+    other.out.mkdir()
+    info = report["observer"] = {}
+    with session(other, info, world=None) as (guest, _, sampler):
+        bench.poll(lambda _, timeout: guest("screen", timeout), lambda s: s.get("screen") == "title", 180)
+        guest(f"connect 127.0.0.1:{port} Observer")
+        bench.poll(guest, lambda s: (s.get("server") or {}).get("joined") and s.get("player"), 120)
+        host("command gamemode spectator Observer")
+        z = -max(28, (args.side-1)//2 + 18)
+        y = max(217, 200+args.side//2+12)
+        host(f"command tp Observer 0.5 {y} {z+.5}")
+        bench.wait_loaded(guest, lambda p: abs(p[2]-z-.5) < 2, 180, bench.view_chunks(12))
+        guest("look-at 0 200 0")
+        info.update(start=guest("tnt-bench view"), renderer=guest("status")["renderer"])
+        yield guest, sampler
+        guest("disconnect")
+    host("lan close")
+
+
+def run(args):
+    args.out = args.out.resolve()
+    args.out.mkdir(parents=True)
+    report = dict(scene=args.scene, side=args.side, count=args.side**3, mode=args.mode,
+                  detail=args.detail, flight=args.flight, view=args.view, floor=args.floor,
+                  shots=args.shots, lan=args.lan, seed=42, size=[args.width, args.height], offscreen=True,
+                  binary=args.client.name, sha256=digest(args.client), completed=False)
+    with session(args, report) as (ctl, proc, sampler):
+        with other_player(args, ctl, report) as other:
+            stage(args, ctl, report)
+            handler = None
+            if other:
+                guest, guest_memory = other
+                info = report["observer"]
+                info["wire_start"] = connection(ctl)
+                guest("stats reset")
+                handler = guest_controls(guest, args.out / "observer" if args.shots else None)
+                ctl("stats reset")
+            began = time.time()
+            rows = observe(args, ctl, report, proc, handler)
+            ended = time.time()
+            report.update(sampler.summary([(began, ended)]))
+            summarize(args, rows, report)
+            if other:
+                raw = guest("stats raw")
+                write_json(args.out / "observer/stats.json", raw)
+                info.update(frame_ms=distribution(raw["frame_ms"]), **guest_memory.summary([(began, ended)]))
+                info["end"] = guest("tnt-bench view")
+                busy_frames(json.loads((args.out / "samples.json").read_text()), rows, raw, info, other=True)
+            report["after"] = state(ctl, boxes(args.side, args.floor))
+            time.sleep(.6)
+            report["client_after"] = state(ctl, boxes(args.side, args.floor), client=True)
+            report["remaining"] = report["after"]["counts"].get("minecraft:tnt", 0)
+            if args.shots:
+                ctl(f"screenshot {args.out / 'after.png'}")
+            if other:
+                info["after"] = state(guest, boxes(args.side, args.floor), client=True)
+                info["wire_end"] = connection(ctl)
+                if not info["wire_start"] or not info["wire_end"]:
+                    raise RuntimeError("observer disconnected or missing traffic counters")
+                info["traffic"] = {k: info["wire_end"][k]-info["wire_start"][k] for k in ("sent", "received")}
+                if info["after"] != report["after"] or not info["end"]["pose"]:
+                    raise RuntimeError("observer disagrees with level")
+                if args.shots:
+                    guest(f"screenshot {args.out / 'observer/after.png'}")
+            if report["client_after"] != report["after"]:
+                raise RuntimeError("displayed blocks do not match the level")
+        if args.reload:
+            then = time.monotonic()
+            ctl("save-all", timeout=90)
+            report["save_s"] = time.monotonic() - then
+            ctl("disconnect")
+            ctl("open Load")
+            bench.wait_loaded(ctl, lambda p: True, 180, bench.view_chunks(12))
+            report["reloaded"] = state(ctl, boxes(args.side, args.floor))
+            if report["reloaded"] != report["after"]:
+                raise RuntimeError("scene changed across save/reload")
+        report["completed"] = True
     print(json.dumps({k: v for k, v in report.items() if k not in ("options", "renderer")}, indent=2))
 
 
@@ -300,6 +498,7 @@ def main():
     p.add_argument("--view", choices=("close", "wide"), default="close")
     p.add_argument("--floor", action="store_true")
     p.add_argument("--reload", action="store_true")
+    p.add_argument("--lan", action="store_true", help="second real game, loopback only")
     p.add_argument("--shots", action="store_true")
     p.add_argument("--timeout", type=int, default=120)
     p.add_argument("--ticks", type=int)
@@ -308,6 +507,8 @@ def main():
     args = p.parse_args()
     if not 1 <= args.side <= 100:
         p.error("side must be in 1..100")
+    if min(args.width, args.height, args.timeout) < 1 or args.ticks is not None and not 1 <= args.ticks <= 8192:
+        p.error("invalid size, time limit or ticks")
     if args.flight != "still" and args.mode != "realtime":
         p.error("flight requires realtime mode")
     if args.ticks is None:

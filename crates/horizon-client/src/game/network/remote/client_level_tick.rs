@@ -71,6 +71,29 @@ impl Game<'_> {
         // Minecraft.tick: TickRateManager.tick; ClientLevel.tickTime advances
         // the time only while the level runs normally.
         let running = self.clock.world_runs();
+        // Only slow prediction of the overloaded level. The player's travel
+        // and input below still run every tick. Vanilla peers send no hints.
+        let automatic = running
+            && !self.clock.frozen()
+            && !self.clock.still()
+            && !self.clock.sprinting()
+            && !self.replay.playing()
+            && self.remote.as_ref().is_some_and(|r| r.loaded_sent);
+        let advance = if let Some(server) = &self.integrated {
+            server.advance_presentation(automatic.then(|| self.clock.tick_duration()))
+        } else if let Some(remote) = &mut self.remote {
+            if automatic {
+                remote
+                    .level_pace
+                    .step(std::time::Instant::now(), self.clock.tick_duration())
+            } else {
+                remote.level_pace = Default::default();
+                true
+            }
+        } else {
+            true
+        };
+        let running = running && advance;
         self.boss_overlay.tick_darken(running);
         // Under `HORIZON_STILL` the frame's countdowns (this one, the hotbar's pop, the HUD's
         // below) wait for the world, as the border's size change does in any frozen level: a

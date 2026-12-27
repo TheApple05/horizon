@@ -880,9 +880,9 @@ impl Game<'_> {
         // PrimedTnt.tick: while the fuse is still lit, a client adds one SMOKE
         // particle at (x, y + 0.5, z). The server's Level.addParticle never
         // reaches this window.
-        let smoking: Vec<Vec3> = self.tnts.iter().map(|t| t.position).collect();
         let smoke = ParticleOptions::simple(ParticleType::Smoke);
-        for p in smoking {
+        for t in &self.tnts {
+            let p = t.position;
             self.particles.add(&smoke, [p.x, p.y + 0.5, p.z], [0.0; 3]);
         }
         // FallingBlockEntity.tick runs on a client too: the block falls by

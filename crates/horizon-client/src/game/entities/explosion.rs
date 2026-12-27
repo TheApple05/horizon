@@ -205,6 +205,33 @@ static RAY_STEPS: LazyLock<Vec<[f64; 3]>> = LazyLock::new(|| {
     steps
 });
 
+/// An ordinary power-four blast in known air. The greatest initial power
+/// is 5.2. At most 24 positions are tested, the last 23 steps of length
+/// 0.3 from the centre. Even at world limits that is less than seven
+/// blocks per axis. Keep the same additions, floors, draws and insertions
+/// as the general walk; no cell in this cube can take any power.
+fn air_rays(center: [f64; 3], low: [i32; 3], random: &mut impl RandomSource) -> Vec<Key> {
+    let mut seen = [false; 16 * 16 * 16];
+    let mut added = Vec::with_capacity(1024);
+    for step in RAY_STEPS.iter() {
+        let mut power = 4.0 * (0.7 + random.next_float() * 0.6);
+        let mut at = center;
+        while power > 0.0 {
+            let pos = at.map(floor_i32_in_range);
+            let [x, y, z] = std::array::from_fn(|k| (pos[k] - low[k]) as usize);
+            debug_assert!(x < 15 && y < 15 && z < 15);
+            let index = (y << 8) | (z << 4) | x;
+            if !seen[index] {
+                seen[index] = true;
+                added.push(Key(pos));
+            }
+            at = [at[0] + step[0], at[1] + step[1], at[2] + step[2]];
+            power -= 0.225_000_01;
+        }
+    }
+    added
+}
+
 /// What a blast's rays learnt of the cells around its centre, which thousands of their steps
 /// share. A cell outside the grid (a blast far larger than TNT's) is asked and put each time.
 struct RayGrid {
@@ -1149,6 +1176,35 @@ impl Game<'_> {
             && settings.calculator.is_none()
             && matches!(settings.source_calculator, SourceCalculator::Default);
         let hooked = mod_api::__private::has_scoped_hook(mod_api::HookId::ExplosionResistance);
+        // Read current section palettes, so a previous blast changing the
+        // terrain, a custom calculator or a listener can never be overlooked.
+        if radius == 4.0
+            && repeats
+            && !hooked
+            && resists.is_none()
+            && !portal_proof
+            && center.iter().all(|c| c.abs() < 1.0e9)
+        {
+            let base = center.map(floor_i32_in_range);
+            let lo = base.map(|v| v - 7);
+            let hi = base.map(|v| v + 7);
+            let facts = self.res.facts();
+            if lo[1] >= min_y
+                && hi[1] < max_y
+                && lo[0] >= -30_000_000
+                && hi[0] < 30_000_000
+                && lo[2] >= -30_000_000
+                && hi[2] < 30_000_000
+                && facts.get(facts.air).fluid == Fluid::None
+                && !self.world.may_hold(lo, hi, |state| state != facts.air)
+            {
+                let added = air_rays(center, lo, &mut self.world.random);
+                return java_hash_map::put_order(added)
+                    .into_iter()
+                    .map(|k| k.0)
+                    .collect();
+            }
+        }
         let mut grid = RayGrid::new(center, radius);
         // A ray stops at its first position outside the level, so each one it floors is the
         // centre or a step from inside the level: in `floor_i32_in_range`'s range if the
@@ -1554,6 +1610,11 @@ impl Game<'_> {
         // shoulder inside a hurt is a new entity and must not be hit by
         // this same blast (vanilla gathers the affected list first).
         let mut cursor = self.entity_id_cursor();
+        // A short contiguous list costs less to scan than to index. A
+        // listener-supplied hit list always drives its own order.
+        if self.tnts.len() >= 32_768 && self.combat.blast_hit_list.is_none() {
+            cursor.narrow_tnt(&self.tnts, center, diameter);
+        }
         let own = if self
             .lan_acting_entity
             .is_some_and(|id| !self.combat.visits(id))
@@ -1924,6 +1985,7 @@ impl Game<'_> {
                     EntityHandle::Boat(i) => {
                         self.boats.update(i, |boat| boat.push_from_explosion(push))
                     }
+                    EntityHandle::Tnt(i) => cursor.push_tnt(&mut self.tnts, i, push),
                     other => with_entity_mut!(self, other, e => e.push_from_explosion(push)),
                 }
                 // After the push, as vanilla: a redirectable projectile
@@ -3265,6 +3327,11 @@ mod tests {
         let middle = [8.3, 64.6, 7.9];
         for (center, radius, resists, portal_proof) in [
             (middle, 4.0, None, false),
+            // Empty sections, including a cell and chunk boundary, and the
+            // last centre whose entire seven-block reach is in the level.
+            ([8.5, 201.0625, 7.5], 4.0, None, false),
+            ([0.0, 192.0, -0.000_000_1], 4.0, None, false),
+            ([29_999_992.99, 312.0, -29_999_993.0], 4.0, None, false),
             (middle, 6.0, None, true),
             (middle, 4.0, Some(([8, 64, 8], 1200.0)), false),
             ([0.5, 64.0, 0.2], 4.0, None, false),
@@ -3280,6 +3347,7 @@ mod tests {
             game.world.random.set_seed(7);
             let expected =
                 exploded_positions_stepwise(&mut game, center, radius, resists, portal_proof);
+            let next = game.world.random.next_float();
             game.world.random.set_seed(7);
             let start = ExplosionStart::from(mod_api::__private::built::ExplosionStart {
                 dimension: "minecraft:overworld",
@@ -3297,6 +3365,7 @@ mod tests {
                 assert!(expected.len() > 20, "{center:?}: {}", expected.len());
             }
             assert_eq!(got, expected, "radius {radius}, {resists:?}");
+            assert_eq!(game.world.random.next_float().to_bits(), next.to_bits());
         }
     }
 

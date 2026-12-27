@@ -1,4 +1,4 @@
-//! Falling and just-landed blocks drawn as instances: each distinct model's vertices once, and 28
+//! Falling blocks, just-landed blocks and TNT drawn as instances: each model's vertices once, and 28
 //! bytes a block,
 //! instead of its vertices rebuilt and uploaded every frame. A run of blocks is staged among the
 //! prepared draws, so it is drawn where its vertices would have been in the entity stream.
@@ -19,8 +19,14 @@ const MESHES: usize = 64;
 const VERTICES: usize = 24;
 const MESH_BYTES: u64 = (MESHES * VERTICES * std::mem::size_of::<Corner>()) as u64;
 
-/// A [`Vertex`] as the shader reads it: position, uv, colour, normal, and a spare word.
+/// A [`Vertex`] as the shader reads it: position, uv, colour, normal, and overlay.
 type Corner = [u32; 8];
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Model {
+    Block(u64),
+    Tnt { scale: u32, flash: bool },
+}
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, bytemuck::Pod, Zeroable)]
@@ -37,7 +43,7 @@ struct Instance {
 pub struct BlockInstances {
     meshes: Vec<Corner>,
     /// Each model asked for this frame, by the caller's key; None when it can't be one.
-    keys: crate::fast_hash::FxHashMap<u64, Option<u32>>,
+    keys: crate::fast_hash::FxHashMap<Model, Option<u32>>,
     instances: Vec<Instance>,
     /// First instance and count.
     runs: Vec<(u32, u32)>,
@@ -62,19 +68,44 @@ impl BlockInstances {
     /// The frame's mesh of the model `key` names, made by `model` the first time: its vertices at
     /// the origin, tinted. None when it is not six plain faces or the frame holds no more models.
     pub fn mesh(&mut self, key: u64, model: impl FnOnce() -> Option<Vec<Vertex>>) -> Option<u32> {
+        self.register(Model::Block(key), 0, model)
+    }
+
+    /// TNT shares the exact same cube whenever both the interpolated
+    /// scale and white overlay match. Lights and positions stay per instance.
+    pub fn tnt_mesh(
+        &mut self,
+        scale: f32,
+        flash: bool,
+        model: impl FnOnce() -> Vec<Vertex>,
+    ) -> Option<u32> {
+        let key = Model::Tnt {
+            scale: scale.to_bits(),
+            flash,
+        };
+        self.register(key, if flash { 5 } else { 0 }, || Some(model()))
+    }
+
+    fn register(
+        &mut self,
+        key: Model,
+        overlay: u32,
+        model: impl FnOnce() -> Option<Vec<Vertex>>,
+    ) -> Option<u32> {
         let meshes = &mut self.meshes;
         *self.keys.entry(key).or_insert_with(|| {
             let index = meshes.len() / VERTICES;
             let vertices = model().filter(|v| {
                 index < MESHES
                     && v.len() == VERTICES
-                    && v.iter().all(|v| v.layer == 0 && v.glint_uv == [0.0; 2])
+                    && v.iter()
+                        .all(|v| v.layer == overlay && v.glint_uv == [0.0; 2])
             })?;
             meshes.extend(vertices.iter().map(|v| {
                 let [x, y, z] = v.pos.map(f32::to_bits);
                 let [u, w] = v.uv.map(f32::to_bits);
                 let normal = u32::from_le_bytes(v.normal.map(|n| n as u8));
-                [x, y, z, u, w, v.color, normal, 0]
+                [x, y, z, u, w, v.color, normal, v.layer]
             }));
             Some(index as u32)
         })
@@ -295,6 +326,37 @@ fn instance_buffer(device: &wgpu::Device, count: usize) -> wgpu::Buffer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tnt_instances_retain_flash_and_swell_and_leave_plain_blocks_alone() {
+        let mut blocks = BlockInstances::default();
+        let cube = |scale: f32, flash: bool| {
+            let mut v: Vertex = bytemuck::Zeroable::zeroed();
+            v.pos[0] = 0.5 * scale;
+            v.layer = if flash { 5 } else { 0 };
+            vec![v; VERTICES]
+        };
+        let block = blocks.mesh(0, || Some(cube(1.0, false))).unwrap();
+        for (scale, flash) in [(1.0, false), (1.0, true), (1.125, true), (1.25, false)] {
+            let mesh = blocks
+                .tnt_mesh(scale, flash, || cube(scale, flash))
+                .unwrap();
+            assert_ne!(mesh, block);
+            assert_eq!(blocks.tnt_mesh(scale, flash, || unreachable!()), Some(mesh));
+            for corner in blocks
+                .meshes
+                .chunks_exact(VERTICES)
+                .nth(mesh as usize)
+                .unwrap()
+            {
+                assert_eq!(f32::from_bits(corner[0]), scale * 0.5);
+                assert_eq!(corner[7], if flash { 5 } else { 0 });
+            }
+        }
+        assert_eq!(blocks.mesh(1, || Some(cube(1.0, true))), None);
+        blocks.clear();
+        assert_eq!(blocks.tnt_mesh(1.0, false, Vec::new), None);
+    }
 
     /// Blocks join one run until vertices of the entity stream come between them, which keeps
     /// the stream's draw order; only a six-faced model becomes a mesh.

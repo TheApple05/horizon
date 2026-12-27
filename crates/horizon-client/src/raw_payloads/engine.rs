@@ -43,6 +43,12 @@ pub(super) const DECLARATIONS: &[Declaration] = &[
     },
     Declaration {
         phase: Phase::Play,
+        id: horizon_protocol::level_step::CHANNEL,
+        flow: Flow::ToClient,
+        version: horizon_protocol::level_step::VERSION,
+    },
+    Declaration {
+        phase: Phase::Play,
         id: general_entity::CHANNEL,
         flow: Flow::ToClient,
         version: general_entity::VERSION,

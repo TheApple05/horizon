@@ -56,6 +56,8 @@ impl Game<'_> {
             Some(sprites)
         };
         let mod_renderer = super::native_entity_renderers::tnt_renderer();
+        let instanced =
+            self.tnts.len() >= 32 && mod_renderer.is_none() && self.instances_entity_blocks();
         let range = super::entity_culling::default_range(
             glam::DVec3::splat(PrimedTnt::SIZE),
             self.view_scale(),
@@ -79,7 +81,10 @@ impl Game<'_> {
                 return;
             };
             let start = out.len();
-            self.mark_motion(start, Self::MOTION_OBJECT | u64::from(t.id));
+            let instance = instanced && sight.camera && !sight.rays;
+            if !instance {
+                self.mark_motion(start, Self::MOTION_OBJECT | u64::from(t.id));
+            }
             let block = [
                 t.position.x.floor() as i32,
                 (t.position.y + 0.5).floor() as i32,
@@ -158,58 +163,88 @@ impl Game<'_> {
             };
             let lit = fuse >= 0.0 && (fuse / 5.0) as i32 % 2 == 0;
             let o = (feet + glam::DVec3::new(0.0, 0.5, 0.0)).as_vec3();
-            let v = |x: f32, y: f32, z: f32| o + glam::Vec3::new(x - 0.5, y - 0.5, z - 0.5) * scale;
-            let faces = [
-                (
-                    [v(0., 1., 1.), v(1., 1., 1.), v(1., 1., 0.), v(0., 1., 0.)],
-                    1.0,
-                ),
-                (
-                    [v(0., 0., 0.), v(1., 0., 0.), v(1., 0., 1.), v(0., 0., 1.)],
-                    0.5,
-                ),
-                (
-                    [v(1., 0., 0.), v(0., 0., 0.), v(0., 1., 0.), v(1., 1., 0.)],
-                    0.8,
-                ),
-                (
-                    [v(0., 0., 1.), v(1., 0., 1.), v(1., 1., 1.), v(0., 1., 1.)],
-                    0.8,
-                ),
-                (
-                    [v(0., 0., 0.), v(0., 0., 1.), v(0., 1., 1.), v(0., 1., 0.)],
-                    0.6,
-                ),
-                (
-                    [v(1., 0., 1.), v(1., 0., 0.), v(1., 1., 0.), v(1., 1., 1.)],
-                    0.6,
-                ),
-            ];
-            for ((corners, shade), sprite) in faces.into_iter().zip(sprites) {
-                let Some(r) = sprite else { continue };
-                let c = (255.0 * shade) as u32;
-                let color = 0xFF00_0000 | c << 16 | c << 8 | c;
-                for (p, uv) in
-                    corners
-                        .iter()
-                        .zip([[r.u0, r.v1], [r.u1, r.v1], [r.u1, r.v0], [r.u0, r.v0]])
-                {
-                    // Overlay 5: OverlayTexture white flash.
-                    out.push(Vertex {
-                        normal: [0; 4],
-                        pos: p.to_array(),
-                        uv,
-                        layer: if lit { 5 } else { 0 },
-                        color,
-                        light: packed,
-
-                        glint_uv: [0.0, 0.0],
-                    });
+            if instance {
+                let mut blocks = self.block_instances.borrow_mut();
+                let mesh = blocks.tnt_mesh(scale, lit, || {
+                    let mut cube = Vec::with_capacity(24);
+                    write_cube(glam::Vec3::ZERO, scale, lit, sprites, packed, &mut cube);
+                    cube
+                });
+                if let Some(mesh) = mesh {
+                    blocks.push(
+                        &mut self.prepared_model_draws.borrow_mut(),
+                        start as u32,
+                        mesh,
+                        o.to_array(),
+                        [packed as u16; 6],
+                    );
+                    return;
                 }
+                self.mark_motion(start, Self::MOTION_OBJECT | u64::from(t.id));
             }
+            write_cube(o, scale, lit, sprites, packed, out);
             if !sight.camera {
                 self.ray_only(out, start);
             }
+        }
+    }
+}
+
+/// The instance path asks for this same geometry at the origin and adds the
+/// camera-relative centre in the vertex shader. The CPU path adds it here.
+fn write_cube(
+    o: glam::Vec3,
+    scale: f32,
+    lit: bool,
+    sprites: [Option<horizon_client::hud::Rect>; 6],
+    packed: u32,
+    out: &mut Vec<Vertex>,
+) {
+    let v = |x: f32, y: f32, z: f32| o + glam::Vec3::new(x - 0.5, y - 0.5, z - 0.5) * scale;
+    let faces = [
+        (
+            [v(0., 1., 1.), v(1., 1., 1.), v(1., 1., 0.), v(0., 1., 0.)],
+            1.0,
+        ),
+        (
+            [v(0., 0., 0.), v(1., 0., 0.), v(1., 0., 1.), v(0., 0., 1.)],
+            0.5,
+        ),
+        (
+            [v(1., 0., 0.), v(0., 0., 0.), v(0., 1., 0.), v(1., 1., 0.)],
+            0.8,
+        ),
+        (
+            [v(0., 0., 1.), v(1., 0., 1.), v(1., 1., 1.), v(0., 1., 1.)],
+            0.8,
+        ),
+        (
+            [v(0., 0., 0.), v(0., 0., 1.), v(0., 1., 1.), v(0., 1., 0.)],
+            0.6,
+        ),
+        (
+            [v(1., 0., 1.), v(1., 0., 0.), v(1., 1., 0.), v(1., 1., 1.)],
+            0.6,
+        ),
+    ];
+    for ((corners, shade), sprite) in faces.into_iter().zip(sprites) {
+        let Some(r) = sprite else { continue };
+        let c = (255.0 * shade) as u32;
+        let color = 0xFF00_0000 | c << 16 | c << 8 | c;
+        for (p, uv) in corners
+            .iter()
+            .zip([[r.u0, r.v1], [r.u1, r.v1], [r.u1, r.v0], [r.u0, r.v0]])
+        {
+            // Overlay 5: OverlayTexture white flash.
+            out.push(Vertex {
+                normal: [0; 4],
+                pos: p.to_array(),
+                uv,
+                layer: if lit { 5 } else { 0 },
+                color,
+                light: packed,
+                glint_uv: [0.0, 0.0],
+            });
         }
     }
 }

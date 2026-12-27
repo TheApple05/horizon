@@ -719,6 +719,8 @@ pub struct Guest {
     /// The exhaustion the player's client was last sent on `horizon:exhaustion_sync`.
     /// `None` until the first send, and again after a respawn, dimension change or reconnect.
     pub sent_exhaustion: Option<f32>,
+    /// Release a negotiated prediction clock once normal timing resumes.
+    pub sent_level_step: bool,
     pub sent_xp: Option<(f32, i32, i32)>,
     /// The score (`Player.DATA_SCORE_ID`) the player's client was last sent.
     pub sent_score: i32,
@@ -1313,6 +1315,7 @@ impl Guest {
             menu_state: 0,
             sent_health: None,
             sent_exhaustion: None,
+            sent_level_step: false,
             sent_xp: None,
             sent_score: 0,
             sent_air: (300, 0.0),

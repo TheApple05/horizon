@@ -295,11 +295,32 @@ impl Game<'_> {
                 pending.push((j, kind, join));
             }
         };
-        self.orbs.iter().for_each(|e| offer(e.join, Pending::Orb));
-        self.tnts.iter().for_each(|e| offer(e.join, Pending::Tnt));
-        self.falling
-            .iter()
-            .for_each(|e| offer(e.join, Pending::Falling));
+        // Each batch cuts another interval out of the same lists. Once a
+        // woken entity has a new tick key its stored join no longer bounds
+        // its turn, so offer the full lists in that case.
+        let end = cut.min(born);
+        let (after, orb_end, block_end) = if !ordered.restarts.restarted.is_empty() {
+            (None, JoinSeq::MAX, JoinSeq::MAX)
+        } else if late {
+            (
+                announced.is_joined().then(|| announced.saturating_prev()),
+                end,
+                end,
+            )
+        } else {
+            (done, end, end.min(announced))
+        };
+        if !late {
+            for e in self.orbs.join_candidates(after, orb_end) {
+                offer(e.join, Pending::Orb);
+            }
+        }
+        for e in self.tnts.join_candidates(after, block_end) {
+            offer(e.join, Pending::Tnt);
+        }
+        for e in self.falling.join_candidates(after, block_end) {
+            offer(e.join, Pending::Falling);
+        }
         if let Some(round) = unsimulated_round.as_ref().filter(|r| r.has_each()) {
             for o in self.others.iter() {
                 if is_unsimulated_other(o) && round.each(&o.kind) {
@@ -317,8 +338,9 @@ impl Game<'_> {
         // run and again after an explosion, which can move or remove them.
         let mut obstacles: Option<horizon_client::entities::ObstacleGrid> = None;
         let mut nearby = Vec::new();
-        // Where the next falling block stands: they tick in join order.
-        let mut next_falling = 0;
+        // Each list normally advances by one. Hints are checked by join
+        // even after a hook, a merge or a blast moved the next resident.
+        let (mut next_tnt, mut next_falling, mut next_orb) = (0, 0, 0);
         for (key, kind, join) in pending.drain(..) {
             // The furthest join ticked: the late pass's earlier joins do not
             // move it back over an orb that ticked before them.
@@ -326,9 +348,10 @@ impl Game<'_> {
             // ServerLevel.tick: only entities in entity-ticking chunks tick.
             match kind {
                 Pending::Tnt => {
-                    let Some(i) = self.tnts.locate(join) else {
+                    let Some(i) = self.tnts.locate_hinted(join, next_tnt) else {
                         continue;
                     };
+                    next_tnt = i + 1;
                     let at = self.tnts[i].position;
                     if entity_ticking(at.x.floor() as i32, at.z.floor() as i32) {
                         let id = self.tnts[i].id;
@@ -346,7 +369,7 @@ impl Game<'_> {
                         if !ticks || self.target_removed(&super::commands::Target::Tnt(id)) {
                             continue;
                         }
-                        let Some(i) = self.tnts.locate(join) else {
+                        let Some(i) = self.tnts.locate_hinted(join, i) else {
                             continue;
                         };
                         let t = &self.tnts[i];
@@ -424,9 +447,10 @@ impl Game<'_> {
                     }
                 }
                 Pending::Orb => {
-                    let Some(i) = self.orbs.locate(join) else {
+                    let Some(i) = self.orbs.locate_hinted(join, next_orb) else {
                         continue;
                     };
+                    next_orb = i + 1;
                     let at = self.orbs[i].position;
                     if !entity_ticking(at.x.floor() as i32, at.z.floor() as i32) {
                         self.went_idle(join);

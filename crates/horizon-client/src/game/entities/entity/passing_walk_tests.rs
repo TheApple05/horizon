@@ -23,8 +23,34 @@ fn passing_over_entities_walks_as_skipping_each_does() {
         }
         game.lan_assign_ids();
         let far = |p: Vec3| p.x > 10.0;
+        // A spatially restricted blast must return the same storage order.
+        // A velocity write leaves its bounds valid. A callback moving a later
+        // TNT into reach before the next push must invalidate them.
+        for move_later in [false, true] {
+            let mut full = game.entity_id_cursor();
+            let mut boxed = game.entity_id_cursor();
+            boxed.narrow_tnt(&game.tnts, [0.5, 70.0, 0.5], 10.0);
+            let mut pushes = 0;
+            loop {
+                let expected = game.next_entity_id(&mut full, far);
+                assert_eq!(game.next_entity_id(&mut boxed, far), expected);
+                let Some((_, handle)) = expected else { break };
+                if let EntityHandle::Tnt(i) = handle {
+                    pushes += 1;
+                    if move_later && pushes == 2 {
+                        let later = (i + 1..game.tnts.len())
+                            .find(|&k| far(game.tnts[k].position))
+                            .unwrap();
+                        game.tnts[later].position.x = 0.5;
+                    }
+                    boxed.push_tnt(&mut game.tnts, i, Vec3::new(1.0, 0.0, 0.0));
+                }
+            }
+            assert!(pushes > 2);
+        }
         let mut each = game.entity_id_cursor();
         let mut passing = game.entity_id_cursor();
+        passing.narrow_tnt(&game.tnts, [0.5, 70.0, 0.5], 10.0);
         for step in 0.. {
             let expected = loop {
                 let Some((id, handle)) = game.next_entity_id(&mut each, |_| false) else {

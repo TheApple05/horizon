@@ -71,6 +71,8 @@ pub(super) struct JoinGrid {
     gone: FxHashSet<JoinSeq>,
     /// Something the grid cannot name was written: the next query starts over.
     pub(super) all_dirty: bool,
+    /// No finite cell bounds a NaN. Fall back to a walk until the next rebuild.
+    unbounded: bool,
 }
 
 impl JoinGrid {
@@ -117,8 +119,10 @@ impl JoinGrid {
         self.dirty.clear();
         self.gone.clear();
         self.all_dirty = false;
+        self.unbounded = false;
         for (index, e) in items.iter().enumerate() {
             if let Some(p) = e.grid_point() {
+                self.unbounded |= p.into_iter().any(f64::is_nan);
                 let (join, cell) = (e.join_seq(), cell_of(p));
                 self.cells.entry(cell).or_default().push(join);
                 self.at.insert(join, (cell, index));
@@ -154,6 +158,7 @@ impl JoinGrid {
                 self.unfile(join);
                 continue;
             };
+            self.unbounded |= point.into_iter().any(f64::is_nan);
             let cell = cell_of(point);
             if let Some(filed) = self.at.get_mut(&join)
                 && filed.0 == cell
@@ -193,6 +198,9 @@ impl JoinGrid {
         reach: f64,
     ) -> Option<Vec<usize>> {
         self.sync(items, &locate);
+        if self.unbounded {
+            return None;
+        }
         let (from, to) = (
             cell_of(lo.map(|v| v - reach)),
             cell_of(hi.map(|v| v + reach)),
@@ -267,6 +275,17 @@ mod tests {
     fn query(grid: &mut JoinGrid, items: &[Point]) -> Option<Vec<usize>> {
         let locate = |join| items.iter().position(|p| p.join == join);
         grid.indices(items, locate, [9.0, -1.0, -1.0], [12.0, 1.0, 1.0], 0.5)
+    }
+
+    #[test]
+    fn an_unbounded_point_requires_a_full_walk() {
+        let mut grid = JoinGrid::unbuilt();
+        let mut items = points(&[0.0, 10.0]);
+        assert_eq!(query(&mut grid, &items), Some(vec![1]));
+        items[0].at[0] = f64::NAN;
+        grid.note(items[0].join, 0, items.len());
+        assert_eq!(query(&mut grid, &items), None);
+        assert_eq!(query(&mut JoinGrid::unbuilt(), &items), None);
     }
 
     #[test]

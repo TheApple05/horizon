@@ -2,10 +2,29 @@ use super::*;
 
 /// The hook points. Each does nothing in Horizon.
 impl Game<'_> {
+    fn presented_level_fraction(&self) -> f64 {
+        if !self.clock.paused()
+            && !self.clock.frozen()
+            && let Some(alpha) = self
+                .integrated
+                .as_ref()
+                .and_then(|server| server.presentation_fraction())
+                .or_else(|| {
+                    self.remote
+                        .as_ref()?
+                        .level_pace
+                        .fraction(std::time::Instant::now())
+                })
+        {
+            return alpha;
+        }
+        self.clock.fraction()
+    }
+
     pub(in crate::game) fn frame_partial_ticks(&self) -> (f32, f32) {
         let partial_tick = self.clock.window_fraction();
         let world_partial_tick = if !self.shows_panorama() && self.player.is_some() {
-            self.clock.fraction() as f32
+            self.presented_level_fraction() as f32
         } else {
             partial_tick
         };
@@ -13,9 +32,10 @@ impl Game<'_> {
     }
 
     pub(in crate::game) fn frame_world_partial_tick(&self) -> f64 {
-        self.extras
-            .frame_partial_ticks
-            .map_or_else(|| self.clock.fraction(), |(world, _)| f64::from(world))
+        self.extras.frame_partial_ticks.map_or_else(
+            || self.presented_level_fraction(),
+            |(world, _)| f64::from(world),
+        )
     }
 
     /// Once a frame, in a world or not, after Horizon's extras and just

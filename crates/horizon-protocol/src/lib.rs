@@ -22,6 +22,7 @@ pub mod hash_ops;
 pub mod head_rotation_sync;
 pub mod ids;
 pub mod item;
+pub mod level_step;
 pub mod login_client;
 pub mod login_server;
 pub mod map_custom_data;

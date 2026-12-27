@@ -199,8 +199,12 @@ impl Game<'_> {
         // entity/player tick hooks (`Entity.commonTick`). When the level is frozen
         // (`!running`), only players and entities carrying a player advance
         // (`TickRateManager.isEntityFrozen`).
-        let frozen_unfrozen: std::collections::HashSet<i32> = if running {
-            Default::default()
+        if running {
+            if let Some(r) = self.remote.as_mut() {
+                for tracked in r.entities.values_mut() {
+                    tracked.tick_count = tracked.tick_count.wrapping_add(1);
+                }
+            }
         } else {
             let mut unfrozen = std::collections::HashSet::new();
             if let Some(r) = self.remote.as_ref() {
@@ -224,12 +228,11 @@ impl Game<'_> {
                     }
                 }
             }
-            unfrozen
-        };
-        if let Some(r) = self.remote.as_mut() {
-            for (&id, tracked) in r.entities.iter_mut() {
-                if running || frozen_unfrozen.contains(&id) {
-                    tracked.tick_count = tracked.tick_count.wrapping_add(1);
+            if let Some(r) = self.remote.as_mut() {
+                for id in unfrozen {
+                    if let Some(tracked) = r.entities.get_mut(&id) {
+                        tracked.tick_count = tracked.tick_count.wrapping_add(1);
+                    }
                 }
             }
         }

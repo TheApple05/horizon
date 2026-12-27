@@ -17,8 +17,8 @@ use horizon_client::entities::{
     ArmorStand, Cushion, ExperienceOrb, ItemEntity, ItemFrame, Painting,
 };
 use horizon_client::entity_rules::EntityRules;
-use horizon_client::join_seq::JoinSeq;
 use horizon_client::join_seq::Joined as _;
+use horizon_client::join_seq::{JoinList, JoinSeq, ListStamp};
 use horizon_client::mobs::{Mob, Species};
 use horizon_client::projectiles::{Projectile, ProjectileKind};
 use horizon_core::geometry::{Aabb, Direction, Vec3};
@@ -1257,10 +1257,11 @@ macro_rules! define_entity_handles {
             $($kind(usize),)*
         }
 
-        /// Allocation-free storage-order walk with stable IDs and verified index hints.
+        /// Storage-order walk with stable IDs and verified index hints.
         /// The next ID is captured before the caller can remove the current entity.
         pub(super) struct EntityIdCursor {
             before: JoinSeq,
+            nearby_tnt: Option<TntCandidates>,
             $($field: (Option<(u32, JoinSeq)>, usize, usize),)*
         }
 
@@ -1340,6 +1341,7 @@ macro_rules! define_entity_handles {
             pub(super) fn entity_id_cursor(&self) -> EntityIdCursor {
                 EntityIdCursor {
                     before: JoinSeq::upcoming(),
+                    nearby_tnt: None,
                     $($field: (self$(.$list)+.first().map(|e| (e.id(), e.join_seq())), 0, self$(.$list)+.len()),)*
                 }
             }
@@ -1374,11 +1376,18 @@ macro_rules! define_entity_handles {
                             };
                             if let Some(mut i) = index {
                                 if !matches!(EntityHandle::$kind(0), EntityHandle::Projectile(_)) {
-                                    let run = self$(.$list)+[i..]
+                                    let skip = if matches!(EntityHandle::$kind(0), EntityHandle::Tnt(_)) {
+                                        cursor.nearby_tnt.as_mut().and_then(|near| {
+                                            near.skip(&self.tnts, i, *remaining, &passed)
+                                        })
+                                    } else {
+                                        None
+                                    };
+                                    let run = skip.unwrap_or_else(|| self$(.$list)+[i..]
                                         .iter()
                                         .take(*remaining)
                                         .take_while(|e| e.join_seq() < cursor.before && passed(Entity::position(*e)))
-                                        .count();
+                                        .count());
                                     i += run;
                                     *remaining -= run;
                                 }
@@ -1479,6 +1488,68 @@ fn merge_in_join_order<const N: usize>(
 
 entity_lists!(define_entity_handles,);
 horizon_client::impl_joined!(FallingBlock);
+
+/// A blast takes this snapshot with its cursor, before any hurt callbacks.
+/// The grid returns storage indices in order. It only rules entities out:
+/// the walk's exact distance predicate still decides every candidate.
+struct TntCandidates {
+    stamp: ListStamp,
+    rows: std::vec::IntoIter<usize>,
+}
+
+impl TntCandidates {
+    fn skip(
+        &mut self,
+        list: &JoinList<PrimedTnt>,
+        from: usize,
+        remaining: usize,
+        passed: &impl Fn(Vec3) -> bool,
+    ) -> Option<usize> {
+        if list.stamp() != self.stamp {
+            return None;
+        }
+        let end = from + remaining;
+        let next = self
+            .rows
+            .find(|&i| i >= from && i < end && !passed(list[i].position));
+        Some(next.unwrap_or(end) - from)
+    }
+}
+
+impl EntityIdCursor {
+    pub(super) fn narrow_tnt(
+        &mut self,
+        list: &JoinList<PrimedTnt>,
+        center: [f64; 3],
+        diameter: f64,
+    ) {
+        // Round outward even at world limits. Non-finite or extraordinary
+        // modded inputs and oversized queries use the ordinary walk.
+        if !center.iter().all(|x| x.abs() <= f64::from(i32::MAX))
+            || !(0.0..=256.0).contains(&diameter)
+        {
+            return;
+        }
+        if let Some(rows) = list.grid_indices(center, center, diameter + 1.0e-5) {
+            self.nearby_tnt = Some(TntCandidates {
+                stamp: list.stamp(),
+                rows: rows.into_iter(),
+            });
+        }
+    }
+
+    pub(super) fn push_tnt(&mut self, list: &mut JoinList<PrimedTnt>, i: usize, push: Vec3) {
+        let before = list.stamp();
+        list.update(i, |t| t.push_from_explosion(push));
+        // This write only adds velocity. Never bless a previous change from
+        // a mod, including one made by the knockback callback just now.
+        if let Some(near) = &mut self.nearby_tnt
+            && near.stamp == before
+        {
+            near.stamp = list.stamp();
+        }
+    }
+}
 
 macro_rules! entity_access {
     (shared, $list:expr, $index:expr, $entity:ident, $body:expr) => {{

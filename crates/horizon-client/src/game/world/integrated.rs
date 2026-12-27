@@ -45,6 +45,8 @@ pub(super) mod capture;
 #[path = "integrated/export_clock.rs"]
 mod export_clock;
 pub(super) use export_clock::ExportLockstep;
+#[path = "integrated/pace.rs"]
+pub(super) mod pace;
 
 /// How long the window waits for the server thread to answer a `call`.
 const CALL_TIMEOUT: Duration = Duration::from_secs(10);
@@ -105,6 +107,7 @@ pub(in crate::game) struct Flags {
     /// while it is not.
     published: AtomicU16,
     smoothed_tick_ms: AtomicU32,
+    pace: Mutex<pace::Pace>,
     /// `options.renderDistance` and `options.simulationDistance`, which the
     /// server follows while it runs (IntegratedServer.tickServer).
     render_distance: AtomicI32,
@@ -417,6 +420,28 @@ impl Integrated {
     pub fn upgrade(&self) -> &horizon_world::datafix::progress::UpgradeProgress {
         &self.flags.upgrade
     }
+    pub(in crate::game) fn advance_presentation(&self, budget: Option<Duration>) -> bool {
+        let Ok(mut pace) = self.flags.pace.lock() else {
+            return true;
+        };
+        if let Some(budget) = budget
+            && !self.flags.paused.load(Ordering::Relaxed)
+            && !self.flags.export_clock.load(Ordering::Acquire)
+        {
+            return pace.step(Instant::now(), budget);
+        }
+        pace.reset();
+        true
+    }
+
+    pub(in crate::game) fn holding_presentation(&self) -> bool {
+        self.flags.pace.lock().is_ok_and(|pace| pace.held())
+    }
+
+    pub(in crate::game) fn presentation_fraction(&self) -> Option<f64> {
+        self.flags.pace.lock().ok()?.fraction(Instant::now())
+    }
+
     pub fn smoothed_tick_ms(&self) -> f32 {
         f32::from_bits(self.flags.smoothed_tick_ms.load(Ordering::Relaxed))
     }
@@ -1274,9 +1299,16 @@ impl Game<'_> {
                     self.follow_distances(flags);
                     let cpu = horizon_client::spans::thread_cpu();
                     let started = Instant::now();
+                    if let Ok(mut pace) = flags.pace.lock() {
+                        pace.begin(started);
+                    }
                     self.tick_server_measured(false)?;
+                    let finished = Instant::now();
+                    if let Ok(mut pace) = flags.pace.lock() {
+                        pace.finish(finished);
+                    }
                     // MinecraftServer.tickServer's tick times, for /tick query.
-                    self.clock.record(started.elapsed());
+                    self.clock.record(finished.duration_since(started));
                     // Parallel Tick's Auto decides here, between ticks, how the next one runs.
                     let on_cpu = horizon_client::spans::thread_cpu().zip(cpu);
                     horizon_client::parallel::after_tick(

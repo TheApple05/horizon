@@ -973,7 +973,13 @@ impl Game<'_> {
     /// spawned (the spark of a rocket boosting the moved player) is drawn from this
     /// tick on, not the next (#16175).
     pub(super) fn tick_remote_particle_engine(&mut self) {
-        if self.clock.runs_normally() {
+        if self.clock.runs_normally()
+            && !self
+                .integrated
+                .as_ref()
+                .is_some_and(|server| server.holding_presentation())
+            && !self.remote.as_ref().is_some_and(|r| r.level_pace.held())
+        {
             self.tick_particle_engine();
         }
     }

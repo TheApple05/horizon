@@ -722,6 +722,7 @@ pub(super) struct Remote {
     /// the first teleport, which takes them then.
     abilities: Option<play::PlayerAbilities>,
     pub(in crate::game) loaded_sent: bool,
+    pub(in crate::game) level_pace: crate::game::integrated::pace::Pace,
     /// The dimension of the client level the mods heard made
     /// (`native_client_level_load`), to be told dropped once.
     pub(in crate::game) heard_level: Option<String>,

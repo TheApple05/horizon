@@ -1231,6 +1231,31 @@ impl<T: Joined, const DIRECT: bool> JoinList<T, DIRECT> {
         }
     }
 
+    /// A slice covering every join strictly after `after` and before `before`.
+    /// Callers must still check both bounds: a restore can leave the rows
+    /// out of order, in which case the whole list is the candidate set.
+    pub fn join_candidates(&self, after: Option<JoinSeq>, before: JoinSeq) -> &[T] {
+        let rows: &[T] = &self.0;
+        if !self.6 || rows.is_empty() {
+            return rows;
+        }
+        debug_assert_join_sorted(rows);
+        let first = rows[0].join_seq();
+        let last = rows[rows.len() - 1].join_seq();
+        if first >= before || after.is_some_and(|a| last <= a || a >= before) {
+            return &[];
+        }
+        let from = match after {
+            Some(a) if first <= a => rows.partition_point(|e| e.join_seq() <= a),
+            _ => 0,
+        };
+        let rows = &rows[from..];
+        if last < before {
+            return rows;
+        }
+        &rows[..rows.partition_point(|e| e.join_seq() < before)]
+    }
+
     /// The lowest join number in the list, if any. In join order that is the first
     /// row; otherwise the minimum is scanned for.
     pub fn min_join(&self) -> Option<JoinSeq> {

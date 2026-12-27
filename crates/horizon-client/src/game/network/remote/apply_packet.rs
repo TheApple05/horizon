@@ -58,6 +58,23 @@ impl Game<'_> {
                 self.remote_attachment_sync(&p.data);
             }
             // The local player's exhaustion, which vanilla's health packet omits.
+            C::CustomPayload(p) if p.channel == horizon_protocol::level_step::CHANNEL => {
+                if let Some(remote) = self.remote.as_mut()
+                    && remote.external_server
+                    && remote.loaded_sent
+                    && horizon_client::raw_payloads::negotiated(
+                        remote.session.payload_endpoint().transport(),
+                        horizon_protocol::level_step::CHANNEL,
+                    )
+                    && let Some(cost) = horizon_protocol::level_step::decode(&p.data)
+                {
+                    remote.level_pace.receive(
+                        std::time::Instant::now(),
+                        cost,
+                        self.clock.tick_duration(),
+                    );
+                }
+            }
             C::CustomPayload(p) if p.channel == horizon_protocol::exhaustion_sync::CHANNEL => {
                 match horizon_protocol::exhaustion_sync::decode(&p.data) {
                     Ok(exhaustion) => {

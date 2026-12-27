@@ -1,0 +1,147 @@
+//! Present a slow world on completed server turns. The window
+//! still runs every local-player tick. No level, packet or render work runs
+//! under the lock protecting these timestamps.
+use std::time::{Duration, Instant};
+
+#[derive(Default)]
+pub(crate) struct Pace {
+    started: Option<Instant>,
+    last_cost: Duration,
+    completed: u64,
+    displayed: Option<u64>,
+    motion: Option<(Instant, Duration)>,
+    held: bool,
+}
+
+impl Pace {
+    pub(crate) fn begin(&mut self, now: Instant) {
+        self.started = Some(now);
+    }
+
+    pub(crate) fn finish(&mut self, now: Instant) {
+        if let Some(start) = self.started.take() {
+            self.last_cost = now.saturating_duration_since(start);
+            self.completed = self.completed.wrapping_add(1);
+        }
+    }
+
+    /// A negotiated marker follows all level changes for this turn. Use the
+    /// server's actual work time, never packet jitter, for interpolation.
+    pub(crate) fn receive(&mut self, now: Instant, cost: Duration, budget: Duration) {
+        if cost.is_zero() {
+            *self = Self::default();
+            return;
+        }
+        // Allow one extra window for an early/late packet on a healthy server.
+        self.started = now.checked_add(budget);
+        self.last_cost = cost;
+        self.completed = self.completed.wrapping_add(1);
+    }
+
+    /// Pause, export, replay and explicit tick controls own their clock.
+    pub(crate) fn reset(&mut self) {
+        self.displayed = None;
+        self.motion = None;
+        self.held = false;
+    }
+
+    /// Only gate prediction when an actual level turn has exceeded its
+    /// budget. A client timing wobble on a healthy host is not overload.
+    pub(crate) fn step(&mut self, now: Instant, budget: Duration) -> bool {
+        let previous = self.displayed.replace(self.completed);
+        let overdue = self
+            .started
+            .is_some_and(|start| now.saturating_duration_since(start) > budget);
+        if previous.is_none() || (!overdue && self.last_cost <= budget) {
+            self.held = false;
+            self.motion = None;
+            return true;
+        }
+        self.held = previous == Some(self.completed);
+        if !self.held {
+            self.motion = Some((now, self.last_cost.max(budget)));
+        }
+        !self.held
+    }
+
+    pub(crate) fn held(&self) -> bool {
+        self.held
+    }
+
+    /// A held window tick must never rewind the last interpolation to zero.
+    /// Do not extrapolate through an unconfirmed collision or detonation.
+    pub(crate) fn fraction(&self, now: Instant) -> Option<f64> {
+        if let Some((start, span)) = self.motion {
+            Some((now.saturating_duration_since(start).as_secs_f64() / span.as_secs_f64()).min(1.0))
+        } else {
+            self.held.then_some(1.0)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prolonged_turn_holds_prediction_and_recovery_rejoins_the_window_clock() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let tick = Duration::from_millis(50);
+        let mut clock = Pace::default();
+        clock.begin(at(0));
+        assert!(clock.step(at(5), tick));
+        assert!(!clock.step(at(55), tick));
+        assert_eq!(clock.fraction(at(95)), Some(1.0));
+        assert!(!clock.step(at(155), tick));
+        clock.finish(at(200));
+        clock.begin(at(200));
+        assert!(clock.step(at(205), tick));
+        assert!(!clock.step(at(255), tick));
+        assert_eq!(clock.fraction(at(305)), Some(0.5));
+        assert_eq!(clock.fraction(at(440)), Some(1.0));
+        clock.finish(at(450));
+        assert!(clock.step(at(455), tick));
+        clock.begin(at(456));
+        clock.finish(at(488));
+        assert!(clock.step(at(505), tick));
+        assert_eq!(clock.fraction(at(519)), None);
+        assert!(!clock.held());
+    }
+
+    #[test]
+    fn remote_timing_tolerates_jitter_then_holds_and_releases() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let tick = Duration::from_millis(50);
+        let mut clock = Pace::default();
+        assert!(clock.step(start, tick));
+        clock.receive(at(0), Duration::from_millis(18), tick);
+        assert!(clock.step(at(70), tick));
+        assert!(!clock.step(at(125), tick));
+        clock.receive(at(200), Duration::from_millis(180), tick);
+        assert!(clock.step(at(210), tick));
+        assert!(!clock.step(at(260), tick));
+        assert_eq!(clock.fraction(at(300)), Some(0.5));
+        clock.receive(at(305), Duration::ZERO, tick);
+        assert!(clock.step(at(310), tick));
+        assert!(clock.step(at(700), tick));
+        assert_eq!(clock.fraction(at(700)), None);
+    }
+
+    #[test]
+    fn no_work_in_flight_or_an_explicit_step_keeps_normal_timing() {
+        let mut clock = Pace::default();
+        let start = Instant::now();
+        let tick = Duration::from_millis(50);
+        assert!(clock.step(start, tick));
+        assert!(clock.step(start + tick * 2, tick));
+        clock.begin(start + tick * 3);
+        assert!(clock.step(start + tick * 4, tick));
+        assert!(!clock.step(start + tick * 5, tick));
+        clock.reset();
+        assert!(!clock.held());
+        assert_eq!(clock.fraction(start + tick * 6), None);
+        assert!(clock.step(start + tick * 7, tick));
+    }
+}
