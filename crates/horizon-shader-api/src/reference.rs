@@ -870,12 +870,11 @@ pub fn markdown() -> String {
          - {} KiB per WGSL file, {} MiB per pack, besides {} MiB of `[[resource]]` files.\n\
          - Per stage: {MAX_EXPRESSIONS} naga expressions over all its functions, {MAX_TEXTURE_READS} texture reads (samples,\n  \
          gathers and loads, the prelude's included).\n\
-         - Per pack function, the same limits apply after expanding calls and loops. Sequential loops add, nested loops\n  \
-         multiply and a branch counts its more expensive path. Horizon's entry points stay outside this second count.\n  \
-         Use integer counters with a constant start, limit and step, such as `for (var i = 0; i < 8; i++)`. A decreasing\n  \
-         stride divided by a constant greater than one can count down to zero. An increasing counter can use the count\n  \
-         from `ray_lights_near` as its upper bound. The check refuses loops it cannot bound. It counts one pass through\n  \
-         Horizon's own ray traversal and atomic retry loops, whose iteration counts depend on the device and scene.\n\n\
+         - The stage limits count the written shader. `horizon-shader check` also estimates work per pack function after\n  \
+         expanding calls and loops. It warns when that estimate exceeds the same counts or a loop has no proven bound.\n  \
+         Warnings appear separately in `--json` output and do not prevent loading or publishing an API 0.2 pack.\n  \
+         Sequential loops add, nested loops multiply and branches count the more expensive path. The estimate counts\n  \
+         one pass through Horizon's device-dependent ray traversal and atomic retry loops.\n\n\
          ## The check\n\n\
          A pack runs only after it passes `horizon_shader_api::check` (the game when it loads a pack, the launcher before it\n\
          installs one, the registry's CI): each stage is parsed and validated by naga, checked against its signature and\n\

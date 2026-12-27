@@ -1,9 +1,6 @@
-//! A module's static size and the work a pack function can request in one invocation.
-//! Use the validated WGSL IR, before backend translation. Naga's backend loop guard
-//! only ensures termination and permits far more iterations than a shader pack can afford.
-use super::{
-    Composed, MAX_EXPRESSIONS, MAX_TEXTURE_READS, Problem, cost, find_statement, located, problem,
-};
+//! Advisory estimates of how much work a pack function does in one invocation.
+//! Only the static stage counts in the parent module determine acceptance.
+use super::{Composed, MAX_EXPRESSIONS, MAX_TEXTURE_READS, Problem, find_statement, located};
 use crate::stages::RAY_LIGHT_PER_CELL;
 use naga::{
     BinaryOperator as Op, Block, Expression as E, Function, Handle, Literal, LocalVariable, Module,
@@ -14,28 +11,7 @@ pub(super) fn is_read(expression: &E) -> bool {
     matches!(expression, E::ImageSample { .. } | E::ImageLoad { .. })
 }
 
-pub(super) fn check(
-    module: &Module,
-    composed: &Composed,
-    file: &str,
-) -> Result<(usize, usize), Vec<Problem>> {
-    let (expressions, texture_reads) = cost(module);
-    let mut problems = Vec::new();
-    if expressions > MAX_EXPRESSIONS {
-        problems.push(problem(
-            file,
-            format!("{expressions} expressions; a stage may hold {MAX_EXPRESSIONS}"),
-        ));
-    }
-    if texture_reads > MAX_TEXTURE_READS {
-        problems.push(problem(
-            file,
-            format!("{texture_reads} texture reads; a stage may write {MAX_TEXTURE_READS}"),
-        ));
-    }
-    if !problems.is_empty() {
-        return Err(problems);
-    }
+pub(super) fn warning(module: &Module, composed: &Composed) -> Option<Problem> {
     // In validated IR each callee precedes all its callers. Compute its cost once,
     // even when one function calls the next many times over.
     let mut callees = Vec::with_capacity(module.functions.len());
@@ -56,12 +32,16 @@ pub(super) fn check(
             callees: &callees,
             writes: writes(function),
         };
-        let work = invocation.cost().map_err(|span| {
-            vec![located(
-                composed, span.to_range().map(|r| r.start),
-                "cannot bound this loop; use an integer counter with a constant start, limit and step".into(),
-            )]
-        })?;
+        let work = match invocation.cost() {
+            Ok(work) => work,
+            Err(span) => {
+                return Some(located(
+                    composed,
+                    span.to_range().map(|r| r.start),
+                    "cannot bound this loop for the cost estimate".into(),
+                ));
+            }
+        };
         // Entry-point wrappers belong to the renderer. The whole-module check counts
         // their fixed work. Charge the pack for the helpers it actually calls.
         if !prelude {
@@ -70,20 +50,19 @@ pub(super) fn check(
                 (work.texture_reads, MAX_TEXTURE_READS, "texture reads"),
             ] {
                 if count > limit {
-                    problems.push(located(
+                    return Some(located(
                         composed,
                         span.as_ref().map(|s| s.start),
-                        format!("{count} {what} after expanding calls and loops; a pack function may execute {limit}"),
+                        format!(
+                            "estimated {count} {what} after expanding calls and loops (above {limit})"
+                        ),
                     ));
                 }
-            }
-            if !problems.is_empty() {
-                return Err(problems);
             }
         }
         callees.push(work);
     }
-    Ok((expressions, texture_reads))
+    None
 }
 
 #[derive(Clone, Copy, Default)]
