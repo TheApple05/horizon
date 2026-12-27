@@ -220,6 +220,15 @@ impl Game<'_> {
                 .call(move |g| g.in_owner_level(move |g| g.inspect_load(lo, hi)))
                 .ok_or_else(|| NO_ANSWER.into());
         }
+        if args == ["clip", "start"] {
+            let renderer = self.renderer.as_mut().ok_or("no renderer")?;
+            return Ok(json!({"size": renderer.begin_live_sample()?}));
+        }
+        if args == ["clip", "finish"] {
+            let renderer = self.renderer.as_mut().ok_or("no renderer")?;
+            let (frames, micros) = renderer.finish_live_sample()?;
+            return Ok(json!({"frames":frames,"elapsed_us":micros}));
+        }
         if args == ["effects"] {
             return Ok(json!({
                 "sounds": self.audio.census(), "heard": self.audio.heard,

@@ -14,6 +14,9 @@ use std::{
 };
 use wgpu::TextureFormat;
 
+#[cfg(feature = "benchmark-output")]
+pub(super) mod live;
+
 const SLOTS: usize = 3;
 const CAPTURING: u8 = 0;
 const DRAINING: u8 = 1;

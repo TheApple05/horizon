@@ -14,6 +14,8 @@ import json
 import math
 import mmap
 from pathlib import Path
+import shutil
+import struct
 import statistics
 import subprocess
 import sys
@@ -129,6 +131,29 @@ def stage(args, ctl, report):
         ctl(f"setblock 0 200 {hi + 1} redstone_block")
 
 
+def finish_clip(ctl, report, folder):
+    clip = report["clip"]
+    clip.update(ctl("tnt-bench clip finish", timeout=30))
+    width, height = clip["size"]
+    size = width * height * 3 + 4
+    path = folder / "live.rgb"
+    if not clip["frames"] or path.stat().st_size != clip["frames"] * size:
+        raise RuntimeError("partial live capture")
+    with path.open("rb") as source:
+        times = []
+        for n in range(clip["frames"]):
+            source.seek(n * size)
+            times.append(struct.unpack("<I", source.read(4))[0])
+    slots = [v * 60 // 1_000_000 for v in times]
+    if any(a >= b for a,b in zip(slots, slots[1:])):
+        raise RuntimeError("unordered live frame timestamps")
+    clip["sampled_span_us"] = times[-1] - times[0]
+    clip["gaps_ms"] = distribution((b-a)*.001 for a,b in zip(times,times[1:]))
+    clip["empty_slots"] = slots[-1] + 1 - len(slots)
+    clip["time_limit_reached"] = clip["elapsed_us"] > 15_000_000
+    write_json(folder / "clip.json", dict(clip, timestamps_us=times))
+
+
 def maneuvers():
     return [(0, "key d down"), (.65, "key space down"), (1, "turn 24 19"),
             (1.35, "key d up"), (1.4, "key a down"), (1.75, "key space up"),
@@ -155,6 +180,9 @@ def observe(args, ctl, report, proc, observer=None):
                 raise TimeoutError(f"budget exceeded after {len(rows)} observed ticks")
             if proc.poll() is not None:
                 raise RuntimeError(f"game exited with {proc.returncode}")
+            if args.clip and "clip" not in report and (len(rows) >= approach or seen):
+                report["clip"] = ctl("tnt-bench clip start")
+                report["clip"].update(tick=len(rows), started_s=now-start)
             if maneuver and (len(rows) >= approach or seen):
                 turn_start = now - start
                 actions = [(turn_start + t, key) for t, key in maneuvers()]
@@ -202,6 +230,10 @@ def observe(args, ctl, report, proc, observer=None):
     if not 0 < len(raw["frame_ms"]) < 1 << 20 or min(raw["frame_ms"]) <= 0:
         raise RuntimeError("empty, invalid or truncated frame series")
     report["rendered_fps"] = 1e3 / report["frame_ms"]["avg"]
+    if args.clip:
+        if "clip" not in report:
+            raise RuntimeError("no live clip started")
+        finish_clip(ctl, report, args.out)
     if args.mode == "realtime":
         ctl("command tick freeze")
         rows.extend(ctl("tnt-bench read")["rows"])
@@ -357,6 +389,10 @@ def session(args, report, world="Load"):
         env = lab.game_env(HORIZON_HOME=root / "home", HORIZON_LAUNCHER_HOME=root / "launcher",
                            XDG_CONFIG_HOME=root / "config", XDG_DATA_HOME=root / "data",
                            HORIZON_TEST_LOOPBACK=1)
+        if getattr(args, "clip", False) and world:
+            if shutil.disk_usage(args.out).free < 12 * 2**30:
+                raise RuntimeError("insufficient space for the live clip")
+            env["HORIZON_TEST_FRAME_FILE"] = str(args.out / "live.rgb")
         report["mix"] = getattr(args, "mix", False)
         if report["mix"]:
             # Never enable speakers on a regular binary. Only our instrumented
@@ -548,6 +584,7 @@ def main():
     p.add_argument("--view", choices=("close", "wide"), default="close")
     p.add_argument("--floor", action="store_true")
     p.add_argument("--reload", action="store_true")
+    p.add_argument("--clip", action="store_true", help="sample up to 15 s of the live host view at 60 Hz")
     p.add_argument("--lan", action="store_true", help="second real game, loopback only")
     p.add_argument("--shots", action="store_true")
     p.add_argument("--mix", action="store_true", help="full mixer with silent device output in testing builds")
@@ -560,6 +597,8 @@ def main():
         p.error("side must be in 1..100")
     if min(args.width, args.height, args.timeout) < 1 or args.ticks is not None and not 1 <= args.ticks <= 8192:
         p.error("invalid size, time limit or ticks")
+    if args.clip and (args.shots or args.mode != "realtime" or args.width * args.height > 1920 * 1080):
+        p.error("take the live clip in a separate real-time run up to 1080p")
     if args.flight != "still" and args.mode != "realtime":
         p.error("flight requires realtime mode")
     if args.ticks is None:

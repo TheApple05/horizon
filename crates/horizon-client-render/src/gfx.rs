@@ -2127,6 +2127,8 @@ pub struct Renderer {
     /// The offscreen colour target, sized like `config`.
     offscreen: Option<wgpu::Texture>,
     frame_export: Option<frame_export::Readbacks>,
+    #[cfg(feature = "benchmark-output")]
+    live_sample: Option<frame_export::live::Live>,
     /// Submissions still on the GPU that no swapchain paces (offscreen, or presented without
     /// VSync to a swapchain long enough for the compositor): at most two frames run ahead.
     in_flight: std::collections::VecDeque<wgpu::SubmissionIndex>,
@@ -5965,6 +5967,8 @@ impl Renderer {
             spare_surface: std::sync::Mutex::new(None),
             offscreen,
             frame_export: None,
+            #[cfg(feature = "benchmark-output")]
+            live_sample: None,
             in_flight: std::collections::VecDeque::new(),
             paced_elsewhere: false,
             first_frame: if previous.is_none() {
@@ -14040,6 +14044,8 @@ impl Renderer {
                 .take_if(|request| !frame.gui_only || request.size.is_none())
                 .and_then(|request| self.take_readback(request, &mut encoder, shown_texture))
         });
+        #[cfg(feature = "benchmark-output")]
+        self.copy_live_sample(&mut encoder, shown_texture)?;
         let exporting = self
             .frame_export
             .as_ref()
@@ -14218,6 +14224,10 @@ impl Renderer {
             self.queue
                 .submit(copies.into_iter().chain(head).chain([commands]))
         });
+        #[cfg(feature = "benchmark-output")]
+        if self.live_sample.is_some() {
+            self.submitted_live_sample(submission.clone())?;
+        }
         if exporting && export_result.is_ok() {
             export_result = self
                 .frame_export
