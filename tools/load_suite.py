@@ -175,6 +175,52 @@ def check_output(args, report):
             raise RuntimeError("missing fluid updates")
 
 
+def collection(ctl, args, report):
+    """An isolated player pickup after the farm. A missed pickup must remain on
+    the floor, not disappear into a hopper or be counted as a second drop."""
+    area = (-2, 199, -66, 2, 203, -62)
+    count = 16 * args.scale
+    ctl("fill -2 199 -66 2 199 -62 obsidian")
+    ctl("tp 0.5 200 -63.5")
+    bench.wait_loaded(ctl, lambda p: abs(p[2] + 63.5) < 1, 60, bench.view_chunks(12))
+
+    def carried():
+        return {"wheat": ctl("inventory")["counts"].get("minecraft:wheat", 0),
+                "xp": ctl("state")["player"]["xp"]["total"]}
+
+    before = carried()
+    for _ in range(count):
+        ctl('command summon item 0.5 200.2 -63.5 {PickupDelay:0s,Item:{id:"minecraft:wheat",count:2}}')
+        ctl('command summon experience_orb 0.5 200.2 -63.5 {Value:3s}')
+    initial = compact(inspect(ctl, area))
+    if (initial["ground_items"], initial["ground_xp"]) != (2*count, 3*count):
+        raise RuntimeError("bad pickup setup")
+    ctl("tnt-bench start track 1")
+    ticks = count * 2 + 40
+    data = []
+    start = time.monotonic()
+    ctl(f"command tick sprint {ticks}", timeout=args.timeout)
+    while len(data) < ticks:
+        sample = ctl("tnt-bench read")
+        if sample["overflow"] or time.monotonic() > start + args.timeout:
+            raise RuntimeError("incomplete pickup interval")
+        data.extend(sample["rows"])
+        if len(data) < ticks:
+            time.sleep(.03)
+    if len(data) != ticks or any(r["index"] != i+1 for i,r in enumerate(data)):
+        raise RuntimeError("pickup step mismatch")
+    report["pickup_world_ms"] = load.distribution(row["world_ms"] for row in data)
+    load.write_json(args.out / "pickup-ticks.json", data)
+    final = compact(inspect(ctl, area))
+    time.sleep(.6)
+    after = carried()
+    result = report["collection"] = {"ticks":ticks, "before":before, "after":after,
+        "wheat_remaining":final["ground_items"], "xp_remaining":final["ground_xp"]}
+    if (after["wheat"] - before["wheat"] != 2*count or after["xp"] - before["xp"] != 3*count
+            or result["wheat_remaining"] or result["xp_remaining"]):
+        raise RuntimeError("pickup balance changed or unfinished")
+
+
 def watch(args, ctl, area, report):
     """Lightweight trace in sprints. Sample full machine states only between steps in audits."""
     rows = []
@@ -321,6 +367,8 @@ def run(args):
             if args.shots:
                 ctl(f"screenshot {args.out / 'after.png'}")
             check_output(args, report)
+            if args.scene == "farms":
+                collection(ctl, args, report)
         load.effects(ctl, report, "end")
         report["completed"] = True
     print(json.dumps(report, indent=2))
