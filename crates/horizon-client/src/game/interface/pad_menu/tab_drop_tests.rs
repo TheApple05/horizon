@@ -1,17 +1,11 @@
 use super::*;
+use crate::game::event_loop::NoEventLoop;
 use crate::game::{
     ItemStack,
     native_entity_refs::tests::{run_fresh_cases, with_client_game},
 };
 use std::sync::Arc;
 use winit::keyboard::ModifiersState;
-
-struct TestLoop;
-
-impl EventLoopCtl for TestLoop {
-    fn exit(&self) {}
-    fn set_control_flow(&self, _: winit::event_loop::ControlFlow) {}
-}
 
 fn with_hovered_inventory_slot(test: impl FnOnce(&mut Game<'_>, usize, (f32, f32))) {
     let mut builder = winit::event_loop::EventLoop::builder();
@@ -76,7 +70,7 @@ fn tab_bound_to_drop_keeps_the_hovered_slot_while_focus_moves() {
     with_hovered_inventory_slot(|game, slot, hovered| {
         game.settings.keys.set("key.drop", "key.keyboard.tab");
         // The real window handler sends these in this order for a Tab press.
-        assert!(!game.key_focus_key(&TestLoop, KeyCode::Tab));
+        assert!(!game.key_focus_key(&NoEventLoop, KeyCode::Tab));
         let first_focus = game.pad.menu.focus.unwrap().rect;
         assert_eq!(game.cursor.input(), hovered);
         game.mapped_key_event(KeyCode::Tab, true, false).unwrap();
@@ -84,11 +78,11 @@ fn tab_bound_to_drop_keeps_the_hovered_slot_while_focus_moves() {
         assert_eq!(after_tab, 2);
         game.mapped_key_event(KeyCode::Tab, false, false).unwrap();
 
-        game.pad_menu_frame(&TestLoop);
+        game.pad_menu_frame(&NoEventLoop);
         assert_eq!(game.cursor.input(), hovered);
 
         game.modifiers = ModifiersState::CONTROL;
-        assert!(!game.key_focus_key(&TestLoop, KeyCode::Tab));
+        assert!(!game.key_focus_key(&NoEventLoop, KeyCode::Tab));
         let focus_advanced = game.pad.menu.focus.unwrap().rect != first_focus;
         assert!(focus_advanced);
         game.mapped_key_event(KeyCode::Tab, true, false).unwrap();
@@ -114,7 +108,7 @@ fn tab_bound_to_hotbar_swaps_the_hovered_slot_while_focus_moves() {
     with_hovered_inventory_slot(|game, slot, hovered| {
         game.settings.keys.set("key.hotbar.6", "key.keyboard.tab");
         game.inventory[5] = Some(ItemStack::new("minecraft:cobblestone", 7));
-        assert!(!game.key_focus_key(&TestLoop, KeyCode::Tab));
+        assert!(!game.key_focus_key(&NoEventLoop, KeyCode::Tab));
         let focus_acquired = game.pad.menu.focus.is_some();
         assert!(focus_acquired);
         assert_eq!(game.cursor.input(), hovered);
@@ -130,7 +124,7 @@ fn tab_bound_to_hotbar_swaps_the_hovered_slot_while_focus_moves() {
             ("minecraft:stick", 3)
         );
         game.mapped_key_event(KeyCode::Tab, false, false).unwrap();
-        game.pad_menu_frame(&TestLoop);
+        game.pad_menu_frame(&NoEventLoop);
         assert_eq!(game.cursor.input(), hovered);
         if let Some(path) = std::env::var_os("HORIZON_TAB_HOTBAR_OUTPUT") {
             // Derive the selected slots from the real swap, not from the key binding.
@@ -194,7 +188,7 @@ fn tab_bound_to_hotbar_follows_the_focused_creative_slot_without_mouse_hover() {
         game.pad.menu.origin = Some(target.rect);
 
         for _ in 0..2 {
-            assert!(!game.key_focus_key(&TestLoop, KeyCode::Tab));
+            assert!(!game.key_focus_key(&NoEventLoop, KeyCode::Tab));
             game.mapped_key_event(KeyCode::Tab, true, false).unwrap();
             game.mapped_key_event(KeyCode::Tab, false, false).unwrap();
         }
