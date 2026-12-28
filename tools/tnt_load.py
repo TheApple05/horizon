@@ -437,6 +437,7 @@ def busy_frames(samples, rows, raw, report, other=False):
     views = [viewpoint(s) for s in samples[max(start,0):end+1]]
     report["control_ms"] = distribution(v["reply_ms"] for v in views)
     report["tracked_peak_busy"] = max((v["tracked"] for v in views), default=0)
+    report["peak_terminal_poses"] = max((v.get("terminal_poses", 0) for v in views), default=0)
     report["peak_waiting_for_removal"] = max((v.get("expired_waiting", 0) for v in views), default=0)
     report["external_markers"] = max((v.get("external_markers", 0) for v in views), default=0)
     report["held_samples"] = sum(bool(v.get("holding")) for v in views)
@@ -454,6 +455,14 @@ def busy_frames(samples, rows, raw, report, other=False):
         else:
             began = None
     report["all_expired_waiting_ms"] = longest * 1000
+    # A pose can still be submitted after client-side expiry. Count these
+    # separately from moving entities. The actual picture needs a capture.
+    missing = [viewpoint(s) for s in samples
+               if viewpoint(s).get("expired_waiting", 0) > viewpoint(s).get("terminal_poses", 0)
+               and not viewpoint(s)["tracked"]]
+    report["expired_without_pose_samples"] = len(missing)
+    report["expired_without_pose_before_sound"] = sum(not v.get("explosion_sounds", 0) for v in missing)
+    report["terminal_poses_at_end"] = viewpoint(samples[-1]).get("terminal_poses", 0)
     if not other:
         report["visible_gaps_to_check"] = [
             s["t"] for s in samples if 0 < s["ticks"] <= len(rows)

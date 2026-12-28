@@ -132,6 +132,7 @@ impl Game<'_> {
             // Mob setup also resets the visible counter on frames with no mobs.
             let mobs = self.mob_geometry(camera, alpha);
             let bobber = std::cell::LazyCell::new(|| self.fishing_geometry(camera, alpha));
+            let flashes = self.tnt_flashes();
             let post = |out: &mut Vec<Vertex>| self.mod_entity_post(camera, out);
             let post =
                 super::native_thing_draw::post_listened().then_some(&post as &dyn Fn(&mut Vec<_>));
@@ -172,6 +173,12 @@ impl Game<'_> {
                     &mut family(post, &self.falling, || self.falling_drawer(camera, alpha)),
                     &mut family(post, &self.tnts, || {
                         self.lit("minecraft:tnt", self.tnt_drawer(camera, alpha))
+                    }),
+                    &mut family(None, flashes, || {
+                        self.lit(
+                            "minecraft:tnt",
+                            self.tnt_flash_drawer(camera, flashes.len()),
+                        )
                     }),
                     &mut family(post, &self.paintings, || {
                         self.lit(

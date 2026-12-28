@@ -15,7 +15,7 @@ pub(in crate::game) fn advance_clock(clock: &mut play::ClockState, delta: i64) -
 }
 
 impl Remote {
-    pub(super) fn receives_level_timing(&self) -> bool {
+    pub(in crate::game) fn receives_level_timing(&self) -> bool {
         self.external_server
             && self.loaded_sent
             && horizon_client::raw_payloads::receives(
@@ -31,6 +31,14 @@ impl Game<'_> {
     #[cfg(feature = "testing")]
     pub(in crate::game) fn pending_tnt_discards(&self) -> usize {
         self.remote.as_ref().map_or(0, |r| r.discarded.len())
+    }
+
+    pub(in crate::game) fn automatic_world_prediction(&self) -> bool {
+        !self.clock.frozen()
+            && !self.clock.still()
+            && !self.clock.sprinting()
+            && !self.replay.playing()
+            && self.remote.as_ref().is_some_and(|r| r.loaded_sent)
     }
 
     pub(in crate::game) fn tick_remote_level(&mut self) -> Result<()> {
@@ -89,12 +97,7 @@ impl Game<'_> {
         let running = self.clock.world_runs();
         // Only slow prediction of the overloaded level. The player's travel
         // and input below still run every tick. Vanilla peers send no hints.
-        let automatic = running
-            && !self.clock.frozen()
-            && !self.clock.still()
-            && !self.clock.sprinting()
-            && !self.replay.playing()
-            && self.remote.as_ref().is_some_and(|r| r.loaded_sent);
+        let automatic = running && self.automatic_world_prediction();
         let advance = if let Some(server) = &self.integrated {
             server.advance_presentation(automatic.then(|| self.clock.tick_duration()))
         } else if let Some(remote) = &mut self.remote {

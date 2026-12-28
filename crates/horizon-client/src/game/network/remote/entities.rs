@@ -83,7 +83,9 @@ impl Game<'_> {
         }
         if let Some(r) = self.remote.as_mut() {
             r.forget_interpolation(id);
-            r.discarded.remove(&id);
+            if r.discarded.remove(&id) {
+                r.discarded.compact();
+            }
             if kind == "minecraft:item" {
                 r.pending_items.insert(
                     id,

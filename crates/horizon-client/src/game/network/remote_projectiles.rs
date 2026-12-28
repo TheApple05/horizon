@@ -841,7 +841,13 @@ impl Game<'_> {
         // fuse down (the swell and flash follow it) between the server's
         // updates (every 10 ticks), and a client discards it when the fuse
         // runs out; only the server explodes it.
-        let mut discarded = Vec::new();
+        let present = !self.tnts.is_empty()
+            && self.automatic_world_prediction()
+            && (self.integrated.is_some()
+                || self
+                    .remote
+                    .as_ref()
+                    .is_some_and(|r| r.receives_level_timing()));
         let (world, collision, assets, facts, fluids, border, blocks) = (
             &self.world,
             self.collision,
@@ -851,6 +857,8 @@ impl Game<'_> {
             Some(self.border.geometry()),
             Some(world_movement!(self)),
         );
+        let mut remote = self.remote.as_mut();
+        let start = remote.as_ref().map_or(0, |r| r.discarded.flashes().len());
         self.tnts.retain_mut(|t| {
             // A fluid lookup that fails leaves it where its move put it.
             let _ = t.tick(
@@ -863,19 +871,18 @@ impl Game<'_> {
                 border,
                 blocks,
             );
-            if t.fuse <= 0 {
-                discarded.push(t.id as i32);
+            if t.fuse <= 0
+                && let Some(r) = remote.as_mut()
+                && r.entities
+                    .get(&(t.id as i32))
+                    .is_some_and(|tracked| tracked_kind(&tracked.kind) == TrackedKind::Tnt)
+            {
+                r.discarded.discard(t, present);
             }
             t.fuse > 0
         });
-        if let Some(r) = self.remote.as_mut() {
-            // Not an id that has since gone to another kind of entity.
-            let entities = &r.entities;
-            r.discarded.extend(discarded.into_iter().filter(|id| {
-                entities
-                    .get(id)
-                    .is_some_and(|t| tracked_kind(&t.kind) == TrackedKind::Tnt)
-            }));
+        if let Some(r) = remote {
+            r.discarded.finish_run(start);
         }
         // PrimedTnt.tick: while the fuse is still lit, a client adds one SMOKE
         // particle at (x, y + 0.5, z). The server's Level.addParticle never
@@ -1060,6 +1067,9 @@ impl Game<'_> {
     pub(super) fn clear_remote_projectiles(&mut self) {
         self.fangs.list.clear();
         self.tnts.clear();
+        if let Some(r) = self.remote.as_mut() {
+            r.discarded.clear();
+        }
         self.tnt_index.clear();
         self.falling.clear();
         self.falling_index.clear();

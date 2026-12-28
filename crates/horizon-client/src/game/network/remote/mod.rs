@@ -768,7 +768,7 @@ pub(super) struct Remote {
     /// `EntityLookup.byUuid`: the id each UUID in `entities` was added under.
     pub(super) entity_uuids: HashMap<u128, i32>,
     /// The ids behind [`TrackedKind::Discarded`], until the server removes or re-adds them.
-    pub(super) discarded: std::collections::HashSet<i32>,
+    pub(super) discarded: super::tnt_draw::Departures,
     /// Per-tick remote entity scratch retained between frames.
     tick_fluids: Vec<Option<horizon_client::mobs::living::Fluids>>,
     tick_rain: Vec<bool>,

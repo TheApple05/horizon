@@ -5,6 +5,74 @@ use super::Game;
 use super::tnt::PrimedTnt;
 use horizon_client::mesher::Vertex;
 use horizon_core::position::BlockPos;
+use horizon_client::join_seq::{JoinSeq, Joined};
+use horizon_core::geometry::Vec3;
+
+/// Prediction has discarded these ids. They must no longer move, emit smoke,
+/// accept hits or receive entity updates. For a Horizon clock, hang on to the
+/// final lit pose until the authoritative removal arrives. Never hold a copy
+/// of the actual entity or its mod attachments.
+#[derive(Default)]
+pub(super) struct Departures {
+    ids: std::collections::HashSet<i32>,
+    flashes: Vec<Flash>,
+}
+
+pub(super) struct Flash {
+    id: u32,
+    join: JoinSeq,
+    position: Vec3,
+}
+
+impl Joined for Flash {
+    fn join_seq(&self) -> JoinSeq { self.join }
+    fn set_join_seq(&mut self, join: JoinSeq) { self.join = join; }
+}
+
+impl Departures {
+    pub(super) fn contains(&self, id: &i32) -> bool { self.ids.contains(id) }
+
+    #[cfg(feature = "testing")]
+    pub(super) fn len(&self) -> usize { self.ids.len() }
+
+    pub(super) fn discard(&mut self, t: &PrimedTnt, present: bool) {
+        if self.ids.insert(t.id as i32) && present && t.fuse == 0 {
+            self.flashes.push(Flash { id: t.id, join: t.join, position: t.previous });
+        }
+    }
+
+    /// Each tick contributes a sorted run. Different fuse lengths can
+    /// interleave those runs. Preserve submission order among other families.
+    pub(super) fn finish_run(&mut self, start: usize) {
+        if start > 0 && self.flashes.len() > start
+            && self.flashes[start - 1].join > self.flashes[start].join {
+            self.flashes.sort_unstable_by_key(|f| f.join);
+        }
+    }
+
+    pub(super) fn flashes(&self) -> &[Flash] { &self.flashes }
+
+    pub(super) fn remove(&mut self, id: &i32) -> bool { self.ids.remove(id) }
+
+    pub(super) fn compact(&mut self) {
+        self.flashes.retain(|f| self.ids.contains(&(f.id as i32)));
+    }
+
+    pub(super) fn clear(&mut self) {
+        self.ids.clear();
+        self.flashes.clear();
+    }
+}
+
+struct Pose {
+    id: u32,
+    previous: Vec3,
+    position: Vec3,
+    rotation: [f32; 2],
+    ticks: u32,
+    fuse: i32,
+}
+
 
 impl Game<'_> {
     /// `TntRenderer`: the block centred on the entity, swelling over the last
@@ -25,6 +93,43 @@ impl Game<'_> {
         camera: glam::DVec3,
         alpha: f64,
     ) -> impl FnMut(&PrimedTnt, &mut Vec<Vertex>) + '_ {
+        let mut draw = self.draw_tnt_pose(camera, alpha, self.tnts.len());
+        move |t, out| draw(Pose {
+            id: t.id,
+            previous: t.previous,
+            position: t.position,
+            rotation: t.rotation,
+            ticks: t.ticks,
+            fuse: t.fuse,
+        }, out)
+    }
+
+    pub(super) fn tnt_flashes(&self) -> &[Flash] {
+        let Some(remote) = &self.remote else { return &[] };
+        let rows = remote.discarded.flashes();
+        // Hooks and custom renderers own the whole live entity drawing
+        // contract and must never be called with a retired id.
+        if rows.is_empty() || !self.automatic_world_prediction()
+            || (self.integrated.is_none() && !remote.receives_level_timing())
+            || super::native_thing_draw::pre_listened()
+            || super::native_thing_draw::post_listened()
+            || super::native_entity_renderers::tnt_renderer().is_some() {
+            return &[];
+        }
+        rows
+    }
+
+    pub(super) fn tnt_flash_drawer(&self, camera: glam::DVec3, count: usize)
+        -> impl FnMut(&Flash, &mut Vec<Vertex>) + '_ {
+        let mut draw = self.draw_tnt_pose(camera, 1.0, count);
+        move |t, out| draw(Pose {
+            id: t.id, previous: t.position, position: t.position,
+            rotation: [0.0; 2], ticks: 0, fuse: 1,
+        }, out)
+    }
+
+    fn draw_tnt_pose(&self, camera: glam::DVec3, alpha: f64, count: usize)
+        -> impl FnMut(Pose, &mut Vec<Vertex>) + '_ {
         let mut fallback = None;
         let load_sprites = || {
             let state = self.pack.assets.registry.default_state("minecraft:tnt")?;
@@ -57,7 +162,7 @@ impl Game<'_> {
         };
         let mod_renderer = super::native_entity_renderers::tnt_renderer();
         let instanced =
-            self.tnts.len() >= 32 && mod_renderer.is_none() && self.instances_entity_blocks();
+            count >= 32 && mod_renderer.is_none() && self.instances_entity_blocks();
         let range = super::entity_culling::default_range(
             glam::DVec3::splat(PrimedTnt::SIZE),
             self.view_scale(),

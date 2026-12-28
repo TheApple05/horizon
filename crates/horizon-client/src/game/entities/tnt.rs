@@ -627,6 +627,45 @@ mod tests {
     }
 
     #[test]
+    fn expired_poses_follow_join_order_and_end_on_removal_or_id_reuse() {
+        use horizon_client::join_seq::{JoinSeq, Joined};
+        let mut pending = crate::game::tnt_draw::Departures::default();
+        let expired = |id| {
+            let mut t = primed_tnt(Vec3::ZERO);
+            t.id = id;
+            t.join = JoinSeq::next();
+            t.fuse = 0;
+            t
+        };
+        let old = expired(901);
+        let new = expired(87);
+        pending.discard(&new, true);
+        pending.finish_run(0);
+        pending.discard(&old, true);
+        pending.finish_run(1);
+        assert_eq!(
+            pending
+                .flashes()
+                .iter()
+                .map(Joined::join_seq)
+                .collect::<Vec<_>>(),
+            [old.join, new.join]
+        );
+        assert!(pending.remove(&87));
+        pending.compact();
+        assert_eq!(pending.flashes().len(), 1);
+        assert_eq!(pending.flashes()[0].join_seq(), old.join);
+        // A non-participating connection still ignores the discarded id,
+        // but never submits a last pose for that entity.
+        pending.discard(&expired(87), false);
+        assert!(pending.contains(&87));
+        assert_eq!(pending.flashes().len(), 1);
+        pending.clear();
+        assert!(!pending.contains(&87));
+        assert!(pending.flashes().is_empty());
+    }
+
+    #[test]
     fn saved_block_state_follows_the_model_instead_of_raw_input() {
         use horizon_world::registry::{BlockRegistry, BlockStateId};
         let unstable = Tag::compound([

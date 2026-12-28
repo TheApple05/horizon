@@ -57,6 +57,7 @@ impl Game<'_> {
                 .remote
                 .as_ref()
                 .is_some_and(|r| ids.len().saturating_mul(8) >= r.entities.capacity());
+        let mut discarded_removed = false;
         // Snapshot before removing passenger keys: a removed passenger can
         // precede its vehicle, whose other seat state still needs clearing.
         for &id in ids {
@@ -88,7 +89,7 @@ impl Game<'_> {
                 r.cart_lerps.remove(&id);
                 r.head_lerps.remove(&id);
                 r.pending_items.remove(&id);
-                r.discarded.remove(&id);
+                discarded_removed |= r.discarded.remove(&id);
             }
         }
         let keep = |id: u32| {
@@ -105,6 +106,9 @@ impl Game<'_> {
         self.tnts.retain(|t| keep(t.id));
         let mut camera_removed = false;
         if let Some(r) = self.remote.as_mut() {
+            if discarded_removed {
+                r.discarded.compact();
+            }
             r.passenger_vehicles.retain(|_, seat| keep(seat.vehicle));
             r.refresh_passenger_index();
             if sweep {
