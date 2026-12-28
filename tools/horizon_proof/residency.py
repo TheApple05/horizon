@@ -140,8 +140,8 @@ def reduce_trace(profile, lines):
     unexplained = lower = upper = missing = 0
     peak = witness = None
     ended = False
-    steady = None
-    growth = 0
+    steady = low = growth_witness = None
+    growth = increase = checkpoints = 0
     digest = hashlib.sha256()
     for seq, line in enumerate(lines):
         require(not ended, "data after end")
@@ -207,9 +207,18 @@ def reduce_trace(profile, lines):
         elif op == "swap":
             swap += number(row["bytes"], 1)
         elif op == "steady":
+            total = ledger.current["combined"]
+            checkpoints += 1
             if steady is None:
-                steady = ledger.current["combined"]
-            growth = max(growth, ledger.current["combined"] - steady)
+                steady = total
+            growth = max(growth, total - steady)
+            # The first checkpoint may include allocations that disappear.
+            # Keep the largest ordered rise even below that initial value.
+            if low is None or total < low["bytes"]:
+                low = dict(seq=seq, ns=ns, bytes=total)
+            elif total - low["bytes"] > increase:
+                increase = total - low["bytes"]
+                growth_witness = dict(earlier=low, later=dict(seq=seq, ns=ns, bytes=total))
         elif op == "end":
             require(ns == profile["duration_ns"] and not active, "short trace or live mappings")
             require(number(row["lost_events"]) == 0, "observer loss")
@@ -248,7 +257,7 @@ def reduce_trace(profile, lines):
         issues.append("unexplained bytes")
     if swap:
         issues.append("swap activity")
-    if growth:
+    if increase:
         issues.append("growth at steady checkpoints")
     if window and (skew or any(gaps.values())):
         issues.append("uncertain or missing gameplay residency")
@@ -268,7 +277,9 @@ def reduce_trace(profile, lines):
                 recorded_peak=peak, upper_witness=witness, combined_peak_bytes_lower=lower,
                 combined_peak_bytes_upper=None if missing else upper, unexplained_bytes=unexplained,
                 missing_platform_events=missing, swap_out_bytes=swap, max_release_delay_ns=max_delay,
-                steady_growth_bytes=growth, gameplay_gaps_ns=gaps if window else None)
+                steady_growth_bytes=growth, steady_checkpoints=checkpoints,
+                steady_max_increase_bytes=increase, steady_growth_witness=growth_witness,
+                gameplay_gaps_ns=gaps if window else None)
 
 
 def demo():
