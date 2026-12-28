@@ -96,6 +96,12 @@ pub fn position_from_path(path: &Path) -> io::Result<ChunkPos> {
     if parts.len() != 4 || parts[0] != "r" || parts[3] != "mca" {
         return Err(invalid("expected r.<x>.<z>.mca"));
     }
+    if parts[1..3]
+        .iter()
+        .any(|s| s.starts_with('+') || s.starts_with("-0") || (s.starts_with('0') && s.len() > 1))
+    {
+        return Err(invalid("noncanonical region coordinate"));
+    }
     let x: i32 = parts[1]
         .parse()
         .map_err(|_| invalid("invalid region x coordinate"))?;
@@ -174,6 +180,41 @@ type GateMap = HashMap<(u64, u64), Weak<RegionGate>>;
 static OPEN: LazyLock<Mutex<GateMap>> = LazyLock::new(Default::default);
 
 impl RegionGate {
+    // The lock follows a file ID, but the marker and .mcc bodies belong to
+    // one path. A linked header could see a different set of companions.
+    // Recheck retained handles under the same lock as the slot operation.
+    fn check_owner(&self, path: &Path) -> io::Result<()> {
+        #[cfg(unix)]
+        let (key, unique) = {
+            use std::os::unix::fs::MetadataExt;
+            let info = fs::symlink_metadata(path)?;
+            (
+                (info.dev(), info.ino()),
+                info.is_file() && info.nlink() == 1,
+            )
+        };
+        #[cfg(windows)]
+        let (key, unique) = {
+            use std::os::windows::fs::OpenOptionsExt;
+            const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+            const FILE_ATTRIBUTE_REPARSE_POINT: u64 = 0x400;
+            let owner = OpenOptions::new()
+                .access_mode(0)
+                .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+                .open(path)?;
+            let info = winapi_util::file::information(&owner)?;
+            (
+                (info.volume_serial_number(), info.file_index()),
+                info.number_of_links() == 1
+                    && info.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0,
+            )
+        };
+        if key != self.key || !unique {
+            return Err(invalid("region name changed or linked to another file"));
+        }
+        Ok(())
+    }
+
     fn for_file(file: &File) -> io::Result<Arc<Self>> {
         #[cfg(unix)]
         let key = {
@@ -264,7 +305,13 @@ impl RegionFile {
     pub fn open_writable(path: impl AsRef<Path>, create: bool) -> io::Result<Self> {
         let path = path.as_ref();
         if create {
-            reject_pending(path)?;
+            position_from_path(path)?;
+            match fs::symlink_metadata(path) {
+                Ok(meta) if meta.is_file() => (),
+                Ok(_) => return Err(invalid("region must be a regular file")),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => reject_pending(path)?,
+                Err(e) => return Err(e),
+            }
         }
         let file = OpenOptions::new()
             .read(true)
@@ -285,6 +332,7 @@ impl RegionFile {
         let gate = RegionGate::for_file(&file)?;
         let _lock = RegionLock::read(&file, &gate)?;
         reject_pending(path)?;
+        gate.check_owner(path)?;
         let (header, len) = Self::read_header::<SECTOR>(&file)?;
         let mut bits = [0u64; 16];
         for (i, word) in header.chunks_exact(4).enumerate() {
@@ -328,6 +376,7 @@ impl RegionFile {
         let (header, len) = {
             let _lock = RegionLock::read(&file, &gate)?;
             reject_pending(path)?;
+            gate.check_owner(path)?;
             Self::read_header::<HEADER>(&file)?
         };
         let mut offsets = [0; 1024];
@@ -570,6 +619,7 @@ impl RegionFile {
             let _lock = if inline.active.is_none() {
                 let guard = RegionLock::read(&self.file, &self.gate)?;
                 reject_pending(&self.path)?;
+                self.gate.check_owner(&self.path)?;
                 Some(guard)
             } else {
                 None
@@ -612,7 +662,9 @@ impl RegionFile {
         // Inline entries already hold the group lock. External bodies are
         // staged without it and take their own lock for publication only.
         let lock = if staged.external {
-            Some(RegionLock::write(file, &self.gate)?)
+            let guard = RegionLock::write(file, &self.gate)?;
+            self.gate.check_owner(&self.path)?;
+            Some(guard)
         } else {
             None
         };
@@ -808,6 +860,7 @@ impl RegionFile {
     ) -> io::Result<Option<ChunkRecord>> {
         let _lock = RegionLock::read(file, gate)?;
         reject_pending(path)?;
+        gate.check_owner(path)?;
         let (offset, timestamp) = Self::current_slot(file, i)?;
         if offset == 0 {
             return Ok(None);
@@ -968,6 +1021,7 @@ impl PendingUpdate {
     fn inline<'a>(group: &'a mut Inline<'_>, region: &Path) -> io::Result<&'a mut Self> {
         if group.active.is_none() {
             let lock = RegionLock::write(group.file, group.gate)?;
+            group.gate.check_owner(region)?;
             let marker = Self::reserve(region, false).map_err(|error| {
                 if error.kind() == io::ErrorKind::AlreadyExists {
                     io::Error::from(io::ErrorKind::WouldBlock)

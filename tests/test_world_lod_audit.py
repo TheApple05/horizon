@@ -59,6 +59,17 @@ class AuditTests(unittest.TestCase):
         pending.unlink()
         self.assertEqual(self.inventory()[0]["full_chunks"], 1)
 
+    def test_a_second_region_name_cannot_hide_the_pending_owner(self):
+        raw = chunk(-32, -32, b"full")
+        fixture(self.region, [(0, 2, 1, 3, raw)])
+        other = self.root.parent / self.region.name
+        other.hardlink_to(self.region)
+        other.with_suffix(".mca.horizon-pending").write_bytes(b"unresolved")
+        with self.assertRaisesRegex(ValueError, "region.*link"):
+            self.inventory()
+        other.unlink()
+        self.assertEqual(self.inventory()[0]["full_chunks"], 1)
+
     def test_generation_status_is_separate_from_structural_coverage(self):
         records = []
         # The 5x5 status distribution observed on 26.3, with synthetic NBT.
