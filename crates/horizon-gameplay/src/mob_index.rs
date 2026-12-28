@@ -97,7 +97,8 @@ impl IdIndex {
         id_of: impl Fn(&T) -> u32,
         id: u32,
     ) -> Option<usize> {
-        if items.len() >= 1024 && self.slots.len() <= items.len().saturating_mul(2) {
+        // Once a gapped run has filled the map, use that lookup directly.
+        if items.len() >= 1024 && self.slots.len() < items.len() {
             let first = id_of(&items[0]);
             let last = items.len() - 1;
             if id_of(&items[last]).wrapping_sub(first) as usize == last {

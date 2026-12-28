@@ -60,6 +60,29 @@ pub(super) fn locate_near<T: Joined>(items: &[T], join: JoinSeq, hint: usize) ->
     }
 }
 
+/// A dense, sorted list's join numbers bound the rightmost possible
+/// slot. Even a small gap needs the ordinary checked probe. Larger gaps
+/// leave the lookup to the original binary search.
+pub(super) fn locate_dense<T: Joined>(items: &[T], join: JoinSeq) -> Option<usize> {
+    if items.len() < HINTED_LEN {
+        return None;
+    }
+    let first = items[0].join_seq().get();
+    let last = items.last()?.join_seq().get();
+    let span = last.checked_sub(first)?;
+    let holes = span.checked_sub((items.len() - 1) as u64)?;
+    if holes > 255 {
+        return None;
+    }
+    // Concurrent joins and other lists can leave gaps anywhere in this
+    // range. The difference is only an upper bound on the row number.
+    let offset = usize::try_from(join.get().checked_sub(first)?).ok()?;
+    if offset as u64 > span {
+        return None;
+    }
+    locate_near(items, join, offset)
+}
+
 #[derive(Debug)]
 struct PointHint {
     join: JoinSeq,
@@ -306,6 +329,23 @@ mod tests {
                 at: [x, 0.0, 0.0],
             })
             .collect()
+    }
+
+    #[test]
+    fn dense_hint_checks_the_actual_join_across_holes_and_at_the_ends() {
+        let mut rows = points(&vec![0.0; HINTED_LEN + 20]);
+        rows.remove(0);
+        rows.remove(HINTED_LEN / 2);
+        rows.drain(HINTED_LEN - 10..HINTED_LEN);
+        for key in 0..=(HINTED_LEN + 22) {
+            let join = JoinSeq(key as u64);
+            assert_eq!(
+                locate_dense(&rows, join),
+                rows.iter().position(|r| r.join == join)
+            );
+        }
+        rows.last_mut().unwrap().join = JoinSeq::MAX;
+        assert_eq!(locate_dense(&rows, JoinSeq::MAX), None);
     }
 
     fn query(grid: &mut JoinGrid, items: &[Point]) -> Option<Vec<usize>> {

@@ -1242,6 +1242,11 @@ impl<T: Joined, const DIRECT: bool> JoinList<T, DIRECT> {
     }
     /// [`Self::locate`] by the search alone.
     fn locate_plain(&self, join: JoinSeq) -> Option<usize> {
+        if self.6
+            && let Some(i) = grid::locate_dense(&self.0, join)
+        {
+            return Some(i);
+        }
         match self.0.binary_search_by_key(&join, Joined::join_seq) {
             Ok(i) => Some(i),
             Err(_) if self.6 => {
