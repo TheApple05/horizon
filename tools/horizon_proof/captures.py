@@ -1,8 +1,8 @@
-"""Replay the mapping, physical memory, compute, mods, display, input and tick evidence for registered packets."""
+"""Replay the mapping, storage, physical memory, compute, mods, display, input and tick evidence for registered packets."""
 
 from pathlib import Path
 
-from . import compute, frames, mapping, mods, residency
+from . import compute, frames, mapping, mods, residency, storage
 from .proof_check import digest, load, require
 
 
@@ -22,7 +22,8 @@ def replay(root: Path, cell, planned, summary, *, client=None):
     # The frozen cell lives at the baseline. Measurements may have different
     # timestamps but cannot pick easier oracles, process inventories or input.
     locked = planned["captures"]
-    require(set(locked) == {"mapping", "residency", "frames", "workload", "compute", "mods"}, "missing capture locks")
+    require(set(locked) == {"mapping", "residency", "frames", "workload", "compute", "storage", "mods"},
+            "missing capture locks")
     refs = summary["evidence"]
 
     def evidence(role):
@@ -47,6 +48,16 @@ def replay(root: Path, cell, planned, summary, *, client=None):
     require(m["scope"]["workload"] == planned["workload"], "wrong mapping workload")
     require(m["under_ten_seconds"], "mapping deadline")
     compare(summary, m, (), ["map_ns_upper"])
+
+    events = evidence("storage")
+    snapshot = load(profile(events.with_name("storage-profile.json"), "storage"))
+    require(type(snapshot) is dict and snapshot.get("run") == cell
+            and snapshot.get("device") == planned["device"]
+            and snapshot.get("workload_sha256") == locked["workload"], "foreign storage scope")
+    disk = storage.reduce_image(snapshot, locked["storage"], events, world, m)
+    require(all(type(summary.get(k)) is int for k in storage.METRICS), "missing storage metric")
+    compare(summary, disk, storage.METRICS)
+    storage.check_plans(summary.get("hlp2_plans"), disk["hlp2_plans"])
 
     events = evidence("residency")
     process = load(profile(events.with_name("residency-profile.json"), "residency"))
