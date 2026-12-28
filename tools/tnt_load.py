@@ -256,9 +256,13 @@ def stage(args, ctl, report):
     ctl(f"tp 0.5 199 {z + .5}")
     ctl("look-at 0 200 0")
     bench.wait_loaded(ctl, lambda p: abs(p[2] - z - .5) < 1, 180, chunks)
-    if args.flight == "spectator":
+    # A Creative player can be pushed even with no steering input. In a
+    # sprint the reply reaches the server on a different tick each run.
+    # A fixed Spectator avoids changing later blast exposure via that path.
+    role = "spectator" if getattr(args, "fixed_spectator", False) else args.flight
+    if role == "spectator":
         ctl("command gamemode spectator")
-    elif args.flight == "creative":
+    elif role == "creative":
         # The benchmark camera's fly command alone only changes local
         # state. Enter Creative in midair from Spectator so the server
         # also knows this player is flying. Then use ordinary inputs.
@@ -286,10 +290,10 @@ def stage(args, ctl, report):
         raise RuntimeError("incorrect initial TNT volume")
     suffix = " " + args.detail if args.detail != "plain" else ""
     report["start"] = ctl(f"tnt-bench start {args.scene} {side}{suffix}", timeout=30)
-    if args.flight in ("creative", "spectator") and "owner_flight" in report["start"]:
+    if role in ("creative", "spectator") and "owner_flight" in report["start"]:
         flight = report["start"]["owner_flight"]
-        if not flight or not flight["flying"] or not flight[args.flight]:
-            raise RuntimeError(f"server did not confirm {args.flight} flight: {flight}")
+        if not flight or not flight["flying"] or not flight[role]:
+            raise RuntimeError(f"server did not confirm {role} flight: {flight}")
     if report["start"]["initial_live"] != (0 if args.scene == "chain" else side**3):
         raise RuntimeError("incorrect initial entity count")
     time.sleep(.6)
@@ -1034,7 +1038,8 @@ def run(args):
     args.out = args.out.resolve()
     args.out.mkdir(parents=True)
     report = dict(scene=args.scene, side=args.side, count=args.side**3, mode=args.mode,
-                  detail=args.detail, flight=args.flight, view=args.view, floor=args.floor,
+                  detail=args.detail, flight="fixed-spectator" if getattr(args, "fixed_spectator", False) else args.flight,
+                  view=args.view, floor=args.floor,
                   shots=args.shots, lan=args.lan, seed=42, size=[args.width, args.height], offscreen=True,
                   binary=args.client.name, sha256=digest(args.client), completed=False)
     with session(args, report) as (ctl, proc, sampler):
@@ -1159,6 +1164,8 @@ def main():
     p.add_argument("--detail", choices=("plain", "audit", "profile"), default="plain")
     p.add_argument("--trace-from", type=int, help="log up to 4096 audit events from this tick to client.log")
     p.add_argument("--flight", choices=("still", "creative", "spectator"), default="still")
+    p.add_argument("--fixed-spectator", action="store_true",
+                   help="stationary singleplayer reference without Creative knockback")
     p.add_argument("--view", choices=("close", "wide"), default="close")
     p.add_argument("--flight-loaded", action="store_true",
                    help="delay motion-only flight until this client tracks all live charges")
@@ -1189,6 +1196,8 @@ def main():
         p.error("invalid size, time limit or ticks")
     if args.clip and (args.shots or args.mode != "realtime" or args.width * args.height > 1920 * 1080):
         p.error("take the live clip in a separate real-time run up to 1080p")
+    if args.fixed_spectator and (args.lan or args.flight != "still"):
+        p.error("--fixed-spectator needs a stationary solo camera")
     if args.flight != "still" and args.mode != "realtime":
         p.error("flight requires realtime mode")
     if args.flight_loaded and (args.stop_after is None or args.flight == "still" or args.lan):
