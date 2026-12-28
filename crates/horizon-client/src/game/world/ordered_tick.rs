@@ -446,6 +446,10 @@ impl Game<'_> {
                                 )
                             {
                                 let ready = ready_blast_sounds(sounds);
+                                #[cfg(feature = "testing")]
+                                if let Some(probe) = &mut self.agent.tnt_probe {
+                                    probe.held_sound(ready, sounds);
+                                }
                                 for sound in sounds.drain(..ready) {
                                     host.hub.captured_sound(&sound, None);
                                 }

@@ -32,6 +32,7 @@ struct Audit {
     drop_count: u64,
     audience: std::collections::BTreeMap<i32, u32>,
     digest: FxHasher,
+    first_held_sound: bool,
     trace_from: usize,
     remaining: usize,
 }
@@ -83,6 +84,31 @@ impl Probe {
     pub(in crate::game) fn track_lookups(&mut self, states: usize, misses: usize) {
         self.tracking[0] += states;
         self.tracking[1] += misses;
+    }
+
+    // Log the first queued sound only. Its timing is a delivery detail and
+    // must stay out of the world digest used for mechanical comparisons.
+    pub(in crate::game) fn held_sound(
+        &mut self,
+        ready: usize,
+        sounds: &[horizon_client::audio::CapturedSound],
+    ) {
+        if let Some(audit) = &mut self.audit
+            && !audit.first_held_sound
+            && let Some(sound) = sounds.get(ready)
+        {
+            audit.first_held_sound = true;
+            eprintln!(
+                "tnt-audio turn={} blasts={} ready={ready} queued={} event={} at={:?} entity={} except={}",
+                self.ticks + 1,
+                self.exploded,
+                sounds.len(),
+                sound.event,
+                sound.position,
+                sound.entity.is_some(),
+                sound.except_entity.is_some(),
+            );
+        }
     }
 
     pub(in crate::game) fn prime(&mut self) {
