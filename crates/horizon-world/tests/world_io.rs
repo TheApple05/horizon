@@ -626,6 +626,45 @@ fn replacing_external_data_leaves_unowned_staging_files_alone() {
 }
 
 #[test]
+fn interrupted_external_publication_blocks_use_without_replacing_the_evidence() {
+    let dir = Directory::new();
+    let path = dir.region();
+    let pending = dir.0.join("r.-1.0.mca.horizon-pending");
+    let busy = std::io::ErrorKind::WouldBlock;
+    fs::write(&pending, b"preserve").unwrap();
+    assert_eq!(
+        RegionFile::open_writable(&path, true).err().unwrap().kind(),
+        busy
+    );
+    assert!(RegionWriter::create(&path).is_err());
+    assert!(!path.exists());
+    fs::remove_file(&pending).unwrap();
+
+    let p = ChunkPos::new(-32, 0);
+    let mut writer = RegionFile::open_writable(&path, true).unwrap();
+    writer.write(p, &record(41)).unwrap();
+    let image = fs::read(&path).unwrap();
+    let mut reader = RegionFile::open(&path).unwrap();
+    for bytes in [b"".as_slice(), b"preserve"] {
+        fs::write(&pending, bytes).unwrap();
+        assert_eq!(reader.read(p).unwrap_err().kind(), busy);
+        assert_eq!(RegionFile::read_chunk(&path, p).unwrap_err().kind(), busy);
+        assert_eq!(RegionFile::open(&path).err().unwrap().kind(), busy);
+        assert_eq!(RegionFile::chunk_mask(&path).unwrap_err().kind(), busy);
+        assert_eq!(writer.clear(p, 20).unwrap_err().kind(), busy);
+        assert_eq!(writer.write(p, &record(9)).unwrap_err().kind(), busy);
+        assert!(writer.write(p, &record(256 * 4096)).is_err());
+        assert_eq!(fs::read(&path).unwrap(), image);
+        assert_eq!(fs::read(&pending).unwrap(), bytes);
+        fs::remove_file(&pending).unwrap();
+        assert_eq!(
+            reader.read(p).unwrap().unwrap().compressed,
+            record(41).compressed
+        );
+    }
+}
+
+#[test]
 fn failed_external_publication_releases_the_reservation_for_retry() {
     let dir = Directory::new();
     let pos = ChunkPos::new(-32, 0);

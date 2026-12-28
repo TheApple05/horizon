@@ -8,6 +8,21 @@ Keep worlds, manifests and raw records private. Neither tool writes to the world
 Use a frozen snapshot and a new output path outside it. Coordinates are chunks,
 including the low corner and excluding the high corner.
 
+Horizon reserves `r.X.Z.mca.horizon-pending` in the region folder while
+staging an oversized chunk. A successful rename publishes the new external
+body and removes that name together. A failed header restore can leave the
+pending file alongside an older `.mcc` body. Readers, writers and the
+inventory must treat that region as unresolved, even for an empty marker.
+Transient open errors must remain retryable.
+
+If the name remains after all writers have stopped, preserve a copy of the
+entire save including that file. Recover from a verified consistent snapshot
+or have the header, ownership, timestamp, codec and external NBT checked
+together offline. Deleting the pending file alone can expose a mismatched
+record. Keep a single canonical region directory. A hard link into another
+directory cannot link its companion files. Advisory locking does not protect
+against writers that ignore it or establish crash durability.
+
 ```sh
 python3 tools/world_lod_audit.py "$WORLD" --manifest "$REPORT/world.jsonl" \
   --bounds minecraft:overworld -32 0 32 1

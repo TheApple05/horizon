@@ -55,6 +55,8 @@ def catalog(db, root):
             return
         with os.scandir(folder) as entries:
             for entry in entries:
+                if dim is not None and entry.name.casefold().endswith(".mca.horizon-pending"):
+                    raise ValueError(f"unresolved external region write: {entry.path}")
                 if dim is not None and entry.name.casefold().endswith(".mca"):
                     register(entry, dim)
                 elif parts is not None:

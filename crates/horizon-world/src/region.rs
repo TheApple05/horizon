@@ -3,8 +3,12 @@
 //! Exports never overwrite a file: use a separate directory for offline
 //! edits and copied .mcc data.
 //! RegionFile operations coordinate through the region file itself. Readers
-//! can return WouldBlock during publication. This does not protect against
-//! programs ignoring advisory locks or a crash between the two file updates.
+//! can return WouldBlock during publication. An external record is staged
+//! as r.X.Z.mca.horizon-pending. A failed header restore leaves it in
+//! place so a new reader cannot accept new metadata over the old body.
+//! Inspect interrupted saves offline before removing any pending file.
+//! This does not protect against programs ignoring advisory locks or
+//! establish durability across a crash.
 use crate::{
     compression::{Compression, invalid},
     nbt::{self, Limits, NamedTag},
@@ -120,6 +124,7 @@ fn position(region: ChunkPos, index: usize) -> ChunkPos {
 fn external_path(directory: &Path, chunk: ChunkPos) -> PathBuf {
     directory.join(format!("c.{}.{}.mcc", chunk.x, chunk.z))
 }
+
 fn read_at(file: &File, at: u64, bytes: &mut [u8]) -> io::Result<()> {
     #[cfg(unix)]
     {
@@ -130,6 +135,23 @@ fn read_at(file: &File, at: u64, bytes: &mut [u8]) -> io::Result<()> {
         let mut file = file;
         file.seek(SeekFrom::Start(at))?;
         file.read_exact(bytes)
+    }
+}
+
+// An external rename publishes the body and removes the pending name
+// together. If the header cannot be restored, leave that name in place.
+fn pending_body(path: &Path) -> PathBuf {
+    path.with_extension("mca.horizon-pending")
+}
+
+fn reject_pending(path: &Path) -> io::Result<()> {
+    match fs::symlink_metadata(pending_body(path)) {
+        Ok(_) => Err(io::Error::new(
+            io::ErrorKind::WouldBlock,
+            "pending external write or unresolved region recovery",
+        )),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
     }
 }
 
@@ -240,6 +262,9 @@ impl RegionFile {
     /// empty region with `create`.
     pub fn open_writable(path: impl AsRef<Path>, create: bool) -> io::Result<Self> {
         let path = path.as_ref();
+        if create {
+            reject_pending(path)?;
+        }
         let file = OpenOptions::new()
             .read(true)
             .write(true)
@@ -258,6 +283,7 @@ impl RegionFile {
         position_from_path(path)?;
         let gate = RegionGate::for_file(&file)?;
         let _lock = RegionLock::read(&file, &gate)?;
+        reject_pending(path)?;
         let (header, len) = Self::read_header::<SECTOR>(&file)?;
         let mut bits = [0u64; 16];
         for (i, word) in header.chunks_exact(4).enumerate() {
@@ -300,6 +326,7 @@ impl RegionFile {
         let gate = RegionGate::for_file(&file)?;
         let (header, len) = {
             let _lock = RegionLock::read(&file, &gate)?;
+            reject_pending(path)?;
             Self::read_header::<HEADER>(&file)?
         };
         let mut offsets = [0; 1024];
@@ -437,18 +464,22 @@ impl RegionFile {
             data.extend_from_slice(&record.compressed);
         }
         data.resize(sectors * SECTOR, 0);
-        let mut store = |staged: Option<&Path>| {
+        let result = (|| {
+            let mut staged = if external {
+                Some(PendingBody::create(&self.path, &record.compressed)?)
+            } else {
+                None
+            };
             let location = (start as u32) << 8 | sectors as u32;
-            self.commit_slot(i, location, record.timestamp, &data, || match staged {
-                Some(path) => fs::rename(path, &external_file),
-                None => remove_if_exists(&external_file),
-            })
-        };
-        let result = if external {
-            stage_external(&directory, &record.compressed, |path| store(Some(path)))
-        } else {
-            store(None)
-        };
+            self.commit_slot(
+                i,
+                location,
+                record.timestamp,
+                &data,
+                &external_file,
+                staged.as_mut(),
+            )
+        })();
         if result.is_err() {
             self.free(start, sectors);
         }
@@ -463,6 +494,7 @@ impl RegionFile {
         let old = self.offsets[i];
         if old == 0 {
             let _lock = RegionLock::read(&self.file, &self.gate)?;
+            reject_pending(&self.path)?;
             let (offset, _) = Self::current_slot(&self.file, i)?;
             if offset != 0 && u64::from(offset >> 8) * SECTOR as u64 <= self.file.metadata()?.len()
             {
@@ -473,7 +505,7 @@ impl RegionFile {
         self.prepare_bitmap();
         let directory = self.path.parent().unwrap_or(Path::new("."));
         let external = external_path(directory, chunk);
-        self.commit_slot(i, 0, timestamp, &[], || remove_if_exists(&external))?;
+        self.commit_slot(i, 0, timestamp, &[], &external, None)?;
         Ok(true)
     }
 
@@ -491,12 +523,16 @@ impl RegionFile {
         location: u32,
         timestamp: u32,
         sectors: &[u8],
-        publish: impl FnOnce() -> io::Result<()>,
+        external: &Path,
+        mut staged: Option<&mut PendingBody>,
     ) -> io::Result<()> {
         // A rejected write must preserve even the invalid locations that
         // vanilla would zero in the next successful full-header rewrite.
         let mut file = &self.file;
         let lock = RegionLock::write(file, &self.gate)?;
+        if staged.is_none() {
+            reject_pending(&self.path)?;
+        }
         file.rewind()?;
         let (before, len) = Self::read_header::<HEADER>(file)?;
         let mut header = [0; HEADER];
@@ -527,7 +563,13 @@ impl RegionFile {
             }
             file.rewind()?;
             write_counted(file, &header, &mut changed)?;
-            publish()
+            if let Some(body) = &mut staged {
+                fs::rename(&body.path, external)?;
+                body.cleanup = false;
+                Ok(())
+            } else {
+                remove_if_exists(external)
+            }
         })();
         if let Err(error) = result {
             let restore = (|| -> io::Result<()> {
@@ -539,7 +581,14 @@ impl RegionFile {
                         file.rewind()?;
                         file.write_all(&before[..changed])
                     };
-                    restore_header().or_else(|_| restore_header())?;
+                    if let Err(error) = restore_header().or_else(|_| restore_header()) {
+                        // No further output may be possible. The existing
+                        // stage already protects the uncertain external body.
+                        if let Some(body) = &mut staged {
+                            body.cleanup = false;
+                        }
+                        return Err(error);
+                    }
                 }
                 // Even growth alone can revive an ignored location past EOF.
                 // Never truncate a tail extending beyond our own write.
@@ -652,6 +701,7 @@ impl RegionFile {
         chunk: ChunkPos,
     ) -> io::Result<Option<ChunkRecord>> {
         let _lock = RegionLock::read(file, gate)?;
+        reject_pending(path)?;
         let (offset, timestamp) = Self::current_slot(file, i)?;
         if offset == 0 {
             return Ok(None);
@@ -703,6 +753,7 @@ impl RegionFile {
         destination: impl AsRef<Path>,
         changes: &[(ChunkPos, Option<ChunkRecord>)],
     ) -> io::Result<()> {
+        reject_pending(&self.path)?;
         let destination = destination.as_ref();
         if position_from_path(destination)? != self.position {
             return Err(invalid("export region coordinates differ"));
@@ -765,21 +816,38 @@ fn write_counted(mut file: &File, bytes: &[u8], written: &mut usize) -> io::Resu
     Ok(())
 }
 
-/// Sync the staged body before writing its stub. The final rename is the
-/// last fallible operation, so a refused header cannot replace the old body.
-fn stage_external(
-    parent: &Path,
-    bytes: &[u8],
-    store: impl FnOnce(&Path) -> io::Result<()>,
-) -> io::Result<()> {
-    let (temporary, mut file) = temporary_file(parent)?;
-    let staged = file.write_all(bytes).and_then(|_| file.sync_all());
-    drop(file);
-    let result = staged.and_then(|_| store(&temporary));
-    if result.is_err() {
-        let _ = fs::remove_file(temporary);
+/// Reserve a single name before changing the header. The final rename
+/// publishes an external body and retires the reservation in one operation.
+/// On an ordinary error remove only this write's own staged bytes.
+struct PendingBody {
+    path: PathBuf,
+    cleanup: bool,
+}
+
+impl PendingBody {
+    fn create(region: &Path, bytes: &[u8]) -> io::Result<Self> {
+        let path = pending_body(region);
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)?;
+        let stage = Self {
+            path,
+            cleanup: true,
+        };
+        let result = file.write_all(bytes).and_then(|_| file.sync_all());
+        drop(file);
+        result?;
+        Ok(stage)
     }
-    result
+}
+
+impl Drop for PendingBody {
+    fn drop(&mut self) {
+        if self.cleanup {
+            let _ = fs::remove_file(&self.path);
+        }
+    }
 }
 
 /// Writes a complete new region to a temporary sibling, then publishes it with
@@ -800,6 +868,7 @@ impl RegionWriter {
     pub fn create(destination: impl AsRef<Path>) -> io::Result<Self> {
         let destination = destination.as_ref().to_owned();
         let position = position_from_path(&destination)?;
+        reject_pending(&destination)?;
         if destination.try_exists()? {
             return Err(io::Error::new(
                 io::ErrorKind::AlreadyExists,
