@@ -154,8 +154,22 @@ including in a dark dimension. Only the uppermost face sees that neighbor.
 A fluid column over the void uses air at the dimension floor for the
 surface record and keeps all the space below the fluid empty. Both loaders
 resolve omitted properties from their defaults and preserve supplied
-values. These regressions use synthetic states. Real block classification,
-emission, visible seams and the full mapping clock require separate checks.
+values.
+
+When a local game opens a dimension, `SaveDir::with_lod_facts` binds a
+material table built from the same block facts as the resident renderer.
+It uses one byte per state plus the water source ID. Resolve each saved
+palette entry before traversing the cells. Known thin blocks can disappear
+from the summary, while a missing ID in use withholds the sample. A kept
+block supplies at least its emitted light even in a dark section. Tools
+that only have assets and call `SaveDir::new` retain heightmap-based rules.
+
+The material test writes twelve synthetic block types through the region
+writer and compares the spans and surfaces of all 256 columns in each
+chunk with the resident path. It checks expected material, water and
+emission separately. Test real
+registries, waterlogged combinations, visible seams and the full mapping
+clock in addition to these fixtures.
 
 ## Lossless storage experiment
 

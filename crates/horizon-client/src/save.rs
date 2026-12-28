@@ -2413,6 +2413,7 @@ struct Outstanding {
 /// read lazily by worker threads.
 pub struct SaveDir {
     pub root: PathBuf,
+    lod_materials: Option<crate::lod::LodMaterials>,
     regions: Arc<RegionCache>,
     entity_regions: Arc<RegionCache>,
     poi_regions: Arc<RegionCache>,
@@ -2614,6 +2615,7 @@ impl SaveDir {
     pub fn new(root: PathBuf, shape: LevelShape) -> Self {
         Self {
             root,
+            lod_materials: None,
             regions: Default::default(),
             entity_regions: Default::default(),
             poi_regions: Default::default(),
@@ -2629,6 +2631,18 @@ impl SaveDir {
             datafix_context: OnceLock::new(),
         }
     }
+    /// Bind the resident renderer's material rules before saving or caching
+    /// any distant columns. Asset-only readers can still open a save with new.
+    pub fn with_lod_facts(
+        root: PathBuf,
+        shape: LevelShape,
+        facts: &crate::blocks::BlockFacts,
+    ) -> Self {
+        let mut save = Self::new(root, shape);
+        save.lod_materials = Some(crate::lod::LodMaterials::new(facts));
+        save
+    }
+
     /// 26.3's TicketStorage: persistent tickets live in each dimension's
     /// data/minecraft/chunk_tickets.dat, with ChunkPos.CODEC's [x, z] int array.
     pub fn load_forced_chunks(&self) -> HashSet<(i32, i32)> {
@@ -5286,6 +5300,7 @@ fn decode_lod_surfaces(
     biomes: &Biomes,
     layout: ColumnLayout,
     sky_light: bool,
+    materials: Option<&crate::lod::LodMaterials>,
 ) -> Option<LodSurfaces> {
     let Tag::List(sections) = root.tag.get("sections")? else {
         return None;
@@ -5332,7 +5347,11 @@ fn decode_lod_surfaces(
                     let descriptor = BlockState::from_nbt(entry).ok()?;
                     let resolved = states.entry(descriptor).or_insert_with_key(|descriptor| {
                         let state = saved_state_id(assets.registry, descriptor);
-                        state.map(|state| {
+                        state.and_then(|state| {
+                            if let Some(materials) = materials {
+                                return materials.get(state);
+                            }
+                            // Asset-only tools lack the game's rendering facts.
                             let properties = assets.properties.heightmap_state(state);
                             let fluid = matches!(
                                 descriptor.name.as_str(),
@@ -5346,12 +5365,18 @@ fn decode_lod_surfaces(
                             let solid = properties.blocks_motion_in_heightmap();
                             // Kelp and seagrass: the water they hold. Left out, the
                             // water stopped short where they reach the surface.
-                            match water_state {
+                            let (state, fluid, kept) = match water_state {
                                 Some(water) if !fluid && !solid && properties.has_fluid() => {
                                     (water, true, true)
                                 }
                                 _ => (state, fluid, fluid || solid || chorus),
-                            }
+                            };
+                            Some(crate::lod::LodMaterial {
+                                state,
+                                fluid,
+                                kept,
+                                emission: 0,
+                            })
                         })
                     });
                     Some(*resolved)
@@ -5377,7 +5402,7 @@ fn decode_lod_surfaces(
                 }
             }
 
-            if let [Some((_, _, false))] = &palette[..] {
+            if let [Some(crate::lod::LodMaterial { kept: false, .. })] = &palette[..] {
                 continue;
             }
 
@@ -5408,7 +5433,12 @@ fn decode_lod_surfaces(
                         let index = y * 256 + cell;
                         let palette_index = usize::from(blocks_by_cell[index]);
                         // A used but unresolved state is not an air block.
-                        let (state, fluid, kept) = palette[palette_index]?;
+                        let crate::lod::LodMaterial {
+                            state,
+                            fluid,
+                            kept,
+                            emission,
+                        } = palette[palette_index]?;
                         if !kept {
                             continue;
                         }
@@ -5427,7 +5457,8 @@ fn decode_lod_surfaces(
                             }
                         }
                         let value = flat.unwrap_or(faces[index]);
-                        let light = u16::from(value & 0xf0) | u16::from(value & 15) << 12;
+                        let light =
+                            u16::from(value & 0xf0) | u16::from((value & 15).max(emission)) << 12;
                         let min = (height - depth as i32) as i16;
                         let max = height as i16;
                         if let Some(previous) = column.spans.last_mut()
@@ -5645,6 +5676,7 @@ impl SaveDir {
             biomes,
             self.shape.column(),
             self.shape.sky_light,
+            self.lod_materials.as_ref(),
         )
         .map(Some)
         .ok_or_else(|| "invalid saved terrain".into())
