@@ -160,12 +160,10 @@ impl DiskCache {
     /// neighbours cached before, which appended again grew the files each
     /// session.
     pub fn put(&self, x: i32, z: i32, columns: &[Column; 256]) {
-        if self.contains(x, z) {
-            return;
-        }
-        let Some((record, checksum)) = encode_record(self.key, x, z, columns) else {
-            return;
-        };
+        WriteBatch::default().put(self, x, z, columns);
+    }
+
+    fn append(&self, x: i32, z: i32, record: &[u8], checksum: u32) {
         let Ok(mut regions) = self.shard(x, z).lock() else {
             return;
         };
@@ -183,7 +181,7 @@ impl DiskCache {
                 regions.remove(0);
                 continue;
             }
-            if region.file.write_all(&record).is_err() {
+            if region.file.write_all(record).is_err() {
                 regions.remove(0);
                 return;
             }
@@ -385,8 +383,84 @@ fn raw_size<'a>(columns: impl IntoIterator<Item = &'a Column>) -> Option<usize> 
     Some(bytes)
 }
 
-fn encode_record(key: u64, x: i32, z: i32, columns: &[Column; 256]) -> Option<(Vec<u8>, u32)> {
-    let mut out = Vec::with_capacity(raw_size(columns)?);
+/// Temporary buffers for one delivery of generated chunks. Dropping the batch
+/// frees the compressor, including when the sampler stays idle. Every put
+/// checks and appends independently, with the same locking as DiskCache::put.
+#[derive(Default)]
+pub struct WriteBatch {
+    raw: Vec<u8>,
+    previous: Vec<u8>,
+    record: Vec<u8>,
+    stream: Option<flate2::write::DeflateEncoder<Vec<u8>>>,
+}
+
+impl WriteBatch {
+    /// Keep only small buffers between chunks. Large records are still
+    /// written in full and use the same representation limits as reads.
+    const KEEP: usize = 64 * 1024;
+    const COMPARE: usize = 12 * 1024;
+
+    pub fn put(&mut self, cache: &DiskCache, x: i32, z: i32, columns: &[Column; 256]) {
+        if cache.contains(x, z) {
+            return;
+        }
+        if let Some(checksum) = self.encode(cache.key, x, z, columns) {
+            cache.append(x, z, &self.record, checksum);
+        }
+        // A single exceptional record must not pin its capacity for the
+        // rest of the delivery. This also covers a rejected partial encode.
+        if self.raw.capacity() > Self::KEEP {
+            self.raw = Vec::new();
+        }
+        if self.record.capacity() > Self::KEEP {
+            self.record = Vec::new();
+            self.previous.clear();
+        }
+    }
+
+    fn encode(&mut self, key: u64, x: i32, z: i32, columns: &[Column; 256]) -> Option<u32> {
+        let out = &mut self.raw;
+        out.clear();
+        out.reserve_exact(raw_size(columns)?);
+        serialize(columns, out)?;
+        // Identical air, water or flat chunks can share the compressed
+        // payload. Compare every canonical byte and always rebind the header
+        // and checksum to the new key and position.
+        let record = &mut self.record;
+        if *out != self.previous {
+            self.previous.clear();
+            record.clear();
+            record.resize(RECORD as usize, 0);
+            let target = std::mem::take(record);
+            let mut stream = match self.stream.take() {
+                Some(mut stream) => {
+                    stream.reset(target).ok()?;
+                    stream
+                }
+                None => flate2::write::DeflateEncoder::new(target, flate2::Compression::default()),
+            };
+            stream.write_all(out).ok()?;
+            // Finish before exposing the frame. Only reset if another frame
+            // actually needs compression, including after a single put.
+            stream.try_finish().ok()?;
+            *record = std::mem::take(stream.get_mut());
+            self.stream = Some(stream);
+            if record.len() <= 256 && out.len() <= Self::COMPARE {
+                std::mem::swap(out, &mut self.previous);
+            }
+        }
+        let (header, bytes) = record.split_at_mut(RECORD as usize);
+        if bytes.is_empty() || bytes.len() > MAX_RECORD as usize {
+            return None;
+        }
+        let checksum = record_crc(key, (x, z), bytes);
+        header[..4].copy_from_slice(&descriptor(x, z, bytes.len() as u32).to_le_bytes());
+        header[4..].copy_from_slice(&checksum.to_le_bytes());
+        Some(checksum)
+    }
+}
+
+fn serialize(columns: &[Column; 256], out: &mut Vec<u8>) -> Option<()> {
     for column in columns {
         match column.surface {
             None => out.push(0),
@@ -413,22 +487,7 @@ fn encode_record(key: u64, x: i32, z: i32, columns: &[Column; 256]) -> Option<(V
             out.extend_from_slice(&span.light.to_le_bytes());
         }
     }
-    // Compress directly into the framed record. The prefix stays outside
-    // the DEFLATE stream and CRC, exactly as in the original v2 layout.
-    let mut deflate = flate2::write::DeflateEncoder::new(
-        vec![0; RECORD as usize],
-        flate2::Compression::default(),
-    );
-    deflate.write_all(&out).ok()?;
-    let mut record = deflate.finish().ok()?;
-    let (header, bytes) = record.split_at_mut(RECORD as usize);
-    if bytes.is_empty() || bytes.len() > MAX_RECORD as usize {
-        return None;
-    }
-    let checksum = record_crc(key, (x, z), bytes);
-    header[..4].copy_from_slice(&descriptor(x, z, bytes.len() as u32).to_le_bytes());
-    header[4..].copy_from_slice(&checksum.to_le_bytes());
-    Some((record, checksum))
+    Some(())
 }
 
 fn decode(bytes: &[u8]) -> Option<[Column; 256]> {
@@ -519,8 +578,9 @@ mod tests {
     use super::*;
 
     fn encode(columns: &[Column; 256]) -> Vec<u8> {
-        let (mut bytes, _) = encode_record(0, 0, 0, columns).unwrap();
-        bytes.split_off(RECORD as usize)
+        let mut batch = WriteBatch::default();
+        batch.encode(0, 0, 0, columns).unwrap();
+        batch.record.split_off(RECORD as usize)
     }
 
     fn columns(seed: u32) -> [Column; 256] {
@@ -974,6 +1034,42 @@ mod tests {
     }
 
     #[test]
+    fn batch_reuses_only_the_payload_and_detects_a_change_in_the_last_field() {
+        let cell = columns(1)[0].clone();
+        let flat = std::array::from_fn(|_| cell.clone());
+        let mut changed = flat.clone();
+        changed[255].spans[0].light ^= 1;
+        let mut batch = WriteBatch::default();
+        for (key, x, z, input) in [
+            (7, -1, -33, &flat),
+            (8, -1, -33, &flat),
+            (8, 1, 0, &flat),
+            (8, 1, 1, &changed),
+            (8, 2, 1, &flat),
+        ] {
+            let mut raw = Vec::new();
+            serialize(input, &mut raw).unwrap();
+            let mut prior = flate2::write::DeflateEncoder::new(
+                vec![0; RECORD as usize],
+                flate2::Compression::default(),
+            );
+            prior.write_all(&raw).unwrap();
+            let framed = prior.finish().unwrap();
+            let payload = &framed[RECORD as usize..];
+            let checksum = record_crc(key, (x, z), payload);
+            assert_eq!(batch.encode(key, x, z, input), Some(checksum));
+            assert_eq!(batch.previous, raw);
+            assert_eq!(
+                &batch.record[..4],
+                &descriptor(x, z, payload.len() as u32).to_le_bytes()
+            );
+            assert_eq!(&batch.record[4..8], &checksum.to_le_bytes());
+            assert_eq!(&batch.record[8..], payload);
+            assert_eq!(&decode(&batch.record[8..]).unwrap(), input);
+        }
+    }
+
+    #[test]
     fn unrepresentable_records_cannot_block_the_next_valid_put() {
         let dir =
             std::env::temp_dir().join(format!("horizon-lod-span-limit-{}", std::process::id()));
@@ -992,22 +1088,25 @@ mod tests {
         }
         assert!(raw_size(std::iter::repeat_n(&values[0], 42)).is_some());
         assert!(raw_size(std::iter::repeat_n(&values[0], 43)).is_none());
-        cache.put(-1, 32, &values);
+        let mut batch = WriteBatch::default();
+        batch.put(&cache, -1, 32, &values);
+        assert!(batch.raw.capacity() <= WriteBatch::KEEP);
+        assert!(batch.previous.is_empty());
         assert_eq!(*cache.get(-1, 32).unwrap(), values);
         let file = dir.join("r.-1.1.hlod");
         let before = std::fs::metadata(&file).unwrap().len();
         values[0].spans.push(span);
-        cache.put(-2, 32, &values);
+        batch.put(&cache, -2, 32, &values);
         values[0] = Column::default();
         values[0].spans.push(Span {
             min: 8,
             max: 8,
             ..span
         });
-        cache.put(-3, 32, &values);
+        batch.put(&cache, -3, 32, &values);
         assert_eq!(std::fs::metadata(&file).unwrap().len(), before);
         for x in [-2, -3] {
-            cache.put(x, 32, &columns(9));
+            batch.put(&cache, x, 32, &columns(9));
             assert_eq!(*cache.get(x, 32).unwrap(), columns(9));
         }
         drop(cache);

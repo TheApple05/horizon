@@ -2864,12 +2864,13 @@ impl SaveDir {
             if !self.lod_saved(x, z) {
                 return None;
             }
-            let mut region = RegionFile::open(self.region_path("region", x >> 5, z >> 5)).ok()?;
-            let mut root = region
-                .read(ChunkPos::new(x, z))
-                .ok()??
-                .nbt(Limits::default())
-                .ok()?;
+            let mut root = RegionFile::read_chunk(
+                self.region_path("region", x >> 5, z >> 5),
+                ChunkPos::new(x, z),
+            )
+            .ok()??
+            .nbt(Limits::default())
+            .ok()?;
             self.upgrade_record(Folder::Region, &mut root).ok()?;
             root
         };
@@ -4956,6 +4957,7 @@ impl<G: ChunkGenerator> crate::streaming::LodSampler for SavedLodSampler<G> {
                 details.push((key, newer));
             }
         }
+        let mut batch = crate::lod::cache::WriteBatch::default();
         for (key, generated) in self.inner.drain_details() {
             // A generation batch also returns neighbouring, unrequested chunks.
             // Their saved builds must take precedence too.
@@ -4964,7 +4966,7 @@ impl<G: ChunkGenerator> crate::streaming::LodSampler for SavedLodSampler<G> {
                 .columns
                 .clone()
                 .unwrap_or_else(|| {
-                    self.generated.put(key.0, key.1, &generated);
+                    batch.put(&self.generated, key.0, key.1, &generated);
                     generated
                 });
             details.push((key, columns));
@@ -5405,11 +5407,12 @@ impl SaveDir {
             pending.as_ref()
         } else {
             // Far-only reads must not populate the gameplay region cache across the whole view.
-            let mut region = RegionFile::open(self.region_path("region", x >> 5, z >> 5))?;
-            let mut root = region
-                .read(ChunkPos::new(x, z))?
-                .ok_or("saved chunk disappeared")?
-                .nbt(Limits::default())?;
+            let mut root = RegionFile::read_chunk(
+                self.region_path("region", x >> 5, z >> 5),
+                ChunkPos::new(x, z),
+            )?
+            .ok_or("saved chunk disappeared")?
+            .nbt(Limits::default())?;
             self.upgrade_record(Folder::Region, &mut root)?;
             from_disk = root;
             &from_disk

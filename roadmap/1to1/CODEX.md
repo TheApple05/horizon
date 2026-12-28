@@ -132,6 +132,32 @@ a successful replay still requires external review of provenance, scope,
 non-replayed roles, shared timelines and the lower bound. Never commit a
 player's save, licensed assets or personally identifying telemetry.
 
+### Keep private captures out of Git
+
+The registry checks [every packet file](../../tools/horizon_proof/packet_files.py)
+before replay. The public tree hook also checks staged blobs and the original
+trees of packet changes. Removing a private file in a later commit leaves it
+in history. Assemble the complete packet outside Git and check the staged
+tree with `python3 -B tools/check_public_tree.py` before committing.
+
+Include only the plan, report, named evidence roles, required profiles and
+streams, and reviewed comparison inputs. Use JSON for authority, comparison
+and presentation files, CSV for native frames and inputs, JSONL for event
+streams and parity, and .sig or .sshsig for a detached parity approval.
+Reject links, unlisted files, raw observations, columns, private binaries,
+pixels, NBT and Anvil data. Keep player information out of paths, labels
+and allowed file contents. Review every approved file for redistributability.
+The path check cannot determine the origin of its contents.
+
+Use only redistributable generated storage images. The canonical HLOD
+regions and final ledger-bound `storage-image/index` are supported.
+For other required generated companions, freeze `public_storage` in the
+protected workload cell as a map of relative image paths to SHA-256.
+Use index, dictionary or rollback, optionally followed by a dot or dash
+and a numeric generation, under an optional numeric dimension directory.
+Include every companion in the final allocation ledger. If an image
+cannot be shared in full, withhold registration and keep its costs open.
+
 ### Charge the entire mapping interval
 
 Normalize mapping, storage, compute and residency to the same monotonic
@@ -212,3 +238,5 @@ Add an explicit row to [implementation.md](implementation.md) with a local
 source or test link and a next challenge for any task that leaves OPEN.
 A MEASURED row also needs a `run` registered for each of its targets. CI
 replays that packet. Review its relevance to the task before changing status.
+
+For registered authority and parity evidence, follow [source and reference review](reference-review.md).
