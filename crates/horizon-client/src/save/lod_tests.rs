@@ -1391,3 +1391,125 @@ fn wrong_saved_position_cannot_replace_the_requested_columns() {
         check(&mut reader, Some(64));
     }
 }
+
+#[test]
+fn retained_region_reopens_after_a_replacement() {
+    let (_dir, world) = fixture();
+    let game = gameplay(&world);
+    let mut calls = 0;
+    let (x, z) = KEY;
+    save_separately(&world, 31);
+    let ChunkStart::Saved(first) = game.start_chunk(&mut calls, x, z) else {
+        panic!("missing original");
+    };
+    assert_eq!(first.get(0, 31, 0), 2);
+    let path = world.save.region_path("region", x >> 5, z >> 5);
+    let backup = path.with_extension("bak");
+    fs::rename(&path, &backup).unwrap();
+    save_separately(&world, 73);
+    let before = [fs::read(&path).unwrap(), fs::read(&backup).unwrap()];
+    assert!(matches!(
+        game.start_chunk(&mut calls, x, z),
+        ChunkStart::Failed | ChunkStart::Busy
+    ));
+    let ChunkStart::Saved(fresh) = game.start_chunk(&mut calls, x, z) else {
+        panic!("the next job still used the displaced file");
+    };
+    assert_eq!(fresh.get(0, 73, 0), 2);
+    assert_eq!(fresh.get(0, 31, 0), 0);
+    assert_eq!(calls, 0);
+    assert_eq!(
+        before,
+        [fs::read(&path).unwrap(), fs::read(&backup).unwrap()]
+    );
+}
+
+#[test]
+fn retained_region_reopens_only_on_a_new_save_request() {
+    let (_dir, world) = fixture();
+    let (x, z) = KEY;
+    let cache = &world.save.regions;
+    let root = &world.save.root;
+    let record = |height| Record::Tag(Arc::new(saved(Some(height))));
+    let write = |height| write_region_records(root, cache, "region", &[(KEY, &record(height))]);
+    write(31).unwrap();
+    let path = world.save.region_path("region", x >> 5, z >> 5);
+    let backup = path.with_extension("bak");
+    fs::rename(&path, &backup).unwrap();
+    save_separately(&world, 73);
+    let old = fs::read(&backup).unwrap();
+    let replaced = fs::read(&path).unwrap();
+    assert!(write(51).is_err());
+    assert_eq!(fs::read(&path).unwrap(), replaced);
+    assert_eq!(fs::read(&backup).unwrap(), old);
+    write(48).unwrap();
+    assert_eq!(fs::read(&backup).unwrap(), old);
+    let after = read_region_record(root, &RegionCache::default(), "region", x, z)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        after.tag.get("sections"),
+        saved(Some(48)).tag.get("sections")
+    );
+}
+
+#[test]
+fn retained_region_miss_does_not_hide_unresolved_publication() {
+    for warm in [false, true] {
+        let (_dir, world) = fixture();
+        let (x, z) = KEY;
+        let game = gameplay(&world);
+        let mut calls = 0;
+        if warm {
+            assert!(matches!(
+                game.start_chunk(&mut calls, x - 1, z),
+                ChunkStart::Proto(_)
+            ));
+        }
+        let path = world.save.region_path("region", x >> 5, z >> 5);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let pending = path.with_extension("mca.horizon-pending");
+        fs::write(&pending, b"pending").unwrap();
+        let result = game.start_chunk(&mut calls, x, z);
+        assert!(
+            matches!(result, ChunkStart::Busy),
+            "generation with an orphan marker, cached={warm}"
+        );
+        let mut reader = worker(&world);
+        assert!(reader.saved_columns(KEY, Instant::now()).is_none());
+        assert_eq!(calls, usize::from(warm));
+        assert!(!path.exists());
+        assert_eq!(fs::read(&pending).unwrap(), b"pending");
+        fs::remove_file(pending).unwrap();
+        save_separately(&world, 73);
+        assert!(matches!(
+            game.start_chunk(&mut calls, x, z),
+            ChunkStart::Saved(_)
+        ));
+        check(&mut reader, Some(73));
+    }
+}
+
+#[test]
+fn retained_region_late_error_cannot_evict_a_newer_handle() {
+    let (_dir, world) = fixture();
+    let (x, z) = KEY;
+    let key = (x >> 5, z >> 5);
+    let cache = &world.save.regions;
+    let path = world.save.region_path("region", key.0, key.1);
+    save_separately(&world, 31);
+    let get = || cached_region(cache, key, &path, false).unwrap().unwrap();
+    let first = get();
+    let fail = |kind| {
+        use_region(cache, key, &first, |_| {
+            Err::<(), _>(std::io::Error::from(kind))
+        })
+    };
+    assert!(fail(std::io::ErrorKind::WouldBlock).is_err());
+    assert!(Arc::ptr_eq(&first, &get()));
+    assert!(fail(std::io::ErrorKind::InvalidData).is_err());
+    let second = get();
+    assert!(!Arc::ptr_eq(&first, &second));
+    assert!(fail(std::io::ErrorKind::InvalidData).is_err());
+    assert!(Arc::ptr_eq(&second, &get()));
+}

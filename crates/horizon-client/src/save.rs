@@ -2039,7 +2039,7 @@ impl RegionFiles {
 /// The region file at `path` through the cache, which readers and the writer
 /// share, so a read never sees a header older than the sectors it points to.
 /// `create` makes a missing file (for a write); otherwise a missing file is
-/// `None`, until a write creates it.
+/// `None`. Check that absence again on the next request.
 fn cached_region(
     cache: &RegionCache,
     key: (i32, i32),
@@ -2052,7 +2052,7 @@ fn cached_region(
     // A miss in another slot must not hide a region created since then.
     // Permission and metadata failures also need to reach the caller.
     if let Some((cached, used)) = cache.regions.get_mut(&key)
-        && (cached.is_some() || (!create && !path.try_exists()?))
+        && (cached.is_some() || (!create && RegionFile::is_missing(path)?))
     {
         *used = now;
         return Ok(cached.clone());
@@ -2077,6 +2077,31 @@ fn cached_region(
     };
     cache.regions.insert(key, (region.clone(), now));
     Ok(region)
+}
+/// Use the retained file once. A replacement or an externally changed
+/// index can make the handle permanently unusable. Propagate the error and
+/// reopen on the next request. A failed batch may have committed a prefix.
+fn use_region<T>(
+    cache: &RegionCache,
+    key: (i32, i32),
+    region: &Arc<Mutex<RegionFile>>,
+    operation: impl FnOnce(&mut RegionFile) -> std::io::Result<T>,
+) -> Result<T> {
+    let result = {
+        let mut file = region.lock().map_err(|_| "region file poisoned")?;
+        operation(&mut file)
+    };
+    // Drop the file lock before touching the map. A newer request may
+    // already have replaced this handle. Contention needs no eviction.
+    if let Err(e) = &result
+        && e.kind() != std::io::ErrorKind::WouldBlock
+        && let Ok(mut cache) = cache.lock()
+        && let Some((Some(current), _)) = cache.regions.get(&key)
+        && Arc::ptr_eq(region, current)
+    {
+        cache.regions.remove(&key);
+    }
+    Ok(result?)
 }
 /// Write `records` into the region files of `folder` in place, as vanilla's
 /// `RegionFile.write` does: each chunk takes free sectors and the header
@@ -2109,10 +2134,12 @@ fn write_region_records(
         let Some(region) = cached_region(cache, (rx, rz), &path, create)? else {
             continue;
         };
-        let mut region = region.lock().map_err(|_| "region file poisoned")?;
-        if region.update_batch(&list, timestamp)? {
-            region.sync()?;
-        }
+        use_region(cache, (rx, rz), &region, |file| {
+            if file.update_batch(&list, timestamp)? {
+                file.sync()?;
+            }
+            Ok(())
+        })?;
     }
     Ok(())
 }
@@ -2268,10 +2295,7 @@ fn read_region_record(
     let Some(region) = cached_region(cache, key, &path, false)? else {
         return Ok(None);
     };
-    let record = region
-        .lock()
-        .map_err(|_| "region file poisoned")?
-        .read(ChunkPos::new(x, z))?;
+    let record = use_region(cache, key, &region, |file| file.read(ChunkPos::new(x, z)))?;
     Ok(match record {
         Some(r) => Some(r.nbt(Limits::saved())?),
         None => None,
