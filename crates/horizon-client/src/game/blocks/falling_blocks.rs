@@ -227,23 +227,7 @@ impl Game<'_> {
         let Some(Some(mesh)) = mesh else {
             return false;
         };
-        // Transient blocks follow the flags in this buffer. A failed growth
-        // must leave those layers drawable and this block on the CPU path.
-        if !self
-            .renderer
-            .as_ref()
-            .is_some_and(|r| r.reserve_block_instances(&mut blocks, 1))
-        {
-            return false;
-        }
-        blocks.push(
-            &mut self.prepared_model_draws.borrow_mut(),
-            out.len() as u32,
-            mesh,
-            origin.to_array(),
-            lights,
-        );
-        true
+        self.push_block_instance(&mut blocks, mesh, origin, lights, out)
     }
 
     /// Whether this frame's blocks can be drawn as instances: nothing wants their vertices,
@@ -283,12 +267,33 @@ impl Game<'_> {
         let Some(Some(mesh)) = mesh else {
             return false;
         };
+        self.push_block_instance(&mut blocks, mesh, origin, [light as u16; 6], out)
+    }
+
+    // Moving and falling blocks share the buffer with flag layers and beams.
+    // Reserve first so a failed growth leaves earlier draws intact and the
+    // caller can still emit this block's ordinary vertices.
+    fn push_block_instance(
+        &self,
+        blocks: &mut horizon_client::gfx::BlockInstances,
+        mesh: u32,
+        origin: glam::Vec3,
+        lights: [u16; 6],
+        out: &[Vertex],
+    ) -> bool {
+        if !self
+            .renderer
+            .as_ref()
+            .is_some_and(|r| r.reserve_block_instances(blocks, 1))
+        {
+            return false;
+        }
         blocks.push(
             &mut self.prepared_model_draws.borrow_mut(),
             out.len() as u32,
             mesh,
             origin.to_array(),
-            [light as u16; 6],
+            lights,
         );
         true
     }

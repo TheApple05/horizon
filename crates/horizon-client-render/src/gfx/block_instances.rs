@@ -242,7 +242,7 @@ pub(super) struct BlockDraws {
 }
 
 impl super::Renderer {
-    /// The flag draw and later beam draws share one instance buffer. A failed
+    /// Flags, beams and transient blocks share one instance buffer. A failed
     /// growth must leave enough room to draw everything already staged.
     pub fn reserve_block_instances(&self, staged: &mut BlockInstances, additional: usize) -> bool {
         let current = self.block_draws.as_ref().map(|draws| &draws.instances);
