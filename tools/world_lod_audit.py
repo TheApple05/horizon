@@ -24,6 +24,11 @@ import struct
 import sys
 import zlib
 
+try:
+    from xxhash import xxh32_intdigest as _xxh32
+except ImportError:
+    _xxh32 = None
+
 MAX_NBT = 8 * 1024 * 1024
 MAX_VISITS = 100_000
 # Bound copied data to 192 KiB per scan. Keep one full list and up to
@@ -282,13 +287,152 @@ def generation_status(data, x, z, validated=None):
     return "minecraft:" + stage, None
 
 
+def _lz4_checksum(data):
+    """The game's XXH32 Checksum adapter uses this seed and the low 28 bits."""
+    if _xxh32 is not None:
+        return _xxh32(data, seed=0x9747b28c) & 0x0fffffff
+    p1, p2, p3, p4, p5 = 2654435761, 2246822519, 3266489917, 668265263, 374761393
+    seed, mask = 0x9747b28c, 0xffffffff
+
+    def rotate(x, bits):
+        x &= mask
+        return ((x << bits) | (x >> (32 - bits))) & mask
+
+    bulk = len(data) & ~15
+    if bulk:
+        a, b, c, d = seed + p1 + p2, seed + p2, seed, seed - p1
+        for w, x, y, z in struct.iter_unpack("<4I", memoryview(data)[:bulk]):
+            a = rotate(a + w * p2, 13) * p1
+            b = rotate(b + x * p2, 13) * p1
+            c = rotate(c + y * p2, 13) * p1
+            d = rotate(d + z * p2, 13) * p1
+        h = rotate(a, 1) + rotate(b, 7) + rotate(c, 12) + rotate(d, 18)
+    else:
+        h = seed + p5
+    h += len(data)
+    while bulk + 4 <= len(data):
+        word, = struct.unpack_from("<I", data, bulk)
+        h = rotate(h + word * p3, 17) * p4
+        bulk += 4
+    for byte in data[bulk:]:
+        h = rotate(h + byte * p5, 11) * p1
+    h &= mask
+    h = ((h ^ (h >> 15)) * p2) & mask
+    h = ((h ^ (h >> 13)) * p3) & mask
+    return (h ^ (h >> 16)) & 0x0fffffff
+
+
+def _lz4_expand(block, size, capacity):
+    """Decode one independent block with the pinned Java reader's end checks."""
+    out = bytearray()
+    pos = 0
+
+    def run(n):
+        nonlocal pos
+        if n == 15:
+            while True:
+                if pos == len(block):
+                    raise ValueError
+                extra = block[pos]
+                pos += 1
+                n += extra
+                if extra < 255:
+                    break
+        return n
+
+    while pos < len(block):
+        token = block[pos]
+        pos += 1
+        count = run(token >> 4)
+        end = pos + count
+        left = size - len(out) - count
+        if end > len(block) or left < 0:
+            raise ValueError
+        out.extend(block[pos:end])
+        # The fast decoder's eight-byte copy guard uses the input buffer
+        # capacity. The stream also checks the exact consumed byte count.
+        if left < 8 or capacity - end < 8:
+            if left or end != len(block):
+                raise ValueError
+            return out
+        if end + 2 > len(block):
+            raise ValueError
+        distance = block[end] | block[end + 1] << 8
+        pos = end + 2
+        count = 4 + run(token & 15)
+        if distance > len(out) or count > left:
+            raise ValueError
+        if not distance:
+            # The pinned reader fills a zero-distance match with zeros.
+            out.extend(bytes(count))
+        elif count <= distance:
+            start = len(out) - distance
+            out.extend(out[start:start + count])
+        else:
+            # Overlap repeats the already decoded prefix of the match.
+            copies, tail = divmod(count, distance)
+            pattern = out[-distance:]
+            out.extend(pattern * copies)
+            out.extend(pattern[:tail])
+    raise ValueError
+
+
+def _lz4_payload(stream, length, digest):
+    """Read LZ4Block records within the payload and cumulative NBT limits."""
+    def take(n):
+        nonlocal length
+        if n > length:
+            raise ValueError
+        part = stream.read(min(n, 65536))
+        if len(part) < n:
+            part = bytearray(part)
+            while len(part) < n:
+                more = stream.read(min(n - len(part), 65536))
+                if not more:
+                    raise ValueError("short_payload")
+                part.extend(more)
+        length -= n
+        digest.update(part)
+        return part
+
+    data = bytearray()
+    capacity = 21
+    try:
+        while True:
+            magic, token, packed, size, check = struct.unpack("<8sBIII", take(21))
+            method = token >> 4
+            if magic != b"LZ4Block" or method not in (1, 2):
+                raise ValueError
+            if not size:
+                if packed or check or length:
+                    raise ValueError
+                return data, 0, None
+            if (size > 1 << (10 + (token & 15)) or not packed
+                    or packed > size + size // 255 + 16 or (method == 1 and packed != size)):
+                raise ValueError
+            if size > MAX_NBT - len(data):
+                return data, length, "nbt_limit"
+            block = take(packed)
+            if method == 2:
+                if packed > capacity:
+                    capacity = max(packed, capacity * 3 // 2)
+                block = _lz4_expand(block, size, capacity)
+            if _lz4_checksum(block) != check:
+                raise ValueError
+            data.extend(block)
+    except ValueError:
+        return data, length, "invalid_compression"
+
+
 def payload(stream, length, row, validated=None):
     # Keep hashing every stored byte even if the status decoder rejects the stream.
     digest = hashlib.sha256()
     codec = row["codec"]
     decoder = zlib.decompressobj(31 if codec == 1 else 15) if codec in (1, 2) else None
-    error = "unsupported_codec" if codec == 4 else None
-    data = bytearray()
+    if codec == 4:
+        data, length, error = _lz4_payload(stream, length, digest)
+    else:
+        data, error = bytearray(), None
     while length:
         block = stream.read(min(length, 65536))
         if not block:
