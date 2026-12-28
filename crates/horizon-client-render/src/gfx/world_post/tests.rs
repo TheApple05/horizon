@@ -729,38 +729,35 @@ fn native_taa_keeps_the_picture_it_displays() {
     let size = [32, 16];
     let screen = picture(&device, &queue, size, |_, _| 0.0);
     let mut uploads = crate::gfx::upload::Uploads::new(&device);
-    for (red, cut) in [(2.5, false), (2.5, false), (0.5, true)] {
-        if cut {
+    let bright = picture(&device, &queue, size, |_, _| 2.5);
+    // History still fits the neighbourhood of the dark stripe. A copy would
+    // show 0.5 immediately, whereas a resolve retains some of the old light.
+    let stripe = picture(
+        &device,
+        &queue,
+        size,
+        |x, _| if x == 16 { 0.5 } else { 2.5 },
+    );
+    for (frame_no, source) in [&bright, &stripe, &stripe].into_iter().enumerate() {
+        if frame_no == 2 {
             post.forget_history();
         }
         post.jitter(size, true, false, Mat4::IDENTITY, DVec3::ZERO, None);
         let (world, _) = post.prepare(&device, size, true, false).unwrap();
         let mut encoder = device.create_command_encoder(&Default::default());
-        let color = wgpu::Color {
-            r: red,
-            g: 0.25,
-            b: 0.0,
-            a: 0.75,
-        };
-        drop(encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &world,
-                depth_slice: None,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(color),
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
-            ..Default::default()
-        }));
+        post.finish_with(&mut encoder, &world, &post.bind(&device, source), None);
         post.finish(&device, &queue, &mut uploads, &mut encoder, &screen, None);
         uploads.finish(&encoder);
         queue.submit([encoder.finish()]);
         let (_, frame, history) = post.taa_frame().unwrap();
         let saved = &history.history[(frame.index % 2) as usize];
         let shown = pixels(&device, &queue, screen.texture());
-        assert!(shown.iter().all(|c| *c == [red as f32, 0.25, 0.0, 0.75]));
+        let centre = shown[8 * 32 + 16];
+        match frame_no {
+            0 => assert_eq!(centre, [2.5, 2.5, 2.5, 1.0]),
+            1 => assert!((2.2..2.49).contains(&centre[0]), "{centre:?}"),
+            _ => assert_eq!(centre, [0.5, 0.5, 0.5, 1.0]),
+        }
         assert_eq!(pixels(&device, &queue, saved.texture()), shown);
     }
 }

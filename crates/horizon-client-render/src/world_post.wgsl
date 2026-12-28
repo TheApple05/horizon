@@ -256,13 +256,19 @@ struct TaaOutputs {
     @location(1) screen: vec4<f32>,
 }
 
+// These round up to powers of two on a nearest store, and down on a
+// truncating store. Test the actual attachment conversion, not pack2x16float.
+@fragment fn fs_taa_rounding() -> @location(0) vec4<f32> {
+    return vec4(0.9999, 0.49995, 0.249975, 0.1249875);
+}
+
 override taa_unorm: bool = false;
 
 // At 1:1 the screen used to sample the just-written half-float history.
 @fragment fn fs_taa_screen(in: PostOut) -> TaaOutputs {
     let color = resolve_taa(in);
     // Two float targets can do the same conversion themselves. For an
-    // eight-bit screen, keep the ten fraction bits of a half-float store
+    // tested truncating store, keep the ten fraction bits of a half float
     // before unorm conversion. Half subnormals all display as zero here.
     var screen = color;
     if taa_unorm {

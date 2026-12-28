@@ -113,7 +113,7 @@ struct TaaResources {
     layout: wgpu::BindGroupLayout,
     pipeline: wgpu::RenderPipeline,
     /// Only native TAA presenting straight to the frame needs a second output.
-    present: std::sync::OnceLock<Option<wgpu::RenderPipeline>>,
+    present: std::sync::OnceLock<Option<taa_pipeline::Present>>,
     /// `pipeline` for a pack's linear light, made with its first picture (`set_taa_source`).
     linear: Option<wgpu::RenderPipeline>,
     pipeline_layout: wgpu::PipelineLayout,
@@ -1086,7 +1086,7 @@ impl Post {
             && taa.external.is_none()
         {
             frame.present = self
-                .native_taa(device, res)
+                .native_taa(device, encoder, res)
                 .map(|pipeline| (pipeline, screen));
         }
         let (shown, _, skip_sharpen) = self.resolve_upscaler(
@@ -1164,7 +1164,13 @@ impl Post {
         };
         if res.linear.is_none() {
             let layout = &res.pipeline_layout;
-            res.linear = Some(taa_pipeline::make(device, &self.shader, layout, true, None));
+            res.linear = Some(taa_pipeline::make(
+                device,
+                &self.shader,
+                Some(layout),
+                true,
+                None,
+            ));
         }
         if taa.source.as_ref().is_none_or(|(s, _)| s != source) {
             let (sampler, depth) = (&self.sampler, &target.depth);
