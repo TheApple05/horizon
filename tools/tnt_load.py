@@ -373,7 +373,11 @@ def observe(args, ctl, report, proc, observer=None):
     actions = []
     # Begin at the same approach to ignition on both builds, including
     # when it takes much longer than four seconds to reach game tick 64.
-    approach = 6 if args.scene == "burst" else 64
+    stop_after = getattr(args, "stop_after", None)
+    if stop_after:
+        report["motion_only"] = True
+        report["requested_ticks"] = stop_after
+    approach = 0 if stop_after else 6 if args.scene == "burst" else 64
     maneuver = args.flight != "still"
     next_pan = math.inf
     rows, samples = [], []
@@ -416,6 +420,14 @@ def observe(args, ctl, report, proc, observer=None):
             before = time.perf_counter()
             sample = ctl("tnt-bench read", timeout=left)
             sample.update(t=time.perf_counter()-start, reply_ms=(time.perf_counter()-before)*1e3)
+            if getattr(args, "watch_effects", False):
+                # A producer count on its own does not prove a particle
+                # reached the screen. Keep the costs of this extra poll
+                # out of timing comparisons.
+                particles = ctl("tnt-bench effects", timeout=left)["particles"]
+                sample.update(emitters=particles.get("explosion_emitter", 0),
+                              sprites=particles.get("explosion", 0),
+                              effects_at=time.perf_counter()-start)
             if observer:
                 sample["observer"] = observer(None, left)
                 sample["observer"]["t"] = time.perf_counter() - start
@@ -435,6 +447,15 @@ def observe(args, ctl, report, proc, observer=None):
                 ctl(f"screenshot {args.out / f'frame-{len(samples):04}.png'}", timeout=30)
                 next_shot = now + .25
             if args.mode == "sprint" and len(rows) >= args.ticks:
+                break
+            if stop_after and len(rows) >= stop_after:
+                # Complete the server turn already under way. A freeze
+                # request cannot interrupt it. Report any extra ticks.
+                for key in ("a", "d", "space"):
+                    if args.flight != "still":
+                        ctl(f"key {key} up", timeout=left)
+                        if observer:
+                            observer(f"key {key} up", left)
                 break
             if args.mode == "realtime" and seen and len(rows) >= 20 and not actions and not maneuver:
                 if all(not r["live"] and not r["blasts"] for r in rows[-20:]):
@@ -467,8 +488,15 @@ def observe(args, ctl, report, proc, observer=None):
             raise RuntimeError("no live clip started")
         finish_clip(ctl, report, args.out)
     if args.mode == "realtime":
-        ctl("command tick freeze")
-        rows.extend(ctl("tnt-bench read")["rows"])
+        ctl("command tick freeze", timeout=args.timeout)
+        tail = ctl("tnt-bench read", timeout=args.timeout)
+        if tail["overflow"]:
+            raise RuntimeError("incomplete final server trace")
+        rows.extend(tail["rows"])
+        if any(row["index"] != i for i, row in enumerate(rows, 1)):
+            raise RuntimeError("server tick gap at freeze")
+        if stop_after:
+            report["extra_ticks"] = len(rows) - stop_after
     elif len(rows) != args.ticks:
         raise RuntimeError(f"expected {args.ticks} ticks, observed {len(rows)}")
     write_json(args.out / "ticks.json", rows)
@@ -554,6 +582,14 @@ def busy_frames(samples, rows, raw, report, other=False):
     report["expired_without_pose_samples"] = len(missing)
     report["expired_without_pose_before_sound"] = sum(not v.get("explosion_sounds", 0) for v in missing)
     report["terminal_poses_at_end"] = viewpoint(samples[-1]).get("terminal_poses", 0)
+    if not other and samples and "effects_at" in samples[0]:
+        report["effect_samples"] = {
+            k: dict(first=next((s[clock] for s in samples if s[k] > 0), None),
+                    updates=sum(a[k] != b[k] for a, b in zip(samples, samples[1:])),
+                    peak=max(s[k] for s in samples),
+                    while_held=max((s[k] for s in samples if s.get("holding")), default=0))
+            for k, clock in (("emitters", "effects_at"), ("sprites", "effects_at"), ("explosion_sounds", "t"))
+        }
     if not other:
         report["visible_gaps_to_check"] = [
             s["t"] for s in samples if 0 < s["ticks"] <= len(rows)
@@ -953,6 +989,10 @@ def main():
     p.add_argument("--mix", action="store_true", help="full mixer with silent device output in testing builds")
     p.add_argument("--timeout", type=int, default=120)
     p.add_argument("--ticks", type=int)
+    p.add_argument("--stop-after", type=int,
+                   help="motion-only real-time trial, request freeze after N completed live TNT ticks")
+    p.add_argument("--watch-effects", action="store_true",
+                   help="sample particle creation separately from sound in an untimed functional test")
     p.add_argument("--width", type=int, default=1920)
     p.add_argument("--height", type=int, default=1080)
     args = p.parse_args()
@@ -964,6 +1004,11 @@ def main():
         p.error("take the live clip in a separate real-time run up to 1080p")
     if args.flight != "still" and args.mode != "realtime":
         p.error("flight requires realtime mode")
+    if args.stop_after is not None and (
+        args.scene != "live" or args.mode != "realtime" or args.ticks is not None
+        or args.clip or not 1 <= args.stop_after < 80
+    ):
+        p.error("--stop-after needs 1..79 live realtime ticks and no --clip or --ticks")
     if args.ticks is None:
         args.ticks = dict(chain=400, live=120, burst=40)[args.scene]
     run(args)
