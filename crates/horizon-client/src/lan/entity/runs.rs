@@ -379,7 +379,9 @@ impl Entities {
             } else {
                 let mut chunks = empty_chunks();
                 if parallel {
-                    crate::parallel::par_chunks_mut_on(made, 64, lanes, |part| phase_one(part, None));
+                    crate::parallel::par_chunks_mut_on(made, 64, lanes, |part| {
+                        phase_one(part, None)
+                    });
                 } else {
                     phase_one(made, direct.then_some(&mut chunks));
                 }
