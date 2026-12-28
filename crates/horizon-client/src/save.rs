@@ -20,7 +20,7 @@ use crate::{
     biome::Biomes,
     chunk::{BIOME_STRATEGY, Chunk, ColumnLayout, Light, Section, block_strategy},
     mobs::{spawner::SpawnerExt, trial_spawner::TrialSpawnerExt},
-    streaming::ChunkGenerator,
+    streaming::{ChunkGenerator, ChunkStart},
 };
 use horizon_core::{
     paletted::PalettedContainer,
@@ -2049,8 +2049,10 @@ fn cached_region(
     let mut cache = cache.lock().map_err(|_| "region cache poisoned")?;
     cache.clock += 1;
     let now = cache.clock;
+    // A miss in another slot must not hide a region created since then.
+    // Permission and metadata failures also need to reach the caller.
     if let Some((cached, used)) = cache.regions.get_mut(&key)
-        && (cached.is_some() || !create)
+        && (cached.is_some() || (!create && !path.try_exists()?))
     {
         *used = now;
         return Ok(cached.clone());
@@ -2795,39 +2797,42 @@ impl SaveDir {
         }
     }
     /// A record as saved: the pending write first, then the region file.
-    fn read_record_raw(&self, folder: &str, x: i32, z: i32) -> Option<NamedTag> {
+    fn try_record_raw(&self, folder: &str, x: i32, z: i32) -> Result<Option<NamedTag>> {
         let pending = self
             .pending
             .lock()
-            .ok()?
+            .map_err(|_| "pending save queue poisoned")?
             .get(&(Folder::of(folder), x, z))
             .map(|(_, r)| r.clone());
         if let Some(record) = pending {
-            return record.tag().map(|t| (*t).clone());
+            return Ok(record.tag().map(|t| (*t).clone()));
         }
         let cache = match Folder::of(folder) {
             Folder::Region => &self.regions,
             Folder::Entities => &self.entity_regions,
             Folder::Poi => &self.poi_regions,
         };
-        match read_region_record(&self.root, cache, folder, x, z) {
-            Ok(record) => record,
-            Err(e) => {
-                crate::chunk_io::report_load_failure(&self.root, x, z, &e);
-                None
-            }
-        }
+        read_region_record(&self.root, cache, folder, x, z)
+    }
+    fn read_record_raw(&self, folder: &str, x: i32, z: i32) -> Option<NamedTag> {
+        self.try_record_raw(folder, x, z).unwrap_or_else(|e| {
+            crate::chunk_io::report_load_failure(&self.root, x, z, &e);
+            None
+        })
     }
     /// A record brought to the current version (`upgrade_record`).
-    fn read_record(&self, folder: &str, x: i32, z: i32) -> Option<NamedTag> {
-        let mut record = self.read_record_raw(folder, x, z)?;
-        match self.upgrade_record(Folder::of(folder), &mut record) {
-            Ok(()) => Some(record),
-            Err(e) => {
-                crate::chunk_io::report_load_failure(&self.root, x, z, &e);
-                None
-            }
+    fn try_record(&self, folder: &str, x: i32, z: i32) -> Result<Option<NamedTag>> {
+        let mut record = self.try_record_raw(folder, x, z)?;
+        if let Some(root) = &mut record {
+            self.upgrade_record(Folder::of(folder), root)?;
         }
+        Ok(record)
+    }
+    fn read_record(&self, folder: &str, x: i32, z: i32) -> Option<NamedTag> {
+        self.try_record(folder, x, z).unwrap_or_else(|e| {
+            crate::chunk_io::report_load_failure(&self.root, x, z, &e);
+            None
+        })
     }
     fn upgrade_record(&self, folder: Folder, record: &mut NamedTag) -> Result<()> {
         upgrade_record(folder, record, || {
@@ -2838,8 +2843,17 @@ impl SaveDir {
     }
     pub fn load(&self, x: i32, z: i32, registry: &BlockRegistry, biomes: &Biomes) -> Option<Chunk> {
         let root = self.read_record("region", x, z)?;
+        check_chunk_address(&root, x, z).ok()?;
+        self.loaded_column(&root, registry, biomes)
+    }
+    fn loaded_column(
+        &self,
+        root: &NamedTag,
+        registry: &BlockRegistry,
+        biomes: &Biomes,
+    ) -> Option<Chunk> {
         let tables = self.tables.get().map(|t| &**t);
-        let mut chunk = decode_with(&root, registry, biomes, tables, self.shape.column())?;
+        let mut chunk = decode_with(root, registry, biomes, tables, self.shape.column())?;
         load_light(&root.tag, &mut chunk, self.shape.sky_light);
         Some(chunk)
     }
@@ -2874,9 +2888,8 @@ impl SaveDir {
             self.upgrade_record(Folder::Region, &mut root).ok()?;
             root
         };
-        let tables = self.tables.get().map(|t| &**t);
-        let mut chunk = decode_with(&root, registry, biomes, tables, self.shape.column())?;
-        load_light(&root.tag, &mut chunk, self.shape.sky_light);
+        check_chunk_address(&root, x, z).ok()?;
+        let chunk = self.loaded_column(&root, registry, biomes)?;
         // Without its saved light (`isLightOn`) it would need the light engine: not one for the far ring.
         chunk.light_loaded.then_some(chunk)
     }
@@ -2893,6 +2906,7 @@ impl SaveDir {
         biomes: &Biomes,
     ) -> Option<SavedProto> {
         let root = self.read_record("region", x, z)?;
+        check_chunk_address(&root, x, z).ok()?;
         let tables = self.tables.get().map(|t| &**t);
         decode_proto(&root, registry, biomes, tables, self.shape.column())
     }
@@ -5465,11 +5479,7 @@ impl SaveDir {
             from_disk = root;
             &from_disk
         };
-        if !matches!(root.tag.get("xPos"),Some(Tag::Int(value)) if *value==x)
-            || !matches!(root.tag.get("zPos"),Some(Tag::Int(value)) if *value==z)
-        {
-            return Err("saved terrain coordinates do not match the requested chunk".into());
-        }
+        check_chunk_address(root, x, z)?;
         // Proto saves may still be missing decoration from their neighbors.
         if text(root.tag.get("Status"))
             .is_some_and(|status| status != "minecraft:full" && status != "full")
@@ -5485,6 +5495,80 @@ impl SaveDir {
         )
         .map(Some)
         .ok_or_else(|| "invalid saved terrain".into())
+    }
+}
+
+fn check_chunk_address(root: &NamedTag, x: i32, z: i32) -> Result<()> {
+    if !matches!(root.tag.get("xPos"), Some(Tag::Int(value)) if *value == x)
+        || !matches!(root.tag.get("zPos"), Some(Tag::Int(value)) if *value == z)
+    {
+        return Err("saved terrain coordinates do not match the requested chunk".into());
+    }
+    Ok(())
+}
+
+impl<G: ChunkGenerator> Persistent<G> {
+    // Consume a single saved snapshot for both the final and proto cases.
+    // A second lookup after beginning generation can miss a saved edit or
+    // silently fail while a writer is publishing the very same region.
+    fn begin_saved(&self, worker: &mut G::Worker, x: i32, z: i32) -> Result<ChunkStart> {
+        let registry = self.registry.registry;
+        let tables = self
+            .save
+            .tables
+            .get_or_init(|| Arc::new(SaveTables::new(&self.registry)));
+        let Some(root) = self.save.try_record("region", x, z)? else {
+            return Ok(ChunkStart::Proto(self.inner.proto(worker, x, z)));
+        };
+        check_chunk_address(&root, x, z)?;
+        let status = root
+            .tag
+            .get("Status")
+            .map(ChunkStatus::from_nbt)
+            .transpose()?
+            .unwrap_or(ChunkStatus::Full);
+        if status != ChunkStatus::Full {
+            let saved = if status >= ChunkStatus::Terrain {
+                Some(
+                    decode_proto(
+                        &root,
+                        registry,
+                        &self.biomes,
+                        Some(tables),
+                        self.save.shape.column(),
+                    )
+                    .ok_or("invalid saved proto chunk")?,
+                )
+            } else {
+                None
+            };
+            drop(root);
+            let mut proto = self.inner.proto(worker, x, z);
+            if let Some(saved) = saved {
+                self.inner.restore_proto(&mut proto, saved);
+            }
+            return Ok(ChunkStart::Proto(proto));
+        }
+        let mut chunk = self
+            .save
+            .loaded_column(&root, registry, &self.biomes)
+            .ok_or("invalid saved full chunk")?;
+        drop(root);
+        for section in &mut chunk.sections {
+            Arc::make_mut(section).compact();
+        }
+        if let Some(mut entities) = self.save.try_record("entities", x, z)? {
+            if let Some(pos) = entities.tag.get("Position")
+                && !matches!(pos, Tag::IntArray(v) if v.as_slice() == [x, z])
+            {
+                return Err("saved entities do not match the requested chunk".into());
+            }
+            let Some(Tag::List(list)) = entities.tag.get_mut("Entities") else {
+                return Err("missing saved entity list".into());
+            };
+            chunk.entities = std::mem::take(list);
+        }
+        Ok(ChunkStart::Saved(chunk))
     }
 }
 
@@ -5533,6 +5617,21 @@ impl<G: ChunkGenerator> ChunkGenerator for Persistent<G> {
             waiting: false,
             generated,
         })
+    }
+    fn start_chunk(&self, worker: &mut G::Worker, x: i32, z: i32) -> ChunkStart {
+        match self.begin_saved(worker, x, z) {
+            Ok(chunk) => chunk,
+            Err(e)
+                if e.downcast_ref::<std::io::Error>()
+                    .is_some_and(|e| e.kind() == std::io::ErrorKind::WouldBlock) =>
+            {
+                ChunkStart::Busy
+            }
+            Err(e) => {
+                crate::chunk_io::report_load_failure(&self.save.root, x, z, &e);
+                ChunkStart::Failed
+            }
+        }
     }
     fn load(&self, x: i32, z: i32) -> Option<Chunk> {
         self.save

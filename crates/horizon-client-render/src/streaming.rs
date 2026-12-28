@@ -17,8 +17,10 @@ use horizon_threads::jobs::{Class, PerWorker, Rank, Registration, Source};
 use horizon_world::block_render::FaceVisibility;
 use horizon_world::worldgen::decoration_order::DecorationOrder;
 use std::{
+    cmp::Reverse,
     collections::{BinaryHeap, HashSet, VecDeque},
     sync::{Arc, Condvar, Mutex, MutexGuard, RwLock, TryLockError},
+    time::{Duration, Instant},
 };
 
 /// How long a worker waits with nothing to do before it gives back its
@@ -61,6 +63,16 @@ pub mod job_stats {
 }
 /// A chunk under generation, opaque to the streamer.
 pub type Proto = Box<dyn std::any::Any + Send>;
+
+/// First result for a requested column. An unavailable save must never
+/// be mistaken for permission to generate a replacement.
+pub enum ChunkStart {
+    Saved(Chunk),
+    Proto(Proto),
+    Busy,
+    Failed,
+}
+
 /// Chunk generation in vanilla's stages: a neighbour-independent proto chunk
 /// (biomes, noise, surface, carvers), decoration of a 3x3 neighbourhood
 /// (FEATURES, which may write into neighbours), then conversion of a chunk
@@ -92,6 +104,13 @@ pub trait ChunkGenerator: Send + Sync + 'static {
     /// A previously saved final chunk, bypassing generation.
     fn load(&self, _x: i32, _z: i32) -> Option<Chunk> {
         None
+    }
+    /// Resolve a saved chunk or start generation with one authoritative read.
+    fn start_chunk(&self, worker: &mut Self::Worker, x: i32, z: i32) -> ChunkStart {
+        match self.load(x, z) {
+            Some(chunk) => ChunkStart::Saved(chunk),
+            None => ChunkStart::Proto(self.proto(worker, x, z)),
+        }
     }
     /// What a loaded chunk needs from the generator before the game uses it,
     /// on the worker that loaded it.
@@ -296,6 +315,7 @@ pub struct FinalWrites {
 }
 pub enum Done {
     Generated(Chunk),
+    RetryLoad(i32, i32, Duration),
     /// A proto chunk, and whether it was decorated (loaded so from the save).
     Proto(i32, i32, Proto, bool),
     /// A decorated region, the region indices of its final chunks and what
@@ -568,6 +588,9 @@ pub struct Streaming {
 /// `Streaming::update` while a world loaded.
 #[derive(Default)]
 struct GenerationScan {
+    // A waiting column stays in `generating` so a duplicate can't overtake
+    // it. It consumes no worker slot until it is actually scheduled again.
+    retries: BinaryHeap<Reverse<(Instant, (i32, i32))>>,
     exhausted: bool,
     center: (i32, i32),
     radius: i32,
@@ -584,6 +607,19 @@ struct GenerationScan {
     plan_basis: Option<bool>,
 }
 impl GenerationScan {
+    fn release_retries(&mut self, generating: &mut FxHashSet<(i32, i32)>, now: Instant) {
+        while let Some(&Reverse((due, key))) = self.retries.peek() {
+            if due > now {
+                break;
+            }
+            self.retries.pop();
+            generating.remove(&key);
+            // The nearest missing column may precede the plan's cursor.
+            // Recompute demand, including any move since the failed load.
+            self.invalidate();
+        }
+    }
+
     fn same_ranges(&self, ranges: &Ranges<'_>) -> bool {
         self.center == ranges.center
             && self.radius == ranges.radius
@@ -651,6 +687,7 @@ impl GenerationScan {
         capacity: usize,
     ) -> Option<Vec<(i64, i32, i32)>> {
         // Generation (load or proto), closest first, bounded in flight.
+        let capacity = capacity.saturating_add(self.retries.len());
         let (margin, reach) = Ranges::margins(input.decorates);
         if input.remote
             || input.generating.len() >= capacity
@@ -856,11 +893,12 @@ impl<G: ChunkGenerator> Source for Jobs<G> {
         );
         if let Some((kind, started)) = started {
             // A generation job that found the column saved loaded it.
-            let kind = if kind == 1 && matches!(done, Some(Done::Generated(_))) {
-                0
-            } else {
-                kind
-            };
+            let kind =
+                if kind == 1 && matches!(done, Some(Done::Generated(_) | Done::RetryLoad(..))) {
+                    0
+                } else {
+                    kind
+                };
             let cpu = crate::spans::thread_cpu().unwrap_or_default();
             job_stats::add(kind, cpu.saturating_sub(started).as_nanos() as u64);
         }
@@ -896,16 +934,17 @@ impl<G: ChunkGenerator> Jobs<G> {
             mesh_scratch,
         } = local;
         let done = match job {
-            Job::Generate(x, z) => match generator.load(x, z) {
-                Some(chunk) => {
+            Job::Generate(x, z) => match generator.start_chunk(&mut *worker, x, z) {
+                ChunkStart::Saved(chunk) => {
                     generator.prepare_loaded(&mut *worker, &chunk);
                     Done::Generated(chunk)
                 }
-                None => {
-                    let proto = generator.proto(&mut *worker, x, z);
+                ChunkStart::Proto(proto) => {
                     let decorated = generator.is_decorated(&proto);
                     Done::Proto(x, z, proto, decorated)
                 }
+                ChunkStart::Busy => Done::RetryLoad(x, z, Duration::from_millis(40)),
+                ChunkStart::Failed => Done::RetryLoad(x, z, Duration::from_secs(5)),
             },
             Job::Decorate(x, z, mut region, finals) => {
                 // The final chunks' proto chunks, made here: a
@@ -1625,6 +1664,13 @@ impl Streaming {
         let mut stale = Vec::new();
         for done in deferred.into_iter().chain(received) {
             match done {
+                Done::RetryLoad(x, z, delay) => {
+                    if self.generating.contains(&(x, z)) {
+                        self.generation_scan
+                            .retries
+                            .push(Reverse((Instant::now() + delay, (x, z))));
+                    }
+                }
                 Done::Proto(x, z, proto, decorated) => {
                     self.generation_scan.exhausted = false;
                     self.generating.remove(&(x, z));
@@ -2086,6 +2132,10 @@ impl Streaming {
         (uploads, removed)
     }
     fn schedule_generation(&mut self, world: &World, workers: usize) {
+        if !self.generation_scan.retries.is_empty() {
+            self.generation_scan
+                .release_retries(&mut self.generating, Instant::now());
+        }
         let input = GenerationInputs {
             ranges: Ranges {
                 center: self.center,
@@ -2249,6 +2299,7 @@ impl Streaming {
             *queue = std::collections::BinaryHeap::from(saves);
         }
         self.generating.clear();
+        self.generation_scan.retries.clear();
         self.decorating = 0;
         self.decorating_finals.clear();
         self.finishing.clear();
@@ -3685,6 +3736,40 @@ mod tests {
         wanted.dedup();
         wanted.truncate(capacity - input.generating.len());
         wanted
+    }
+
+    #[test]
+    fn generation_retries_release_capacity_and_revisit_the_first_missing_column() {
+        let mut f = GenerationFixture::new(3, false);
+        let mut gate = GenerationScan::default();
+        let first = gate.candidates(f.input(), 1).unwrap()[0];
+        let key = (first.1, first.2);
+        f.generating.insert(key);
+        let start = Instant::now();
+        let due = start + Duration::from_millis(40);
+        gate.retries.push(Reverse((due, key)));
+        gate.release_retries(&mut f.generating, start);
+        // Still wanted, no duplicate, and the next job gets the one worker.
+        let next = gate.candidates(f.input(), 1).unwrap();
+        assert_eq!(next.len(), 1);
+        assert_ne!(next[0], first);
+        let other = (next[0].1, next[0].2);
+        f.generating.insert(other);
+        assert!(gate.candidates(f.input(), 1).is_none());
+        gate.retries
+            .push(Reverse((due + Duration::from_secs(5), other)));
+        gate.release_retries(&mut f.generating, due);
+        assert!(f.generating.contains(&other));
+        assert_eq!(gate.candidates(f.input(), 1).unwrap(), vec![first]);
+        // A retry never submits a job directly. Moving while blocked must
+        // drop the old demand, even after the longer deadline expires.
+        f.center = (1000, 1000);
+        gate.release_retries(&mut f.generating, due + Duration::from_secs(5));
+        assert!(f.generating.is_empty() && gate.retries.is_empty());
+        assert_eq!(
+            gate.candidates(f.input(), 1).unwrap(),
+            baseline_candidates(f.input(), 1)
+        );
     }
 
     #[test]
