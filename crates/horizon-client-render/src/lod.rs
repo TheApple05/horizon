@@ -12,6 +12,7 @@ pub mod cache;
 mod handoff_tests;
 mod index;
 mod mesh;
+mod reduction;
 #[cfg(test)]
 mod reduction_tests;
 use horizon_world::registry::BlockStateId;
@@ -315,57 +316,36 @@ impl Column {
         if width == 1 {
             return columns[z * 16 + x].clone();
         }
-        let mut events = Vec::new();
+        // Air casts no vote. If every nonempty column has the same runs,
+        // there is only one material and one light pair at each height.
+        let mut common: &[Span] = &[];
         for dz in z..z + width {
             for dx in x..x + width {
-                for span in &columns[dz * 16 + dx].spans {
-                    let material = (span.state, span.biome, span.light);
-                    events.push((span.min, material, 1));
-                    events.push((span.max, material, -1));
+                let runs = columns[dz * 16 + dx].spans.as_slice();
+                if !runs.is_empty() {
+                    if common.is_empty() {
+                        common = runs;
+                    } else if runs != common {
+                        return reduction::reduce_mixed(columns, x, z, width);
+                    }
                 }
             }
         }
-        events.sort_unstable_by_key(|event| event.0);
+        // The public Spans type can contain arbitrary intervals. Overlap
+        // and out-of-order inputs still need the general sweep.
+        if common.iter().any(|s| s.min >= s.max)
+            || common.windows(2).any(|pair| pair[0].max > pair[1].min)
+        {
+            return reduction::reduce_mixed(columns, x, z, width);
+        }
         let mut result = Self::default();
-        let mut votes = Vec::<((BlockStateId, u16), i32)>::new();
-        let mut sky = [0i32; 16];
-        let mut block = [0i32; 16];
-        let mut occupied = 0;
-        // Custom dimensions can extend below the Overworld's floor. Start
-        // the sweep at the first actual boundary, including buried spans.
-        let mut bottom = events.first().map_or(0, |event| event.0);
-        for (y, material, change) in events {
-            if bottom < y {
-                if occupied > 0
-                    && let Some(&((state, biome), _)) =
-                        votes.iter().max_by_key(|&(material, count)| {
-                            (*count, std::cmp::Reverse((material.0.0, material.1)))
-                        })
-                {
-                    // Lighting must not split votes for the same material.
-                    // Reduction can expose buried faces; retain the brightest
-                    // actual light in this occupied footprint, per channel.
-                    let light = (sky.iter().rposition(|&n| n > 0).unwrap_or(0) << 4)
-                        | (block.iter().rposition(|&n| n > 0).unwrap_or(0) << 12);
-                    result.push(Span {
-                        min: bottom,
-                        max: y,
-                        state,
-                        biome,
-                        light: light as u16,
-                    });
-                }
-                bottom = y;
-            }
-            occupied += change;
-            sky[usize::from((material.2 >> 4) & 15)] += change;
-            block[usize::from((material.2 >> 12) & 15)] += change;
-            let material = (material.0, material.1);
-            if let Some(vote) = votes.iter_mut().find(|vote| vote.0 == material) {
-                vote.1 += change;
-            } else {
-                votes.push((material, change));
-            }
+        for &span in common {
+            // Normalize unused light bits and merge adjacent equal runs,
+            // just as the sweep does. A reduced cell has no leaf surface.
+            result.push(Span {
+                light: span.light & 0xf0f0,
+                ..span
+            });
         }
         result
     }
