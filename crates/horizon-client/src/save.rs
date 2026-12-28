@@ -5071,82 +5071,170 @@ impl<G: ChunkGenerator> crate::streaming::LodSampler for SavedLodSampler<G> {
     }
 }
 
-/// Read one palette index without expanding the other entries in the section.
-fn lod_palette_index(
-    container: &Tag,
-    index: usize,
-    entries: usize,
-    minimum_bits: u32,
-) -> Option<usize> {
-    let Tag::List(palette) = container.get("palette")? else {
-        return None;
-    };
-    if palette.is_empty() || palette.len() > entries || index >= entries {
+/// Decode the non-straddling palette words once per section. The output
+/// is a block or biome palette index for every cell, including the tail.
+fn lod_indices(container: &Tag, count: usize, min_bits: u32, output: &mut [u16]) -> Option<()> {
+    if count == 0 || count > output.len() {
         return None;
     }
-    if palette.len() == 1 {
-        return Some(0);
+    if count == 1 {
+        output.fill(0);
+        return Some(());
     }
-    let bits = (usize::BITS - (palette.len() - 1).leading_zeros()).max(minimum_bits);
+    let bits = (usize::BITS - (count - 1).leading_zeros()).max(min_bits);
     let per_word = 64 / bits as usize;
-    let Tag::LongArray(data) = container.get("data")? else {
+    let Tag::LongArray(words) = container.get("data")? else {
         return None;
     };
-    if data.len() != entries.div_ceil(per_word) {
+    if words.len() != output.len().div_ceil(per_word) {
         return None;
     }
-    let value = ((data[index / per_word] as u64 >> ((index % per_word) * bits as usize))
-        & ((1 << bits) - 1)) as usize;
-    (value < palette.len()).then_some(value)
+    let mask = (1u64 << bits) - 1;
+    for (&word, cells) in words.iter().zip(output.chunks_mut(per_word)) {
+        let mut word = word as u64;
+        for id in cells {
+            let value = (word & mask) as usize;
+            if value >= count {
+                return None;
+            }
+            *id = value as u16;
+            word >>= bits;
+        }
+    }
+    Some(())
 }
-fn lod_light_layers(sections: &[(i32, &Tag)], layout: ColumnLayout, sky_light: bool) -> Box<[u8]> {
-    let mut layers = vec![(None, None); layout.sections()];
-    for &(y, section) in sections {
-        let layer = |name: &str| match section.get(name) {
-            Some(Tag::ByteArray(data)) if data.len() == 2048 => Some(&data[..]),
+
+// Uniform sky or emission needs one nibble. A missing sky section borrows
+// the 16x16 bottom slice of the next layer above it.
+#[derive(Clone, Copy)]
+enum Nibbles<'a> {
+    Flat(u8),
+    Packed(&'a [u8]),
+}
+impl<'a> Nibbles<'a> {
+    fn from_data(bytes: &'a [u8]) -> Self {
+        let first = bytes[0];
+        if first >> 4 == first & 15 && bytes.iter().all(|&n| n == first) {
+            Self::Flat(first & 15)
+        } else {
+            Self::Packed(bytes)
+        }
+    }
+    fn bottom(self) -> Self {
+        match self {
+            Self::Packed(bytes) => Self::from_data(&bytes[..128]),
+            flat => flat,
+        }
+    }
+    fn get(self, i: usize) -> u8 {
+        match self {
+            Self::Flat(n) => n,
+            // Either 2048 packed bytes or the inherited 128-byte row.
+            Self::Packed(bytes) => (bytes[(i / 2) & (bytes.len() - 1)] >> ((i & 1) * 4)) & 15,
+        }
+    }
+}
+#[derive(Clone, Copy)]
+struct LodLight<'a> {
+    sky: Nibbles<'a>,
+    block: Nibbles<'a>,
+}
+impl LodLight<'_> {
+    fn flat(self) -> Option<u8> {
+        match (self.sky, self.block) {
+            (Nibbles::Flat(s), Nibbles::Flat(b)) => Some(s << 4 | b),
             _ => None,
+        }
+    }
+    fn at(self, i: usize) -> u8 {
+        self.sky.get(i) << 4 | self.block.get(i)
+    }
+}
+
+fn lod_light_layers<'a>(
+    sections: &[Option<&'a Tag>],
+    sky_light: bool,
+) -> Option<Vec<LodLight<'a>>> {
+    let mut layers = Vec::with_capacity(sections.len());
+    let mut above = Nibbles::Flat(if sky_light { 15 } else { 0 });
+    for &section in sections.iter().rev() {
+        let layer = |name: &str| match section.and_then(|s| s.get(name)) {
+            Some(Tag::ByteArray(data)) if data.len() == 2048 => {
+                Some(Some(Nibbles::from_data(data)))
+            }
+            Some(_) => None,
+            None => Some(None),
         };
-        layers[(y - (layout.min_y() >> 4)) as usize] = (
-            if sky_light { layer("SkyLight") } else { None },
-            layer("BlockLight"),
-        );
-    }
-    let mut light = vec![0u8; layout.sections() * 4096].into_boxed_slice();
-    let mut above = [if sky_light { 15u8 } else { 0 }; 256];
-    let nibble = |data: &[u8], index: usize| (data[index / 2] >> ((index & 1) * 4)) & 15;
-    for si in (0..layout.sections()).rev() {
-        let (sky, block) = layers[si];
-        let section = &mut light[si * 4096..(si + 1) * 4096];
-        for (index, value) in section.iter_mut().enumerate() {
-            *value = sky.map_or(above[index & 255], |data| nibble(data, index)) << 4
-                | block.map_or(0, |data| nibble(data, index));
+        let block = layer("BlockLight")?.unwrap_or(Nibbles::Flat(0));
+        let mut sky = above;
+        if let Some(actual) = layer("SkyLight")?
+            && sky_light
+        {
+            sky = actual;
+            above = actual.bottom();
         }
-        // Missing sky layers inherit the bottom layer above, as load_light does.
-        for (index, value) in above.iter_mut().enumerate() {
-            *value = section[index] >> 4;
-        }
+        layers.push(LodLight { sky, block });
     }
-    light
+    layers.reverse();
+    Some(layers)
 }
-fn lod_face_light(light: &[u8], x: usize, y: usize, z: usize) -> u16 {
-    let index = y * 256 + z * 16 + x;
-    let mut sky = light[index] >> 4;
-    let mut block = light[index] & 15;
-    for (valid, index) in [
-        (x > 0, index.wrapping_sub(1)),
-        (x < 15, index + 1),
-        (z > 0, index.wrapping_sub(16)),
-        (z < 15, index + 16),
-        (y > 0, index.wrapping_sub(256)),
-        (index + 256 < light.len(), index + 256),
-    ] {
-        if valid {
-            sky = sky.max(light[index] >> 4);
-            block = block.max(light[index] & 15);
+
+// Expand at most one section plus two adjacent rows. A uniform section
+// with equal neighbors needs only one value for all 4,096 face samples.
+fn lod_faces(light: &[LodLight<'_>], si: usize, result: &mut [u8; 4096]) -> Option<u8> {
+    let section = light[si];
+    if let Some(n) = section.flat()
+        && (si == 0 || light[si - 1].flat() == Some(n))
+        && (si + 1 == light.len() || light[si + 1].flat() == Some(n))
+    {
+        return Some(n);
+    }
+    fn merge(a: u8, b: u8) -> u8 {
+        (a & 0xf0).max(b & 0xf0) | (a & 15).max(b & 15)
+    }
+    // The middle 4,096 bytes are indexed y-z-x, with one slice below
+    // and above. Each nibble takes its own maximum over the six faces.
+    let mut block = [0u8; 4096 + 512];
+    if si > 0 {
+        for (i, p) in block[..256].iter_mut().enumerate() {
+            *p = light[si - 1].at(i + 3840);
         }
     }
-    u16::from(sky) << 4 | u16::from(block) << 12
+    if si + 1 < light.len() {
+        for (i, p) in block[4352..].iter_mut().enumerate() {
+            *p = light[si + 1].at(i);
+        }
+    }
+    if let Some(value) = section.flat() {
+        result.fill(value);
+        for i in 0..256 {
+            result[i] = merge(value, block[i]);
+            result[3840 + i] = merge(value, block[4352 + i]);
+        }
+        return None;
+    }
+    for (i, p) in block[256..4352].iter_mut().enumerate() {
+        *p = section.at(i);
+    }
+    for (i, face) in result.iter_mut().enumerate() {
+        let mut v = merge(block[i + 256], merge(block[i], block[i + 512]));
+        if i & 15 != 0 {
+            v = merge(v, block[i + 255]);
+        }
+        if i & 15 != 15 {
+            v = merge(v, block[i + 257]);
+        }
+        if i & 240 != 0 {
+            v = merge(v, block[i + 240]);
+        }
+        if i & 240 != 240 {
+            v = merge(v, block[i + 272]);
+        }
+        *face = v;
+    }
+    None
 }
+
 fn decode_lod_surfaces(
     root: &NamedTag,
     assets: &crate::assets::Assets,
@@ -5158,103 +5246,131 @@ fn decode_lod_surfaces(
         return None;
     };
     let water_state = assets.registry.default_state("minecraft:water");
-    let mut sections: Vec<_> = sections
-        .iter()
-        .filter_map(|section| {
-            let y = number(section.get("Y"))? as i32;
-            layout
-                .section_index(y * 16)
-                .is_some()
-                .then_some((y, section))
-        })
-        .collect();
-    sections.sort_unstable_by_key(|(y, _)| std::cmp::Reverse(*y));
-    let mut columns: Box<[crate::lod::Column; 256]> =
-        Box::new(std::array::from_fn(|_| crate::lod::Column {
-            surface: None,
-            spans: crate::lod::Spans::new(),
-        }));
+    let mut ordered = vec![None; layout.sections()];
+    for section in sections {
+        // Java section addresses are signed bytes. Do not wrap a large
+        // integer into another section, or interpret NaN as section zero.
+        let raw = section.get("Y")?;
+        if matches!(raw, Tag::Float(_) | Tag::Double(_)) {
+            return None;
+        }
+        let y = i32::from(i8::try_from(number(Some(raw))?).ok()?);
+        if let Some(si) = layout.section_index(y * 16)
+            && ordered[si].replace(section).is_some()
+        {
+            return None;
+        }
+    }
+    // Fill the one shared result in place. A separate boxed copy costs
+    // another entire column array until it can be moved into an Arc.
+    let mut result: LodSurfaces = Arc::new(std::array::from_fn(|_| crate::lod::Column::default()));
+    let columns = Arc::get_mut(&mut result)?;
     let mut water = [None; 256];
-    let light = lod_light_layers(&sections, layout, sky_light);
+    let light = lod_light_layers(&ordered, sky_light)?;
     let mut states = BTreeMap::new();
-    for (section_y, section) in sections {
+    for (si, section) in ordered.into_iter().enumerate().rev() {
+        let Some(section) = section else {
+            continue;
+        };
+        let section_y = (layout.min_y() >> 4) + si as i32;
         if let Some(blocks) = section.get("block_states") {
             let Tag::List(palette) = blocks.get("palette")? else {
                 return None;
             };
+            if palette.is_empty() || palette.len() > 4096 {
+                return None;
+            }
             // Resolve each state once per palette, rather than parsing NBT for every block.
             let palette: Vec<_> = palette
                 .iter()
                 .map(|entry| {
                     let descriptor = BlockState::from_nbt(entry).ok()?;
-                    let state = *states.entry(descriptor.clone()).or_insert_with(|| {
-                        assets
+                    let resolved = states.entry(descriptor).or_insert_with_key(|descriptor| {
+                        let state = assets
                             .registry
-                            .id(&descriptor)
-                            .or_else(|| assets.registry.default_state(&descriptor.name))
-                    });
-                    Some(state.map(|state| {
-                        let properties = assets.properties.heightmap_state(state);
-                        let fluid = matches!(
-                            descriptor.name.as_str(),
-                            "minecraft:water" | "minecraft:lava"
-                        );
-                        // Chorus is thin and non-solid but still far-End detail.
-                        let chorus = matches!(
-                            descriptor.name.as_str(),
-                            "minecraft:chorus_plant" | "minecraft:chorus_flower"
-                        );
-                        let solid = properties.blocks_motion_in_heightmap();
-                        // Kelp and seagrass: the water they hold. Left out, the
-                        // water stopped short where they reach the surface.
-                        match water_state {
-                            Some(water) if !fluid && !solid && properties.has_fluid() => {
-                                (water, true, true)
+                            .id(descriptor)
+                            .or_else(|| assets.registry.default_state(&descriptor.name));
+                        state.map(|state| {
+                            let properties = assets.properties.heightmap_state(state);
+                            let fluid = matches!(
+                                descriptor.name.as_str(),
+                                "minecraft:water" | "minecraft:lava"
+                            );
+                            // Chorus is thin and non-solid but still far-End detail.
+                            let chorus = matches!(
+                                descriptor.name.as_str(),
+                                "minecraft:chorus_plant" | "minecraft:chorus_flower"
+                            );
+                            let solid = properties.blocks_motion_in_heightmap();
+                            // Kelp and seagrass: the water they hold. Left out, the
+                            // water stopped short where they reach the surface.
+                            match water_state {
+                                Some(water) if !fluid && !solid && properties.has_fluid() => {
+                                    (water, true, true)
+                                }
+                                _ => (state, fluid, fluid || solid || chorus),
                             }
-                            _ => (state, fluid, fluid || solid || chorus),
-                        }
-                    }))
+                        })
+                    });
+                    Some(*resolved)
                 })
                 .collect::<Option<_>>()?;
-            let biome_palette: Vec<_> = section
-                .get("biomes")
-                .and_then(|container| match container.get("palette")? {
-                    Tag::List(palette) => Some(palette),
-                    _ => None,
-                })
-                .into_iter()
-                .flatten()
-                .map(|entry| match entry {
-                    Tag::String(name) => biomes.id(&name.to_string_lossy()),
-                    _ => 0,
-                })
-                .collect();
+            let mut blocks_by_cell = [0; 4096];
+            lod_indices(blocks, palette.len(), 4, &mut blocks_by_cell)?;
+            let mut biomes_by_cell = [0u16; 64];
+            if let Some(container) = section.get("biomes") {
+                let Tag::List(names) = container.get("palette")? else {
+                    return None;
+                };
+                lod_indices(container, names.len(), 1, &mut biomes_by_cell)?;
+                let mut ids = [0u16; 64];
+                for (out, entry) in ids.iter_mut().zip(names) {
+                    let Tag::String(name) = entry else {
+                        return None;
+                    };
+                    *out = biomes.id(&name.to_string_lossy());
+                }
+                for id in &mut biomes_by_cell {
+                    *id = ids[usize::from(*id)];
+                }
+            }
+
+            if let [Some((_, _, false))] = &palette[..] {
+                continue;
+            }
+
+            let mut faces = [0u8; 4096];
+            let flat = lod_faces(&light, si, &mut faces);
+            let homogeneous = palette.len() == 1
+                && flat.is_some()
+                && biomes_by_cell.iter().all(|&b| b == biomes_by_cell[0]);
+            let vertical = palette.len() == 1 && light[si].flat().is_some();
             for z in 0..16 {
                 for x in 0..16 {
                     let cell = z * 16 + x;
                     let column = &mut columns[cell];
-                    for y in (0..16).rev() {
-                        let index = y * 256 + cell;
-                        let palette_index = lod_palette_index(blocks, index, 4096, 4)?;
-                        let Some((state, fluid, kept)) = palette[palette_index] else {
-                            continue;
+                    let mut upper = 16usize;
+                    while upper > 0 {
+                        let y = upper - 1;
+                        // Only the two boundary rows see light from another
+                        // section. Within them a run stops at the next 4-high
+                        // biome cell, even for a single solid material.
+                        let depth = if homogeneous {
+                            16
+                        } else if vertical && (1..15).contains(&y) {
+                            (1 + y % 4).min(y)
+                        } else {
+                            1
                         };
+                        upper -= depth;
+                        let index = y * 256 + cell;
+                        let palette_index = usize::from(blocks_by_cell[index]);
+                        // A used but unresolved state is not an air block.
+                        let (state, fluid, kept) = palette[palette_index]?;
                         if !kept {
                             continue;
                         }
-                        let biome = section
-                            .get("biomes")
-                            .and_then(|container| {
-                                lod_palette_index(
-                                    container,
-                                    (y / 4) * 16 + (z / 4) * 4 + x / 4,
-                                    64,
-                                    1,
-                                )
-                            })
-                            .and_then(|index| biome_palette.get(index))
-                            .copied()
-                            .unwrap_or(0);
+                        let biome = biomes_by_cell[(y / 4) * 16 + (z / 4) * 4 + x / 4];
                         let height = section_y * 16 + y as i32 + 1;
                         if column.surface.is_none() {
                             if fluid {
@@ -5268,9 +5384,9 @@ fn decode_lod_surfaces(
                                 });
                             }
                         }
-                        let light =
-                            lod_face_light(&light, x, (height - 1 - layout.min_y()) as usize, z);
-                        let min = (height - 1) as i16;
+                        let value = flat.unwrap_or(faces[index]);
+                        let light = u16::from(value & 0xf0) | u16::from(value & 15) << 12;
+                        let min = (height - depth as i32) as i16;
                         let max = height as i16;
                         if let Some(previous) = column.spans.last_mut()
                             && previous.min == max
@@ -5292,13 +5408,11 @@ fn decode_lod_surfaces(
             }
         }
     }
-    // Spans are pushed top down, so the reverse puts the topmost last, as
-    // `Column::from_chunk` leaves them. Water keeps the chunk's own light,
-    // a level less per block, as the generator's far columns shade it.
+    // Keep the same bottom-to-top span order as Column::from_chunk.
     for column in &mut *columns {
         column.spans.reverse();
     }
-    Some(Arc::from(columns))
+    Some(result)
 }
 
 impl SaveDir {
@@ -6379,12 +6493,23 @@ mod tests {
             ("palette", Tag::List(vec![Tag::Byte(0), Tag::Byte(1)])),
             ("data", Tag::LongArray(vec![0; 256])),
         ]);
-        assert_eq!(lod_palette_index(&states, 4095, 4096, 4), Some(0));
-        assert_eq!(lod_palette_index(&states, 4096, 4096, 4), None);
-        put(&mut states, "data", Tag::LongArray(vec![15; 256]));
-        assert_eq!(lod_palette_index(&states, 0, 4096, 4), None);
+        let mut all = [u16::MAX; 4096];
+        assert_eq!(lod_indices(&states, 2, 4, &mut all), Some(()));
+        assert_eq!(all, [0; 4096]);
+        assert_eq!(lod_indices(&states, 0, 4, &mut all), None);
+        assert_eq!(lod_indices(&states, 4097, 4, &mut all), None);
+        let mut words = vec![0; 256];
+        words[255] = 15i64 << 60;
+        put(&mut states, "data", Tag::LongArray(words));
+        assert_eq!(lod_indices(&states, 2, 4, &mut all), None);
         put(&mut states, "data", Tag::LongArray(vec![0; 255]));
-        assert_eq!(lod_palette_index(&states, 0, 4096, 4), None);
+        assert_eq!(lod_indices(&states, 2, 4, &mut all), None);
+        // Five bits per cell leave four unused high bits and a short last word.
+        let mut words = vec![0; 342];
+        words[341] = (16 << 15) | (31 << 20);
+        put(&mut states, "data", Tag::LongArray(words));
+        assert_eq!(lod_indices(&states, 17, 4, &mut all), Some(()));
+        assert_eq!(all[4095], 16);
     }
 
     #[test]
