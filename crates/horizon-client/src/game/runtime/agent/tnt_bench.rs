@@ -170,6 +170,15 @@ impl Probe {
     }
 }
 
+fn in_box(lo: [i32; 3], hi: [i32; 3]) -> impl Fn(f64, f64, f64) -> bool {
+    move |x, y, z| {
+        [x, y, z]
+            .into_iter()
+            .enumerate()
+            .all(|(i, v)| f64::from(lo[i]) <= v && v < f64::from(hi[i]) + 1.0)
+    }
+}
+
 impl Game<'_> {
     // A consistent server-side sample. Called only between test intervals or
     // while stepping the game one tick at a time, never on the timed hot path.
@@ -194,12 +203,7 @@ impl Game<'_> {
             }
         }
         result["inventory"] = json!(inventory);
-        let inside = |x: f64, y: f64, z: f64| {
-            [x, y, z]
-                .into_iter()
-                .enumerate()
-                .all(|(i, v)| f64::from(lo[i]) <= v && v < f64::from(hi[i]) + 1.0)
-        };
+        let inside = in_box(lo, hi);
         let mut entities = Vec::new();
         for m in self.mobs.iter().filter(|m| !m.removed) {
             let p = m.position;
@@ -254,13 +258,19 @@ impl Game<'_> {
             let high = edge + side - 1;
             let lo = [edge - 16, 200 + edge - 35, edge - 16];
             let hi = [high + 16, 200 + high + 16, high + 16];
-            let server = self.integrated.as_ref().ok_or("requires an integrated test world")?;
-            return server.call(move |g| g.in_owner_level(move |g| {
-                let mut entities = Vec::new();
-                g.collect_loot(|x, y, z| [x,y,z].into_iter().enumerate()
-                    .all(|(i,v)| f64::from(lo[i]) <= v && v < f64::from(hi[i]) + 1.0), &mut entities);
-                json!({"lo":lo, "hi":hi, "entities": entities})
-            })).ok_or_else(|| NO_ANSWER.into());
+            let server = self
+                .integrated
+                .as_ref()
+                .ok_or("requires an integrated test world")?;
+            return server
+                .call(move |g| {
+                    g.in_owner_level(move |g| {
+                        let mut entities = Vec::new();
+                        g.collect_loot(in_box(lo, hi), &mut entities);
+                        json!({"lo":lo, "hi":hi, "entities": entities})
+                    })
+                })
+                .ok_or_else(|| NO_ANSWER.into());
         }
         if let ["inspect", xyz @ ..] = args {
             if xyz.len() != 6 {
@@ -431,7 +441,9 @@ impl Game<'_> {
             })
             .ok_or(NO_ANSWER)??;
         self.agent.tnt_feed = Some(feed);
-        Ok(json!({"initial_live":count,"audit":audit,"loot_census":true,
-            "tnt_row_bytes":std::mem::size_of::<PrimedTnt>()}))
+        Ok(
+            json!({"initial_live":count,"audit":audit,"loot_census":true,
+            "tnt_row_bytes":std::mem::size_of::<PrimedTnt>()}),
+        )
     }
 }
