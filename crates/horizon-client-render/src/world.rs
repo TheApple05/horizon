@@ -94,6 +94,45 @@ pub fn recorder_order() -> u64 {
     RECORDER_ORDER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
+// An air-only section often keeps the previously blown-up blocks in
+// its palette. Re-read the packed entries only when the section changes.
+// Store only the state ID. The caller still evaluates current registry rules.
+type UniformSection = ((u64, u32), Option<u32>);
+thread_local! {
+    static UNIFORM_SECTIONS: [std::cell::Cell<Option<UniformSection>>; 512] = const { [const { std::cell::Cell::new(None) }; 512] };
+}
+#[inline]
+fn uniform_section(blocks: &horizon_core::paletted::PalettedContainer) -> Option<u32> {
+    if let Some(state) = blocks.single_value() {
+        return Some(state);
+    }
+    let stamp = blocks.stamp();
+    UNIFORM_SECTIONS.with(|cache| {
+        let slot = &cache[stamp.0 as usize % cache.len()];
+        if let Some((key, value)) = slot.get()
+            && key == stamp
+        {
+            return value;
+        }
+        let value = blocks.uniform();
+        slot.set(Some((stamp, value)));
+        value
+    })
+}
+
+/// A conservative section query. After a section becomes uniform again,
+/// stale entries in a multi-entry palette cannot cause a false positive.
+#[inline]
+pub(super) fn section_may_hold(
+    blocks: &horizon_core::paletted::PalettedContainer,
+    mut matches: impl FnMut(BlockStateId) -> bool,
+) -> bool {
+    match uniform_section(blocks) {
+        Some(value) => matches(BlockStateId(value)),
+        None => blocks.is_global() || blocks.maybe_has(|v| matches(BlockStateId(v))),
+    }
+}
+
 pub struct World {
     // Initialized only for a logical server level, then borrowed by every AI worker.
     path_type_cache: OnceLock<path_type_cache::PathTypeCache>,
@@ -1255,8 +1294,8 @@ impl World {
         true
     }
     /// Whether a block of the box `lo..=hi` may match, from the palettes of
-    /// the sections it reaches (a palette of the whole registry may hold
-    /// anything): `false` means [`Self::block`] matches in none of its cells,
+    /// the sections it reaches. A mixed global palette may hold anything.
+    /// `false` means [`Self::block`] matches in none of its cells,
     /// so a scan over them can stop before reading one.
     pub fn may_hold(
         &self,
@@ -1282,7 +1321,7 @@ impl World {
                 };
                 for s in sections.clone() {
                     let blocks = &chunk.sections[s as usize].blocks;
-                    if blocks.is_global() || blocks.maybe_has(|v| matches(BlockStateId(v))) {
+                    if section_may_hold(blocks, &mut matches) {
                         return true;
                     }
                 }
@@ -2026,6 +2065,12 @@ mod tests {
         assert!(world.may_hold([0, 64, 0], [1, 65, 1], nine));
         assert!(world.may_hold([10, 79, 10], [12, 80, 12], nine));
         assert!(!world.may_hold([0, 50, 0], [15, 63, 15], nine));
+        // The last matching block was removed but its palette entry
+        // remains. A new write must invalidate the empty answer.
+        world.set(3, 70, 3, BlockStateId(0)).unwrap();
+        assert!(!world.may_hold([0, 64, 0], [15, 79, 15], nine));
+        world.set(3, 70, 3, BlockStateId(9)).unwrap();
+        assert!(world.may_hold([0, 64, 0], [15, 79, 15], nine));
         // A box over the unloaded column next door sees only air.
         assert!(!world.may_hold([16, 70, 0], [17, 71, 1], nine));
         assert!(world.may_hold([16, 70, 0], [17, 71, 1], |s| s.0 == 0));

@@ -487,8 +487,24 @@ impl SceneCollisions<'_, '_> {
         let cells = [size(lo.x, hi.x), size(lo.y, hi.y), size(lo.z, hi.z)]
             .into_iter()
             .try_fold(1i64, |n, size| n.checked_mul(size));
-        if lo.x > hi.x || lo.y > hi.y || lo.z > hi.z || cells.is_none_or(|n| n > 4096) {
+        let Some(cells) = cells else {
             return false;
+        };
+        if lo.x > hi.x || lo.y > hi.y || lo.z > hi.z {
+            return false;
+        }
+        if cells > 4096 {
+            // A fast projectile can sweep thousands of air cells. Bound
+            // setup by the number of sections. For a mixed volume, leave
+            // collision ordering, contextual shapes and borders untouched.
+            let sections = [(lo.x, hi.x), (lo.y, hi.y), (lo.z, hi.z)]
+                .into_iter()
+                .try_fold(1i64, |n, (a,b)| n.checked_mul(size(a >> 4, b >> 4)));
+            return sections.is_some_and(|n| n <= 128)
+                && !self.world.may_hold(
+                    [lo.x,lo.y,lo.z], [hi.x,hi.y,hi.z],
+                    |s| self.binding.may_collide(s) || self.binding.reaches_out(s),
+                );
         }
         // A column and section at a time. Most boxes lie in a few sections whose palette says that no
         // block in them can matter (nothing that collides, nothing that reaches out of its cell), and
@@ -612,31 +628,30 @@ impl SceneCollisions<'_, '_> {
     }
 
     /// Whether every block a section's palette holds has an empty collision shape (air, plants);
-    /// false for a palette of the whole registry or a section outside the column.
+    /// false for a mixed global palette or a section outside the column.
     fn section_blocks_all_empty(&self, chunk: &crate::chunk::Chunk, section_y: i32) -> bool {
         let blocks = usize::try_from(section_y - (chunk.min_y() >> 4))
             .ok()
             .and_then(|s| chunk.sections.get(s))
             .map(|section| &section.blocks);
         blocks.is_some_and(|blocks| {
-            !blocks.is_global()
-                && !blocks.maybe_has(|v| {
+            !crate::world::section_may_hold(blocks, |state| {
                     self.binding
-                        .collision_block(BlockStateId(v))
+                        .collision_block(state)
                         .map_or(true, |block| !block.empty_shape)
                 })
         })
     }
 
     /// `may_reach_out`: whether a section's palette holds a block that reaches out of
-    /// its cell; a global palette, or a section outside the column, may.
+    /// its cell. Assume it can in a mixed global palette or outside the column.
     fn section_reaches_out(&self, chunk: &crate::chunk::Chunk, section_y: i32) -> bool {
         let blocks = usize::try_from(section_y - (chunk.min_y() >> 4))
             .ok()
             .and_then(|s| chunk.sections.get(s))
             .map(|section| &section.blocks);
         blocks.is_none_or(|blocks| {
-            blocks.is_global() || blocks.maybe_has(|v| self.binding.reaches_out(BlockStateId(v)))
+            crate::world::section_may_hold(blocks, |state| self.binding.reaches_out(state))
         })
     }
 }
@@ -650,13 +665,13 @@ impl<'w> BlockCollisionWorld for SceneCollisions<'w, '_> {
     fn collision_block(&mut self, chunk: Self::Chunk, p: BlockPos) -> io::Result<CollisionBlock> {
         self.binding.collision_block(chunk.block(p.x, p.y, p.z))
     }
-    /// From the section's palette, without reading its blocks; a palette
-    /// of the whole registry reads every cell.
+    /// Use a known uniform state or inspect the section's palette.
+    /// A mixed global palette requires a cell-by-cell scan.
     fn may_reach_out(&mut self, chunk: Self::Chunk, section_y: i32) -> io::Result<bool> {
         Ok(self.section_reaches_out(chunk, section_y))
     }
     /// From the section's palette: every block it can hold has an empty shape (air, plants).
-    /// A palette of the whole registry, or a section outside the column, is read cell by cell.
+    /// A mixed global palette or a section outside the column is read cell by cell.
     fn section_is_empty(&mut self, chunk: Self::Chunk, section_y: i32) -> io::Result<bool> {
         Ok(self.section_blocks_all_empty(chunk, section_y))
     }
@@ -1276,6 +1291,25 @@ mod section_tests {
             world.set(x, 20, 20, state("minecraft:torch")).unwrap();
         }
         world.set(5, 32, 5, state("minecraft:oak_fence")).unwrap();
+        // One fast TNT-sized sweep through several sections. Verify the
+        // empty shortcut against the real cursor before and after an edit.
+        let sweep = Aabb::new(Vec3::new(1., 204., 1.), Vec3::new(1.98, 204.98, 1.98))
+            .expand_towards(Vec3::new(29., 12., 19.));
+        for (block, empty) in [
+            ("minecraft:air", true),
+            ("minecraft:stone", false),
+            ("minecraft:air", true),
+        ] {
+            world.set(18, 208, 17, state(block)).unwrap();
+            let mut scene = SceneCollisions {
+                world: &world, binding: &binding, subject: None,
+            };
+            let mut scan = BlockCollisionScan::new(
+                &mut scene, CollisionContext::empty(false), sweep, false, 1_000_000
+            ).unwrap();
+            assert_eq!(scan.next().is_none(), empty);
+            assert_eq!(scene.cells_without_collision(sweep), empty);
+        }
         let scene = SceneCollisions {
             world: &world,
             binding: &binding,

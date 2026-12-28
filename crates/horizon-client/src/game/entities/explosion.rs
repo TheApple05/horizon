@@ -349,13 +349,12 @@ pub(super) fn blast_spares_decorations(
 const RAY_SLACK: f64 = 1.0e-3;
 const AIR_MEMO_REACH: i32 = 12;
 
-/// For a vanilla 0.98-wide primed TNT in a certified empty cube. At the
-/// near end even the farthest corner of its box grown by 0.5 lies less
-/// than 2.1 from its feet (0.99, 1.48, 0.99). At the far end a whole
-/// block for the box and a whole block for the ray still fit with slack.
-/// Use the normal box and rays at either boundary of the clear region.
+/// In a certified empty cube the usual TNT exposure rays miss, even
+/// when the blast lies inside the TNT. A zero-length ray visits no cell
+/// (traverse_blocks_in_height returns Ok(None)). Leave room for the full
+/// 0.98 box, half a ray step, RAY_SLACK and rounding at the far edge.
 fn within_empty_tnt_cube(distance: f64) -> bool {
-    (2.25..=f64::from(AIR_MEMO_REACH - 3)).contains(&distance)
+    distance <= f64::from(AIR_MEMO_REACH - 3)
 }
 /// The first and last cell of an axis that rays with ends from `a` to `b` can visit.
 fn ray_cells(a: f64, b: f64) -> (i32, i32) {
@@ -4244,7 +4243,7 @@ mod exposure_shortcut_tests {
         assert!(game.collider_memo(origin).is_some_and(|m| m.clear_box));
         let size = horizon_gameplay::tnt::PrimedTnt::SIZE;
         let half = size * 0.5;
-        for d in [2.25_f64, 4.0, 8.0, 9.0] {
+        for d in [0.0_f64, 0.25, 1.0, 2.25, 4.0, 8.0, 9.0] {
             for dir in [
                 [1.0, 0.0, 0.0],
                 [0.0, 1.0, 0.0],
@@ -4291,6 +4290,12 @@ mod exposure_shortcut_tests {
         }
         assert!(game.run_command("setblock 18 230 16 air"));
         assert_eq!(game.seen_percent(center, min, max), 1.0);
+        // The palette can still contain stone. The packed entries are
+        // empty now, and the next edit must invalidate that proof.
+        assert!(game.combat.air_memo.borrow().clear_box);
+        assert!(game.run_command("setblock 18 230 16 stone"));
+        assert_eq!(game.seen_percent(center, min, max), 0.0);
+        assert!(!game.combat.air_memo.borrow().clear_box);
         assert!(
             partial > 50 && open > 50 && hidden > 50,
             "the case must have open, hidden and half-hidden boxes: {open} {hidden} {partial}"
