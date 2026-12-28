@@ -259,7 +259,11 @@ def stage(args, ctl, report):
     if args.flight == "spectator":
         ctl("command gamemode spectator")
     elif args.flight == "creative":
-        # Hold the player in creative flight, then use ordinary inputs.
+        # The benchmark camera's fly command alone only changes local
+        # state. Enter Creative in midair from Spectator so the server
+        # also knows this player is flying. Then use ordinary inputs.
+        ctl("command gamemode spectator")
+        ctl("command gamemode creative")
         ctl(f"fly 0.5 201 {z + .5} 0.5 201 {z + .5} 0.25 0")
         ctl("look-at 0 200 0")
     status = ctl("status")
@@ -279,6 +283,10 @@ def stage(args, ctl, report):
         raise RuntimeError("incorrect initial TNT volume")
     suffix = " " + args.detail if args.detail != "plain" else ""
     report["start"] = ctl(f"tnt-bench start {args.scene} {side}{suffix}", timeout=30)
+    if args.flight in ("creative", "spectator") and "owner_flight" in report["start"]:
+        flight = report["start"]["owner_flight"]
+        if not flight or not flight["flying"] or not flight[args.flight]:
+            raise RuntimeError(f"server did not confirm {args.flight} flight: {flight}")
     if report["start"]["initial_live"] != (0 if args.scene == "chain" else side**3):
         raise RuntimeError("incorrect initial entity count")
     time.sleep(.6)

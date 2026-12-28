@@ -396,9 +396,15 @@ impl Game<'_> {
             .integrated
             .as_ref()
             .ok_or("requires an integrated test world")?;
-        let count = server
+        let (count, flight) = server
             .call(move |game| {
-                game.in_owner_level(move |g| -> std::result::Result<usize, String> {
+                game.in_owner_level(move |g| {
+                    let flight = g.lan.as_ref().and_then(|host| {
+                        let player = host.hub.guests.iter().find(|guest|
+                            guest.address == horizon_client::lan::conn::MEMORY_ADDRESS
+                        )?;
+                        Some((player.creative(), player.spectator(), player.abilities.flying))
+                    });
                     if g.dim != Dim::Overworld
                         || !g.clock.frozen()
                         || g.clock.stepping()
@@ -453,13 +459,16 @@ impl Game<'_> {
                             }
                         }
                     }
-                    Ok(g.tnts.len())
+                    Ok::<_,String>((g.tnts.len(), flight))
                 })
             })
             .ok_or(NO_ANSWER)??;
         self.agent.tnt_feed = Some(feed);
         Ok(
             json!({"initial_live":count,"audit":audit,"loot_census":true,
+            "owner_flight":flight.map(|(creative,spectator,flying)|json!({
+                "creative":creative, "spectator":spectator, "flying":flying
+            })),
             "tnt_row_bytes":std::mem::size_of::<PrimedTnt>()}),
         )
     }
