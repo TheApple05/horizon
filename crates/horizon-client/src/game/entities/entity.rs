@@ -1536,9 +1536,9 @@ impl EntityIdCursor {
         {
             return;
         }
-        if let Some(rows) =
-            list.grid_in_radius(center, diameter + 1.0e-5, |[x, y, z]| passed(Vec3::new(x, y, z)))
-        {
+        if let Some(rows) = list.grid_in_radius(center, diameter + 1.0e-5, |[x, y, z]| {
+            passed(Vec3::new(x, y, z))
+        }) {
             self.nearby_tnt = Some(TntCandidates {
                 stamp: list.stamp(),
                 rows: rows.into_iter(),
