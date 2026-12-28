@@ -56,6 +56,16 @@ class AuditTests(unittest.TestCase):
         self.assertEqual(result["manifest_bytes"], len(out.getvalue()))
         return result, [json.loads(line) for line in out.getvalue().splitlines()]
 
+    def test_a_missing_header_with_an_unresolved_marker_is_not_an_empty_world(self):
+        self.region.parent.mkdir(parents=True)
+        pending = self.region.with_suffix(".mca.horizon-pending")
+        for content in (b"", b"unpublished"):
+            pending.write_bytes(content)
+            with self.assertRaisesRegex(ValueError, "unresolved region write"):
+                self.inventory()
+            self.assertFalse(self.region.exists())
+            self.assertEqual(pending.read_bytes(), content)
+
     def test_pending_update_disqualifies_even_a_readable_region(self):
         raw = chunk(-32, -32, b"full")
         fixture(self.region, [(0, 2, 1, 3, raw)])
