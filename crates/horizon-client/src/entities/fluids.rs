@@ -103,7 +103,7 @@ pub fn update_entity_fluids(
         bounds, position, eye_y, velocity, world, fluids, context, 4096,
     )
 }
-/// A negative palette query proves the freshly built interaction would
+/// A negative cell or palette query proves the freshly built interaction would
 /// create no trackers and apply no currents. Use the same deflated AABB
 /// (even for point entities), conservatively including an integer upper
 /// face. Never walk large palettes instead of a handful of block states.
@@ -111,6 +111,18 @@ fn possibly_wet(world: &World, fluids: &FluidResources, bounds: Aabb) -> bool {
     let (lo, hi) = crate::block_contact::cells(bounds, 0.001);
     if (0..3).any(|i| lo[i] > hi[i] || lo[i] <= i32::MIN + 1 || hi[i] >= i32::MAX - 1) {
         return true;
+    }
+    // Most drops touch just one cell or two face neighbours. In a
+    // mixed section the palette can contain water far from the item.
+    // For a span of at most one across *all* axes, the endpoints are
+    // the complete scan. Leave any positive result to the usual path
+    // (including its neighbour chunk checks, eye and flow callbacks).
+    let span = |i: usize| i64::from(hi[i]) - i64::from(lo[i]);
+    let distance = span(0) + span(1) + span(2);
+    if distance <= 1 {
+        let wet =
+            |[x, y, z]: [i32; 3]| fluids.fluid(world.block(x, y, z)).kind() != FluidKind::Empty;
+        return wet(lo) || (distance == 1 && wet(hi));
     }
     let mut inspected = 0;
     crate::block_contact::may_hold_near(world, lo, hi, |state| {
@@ -493,6 +505,29 @@ mod tests {
         assert!(wet.0 > 0.0);
         world.set(16, 192, 18, world.air).unwrap();
         assert_eq!(sample(&world), ((0.0, 0.0, false), baseline));
+        // Directly adjacent to flowing water in the same palette. Touch
+        // the flow at either endpoint without replacing a chunk.
+        let dry = |lo: f64, hi: f64| {
+            !possibly_wet(
+                &world,
+                &fluids,
+                Aabb::new(Vec3::new(lo, 4.0, 18.25), Vec3::new(hi, 4.25, 18.5)),
+            )
+        };
+        assert!(dry(21.0, 21.25));
+        assert!(dry(21.75, 22.125));
+        assert!(!dry(20.875, 21.125));
+        assert!(!dry(16.875, 17.125));
+        // Both corners dry, but the upper left corner is wet. More
+        // than two cells cannot be rejected just from the endpoints.
+        assert!(possibly_wet(
+            &world,
+            &fluids,
+            Aabb::new(
+                Vec3::new(20.875, 3.90, 18.25),
+                Vec3::new(21.125, 4.125, 18.5),
+            )
+        ));
         assert_eq!(
             fluid_flow(&world, &fluids, context, BlockPos::new(20, 4, 18)),
             Vec3::new(1.0, 0.0, 0.0)
