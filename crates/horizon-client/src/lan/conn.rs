@@ -4193,6 +4193,63 @@ fn frame_one(
     out: &mut Vec<u8>,
     shared: bool,
 ) -> horizon_protocol::Result<()> {
+    frame_single(writer, body, out, shared)
+        .or_else(|error| frame_large_removal(writer, body, out, error))
+}
+
+/// A single tracking pass can retire a million entities. If the complete
+/// packet fits, even with compression, keep it whole. Only a refusal of the
+/// encoded frame can be retried here, before writing or advancing the stream.
+/// The adapter has already translated the packet id and applied its side effects.
+#[cold]
+fn frame_large_removal(
+    writer: &mut ConnWriter,
+    body: &[u8],
+    out: &mut Vec<u8>,
+    error: horizon_protocol::Error,
+) -> horizon_protocol::Result<()> {
+    use horizon_protocol::{
+        State,
+        buf::{Codec, Reader, Writer},
+        frame,
+        ids::play::clientbound::REMOVE_ENTITIES,
+    };
+    if !matches!(error.frame_limit(), Some(limit) if limit.stage == frame::FrameSize::Encoded)
+        || body.len() > frame::MAX_UNCOMPRESSED
+    {
+        return Err(error);
+    }
+    let version = writer.older_client().unwrap_or_default();
+    let Some(id) = version.clientbound_id_down(State::Play, REMOVE_ENTITIES) else {
+        return Err(error);
+    };
+    let mut reader = Reader::new(body);
+    if reader.varint().ok() != Some(id) {
+        return Err(error);
+    }
+    let Ok(play::Clientbound::RemoveEntities(batch)) =
+        play::Clientbound::decode(REMOVE_ENTITIES, reader.rest())
+    else {
+        return Err(error);
+    };
+    // Even five bytes per id leave ample room for the header and zlib.
+    // Chunks stay consecutive, after the mod ruling, on the original tick.
+    let mut part = Writer::new();
+    for ids in batch.ids.chunks(1 << 18) {
+        part.data.clear();
+        part.varint(id);
+        play::RemoveEntities::write(&play::RemoveEntities { ids: ids.to_vec() }, &mut part);
+        frame_single(writer, &part.data, out, false)?;
+    }
+    Ok(())
+}
+
+fn frame_single(
+    writer: &mut ConnWriter,
+    body: &[u8],
+    out: &mut Vec<u8>,
+    shared: bool,
+) -> horizon_protocol::Result<()> {
     match writer.framing() {
         horizon_protocol::connection::Framing::Network(Some(t))
             if body.len() >= t.max(SHARED_FRAME_MIN) =>
@@ -4283,6 +4340,72 @@ mod tests {
     use super::io_pool::Verdict;
 
     include!("profession_join_tests.rs");
+
+    #[test]
+    fn a_large_tracking_removal_keeps_every_id_in_wire_order() {
+        use horizon_protocol::{
+            State, adapter::ServerVersion, buf::Reader, frame,
+            ids::play::clientbound::REMOVE_ENTITIES, packets::play::Clientbound as C,
+        };
+        use std::net::{TcpListener, TcpStream};
+        let ids: Vec<i32> = (1..=1_000_000).rev().collect();
+        let body = C::RemoveEntities(play::RemoveEntities { ids: ids.clone() }).encode();
+        assert!(body.len() > frame::MAX_FRAME);
+        for (version, threshold) in [
+            (ServerVersion::Current, None),
+            (ServerVersion::Current, Some(256)),
+            (ServerVersion::Current, Some(i32::MAX as usize)),
+            (ServerVersion::V26_3, None),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+            let mut c = Connection::from_stream(stream).unwrap();
+            c.serve_older(version);
+            if let Some(t) = threshold {
+                c.set_compression(t as i32);
+            }
+            let (_, mut writer) = c.split();
+            let mut wire = Vec::new();
+            let mut tally = (0, 0);
+            frame_body_tallied(&mut writer, &body, &mut wire, &mut tally, false).unwrap();
+            if let Ok(single) = frame::encode(&body, threshold) {
+                assert!(wire == single);
+            }
+            let mut got = Vec::new();
+            let mut bytes = wire.as_slice();
+            let mut inflater = frame::Inflater::default();
+            while !bytes.is_empty() {
+                let (start, len) = frame::header(bytes).unwrap().unwrap();
+                assert!(len <= frame::MAX_FRAME);
+                let encoded = &bytes[start..start + len];
+                let decoded = frame::body(encoded, threshold, &mut inflater).unwrap();
+                let contents = match &decoded {
+                    frame::Body::Plain(i) => &encoded[*i..],
+                    frame::Body::Inflated(v) => v.as_slice(),
+                };
+                let mut r = Reader::new(contents);
+                assert_eq!(
+                    version.clientbound_id(State::Play, r.varint().unwrap()),
+                    Some(REMOVE_ENTITIES)
+                );
+                let C::RemoveEntities(batch) = C::decode(REMOVE_ENTITIES, r.rest()).unwrap() else {
+                    panic!("only removal packets");
+                };
+                got.extend(batch.ids);
+                bytes = &bytes[start + len..];
+            }
+            assert_eq!(got.len(), ids.len());
+            assert!(got.iter().eq(&ids));
+            let mut malformed = body.clone();
+            malformed.pop();
+            let len = wire.len();
+            if version == ServerVersion::Current && frame::contents(&malformed, threshold).is_err()
+            {
+                assert!(frame_body(&mut writer, &malformed, &mut wire, false).is_err());
+                assert_eq!(wire.len(), len);
+            }
+        }
+    }
 
     /// A body too long for a frame is refused, not framed small, even under a compression
     /// threshold above `MAX_FRAME`: nothing is written and the cipher does not move on.
