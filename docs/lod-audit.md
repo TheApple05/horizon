@@ -8,12 +8,21 @@ Keep worlds, manifests and raw records private. Neither tool writes to the world
 Use a frozen snapshot and a new output path outside it. Coordinates are chunks,
 including the low corner and excluding the high corner.
 
-Horizon reserves `r.X.Z.mca.horizon-pending` in the region folder while
-staging an oversized chunk. A successful rename publishes the new external
-body and removes that name together. A failed header restore can leave the
-pending file alongside an older `.mcc` body. Readers, writers and the
-inventory must treat that region as unresolved, even for an empty marker.
-Transient open errors must remain retryable.
+Horizon reserves `r.X.Z.mca.horizon-pending` before changing a region.
+Saves require permission to create and remove files in the region folder.
+An empty marker covers inline writes and deletions. The client can reuse it
+for up to 16 ordered updates. An oversized chunk needs its own reservation
+containing the external body. A successful rename publishes that body and
+removes the pending name together. Windows writers retain delete access
+through cleanup so another opener cannot prevent removal by denying delete
+sharing. The file is never marked for automatic deletion on close.
+
+Each slot commits separately. Earlier changes survive a later error, and
+cleanup can fail even after a header was published. If both attempts to
+restore a header fail, the writer leaves the pending file for inspection.
+While that name exists, including during a live write, Horizon readers can
+return `WouldBlock`. Retry transient errors. Treat the region as unresolved
+for inventory, even if the marker is empty.
 
 If the name remains after all writers have stopped, preserve a copy of the
 entire save including that file. Recover from a verified consistent snapshot

@@ -3,9 +3,10 @@
 //! Exports never overwrite a file: use a separate directory for offline
 //! edits and copied .mcc data.
 //! RegionFile operations coordinate through the region file itself. Readers
-//! can return WouldBlock during publication. An external record is staged
-//! as r.X.Z.mca.horizon-pending. A failed header restore leaves it in
-//! place so a new reader cannot accept new metadata over the old body.
+//! can return WouldBlock during publication. Every update reserves a
+//! r.X.Z.mca.horizon-pending name. For an external record that file holds
+//! the staged body. A failed header restore leaves the reservation in place
+//! so a new reader cannot combine old and new data.
 //! Inspect interrupted saves offline before removing any pending file.
 //! This does not protect against programs ignoring advisory locks or
 //! establish durability across a crash.
@@ -124,17 +125,17 @@ fn position(region: ChunkPos, index: usize) -> ChunkPos {
 fn external_path(directory: &Path, chunk: ChunkPos) -> PathBuf {
     directory.join(format!("c.{}.{}.mcc", chunk.x, chunk.z))
 }
-// An external rename publishes the body and removes the pending name
-// together. If the header cannot be restored, leave that name in place.
-fn pending_body(path: &Path) -> PathBuf {
+// Every update reserves this name before changing the file. A failed
+// header restoration must not depend on creating a marker after the error.
+fn pending_path(path: &Path) -> PathBuf {
     path.with_extension("mca.horizon-pending")
 }
 
 fn reject_pending(path: &Path) -> io::Result<()> {
-    match fs::symlink_metadata(pending_body(path)) {
+    match fs::symlink_metadata(pending_path(path)) {
         Ok(_) => Err(io::Error::new(
             io::ErrorKind::WouldBlock,
-            "pending external write or unresolved region recovery",
+            "pending write or unresolved region recovery",
         )),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(e),
@@ -424,6 +425,57 @@ impl RegionFile {
     /// and only then are its old sectors freed. The other chunks stay where
     /// they are. A chunk's last sector is padded with zeros.
     pub fn write(&mut self, chunk: ChunkPos, record: &ChunkRecord) -> io::Result<()> {
+        let mut inline = None;
+        self.write_one(chunk, record, &mut inline)?;
+        self.retire_inline(&mut inline)
+    }
+
+    /// Apply entries in order, clearing a chunk at `timestamp` for `None`.
+    /// Each slot still commits separately. A later error leaves earlier
+    /// commits intact. Returns whether anything changed. Call `sync` to flush.
+    pub fn update_batch(
+        &mut self,
+        records: &[(ChunkPos, Option<ChunkRecord>)],
+        timestamp: u32,
+    ) -> io::Result<bool> {
+        let mut changed = false;
+        // Bound the number of updates covered by one pending name. Release
+        // it sooner if an oversized record needs to stage its own body.
+        const GROUP: usize = 16;
+        for part in records.chunks(GROUP) {
+            let mut inline = None;
+            for (pos, record) in part {
+                if let Some(record) = record {
+                    self.write_one(*pos, record, &mut inline)?;
+                    changed = true;
+                } else {
+                    changed |= self.clear_one(*pos, timestamp, &mut inline)?;
+                }
+            }
+            self.retire_inline(&mut inline)?;
+        }
+        Ok(changed)
+    }
+
+    fn retire_inline(&mut self, inline: &mut Option<PendingUpdate>) -> io::Result<()> {
+        if let Some(mut marker) = inline.take() {
+            // The last header already committed. If retiring the marker
+            // fails, keep it for inspection and stop using this handle.
+            marker.cleanup = false;
+            if let Err(error) = fs::remove_file(&marker.path) {
+                self.access = Access::FailedRollback;
+                return Err(error);
+            }
+        }
+        Ok(())
+    }
+
+    fn write_one(
+        &mut self,
+        chunk: ChunkPos,
+        record: &ChunkRecord,
+        inline: &mut Option<PendingUpdate>,
+    ) -> io::Result<()> {
         let i = slot(self.position, chunk)?;
         self.require_writable()?;
         if record.compressed.len() > MAX_COMPRESSED {
@@ -451,20 +503,16 @@ impl RegionFile {
         }
         data.resize(sectors * SECTOR, 0);
         let result = (|| {
-            let mut staged = if external {
-                Some(PendingBody::create(&self.path, &record.compressed)?)
+            let mut body;
+            let staged = if external {
+                self.retire_inline(inline)?;
+                body = PendingUpdate::external(&self.path, &record.compressed)?;
+                &mut body
             } else {
-                None
+                PendingUpdate::inline(inline, &self.path)?
             };
             let location = (start as u32) << 8 | sectors as u32;
-            self.commit_slot(
-                i,
-                location,
-                record.timestamp,
-                &data,
-                &external_file,
-                staged.as_mut(),
-            )
+            self.commit_slot(i, location, record.timestamp, &data, &external_file, staged)
         })();
         if result.is_err() {
             self.free(start, sectors);
@@ -475,12 +523,26 @@ impl RegionFile {
     /// `RegionFile.clear`: the chunk is gone; `timestamp` marks when.
     /// Returns whether the region held it.
     pub fn clear(&mut self, chunk: ChunkPos, timestamp: u32) -> io::Result<bool> {
+        let mut inline = None;
+        let changed = self.clear_one(chunk, timestamp, &mut inline)?;
+        self.retire_inline(&mut inline)?;
+        Ok(changed)
+    }
+
+    fn clear_one(
+        &mut self,
+        chunk: ChunkPos,
+        timestamp: u32,
+        inline: &mut Option<PendingUpdate>,
+    ) -> io::Result<bool> {
         let i = slot(self.position, chunk)?;
         self.require_writable()?;
         let old = self.offsets[i];
         if old == 0 {
             let _lock = RegionLock::read(&self.file, &self.gate)?;
-            reject_pending(&self.path)?;
+            if inline.is_none() {
+                reject_pending(&self.path)?;
+            }
             if Self::current_slot(&self.file, i)?.0 != 0 {
                 return Err(invalid("region changed since open, reopen before clearing"));
             }
@@ -489,7 +551,8 @@ impl RegionFile {
         self.prepare_bitmap();
         let directory = self.path.parent().unwrap_or(Path::new("."));
         let external = external_path(directory, chunk);
-        self.commit_slot(i, 0, timestamp, &[], &external, None)?;
+        let staged = PendingUpdate::inline(inline, &self.path)?;
+        self.commit_slot(i, 0, timestamp, &[], &external, staged)?;
         Ok(true)
     }
 
@@ -508,15 +571,12 @@ impl RegionFile {
         timestamp: u32,
         sectors: &[u8],
         external: &Path,
-        mut staged: Option<&mut PendingBody>,
+        staged: &mut PendingUpdate,
     ) -> io::Result<()> {
         // A rejected write must preserve even the invalid locations that
         // vanilla would zero in the next successful full-header rewrite.
         let mut file = &self.file;
         let lock = RegionLock::write(file, &self.gate)?;
-        if staged.is_none() {
-            reject_pending(&self.path)?;
-        }
         file.rewind()?;
         let (before, len) = Self::read_header::<HEADER>(file)?;
         let mut header = [0; HEADER];
@@ -547,9 +607,9 @@ impl RegionFile {
             }
             file.rewind()?;
             write_counted(file, &header, &mut changed)?;
-            if let Some(body) = &mut staged {
-                fs::rename(&body.path, external)?;
-                body.cleanup = false;
+            if staged.external {
+                fs::rename(&staged.path, external)?;
+                staged.cleanup = false;
                 Ok(())
             } else {
                 remove_if_exists(external)
@@ -567,10 +627,8 @@ impl RegionFile {
                     };
                     if let Err(error) = restore_header().or_else(|_| restore_header()) {
                         // No further output may be possible. The existing
-                        // stage already protects the uncertain external body.
-                        if let Some(body) = &mut staged {
-                            body.cleanup = false;
-                        }
+                        // reservation blocks use of the uncertain header.
+                        staged.cleanup = false;
                         return Err(error);
                     }
                 }
@@ -766,33 +824,63 @@ fn write_counted(mut file: &File, bytes: &[u8], written: &mut usize) -> io::Resu
     Ok(())
 }
 
-/// Reserve a single name before changing the header. The final rename
-/// publishes an external body and retires the reservation in one operation.
-/// On an ordinary error remove only this write's own staged bytes.
-struct PendingBody {
+/// An empty file protects inline records and deletions. For an external
+/// update the pending file is the new body, consumed by its final rename.
+/// On an ordinary error remove only this operation's reservation.
+struct PendingUpdate {
     path: PathBuf,
+    file: File,
     cleanup: bool,
+    external: bool,
 }
 
-impl PendingBody {
-    fn create(region: &Path, bytes: &[u8]) -> io::Result<Self> {
-        let path = pending_body(region);
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)?;
-        let stage = Self {
+impl PendingUpdate {
+    fn reserve(region: &Path, external: bool) -> io::Result<Self> {
+        let path = pending_path(region);
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            // Hold DELETE access from creation through rename or cleanup.
+            // Otherwise a reader denying delete sharing can strand a stage
+            // after an ordinary timeout. Never use delete-on-close here:
+            // failed restoration must leave the pending name intact.
+            const GENERIC_WRITE: u32 = 0x4000_0000;
+            const DELETE: u32 = 0x0001_0000;
+            options.access_mode(GENERIC_WRITE | DELETE);
+        }
+        let file = options.open(&path)?;
+        Ok(Self {
             path,
+            file,
             cleanup: true,
-        };
-        let result = file.write_all(bytes).and_then(|_| file.sync_all());
-        drop(file);
-        result?;
+            external,
+        })
+    }
+
+    fn inline<'a>(slot: &'a mut Option<Self>, region: &Path) -> io::Result<&'a mut Self> {
+        if slot.is_none() {
+            *slot = Some(Self::reserve(region, false).map_err(|error| {
+                if error.kind() == io::ErrorKind::AlreadyExists {
+                    io::Error::from(io::ErrorKind::WouldBlock)
+                } else {
+                    error
+                }
+            })?);
+        }
+        Ok(slot.as_mut().expect("inline reservation just acquired"))
+    }
+
+    fn external(region: &Path, bytes: &[u8]) -> io::Result<Self> {
+        let mut stage = Self::reserve(region, true)?;
+        stage.file.write_all(bytes)?;
+        stage.file.sync_all()?;
         Ok(stage)
     }
 }
 
-impl Drop for PendingBody {
+impl Drop for PendingUpdate {
     fn drop(&mut self) {
         if self.cleanup {
             let _ = fs::remove_file(&self.path);
@@ -951,5 +1039,34 @@ fn region_gate_follows_the_open_file_and_releases_the_last_handle() {
     assert!(!OPEN.lock().contains_key(&key));
     drop((file, other));
     fs::remove_file(alias).unwrap();
+    fs::remove_file(path).unwrap();
+}
+
+#[cfg(windows)]
+#[test]
+fn pending_updates_exclude_handles_that_would_deny_cleanup() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let (path, file) = temporary_file(&std::env::temp_dir()).unwrap();
+    let name = pending_path(&path);
+    for external in [false, true] {
+        let update = PendingUpdate::reserve(&path, external).unwrap();
+        let denied = OpenOptions::new()
+            .read(true)
+            .share_mode(3)
+            .open(&name)
+            .unwrap_err();
+        assert_eq!(denied.raw_os_error(), Some(32)); // ERROR_SHARING_VIOLATION
+        let shared = File::open(&name).unwrap();
+        drop(update);
+        drop(shared);
+        assert!(!name.exists());
+
+        let mut interrupted = PendingUpdate::reserve(&path, external).unwrap();
+        interrupted.cleanup = false;
+        drop(interrupted);
+        assert!(name.is_file());
+        fs::remove_file(&name).unwrap();
+    }
+    drop(file);
     fs::remove_file(path).unwrap();
 }
