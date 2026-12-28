@@ -9573,10 +9573,22 @@ impl Game<'_> {
         let can_build = self.may_build()
             || adventure
             || spectator_hit.is_some_and(|h| self.block_outline_allowed(&h));
-        let entity_targeted = self.entity_targeted();
         let panorama = self.shows_panorama();
-        let draw_outline =
-            block_outline_drawn(self.ui.hide_gui, entity_targeted, can_build, panorama);
+        // A spectator looking at air has no block outline. Avoid running the
+        // entity ray (possibly through a million boxes) for an unused answer.
+        // Keep its original sampling point for shader packs, including one
+        // still loading, and mods that can change the view during extraction.
+        let may_outline = block_outline_drawn(self.ui.hide_gui, false, can_build, panorama);
+        let entity_targeted = (may_outline
+            || !self.native_shaders.picked.is_empty()
+            || self.shader_toggle_pending
+            || !shader_packs::picked_pack(&self.settings).is_empty()
+            || self.renderer.as_ref().is_some_and(|r| {
+                r.native_pack_name().is_some() || r.native_pack_loading()
+            })
+            || !mod_api::__private::mods().is_empty())
+            .then(|| self.entity_targeted());
+        let draw_outline = may_outline && entity_targeted == Some(false);
         let block_hit = if draw_outline {
             spectator_hit.or_else(|| self.pick())
         } else {
@@ -9868,12 +9880,12 @@ impl Game<'_> {
             return self.renderer.as_mut().unwrap().render(&loading_frame(&hud));
         }
         // Building the frame inputs can install a native pack on this frame.
-        if !entity_targeted
-            && !panorama
+        if !panorama
             && self
                 .renderer
                 .as_ref()
                 .is_some_and(|r| r.native_pack_name().is_some())
+            && !entity_targeted.unwrap_or_else(|| self.entity_targeted())
         {
             let selected_hit = if draw_outline {
                 block_hit
