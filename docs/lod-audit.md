@@ -56,10 +56,26 @@ directory. Inspect unresolved markers in the original snapshot first.
 Advisory locking does not protect against writers that ignore it or establish
 crash durability.
 
+The inventory rejects directory symlinks and Windows junctions at the world
+root and along each dimension path. A junction to the overworld could supply
+all of a missing dimension's chunks. The scanner also requires a nonzero
+file ID for each region header and rejects repeated device and file ID pairs
+across paths, even when a bind mount leaves the link count at one. These
+checks finish before the first manifest row. Use independent files on a
+filesystem that reports stable identities for the frozen snapshot.
+
 ```sh
 python3 tools/world_lod_audit.py "$WORLD" --manifest "$REPORT/world.jsonl" \
   --bounds minecraft:overworld -32 0 32 1
 ```
+
+Repeat `--bounds` once per requested dimension in the same command. For
+example, append `--bounds minecraft:the_nether 0 0 32 32` to require
+1,024 Nether chunks as well. The report adds per-dimension counts under
+`coverage` and sums every rectangle in `required`, `covered` and `gaps`.
+Even a dimension with no region files contributes its entire requested
+area. A second rectangle for the same dimension is an error. The manifest
+always covers the same saved records regardless of the requested bounds.
 
 Omit the bounds to inventory only allocated records across all dimensions.
 The manifest is deterministic in dimension, region and slot order. Check the
