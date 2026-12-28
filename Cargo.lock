@@ -2605,6 +2605,7 @@ dependencies = [
  "horizon-threads",
  "horizon-winit-ios",
  "horizon-world",
+ "indexmap",
  "log",
  "mio",
  "naga",

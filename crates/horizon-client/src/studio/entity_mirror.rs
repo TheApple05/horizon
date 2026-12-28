@@ -14,7 +14,7 @@ use horizon_protocol::{
     },
 };
 use std::borrow::Cow;
-use std::collections::HashMap;
+use indexmap::IndexMap;
 
 /// One entity as the server last described it.
 #[derive(Clone, Debug)]
@@ -41,10 +41,24 @@ struct Entity {
 /// The entities of one session's level.
 #[derive(Clone, Debug, Default)]
 pub struct EntityMirror {
-    entities: HashMap<i32, Entity>,
+    entities: IndexMap<i32, Entity>,
+    /// Only a hint. Entity ids may be sparse, reused or arrive in any order.
+    next_data: usize,
 }
 
 impl EntityMirror {
+    /// Most metadata runs follow pairing order. Confirm the actual key
+    /// before using its dense slot, including after a swap or fresh level.
+    fn data_row(&mut self, id: i32) -> Option<&mut Entity> {
+        let at = if self.entities.get_index(self.next_data).is_some_and(|(key, _)| *key == id) {
+            self.next_data
+        } else {
+            self.entities.get_index_of(&id)?
+        };
+        self.next_data = at + 1;
+        self.entities.get_index_mut(at).map(|(_, value)| value)
+    }
+
     /// Takes what `packet` says about the entities in view. The session [`clear`](Self::clear)s
     /// the mirror when the client drops its level: a respawn in the same level keeps its
     /// entities, so it must not.
@@ -66,11 +80,12 @@ impl EntityMirror {
             }
             C::RemoveEntities(p) => {
                 for id in &p.ids {
-                    self.entities.remove(id);
+                    // Snapshots sort by id before emitting any packets.
+                    self.entities.swap_remove(id);
                 }
             }
             C::SetEntityData(SetEntityData { id, values }) => {
-                if let Some(entity) = self.entities.get_mut(id) {
+                if let Some(entity) = self.data_row(*id) {
                     // A single entry may replace only its own slot. A second
                     // field or a custom value keeps the ordinary ordered merge.
                     if matches!(entity.data.as_ref(), [] | [(8, ..)])
@@ -215,6 +230,7 @@ impl EntityMirror {
     /// Forgets every entity: the client's level is gone and the server shows its entities again.
     pub fn clear(&mut self) {
         self.entities.clear();
+        self.next_data = 0;
     }
 
     /// The synched data the server sent for `id`, `None` until some arrived. The server leaves out

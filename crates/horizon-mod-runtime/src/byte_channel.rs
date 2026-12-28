@@ -121,7 +121,13 @@ impl<T> State<T> {
     fn shrink_queue(&mut self, capacity: usize) {
         let limit = self.queue_slot_limit(capacity);
         if self.queue.capacity() > limit {
-            self.queue.shrink_to(limit);
+            // An incoming payload usually costs more than one slot. Shrinking
+            // exactly to the new ceiling would resize the ring again on each
+            // following reservation, while holding the producer/receiver lock.
+            // Halve the unused space below that ceiling. Even with pending
+            // permits and leases, all currently queued entries still fit.
+            let len = self.queue.len();
+            self.queue.shrink_to(len + (limit - len) / 2);
             debug_assert!(self.queue.capacity() <= limit);
         }
     }
@@ -544,6 +550,32 @@ impl<T> Drop for Receiver<T> {
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn filling_a_ring_reclaims_spare_slots_without_resizing_for_every_packet() {
+        type Row = [u64; 10];
+        let heap = 1536;
+        let rows = 8192 + 1536;
+        let capacity = rows * (message_overhead::<Row>() + heap);
+        let (tx, rx) = channel(capacity).unwrap();
+        let mut previous = 0;
+        let mut shrinks = 0;
+        for i in 0..rows {
+            tx.try_send([i as u64; 10], heap).unwrap();
+            let state = tx.0.lock();
+            let slots = state.queue.capacity();
+            assert!(slots * size_of::<(Row, Charge)>() + (i + 1) * heap <= capacity);
+            shrinks += usize::from(slots < previous);
+            previous = slots;
+        }
+        assert!(shrinks < 32, "{shrinks} resizes under the receive lock");
+        assert_eq!(tx.stats().reserved_bytes, capacity);
+        assert!(matches!(tx.reserve(0), Err(ReserveError::Full)));
+        for i in 0..rows {
+            assert_eq!(rx.try_recv().unwrap(), [i as u64; 10]);
+        }
+        assert_eq!(tx.stats().reserved_bytes, 0);
+    }
 
     #[test]
     fn ring_growth_fits_a_channel_without_room_to_double() {

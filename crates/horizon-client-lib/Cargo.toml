@@ -68,6 +68,7 @@ wgpu = { version = "31.0.1", default-features = false, features = ["std", "vulka
 pollster = "0.4"
 bytemuck = { version = "1.24", features = ["derive"] }
 glam = "0.30"
+indexmap = "2"
 png = "0.18"
 cap-std = "3"
 cap-fs-ext = "3"
