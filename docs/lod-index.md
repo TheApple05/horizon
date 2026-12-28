@@ -26,3 +26,32 @@ refreshes, cumulative failed samples, retries, stale tiles and work still
 pending. A failed read may retain a previous tile for drawing. That tile
 does not count as freshly sampled. A valid empty End grid does count.
 A complete view can still lack world data, uploads or durable storage.
+
+## Preserve the order of clipped addresses
+
+The in-memory table stores one signed 64-bit integer per leaf. Its upper
+32 bits hold signed tile X. The next 24 bits hold Z biased by 2²³ and the
+low byte holds the level. The legal source range reaches at most 1,875,000
+tiles from zero at level zero. Higher levels divide the range further.
+The full Z range therefore fits. For equal X, ordering the low word as
+unsigned preserves signed Z followed by level. For unequal X the signed
+high word dominates. The resulting order is exactly the previous
+`(x, z, level)` sort order. The wire format, on-disk regions and render
+plan stay unchanged.
+
+The diagnostic accumulates area while writing the clipped rows. A second
+walk over the rows would have to decode every address again. The independent
+sweep in the renderer tests still counts gaps and multiply owned area
+separately. Run the following from the repository root.
+
+```sh
+cargo test --locked -p horizon-client-render --lib lod::index::tests::
+```
+
+A local 81-plan comparison emitted 157,476 identical rows. The table
+used eight bytes of element storage per slot, down from twelve on the
+test machine. Repeated isolated scans took longer. Emitting rows and
+their total in one pass was faster than the old two passes in the median
+paired run. Keep checking scans, sorting, point queries and the complete
+command separately. These checks include no terrain sampling, persistence
+or presentation.

@@ -2,11 +2,38 @@
 //! what is rendered, never which blocks the index must account for.
 use super::{MAX_LEVEL, Plan, TileKey};
 
+/// A signed x in the upper 32 bits, a biased z in the next 24 and the
+/// level in the last byte. Integer sorting preserves TileKey's (x, z,
+/// level) order, including tiles on either side of the origin.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[repr(transparent)]
+struct Address(i64);
+
+impl Address {
+    const BIAS: i32 = 1 << 23;
+
+    // Only tiles intersecting the validated extent have addresses.
+    fn new(key: TileKey) -> Self {
+        debug_assert!((-Self::BIAS..Self::BIAS).contains(&key.z));
+        Self((i64::from(key.x) << 32) | (i64::from(key.z + Self::BIAS) << 8) | i64::from(key.level))
+    }
+
+    fn key(self) -> TileKey {
+        TileKey {
+            x: (self.0 >> 32) as i32,
+            z: ((self.0 as u32) >> 8) as i32 - Self::BIAS,
+            level: self.0 as u8,
+        }
+    }
+}
+
+const _: () = assert!(Address::BIAS * 16 >= 30_000_000);
+
 /// A snapshot of planned leaves, without sampled data or a claim of readiness.
 /// Bounds are half-open horizontal block coordinates [x0, z0, x1, z1).
 pub struct WorldIndex {
     bounds: [i32; 4],
-    leaves: Vec<TileKey>,
+    leaves: Vec<Address>,
 }
 
 impl WorldIndex {
@@ -50,7 +77,7 @@ impl WorldIndex {
                 self.visit(child, plan, detail, reduced);
             }
         } else {
-            self.leaves.push(key);
+            self.leaves.push(Address::new(key));
         }
     }
 
@@ -75,14 +102,18 @@ impl WorldIndex {
                 z: z.div_euclid(size),
                 level,
             };
-            self.leaves.binary_search(&key).ok().map(|_| key)
+            self.leaves
+                .binary_search(&Address::new(key))
+                .ok()
+                .map(|_| key)
         })
     }
 
     /// Stable tile order and the exact part of each tile within the source.
     pub fn tiles(&self) -> impl ExactSizeIterator<Item = (TileKey, [i32; 4])> + '_ {
         let [x0, z0, x1, z1] = self.bounds;
-        self.leaves.iter().map(move |&key| {
+        self.leaves.iter().map(move |address| {
+            let key = address.key();
             let [x, _, z] = key.origin();
             let size = key.size();
             (
@@ -105,6 +136,28 @@ mod tests {
     use super::*;
     use crate::lod::{MAX_CHUNKS, ZoomAim};
     use std::collections::BTreeMap;
+
+    #[test]
+    fn world_addresses_preserve_signed_tile_order_and_every_level() {
+        assert_eq!(std::mem::size_of::<Address>(), 8);
+        let mut keys = Vec::new();
+        for level in 0..=MAX_LEVEL {
+            let width = 16 << level;
+            for x in [-30_000_000i32, -17, -1, 0, 16, 29_999_999] {
+                for z in [-30_000_000i32, -16, -1, 0, 17, 29_999_999] {
+                    keys.push(TileKey {
+                        x: x.div_euclid(width),
+                        z: z.div_euclid(width),
+                        level,
+                    });
+                }
+            }
+        }
+        let mut packed: Vec<_> = keys.iter().copied().map(Address::new).collect();
+        keys.sort_unstable();
+        packed.sort_unstable();
+        assert!(packed.into_iter().map(Address::key).eq(keys));
+    }
 
     // Independent rectangle sweep. Equal-area gaps and overlaps cancel in
     // a sum of tile areas, but produce distinct multiplicities here.
