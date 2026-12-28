@@ -4135,6 +4135,49 @@ fn client_epochs_follow_level_replacement_and_logout() {
 
 #[test]
 #[ignore = "daily"]
+fn received_blast_animates_during_a_slow_turn_and_waits_under_tick_freeze() {
+    use horizon_client::particles::{ParticleOptions, ParticleType};
+    use std::time::{Duration, Instant};
+    with_game(|game| {
+        game.options.execution_role = ExecutionRole::Client;
+        let (client, _server) = Pipe::pair();
+        game.connect_local(client, "LongTurn").unwrap();
+        let now = Instant::now();
+        let tick = Duration::from_millis(50);
+        let pace = &mut game.remote.as_mut().unwrap().level_pace;
+        pace.receive(now, tick * 12, tick);
+        assert!(pace.step(now, tick));
+        assert!(!pace.step(now + tick, tick));
+        let count = |p: &horizon_client::particles::ParticleEngine| {
+            p.made().get("explosion").copied().unwrap_or(0)
+        };
+        let before = count(&game.particles);
+        game.particles.add(
+            &ParticleOptions::simple(ParticleType::ExplosionEmitter),
+            [0.5, 65.0, 0.5],
+            [1.0, 0.0, 0.0],
+        );
+        game.clock.set_frozen(false);
+        for _ in 0..2 {
+            assert!(game.clock.world_runs());
+            game.tick_remote_particle_engine();
+        }
+        assert_eq!(count(&game.particles), before + 6);
+        game.clock.set_frozen(true);
+        assert!(!game.clock.world_runs());
+        game.tick_remote_particle_engine();
+        assert_eq!(count(&game.particles), before + 6);
+        game.clock.set_frozen(false);
+        for _ in 0..8 {
+            assert!(game.clock.world_runs());
+            game.tick_remote_particle_engine();
+        }
+        assert_eq!(count(&game.particles), before + 48);
+    });
+}
+
+#[test]
+#[ignore = "daily"]
 fn connection_and_dimension_replacement_clear_every_particle_group() {
     use super::super::native_hooks::particle_count_tests::fill;
     with_game(|game| {

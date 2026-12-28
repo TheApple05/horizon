@@ -434,6 +434,7 @@ impl Integrated {
         true
     }
 
+    #[cfg(feature = "testing")]
     pub(in crate::game) fn holding_presentation(&self) -> bool {
         self.flags.pace.lock().is_ok_and(|pace| pace.held())
     }

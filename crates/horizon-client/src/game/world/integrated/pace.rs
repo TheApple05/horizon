@@ -73,6 +73,7 @@ impl Pace {
         self.completed
     }
 
+    #[cfg(any(test, feature = "testing"))]
     pub(crate) fn held(&self) -> bool {
         self.held
     }
