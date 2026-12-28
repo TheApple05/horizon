@@ -152,16 +152,16 @@ def saved_coverage(root, paths, files):
             db.execute("""CREATE TABLE saved(dim TEXT,z INTEGER,x INTEGER,owners INTEGER DEFAULT 0,
                        PRIMARY KEY(dim,z,x)) WITHOUT ROWID""")
 
-            class Index:
-                def write(self, data):
-                    slot = parse(data)
-                    if "dim" in slot:
-                        require(slot["dim"] in head["bounds"], "uncovered saved dimension")
-                    if "x" in slot:
-                        db.execute("INSERT INTO saved(dim,z,x) VALUES(?,?,?)",
-                                   (slot["dim"], slot["z"], slot["x"]))
+            def index(slot):
+                if "dim" in slot:
+                    require(slot["dim"] in head["bounds"], "uncovered saved dimension")
+                if "x" in slot:
+                    db.execute("INSERT INTO saved(dim,z,x) VALUES(?,?,?)",
+                               (slot["dim"], slot["z"], slot["x"]))
 
-            result = world_lod_audit.audit(local(root, paths["world"]), Index())
+            # The scanner still hashes every serialized row. Index the very
+            # same values without parsing its own JSON back into Python.
+            result = world_lod_audit.audit(local(root, paths["world"]), observe=index)
             # A new seed-only world or a save with only deletion markers
             # can have no allocated chunks. Other errors always fail.
             require((result["ok"] or result["errors"] == {"no_structural_records": 1})
