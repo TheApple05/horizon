@@ -451,8 +451,9 @@ def observe(args, ctl, report, proc, observer=None):
             if stop_after and len(rows) >= stop_after:
                 # Complete the server turn already under way. A freeze
                 # request cannot interrupt it. Report any extra ticks.
-                for key in ("a", "d", "space"):
-                    if args.flight != "still":
+                ctl("command tick freeze", timeout=left)
+                if args.flight != "still":
+                    for key in ("a", "d", "space"):
                         ctl(f"key {key} up", timeout=left)
                         if observer:
                             observer(f"key {key} up", left)
@@ -488,7 +489,8 @@ def observe(args, ctl, report, proc, observer=None):
             raise RuntimeError("no live clip started")
         finish_clip(ctl, report, args.out)
     if args.mode == "realtime":
-        ctl("command tick freeze", timeout=args.timeout)
+        if not stop_after:
+            ctl("command tick freeze", timeout=args.timeout)
         tail = ctl("tnt-bench read", timeout=args.timeout)
         if tail["overflow"]:
             raise RuntimeError("incomplete final server trace")
@@ -642,7 +644,12 @@ def summarize(args, rows, report):
     if report["primed"] != report["blasts"] + report["final_live"]:
         raise RuntimeError("unexplained loss or extra priming")
     report["all_primed_detonated"] = report["final_live"] == 0
-    if args.mode == "realtime" and report["final_live"]:
+    if report.get("motion_only"):
+        if len(rows) < report["requested_ticks"] or report["blasts"]:
+            raise RuntimeError("requested live interval missed or ran through a detonation")
+        if any(r["moved"] != report["count"] for r in rows):
+            raise RuntimeError("not all fuses advanced throughout the motion trial")
+    elif args.mode == "realtime" and report["final_live"]:
         report["unfinished"] = True
 
 
