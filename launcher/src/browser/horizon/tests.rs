@@ -502,3 +502,52 @@ fn ratings_keep_only_what_is_well_formed() {
         "https://playhorizon.dev/api/mods/auth/login?back=/mods/zoom"
     );
 }
+
+#[test]
+fn local_registry_decodes_paths_once_and_keeps_remote_indexes_out() {
+    let mut index = sample();
+    let home = scratch("escaped");
+    let dir = home.join("local 雪 + # %20");
+    fs::create_dir_all(&dir).unwrap();
+    let file = &mut index.projects[0].versions[0].file;
+    fs::copy(fixtures().join(&file.name), dir.join(&file.name)).unwrap();
+    let root = home.to_str().unwrap().replace('\\', "/");
+    file.url = format!(
+        "file:///{}/local%20%E9%9B%AA%20+%20%23%20%2520/{}",
+        root.trim_start_matches('/'),
+        file.name
+    );
+    assert!(put(&index, false, &home)
+        .unwrap_err()
+        .contains("file servers"));
+    put(&index, true, &home).unwrap();
+    assert!(home.join("horizon-mods/coords_hud.hmod").is_file());
+    fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn local_file_escapes_are_not_form_fields_or_path_separators() {
+    let encoded = "/C:/a+b%20%2520/%E9%9B%AA%23.hmod";
+    let path = if cfg!(windows) {
+        "C:/a+b %20/雪#.hmod"
+    } else {
+        "/C:/a+b %20/雪#.hmod"
+    };
+    assert_eq!(local_path(encoded).unwrap(), Path::new(path));
+    for encoded in ["/cache/a%2fb", "/cache/a%2Fb", "/cache/%00"] {
+        assert!(local_path(encoded).is_err());
+    }
+    #[cfg(windows)]
+    {
+        assert!(local_path("/C:/a%5cb").is_err());
+        assert!(local_path("/C:/a%FFb").is_err());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        assert_eq!(
+            local_path("/a%FF%5Cb").unwrap().as_os_str().as_bytes(),
+            b"/a\xff\\b"
+        );
+    }
+}
