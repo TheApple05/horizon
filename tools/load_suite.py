@@ -266,6 +266,35 @@ def collection(ctl, args, report):
         raise RuntimeError("pickup balance changed or unfinished")
 
 
+def wait_ticks(ctl, rows, goal, deadline, steps=False):
+    while len(rows) < goal:
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise TimeoutError(f"no completion after {len(rows)} ticks")
+        sample = ctl("tnt-bench read", timeout=left)
+        if sample["overflow"]:
+            raise RuntimeError("incomplete level trace")
+        rows.extend(sample["rows"])
+        if len(rows) < goal:
+            time.sleep(.01 if steps else .1)
+    if len(rows) != goal:
+        raise RuntimeError("unexpected extra simulation ticks")
+
+
+def warmup(ctl, args, report):
+    # A command-created test world can start at tick zero, whereas the
+    # comparison server is already running when it accepts its first freeze.
+    # Advance the empty level only. Never skip a tick of the actual machine.
+    ctl("tnt-bench start track 1")
+    ctl(f"command tick sprint {args.warmup}")
+    rows = []
+    wait_ticks(ctl, rows, args.warmup, time.monotonic() + args.timeout)
+    if any(row["game_time"] != i + 1 for i, row in enumerate(rows)):
+        raise RuntimeError("the warmup did not start at game time zero")
+    report["warmup_ticks"] = len(rows)
+    load.write_json(args.out / "warmup.json", rows)
+
+
 def watch(args, ctl, area, report):
     """Lightweight trace in sprints. Sample full machine states only between steps in audits."""
     rows = []
@@ -275,18 +304,7 @@ def watch(args, ctl, area, report):
     with (args.out / "steps.jsonl").open("w", encoding="utf-8") as log:
         for goal in range(1, args.ticks + 1) if steps else [args.ticks]:
             ctl("command tick step 1" if steps else f"command tick sprint {goal}", timeout=args.timeout)
-            while len(rows) < goal:
-                left = deadline - time.monotonic()
-                if left <= 0:
-                    raise TimeoutError(f"no completion after {len(rows)} ticks")
-                sample = ctl("tnt-bench read", timeout=left)
-                if sample["overflow"]:
-                    raise RuntimeError("incomplete level trace")
-                rows.extend(sample["rows"])
-                if len(rows) < goal:
-                    time.sleep(.01 if steps else .1)
-            if len(rows) != goal:
-                raise RuntimeError("unexpected extra simulation ticks")
+            wait_ticks(ctl, rows, goal, deadline, steps)
             if steps:
                 state = inspect(ctl, area)
                 item = compact(state)
@@ -308,7 +326,7 @@ def watch(args, ctl, area, report):
             b["end_ms"] - a["end_ms"] for a, b in zip(rows, rows[1:]))
     if args.scene == "mixed":
         report["tnt"] = {}
-        load.summarize(argparse.Namespace(scene="chain", detail=args.detail, side=10), rows, report["tnt"])
+        load.summarize(argparse.Namespace(scene="chain", mode="sprint", detail=args.detail, side=10), rows, report["tnt"])
         if args.ticks >= 320 and (report["tnt"]["blasts"] != 1000 or report["tnt"]["final_live"]):
             raise RuntimeError("incomplete mixed-scene detonation")
 
@@ -450,6 +468,8 @@ def run(args):
         if args.scene == "chunks":
             flight(ctl, args, report, sampler)
         else:
+            if args.warmup:
+                warmup(ctl, args, report)
             area = setup(ctl, args, report)
             ctl("stats reset")
             begin = time.time()
@@ -496,12 +516,15 @@ def main():
     p.add_argument("--view", choices=("close", "wide"), default="close")
     p.add_argument("--detail", choices=("plain", "audit"), default="plain")
     p.add_argument("--start-frozen", action="store_true", help="stage before the first world tick (state-digest feature)")
+    p.add_argument("--warmup", type=int, default=0, help="empty ticks before staging, to match a frozen reference clock")
     p.add_argument("--shots", action="store_true")
     p.add_argument("--mix", action="store_true", help="full mixer with silent device output in testing builds")
     p.add_argument("--timeout", type=float, default=180)
     p.add_argument("--width", type=int, default=1920)
     p.add_argument("--height", type=int, default=1080)
     args = p.parse_args()
+    if args.warmup and (not args.start_frozen or not 1 <= args.warmup <= 8192):
+        p.error("--warmup requires --start-frozen and at most 8192 empty ticks")
     if args.start_frozen and args.scene == "chunks":
         p.error("flight coverage must run on an unfrozen level")
     if not 1 <= args.ticks <= 8192 or min(args.width, args.height, args.timeout, args.seconds) <= 0:
