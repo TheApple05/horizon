@@ -60,6 +60,10 @@ impl<'a, T> Parts<'a, T> {
             self.1.get(i - self.0.len())
         }
     }
+    /// Read each contiguous piece in list order without compacting it.
+    pub fn slices(self) -> [&'a [T]; 2] {
+        [self.0, self.1]
+    }
     pub fn iter(self) -> Iter<'a, T> {
         self.0.iter().chain(self.1)
     }

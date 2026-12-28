@@ -91,87 +91,183 @@ struct Pose {
     fuse: i32,
 }
 
-impl Game<'_> {
-    /// `TntRenderer`: the block centred on the entity, swelling over the last
-    /// 10 ticks and flashing white every 5 ticks.
-    #[cfg(test)]
-    pub(super) fn tnt_geometry(&self, camera: glam::DVec3, alpha: f64, out: &mut Vec<Vertex>) {
-        if self.tnts.is_empty() {
-            return;
-        }
-        let mut draw = self.tnt_drawer(camera, alpha);
-        for t in &self.tnts {
-            draw(t, out);
+impl Pose {
+    fn live(t: &PrimedTnt) -> Self {
+        Pose {
+            id: t.id,
+            previous: t.previous,
+            position: t.position,
+            rotation: t.rotation,
+            ticks: t.ticks,
+            fuse: t.fuse,
         }
     }
 
-    pub(super) fn tnt_drawer(
+    fn retired(t: &Flash) -> Self {
+        Pose {
+            id: t.id,
+            previous: t.position,
+            position: t.position,
+            rotation: [0.0; 2],
+            ticks: 0,
+            fuse: 1,
+        }
+    }
+
+    fn place(
         &self,
+        world: &horizon_client::world::World,
         camera: glam::DVec3,
         alpha: f64,
-    ) -> impl FnMut(&PrimedTnt, &mut Vec<Vertex>) + '_ {
-        let mut draw = self.draw_tnt_pose(camera, alpha, self.tnts.len());
-        move |t, out| {
-            draw(
-                Pose {
-                    id: t.id,
-                    previous: t.previous,
-                    position: t.position,
-                    rotation: t.rotation,
-                    ticks: t.ticks,
-                    fuse: t.fuse,
-                },
-                out,
-            )
-        }
+    ) -> ([i32; 3], u32, glam::DVec3) {
+        let t = self;
+        let block = [
+            t.position.x.floor() as i32,
+            (t.position.y + 0.5).floor() as i32,
+            t.position.z.floor() as i32,
+        ];
+        let light = world.light(block[0], block[1], block[2]);
+        let packed = (u32::from(light >> 4) * 16) | ((u32::from(light & 15) * 16) << 8);
+        let feet = glam::DVec3::new(
+            t.previous.x + (t.position.x - t.previous.x) * alpha,
+            t.previous.y + (t.position.y - t.previous.y) * alpha,
+            t.previous.z + (t.position.z - t.previous.z) * alpha,
+        ) - camera;
+        (block, packed, feet)
     }
 
-    pub(super) fn tnt_flashes(&self) -> &[Flash] {
-        let Some(remote) = &self.remote else {
-            return &[];
+    fn cube(&self, feet: glam::DVec3, alpha: f64, packed: u32) -> Cube {
+        let t = self;
+        let fuse = t.fuse as f32 - alpha as f32 + 1.0;
+        let scale = if fuse < 10.0 {
+            let g = (1.0 - fuse / 10.0).clamp(0.0, 1.0);
+            1.0 + g * g * g * g * 0.3
+        } else {
+            1.0
         };
-        let rows = remote.discarded.flashes();
-        // Hooks and custom renderers own the whole live entity drawing
-        // contract and must never be called with a retired id.
-        if rows.is_empty()
-            || !self.automatic_world_prediction()
-            || (self.integrated.is_none() && !remote.receives_level_timing())
-            || super::native_thing_draw::pre_listened()
-            || super::native_thing_draw::post_listened()
-            || super::native_entity_renderers::tnt_renderer().is_some()
-        {
-            return &[];
-        }
-        rows
-    }
-
-    pub(super) fn tnt_flash_drawer(
-        &self,
-        camera: glam::DVec3,
-        count: usize,
-    ) -> impl FnMut(&Flash, &mut Vec<Vertex>) + '_ {
-        let mut draw = self.draw_tnt_pose(camera, 1.0, count);
-        move |t, out| {
-            draw(
-                Pose {
-                    id: t.id,
-                    previous: t.position,
-                    position: t.position,
-                    rotation: [0.0; 2],
-                    ticks: 0,
-                    fuse: 1,
-                },
-                out,
-            )
+        let lit = fuse >= 0.0 && (fuse / 5.0) as i32 % 2 == 0;
+        let o = (feet + glam::DVec3::new(0.0, 0.5, 0.0)).as_vec3();
+        Cube {
+            id: self.id,
+            o,
+            packed,
+            scale,
+            lit,
         }
     }
+}
 
-    fn draw_tnt_pose(
+#[derive(Copy, Clone)]
+struct Cube {
+    id: u32,
+    o: glam::Vec3,
+    packed: u32,
+    scale: f32,
+    lit: bool,
+}
+
+/// Immutable result of the frame's visibility, light and animation calculations.
+pub(super) struct Visible {
+    join: JoinSeq,
+    cube: Cube,
+}
+
+impl Joined for Visible {
+    fn join_seq(&self) -> JoinSeq {
+        self.join
+    }
+    fn set_join_seq(&mut self, join: JoinSeq) {
+        self.join = join;
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Prepared {
+    pub live: Vec<Visible>,
+    pub flashes: Vec<Visible>,
+}
+
+impl Game<'_> {
+    /// Workers may only read this frame. Mutating the instance table, choosing
+    /// a mesh slot and any CPU fallback still happen in joined submission order.
+    pub(super) fn prepare_tnt_draws(
         &self,
         camera: glam::DVec3,
         alpha: f64,
-        count: usize,
-    ) -> impl FnMut(Pose, &mut Vec<Vertex>) + '_ {
+        flashes: &[Flash],
+        out: &mut Prepared,
+    ) -> (bool, bool) {
+        let live = self.tnts.len() >= 8192;
+        let retired = flashes.len() >= 8192;
+        out.live.clear();
+        out.flashes.clear();
+        horizon_core::room::vec(&mut out.live, self.tnts.len());
+        horizon_core::room::vec(&mut out.flashes, flashes.len());
+        if !(live || retired)
+            || !self.instances_entity_blocks()
+            || self.native_shaders.ray_reach.is_some()
+            || horizon_client_render::render_slots::needs().entity_spans
+            || super::native_entity_renderers::tnt_renderer().is_some()
+            || horizon_client::parallel::frame_lanes() <= 1
+        {
+            return (false, false);
+        }
+        if live {
+            for slice in self.tnts.parts().slices() {
+                if !slice.is_empty() {
+                    self.gather_tnt(slice, Pose::live, camera, alpha, &mut out.live);
+                }
+            }
+        }
+        if retired {
+            self.gather_tnt(flashes, Pose::retired, camera, 1.0, &mut out.flashes);
+        }
+        (live, retired)
+    }
+
+    fn gather_tnt<T: Joined + Sync>(
+        &self,
+        rows: &[T],
+        pose: impl Fn(&T) -> Pose + Sync,
+        camera: glam::DVec3,
+        alpha: f64,
+        visible: &mut Vec<Visible>,
+    ) {
+        use super::entity_culling::{at, default_range, relative_box, standing_box};
+        let size = PrimedTnt::SIZE;
+        let range = default_range(glam::DVec3::splat(size), self.view_scale());
+        let hidden = self.remote_camera_id().filter(|_| !self.view.detached);
+        let frustum = self.view_frustum.as_ref();
+        let world: &horizon_client::world::World = &self.world;
+        horizon_client::par::extend_frame(rows, true, visible, |part, out| {
+            for row in part {
+                let t = pose(row);
+                if hidden == Some(t.id) {
+                    continue;
+                }
+                let position = at(t.position);
+                let (lo, hi) = standing_box(at(t.previous), position, alpha, size, size, 0.0);
+                let Some((lo, hi)) = relative_box(camera, position, range, lo, hi) else {
+                    continue;
+                };
+                if frustum.is_some_and(|v| !v.intersects(lo, hi)) {
+                    continue;
+                }
+                let (_, packed, feet) = t.place(world, camera, alpha);
+                out.push(Visible {
+                    join: row.join_seq(),
+                    cube: t.cube(feet, alpha, packed),
+                });
+            }
+        });
+    }
+
+    pub(super) fn visible_tnt_drawer(&self) -> impl FnMut(&Visible, &mut Vec<Vertex>) + '_ {
+        let mut submit = self.cube_drawer();
+        move |t, out| submit(t.cube, true, out)
+    }
+
+    fn cube_drawer(&self) -> impl FnMut(Cube, bool, &mut Vec<Vertex>) + '_ {
         let mut fallback = None;
         let load_sprites = || {
             let state = self.pack.assets.registry.default_state("minecraft:tnt")?;
@@ -202,6 +298,112 @@ impl Game<'_> {
             }
             Some(sprites)
         };
+        let mut last = None;
+        move |Cube {
+                  id,
+                  o,
+                  packed,
+                  scale,
+                  lit,
+              },
+              instance: bool,
+              out: &mut Vec<Vertex>| {
+            let start = out.len();
+            let Some(sprites) = *fallback.get_or_insert_with(load_sprites) else {
+                return;
+            };
+            if instance {
+                let mut blocks = self.block_instances.borrow_mut();
+                let mut get_mesh = || {
+                    blocks.tnt_mesh(scale, lit, || {
+                        let mut cube = Vec::with_capacity(24);
+                        write_cube(glam::Vec3::ZERO, scale, lit, sprites, packed, &mut cube);
+                        cube
+                    })
+                };
+                let mesh = match last {
+                    Some((bits, overlay, value)) if bits == scale.to_bits() && overlay == lit => {
+                        value
+                    }
+                    _ => {
+                        let mesh = get_mesh();
+                        last = Some((scale.to_bits(), lit, mesh));
+                        mesh
+                    }
+                };
+                if let Some(mesh) = mesh {
+                    blocks.push(
+                        &mut self.prepared_model_draws.borrow_mut(),
+                        start as u32,
+                        mesh,
+                        o.to_array(),
+                        [packed as u16; 6],
+                    );
+                    return;
+                }
+                self.mark_motion(start, Self::MOTION_OBJECT | u64::from(id));
+            }
+            write_cube(o, scale, lit, sprites, packed, out);
+        }
+    }
+
+    /// `TntRenderer`: the block centred on the entity, swelling over the last
+    /// 10 ticks and flashing white every 5 ticks.
+    #[cfg(test)]
+    pub(super) fn tnt_geometry(&self, camera: glam::DVec3, alpha: f64, out: &mut Vec<Vertex>) {
+        if self.tnts.is_empty() {
+            return;
+        }
+        let mut draw = self.tnt_drawer(camera, alpha);
+        for t in &self.tnts {
+            draw(t, out);
+        }
+    }
+
+    pub(super) fn tnt_drawer(
+        &self,
+        camera: glam::DVec3,
+        alpha: f64,
+    ) -> impl FnMut(&PrimedTnt, &mut Vec<Vertex>) + '_ {
+        let mut draw = self.draw_tnt_pose(camera, alpha, self.tnts.len());
+        move |t, out| draw(Pose::live(t), out)
+    }
+
+    pub(super) fn tnt_flashes(&self) -> &[Flash] {
+        let Some(remote) = &self.remote else {
+            return &[];
+        };
+        let rows = remote.discarded.flashes();
+        // Hooks and custom renderers own the whole live entity drawing
+        // contract and must never be called with a retired id.
+        if rows.is_empty()
+            || !self.automatic_world_prediction()
+            || (self.integrated.is_none() && !remote.receives_level_timing())
+            || super::native_thing_draw::pre_listened()
+            || super::native_thing_draw::post_listened()
+            || super::native_entity_renderers::tnt_renderer().is_some()
+        {
+            return &[];
+        }
+        rows
+    }
+
+    pub(super) fn tnt_flash_drawer(
+        &self,
+        camera: glam::DVec3,
+        count: usize,
+    ) -> impl FnMut(&Flash, &mut Vec<Vertex>) + '_ {
+        let mut draw = self.draw_tnt_pose(camera, 1.0, count);
+        move |t, out| draw(Pose::retired(t), out)
+    }
+
+    fn draw_tnt_pose(
+        &self,
+        camera: glam::DVec3,
+        alpha: f64,
+        count: usize,
+    ) -> impl FnMut(Pose, &mut Vec<Vertex>) + '_ {
+        let mut submit = self.cube_drawer();
         let mod_renderer = super::native_entity_renderers::tnt_renderer();
         let instanced = count >= 32 && mod_renderer.is_none() && self.instances_entity_blocks();
         let range = super::entity_culling::default_range(
@@ -231,18 +433,7 @@ impl Game<'_> {
             if !instance {
                 self.mark_motion(start, Self::MOTION_OBJECT | u64::from(t.id));
             }
-            let block = [
-                t.position.x.floor() as i32,
-                (t.position.y + 0.5).floor() as i32,
-                t.position.z.floor() as i32,
-            ];
-            let light = self.world.light(block[0], block[1], block[2]);
-            let packed = (u32::from(light >> 4) * 16) | ((u32::from(light & 15) * 16) << 8);
-            let feet = glam::DVec3::new(
-                t.previous.x + (t.position.x - t.previous.x) * alpha,
-                t.previous.y + (t.position.y - t.previous.y) * alpha,
-                t.previous.z + (t.position.z - t.previous.z) * alpha,
-            ) - camera;
+            let (block, packed, feet) = t.place(&self.world, camera, alpha);
             if !self.mod_entity_pre(camera, out, || {
                 super::native_thing_draw::Thing::new(
                     t.id,
@@ -297,38 +488,7 @@ impl Game<'_> {
                     return;
                 }
             }
-            let Some(sprites) = *fallback.get_or_insert_with(load_sprites) else {
-                return;
-            };
-            let fuse = t.fuse as f32 - alpha as f32 + 1.0;
-            let scale = if fuse < 10.0 {
-                let g = (1.0 - fuse / 10.0).clamp(0.0, 1.0);
-                1.0 + g * g * g * g * 0.3
-            } else {
-                1.0
-            };
-            let lit = fuse >= 0.0 && (fuse / 5.0) as i32 % 2 == 0;
-            let o = (feet + glam::DVec3::new(0.0, 0.5, 0.0)).as_vec3();
-            if instance {
-                let mut blocks = self.block_instances.borrow_mut();
-                let mesh = blocks.tnt_mesh(scale, lit, || {
-                    let mut cube = Vec::with_capacity(24);
-                    write_cube(glam::Vec3::ZERO, scale, lit, sprites, packed, &mut cube);
-                    cube
-                });
-                if let Some(mesh) = mesh {
-                    blocks.push(
-                        &mut self.prepared_model_draws.borrow_mut(),
-                        start as u32,
-                        mesh,
-                        o.to_array(),
-                        [packed as u16; 6],
-                    );
-                    return;
-                }
-                self.mark_motion(start, Self::MOTION_OBJECT | u64::from(t.id));
-            }
-            write_cube(o, scale, lit, sprites, packed, out);
+            submit(t.cube(feet, alpha, packed), instance, out);
             if !sight.camera {
                 self.ray_only(out, start);
             }
@@ -392,5 +552,55 @@ fn write_cube(
                 glint_uv: [0.0, 0.0],
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "daily"]
+    fn visible_tnt_matches_the_scalar_vertex_stream() {
+        crate::game::native_entity_refs::tests::with_game(|game| {
+            game.tnts.clear();
+            for n in 0..8193 {
+                let pos = BlockPos::new(
+                    if n % 7 == 0 { 4000 } else { n % 127 - 63 },
+                    62 + n % 19,
+                    n % 23 - 11,
+                );
+                game.add_primed_tnt(pos, 0.0, n % 81, None, None);
+                let t = game.tnts.last_mut().unwrap();
+                t.previous.x -= 0.3125;
+                t.previous.y += 0.875;
+                t.previous.z -= 0.01;
+            }
+            let camera = glam::DVec3::new(-1.75, 69.0, 9.5);
+            for alpha in [0.0, 0.375, 0.99999, 1.0] {
+                let mut scalar = Vec::new();
+                game.tnt_geometry(camera, alpha, &mut scalar);
+                let mut selected = Vec::new();
+                for slice in game.tnts.parts().slices() {
+                    if !slice.is_empty() {
+                        game.gather_tnt(slice, Pose::live, camera, alpha, &mut selected);
+                    }
+                }
+                assert!(!selected.is_empty());
+                assert!(selected.len() < game.tnts.len());
+                assert!(selected.windows(2).all(|p| p[0].join < p[1].join));
+                let mut submit = game.cube_drawer();
+                let mut actual = Vec::new();
+                for cube in &selected {
+                    submit(cube.cube, false, &mut actual);
+                }
+                assert_eq!(selected.len() * 24, scalar.len());
+                assert!(
+                    bytemuck::cast_slice::<Vertex, u8>(&scalar)
+                        == bytemuck::cast_slice::<Vertex, u8>(&actual),
+                    "changed TNT ordering, projection, light or flash at {alpha}"
+                );
+            }
+        });
     }
 }

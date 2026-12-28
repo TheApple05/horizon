@@ -281,13 +281,8 @@ impl Game<'_> {
         lo: glam::DVec3,
         hi: glam::DVec3,
     ) -> Option<Sight> {
-        if (position - camera).length_squared() >= range * range {
-            return None;
-        }
-        self.sight(
-            (lo - camera - glam::DVec3::splat(0.5)).as_vec3(),
-            (hi - camera + glam::DVec3::splat(0.5)).as_vec3(),
-        )
+        let (lo, hi) = relative_box(camera, position, range, lo, hi)?;
+        self.sight(lo, hi)
     }
 
     /// Who sees the camera-relative box `lo..hi`: the view's frustum, and the entity layer's
@@ -301,6 +296,38 @@ impl Game<'_> {
         let rays = reach.is_some_and(|r| r.intersects(lo, hi));
         (camera || rays).then_some(Sight { camera, rays })
     }
+}
+
+/// Shared by the scalar renderer and the frame pool's immutable TNT pass.
+pub(super) fn relative_box(
+    camera: glam::DVec3,
+    position: glam::DVec3,
+    range: f64,
+    lo: glam::DVec3,
+    hi: glam::DVec3,
+) -> Option<(glam::Vec3, glam::Vec3)> {
+    if (position - camera).length_squared() >= range * range {
+        return None;
+    }
+    Some((
+        (lo - camera - glam::DVec3::splat(0.5)).as_vec3(),
+        (hi - camera + glam::DVec3::splat(0.5)).as_vec3(),
+    ))
+}
+
+pub(super) fn standing_box(
+    previous: glam::DVec3,
+    position: glam::DVec3,
+    alpha: f64,
+    width: f64,
+    height: f64,
+    grow: f64,
+) -> (glam::DVec3, glam::DVec3) {
+    let p = previous.lerp(position, alpha);
+    let half = glam::DVec3::new(width / 2.0 + grow, grow, width / 2.0 + grow);
+    let lo = p - half;
+    let hi = p + glam::DVec3::new(half.x, height + grow, half.z);
+    (lo, hi)
 }
 
 /// An entity's position as a `DVec3`.
@@ -342,10 +369,7 @@ impl Game<'_> {
         range: f64,
         grow: f64,
     ) -> Option<Sight> {
-        let p = previous.lerp(position, alpha);
-        let half = glam::DVec3::new(width / 2.0 + grow, grow, width / 2.0 + grow);
-        let lo = p - half;
-        let hi = p + glam::DVec3::new(half.x, height + grow, half.z);
+        let (lo, hi) = standing_box(previous, position, alpha, width, height, grow);
         self.entity_sight(camera, position, range, lo, hi)
     }
 }

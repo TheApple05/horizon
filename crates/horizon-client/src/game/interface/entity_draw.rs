@@ -12,6 +12,7 @@ pub(super) struct Scratch {
     cushion: String,
     layers: Vec<horizon_client::item_render::LayerRender>,
     frames: frames::FrameScratch,
+    tnt: super::tnt_draw::Prepared,
 }
 
 /// One cursor per typed list. Prepare its textures, view data and caches once,
@@ -134,6 +135,13 @@ impl Game<'_> {
             let mobs = self.mob_geometry(camera, alpha);
             let bobber = std::cell::LazyCell::new(|| self.fishing_geometry(camera, alpha));
             let flashes = self.tnt_flashes();
+            let (prepared, retired) =
+                self.prepare_tnt_draws(camera, alpha, flashes, &mut scratch.tnt);
+            let live_rows = self
+                .tnts
+                .iter()
+                .take(if prepared { 0 } else { self.tnts.len() });
+            let retired_rows = if retired { &[] } else { flashes };
             let post = |out: &mut Vec<Vertex>| self.mod_entity_post(camera, out);
             let post =
                 super::native_thing_draw::post_listened().then_some(&post as &dyn Fn(&mut Vec<_>));
@@ -172,14 +180,20 @@ impl Game<'_> {
                         }
                     }),
                     &mut family(post, &self.falling, || self.falling_drawer(camera, alpha)),
-                    &mut family(post, &self.tnts, || {
+                    &mut family(post, live_rows, || {
                         self.lit("minecraft:tnt", self.tnt_drawer(camera, alpha))
                     }),
-                    &mut family(None, flashes, || {
+                    &mut family(None, &scratch.tnt.live, || {
+                        self.lit("minecraft:tnt", self.visible_tnt_drawer())
+                    }),
+                    &mut family(None, retired_rows, || {
                         self.lit(
                             "minecraft:tnt",
                             self.tnt_flash_drawer(camera, flashes.len()),
                         )
+                    }),
+                    &mut family(None, &scratch.tnt.flashes, || {
+                        self.lit("minecraft:tnt", self.visible_tnt_drawer())
                     }),
                     &mut family(post, &self.paintings, || {
                         self.lit(

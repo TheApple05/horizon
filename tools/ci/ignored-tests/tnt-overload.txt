@@ -1,1 +1,2 @@
 horizon-client game::remote::tests::received_blast_animates_during_a_slow_turn_and_waits_under_tick_freeze lib daily resources
+horizon-client game::tnt_draw::tests::visible_tnt_matches_the_scalar_vertex_stream lib daily resources
