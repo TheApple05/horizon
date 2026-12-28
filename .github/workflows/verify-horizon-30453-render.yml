@@ -1,0 +1,67 @@
+name: Verify Horizon 30453 renderer
+on:
+  push:
+    branches: [agent-verify-horizon-30453]
+permissions:
+  contents: read
+jobs:
+  replay:
+    if: github.repository == 'TheApple05/horizon'
+    runs-on: windows-2025
+    timeout-minutes: 55
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_TERM_COLOR: never
+      HORIZON_NO_AUDIO: "1"
+      HORIZON_LAUNCHER_NO_SELF_UPDATE: "1"
+      HORIZON_TELEMETRY_URL: "off"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            shoreline.py
+          sparse-checkout-cone-mode: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: horizon
+          ref: f03b799db1a6d7758953b26ae18a821631529bc0
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Compile the two versions of the same offscreen example
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          rustup update stable --no-self-update
+          rustup default stable
+          rustc --version
+          $artifacts = New-Item -ItemType Directory -Path 'comparisons'
+          Set-Location horizon
+          $source = 'crates/horizon-client-render/examples/shoreline.rs'
+          $heads = [ordered]@{
+            baseline='a397caeaceaf33013856fcc42e439022effa5edb'
+            horizon='f03b799db1a6d7758953b26ae18a821631529bc0'
+          }
+          foreach ($entry in $heads.GetEnumerator()) {
+            git switch --detach $entry.Value
+            if ((git rev-parse HEAD) -ne $entry.Value) {throw 'incorrect source'}
+            if (!(Test-Path -LiteralPath $source)) {python ../shoreline.py .}
+            if ((Get-FileHash $source).Hash -ne 'A13574479C14B27037831307697922C9866ECB6184CC1FA1050646193B841FC7') {throw 'incorrect harness'}
+            git diff --exit-code
+            cargo build --locked -p horizon-client-render --example shoreline --jobs 3
+            $out = Join-Path $artifacts.FullName $entry.Key
+            $null = New-Item -ItemType Directory -Path $out
+            Copy-Item -LiteralPath target/debug/examples/shoreline.exe -Destination $out
+            $entry.Value | Set-Content "$out/pin.txt"
+            $hash=(Get-FileHash "$out/shoreline.exe").Hash
+            $hash | Set-Content "$out/sha256.txt"
+            Write-Host "$($entry.Value) $hash"
+          }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: renderer-30453
+          path: comparisons
+          if-no-files-found: error
+          retention-days: 1
