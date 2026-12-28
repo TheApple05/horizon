@@ -1,7 +1,10 @@
 """The required verify job exercises both the live register and the verifier."""
 
 from pathlib import Path
+import re
+from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 from tools.horizon_proof import proof_check as pc, registry as reg
 
 
@@ -13,6 +16,32 @@ class Roadmap(unittest.TestCase):
         for kind in ["plan", "report"]:
             template = pc.load(folder / f"{kind}.template.json")
             self.assertEqual(template["verifier_sha256"], pc.digest(Path(pc.__file__)))
+
+    def test_evidence_must_link_to_a_real_section(self):
+        register = reg.PLAN / "implementation.md"
+        read = Path.read_text
+        original = read(register, encoding="utf-8")
+        link = re.search(r"\]\(([^)#]+\.md)#[^)]+\)", original)
+        self.assertIsNotNone(link)
+        for anchor in ("", "unrecorded-result", "unrecorded-result-7"):
+            altered = original.replace(link[0], f"]({link[1]}#{anchor})", 1)
+
+            def edited(path, *args, **kwargs):
+                return altered if path == register else read(path, *args, **kwargs)
+
+            with self.subTest(anchor=anchor), patch.object(Path, "read_text", edited):
+                with self.assertRaisesRegex(ValueError, "bad implementation section"):
+                    reg.implementation_ids()
+
+    def test_examples_cannot_supply_missing_evidence(self):
+        with TemporaryDirectory() as tmp:
+            page = Path(tmp) / "source.md"
+            page.write_text("## File scans\n````md\n## Hidden\n```\n## Still hidden\n"
+                            "````\n~~~\n### Example\n~~~\n### Real result\n", encoding="utf-8")
+            for anchor in ("file-scans", "real-result", "L2", "L1-L10"):
+                self.assertTrue(reg.section_exists(page, anchor), anchor)
+            for anchor in ("hidden", "still-hidden", "example", "L3-L2", "L0", "L11"):
+                self.assertFalse(reg.section_exists(page, anchor), anchor)
 
     def test_missing_cyclic_duplicate_and_unknown_tasks(self):
         for fault in ["missing", "duplicate", "cycle", "unknown", "claim"]:

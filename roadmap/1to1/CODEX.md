@@ -67,6 +67,12 @@ nine targets and evidence packets referenced by the register. A missing packet
 or an unsupported completion claim fails the check. An empty set of measured
 claims leaves every target open. The templates deliberately lack measurements.
 
+When citing a specific result in the implementation table, link the source
+file, a plain Markdown heading such as `#file-scans`, or a source line range
+such as `#L20-L35`. The register checks section links and ignores headings
+inside fenced examples. Revisit the actual text after a change. A resolving
+link alone cannot establish that the cited result remains accurate.
+
 A new finite comparison must bind a plan to an earlier reviewed commit before the
 candidate. Keep a redacted, reproducible packet in `roadmap/1to1/evidence/<run>/`
 with plan.json and report.json and their relative evidence files. Never store

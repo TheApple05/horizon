@@ -19,6 +19,35 @@ IDS = {
 RUN = re.compile("[a-z0-9][a-z0-9_-]{0,79}")
 
 
+def section_exists(target, fragment):
+    """Resolve the register's plain Markdown headings and source line ranges."""
+    if not fragment:
+        return False
+    lines = target.read_text(encoding="utf-8").splitlines()
+    span = re.fullmatch(r"L([1-9][0-9]*)(?:-L([1-9][0-9]*))?", fragment)
+    if span:
+        return int(span[1]) <= int(span[2] or span[1]) <= len(lines)
+    if target.suffix.lower() != ".md":
+        return False
+    fence = None
+    for line in lines:
+        if fence:
+            end = re.fullmatch(r" {0,3}(`{3,}|~{3,})\s*", line)
+            if end and end[1].startswith(fence):
+                fence = None
+            continue
+        marker = re.match(r" {0,3}(`{3,}|~{3,})", line)
+        if marker:
+            fence = marker[1]
+            continue
+        title = re.match(r" {0,3}#{1,6}[ \t]+(.+)", line)
+        if title:
+            text = re.sub(r"\s+#+\s*$", "", title[1]).strip().lower()
+            if re.sub(r"[^\w -]", "", text).replace(" ", "-") == fragment:
+                return True
+    return False
+
+
 def implementation_ids():
     # Only explicit implementation table entries count. The task list, the
     # roadmap itself and mentions in adjacent prose cannot provide evidence.
@@ -31,13 +60,16 @@ def implementation_ids():
         fields = line.split("|")
         require(len(fields) == 5 and fields[3].strip(), "missing implementation challenge")
         names = fields[1].strip().split(", ")
-        links = re.findall(r"\]\(([^)#]+)(?:#[^)]*)?\)", fields[2])
+        links = re.findall(r"\]\(([^)]+)\)", fields[2])
         require(links and set(names) <= IDS, "missing implementation link or unknown task")
         for link in links:
-            target = (PLAN / link).resolve()
+            resource, marker, fragment = link.partition("#")
+            target = (PLAN / resource).resolve()
             require(ROOT in target.parents and target.is_file() and target not in
                     {path, PLAN / "tasks.json", PLAN / "README.md", PLAN / "claims.json"},
                     "bad implementation link " + link)
+            if marker:
+                require(section_exists(target, fragment), "bad implementation section " + link)
         ids.update(names)
     return ids
 
