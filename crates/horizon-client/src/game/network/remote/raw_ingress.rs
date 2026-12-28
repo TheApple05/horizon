@@ -40,6 +40,11 @@ impl FlightDrain {
         self.frame.is_some()
     }
 
+    fn burst(&self, queued: usize) -> bool {
+        // Enter above the initial 12,000-event turn, leave below half
+        // of it so an ordinary poll can finish the tail without stalling.
+        queued >= if self.active() { 4096 } else { 16_384 }
+    }
     fn allowance(&mut self, frame: u64, tick: Duration) -> usize {
         if self.frame != Some(frame) {
             self.frame = Some(frame);
@@ -230,22 +235,41 @@ impl Game<'_> {
         let gate = self.export_ingress();
         // Only the overloaded, negotiated flight path changes admission.
         // Keep tick controls, mods, recordings and vanilla peers on poll().
-        let flight = self.tnts.len() >= 16_384
+        let flight = !self.tnts.is_empty()
             && gate.is_none()
             && self.export.is_none()
             && !self.pause
             && (self.spectator()
                 || (self.creative && self.player.as_ref().is_some_and(|p| p.flying)))
-            && self.automatic_world_prediction()
+            && !self.clock.still()
+            && !self.clock.sprinting()
+            && !self.replay.playing()
             && mod_api::__private::mods().is_empty()
             && self.remote.as_ref().is_some_and(|r| {
-                !r.session.is_recording()
+                if !r.loaded_sent || r.session.is_recording() {
+                    return false;
+                }
+                let timed = r.receives_level_timing();
+                if !timed && self.integrated.is_none() {
+                    return false;
+                }
+                // A mass pairing can fill the transport before the first slow
+                // turn finishes, including while waiting for an unfreeze packet.
+                // Bound work on new FIFO receipts then too. A manual step must
+                // still consume its entire turn before simulating it.
+                if self.clock.frozen() && self.clock.frozen_ticks_to_run() > 0 {
+                    return false;
+                }
+                if r.flight_drain.burst(r.session.queued_events()) {
+                    return true;
+                }
+                self.tnts.len() >= 16_384
+                    && !self.clock.frozen()
                     && (self
                         .integrated
                         .as_ref()
                         .is_some_and(|s| s.presentation_fraction().is_some())
-                        || (r.receives_level_timing()
-                            && r.level_pace.fraction(Instant::now()).is_some()))
+                        || (timed && r.level_pace.fraction(Instant::now()).is_some()))
             });
         let Some(r) = self.remote.as_mut() else {
             return Ok(());
@@ -662,7 +686,11 @@ mod tests {
         use std::time::Duration;
         let mut drain = super::FlightDrain::default();
         let tick = Duration::from_millis(50);
+        assert!(!drain.burst(9000));
+        assert!(drain.burst(20_000));
         let first = drain.allowance(12, tick);
+        assert!(drain.burst(9000));
+        assert!(!drain.burst(800));
         drain.spent(Duration::from_millis(24), first);
         let catch_up = drain.allowance(12, tick);
         assert!(catch_up > 0 && catch_up < first);

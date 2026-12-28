@@ -373,6 +373,9 @@ impl Game<'_> {
                     "external_markers":self.remote.as_ref().map_or(0, |r| r.level_pace.completed()),
                     "holding":self.integrated.as_ref().is_some_and(|s| s.holding_presentation())
                         || self.remote.as_ref().is_some_and(|r| r.level_pace.held()),
+                    "queued_events":self.remote.as_ref().map_or(0, |r| r.session.queued_events()),
+                    "client_backlog":self.remote_backlog(),
+                    "client_frozen":self.clock.frozen(),
                     "expired_waiting":self.pending_tnt_discards(),
                     "terminal_poses":self.tnt_flashes().len(),
                     "explosion_sounds":self.audio.heard.get("minecraft:entity.generic.explode").copied().unwrap_or(0),
