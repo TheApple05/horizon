@@ -239,10 +239,75 @@ def finish_clip(ctl, report, folder):
     write_json(folder / "clip.json", dict(clip, timestamps_us=times))
 
 
+def flight_stats(views):
+    """Player motion and responsiveness, independently of fuse progress."""
+    poses = [v["pose"] for v in views if v.get("pose")]
+    if len(poses) < 2:
+        raise RuntimeError("no continuous flight sample")
+    points = [p["position"] for p in poses]
+    heading = math.radians(poses[0]["yaw"])
+    lateral = [-(p[0]-points[0][0])*math.cos(heading) - (p[2]-points[0][2])*math.sin(heading)
+               for p in points]
+    yaw = [(p["yaw"]-poses[0]["yaw"]+180) % 360-180 for p in poses]
+    height = [p[1] for p in points]
+    legs = [math.dist(a,b) for a,b in zip(points, points[1:])]
+    turn = lateral.index(max(lateral))
+    return dict(samples=len(points), start=points[0], end=points[-1],
+                path=sum(legs), largest_step=max(legs), rise=max(height)-height[0],
+                descent=height[0]-min(height), right=max(lateral),
+                reversal=max(lateral)-min(lateral[turn:]), yaw_range=max(yaw)-min(yaw),
+                flying_samples=sum(p["flying"] for p in poses))
+
+
+def opposite(command):
+    """The second player trades height with the first and keeps looking in."""
+    if command.startswith("turn "):
+        _, yaw, pitch = command.split()
+        return f"turn {yaw} {-float(pitch)}"
+    return command.replace("space", "shift")
+
+
+def meet(players, level, out):
+    """Use player inputs to approach a common view once the timed interval
+    and the final block checks have ended. Never move the players by teleport."""
+    deadline = time.monotonic() + 12
+    active = set(range(len(players)))
+    poses = []
+    with out.open("w", encoding="utf-8") as f:
+        try:
+            for view in players:
+                view(f"look-at 0 {level} 0")
+                view("key w down")
+            while active and time.monotonic() < deadline:
+                poses = [c("tnt-bench view")["pose"] for c in players]
+                if not all(poses):
+                    raise RuntimeError("lost a player during approach")
+                f.write(json.dumps(poses) + "\n")
+                for i in list(active):
+                    x,y,z = poses[i]["position"]
+                    if math.hypot(x,z) <= 6:
+                        players[i]("key w up")
+                        active.remove(i)
+                    else:
+                        # Travel horizontally. Re-aim as momentum changes.
+                        players[i](f"look-at 0 {y+1.62} 0")
+                if active:
+                    time.sleep(.08)
+        finally:
+            for i in active:
+                players[i]("key w up")
+    if active:
+        raise RuntimeError("players did not meet at the crater")
+    time.sleep(.35)
+    for c in players:
+        c(f"look-at 0 {level} 0")
+    return [c("tnt-bench view")["pose"] for c in players]
+
+
 def maneuvers():
-    return [(0, "key d down"), (.65, "key space down"), (1, "turn 24 19"),
+    return [(0, "key d down"), (.65, "key space down"), (1, "turn -24 19"),
             (1.35, "key d up"), (1.4, "key a down"), (1.75, "key space up"),
-            (2, "turn -45 -10"), (2.6, "key a up"), (2.7, "turn 21 -9")]
+            (2, "turn 45 -10"), (2.6, "key a up"), (2.7, "turn -21 -9")]
 
 
 def observe(args, ctl, report, proc, observer=None):
@@ -251,6 +316,7 @@ def observe(args, ctl, report, proc, observer=None):
     # when it takes much longer than four seconds to reach game tick 64.
     approach = 6 if args.scene == "burst" else 64
     maneuver = args.flight != "still"
+    next_pan = math.inf
     rows, samples = [], []
     seen, peak, next_shot = 0, 0, 0
     start = time.monotonic()
@@ -273,6 +339,13 @@ def observe(args, ctl, report, proc, observer=None):
                 actions = [(turn_start + t, key) for t, key in maneuvers()]
                 report["turn_start_tick"] = len(rows)
                 maneuver = False
+                next_pan = turn_start + 3.25
+            if not actions and now - start >= next_pan and rows and (rows[-1]["live"] or not seen):
+                # Continue steering during long turns. Issue no burst of overdue
+                # commands if the previous frame stalled.
+                due = now - start
+                actions = [(due, "look-at 0 200 0"), (due + .6, "turn -13 3"), (due + 1.2, "turn 13 -3")]
+                next_pan = due + 2.5
             while actions and actions[0][0] <= now - start:
                 due, command = actions.pop(0)
                 before = time.monotonic()
@@ -327,6 +400,12 @@ def observe(args, ctl, report, proc, observer=None):
     write_json(args.out / "ticks.json", rows)
     write_json(args.out / "samples.json", samples)
     busy_frames(samples, rows, raw, report)
+    if args.flight != "still":
+        report["motion"] = flight_stats(samples)
+        if observer:
+            report["observer"]["motion"] = flight_stats([s["observer"] for s in samples])
+            report["overtook"] = any(s["pose"]["position"][1] >= s["observer"]["pose"]["position"][1]
+                                     for s in samples if s.get("pose") and s["observer"].get("pose"))
     return rows
 
 
@@ -550,7 +629,7 @@ def guest_controls(guest, shots):
     def handle(command, left):
         nonlocal n
         if command:
-            guest(command.replace("space", "shift"), timeout=left)
+            guest(opposite(command), timeout=left)
             return None
         start = time.monotonic()
         view = guest("tnt-bench view", timeout=left)
@@ -656,6 +735,8 @@ def run(args):
                 info["traffic"] = {k: info["wire_end"][k]-info["wire_start"][k] for k in ("sent", "received")}
                 if info["after"] != report["after"] or not info["end"]["pose"]:
                     raise RuntimeError("observer disagrees with level")
+                if args.flight != "still":
+                    report["meeting"] = meet([ctl,guest], 200-args.side//2, args.out/"meeting.jsonl")
                 if args.shots:
                     guest(f"screenshot {args.out / 'observer/after.png'}")
             if report["client_after"] != report["after"]:
