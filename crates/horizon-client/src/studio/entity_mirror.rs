@@ -13,6 +13,7 @@ use horizon_protocol::{
         SetEquipment, SetPassengers, UpdateAttributes,
     },
 };
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 /// One entity as the server last described it.
@@ -26,7 +27,7 @@ struct Entity {
     /// teleport or a minecart step moves `add.position` but not this.
     base: [f64; 3],
     /// Its synched data by entry index.
-    data: Vec<(u8, i32, Value)>,
+    data: Cow<'static, [(u8, i32, Value)]>,
     /// Its worn and held items by `EquipmentSlot` ordinal.
     equipment: Vec<(u8, Option<Stack>)>,
     /// Its attributes by registry id. Not part of [`EntityMirror::packets`].
@@ -55,7 +56,7 @@ impl EntityMirror {
                     Entity {
                         add: p.clone(),
                         base: p.position,
-                        data: Vec::new(),
+                        data: Cow::default(),
                         equipment: Vec::new(),
                         attributes: Vec::new(),
                         leash_holder: None,
@@ -70,20 +71,21 @@ impl EntityMirror {
             }
             C::SetEntityData(SetEntityData { id, values }) => {
                 if let Some(entity) = self.entities.get_mut(id) {
-                    // A lit fuse usually remains the only non-default field.
-                    // Keep the real value for recordings without paying for
-                    // several unused, potentially large, Values per entity.
-                    if entity.data.capacity() == 0
-                        && matches!(values.as_slice(), [(8, _, Value::Int(_))])
+                    // A single entry may replace only its own slot. A second
+                    // field or a custom value keeps the ordinary ordered merge.
+                    if matches!(entity.data.as_ref(), [] | [(8, ..)])
+                        && let Some(data) = crate::lan::entity::shared_counter(values)
                     {
-                        entity.data.reserve_exact(1);
+                        entity.data = Cow::Borrowed(data);
+                        return;
                     }
                     for value in values {
-                        match entity.data.iter_mut().find(|(index, ..)| *index == value.0) {
+                        let data = entity.data.to_mut();
+                        match data.iter_mut().find(|(index, ..)| *index == value.0) {
                             // An update that says what is held already costs nothing.
                             Some(held) if *held == *value => {}
                             Some(held) => *held = value.clone(),
-                            None => entity.data.push(value.clone()),
+                            None => data.push(value.clone()),
                         }
                     }
                 }
@@ -281,7 +283,7 @@ impl EntityMirror {
             if !entity.data.is_empty() {
                 out.push(C::SetEntityData(SetEntityData {
                     id: *id,
-                    values: entity.data.clone(),
+                    values: entity.data.to_vec(),
                 }));
             }
             if !entity.equipment.is_empty() {
@@ -337,6 +339,30 @@ mod tests {
                 _ => None,
             })
             .expect("entity in the snapshot")
+    }
+
+    #[test]
+    fn tnt_snapshot_keeps_each_fuse_and_custom_field_independent() {
+        use horizon_protocol::entity_data::serializer;
+        let mut mirror = EntityMirror::default();
+        let fuse = |n| (8, serializer::INT, Value::Int(n));
+        let custom = (9, serializer::BLOCK_STATE, Value::Id(33));
+        let update = |id, values| C::SetEntityData(SetEntityData { id, values });
+        for id in [5, 6] {
+            mirror.apply(&add(id, [0.0; 3]));
+            mirror.apply(&update(id, vec![fuse(60)]));
+        }
+        let original = mirror.clone();
+        mirror.apply(&update(5, vec![custom.clone()]));
+        mirror.apply(&update(5, vec![fuse(59)]));
+        mirror.apply(&update(6, vec![fuse(128)]));
+        assert_eq!(original.data(5).unwrap(), [fuse(60)]);
+        assert_eq!(mirror.data(6).unwrap(), [fuse(128)]);
+        let expected = [fuse(59), custom];
+        assert_eq!(mirror.data(5).unwrap(), expected);
+        assert!(mirror.packets().iter().any(|packet| {
+            matches!(packet, C::SetEntityData(data) if data.id == 5 && data.values == expected)
+        }));
     }
 
     #[test]

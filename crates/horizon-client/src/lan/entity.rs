@@ -22,7 +22,20 @@ use horizon_protocol::{
         },
     },
 };
-use std::sync::Arc;
+use std::borrow::Cow;
+use std::sync::{Arc, LazyLock};
+
+/// Immutable copies of a frequent single-entry packet. A TNT fuse and some
+/// other counters use the same wire shape. Only the exact serializer, slot
+/// and value are shared. No game or connection state is kept in the table.
+pub(crate) fn shared_counter(values: &[(u8, i32, Value)]) -> Option<&'static [(u8, i32, Value)]> {
+    let [(8, serializer::INT, Value::Int(n @ 0..=127))] = values else {
+        return None;
+    };
+    static SMALL: LazyLock<[(u8, i32, Value); 128]> =
+        LazyLock::new(|| std::array::from_fn(|i| (8, serializer::INT, Value::Int(i as i32))));
+    Some(std::slice::from_ref(&SMALL[*n as usize]))
+}
 
 /// The attribute instances of `now` that differ from what `sent` held (an
 /// instance is never removed: one that disappears is left as it was sent).
@@ -473,7 +486,7 @@ struct ServerEntity {
     tracked_steps: Option<Box<Vec<([f64; 3], i32)>>>,
     ticks_since_step: i32,
     /// trackedDataValues: the entity data the clients hold.
-    meta: Vec<(u8, i32, Value)>,
+    meta: Cow<'static, [(u8, i32, Value)]>,
     equipment: Vec<(u8, Option<Stack>)>,
     /// The attribute instances the clients hold.
     attributes: Vec<AttributeSnapshot>,
@@ -644,7 +657,9 @@ impl ServerEntity {
             minecart_steps: e.minecart_steps.clone().map(Box::new),
             tracked_steps: None,
             ticks_since_step: -1,
-            meta: e.meta.clone(),
+            meta: shared_counter(&e.meta)
+                .map(Cow::Borrowed)
+                .unwrap_or_else(|| Cow::Owned(e.meta.clone())),
             equipment: e.equipment.clone(),
             attributes: e.attributes.clone(),
             was_on_ground: e.on_ground,
@@ -719,7 +734,7 @@ impl ServerEntity {
             if !self.meta.is_empty() {
                 packets.push(play::Clientbound::SetEntityData(SetEntityData {
                     id: e.id,
-                    values: self.meta.clone(),
+                    values: self.meta.to_vec(),
                 }));
             }
             if !riding.passengers(e.id).is_empty() {
@@ -767,7 +782,7 @@ impl ServerEntity {
         if !self.meta.is_empty() {
             out.push(play::Clientbound::SetEntityData(SetEntityData {
                 id: e.id,
-                values: self.meta.clone(),
+                values: self.meta.to_vec(),
             }));
         }
         // getSyncableAttributes: the instances as they are now.
@@ -860,7 +875,7 @@ impl ServerEntity {
                 .map_or(0, |n| (n + 1) * self.interval);
         }
         // SynchedEntityData.isDirty: once for every client.
-        let dirty = e.meta != self.meta || e.forced_meta != [0; 4];
+        let dirty = e.meta.as_slice() != self.meta.as_ref() || e.forced_meta != [0; 4];
         let due = self.interval != 0 && self.tick.is_multiple_of(self.interval);
         if due || dirty || e.needs_sync {
             let rotation = (pack_degrees(e.pitch), pack_degrees(e.yaw));
@@ -1118,7 +1133,7 @@ impl ServerEntity {
             // a sleeper's bed to none, an item frame's item to empty and its
             // rotation to 0 (ItemFrame.DATA_ITEM and DATA_ROTATION).
             let frame = e.kind.ends_with("item_frame");
-            for (index, kind, _) in &self.meta {
+            for (index, kind, _) in self.meta.iter() {
                 if e.meta.iter().any(|m| m.0 == *index) {
                     continue;
                 }
@@ -1152,7 +1167,13 @@ impl ServerEntity {
                     values: std::mem::take(changed),
                 }));
             }
-            self.meta.clone_from(&e.meta);
+            if let Some(data) = shared_counter(&e.meta) {
+                self.meta = Cow::Borrowed(data);
+            } else if let Cow::Owned(data) = &mut self.meta {
+                data.clone_from(&e.meta);
+            } else {
+                self.meta = Cow::Owned(e.meta.clone());
+            }
         }
         if e.attributes != self.attributes {
             let changed = changed_attributes(&e.attributes, &self.attributes);
@@ -3546,6 +3567,37 @@ mod tests {
             vec![(16, serializer::BOOLEAN, Value::Bool(false))]
         );
         assert!(changes(&mut s, &e).is_empty());
+    }
+
+    #[test]
+    fn tnt_fuse_transitions_preserve_forced_updates_and_defaults() {
+        let mut e = state(0.0);
+        let entry = |f| (8, serializer::INT, Value::Int(f));
+        e.defaults = vec![entry(80)];
+        e.meta = vec![entry(79)];
+        let mut sent = added(&e);
+        let updates = |packets: Vec<play::Clientbound>| {
+            packets
+                .into_iter()
+                .flat_map(|p| match p {
+                    play::Clientbound::SetEntityData(d) => d.values,
+                    _ => Vec::new(),
+                })
+                .collect::<Vec<_>>()
+        };
+        changes(&mut sent, &e);
+        for fuse in [78, 128, 127, -1, 0, 80, 79] {
+            e.meta = if fuse == 80 {
+                Vec::new()
+            } else {
+                vec![entry(fuse)]
+            };
+            assert_eq!(updates(changes(&mut sent, &e)), [entry(fuse)]);
+            assert!(updates(changes(&mut sent, &e)).is_empty());
+            e.forced_meta[0] = 1 << 8;
+            assert_eq!(updates(changes(&mut sent, &e)), [entry(fuse)]);
+            e.forced_meta[0] = 0;
+        }
     }
 
     #[test]
