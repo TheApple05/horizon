@@ -185,6 +185,41 @@ a complete negative region reopened from disk, the largest span count
 and the first invalid count. Keep profile results separate from the
 [whole-client memory test](../roadmap/1to1/residency.md).
 
+### Reusing the compressor for a generation batch
+
+A terrain worker owns one `WriteBatch` while draining generated neighbors.
+Each record keeps the v2 header, a complete DEFLATE stream and its own
+keyed position checksum. The writer can reuse a previous small payload only
+when every canonical byte matches. A changed payload resets the compressor.
+A raw or framed buffer larger than 64 KiB is released after the write, and
+the compressor is dropped at the end of the delivery. Readers and unrelated
+workers never wait on a shared compressor.
+
+```sh
+cargo test --locked -p horizon-client-render --test lod_batch_allocations -- --nocapture
+cargo test --locked -p horizon-client-render --lib lod::cache::
+cargo test --locked -p horizon-client-lib --lib generated_batch_reopens
+```
+
+The first test writes 64 distinct chunks, reopens all 64 with a fresh
+index, and compares the full files. It meters successful allocation requests
+on the writing thread. On Linux, individual writes requested 26,847,914
+bytes and the batch requested 432,868. Peak live bytes rose from 424,521
+to 430,922. Both counters returned to zero. A control using a fresh writer
+for every chunk broke the fourfold savings requirement. The fixture also
+requires a batch peak below 1 MiB. These budgets cover this writer only.
+
+A separate release harness compared the previous and new writers on
+1,024 synthetic chunks at a time. Across 360 processes and 15 cases, the
+independently decoded records, framed bytes by address, and file sizes
+matched. The 64-chunk batches cut allocation traffic on mixed terrain.
+With one worker, median write CPU time for interleaved terrain rose from
+194.00 to 202.35 ms, while grouping similar terrain reduced it from 197.74
+to 188.03 ms. With 16 workers sharing one logical CPU, the grouped peak
+rose from 3,846.5 to 4,361.3 KiB. Timings include competing build activity.
+Recheck the comparison on a quiet host with real delivery sizes, concurrent
+uploads and a client memory trace before making a frame or residency claim.
+
 ## Splitting a chunk into column pages
 
 HLP2 needs at least one complete chunk per page. A chunk with 29 spans and
