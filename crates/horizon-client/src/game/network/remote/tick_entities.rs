@@ -201,9 +201,7 @@ impl Game<'_> {
         // (`TickRateManager.isEntityFrozen`).
         if running {
             if let Some(r) = self.remote.as_mut() {
-                for tracked in r.entities.values_mut() {
-                    tracked.tick_count = tracked.tick_count.wrapping_add(1);
-                }
+                r.entity_ticks = r.entity_ticks.wrapping_add(1);
             }
         } else {
             let mut unfrozen = std::collections::HashSet::new();
@@ -231,7 +229,9 @@ impl Game<'_> {
             if let Some(r) = self.remote.as_mut() {
                 for id in unfrozen {
                     if let Some(tracked) = r.entities.get_mut(&id) {
-                        tracked.tick_count = tracked.tick_count.wrapping_add(1);
+                        // Only players and their vehicles get a tick while
+                        // entity_ticks stands still.
+                        tracked.tick_origin = tracked.tick_origin.wrapping_sub(1);
                     }
                 }
             }

@@ -578,7 +578,7 @@ fn track_test_entity(game: &mut Game<'_>, id: u32, kind: &str, position: [f64; 3
                 vehicle: None,
                 pose: mod_api::Pose::Standing,
                 size_answer: None,
-                tick_count: 0,
+                tick_origin: 0,
             },
         );
     }

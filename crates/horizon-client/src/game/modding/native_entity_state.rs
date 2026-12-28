@@ -489,7 +489,7 @@ impl Game<'_> {
             if id == remote.entity_id {
                 return self.player.as_ref().map(|_| remote.own_tick_count);
             }
-            return remote.entities.get(&id).map(|t| t.tick_count);
+            return remote.tracked_tick_count(id);
         }
         Some(match self.native_entity_target(entity)? {
             Target::Player => self.player.as_ref()?.health.tick_count,

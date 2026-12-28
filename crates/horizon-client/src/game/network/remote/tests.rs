@@ -694,7 +694,7 @@ fn update_attributes_answers_the_local_players_living_reads() {
                 vehicle: None,
                 pose: mod_api::Pose::Standing,
                 size_answer: None,
-                tick_count: 0,
+                tick_origin: 0,
             },
         );
 
@@ -6270,7 +6270,7 @@ fn any_tracked_passenger_makes_its_vehicle_a_vehicle() {
         vehicle: None,
         pose: mod_api::Pose::Standing,
         size_answer: None,
-        tick_count: 0,
+        tick_origin: 0,
     };
     let mut entities = HashMap::from([
         (42, tracked("minecraft:player")),
@@ -6320,7 +6320,7 @@ fn a_passenger_set_seats_as_the_list_scan_did() {
         vehicle,
         pose: mod_api::Pose::Standing,
         size_answer: None,
-        tick_count: 0,
+        tick_origin: 0,
     };
     // 1 rides 40 and stays listed, 2 rides 40 and is no longer listed, 3
     // rides 41, 4 and -5 ride nothing; 99 is not tracked.
@@ -6379,7 +6379,7 @@ fn seat_passengers_only_touches_listed_and_previous() {
         vehicle,
         pose: mod_api::Pose::Standing,
         size_answer: None,
-        tick_count: 0,
+        tick_origin: 0,
     };
     let mut entities = HashMap::from([
         (1, tracked(Some(40))),
@@ -6416,7 +6416,7 @@ fn a_sound_entity_is_heard_where_its_entity_is() {
             vehicle: None,
             pose: mod_api::Pose::Standing,
             size_answer: None,
-            tick_count: 0,
+            tick_origin: 0,
         },
     );
     let player = Some((2, [0.5, 70.0, 0.5], false));
@@ -6465,7 +6465,7 @@ fn a_sound_entity_retains_silence_for_players_and_non_mob_targets() {
             vehicle: None,
             pose: mod_api::Pose::Standing,
             size_answer: None,
-            tick_count: 0,
+            tick_origin: 0,
         },
     );
     let state = super::entity_sound_state(7, None, None, &tracked, None).unwrap();
@@ -7953,7 +7953,7 @@ fn client_five_reads_window_tick_count_bar_facts_and_channel() {
                     vehicle: None,
                     pose: mod_api::Pose::Standing,
                     size_answer: None,
-                    tick_count: 0,
+                    tick_origin: 0,
                 },
             );
         }
@@ -8069,10 +8069,18 @@ fn client_five_reads_window_tick_count_bar_facts_and_channel() {
             .unwrap();
         }
 
+        // A late arrival starts at zero even while the earlier copies
+        // retain both their ordinary ticks and any extra ticks in freeze.
+        game.spawn_entity(57, 657, "minecraft:item_display", [0.0; 3], [0.0; 3]);
+        let late = game.entity(57).unwrap();
+        assert_eq!(late.tick_count(game), Some(0));
+
         // A fresh Login also starts the replacement LocalPlayer at 0: advance
         // past the respawn reset first, so a retained count would read 1.
         game.tick_remote_player_body(true, false).unwrap();
         assert_eq!(game.entity(10).unwrap().tick_count(game), Some(1));
+        assert_eq!(late.tick_count(game), Some(1));
+        assert_eq!(game.entity(30).unwrap().tick_count(game), Some(3));
         game.handle_packet(C::Login(play::Login {
             player_id: 10,
             hardcore: false,

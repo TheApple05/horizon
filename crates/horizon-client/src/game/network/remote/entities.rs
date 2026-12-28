@@ -119,7 +119,7 @@ impl Game<'_> {
                     vehicle: None,
                     pose: mod_api::Pose::Standing,
                     size_answer: None,
-                    tick_count: 0,
+                    tick_origin: r.entity_ticks,
                 },
             );
         }

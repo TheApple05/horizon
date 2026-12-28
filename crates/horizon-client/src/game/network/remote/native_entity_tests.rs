@@ -816,7 +816,7 @@ fn client_entity_piston_push_reaction_and_hanging_reads() {
                 vehicle: None,
                 pose: mod_api::Pose::Standing,
                 size_answer: None,
-                tick_count: 0,
+                tick_origin: 0,
             },
         );
         let general = game.entity(26).expect("tracked general row");

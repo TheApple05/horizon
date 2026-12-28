@@ -239,8 +239,9 @@ pub(super) struct Tracked {
     /// What `entity_size` answered for this tracked non-mob copy (mobs keep theirs in
     /// `Mob::size_answer`).
     pub(in crate::game) size_answer: Option<horizon_client::pose::SizeAnswer>,
-    /// `Entity.tickCount` on the client copy, wrapping like vanilla's `int`.
-    pub(in crate::game) tick_count: i32,
+    /// Running clock when the copy was added, less any ticks it received
+    /// while the level was frozen. Subtraction wraps like Java's int.
+    tick_origin: i32,
 }
 
 /// `Entity.startRiding` / `removePassenger` for a `SetPassengers` packet: the
@@ -640,6 +641,9 @@ pub(super) struct Remote {
     pub(in crate::game) entity_id: i32,
     /// `Entity.tickCount` of the client's own `LocalPlayer`, wrapping like vanilla's `int`.
     pub(in crate::game) own_tick_count: i32,
+    /// Advances all tracked entities together, independently of the local
+    /// player's clock, which resets even on a same-level respawn.
+    entity_ticks: i32,
     local_entity_silent: bool,
     /// `Minecraft.cameraEntity` when the server put the view on another
     /// entity (ClientboundSetCameraPacket); None while it is the player.
@@ -2770,6 +2774,11 @@ impl Remote {
             .count();
         self.first_passenger = self.passenger_index == 0;
     }
+    pub(in crate::game) fn tracked_tick_count(&self, id: i32) -> Option<i32> {
+        let t = self.entities.get(&id)?;
+        Some(self.entity_ticks.wrapping_sub(t.tick_origin))
+    }
+
     /// The local player belongs to the level too, outside the tracked entity map.
     fn uuid_taken(&self, id: i32, uuid: u128) -> bool {
         (self.logged_in && self.profile == uuid && self.entity_id != id)
