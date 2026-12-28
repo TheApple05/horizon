@@ -443,7 +443,7 @@ pub(super) struct Visible {
     pub origin: [f32; 3],
     pub fade: u32,
     /// This draw still covers a finer visible tile.
-    backing: bool,
+    pub backing: bool,
     /// Replaced, standing until its replacements are whole: its water goes
     /// after theirs (`Renderer::render`'s water tiers), so depth leaves it only
     /// where they have none yet.
