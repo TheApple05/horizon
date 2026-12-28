@@ -439,6 +439,14 @@ def observe(args, ctl, report, proc, observer=None):
             if args.mode == "realtime" and seen and len(rows) >= 20 and not actions and not maneuver:
                 if all(not r["live"] and not r["blasts"] for r in rows[-20:]):
                     break
+                # Fuses outside entity-ticking chunks stop until a player
+                # returns. Record an unfinished scene after two seconds of
+                # inactive game ticks. Do not force a ticket or count a hit.
+                if rows[-1]["live"] and len(rows) >= 40 and all(
+                    not (r["moved"] or r["blasts"] or r["primed"]) for r in rows[-40:]
+                ):
+                    report["inactive_from_tick"] = rows[-40]["index"]
+                    break
             # Avoid rounding a turn or a reversal to the next 80 ms poll.
             # Keep the deadline independent of time spent waiting on a frame.
             delay = .04 if args.flight != "still" else .2
@@ -597,6 +605,9 @@ def summarize(args, rows, report):
         raise RuntimeError("chain never propagated")
     if report["primed"] != report["blasts"] + report["final_live"]:
         raise RuntimeError("unexplained loss or extra priming")
+    report["all_primed_detonated"] = report["final_live"] == 0
+    if args.mode == "realtime" and report["final_live"]:
+        report["unfinished"] = True
 
 
 def memory_available():
@@ -916,7 +927,9 @@ def run(args):
                     raise RuntimeError("blast-affected terrain changed on reload")
             if report["reloaded"] != report["after"]:
                 raise RuntimeError("scene changed across save/reload")
-        report["completed"] = True
+        report["completed"] = not report.get("unfinished", False)
+    if not report["completed"]:
+        raise RuntimeError(f'{report["final_live"]} primed TNT still live after 40 inactive ticks')
     print(json.dumps({k: v for k, v in report.items() if k not in ("options", "renderer")}, indent=2))
 
 
