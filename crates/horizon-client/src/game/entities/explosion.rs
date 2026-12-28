@@ -205,32 +205,8 @@ static RAY_STEPS: LazyLock<Vec<[f64; 3]>> = LazyLock::new(|| {
     steps
 });
 
-/// An ordinary power-four blast in known air. The greatest initial power
-/// is 5.2. At most 24 positions are tested, the last 23 steps of length
-/// 0.3 from the centre. Even at world limits that is less than seven
-/// blocks per axis. Keep the same additions, floors, draws and insertions
-/// as the general walk; no cell in this cube can take any power.
-fn air_rays(center: [f64; 3], low: [i32; 3], random: &mut impl RandomSource) -> Vec<Key> {
-    let mut seen = [false; 16 * 16 * 16];
-    let mut added = Vec::with_capacity(1024);
-    for step in RAY_STEPS.iter() {
-        let mut power = 4.0 * (0.7 + random.next_float() * 0.6);
-        let mut at = center;
-        while power > 0.0 {
-            let pos = at.map(floor_i32_in_range);
-            let [x, y, z] = std::array::from_fn(|k| (pos[k] - low[k]) as usize);
-            debug_assert!(x < 15 && y < 15 && z < 15);
-            let index = (y << 8) | (z << 4) | x;
-            if !seen[index] {
-                seen[index] = true;
-                added.push(Key(pos));
-            }
-            at = [at[0] + step[0], at[1] + step[1], at[2] + step[2]];
-            power -= 0.225_000_01;
-        }
-    }
-    added
-}
+#[path = "explosion/power_four.rs"]
+mod power_four;
 
 /// What a blast's rays learnt of the cells around its centre, which thousands of their steps
 /// share. A cell outside the grid (a blast far larger than TNT's) is asked and put each time.
@@ -1193,11 +1169,12 @@ impl Game<'_> {
             && settings.calculator.is_none()
             && matches!(settings.source_calculator, SourceCalculator::Default);
         let hooked = mod_api::__private::has_scoped_hook(mod_api::HookId::ExplosionResistance);
-        // Read current section palettes, so a previous blast changing the
-        // terrain, a custom calculator or a listener can never be overlooked.
+        // With no calculator or resistance overrides every cost is
+        // nonnegative, so a power-four walk has a strict spatial bound.
         if radius == 4.0
             && repeats
             && !hooked
+            && rules.cap.is_none()
             && resists.is_none()
             && !portal_proof
             && center.iter().all(|c| c.abs() < 1.0e9)
@@ -1212,10 +1189,33 @@ impl Game<'_> {
                 && hi[0] < 30_000_000
                 && lo[2] >= -30_000_000
                 && hi[2] < 30_000_000
-                && facts.get(facts.air).fluid == Fluid::None
-                && !self.world.may_hold(lo, hi, |state| state != facts.air)
             {
-                let added = air_rays(center, lo, &mut self.world.random);
+                // Each blast consults the current palettes. In mixed sections
+                // ask the original calculator once per cell, as RayGrid does.
+                let air = facts.get(facts.air).fluid == Fluid::None
+                    && !self.world.may_hold(lo, hi, |state| state != facts.air);
+                let added = if air {
+                    power_four::walk::<true, _>(
+                        &mut self.world.random,
+                        center,
+                        lo,
+                        |r| r.next_float(),
+                        |_, _| 0.0,
+                    )
+                } else {
+                    power_four::walk::<false, _>(
+                        self,
+                        center,
+                        lo,
+                        |g| g.world.random.next_float(),
+                        |g, pos| {
+                            let (resistance, spared) =
+                                g.cell_explosion_resistance(pos, &rules, explosion, None);
+                            debug_assert!(!spared);
+                            resistance.map_or(0.0, |r| (r + 0.3) * 0.3)
+                        },
+                    )
+                };
                 return java_hash_map::put_order(added)
                     .into_iter()
                     .map(|k| k.0)
