@@ -165,6 +165,12 @@ struct Region {
     present: [bool; 1024],
 }
 
+#[derive(PartialEq, Eq)]
+enum Source {
+    Server,
+    Bobby,
+}
+
 /// Open region files by region; `None`: the file doesn't exist.
 type Regions = FxHashMap<(i32, i32), Option<Region>>;
 
@@ -330,9 +336,7 @@ impl ServerTerrain {
                 z,
             )?
         };
-        Ok(record
-            .and_then(|r| r.nbt(Limits::default()).ok())
-            .and_then(|root| decode(&root.tag)))
+        checked_summary(record, x, z)
     }
 
     /// A chunk in Bobby's cache, summarized and kept here. One of another
@@ -341,15 +345,10 @@ impl ServerTerrain {
         let Some(bobby) = &self.bobby else {
             return Ok(None);
         };
-        let (record, kept) = {
+        let record = {
             let mut state = self.state.lock().unwrap();
             let key = (x >> 5, z >> 5);
-            let kept =
-                region(&mut state.regions, &self.dir, key)?.is_some_and(|r| r.present[slot(x, z)]);
-            (
-                read(read_only(&mut state.bobby, &bobby.dir, key)?, x, z)?,
-                kept,
-            )
+            read(read_only(&mut state.bobby, &bobby.dir, key)?, x, z)?
         };
         let Some(chunk) = record
             .and_then(|r| r.nbt(Limits::default()).ok())
@@ -360,11 +359,9 @@ impl ServerTerrain {
             return Ok(None);
         };
         let columns = summarize(&chunk, &bobby.kinds);
-        // Not over a chunk the server sent while this one was decoded.
-        if let Err(e) = self.write((x, z), &columns, Some(kept)) {
-            self.warn_once(&e);
-        }
-        Ok(Some(columns))
+        self.write((x, z), &columns, Source::Bobby)
+            .inspect_err(|e| self.warn_once(e))
+            .map(Some)
     }
 
     /// A chunk couldn't be kept (disk full, a folder it can't write): said
@@ -391,17 +388,12 @@ impl ServerTerrain {
         if old.is_some_and(|old| *old == **columns) {
             return Ok(());
         }
-        self.write(key, columns, None)
+        self.write(key, columns, Source::Server).map(drop)
     }
 
-    /// `kept`: whether the chunk's record was in the folder before; the
-    /// columns aren't written over one another thread kept meanwhile.
-    fn write(
-        &self,
-        (x, z): (i32, i32),
-        columns: &Columns,
-        kept: Option<bool>,
-    ) -> std::io::Result<()> {
+    /// Return the winning columns. A server update may arrive while a
+    /// worker decodes an older chunk, even through a different handle.
+    fn write(&self, (x, z): (i32, i32), columns: &Columns, source: Source) -> io::Result<Columns> {
         let root = NamedTag {
             name: "".into(),
             tag: encode(x, z, columns),
@@ -409,13 +401,10 @@ impl ServerTerrain {
         let record = ChunkRecord::from_nbt(&root, Compression::Zlib, now(), Limits::default())?;
         let mut state = self.state.lock().unwrap();
         let key = (x >> 5, z >> 5);
-        if let Some(kept) = kept
-            && (matches!(state.chunks.get(&(x, z)), Some(Some(_)))
-                || (!kept
-                    && region(&mut state.regions, &self.dir, key)?
-                        .is_some_and(|r| r.present[slot(x, z)])))
+        if source == Source::Bobby
+            && let Some(Some(current)) = state.chunks.get(&(x, z))
         {
-            return Ok(());
+            return Ok(current.clone());
         }
         if region(&mut state.regions, &self.dir, key)?.is_none() {
             std::fs::create_dir_all(&self.dir)?;
@@ -423,10 +412,22 @@ impl ServerTerrain {
             state.regions.insert(key, Some(Region::new(file)));
         }
         let region = region(&mut state.regions, &self.dir, key)?.expect("region just opened");
-        region.file.write(ChunkPos::new(x, z), &record)?;
+        // Check the live slot after opening or creating the destination.
+        // Another instance may have created this file during the import.
+        if source == Source::Bobby
+            && let Some(newer) = checked_summary(read(Some(region), x, z)?, x, z)?
+        {
+            return Ok(newer);
+        }
+        if let Err(error) = region.file.write(ChunkPos::new(x, z), &record) {
+            // A sibling slot can also invalidate the writer's allocation
+            // map. Open a fresh index on the next attempt.
+            state.regions.remove(&key);
+            return Err(error);
+        }
         region.present[slot(x, z)] = true;
         remember(&mut state, (x, z), Some(columns.clone()));
-        Ok(())
+        Ok(columns.clone())
     }
 }
 
@@ -474,10 +475,36 @@ fn open(
 }
 
 fn read(region: Option<&mut Region>, x: i32, z: i32) -> io::Result<Option<ChunkRecord>> {
-    let Some(region) = region.filter(|r| r.present[slot(x, z)]) else {
+    let Some(region) = region else {
         return Ok(None);
     };
-    region.file.read(ChunkPos::new(x, z))
+    // The index describes the region at open time. Even a previously
+    // absent slot can now be pending or contain a newly committed record.
+    let record = region.file.read(ChunkPos::new(x, z))?;
+    region.present[slot(x, z)] = record.is_some();
+    Ok(record)
+}
+
+fn checked_summary(record: Option<ChunkRecord>, x: i32, z: i32) -> io::Result<Option<Columns>> {
+    let Some(record) = record else {
+        return Ok(None);
+    };
+    let root = record.nbt(Limits::default())?;
+    let tag = &root.tag;
+    if tag.get("DataVersion") != Some(&Tag::Int(DATA_VERSION))
+        || tag.get("HorizonFarTerrain") != Some(&Tag::Int(FORMAT))
+    {
+        return Ok(None);
+    }
+    if tag.get("xPos") != Some(&Tag::Int(x)) || tag.get("zPos") != Some(&Tag::Int(z)) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "wrong terrain chunk",
+        ));
+    }
+    decode(tag)
+        .map(Some)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "invalid terrain summary"))
 }
 
 impl Region {
@@ -929,6 +956,99 @@ mod tests {
         assert!(sampler.drain_details().is_empty());
         std::fs::remove_file(&pending).unwrap();
         assert!(terrain.chunk(-3, 5).is_some());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn server_write_wins_while_importing_into_a_missing_region() {
+        check_bobby_race("terrain-import-create", false);
+    }
+
+    #[test]
+    fn server_write_wins_while_importing_into_an_open_region() {
+        check_bobby_race("terrain-import-open", true);
+    }
+
+    fn check_bobby_race(name: &str, existing: bool) {
+        let dir = scratch(name);
+        let (own, theirs) = (dir.join("own"), dir.join("bobby"));
+        let expected = columns();
+        let writer = ServerTerrain::new(own.clone(), None);
+        if existing {
+            writer.store((-1, 5), &expected).unwrap();
+        }
+        bobby_region(&theirs, &[(-2, 5)], DATA_VERSION);
+        let bobby = Bobby {
+            dir: theirs,
+            decode: Box::new(move |root| {
+                // A different region handle publishes during the slow decode.
+                writer.store((-2, 5), &columns()).unwrap();
+                stone(root)
+            }),
+            kinds: vec![4, 1],
+        };
+        let terrain = ServerTerrain::with_bobby(own.clone(), None, Some(bobby));
+        let immediate = terrain.chunk(-2, 5);
+        let fresh = ServerTerrain::new(own, None);
+        let kept = fresh.chunk(-2, 5);
+        assert!(
+            kept.as_ref() == Some(&expected),
+            "server record was replaced"
+        );
+        assert!(immediate == kept, "returned an older cache record");
+        assert!(terrain.chunk(-2, 5) == kept, "cached an older record");
+        if existing {
+            assert!(fresh.chunk(-1, 5) == kept);
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn pending_slot_in_a_retained_empty_index_does_not_publish_bobby() {
+        let dir = scratch("terrain-import-hole");
+        let (own, theirs) = (dir.join("own"), dir.join("bobby"));
+        let writer = ServerTerrain::new(own.clone(), None);
+        writer.store((-1, 5), &columns()).unwrap();
+        bobby_region(&theirs, &[(-2, 5)], DATA_VERSION);
+        let bobby = Bobby {
+            dir: theirs,
+            decode: Box::new(stone),
+            kinds: vec![4, 1],
+        };
+        let terrain = ServerTerrain::with_bobby(own.clone(), None, Some(bobby));
+        assert!(terrain.chunk(-1, 5).is_some());
+        let pending = own.join("r.-1.0.mca.horizon-pending");
+        std::fs::write(&pending, []).unwrap();
+        assert!(terrain.try_chunk(-2, 5).is_err());
+        assert!(!terrain.state.lock().unwrap().chunks.contains_key(&(-2, 5)));
+        std::fs::remove_file(pending).unwrap();
+        writer.store((-2, 5), &columns()).unwrap();
+        assert!(terrain.chunk(-2, 5) == Some(columns()));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_mismatched_server_summary_cannot_represent_its_neighbor() {
+        let dir = scratch("terrain-wrong-position");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = region_path(&dir, (-1, 0));
+        let root = NamedTag {
+            name: "".into(),
+            tag: encode(-3, 5, &columns()),
+        };
+        let record = ChunkRecord::from_nbt(&root, Compression::Zlib, 0, Limits::default()).unwrap();
+        let mut file = RegionFile::open_writable(&path, true).unwrap();
+        file.write(ChunkPos::new(-2, 5), &record).unwrap();
+        let terrain = ServerTerrain::new(dir.clone(), None);
+        assert!(terrain.try_chunk(-2, 5).is_err());
+        assert!(!terrain.state.lock().unwrap().chunks.contains_key(&(-2, 5)));
+        let root = NamedTag {
+            name: "".into(),
+            tag: encode(-2, 5, &columns()),
+        };
+        let fixed = ChunkRecord::from_nbt(&root, Compression::Zlib, 1, Limits::default()).unwrap();
+        file.write(ChunkPos::new(-2, 5), &fixed).unwrap();
+        assert!(terrain.chunk(-2, 5) == Some(columns()));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
