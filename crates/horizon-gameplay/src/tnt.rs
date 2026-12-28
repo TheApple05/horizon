@@ -307,16 +307,47 @@ impl PrimedTnt {
             entities,
             border,
         };
-        let moved = horizon_client::move_gate::entities_resolve_with_context(
-            &mut gate,
-            &mut collisions,
-            self.bounds(),
-            wanted,
-            0.0,
-            self.on_ground,
-            self.collision_context(),
-        )
-        .unwrap_or(Vec3::ZERO);
+        // In open sky the collision sweep, inside-block effects and fluid
+        // update all consult the same empty sections. Prove them clear
+        // together after the move hook and stuck multiplier. Keep support,
+        // fall distance, the speed-factor hook, drag and fuse in their usual
+        // order. A contact, size override or uncertain palette takes the
+        // ordinary path.
+        let empty_air = !gate.skipped()
+            && self.size_answer.is_none()
+            && entities.is_empty()
+            && !self.on_ground
+            && wanted.length_squared() <= 64.0
+            && self.position.is_finite()
+            && !collision.may_collide(world.air)
+            && fluids.fluid(world.air).kind() == horizon_world::fluid::FluidKind::Empty
+            && {
+                let sweep = self.bounds().expand_towards(wanted);
+                // One extra cell on every face, plus rounding slack for
+                // both the collision scan and the inside-block sweep.
+                let (lo, hi) = horizon_client::block_contact::cells(sweep, -1.01);
+                lo.iter()
+                    .chain(&hi)
+                    .all(|&p| (-1_000_000_000..1_000_000_000).contains(&p))
+                    && !border.is_some_and(|(b, [x, z])| b.is_inside_close_to_border(x, z, sweep))
+                    && !horizon_client::block_contact::may_hold_near(world, lo, hi, |state| {
+                        state != world.air
+                    })
+            };
+        let moved = if empty_air {
+            wanted
+        } else {
+            horizon_client::move_gate::entities_resolve_with_context(
+                &mut gate,
+                &mut collisions,
+                self.bounds(),
+                wanted,
+                0.0,
+                self.on_ground,
+                self.collision_context(),
+            )
+            .unwrap_or(Vec3::ZERO)
+        };
         let from = self.position;
         let recorded = !gate.skipped() && horizon_client::entities::move_applies(wanted, moved);
         if recorded {
@@ -384,15 +415,19 @@ impl PrimedTnt {
             );
             self.velocity = horizon_world::entity_move::scale_by_block_speed(self.velocity, factor);
         }
-        let tops = self.apply_effects_from_blocks(
-            world,
-            assets,
-            facts,
-            collision,
-            from,
-            recorded.then_some(wanted),
-            blocks,
-        );
+        let tops = if empty_air {
+            Vec::new()
+        } else {
+            self.apply_effects_from_blocks(
+                world,
+                assets,
+                facts,
+                collision,
+                from,
+                recorded.then_some(wanted),
+                blocks,
+            )
+        };
         // Entity.scale(getAirDrag()): 0.98F, widened before it scales motion.
         self.velocity = horizon_client::entity_rules::scale_air_drag(self.velocity);
         if self.on_ground {
@@ -403,7 +438,9 @@ impl PrimedTnt {
             );
         }
         self.fuse -= 1;
-        if self.fuse > 0 {
+        if self.fuse > 0 && empty_air {
+            self.in_water = false;
+        } else if self.fuse > 0 {
             // PrimedTnt updates immersion after moving and decrementing its
             // fuse; water forgets the fall.
             // `Entity::push_by_fluid` for primed TNT (pushed by fluid, eye at
