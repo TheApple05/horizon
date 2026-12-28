@@ -833,6 +833,10 @@ impl Game<'_> {
                     r.head_lerps.insert(p.id, (yaw, 3));
                 }
             }
+            // Packet hooks and the replay mirror already saw the full packet.
+            C::SetEntityData(p) if self.apply_tnt_fuse(p.id, &p.values) => {
+                self.native_client_entity_data_size(p.id, &p.values);
+            }
             C::SetEntityData(p) => {
                 if let Some(r) = self.remote.as_mut() {
                     for (index, _, value) in &p.values {

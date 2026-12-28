@@ -70,6 +70,14 @@ impl EntityMirror {
             }
             C::SetEntityData(SetEntityData { id, values }) => {
                 if let Some(entity) = self.entities.get_mut(id) {
+                    // A lit fuse usually remains the only non-default field.
+                    // Keep the real value for recordings without paying for
+                    // several unused, potentially large, Values per entity.
+                    if entity.data.capacity() == 0
+                        && matches!(values.as_slice(), [(8, _, Value::Int(_))])
+                    {
+                        entity.data.reserve_exact(1);
+                    }
                     for value in values {
                         match entity.data.iter_mut().find(|(index, ..)| *index == value.0) {
                             // An update that says what is held already costs nothing.

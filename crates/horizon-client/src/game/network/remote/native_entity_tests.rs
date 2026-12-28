@@ -529,6 +529,36 @@ fn a_client_reads_the_entities_and_menu_the_server_shows_it() {
     );
     assert!(game.audio.capture.as_ref().unwrap().is_empty());
 
+    // A change to slot 8 belongs to the entity now holding the id. A
+    // recording started mid-fuse must see the same value as the live row.
+    let slot = |n| (8, serializer::INT, Value::Int(n));
+    for entity in [91, 92] {
+        game.handle_packet(add(
+            entity,
+            entity as u128,
+            "minecraft:tnt",
+            [1.0, 64.0, 2.0],
+        ))
+        .unwrap();
+    }
+    game.handle_packet(metadata(92, vec![slot(19)])).unwrap();
+    game.handle_packet(metadata(91, vec![slot(12)])).unwrap();
+    assert_eq!((game.tnts[0].fuse, game.tnts[1].fuse), (12, 19));
+    game.handle_packet(C::RemoveEntities(play::RemoveEntities { ids: vec![91] }))
+        .unwrap();
+    game.handle_packet(add(91, 93, "minecraft:experience_orb", [1.0, 64.0, 2.0]))
+        .unwrap();
+    game.handle_packet(metadata(91, vec![slot(7)])).unwrap();
+    game.handle_packet(metadata(92, vec![slot(18)])).unwrap();
+    assert_eq!(game.orbs.iter().find(|o| o.id == 91).unwrap().value, 7);
+    assert_eq!(
+        (game.tnts.len(), game.tnts[0].id, game.tnts[0].fuse),
+        (1, 92, 18)
+    );
+    let mirror = &game.remote.as_ref().unwrap().entity_mirror;
+    assert_eq!(mirror.data(92).unwrap(), &[slot(18)]);
+    assert_eq!(mirror.data(91).unwrap(), &[slot(7)]);
+
     // A new client level: the handles of the old one read as None.
     game.handle_packet(C::Respawn(play::Respawn {
         spawn: spawn("minecraft:the_nether"),

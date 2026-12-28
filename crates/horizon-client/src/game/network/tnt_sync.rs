@@ -34,6 +34,28 @@ pub(super) fn tnt_meta(
     }
 }
 
+impl super::Game<'_> {
+    /// A fuse-only update is common on every tick. Slot 8 also holds the
+    /// value of an orb and the hurt time of a vehicle. Require the live
+    /// tracker and its actual projectile row to agree before bypassing
+    /// the searches of unrelated families.
+    pub(super) fn apply_tnt_fuse(&mut self, id: i32, values: &[(u8, i32, Value)]) -> bool {
+        let [(8, serializer::INT, value @ Value::Int(_))] = values else {
+            return false;
+        };
+        if self.tracked_entity_kind(id) != super::remote::TrackedKind::Tnt
+            || self.remote.as_ref().is_some_and(|r| r.entity_id == id)
+        {
+            return false;
+        }
+        let Some(i) = self.tnt_index.find(&self.tnts, |t| t.id, id as u32) else {
+            return false;
+        };
+        apply_tnt_data(&mut self.tnts[i], 8, value, self.pack.assets.registry);
+        true
+    }
+}
+
 /// Apply one `SetEntityData` entry to a remote `PrimedTnt`.
 ///
 /// Unknown or out-of-range block-state IDs are ignored; receiving the default
