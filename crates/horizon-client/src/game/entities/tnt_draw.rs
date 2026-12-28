@@ -181,10 +181,72 @@ impl Joined for Visible {
     }
 }
 
+/// Keep the workers' output runs. Joining the runs by iteration avoids
+/// allocating and copying another frame's worth of visible TNT every draw.
+#[derive(Default)]
+pub(super) struct Batches {
+    parts: Vec<std::sync::Mutex<Vec<Visible>>>,
+    used: usize,
+}
+
+impl Batches {
+    fn begin(&mut self, count: usize) {
+        // Release idle storage after a blast. Keep capacity during
+        // transient fallback frames, for example a busy helper pool.
+        if count < 8192 {
+            self.parts.clear();
+        } else if self.used != 0 {
+            self.parts.truncate(self.used);
+        }
+        self.used = 0;
+    }
+
+    pub(super) fn iter(&mut self) -> impl Iterator<Item = &Visible> {
+        self.parts[..self.used].iter_mut().flat_map(|slot| {
+            slot.get_mut()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .iter()
+        })
+    }
+
+    fn extend<T: Sync>(&mut self, rows: &[T], gather: impl Fn(&[T], &mut Vec<Visible>) + Sync) {
+        if rows.is_empty() {
+            return;
+        }
+        // Match par::extend_frame's split. Each worker owns one run,
+        // independent of when it finishes or how many rows pass the clip.
+        let lanes = horizon_client::parallel::frame_lanes();
+        let parts = if lanes > 1 && !horizon_client::par::serial_frame() {
+            lanes * 4
+        } else {
+            1
+        };
+        let chunk = rows.len().div_ceil(parts);
+        let count = rows.len().div_ceil(chunk);
+        let first = self.used;
+        self.used += count;
+        if self.parts.len() < self.used {
+            self.parts.resize_with(self.used, Default::default);
+        }
+        let slots = &self.parts[first..self.used];
+        horizon_client::parallel::frame_pool(count, &|i| {
+            let lo = i * chunk;
+            let part = &rows[lo..(lo + chunk).min(rows.len())];
+            let mut out = slots[i]
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            out.clear();
+            horizon_core::room::vec(&mut out, part.len());
+            out.reserve(part.len());
+            gather(part, &mut out);
+        });
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Prepared {
-    pub live: Vec<Visible>,
-    pub flashes: Vec<Visible>,
+    pub live: Batches,
+    pub flashes: Batches,
 }
 
 impl Game<'_> {
@@ -199,10 +261,8 @@ impl Game<'_> {
     ) -> (bool, bool) {
         let live = self.tnts.len() >= 8192;
         let retired = flashes.len() >= 8192;
-        out.live.clear();
-        out.flashes.clear();
-        horizon_core::room::vec(&mut out.live, self.tnts.len());
-        horizon_core::room::vec(&mut out.flashes, flashes.len());
+        out.live.begin(self.tnts.len());
+        out.flashes.begin(flashes.len());
         if !(live || retired)
             || !self.instances_entity_blocks()
             || self.native_shaders.ray_reach.is_some()
@@ -231,7 +291,7 @@ impl Game<'_> {
         pose: impl Fn(&T) -> Pose + Sync,
         camera: glam::DVec3,
         alpha: f64,
-        visible: &mut Vec<Visible>,
+        visible: &mut Batches,
     ) {
         use super::entity_culling::{at, default_range, relative_box, standing_box};
         let size = PrimedTnt::SIZE;
@@ -239,7 +299,7 @@ impl Game<'_> {
         let hidden = self.remote_camera_id().filter(|_| !self.view.detached);
         let frustum = self.view_frustum.as_ref();
         let world: &horizon_client::world::World = &self.world;
-        horizon_client::par::extend_frame(rows, true, visible, |part, out| {
+        visible.extend(rows, |part, out| {
             for row in part {
                 let t = pose(row);
                 if hidden == Some(t.id) {
@@ -579,6 +639,7 @@ mod tests {
                 t.previous.z -= 0.01;
             }
             let camera = glam::DVec3::new(-1.75, 69.0, 9.5);
+            let mut selected = Batches::default();
             for alpha in [0.0, 0.375, 0.99999, 1.0] {
                 let mut scalar = Vec::new();
                 game.tnt_geometry(camera, alpha, &mut scalar);
@@ -586,21 +647,25 @@ mod tests {
                     !scalar.is_empty(),
                     "client TNT model did not submit vertices"
                 );
-                let mut selected = Vec::new();
+                selected.begin(game.tnts.len());
+                // Change run boundaries on every frame. Even a scalar test
+                // host exercises several reused runs and an incomplete tail.
+                let chunk = if alpha < 0.5 { 2081 } else { 4181 };
                 for slice in game.tnts.parts().slices() {
-                    if !slice.is_empty() {
-                        game.gather_tnt(slice, Pose::live, camera, alpha, &mut selected);
+                    for part in slice.chunks(chunk) {
+                        game.gather_tnt(part, Pose::live, camera, alpha, &mut selected);
                     }
                 }
-                assert!(!selected.is_empty());
-                assert!(selected.len() < game.tnts.len());
-                assert!(selected.windows(2).all(|p| p[0].join < p[1].join));
+                let rows: Vec<_> = selected.iter().collect();
+                assert!(!rows.is_empty());
+                assert!(rows.len() < game.tnts.len());
+                assert!(rows.windows(2).all(|p| p[0].join < p[1].join));
                 let mut submit = game.cube_drawer();
                 let mut actual = Vec::new();
-                for cube in &selected {
+                for cube in &rows {
                     submit(cube.cube, false, &mut actual);
                 }
-                assert_eq!(selected.len() * 24, scalar.len());
+                assert_eq!(rows.len() * 24, scalar.len());
                 assert!(
                     bytemuck::cast_slice::<Vertex, u8>(&scalar)
                         == bytemuck::cast_slice::<Vertex, u8>(&actual),
