@@ -879,20 +879,9 @@ impl Game<'_> {
         // (game/leads.rs `tie_knot`); the tracker shows that same entity.
         // `notifyLeasheeRemoved` discards it once the last lead is gone.
         self.forget_untied_knots();
+        horizon_client::spans::time("lan_tracked_ids", || self.assign_tracked_join_ids());
         let next = &mut self.next_entity;
         use super::entity_residency::assign_resident_ids;
-        horizon_client::spans::time("lan_tnt_ids", || {
-            assign_resident_ids!(self.tnts, t, next, None);
-        });
-        assign_resident_ids!(self.falling, f, next, Some(&f.attachment_lifetime));
-        assign_resident_ids!(
-            self.creatures.projectiles,
-            p,
-            next,
-            Some(&p.attachment_lifetime)
-        );
-        assign_resident_ids!(self.tridents, t, next, None);
-        assign_resident_ids!(self.rockets, r, next, None);
         assign_resident_ids!(self.crystals, c, next, None);
         self.bolts.iter_mut().for_each(|b| {
             assign_entity_id(next, &mut b.id);
@@ -949,13 +938,18 @@ impl Game<'_> {
             if after == 0 {
                 out.reserve(self.tnts.len());
             }
-            let default_tnt_state = self
-                .tnts
-                .iter()
-                .any(|t| t.id > after)
-                .then(|| self.pack.assets.registry.default_state("minecraft:tnt"))
-                .flatten();
-            for t in self.tnts.iter().filter(|t| t.id > after) {
+            if after != 0
+                && self.native_lifecycle.ids_assigned[0]
+                    .is_some_and(|(stamp, max_id)| stamp == self.tnts.stamp() && max_id <= after)
+            {
+                return;
+            }
+            let mut arrivals = self.tnts.iter().filter(|t| t.id > after).peekable();
+            if arrivals.peek().is_none() {
+                return;
+            }
+            let default_tnt_state = self.pack.assets.registry.default_state("minecraft:tnt");
+            for t in arrivals {
                 let e = out.add_tnt(
                     t.id as i32,
                     super::lan::entity_uuid(t.id),

@@ -315,16 +315,27 @@ impl Game<'_> {
     /// that drops thousands of items flushes the joins once per item.
     fn assign_pending_join_ids(&mut self) {
         self.assign_dragon_and_crystal_ids();
-        use super::entity_residency::assign_resident_ids;
+        self.assign_tracked_join_ids();
+    }
+
+    /// The network tracker and native join flush share this exact allocator
+    /// order. Either may run several times before another list write.
+    pub(super) fn assign_tracked_join_ids(&mut self) {
+        use super::entity_residency::assign_resident_id;
         macro_rules! pass {
             ($slot:expr, $($list:ident).+, $entity:ident, $lifetime:expr) => {
-                let unwritten =
-                    self.native_lifecycle.ids_assigned[$slot] == Some(self.$($list).+.stamp());
-                if !unwritten {
-                    assign_resident_ids!(self.$($list).+, $entity, &mut self.next_entity, $lifetime);
-                    let all = self.$($list).+.iter().all(|entity| entity.id != 0);
+                if !self.native_lifecycle.ids_assigned[$slot]
+                    .is_some_and(|(stamp, _)| stamp == self.$($list).+.stamp())
+                {
+                    let mut max_id = 0;
+                    let mut all = true;
+                    for i in 0..self.$($list).+.len() {
+                        let id = assign_resident_id!(self.$($list).+, i, $entity, &mut self.next_entity, $lifetime);
+                        max_id = max_id.max(id);
+                        all &= id != 0;
+                    }
                     self.native_lifecycle.ids_assigned[$slot] =
-                        all.then(|| self.$($list).+.stamp());
+                        all.then(|| (self.$($list).+.stamp(), max_id));
                 }
             };
         }
@@ -883,6 +894,22 @@ mod tests {
                     game.rockets[0].id
                 ],
                 ids
+            );
+            assert_eq!(
+                game.native_lifecycle.ids_assigned[0],
+                Some((game.tnts.stamp(), base + 1))
+            );
+            game.lan_assign_ids();
+            assert_eq!(game.next_entity, base + 5);
+            // The length and previous high water mark alone are insufficient.
+            pending!(game.tnts);
+            game.lan_assign_ids();
+            game.assign_pending_join_ids();
+            assert_eq!(game.tnts[0].id, base + 6);
+            assert_eq!(game.next_entity, base + 6);
+            assert_eq!(
+                game.native_lifecycle.ids_assigned[0],
+                Some((game.tnts.stamp(), base + 6))
             );
         });
     }

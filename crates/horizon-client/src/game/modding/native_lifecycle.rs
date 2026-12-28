@@ -82,9 +82,9 @@ pub(super) struct NativeLifecycle {
     /// Tossed item entities a listener asked to hand back to the thrower if it cancels
     /// (`item_entity_return_on_cancel`); each toss clears its own id once it is decided.
     pub(super) return_on_cancel: Vec<u32>,
-    /// The stamp each id-assigning list had when a pass over it last left no entity without an id
-    /// (`Game::assign_pending_join_ids`): an unwritten list is not walked again.
-    pub(super) ids_assigned: [Option<horizon_client::join_seq::ListStamp>; 5],
+    /// List stamp and largest resident id after a complete assignment pass.
+    /// Any mutable access invalidates the proof, including a same-length replace.
+    pub(super) ids_assigned: [Option<(horizon_client::join_seq::ListStamp, u32)>; 5],
     /// Item notices waiting for their join decision.
     pub(super) pending_item_spawns: Vec<(u32, String, i32, [f64; 3])>,
     /// The log has named the entity id exhaustion (`entity_ids_exhausted`).
