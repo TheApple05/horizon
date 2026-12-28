@@ -2602,6 +2602,7 @@ impl BlockEntityRenderer {
         let mut active_section_has_geometry = false;
         let mut active_section_pushed_visible = false;
         let mut active_entries = Vec::new();
+        let mut next_slot = 0;
         let mut result = RenderCacheResult::default();
         let section_min_y = scene.world.layout().min_y();
         let shapes_ref = shapes.as_ref();
@@ -2634,6 +2635,7 @@ impl BlockEntityRenderer {
                         }
                         active_entries = cache.sections.remove(&section).unwrap_or_default();
                         active_section = Some(section);
+                        next_slot = 0;
                         active_section_revision =
                             section_revision.and_then(|revision| revision(section));
                         active_section_has_geometry = cache.section_geometry.contains_key(&section);
@@ -2732,6 +2734,21 @@ impl BlockEntityRenderer {
                     break 'draw;
                 }
                 let local = static_local_index(pos, section_min_y);
+                // A packed section usually visits the next model in index order.
+                // Gaps, edits, culling and reordered callbacks can invalidate
+                // that guess. Check the key before taking the short path. Every
+                // insertion or removal below also ends this block's lookup.
+                let slot = if active_entries
+                    .get(next_slot)
+                    .is_some_and(|(i, _)| *i == local)
+                {
+                    Ok(next_slot)
+                } else {
+                    active_entries.binary_search_by_key(&local, |(i, _)| *i)
+                };
+                if let Ok(index) = slot {
+                    next_slot = index + 1;
+                }
                 // Fast path for pass 2 of GPU static caching: entries already validated
                 // in pass 1 for this exact frame skip chest_openness, anim, and key
                 // validation completely (banners still read live light for their flag).
@@ -2739,7 +2756,7 @@ impl BlockEntityRenderer {
                     && !cache_only
                     && frame_stamp != 0
                     && active_section_has_geometry
-                    && let Ok(index) = active_entries.binary_search_by_key(&local, |(i, _)| *i)
+                    && let Ok(index) = slot
                     && active_entries[index].1.validated_frame == frame_stamp
                     && active_entries[index].1.key.state == state
                 {
@@ -2776,7 +2793,7 @@ impl BlockEntityRenderer {
                 }
                 if section_revision.is_some()
                     && active_section_has_geometry
-                    && let Ok(index) = active_entries.binary_search_by_key(&local, |(i, _)| *i)
+                    && let Ok(index) = slot
                     && self.cached_entry_is_current(
                         scene,
                         pos,
@@ -2830,8 +2847,7 @@ impl BlockEntityRenderer {
                 }
                 if cache_only && chest_openness.is_some_and(|(open, _)| open != 0.0) {
                     if let Some(cache) = cache.as_deref_mut()
-                        && let Ok(index) =
-                            active_entries.binary_search_by_key(&local, |(index, _)| *index)
+                        && let Ok(index) = slot
                     {
                         active_entries.remove(index);
                         cache.len -= 1;
@@ -2849,17 +2865,13 @@ impl BlockEntityRenderer {
                     && gpu_static
                     && options.signs
                     && cache.as_deref().is_some_and(|cache| {
-                        cache.len < STATIC_GEOMETRY_MAX_ENTRIES
-                            || active_entries
-                                .binary_search_by_key(&local, |(index, _)| *index)
-                                .is_ok()
+                        cache.len < STATIC_GEOMETRY_MAX_ENTRIES || slot.is_ok()
                     })
                     && !scene.font.is_some_and(Font::world_text_pages)
                     && (scene.sign)(pos).is_some_and(|data| !sign_text_animated(data));
                 if sign && !sign_retained {
                     if let Some(cache) = cache.as_deref_mut()
-                        && let Ok(index) =
-                            active_entries.binary_search_by_key(&local, |(index, _)| *index)
+                        && let Ok(index) = slot
                     {
                         active_entries.remove(index);
                         cache.len -= 1;
@@ -2912,7 +2924,6 @@ impl BlockEntityRenderer {
                         &mut pot_sherds,
                     )
                 {
-                    let slot = active_entries.binary_search_by_key(&local, |(index, _)| *index);
                     let entry = match slot {
                         Ok(index) => {
                             let snapshot_missing =
@@ -3033,8 +3044,7 @@ impl BlockEntityRenderer {
                     break 'draw;
                 }
                 if let Some(cache) = cache.as_deref_mut()
-                    && let Ok(index) =
-                        active_entries.binary_search_by_key(&local, |(index, _)| *index)
+                    && let Ok(index) = slot
                 {
                     active_entries.remove(index);
                     cache.len -= 1;
