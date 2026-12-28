@@ -15,6 +15,8 @@ pub(super) fn as_kind(e: &EntityState, kind: &str) -> EntityState {
     let mut d = e.clone();
     d.kind.clear();
     d.kind.push_str(kind);
+    // Both TNT slots are type-specific, just like entries 8 and 9 in the vectors.
+    d.tnt_data = None;
     d.meta.retain(|m| m.0 < SHARED_ENTRIES);
     d.defaults.retain(|m| m.0 < SHARED_ENTRIES);
     d.forced_meta = [d.forced_meta[0] & ((1 << SHARED_ENTRIES) - 1), 0, 0, 0];
@@ -119,6 +121,19 @@ mod tests {
     /// shared ones are.
     #[test]
     fn a_disguised_state_keeps_only_the_shared_entries() {
+        let mut states = crate::lan::entity::States::default();
+        let tnt = states.add_tracking_tnt(
+            6,
+            1,
+            crate::join_seq::JoinSeq::next(),
+            42,
+            None,
+            Some(horizon_world::registry::BlockStateId(9)),
+        );
+        let disguised = as_kind(tnt, "minecraft:pig");
+        assert_eq!(tnt.metadata().len(), 1);
+        assert!(disguised.metadata().is_empty());
+        assert!(disguised.default_values().is_empty());
         let mut e = EntityState::default();
         e.reset(5, 9, "minecraft:zombie");
         e.meta.push((0, serializer::BYTE, Value::Byte(2)));

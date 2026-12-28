@@ -33,9 +33,13 @@ pub(crate) fn shared_counter(values: &[(u8, i32, Value)]) -> Option<&'static [(u
     let [(8, serializer::INT, Value::Int(n @ 0..=127))] = values else {
         return None;
     };
+    Some(counter_slice(*n as u8))
+}
+
+fn counter_slice(n: u8) -> &'static [(u8, i32, Value)] {
     static SMALL: LazyLock<[(u8, i32, Value); 128]> =
         LazyLock::new(|| std::array::from_fn(|i| (8, serializer::INT, Value::Int(i as i32))));
-    Some(std::slice::from_ref(&SMALL[*n as usize]))
+    std::slice::from_ref(&SMALL[n as usize])
 }
 
 /// The attribute instances of `now` that differ from what `sent` held (an
@@ -52,6 +56,14 @@ pub fn changed_attributes(
         })
         .cloned()
         .collect()
+}
+
+/// One ordinary primed block's complete metadata. Only built for a known
+/// default block and a counter in the immutable shared table.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TntData {
+    block: i32,
+    fuse: u8,
 }
 
 /// What the game says about one entity this tick.
@@ -76,6 +88,9 @@ pub struct EntityState {
     pub minecart_steps: Option<Vec<play::MinecartStep>>,
     /// ClientboundAddEntityPacket.data (item frame direction, block state ...).
     pub data: i32,
+    /// Some for compact TNT rows. Use `metadata` and `default_values` to
+    /// read either representation. Custom data stays in the vectors below.
+    pub tnt_data: Option<TntData>,
     /// SynchedEntityData entries that differ from the defaults.
     pub meta: Vec<(u8, i32, Value)>,
     /// Entries marked dirty even if their values have not changed.
@@ -138,6 +153,30 @@ pub struct EntityState {
 }
 
 impl EntityState {
+    /// Values sent when first tracked, in serializer order.
+    #[inline]
+    pub fn metadata(&self) -> &[(u8, i32, Value)] {
+        match self.tnt_data {
+            Some(TntData { fuse: 80, .. }) => &[],
+            Some(data) => counter_slice(data.fuse),
+            None => &self.meta,
+        }
+    }
+
+    /// A default is requested only when a value resets or a forced entry
+    /// needs to go on the wire. Don't allocate two tagged values per TNT
+    /// for the usual tick in which only the counter changes.
+    pub fn default_values(&self) -> Cow<'_, [(u8, i32, Value)]> {
+        if let Some(data) = self.tnt_data {
+            Cow::Owned(vec![
+                (8, serializer::INT, Value::Int(80)),
+                (9, serializer::BLOCK_STATE, Value::Id(data.block)),
+            ])
+        } else {
+            Cow::Borrowed(&self.defaults)
+        }
+    }
+
     fn reset_fields(&mut self, id: i32, uuid: u128, kind: &str) {
         self.id = id;
         self.uuid = uuid;
@@ -150,6 +189,7 @@ impl EntityState {
         self.acceleration_power = None;
         self.minecart_steps = None;
         self.data = 0;
+        self.tnt_data = None;
         self.forced_meta = [0; 4];
         self.precise = false;
         self.vertical_collision = false;
@@ -297,6 +337,33 @@ impl States {
         e
     }
 
+    /// Tracking rows have no other additions to TNT metadata. Custom
+    /// blocks, unknown registries and long or signed fuses use the normal
+    /// state builder, which also supports callers that append more entries.
+    pub fn add_tracking_tnt(
+        &mut self,
+        id: i32,
+        uuid: u128,
+        join: JoinSeq,
+        fuse: i32,
+        block_state: Option<horizon_world::registry::BlockStateId>,
+        default_block_state: Option<horizon_world::registry::BlockStateId>,
+    ) -> &mut EntityState {
+        if let Some(default) = default_block_state
+            && block_state.is_none_or(|state| state == default)
+            && (0..128).contains(&fuse)
+        {
+            let e = self.slot(join);
+            e.reset(id, uuid, "minecraft:tnt");
+            e.tnt_data = Some(TntData {
+                block: default.0 as i32,
+                fuse: fuse as u8,
+            });
+            return e;
+        }
+        self.add_tnt(id, uuid, join, fuse, block_state, default_block_state)
+    }
+
     /// `PrimedTnt` with its synched fuse (8) and block state (9), including
     /// the defaults needed when either is reset on an existing tracker.
     pub fn add_tnt(
@@ -418,7 +485,7 @@ fn is_arrow(kind: &str) -> bool {
 /// `LivingEntity.isFallFlying`: bit 7 of `DATA_SHARED_FLAGS_ID`, which only
 /// a living entity's glide sets.
 fn fall_flying(e: &EntityState) -> bool {
-    e.meta
+    e.metadata()
         .iter()
         .any(|(index, _, v)| *index == 0 && matches!(v, Value::Byte(f) if *f as u8 & 0x80 != 0))
 }
@@ -688,9 +755,9 @@ impl ServerEntity {
             minecart_steps: e.minecart_steps.clone().map(Box::new),
             tracked_steps: None,
             ticks_since_step: -1,
-            meta: shared_counter(&e.meta)
+            meta: shared_counter(e.metadata())
                 .map(Cow::Borrowed)
-                .unwrap_or_else(|| Cow::Owned(e.meta.clone())),
+                .unwrap_or_else(|| Cow::Owned(e.metadata().to_vec())),
             equipment: e.equipment.clone(),
             attributes: e.attributes.clone(),
             was_on_ground: e.on_ground,
@@ -906,7 +973,7 @@ impl ServerEntity {
                 .map_or(0, |n| (n + 1) * self.interval);
         }
         // SynchedEntityData.isDirty: once for every client.
-        let dirty = e.meta.as_slice() != self.meta.as_ref() || e.forced_meta != [0; 4];
+        let dirty = e.metadata() != self.meta.as_ref() || e.forced_meta != [0; 4];
         let due = self.interval != 0 && self.tick.is_multiple_of(self.interval);
         if due || dirty || e.needs_sync {
             let rotation = (pack_degrees(e.pitch), pack_degrees(e.yaw));
@@ -1149,8 +1216,9 @@ impl ServerEntity {
     ) {
         if dirty {
             changed.clear();
+            let current = e.metadata();
             changed.extend(
-                e.meta
+                current
                     .iter()
                     .filter(|m| {
                         e.forced_meta[usize::from(m.0) / 64] & (1 << (m.0 % 64)) != 0
@@ -1165,7 +1233,7 @@ impl ServerEntity {
             // rotation to 0 (ItemFrame.DATA_ITEM and DATA_ROTATION).
             let frame = e.kind.ends_with("item_frame");
             for (index, kind, _) in self.meta.iter() {
-                if e.meta.iter().any(|m| m.0 == *index) {
+                if current.iter().any(|m| m.0 == *index) {
                     continue;
                 }
                 let default = match (*index, *kind) {
@@ -1174,7 +1242,11 @@ impl ServerEntity {
                     (14, serializer::OPTIONAL_BLOCK_POS) => Value::OptPos(None),
                     (9, serializer::ITEM_STACK) if frame => Value::Item(None),
                     (10, serializer::INT) if frame => Value::Int(0),
-                    _ => match e.defaults.iter().find(|d| (d.0, d.1) == (*index, *kind)) {
+                    _ => match e
+                        .default_values()
+                        .iter()
+                        .find(|d| (d.0, d.1) == (*index, *kind))
+                    {
                         Some(d) => d.2.clone(),
                         None => continue,
                     },
@@ -1182,10 +1254,10 @@ impl ServerEntity {
                 changed.push((*index, *kind, default));
             }
             if e.forced_meta != [0; 4] {
-                for default in &e.defaults {
+                for default in e.default_values().iter() {
                     let index = usize::from(default.0);
                     if e.forced_meta[index / 64] & (1 << (index % 64)) != 0
-                        && !e.meta.iter().any(|m| m.0 == default.0)
+                        && !current.iter().any(|m| m.0 == default.0)
                         && !changed.iter().any(|m| m.0 == default.0)
                     {
                         changed.push(default.clone());
@@ -1198,12 +1270,12 @@ impl ServerEntity {
                     values: std::mem::take(changed),
                 }));
             }
-            if let Some(data) = shared_counter(&e.meta) {
+            if let Some(data) = shared_counter(current) {
                 self.meta = Cow::Borrowed(data);
             } else if let Cow::Owned(data) = &mut self.meta {
-                data.clone_from(&e.meta);
+                current.clone_into(data);
             } else {
-                self.meta = Cow::Owned(e.meta.clone());
+                self.meta = Cow::Owned(current.to_vec());
             }
         }
         if e.attributes != self.attributes {
@@ -2609,6 +2681,7 @@ mod tests {
             minecart_steps: None,
             data: 0,
             meta: Vec::new(),
+            tnt_data: None,
             forced_meta: [0; 4],
             defaults: Vec::new(),
             equipment: Vec::new(),
@@ -3637,6 +3710,67 @@ mod tests {
             vec![(16, serializer::BOOLEAN, Value::Bool(false))]
         );
         assert!(changes(&mut s, &e).is_empty());
+    }
+
+    #[test]
+    fn tnt_tracking_rows_match_full_pairing_and_update_bytes() {
+        use horizon_world::registry::BlockStateId;
+        let join = JoinSeq::next();
+        let mut compact = States::default();
+        let mut full = States::default();
+        let mut active = None;
+        let mut reference = None;
+        let packets = |s: &mut Option<ServerEntity>, e: &EntityState| {
+            let tracker = s.get_or_insert_with(|| added(e));
+            let mut out = changes(tracker, e);
+            // Include a late join after each change as well as a first pairing.
+            tracker.pairing(e, tracker.last_sent(), 100, &Riding::default(), &mut out);
+            let fresh = added(e);
+            fresh.pairing(e, fresh.last_sent(), 100, &Riding::default(), &mut out);
+            out.iter().map(|p| p.encode()).collect::<Vec<_>>()
+        };
+        let plain = Some(BlockStateId(9));
+        let other = Some(BlockStateId(99));
+        let cases = (0..128).rev().map(|fuse| (fuse, None, plain)).chain([
+            (81, plain, plain),
+            (128, None, plain),
+            (-1, None, plain),
+            (41, other, plain),
+            (80, None, plain),
+            (40, None, None),
+            (40, plain, other),
+            (39, other, other),
+            (80, None, other),
+        ]);
+        for (fuse, block, default) in cases {
+            compact.clear();
+            full.clear();
+            let a = compact.add_tracking_tnt(7, 1, join, fuse, block, default);
+            let b = full.add_tnt(7, 1, join, fuse, block, default);
+            a.needs_sync = true;
+            b.needs_sync = true;
+            assert_eq!(a.metadata(), b.meta.as_slice());
+            assert_eq!(a.default_values().as_ref(), b.defaults.as_slice());
+            if fuse == 127 {
+                assert_eq!(a.meta.capacity() + a.defaults.capacity(), 0);
+                assert!(b.meta.capacity() + b.defaults.capacity() >= 3);
+            }
+            for forced in [0, 1 << 8, 1 << 9, 0] {
+                a.forced_meta[0] = forced;
+                b.forced_meta[0] = forced;
+                let expected = packets(&mut reference, b);
+                assert!(!expected.is_empty());
+                assert_eq!(
+                    packets(&mut active, a),
+                    expected,
+                    "fuse {fuse}, forced {forced}"
+                );
+            }
+        }
+        compact.clear();
+        let released = compact.add(8, 3, "minecraft:cow");
+        assert!(released.metadata().is_empty());
+        assert!(released.default_values().is_empty());
     }
 
     #[test]

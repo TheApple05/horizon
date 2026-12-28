@@ -5220,6 +5220,7 @@ impl Hub {
             head_yaw: rot.2,
             on_ground,
             meta,
+            tnt_data: None,
             forced_meta: [0; 4],
             // What a client still holds goes back to its default: the effect
             // swirls to none, the hand one holds LEFT back to RIGHT (send_dirty

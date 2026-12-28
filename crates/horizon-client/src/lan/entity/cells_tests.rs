@@ -18,6 +18,7 @@ fn entity(id: i32, kind: &str, at: [f64; 2]) -> EntityState {
         minecart_steps: None,
         data: 0,
         meta: Vec::new(),
+        tnt_data: None,
         forced_meta: [0; 4],
         defaults: Vec::new(),
         equipment: Vec::new(),

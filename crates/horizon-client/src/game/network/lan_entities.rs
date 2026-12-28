@@ -950,7 +950,7 @@ impl Game<'_> {
             }
             let default_tnt_state = self.pack.assets.registry.default_state("minecraft:tnt");
             for t in arrivals {
-                let e = out.add_tnt(
+                let e = out.add_tracking_tnt(
                     t.id as i32,
                     super::lan::entity_uuid(t.id),
                     t.join,
