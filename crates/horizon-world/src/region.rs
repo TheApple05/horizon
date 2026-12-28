@@ -315,35 +315,22 @@ impl RegionFile {
             data.extend_from_slice(&record.compressed);
         }
         data.resize(sectors * SECTOR, 0);
-        let mut write_sectors = || {
-            self.file.seek(SeekFrom::Start((start * SECTOR) as u64))?;
-            self.file.write_all(&data)
+        let mut store = |staged: Option<&Path>| {
+            let location = (start as u32) << 8 | sectors as u32;
+            self.commit_slot(i, location, record.timestamp, &data, || match staged {
+                Some(path) => fs::rename(path, &external_file),
+                None => remove_if_exists(&external_file),
+            })
         };
-        let written = if external {
-            publish_external(
-                &directory,
-                &external_file,
-                &record.compressed,
-                write_sectors,
-            )
+        let result = if external {
+            stage_external(&directory, &record.compressed, |path| store(Some(path)))
         } else {
-            write_sectors()
+            store(None)
         };
-        if let Err(e) = written {
+        if result.is_err() {
             self.free(start, sectors);
-            return Err(e);
         }
-        let old = self.offsets[i];
-        self.offsets[i] = (start as u32) << 8 | sectors as u32;
-        self.timestamps[i] = record.timestamp;
-        self.write_header()?;
-        if !external {
-            remove_if_exists(&external_file)?;
-        }
-        if old != 0 {
-            self.free((old >> 8) as usize, (old & 255) as usize);
-        }
-        Ok(())
+        result
     }
 
     /// `RegionFile.clear`: the chunk is gone; `timestamp` marks when.
@@ -356,12 +343,9 @@ impl RegionFile {
             return Ok(false);
         }
         self.prepare_bitmap();
-        self.offsets[i] = 0;
-        self.timestamps[i] = timestamp;
-        self.write_header()?;
         let directory = self.path.parent().unwrap_or(Path::new("."));
-        remove_if_exists(&external_path(directory, chunk))?;
-        self.free((old >> 8) as usize, (old & 255) as usize);
+        let external = external_path(directory, chunk);
+        self.commit_slot(i, 0, timestamp, &[], || remove_if_exists(&external))?;
         Ok(true)
     }
 
@@ -370,17 +354,75 @@ impl RegionFile {
         self.file.sync_data()
     }
 
-    /// `RegionFile.writeHeader`: both header sectors from memory, so the
-    /// entries dropped as invalid when the file was opened are zero on disk too.
-    fn write_header(&mut self) -> io::Result<()> {
+    /// Keep the current slot and its sectors live until both the header and
+    /// the external file operation succeed. This handles returned I/O errors.
+    /// Two separate file updates are still not atomic across a crash.
+    fn commit_slot(
+        &mut self,
+        slot: usize,
+        location: u32,
+        timestamp: u32,
+        sectors: &[u8],
+        publish: impl FnOnce() -> io::Result<()>,
+    ) -> io::Result<()> {
+        // A rejected write must preserve even the invalid locations that
+        // vanilla would zero in the next successful full-header rewrite.
+        self.file.rewind()?;
+        let (before, len) = Self::read_header::<HEADER>(&mut self.file)?;
         let mut header = [0; HEADER];
         for i in 0..1024 {
             header[i * 4..i * 4 + 4].copy_from_slice(&self.offsets[i].to_be_bytes());
             header[SECTOR + i * 4..SECTOR + i * 4 + 4]
                 .copy_from_slice(&self.timestamps[i].to_be_bytes());
         }
-        self.file.seek(SeekFrom::Start(0))?;
-        self.file.write_all(&header)
+        let at = slot * 4;
+        header[at..at + 4].copy_from_slice(&location.to_be_bytes());
+        header[SECTOR + at..SECTOR + at + 4].copy_from_slice(&timestamp.to_be_bytes());
+
+        // Count successful bytes so a denied first write needs no undo
+        // and a short write restores only the prefix actually changed.
+        let start = u64::from(location >> 8) * SECTOR as u64;
+        let (mut written, mut changed) = (0, 0);
+        let result = (|| {
+            if !sectors.is_empty() {
+                self.file.seek(SeekFrom::Start(start))?;
+                write_counted(&mut self.file, sectors, &mut written)?;
+            }
+            self.file.rewind()?;
+            write_counted(&mut self.file, &header, &mut changed)?;
+            publish()
+        })();
+        if let Err(error) = result {
+            let restore = (|| -> io::Result<()> {
+                if changed > 0 {
+                    self.file.rewind()?;
+                    self.file.write_all(&before[..changed])?;
+                }
+                // Even growth alone can revive an ignored location past EOF.
+                // Never truncate a tail extending beyond our own write.
+                let end = start + written as u64;
+                if written > 0 && end > len {
+                    if self.file.metadata()?.len() != end {
+                        return Err(invalid("unexpected region length during rollback"));
+                    }
+                    self.file.set_len(len)?;
+                }
+                Ok(())
+            })();
+            if let Err(rollback) = restore {
+                self.writable = false;
+                return Err(io::Error::other(format!(
+                    "region update failed ({error}), restoring header failed ({rollback})"
+                )));
+            }
+            return Err(error);
+        }
+        let old = std::mem::replace(&mut self.offsets[slot], location);
+        self.timestamps[slot] = timestamp;
+        if old != 0 {
+            self.free((old >> 8) as usize, (old & 255) as usize);
+        }
+        Ok(())
     }
 
     pub fn chunks(&self) -> impl Iterator<Item = (ChunkPos, u32)> + '_ {
@@ -487,21 +529,30 @@ fn temporary_file(parent: &Path) -> io::Result<(PathBuf, File)> {
     }
 }
 
-/// Only publish the external body once its new stub has been written. The
-/// old header can still reference the same external filename until then.
-fn publish_external(
+/// Like write_all, retaining progress for rollback on an I/O error.
+fn write_counted(file: &mut File, bytes: &[u8], written: &mut usize) -> io::Result<()> {
+    while *written < bytes.len() {
+        match file.write(&bytes[*written..]) {
+            Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+            Ok(n) => *written += n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
+/// Sync the staged body before writing its stub. The final rename is the
+/// last fallible operation, so a refused header cannot replace the old body.
+fn stage_external(
     parent: &Path,
-    destination: &Path,
     bytes: &[u8],
-    write_stub: impl FnOnce() -> io::Result<()>,
+    store: impl FnOnce(&Path) -> io::Result<()>,
 ) -> io::Result<()> {
     let (temporary, mut file) = temporary_file(parent)?;
-    // The region's sync covers the stub but does not cover this payload.
     let staged = file.write_all(bytes).and_then(|_| file.sync_all());
     drop(file);
-    let result = staged
-        .and_then(|_| write_stub())
-        .and_then(|_| fs::rename(&temporary, destination));
+    let result = staged.and_then(|_| store(&temporary));
     if result.is_err() {
         let _ = fs::remove_file(temporary);
     }

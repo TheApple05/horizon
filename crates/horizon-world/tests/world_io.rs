@@ -613,3 +613,104 @@ fn failed_external_publication_releases_the_reservation_for_retry() {
     assert!(saved.compressed == next.compressed);
     assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 2);
 }
+
+#[test]
+fn rejected_external_cleanup_keeps_the_old_chunk_until_retry() {
+    for clear in [false, true] {
+        let dir = Directory::new();
+        let chunk = ChunkPos::new(-32, 0);
+        let sibling = ChunkPos::new(-31, 0);
+        let sidecar = dir.0.join("c.-32.0.mcc");
+        let mut region = RegionFile::open_writable(dir.region(), true).unwrap();
+        let mut original = record(256 * 4096);
+        original.timestamp = 10;
+        region.write(chunk, &original).unwrap();
+        let before = fs::read(dir.region()).unwrap();
+        let change = |region: &mut RegionFile| {
+            if clear {
+                region.clear(chunk, 20)
+            } else {
+                let mut inline = record(25);
+                inline.timestamp = 20;
+                region.write(chunk, &inline).map(|_| true)
+            }
+        };
+        // Deny deletion using the real Windows sharing mode. On other
+        // platforms a directory at the same path also rejects remove_file.
+        #[cfg(windows)]
+        let blocked = {
+            use std::os::windows::fs::OpenOptionsExt;
+            fs::OpenOptions::new()
+                .read(true)
+                .share_mode(1 | 2)
+                .open(&sidecar)
+                .unwrap()
+        };
+        #[cfg(not(windows))]
+        {
+            fs::rename(&sidecar, dir.0.join("held")).unwrap();
+            fs::create_dir(&sidecar).unwrap();
+        }
+        assert!(change(&mut region).is_err());
+        #[cfg(windows)]
+        drop(blocked);
+        #[cfg(not(windows))]
+        {
+            fs::remove_dir(&sidecar).unwrap();
+            fs::rename(dir.0.join("held"), &sidecar).unwrap();
+        }
+        assert!(fs::read(dir.region()).unwrap()[..8192] == before[..8192]);
+        let check = |file: &mut RegionFile| {
+            let saved = file.read(chunk).unwrap().unwrap();
+            assert_eq!(saved.timestamp, 10);
+            assert!(saved.compressed == original.compressed);
+        };
+        check(&mut region);
+        check(&mut RegionFile::open(dir.region()).unwrap());
+        region.write(sibling, &record(7)).unwrap();
+        // The sibling gets sector 3 even if the rejected write reserved it.
+        assert_eq!(&fs::read(dir.region()).unwrap()[4..8], &[0, 0, 3, 1]);
+        check(&mut RegionFile::open(dir.region()).unwrap());
+        assert!(change(&mut region).unwrap());
+        assert!(!sidecar.exists());
+        let mut fresh = RegionFile::open(dir.region()).unwrap();
+        assert_eq!(fresh.read(sibling).unwrap().unwrap().compressed, [37; 7]);
+        let final_chunk = fresh.read(chunk).unwrap();
+        if clear {
+            assert!(final_chunk.is_none());
+        } else {
+            let saved = final_chunk.unwrap();
+            assert_eq!(saved.timestamp, 20);
+            assert_eq!(saved.compressed, [37; 25]);
+        }
+    }
+}
+
+#[test]
+fn rejected_growth_does_not_revive_a_location_past_eof() {
+    for len in [8192, 19, 0] {
+        let dir = Directory::new();
+        let path = dir.region();
+        let mut original = vec![0; len];
+        if len > 0 {
+            // Sector 3 is ignored on open, but a new sector at 2 would put
+            // this location exactly at EOF, which is accepted on reopen.
+            original[4..8].copy_from_slice(&[0, 0, 3, 1]);
+        }
+        fs::write(&path, &original).unwrap();
+        let occupied = dir.0.join("c.-32.0.mcc");
+        fs::create_dir(&occupied).unwrap();
+        let chunk = ChunkPos::new(-32, 0);
+        let mut region = RegionFile::open_writable(&path, false).unwrap();
+        assert_eq!(region.chunks().count(), 0);
+        assert!(region.write(chunk, &record(256 * 4096)).is_err());
+        assert!(occupied.is_dir());
+        assert_eq!(RegionFile::open(&path).unwrap().chunks().count(), 0);
+        assert!(fs::read(&path).unwrap() == original);
+        fs::remove_dir(occupied).unwrap();
+        region.write(chunk, &record(23)).unwrap();
+        let mut fresh = RegionFile::open(&path).unwrap();
+        assert_eq!(fresh.chunks().count(), 1);
+        assert_eq!(fresh.read(chunk).unwrap().unwrap().compressed, [37; 23]);
+    }
+}
