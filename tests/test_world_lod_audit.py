@@ -3,9 +3,12 @@ import gzip
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
 import struct
+import subprocess
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 import zlib
@@ -33,6 +36,15 @@ def chunk(x, z, status, extra=b""):
     return b"\x0a\0\0" + coords + field + extra + b"\0"
 
 
+# LZ4Block records generated independently with liblz4 and libxxhash.
+LZ4_END = b"LZ4Block\x16" + bytes(12)
+LZ4_REPEAT = bytes.fromhex(
+    "4c5a34426c6f636b263900000031020000d8b6e103"
+    "f3030a000003000478506f73ffffffe00300047a0b00ff08080006537461747573"
+    "000466756c6c07000178000002000100ffea500000000000"
+)
+
+
 class AuditTests(unittest.TestCase):
     def setUp(self):
         temp = TemporaryDirectory()
@@ -47,6 +59,70 @@ class AuditTests(unittest.TestCase):
         self.assertEqual(result["manifest_bytes"], len(out.getvalue()))
         return result, [json.loads(line) for line in out.getvalue().splitlines()]
 
+    def test_a_missing_header_with_an_unresolved_marker_is_not_an_empty_world(self):
+        self.region.parent.mkdir(parents=True)
+        pending = self.region.with_suffix(".mca.horizon-pending")
+        for content in (b"", b"unpublished"):
+            pending.write_bytes(content)
+            with self.assertRaisesRegex(ValueError, "unresolved region write"):
+                self.inventory()
+            self.assertFalse(self.region.exists())
+            self.assertEqual(pending.read_bytes(), content)
+
+    def test_each_requested_dimension_contributes_to_cli_coverage(self):
+        fixture(self.region, [(0, 2, 1, 3, chunk(-32, -32, b"full"))])
+        absent = ["--bounds", "lab:missing", "0", "0", "2", "3"]
+        present = ["--bounds", "minecraft:overworld", "-32", "-32", "-31", "-31"]
+
+        def check(*rectangles):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = audit.main([str(self.root), *(arg for rect in rectangles for arg in rect)])
+            return code, json.loads(out.getvalue())
+
+        single, baseline = check(present)
+        self.assertEqual(single, 0)
+        self.assertEqual(baseline["bounds"], ["minecraft:overworld", -32, -32, -31, -31])
+        for pair in [(absent, present), (present, absent)]:
+            code, result = check(*pair)
+            self.assertEqual(code, 1)
+            self.assertFalse(result["ok"])
+            self.assertEqual((result["required"], result["covered"], result["gaps"]), (7, 1, 6))
+            self.assertEqual(result["coverage"]["lab:missing"], dict(required=6, covered=0, gaps=6))
+            self.assertEqual(result["manifest_sha256"], baseline["manifest_sha256"])
+
+    def test_multiple_complete_dimensions_share_one_scan(self):
+        fixture(self.region, [(0, 2, 1, 3, chunk(-32, -32, b"full"))])
+        for d in ("ridge", "ridge/region/cave"):
+            other = self.root / "dimensions/lab" / d / "region/r.-1.-1.mca"
+            fixture(other, [(0, 2, 1, 3, chunk(-32, -32, b"full"))])
+        dims = ("minecraft:overworld", "lab:ridge", "lab:ridge/region/cave")
+        args = [str(self.root)]
+        for d in dims:
+            args.extend(["--bounds", d, "-32", "-32", "-31", "-31"])
+        out = io.StringIO()
+        with patch.object(audit, "catalog", wraps=audit.catalog) as scan, contextlib.redirect_stdout(out):
+            self.assertEqual(audit.main(args), 0)
+            scan.assert_called_once()
+        result = json.loads(out.getvalue())
+        self.assertEqual((result["required"], result["covered"], result["gaps"]), (3, 3, 0))
+        self.assertEqual(set(result["coverage"]), set(dims))
+
+    def test_repeated_and_invalid_earlier_bounds_do_not_disappear(self):
+        fixture(self.region, [(0, 2, 1, 3, chunk(-32, -32, b"full"))])
+        valid = ["--bounds", "minecraft:overworld", "-32", "-32", "-31", "-31"]
+        bad = [
+            valid, ["--bounds", "lab:other", "5", "1", "2", "2"],
+            ["--bounds", "lab:other", "x", "1", "2", "2"],
+        ]
+        for prefix in bad:
+            with self.subTest(prefix=prefix), contextlib.redirect_stderr(io.StringIO()), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                with self.assertRaises(SystemExit) as error:
+                    audit.main([str(self.root), *prefix, *valid])
+                self.assertEqual(error.exception.code, 2)
+
+
     def test_pending_update_disqualifies_even_a_readable_region(self):
         raw = chunk(-32, -32, b"full")
         fixture(self.region, [(0, 2, 1, 3, raw)])
@@ -57,6 +133,17 @@ class AuditTests(unittest.TestCase):
                 self.inventory()
             self.assertEqual(pending.read_bytes(), content)
         pending.unlink()
+        self.assertEqual(self.inventory()[0]["full_chunks"], 1)
+
+    def test_a_second_region_name_cannot_hide_the_pending_owner(self):
+        raw = chunk(-32, -32, b"full")
+        fixture(self.region, [(0, 2, 1, 3, raw)])
+        other = self.root.parent / self.region.name
+        other.hardlink_to(self.region)
+        other.with_suffix(".mca.horizon-pending").write_bytes(b"unresolved")
+        with self.assertRaisesRegex(ValueError, "region.*link"):
+            self.inventory()
+        other.unlink()
         self.assertEqual(self.inventory()[0]["full_chunks"], 1)
 
     def test_generation_status_is_separate_from_structural_coverage(self):
@@ -93,7 +180,7 @@ class AuditTests(unittest.TestCase):
             (3, chunk(-32, -32, b"example:full"), "unknown_status"),
             (2, zlib.compress(raw)[:-1], "invalid_compression"),
             (1, gzip.compress(raw) + gzip.compress(raw), "invalid_compression"),
-            (4, raw, "unsupported_codec"),
+            (4, raw, "invalid_compression"),
         ]:
             with self.subTest(codec=codec, reason=reason):
                 fixture(self.region, [(0, 2, 1, codec, payload)])
@@ -104,6 +191,86 @@ class AuditTests(unittest.TestCase):
                 self.assertEqual(result["status_errors"], {reason: 1})
                 self.assertIsNone(rows[-1]["generation_status"])
                 self.assertEqual(rows[-1]["sha256"], hashlib.sha256(payload).hexdigest())
+
+    def test_lz4_checksum_seed_mask_and_portable_fallback(self):
+        raw = chunk(-32, -32, b"full")
+        for data, expected in [(b"", 0x0d3b42d8), (bytes(16), 0x0286ceea),
+                               (raw, 0x079c2248)]:
+            self.assertEqual(audit._lz4_checksum(data), expected)
+            with patch.object(audit, "_xxh32", None):
+                self.assertEqual(audit._lz4_checksum(data), expected)
+        with patch.object(audit, "_xxh32", return_value=0xf79c2248) as accelerated:
+            self.assertEqual(audit._lz4_checksum(raw), 0x079c2248)
+            accelerated.assert_called_once_with(raw, seed=0x9747b28c)
+
+    def test_lz4_stored_and_compressed_validate_the_actual_coordinates(self):
+        raw = chunk(-32, -32, b"full")
+        stored = b"LZ4Block\x16" + struct.pack("<III", 41, 41, 0x079c2248) + raw
+        for frame in (stored, LZ4_REPEAT):
+            fixture(self.region, [(0, 2, 1, 4, frame + LZ4_END),
+                                  (1, 3, 1, 4, frame + LZ4_END)], 4)
+            result, rows = self.inventory()
+            self.assertEqual(result["full_chunks"], 1)
+            self.assertEqual(rows[-2]["generation_status"], "minecraft:full")
+            self.assertEqual(rows[-1]["status_error"], "missing_or_wrong_position")
+            self.assertEqual(rows[-2]["sha256"], hashlib.sha256(frame + LZ4_END).hexdigest())
+
+    def test_lz4_external_blocks_share_a_budget_and_check_every_checksum(self):
+        raw = chunk(-32, -32, b"full", b"\x07\0\x01x" + struct.pack(">i", 65536) + bytes(65536))
+        first = b"LZ4Block\x16" + struct.pack("<III", 65536, 65536, 0x0e411743) + raw[:65536]
+        second = (b"LZ4Block\x26" + struct.pack("<III", 11, 49, 0x07e10581)
+                  + bytes.fromhex("1f00010018500000000000"))
+        fixture(self.region, [(0, 2, 1, 132, b"")])
+        sidecar = self.region.with_name("c.-32.-32.mcc")
+        sidecar.write_bytes(first + second + LZ4_END)
+        with patch.object(audit, "MAX_NBT", len(raw)):
+            self.assertEqual(self.inventory()[0]["full_chunks"], 1)
+        with patch.object(audit, "MAX_NBT", len(raw) - 1):
+            self.assertEqual(self.inventory()[0]["status_errors"], {"nbt_limit": 1})
+        for offset in (17, len(first) + 17, len(first + second) + 17):
+            damaged = bytearray(first + second + LZ4_END)
+            damaged[offset] ^= 1
+            sidecar.write_bytes(damaged)
+            result, rows = self.inventory()
+            self.assertEqual(result["full_chunks"], 0)
+            self.assertEqual(result["status_errors"], {"invalid_compression": 1})
+            self.assertEqual(rows[-1]["sha256"], hashlib.sha256(damaged).hexdigest())
+
+    def test_lz4_rejects_truncation_overruns_invalid_matches_and_trailing_data(self):
+        good = LZ4_REPEAT + LZ4_END
+        bad = [good[:i] for i in range(1, len(good))]
+        bad += [good + b"\0", good + good, good + LZ4_END,
+                b"LZ4Block\x20" + struct.pack("<III", 0xffffffff, 1, 0),
+                b"LZ4Block\x10" + struct.pack("<III", 1025, 1025, 0),
+                b"LZ4Block\x26" + struct.pack("<III", 2, 32, 0) + b"\xf0\xff"]
+        for offset in (0, 8, 9, 13, 20, 21, 41, 42, 69, 70):
+            changed = bytearray(good)
+            changed[offset] ^= 0xff
+            bad.append(changed)
+        for i, encoded in enumerate(bad):
+            with self.subTest(case=i):
+                row = dict(codec=4, x=-32, z=-32)
+                stream = io.BytesIO(encoded + b"next")
+                digest = audit.payload(stream, len(encoded), row)
+                self.assertEqual(stream.read(), b"next")
+                self.assertEqual(digest, hashlib.sha256(encoded).hexdigest())
+                self.assertEqual(row["status_error"], "invalid_compression")
+
+    def test_lz4_pinned_reader_checks_match_ends_and_offsets(self):
+        # Correct checksums, with end conditions from the world codec fixtures.
+        invalid = [
+            "4c5a34426c6f636b2620000000270000002817d90bb112cd89673ffd3d11ad9742"
+            "0600708664345bbd2cb70b00248fc80b0020a52b",
+            "4c5a34426c6f636b260500000005000000f5a1570e100301000c",
+        ]
+        for encoded in invalid:
+            data = bytes.fromhex(encoded) + LZ4_END
+            row = dict(codec=4, x=0, z=0)
+            audit.payload(io.BytesIO(data), len(data), row)
+            self.assertEqual(row["status_error"], "invalid_compression")
+        zero = bytes.fromhex("4c5a34426c6f636b260400000010000000eace86020c000007") + LZ4_END
+        self.assertEqual(audit._lz4_payload(io.BytesIO(zero), len(zero), hashlib.sha256()),
+                         (bytes(16), 0, None))
 
     def test_bounded_external_decompression_at_exact_limit(self):
         raw = chunk(-32, -32, b"full", b"\x07\0\x01x" + struct.pack(">i", 65536) + bytes(65536))
@@ -193,6 +360,68 @@ class AuditTests(unittest.TestCase):
         fixture(self.root / "dimensions/custom/valley/Region" / self.region.name, [])
         with self.assertRaisesRegex(ValueError, "invalid region directory"):
             self.inventory()
+
+    def test_mount_points_cannot_count_one_region_in_two_dimensions(self):
+        # Python 3.11 treats a Windows junction as a directory, not a symlink.
+        # Exercise every component on all hosts, including nested custom IDs.
+        folders = ("region", "DIM-1/region", "dimensions/lab/hill/region/cave/region")
+        bounds = [(dim, -32, -32, -31, -31) for dim in
+                  ("minecraft:overworld", "minecraft:the_nether", "lab:hill/region/cave")]
+        for name in folders:
+            fixture(self.root / name / self.region.name, [(0, 2, 1, 3, chunk(-32, -32, b"full"))])
+        self.assertEqual(self.inventory(bounds)[0]["covered"], 3)
+        lstat = Path.lstat
+
+        def junction(path):
+            info = lstat(path)
+            if path == target:
+                return SimpleNamespace(st_mode=info.st_mode, st_reparse_tag=0xA0000003)
+            return info
+
+        for name in ("", "region", "DIM-1", "DIM-1/region", "dimensions", "dimensions/lab",
+                     "dimensions/lab/hill", "dimensions/lab/hill/region",
+                     "dimensions/lab/hill/region/cave", folders[-1]):
+            target = self.root / name
+            out = io.BytesIO()
+            with self.subTest(name=name), patch.object(Path, "lstat", junction):
+                with self.assertRaisesRegex(ValueError, "linked"):
+                    audit.audit(self.root, out, bounds)
+                self.assertEqual(out.getvalue(), b"")
+        self.assertEqual(self.inventory(bounds)[0]["covered"], 3)
+
+    def test_linked_directory_cannot_supply_a_missing_dimension(self):
+        fixture(self.region, [(0, 2, 1, 3, chunk(-32, -32, b"full"))])
+        bounds = [(dim, -32, -32, -31, -31) for dim in ("minecraft:overworld", "minecraft:the_nether")]
+        self.assertEqual(self.inventory(bounds)[0]["gaps"], 1)
+        alias = self.root / "DIM-1" / "region"
+        alias.parent.mkdir()
+        if os.name == "nt":
+            subprocess.run(["cmd.exe", "/d", "/c", "mklink", "/J", r"DIM-1\region", "region"],
+                           cwd=self.root, check=True, capture_output=True)
+        else:
+            alias.symlink_to(self.region.parent, target_is_directory=True)
+        self.assertTrue((alias / self.region.name).samefile(self.region))
+        with self.assertRaisesRegex(ValueError, "linked"):
+            self.inventory(bounds)
+
+    def test_duplicate_file_identity_without_an_extra_link(self):
+        # Bind-mounted trees can report one link under both names.
+        other = self.root / "DIM1" / "region" / self.region.name
+        for path in (self.region, other):
+            fixture(path, [(0, 2, 1, 3, chunk(-32, -32, b"full"))])
+        self.assertEqual(self.inventory()[0]["structural"], 2)
+        lstat = Path.lstat
+
+        def shared(path):
+            info = lstat(path)
+            if path in (self.region, other):
+                return SimpleNamespace(st_mode=info.st_mode, st_dev=17, st_ino=2**100, st_nlink=1)
+            return info
+
+        out = io.BytesIO()
+        with patch.object(Path, "lstat", shared), self.assertRaisesRegex(ValueError, "duplicate region"):
+            audit.audit(self.root, out)
+        self.assertEqual(out.getvalue(), b"")
 
     def test_truncation_no_overwrite_and_duplicate_dimensions(self):
         fixture(self.region, [])

@@ -3,10 +3,11 @@
 
 python3 tools/world_lod_audit.py WORLD --manifest NEW.jsonl --bounds minecraft:overworld -32 0 32 1
 
-The optional half-open chunk rectangle requires a structural record at every
-coordinate, even in missing regions. Without bounds, only saved records are in
-scope. JSONL regions precede their records. Unlisted slots in a complete header
-are absent. A zero location with a timestamp is a possible deletion. Hashes cover
+Each optional half-open chunk rectangle requires a structural record at every
+coordinate, even in missing regions. Use one --bounds per requested dimension.
+Without bounds, only saved records are in scope. JSONL regions precede their
+records. Unlisted slots in a complete header are absent. A zero location with
+a timestamp is a possible deletion. Hashes cover
 headers and stored payloads, not free space. Generation status is separate from
 structural coverage and terrain fidelity. Only inspect a frozen snapshot.
 """
@@ -24,6 +25,11 @@ import struct
 import sys
 import zlib
 
+try:
+    from xxhash import xxh32_intdigest as _xxh32
+except ImportError:
+    _xxh32 = None
+
 MAX_NBT = 8 * 1024 * 1024
 MAX_VISITS = 100_000
 # Bound copied data to 192 KiB per scan. Keep one full list and up to
@@ -36,29 +42,54 @@ _MEMBER_BYTES = 4096
 STAGES = set("empty structure_starts structure_references biomes terrain features initialize_light light spawn full".split())
 
 
+def _linked(info):
+    # Windows name-surrogate tags include both symbolic links and junctions.
+    # is_symlink() alone misses junctions, including on Python 3.11.
+    return stat.S_ISLNK(info.st_mode) or bool(getattr(info, "st_reparse_tag", 0) & 0x20000000)
+
+
+def _directory(folder):
+    try:
+        info = folder.lstat()
+    except FileNotFoundError:
+        return False
+    if _linked(info):
+        raise ValueError(f"linked directory: {folder}")
+    if not stat.S_ISDIR(info.st_mode):
+        raise ValueError(f"invalid directory: {folder}")
+    return True
+
+
 def catalog(db, root):
     # On-disk primary-key order avoids holding all paths or chunk IDs in RAM.
     db.execute("PRAGMA cache_size=-1024")
-    db.execute("CREATE TABLE files(dim, rx, rz, path, PRIMARY KEY(dim,rx,rz)) WITHOUT ROWID")
+    db.execute("CREATE TABLE files(dim, rx, rz, path, identity TEXT UNIQUE, "
+               "PRIMARY KEY(dim,rx,rz)) WITHOUT ROWID")
 
     def register(file, dim):
         match = re.fullmatch(r"r\.(-?[0-9]+)\.(-?[0-9]+)\.mca", file.name)
-        if not match or not file.is_file(follow_symlinks=False):
+        # DirEntry.stat can return zero for the link count on Windows.
+        info = Path(file.path).lstat()
+        if not match or _linked(info) or not stat.S_ISREG(info.st_mode):
             raise ValueError(f"invalid region: {file.path}")
+        if info.st_nlink != 1:
+            raise ValueError(f"region has multiple links: {file.path}")
+        # Bind mounts do not add a link. File IDs can exceed SQLite's i64.
+        if not info.st_ino:
+            raise ValueError(f"missing region file identity: {file.path}")
+        identity = f"{info.st_dev}:{info.st_ino}"
         x, z = map(int, match.groups())
         if file.name != f"r.{x}.{z}.mca":
             raise ValueError(f"invalid region name: {file.name}")
         if not all(-(2**26) <= n < 2**26 for n in (x, z)):
             raise ValueError(f"chunk coordinate overflow: {file.name}")
         try:
-            db.execute("INSERT INTO files VALUES(?,?,?,?)", (dim, x, z, file.path))
+            db.execute("INSERT INTO files VALUES(?,?,?,?,?)", (dim, x, z, file.path, identity))
         except sqlite3.IntegrityError:
             raise ValueError(f"duplicate region {dim} ({x}, {z})") from None
 
     def visit(folder, dim=None, parts=None):
-        if folder.is_symlink():
-            raise ValueError(f"linked directory: {folder}")
-        if not folder.exists():
+        if not _directory(folder):
             return
         with os.scandir(folder) as entries:
             for entry in entries:
@@ -67,9 +98,9 @@ def catalog(db, root):
                 if dim is not None and entry.name.casefold().endswith(".mca"):
                     register(entry, dim)
                 elif parts is not None:
-                    if entry.is_symlink():
+                    if entry.is_symlink() or (os.name == "nt" and _linked(entry.stat(follow_symlinks=False))):
                         raise ValueError(f"linked dimension entry: {entry.path}")
-                    if entry.is_dir():
+                    if entry.is_dir(follow_symlinks=False):
                         # A region folder can also be part of another ID, e.g.
                         # lab:hill and lab:hill/region/cave. Visit its children.
                         owner = None
@@ -81,8 +112,8 @@ def catalog(db, root):
 
     legacy = {}
     for name, dim in (("", "overworld"), ("DIM-1", "the_nether"), ("DIM1", "the_end")):
-        if (root / name).is_symlink():
-            raise ValueError(f"linked dimension: {name}")
+        if not _directory(root / name):
+            continue
         before = db.total_changes
         visit(root / name / "region", "minecraft:" + dim)
         legacy[dim] = db.total_changes - before
@@ -282,13 +313,152 @@ def generation_status(data, x, z, validated=None):
     return "minecraft:" + stage, None
 
 
+def _lz4_checksum(data):
+    """The game's XXH32 Checksum adapter uses this seed and the low 28 bits."""
+    if _xxh32 is not None:
+        return _xxh32(data, seed=0x9747b28c) & 0x0fffffff
+    p1, p2, p3, p4, p5 = 2654435761, 2246822519, 3266489917, 668265263, 374761393
+    seed, mask = 0x9747b28c, 0xffffffff
+
+    def rotate(x, bits):
+        x &= mask
+        return ((x << bits) | (x >> (32 - bits))) & mask
+
+    bulk = len(data) & ~15
+    if bulk:
+        a, b, c, d = seed + p1 + p2, seed + p2, seed, seed - p1
+        for w, x, y, z in struct.iter_unpack("<4I", memoryview(data)[:bulk]):
+            a = rotate(a + w * p2, 13) * p1
+            b = rotate(b + x * p2, 13) * p1
+            c = rotate(c + y * p2, 13) * p1
+            d = rotate(d + z * p2, 13) * p1
+        h = rotate(a, 1) + rotate(b, 7) + rotate(c, 12) + rotate(d, 18)
+    else:
+        h = seed + p5
+    h += len(data)
+    while bulk + 4 <= len(data):
+        word, = struct.unpack_from("<I", data, bulk)
+        h = rotate(h + word * p3, 17) * p4
+        bulk += 4
+    for byte in data[bulk:]:
+        h = rotate(h + byte * p5, 11) * p1
+    h &= mask
+    h = ((h ^ (h >> 15)) * p2) & mask
+    h = ((h ^ (h >> 13)) * p3) & mask
+    return (h ^ (h >> 16)) & 0x0fffffff
+
+
+def _lz4_expand(block, size, capacity):
+    """Decode one independent block with the pinned Java reader's end checks."""
+    out = bytearray()
+    pos = 0
+
+    def run(n):
+        nonlocal pos
+        if n == 15:
+            while True:
+                if pos == len(block):
+                    raise ValueError
+                extra = block[pos]
+                pos += 1
+                n += extra
+                if extra < 255:
+                    break
+        return n
+
+    while pos < len(block):
+        token = block[pos]
+        pos += 1
+        count = run(token >> 4)
+        end = pos + count
+        left = size - len(out) - count
+        if end > len(block) or left < 0:
+            raise ValueError
+        out.extend(block[pos:end])
+        # The fast decoder's eight-byte copy guard uses the input buffer
+        # capacity. The stream also checks the exact consumed byte count.
+        if left < 8 or capacity - end < 8:
+            if left or end != len(block):
+                raise ValueError
+            return out
+        if end + 2 > len(block):
+            raise ValueError
+        distance = block[end] | block[end + 1] << 8
+        pos = end + 2
+        count = 4 + run(token & 15)
+        if distance > len(out) or count > left:
+            raise ValueError
+        if not distance:
+            # The pinned reader fills a zero-distance match with zeros.
+            out.extend(bytes(count))
+        elif count <= distance:
+            start = len(out) - distance
+            out.extend(out[start:start + count])
+        else:
+            # Overlap repeats the already decoded prefix of the match.
+            copies, tail = divmod(count, distance)
+            pattern = out[-distance:]
+            out.extend(pattern * copies)
+            out.extend(pattern[:tail])
+    raise ValueError
+
+
+def _lz4_payload(stream, length, digest):
+    """Read LZ4Block records within the payload and cumulative NBT limits."""
+    def take(n):
+        nonlocal length
+        if n > length:
+            raise ValueError
+        part = stream.read(min(n, 65536))
+        if len(part) < n:
+            part = bytearray(part)
+            while len(part) < n:
+                more = stream.read(min(n - len(part), 65536))
+                if not more:
+                    raise ValueError("short_payload")
+                part.extend(more)
+        length -= n
+        digest.update(part)
+        return part
+
+    data = bytearray()
+    capacity = 21
+    try:
+        while True:
+            magic, token, packed, size, check = struct.unpack("<8sBIII", take(21))
+            method = token >> 4
+            if magic != b"LZ4Block" or method not in (1, 2):
+                raise ValueError
+            if not size:
+                if packed or check or length:
+                    raise ValueError
+                return data, 0, None
+            if (size > 1 << (10 + (token & 15)) or not packed
+                    or packed > size + size // 255 + 16 or (method == 1 and packed != size)):
+                raise ValueError
+            if size > MAX_NBT - len(data):
+                return data, length, "nbt_limit"
+            block = take(packed)
+            if method == 2:
+                if packed > capacity:
+                    capacity = max(packed, capacity * 3 // 2)
+                block = _lz4_expand(block, size, capacity)
+            if _lz4_checksum(block) != check:
+                raise ValueError
+            data.extend(block)
+    except ValueError:
+        return data, length, "invalid_compression"
+
+
 def payload(stream, length, row, validated=None):
     # Keep hashing every stored byte even if the status decoder rejects the stream.
     digest = hashlib.sha256()
     codec = row["codec"]
     decoder = zlib.decompressobj(31 if codec == 1 else 15) if codec in (1, 2) else None
-    error = "unsupported_codec" if codec == 4 else None
-    data = bytearray()
+    if codec == 4:
+        data, length, error = _lz4_payload(stream, length, digest)
+    else:
+        data, error = bytearray(), None
     while length:
         block = stream.read(min(length, 65536))
         if not block:
@@ -335,7 +505,7 @@ def inspect_record(f, size, row, totals, validated=None):
             info = path.lstat()
         except FileNotFoundError:
             raise ValueError("missing_external") from None
-        if not stat.S_ISREG(info.st_mode):
+        if _linked(info) or not stat.S_ISREG(info.st_mode):
             raise ValueError("invalid_external")
         n = info.st_size
         totals["external_bytes"] += n
@@ -351,6 +521,20 @@ def inspect_record(f, size, row, totals, validated=None):
     row.update(payload_bytes=n, sha256=fingerprint)
     totals["payload_bytes"] += n
     totals["peak_payload_bytes"] = max(totals["peak_payload_bytes"], n)
+
+
+def _rectangles(bounds):
+    """Accept the original single bound or a sequence of dimension bounds."""
+    if not bounds:
+        return {}
+    regions = {}
+    for dim, x0, z0, x1, z1 in ([bounds] if isinstance(bounds[0], str) else bounds):
+        if not dim or dim in regions:
+            raise ValueError(f"empty or duplicate bounds dimension: {dim!r}")
+        if x1 <= x0 or z1 <= z0:
+            raise ValueError(f"empty or inverted bounds for {dim}")
+        regions[dim] = (x0, z0, x1, z1)
+    return regions
 
 
 def audit(root, manifest=None, bounds=None, *, observe=None):
@@ -375,17 +559,17 @@ def audit(root, manifest=None, bounds=None, *, observe=None):
 
     # Private to this scan. Never supplied by the world or manifest.
     validated = _Validated()
-    covered = 0
-    if bounds:
-        target, x0, z0, x1, z1 = bounds
-        if x1 <= x0 or z1 <= z0:
-            raise ValueError("empty or inverted bounds")
+    rectangles = _rectangles(bounds)
+    covered = Counter()
     with closing(sqlite3.connect("")) as db:
         shadowed = catalog(db, root)
         if shadowed:
             errors["shadowed_legacy_regions"] = shadowed
         emit(format="horizon-anvil-inventory-v2")
-        for dim, rx, rz, path in db.execute("SELECT * FROM files ORDER BY dim,rx,rz"):
+        for dim, rx, rz, path in db.execute("SELECT dim,rx,rz,path FROM files ORDER BY dim,rx,rz"):
+            rectangle = rectangles.get(dim)
+            if rectangle:
+                x0, z0, x1, z1 = rectangle
             with open(path, "rb") as f:
                 size = os.fstat(f.fileno()).st_size
                 totals["regions"] += 1
@@ -428,38 +612,45 @@ def audit(root, manifest=None, bounds=None, *, observe=None):
                             status_errors[row["status_error"]] += 1
                         else:
                             statuses[row["generation_status"]] += 1
-                        if bounds and dim == target and x0 <= x < x1 and z0 <= z < z1:
-                            covered += 1
+                        if rectangle and x0 <= x < x1 and z0 <= z < z1:
+                            covered[dim] += 1
                     emit(**row)
     if not totals["structural"]:
         errors["no_structural_records"] += 1
-    if bounds:
-        totals["required"] = (x1 - x0) * (z1 - z0)
-        totals["covered"] = covered
-        totals["gaps"] = totals["required"] - covered
+    coverage = {}
+    for dim, (x0, z0, x1, z1) in rectangles.items():
+        required = (x1 - x0) * (z1 - z0)
+        coverage[dim] = dict(required=required, covered=covered[dim], gaps=required - covered[dim])
+        totals.update(coverage[dim])
     full = statuses["minecraft:full"]
-    return dict(totals, bounds=bounds, errors=dict(errors), manifest_sha256=digest.hexdigest(),
-                generation_statuses=dict(statuses), status_errors=dict(status_errors),
-                full_chunks=full, proto_chunks=sum(statuses.values()) - full,
-                unknown_status_chunks=sum(status_errors.values()),
-                ok=not errors and not totals["gaps"])
+    result = dict(totals, bounds=bounds, errors=dict(errors), manifest_sha256=digest.hexdigest(),
+                  generation_statuses=dict(statuses), status_errors=dict(status_errors),
+                  full_chunks=full, proto_chunks=sum(statuses.values()) - full,
+                  unknown_status_chunks=sum(status_errors.values()),
+                  ok=not errors and not totals["gaps"])
+    if len(coverage) > 1:
+        result["coverage"] = coverage
+    return result
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("world", type=Path)
     parser.add_argument("--manifest", type=Path, help="new JSONL file outside the world")
-    parser.add_argument("--bounds", nargs=5, metavar=("DIM", "X0", "Z0", "X1", "Z1"))
+    parser.add_argument("--bounds", nargs=5, action="append", metavar=("DIM", "X0", "Z0", "X1", "Z1"),
+                        help="require a rectangle of chunks, repeat for different dimensions")
     args = parser.parse_args(argv)
     try:
-        root = args.world.resolve(strict=True)
-        if args.manifest and args.manifest.resolve().is_relative_to(root):
+        root = args.world
+        resolved = root.resolve(strict=True)
+        if args.manifest and args.manifest.resolve().is_relative_to(resolved):
             raise ValueError("write the manifest outside the world")
-        bounds = args.bounds
-        if bounds:
-            bounds = (bounds[0], *map(int, bounds[1:]))
+        bounds = [(dim, *map(int, coordinates)) for dim, *coordinates in args.bounds or []]
+        _rectangles(bounds)  # Validate every argument before creating a manifest.
+        if len(bounds) == 1:
+            bounds = bounds[0]
         with args.manifest.open("xb") if args.manifest else nullcontext() as out:
-            report = audit(root, out, bounds)
+            report = audit(root, out, bounds or None)
     except (ValueError, OSError, sqlite3.Error, struct.error) as e:
         parser.error(str(e))
     print(json.dumps(report, sort_keys=True))

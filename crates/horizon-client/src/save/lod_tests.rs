@@ -198,6 +198,55 @@ fn edits_and_empty_chunks_replace_decoded_and_worker_caches() {
 }
 
 #[test]
+fn generated_batch_reopens_every_neighbor_and_preserves_a_saved_edit() {
+    struct Delivery(Vec<crate::streaming::LodDetail>);
+    impl LodSampler for Delivery {
+        fn sample(&mut self, _: i32, _: i32) -> Option<Surface> {
+            panic!("generation already completed")
+        }
+        fn drain_details(&mut self) -> Vec<crate::streaming::LodDetail> {
+            std::mem::take(&mut self.0)
+        }
+    }
+
+    let (_dir, world) = fixture();
+    write(&world, Some(saved(Some(73))));
+    let batch: Vec<crate::streaming::LodDetail> = (0..64)
+        .map(|i| {
+            let surface = Surface {
+                height: 42 + i / 4,
+                state: BlockStateId(1),
+                biome: 0,
+                water: None,
+            };
+            let columns = std::array::from_fn(|_| crate::lod::Column::from_surface(Some(surface)));
+            ((KEY.0 + i % 8, KEY.1 + i / 8), Arc::new(columns))
+        })
+        .collect();
+    {
+        let mut reader = worker(&world);
+        reader.inner = Box::new(Delivery(batch.clone()));
+        let delivered = reader.drain_details();
+        assert_eq!(delivered.len(), batch.len());
+        assert_eq!(delivered[0].0, KEY);
+        assert_eq!(delivered[0].1[0].surface.unwrap().height, 74);
+        assert_eq!(&delivered[1..], &batch[1..]);
+        assert!(reader.drain_details().is_empty());
+    }
+
+    let mut fresh = worker(&world);
+    assert!(fresh.generated.get(KEY.0, KEY.1).is_none());
+    let keys: Vec<_> = batch.iter().rev().map(|item| item.0).collect();
+    fresh.request_detail(&keys, [0, 0]);
+    let mut reopened = fresh.drain_details();
+    reopened.reverse();
+    assert_eq!(reopened.len(), batch.len());
+    assert_eq!(reopened[0].0, KEY);
+    assert_eq!(reopened[0].1[0].surface.unwrap().height, 74);
+    assert_eq!(&reopened[1..], &batch[1..]);
+}
+
+#[test]
 fn pending_edit_beats_a_detail_already_queued_for_delivery() {
     let (_dir, world) = fixture();
     write(&world, Some(saved(Some(65))));
