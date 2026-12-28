@@ -129,3 +129,36 @@ the required publication path. A matching digest checks agreement with
 the supplied inventory. Compare the inventory independently to the actual
 source, including outlying saves, deletion records and custom dimensions.
 A record missing from both the manifest and the trace can evade this check.
+
+### Cross-check private Anvil saves
+
+When the workload manifest starts with `mapping-world-1`, the [workload
+freezer](../../tools/horizon_proof/workload.py) scans the actual saved
+regions using the [Anvil reader](../../tools/world_lod_audit.py). Use the
+source dimension IDs, including `minecraft:overworld`,
+`minecraft:the_nether`, `minecraft:the_end` and any `namespace:path` IDs
+under `dimensions`. Use the same IDs in the bound plan and all source runs.
+Close the world and keep the snapshot immutable during both scans.
+
+Count each allocated slot and each timestamp without a location, including
+records outside the generated rectangle. A timestamp alone is a possible
+deletion. Do not infer a confirmed deletion from the marker alone. Full and
+unfinished chunks both need exactly one source owner. Unknown status, bad
+allocation, an unreadable payload, hidden dimension or multiple owners
+prevent a valid lock. A world without records still has to pass the separate
+rectangle check. Keep private saves and registry contents out of the packet.
+
+Use a new `mapping-anvil-2` lock. The earlier scan could miss a dimension
+such as `lab:ridge/region/valley` below the region folder of `lab:ridge`.
+Repeat the private scan and freeze the inputs again. Renaming an old lock
+does not recover the lost rows. [Audit the directory layout](../../docs/lod-audit.md#saved-records)
+for ambiguous names and legacy files before capture. Check the registry
+independently for dimensions with no region files.
+
+The resulting `anvil` section in `workload-lock.json` binds the digests of
+the world, source inventory and allocation census plus the region and slot
+counts. The private replay repeats the scan. Registered CI checks the
+reviewed lock and arithmetic. It needs a trusted capture of the lock digest
+from the private scan. Independently verify the registry, source bytes,
+unsupported storage formats and oracle. A fabricated lock cannot attest to
+the contents of files the reviewer has never seen.

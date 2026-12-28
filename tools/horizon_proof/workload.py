@@ -1,10 +1,13 @@
 """Freeze and replay one workload cell. See roadmap/1to1/workload.md."""
 
 import argparse
+from contextlib import closing
 import hashlib
 import json
 from pathlib import Path
 import re
+import sqlite3
+import struct
 import sys
 
 
@@ -119,6 +122,70 @@ def build(root, obj):
     return dict(commit=commit, binary=file_hash(binary), source=fingerprint(root, obj["source"]))
 
 
+def saved_coverage(root, paths, files):
+    """Check a typed mapping inventory while the private source snapshot is available."""
+    manifest = local(root, paths["world_manifest"])
+    with manifest.open("rb") as stream:
+        line = stream.readline(65537)
+        try:
+            head = parse(line)
+        except (ValueError, RecursionError):
+            return None  # Other workload manifests may be opaque.
+        if not isinstance(head, dict) or head.get("schema") != "mapping-world-1":
+            return None
+        require(len(line) <= 65536 and isinstance(head.get("bounds"), dict)
+                and head.get("world_sha256") == files["world"], "wrong saved snapshot")
+
+        # The closed-world reader independently enumerates region slots including
+        # possible deletions. Use temporary storage, never a table in the save.
+        if __package__:
+            from tools import world_lod_audit
+        else:
+            sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+            try:
+                import world_lod_audit
+            finally:
+                sys.path.pop(0)
+
+        with closing(sqlite3.connect("")) as db:
+            db.execute("PRAGMA cache_size=-1024")
+            db.execute("""CREATE TABLE saved(dim TEXT,z INTEGER,x INTEGER,owners INTEGER DEFAULT 0,
+                       PRIMARY KEY(dim,z,x)) WITHOUT ROWID""")
+
+            class Index:
+                def write(self, data):
+                    slot = parse(data)
+                    if "dim" in slot:
+                        require(slot["dim"] in head["bounds"], "uncovered saved dimension")
+                    if "x" in slot:
+                        db.execute("INSERT INTO saved(dim,z,x) VALUES(?,?,?)",
+                                   (slot["dim"], slot["z"], slot["x"]))
+
+            result = world_lod_audit.audit(local(root, paths["world"]), Index())
+            # A new seed-only world or a save with only deletion markers
+            # can have no allocated chunks. Other errors always fail.
+            require((result["ok"] or result["errors"] == {"no_structural_records": 1})
+                    and not result["unknown_status_chunks"], "invalid saved records")
+            while line := stream.readline(65537):
+                require(len(line) <= 65536, "oversized saved inventory row")
+                row = parse(line)
+                require(isinstance(row, dict) and isinstance(row.get("dimension"), str)
+                        and all(type(row.get(k)) is int and -(2**63) <= row[k] < 2**63
+                                for k in ("z", "x0", "x1")), "bad saved span")
+                db.execute("UPDATE saved SET owners=owners+1 WHERE dim=? AND z=? AND x>=? AND x<?",
+                           (row["dimension"], row["z"], row["x0"], row["x1"]))
+            checked, missing = db.execute("SELECT count(*),sum(owners!=1) FROM saved").fetchone()
+            require(not missing and checked == result["allocated"] + result["possible_deletions"],
+                    "uncovered saved slot or duplicate ownership")
+
+    for key in ("world", "world_manifest"):
+        require(fingerprint(root, paths[key]) == files[key], "changed saved snapshot")
+    return dict(schema="mapping-anvil-2", world_sha256=files["world"],
+                inventory_sha256=files["world_manifest"], allocation_sha256=result["manifest_sha256"],
+                regions=result["regions"], full=result["full_chunks"], unfinished=result["proto_chunks"],
+                possible_deletions=result["possible_deletions"], checked=checked)
+
+
 def common(root, obj):
     name(obj["cell"])
     require(obj["scenario"] in [f"W{i:02}" for i in range(1, 10)], "invalid scenario")
@@ -143,7 +210,9 @@ def common(root, obj):
     folder = local(root, cache["snapshot"])
     require(folder.is_dir() and (not any(folder.iterdir())) == (cache["state"] == "cold"),
             "cache snapshot disagrees with state")
-    return dict(cell=obj["cell"], scenario=obj["scenario"], duration_ns=obj["duration_ns"],
+    anvil = saved_coverage(root, obj["files"], files)
+    return dict(**({"anvil": anvil} if anvil else {}),
+                cell=obj["cell"], scenario=obj["scenario"], duration_ns=obj["duration_ns"],
                 device=obj["device"], settings=obj["settings"], files=files,
                 cache=dict(state=cache["state"], snapshot=fingerprint(root, cache["snapshot"],
                                                                    cache["state"] == "cold", True)))
@@ -208,7 +277,7 @@ def verify(lock_path, run_path):
     data = lock_path.read_bytes()
     digest = hashlib.sha256(data).hexdigest()
     lock, run = parse(data), parse(run_path.read_bytes())
-    fields(lock, "schema builds " + COMMON)
+    fields(lock, "schema builds " + COMMON + (" anvil" if "anvil" in lock else ""))
     fields(run, "schema run role build lock_sha256 observations " + COMMON)
     require(lock["schema"] == "horizon-workload-lock-1" and run["schema"] == "horizon-replay-1"
             and run["lock_sha256"] == digest, "wrong workload lock")
@@ -219,8 +288,9 @@ def verify(lock_path, run_path):
     selected = build(root, run["build"])
     require(selected == lock["builds"][role], "binary, source or commit drift")
     cell = common(root, run)
+    require(("anvil" in cell) == ("anvil" in lock), "wrong saved coverage lock")
     for k, v in cell.items():
-        require(v == lock[k], "workload drift in " + k)
+        require(json.dumps(v, sort_keys=True) == json.dumps(lock[k], sort_keys=True), "workload drift in " + k)
     trace, frames = observation(local(root, run["observations"]), run, selected, cell)
     return dict(run=run["run"], role=role, cell=cell["cell"], frames=frames, lock_sha256=digest,
                 binary_sha256=selected["binary"], observation_sha256=trace, cache=cell["cache"])
@@ -257,7 +327,7 @@ def main(argv=None):
             result = verify(args.lock, args.run)
         else:
             result = compare(args.lock, args.left, args.right, args.contrast)
-    except (OSError, ValueError, TypeError, KeyError, RuntimeError) as exc:
+    except (OSError, ValueError, TypeError, KeyError, RuntimeError, sqlite3.Error, struct.error) as exc:
         parser.error(str(exc))
     print(json.dumps(result, indent=2))
     return 0
