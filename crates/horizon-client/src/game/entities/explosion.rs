@@ -2505,7 +2505,7 @@ impl Game<'_> {
             if let Some(t) = &mut timer {
                 probe.lap(t, 4);
             }
-            probe.blast(id, center, _hits, &targets);
+            probe.blast(id, center, _hits, &targets, self.lan.as_ref());
         }
         Ok(())
     }

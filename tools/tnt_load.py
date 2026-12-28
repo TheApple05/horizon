@@ -110,6 +110,23 @@ def differences(ctl, affected, guest=None):
     return dict(count=count, first=first)
 
 
+def check_audience(report, rows):
+    """The blast count includes TNT that flew out of range before expiring."""
+    if not rows or any("audience" not in (row.get("audit") or {}) for row in rows):
+        return
+    start, end = report["effects_start"], report["effects_end"]
+    if start.get("viewer") is None or start["viewer"] != end.get("viewer"):
+        raise RuntimeError("changed or missing explosion viewer")
+    viewer = str(start["viewer"])
+    expected = sum(row["audit"]["audience"].get(viewer, 0) for row in rows)
+    sound = "minecraft:entity.generic.explode"
+    heard = end["heard"].get(sound, 0) - start["heard"].get(sound, 0)
+    emitters = end["particles"].get("explosion_emitter", 0) - start["particles"].get("explosion_emitter", 0)
+    report["audience"] = dict(viewer=viewer, in_range=expected, sounds=heard, emitters=emitters)
+    if heard != expected or emitters != expected:
+        raise RuntimeError(f"expected {expected} blasts in range, got {heard} sounds and {emitters} emitters")
+
+
 def boxes(side, floor):
     yield from chain.slabs(side)
     edge = -(side // 2)
@@ -982,6 +999,7 @@ def run(args):
                     report["terrain_recheck"] = differences(ctl, affected)
                     raise RuntimeError("client differs on blast-affected terrain")
             effects(ctl, report, "end")
+            check_audience(report, rows)
             report["remaining"] = report["after"]["counts"].get("minecraft:tnt", 0)
             if args.shots:
                 ctl(f"screenshot {args.out / 'after.png'}")
@@ -993,6 +1011,7 @@ def run(args):
                         info["terrain_recheck"] = differences(ctl, affected, guest)
                         raise RuntimeError("observer differs on blast-affected terrain")
                 effects(guest, info, "end")
+                check_audience(info, rows)
                 info["wire_end"] = connection(ctl)
                 if not info["wire_start"] or not info["wire_end"]:
                     raise RuntimeError("observer disconnected or missing traffic counters")

@@ -30,6 +30,7 @@ struct Audit {
     touched: FxHashSet<[i32; 3]>,
     contact_count: u64,
     drop_count: u64,
+    audience: std::collections::BTreeMap<i32, u32>,
     digest: FxHasher,
 }
 
@@ -111,6 +112,7 @@ impl Probe {
         center: [f64; 3],
         hits: usize,
         targets: &[[i32; 3]],
+        host: Option<&crate::game::lan::LanHost>,
     ) {
         self.exploded += 1;
         self.hits += hits;
@@ -119,6 +121,19 @@ impl Probe {
             a.digest.write_u32(id.wrapping_sub(self.first_id));
             center.map(f64::to_bits).hash(&mut a.digest);
             targets.hash(&mut a.digest);
+            // A separate full scan checks the normal spatially indexed
+            // broadcast. Use each player's feet at this blast, not where
+            // either player or charge was at the beginning of the turn.
+            if let Some(host) = host {
+                for guest in &host.hub.guests {
+                    let [x, y, z] = guest.position;
+                    let d2 =
+                        (x - center[0]).powi(2) + (y - center[1]).powi(2) + (z - center[2]).powi(2);
+                    if d2 < 4096.0 && host.hub.here(guest) {
+                        *a.audience.entry(guest.entity_id).or_default() += 1;
+                    }
+                }
+            }
         }
     }
 
@@ -139,6 +154,7 @@ impl Probe {
                 "hit_sections":sections,
                 "contacts":std::mem::take(&mut a.contact_count),
                 "drop_items":std::mem::take(&mut a.drop_count),
+                "audience": std::mem::take(&mut a.audience),
                 "distinct_moved": a.moved.len(), "distinct_blasts": a.exploded.len(),
                 "digest": format!("{:016x}", a.digest.finish()),
             });
@@ -300,6 +316,7 @@ impl Game<'_> {
         }
         if args == ["effects"] {
             return Ok(json!({
+                "viewer":self.remote.as_ref().map(|r| r.entity_id),
                 "sounds": self.audio.census(), "heard": self.audio.heard,
                 "particles": self.particles.made(), "pickups": self.pickups.made(),
             }));
