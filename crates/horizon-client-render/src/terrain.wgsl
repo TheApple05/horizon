@@ -429,10 +429,10 @@ fn packed_corner(lo: vec3<u32>, hi: vec3<u32>, corner: u32) -> ArenaCorner {
     let step = (start + select(corner, 4u - corner, dir == 1u)) & 3u;
     let du = select(0u, 1u + ((hi.y >> 24u) & 15u), step == 1u || step == 2u);
     let dw = select(0u, 1u + (hi.y >> 28u), step >= 2u);
-    var pos = block;
-    pos[axis] = block[axis] + side;
-    pos[(axis + 1u) % 3u] = block[(axis + 1u) % 3u] + du;
-    pos[(axis + 2u) % 3u] = block[(axis + 2u) % 3u] + dw;
+    // FXC rejects writes through a dynamic vector index. Rotate the offsets
+    // instead. For a Y face the two in-plane axes are Z and X, for Z they are X and Y.
+    let delta = vec3(side, du, dw);
+    let pos = block + select(select(delta, delta.zxy, axis == 1u), delta.yzx, axis == 2u);
     let sel = lo.z >> 24u;
     let us = (sel >> (2u * corner)) & 1u;
     let vs = (sel >> (2u * corner + 1u)) & 1u;
