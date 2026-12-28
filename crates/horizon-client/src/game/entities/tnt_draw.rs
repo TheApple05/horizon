@@ -287,6 +287,10 @@ impl Game<'_> {
         if !(live || retired)
             || !self.instances_entity_blocks()
             || self.native_shaders.ray_reach.is_some()
+            // Prepared runs omit the per-model lit wrapper only when
+            // both the span and material observers are inactive. The
+            // instance guard above also excludes pack entity ids.
+            || self.renderer.as_ref().is_some_and(|r| r.names_entity_runs())
             || horizon_client_render::render_slots::needs().entity_spans
             || super::native_entity_renderers::tnt_renderer().is_some()
             || horizon_client::parallel::frame_lanes() <= 1
