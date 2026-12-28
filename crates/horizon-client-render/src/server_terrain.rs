@@ -176,6 +176,30 @@ enum Source {
 type Regions = FxHashMap<(i32, i32), RegionFile>;
 type Masks = FxHashMap<(i32, i32), [u64; 16]>;
 
+// Only valid for one grid or detail request. A second process can publish
+// even into a directory that was absent during the previous request.
+#[derive(Default)]
+struct Request {
+    server: Headers,
+    bobby: Headers,
+}
+
+type Headers = FxHashMap<(i32, i32), io::Result<[u64; 16]>>;
+
+fn has_slot(headers: &mut Headers, dir: &Path, x: i32, z: i32) -> io::Result<bool> {
+    let key = (x >> 5, z >> 5);
+    if headers.len() >= MAX_REGIONS && !headers.contains_key(&key) {
+        headers.clear();
+    }
+    let mask = headers
+        .entry(key)
+        .or_insert_with(|| presence(dir, key))
+        .as_ref()
+        .map_err(|e| io::Error::from(e.kind()))?;
+    let slot = (((z & 31) << 5) | (x & 31)) as usize;
+    Ok(mask[slot / 64] & (1u64 << (slot % 64)) != 0)
+}
+
 #[derive(Default)]
 struct State {
     regions: Regions,
@@ -256,6 +280,30 @@ impl ServerTerrain {
                 .as_ref()
                 .map_or(Found::Absent, |map| map.chunk(x, z)),
         })
+    }
+
+    // Avoid opening every absent region once per chunk. A positive
+    // slot still has to pass the full read, lock and record validation.
+    // Only consult an import when the server has no slot for this chunk.
+    fn in_request(
+        &self,
+        request: Option<&mut Request>,
+        x: i32,
+        z: i32,
+    ) -> io::Result<Found<Columns>> {
+        if let Some(request) = request
+            && !has_slot(&mut request.server, &self.dir, x, z)?
+            && match &self.bobby {
+                Some(bobby) => !has_slot(&mut request.bobby, &bobby.dir, x, z)?,
+                None => true,
+            }
+        {
+            return Ok(self
+                .blue_map
+                .as_ref()
+                .map_or(Found::Absent, |map| map.chunk(x, z)));
+        }
+        self.chunk_or_map(x, z)
     }
 
     /// The stored chunk nearest the middle of the `side` × `side` chunks
@@ -433,7 +481,14 @@ fn region_path(dir: &Path, (rx, rz): (i32, i32)) -> PathBuf {
     dir.join(format!("r.{rx}.{rz}.mca"))
 }
 
+#[cfg(test)]
+thread_local! {
+    static PROBES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 fn presence(dir: &Path, key: (i32, i32)) -> io::Result<[u64; 16]> {
+    #[cfg(test)]
+    PROBES.set(PROBES.get() + 1);
+
     match RegionFile::chunk_mask(region_path(dir, key)) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok([0; 16]),
         result => result,
@@ -454,6 +509,9 @@ fn read(
     z: i32,
     writable: bool,
 ) -> io::Result<Option<ChunkRecord>> {
+    #[cfg(test)]
+    PROBES.set(PROBES.get() + 1);
+
     let key = (x >> 5, z >> 5);
     if !regions.contains_key(&key) {
         let path = region_path(dir, key);
@@ -672,11 +730,15 @@ impl LodSampler for Sampler {
     /// where the finest is out of reach); the others are known empty. One
     /// whose BlueMap tile is still downloading is asked again later.
     fn request_detail(&mut self, chunks: &[(i32, i32)], _center: [i32; 2]) {
+        let mut request = (chunks.len() >= 4).then(Request::default);
+        let mut empty = None;
         for &(x, z) in chunks {
-            let columns = match self.terrain.chunk_or_map(x, z) {
+            let columns = match self.terrain.in_request(request.as_mut(), x, z) {
                 Ok(Found::Ready(columns)) => columns,
                 Ok(Found::Waiting) | Err(_) => continue,
-                Ok(Found::Absent) => Arc::new(std::array::from_fn(|_| Column::default())),
+                Ok(Found::Absent) => empty
+                    .get_or_insert_with(|| Arc::new(std::array::from_fn(|_| Column::default())))
+                    .clone(),
             };
             self.details.push(((x, z), columns));
         }
@@ -711,7 +773,7 @@ impl LodSampler for Sampler {
     // Abort this sample at the first failed access. Otherwise a single
     // locked file can stall all 256 columns and get drawn as empty space.
     fn grid(&mut self, x: i32, z: i32, stride: i32, side: usize) -> Vec<Column> {
-        if (1..16).contains(&stride) {
+        if (1..=16).contains(&stride) {
             return self.small_grid(x, z, stride, side).unwrap_or_default();
         }
         let mut masks = Masks::default();
@@ -737,6 +799,7 @@ impl Sampler {
     // Share one read across the cells of a chunk, within this request only.
     // The next grid must see a new file, pending marker or changed slot.
     fn small_grid(&mut self, x: i32, z: i32, stride: i32, side: usize) -> io::Result<Vec<Column>> {
+        let mut request = (side.saturating_mul(stride as usize) > 32).then(Request::default);
         let mut out = vec![Column::default(); side * side];
         let end = |start: usize, pos: i32| {
             (start + ((16 - (pos & 15) + stride - 1) / stride) as usize).min(side)
@@ -749,7 +812,13 @@ impl Sampler {
             while col < side {
                 let px = x + col as i32 * stride;
                 let next_col = end(col, px);
-                let source = self.terrain.chunk_or_map(px >> 4, pz >> 4)?;
+                let source = self
+                    .terrain
+                    .in_request(request.as_mut(), px >> 4, pz >> 4)?;
+                if matches!(source, Found::Absent) {
+                    col = next_col;
+                    continue;
+                }
                 for dz in row..next_row {
                     for dx in col..next_col {
                         out[dz * side + dx] = self.detail(
@@ -906,6 +975,44 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("horizon-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         dir
+    }
+
+    #[test]
+    fn empty_batches_share_probes_but_never_hide_the_next_publication() {
+        let dir = scratch("server-group-probes");
+        let terrain = ServerTerrain::new(dir.clone(), None);
+        let mut sampler = terrain.clone().sampler();
+        let start = -512;
+        let keys: Vec<_> = (0..16).map(|x| (x - 32, -32)).collect();
+        for stride in [2, 4, 8, 16] {
+            PROBES.set(0);
+            let result = sampler.grid(start, start, stride, 32);
+            assert_eq!(result.len(), 1024);
+            assert!(result.iter().all(|x| x == &Column::default()));
+            assert_eq!(PROBES.get(), 1, "stride {stride}");
+        }
+        PROBES.set(0);
+        sampler.request_detail(&keys, [0, 0]);
+        let empty = sampler.drain_details();
+        assert_eq!(empty.len(), keys.len());
+        assert!(empty.iter().all(|(_, c)| Arc::ptr_eq(c, &empty[0].1)));
+        assert_eq!(PROBES.get(), 1);
+        std::fs::create_dir_all(&dir).unwrap();
+        let marker = dir.join("r.-1.-1.mca.horizon-pending");
+        std::fs::write(&marker, b"commit").unwrap();
+        assert!(sampler.grid(start, start, 16, 32).is_empty());
+        sampler.request_detail(&keys, [0, 0]);
+        assert!(sampler.drain_details().is_empty());
+        std::fs::remove_file(marker).unwrap();
+        let writer = ServerTerrain::new(dir.clone(), None);
+        writer.store(keys[7], &columns()).unwrap();
+        let grid = sampler.grid(start, start, 16, 32);
+        assert_eq!(grid[7], Column::reduced(&columns(), 0, 0, 16));
+        sampler.request_detail(&keys, [0, 0]);
+        let details = sampler.drain_details();
+        assert_eq!(details.len(), keys.len());
+        assert_eq!(details[7], (keys[7], columns()));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
