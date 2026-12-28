@@ -347,6 +347,7 @@ pub(super) fn blast_spares_decorations(
 /// More than a ray reaches past its ends (`traverse_blocks` stretches it by 1e-7 of its length, at most 48 a
 /// side), so the floors of the ends moved out by this bound the cells it visits.
 const RAY_SLACK: f64 = 1.0e-3;
+const AIR_MEMO_REACH: i32 = 12;
 /// The first and last cell of an axis that rays with ends from `a` to `b` can visit.
 fn ray_cells(a: f64, b: f64) -> (i32, i32) {
     (
@@ -811,6 +812,15 @@ impl Game<'_> {
         if (0..3).all(|k| center[k] >= min[k] - 0.5 && center[k] <= max[k] + 0.5) {
             return false;
         }
+        // A validated empty cube covers most neighbours of an airborne
+        // charge. Leave a full block for half a ray step, RAY_SLACK and
+        // rounding at the edge. Larger boxes take the exact cell test.
+        if memo.as_deref().is_some_and(|m| m.clear_box) {
+            let inner = f64::from(AIR_MEMO_REACH - 1);
+            if (0..3).all(|k| min[k] >= center[k] - inner && max[k] <= center[k] + inner) {
+                return true;
+            }
+        }
         let cells: [(i32, i32); 3] = std::array::from_fn(|k| {
             let reach = if k == 1 { max[k] } else { max[k] + 0.5 };
             ray_cells(min[k].min(center[k]), reach.max(center[k]))
@@ -845,7 +855,6 @@ impl Game<'_> {
         &self,
         center: [f64; 3],
     ) -> Option<std::cell::RefMut<'_, super::combat::AirMemo>> {
-        const AIR_MEMO_REACH: i32 = 12;
         if !center.iter().all(|v| v.is_finite() && v.abs() < 3.0e7) {
             return None;
         }
@@ -858,12 +867,15 @@ impl Game<'_> {
         if memo.asked < 3 {
             return None;
         }
+        // The third box checks the origin, even if the last centre was
+        // nearby. Subsequent hits on that same centre only have to check
+        // for a block write, load or unload before trusting the table.
+        let cursor = self.world.chunks.touch_cursor();
+        if memo.asked > 3 && memo.cursor == Some(cursor) {
+            return Some(memo);
+        }
         let side = 2 * AIR_MEMO_REACH + 1;
         let lo = center.map(|v| floor_i32(v) - AIR_MEMO_REACH);
-        // A push edits only velocity. Validate the whole table
-        // in constant time until a block write, load or unload is possible.
-        // On any such change still compare every section as before.
-        let cursor = self.world.chunks.touch_cursor();
         if memo.lo == lo && memo.cursor == Some(cursor) {
             return Some(memo);
         }
@@ -4170,6 +4182,22 @@ mod exposure_shortcut_tests {
         assert!(game.run_command("setblock 18 230 16 stone"));
         assert_eq!(game.seen_percent(center, min, max), 0.0);
         assert!(!game.combat.air_memo.borrow().clear_box);
+        // Warm an empty table elsewhere without changing the world cursor.
+        // The very first table-backed lookup on return must see the wall.
+        for _ in 0..4 {
+            assert_eq!(
+                game.seen_percent(
+                    [48.5, 230.5, 16.5],
+                    [52.25, 230.25, 16.25],
+                    [52.75, 230.75, 16.75]
+                ),
+                1.0
+            );
+        }
+        assert!(game.combat.air_memo.borrow().clear_box);
+        for _ in 0..4 {
+            assert_eq!(game.seen_percent(center, min, max), 0.0);
+        }
         assert!(game.run_command("setblock 18 230 16 air"));
         assert_eq!(game.seen_percent(center, min, max), 1.0);
         assert!(

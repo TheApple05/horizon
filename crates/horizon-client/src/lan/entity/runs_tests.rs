@@ -340,9 +340,13 @@ fn a_large_send_preserves_packet_and_event_order() {
         (-4..4).flat_map(|x| (-4..4).map(move |z| (x, z))).collect();
     let mut all: Vec<_> = (1..=8257)
         .map(|id| {
-            let kind = if id < 3 { "minecraft:player" }
-                else if id % 3 == 0 { "minecraft:tnt" }
-                else { "minecraft:cow" };
+            let kind = if id < 3 {
+                "minecraft:player"
+            } else if id % 3 == 0 {
+                "minecraft:tnt"
+            } else {
+                "minecraft:cow"
+            };
             entity(id, kind, [f64::from(id % 16) / 4.0, 0.0])
         })
         .collect();
@@ -361,16 +365,23 @@ fn a_large_send_preserves_packet_and_event_order() {
                 e.needs_sync = true;
                 e.head_yaw += 48.75;
                 e.yaw += 27.5;
-                if step == 1 && e.id % 251 == 0 { e.position[2] += 256.0; }
-                if step == 2 && e.id % 251 == 0 { e.position[2] -= 256.0; }
+                if step == 1 && e.id % 251 == 0 {
+                    e.position[2] += 256.0;
+                }
+                if step == 2 && e.id % 251 == 0 {
+                    e.position[2] -= 256.0;
+                }
             }
         }
         let refs: Vec<_> = all.iter().collect();
         let mut baseline = None;
         for (level, trackers) in levels.iter_mut().zip(&mut clients) {
             let mut outs: [Vec<Body>; 2] = Default::default();
-            let mut viewers: Vec<_> = trackers.iter_mut().zip(&mut outs)
-                .enumerate().map(|(i, (tracker, out))| Viewer {
+            let mut viewers: Vec<_> = trackers
+                .iter_mut()
+                .zip(&mut outs)
+                .enumerate()
+                .map(|(i, (tracker, out))| Viewer {
                     entity_id: 1 + i as i32,
                     horizon: i == 0,
                     head_sync: i == 0,
@@ -382,18 +393,31 @@ fn a_large_send_preserves_packet_and_event_order() {
                     position: all[i].position,
                     view_distance: 10,
                     chunks: &chunks,
-                    tracker, out, gone: None,
-                }).collect();
+                    tracker,
+                    out,
+                    gone: None,
+                })
+                .collect();
             level.tick(&refs, &Riding::default(), &mut viewers, |_| Some(5));
             drop(viewers);
-            let events: Vec<_> = trackers.iter_mut().map(|tracker|
-                tracker.take_events().iter().map(|e| (e.start, e.entity)).collect::<Vec<_>>()
-            ).collect();
+            let events: Vec<_> = trackers
+                .iter_mut()
+                .map(|tracker| {
+                    tracker
+                        .take_events()
+                        .iter()
+                        .map(|e| (e.start, e.entity))
+                        .collect::<Vec<_>>()
+                })
+                .collect();
             let packets = outs.each_ref().map(|out| Body::flatten(out));
             assert!(packets[0].len() > 8192);
             let actual = (events, packets);
             if let Some(expected) = &baseline {
-                assert!(expected == &actual, "packet or tracking mismatch on tick {step}");
+                assert!(
+                    expected == &actual,
+                    "packet or tracking mismatch on tick {step}"
+                );
             } else {
                 baseline = Some(actual);
             }
