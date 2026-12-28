@@ -8,9 +8,9 @@ from tools.horizon_proof import captures, frames, residency
 from tools.horizon_proof.proof_check import digest
 
 if __package__:
-    from . import test_horizon_compute, test_horizon_frames, test_horizon_mapping, test_horizon_storage
+    from . import test_horizon_compute, test_horizon_frames, test_horizon_mapping, test_horizon_mods, test_horizon_storage
 else:
-    import test_horizon_compute, test_horizon_frames, test_horizon_mapping, test_horizon_storage
+    import test_horizon_compute, test_horizon_frames, test_horizon_mapping, test_horizon_mods, test_horizon_storage
 
 
 class Replay(unittest.TestCase):
@@ -53,9 +53,11 @@ class Replay(unittest.TestCase):
         counters.write_text(json.dumps(test_horizon_compute.fixture(result["workload_sha256"])))
         samples = root / "counters.jsonl"
         samples.write_text("".join(json.dumps(row) + "\n" for row in test_horizon_compute.samples(digest(counters))))
+        player, workflow = test_horizon_mods.write(root, result["workload_sha256"])
         self.plan = dict(
             workload="W08", device="test",
             captures=dict(
+                mods=digest(player),
                 compute=digest(counters),
                 frames=digest(root / "profile.json"),
                 mapping=digest(clock.plan),
@@ -64,6 +66,9 @@ class Replay(unittest.TestCase):
             ),
         )
         self.row = dict(
+            update_actions=1, undo_actions=1, mixed_updates=0, terminal_steps=0, unapproved_actions=0,
+            lost_settings=0, lost_saves=0, rollback_verified=True,
+            mods_recovery_ns=6000, mods_update_ns=5000, mods_undo_ns=5000,
             cpu_core_ns=10**9, gpu_busy_ns=500_000_000, energy_uj=30_000_000,
             host_peak_bytes=490000000,
             device_peak_bytes=300000000,
@@ -82,6 +87,7 @@ class Replay(unittest.TestCase):
             native_frames=native,
             residency=memory,
             compute=samples,
+            mods=workflow,
             mapping=clock.events,
             presentation=root / "capture.json",
             input=root / "inputs.csv",
@@ -98,6 +104,31 @@ class Replay(unittest.TestCase):
 
     def test_matched_traces(self):
         self.replay()
+
+    def test_player_workflow_requires_a_real_binding_and_complete_trace(self):
+        path = self.root / "mods.jsonl"
+        raw = path.read_bytes()
+        for content in (b"?", b'{"update_actions":1}\n', raw.replace(b"installed-mods", b"cli")):
+            path.write_bytes(content)
+            self.row["evidence"]["mods"]["sha256"] = digest(path)
+            with self.assertRaises(ValueError):
+                self.replay()
+        path.write_bytes(raw)
+        with self.assertRaisesRegex(ValueError, "changed capture mods"):
+            self.replay()
+
+    def test_player_workflow_is_bound_to_summary_and_workload(self):
+        for k in ("mods_update_ns", "mods_undo_ns", "update_actions", "undo_actions", "lost_saves"):
+            self.row[k] += 1
+            with self.subTest(key=k), self.assertRaisesRegex(ValueError, k):
+                self.replay()
+            self.row[k] -= 1
+        profile = self.root / "mods-profile.json"
+        data = json.loads(profile.read_text())
+        profile.write_text(json.dumps(dict(data, run="another-cell")))
+        self.plan["captures"]["mods"] = digest(profile)
+        with self.assertRaisesRegex(ValueError, "foreign mods scope"):
+            self.replay()
 
     def test_compute_totals_and_raw_counters_must_match(self):
         for key in ("cpu_core_ns", "gpu_busy_ns", "energy_uj"):
