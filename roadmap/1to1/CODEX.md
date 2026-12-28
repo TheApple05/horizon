@@ -97,10 +97,11 @@ for the comparison. Full history is already fetched by the required verify job.
 `proof_check.py` alone checks a summary. The required repository test also
 runs [captures.py](../../tools/horizon_proof/captures.py) for each cell.
 Before measurement, add a `captures` object to each protected workload cell
-and the matching plan. Use five named SHA-256 values.
+and the matching plan. Use the following named SHA-256 values.
 
 | Key | Frozen artifact |
 | --- | --- |
+| storage | [storage-profile.json](storage.md) with the frozen projection and allocation policy |
 | mapping | [mapping-plan.jsonl](mapping.md) |
 | residency | [residency-profile.json](residency.md) with kind `capture` and run equal to the cell ID |
 | compute | [compute-profile.json](compute.md) with the observer, physical limits and gameplay interval |
@@ -109,13 +110,15 @@ and the matching plan. Use five named SHA-256 values.
 
 Store each cell in its own evidence directory. Mapping requires a [bound source inventory](mapping.md#bind-a-registered-run-to-its-source-world)
 with `workload-lock.json` and `world-inventory.jsonl` next to the mapping plan.
-The mapping, residency and compute evidence roles point to their respective JSONL event files with their frozen
+The storage, mapping, residency and compute evidence roles point to their respective JSONL event files with their frozen
 profiles beside them. The presentation role points to `capture.json` with
 `profile.json` and all six frame streams beside it. The input role points to
 that same folder's `inputs.csv`. The native frames role points to the original
 two-column completion trace, including guards. Give the report cell the
 `frame_streams_sha256` object returned as `stream_sha256` by the frame tool.
-Keep all artifacts within the packet and avoid symlinks.
+Include the closed `storage-image` tree beside the allocation log. Use
+redistributable test data and retain any private source outside
+the packet. Keep all packet artifacts inside its directory and avoid symlinks.
 
 CI now compares the actual native IDs and retirement times, displayed
 generations, inputs, deadlines, memory peaks, CPU time, GPU busy time and
