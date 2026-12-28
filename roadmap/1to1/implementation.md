@@ -9,6 +9,7 @@ the baseline at `7535b39bb4c7a82ed45527ef67f60c3ab458b831`.
 
 | Tasks | What can be checked now | Next counterexample |
 | --- | --- | --- |
+| E04, E06, X01 | [Compute replay](compute.md) rejected a one-byte attachment and an impossible pair of energy increases that each fit the interval cap when rounded separately. | Collect independent counters on discrete and unified devices. Check calibration, source attribution, meter resets, observer cost and sample alignment. |
 | E01 | [Freeze the workload](workload.md) and compare repeated runs. Synthetic replays catch a one-frame range change. | Validate observer provenance and actual cold state on the target machine. |
 | E02, E03 | [Renderer coverage](../../docs/renderer-coverage.md) counts missing and invalid timestamps. [LOD diagnostics](../../docs/lod-index.md) distinguish plan, sample and handoff work. | Join native frames to input, display and actual fences. Zero pending CPU jobs alone is insufficient. |
 | E04, M01, M06 | [Process peaks](../../docs/benchmark-report.md) and [backing lifetimes](residency.md) catch transient residency, including a one-nanosecond synthetic 512,000,000-byte violation. | Compare a physical trace with platform and allocator totals on both unified and discrete devices. Energy remains unmeasured. |
