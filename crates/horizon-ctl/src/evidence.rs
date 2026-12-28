@@ -19,7 +19,7 @@ pub(super) struct Evidence {
     launch: Value,
     last: Value,
     actions: VecDeque<Value>,
-    saved: Option<PathBuf>,
+    saved: Option<(PathBuf, &'static str, bool)>,
 }
 
 impl Evidence {
@@ -136,10 +136,14 @@ impl Evidence {
                 secure_temp::create_new_with_random_retry(&root.join("failure.json"))
                 && file.write_all(report.to_string().as_bytes()).is_ok()
             {
-                self.saved = Some(path);
+                self.saved = Some((path, self.stage, crashed));
             }
         }
-        error.reply["evidence"] = json!(self.saved);
+        if let Some((path, stage, crashed)) = &self.saved {
+            error.reply["stage"] = json!(stage);
+            error.reply["crash_report_available"] = json!(crashed);
+            error.reply["evidence"] = json!(path);
+        }
     }
 }
 
@@ -163,8 +167,11 @@ mod tests {
         evidence.note("SECRET payload", &Err(Failure::unreachable("SECRET")));
         let mut f = Failure::unreachable("SECRET");
         evidence.attach(dir.path(), None, &mut f);
+        let first = f.reply["evidence"].clone();
+        let mut f = Failure::timeout("a second failure");
         evidence.stage = "shutdown";
         evidence.attach(dir.path(), None, &mut f);
+        assert_eq!(f.reply["evidence"], first);
         assert_eq!(f.reply["stage"], "launch-api");
         assert_eq!(f.reply["crash_report_available"], false);
         let contents = std::fs::read_to_string(f.reply["evidence"].as_str().unwrap()).unwrap();

@@ -201,8 +201,7 @@ impl LanHost {
         dim: super::Dim,
         guests: Vec<horizon_client::lan::guest::Guest>,
     ) {
-        // A shell kept from another level (a spare game is reused) holds that level's players.
-        r.hub.set_dimension(&self.hub.config.dimension.clone());
+        r.hub.bind_region_dimension(&self.hub);
         r.hub.copy_region_settings(&self.hub);
         r.native_commands_sent = self.native_commands_sent;
         r.sleep_ignored = self.sleep_ignored.clone();
@@ -1229,12 +1228,17 @@ pub(super) fn mob_meta_sync(
         }
         "minecraft:enderman" => mob_metadata::enderman(e, meta, defaults),
         // Zombie.DATA_DROWNED_CONVERSION_ID (after DATA_BABY_ID and
-        // DATA_SPECIAL_TYPE_ID): the shaking of the conversion under water.
-        "minecraft:zombie" | "minecraft:husk" => {
+        // DATA_SPECIAL_TYPE_ID) and DATA_FROSTBITE_CONVERSION_ID: the shaking
+        // of the conversion under water and of the one in powder snow.
+        "minecraft:zombie" | "minecraft:husk" | "minecraft:drowned" | "minecraft:frostbite" => {
             if e.counter2 > 0 {
                 meta.push((18, serializer::BOOLEAN, Value::Bool(true)));
             }
             defaults.push((18, serializer::BOOLEAN, Value::Bool(false)));
+            if e.frostbite_conversion > 0 {
+                meta.push((19, serializer::BOOLEAN, Value::Bool(true)));
+            }
+            defaults.push((19, serializer::BOOLEAN, Value::Bool(false)));
         }
         // Skeleton.DATA_STRAY_CONVERSION_ID (the first entry after Mob's):
         // the shaking of the freezing conversion.
@@ -3738,7 +3742,7 @@ impl Game<'_> {
             game_mode::forced_game_type(&host.hub.config, published, self.level.hardcore).is_some();
         let spares_operators = host.hub.config.integrated;
         let root = self.world_root.clone();
-        let levels = host.hub.config.levels;
+        let levels = host.hub.config.levels.clone();
         let owner = host.owner.as_mut();
         let tick = host.hub.ticks;
         let (guests, provenance) = host.hub.provenance_parts();
@@ -5869,7 +5873,7 @@ mod tests {
                     seed: 0,
                     max_players: 3,
                     integrated: true,
-                    levels: game.level_shapes,
+                    levels: game.level_shapes.clone(),
                     level_seeds: game.levels.runtime.seeds(),
                 };
                 game.lan_host(settings, net, config).unwrap();
@@ -6671,7 +6675,7 @@ mod tests {
                 seed: 0,
                 max_players: 2,
                 integrated: true,
-                levels: game.level_shapes,
+                levels: game.level_shapes.clone(),
                 level_seeds: game.levels.runtime.seeds(),
             };
             game.lan_host(settings, net, config).unwrap();
@@ -6903,64 +6907,87 @@ mod sources_tests {
 }
 
 #[cfg(test)]
-pub(crate) mod world_spawn_sync_tests {
-    use super::*;
-    use horizon_client::lan::{Joined, Out, PlayerSender, guest::Guest};
+pub(super) fn host_test_lan(
+    game: &mut Game<'_>,
+    net: NetConfig,
+    max_players: usize,
+    integrated: bool,
+) {
+    game.lan_host(
+        LanSettings {
+            port: 0,
+            guest_commands: true,
+            force_game_mode: false,
+        },
+        net,
+        HubConfig {
+            default_game_mode: 0,
+            guest_commands: true,
+            force_game_mode: false,
+            hardcore: false,
+            view_distance: 2,
+            simulation_distance: 2,
+            dimension: "minecraft:overworld".into(),
+            allow_flight: false,
+            seed: 0,
+            max_players,
+            integrated,
+            levels: Default::default(),
+            level_seeds: Default::default(),
+        },
+    )
+    .unwrap();
+}
+
+#[cfg(test)]
+fn placed_test_guest(
+    name: &str,
+    at: [f64; 3],
+) -> (lan::guest::Guest, std::sync::mpsc::Receiver<lan::Out>) {
+    use horizon_client::lan::{Joined, PlayerSender, guest::Guest};
     use std::sync::{atomic::AtomicI32, mpsc};
 
-    fn host(game: &mut Game<'_>) -> mpsc::Receiver<Out> {
-        host_for(game)
-    }
+    let (tx, rx) = mpsc::channel();
+    let mut guest = Guest::new(
+        Joined {
+            conn: 1,
+            uuid: 1,
+            name: name.into(),
+            properties: Vec::new(),
+            info: horizon_protocol::packets::configuration::ClientInformation::new(2),
+            brand: String::new(),
+            sender: PlayerSender::new(tx, Arc::default()),
+            latency: Arc::new(AtomicI32::new(0)),
+            address: "127.0.0.1:1".parse().unwrap(),
+            expected: false,
+        },
+        1,
+        at,
+        2,
+    );
+    guest.placed = true;
+    (guest, rx)
+}
+
+#[cfg(test)]
+pub(crate) mod world_spawn_sync_tests {
+    use super::*;
+    use horizon_client::lan::Out;
+    use std::sync::mpsc;
 
     /// An integrated LAN host with one placed guest (uuid 1) in the Nether.
     pub(crate) fn host_for(game: &mut Game<'_>) -> mpsc::Receiver<Out> {
-        game.lan_host(
-            LanSettings {
-                port: 0,
-                guest_commands: true,
-                force_game_mode: false,
-            },
+        host_test_lan(
+            game,
             NetConfig {
                 listen: false,
                 announce: false,
                 ..NetConfig::loopback(0, String::new(), 2)
             },
-            HubConfig {
-                default_game_mode: 0,
-                guest_commands: true,
-                force_game_mode: false,
-                hardcore: false,
-                view_distance: 2,
-                simulation_distance: 2,
-                dimension: "minecraft:overworld".into(),
-                allow_flight: false,
-                seed: 0,
-                max_players: 20,
-                integrated: true,
-                levels: Default::default(),
-                level_seeds: Default::default(),
-            },
-        )
-        .unwrap();
-        let (tx, rx) = mpsc::channel();
-        let mut guest = Guest::new(
-            Joined {
-                conn: 1,
-                uuid: 1,
-                name: "SpawnTest".into(),
-                properties: Vec::new(),
-                info: horizon_protocol::packets::configuration::ClientInformation::new(2),
-                brand: String::new(),
-                sender: PlayerSender::new(tx, Arc::default()),
-                latency: Arc::new(AtomicI32::new(0)),
-                address: "127.0.0.1:1".parse().unwrap(),
-                expected: false,
-            },
-            1,
-            [0.5, 80.0, 0.5],
-            2,
+            20,
+            true,
         );
-        guest.placed = true;
+        let (mut guest, rx) = placed_test_guest("SpawnTest", [0.5, 80.0, 0.5]);
         guest.dimension = "minecraft:the_nether".into();
         // The guest's entity id is taken.
         game.next_entity = game.next_entity.max(1);
@@ -7017,7 +7044,7 @@ pub(crate) mod world_spawn_sync_tests {
                     .chunks
                     .insert((x, z), Arc::new(horizon_client::chunk::Chunk::empty(x, z)));
             }
-            let rx = host(game);
+            let rx = host_for(game);
             // Materializing the effective fallback does not change the packet data.
             game.as_console(|game| assert!(game.run_command("setworldspawn 0 80 0")));
             assert!(spawns(&rx).is_empty());
@@ -7144,7 +7171,7 @@ pub(crate) mod world_spawn_sync_tests {
             let host_personal = horizon_core::geometry::Vec3::new(96.5, 145.0, -31.5);
             let guest_personal = [5.5, 81.0, 5.5];
             game.spawn = Some(host_personal);
-            let rx = host(game);
+            let rx = host_for(game);
             let mut host = game.lan.take().unwrap();
             host.hub.guests.update(0, |guest| {
                 guest.dimension = "minecraft:overworld".into();
@@ -7190,54 +7217,13 @@ pub(crate) mod world_spawn_sync_tests {
 mod mob_pickup_sync_tests {
     use super::super::pickups::{Collector, Taken};
     use super::*;
-    use horizon_client::lan::{Joined, Out, PlayerSender, guest::Guest};
-    use std::sync::{atomic::AtomicI32, mpsc};
+    use horizon_client::lan::Out;
+    use std::sync::mpsc;
 
     /// A server with one placed guest beside the mob.
     fn guest_at(game: &mut Game<'_>, at: [f64; 3]) -> mpsc::Receiver<Out> {
-        game.lan_host(
-            LanSettings {
-                port: 0,
-                guest_commands: true,
-                force_game_mode: false,
-            },
-            NetConfig::loopback(0, String::new(), 2),
-            HubConfig {
-                default_game_mode: 0,
-                guest_commands: true,
-                force_game_mode: false,
-                hardcore: false,
-                view_distance: 2,
-                simulation_distance: 2,
-                dimension: "minecraft:overworld".into(),
-                allow_flight: false,
-                seed: 0,
-                max_players: 20,
-                integrated: false,
-                levels: Default::default(),
-                level_seeds: Default::default(),
-            },
-        )
-        .unwrap();
-        let (tx, rx) = mpsc::channel();
-        let mut guest = Guest::new(
-            Joined {
-                conn: 1,
-                uuid: 1,
-                name: "PickupGuest".into(),
-                properties: Vec::new(),
-                info: horizon_protocol::packets::configuration::ClientInformation::new(2),
-                brand: String::new(),
-                sender: PlayerSender::new(tx, Arc::default()),
-                latency: Arc::new(AtomicI32::new(0)),
-                address: "127.0.0.1:1".parse().unwrap(),
-                expected: false,
-            },
-            1,
-            at,
-            2,
-        );
-        guest.placed = true;
+        host_test_lan(game, NetConfig::loopback(0, String::new(), 2), 20, false);
+        let (guest, rx) = placed_test_guest("PickupGuest", at);
         game.lan.as_mut().unwrap().hub.guests.push(guest);
         rx
     }
@@ -7293,60 +7279,21 @@ mod mob_pickup_sync_tests {
 #[cfg(test)]
 pub(super) mod mob_swing_sync_tests {
     use super::*;
-    use horizon_client::{
-        first_person::SwingAnimation,
-        lan::{Joined, Out, PlayerSender, guest::Guest},
-    };
-    use std::sync::{atomic::AtomicI32, mpsc};
+    use horizon_client::{first_person::SwingAnimation, lan::Out};
+    use std::sync::mpsc;
 
     /// A server with one placed guest beside the mobs.
     pub(in crate::game) fn guest_at(game: &mut Game<'_>, at: [f64; 3]) -> mpsc::Receiver<Out> {
-        game.lan_host(
-            LanSettings {
-                port: 0,
-                guest_commands: true,
-                force_game_mode: false,
-            },
+        host_test_lan(
+            game,
             NetConfig {
                 listen: false,
                 ..NetConfig::loopback(0, String::new(), 2)
             },
-            HubConfig {
-                default_game_mode: 0,
-                guest_commands: true,
-                force_game_mode: false,
-                hardcore: false,
-                view_distance: 2,
-                simulation_distance: 2,
-                dimension: "minecraft:overworld".into(),
-                allow_flight: false,
-                seed: 0,
-                max_players: 20,
-                integrated: false,
-                levels: Default::default(),
-                level_seeds: Default::default(),
-            },
-        )
-        .unwrap();
-        let (tx, rx) = mpsc::channel();
-        let mut guest = Guest::new(
-            Joined {
-                conn: 1,
-                uuid: 1,
-                name: "SwingGuest".into(),
-                properties: Vec::new(),
-                info: horizon_protocol::packets::configuration::ClientInformation::new(2),
-                brand: String::new(),
-                sender: PlayerSender::new(tx, Arc::default()),
-                latency: Arc::new(AtomicI32::new(0)),
-                address: "127.0.0.1:1".parse().unwrap(),
-                expected: false,
-            },
-            1,
-            at,
-            2,
+            20,
+            false,
         );
-        guest.placed = true;
+        let (guest, rx) = placed_test_guest("SwingGuest", at);
         game.lan.as_mut().unwrap().hub.guests.push(guest);
         rx
     }

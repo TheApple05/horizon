@@ -3519,6 +3519,45 @@ impl<'a> Tints<'a> {
         if was_empty {
             cells.resize(dim * dim, UNSET);
         }
+        let mut cell_color = |cell: usize, wx: i32, wz: i32| {
+            let mut biome = layer.zoomed[cell];
+            if biome == NO_BIOME
+                && let Some(id) =
+                    Self::block_biome(sampling, self.region, self.plains, [cx, cz], [wx, by, wz])
+            {
+                biome = id;
+                layer.zoomed[cell] = biome;
+            }
+            if biome == NO_BIOME {
+                // BiomeManager.getBiome over the loaded chunks (plains
+                // where there is none): `quart_at_block`, its cell's
+                // corner jitter mixed once per layer.
+                let block = BlockPos::new(wx, by, wz);
+                let base = [block.x, block.y, block.z].map(|v| v.wrapping_sub(2) >> 2);
+                let at = (base[2] - first_z) as usize * span + (base[0] - first_x) as usize;
+                if layer.jitter.is_empty() {
+                    layer.jitter.resize(span * span, None);
+                }
+                let jitter = layer.jitter[at].get_or_insert_with(|| self.zoom.corner_jitter(base));
+                let corner = BiomeZoom::select_corner(block, jitter);
+                let q = [
+                    base[0].wrapping_add((corner >> 2 & 1) as i32),
+                    base[1].wrapping_add((corner >> 1 & 1) as i32),
+                    base[2].wrapping_add((corner & 1) as i32),
+                ];
+                biome = Self::quart_biome(self.region, self.plains, [cx, cz], q);
+                layer.zoomed[cell] = biome;
+            }
+            match resolver {
+                Resolver::Grass => self.biomes.grass(biome, f64::from(wx), f64::from(wz)),
+                Resolver::Foliage => self.biomes.get(biome).foliage,
+                Resolver::Dry => self.biomes.get(biome).dry_foliage,
+                Resolver::Water => self.biomes.get(biome).water,
+                Resolver::Mod(index) => {
+                    mod_tint::resolve(index, self.biomes.get(biome), f64::from(wx), f64::from(wz))
+                }
+            }
+        };
         if r > 0 && r <= 7 && !was_empty && !matches!(resolver, Resolver::Mod(_)) {
             let diam = (2 * r + 1) as usize;
             let n = (diam * diam) as u32;
@@ -3530,52 +3569,7 @@ impl<'a> Tints<'a> {
                     let cell = row + rx;
                     if cells[cell] == UNSET {
                         let wx = bx + rx as i32 - r;
-                        let mut biome = layer.zoomed[cell];
-                        if biome == NO_BIOME
-                            && let Some(id) = Self::block_biome(
-                                sampling,
-                                self.region,
-                                self.plains,
-                                [cx, cz],
-                                [wx, by, wz],
-                            )
-                        {
-                            biome = id;
-                            layer.zoomed[cell] = biome;
-                        }
-                        if biome == NO_BIOME {
-                            let block = BlockPos::new(wx, by, wz);
-                            let base = [block.x, block.y, block.z].map(|v| v.wrapping_sub(2) >> 2);
-                            let at =
-                                (base[2] - first_z) as usize * span + (base[0] - first_x) as usize;
-                            if layer.jitter.is_empty() {
-                                layer.jitter.resize(span * span, None);
-                            }
-                            let jitter = layer.jitter[at]
-                                .get_or_insert_with(|| self.zoom.corner_jitter(base));
-                            let corner = BiomeZoom::select_corner(block, jitter);
-                            let q = [
-                                base[0].wrapping_add((corner >> 2 & 1) as i32),
-                                base[1].wrapping_add((corner >> 1 & 1) as i32),
-                                base[2].wrapping_add((corner & 1) as i32),
-                            ];
-                            biome = Self::quart_biome(self.region, self.plains, [cx, cz], q);
-                            layer.zoomed[cell] = biome;
-                        }
-                        cells[cell] = match resolver {
-                            Resolver::Grass => {
-                                self.biomes.grass(biome, f64::from(wx), f64::from(wz))
-                            }
-                            Resolver::Foliage => self.biomes.get(biome).foliage,
-                            Resolver::Dry => self.biomes.get(biome).dry_foliage,
-                            Resolver::Water => self.biomes.get(biome).water,
-                            Resolver::Mod(index) => mod_tint::resolve(
-                                index,
-                                self.biomes.get(biome),
-                                f64::from(wx),
-                                f64::from(wz),
-                            ),
-                        };
+                        cells[cell] = cell_color(cell, wx, wz);
                     }
                 }
                 let mut sum = [0u32; 3];
@@ -3629,52 +3623,7 @@ impl<'a> Tints<'a> {
                     continue;
                 }
                 let wx = bx + x + dx;
-                let mut biome = layer.zoomed[cell];
-                if biome == NO_BIOME
-                    && let Some(id) = Self::block_biome(
-                        sampling,
-                        self.region,
-                        self.plains,
-                        [cx, cz],
-                        [wx, by, wz],
-                    )
-                {
-                    biome = id;
-                    layer.zoomed[cell] = biome;
-                }
-                if biome == NO_BIOME {
-                    // BiomeManager.getBiome over the loaded chunks (plains
-                    // where there is none): `quart_at_block`, its cell's
-                    // corner jitter mixed once per layer.
-                    let block = BlockPos::new(wx, by, wz);
-                    let base = [block.x, block.y, block.z].map(|v| v.wrapping_sub(2) >> 2);
-                    let at = (base[2] - first_z) as usize * span + (base[0] - first_x) as usize;
-                    if layer.jitter.is_empty() {
-                        layer.jitter.resize(span * span, None);
-                    }
-                    let jitter =
-                        layer.jitter[at].get_or_insert_with(|| self.zoom.corner_jitter(base));
-                    let corner = BiomeZoom::select_corner(block, jitter);
-                    let q = [
-                        base[0].wrapping_add((corner >> 2 & 1) as i32),
-                        base[1].wrapping_add((corner >> 1 & 1) as i32),
-                        base[2].wrapping_add((corner & 1) as i32),
-                    ];
-                    biome = Self::quart_biome(self.region, self.plains, [cx, cz], q);
-                    layer.zoomed[cell] = biome;
-                }
-                let c = match resolver {
-                    Resolver::Grass => self.biomes.grass(biome, f64::from(wx), f64::from(wz)),
-                    Resolver::Foliage => self.biomes.get(biome).foliage,
-                    Resolver::Dry => self.biomes.get(biome).dry_foliage,
-                    Resolver::Water => self.biomes.get(biome).water,
-                    Resolver::Mod(index) => mod_tint::resolve(
-                        index,
-                        self.biomes.get(biome),
-                        f64::from(wx),
-                        f64::from(wz),
-                    ),
-                };
+                let c = cell_color(cell, wx, wz);
                 cells[cell] = c;
                 red += c >> 16 & 255;
                 green += c >> 8 & 255;
@@ -4922,40 +4871,25 @@ mod quarter_tests {
         assert_eq!(mesh.sprite_layers, [7, 3, 12]);
     }
 
+    fn terrain_quad([x, y, z]: [f32; 3], layer: u16, color: u32) -> [TerrainVertex; 4] {
+        let vertex = |x, z, uv| TerrainVertex {
+            pos: [x, y, z],
+            uv,
+            layer,
+            light: 0xF000,
+            color,
+        };
+        [
+            vertex(x, z, [0, 0]),
+            vertex(x + 1.0, z, [32768, 0]),
+            vertex(x + 1.0, z + 1.0, [32768, 32768]),
+            vertex(x, z + 1.0, [0, 32768]),
+        ]
+    }
+
     #[test]
     fn greedy_merge_solid_merges_coplanar_opaque_and_preserves_overlay_pairs() {
-        let make_quad = |x: f32, z: f32, layer: u16, color: u32| {
-            [
-                TerrainVertex {
-                    pos: [x, 1.0, z],
-                    uv: [0, 0],
-                    layer,
-                    light: 0xF000,
-                    color,
-                },
-                TerrainVertex {
-                    pos: [x + 1.0, 1.0, z],
-                    uv: [32768, 0],
-                    layer,
-                    light: 0xF000,
-                    color,
-                },
-                TerrainVertex {
-                    pos: [x + 1.0, 1.0, z + 1.0],
-                    uv: [32768, 32768],
-                    layer,
-                    light: 0xF000,
-                    color,
-                },
-                TerrainVertex {
-                    pos: [x, 1.0, z + 1.0],
-                    uv: [0, 32768],
-                    layer,
-                    light: 0xF000,
-                    color,
-                },
-            ]
-        };
+        let make_quad = |x, z, layer, color| terrain_quad([x, 1.0, z], layer, color);
         // Two adjacent opaque faces merge into a single 1x2 (u=z, w=x) greedy quad.
         let mut mesh = SectionMesh::default();
         mesh.solid
@@ -4992,38 +4926,7 @@ mod quarter_tests {
 
     #[test]
     fn greedy_merge_min_area_prevents_narrow_vram_regression_and_merges_2x2() {
-        let make_quad = |x: f32, y: f32, z: f32, layer: u16| {
-            [
-                TerrainVertex {
-                    pos: [x, y, z],
-                    uv: [0, 0],
-                    layer,
-                    light: 0xF000,
-                    color: 0xFFFF_FFFF,
-                },
-                TerrainVertex {
-                    pos: [x + 1.0, y, z],
-                    uv: [32768, 0],
-                    layer,
-                    light: 0xF000,
-                    color: 0xFFFF_FFFF,
-                },
-                TerrainVertex {
-                    pos: [x + 1.0, y, z + 1.0],
-                    uv: [32768, 32768],
-                    layer,
-                    light: 0xF000,
-                    color: 0xFFFF_FFFF,
-                },
-                TerrainVertex {
-                    pos: [x, y, z + 1.0],
-                    uv: [0, 32768],
-                    layer,
-                    light: 0xF000,
-                    color: 0xFFFF_FFFF,
-                },
-            ]
-        };
+        let make_quad = |x, y, z, layer| terrain_quad([x, y, z], layer, 0xFFFF_FFFF);
         let add_checkerboard_background = |mesh: &mut SectionMesh| {
             for x in 0..8 {
                 for z in 0..8 {
@@ -5166,38 +5069,7 @@ mod quarter_tests {
 
     #[test]
     fn greedy_merge_handles_both_overlay_orders_and_preserves_adjacent_strips() {
-        let make_quad = |x: f32, z: f32, layer: u16, color: u32| {
-            [
-                TerrainVertex {
-                    pos: [x, 1.0, z],
-                    uv: [0, 0],
-                    layer,
-                    light: 0xF000,
-                    color,
-                },
-                TerrainVertex {
-                    pos: [x + 1.0, 1.0, z],
-                    uv: [32768, 0],
-                    layer,
-                    light: 0xF000,
-                    color,
-                },
-                TerrainVertex {
-                    pos: [x + 1.0, 1.0, z + 1.0],
-                    uv: [32768, 32768],
-                    layer,
-                    light: 0xF000,
-                    color,
-                },
-                TerrainVertex {
-                    pos: [x, 1.0, z + 1.0],
-                    uv: [0, 32768],
-                    layer,
-                    light: 0xF000,
-                    color,
-                },
-            ]
-        };
+        let make_quad = |x, z, layer, color| terrain_quad([x, 1.0, z], layer, color);
 
         // Overlay emitted BEFORE base must exclude cell (0, 0) identically to base-before-overlay.
         for overlay_first in [false, true] {

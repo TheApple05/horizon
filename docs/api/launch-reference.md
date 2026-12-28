@@ -16,7 +16,7 @@ Any other option is refused with exit code 2, so ask `--launch-api` before passi
 | `--player-dir DIR` | One player's own files, for several games playing in one game folder at the same time: `options.txt` and the settings beside it, `logs/`, `crash-reports/`, `horizon-player.txt`, `servers.dat`, `hotbar.nbt`, `screenshots/`. Saves, packs, mods and their config, the chat's command history and Play with Friends' relay settings stay in the game folder. A relative path is taken from the folder the game starts in. Created when missing. Default: the game folder, and `--home` for logs. `horizon-ctl logs` and the launcher read `--home`'s logs. |
 | `--width N` | The window's starting width (default 1280). |
 | `--height N` | The window's starting height (default 720). |
-| `--agent-session MODE` | Windowless client with private virtual input. MODE is rendered or logic. Requires --control-socket. |
+| `--agent-session MODE` | Supervisor only. Start rendered or logic mode through horizon-ctl session or horizon-ctl mcp --isolated. The supervisor must supply the private directories, control socket, environment and owner pipe. |
 | `--control-socket PATH` | Private local control endpoint for the game. |
 | `--agent-fps N` | Frame rate cap for rendered agent sessions (1..240, default 30). |
 | `--fullscreen` | Opens the window fullscreen, whatever `options.txt` says; `options.txt` is not changed. |

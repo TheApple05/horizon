@@ -374,6 +374,31 @@ pub fn enabled(home: &Path) -> Vec<Mod> {
         .collect()
 }
 
+/// Check the exact input again before switching to a trial or starting it
+/// automatically. An archive can be replaced without changing its id or version.
+pub fn trial_current(home: &Path, version: &str) -> bool {
+    record(version).is_some_and(|build| trial_inputs_current(home, &build))
+}
+
+fn trial_inputs_current(home: &Path, build: &serde_json::Value) -> bool {
+    // An exact-pin rollback also needs the check when a build import
+    // dialog deferred play. Its recovery inputs are recorded on the build.
+    if build["trial_build"] != true && build["startup_retry"] != true {
+        return true;
+    }
+    let mut expected = parse_built(build);
+    let count = |key: &str| build[key].as_array().map(Vec::len);
+    if count("mods").zip(count("left_out")).map(|(a, b)| a + b) != Some(expected.len())
+        || expected.iter().any(|(_, _, digest)| digest.is_none())
+    {
+        return false;
+    }
+    let mut enabled = enabled_now(home);
+    expected.sort_unstable();
+    enabled.sort_unstable();
+    expected == enabled && expected.windows(2).all(|pair| pair[0].0 != pair[1].0)
+}
+
 /// A build loads every compiled library. One remaining mod cannot authorize the others.
 pub(crate) fn build_still_enabled(home: &Path, version: &str) -> bool {
     record(version).is_some_and(|build| all_compiled_mods_enabled(home, &build))
@@ -713,7 +738,7 @@ pub fn built(version: &str) -> Option<Vec<Mod>> {
 }
 
 /// Native build `version`'s `native-mods.json`.
-fn record(version: &str) -> Option<serde_json::Value> {
+pub(crate) fn record(version: &str) -> Option<serde_json::Value> {
     if !native_mods::is_native(version) {
         return None;
     }
@@ -761,7 +786,7 @@ pub fn in_mode(
 }
 
 /// The mods a build tried: both those it holds and those it left out.
-fn parse_built(about: &serde_json::Value) -> Vec<Mod> {
+pub(crate) fn parse_built(about: &serde_json::Value) -> Vec<Mod> {
     let mods = about["mods"].as_array().map(Vec::as_slice).unwrap_or(&[]);
     let left_out = about["left_out"]
         .as_array()
@@ -950,4 +975,4 @@ fn stem(path: &Path) -> String {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

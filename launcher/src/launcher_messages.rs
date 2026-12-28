@@ -461,7 +461,7 @@ impl Launcher {
                 }
                 Msg::Held(waiting) => self.held_checked(waiting),
                 Msg::HeldStep(step) => self.held_step(step),
-                Msg::HeldUpdated(result) => self.held_updated(result),
+                Msg::HeldUpdated(result) => self.held_updated(*result),
                 Msg::NativeRegistryConsent(inventory, reply) => {
                     native_registry_consent::show(window, inventory, reply, cx)
                 }
@@ -563,6 +563,9 @@ impl Launcher {
                                         instance.home.clone(),
                                         request,
                                     ));
+                                    // The consent dialog resumes this build. Cancel and
+                                    // Escape clear its pending Play request.
+                                    self.play_after_build = wanted.clone();
                                     no_consent = true;
                                 } else if let Some(id) = self.native_for.clone() {
                                     no_consent = self.refuse_unreadable(&id, home);
@@ -594,6 +597,20 @@ impl Launcher {
                             .selected_instance()
                             .is_some_and(|i| Some(&i.id) == wanted.as_ref() && i.version == built);
                     if play_now {
+                        if self
+                            .selected_instance()
+                            .zip(built.as_deref())
+                            .is_some_and(|(i, tag)| {
+                                !native_status::trial_current(&i.home, tag)
+                                    || self.native_failed_request.as_ref().is_some_and(
+                                        |(_, _, agreed)| !agreed.current_for_retry(&i.home),
+                                    )
+                            })
+                        {
+                            self.native_error =
+                                Some(horizon_launcher::held_update::changed().into());
+                            continue;
+                        }
                         if self.pending_build_import.is_some() {
                             self.deferred_play_after_build = wanted.zip(built);
                         } else {
@@ -755,7 +772,7 @@ impl Launcher {
                             let native_crash = status.is_some_and(backend::native_crash_exit);
                             // Any session file the game didn't read (it crashed first).
                             account::discard_unread_sessions();
-                            self.play_spawned = None;
+                            let before_frame = self.play_spawned.take().is_some();
                             // The registry update this start stopped, now that no game reads
                             // the mods folders.
                             if std::mem::take(&mut self.registry_after_exit) {
@@ -838,7 +855,7 @@ impl Launcher {
                                     .client_build
                                     .clone()
                                     .filter(|_| backend::crash_needs_prepare(&summary))
-                                    .map(|tag| (tag, run_instance));
+                                    .map(|tag| (tag, run_instance.clone()));
                                 if let Some((tag, instance)) = prepare
                                     .clone()
                                     .filter(|(tag, _)| self.auto_prepared.as_ref() != Some(tag))
@@ -848,7 +865,36 @@ impl Launcher {
                                         continue;
                                     }
                                 }
+                                // Explicit stops, renderer failures, leases and missing resources
+                                // already have their own handling. Only a failed start can be retried.
+                                let recovery = self
+                                    .instances
+                                    .list
+                                    .iter()
+                                    .find(|i| {
+                                        before_frame
+                                            && !stop_pressed
+                                            && !leases_refused
+                                            && prepare.is_none()
+                                            && error.is_some()
+                                            && Some(&i.id) == run_instance.as_ref()
+                                            && i.home == home
+                                    })
+                                    .and_then(|i| {
+                                        native_mods::Recovery::after_exit(
+                                            i,
+                                            self.client_build.as_deref()?,
+                                            status.and_then(|s| s.code()),
+                                            &self.prepare_log,
+                                        )
+                                    });
+                                if let Some(retry) = recovery.as_ref().filter(|r| r.automatic()) {
+                                    if self.retry_start(retry.clone(), false) {
+                                        continue;
+                                    }
+                                }
                                 self.crash = Some(Crash {
+                                    recovery,
                                     home,
                                     report,
                                     summary,
@@ -1128,7 +1174,7 @@ fn measures(disk: &[(String, u64)], installed: &[String]) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     #[test]
     fn a_disk_measurement_of_an_earlier_installed_list_is_dropped() {
         let of = |tags: &[&str]| tags.iter().map(|t| (t.to_string(), 7)).collect::<Vec<_>>();
@@ -1173,7 +1219,7 @@ mod tests {
 
     /// Runs one window-level status test in a child process: the launcher's homes and page
     /// environment are process-global, and the specimen page skips startup threads.
-    fn run_status_test(test: &str, marker: &str, initial_name: &str) {
+    pub(crate) fn run_status_test(test: &str, marker: &str, initial_name: &str) {
         let root = tempfile::tempdir().unwrap();
         let launcher_home = root.path().join("launcher");
         write_accounts(&launcher_home, initial_name);

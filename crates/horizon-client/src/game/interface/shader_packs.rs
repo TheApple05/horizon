@@ -156,7 +156,8 @@ fn shape_on_disk(settings: &horizon_client::settings::Settings, picked: &str) ->
         && path
             .file_name()
             .is_none_or(|f| !active_pack(&f.to_string_lossy(), &settings.mods).is_empty());
-    let active = owned && path.exists() && outcome(&path) != Some(false);
+    let off = horizon_client::shader_pack_list::switched_off(&path);
+    let active = owned && path.exists() && !off && outcome(&path) != Some(false);
     // One whose manifest doesn't read is about to be refused: it asks as no pack does.
     let own = horizon_shader_api::package::is_pack(&path);
     // Read once, for the frame and ray tracing alike; a pack refused before is neither.
@@ -789,6 +790,35 @@ impl Game<'_> {
         let _ = self.tick_shader_pack();
     }
 
+    /// The picked pack's name and path, and the path again where it may run, else nothing. A pick
+    /// that changed drops the pack that ran, and with it its video memory.
+    pub(in crate::game) fn follow_pick(&mut self) -> (String, std::path::PathBuf, String) {
+        let selected = picked_pack(&self.settings).to_owned();
+        let path = self.native_shaders.resolve_path(
+            Self::shader_packs_dir,
+            &selected,
+            dev_pack().is_some(),
+        );
+        let file = path.file_name().unwrap_or_default().to_string_lossy();
+        let picked = if selected.is_empty()
+            || active_pack(&file, &self.settings.mods).is_empty()
+            || self.native_shaders.switched_off()
+        {
+            String::new()
+        } else {
+            path.to_string_lossy().into_owned()
+        };
+        if self.native_shaders.picked != picked {
+            self.native_shaders.select(&picked);
+            self.set_translucent_layers(Vec::new());
+            self.pack_ids = None;
+            if let Some(renderer) = &mut self.renderer {
+                renderer.drop_shader_packs();
+            }
+        }
+        (selected, path, picked)
+    }
+
     /// Loads or polls the pack for the current dimension when it changed, returning whether a
     /// pack is picked and its inputs should be collected this frame.
     fn tick_shader_pack(&mut self) -> bool {
@@ -807,26 +837,7 @@ impl Game<'_> {
             self.streaming.free(self.pending_uploads.take_all());
             self.streaming.reload_sections(&mut self.world);
         }
-        let selected = picked_pack(&self.settings).to_owned();
-        let path = self.native_shaders.resolve_path(
-            Self::shader_packs_dir,
-            &selected,
-            dev_pack().is_some(),
-        );
-        let file = path.file_name().unwrap_or_default().to_string_lossy();
-        let picked = if selected.is_empty() || active_pack(&file, &self.settings.mods).is_empty() {
-            String::new()
-        } else {
-            path.to_string_lossy().into_owned()
-        };
-        if self.native_shaders.picked != picked {
-            self.native_shaders.select(&picked);
-            self.set_translucent_layers(Vec::new());
-            self.pack_ids = None;
-            if let Some(renderer) = &mut self.renderer {
-                renderer.drop_shader_packs();
-            }
-        }
+        let (selected, path, picked) = self.follow_pick();
         self.drop_retagged_ids();
         // A pack whose pipelines were building runs once they are built, or is turned off.
         if let Some((dimension, name, started, report)) =

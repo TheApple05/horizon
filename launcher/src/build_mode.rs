@@ -318,10 +318,22 @@ impl Launcher {
         }
         let mut memo = self.mods.native_update.borrow_mut();
         if let Some(previous) = memo.as_ref().filter(|previous| previous.key == key) {
-            // While it runs, nothing; a check that failed leaves it to the build to say why.
-            let check = previous.result.as_ref()?.as_ref().ok()?.clone();
+            let result = previous.result.clone()?;
             drop(memo);
-            return Some(self.update_panel(check, &plays, key, pal, cx));
+            // Without a complete plan there is no safe switch to offer. Keep
+            // the reason and the way to ask again on the card.
+            return Some(match result {
+                Ok(check) => self.update_panel(check, &plays, key, pal, cx),
+                Err(why) => self.panel().child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .items_start()
+                        .gap(px(8.))
+                        .child(text_in(13., pal.warn).child(why))
+                        .child(self.retry_update(cx)),
+                ),
+            });
         }
         *memo = Some(UpdateMemo {
             key: key.clone(),
@@ -345,7 +357,7 @@ impl Launcher {
         None
     }
 
-    /// The update's summary and its two choices.
+    /// The update summary and the choices available before switching.
     fn update_panel(
         &self,
         check: native_mods::UpdateCheck,
@@ -394,6 +406,8 @@ impl Launcher {
             "native-update-take",
             if back_up {
                 native_mods::fit::back_up_and_update(check.worlds.len())
+            } else if check.retry {
+                tr("Update anyway")
             } else {
                 native_mods::fit::update()
             },
@@ -420,9 +434,10 @@ impl Launcher {
                     .map(|line| text_in(13., pal.ink).child(line)),
             );
         if back_up {
-            body = body.child(
-                text_in(13., pal.warn).child(native_mods::fit::update_worlds(&check.worlds)),
-            );
+            body = body.child(text_in(13., pal.warn).child(match &check.along {
+                Some(along) => held_update::worlds_text(along),
+                None => native_mods::fit::update_worlds(&check.worlds),
+            }));
         }
         // The default choice first.
         let choices = div().flex().flex_wrap().gap(px(8.));
@@ -431,7 +446,21 @@ impl Launcher {
         } else {
             choices.child(take).child(stay)
         };
-        self.panel().child(body.child(choices))
+        let retry = check.retry.then(|| self.retry_update(cx));
+        self.panel().child(body.child(choices.children(retry)))
+    }
+
+    fn retry_update(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        button(
+            "native-update-retry",
+            tr("Try again"),
+            Kind::Secondary,
+            &self.theme,
+        )
+        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+            this.mods.native_update.borrow_mut().take();
+            cx.notify();
+        }))
     }
 
     /// After the player chose to stay: the update is one press away.

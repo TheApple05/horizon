@@ -1,9 +1,10 @@
 use crate::{
     block_entity_render::{
         AnimKind, BlockAnim, BlockEntityRenderer, BlockEntityShapes, CacheOptions, ChestPart,
-        FlagQuads, Kind, ModelPart, Paint, SHULKER_FACINGS, SIGN_TEXT_KEEP, Scene,
-        StaticSectionRevision, classify, collect_part_quads, diffuse_lights, draw_part,
-        emit_flag_layer, is_baked_lights, vertex_light,
+        FlagQuads, Kind, ModelPart, Paint, SHULKER_FACINGS, SIGN_TEXT_KEEP, Scene, SceneDefaults,
+        SkullCandidates, SkullType, SkullWorld, StaticSectionRevision, StillSkullFrame, classify,
+        collect_part_quads, diffuse_lights, draw_part, emit_flag_layer, is_baked_lights,
+        vertex_light,
     },
     chunk::{Chunk, Light, block_entity::BlockEntity},
     font::Glyph,
@@ -12,50 +13,13 @@ use crate::{
     signs::{SignData, SignText},
     world::World,
 };
-use glam::{DVec3, Mat4, Quat, Vec3};
+use glam::{DVec3, Mat4, Vec3};
 use horizon_world::registry::BlockStateId;
 use std::{
     cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
     sync::Arc,
 };
-
-#[derive(Default)]
-struct SceneDefaults {
-    emissive: horizon_optifine::emissive::Emissive,
-    translucent_sprites: HashSet<String>,
-}
-
-impl SceneDefaults {
-    fn scene<'a>(&'a self, world: &'a World, sprites: &'a HashMap<String, Rect>) -> Scene<'a> {
-        Scene {
-            camera: DVec3::new(2.25, 64.5, -3.75),
-            spyglass_outline: false,
-            orientation: Quat::IDENTITY,
-            anim: &|_, _| BlockAnim::default(),
-            texts: None,
-            partial: 1.0,
-            game_time: 0,
-            max_y: 320,
-            world,
-            sprites,
-            emissive: &self.emissive,
-            translucent_sprites: &self.translucent_sprites,
-            atlas_revision: 1,
-            nether: false,
-            lid: &|_| 0.0,
-            sign: &|_| None,
-            sign_revision: None,
-            banner: &|_, _| {},
-            skull: &|_| None,
-            glyph: &|_| Glyph::default(),
-            glyphs: (0, 0),
-            font: None,
-            dynamic_visible: None,
-            simple_from: 0,
-        }
-    }
-}
 
 fn unit_pose() -> [f32; 9] {
     [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0]
@@ -1736,6 +1700,11 @@ fn banner_single_transform_matches_multi_pass_draw_part() {
     }
 }
 
+const INITIAL_SECTION_REVISION: StaticSectionRevision = StaticSectionRevision {
+    mesh: 1,
+    block_entities: 1,
+};
+
 #[test]
 fn single_pass_gpu_cache_default_skips_candidates_and_clears_on_disable() {
     let renderer = chest_renderer();
@@ -1766,10 +1735,7 @@ fn single_pass_gpu_cache_default_skips_candidates_and_clears_on_disable() {
         1,
         |_| {
             revision_polls.set(revision_polls.get() + 1);
-            Some(StaticSectionRevision {
-                mesh: 1,
-                block_entities: 1,
-            })
+            Some(INITIAL_SECTION_REVISION)
         },
         &mut single_pass_out,
     );
@@ -1804,12 +1770,7 @@ fn single_pass_gpu_cache_default_skips_candidates_and_clears_on_disable() {
         blocks.iter(),
         chest_options,
         1,
-        |_| {
-            Some(StaticSectionRevision {
-                mesh: 1,
-                block_entities: 1,
-            })
-        },
+        |_| Some(INITIAL_SECTION_REVISION),
         &mut cached_out,
     );
     assert_eq!(cached_sections.len(), 1);
@@ -1831,10 +1792,7 @@ fn single_pass_gpu_cache_default_skips_candidates_and_clears_on_disable() {
             1,
             |_| {
                 revision_polls.set(revision_polls.get() + 1);
-                Some(StaticSectionRevision {
-                    mesh: 1,
-                    block_entities: 1,
-                })
+                Some(INITIAL_SECTION_REVISION)
             },
             &mut cleared_out,
         );
@@ -1887,12 +1845,7 @@ fn gpu_static_cache_pass2_dedups_validation_and_matches_uncached() {
         shulker_boxes: true,
         ..Default::default()
     };
-    let rev = |_: [i32; 3]| {
-        Some(StaticSectionRevision {
-            mesh: 1,
-            block_entities: 1,
-        })
-    };
+    let rev = |_: [i32; 3]| Some(INITIAL_SECTION_REVISION);
 
     // Warm frame.
     let mut dynamic_out = Vec::new();
@@ -2215,31 +2168,15 @@ fn sign_text_revision_skips_recomparison_and_invalidates_on_edit_and_pack_reload
     // and bumping `rev` or passing `None` immediately re-compares.
     let pos = [10, 64, 10];
     let (a_fn, b_fn) = (|_: [i32; 3]| Some(&sign_a), |_: [i32; 3]| Some(&sign_b));
+    let scene_defaults = SceneDefaults::default();
     let mut direct_scene = Scene {
         camera: DVec3::new(10.5, 64.5, 13.0),
-        spyglass_outline: false,
-        orientation: Quat::IDENTITY,
-        anim: &|_, _| BlockAnim::default(),
-        texts: None,
         partial: 0.0,
         game_time: 10,
-        max_y: 320,
-        world: &world,
-        sprites: &sprites,
-        emissive: &Default::default(),
-        translucent_sprites: &HashSet::new(),
-        atlas_revision: 1,
-        nether: false,
-        lid: &|_| 0.0,
         sign: &a_fn,
         sign_revision: Some(777),
-        banner: &|_, _| {},
-        skull: &|_| None,
         glyph: &glyph,
-        glyphs: (0, 0),
-        font: None,
-        dynamic_visible: None,
-        simple_from: 0,
+        ..scene_defaults.scene(&world, &sprites)
     };
     let mut out_a = Vec::new();
     renderer.render(&direct_scene, [(pos, 0u32)].iter(), &mut out_a);
@@ -2381,12 +2318,7 @@ fn a_banner_past_the_simple_distance_is_cached_whole_and_follows_its_layers() {
             std::iter::empty(),
             options,
             1,
-            |_| {
-                Some(StaticSectionRevision {
-                    mesh: 1,
-                    block_entities: 1,
-                })
-            },
+            |_| Some(INITIAL_SECTION_REVISION),
             &mut dynamic,
         );
         (
@@ -2465,11 +2397,22 @@ fn a_sign_past_the_simple_distance_draws_no_text() {
     assert_eq!(text(&scene), near);
 }
 
+fn visible_section(
+    blocks: &[([i32; 3], u32)],
+    revision: StaticSectionRevision,
+) -> impl Iterator<Item = SkullCandidates<'_>> {
+    std::iter::once(SkullCandidates {
+        section: [0, 4, 0],
+        blocks,
+        revision,
+        in_view: true,
+    })
+}
+
 /// Heads kept for instanced drawing are built again when their section, their skin or their
 /// profile data changes, and a head that moves is not kept.
 #[test]
 fn kept_heads_follow_blocks_and_skins() {
-    use crate::block_entity_render::{SkullCandidates, SkullType, SkullWorld, StillSkullFrame};
     let head = |kind, powered| Kind::Skull {
         kind,
         wall: None,
@@ -2515,16 +2458,14 @@ fn kept_heads_follow_blocks_and_skins() {
             profile: &|_| Some(1),
             profiles_every_frame: false,
         };
-        let candidates = SkullCandidates {
-            section: [0, 4, 0],
+        let candidates = visible_section(
             blocks,
-            revision: StaticSectionRevision {
+            StaticSectionRevision {
                 mesh: revision,
                 block_entities: 0,
             },
-            in_view: true,
-        };
-        let (rest, frame) = renderer.still_skulls(&scene, &skull_world, [candidates].into_iter());
+        );
+        let (rest, frame) = renderer.still_skulls(&scene, &skull_world, candidates);
         (rest[0].to_vec(), frame)
     };
     let uv = |frame: &StillSkullFrame| {
@@ -2553,7 +2494,6 @@ fn kept_heads_follow_blocks_and_skins() {
 /// section is meshed again.
 #[test]
 fn kept_heads_drop_unused_meshes_and_removed_heads() {
-    use crate::block_entity_render::{SkullCandidates, SkullType, SkullWorld};
     let renderer = renderer_with_shapes(
         HashMap::from([("player_head", part(0.0))]),
         vec![Kind::Skull {
@@ -2586,13 +2526,8 @@ fn kept_heads_drop_unused_meshes_and_removed_heads() {
             profile: &|_| Some(1),
             profiles_every_frame: false,
         };
-        let candidates = SkullCandidates {
-            section: [0, 4, 0],
-            blocks: &[([1, 64, 2], 0)],
-            revision: StaticSectionRevision::default(),
-            in_view: true,
-        };
-        let (rest, frame) = renderer.still_skulls(&scene, &skull_world, [candidates].into_iter());
+        let candidates = visible_section(&[([1, 64, 2], 0)], StaticSectionRevision::default());
+        let (rest, frame) = renderer.still_skulls(&scene, &skull_world, candidates);
         (rest[0].len(), frame)
     };
     let (_, first) = kept(0, true);
@@ -2617,13 +2552,8 @@ fn kept_heads_drop_unused_meshes_and_removed_heads() {
             profile: &get,
             profiles_every_frame: every_frame,
         };
-        let candidates = SkullCandidates {
-            section: [0, 4, 0],
-            blocks: &[([1, 64, 2], 0)],
-            revision: StaticSectionRevision::default(),
-            in_view: true,
-        };
-        let (rest, frame) = renderer.still_skulls(&scene, &skull_world, [candidates].into_iter());
+        let candidates = visible_section(&[([1, 64, 2], 0)], StaticSectionRevision::default());
+        let (rest, frame) = renderer.still_skulls(&scene, &skull_world, candidates);
         (rest[0].len(), frame.sections.len())
     };
     assert_eq!(ask(1, true), (0, 1));
@@ -2636,4 +2566,82 @@ fn kept_heads_drop_unused_meshes_and_removed_heads() {
     let (_, gone) = kept(3, false);
     assert!(gone.sections.is_empty());
     assert!(gone.corners.is_empty());
+}
+
+#[test]
+fn kept_lectern_books_follow_the_block_before_remeshing() {
+    let renderer = renderer_with_shapes(
+        HashMap::from([("book", part(0.0))]),
+        vec![
+            Kind::Lectern { y_rot: 0.0 },
+            Kind::Lectern { y_rot: 90.0 },
+            Kind::EnchantingTable,
+        ],
+        HashMap::new(),
+    );
+    let world = World::new(BlockStateId(0), 1);
+    let sprites = sprites("entity/enchantment/enchanting_table_book");
+    let defaults = SceneDefaults::default();
+    let mut scene = defaults.scene(&world, &sprites);
+    scene.camera = DVec3::new(2.25, 78.5, 1.75);
+    let books = [
+        ([1, 79, 2], 0),
+        ([2, 79, 2], 0),
+        ([3, 79, 2], 1),
+        ([4, 79, 2], 2),
+    ];
+    let present = Cell::new(true);
+    let live = |pos, _| pos != books[0].0 || present.get();
+    let kept = |mesh| {
+        let world = SkullWorld {
+            data_revision: 1,
+            live: &live,
+            profile: &|_| panic!("only heads need a profile"),
+            profiles_every_frame: false,
+        };
+        renderer.still_skulls(
+            &scene,
+            &world,
+            visible_section(
+                &books,
+                StaticSectionRevision {
+                    mesh,
+                    block_entities: 1,
+                },
+            ),
+        )
+    };
+    let (rest, first) = kept(1);
+    assert_eq!(&*rest[0], &[books[3]]);
+    let section = &first.sections[0];
+    assert_eq!(section.instances.len(), 3);
+    assert_eq!(section.instances[0].mesh, section.instances[1].mesh);
+    assert_ne!(section.instances[0].mesh, section.instances[2].mesh);
+    // Reconstruct the kept draw at the camera, including both facings.
+    let mut vertices = Vec::new();
+    for instance in &*section.instances {
+        let origin = (DVec3::from(instance.block.map(f64::from)) - scene.camera).as_vec3();
+        let start = instance.mesh as usize;
+        for words in &first.corners[start..start + section.runs[0].vertices as usize] {
+            let mut vertex = *bytemuck::from_bytes::<Vertex>(bytemuck::cast_slice(&words[..11]));
+            vertex.pos = (Vec3::from(vertex.pos) + origin).to_array();
+            vertex.light = instance.light;
+            vertices.push(vertex);
+        }
+    }
+    assert_same_vertices(&vertices, &render_direct(&renderer, &scene, &books[..3]));
+    let (_, same) = kept(1);
+    assert_eq!(same.sections[0].revision, section.revision);
+    // Taking a book changes the block state without a new skull or sign revision.
+    present.set(false);
+    let (rest, fewer) = kept(1);
+    assert_eq!(&*rest[0], &[books[0], books[3]]);
+    assert_eq!(fewer.sections[0].instances.len(), 2);
+    assert_eq!(fewer.sections[0].instances[0].block, books[1].0);
+    present.set(true);
+    let (rest, _) = kept(1);
+    assert!(rest[0].contains(&books[0]));
+    let (_, relit) = kept(2);
+    assert_eq!(relit.sections[0].instances.len(), 3);
+    assert_ne!(relit.sections[0].revision, fewer.sections[0].revision);
 }

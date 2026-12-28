@@ -1209,6 +1209,10 @@ impl Game<'_> {
                     )
                     .into());
                 }
+                if self.options.agent_rendered() {
+                    // A key can also change a page without replacing the screen.
+                    self.ui_wait.clicked();
+                }
                 if arg(2)? != "up" {
                     self.input_keyboard_used();
                     // As a window's key press: the radial menu closes, and the key goes on.
@@ -1233,10 +1237,16 @@ impl Game<'_> {
                 }
                 if self.options.agent_session.is_some() && self.title_input_active() {
                     self.press_modifier_key(key, action != "up");
-                    if action != "up" {
-                        self.dispatch_title_press(event_loop, winit::keyboard::PhysicalKey::Code(key), None)?;
-                        self.ui_wait.clicked();
+                    let result = if action != "up" && !self.screen_key_pressed(key, action == "repeat") {
+                        self.dispatch_title_press(event_loop, winit::keyboard::PhysicalKey::Code(key), None)
+                    } else {
+                        Ok(())
+                    };
+                    if matches!(action, "up" | "tap") {
+                        self.press_modifier_key(key, false);
+                        self.screen_key_released(key);
                     }
+                    result?;
                     return ok();
                 }
                 self.require_world()?;
@@ -1742,7 +1752,7 @@ impl Game<'_> {
                 self.ui.options.show(page);
                 if page == Page::ShaderPacks {
                     self.settings.shader_packs =
-                        horizon_client::shader_pack_list::scan(&Self::shader_packs_dir());
+                        horizon_client::shader_pack_list::list(&Self::shader_packs_dir());
                     self.open_shader_options();
                 }
                 ok()

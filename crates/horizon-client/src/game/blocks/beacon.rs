@@ -738,8 +738,11 @@ impl Game<'_> {
         let world = &self.world;
         // What the camera cannot see is not built. A shader pack may move vertices or draw
         // from another view (its shadow pass), so it gets every beam.
-        let frustum = frustum
-            .filter(|_| self.pack_ids.is_none() && self.native_shaders.picked.is_empty());
+        let frustum =
+            frustum.filter(|_| self.pack_ids.is_none() && self.native_shaders.picked.is_empty());
+        // With OIT the glow belongs to a separate pass. Otherwise both parts are ordinary
+        // entity quads and can share one draw at the same point in the stream.
+        let mut instanced = !self.settings.improved_transparency && self.instances_blocks();
         let mut draw = |k: &(i32, i32, i32), sections: &[(u32, i32)]| {
             let base = glam::DVec3::new(f64::from(k.0) + 0.5, f64::from(k.1), f64::from(k.2) + 0.5);
             let offset = base - camera;
@@ -763,6 +766,29 @@ impl Game<'_> {
                 }
             }
             let start = out.len();
+            // Keep the flags and earlier beams if this beam needs a larger
+            // instance buffer than the device can provide.
+            if instanced {
+                instanced = self.renderer.as_ref().is_some_and(|r| {
+                    r.reserve_block_instances(
+                        &mut self.block_instances.borrow_mut(),
+                        sections.len(),
+                    )
+                });
+            }
+            if instanced
+                && self.block_instances.borrow_mut().beacon(
+                    &mut self.prepared_model_draws.borrow_mut(),
+                    start as u32,
+                    origin,
+                    sections,
+                    time,
+                    scale,
+                    s,
+                )
+            {
+                return;
+            }
             horizon_client::block_entity_render::beacon_beam(origin, sections, time, scale, s, out);
             // HDR output: the beam shines (entity.wgsl hdr_entity_mark).
             for v in &mut out[start..] {

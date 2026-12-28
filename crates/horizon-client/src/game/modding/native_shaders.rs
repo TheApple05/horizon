@@ -72,6 +72,7 @@ pub(super) struct NativeShaders {
     resolved: PathBuf,
     resolved_at: Option<Instant>,
     resolved_exists: Option<bool>,
+    switched_off: Option<bool>,
     /// `shape`'s last reading, with the look and the outcome it was read for.
     shape: Option<(
         (Option<Instant>, Option<bool>),
@@ -132,6 +133,7 @@ impl NativeShaders {
             self.selection = picked.to_owned();
             self.resolved_at = Some(Instant::now());
             self.resolved_exists = None;
+            self.switched_off = None;
         }
         self.resolved.clone()
     }
@@ -141,6 +143,13 @@ impl NativeShaders {
         *self
             .resolved_exists
             .get_or_insert_with(|| self.resolved.exists())
+    }
+
+    /// Whether the pick's own options switch it off, as of the current look: nothing of it runs.
+    pub fn switched_off(&mut self) -> bool {
+        *self
+            .switched_off
+            .get_or_insert_with(|| horizon_client::shader_pack_list::switched_off(&self.resolved))
     }
 
     /// The pick's shape, read by `read` again only when `resolve_path` looked at the disk again,
@@ -185,6 +194,7 @@ impl NativeShaders {
         self.looked = None;
         self.shape = None;
         self.resolved_exists = None;
+        self.switched_off = None;
     }
 
     /// The world's block tags changed: a pack whose `[[materials]] blocks` name one is built
@@ -387,28 +397,9 @@ impl Game<'_> {
     /// (`horizon-ctl screenshot`, `screenshot-sequence`): resolves any newly picked pack or saved
     /// option values, starts its build immediately, and waits for it to finish and install.
     pub(in crate::game) fn settle_native_shader_pack(&mut self) {
-        let selected = super::shader_packs::picked_pack(&self.settings).to_owned();
-        let path = self.native_shaders.resolve_path(
-            Self::shader_packs_dir,
-            &selected,
-            super::shader_packs::dev_pack().is_some(),
-        );
-        let file = path.file_name().unwrap_or_default().to_string_lossy();
-        let picked = if selected.is_empty()
-            || super::shader_packs::active_pack(&file, &self.settings.mods).is_empty()
-        {
-            String::new()
-        } else {
-            path.to_string_lossy().into_owned()
-        };
-        if self.native_shaders.picked != picked {
-            self.native_shaders.select(&picked);
-            self.set_translucent_layers(Vec::new());
-            self.pack_ids = None;
-            if let Some(renderer) = &mut self.renderer {
-                renderer.drop_shader_packs();
-            }
-        }
+        // A capture is of the options as they are saved now, which can switch the pack off.
+        self.native_shaders.check_now();
+        let (selected, path, picked) = self.follow_pick();
         // Ensure the renderer's frame format matches the newly selected pack before compiling it,
         // with its manifest as it is now.
         self.native_shaders.check_now();

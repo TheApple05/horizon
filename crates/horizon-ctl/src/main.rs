@@ -13,6 +13,7 @@ use std::{
     io::{BufRead, BufReader, Write},
     path::{Path, PathBuf},
     process::ExitCode,
+    sync::{Arc, atomic::AtomicBool},
     thread,
     time::{Duration, Instant},
 };
@@ -67,6 +68,9 @@ pub struct Client {
     writer: Stream,
     reader: BufReader<Stream>,
     private: bool,
+    owner_closed: Option<Arc<AtomicBool>>,
+    startup: Option<Instant>,
+    timeout: Option<Duration>,
 }
 
 impl Client {
@@ -108,49 +112,86 @@ impl Client {
             writer: stream,
             reader,
             private,
+            owner_closed: None,
+            startup: None,
+            timeout,
         })
     }
+    /// Keep one deadline across partial reads and all startup exchanges.
+    /// A closed MCP input interrupts a pending wait without losing an earlier
+    /// fragment of a JSON reply on a short socket timeout.
+    fn private_reply(&mut self) -> Result<String, Failure> {
+        use std::io::ErrorKind;
+        let until = self
+            .startup
+            .unwrap_or_else(|| Instant::now() + self.timeout.unwrap_or(session::START));
+        let mut bytes = Vec::new();
+        loop {
+            if let Some(owner) = &self.owner_closed {
+                session::check_owner(owner)?;
+            }
+            let mut left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(Failure::timeout("timed out waiting for the game's reply"));
+            }
+            if self.owner_closed.is_some() {
+                left = left.min(Duration::from_millis(200));
+            }
+            self.writer
+                .set_read_timeout(Some(left))
+                .map_err(|e| Failure::unreachable(e.to_string()))?;
+            let buf = match self.reader.fill_buf() {
+                Ok([]) => return Err(Failure::unreachable("the game closed the connection")),
+                Ok(buf) => buf,
+                Err(e) if matches!(e.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock) => {
+                    continue;
+                }
+                Err(e) => return Err(Failure::unreachable(e.to_string())),
+            };
+            let end = buf.iter().position(|&b| b == b'\n');
+            let n = end.map_or(buf.len(), |i| i + 1);
+            if bytes.len() + n > 16 * 1024 * 1024 {
+                return Err(Failure::unreachable("oversized agent reply (16 MiB limit)"));
+            }
+            bytes.extend_from_slice(&buf[..n]);
+            self.reader.consume(n);
+            if end.is_some() {
+                return String::from_utf8(bytes)
+                    .map_err(|_| Failure::unreachable("private endpoint sent invalid UTF-8"));
+            }
+        }
+    }
+
     /// Send one line and read its JSON reply.
     fn send(&mut self, line: &str) -> Result<Value, Failure> {
-        if self.private && line.contains(['\r', '\n', '\0']) {
-            return Err(Failure::usage("expected one agent command"));
-        }
-        writeln!(self.writer, "{line}").map_err(|e| Failure::unreachable(e.to_string()))?;
-        let mut reply = String::new();
-        // A controlled endpoint can include arbitrarily large data from a mod.
-        // Drop the connection on overflow rather than parsing a truncated reply.
-        let read = if self.private {
-            use std::io::Read;
-            self.reader
-                .by_ref()
-                .take(16 * 1024 * 1024)
-                .read_line(&mut reply)
-        } else {
-            self.reader.read_line(&mut reply)
-        };
-        let n = read.map_err(|e| {
-            if matches!(
-                e.kind(),
-                std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
-            ) {
-                let message = "timed out waiting for the game's reply (--timeout)";
-                if self.private {
-                    Failure::timeout(message)
-                } else {
-                    Failure::unreachable(message)
-                }
-            } else {
-                Failure::unreachable(e.to_string())
-            }
-        })?;
-        if n == 0 {
-            return Err(Failure::unreachable("the game closed the connection"));
-        }
-        if self.private && !reply.ends_with('\n') {
-            return Err(Failure::unreachable(
-                "incomplete or oversized agent reply (16 MiB limit)",
+        // One line in, one reply out: an embedded break would be a second
+        // command whose reply desyncs the next one. Refuse before writing
+        // anything, so the connection stays usable.
+        if line.contains(['\n', '\r', '\0']) {
+            return Err(Failure::usage(
+                "a command must be one line, without line breaks",
             ));
         }
+        writeln!(self.writer, "{line}").map_err(|e| Failure::unreachable(e.to_string()))?;
+        let reply = if self.private {
+            self.private_reply()?
+        } else {
+            let mut reply = String::new();
+            let n = self.reader.read_line(&mut reply).map_err(|e| {
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) {
+                    Failure::unreachable("timed out waiting for the game's reply (--timeout)")
+                } else {
+                    Failure::unreachable(e.to_string())
+                }
+            })?;
+            if n == 0 {
+                return Err(Failure::unreachable("the game closed the connection"));
+            }
+            reply
+        };
         serde_json::from_str(reply.trim_end()).map_err(|_| {
             if self.private {
                 return Failure::unreachable("private endpoint sent invalid JSON");
@@ -214,6 +255,7 @@ pub struct Session {
     /// No fallback to a default endpoint, including before launch and after a crash.
     isolated: bool,
     owned: Option<session::Game>,
+    owner_closed: Arc<AtomicBool>,
 }
 
 impl Session {
@@ -229,6 +271,7 @@ impl Session {
             exporting: false,
             isolated: false,
             owned: None,
+            owner_closed: Arc::new(AtomicBool::new(false)),
         }
     }
     /// A failure while No AI is on: every command refuses (help aside).
@@ -241,6 +284,9 @@ impl Session {
         }
         if self.client.is_none() {
             let mut client = Client::connect(&self.socket, self.timeout)?;
+            if self.isolated {
+                client.owner_closed = Some(self.owner_closed.clone());
+            }
             if let Some(id) = session::endpoint_id(&self.socket) {
                 session::verify(&mut client, id)?;
             }
@@ -1068,6 +1114,33 @@ mod tests {
     use super::*;
 
     #[test]
+    fn private_reply_uses_the_startup_deadline_and_stops_on_owner_eof() {
+        use std::net::{TcpListener, TcpStream};
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let stream = Stream::Tcp(TcpStream::connect(listener.local_addr().unwrap()).unwrap());
+        let (mut peer, _) = listener.accept().unwrap();
+        let closed = Arc::new(AtomicBool::new(false));
+        let mut client = Client {
+            reader: BufReader::new(stream.try_clone().unwrap()),
+            writer: stream,
+            private: true,
+            owner_closed: Some(closed.clone()),
+            startup: Some(Instant::now()),
+            timeout: Some(Duration::from_secs(5)),
+        };
+        assert_eq!(client.private_reply().unwrap_err().reply["kind"], "timeout");
+        client.startup = None;
+        peer.write_all(b"partial").unwrap();
+        let signal = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(50));
+            closed.store(true, std::sync::atomic::Ordering::Release);
+        });
+        let err = client.private_reply().unwrap_err();
+        signal.join().unwrap();
+        assert_eq!(err.reply["error"], "isolated MCP owner disconnected");
+    }
+
+    #[test]
     fn wait_ready_waits_for_the_view_s_chunks_and_terrain_to_settle() {
         let status = |chunks: u64, pending: u64, loading: bool| {
             json!({
@@ -1383,6 +1456,25 @@ mod tests {
     fn without_api_the_game_is_not_asked_hello() {
         let (path, game) = fake_game("noapi", r#"{"ok":true}"#);
         let mut s = Session::new(path.clone(), Some(Duration::from_secs(5)));
+        s.game("state").unwrap();
+        drop(s);
+        assert_eq!(game.join().unwrap(), ["state"]);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_line_break_never_reaches_the_game() {
+        // Defense in depth behind the MCP argument checks: whatever built
+        // the line (a script word, a path), an embedded break would be a
+        // second command on the line-framed socket.
+        let (path, game) = fake_game("inject", r#"{"ok":true}"#);
+        let mut s = Session::new(path.clone(), Some(Duration::from_secs(5)));
+        for line in ["chat hi\nquit", "chat hi\rquit", "chat hi\0quit"] {
+            let f = s.game(line).unwrap_err();
+            assert_eq!(f.status, USAGE, "{line:?}");
+        }
+        // Nothing was written, so the connection is still in sync.
         s.game("state").unwrap();
         drop(s);
         assert_eq!(game.join().unwrap(), ["state"]);

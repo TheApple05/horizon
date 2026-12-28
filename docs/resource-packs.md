@@ -2,7 +2,7 @@
 
 Java Edition resource packs load in Horizon: put the folder or `.zip` in `resourcepacks/`, pick it on the Resource Packs
 screen (the same screen as vanilla's) or in game, and every loader reloads from it. This page lists everything a
-26.3 resource pack can change and whether Horizon honours it, with the proof.
+26.4.1 resource pack can change and whether Horizon honours it, with the proof.
 
 ## How it works
 
@@ -15,8 +15,7 @@ interface; archive entries stay in their archives. Files vanilla reads as a reso
 Every loader reads that view; `game/world/packs/mod.rs` (`reload_packs`) prepares a new generation on a worker and
 publishes it after loading succeeds, as `Minecraft.reloadResourcePacks` does. Readers of the previous
 archive generation retain its open files. Prepared registry tables and disposable decoding caches have
-separate filesystem locations. [The older overlay measurements](reuse-pack-overlays.md) describe the
-previous materializing loader, not the current startup path.
+separate filesystem locations.
 
 Colour sprite sheets used by the block/item arrays are limited to 32 MiB of decoded
 RGBA per sheet; long animation strips count by their actual pixels. The loader
@@ -31,11 +30,13 @@ Sound effects are limited to 4 MiB encoded Ogg, 16 MiB of decoded samples, and
 encoded Ogg, 384 MiB of decoded samples, and 20 minutes, including the vanilla
 End music. Each sound must meet its mode's encoded-size, decoded-size, and
 duration limits. An output admits two stream decodes at a time and holds up to
-640 MiB of stream samples across decoding and playback. A sound that exceeds a
-limit does not start; use `stream` for long music instead of buffering it as an
-ordinary effect.
+640 MiB of stream samples across decoding and playback. A sound that exceeds
+its size or duration limit does not start, and the log names it, once until the
+packs are reloaded; use `stream` for long music instead of buffering it as an
+ordinary effect. Vanilla has no such limits. An ordinary effect in stereo at
+44.1 kHz reaches 16 MiB after 47 seconds.
 
-Vanilla 26.3's reload listeners (`Minecraft.<init>`, `Gui`, `Hud`): languages, textures, shaders, sounds, atlases,
+Vanilla 26.4.1's reload listeners (`Minecraft.<init>`, `Gui`, `Hud`): languages, textures, shaders, sounds, atlases,
 fonts, grass / foliage / dry foliage colour maps, models (block states, block models, item definitions), equipment
 assets, paletted textures, entity and block entity renderers, particles, the game renderer (post effects), the level
 renderer, clouds, GPU warn list, regional compliance, splashes and waypoint styles. Every row below comes from one
@@ -49,7 +50,7 @@ The pack offer, its place in configuration, and the client's response are compar
 ## The table
 
 **Works**: Horizon reads it from the pack and draws or plays it like vanilla. **Partly**: some of it.
-**No**: ignored (the vanilla version stays). Proof: a parity harness in `tools/` (compares with the pinned 26.3
+**No**: ignored (the vanilla version stays). Proof: a parity harness in `tools/` (compares with the pinned 26.4.1
 client), a unit test, or the loader reading the resolved resources (vanilla's files go through the same loader, and the
 harness named checks that loader against vanilla).
 
@@ -102,7 +103,7 @@ harness named checks that loader against vanilla).
 | Paintings, mob effect icons | `atlases/paintings.json`, `textures/mob_effect/` | works | loaded from the overlay |
 | Locator bar styles | `waypoint_style/` | works | `locator_bar.rs` loads `waypoint_style/*.json` (`WaypointStyleManager`); `game/interface/locator_bar.rs` draws the bar |
 | Post effects (spectating a creeper, spider or enderman; glowing outlines) | `post_effect/`, `shaders/post/` | works | `post_chain.rs` reads `post_effect/*.json` and `post_glsl.rs` translates the `shaders/post/*.vsh`/`.fsh` with naga, with depth inputs, persistent targets and `TextureInput`. A pack's `entity_outline` chain, or its own version of a shader that chain uses, runs as in vanilla while something glows: after the world, before the hand, over `minecraft:main` and `minecraft:entity_outline` |
-| Core shaders | `shaders/core/`, `shaders/include/` | partly | Translated by naga. `core/gui` draws GUI fills and text highlights; `core/position_tex_color` handles menu and container backgrounds and standalone screen blits with the original texture. GUI atlas sprites still use Horizon's native draw path. `core/position_color` draws the vanilla sunrise/sunset fan on the native non-linear sky path, not GUI fills or debug shapes. `core/text` draws text; `core/rendertype_lines` handles the block outline; `core/sky` and `core/stars` handle the overworld sky disc and stars. `core/item` runs on ordinary unenchanted baked GUI items from the item sheet; `core/entity` runs on ordinary live CPU and posed models using their original entity textures. Special items, item glint, held and dropped items, and special entity passes still draw natively (#13218, #19495). |
+| Core shaders | `shaders/core/`, `shaders/include/` | partly | Translated by naga. `core/gui` draws GUI fills and text highlights, unless it is written for an older version in a way vanilla's compiler refuses (such as inputs without `layout(location = ...)`): then only that shader is ignored, where vanilla removes every selected pack (#29971); `core/position_tex_color` handles menu and container backgrounds and standalone screen blits with the original texture, and HUD and screen sprites with the GUI atlas, stitched as vanilla's. The inverted crosshair and sprites a Polytone modifier changes still draw natively. `core/position_color` draws the vanilla sunrise/sunset fan on the native non-linear sky path, not GUI fills or debug shapes. `core/text` draws text; `core/rendertype_lines` handles the block outline; `core/sky` and `core/stars` handle the overworld sky disc and stars. `core/item` runs on ordinary unenchanted baked GUI items from the items atlas, or the blocks atlas for a sprite only that one has. An `oversized_in_gui` item larger than its slot is first drawn into a texture of its own, which `core/position_tex_color` then puts on the screen, so a pack can hand data from one to the other (#30333); `core/entity` runs on ordinary live CPU and posed models using their original entity textures. Special items, item glint, held and dropped items, and special entity passes still draw natively (#13218, #19495). |
 | OptiFine / CIT Resewn custom item textures (`type=item`: `texture`, `model`, `texture.<name>`, `model.<name>`; `type=armor`: `texture`, `texture.<layer>` with the pre-1.21.2 layer names such as `diamond_layer_1`, `leather_layer_2_overlay`; `type=elytra`: `texture`; `type=enchantment` layers on GUI items; `useGlint=false` in `cit.properties`, which removes vanilla's glint from items) | `optifine/cit/`, `mcpatcher/cit/`, `citresewn/cit/` | partly | `item_render/cit.rs`, `cit_armor.rs`, `cit_glint.rs` and `hud/cit_glint.rs` tests; enchantment layers on held, dropped, framed and worn items, and `anim/` glints, come later; special renderers (heads, shields, banners) keep their vanilla look; only players and armour stands wear CIT armour and elytra, other mobs keep vanilla's; worn trims are unchanged; armour textures above 1024x512 (16 times vanilla's 64x32) draw vanilla |
 | [OptiFine lightmaps](https://optifine.readthedocs.io/custom_lightmaps.html): sky and torch colours by dimension, optional Overworld rain and thunder variants, and optional night vision rows. Fullbright and core lightmap shaders take priority. | `optifine/lightmap/world0.png`, `world0_rain.png`, `world0_thunder.png`, `world-1.png`, `world1.png` (also `mcpatcher/lightmap/`) | works | `gfx::lightmap_tests` |
 | GPU warn list, regional compliance | `gpu_warnlist.json`, `regional_compliancies.json` | n/a | OpenGL driver warnings and play-time notices for some regions; not used |

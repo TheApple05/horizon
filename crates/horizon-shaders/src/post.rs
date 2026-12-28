@@ -509,14 +509,6 @@ pub struct Post {
     pub terrain_cutout: Option<PostProgram>,
     /// What draws translucent terrain (water, stained glass) after deferred.
     pub water: Option<PostProgram>,
-    /// The pack has no program for solid and cutout terrain (none of `gbuffers_terrain`'s
-    /// chain, nor `_solid` or `_cutout`), or for translucent terrain (none of
-    /// `gbuffers_water`'s): nothing draws that terrain, into no buffer nor depth. Iris 1.11.7
-    /// drew no terrain with our probe packs having no gbuffers programs, at the root or in a
-    /// dimension's folder (#10455). A program that is there but doesn't load still leaves its
-    /// terrain to the game.
-    pub terrain_undrawn: bool,
-    pub water_undrawn: bool,
     /// What draws the sky (disc, sunset, stars, void) before terrain.
     pub sky: Option<PostProgram>,
     /// What draws the sun and moon, between the sunset and the stars.
@@ -796,8 +788,6 @@ pub fn load_post(
         terrain: None,
         terrain_cutout: None,
         water: None,
-        terrain_undrawn: false,
-        water_undrawn: false,
         sky: None,
         sky_textured: None,
         sky_visibility: crate::SkyVisibility::parse(properties),
@@ -1296,19 +1286,6 @@ pub fn load_post(
             },
         );
         loader.post.notes.extend(lone);
-        loader.post.terrain_undrawn = !has_solid && !has_cutout;
-        loader.post.water_undrawn = !WATER.iter().any(|n| loader.has(n));
-        for (undrawn, part) in [
-            (loader.post.terrain_undrawn, "terrain"),
-            (loader.post.water_undrawn, "translucent terrain"),
-        ] {
-            if undrawn {
-                loader
-                    .post
-                    .notes
-                    .push(format!("no program for {part}; nothing draws it"));
-            }
-        }
         loader.post.terrain = solid;
         loader.post.water = water.map(|mut p| {
             p.blend = blend(properties, &p.name).unwrap_or(Some(TRANSLUCENT_BLEND));
@@ -2046,9 +2023,7 @@ impl Loader<'_> {
         })
     }
 
-    /// Reads the full vertex and fragment configuration of program `name` without compiling it,
-    /// matching [`Self::load`]'s configuration reads when `name` is present and enabled.
-    fn read_program_config(&mut self, name: &str) {
+    fn config_stages(&self, name: &str) -> Option<(String, String)> {
         let path = |ext: &str| match self.folder {
             "" => format!("{name}.{ext}"),
             f => format!("{f}/{name}.{ext}"),
@@ -2061,9 +2036,15 @@ impl Loader<'_> {
             &self.options,
             &self.switches,
         );
-        if !on || !self.pack.exists(&fsh) || !self.pack.exists(&vsh) {
+        (on && self.pack.exists(&fsh) && self.pack.exists(&vsh)).then_some((vsh, fsh))
+    }
+
+    /// Reads the full vertex and fragment configuration of program `name` without compiling it,
+    /// matching [`Self::load`]'s configuration reads when `name` is present and enabled.
+    fn read_program_config(&mut self, name: &str) {
+        let Some((vsh, fsh)) = self.config_stages(name) else {
             return;
-        }
+        };
         let vertex = self.preprocess(&vsh);
         let fragment = self.preprocess(&fsh);
         self.post.config.read_vertex(&vertex);
@@ -2074,21 +2055,9 @@ impl Loader<'_> {
     /// enabled: those of its fragment shader, as [`Self::load`] reads them; with `shadow`, its
     /// shadow settings too.
     fn read_formats(&mut self, name: &str, shadow: bool) {
-        let path = |ext: &str| match self.folder {
-            "" => format!("{name}.{ext}"),
-            f => format!("{f}/{name}.{ext}"),
-        };
-        let (vsh, fsh) = (path("vsh"), path("fsh"));
-        let on = enabled(
-            self.properties,
-            self.folder,
-            name,
-            &self.options,
-            &self.switches,
-        );
-        if !on || !self.pack.exists(&fsh) || !self.pack.exists(&vsh) {
+        let Some((_, fsh)) = self.config_stages(name) else {
             return;
-        }
+        };
         let fragment = self.preprocess(&fsh);
         if shadow {
             self.post.config.read_formats_and_shadow(&fragment);
@@ -2541,13 +2510,10 @@ mod tests {
         );
     }
 
-    /// #10455, with probe packs of ours in Iris 1.11.7: a pack (or the dimension folder it
-    /// uses) with no gbuffers programs drew no terrain, solid or translucent, into any buffer or
-    /// depth, and the root folder's gbuffers programs didn't draw the Nether's terrain when
-    /// `world-1` had none. A `gbuffers_water` alone draws translucent terrain only (Horizon's
-    /// choice; not measured in Iris).
+    /// A pack, or the dimension folder it uses, with no program for terrain leaves terrain to
+    /// the game, as Iris 1.12.5 does (and doesn't take the root folder's programs for it).
     #[test]
-    fn a_folder_without_terrain_programs_draws_no_terrain() {
+    fn a_folder_without_terrain_programs_leaves_terrain_to_the_game() {
         const VSH: &str = "#version 120\nvoid main() { gl_Position = ftransform(); }";
         const FSH: &str =
             "#version 120\n/* DRAWBUFFERS:0 */\nvoid main() { gl_FragData[0] = vec4(1.0); }";
@@ -2575,16 +2541,11 @@ mod tests {
                 &Macros::standard(),
                 &inputs,
             );
-            (
-                post.terrain.is_some(),
-                post.water.is_some(),
-                post.terrain_undrawn,
-                post.water_undrawn,
-            )
+            (post.terrain.is_some(), post.water.is_some())
         };
-        assert_eq!(load(""), (true, true, false, false));
-        assert_eq!(load("world-1"), (false, false, true, true));
-        assert_eq!(load("world1"), (false, true, true, false));
+        assert_eq!(load(""), (true, true));
+        assert_eq!(load("world-1"), (false, false));
+        assert_eq!(load("world1"), (false, true));
     }
 
     #[test]

@@ -1,7 +1,7 @@
 # Microsoft account sign-in and online-mode play
 
 Horizon signs players in with their Microsoft account in the launcher and joins online-mode
-(authenticated) servers like vanilla 26.3 does. The launcher plays only with an account that owns
+(authenticated) servers like vanilla 26.4.1 does. The launcher plays only with an account that owns
 Minecraft: Java Edition ([the owner gate](#the-owner-gate)), as that account, on LAN and
 offline-mode servers too. There are no offline names. This note is the design, the status of each
 part and what Ludovic has to register.
@@ -47,14 +47,14 @@ All requests use HTTPS and JSON except the two OAuth calls (form-encoded):
 
 1. **Device code**: `POST https://login.microsoftonline.com/consumers/oauth2/v2.0/devicecode`
    (`client_id`, `scope=XboxLive.signin offline_access`). The launcher shows the `user_code` and
-   `verification_uri` (https://www.microsoft.com/link) with a copy button and opens the browser.
-   The device code page takes whatever Microsoft account the browser is signed in to, and the flow has
-   no option for an account picker (no `prompt`, no `login_hint`). To add a different account without any
-   change to the Azure app (#3786), the sign-in panel offers **Open in private window**: the default
-   browser's private window (`launcher/src/private_window.rs`: the `https` ProgId on Windows, LaunchServices
-   on macOS, `xdg-settings` on Linux; `--incognito`, `--inprivate`, `--private`, `--private-window`) has no
-   Microsoft session. Safari and unknown browsers get **Copy link** and a hint instead. **Use a different
-   Microsoft account** opens `login.live.com/logout.srf` and then the code page.
+   `verification_uri` (usually https://www.microsoft.com/link). **Open link** uses the normal browser,
+   so Microsoft may use the account already signed in there. Device codes have no account-picker option
+   (no `prompt`, no `login_hint`). For another account, **Open in private window** requests the same
+   page directly in the default browser's private mode, without signing anyone out. If the button is
+   missing (Safari or an unknown browser), the window doesn't open or a private session already has
+   the wrong account, use **Copy link** or type the address in a fresh private window, a different
+   browser or on another device. Enter the code the launcher currently shows. If it expires, start
+   sign-in again and use the new code.
 2. **Poll** `POST …/consumers/oauth2/v2.0/token` (`grant_type=urn:ietf:params:oauth:grant-type:device_code`)
    every `interval` seconds; `authorization_pending` waits, `slow_down` adds 5 s, `authorization_declined`,
    `expired_token` and `bad_verification_code` end the sign-in with a message. Result: the Microsoft
@@ -338,7 +338,7 @@ player renderer. Until a skin arrives the default skin for the UUID shows (as to
 
 ## Chat signing (part d)
 
-26.3's dedicated servers default to `enforce-secure-profile=true`. A client without a chat session
+26.4.1's dedicated servers default to `enforce-secure-profile=true`. A client without a chat session
 can join and play, but every chat message and signed command argument is refused with "Chat
 disabled due to missing profile public key. Please try reconnecting." (`SignedMessageChain.Decoder.unsigned`).
 To chat on such servers the game (`auth.rs`, `game/network/remote_chat.rs`, `horizon_protocol::secure_chat`):
@@ -391,14 +391,3 @@ Rust unit tests: server hash vectors (Notch, jeb_, simon), RSA wrapping round tr
 X.509 key parsing, AES/CFB8 vectors (already in `horizon-protocol`), the session file (permissions,
 age, deletion), the error mapping. Launcher: the whole token chain against a local mock of the
 Microsoft, Xbox and Minecraft endpoints, and the keychain abstraction with an in-memory backend.
-
-## PR plan
-
-- (a) Game: online-mode handshake, encryption, session join, session file, harness (15/15 checks
-  against vanilla 26.3 on macOS).
-- (c) Launcher: device-code sign-in, token chain, keychain, accounts UI, CLI/MCP (`account list`,
-  `account sign-in`, `account sign-out`, never tokens), session file handoff.
-- (b) Game: skins and capes over HTTPS, the real names and skins in game.
-- (d) Game: chat signing (profile keys, chat session, signed messages and commands).
-
-Each part ships on its own: online mode needs a session, which only (c) creates.

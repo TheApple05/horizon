@@ -953,12 +953,14 @@ fn selecting_creative_tabs_does_not_drop_the_carried_stack_on_release() {
         ]
     }))
     .unwrap();
-    for button in [Button::Left, Button::Right] {
+    for (button, right) in [(Button::Left, false), (Button::Right, true)] {
         let mut clicks = Clicks::default();
         for tab in [1, 1, 0, 1] {
-            select_creative_tab(&mut creative, &mut clicks, tab);
-            assert_eq!(creative.selected, tab);
-            assert_eq!(creative.tab().inventory, tab == 1);
+            // Only a left press selects the tab.
+            let shown = if right { creative.selected } else { tab };
+            let selected = press_creative_tab(&mut creative, &mut clicks, tab, right);
+            assert_eq!(selected, !right);
+            assert_eq!(creative.selected, shown);
             assert_eq!(
                 clicks.release(
                     &Target::<usize>::Outside,
@@ -981,39 +983,42 @@ fn a_ray_starting_inside_a_source_hits_it_at_the_start() {
     let eye = [0.5, 65.62, 0.5];
     let down = [0.0, -1.0, 0.0];
     assert_eq!(
-        clip_start_source(eye, down, 4.5, [0, 65, 0], true),
+        clip_start_source(eye, down, 4.5, [0, 65, 0], 1.0),
         Some(([0, 1, 0], eye))
     );
     // Without water above, 0.62 is still below the surface (8/9).
     assert_eq!(
-        clip_start_source(eye, [0.0, 1.0, 0.0], 4.5, [0, 65, 0], false),
+        clip_start_source(eye, [0.0, 1.0, 0.0], 4.5, [0, 65, 0], OPEN_SOURCE),
         Some(([0, -1, 0], eye))
     );
     // Looking ahead, slightly down: SOUTH's dot product is largest.
     let ahead = [0.0, -0.2f64, 0.98f64.sqrt()];
     assert_eq!(
-        clip_start_source(eye, ahead, 4.5, [0, 65, 0], true),
+        clip_start_source(eye, ahead, 4.5, [0, 65, 0], 1.0),
         Some(([0, 0, -1], eye))
     );
 }
+
+/// `FlowingFluid.getOwnHeight` of a source.
+const OPEN_SOURCE: f64 = (8.0f32 / 9.0f32) as f64;
 
 /// Eyes above a surface source's 8/9: a ray going down enters it through
 /// the top inside the block; level or rising rays miss it.
 #[test]
 fn a_ray_starting_above_a_source_surface_enters_through_the_top() {
     let eye = [0.5, 65.95, 0.5];
-    let hit = clip_start_source(eye, [0.0, -1.0, 0.0], 4.5, [0, 65, 0], false);
+    let hit = clip_start_source(eye, [0.0, -1.0, 0.0], 4.5, [0, 65, 0], OPEN_SOURCE);
     let (face, point) = hit.unwrap();
     assert_eq!(face, [0, 1, 0]);
     assert!((point[1] - (65.0 + f64::from(8.0f32 / 9.0f32))).abs() < 1e-12);
     assert_eq!(
-        clip_start_source(eye, [1.0, 0.0, 0.0], 4.5, [0, 65, 0], false),
+        clip_start_source(eye, [1.0, 0.0, 0.0], 4.5, [0, 65, 0], OPEN_SOURCE),
         None
     );
     // Leaves the block sideways before it comes down to the surface.
     let shallow = [0.995f64.sqrt(), -0.0707, 0.0];
     assert_eq!(
-        clip_start_source(eye, shallow, 4.5, [0, 65, 0], false),
+        clip_start_source(eye, shallow, 4.5, [0, 65, 0], OPEN_SOURCE),
         None
     );
 }

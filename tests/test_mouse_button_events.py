@@ -22,6 +22,7 @@ class MouseButtonEventsTests(unittest.TestCase):
 use std::collections::HashSet;
 #[derive(Clone, Copy, PartialEq)] enum ElementState { Pressed, Released }
 #[derive(Clone, Copy, Debug, PartialEq)] enum InputOrigin { User, Agent, Game }
+mod input_trace { pub(super) use super::InputOrigin; }
 enum WindowEvent { MouseInput { state: ElementState, button: i32 }, Resized(()), Other }
 fn glfw_button(button: i32) -> i32 { button }
 fn glfw_modifiers(modifiers: u32) -> u32 { modifiers }
@@ -51,6 +52,9 @@ impl Game {
         assert_eq!((hook, button), ("mouse_button_pre", 2));
         assert_eq!(self.physical_buttons.contains(&button), pressed);
         assert!(self.routed.replace(origin).is_none());
+    }
+    fn handle_window_event_inner(&mut self, event_loop: (), event: WindowEvent) {
+        self.dispatch_window_event(event_loop, event, InputOrigin::User);
     }
     fn dispatch_window_event(&mut self, _: (), _: WindowEvent, origin: InputOrigin) {
         assert!(self.routed.replace(origin).is_none());

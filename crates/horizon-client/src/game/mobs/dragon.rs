@@ -1750,6 +1750,29 @@ impl Game<'_> {
         (uuid, entity)
     }
 
+    /// The living of [`Self::fight_players`] whose box meets `area`, in its order, without what
+    /// it works out for each player (how visible each one's armor and effects leave it).
+    pub(super) fn fight_players_in(&self, area: Aabb) -> Vec<FightWho> {
+        let host = self.player.as_ref().filter(|p| {
+            p.bounds().intersects(area)
+                && !p.health.dead_or_dying()
+                && !self.current_staff_vanished()
+        });
+        let guests = self.lan.iter().flat_map(|h| {
+            h.hub.guests.iter().filter(move |g| {
+                super::lan_mobs::guest_bounds(g).intersects(area)
+                    && !g.dead
+                    && h.hub.here(g)
+                    && g.loaded
+                    && !h.staff_vanished(g.uuid)
+            })
+        });
+        host.map(|_| FightWho::Host)
+            .into_iter()
+            .chain(guests.map(|g| FightWho::Guest(g.conn)))
+            .collect()
+    }
+
     pub(super) fn fight_players(&self) -> Vec<FightPlayer> {
         let mut out = Vec::new();
         if let Some(p) = self.player.as_ref()
@@ -4256,7 +4279,13 @@ impl Game<'_> {
     /// The boss bars' draws on a `w` x `h` GUI.
     pub(super) fn boss_bar_draws(&self, w: i32, h: i32) -> Vec<hud_layout::GuiDraw> {
         let now = horizon_client::boss_overlay::now_millis();
-        let bars = self.boss_overlay.bars(now);
+        let mut bars = self.boss_overlay.bars(now);
+        if mod_api::__private::listened(mod_api::HookId::DrawnText) {
+            for bar in &mut bars {
+                bar.name = bar.name.resolve_legacy();
+                self.drawn_text(mod_api::DrawnTextKind::BossBarName, &mut bar.name);
+            }
+        }
         // NeoForge's `CustomizeGuiOverlayEvent.BossEventProgress`, asked per
         // bar only while a mod listens.
         let customized = mod_api::__private::listened(mod_api::HookId::CustomizeBossEventProgress);

@@ -7,6 +7,7 @@ use std::{
     fs::{self, File},
     path::{Path, PathBuf},
     process::{Child, Command, ExitStatus, Stdio},
+    sync::atomic::{AtomicBool, Ordering},
     thread,
     time::{Duration, Instant},
 };
@@ -17,6 +18,13 @@ const POLL: Duration = Duration::from_millis(100);
 
 fn io(error: std::io::Error) -> Failure {
     Failure::unreachable(format!("isolated client: {error}"))
+}
+
+pub(super) fn check_owner(closed: &AtomicBool) -> Result<(), Failure> {
+    if closed.load(Ordering::Acquire) {
+        return Err(Failure::unreachable("isolated MCP owner disconnected"));
+    }
+    Ok(())
 }
 
 fn hex_id(id: &str) -> bool {
@@ -481,7 +489,7 @@ impl Instance {
         Ok(())
     }
 
-    fn probe(&self, game: &Path, developer: bool) -> Result<(), Failure> {
+    fn probe(&self, game: &Path, developer: bool, closed: &AtomicBool) -> Result<(), Failure> {
         let (path, file) =
             secure_temp::create_new_with_random_retry(&self.root.join("launch-api.json"))
                 .map_err(io)?;
@@ -491,7 +499,7 @@ impl Instance {
             .stdout(file)
             .stderr(Stdio::null());
         let mut probe = Process::start(cmd)?;
-        let status = probe.wait(STOP)?;
+        let status = probe.wait(STOP, Some(closed))?;
         let supported = status.success()
             && path.metadata().map_err(io)?.len() < 1024 * 1024
             && serde_json::from_slice::<Value>(&fs::read(path).map_err(io)?)
@@ -540,9 +548,16 @@ impl Process {
         }
     }
 
-    fn wait(&mut self, limit: Duration) -> Result<ExitStatus, Failure> {
+    fn wait(
+        &mut self,
+        limit: Duration,
+        closed: Option<&AtomicBool>,
+    ) -> Result<ExitStatus, Failure> {
         let until = Instant::now() + limit;
         loop {
+            if let Some(closed) = closed {
+                check_owner(closed)?;
+            }
             if let Some(status) = self.child.try_wait().map_err(io)? {
                 return Ok(status);
             }
@@ -574,7 +589,11 @@ pub(super) struct Game {
 }
 
 impl Game {
-    fn launch(options: &Options, original_home: &Path) -> Result<(Self, PathBuf), Failure> {
+    fn launch(
+        options: &Options,
+        original_home: &Path,
+        closed: &AtomicBool,
+    ) -> Result<(Self, PathBuf), Failure> {
         let base = std::path::absolute(std::env::temp_dir()).map_err(io)?;
         let instance = Instance::open(&base, options)?;
         let mut evidence = Evidence::new(
@@ -594,11 +613,12 @@ impl Game {
         let start = || -> Result<(Process, PathBuf), Failure> {
             let developer = std::env::var_os("HORIZON_AGENT_DEVELOPER_SINGLE_PLAYER").as_deref()
                 == Some(std::ffi::OsStr::new("1"));
-            instance.probe(&options.game, developer)?;
+            instance.probe(&options.game, developer, closed)?;
             if let Some(jars) = std::env::var_os("HORIZON_AGENT_JARS") {
                 evidence.stage = "jars";
                 instance.stage_jars(Path::new(&jars))?;
             }
+            check_owner(closed)?;
             evidence.stage = "spawn";
             let id = secure_temp::random_hex().map_err(io)?;
             let mut socket = instance.root.join(format!("hz-agent-{id}.sock"));
@@ -740,6 +760,7 @@ impl Session {
     }
 
     pub(super) fn check_child(&mut self) -> Result<(), Failure> {
+        check_owner(&self.owner_closed)?;
         self.allowed()?;
         let game = self.owned.as_mut().ok_or_else(not_started)?;
         horizon_core::no_ai::check(&game.instance.home).map_err(|_| Failure::denied())?;
@@ -754,13 +775,15 @@ impl Session {
             ));
         }
         let options = Options::parse(words)?;
-        let (game, socket) = Game::launch(&options, &self.home)?;
+        check_owner(&self.owner_closed)?;
+        let until = Instant::now() + START;
+        let (game, socket) = Game::launch(&options, &self.home, &self.owner_closed)?;
         self.socket = socket;
         self.client = None;
         self.owned = Some(game);
         self.held = false;
         self.exporting = false;
-        let result = self.ready(&options);
+        let result = self.ready(&options, until);
         match result {
             Ok(info) => Ok(info),
             Err(mut f) => {
@@ -771,8 +794,7 @@ impl Session {
         }
     }
 
-    fn ready(&mut self, options: &Options) -> Result<Value, Failure> {
-        let until = Instant::now() + START;
+    fn ready(&mut self, options: &Options, until: Instant) -> Result<Value, Failure> {
         let mut client = loop {
             self.check_child()?;
             if self.socket.exists()
@@ -790,6 +812,8 @@ impl Session {
             }
             thread::sleep(POLL);
         };
+        client.owner_closed = Some(self.owner_closed.clone());
+        client.startup = Some(until);
         let id = endpoint_id(&self.socket).unwrap().to_owned();
         self.owned.as_mut().unwrap().evidence.stage = "hello";
         let hello = verify(&mut client, &id)?;
@@ -811,16 +835,13 @@ impl Session {
             self.owned.as_mut().unwrap().evidence.stage = "first-ui";
             self.game("ui")?;
         }
-        self.client
-            .as_ref()
-            .unwrap()
-            .writer
-            .set_read_timeout(self.timeout.or(Some(START)))
-            .map_err(io)?;
         self.check_child()?;
         // World entry and renderer creation can finish after the initial handshake.
-        let hello = verify(self.client.as_mut().unwrap(), &id)?;
+        let client = self.client.as_mut().unwrap();
+        let hello = verify(client, &id)?;
         options.check(&hello)?;
+        client.startup = None;
+        client.timeout = self.timeout.or(Some(START));
         let game = self.owned.as_mut().unwrap();
         game.evidence.hello(&hello);
         game.evidence.stage = "running";
@@ -847,14 +868,14 @@ impl Session {
         let mut finish = || -> Result<(), Failure> {
             let status = if stop {
                 game.process.child.stdin.take();
-                game.process.wait(STOP)?
+                game.process.wait(STOP, None)?
             } else {
                 loop {
                     if let Err(denied) = self.allowed() {
                         game.process.child.stdin.take();
                         // Allow the normal world save even when access was
                         // revoked from outside the supervised home.
-                        let _ = game.process.wait(STOP);
+                        let _ = game.process.wait(STOP, None);
                         return Err(denied);
                     }
                     if let Some(status) = game.process.child.try_wait().map_err(io)? {
@@ -870,13 +891,19 @@ impl Session {
             }
             Ok(())
         };
-        finish().map_err(|mut f| {
+        let result = finish().map_err(|mut f| {
             game.report(&mut f);
             f
-        })?;
+        });
         drop(game.process);
         drop(game.endpoint);
-        game.instance.close()
+        result
+            .and_then(|()| game.instance.close())
+            .map_err(|mut f| {
+                // The lease is terminal even if saving or removing the run failed.
+                f.reply["session_ended"] = json!(true);
+                f
+            })
     }
 }
 

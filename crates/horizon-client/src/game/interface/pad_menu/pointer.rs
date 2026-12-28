@@ -30,7 +30,7 @@ impl Game<'_> {
     }
 
     /// Send the window a pointer move to `at` (GUI pixels), as the mouse would.
-    pub(super) fn pad_pointer_to(&mut self, event_loop: &dyn EventLoopCtl, at: (f32, f32)) {
+    pub(in crate::game) fn pad_pointer_to(&mut self, event_loop: &dyn EventLoopCtl, at: (f32, f32)) {
         let (Some(id), Some(batch)) = (self.virtual_window_id(), self.pointer_metrics()) else {
             return;
         };
@@ -51,7 +51,7 @@ impl Game<'_> {
         self.pad.menu.pos = Some(self.cursor.input());
     }
 
-    pub(super) fn pad_pointer_button(
+    pub(in crate::game) fn pad_pointer_button(
         &mut self,
         event_loop: &dyn EventLoopCtl,
         right: bool,
@@ -210,7 +210,7 @@ impl Game<'_> {
         self.pad.menu.step_scroll = false;
     }
 
-    pub(super) fn pad_wheel(&mut self, event_loop: &dyn EventLoopCtl, x: f32, y: f32) {
+    pub(in crate::game) fn pad_wheel(&mut self, event_loop: &dyn EventLoopCtl, x: f32, y: f32) {
         // Another row can scroll under the armed button's rect.
         self.pad.menu.armed = None;
         let Some(id) = self.virtual_window_id() else {

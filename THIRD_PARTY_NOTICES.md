@@ -97,7 +97,8 @@ world wrong. Its GL backend copies depth and stencil textures with a framebuffer
 an adapter that offers neither `IDXGIAdapter4` nor `IDXGIAdapter3`, where an `unwrap` ended the
 program. Its Metal backend offers mesh shaders only with Metal 3 (macOS 13 / iOS 16) on physical
 devices, where older systems lack the mesh encoder selectors (#26623). It also skips the indirect
-command buffer probe in the iOS Simulator, whose driver aborts on it. Its Vulkan backend answers
+command buffer probe in the iOS Simulator, whose driver aborts on it. If Metal returns no command
+queue, it lets Horizon try another adapter instead of panicking (#30050). Its Vulkan backend answers
 a device poll on a lost device with unfinished work, where
 wgpu panicked on the error. It also lets Horizon try another adapter when Vulkan refuses a
 device feature or extension at startup (#28521). On its Metal backend `HORIZON_METAL_LEGACY_INTEL=0` or `=1` turns the
@@ -113,10 +114,14 @@ them. It is licensed under MIT or Apache-2.0; both licenses are in that folder
 fixes to its GLSL frontend and dead override branch pruning in its pipeline-constants pass, each applied in the commit that needed it. It is licensed under MIT or Apache-2.0; both licenses
 are in that folder (`LICENSE.MIT`, `LICENSE.APACHE`).
 
+The GLSL frontend reads `mat2`, `mat3x2` and `mat4x2` in `std140` uniform blocks with
+16-byte spacing between columns, including in arrays and nested structs.
 The GLSL frontend also resets the common type for each comma-separated declarator so one
 variable's array specifier does not change later variables.
 It reads a name as a type only while no variable of that name is in scope, so
 `faceData faceData = ...; faceData.light` reads the variable's member.
+A global whose initializer is not a constant (`vec2 a = fract(UV0);`) is set in the entry point
+before `main` runs, where the initializer was dropped without an error.
 
 The HLSL backend also avoids emitting a duplicate `SV_GroupIndex` parameter and call argument in
 nested mesh/task shader wrappers when the entry point already declares `@builtin(local_invocation_index)`.

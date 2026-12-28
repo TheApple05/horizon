@@ -1084,7 +1084,9 @@ impl Game<'_> {
         let mut mob = Mob::new(self.next_entity, t, from.position, from.yaw);
         horizon_client::mobs::conversion::single(&from, &mut mob, params);
         self.transfer_conversion_identity(from.id, mob.id);
-        if matches!(from.species(), Species::Zombie | Species::Husk) {
+        if horizon_client::mobs::doors::is_zombie(from.species())
+            && horizon_client::mobs::doors::is_zombie(mob.species())
+        {
             let at = [from.position.x, from.position.y, from.position.z];
             let special = self.local_difficulty(at).special();
             horizon_client::mobs::finalize::zombie_attributes(
@@ -10038,6 +10040,7 @@ impl Game<'_> {
                 models.set_rotation_cache_enabled(!self.settings.horizon.taa);
                 models.begin(&mut self.skin_frame.borrow_mut(), stored);
                 models.tagged = renderer.is_some_and(|r| r.skins_tagged());
+                models.creeper_poses = false;
             }
             None => self.skin_frame.borrow_mut().clear_draws(),
         }
@@ -10148,12 +10151,25 @@ impl Game<'_> {
             .borrow_mut()
             .begin(self.skin_models.borrow().generation());
         let (skinning, hooks) = (self.skinning(), self.mob_render_listened());
+        let separate_skins = skinning
+            && self.pack_ids.is_none()
+            && self.native_shaders.picked.is_empty()
+            && self.renderer.as_ref().is_some_and(|r| r.skins_cutouts());
         let mob_data = self.res.mob_data();
         // Mobs the cave-culling graph proves out of sight are left out before their model is
         // built, as those out of the view frustum are: they get no render hooks either.
         let section_precheck = !self.occlusion.shadow_casters.0
             && self.entity_culling_mode() != EntityCullingMode::Off;
         let mob_packs = horizon_client::mobs::render::packs(mob_data);
+        // Retained poses translate each part independently. Leave them,
+        // mod hooks and packs on the ordinary matrix walk.
+        self.skin_models.borrow_mut().creeper_poses = skinning
+            && self.settings.horizon.simple_distant_mobs == 0
+            && self.pack_ids.is_none()
+            && self.native_shaders.picked.is_empty()
+            && !atlas.core_models().entity
+            && !mob_packs.has_cem()
+            && mod_api::__private::mods().is_empty();
         // What custom entity model animations read of the frame (only when CEM packs are loaded).
         if mob_packs.has_cem() {
             horizon_client::mobs::cem_anim::set_frame(horizon_client::mobs::cem_anim::Frame {
@@ -10310,14 +10326,56 @@ impl Game<'_> {
             // A far mob's hands are left empty.
             let mut held_drawn = distant && horizon_client::mobs::held::only_hands(mob);
             // Between the frames a far mob is posed in, its last pose again.
-            let reuses =
-                distant && mob_bodies::reuses_pose(mob) && !want_parts && !mob_packs.has_cem();
-            let dynamic_skin = mob
+            let dynamic = mob
                 .skin
                 .as_deref()
-                .and_then(|s| self.dynamic_textures.lookup(s).map(|(h, _)| h));
+                .and_then(|s| self.dynamic_textures.player_skin(s));
+            let dynamic_skin = dynamic.map(|(handle, _)| handle);
+            // Sort faces on the GPU only for a nearest-filtered cutout.
+            let posable = posable
+                && dynamic.is_none_or(|(_, cutout)| cutout && outline.is_none() && separate_skins);
+            let mut reuses = distant && posable && !want_parts && !mob_packs.has_cem();
+            if distant && horizon_client::mobs::render::avatar(mob) {
+                use distant_mobs::{Avatar, Texture};
+                let texture = dynamic_skin.map(Texture::Standalone).or_else(|| {
+                    let name = mob.skin.as_deref().unwrap_or(&mob.kind.texture);
+                    if mob_packs.has_sprite_variants(name) {
+                        return None;
+                    }
+                    lookup(name).map(|uv| Texture::Atlas(uv.map(f32::to_bits)))
+                });
+                reuses &= mob.death_time == 0
+                    && !horizon_client::mobs::render::red_overlay(mob)
+                    && texture.is_some()
+                    && self.skin_models.borrow().tagged
+                    && mob.skin_3d.is_none()
+                    && mob.emote.is_none()
+                    && !mob.extra.spectator
+                    && hidden.is_empty()
+                    && !hooks.any_pre()
+                    && _stock_layers.is_none()
+                    && !mod_api::__private::listened(mod_api::HookId::RenderLivingTint)
+                    && !mod_api::__private::listened(mod_api::HookId::LivingModelPosed);
+                let mut far = self.distant_mobs.borrow_mut();
+                far.appearance(
+                    mob.id,
+                    texture.map(|texture| Avatar {
+                        texture,
+                        slim: mob.slim,
+                        hidden: mob.extra.hidden_model_parts,
+                        light: packed,
+                    }),
+                );
+                if !reuses {
+                    far.forget(mob.id);
+                }
+            } else if distant {
+                // The server may reuse a despawned player's entity id.
+                self.distant_mobs.borrow_mut().appearance(mob.id, None);
+                reuses = reuses && mob_bodies::reuses_pose(mob);
+            }
             horizon_client::mobs::render::with_dynamic_skin(dynamic_skin, || {
-                if posable && dynamic_skin.is_none() {
+                if posable {
                     let mut models = self.skin_models.borrow_mut();
                     let mut frame = self.skin_frame.borrow_mut();
                     let mark = frame.mark();
@@ -10326,6 +10384,7 @@ impl Game<'_> {
                         horizon_client::mobs::render::base_transform(mob, alpha as f32, camera)
                     });
                     if let Some((draws, base)) = distant_mobs.kept(mob.id).zip(base) {
+                        frame.has_cutouts |= dynamic_skin.is_some();
                         skinned = Some((mark, draws.push(&mut frame, base)));
                         return;
                     }
@@ -11552,6 +11611,44 @@ mod tests {
             let new = uuid_text(game.uuid_for(id));
             assert_eq!(game.score.board.players_team(&new).unwrap().name, "test");
             assert!(game.score.board.players_team(&old).is_none());
+        });
+    }
+
+    /// Both of `Zombie`'s trackers end in `handleAttributes` on the mob the
+    /// conversion made, whichever kind converted: a drowned freezing into a
+    /// zombie gets the spawn rolls of a zombie (`KnockbackResistance`'s
+    /// `random_spawn_bonus`).
+    #[test]
+    #[ignore = "daily"]
+    fn a_drowned_freezing_into_a_zombie_gets_the_zombie_spawn_rolls() {
+        use horizon_client::mobs::conversion::Params;
+        use horizon_client::mobs::finalize::{Attr, value};
+        use horizon_core::geometry::Vec3;
+
+        super::super::native_entity_refs::tests::with_game(|game| {
+            let kind = game
+                .res
+                .mob_types()
+                .get("minecraft:drowned")
+                .unwrap()
+                .clone();
+            let from = Mob::new(100, kind, Vec3::ZERO, 0.0);
+            game.mobs.push(from.clone());
+            game.next_entity = 100;
+            let id = game
+                .convert_to(
+                    &from,
+                    "minecraft:zombie",
+                    Params {
+                        keep_equipment: false,
+                        preserve_can_pick_up_loot: true,
+                    },
+                    false,
+                    |_, _| {},
+                )
+                .unwrap();
+            let zombie = game.mobs.iter().find(|m| m.id == id).unwrap();
+            assert!(value(zombie, Attr::KnockbackResistance) > 0.0);
         });
     }
 

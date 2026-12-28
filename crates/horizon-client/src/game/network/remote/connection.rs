@@ -118,6 +118,7 @@ impl Game<'_> {
         realm: bool,
         server_name: Option<&str>,
     ) -> Result<()> {
+        self.require_session_packages()?;
         super::super::world_loading::preload_server_loot(
             &self.options.resources,
             &self.res.core.item_data,

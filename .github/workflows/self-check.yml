@@ -5,18 +5,18 @@ name: self-check
 # repository's own branches have `checks`. A branch's first run compiles everything; later ones find their third-party
 # crates in the fork's Actions cache (docs/ci-runners.md#forks).
 on:
-  workflow_call:
+  workflow_dispatch:
     inputs:
-      revision:
-        type: string
-        required: true
+      upstream:
+        description: The repository the pull request goes to
+        default: horizon-rust/horizon
 permissions:
   contents: read
 concurrency:
-  group: self-check-${{ inputs.revision }}
+  group: self-check-${{ github.ref }}
   cancel-in-progress: true
 env:
-  UPSTREAM: horizon-rust/horizon
+  UPSTREAM: ${{ inputs.upstream || 'horizon-rust/horizon' }}
   HORIZON_TELEMETRY_URL: "off"
   # A backend Linux lacks: GPU tests return early, as in `checks`. The result job's block says so.
   WGPU_BACKEND: dx12
@@ -31,7 +31,6 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.revision }}
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
@@ -47,7 +46,7 @@ jobs:
     name: ${{ matrix.part }}
     needs: plan
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -66,7 +65,6 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.revision }}
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
@@ -110,7 +108,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:
-          name: self-check-${{ inputs.revision }}-${{ matrix.part }}
+          name: self-check-${{ matrix.part }}
           path: ${{ runner.temp }}/results
           retention-days: 1
   result:
@@ -123,13 +121,12 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.revision }}
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: self-check-${{ inputs.revision }}-*
+          pattern: self-check-*
           path: ${{ runner.temp }}/results
       - name: The block for the pull request
         shell: bash # with pipefail: a failed check fails this job through tee

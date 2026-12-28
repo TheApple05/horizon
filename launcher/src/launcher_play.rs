@@ -275,10 +275,14 @@ impl Launcher {
         let Some((wanted, built)) = self.deferred_play_after_build.take() else {
             return;
         };
-        if self
+        if let Some(i) = self
             .selected_instance()
-            .is_some_and(|i| i.id == wanted && i.version.as_deref() == Some(built.as_str()))
+            .filter(|i| i.id == wanted && i.version.as_deref() == Some(built.as_str()))
         {
+            if !horizon_launcher::native_status::trial_current(&i.home, &built) {
+                self.native_error = Some(horizon_launcher::held_update::changed().into());
+                return;
+            }
             self.play();
         }
     }
@@ -807,7 +811,11 @@ impl Launcher {
             self.instances
                 .list
                 .iter()
-                .find(|i| Some(&i.id) == instance_id.as_ref())
+                .find(|i| {
+                    instance_id
+                        .as_deref()
+                        .is_some_and(|id| i.matches_home_id(id))
+                })
                 .map(|i| i.work.clone())
         });
         if let Some(why) = work.as_deref().and_then(|w| self.pack_folder_busy(w)) {
@@ -838,7 +846,11 @@ impl Launcher {
             .instances
             .list
             .iter()
-            .find(|i| Some(&i.id) == instance_id.as_ref())
+            .find(|i| {
+                instance_id
+                    .as_deref()
+                    .is_some_and(|id| i.matches_home_id(id))
+            })
             .filter(|_| self.starting_pack.is_none());
         let auto = selected.map(|i| mods_page::AutoTarget {
             instance: i.clone(),

@@ -363,7 +363,9 @@ struct Glide {
     fed: (f64, f64),
     started: Instant,
     over: Duration,
-    /// Set when feeding motion, cleared by the mouse handler even without a GPU.
+    /// A regular client completes motion only after its next rendered frame.
+    fed_frame: u64,
+    /// Agent sessions also work without a GPU. The mouse handler acknowledges motion.
     awaiting_turn: bool,
     deadline: Instant,
     reply: Sender<String>,
@@ -1080,7 +1082,7 @@ impl Game<'_> {
         if !a.has("sneak") {
             return None;
         }
-        self.keys.press(KeyCode::ShiftLeft, Source::Agent);
+        self.keys.press_task(KeyCode::ShiftLeft);
         Some(SneakClick {
             click_tick: Some(self.ticks + 2),
             aim,
@@ -1109,6 +1111,16 @@ impl Game<'_> {
     fn release_agent_keys(&mut self) {
         for k in MOVE_KEYS {
             self.keys.release(&k, Source::Agent);
+        }
+        self.release_task_input(true);
+    }
+
+    fn release_task_input(&mut self, buttons: bool) {
+        for k in MOVE_KEYS {
+            self.keys.release_task(&k);
+        }
+        if !buttons {
+            return;
         }
         if self.left {
             let _ = self.agent_mouse(MouseButton::Left, false);
@@ -1178,17 +1190,27 @@ impl Game<'_> {
         let device_id = DeviceId::dummy();
         for (i, &(x, y)) in points.iter().enumerate() {
             let position = metrics.window_position((x, y));
+            let moved = WindowEvent::CursorMoved {
+                device_id,
+                position,
+            };
             self.handle_window_event(
                 event_loop,
                 id,
-                WindowEvent::CursorMoved {
-                    device_id,
-                    position,
-                },
+                moved.clone(),
                 super::input_trace::InputOrigin::Agent,
             );
             if i == 0 {
                 self.agent_mouse_event(event_loop, button, "down")?;
+                // A hand's drag also moves over what it pressed: that takes the first slot.
+                if points.len() > 1 {
+                    self.handle_window_event(
+                        event_loop,
+                        id,
+                        moved,
+                        super::input_trace::InputOrigin::Agent,
+                    );
+                }
             }
         }
         self.agent_mouse_event(event_loop, button, "up")
@@ -1354,7 +1376,7 @@ impl Game<'_> {
                     keys.push(KeyCode::Space);
                 }
                 for &k in &keys {
-                    self.keys.press(k, Source::Agent);
+                    self.keys.press_task(k);
                 }
                 let from = self.player.as_ref().map_or(Vec3::ZERO, |p| p.position);
                 let until = Instant::now() + Duration::from_secs_f64(seconds);
@@ -1368,7 +1390,7 @@ impl Game<'_> {
             }
             "jump" => {
                 self.require_playing_screen()?;
-                self.keys.press(KeyCode::Space, Source::Agent);
+                self.keys.press_task(KeyCode::Space);
                 let from_y = self.player.as_ref().map_or(0.0, |p| p.position.y);
                 let release_tick = self.ticks + 3;
                 self.start_task(
@@ -2022,6 +2044,7 @@ impl Game<'_> {
             fed: (0.0, 0.0),
             started: now,
             over,
+            fed_frame: self.frames,
             awaiting_turn: false,
             deadline: now + over + Duration::from_secs(10),
             reply: reply.clone(),
@@ -2077,9 +2100,15 @@ impl Game<'_> {
             self.mouse.add_motion(step.0, step.1);
             self.agent_pointer = true;
             g.fed = due;
+            g.fed_frame = self.frames;
             g.awaiting_turn = true;
         }
-        if t >= 1.0 && !g.awaiting_turn {
+        let turned = if self.options.agent_session.is_some() {
+            !g.awaiting_turn
+        } else {
+            self.frames > g.fed_frame
+        };
+        if t >= 1.0 && turned {
             let extra = match g.aim {
                 Some("block") | Some("entity") => json!({ "target": self.looking_at() }),
                 _ => json!({}),
@@ -2107,7 +2136,7 @@ impl Game<'_> {
         };
         if task.cancelled.load(Ordering::Relaxed) {
             if task.kind.releases_input() {
-                self.release_agent_keys();
+                self.release_task_input(!task.kind.moves_player());
             }
             return;
         }
@@ -2125,7 +2154,7 @@ impl Game<'_> {
             value["action"]["input_seq"] = task.input_seq.into();
         }
         if task.kind.releases_input() {
-            self.release_agent_keys();
+            self.release_task_input(!task.kind.moves_player());
         }
         let _ = task.reply.send(value.to_string());
     }
@@ -2165,7 +2194,7 @@ impl Game<'_> {
         match kind {
             TaskKind::Move { keys, until, from } => {
                 for &k in keys.iter() {
-                    self.keys.press(k, Source::Agent);
+                    self.keys.press_task(k);
                 }
                 if Instant::now() < *until && !timed_out {
                     return None;
@@ -2192,7 +2221,7 @@ impl Game<'_> {
                 from_y,
             } => {
                 if self.ticks >= *release_tick || timed_out {
-                    self.keys.release(&KeyCode::Space, Source::Agent);
+                    self.keys.release_task(&KeyCode::Space);
                     let on_ground = self.player.as_ref().is_some_and(|p| p.ground.on_ground);
                     if on_ground || timed_out {
                         return Some(
@@ -2224,7 +2253,7 @@ impl Game<'_> {
                     && let Some(at) = s.click_tick
                 {
                     // Again after a chat screen released it.
-                    self.keys.press(KeyCode::ShiftLeft, Source::Agent);
+                    self.keys.press_task(KeyCode::ShiftLeft);
                     if self.ticks < at && !timed_out && interrupted.is_none() {
                         return None;
                     }
@@ -2283,7 +2312,7 @@ impl Game<'_> {
                     return None;
                 }
                 if sneak.is_some() {
-                    self.keys.release(&KeyCode::ShiftLeft, Source::Agent);
+                    self.keys.release_task(&KeyCode::ShiftLeft);
                 }
                 let after = pos.map(|p| self.block_json(p));
                 let used = delta(inventory, &self.inventory_counts());
@@ -2413,9 +2442,9 @@ impl Game<'_> {
         if d[0].abs() + d[1].abs() > 1e-3 {
             self.face_yaw((-d[0]).atan2(d[1]).to_degrees() as f32);
         }
-        self.keys.press(KeyCode::KeyW, Source::Agent);
+        self.keys.press_task(KeyCode::KeyW);
         if g.sprint {
-            self.keys.press(KeyCode::ControlLeft, Source::Agent);
+            self.keys.press_task(KeyCode::ControlLeft);
         }
         // Step up onto the next block, or out of water.
         let in_water = {
@@ -2430,9 +2459,9 @@ impl Game<'_> {
             g.jump_until = self.ticks + 4;
         }
         if self.ticks < g.jump_until || in_water {
-            self.keys.press(KeyCode::Space, Source::Agent);
+            self.keys.press_task(KeyCode::Space);
         } else {
-            self.keys.release(&KeyCode::Space, Source::Agent);
+            self.keys.release_task(&KeyCode::Space);
         }
         None
     }

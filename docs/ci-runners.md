@@ -15,7 +15,7 @@ we have to the max") every job that can runs on our own machines, and GitHub's p
 | `playhorizon-ci-1`, `playhorizon-ci-2` | playhorizon | `playhorizon-ci` | Nothing routed since 2026-11-03 (they took `checks` of this repository's own pull requests with the old `SELF_HOSTED_CI=all`) |
 | `playhorizon-horizon` | playhorizon, when registered | `horizon-game` | Pull-request parity ([release-flow.md](release-flow.md#the-parity-job)): automatic only with `SELF_HOSTED_PARITY=true`, otherwise only a `run-parity`/`frame-identity` label queues it; no current repository runner advertises this label |
 | `z2-parity-main` | z2-mini Linux, dedicated service user | `horizon-parity-main` | `parity-main` every night and on trusted manual dispatches on `main` |
-| `ludovics-mac-mini*` | Mac mini, gone since 2026-12 | `horizon-release`, `horizon-nightly` | The nightly audit and any remaining Mac-only job wait for a Mac; the game's macOS builds run on GitHub's `macos-15` |
+| `ludovics-mac-mini*` | Mac mini, gone since 2026-12 | `horizon-release`, `horizon-nightly` | The nightly audit and any remaining Mac-only job wait for a Mac; the game and SDK use `blacksmith-12vcpu-macos-15` |
 
 The parity service has a private, read-only copy of the imported Minecraft data. Its systemd unit hides all user homes,
 has no access to SSH, Bitwarden or agent-vault files, denies private and tailnet network ranges, and runs a root-owned
@@ -27,7 +27,8 @@ runners were removed. playhorizon's runners are installed by `tools/ci/checks-ru
 while the runner is idle.
 
 Blacksmith's runners (outside GitHub's 20-job pool) took over from GitHub's on 2026-11-17 for jobs that hold no
-secret and neither publish nor release: `checks`' `verify` ([below](#verify-on-blacksmith)), `perf-wasm`,
+secret and neither publish nor release: `checks`' `verify` ([below](#verify-on-blacksmith)), `perf-wasm`, `launcher`'s
+`test` (Windows ARM64 on GitHub's),
 `cargo-horizon-mod`'s `plan`, `wasm std hosts`, `needs-info`, `stale pull requests`, `l10n (changed paths)`, and the bots whenever `SELF_HOSTED_CI=off` sends them away from ours.
 One exception holds secrets there: [hosted parity](#hosted-parity), started by hand, whose fetch step reads the
 maintainers' vanilla data.
@@ -42,22 +43,28 @@ maintainers' vanilla data.
   decide or sign what players download. `tests/test_ci_runners.py` pins it.
   Not on GitHub's own runners, as the one exception: [hosted parity](#hosted-parity)'s fetch step, on Blacksmith's,
   holds the vanilla data's two secrets. It decides, signs and publishes nothing, and its token only reads.
-- **Release builds**: Linux on Blacksmith's `blacksmith-16vcpu-ubuntu-2204` (GitHub's Ubuntu 22.04 image, glibc
+- **Release builds**: Linux on Blacksmith's `blacksmith-16vcpu-ubuntu-2204`, except Alpine on
+  `blacksmith-8vcpu-ubuntu-2204` (GitHub's Ubuntu 22.04 image, glibc
   2.35 baseline; players' binaries must link against its older glibc, and our Linux machines have newer ones;
   Blacksmith lists the 22.04 image as deprecated with no removal date, and a retired pool would leave jobs queued
   and hold later Nightlies, so the way back is changing the five labels in game-build.yml and prebuilt-game-build.yml
   back to `ubuntu-22.04`, together with the runner pins and allowlists in tests/test_nightly.py that require the
   Blacksmith label, then cancelling any Nightly already queued on the retired pool and starting a new one from the
   corrected revision: a queued run keeps its old workflow revision, and the train starts no new build while one
-  waits), Windows on `windows-latest` (no Windows machine), macOS on `macos-15` (no Mac since
-  2026-12). The secret-holding `exporters` and `smoke` jobs stay on GitHub's `ubuntu-24.04` for the vanilla data's two
+  waits), Windows x64 (game, Polytone and both GNU SDKs) on `blacksmith-16vcpu-windows-2025` and
+  both Mac architectures on `blacksmith-12vcpu-macos-15`. Windows ARM64 stays on GitHub's `windows-11-vs2026-arm`.
+  The Intel SDK runs x86-64 rustc under Rosetta and checks its host before compiling. The Intel game uses the
+  ARM compiler with an x86-64 target. Both start their Intel binaries under Rosetta.
+  The Intel SDK uses the pinned ARM64 toolchain only for `horizon-stage`, the source generator it reuses for the API export.
+  The secret-holding `exporters` and `smoke` jobs stay on GitHub's `ubuntu-24.04` for the vanilla data's two
   secrets, by [hosted parity](#hosted-parity)'s rules ([the game build's data](#the-game-builds-data)); `smoke` still
   executes the Blacksmith-built Linux archive against the private resources, so Blacksmith is trusted for the
   archive's contents, not only for producing the release bytes.
 
-- **SDK index**: `sdk-publish.yml` builds the API source, compares the compiled layouts and checks the archives on
-  `blacksmith-32vcpu-ubuntu-2404` after the platform builds. Its token only reads, and it has no signing credentials
-  or shared build cache. This runner produces the SDK release candidate, so it is trusted for the contents just as
+- **SDK index**: Alongside the platform builds, `prebuilt-game-build.yml` generates the API archive and builds
+  the comparison tool and wire layouts on `blacksmith-8vcpu-ubuntu-2404`. After the builds, `sdk-publish.yml` compares the layouts
+  and checks the archives on `blacksmith-16vcpu-ubuntu-2404`. Both jobs have read-only tokens, no signing
+  credentials and no shared build cache. They produce the SDK release candidate, so they are trusted for the contents just as
   the platform builders are. Signing, verification and publication stay on GitHub's runners.
 
 - **Native Clippy**: `checks` lints `horizon-client --no-default-features`, `horizon-threads`, `horizon-perf-format`,
@@ -66,8 +73,12 @@ maintainers' vanilla data.
   These two jobs run beside Linux `verify-lint`, skip documentation-only pull requests and run no tests or
   release builds. A pull request gets the macOS one only when it changes a Rust file that names a platform, a module only macOS builds, or what every
   crate is built with (`needs_macos_lint` in `tools/ci/rust_changes.py`). Their result feeds the required `verify` aggregate: a failure or cancellation blocks it, while a
-  skipped job passes. Main and manual runs also lint; main saves the per-OS Rust caches that pull requests read, which
-  Blacksmith's runners keep in Blacksmith's cache. The runners are disposable, so untrusted builds stay away from the
+  skipped job passes. Main and manual runs also lint; main saves the per-OS Rust caches that pull requests read (between 04:00 and 05:00 UTC only: #30207), which
+  Blacksmith's runners keep in Blacksmith's cache. Windows Clippy and the Android check include workspace
+  products and the corresponding source dates in the same archive. The dates follow the same object and
+  checkout conversion checks as the Linux disks. Only main pushes in the 04 UTC save window can publish.
+  Above 3 GiB of target output the writer removes workspace products after checking and keeps the dependencies.
+  The Android image can preinstall the version in `tools/ci/rust-version` with the Android ARM64 target. The runners are disposable, so untrusted builds stay away from the
   Mac mini's game files and signing setup; their tokens are read-only.
   The merge queue skips them; each queued pull request was already linted.
   Windows moved off GitHub's `windows-latest` on 2026-12-23 (#27155): it finished last in most pull request runs.
@@ -101,9 +112,13 @@ touched. Then set the repository variable `QUEUE_LINT` to `off` (`gh variable se
 queue runs leave the part out and `verify` accepts that. A run that has already started doesn't change, so queue its
 entry again. Pull requests and main still lint. Delete the variable once main is fixed (`gh variable delete QUEUE_LINT`).
 
-Only `verify` is required, and it waits for all the parts. `SELF_HOSTED_CI=all` sends the Linux parts to our checks
+Only `verify` is required, and it waits for all the parts. A queue entry starts the Rust test steps
+alongside scope on the same class of runner as a PR. Exactly one of the two test jobs runs when Rust
+is required. The verdict checks both results. PR verdicts use `ubuntu-slim` for the short shell step
+(set `VERIFY_BLACKSMITH=true` to use the previous pool). Queue entries retain the full runner and
+delegated merge checks. `SELF_HOSTED_CI=all` sends the Linux parts to our checks
 runners. The Windows part runs the `horizon-mod-wasm` `module_cache` tests and the `horizon-chunk-store` tests on a
-fresh Blacksmith runner; main's pushes save the Rust cache pull requests read. The chunk-store step runs its non-ignored tests, the `power_cut_windows` checker
+fresh Blacksmith runner; main's pushes save the Rust cache pull requests read, once a day as above. The chunk-store step runs its non-ignored tests, the `power_cut_windows` checker
 tests included, with `CARGO_PROFILE_TEST_OPT_LEVEL=2` so the crash and fault campaigns fit the job's budget. `verify`
 accepts a skipped part when `verify-scope` answers exactly `false`
 or the event excludes that part. A failed or cancelled `verify-scope` fails `verify`. The pooled Linux build parts end with a
@@ -119,7 +134,11 @@ Each Linux Rust job keeps its Cargo build folder between runs on a Blacksmith st
 (`tools/ci/build_folder.sh`): one disk per job, so jobs that ran side by side don't replace each other's build. A
 checkout dates every file now; the script gives each file whose Git object is the one the disk's last job saw that
 job's date back (`tools/ci/source_mtimes.py`), so Cargo rebuilds only what changed, and empties a disk past 50 GB
-(`MAX_TARGET_GB`). A failed or cancelled job leaves its disk as it found it. The jobs build with
+(`MAX_TARGET_GB`). The Rust test job instead trims superseded hashed products above 40 GiB after a successful
+workspace run on a writer, using Cargo's artifact list. Read-only runs benefit from that same disk. Its emergency
+reset is at 70 GiB or over 50 GiB with less than 18 GiB free. For a prebuilt Ubuntu runner image, install
+`libasound2-dev libudev-dev mold` before taking the image. The setup step checks package status and falls back
+to the bounded apt update and install if any are missing. A failed or cancelled job leaves its disk as it found it. The jobs build with
 incremental compilation on, except `verify-test` (`BUILD_INCREMENTAL=0`): its builds are mostly several merges
 behind the disk, where writing the incremental state cost more than reusing it saved (#27157). Testboxes mount its
 disk and build the same way. Only main's pushes and the merge queue
@@ -165,10 +184,10 @@ git push origin --delete try/<name>                           # when done
   on 2026-11-19, the tree check of the whole history the slowest part. The Windows job took 85 on 2026-12-23: 46 for the
   game, 5 for the folder, 8 for the Wasm cache tests, 24 for the launcher's; another run had not finished at 90. Its
   limit is 150 minutes.
-- **Windows x64** (`-f windows=true`, `windows-x64`, on `windows-latest` as the release build): the game built as
+- **Windows x64** (`-f windows=true`, `windows-x64`, on GitHub's `windows-latest`): the game built as
   `game-build.yml` builds it, uploaded as the artifact `horizon-windows-x64` (kept 3 days): `horizon-client.exe`,
   `horizon-ctl.exe`, `horizon-prepare.exe`, `horizon-server.exe`, `horizon-wasm-std.wasm` and DXC. No exporters (they
-  are compiled from Minecraft's jars on the Mac mini), so point it at resources an installed Horizon already prepared
+  are compiled from Minecraft's jars in the Nightly's Linux job), so point it at resources an installed Horizon already prepared
   (`--resources`). Then the Wasm cache and launcher tests run. It builds from scratch, with no Rust cache read or
   saved. The repository is public: anyone signed in to GitHub can download the artifact for its 3 days, so a try run
   is no private channel.
@@ -428,14 +447,15 @@ shrunk). It takes the data by the rules above and adds none:
 ### The daily tests
 
 `.github/workflows/daily-tests.yml` runs horizon-client's tests marked `daily` (tools/ci/ignored-tests/README.md) every
-night when `main` moved, on eight of GitHub's own runners, which are free for a public repository. It is no check of a
+night when `main` moved, on twelve of GitHub's own runners, which are free for a public repository. It is no check of a
 pull request, the merge queue or a Nightly. It takes the data by the fuzzer's rules above, with these differences:
 
 - **Main only.** It starts on its schedule or by hand (`gh workflow run daily-tests.yml`), and the plan job fails unless
   the run is on `refs/heads/main` of this repository. The jobs with the data and with the issue check that again. As
   above, write access is the guard against a branch that edits the workflow file itself.
 - **One process per test.** `tools/ci/daily_each.py` runs the program the build job made: a test that crashes, hangs or
-  fills the memory costs its own result only. One that fails runs once more, alone, before it counts.
+  fills the memory costs its own result only. One that fails runs once more, alone, before it counts. Each job's log
+  ends with its slowest tests and their seconds.
 - **Built here only.** `verify` and `tools/pr_ready.py` (except its Parity step) set `HORIZON_SKIP_DAILY_TESTS=1`:
   horizon-client's daily tests are then type-checked but not built (`crates/horizon-test-macros`), and one run from such
   a build fails and names the variable. Everything else builds them, a plain `cargo test` too.

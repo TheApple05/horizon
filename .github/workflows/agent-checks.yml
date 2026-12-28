@@ -1,45 +1,18 @@
-name: Report Horizon review checks
+name: Windowless integration
+# Public-source checks on the fork only. Pin both PRs together with the upstream base.
 on:
   push:
     branches: [agent-ci-headless-4a030670]
-    paths: ['.github/workflows/agent-checks.yml']
+    paths:
+      - '.github/workflows/agent-checks.yml'
+      - '.github/workflows/agent-platform.yml'
+      - '.github/workflows/agent-sdk.yml'
 permissions:
   contents: read
-  actions: read
 jobs:
-  report:
+  platforms:
     if: github.repository == 'TheApple05/horizon'
-    name: Summarize ${{ matrix.target }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 8
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - target: client
-            revision: ccb6e2086aacdec742247a95a0cd250331f43712
-          - target: tools
-            revision: 9bc173cb80fa6791143b1dbf3e3083f9f5a04ea9
-    env:
-      BASE: c8af5a0a31b2e368ba47e08f8bbdb303049b5941
-      REVISION: ${{ matrix.revision }}
-      WGPU_BACKEND: dx12
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          ref: ${{ matrix.revision }}
-          fetch-depth: 0
-          filter: blob:none
-          persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          pattern: self-check-${{ matrix.revision }}-*
-          path: ${{ runner.temp }}/results
-          merge-multiple: true
-          run-id: 52360323608
-          github-token: ${{ github.token }}
-      - name: Read the generated results
-        run: |
-          git fetch --no-tags --filter=blob:none https://github.com/horizon-rust/horizon.git "$BASE"
-          test "$(git rev-parse HEAD)" = "$REVISION"
-          python3 tools/pr_ready.py --base "$BASE" --merge "$RUNNER_TEMP/results" | tee -a "$GITHUB_STEP_SUMMARY"
+    uses: ./.github/workflows/agent-platform.yml
+  developer:
+    if: github.repository == 'TheApple05/horizon'
+    uses: ./.github/workflows/agent-sdk.yml

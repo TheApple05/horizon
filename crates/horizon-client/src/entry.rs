@@ -90,7 +90,7 @@ pub fn prepare() -> Startup {
         if !launch
             .rest
             .iter()
-            .any(|arg| matches!(arg, Argument::Value(name, _) if name == "--server"))
+            .any(|arg| matches!(arg, Argument::Value(name, _) if matches!(name.as_str(), "--server" | "--quickPlayMultiplayer")))
         {
             horizon_client::skins::disable_downloads();
         }
@@ -196,6 +196,7 @@ pub fn start<G>(
     horizon_client::lang::install_crate_files(horizon_hooks::lang::engine::all());
     horizon_client::spans::startup::init(started);
     logging::set_game_home(launch.context.home.clone());
+    horizon_client::net::keep_releases_in(&launch.context.home);
     let is_convert = launch
         .rest
         .iter()

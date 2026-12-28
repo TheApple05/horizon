@@ -15,6 +15,7 @@ env:
 jobs:
   platform:
     name: ${{ matrix.target }} on ${{ matrix.backend }}
+    if: github.repository == 'TheApple05/horizon'
     strategy:
       fail-fast: false
       matrix:
@@ -22,6 +23,15 @@ jobs:
           - os: ubuntu-24.04
             target: x86_64-unknown-linux-gnu
             backend: Vulkan
+          - os: windows-2025
+            target: x86_64-pc-windows-gnu
+            backend: Dx12
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            backend: Metal
+          - os: macos-26-intel
+            target: x86_64-apple-darwin
+            backend: Metal
     runs-on: ${{ matrix.os }}
     timeout-minutes: 175
     defaults:
@@ -31,18 +41,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 8
-          ref: ccb6e2086aacdec742247a95a0cd250331f43712
-      - name: Verify the exact client and tools together
+          ref: 7959667f2c22606a7e6a00fba0cc4148a73ab7bc
+      - name: Check the integrated source tree
+        shell: bash
         run: |
-          set -euo pipefail
-          test "$(git rev-parse HEAD)" = ccb6e2086aacdec742247a95a0cd250331f43712
-          git fetch --no-tags --depth=8 https://github.com/TheApple05/horizon.git 9bc173cb80fa6791143b1dbf3e3083f9f5a04ea9
-          git -c user.name=CI -c user.email=ci@example.invalid merge --no-commit --no-ff 9bc173cb80fa6791143b1dbf3e3083f9f5a04ea9
-          test "$(git write-tree)" = 7a0a63880aafc4ccf546f1ee1bcb610b146283d8
-          git diff --cached --check
-          uname -m
-          if [ "$RUNNER_OS" = macOS ]; then test "$(uname -m)" = arm64; fi
+          test "$(git rev-parse HEAD)" = 7959667f2c22606a7e6a00fba0cc4148a73ab7bc
+          test "$(git rev-parse HEAD^{tree})" = f0c1404228af3e2523f92ff41c0520080e59a3da
+          echo "Client ccb6e208 and tools 9bc173cb on main ec103f73"
       - id: rust
         run: echo "version=$(cat tools/ci/rust-version)" >> "$GITHUB_OUTPUT"
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
@@ -51,6 +56,17 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
+      - name: Confirm this is a native test
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          rustc -vV | grep -Fx "host: $TARGET"
+          if [ "$RUNNER_OS" = macOS ]; then
+            case "$TARGET" in
+              aarch64-*) test "$(uname -m)" = arm64 ;;
+              x86_64-*) test "$(uname -m)" = x86_64 ;;
+            esac
+          fi
       - name: Linux sound headers and software Vulkan
         if: runner.os == 'Linux'
         run: |
@@ -76,39 +92,73 @@ jobs:
           ctl=target/debug/horizon-ctl
           if [ "$RUNNER_OS" = Windows ]; then ctl=$ctl.exe; fi
           python tools/test_agent_session.py --scenario no-ai --bin-dir target/debug --resources target/no-ai --game "$ctl"
-      - name: Close MCP during an unresponsive Launch API probe
-        timeout-minutes: 2
+      - name: Check owner disconnect during a stalled Launch API probe
+        timeout-minutes: 3
+        shell: python
         run: |
-          python - <<'PY'
-          import json, os, pathlib, subprocess, sys, tempfile, time
+          import csv, io, json, os, subprocess, sys, tempfile, time
           from pathlib import Path
-          sys.path.insert(0, str(Path('tools').resolve()))
+          sys.path.insert(0, str(Path("tools").resolve()))
           from test_agent_session import Mcp
+          exe = ".exe" if os.name == "nt" else ""
           with tempfile.TemporaryDirectory() as td:
-              pid = Path(td)/'probe.pid'
-              game = Path(td)/'probe'
-              game.write_text("#!/usr/bin/env python3\nimport time, os, pathlib\npathlib.Path(__file__).with_suffix('.pid').write_text(str(os.getpid()))\ntime.sleep(60)\n")
-              game.chmod(0o700)
-              proc = subprocess.Popen(['target/debug/horizon-ctl','mcp','--isolated'],
-                  text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+              game = Path(td) / ("probe" + exe)
+              marker = game.with_suffix(".pid")
+              code = r'''
+              fn main() {
+                  use std::{env, fs, path::PathBuf, thread, time::Duration};
+                  assert!(env::args().any(|a| a == "--launch-api"));
+                  for key in ["DISPLAY", "WAYLAND_DISPLAY", "HZ_PARENT_MARKER"] {
+                      assert!(env::var_os(key).is_none());
+                  }
+                  assert_eq!(env::var("HORIZON_NO_AUDIO").unwrap(), "1");
+                  if cfg!(windows) {
+                      let data = PathBuf::from(env::var_os("USERPROFILE").unwrap()).join("AppData");
+                      for (key, name) in [("LOCALAPPDATA", "Local"), ("APPDATA", "Roaming")] {
+                          let folder = PathBuf::from(env::var_os(key).unwrap());
+                          assert_eq!(folder, data.join(name));
+                          assert!(folder.is_dir());
+                      }
+                  }
+                  let exe = env::current_exe().unwrap();
+                  let tmp = exe.with_extension("tmp");
+                  fs::write(&tmp, std::process::id().to_string()).unwrap();
+                  fs::rename(tmp, exe.with_extension("pid")).unwrap();
+                  thread::sleep(Duration::from_secs(60));
+              }
+              '''
+              subprocess.run(["rustc", "-", "-o", game], input=code, text=True, check=True)
+              ctl = Path("target/debug") / ("horizon-ctl" + exe)
+              proc = subprocess.Popen([ctl, "mcp", "--isolated"], text=True, stdin=subprocess.PIPE,
+                  stdout=subprocess.PIPE, env=dict(os.environ, HZ_PARENT_MARKER="synthetic"))
               try:
                   mcp = Mcp(proc)
-                  args = dict(game=str(game), mode='logic', resources=str(Path('target/no-ai').resolve()))
-                  proc.stdin.write(json.dumps(dict(jsonrpc='2.0',id=12,method='tools/call',params=dict(name='launch',arguments=args)))+'\n')
+                  args = dict(game=str(game), mode="logic", resources=str(Path("target/no-ai").resolve()))
+                  proc.stdin.write(json.dumps(dict(jsonrpc="2.0", id=12, method="tools/call",
+                      params=dict(name="launch", arguments=args))) + "\n")
                   proc.stdin.flush()
-                  until = time.monotonic()+8
-                  while not pid.exists() and time.monotonic()<until:
+                  until = time.monotonic() + 12
+                  while not marker.exists() and time.monotonic() < until:
                       time.sleep(.05)
-                  assert pid.is_file(), 'probe never launched'
+                  pid = int(marker.read_text())
                   proc.stdin.close()
-                  assert proc.wait(timeout=6)==0
-                  assert not Path('/proc',pid.read_text()).exists()
-                  print('PASS: owner EOF reaped a blocked probe in under six seconds')
+                  assert proc.wait(timeout=6) == 0
+                  if os.name == "nt":
+                      table = subprocess.check_output(["tasklist", "/NH", "/FO", "CSV", "/FI", f"PID eq {pid}"],
+                          text=True, errors="replace")
+                      assert not any(len(row) >= 2 and row[1] == str(pid) for row in csv.reader(io.StringIO(table)))
+                  else:
+                      try:
+                          os.kill(pid, 0)
+                      except ProcessLookupError:
+                          pass
+                      else:
+                          raise AssertionError("blocked probe survived its owner")
+                  print("PASS: private probe environment and cleanup on owner EOF within six seconds")
               finally:
                   if proc.poll() is None:
                       proc.kill()
                       proc.wait()
-          PY
       - name: Build the offscreen pixel test
         run: cargo test --locked -p horizon-client-render --lib --no-run
       - name: Require real texture output from the requested API
@@ -121,10 +171,42 @@ jobs:
           export WGPU_BACKEND=$(printf '%s' "$BACKEND" | tr '[:upper:]' '[:lower:]')
           cargo test --locked -p horizon-client-render --lib windowless_frame_round_trip -- --nocapture 2>&1 | tee readback.log
           grep -F "windowless readback: $BACKEND " readback.log
-
       - name: Check the client, game and fixture together
         if: runner.os == 'Linux'
         run: |
           cargo test --locked -p horizon-client --lib agent
           cargo test --locked -p horizon-client-input --lib ending_a_move
           cargo check --locked -p horizon-game -p horizon-agent-session-game
+  selection:
+    if: github.repository == 'TheApple05/horizon'
+    name: Parity selection and runner tests only
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      BASE: ec103f73863e7c82b0de8d8499a990bf75b0d7a1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+          ref: 7959667f2c22606a7e6a00fba0cc4148a73ab7bc
+      - name: Check the integrated source tree
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = 7959667f2c22606a7e6a00fba0cc4148a73ab7bc
+          test "$(git rev-parse HEAD^{tree})" = f0c1404228af3e2523f92ff41c0520080e59a3da
+          echo "Client ccb6e208 and tools 9bc173cb on main ec103f73"
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.13'
+      - run: python -m pip install pyyaml pillow
+      - name: Plan checks without any private game data
+        run: |
+          git merge-base --is-ancestor "$BASE" HEAD
+          python tools/parity.py --changed "$BASE" --exclude datafix --list > "$RUNNER_TEMP/affected"
+          wc -l "$RUNNER_TEMP/affected"
+          python tools/parity_plan.py --hosted --plan "$RUNNER_TEMP/plan.json" -- --changed "$BASE" --exclude datafix
+      - name: Test the runner and agent harness
+        run: |
+          python -m unittest discover -s tests -p 'test_parity*.py'
+          python -m unittest discover -s tests -p 'test_agent_control_e2e.py'

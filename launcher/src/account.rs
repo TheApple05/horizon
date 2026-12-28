@@ -583,14 +583,20 @@ pub fn wait_for_sign_in(
     let mut failed = None;
     loop {
         let until = std::time::Instant::now() + Duration::from_secs(interval);
-        while std::time::Instant::now() < until {
+        loop {
             if cancelled() {
                 return Err("Sign-in cancelled.".into());
             }
+            // Don't leave a spent code on screen through a long poll backoff or a sleep.
+            if now() >= code.expires_at {
+                return Err(
+                    failed.unwrap_or_else(|| "The sign-in code expired. Start again.".into())
+                );
+            }
+            if std::time::Instant::now() >= until {
+                break;
+            }
             std::thread::sleep(Duration::from_millis(100));
-        }
-        if now() > code.expires_at {
-            return Err(failed.unwrap_or_else(|| "The sign-in code expired. Start again.".into()));
         }
         match poll(ep, client_id, code)? {
             Poll::Pending => {
@@ -2616,7 +2622,8 @@ impl Accounts {
         store.delete(uuid)?;
         self.accounts.retain(|a| a.uuid != uuid);
         if self.selected.as_deref() == Some(uuid) {
-            self.selected = None;
+            // Whom Play would start as ([`launch_for_game`]), so that the window shows them.
+            self.selected = self.accounts.first().map(|a| a.uuid.clone());
         }
         Ok(())
     }

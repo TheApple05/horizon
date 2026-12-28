@@ -169,6 +169,16 @@ pub(super) fn load_core_with(
                     .then(|| horizon_polytone::shaders::GLOBALS.to_owned())
             })
     };
+    // Vanilla removes every selected pack for a shader it can't compile. Horizon keeps them and
+    // draws the boxes natively. Other shaders for older versions still run, repaired: servers'
+    // HUDs are drawn with them (#29971).
+    if name == "gui"
+        && let Some(reason) =
+            crate::core_shader::vanilla_refusal(&vertex, &fragment, defines, &include)
+    {
+        log::warn!("the resource pack's gui shader is not used: {reason}");
+        return None;
+    }
     let world_color = name == "text" && !defines.contains(&"IS_GUI");
     match crate::core_shader::translate_core_mapped(
         &vertex,
@@ -273,6 +283,9 @@ impl super::HudRenderer {
         self.set_text_shaders(device, &atlas.text_shaders);
         self.set_gui_shader(device, atlas.gui_shader.as_deref());
         self.set_blit_shader(device, atlas.blit_shader.as_deref());
+        if self.pack_blit.is_some() {
+            self.pack_sprite_animation = atlas.pack_sprite_atlas.as_ref().map(|a| a.animation());
+        }
     }
 }
 
@@ -334,6 +347,7 @@ const BLOCK_SIZES: [u64; 4] = [48, 64, 160, 48];
 /// The pipeline and its resources.
 pub(super) struct PackText {
     pipeline: Pipeline,
+    premultiplied: Option<Pipeline>,
     /// Uniforms, and the default texture for GUI text.
     group: wgpu::BindGroup,
     fills: Option<[Pipeline; 2]>,
@@ -497,6 +511,9 @@ impl PackText {
             Pipeline::new(device, &desc, source, coverage)
         };
         let pipeline = create(wgpu::BlendState::ALPHA_BLENDING);
+        let premultiplied = (kind == Kind::Blit)
+            .then(|| create(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING))
+            .flatten();
         let fills = gui
             .then(|| Some([create(super::GUI_INVERT)?, create(super::GUI_ADDITIVE)?]))
             .flatten();
@@ -513,6 +530,7 @@ impl PackText {
         }
         Some(Self {
             pipeline,
+            premultiplied,
             group,
             fills,
             layout,
@@ -589,6 +607,22 @@ impl PackText {
         if let Some(modifiers) = &self.modifiers {
             pass.set_bind_group(1, &modifiers.group, &[]);
         }
+        pass.draw(range.clone(), range.start..range.start + 1);
+    }
+
+    pub(super) fn draw_item_picture(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        group: &wgpu::BindGroup,
+        range: std::ops::Range<u32>,
+        coverage: bool,
+    ) {
+        let pipeline = self
+            .premultiplied
+            .as_ref()
+            .expect("GUI_TEXTURED picture pipeline");
+        pass.set_pipeline(pipeline.get(coverage));
+        pass.set_bind_group(0, group, &[]);
         pass.draw(range.clone(), range.start..range.start + 1);
     }
 }

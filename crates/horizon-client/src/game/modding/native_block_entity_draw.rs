@@ -16,7 +16,7 @@ use horizon_client::{
     block_entity_render::{TEXT_OVER_OUTLINE, diffuse, diffuse_lights, vertex_light},
     containers::{BlockEntity, ModRevision},
     fast_hash::FxHashMap,
-    gfx::Cull,
+    gfx::{self, Cull},
     hud::Rect,
     items::ItemStack,
     mesher::Vertex,
@@ -367,6 +367,8 @@ pub struct BlockEntityDraw {
     model_frame: Option<Mat4>,
     /// True inside a first-person hand draw (`render_hand`), where `textured_quad` is refused.
     hand: bool,
+    /// The pipeline slot `shade_hand` named for this hand's default geometry.
+    hand_shade: Option<u32>,
 }
 
 struct PreparedRecord {
@@ -461,7 +463,13 @@ pub(super) fn place_turning(
             v.pos = m.transform_point3(Vec3::from_array(v.pos)).to_array();
             // An unshaded face (`w` 0, `shade_from`) keeps its normal for a shader pack: it
             // turns too.
-            if v.normal[..3] != [0; 3] {
+            if gfx::is_native_terrain(v.layer) {
+                if let Some(n) = terrain_model_normal(&v) {
+                    let n = m.transform_vector3(n);
+                    v.glint_uv = [n.x, n.y];
+                    v.normal = n.z.to_ne_bytes().map(|b| b as i8);
+                }
+            } else if v.normal[..3] != [0; 3] {
                 let n = Vec3::new(
                     f32::from(v.normal[0]),
                     f32::from(v.normal[1]),
@@ -479,6 +487,18 @@ pub(super) fn place_turning(
         v.pos = (Vec3::from_array(v.pos) + origin).to_array();
         out.push(v);
     }
+}
+
+/// The normal a `terrain_model` vertex is lit by, which it keeps as floats in fields other
+/// vertices use otherwise (`draw_model`). `None` for an unshaded one, a fluid, and any other
+/// vertex.
+pub(super) fn terrain_model_normal(v: &Vertex) -> Option<Vec3> {
+    if !gfx::is_native_terrain(v.layer) || v.layer & 0xFFFF == gfx::FLUID_OVERLAY {
+        return None;
+    }
+    let z = f32::from_ne_bytes(v.normal.map(|b| b as u8));
+    let normal = Vec3::new(v.glint_uv[0], v.glint_uv[1], z);
+    (normal != Vec3::ZERO).then_some(normal)
 }
 
 /// `v` moved by `pose`: its position, and its normal turned by `normals`
@@ -559,7 +579,13 @@ impl BlockEntityDraw {
             unlit: false,
             model_frame: None,
             hand: false,
+            hand_shade: None,
         }
+    }
+
+    /// The pipeline slot `shade_hand` named for this hand's default geometry, if any.
+    pub(super) fn hand_shade(&self) -> Option<u32> {
+        self.hand_shade
     }
 
     /// Marks this draw as a first-person hand draw (`render_hand`).
@@ -1263,6 +1289,7 @@ impl Game<'_> {
             unlit: false,
             model_frame: None,
             hand: false,
+            hand_shade: None,
         };
         let now = self.world.game_time;
         let mut kept = self.kept_block_entities.borrow_mut();
@@ -1511,6 +1538,18 @@ impl Game<'_> {
     /// no shading by the way it faces, until `native_draw_set_shade(true)`: quads, boxes, blocks,
     /// models and model parts. Text and fluid boxes are never shaded by direction, terrain models
     /// have their own option and items their own lighting.
+    pub(super) fn native_draw_shade_hand(
+        &self,
+        draw: &mut BlockEntityDraw,
+        pipeline: mod_api::RenderPipelineRef,
+    ) -> Result<(), mod_api::RenderPipelineError> {
+        if !draw.hand {
+            return Err(mod_api::RenderPipelineError::Invalid);
+        }
+        draw.hand_shade = Some(self.hand_pipeline_slot(pipeline)?);
+        Ok(())
+    }
+
     pub(super) fn native_draw_set_shade(&self, draw: &mut BlockEntityDraw, shade: bool) {
         draw.shade = shade;
     }
@@ -2186,6 +2225,7 @@ mod tests {
             unlit: false,
             model_frame: None,
             hand: false,
+            hand_shade: None,
         }
     }
 
@@ -4085,6 +4125,35 @@ mod tests {
         // One tick: a quarter turn about +y takes +x to -z.
         place_turning(&draw.vertices, &draw.spins, 1.0, Vec3::ZERO, &mut out);
         assert_eq!(out[0].normal, [0, 0, -127, 0]);
+    }
+
+    /// A `terrain_model` vertex keeps its normal as floats, and a fluid its sprite in the same
+    /// field: a spinning part turns the one and leaves the other.
+    #[test]
+    fn a_spinning_terrain_model_turns_its_float_normal() {
+        let mut draw = draw();
+        draw.spin([0.0, 1.0, 0.0], [0.5; 3], 90.0, 0.0);
+        let vertex = |layer, glint_uv| Vertex {
+            pos: [1.0, 0.5, 0.5],
+            layer,
+            glint_uv,
+            ..bytemuck::Zeroable::zeroed()
+        };
+        draw.vertices.push(vertex(
+            gfx::TERRAIN_MODEL_SOLID_OVERLAY | 7 << 16,
+            [0.6, 0.8],
+        ));
+        draw.vertices.push(vertex(gfx::FLUID_OVERLAY, [41.0, 0.0]));
+        let mut out = Vec::new();
+        // One tick: a quarter turn about +y takes +x to -z.
+        place_turning(&draw.vertices, &draw.spins, 1.0, Vec3::ZERO, &mut out);
+        let turned = terrain_model_normal(&out[0]).unwrap();
+        assert!(
+            turned.abs_diff_eq(Vec3::new(0.0, 0.8, -0.6), 1e-6),
+            "{turned}"
+        );
+        assert_eq!(out[1].glint_uv, [41.0, 0.0]);
+        assert_eq!(terrain_model_normal(&out[1]), None);
     }
 
     /// An unshaded spinning `quad` (likewise `cube`/`model_part`, which draw through it or

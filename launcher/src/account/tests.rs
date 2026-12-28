@@ -1015,6 +1015,23 @@ fn a_busy_microsoft_does_not_end_the_sign_in() {
 }
 
 #[test]
+fn an_expired_code_never_reaches_the_token_endpoint() {
+    let (m, ep) = mock(|_| {});
+    let mut code = device_code(&ep, "test-client").unwrap();
+    code.expires_at = now();
+    assert_eq!(
+        wait_for_sign_in(&ep, "test-client", &code, &|| false).unwrap_err(),
+        "The sign-in code expired. Start again."
+    );
+    assert!(!m
+        .lock()
+        .unwrap()
+        .log
+        .iter()
+        .any(|(_, path, _)| path == "/ms/token"));
+}
+
+#[test]
 fn cancelling_stops_the_wait() {
     let (_, ep) = mock(|m| m.pending = 100);
     let code = device_code(&ep, "test-client").unwrap();
@@ -3117,6 +3134,18 @@ fn sign_outs_waiting_on_the_lock_do_not_undo_each_other() {
     assert_eq!(store.get("first").unwrap(), None);
     assert_eq!(store.get("second").unwrap(), None);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn signing_out_the_account_that_plays_selects_the_next_one() {
+    let store = MemoryStore::default();
+    let mut accounts = signed_in(&store, &secrets("mc-token", true));
+    let alex = plain_account("other", "Alex");
+    accounts
+        .add(&store, alex, &secrets("mc-token", true))
+        .unwrap();
+    accounts.remove(&store, "other").unwrap();
+    assert_eq!(accounts.selected(), Some(&notch()));
 }
 
 /// An account list that can't be read stays as it is, and so does the credential.

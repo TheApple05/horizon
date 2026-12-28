@@ -356,12 +356,47 @@ impl Session {
 }
 
 pub fn serve(session: &mut Session) -> Result<(), String> {
-    let result = server(session.isolated).serve(|method, params| session.handle(method, params));
-    if session.isolated {
-        session
-            .finish_isolated(true)
-            .map_err(|f| f.reply.to_string())?;
+    if !session.isolated {
+        return server(false).serve(|method, params| session.handle(method, params));
     }
+    // The owner can disappear during launch or a long wait. Keep reading
+    // stdio while the single command dispatcher owns the client.
+    use std::io::{BufRead, Write};
+    use std::sync::atomic::Ordering;
+    let (tx, rx) = std::sync::mpsc::sync_channel(16);
+    let closed = session.owner_closed.clone();
+    std::thread::Builder::new()
+        .name("MCP owner".into())
+        .spawn(move || {
+            for line in std::io::stdin().lock().lines() {
+                let Ok(line) = line else { break };
+                if !line.trim().is_empty() && tx.try_send(line).is_err() {
+                    // Bound outstanding requests. Never block EOF detection.
+                    break;
+                }
+            }
+            closed.store(true, Ordering::Release);
+        })
+        .map_err(|e| e.to_string())?;
+    let protocol = server(true);
+    let mut stdout = std::io::stdout();
+    let mut result = Ok(());
+    for line in rx {
+        if session.owner_closed.load(Ordering::Acquire) && session.owned.is_some() {
+            break;
+        }
+        let reply =
+            protocol.handle_line(&line, &mut |method, params| session.handle(method, params));
+        if let Some(reply) = reply
+            && let Err(e) = writeln!(stdout, "{reply}").and_then(|_| stdout.flush())
+        {
+            result = Err(e.to_string());
+            break;
+        }
+    }
+    session
+        .finish_isolated(true)
+        .map_err(|f| f.reply.to_string())?;
     result
 }
 

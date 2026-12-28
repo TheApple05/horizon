@@ -1798,11 +1798,11 @@ fn shaking(m: &Mob) -> bool {
     match m.species() {
         Species::Strider => super::strider::suffocating(m),
         Species::ZombieVillager => super::zombie_villager::is_converting(m),
-        Species::Zombie | Species::Husk | Species::Skeleton => m.extra.counter2 > 0,
+        Species::Skeleton => m.extra.counter2 > 0,
         Species::Piglin | Species::PiglinBrute | Species::Hoglin => {
             !m.extra.flag2 && m.extra.counter2 > 0
         }
-        _ => false,
+        _ => super::undead::shivering(m),
     }
 }
 fn flip_degrees(m: &Mob) -> f32 {
@@ -2172,6 +2172,12 @@ impl RenderPacks<'_> {
     #[inline]
     pub fn has_cem(&self) -> bool {
         !self.cem.is_empty()
+    }
+
+    /// A retained atlas pose would keep the old UVs when a pack switches
+    /// to a random variant or its blink frame between pose updates.
+    pub fn has_sprite_variants(&self, texture: &str) -> bool {
+        self.random.get(texture).is_some() || self.blinks.get(texture).is_some()
     }
 }
 /// Acquires [`RenderPacks`] once for a batch of mob renders.
@@ -3324,41 +3330,6 @@ fn render_visible_with_packs(
             });
         }
     });
-    // An ordinary armed humanoid used to resolve the model, walk its rest poses and
-    // run setupAnim once again per occupied hand. Here the base and *unhidden* body
-    // pose are exactly the ones posed_body would build. Leave custom animations,
-    // alternate skin geometry and non-humanoid item layers on their own paths.
-    if let Some(hands) = hands
-        && (m.extra.main_hand_id().is_some() || m.extra.off_hand_id().is_some())
-        && custom_body.is_none()
-        && m.skin_3d.is_none()
-        && m.emote.is_none()
-        && matches!(
-            m.species(),
-            Species::Zombie
-                | Species::Husk
-                | Species::Drowned
-                | Species::ZombieVillager
-                | Species::Skeleton
-                | Species::Stray
-                | Species::Bogged
-                | Species::Parched
-                | Species::WitherSkeleton
-                | Species::Piglin
-                | Species::PiglinBrute
-                | Species::ZombifiedPiglin
-        )
-    {
-        for (off, item) in [
-            (false, m.extra.main_hand_id()),
-            (true, m.extra.off_hand_id()),
-        ] {
-            if item.is_some() {
-                let left = m.main_arm_left() != off;
-                hands.0[usize::from(left)] = posed_hand(m, &s, model, base, &poses, &[], left);
-            }
-        }
-    }
     let mut all_layers = PooledLayers::take();
     if armor_only {
         if layers_shown(m) {
@@ -3393,7 +3364,7 @@ fn render_visible_with_packs(
     let mut skin = skin;
     let posable = match skin.as_deref_mut() {
         Some(skin) => {
-            dynamic_handle.is_none()
+            (dynamic_handle.is_none() || skin.models().tagged)
                 && custom_body.is_none()
                 && extra.is_empty()
                 && m.species() != Species::SulfurCube
@@ -3481,7 +3452,7 @@ fn render_visible_with_packs(
         };
         if let (Some(tint), Some(uv)) = (paint, uv) {
             let start = out.len();
-            let first_job = skin.as_deref().map(|skin| skin.frame.jobs.len());
+            let mark = skin.as_deref().map(|skin| skin.frame.mark());
             put(
                 skin,
                 model,
@@ -3494,15 +3465,31 @@ fn render_visible_with_packs(
                 body_overlay(m, alpha),
                 out,
             );
-            let body_end = out.len();
             if let Some(handle) = dynamic_handle {
+                if let (Some(s), Some(mark)) = (skin.as_deref_mut(), mark)
+                    && !s.frame.cutout_since(mark.0, handle)
+                {
+                    s.frame.truncate(mark);
+                    *skin = None;
+                    draw_scrolled(
+                        model,
+                        base,
+                        body_main,
+                        uv,
+                        0.0,
+                        tint,
+                        light,
+                        body_overlay(m, alpha),
+                        out,
+                    );
+                }
                 let dynamic_layer = if translucent_body(m) || tint >> 24 != 0xFF {
                     crate::gfx::DYNAMIC_TRANSLUCENT_OVERLAY
                 } else {
                     crate::gfx::DYNAMIC_OPAQUE_OVERLAY
                 };
                 let glint_uv = crate::gfx::encode_dynamic_texture_handle(handle);
-                for v in &mut out[start..body_end] {
+                for v in &mut out[start..] {
                     v.layer = (v.layer & !0xffff) | dynamic_layer;
                     v.glint_uv = glint_uv;
                 }
@@ -3557,7 +3544,7 @@ fn render_visible_with_packs(
             // A body below full alpha (`forceTransparent`'s 654311423) blends too.
             if dynamic_handle.is_none() && (translucent_body(m) || tint >> 24 != 0xFF) {
                 mark_oit(&mut out[start..]);
-                if let (Some(skin), Some(first)) = (skin.as_deref_mut(), first_job) {
+                if let (Some(skin), Some((first, ..))) = (skin.as_deref_mut(), mark) {
                     for job in &mut skin.frame.jobs[first..] {
                         job.overlay |= crate::gfx::OIT_ENTITY;
                     }
@@ -3569,6 +3556,42 @@ fn render_visible_with_packs(
     let shell_last = m.species() == Species::SulfurCube;
     if !shell_last {
         draw_body(out, &mut skin);
+    }
+    // Reuse this body's arm matrices before a layer replaces the last skin
+    // walk. The normal lookup still sees the unhidden pose for a CPU draw,
+    // missing body texture or hidden arm.
+    if let Some(hands) = hands
+        && (m.extra.main_hand_id().is_some() || m.extra.off_hand_id().is_some())
+        && custom_body.is_none()
+        && m.skin_3d.is_none()
+        && m.emote.is_none()
+        && matches!(
+            m.species(),
+            Species::Zombie
+                | Species::Husk
+                | Species::Drowned
+                | Species::ZombieVillager
+                | Species::Skeleton
+                | Species::Stray
+                | Species::Bogged
+                | Species::Parched
+                | Species::WitherSkeleton
+                | Species::Piglin
+                | Species::PiglinBrute
+                | Species::ZombifiedPiglin
+        )
+    {
+        for (off, item) in [
+            (false, m.extra.main_hand_id()),
+            (true, m.extra.off_hand_id()),
+        ] {
+            if item.is_some() {
+                let left = m.main_arm_left() != off;
+                hands.0[usize::from(left)] =
+                    hand_base(m, model, base, &poses, &[], left, skin.as_deref())
+                        .map(|t| posed_hand(m, &s, t, left));
+            }
+        }
     }
     // The worn armour's layers (and their emissive overlays, full bright).
     for (part, uv, color, layer_overlay, glows) in extra {
@@ -3832,7 +3855,7 @@ fn render_visible_with_packs(
                 }
                 if eyes {
                     job.overlay |= u32::from(EYES_TIER) << 16;
-                    job.mode = crate::gfx::entity_skin::SkinJob::FLAT_MODEL;
+                    job.mode |= crate::gfx::entity_skin::SkinJob::FLAT_MODEL;
                 }
             }
         }
@@ -4043,6 +4066,7 @@ fn hand_base(
     poses: &Poses,
     anchors: &[(String, String, [f32; 3])],
     left: bool,
+    skin: Option<&super::skin::Skin>,
 ) -> Option<glam::Mat4> {
     // A pack's `attachments` anchor (`right_handheld_item`...) replaces the whole hand
     // anchor: the walk to the part that declares it and its offset, none of the vanilla
@@ -4082,7 +4106,8 @@ fn hand_base(
     let mut t = if m.species() == Species::Allay {
         allay_hand(model, base, poses)?
     } else {
-        part_matrix(model, base, poses, arm, offset)?
+        skin.and_then(|skin| skin.arm_matrix(model, base, poses, left, offset))
+            .or_else(|| part_matrix(model, base, poses, arm, offset))?
     };
     // A bent arm (`set_player_pose`) carries the item on its forearm, about the arm's own
     // joint: the hand's offset stays the one the arm gives it.
@@ -4317,19 +4342,11 @@ pub fn held_item_transform(
         }
         return crossed_arms_matrix(&model, base, &poses);
     }
-    posed_hand(m, &s, &model, base, &poses, &anchors, left)
+    let t = hand_base(m, &model, base, &poses, &anchors, left, None)?;
+    Some(posed_hand(m, &s, t, left))
 }
 
-fn posed_hand(
-    m: &Mob,
-    s: &anim::State,
-    model: &Part,
-    base: glam::Mat4,
-    poses: &Poses,
-    anchors: &[(String, String, [f32; 3])],
-    left: bool,
-) -> Option<glam::Mat4> {
-    let mut t = hand_base(m, model, base, poses, anchors, left)?;
+fn posed_hand(m: &Mob, s: &anim::State, mut t: glam::Mat4, left: bool) -> glam::Mat4 {
     // ItemInHandLayer: a STAB swing of this arm thrusts its item out
     // (SpearAnimations.thirdPersonAttackItem, the main hand's forward
     // movement), and a spear in use moves with it (ArmPose.SPEAR's
@@ -4356,7 +4373,7 @@ fn posed_hand(
         let time_held = m.extra.using_item as f32 + s.partial;
         t *= crate::spear::third_person_use_item(&kinetic, time_held, s.swing, 0.0, !left);
     }
-    Some(t)
+    t
 }
 
 /// `ArmedEntityRenderState.extractArmedEntityRenderState`: each arm's item
@@ -5148,7 +5165,7 @@ mod tests {
             0.0,
         );
         let hand = |poses: &Poses| {
-            hand_base(&mob, &model, glam::Mat4::IDENTITY, poses, &[], false).unwrap()
+            hand_base(&mob, &model, glam::Mat4::IDENTITY, poses, &[], false, None).unwrap()
         };
         let mut poses = Poses::new(&model);
         let straight = hand(&poses);
@@ -6031,6 +6048,20 @@ mod emissive_tests {
             glow.iter().map(|v| v.normal).collect::<Vec<_>>(),
             body.iter().map(|v| v.normal).collect::<Vec<_>>()
         );
+    }
+
+    #[test]
+    fn retained_avatars_exclude_only_skins_with_sprite_variants() {
+        let data = data(&[
+            "assets/minecraft/textures/entity/player/wide/steve.png",
+            "assets/minecraft/textures/entity/player/wide/steve_blink.png",
+            "assets/minecraft/optifine/random/entity/player/slim/alex.properties",
+            "assets/minecraft/optifine/random/entity/player/slim/alex2.png",
+        ]);
+        let packs = packs(&data);
+        assert!(packs.has_sprite_variants("entity/player/wide/steve"));
+        assert!(packs.has_sprite_variants("entity/player/slim/alex"));
+        assert!(!packs.has_sprite_variants("entity/player/wide/kai"));
     }
 
     #[test]

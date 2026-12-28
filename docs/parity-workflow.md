@@ -1,6 +1,6 @@
 # Parity workflow
 
-How parity work is run, checked and merged. What is ported and where it is checked: [Rust rewrite status](rust-parity.md).
+How parity work is run, checked and merged. What is ported and where it is checked: the [port ledger](port-ledger.md) and [status](status.md).
 
 ## Datafix downloads and author self-checks
 
@@ -51,6 +51,8 @@ python3 tools/parity.py --status     # last result of each harness
 python3 tools/parity.py --changed origin/main      # those a branch's changes can affect (CI's parity job)
 python3 tools/parity.py --changed-files paths.txt  # the same for listed paths, in a copy without Git (tools/pr_ready.py)
 ```
+
+`text_display` is an alias for `text_display_transform`. Naming either or both runs the 513 metadata cases once before the 108 transform cases. Excluding either skips the combined driver. See `.local/text-display-transform-parity/metadata/report.json` and `.local/text-display-transform-parity/report.json` for the separate results. Running `tools/test_text_display_parity.py` directly still checks metadata alone in its own folder.
 
 On CI, a pull request runs the parity job only when it changes a harness, an oracle, a probe or the runner; everything else is checked on main by hosted parity, which Nightlies wait for, and by `parity-main` every night; the merge that broke a harness is found by hand with `tools/parity_main.py bisect` ([release-flow.md](release-flow.md#parity-on-main)). Game releases wait for it.
 
@@ -279,8 +281,8 @@ nothing of Mojang's is committed or downloaded by the tools ([README](native-cli
 
 ```sh
 python3 tools/lab.py prepare --server-jar ~/Downloads/server.jar   # checks the pinned jars (research-lock.json)
-python3 tools/lab.py decompile    # Vineflower: .local/minecraft/26.3/sources/{client,server}/
-python3 tools/lab.py status       # coverage reports under .local/minecraft/26.3/reports/
+python3 tools/lab.py decompile    # Vineflower: .local/minecraft/26.4.1/sources/{client,server}/
+python3 tools/lab.py status       # coverage reports under .local/minecraft/26.4.1/reports/
 ```
 
 `tools/rea_vanilla.py` queries the shipped bytecode through [REA](https://github.com/morluto/rea) (a headless JADX)

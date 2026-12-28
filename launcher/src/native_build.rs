@@ -27,6 +27,43 @@ pub(super) struct Along {
 }
 
 impl Launcher {
+    /// Both recovery choices rebuild the installed set, including the usual consent,
+    /// world checks and backups. Never switch directly to a stale executable.
+    pub(crate) fn retry_start(&mut self, retry: native_mods::Recovery, previous: bool) -> bool {
+        let Some(instance) = self
+            .selected_instance()
+            .filter(|i| retry.applies(i))
+            .cloned()
+        else {
+            return false;
+        };
+        if self.native_step.is_some()
+            || self.client.is_some()
+            || self.starting_client.is_some()
+            || held_update::unchanged(&instance).is_err()
+        {
+            return false;
+        }
+        let (base, agreed) = if previous {
+            let Some(old) = retry
+                .previous(&instance)
+                .filter(|tag| self.installed.contains(tag))
+            else {
+                return false;
+            };
+            retry.go_back(old)
+        } else {
+            retry.retry()
+        };
+        self.crash = None;
+        self.native_along = None;
+        self.play_after_build = Some(instance.id.clone());
+        self.go(Page::Play);
+        self.home_tab = home_tabs::HomeTab::Mods;
+        self.build_native_for(instance, Some(base), agreed);
+        true
+    }
+
     /// The update card's Update: gets the mods that change with it first, if any, then builds on
     /// `to`. Until the build is there nothing of the instance changes.
     pub(super) fn update_native(
@@ -52,6 +89,7 @@ impl Launcher {
         self.native_done = None;
         self.native_progress = None;
         self.native_stopping = false;
+        native_mods::arm_cancel();
         self.native_step = Some(tr("Downloading the new mod versions…").into());
         let work = cx.background_executor().spawn(async move {
             let after = held_update::native_after(&instance, &check);
@@ -64,7 +102,27 @@ impl Launcher {
                 let stopped = std::mem::take(&mut this.native_stopping);
                 match after {
                     _ if stopped => this.native_done = Some(tr(native_mods::CANCELLED).into()),
-                    Ok(after) => {
+                    Ok(held_update::NativePlan::Failed(failed)) => {
+                        *this.mods.native_update.borrow_mut() = None;
+                        let error = failed.said.join("\n");
+                        this.native_log_preflight(&error);
+                        if this
+                            .selected_instance()
+                            .is_some_and(|i| i.id == instance.id)
+                            && this
+                                .held_builds()
+                                .is_some_and(|(on, to)| on == check.on && to == check.to)
+                        {
+                            this.held_updated(Ok(held_update::Again::of(
+                                &instance.id,
+                                &check,
+                                held_update::Outcome::Failed(*failed),
+                            )));
+                        } else {
+                            this.native_error = Some(error);
+                        }
+                    }
+                    Ok(held_update::NativePlan::Ready(after)) => {
                         this.native_along = Some(Along {
                             instance: instance.clone(),
                             base: to.clone(),
@@ -440,7 +498,7 @@ impl Launcher {
                         },
                         switch
                             .as_ref()
-                            .map(|switch| switch as &native_mods::Switch<'_>),
+                            .map(|switch| (home.as_path(), switch as &native_mods::Switch<'_>)),
                         deliver,
                     )
                 },
@@ -630,6 +688,43 @@ mod tests {
             this.build_native_allowed(*build);
             assert_eq!(this.native_for.as_ref(), Some(&id));
             assert!(this.native_error.as_ref().unwrap().contains("broken"));
+        });
+    }
+
+    #[gpui::test]
+    fn renewed_consent_keeps_play_until_declined(cx: &mut gpui::TestAppContext) {
+        const CHILD: &str = "HORIZON_RENEWED_CONSENT_TEST";
+        if std::env::var_os(CHILD).is_none() {
+            crate::launcher_messages::tests::run_status_test(
+                "native_build::tests::renewed_consent_keeps_play_until_declined",
+                CHILD,
+                "Player",
+            );
+            return;
+        }
+        let instance = instances::selected();
+        let folder = instance.home.join(native_mods::INSTALLED);
+        std::fs::create_dir_all(&folder).unwrap();
+        write_mod(&folder.join("tick.hmod"), "tick");
+        std::fs::write(instance.home.join("horizon-mods.txt"), "mod.tick:true\n").unwrap();
+        let (launcher, cx) = cx.add_window_view(Launcher::new);
+        let window = cx.window_handle();
+        launcher.update(cx, |this, cx| {
+            let id = instance.id;
+            this.native_for = Some(id.clone());
+            this.native_failed_request = Some((id.clone(), None, BackUp::Ask));
+            this.play_after_build = Some(id.clone());
+            this.tx
+                .send(Msg::Native(Err(native_mods::Failed::NoConsent)))
+                .unwrap();
+            this.drain(window, cx);
+            assert!(matches!(
+                this.pending_consent,
+                Some(PendingConsent::Build(_))
+            ));
+            assert_eq!(this.play_after_build.as_ref(), Some(&id));
+            this.cancel_native_consent();
+            assert!(this.play_after_build.is_none());
         });
     }
 

@@ -1,6 +1,7 @@
 //! The renderer and its settings: building it for the window, applying the video settings and a
 //! shader pack's translucent layers, and the far terrain (LOD) distances.
 use super::*;
+use horizon_client::text::{self, Text};
 
 #[derive(Default)]
 pub(super) struct FrameAttempt<K = FrameKey>(Option<K>);
@@ -98,6 +99,7 @@ impl Game<'_> {
                 shader_packs::dev_pack().is_some(),
             );
             let available = self.native_shaders.resolved_exists()
+                && !self.native_shaders.switched_off()
                 && path.file_name().is_none_or(|f| {
                     !shader_packs::active_pack(&f.to_string_lossy(), &self.settings.mods).is_empty()
                 });
@@ -133,6 +135,8 @@ impl Game<'_> {
         {
             return;
         }
+        // A pack picked before this one makes room for the new renderer.
+        self.follow_pick();
         if let Err(e) = self.rebuild_renderer() {
             log::warn!("Horizon: the renderer for the new frame could not be made: {e}");
         }
@@ -155,6 +159,8 @@ impl Game<'_> {
                 if let Some(renderer) = &mut self.renderer {
                     renderer.recreate_surface()?;
                 }
+                let refused = Text::tr("horizon.graphics.frame_refused", &[&error]);
+                self.system_message(refused.with_color(text::RED));
                 return Err(error);
             }
         };

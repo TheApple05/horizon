@@ -11,7 +11,7 @@ env:
 jobs:
   sdk:
     if: github.repository == 'TheApple05/horizon'
-    name: SDK ${{ matrix.target }}
+    name: Developer SDK ${{ matrix.target }}
     strategy:
       fail-fast: false
       matrix:
@@ -27,6 +27,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          ref: 7959667f2c22606a7e6a00fba0cc4148a73ab7bc
+      - name: Check the integrated source tree
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = 7959667f2c22606a7e6a00fba0cc4148a73ab7bc
+          test "$(git rev-parse HEAD^{tree})" = f0c1404228af3e2523f92ff41c0520080e59a3da
+          echo "Client ccb6e208 and tools 9bc173cb on main ec103f73"
       - id: rust
         run: echo "version=$(cat tools/ci/rust-version)" >> "$GITHUB_OUTPUT"
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
@@ -99,7 +106,7 @@ jobs:
           import hashlib, json, os, re, shutil, subprocess, sys, tempfile
           sys.path.insert(0, str(Path.cwd()))
           from tools import lab, prebuilt_game as sdk, test_native_render_registry as registry
-          revision = os.environ["GITHUB_SHA"]
+          revision = "7959667f2c22606a7e6a00fba0cc4148a73ab7bc"
           assert revision == sdk.head()
           work = Path(tempfile.mkdtemp(dir=os.environ["RUNNER_TEMP"]))
           env = dict(os.environ, HORIZON_LAUNCHER_NO_SELF_UPDATE="1",
@@ -146,7 +153,7 @@ jobs:
                                   "optimized", "--trust-native-code"], env=env, timeout=2400)
           logpath = data / "native" / "build.log"
           if build.returncode and logpath.exists():
-              print(logpath.read_text()[-2500:])
+              print("The developer install failed. Raw build logs remain on the disposable runner.")
           build.check_returncode()
           log = logpath.read_text()
           assert "Function replacement:" in log

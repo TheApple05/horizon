@@ -2473,8 +2473,12 @@ impl Game<'_> {
     fn tick_darkness_blend(&mut self) {
         self.sculk.darkness = darkness_blend_tick(&self.potions.effects, self.sculk.darkness);
     }
-    /// The darkness effect's blend factor at the partial tick.
+    /// `LivingEntity.getEffectBlendFactor` for darkness: its blend at the partial tick, and
+    /// nothing once the effect is gone, though the blend is only dropped at the next tick.
     pub(super) fn darkness_blend(&self, partial: f32) -> f32 {
+        if self.potions.effects.get("darkness").is_none() {
+            return 0.0;
+        }
         let (previous, current) = self.sculk.darkness;
         previous + (current - previous) * partial
     }
@@ -2488,12 +2492,31 @@ impl Game<'_> {
     /// `LightmapRenderStateExtractor`: (brightness taken off the gamma
     /// option, the pulsing light scale).
     pub(super) fn darkness_lighting(&self, partial: f32) -> (f32, f32) {
-        let scale = self.settings.file.double("darknessEffectScale") as f32;
+        let scale = self.darkness_scale(partial);
         let modifier = self.darkness_blend(partial) * scale;
         let pulse = ((self.visual_ticks() as f32 - partial) * std::f32::consts::PI * 0.025).cos()
             * 0.45
             * modifier;
         (modifier, pulse.max(0.0) * scale)
+    }
+
+    /// The Darkness Pulsing option, then `darkness_scale` listeners' answer while darkness is
+    /// drawn.
+    fn darkness_scale(&self, partial: f32) -> f32 {
+        let option = self.settings.file.double("darknessEffectScale") as f32;
+        if !mod_api::__private::listened(mod_api::HookId::DarknessScale)
+            || self.darkness_blend(partial) <= 0.0
+        {
+            return option;
+        }
+        let mut scale = option;
+        self.native_darkness_scale(partial, &mut scale);
+        // NaN is in no range, so it is refused too.
+        if (0.0..=1.0).contains(&scale) {
+            scale
+        } else {
+            option
+        }
     }
 
     /// `GameRenderer.nightVisionScale` for a night vision effect of `duration`
@@ -3272,7 +3295,9 @@ impl Game<'_> {
             item: held.item.to_string(),
             can_use_game_master_blocks: self.can_use_game_master_blocks(),
         };
-        self.with_level(|b, level, ticks| b.block_place_can_place(level, ticks, &ctx))
+        self.with_placed_stack(held, |b, level, ticks| {
+            b.block_place_can_place(level, ticks, &ctx)
+        })
     }
 
     /// `RedStoneOreBlock.useItemOn`: the ore's interact runs whatever the

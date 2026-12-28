@@ -7,6 +7,11 @@ use std::path::Path;
 
 fn screenshot_target(home: &Path, path: &Path) -> Result<()> {
     let dir = path.parent().ok_or("missing screenshot directory")?;
+    let dir = if dir.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        dir
+    };
     let file = path
         .file_name()
         .and_then(|s| s.to_str())
@@ -69,15 +74,34 @@ impl Game<'_> {
     /// A modded save must never start with a missing required mod, even on a
     /// slow controller. Leave the client at the title so hello can report why.
     pub(super) fn check_session_packages(&mut self) -> Result<()> {
-        let required: Vec<String> =
-            serde_json::from_str(&std::env::var("HORIZON_AGENT_REQUIRE_MODS")?)?;
-        let mods = self.session_mods();
-        if required
-            .iter()
-            .any(|id| !horizon_client::control::enabled_package(&mods, id))
-        {
+        if self.missing_session_package()?.is_some() {
             self.options.world = None;
             self.options.server = None;
+        }
+        Ok(())
+    }
+
+    fn missing_session_package(&self) -> Result<Option<String>> {
+        let required: Vec<String> =
+            serde_json::from_str(&std::env::var("HORIZON_AGENT_REQUIRE_MODS")?)?;
+        if required.is_empty() {
+            return Ok(None);
+        }
+        let mods = self.session_mods();
+        Ok(required
+            .into_iter()
+            .find(|id| !horizon_client::control::enabled_package(&mods, id)))
+    }
+
+    /// Title selection, control commands and deferred entry all converge
+    /// here before touching a save or connecting to a server.
+    pub(super) fn require_session_packages(&self) -> Result<()> {
+        if self.options.agent_session.is_some()
+            && let Some(id) = self.missing_session_package()?
+        {
+            return Err(
+                format!("required mod {id} is missing, disabled or the wrong version").into(),
+            );
         }
         Ok(())
     }
@@ -316,8 +340,10 @@ impl Game<'_> {
                     } else if let Some(server) = &self.integrated {
                         server
                             .call(move |game| {
-                                json!({
-                                    "tick":game.ticks, "blocks":game.observed_blocks(lo,hi,true)
+                                game.in_owner_level(|game| {
+                                    json!({
+                                        "tick":game.ticks, "blocks":game.observed_blocks(lo,hi,true)
+                                    })
                                 })
                             })
                             .unwrap_or_else(|| json!({"kind":"timeout"}))
@@ -359,6 +385,10 @@ mod tests {
         let root = std::env::temp_dir().join(format!("horizon-shot-test-{}", std::process::id()));
         std::fs::create_dir(&root).unwrap();
         let image = root.join("new.png");
+        let relative = format!("unused-shot-{}.png", std::process::id());
+        let cwd = std::env::current_dir().unwrap();
+        assert!(screenshot_target(&cwd, Path::new(&relative)).is_ok());
+        assert!(screenshot_target(&root, Path::new(&relative)).is_err());
         assert!(screenshot_target(&root, &image).is_ok());
         std::fs::write(&image, []).unwrap();
         assert!(screenshot_target(&root, &image).is_err());

@@ -106,6 +106,9 @@ PROFILE = {
     # Probes built in the dev profile keep its overflow checks and debug
     # assertions, but run optimised.
     "CARGO_PROFILE_DEV_OPT_LEVEL": "3",
+    # As the test profile (Cargo.toml): the debug information is part of what Cargo tells builds apart by, so with
+    # dev's line tables the dev probes compiled every dependency the harnesses' `cargo test` builds had just compiled.
+    "CARGO_PROFILE_DEV_DEBUG": "0",
 }
 SHIM = STATE_DIR / "shim"
 # One line per Java call the shim handled in this run (tools/parity_shim.py's decide), summed up at its end.
@@ -120,6 +123,7 @@ DEFAULT_MEMORY = 3 << 30  # assumed peak for a harness that never ran here
 FAILURE_TAILS, FAILURE_TAIL_LINES = 10, 30  # the summary prints the end of the first failures' logs
 
 
+ALIASES = {}  # names for a phase checked by another driver, e.g. text_display -> text_display_transform
 SHARDS = {}  # "datafix#2" -> "2/8": the share of a sharded harness each entry runs (PARITY_SHARD)
 MANUAL = {}  # "guest_close_event" -> how to run it: a proof script that needs arguments, which no run starts
 TIERS = {}  # "deep_tick" -> "deep": a harness too slow for the per-pull-request gate (PARITY_TIER)
@@ -127,12 +131,17 @@ TIERS = {}  # "deep_tick" -> "deep": a harness too slow for the per-pull-request
 
 def harnesses():
     """Harness names and scripts. A harness declaring PARITY_SHARDS = N runs as N entries, NAME#1 to NAME#N.
+    PARITY_ALIAS names the driver that runs this script's cases, including when requested by name.
     A script declaring PARITY_MANUAL = "<how to run it>" is a proof run by hand with arguments: left out (MANUAL).
     A harness declaring PARITY_TIER = "deep" is recorded in TIERS: it runs only when named, with --deep or with --all."""
+    ALIASES.clear()
     found = {}
     for path in sorted((ROOT / "tools").glob("test_*_parity.py")):
         name = path.name[len("test_"):-len("_parity.py")]
         settings = harness_settings(path)
+        if settings.get("PARITY_ALIAS"):
+            ALIASES[name] = settings["PARITY_ALIAS"]
+            continue
         if settings.get("PARITY_MANUAL"):
             MANUAL[name] = settings["PARITY_MANUAL"]
             continue
@@ -145,6 +154,9 @@ def harnesses():
                 SHARDS[f"{name}#{index}"] = f"{index}/{count}"
         else:
             found[name] = path
+    for alias, target in ALIASES.items():
+        if target not in found:
+            raise ValueError(f"{alias} names a missing parity harness: {target}")
     return found
 
 
@@ -153,22 +165,141 @@ def base_name(name):
     return name.split("#")[0]
 
 
+def checkpoint_generation(info):
+    return (info.st_ino, info.st_mtime_ns, info.st_size) if info else None
+
+
+class Checkpoint(dict):
+    """Keep the last observed generation and its records out of the on-disk format."""
+
+    def remember(self, info):
+        self.generation = checkpoint_generation(info)
+        # The runner replaces records and hash entries. Diagnostic retries edit top-level fields in place.
+        self.original = {"harnesses": {k: v.copy() for k, v in self["harnesses"].items()},
+                         "hashes": self["hashes"].copy()}
+
+    def merge(self, latest):
+        # Keep the dictionaries held by run() and Hasher, including pending local edits and alias removals.
+        for field, before in self.original.items():
+            current = self[field]
+            for name in before.keys() | latest[field].keys():
+                if latest[field].get(name) == before.get(name):
+                    continue
+                # A pass discovered in the shared cache by stale() is never a new local result.
+                shared = field == "harnesses" and current.get(name, {}).get("shared")
+                if not shared and current.get(name) != before.get(name):
+                    continue
+                if name in latest[field]:
+                    current[name] = latest[field][name]
+                else:
+                    current.pop(name, None)
+
+
 def load_state():
-    return json.loads(STATE.read_text(encoding="utf-8")) if STATE.exists() else {"harnesses": {}, "hashes": {}}
+    try:
+        with STATE.open(encoding="utf-8") as stream:
+            data = stream.read()
+            info = os.fstat(stream.fileno())
+        # An open reader can block replacement on Windows.
+        state = Checkpoint(json.loads(data))
+        state.remember(info)
+    except FileNotFoundError:
+        state = Checkpoint(harnesses={}, hashes={})
+        state.remember(None)
+    return state
 
 
-def save_state(state):
+def checkpoint_json(value):
+    return json.dumps(value, separators=(",", ":"), sort_keys=True).encode()
+
+
+def checkpoint_record(record, previous):
+    """Reuse the encoding only while every path and all other fields still match.
+
+    A trace can hold thousands of path strings. Copy the list so in-place edits invalidate it too.
+    Encode the small remainder afresh because even a diagnostic retry can change nested fields.
+    """
+    fields = record.copy()
+    paths = fields.pop("dependencies", None)
+    if not isinstance(paths, list):
+        return None, None, checkpoint_json(record)
+    metadata = checkpoint_json(fields)
+    if previous and previous[0] == paths and previous[1] == metadata:
+        return previous
+    return paths.copy(), metadata, checkpoint_json(record)
+
+
+def save_state(state, encoded=None):
+    """Publish a complete checkpoint, merging concurrent saves only if our snapshot is stale."""
     STATE_DIR.mkdir(parents=True, exist_ok=True)
-    temporary = STATE.with_suffix(".tmp")
-    temporary.write_text(json.dumps(state, indent=1, sort_keys=True))
-    temporary.replace(STATE)
+    # A simultaneous --list or --status can also save. Give each writer a private file
+    # so another writer cannot publish it while we are still streaming records.
+    stream = tempfile.NamedTemporaryFile(dir=STATE_DIR, prefix="state-", suffix=".tmp", delete=False)
+    temporary = Path(stream.name)
+    try:
+        with stream:
+            write_checkpoint(stream, state, encoded)
+        with (STATE_DIR / "state.lock").open("a") as lock:
+            file_lock.lock(lock)
+            if isinstance(state, Checkpoint):
+                info = STATE.stat() if STATE.exists() else None
+                if state.generation != checkpoint_generation(info):
+                    state.merge(load_state())
+                    with temporary.open("wb") as stream:
+                        write_checkpoint(stream, state, encoded)
+            temporary.replace(STATE)
+            if isinstance(state, Checkpoint):
+                state.remember(STATE.stat())
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def write_checkpoint(stream, state, encoded):
+    # Stream one object at a time instead of making another full copy of the state.
+    def write_object(mapping, write_value):
+        stream.write(b"{")
+        for index, key in enumerate(sorted(mapping)):
+            if index:
+                stream.write(b",")
+            stream.write(checkpoint_json(key) + b":")
+            write_value(key, mapping[key])
+        stream.write(b"}")
+    def write_record(name, record):
+        encoded[name] = checkpoint_record(record, encoded.get(name))
+        stream.write(encoded[name][2])
+    def write_field(key, value):
+        if key == "harnesses" and encoded is not None:
+            write_object(value, write_record)
+        else:
+            stream.write(checkpoint_json(value))
+    write_object(state, write_field)
+
+
+# A file changed this recently may be rewritten again within the filesystem's timestamp granularity,
+# leaving every stamp field unchanged (git's "racily clean" case): its hash is not trusted from, or
+# recorded in, the persisted cache until its ctime is older than this.
+RACY_NS = 2_000_000_000
 
 
 class Hasher:
-    """Content hashes, reused while a file's size and mtime stay the same."""
+    """Content hashes, reused while a file's identity stays the same: device, inode, size, mtime and
+    ctime, as in parity_shim's runtime memo. A same-size rewrite that restores the mtime still moves
+    the ctime, and a replacement or retargeted link moves the inode, so either misses; entries recorded
+    with the old size-and-mtime stamp miss too. A digest is recorded only when the identity held while
+    the file was read and its ctime is settled (see RACY_NS); within this process a just-hashed file is
+    still answered from memory, so a fresh checkout is not rehashed for every harness."""
 
     def __init__(self, cache):
         self.cache = cache
+        self.seen = {}
+
+    @staticmethod
+    def stamp(stat):
+        return [stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns]
+
+    @staticmethod
+    def settled(stat):
+        return time.time_ns() - stat.st_ctime_ns > RACY_NS
 
     def __call__(self, path):
         real, _, keep = str(path).partition(KEEP)
@@ -176,16 +307,27 @@ class Hasher:
             stat = os.stat(real)
         except FileNotFoundError:
             return "missing"
-        stamp = [stat.st_size, stat.st_mtime_ns]
+        stamp = self.stamp(stat)
+        seen = self.seen.get(str(path))
+        if seen and seen[0] == stamp:
+            return seen[1]
         cached = self.cache.get(str(path))
-        if cached and cached[0] == stamp:
+        if cached and cached[0] == stamp and self.settled(stat):
+            self.seen[str(path)] = cached
             return cached[1]
         if keep:
             digest = hashlib.sha256(crate_root_without_modules(Path(real).read_text(encoding="utf-8"), set(keep.split(","))).encode()).hexdigest()
         else:
             with open(real, "rb") as stream:
                 digest = hashlib.file_digest(stream, "sha256").hexdigest()
-        self.cache[str(path)] = [stamp, digest]
+        try:
+            after = os.stat(real)
+        except FileNotFoundError:
+            return digest
+        if self.stamp(after) == stamp:
+            self.seen[str(path)] = [stamp, digest]
+            if self.settled(after):
+                self.cache[str(path)] = [stamp, digest]
         return digest
 
 
@@ -973,12 +1115,29 @@ def dependencies(trace, scope=None):
     for kind, name, profile, *_ in artifacts:
         if name:
             found.update(dep_info(artifact_path(kind, name, profile)))
+    root, local, target = ROOT.parts, LOCAL.parts, (ROOT / "target").parts
     kept = set()
     for path in found:
         path = Path(path) if os.path.isabs(path) else ROOT / path
-        if inside(path, ROOT) and not inside(path, LOCAL) and not inside(path, ROOT / "target") and path.is_file() \
-                and "__pycache__" not in path.parts:  # bytecode caches vary; their sources are dependencies already
-            kept.add(path.resolve().relative_to(ROOT).as_posix())
+        if "__pycache__" in path.parts:  # bytecode caches vary; their sources are dependencies already
+            continue
+        # A probe can name thousands of files. Compare whole components after resolving each path
+        # to avoid walking its ancestors three times. Keep native drive and case rules on Windows.
+        try:
+            resolved = path.resolve()
+            if os.name == "posix":
+                parts = resolved.parts
+                if parts[:len(root)] != root or parts[:len(local)] == local or parts[:len(target)] == target:
+                    continue
+                relative = "/".join(parts[len(root):])
+            else:
+                relative = resolved.relative_to(ROOT).as_posix()
+                if resolved.is_relative_to(LOCAL) or resolved.is_relative_to(ROOT / "target"):
+                    continue
+        except (ValueError, OSError):
+            continue
+        if path.is_file():
+            kept.add(relative)
     unique = []
     for artifact in artifacts:
         if artifact not in unique:
@@ -1241,7 +1400,7 @@ def prebuild_lanes(commands):
 def prebuild(artifacts, jobs, tests=()):
     """Build the recorded probes and test selections (prebuild_commands) before the harnesses start, so they don't
     serialise on Cargo's lock or compile within their own time limits. The profile folders' runs go side by side
-    (prebuild_lanes) and share `jobs`.
+    (prebuild_lanes) and share `jobs`. Once only one profile remains, its next build can use all the jobs.
 
     On the self-hosted Mac the Cargo runs go one after another and wait for a turn on the machine (tools/compile_lock.py), as the job's
     HORIZON_COMPILE_LOCK_ROLE says: `main` for parity-main, else `pr`. A `pr` job gives the turn back between its runs
@@ -1251,7 +1410,8 @@ def prebuild(artifacts, jobs, tests=()):
     commands = prebuild_commands(artifacts, packages, tests)
     lanes = [list(enumerate(commands, 1))] if compile_lock.active(os.environ, sys.platform) \
         else prebuild_lanes(commands) or [[]]
-    environment["CARGO_BUILD_JOBS"] = str(max(1, math.ceil(jobs / len(lanes))))
+    remaining = len(lanes)
+    environment["CARGO_BUILD_JOBS"] = str(max(1, math.ceil(jobs / remaining)))
     role = os.environ.get("HORIZON_COMPILE_LOCK_ROLE") or "pr"
     timings = PrebuildTimings(environment) if os.environ.get(PREBUILD_TIMINGS) == "1" else None
     expired, stopping = threading.Event(), threading.Event()
@@ -1280,7 +1440,8 @@ def prebuild(artifacts, jobs, tests=()):
                 with lock:
                     if stopping.is_set():
                         raise SystemExit(1)
-                    process = subprocess.Popen(command, cwd=ROOT, env=environment, stdout=subprocess.DEVNULL,
+                    env = dict(environment, CARGO_BUILD_JOBS=str(max(1, jobs))) if remaining == 1 else environment
+                    process = subprocess.Popen(command, cwd=ROOT, env=env, stdout=subprocess.DEVNULL,
                                                stderr=subprocess.PIPE, text=True,
                                                encoding=locale.getpreferredencoding(False), errors="replace",
                                                start_new_session=os.name != "nt")
@@ -1359,12 +1520,17 @@ def prebuild(artifacts, jobs, tests=()):
                             timings.after_call(number, len(commands), summary, lines, dated, keep=not retried)
 
             def run_beside(lane, delay):
+                nonlocal remaining
                 try:
                     # Cargo names its timing report after the millisecond it starts in.
                     if not stopping.wait(delay):
                         run_lane(lane)
                 except BaseException as failure:  # raised again in the main thread
                     failures.append(failure)
+                finally:
+                    # A lane between two commands (or about to retry) still needs its share.
+                    with lock:
+                        remaining -= 1
 
             # Python runs signal handlers in the main thread only, and neither a signal that another thread receives
             # nor one that comes just before a wait ends that wait. So the main thread runs no lane, whose reads and
@@ -1781,6 +1947,11 @@ def clear_large_outputs(name, trace):
     oracle outputs under KEPT_ORACLE_OUTPUT are kept, since reusing an oracle
     run needs them in place; everything else large under the harness's .local
     directories (`<name>...` or `rust-<name>-parity`) is rebuilt on its next run."""
+    if base_name(name) == "datafix":
+        # Sources, downloads, runtimes and other shards' live worlds all share one
+        # root. The harness removes its own disposable copies under the source
+        # locks. By now even those paths may belong to a new run.
+        return
     local = LOCAL.resolve()
     keep = {os.path.realpath(line) for line in outputs_listing(name).read_text(encoding="utf-8").splitlines() if line}
     own = name.split("#")[0].replace("_", "-")
@@ -2176,6 +2347,7 @@ def run(selected, state, hasher, environment_digest, executors, reuse_oracles, r
     queue = sorted((name if index == 1 else f"{name}~{index}" for name in selected for index in range(1, rounds.get(name, 1) + 1)),
                    key=lambda label: (-records.get(harness_of(label), {}).get("seconds", 1e9), label))
     results, retried, busy, done = {}, set(), {}, {}
+    encoded = {}
     retry_status, cleared_reuse = {}, set()
     home = {}  # where a harness's first round ran: its later rounds run there too, reusing its oracle results
     started_all = time.monotonic()
@@ -2235,7 +2407,7 @@ def run(selected, state, hasher, environment_digest, executors, reuse_oracles, r
                     results[name]["retry_status"] = retry_status[name]
                     if passed:
                         results[name]["oracle_reuse"] = False
-                    save_state(state)
+                    save_state(state, encoded)
                 continue
             if name in second_chance:
                 # Diagnostic second run for a known flaky harness: never replaces the failure with a pass.
@@ -2244,7 +2416,7 @@ def run(selected, state, hasher, environment_digest, executors, reuse_oracles, r
                 retry_status[name] = "pass" if passed else "fail"
                 results[name]["retried"] = "known flaky"
                 results[name]["retry_status"] = retry_status[name]
-                save_state(state)
+                save_state(state, encoded)
                 continue
             prev_status = records.get(name, {}).get("status")
             flaky_retry = rounds.get(name, 1) == 1 and base_name(name) in known_flaky
@@ -2289,8 +2461,12 @@ def run(selected, state, hasher, environment_digest, executors, reuse_oracles, r
                 record["flaky"] = [run["status"] for run in runs]
                 print(f"FLAKY {name}: {', '.join(record['flaky'])} in {len(runs)} runs", flush=True)
             records[name] = record
+            # A completed run supersedes any standalone failure from before the alias existed.
+            for alias, target in ALIASES.items():
+                if target == name:
+                    records.pop(alias, None)
             results[name] = record
-            save_state(state)
+            save_state(state, encoded)
             publish(name, record)
     return results, time.monotonic() - started_all
 
@@ -2611,6 +2787,12 @@ def canonical_dependency_path(path: str) -> str:
     return prefix.replace("\\", "/") + separator + suffix
 
 
+def changed_aliases(found, changed):
+    """An imported phase counts as a harness edit even before the first dependency trace."""
+    return {target for alias, target in ALIASES.items()
+            if target in found and f"tools/test_{alias}_parity.py" in changed}
+
+
 def changed_harnesses(found, records, ref):
     """Harnesses new or changed since the merge base of HEAD and ref: their script, or a dependency of theirs that is
     an oracle (Java under mods/horizon/src/test) or a probe (a crate's example or binary), changed or was added."""
@@ -2618,7 +2800,7 @@ def changed_harnesses(found, records, ref):
     if changed is None:
         print(f"note: no merge base with {ref}; the flake check repeats nothing", flush=True)
         return set()
-    found_changed = set()
+    found_changed = changed_aliases(found, changed)
     for name, script in found.items():
         dependencies = map(canonical_dependency_path, records.get(name, {}).get("dependencies", []))
         specific = [path.split(KEEP)[0] for path in dependencies
@@ -2637,7 +2819,7 @@ def affected_harnesses(found, records, changed, reach=True, base=None):
     if changed & SHARED_INPUTS:
         return set(found)
     graph, stop = None, frozenset()
-    # Parses are keyed by content, so every worktree sharing the vanilla data shares them.
+    # Parses are keyed by parser version and content, so every worktree sharing the vanilla data shares them.
     cache_path = (SHARED if SHARED.is_dir() else STATE_DIR) / "reach-cache.json"
     if reach and any(path.startswith("crates/") for path in changed):
         try:
@@ -2650,7 +2832,7 @@ def affected_harnesses(found, records, changed, reach=True, base=None):
         stop = frozenset(path for path in changed if parity_reach.is_workspace_rust(path)
                          and parity_reach.declarations_changed(ROOT, path, (), base, True))
     budget, started, over = float(os.environ.get("PARITY_REACH_BUDGET") or 180), time.monotonic(), False
-    affected = set()
+    affected = changed_aliases(found, changed)
     for name, script in found.items():
         record = records.get(name) or {}
         dependencies = record.get("dependencies")
@@ -2947,6 +3129,8 @@ def main():
     hasher = Hasher(state["hashes"])
     environment = environment_key(hasher)
     records = state["harnesses"]
+    args.names = list(dict.fromkeys(ALIASES.get(name, name) for name in args.names))
+    args.exclude = {ALIASES.get(name, name) for name in args.exclude}
     # A sharded harness's name stands for all its shards.
     args.names = [entry for name in args.names for entry in ([name] if name in found else
                   [shard for shard in found if base_name(shard) == name] or [name])]
@@ -2975,7 +3159,8 @@ def main():
     elif args.all:
         chosen = list(found)
     elif args.failed:
-        chosen = [name for name in found if records.get(name, {}).get("status") == "fail"]
+        failed = {ALIASES.get(name, name) for name, record in records.items() if record.get("status") == "fail"}
+        chosen = [name for name in found if name in failed]
     elif args.changed or args.changed_files:
         if args.changed_files:
             try:
