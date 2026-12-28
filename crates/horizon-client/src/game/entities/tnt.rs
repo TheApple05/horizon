@@ -640,16 +640,13 @@ impl Game<'_> {
     /// `positionRider` for the mobs riding primed TNT: the passenger attachment
     /// (the top of its 0.98 box), less the rider's own vehicle attachment.
     pub(super) fn seat_tnt_mobs(&mut self, riders: &super::passengers::Riders) {
-        for i in 0..self.tnts.len() {
-            let (id, pos, prev) = (
-                self.tnts[i].id,
-                self.tnts[i].position,
-                self.tnts[i].previous,
-            );
+        for t in &self.tnts {
+            let id = t.id;
             let Some(js) = riders.get(&id).filter(|_| id != 0) else {
                 continue;
             };
-            let tnt_box = self.tnts[i].bounds();
+            let (pos, prev) = (t.position, t.previous);
+            let tnt_box = t.bounds();
             for &j in js {
                 let m = &mut self.mobs[j];
                 // Primed TNT's box is 0.98 wide.

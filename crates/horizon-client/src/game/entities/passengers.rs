@@ -731,24 +731,38 @@ impl Game<'_> {
                 riders.entry(v).or_default().push(j);
             }
         }
-        self.seat_boat_mobs(&riders);
-        self.seat_cart_mobs(&riders);
-        self.seat_tnt_mobs(&riders);
-        self.seat_cushion_mobs(&riders);
-        self.seat_static_mobs(&riders);
+        // A level can have a million potential vehicles without a single
+        // mounted mob. Displays, interactions and stands have separate
+        // passenger lists below, even when no mob has a mount.
+        if riders.is_empty() {
+            if self.text_displays.is_empty()
+                && self.interactions.is_empty()
+                && self.armor_stands.is_empty()
+            {
+                return;
+            }
+        } else {
+            self.seat_boat_mobs(&riders);
+            self.seat_cart_mobs(&riders);
+            self.seat_tnt_mobs(&riders);
+            self.seat_cushion_mobs(&riders);
+            self.seat_static_mobs(&riders);
+        }
         let index: HashMap<u32, usize> = self
             .mobs
             .iter()
             .enumerate()
             .map(|(i, m)| (m.id, i))
             .collect();
-        // Riders of riders settle over a few passes.
-        for _ in 0..3 {
-            for i in 0..self.mobs.len() {
-                if blocked.contains(&self.mobs[i].id) || lazy.contains(&self.mobs[i].id) {
-                    continue;
+        if !riders.is_empty() {
+            // Riders of riders settle over a few passes.
+            for _ in 0..3 {
+                for i in 0..self.mobs.len() {
+                    if blocked.contains(&self.mobs[i].id) || lazy.contains(&self.mobs[i].id) {
+                        continue;
+                    }
+                    self.position_mob_rider(i, &index);
                 }
-                self.position_mob_rider(i, &index);
             }
         }
         // Displays and interaction boxes riding anything the client tracks,
