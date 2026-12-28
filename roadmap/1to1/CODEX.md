@@ -132,6 +132,43 @@ a successful replay still requires external review of provenance, scope,
 non-replayed roles, shared timelines and the lower bound. Never commit a
 player's save, licensed assets or personally identifying telemetry.
 
+### Charge the entire mapping interval
+
+Normalize mapping, storage, compute and residency to the same monotonic
+nanosecond origin for each run. A shared capture must include T0 minus
+its clock error through the last required completion plus its clock error
+inside the active gameplay window. An eight-second mapping cannot use a
+one-second sample of its cost. The physical ledger must also include
+launch and teardown. Retain independent clock calibration. A duration
+alone cannot establish simultaneous load.
+
+For a **separate mapping run**, freeze both additional SHA-256 values
+`mapping_residency` and `mapping_compute` under the planned `captures`
+before measurement. Use both matching report evidence roles. Give the
+two profiles and their JSONL logs a separate directory under the cell.
+Keep the original profile filenames. Both profiles use the cell ID with
+`.mapping` appended as the run name. Use the same device, workload and
+approved client. In the second profiles, set the active interval to
+cover the complete mapping under load, with synchronized host and device
+measurements and no gaps. The primary gameplay window stays unchanged.
+
+Add `meter_sha256` equal to the exact digest of that second residency
+profile to both the mapping T0 and storage log header. In a single run
+the sole pair is implicit. An explicit binding must name that sole
+residency profile in both headers. Preserve all publication and scratch
+events through the active interval in the storage log.
+
+For separate runs report a `mapping_costs` object with exact
+`cpu_core_ns`, `gpu_busy_ns` and `energy_uj`. Keep the gameplay totals
+in their existing fields. A shared interval is charged once. For Q7
+report the larger host peak and larger device peak across complete
+captures. The combined bound must cover the largest simultaneous charge
+in either capture. Never add peaks from different times or runs.
+
+When a workload lock approves a candidate, both its commit and binary
+must agree with the registered plan. A baseline-only lock still requires
+the reviewed client binary in the player restart events.
+
 ### Reopen when the candidate changes
 
 The required check compares the measured candidate to the review head.
