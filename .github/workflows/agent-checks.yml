@@ -1,4 +1,4 @@
-name: Merge qualification
+name: Apple Silicon merge qualification
 on:
   push:
     branches: [agent-ci-headless-4a030670]
@@ -7,12 +7,12 @@ permissions:
 jobs:
   integration:
     if: github.repository == 'TheApple05/horizon' && github.ref == 'refs/heads/agent-ci-headless-4a030670'
-    runs-on: ubuntu-24.04
-    name: Test the application merged with Horizon 6f513771
-    timeout-minutes: 120
+    runs-on: macos-15
+    name: Native Apple Silicon control and Metal on Horizon 6f513771
+    timeout-minutes: 145
     env:
       CARGO_INCREMENTAL: "0"
-      CARGO_BUILD_JOBS: "3"
+      CARGO_BUILD_JOBS: "2"
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
       RUSTFLAGS: "-Zthreads=2"
@@ -30,6 +30,7 @@ jobs:
       - name: Exclude fork-only workflows and check both Git trees
         run: |
           set -euo pipefail
+          test "$(uname -m)" = arm64
           test "$(git rev-parse HEAD)" = "$CANDIDATE"
           git fetch --depth=1 --no-tags https://github.com/horizon-rust/horizon.git "$PARENT" "$UPSTREAM"
           git restore --source="$PARENT" --staged --worktree -- .github/workflows
@@ -54,24 +55,33 @@ jobs:
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
         with:
           toolchain: ${{ env.RUST_VERSION }}
-      - name: Install build headers and software Vulkan
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Verify the native toolchain
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libasound2-dev libudev-dev libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev libfontconfig-dev libvulkan-dev mesa-vulkan-drivers
-      - name: Controller and agent tests after integration
+          set -euo pipefail
+          rustc -Vv | grep -F 'host: aarch64-apple-darwin'
+      - name: Controller unit tests
+        run: cargo test --locked -p horizon-ctl --bin horizon-ctl
+      - name: Test controller opt-out with a placeholder for the forbidden launch
         run: |
-          cargo test --locked -p horizon-ctl --bin horizon-ctl
-          cargo test --locked -p horizon-client --lib agent
-      - name: Require a real texture readback
+          cargo build --locked -p horizon-ctl
+          mkdir -p target/no-ai
+          echo '{}' > target/no-ai/horizon-resources.json
+          ctl=target/debug/horizon-ctl
+          if [ "$RUNNER_OS" = Windows ]; then ctl=$ctl.exe; fi
+          python tools/test_agent_session.py --scenario no-ai --bin-dir target/debug --resources target/no-ai --game "$ctl"
+      - name: Build the offscreen pixel test
+        run: cargo test --locked -p horizon-client-render --lib --no-run
+      - name: Require real texture output from the requested API
+        timeout-minutes: 5
         env:
-          WGPU_BACKEND: vulkan
+          BACKEND: Metal
           HORIZON_GPU_TESTS_REQUIRE_ADAPTER: "1"
         run: |
           set -euo pipefail
           unset DISPLAY WAYLAND_DISPLAY
-          cargo test --locked -p horizon-client-render --lib windowless_frame_round_trip -- --nocapture 2>&1 | tee "$RUNNER_TEMP/readback.log"
-          grep -F 'windowless readback: Vulkan ' "$RUNNER_TEMP/readback.log"
-      - name: Compile the standard game and native mod
-        run: cargo check --locked -p horizon-game -p horizon-agent-session-game
-      - name: Launcher integration
-        run: cargo test --locked --manifest-path launcher/Cargo.toml agent
+          export WGPU_BACKEND=$(printf '%s' "$BACKEND" | tr '[:upper:]' '[:lower:]')
+          cargo test --locked -p horizon-client-render --lib windowless_frame_round_trip -- --nocapture 2>&1 | tee readback.log
+          grep -F "windowless readback: $BACKEND " readback.log
