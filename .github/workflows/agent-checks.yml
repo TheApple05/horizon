@@ -1,87 +1,76 @@
-name: Apple Silicon merge qualification
+name: Agent qualification
+# Only the disposable fork branch uses this dispatcher. The mergeable sources retain Horizon's CI.
 on:
   push:
     branches: [agent-ci-headless-4a030670]
+    # Restoring the dispatcher after a one-off test changes no application code.
+    paths-ignore:
+      - '.github/workflows/agent-checks.yml'
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
-  integration:
+  platform:
     if: github.repository == 'TheApple05/horizon' && github.ref == 'refs/heads/agent-ci-headless-4a030670'
-    runs-on: macos-15
-    name: Native Apple Silicon control and Metal on Horizon 6f513771
-    timeout-minutes: 145
-    env:
-      CARGO_INCREMENTAL: "0"
-      CARGO_BUILD_JOBS: "2"
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      CARGO_PROFILE_TEST_DEBUG: "0"
-      RUSTFLAGS: "-Zthreads=2"
-      HORIZON_NO_AUDIO: "1"
-      HORIZON_LAUNCHER_NO_SELF_UPDATE: "1"
-      HORIZON_TELEMETRY_URL: "off"
-      UPSTREAM: 6f513771d02d994338b8925bad301ae5539827f5
-      PARENT: 445a5e164fcb8508a1eca5a66542d0b5033fc96f
-      CANDIDATE: edcc77e00201968c8314a4a9665a9283d6913fac
+    uses: ./.github/workflows/agent-platform.yml
+  sdk:
+    if: github.repository == 'TheApple05/horizon' && github.ref == 'refs/heads/agent-ci-headless-4a030670'
+    uses: ./.github/workflows/agent-sdk.yml
+  checks:
+    if: github.repository == 'TheApple05/horizon' && github.ref == 'refs/heads/agent-ci-headless-4a030670'
+    uses: ./.github/workflows/self-check.yml
+  baseline:
+    if: github.repository == 'TheApple05/horizon' && github.ref == 'refs/heads/agent-ci-headless-4a030670'
+    runs-on: ubuntu-24.04
+    name: Compare stable rustfmt to the clean parent
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: ${{ env.CANDIDATE }}
+          fetch-depth: 0
+          filter: blob:none
           persist-credentials: false
-      - name: Exclude fork-only workflows and check both Git trees
+      - name: Check the full workspace on both revisions
         run: |
           set -euo pipefail
-          test "$(uname -m)" = arm64
-          test "$(git rev-parse HEAD)" = "$CANDIDATE"
-          git fetch --depth=1 --no-tags https://github.com/horizon-rust/horizon.git "$PARENT" "$UPSTREAM"
-          git restore --source="$PARENT" --staged --worktree -- .github/workflows
-          tree=$(git write-tree)
-          test "$tree" = 17e2d30e42a3b723687758fbed6e2d33d7d7b602
-          git config user.name "Integration worker"
-          git config user.email "integration"
-          candidate=$(git commit-tree "$tree" -p "$PARENT" -m "Trial feature tree")
-          merged=$(git merge-tree --write-tree --merge-base="$PARENT" "$UPSTREAM" "$candidate")
-          test "$merged" = 3f67d543e0543b8191d15fea1f8b31f477882a8c
-          git diff --check "$UPSTREAM" "$merged"
-          git read-tree --reset -u "$merged"
-          test "$(git write-tree)" = "$merged"
-          git diff --exit-code
-          git diff --shortstat "$UPSTREAM" "$merged"
-          echo "Merged tree $merged"
-          for key in HORIZON_HOME HORIZON_LAUNCHER_HOME XDG_CONFIG_HOME XDG_DATA_HOME; do
-            mkdir "$RUNNER_TEMP/$key"
-            echo "$key=$RUNNER_TEMP/$key" >> "$GITHUB_ENV"
-          done
-          echo "RUST_VERSION=$(cat tools/ci/rust-version)" >> "$GITHUB_ENV"
-      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
+          rustup toolchain install stable --profile minimal --component rustfmt
+          rustup default stable
+          rustfmt --version
+          git worktree add --detach "$RUNNER_TEMP/base" 445a5e164fcb8508a1eca5a66542d0b5033fc96f
+          python3 - <<'PY'
+          import collections, os, pathlib, subprocess
+          def scan(folder, tag):
+              def git(*args):
+                  return subprocess.check_output(['git', *args], cwd=folder)
+              assert not git('diff', '--name-only')
+              # Compare every edit, including any in files edited by this branch.
+              subprocess.run(['python3','tools/ci/format_scan.py','--fix'],cwd=folder,check=True)
+              changes = collections.Counter()
+              names = git('diff','--name-only','-z').decode().split('\0')[:-1]
+              for name in names:
+                  for line in git('diff', '--no-color', '-U0','--',name).splitlines():
+                      if line.startswith((b'+',b'-')) and not line.startswith((b'+++ ',b'--- ')):
+                          changes[name, line] += 1
+              print(tag, len(names), "files", sum(changes.values()), "changed lines")
+              return changes
+          before = scan(pathlib.Path(os.environ["RUNNER_TEMP"])/"base", "Parent")
+          after = scan(pathlib.Path.cwd(), "Candidate")
+          for label, delta in [("New",after-before),("Resolved",before-after)]:
+              print(label, sorted({path for path,_ in delta}))
+          if after:
+              print("::warning::Existing upstream formatting failures persist in this checkout")
+          if after-before:
+              raise SystemExit("The candidate introduces new rustfmt edits")
+          PY
+  upstream-fmt:
+    if: github.repository == 'TheApple05/horizon' && github.ref == 'refs/heads/agent-ci-headless-4a030670'
+    runs-on: ubuntu-24.04
+    name: Unmodified upstream workspace formatting gate
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          toolchain: ${{ env.RUST_VERSION }}
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: '3.12'
-      - name: Verify the native toolchain
-        run: |
-          set -euo pipefail
-          rustc -Vv | grep -F 'host: aarch64-apple-darwin'
-      - name: Controller unit tests
-        run: cargo test --locked -p horizon-ctl --bin horizon-ctl
-      - name: Test controller opt-out with a placeholder for the forbidden launch
-        run: |
-          cargo build --locked -p horizon-ctl
-          mkdir -p target/no-ai
-          echo '{}' > target/no-ai/horizon-resources.json
-          ctl=target/debug/horizon-ctl
-          if [ "$RUNNER_OS" = Windows ]; then ctl=$ctl.exe; fi
-          python tools/test_agent_session.py --scenario no-ai --bin-dir target/debug --resources target/no-ai --game "$ctl"
-      - name: Build the offscreen pixel test
-        run: cargo test --locked -p horizon-client-render --lib --no-run
-      - name: Require real texture output from the requested API
-        timeout-minutes: 5
-        env:
-          BACKEND: Metal
-          HORIZON_GPU_TESTS_REQUIRE_ADAPTER: "1"
-        run: |
-          set -euo pipefail
-          unset DISPLAY WAYLAND_DISPLAY
-          export WGPU_BACKEND=$(printf '%s' "$BACKEND" | tr '[:upper:]' '[:lower:]')
-          cargo test --locked -p horizon-client-render --lib windowless_frame_round_trip -- --nocapture 2>&1 | tee readback.log
-          grep -F "windowless readback: $BACKEND " readback.log
+          persist-credentials: false
+      - run: |
+          rustup toolchain install stable --profile minimal --component rustfmt
+          cargo +stable fmt --all -- --check
