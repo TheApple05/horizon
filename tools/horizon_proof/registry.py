@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import subprocess
 from .captures import replay
+from . import transcript
 from .proof_check import Inventory, check, load, require, unique
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -221,6 +222,7 @@ def verify():
         for cell, planned in data["cells"].items():
             replay(folder, cell, planned, summaries[cell], client=data["binary_sha256"],
                    candidate=candidate, inventory=inventory)
+            transcript.registered(folder, cell, planned, summaries[cell], data["binary_sha256"], candidate)
     return len(tasks), len(runs), total
 
 

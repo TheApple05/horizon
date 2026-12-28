@@ -186,3 +186,5 @@ Add an explicit row to [implementation.md](implementation.md) with a local
 source or test link and a next challenge for any task that leaves OPEN.
 A MEASURED row also needs a `run` registered for each of its targets. CI
 replays that packet. Review its relevance to the task before changing status.
+
+For registered authority and parity evidence, follow [source and reference review](reference-review.md).
