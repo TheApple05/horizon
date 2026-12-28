@@ -4365,6 +4365,19 @@ mod tests {
                 c.set_compression(t as i32);
             }
             let (_, mut writer) = c.split();
+            if version != ServerVersion::Current {
+                // An adapter starts in Login. Pass both outgoing transitions
+                // before testing its play packet numbers and side effects.
+                use horizon_protocol::ids::{configuration, login};
+                for id in [
+                    login::clientbound::LOGIN_FINISHED,
+                    configuration::clientbound::FINISH_CONFIGURATION,
+                ] {
+                    let mut next = horizon_protocol::buf::Writer::new();
+                    next.varint(id);
+                    writer.for_client(&next.data).unwrap();
+                }
+            }
             let mut wire = Vec::new();
             let mut tally = (0, 0);
             frame_body_tallied(&mut writer, &body, &mut wire, &mut tally, false).unwrap();
