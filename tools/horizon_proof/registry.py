@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
-from . import packet_files
+from . import packet_files, transcript
 from .captures import replay
 from .review_receipts import replay as review_receipts
 from .proof_check import Inventory, check, load, require, unique
@@ -227,6 +227,7 @@ def verify():
                    candidate=candidate, inventory=inventory)
             review_receipts(folder, cell, planned, summaries[cell],
                             candidate=candidate, client=data["binary_sha256"], inventory=inventory)
+            transcript.registered(folder, cell, planned, summaries[cell], data["binary_sha256"], candidate)
     return len(tasks), len(runs), total
 
 
