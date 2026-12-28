@@ -1546,6 +1546,22 @@ impl EntityIdCursor {
         }
     }
 
+    /// The first entry was returned by next_entity_id. For a callback-free
+    /// blast the rest of this list can now run in one pass. The rows were
+    /// filtered with the same reach test, in storage order. Any edit since
+    /// the query (including from an earlier victim) disqualifies the batch.
+    pub(super) fn remaining_tnt(
+        &mut self,
+        list: &horizon_client::join_seq::sweep::Sweep<PrimedTnt>,
+    ) -> Option<std::vec::IntoIter<usize>> {
+        let near = self.nearby_tnt.as_ref()?;
+        if near.stamp != list.stamp() || self.tnts.1 + self.tnts.2 != list.len() {
+            return None;
+        }
+        self.tnts.2 = 0;
+        Some(self.nearby_tnt.take()?.rows)
+    }
+
     pub(super) fn push_tnt(
         &mut self,
         list: &mut horizon_client::join_seq::sweep::Sweep<PrimedTnt>,

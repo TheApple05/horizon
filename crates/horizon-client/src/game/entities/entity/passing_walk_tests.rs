@@ -42,12 +42,35 @@ fn passing_over_entities_walks_as_skipping_each_does() {
                             .find(|&k| far(game.tnts[k].position))
                             .unwrap();
                         game.tnts[later].position.x = 0.5;
+                        assert!(boxed.remaining_tnt(&game.tnts).is_none());
                     }
                     boxed.push_tnt(&mut game.tnts, i, Vec3::new(1.0, 0.0, 0.0));
                 }
             }
             assert!(pushes > 2);
         }
+        // Taking the callback-free tail must advance only the TNT list.
+        // Check both its order and where the mixed walk resumes.
+        let mut full = game.entity_id_cursor();
+        let mut boxed = game.entity_id_cursor();
+        boxed.narrow_tnt(&game.tnts, [0.5, 70.0, 0.5], 10.0, far);
+        let mut batched = 0;
+        loop {
+            let expected = game.next_entity_id(&mut full, far);
+            assert_eq!(game.next_entity_id(&mut boxed, far), expected);
+            let Some((_, handle)) = expected else { break };
+            if let EntityHandle::Tnt(_) = handle {
+                for i in boxed.remaining_tnt(&game.tnts).unwrap() {
+                    let t = &game.tnts[i];
+                    assert_eq!(
+                        game.next_entity_id(&mut full, far),
+                        Some((t.id(), EntityHandle::Tnt(i)))
+                    );
+                    batched += 1;
+                }
+            }
+        }
+        assert!(batched > 1);
         let mut each = game.entity_id_cursor();
         let mut passing = game.entity_id_cursor();
         passing.narrow_tnt(&game.tnts, [0.5, 70.0, 0.5], 10.0, far);

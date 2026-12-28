@@ -1643,7 +1643,7 @@ impl Game<'_> {
         let outside = |p: Vec3| squared_distance(center, [p.x, p.y, p.z]) > reach;
         // A short contiguous list costs less to scan than to index. A
         // listener-supplied hit list always drives its own order.
-        if self.tnts.len() >= 16_384 && self.combat.blast_hit_list.is_none() {
+        if self.tnts.len() >= 12_288 && self.combat.blast_hit_list.is_none() {
             cursor.narrow_tnt(&self.tnts, center, diameter, outside);
         }
         let own = if self
@@ -1797,6 +1797,42 @@ impl Game<'_> {
             let Some((entity, handle)) = next else {
                 continue;
             };
+            // Primed TNT takes no damage, has no owner redirect and can
+            // only gain velocity here. With no callback or edited hit list,
+            // one stable run avoids resolving a handle for every neighbour.
+            if let EntityHandle::Tnt(first) = handle
+                && self.combat.blast_hit_list.is_none()
+                && !mod_api::__private::listened(mod_api::HookId::ExplosionKnockback)
+                && let Some(rest) = cursor.remaining_tnt(&self.tnts)
+            {
+                for i in std::iter::once(first).chain(rest) {
+                    let t = &self.tnts[i];
+                    if t.is_removed()
+                        || t.selector_target()
+                            .is_some_and(|target| self.target_removed(&target))
+                    {
+                        continue;
+                    }
+                    let Some(hit) =
+                        self.blast_hit(t, center, diameter, &blast, hurts || knockback != 0.0)
+                    else {
+                        continue;
+                    };
+                    #[cfg(feature = "testing")]
+                    if let Some(probe) = &mut self.agent.tnt_probe {
+                        probe.contact(
+                            t.id(),
+                            hit.exposure,
+                            damage(hit.dist, hit.exposure),
+                            [hit.push.x, hit.push.y, hit.push.z],
+                        );
+                    }
+                    let k = f64::from(knockback);
+                    let push = Vec3::new(hit.push.x * k, hit.push.y * k, hit.push.z * k);
+                    self.tnts.update(i, |t| t.push_from_explosion(push));
+                }
+                continue;
+            }
             // A callback may discard a later original without sweeping its
             // storage yet. Removed entities no longer receive blast callbacks.
             // A discarded mob stays in its storage flagged removed, and its
