@@ -519,18 +519,14 @@ impl Game<'_> {
                     .world_index(bounds)
                     .ok_or("invalid bounds or no view plan yet")?;
                 // Explicit opt-in: enumerating all leaves would distort every timed status poll.
+                // Charge the actual clipped rectangles while emitting them.
+                // A second scan would decode every address twice.
+                let mut area_blocks = 0u64;
                 let leaves = index
                     .tiles()
-                    .map(|(key, clipped)| {
-                        [
-                            key.x,
-                            key.z,
-                            i32::from(key.level),
-                            clipped[0],
-                            clipped[1],
-                            clipped[2],
-                            clipped[3],
-                        ]
+                    .map(|(key, [x0, z0, x1, z1])| {
+                        area_blocks += (x1 - x0) as u64 * (z1 - z0) as u64;
+                        [key.x, key.z, i32::from(key.level), x0, z0, x1, z1]
                     })
                     .collect::<Vec<_>>();
                 Ok(Some(json!({
@@ -538,7 +534,7 @@ impl Game<'_> {
                     "dimension": self.dim.id(),
                     "bounds": bounds,
                     "view_epoch": lod.mapping_progress().epoch,
-                    "area_blocks": index.area(),
+                    "area_blocks": area_blocks,
                     "leaves": leaves,
                 })))
             }
