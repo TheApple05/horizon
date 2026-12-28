@@ -144,7 +144,10 @@ impl JoinGrid {
     fn file(&mut self, join: JoinSeq, cell: [i32; 3], index: usize) {
         let entries = self.cells.entry(cell).or_default();
         self.at.insert(join, (cell, entries.len()));
-        entries.push(PointHint { join, slot: index.wrapping_add(self.front) });
+        entries.push(PointHint {
+            join,
+            slot: index.wrapping_add(self.front),
+        });
     }
     fn unfile(&mut self, join: JoinSeq) {
         if let Some((old, i)) = self.at.remove(&join)
@@ -242,13 +245,17 @@ impl JoinGrid {
         for x in from[0]..=to[0] {
             for y in from[1]..=to[1] {
                 for z in from[2]..=to[2] {
-                    let Some(entries) = self.cells.get_mut(&[x, y, z]) else { continue };
+                    let Some(entries) = self.cells.get_mut(&[x, y, z]) else {
+                        continue;
+                    };
                     for entry in entries {
                         let hint = entry.slot.wrapping_sub(self.front);
                         let join = entry.join;
                         let index = if items.get(hint).is_some_and(|e| e.join_seq() == join) {
                             hint
-                        } else if let Some(index) = locate_near(items, join, hint).or_else(|| locate(join)) {
+                        } else if let Some(index) =
+                            locate_near(items, join, hint).or_else(|| locate(join))
+                        {
                             entry.slot = index.wrapping_add(self.front);
                             index
                         } else {
