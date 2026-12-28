@@ -43,6 +43,39 @@ class Roadmap(unittest.TestCase):
             for anchor in ("hidden", "still-hidden", "example", "L3-L2", "L0", "L11"):
                 self.assertFalse(reg.section_exists(page, anchor), anchor)
 
+    def test_hidden_or_broken_tables_cannot_document_work(self):
+        read = Path.read_text
+        for name in ("implementation.md", "README.md"):
+            register = reg.PLAN / name
+            original = read(register, encoding="utf-8")
+            bad = {
+                "example": "````md\n" + original + "\n````",
+                "comment": "<!--\n" + original + "\n-->",
+                "no separators": re.sub(r"(?m)^\| *---.*$", "", original),
+                "wrong width": re.sub(r"(?m)^\| *---.*$", "|---|---|", original),
+            }
+            if name == "implementation.md":
+                bad.update({
+                    "wrong file case": original.replace("CODEX.md", "codex.MD"),
+                    "no opening bracket": original.replace("[", ""),
+                    "empty labels": re.sub(r"\[[^\]]+\]\(", "[](", original),
+                    "inline code": re.sub(r"\[[^\]]+\]\([^)]+\)", r"`\g<0>`", original),
+                })
+            for fault, altered in bad.items():
+                def edited(path, *args, **kwargs):
+                    return altered if path == register else read(path, *args, **kwargs)
+
+                with self.subTest(name=name, fault=fault), patch.object(Path, "read_text", edited):
+                    with self.assertRaises(ValueError):
+                        reg.verify()
+
+    def test_markdown_comments_cannot_supply_headings(self):
+        with TemporaryDirectory() as tmp:
+            page = Path(tmp) / "source.md"
+            page.write_text("<!--\n## Hidden\n```\n-->\n## Visible\n", encoding="utf-8")
+            self.assertFalse(reg.section_exists(page, "hidden"))
+            self.assertTrue(reg.section_exists(page, "visible"))
+
     def test_missing_cyclic_duplicate_and_unknown_tasks(self):
         for fault in ["missing", "duplicate", "cycle", "unknown", "claim"]:
             with self.subTest(fault=fault):
