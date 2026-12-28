@@ -1051,14 +1051,18 @@ impl Game<'_> {
     }
 
     pub(super) fn remove_remote_small_projectiles(&mut self, id: u32) {
-        self.fangs.list.retain(|f| f.id != id);
-        self.creatures.projectiles.retain(|p| p.id != id);
-        self.tridents.retain(|t| t.id != id);
-        self.rockets.retain(|r| r.id != id);
+        self.retain_remote_projectiles(|n| n != id);
         self.potions.remove_remote_thrown(id);
-        self.potions.clouds.retain(|c| c.id != id);
         self.end.remove_remote_eye(id);
         self.remove_remote_hook(id);
+    }
+
+    pub(super) fn retain_remote_projectiles(&mut self, keep: impl Fn(u32) -> bool) {
+        self.fangs.list.retain(|f| keep(f.id));
+        self.creatures.projectiles.retain(|p| keep(p.id));
+        self.tridents.retain(|t| keep(t.id));
+        self.rockets.retain(|r| keep(r.id));
+        self.potions.clouds.retain(|c| keep(c.id));
     }
 
     /// Every one a server sent (a new connection, level or dimension).

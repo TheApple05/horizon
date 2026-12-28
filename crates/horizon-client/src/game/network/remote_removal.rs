@@ -57,23 +57,50 @@ impl Game<'_> {
                 .remote
                 .as_ref()
                 .is_some_and(|r| ids.len().saturating_mul(8) >= r.entities.capacity());
+        let keep = |id: u32| {
+            if ids.len() > 1 {
+                !removed.contains(&id)
+            } else {
+                ids.first().is_none_or(|&removed| id != removed as u32)
+            }
+        };
+        // Without seat, dragon or mod callbacks the independent lists have
+        // no cross-id readers in this packet. Walk them once, even if a
+        // million TNT retire next to a row of carts or a volley of arrows.
+        let batch = ids.len() > 1
+            && vehicles.is_empty()
+            && self.dragon.is_none()
+            && mod_api::__private::mods().is_empty();
+        if batch {
+            self.audio.remove_sound_entities(|id| !keep(id));
+        }
         let mut discarded_removed = false;
         // Snapshot before removing passenger keys: a removed passenger can
         // precede its vehicle, whose other seat state still needs clearing.
         for &id in ids {
             self.detach_remote_tracking_entity(id);
-            self.audio.remove_sound_entity(id as u32);
+            if !batch {
+                self.audio.remove_sound_entity(id as u32);
+            }
             // Entity.setRemoved detaches every passenger, even when no empty
             // SetPassengers packet preceded the vehicle's removal. Otherwise
             // mobs and other players keep their passenger pose after it is gone.
             if vehicles.contains(&(id as u32)) {
                 self.remote_set_passengers(id, &[]);
             }
-            // Before the crystals go: the dragon's beam index follows them.
-            self.remove_remote_dragon(id);
-            self.crystals.retain(|c| c.id != id as u32);
-            self.remove_remote_object(id as u32);
-            self.remove_remote_small_projectiles(id as u32);
+            if batch {
+                // Removing a hook can also change a surviving hook of the
+                // same owner. Retain the original order for those changes.
+                if self.hook.is_some() || !self.remote_hooks.is_empty() {
+                    self.remove_remote_hook(id as u32);
+                }
+            } else {
+                // Before the crystals go: the dragon's beam index follows them.
+                self.remove_remote_dragon(id);
+                self.crystals.retain(|c| c.id != id as u32);
+                self.remove_remote_object(id as u32);
+                self.remove_remote_small_projectiles(id as u32);
+            }
             self.persist.uuids.remove(&(id as u32));
             if let Some(r) = self.remote.as_mut() {
                 r.glowing.remove(&id);
@@ -92,13 +119,13 @@ impl Game<'_> {
                 discarded_removed |= r.discarded.remove(&id);
             }
         }
-        let keep = |id: u32| {
-            if ids.len() > 1 {
-                !removed.contains(&id)
-            } else {
-                ids.first().is_none_or(|&removed| id != removed as u32)
-            }
-        };
+        if batch {
+            self.crystals.retain(|c| keep(c.id));
+            self.remove_remote_objects(ids, keep);
+            self.retain_remote_projectiles(keep);
+            self.potions.thrown.retain(|t| keep(t.id));
+            self.end.retain_remote_eyes(keep);
+        }
         self.mobs.retain(|m| keep(m.id));
         self.orbs.retain(|o| keep(o.id));
         self.dropped.retain(|d| keep(d.id));
@@ -393,10 +420,28 @@ mod tests {
                 0.0,
             ));
         }
+        use crate::game::minecarts::{CartKind, Minecart};
+        for id in [51, 52] {
+            game.carts.push(Minecart::new(
+                id,
+                CartKind::Tnt,
+                horizon_core::geometry::Vec3::new(2.5, 64.0, 0.5),
+                0.0,
+            ));
+            game.end.add_remote_eye(id + 2, [2.0, 64.0, 0.0], [0.0; 3]);
+        }
         game.handle_packet(C::RemoveEntities(play::RemoveEntities {
-            ids: vec![40, 42, 43, 45, 47, 49],
+            ids: vec![40, 42, 43, 45, 47, 49, 51, 53, 51, i32::MIN],
         }))
         .unwrap();
+        assert_eq!(game.carts.iter().map(|c| c.id).collect::<Vec<_>>(), [52]);
+        assert_eq!(
+            game.end
+                .eye_motions()
+                .map(|(id, _, _)| id)
+                .collect::<Vec<_>>(),
+            [54]
+        );
         assert_eq!(game.falling.iter().map(|e| e.id).collect::<Vec<_>>(), [41]);
         assert_eq!(game.tnts.iter().map(|e| e.id).collect::<Vec<_>>(), [44]);
         assert_eq!(game.orbs.iter().map(|e| e.id).collect::<Vec<_>>(), [46]);

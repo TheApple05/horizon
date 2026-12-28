@@ -448,7 +448,10 @@ impl EndState {
         true
     }
     pub(super) fn remove_remote_eye(&mut self, id: u32) {
-        self.eyes.retain(|e| e.id != id);
+        self.retain_remote_eyes(|n| n != id);
+    }
+    pub(super) fn retain_remote_eyes(&mut self, keep: impl Fn(u32) -> bool) {
+        self.eyes.retain(|e| keep(e.id));
     }
     pub(super) fn clear_remote_eyes(&mut self) {
         self.eyes.clear();

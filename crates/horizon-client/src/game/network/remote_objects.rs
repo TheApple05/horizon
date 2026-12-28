@@ -627,16 +627,22 @@ impl Game<'_> {
     }
 
     pub(super) fn remove_remote_object(&mut self, id: u32) {
-        self.text_displays.remove(&(id as i32));
-        self.interactions.remove(&(id as i32));
-        self.ominous_spawners.retain(|s| s.id != id);
-        self.remote_knots.remove(&id);
-        self.carts.retain(|c| c.id != id);
-        self.boats.retain(|b| b.id != id);
-        self.armor_stands.retain(|a| a.id != id);
+        self.remove_remote_objects(&[id as i32], |n| n != id);
+    }
+
+    pub(super) fn remove_remote_objects(&mut self, ids: &[i32], keep: impl Fn(u32) -> bool) {
+        for &id in ids {
+            self.text_displays.remove(&id);
+            self.interactions.remove(&id);
+            self.remote_knots.remove(&(id as u32));
+        }
+        self.ominous_spawners.retain(|s| keep(s.id));
+        self.carts.retain(|c| keep(c.id));
+        self.boats.retain(|b| keep(b.id));
+        self.armor_stands.retain(|a| keep(a.id));
         // `Entity.setRemoved`: the cushion's rider gets off where it sat
         // (`LivingEntity.dismountVehicle`), not inside the block below.
-        if self.riding == Some(id)
+        if let Some(id) = self.riding.filter(|&id| !keep(id))
             && let Some(y) = self
                 .cushions
                 .iter()
@@ -645,14 +651,14 @@ impl Game<'_> {
         {
             self.dismount_removed_vehicle(y);
         }
-        self.cushions.retain(|c| c.id != id);
-        self.item_frames.retain(|f| f.id != id);
-        self.paintings.retain(|p| p.id != id);
-        self.bolts.retain(|b| b.id != id);
+        self.cushions.retain(|c| keep(c.id));
+        self.item_frames.retain(|f| keep(f.id));
+        self.paintings.retain(|p| keep(p.id));
+        self.bolts.retain(|b| keep(b.id));
         self.resident_entities
             .general
             .rows
-            .retain(|row| row.id != id);
+            .retain(|row| keep(row.id));
     }
 }
 
