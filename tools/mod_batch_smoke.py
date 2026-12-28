@@ -127,7 +127,12 @@ def main():
     binary = args.binary.resolve(strict=True)
     for count in (1, 10, 100):
         with tempfile.TemporaryDirectory() as temp:
-            row = run(binary, count, Path(temp).resolve())
+            root = Path(temp).resolve()
+            if count == 10:
+                # Path.as_uri escapes spaces, Unicode and the literal percent sign.
+                root /= "Local registry 雪 + # %20"
+                root.mkdir()
+            row = run(binary, count, root)
             print(
                 json.dumps(dict(row, binary=lab.digest(binary, "sha256"), source="synthetic local CLI")),
                 flush=True,

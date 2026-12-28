@@ -549,19 +549,42 @@ fn fetch(
 ) -> Result<PathBuf, String> {
     match file.url.strip_prefix("file://").filter(|_| local) {
         Some(path) => {
-            let path = local_path(path);
-            let reader = fs::File::open(path).map_err(|e| format!("{path}: {e}"))?;
+            let reader = local_path(path)
+                .and_then(fs::File::open)
+                .map_err(|e| format!("{path}: {e}"))?;
             download::save_from_anywhere(file, reader, folder, progress)
         }
         None => download::fetch(file, folder, progress),
     }
 }
 
-/// The path of a `file:///` URL: on Windows `/C:/x` is `C:/x`.
-fn local_path(path: &str) -> &str {
-    match path.strip_prefix('/') {
-        Some(rest) if cfg!(windows) && rest.get(1..2) == Some(":") => rest,
-        _ => path,
+/// Decode a local file URL once. A plus sign is literal in a path, and an
+/// escaped separator must not turn a filename into a different path.
+fn local_path(path: &str) -> std::io::Result<PathBuf> {
+    if path.as_bytes().windows(3).any(|esc| {
+        esc == b"%00"
+            || esc.eq_ignore_ascii_case(b"%2f")
+            || (cfg!(windows) && esc.eq_ignore_ascii_case(b"%5c"))
+    }) {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    }
+    let decoded = percent_encoding::percent_decode_str(path);
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStringExt;
+        Ok(std::ffi::OsString::from_vec(decoded.collect()).into())
+    }
+    #[cfg(not(unix))]
+    {
+        let decoded = decoded
+            .decode_utf8()
+            .map_err(|_| std::io::ErrorKind::InvalidData)?;
+        // A file URL puts a slash before a Windows drive letter.
+        let path = match decoded.strip_prefix('/') {
+            Some(rest) if cfg!(windows) && rest.get(1..2) == Some(":") => rest,
+            _ => &decoded,
+        };
+        Ok(PathBuf::from(path))
     }
 }
 
