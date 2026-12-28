@@ -90,7 +90,7 @@ pub fn prepare() -> Startup {
         if !launch
             .rest
             .iter()
-            .any(|arg| matches!(arg, Argument::Value(name, _) if name == "--server"))
+            .any(|arg| matches!(arg, Argument::Value(name, _) if matches!(name.as_str(), "--server" | "--quickPlayMultiplayer")))
         {
             horizon_client::skins::disable_downloads();
         }

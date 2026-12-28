@@ -29,6 +29,7 @@ pub(super) fn run_event_loop(mut game: Game<'_>) -> Result<()> {
         if let Err(err) = game.run_headless() {
             game.error = Some(err.into());
         }
+        game.shut_down();
         // narrator::start ran for it too (options.txt's narrator setting).
         narrator::stop();
         let result =

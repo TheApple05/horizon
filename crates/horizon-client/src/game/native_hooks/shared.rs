@@ -422,6 +422,9 @@ impl Game<'_> {
         let leaving_mod_screen = self.screen == Screen::Mod && screen != Screen::Mod;
         let abandoning_menu =
             leaving_mod_screen && screen != Screen::Inventory && self.mod_screen_menu().is_some();
+        if self.options.agent_rendered() && self.screen != screen {
+            self.ui_wait.clicked();
+        }
         self.screen = screen;
         if leaving_mod_screen {
             self.native_mod_screen = None;

@@ -141,7 +141,6 @@ impl Game<'_> {
                 std::thread::sleep(wait);
             }
         }
-        self.shut_down();
         Ok(())
     }
 }

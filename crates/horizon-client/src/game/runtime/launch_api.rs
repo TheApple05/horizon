@@ -63,7 +63,7 @@ pub const OPTIONS: &[LaunchOption] = &[
     option(
         "--agent-session",
         Some("MODE"),
-        "Windowless client with private virtual input. MODE is rendered or logic. Supply --control-socket, a scratch game directory and HORIZON_AGENT_REQUIRE_MODS (JSON array, [] for none).",
+        "Supervisor only. Start rendered or logic mode through horizon-ctl session or horizon-ctl mcp --isolated. The supervisor must supply the private directories, control socket, environment and owner pipe.",
     ),
     option(
         "--control-socket",

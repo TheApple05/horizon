@@ -7,6 +7,11 @@ use std::path::Path;
 
 fn screenshot_target(home: &Path, path: &Path) -> Result<()> {
     let dir = path.parent().ok_or("missing screenshot directory")?;
+    let dir = if dir.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        dir
+    };
     let file = path
         .file_name()
         .and_then(|s| s.to_str())
@@ -316,8 +321,10 @@ impl Game<'_> {
                     } else if let Some(server) = &self.integrated {
                         server
                             .call(move |game| {
-                                json!({
-                                    "tick":game.ticks, "blocks":game.observed_blocks(lo,hi,true)
+                                game.in_owner_level(|game| {
+                                    json!({
+                                        "tick":game.ticks, "blocks":game.observed_blocks(lo,hi,true)
+                                    })
                                 })
                             })
                             .unwrap_or_else(|| json!({"kind":"timeout"}))
@@ -359,6 +366,10 @@ mod tests {
         let root = std::env::temp_dir().join(format!("horizon-shot-test-{}", std::process::id()));
         std::fs::create_dir(&root).unwrap();
         let image = root.join("new.png");
+        let relative = format!("unused-shot-{}.png", std::process::id());
+        let cwd = std::env::current_dir().unwrap();
+        assert!(screenshot_target(&cwd, Path::new(&relative)).is_ok());
+        assert!(screenshot_target(&root, Path::new(&relative)).is_err());
         assert!(screenshot_target(&root, &image).is_ok());
         std::fs::write(&image, []).unwrap();
         assert!(screenshot_target(&root, &image).is_err());
