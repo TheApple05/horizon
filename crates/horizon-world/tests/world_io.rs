@@ -927,6 +927,40 @@ fn stale_allocations_cannot_overwrite_or_clear_a_neighbors_commit() {
 }
 
 #[test]
+fn byte_identical_locations_need_the_original_extent_and_timestamps() {
+    // A live location may start exactly at EOF. A one-byte shrink makes
+    // the same word invalid even though the entire header still matches.
+    let first = ChunkPos::new(-32, 0);
+    let last = ChunkPos::new(-1, 31);
+    for changed_time in [false, true] {
+        let dir = Directory::new();
+        let path = dir.region();
+        let mut bytes = vec![0; 4 * 4096];
+        bytes[4092..4096].copy_from_slice(&0x401u32.to_be_bytes());
+        fs::write(&path, &bytes).unwrap();
+        let mut retained = RegionFile::open_writable(&path, false).unwrap();
+        assert!(retained.chunks().any(|(chunk, _)| chunk == last));
+        if changed_time {
+            bytes[8191] = 17;
+        } else {
+            bytes.pop();
+        }
+        fs::write(&path, &bytes).unwrap();
+        assert!(retained.write(first, &record(9)).is_err());
+        assert!(retained.clear(last, 20).is_err());
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        let mut reopened = RegionFile::open_writable(&path, false).unwrap();
+        // The fresh writer normalizes the invalid location, or keeps the
+        // live one and the new timestamp when only the timestamp changed.
+        assert_eq!(reopened.chunks().any(|(p, _)| p == last), changed_time);
+        reopened.write(first, &record(12)).unwrap();
+        assert_eq!(fs::read(&path).unwrap()[8191], bytes[8191]);
+        assert_eq!(reopened.clear(last, 21).unwrap(), changed_time);
+        assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 1);
+    }
+}
+
+#[test]
 fn publication_excludes_masks_open_and_payload_reads_until_retry() {
     let dir = Directory::new();
     let path = dir.region();
