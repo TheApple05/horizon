@@ -691,6 +691,24 @@ fn check_falling_blocks_and_camera_vehicle_chain() {
                 Some(tnt_id as i32),
                 "nearer primed TNT wins over farther falling block"
             );
+            // A remote size answer can be wider than the pick range. Its
+            // nearest face still covers the same ray as the original cube.
+            game.tnts[0].position.z += 16.0;
+            let at = game.tnts[0].position;
+            assert!(game.primed_tnt_hit(3.0).is_none());
+            track_test_entity(game, tnt_id, "minecraft:tnt", [at.x, at.y, at.z]);
+            game.remote
+                .as_mut()
+                .unwrap()
+                .entities
+                .get_mut(&(tnt_id as i32))
+                .unwrap()
+                .size_answer = Some(horizon_client::pose::SizeAnswer {
+                pose: mod_api::Pose::Standing,
+                vanilla: [0.98, 0.98, 0.15],
+                size: Some([32.0, 0.98, 0.15]),
+            });
+            assert_eq!(game.primed_tnt_hit(3.0).map(|(t, _)| t.id), Some(tnt_id));
             game.remove_entity(tnt_id as i32);
 
             // A block a size answer made wider than the reach is picked by its box,
