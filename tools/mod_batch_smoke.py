@@ -180,6 +180,93 @@ def run(binary, count, root):
     )
 
 
+def pack_updates(binary, root):
+    """Test the selection the game reads, including an undo to an aliased release."""
+    game = root / "game"
+    game.mkdir()
+    index = root / "registry.json"
+    env = lab.game_env(
+        HORIZON_HOME=game,
+        HORIZON_MOD_INDEX=index,
+        HORIZON_LAUNCHER_HOME=root / "launcher",
+        HORIZON_TELEMETRY_URL="off",
+        XDG_DATA_HOME=root / "data",
+        XDG_CONFIG_HOME=root / "config",
+        HORIZON_LAUNCHER_TRASH=root / "trash",
+        HORIZON_LAUNCHER_CLIPBOARD=root / "clipboard",
+        HORIZON_LAUNCHER_DESKTOP=root / "desktop",
+        HORIZON_DISCORD_IPC_DIR="",
+    )
+
+    def invoke(*args, ok=True):
+        result = subprocess.run(
+            [str(binary), *args], cwd=root, env=env, capture_output=True, text=True, timeout=60
+        )
+        check((result.returncode == 0) == ok, (args, result.stderr))
+        return result.stdout
+
+    def offer(i):
+        version = f"{i}.0.0"
+        path = root / f"river-{i}.zip"
+        with zipfile.ZipFile(path, "w") as z:
+            meta = dict(pack=dict(pack_format=48, description=version))
+            z.writestr(zipfile.ZipInfo("pack.mcmeta"), json.dumps(meta))
+        file = dict(
+            name=path.name, size=path.stat().st_size, url=path.as_uri(), sha256=lab.digest(path, "sha256")
+        )
+        return dict(version=version, api="48", game="26.3", file=file)
+
+    def publish(*versions):
+        project = dict(
+            id="river", name="River", kind="resourcepack", summary="Fixture", license="MIT",
+            source="https://example.invalid/river", versions=versions,
+        )
+        index.write_text(json.dumps(dict(schema=1, projects=[project])))
+
+    options = game / "options.txt"
+    manifest = game / "mod-browser.json"
+
+    def inspect(want, settings):
+        [pack] = json.loads(invoke("packs", "list", "--json"))
+        [entry] = json.loads(manifest.read_bytes())["entries"]
+        check(pack["enabled"] and pack["file"] == "river-1.zip", "lost pack selection")
+        path = game / "resourcepacks" / pack["file"]
+        check(path == game / entry["file"] and entry["version"] == want["version"], "wrong release")
+        check(lab.digest(path, "sha256") == want["file"]["sha256"], "wrong pack bytes")
+        check(options.read_bytes() == settings, "changed player preferences")
+
+    first, second, third = map(offer, (1, 2, 3))
+    publish(first)
+    invoke("mods", "install", "--source", "horizon", "river")
+    invoke("packs", "on", "river-1.zip")
+    settings = options.read_bytes()
+    inspect(first, settings)
+    invoke("mods", "undo", "--limit-mib", "1")
+    publish(second, first)
+    invoke("mods", "update")
+    inspect(second, settings)
+    publish(third, second, first)
+    invoke("mods", "install", "--source", "horizon", "river")
+    inspect(third, settings)
+    current = manifest.read_bytes()
+    invoke("mods", "install", "--source", "horizon", "river")
+    inspect(third, settings)
+    check(manifest.read_bytes() == current, "reinstall dropped the backup generation")
+    # Keeping the old filename requires an entry for it in this same project's index.
+    publish(third, second)
+    invoke("mods", "undo", ok=False)
+    check(manifest.read_bytes() == current, "undo accepted an undocumented filename")
+    inspect(third, settings)
+    index.unlink()
+    for path in root.glob("*.zip"):
+        path.unlink()
+    settings += b"lang:fr_fr\n"
+    options.write_bytes(settings)
+    invoke("mods", "undo")
+    inspect(second, settings)
+    return dict(updates=2, undocumented_name="refused", selection="preserved", offline_undo="restored")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
@@ -193,6 +280,9 @@ def main():
                 root /= "Local registry 雪 + # %20"
                 root.mkdir()
             row = run(binary, count, root)
+            if count == 1:
+                with tempfile.TemporaryDirectory() as packs:
+                    row["resource_pack"] = pack_updates(binary, Path(packs).resolve())
             print(
                 json.dumps(dict(row, binary=lab.digest(binary, "sha256"), source="synthetic local CLI")),
                 flush=True,

@@ -182,7 +182,54 @@ pub fn install(
     home: &Path,
     progress: &dyn Fn(&str, f32),
 ) -> Result<Vec<Entry>, String> {
-    let _guard = lock_instance(home)?;
+    let guard = lock_instance(home)?;
+    if project.kind == Kind::ResourcePack {
+        let was = Installed::load(home);
+        if let Some(old) = was.find(project.source, &project.id) {
+            updates::validate_owners(&was.entries)?;
+            if source.id() != old.source || old.kind != project.kind {
+                return Err(old.title.clone());
+            }
+            let versions = source.versions(project)?;
+            let next =
+                pick(project.kind, &versions, everything).ok_or_else(|| old.title.clone())?;
+            if next.id == old.version {
+                // A stable local pack name can differ from the current download.
+                // Repeating install must leave the active undo generation untouched.
+                let (algo, hash) = next
+                    .file()
+                    .and_then(|file| file.checksum())
+                    .ok_or_else(|| old.title.clone())?;
+                if old.checksum != format!("{algo}:{hash}") {
+                    return Err(old.file.clone());
+                }
+                updates::check_file(home, old, &home.join(&old.file))?;
+                return Ok(vec![old.clone()]);
+            }
+            let selected =
+                updates::Updates::from([((project.source, project.id.clone()), next.clone())]);
+            // Publication takes its own lock and compares the complete original manifest.
+            drop(guard);
+            return updates::apply_from(
+                |_| Ok(source),
+                home,
+                &was.entries,
+                None,
+                &selected,
+                progress,
+            );
+        }
+    }
+    stage_install(source, project, everything, home, progress)
+}
+
+fn stage_install(
+    source: &dyn Source,
+    project: &Project,
+    everything: bool,
+    home: &Path,
+    progress: &dyn Fn(&str, f32),
+) -> Result<Vec<Entry>, String> {
     if project.source == SourceId::Horizon {
         return super::horizon::install(project, home, progress);
     }
