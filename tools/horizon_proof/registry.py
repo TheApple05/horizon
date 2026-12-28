@@ -29,6 +29,10 @@ def markdown_lines(lines):
             end = re.fullmatch(r" {0,3}(`{3,}|~{3,})\s*", line)
             if end and end[1].startswith(fence):
                 fence = None
+        elif not comment and re.match(r" {0,3}<(?:/?[A-Za-z][^>]*|[!?](?!--))", line):
+            # This register uses plain Markdown. Raw HTML can hide an entire
+            # following table or heading even across intervening blank lines.
+            raise ValueError("raw HTML in plain Markdown evidence")
         elif comment or "<!--" in line:
             for marker in re.findall(r"<!--|-->", line):
                 comment = marker == "<!--"

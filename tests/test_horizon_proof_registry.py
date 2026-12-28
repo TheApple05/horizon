@@ -54,6 +54,8 @@ class Roadmap(unittest.TestCase):
                 "no separators": re.sub(r"(?m)^\| *---.*$", "", original),
                 "wrong width": re.sub(r"(?m)^\| *---.*$", "|---|---|", original),
             }
+            for tag in ("pre", "textarea", "script", "style", "div"):
+                bad[tag] = f"<{tag}>\n{original}\n</{tag}>"
             if name == "implementation.md":
                 bad.update({
                     "wrong file case": original.replace("CODEX.md", "codex.MD"),
@@ -75,6 +77,9 @@ class Roadmap(unittest.TestCase):
             page.write_text("<!--\n## Hidden\n```\n-->\n## Visible\n", encoding="utf-8")
             self.assertFalse(reg.section_exists(page, "hidden"))
             self.assertTrue(reg.section_exists(page, "visible"))
+            page.write_text("<PRE class='example'>\n## False result\n</PRE>\n", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "raw HTML"):
+                reg.section_exists(page, "false-result")
 
     def test_missing_cyclic_duplicate_and_unknown_tasks(self):
         for fault in ["missing", "duplicate", "cycle", "unknown", "claim"]:
