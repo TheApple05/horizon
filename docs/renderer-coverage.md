@@ -17,10 +17,20 @@ These fields add no blocking GPU readback. Repeated removals and replacements
 of a pending tile reuse its queue entry until consumed. This bounds redundant
 entries per key, with no claim of a global limit on upload bytes.
 
-The region cache separately holds at most eight entries on each of eight
-shards per cache. A missing region occupies one entry. Revisit hot regions
-and record reopen churn on a working set larger than that bound before
-choosing another capacity.
+The [generated terrain cache](../crates/horizon-client-render/src/lod/cache.rs)
+keeps at most eight open HLOD regions on each of eight shards. A read that
+finds an absent path returns before eviction and leaves the slot available.
+The next lookup checks the path again so a second sampler can publish it.
+A failed open after a successful path check can still cost an eviction.
+Measure repeated probes and reopen churn separately.
+
+The [save reader](../crates/horizon-client/src/save.rs) uses a different cache.
+It records which chunks exist in Anvil files, including missing files, for up
+to ten seconds in 2,048 groups of 4 × 4 regions per dimension. A write through
+the same save handle invalidates the affected header. A worker that copies a
+miss keeps the original deadline. A decoded observation has a separate
+30-second lifetime and retains its own deadline. The next request rechecks
+expired data. A mesh already on screen requires a separate refresh.
 
 ## Retention and submit waits
 
