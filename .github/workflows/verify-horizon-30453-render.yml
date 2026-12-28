@@ -1,4 +1,4 @@
-name: Verify Horizon 30453 depth
+name: Restore and check Fidelity shoreline
 on:
   push:
     branches: [agent-verify-horizon-30453]
@@ -27,12 +27,6 @@ jobs:
             scene
             flat-264.bundle
           sparse-checkout-cone-mode: false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          path: horizon
-          ref: f2e6c84c78de1f2a1b9c5a145a89cd534e114109
-          fetch-depth: 4
-          persist-credentials: false
       - name: Set up Vulkan software renderer
         run: |
           sudo apt-get update -qq
@@ -42,38 +36,6 @@ jobs:
           rustc --version
           xvfb-run -a vulkaninfo --summary
           xvfb-run -a vulkaninfo | grep maxStorageBufferRange
-      - name: Render a single child over a live parent in both revisions
-        run: |
-          set -euo pipefail
-          ulimit -s 65536
-          export XDG_RUNTIME_DIR="$(mktemp -d)"
-          export HORIZON_HOME="$(mktemp -d)" HORIZON_LAUNCHER_HOME="$(mktemp -d)" XDG_CONFIG_HOME="$(mktemp -d)" XDG_DATA_HOME="$(mktemp -d)"
-          root="$PWD"
-          mkdir -p before after
-          cd horizon
-          python3 ../overlap.py .
-          echo '642ecccfe417a2d2281f3a2767e299123ef568aab91904e6c24668cd12e4ca06  crates/horizon-client-render/examples/shoreline.rs' | sha256sum -c -
-          for item in before:a397caeaceaf33013856fcc42e439022effa5edb after:f2e6c84c78de1f2a1b9c5a145a89cd534e114109; do
-            rev="${item#*:}"
-            dest="$root/${item%:*}"
-            git switch --detach "$rev"
-            test "$(git rev-parse HEAD)" = "$rev"
-            git diff --exit-code
-            cargo build --locked -p horizon-client-render --example shoreline --jobs 3
-            git rev-parse HEAD | tee "$dest/pin.txt"
-            (cd "$dest" && xvfb-run -a "$root/horizon/target/debug/examples/shoreline" "$root/scene" --size 960x540)
-          done
-          cd "$root"
-          /usr/bin/python3 compare_overlap.py before after
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: always()
-        with:
-          name: overlap-30453
-          path: |
-            before
-            after
-          if-no-files-found: warn
-          retention-days: 2
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: TheApple05/appa-likes-lods
@@ -88,6 +50,8 @@ jobs:
           export XDG_RUNTIME_DIR="$(mktemp -d)"
           export HORIZON_HOME="$(mktemp -d)" HORIZON_LAUNCHER_HOME="$(mktemp -d)" XDG_CONFIG_HOME="$(mktemp -d)" XDG_DATA_HOME="$(mktemp -d)"
           mkdir -p fidelity_before fidelity_after
+          echo "c912cd5d78f6fb8b394ab3eae986c10cc7994cc26a94503016d7c9e369a850b5  flat-264.bundle" | sha256sum -c -
+          git init -q horizon
           cd horizon
           git fetch --depth=1 --no-tags https://github.com/horizon-rust/horizon.git c2fa48c53ba54f2202b08cdba0fbcaf7ced29711:refs/heads/base-264 ac652f55d354b5b9a05a9d9493ea47e72e1df59f:refs/heads/base-263
           for bundle in ../archive/horizon/lod-{history,vertical-264,fidelity-264}.bundle ../flat-264.bundle; do
@@ -100,6 +64,8 @@ jobs:
             dest="$root/${item%:*}"
             git switch --detach "$rev"
             test "$(git rev-parse HEAD)" = "$rev"
+            if [ ! -f crates/horizon-client-render/examples/shoreline.rs ]; then python3 ../overlap.py .; fi
+            echo "642ecccfe417a2d2281f3a2767e299123ef568aab91904e6c24668cd12e4ca06  crates/horizon-client-render/examples/shoreline.rs" | sha256sum -c -
             git diff --exit-code
             cargo build --locked -p horizon-client-render --example shoreline --jobs 3
             git rev-parse HEAD | tee "$dest/pin.txt"
