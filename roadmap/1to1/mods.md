@@ -13,7 +13,7 @@ The reviewer locks the SHA-256 of `mods-profile.json` before measurement. Put it
 | `instance`, `launcher`, `observer` | Pseudonymous instance ID and digests of launcher and independent recorder |
 | `old`, `new` | Each holds the mod file tree digest in `tree`, the resolved lock digest in `manifest` and all relative file names mapped to their digests in `packages`. Include disabled files and native artifacts. |
 | `settings` | Digests of `preferences`, `pins`, `enabled` and `trust`. Preferences must match the workload settings file. |
-| `world`, `saves`, `edited` | Primary save ID and complete maps from save IDs to before and after tree digests. The original primary save must match the frozen world. Its edited digest must differ. |
+| `world`, `saves`, `edited` | Primary save ID and complete maps from save IDs to before and after tree digests. The original primary save must match the frozen world. Only its edited digest may differ and it must change. All unrelated saves retain their original digests. |
 | `failed_package`, `bad_digest` | Changed relative file name and the independently injected corrupt download digest |
 | `response` | Reference digests for `recovery`, `update` and `undo`. For each, bind the expected in-world response to the scripted input, world, enabled state and reference pixels. A menu frame is insufficient. |
 
