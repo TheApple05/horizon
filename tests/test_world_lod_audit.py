@@ -56,6 +56,70 @@ class AuditTests(unittest.TestCase):
         self.assertEqual(result["manifest_bytes"], len(out.getvalue()))
         return result, [json.loads(line) for line in out.getvalue().splitlines()]
 
+    def test_a_missing_header_with_an_unresolved_marker_is_not_an_empty_world(self):
+        self.region.parent.mkdir(parents=True)
+        pending = self.region.with_suffix(".mca.horizon-pending")
+        for content in (b"", b"unpublished"):
+            pending.write_bytes(content)
+            with self.assertRaisesRegex(ValueError, "unresolved region write"):
+                self.inventory()
+            self.assertFalse(self.region.exists())
+            self.assertEqual(pending.read_bytes(), content)
+
+    def test_each_requested_dimension_contributes_to_cli_coverage(self):
+        fixture(self.region, [(0, 2, 1, 3, chunk(-32, -32, b"full"))])
+        absent = ["--bounds", "lab:missing", "0", "0", "2", "3"]
+        present = ["--bounds", "minecraft:overworld", "-32", "-32", "-31", "-31"]
+
+        def check(*rectangles):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = audit.main([str(self.root), *(arg for rect in rectangles for arg in rect)])
+            return code, json.loads(out.getvalue())
+
+        single, baseline = check(present)
+        self.assertEqual(single, 0)
+        self.assertEqual(baseline["bounds"], ["minecraft:overworld", -32, -32, -31, -31])
+        for pair in [(absent, present), (present, absent)]:
+            code, result = check(*pair)
+            self.assertEqual(code, 1)
+            self.assertFalse(result["ok"])
+            self.assertEqual((result["required"], result["covered"], result["gaps"]), (7, 1, 6))
+            self.assertEqual(result["coverage"]["lab:missing"], dict(required=6, covered=0, gaps=6))
+            self.assertEqual(result["manifest_sha256"], baseline["manifest_sha256"])
+
+    def test_multiple_complete_dimensions_share_one_scan(self):
+        fixture(self.region, [(0, 2, 1, 3, chunk(-32, -32, b"full"))])
+        for d in ("ridge", "ridge/region/cave"):
+            other = self.root / "dimensions/lab" / d / "region/r.-1.-1.mca"
+            fixture(other, [(0, 2, 1, 3, chunk(-32, -32, b"full"))])
+        dims = ("minecraft:overworld", "lab:ridge", "lab:ridge/region/cave")
+        args = [str(self.root)]
+        for d in dims:
+            args.extend(["--bounds", d, "-32", "-32", "-31", "-31"])
+        out = io.StringIO()
+        with patch.object(audit, "catalog", wraps=audit.catalog) as scan, contextlib.redirect_stdout(out):
+            self.assertEqual(audit.main(args), 0)
+            scan.assert_called_once()
+        result = json.loads(out.getvalue())
+        self.assertEqual((result["required"], result["covered"], result["gaps"]), (3, 3, 0))
+        self.assertEqual(set(result["coverage"]), set(dims))
+
+    def test_repeated_and_invalid_earlier_bounds_do_not_disappear(self):
+        fixture(self.region, [(0, 2, 1, 3, chunk(-32, -32, b"full"))])
+        valid = ["--bounds", "minecraft:overworld", "-32", "-32", "-31", "-31"]
+        bad = [
+            valid, ["--bounds", "lab:other", "5", "1", "2", "2"],
+            ["--bounds", "lab:other", "x", "1", "2", "2"],
+        ]
+        for prefix in bad:
+            with self.subTest(prefix=prefix), contextlib.redirect_stderr(io.StringIO()), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                with self.assertRaises(SystemExit) as error:
+                    audit.main([str(self.root), *prefix, *valid])
+                self.assertEqual(error.exception.code, 2)
+
+
     def test_pending_update_disqualifies_even_a_readable_region(self):
         raw = chunk(-32, -32, b"full")
         fixture(self.region, [(0, 2, 1, 3, raw)])

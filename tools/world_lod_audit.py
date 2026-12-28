@@ -3,10 +3,11 @@
 
 python3 tools/world_lod_audit.py WORLD --manifest NEW.jsonl --bounds minecraft:overworld -32 0 32 1
 
-The optional half-open chunk rectangle requires a structural record at every
-coordinate, even in missing regions. Without bounds, only saved records are in
-scope. JSONL regions precede their records. Unlisted slots in a complete header
-are absent. A zero location with a timestamp is a possible deletion. Hashes cover
+Each optional half-open chunk rectangle requires a structural record at every
+coordinate, even in missing regions. Use one --bounds per requested dimension.
+Without bounds, only saved records are in scope. JSONL regions precede their
+records. Unlisted slots in a complete header are absent. A zero location with
+a timestamp is a possible deletion. Hashes cover
 headers and stored payloads, not free space. Generation status is separate from
 structural coverage and terrain fidelity. Only inspect a frozen snapshot.
 """
@@ -500,6 +501,20 @@ def inspect_record(f, size, row, totals, validated=None):
     totals["peak_payload_bytes"] = max(totals["peak_payload_bytes"], n)
 
 
+def _rectangles(bounds):
+    """Accept the original single bound or a sequence of dimension bounds."""
+    if not bounds:
+        return {}
+    regions = {}
+    for dim, x0, z0, x1, z1 in ([bounds] if isinstance(bounds[0], str) else bounds):
+        if not dim or dim in regions:
+            raise ValueError(f"empty or duplicate bounds dimension: {dim!r}")
+        if x1 <= x0 or z1 <= z0:
+            raise ValueError(f"empty or inverted bounds for {dim}")
+        regions[dim] = (x0, z0, x1, z1)
+    return regions
+
+
 def audit(root, manifest=None, bounds=None, *, observe=None):
     """Hash every canonical row. Optionally pass each row to a local coverage check."""
     totals = Counter(dict.fromkeys((
@@ -522,17 +537,17 @@ def audit(root, manifest=None, bounds=None, *, observe=None):
 
     # Private to this scan. Never supplied by the world or manifest.
     validated = _Validated()
-    covered = 0
-    if bounds:
-        target, x0, z0, x1, z1 = bounds
-        if x1 <= x0 or z1 <= z0:
-            raise ValueError("empty or inverted bounds")
+    rectangles = _rectangles(bounds)
+    covered = Counter()
     with closing(sqlite3.connect("")) as db:
         shadowed = catalog(db, root)
         if shadowed:
             errors["shadowed_legacy_regions"] = shadowed
         emit(format="horizon-anvil-inventory-v2")
         for dim, rx, rz, path in db.execute("SELECT * FROM files ORDER BY dim,rx,rz"):
+            rectangle = rectangles.get(dim)
+            if rectangle:
+                x0, z0, x1, z1 = rectangle
             with open(path, "rb") as f:
                 size = os.fstat(f.fileno()).st_size
                 totals["regions"] += 1
@@ -575,38 +590,44 @@ def audit(root, manifest=None, bounds=None, *, observe=None):
                             status_errors[row["status_error"]] += 1
                         else:
                             statuses[row["generation_status"]] += 1
-                        if bounds and dim == target and x0 <= x < x1 and z0 <= z < z1:
-                            covered += 1
+                        if rectangle and x0 <= x < x1 and z0 <= z < z1:
+                            covered[dim] += 1
                     emit(**row)
     if not totals["structural"]:
         errors["no_structural_records"] += 1
-    if bounds:
-        totals["required"] = (x1 - x0) * (z1 - z0)
-        totals["covered"] = covered
-        totals["gaps"] = totals["required"] - covered
+    coverage = {}
+    for dim, (x0, z0, x1, z1) in rectangles.items():
+        required = (x1 - x0) * (z1 - z0)
+        coverage[dim] = dict(required=required, covered=covered[dim], gaps=required - covered[dim])
+        totals.update(coverage[dim])
     full = statuses["minecraft:full"]
-    return dict(totals, bounds=bounds, errors=dict(errors), manifest_sha256=digest.hexdigest(),
-                generation_statuses=dict(statuses), status_errors=dict(status_errors),
-                full_chunks=full, proto_chunks=sum(statuses.values()) - full,
-                unknown_status_chunks=sum(status_errors.values()),
-                ok=not errors and not totals["gaps"])
+    result = dict(totals, bounds=bounds, errors=dict(errors), manifest_sha256=digest.hexdigest(),
+                  generation_statuses=dict(statuses), status_errors=dict(status_errors),
+                  full_chunks=full, proto_chunks=sum(statuses.values()) - full,
+                  unknown_status_chunks=sum(status_errors.values()),
+                  ok=not errors and not totals["gaps"])
+    if len(coverage) > 1:
+        result["coverage"] = coverage
+    return result
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("world", type=Path)
     parser.add_argument("--manifest", type=Path, help="new JSONL file outside the world")
-    parser.add_argument("--bounds", nargs=5, metavar=("DIM", "X0", "Z0", "X1", "Z1"))
+    parser.add_argument("--bounds", nargs=5, action="append", metavar=("DIM", "X0", "Z0", "X1", "Z1"),
+                        help="require a rectangle of chunks, repeat for different dimensions")
     args = parser.parse_args(argv)
     try:
         root = args.world.resolve(strict=True)
         if args.manifest and args.manifest.resolve().is_relative_to(root):
             raise ValueError("write the manifest outside the world")
-        bounds = args.bounds
-        if bounds:
-            bounds = (bounds[0], *map(int, bounds[1:]))
+        bounds = [(dim, *map(int, coordinates)) for dim, *coordinates in args.bounds or []]
+        _rectangles(bounds)  # Validate every argument before creating a manifest.
+        if len(bounds) == 1:
+            bounds = bounds[0]
         with args.manifest.open("xb") if args.manifest else nullcontext() as out:
-            report = audit(root, out, bounds)
+            report = audit(root, out, bounds or None)
     except (ValueError, OSError, sqlite3.Error, struct.error) as e:
         parser.error(str(e))
     print(json.dumps(report, sort_keys=True))
