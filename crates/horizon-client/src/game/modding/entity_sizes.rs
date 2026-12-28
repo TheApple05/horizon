@@ -556,7 +556,19 @@ impl Game<'_> {
         };
         if let Some(m) = self.mob_index.get_mut(&mut self.mobs, id as u32) {
             m.size_answer = Some(answer);
-        } else if let Some(t) = self.remote.as_mut().and_then(|r| r.entities.get_mut(&id)) {
+        } else {
+            self.set_tracked_size(id, answer);
+        }
+    }
+
+    /// Once an answer overrides a tracked box, keep consulting the table for
+    /// this connection. The answer may outlive the hook or stop applying and
+    /// become valid again on a later pose change.
+    fn set_tracked_size(&mut self, id: i32, answer: SizeAnswer) {
+        if let Some(r) = self.remote.as_mut()
+            && let Some(t) = r.entities.get_mut(&id)
+        {
+            r.resized_copies |= answer.size.is_some();
             t.size_answer = Some(answer);
         }
     }
@@ -598,10 +610,8 @@ impl Game<'_> {
             let vanilla = self.client_non_mob_vanilla_dims(uid, &t.kind, t.pose)?;
             self.ask_entity_size(uid, t.pose, vanilla, t.size_answer)
         });
-        if let Some(answer) = answer
-            && let Some(t) = self.remote.as_mut().and_then(|r| r.entities.get_mut(&id))
-        {
-            t.size_answer = Some(answer);
+        if let Some(answer) = answer {
+            self.set_tracked_size(id, answer);
         }
     }
 
@@ -635,13 +645,8 @@ impl Game<'_> {
                 let vanilla = armor_stand_vanilla_dims(&self.armor_stands[i], t.pose);
                 self.ask_entity_size(id, t.pose, vanilla, t.size_answer)
             });
-            if let Some(answer) = answer
-                && let Some(t) = self
-                    .remote
-                    .as_mut()
-                    .and_then(|r| r.entities.get_mut(&(id as i32)))
-            {
-                t.size_answer = Some(answer);
+            if let Some(answer) = answer {
+                self.set_tracked_size(id as i32, answer);
             }
         }
     }
@@ -654,7 +659,11 @@ impl Game<'_> {
         id: u32,
         vanilla: [f32; 3],
     ) -> Option<[f32; 3]> {
-        let tracked = self.remote.as_ref()?.entities.get(&(id as i32))?;
+        let r = self.remote.as_ref()?;
+        if !r.resized_copies {
+            return None;
+        }
+        let tracked = r.entities.get(&(id as i32))?;
         tracked.size_answer?.holds(tracked.pose, vanilla)
     }
 

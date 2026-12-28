@@ -19,7 +19,7 @@ pub(super) use horizon_gameplay::tnt::PrimedTnt;
 /// chain and current tracked dimensions are evaluated afresh at every pick.
 #[derive(Default)]
 pub(super) struct PickRows {
-    at: Option<(horizon_client::join_seq::ListStamp, [f64; 3], f64)>,
+    at: Option<(horizon_client::join_seq::ListStamp, [f64; 3], f64, f64)>,
     rows: Vec<usize>,
 }
 
@@ -29,18 +29,19 @@ impl PickRows {
         list: &horizon_client::join_seq::sweep::Sweep<PrimedTnt>,
         eye: [f64; 3],
         reach: f64,
+        size: f64,
     ) -> &[usize] {
         // Keep the list across small camera moves and arbitrary turns. A
         // list stamp changes on every write, removal and level replacement.
         let center = eye.map(|x| (x / 4.0).round() * 4.0);
-        let key = (list.stamp(), center, reach);
+        let key = (list.stamp(), center, reach, size);
         if self.at != Some(key) {
             self.at = None;
             self.rows.clear();
             self.rows.extend(
                 list.iter()
                     .enumerate()
-                    .filter_map(|(i, t)| possible(t, center, reach + 2.0).then_some(i)),
+                    .filter_map(|(i, t)| possible(t, center, reach + 2.0, size).then_some(i)),
             );
             self.at = Some(key);
         }
@@ -50,8 +51,7 @@ impl PickRows {
 
 // A cached size answer can reach half its width to either side and its
 // full height above the feet. Leave an extra block for rounding.
-fn possible(t: &PrimedTnt, eye: [f64; 3], reach: f64) -> bool {
-    let size = f64::from(super::entity_sizes::MAX_SIZE);
+fn possible(t: &PrimedTnt, eye: [f64; 3], reach: f64, size: f64) -> bool {
     let side = reach + size / 2.0 + 1.0;
     let p = t.position;
     t.id != 0
@@ -66,9 +66,16 @@ impl Game<'_> {
     pub(super) fn primed_tnt_hit(&self, reach: f64) -> Option<(&PrimedTnt, f64)> {
         let (eye, direction) = self.aim()?;
         let in_chain = self.camera_chain();
+        // A first size override can arrive after the pick cache was built,
+        // without a list write. Include this bound in the key as well.
+        let size = if self.remote.as_ref().is_some_and(|r| r.resized_copies) {
+            f64::from(super::entity_sizes::MAX_SIZE)
+        } else {
+            PrimedTnt::SIZE
+        };
         let hit = |i: usize| {
             let tnt = &self.tnts[i];
-            if !possible(tnt, eye, reach) {
+            if !possible(tnt, eye, reach, size) {
                 return None;
             }
             let bounds =
@@ -83,7 +90,7 @@ impl Game<'_> {
         }
         self.tnt_picks
             .borrow_mut()
-            .candidates(&self.tnts, eye, reach)
+            .candidates(&self.tnts, eye, reach, size)
             .iter()
             .copied()
             .filter_map(hit)

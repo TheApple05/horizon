@@ -765,6 +765,7 @@ pub(super) struct Remote {
     /// Bumped whenever `inventory_extra_slots` geometry (count, id, position) changes.
     pub(in crate::game) inventory_extra_geometry_rev: u64,
     pub(super) entities: HashMap<i32, Tracked>,
+    pub(super) resized_copies: bool,
     /// `EntityLookup.byUuid`: the id each UUID in `entities` was added under.
     pub(super) entity_uuids: HashMap<u128, i32>,
     /// The ids behind [`TrackedKind::Discarded`], until the server removes or re-adds them.
