@@ -18,6 +18,26 @@ setup = setup.replace('Some(prepared),', 'None,').replace('    render.pixels.pac
 app = src[src.index('struct App;'):src.index("/// The captured sections' keys")]
 body = r'''
     use horizon_client_render::mesher::TerrainVertex;
+    use horizon_client_render::gfx::external::{ExternalPipeline, FrameState, ShadowView};
+    struct WithCasters;
+    impl ExternalPipeline for WithCasters {
+        fn shadow_request(&self, _: &FrameState<'_>) -> Option<ShadowView> {
+            Some(ShadowView {
+                cull: glam::Mat4::from_scale(glam::Vec3::splat(1.0/256.0)),
+                light: glam::Vec3::Y,
+                distance: None,
+                unculled: None,
+                every_face: true,
+                view_casters: false,
+                depth_planes: false,
+            })
+        }
+    }
+    if std::env::var_os("OVERLAP_WITH_CASTERS").is_some() {
+        assert!(renderer.set_external_pipeline(Some(Box::new(WithCasters))).is_none());
+        assert!(renderer.flat_draws());
+        println!("Request shadow casters, keep native terrain");
+    }
     let plane = |key: TileKey, sprite: &str| {
         let mut mesh = SectionMesh::default();
         let layer = u16::from(sprite == "fine");
