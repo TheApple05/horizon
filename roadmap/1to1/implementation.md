@@ -81,6 +81,7 @@ end-to-end acceptance tests outstanding.
 
 | Tasks | Change and evidence | Remaining check |
 | --- | --- | --- |
+| R01, R09, E06 | [Delayed samples](../../tests/test_horizon_frames.py) keep 20,000 native completions and every scanout on time while a 55 ms tick first appears at 100 ms. The checker previously accepted that delay and stale guards. | Measure real camera age and display opportunities under sustained pressure with an independent hardware clock. |
 | R01, R09 | [Joined traces](frames.md) pair GPU retirement with input, ticks and display. Two synthetic 50,001 ns gaps fail even with 20,000 frames in the measured second. | Capture continuous native windows during all W01–W09 scenarios. |
 | R02, M02 | [Ordered snapshots](../../crates/horizon-client-render/tests/chunk_snapshots.rs) compare synchronous values and retained copies through block, light and biome changes. A repeated write to a shared dense section now retains 12,352 backing bytes where the eager detach used 24,704 in the fixture. | Compare contention, actual physical pages, tick deadlines and parked worlds. |
 | R04, M04 | [Staging](../../crates/horizon-client-render/src/gfx/upload.rs) splits oversized buffer writes inside one encoder. A growing 64-frame test previously requested 262,144 bytes in one staging slice. Each slice fits 65,536 bytes now, with byte-checked readback on software Vulkan. | Measure total bytes in flight, extra commands, scratch, texture uploads and fence latency on physical devices. |
