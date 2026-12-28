@@ -9,6 +9,7 @@ the baseline at `7535b39bb4c7a82ed45527ef67f60c3ab458b831`.
 
 | Tasks | What can be checked now | Next counterexample |
 | --- | --- | --- |
+| E04, L08, M06, U06, X01 | [Joint replay tests](../../tests/test_horizon_join.py) caught an eight-second mapping charged to a one-second meter window, an incorrect candidate commit and a change to an unrelated save. [Separate runs](CODEX.md#charge-the-entire-mapping-interval) must account for every mapping cost. | Validate clock alignment and coexisting loads on independent hardware, then challenge reused traces and interrupted restarts. |
 | E04, E06, X01 | [Compute replay](compute.md) rejected a one-byte attachment and an impossible pair of energy increases that each fit the interval cap when rounded separately. | Collect independent counters on discrete and unified devices. Check calibration, source attribution, meter resets, observer cost and sample alignment. |
 | E01 | [Freeze the workload](workload.md) and compare repeated runs. Synthetic replays catch a one-frame range change. | Validate observer provenance and actual cold state on the target machine. |
 | E02, E03 | [Renderer coverage](../../docs/renderer-coverage.md) counts missing and invalid timestamps. [LOD diagnostics](../../docs/lod-index.md) distinguish plan, sample and handoff work. | Join native frames to input, display and actual fences. Zero pending CPU jobs alone is insufficient. |

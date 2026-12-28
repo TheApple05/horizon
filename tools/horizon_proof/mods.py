@@ -66,6 +66,7 @@ def reduce_trace(p, digest, lines, lock, client=None):
     identity(world)
     require(settings["preferences"] == files["settings"] and before.get(world) == files["world"]
             and before.keys() == after.keys() and after[world] != before[world], "wrong mods world or settings")
+    require(all(after[k] == v for k, v in before.items() if k != world), "mods changed unrelated save")
     old, new = p["old"], p["new"]
     check_generation(old)
     check_generation(new)
