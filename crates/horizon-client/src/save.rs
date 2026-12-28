@@ -48,6 +48,7 @@ use std::{
         atomic::{AtomicU64, Ordering},
         mpsc,
     },
+    time::Instant,
 };
 
 pub const VERSION_NAME: &str = horizon_core::VANILLA_VERSION;
@@ -2423,7 +2424,7 @@ fn is_forced_ticket(ticket: &Tag) -> bool {
 }
 #[derive(Default)]
 struct LodDecoded {
-    chunks: crate::fast_hash::FxHashMap<(i32, i32), (u64, std::time::Instant, LodSurfaces)>,
+    chunks: crate::fast_hash::FxHashMap<(i32, i32), LodObservation>,
     order: std::collections::VecDeque<(i32, i32)>,
 }
 /// Saved chunks kept decoded for far terrain (each tens of kilobytes), and
@@ -2462,12 +2463,12 @@ impl LodRegions {
         }
     }
 
-    fn contains(
+    fn membership(
         &mut self,
         region: (i32, i32),
         index: usize,
         read: impl FnOnce() -> Option<[u64; 16]>,
-    ) -> bool {
+    ) -> (bool, Instant) {
         let (key, slot) = Self::address(region);
         let row = if let Some(row) = self.rows.get_mut(&key) {
             if row.checked.elapsed() >= LOD_REGION_TTL {
@@ -2499,10 +2500,12 @@ impl LodRegions {
             }
             row.known |= 1 << slot;
         }
-        row.chunks
+        let saved = row
+            .chunks
             .as_ref()
             .and_then(|masks| masks[slot].as_deref())
-            .is_some_and(|bits| bits[index / 64] & (1 << (index % 64)) != 0)
+            .is_some_and(|bits| bits[index / 64] & (1 << (index % 64)) != 0);
+        (saved, row.checked)
     }
 }
 /// How long far terrain trusts a region file's chunk list between writes.
@@ -2632,9 +2635,12 @@ impl SaveDir {
     /// opened the region file each time, also where there is none, which
     /// held the far view back for minutes.
     fn lod_saved(&self, x: i32, z: i32) -> bool {
+        self.lod_membership(x, z).0
+    }
+    fn lod_membership(&self, x: i32, z: i32) -> (bool, Instant) {
         let key = (x >> 5, z >> 5);
         let index = ((x & 31) + (z & 31) * 32) as usize;
-        self.lod_regions.lock().unwrap().contains(key, index, || {
+        self.lod_regions.lock().unwrap().membership(key, index, || {
             let region = RegionFile::open(self.region_path("region", key.0, key.1)).ok()?;
             let mut bits = [0u64; 16];
             for (pos, _) in region.chunks() {
@@ -4641,11 +4647,137 @@ type LodSurfaces = Arc<[crate::lod::Column; 256]>;
 /// a column, and 4 with Reduced far detail (`LodSampler::set_approximate`).
 const SAVED_LOD_STRIDE: i32 = 16;
 const SAVED_LOD_STRIDE_REDUCED: i32 = 4;
+// Keep the original deadline across workers. Copying a missing header
+// or a decoded chunk into a local cache must not renew its lifetime.
+#[derive(Clone)]
+struct LodObservation {
+    revision: u64,
+    expires: Instant,
+    columns: Option<LodSurfaces>,
+}
+impl LodObservation {
+    fn current(&self, revision: u64, now: Instant) -> bool {
+        self.revision == revision && now < self.expires
+    }
+}
+
+/// The sampler reuses 128 chunks. Index them without moving their full
+/// observations on every hit. The sorted index stores only slot numbers.
+const WORKER_LIMIT: usize = 128;
+const END: u8 = u8::MAX;
+struct LocalChunk {
+    key: (i32, i32),
+    data: LodObservation,
+    older: u8,
+    newer: u8,
+}
+struct LocalChunks {
+    slots: Vec<LocalChunk>,
+    by_key: [u8; WORKER_LIMIT],
+    hints: [u8; WORKER_LIMIT],
+    newest: u8,
+    oldest: u8,
+}
+impl Default for LocalChunks {
+    fn default() -> Self {
+        Self {
+            slots: Vec::new(),
+            by_key: [END; WORKER_LIMIT],
+            hints: [END; WORKER_LIMIT],
+            newest: END,
+            oldest: END,
+        }
+    }
+}
+impl LocalChunks {
+    fn hint((x, z): (i32, i32)) -> usize {
+        // Consecutive columns occupy consecutive slots. Fold in higher
+        // bits so a long stride need not keep selecting the same one.
+        let h = (x as u32).wrapping_add((z as u32).wrapping_mul(157));
+        ((h ^ (h >> 8) ^ (h >> 16) ^ (h >> 24)) as usize) % WORKER_LIMIT
+    }
+    fn search(&self, key: (i32, i32), n: usize) -> std::result::Result<usize, usize> {
+        self.by_key[..n].binary_search_by_key(&key, |i| self.slots[*i as usize].key)
+    }
+    fn find(&self, key: (i32, i32)) -> u8 {
+        if self.newest != END && self.slots[self.newest as usize].key == key {
+            return self.newest;
+        }
+        // A hint may have been displaced or its slot recycled. Only
+        // accept a full coordinate match. Reach the same result without
+        // any hints via a bounded search over the sorted live slots.
+        let guess = self.hints[Self::hint(key)];
+        if guess != END && self.slots[guess as usize].key == key {
+            return guess;
+        }
+        if self.newest != END {
+            let second = self.slots[self.newest as usize].older;
+            if second != END && self.slots[second as usize].key == key {
+                return second;
+            }
+        }
+        match self.search(key, self.slots.len()) {
+            Ok(p) => self.by_key[p],
+            Err(_) => END,
+        }
+    }
+    fn touch(&mut self, i: u8) {
+        if self.newest == i {
+            return;
+        }
+        let LocalChunk { older, newer, .. } = self.slots[i as usize];
+        if older == END {
+            self.oldest = newer;
+        } else {
+            self.slots[older as usize].newer = newer;
+        }
+        self.slots[newer as usize].older = older;
+        self.slots[i as usize].older = self.newest;
+        self.slots[i as usize].newer = END;
+        self.slots[self.newest as usize].newer = i;
+        self.newest = i;
+    }
+    fn insert(&mut self, key: (i32, i32), data: LodObservation) -> u8 {
+        let i = if self.slots.len() < WORKER_LIMIT {
+            let i = self.slots.len() as u8;
+            self.slots.push(LocalChunk {
+                key,
+                data,
+                older: self.newest,
+                newer: END,
+            });
+            if self.newest == END {
+                self.oldest = i;
+            } else {
+                self.slots[self.newest as usize].newer = i;
+            }
+            self.newest = i;
+            i
+        } else {
+            let i = self.oldest;
+            let old = self
+                .search(self.slots[i as usize].key, WORKER_LIMIT)
+                .unwrap();
+            self.by_key.copy_within(old + 1.., old);
+            self.touch(i);
+            let entry = &mut self.slots[i as usize];
+            entry.key = key;
+            entry.data = data;
+            i
+        };
+        let n = self.slots.len() - 1;
+        let pos = self.search(key, n).unwrap_err();
+        self.by_key.copy_within(pos..n, pos + 1);
+        self.by_key[pos] = i;
+        self.hints[Self::hint(key)] = i;
+        i
+    }
+}
 struct SavedLodSampler<G: ChunkGenerator> {
     generator: Arc<Persistent<G>>,
     inner: Box<dyn crate::streaming::LodSampler>,
-    cache: std::collections::VecDeque<((i32, i32), u64, Option<LodSurfaces>)>,
-    details: Vec<(u64, crate::streaming::LodDetail)>,
+    cache: LocalChunks,
+    details: Vec<(u64, Instant, crate::streaming::LodDetail)>,
     /// Reduced far detail: saved chunks only in tiles up to
     /// `SAVED_LOD_STRIDE_REDUCED` blocks a column.
     approximate: bool,
@@ -4654,30 +4786,27 @@ struct SavedLodSampler<G: ChunkGenerator> {
     generated: Arc<crate::lod::cache::DiskCache>,
 }
 impl<G: ChunkGenerator> SavedLodSampler<G> {
-    fn saved_columns(&mut self, key: (i32, i32)) -> Option<LodSurfaces> {
-        let revision = self
-            .generator
-            .save
-            .lod_revision(key)
-            .load(Ordering::Acquire);
-        let cached = self
-            .cache
-            .iter()
-            .position(|(at, _, _)| *at == key)
-            .and_then(|index| self.cache.remove(index))
-            .filter(|(_, version, _)| *version == revision);
-        let columns = match cached {
-            Some((_, _, columns)) => columns,
-            None => self.generator.save.lod_surfaces_shared(
+    fn saved_columns(&mut self, key: (i32, i32), now: Instant) -> &LodObservation {
+        let save = &self.generator.save;
+        let revision = save.lod_revision(key).load(Ordering::Acquire);
+        let mut slot = self.cache.find(key);
+        if slot != END {
+            self.cache.touch(slot);
+        }
+        if slot == END || !self.cache.slots[slot as usize].data.current(revision, now) {
+            let observation = save.lod_surfaces_shared(
                 key.0,
                 key.1,
                 &self.generator.registry,
                 &self.generator.biomes,
-            ),
-        };
-        self.cache.push_front((key, revision, columns.clone()));
-        self.cache.truncate(128);
-        columns
+            );
+            if slot == END {
+                slot = self.cache.insert(key, observation);
+            } else {
+                self.cache.slots[slot as usize].data = observation;
+            }
+        }
+        &self.cache.slots[slot as usize].data
     }
 }
 impl<G: ChunkGenerator> crate::streaming::LodSampler for SavedLodSampler<G> {
@@ -4698,19 +4827,16 @@ impl<G: ChunkGenerator> crate::streaming::LodSampler for SavedLodSampler<G> {
     fn request_detail(&mut self, chunks: &[(i32, i32)], center: [i32; 2]) {
         let mut missing = Vec::new();
         for &key in chunks {
-            let revision = self
-                .generator
-                .save
-                .lod_revision(key)
-                .load(Ordering::Acquire);
+            let observed = self.saved_columns(key, Instant::now()).clone();
             // Generated chunks from earlier sessions answer only these
             // requests: reading them for every sampled cell of a coarse tile
             // slowed sampling more than it saved.
-            if let Some(columns) = self
-                .saved_columns(key)
+            if let Some(columns) = observed
+                .columns
                 .or_else(|| self.generated.get(key.0, key.1))
             {
-                self.details.push((revision, (key, columns)));
+                self.details
+                    .push((observed.revision, observed.expires, (key, columns)));
             } else {
                 missing.push(key);
             }
@@ -4719,17 +4845,20 @@ impl<G: ChunkGenerator> crate::streaming::LodSampler for SavedLodSampler<G> {
     }
     fn drain_details(&mut self) -> Vec<crate::streaming::LodDetail> {
         let mut details = Vec::with_capacity(self.details.len());
-        for (revision, (key, columns)) in std::mem::take(&mut self.details) {
-            if revision
-                == self
-                    .generator
-                    .save
-                    .lod_revision(key)
-                    .load(Ordering::Acquire)
+        for (revision, expires, (key, columns)) in std::mem::take(&mut self.details) {
+            if Instant::now() < expires
+                && revision
+                    == self
+                        .generator
+                        .save
+                        .lod_revision(key)
+                        .load(Ordering::Acquire)
             {
                 details.push((key, columns));
             } else if let Some(newer) = self
-                .saved_columns(key)
+                .saved_columns(key, Instant::now())
+                .columns
+                .clone()
                 .or_else(|| self.generated.get(key.0, key.1))
             {
                 // Changed between request and delivery. With no replacement
@@ -4740,10 +4869,14 @@ impl<G: ChunkGenerator> crate::streaming::LodSampler for SavedLodSampler<G> {
         for (key, generated) in self.inner.drain_details() {
             // A generation batch also returns neighbouring, unrequested chunks.
             // Their saved builds must take precedence too.
-            let columns = self.saved_columns(key).unwrap_or_else(|| {
-                self.generated.put(key.0, key.1, &generated);
-                generated
-            });
+            let columns = self
+                .saved_columns(key, Instant::now())
+                .columns
+                .clone()
+                .unwrap_or_else(|| {
+                    self.generated.put(key.0, key.1, &generated);
+                    generated
+                });
             details.push((key, columns));
         }
         details
@@ -4762,14 +4895,15 @@ impl<G: ChunkGenerator> crate::streaming::LodSampler for SavedLodSampler<G> {
             SAVED_LOD_STRIDE
         };
         if stride <= limit {
+            let now = Instant::now();
             for (index, column) in columns.iter_mut().enumerate() {
                 let (wx, wz) = (
                     x + (index % side) as i32 * stride,
                     z + (index / side) as i32 * stride,
                 );
-                if let Some(saved) = self.saved_columns((wx >> 4, wz >> 4)) {
+                if let Some(saved) = &self.saved_columns((wx >> 4, wz >> 4), now).columns {
                     *column = crate::lod::Column::reduced(
-                        &saved,
+                        saved,
                         (wx & 15) as usize,
                         (wz & 15) as usize,
                         stride as usize,
@@ -4787,10 +4921,10 @@ impl<G: ChunkGenerator> crate::streaming::LodSampler for SavedLodSampler<G> {
     }
     fn reduced_column(&mut self, x: i32, z: i32, width: i32) -> crate::lod::Column {
         if width <= 16
-            && let Some(columns) = self.saved_columns((x >> 4, z >> 4))
+            && let Some(columns) = &self.saved_columns((x >> 4, z >> 4), Instant::now()).columns
         {
             return crate::lod::Column::reduced(
-                &columns,
+                columns,
                 (x & 15) as usize,
                 (z & 15) as usize,
                 width as usize,
@@ -5039,23 +5173,36 @@ impl SaveDir {
         z: i32,
         assets: &crate::assets::Assets,
         biomes: &Biomes,
-    ) -> Option<LodSurfaces> {
+    ) -> LodObservation {
         let revision = self.lod_revision((x, z)).load(Ordering::Acquire);
-        if let Some((version, at, columns)) = self.lod_decoded.lock().unwrap().chunks.get(&(x, z))
-            && *version == revision
-            && at.elapsed() < LOD_DECODED_TTL
+        let now = Instant::now();
+        if let Some(hit) = self.lod_decoded.lock().unwrap().chunks.get(&(x, z))
+            && hit.current(revision, now)
         {
-            return Some(columns.clone());
+            return hit.clone();
         }
-        let columns = self.lod_surfaces(x, z, assets, biomes)?;
+        let mut checked = now;
+        let columns = self.lod_surfaces(x, z, assets, biomes, &mut checked);
+        let expires = if columns.is_some() {
+            now + LOD_DECODED_TTL
+        } else {
+            checked + LOD_REGION_TTL
+        };
+        let fresh = LodObservation {
+            revision,
+            expires,
+            columns,
+        };
+        if fresh.columns.is_none() {
+            return fresh;
+        }
         let mut decoded = self.lod_decoded.lock().unwrap();
         // A decode that overlapped a save must never be cached under the
         // new revision or replace another sampler's newer result.
         if revision != self.lod_revision((x, z)).load(Ordering::Acquire) {
-            return Some(columns);
+            return fresh;
         }
-        let fresh = (revision, std::time::Instant::now(), columns.clone());
-        if decoded.chunks.insert((x, z), fresh).is_none() {
+        if decoded.chunks.insert((x, z), fresh.clone()).is_none() {
             decoded.order.push_back((x, z));
             while decoded.order.len() > LOD_DECODED {
                 if let Some(old) = decoded.order.pop_front() {
@@ -5063,7 +5210,7 @@ impl SaveDir {
                 }
             }
         }
-        Some(columns)
+        fresh
     }
     fn lod_surfaces(
         &self,
@@ -5071,6 +5218,7 @@ impl SaveDir {
         z: i32,
         assets: &crate::assets::Assets,
         biomes: &Biomes,
+        checked: &mut Instant,
     ) -> Option<LodSurfaces> {
         let pending = self
             .pending
@@ -5081,7 +5229,9 @@ impl SaveDir {
         let root = if let Some(record) = pending {
             record.tag().map(|tag| (*tag).clone())?
         } else {
-            if !self.lod_saved(x, z) {
+            let (saved, at) = self.lod_membership(x, z);
+            *checked = at;
+            if !saved {
                 return None;
             }
             // Far-only reads must not populate the gameplay region cache across the whole view.
@@ -5823,7 +5973,7 @@ mod tests {
             .unwrap();
         let reopened = SaveDir::new(dir.clone(), LevelShape::OVERWORLD);
         let surfaces = reopened
-            .lod_surfaces(-2, 3, &assets, &biomes)
+            .lod_surfaces(-2, 3, &assets, &biomes, &mut Instant::now())
             .expect("saved summary");
         assert_eq!(surfaces[0].surface.unwrap().height, 110);
         assert_eq!(surfaces[0].surface.unwrap().state, stone);
@@ -5901,11 +6051,15 @@ mod tests {
         save.write_records("region", vec![((-3, 3), Some(proto))], true)
             .unwrap();
         assert!(
-            reopened.lod_surfaces(-3, 3, &assets, &biomes).is_none(),
+            reopened
+                .lod_surfaces(-3, 3, &assets, &biomes, &mut Instant::now())
+                .is_none(),
             "unfinished proto saves must not suppress complete decoration"
         );
         let nether = SaveDir::new(dir.clone(), LevelShape::NETHER);
-        let dark = nether.lod_surfaces(-2, 3, &assets, &biomes).unwrap();
+        let dark = nether
+            .lod_surfaces(-2, 3, &assets, &biomes, &mut Instant::now())
+            .unwrap();
         assert!(
             dark.iter()
                 .flat_map(|c| &c.spans)
@@ -5947,7 +6101,7 @@ mod tests {
         let details = sampler.drain_details();
         assert_eq!(details.len(), 1);
         assert_eq!(&details[0].1[..], &surfaces[..]);
-        sampler.cache.clear();
+        sampler.cache = LocalChunks::default();
         let generated: LodSurfaces =
             Arc::new(std::array::from_fn(|_| crate::lod::Column::default()));
         sampler.inner = Box::new(SavedOnly(vec![
@@ -8290,8 +8444,11 @@ mod far_census {
                 let columns = sampler.grid(x, z, width, 18);
                 let all_saved = width <= SAVED_LOD_STRIDE
                     && (x.div_euclid(16)..=(x + 18 * width - 1).div_euclid(16)).all(|cx| {
-                        (z.div_euclid(16)..=(z + 18 * width - 1).div_euclid(16))
-                            .all(|cz| save.lod_surfaces_shared(cx, cz, &assets, &biomes).is_some())
+                        (z.div_euclid(16)..=(z + 18 * width - 1).div_euclid(16)).all(|cz| {
+                            save.lod_surfaces_shared(cx, cz, &assets, &biomes)
+                                .columns
+                                .is_some()
+                        })
                     });
                 let out = if all_saved { &mut saved } else { &mut seeded };
                 out.tiles += 1;
