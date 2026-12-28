@@ -341,6 +341,7 @@ impl Game<'_> {
         // Each list normally advances by one. Hints are checked by join
         // even after a hook, a merge or a blast moved the next resident.
         let (mut next_tnt, mut next_falling, mut next_orb) = (0, 0, 0);
+        let mut next_delivery = self.server_tick_deadline;
         for (key, kind, join) in pending.drain(..) {
             // The furthest join ticked: the late pass's earlier joins do not
             // move it back over an orb that ticked before them.
@@ -373,6 +374,7 @@ impl Game<'_> {
                             continue;
                         };
                         let t = &self.tnts[i];
+                        let detonating = t.fuse <= 1;
                         let area = t.bounds().expand_towards(t.velocity);
                         obstacles
                             .get_or_insert_with(|| {
@@ -387,6 +389,40 @@ impl Game<'_> {
                         }
                         if self.tnts.len() < count {
                             obstacles = None;
+                        }
+                        // An over-budget pass can be hundreds of frames long. Hand
+                        // off completed effects in wire order to Horizon flyers,
+                        // without advancing the simulation or waiting for input.
+                        // Normal passes keep their single hand-off. flush_all
+                        // leaves packets subject to a mod's ruling alone.
+                        if detonating
+                            && let Some(due) = next_delivery
+                            && std::time::Instant::now() >= due
+                            && let Some(host) = &self.lan
+                            && !self.clock.sprinting()
+                            && !self.clock.frozen()
+                            && !self.clock.still()
+                        {
+                            horizon_client::lan::flush_all(
+                                host.hub
+                                    .guests
+                                    .iter()
+                                    .filter(|g| {
+                                        g.loaded
+                                            && (g.spectator()
+                                                || (g.creative() && g.abilities.flying))
+                                            && (g.address
+                                                == horizon_client::lan::conn::MEMORY_ADDRESS
+                                                || horizon_client::raw_payloads::negotiated(
+                                                    g.sender.payload_transport(),
+                                                    horizon_protocol::level_step::CHANNEL,
+                                                ))
+                                    })
+                                    .map(|g| &g.sender),
+                            );
+                            next_delivery = Some(
+                                std::time::Instant::now() + std::time::Duration::from_millis(8),
+                            );
                         }
                         if let Some(r) = round.as_ref() {
                             self.native_tick_post_one(r, id, "minecraft:tnt");
