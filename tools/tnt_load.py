@@ -94,6 +94,83 @@ def affected_sections(rows):
     return [(16*x,16*y,16*z,16*x+15,16*y+15,16*z+15) for x,y,z in sorted(touched)]
 
 
+def synchronize(ctl, report):
+    """Start generated entity IDs and per-entity randoms at the same point in
+    audit runs. The testing seed switch alone starts at process creation,
+    before terrain and background entities have finished loading."""
+    if report.get("repeat_unseeded_rng"):
+        value = "424243 100000 42"
+        if "digest-sync done" not in json.dumps(ctl("command digest-sync " + value)):
+            raise RuntimeError("failed to synchronize level and entity randoms")
+        report["sync"] = value
+
+
+def loot_area(side):
+    # Include the platform and ground below it after a synchronized blast,
+    # and the adjacent section in each horizontal direction.
+    edge = -(side // 2)
+    high = edge + side - 1
+    return (edge-16, 200+edge-35, edge-16, high+16, 200+high+16, high+16)
+
+
+def stacks(rows):
+    # Canonical order is independent of region iteration and entity IDs.
+    return sorted(rows, key=lambda v: json.dumps(v, sort_keys=True))
+
+
+def inspect_loot(ctl, area):
+    x0,y0,z0,x1,y1,z1 = area
+    rows = []
+    for y in range(y0, y1+1, 32):
+        for z in range(z0, z1+1, 32):
+            for x in range(x0, x1+1, 32):
+                box = x,y,z,min(x+31,x1),min(y+31,y1),min(z+31,z1)
+                data = ctl("tnt-bench inspect " + " ".join(map(str, box)), timeout=60)
+                for e in data["entities"]:
+                    if e["type"] == "minecraft:item":
+                        s = e["stack"]
+                        rows.append([e["p"], s["item"], s["count"]])
+                    elif e["type"] == "minecraft:experience_orb":
+                        rows.append([e["p"], "xp", e["xp"]])
+    return stacks(rows)
+
+
+def saved_loot(world, area):
+    """Read actual records on disk after disconnect, before gravity resumes."""
+    if __package__:
+        from . import anvil_dump as nbt
+    else:
+        import anvil_dump as nbt
+    files = list(world.rglob("entities/r.*.*.mca"))
+    if not files:
+        raise RuntimeError("no saved entity regions")
+    rows, ids = [], set()
+    for file in files:
+        if "dimensions" in file.parts and "overworld" not in file.parts:
+            continue
+        rx, rz = map(int, file.stem.split(".")[1:])
+        for (cx,cz), payload in nbt.region_payloads(file):
+            x, z = cx+32*rx, cz+32*rz
+            if not (area[0]//16 <= x <= area[3]//16 and area[2]//16 <= z <= area[5]//16):
+                continue
+            chunk = nbt.plain(nbt.read_named(payload), full=True)
+            for e in chunk["Entities"]:
+                if e["id"] not in ("minecraft:item", "minecraft:experience_orb"):
+                    continue
+                if not all(lo <= v < hi+1 for v,lo,hi in zip(e["Pos"], area[:3], area[3:])):
+                    continue
+                uid = tuple(e["UUID"])
+                if uid in ids:
+                    raise RuntimeError("duplicate saved drop UUID in blast volume")
+                ids.add(uid)
+                if e["id"] == "minecraft:item":
+                    item = e["Item"]
+                    rows.append([e["Pos"], item["id"], item.get("count", 1)])
+                else:
+                    rows.append([e["Pos"], "xp", e["Value"] * e.get("Count", 1)])
+    return stacks(rows)
+
+
 def stage(args, ctl, report):
     side = args.side
     lo = -(side // 2)
@@ -123,6 +200,7 @@ def stage(args, ctl, report):
             raise RuntimeError(f"only placed {placed} of {side**3} TNT")
     time.sleep(1)
     ctl("command tick freeze")
+    synchronize(ctl, report)
     report["before"] = state(ctl, boxes(side, args.floor))
     if report["before"]["counts"].get("minecraft:tnt", 0) != (side**3 if args.scene == "chain" else 0):
         raise RuntimeError("incorrect initial TNT volume")
@@ -435,6 +513,7 @@ def session(args, report, world="Load"):
                     raise RuntimeError(f"game exited {proc.returncode} during {line}")
                 return control(line, timeout=timeout)
             try:
+                ctl.world = root / "saves" / world if world else None
                 yield ctl, proc, sampler
             except Exception as exc:
                 report["error"] = str(exc)
@@ -547,6 +626,8 @@ def run(args):
                 info["end"] = guest("tnt-bench view")
                 busy_frames(json.loads((args.out / "samples.json").read_text()), rows, raw, info, other=True)
             report["after"] = state(ctl, boxes(args.side, args.floor))
+            report["loot_area"] = loot_area(args.side)
+            report["loot"] = inspect_loot(ctl, report["loot_area"])
             affected = affected_sections(rows)
             if affected:
                 write_json(args.out / "affected.json", affected)
@@ -584,6 +665,9 @@ def run(args):
             ctl("save-all", timeout=90)
             report["save_s"] = time.monotonic() - then
             ctl("disconnect")
+            report["saved_loot"] = saved_loot(ctl.world, report["loot_area"])
+            if report["saved_loot"] != report["loot"]:
+                raise RuntimeError("saved stacks, positions or XP differ from final level")
             ctl("open Load")
             bench.wait_loaded(ctl, lambda p: True, 180, bench.view_chunks(12))
             report["reloaded"] = state(ctl, boxes(args.side, args.floor))

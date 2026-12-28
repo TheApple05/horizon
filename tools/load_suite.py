@@ -274,6 +274,7 @@ def setup(ctl, args, report):
     ctl(f"look 0 {pitch}")
     bench.wait_loaded(ctl, lambda p: abs(p[2]-z) < 1, 180, bench.view_chunks(12))
     ctl("command tick freeze")
+    load.synchronize(ctl, report)
     report["command_hash"] = fingerprint(commands)
     with (args.out / "commands.jsonl").open("w", encoding="utf-8") as log:
         for command in commands:
