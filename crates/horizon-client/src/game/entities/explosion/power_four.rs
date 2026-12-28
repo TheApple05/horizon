@@ -2,6 +2,9 @@
 use super::{Key, RAY_STEPS, floor_i32_in_range};
 use std::sync::LazyLock;
 
+#[path = "air_samples.rs"]
+mod air;
+
 // A power-four ray can test at most 24 positions. Its last is at most
 // 23 * f64::from(0.3f32) < 6.901 from the centre, so its entire walk
 // fits a cube of 15 cells around the centre cell. Fold the three
@@ -10,7 +13,8 @@ use std::sync::LazyLock;
 // A step close to a cell face replays the exact floating point adds.
 const UNIT: i64 = 1 << 17;
 const LANES: u64 = 1 | (1 << 21) | (1 << 42);
-const MARGIN: u64 = 32 * LANES;
+const BOUND: i64 = 32;
+const MARGIN: u64 = BOUND as u64 * LANES;
 const CELL_BIT: u64 = (UNIT as u64) * LANES;
 
 fn packed(p: [f64; 3]) -> u64 {
@@ -55,7 +59,7 @@ fn cell_key(lo: [i32; 3], i: usize) -> Key {
     ])
 }
 
-/// Same draws, per-step subtractions and insertion order as the general
+/// Same draws, rounded power cutoffs and insertion order as the general
 /// walk. Only used inside the border with no calculator, overrides or
 /// resistance callbacks and ordinary (nonnegative) cell resistance.
 pub(super) fn walk<const AIR: bool, C>(
@@ -65,7 +69,11 @@ pub(super) fn walk<const AIR: bool, C>(
     draw: impl Fn(&mut C) -> f32,
     cost: impl Fn(&mut C, [i32; 3]) -> f32,
 ) -> Vec<Key> {
-    let start = packed(std::array::from_fn(|k| center[k] - f64::from(lo[k])));
+    let offset = std::array::from_fn(|k| center[k] - f64::from(lo[k]));
+    let start = packed(offset);
+    if AIR && let Some(masks) = air::warm(offset) {
+        return air::gather(ctx, center, lo, draw, start, masks);
+    }
     let mut fresh = [1u8; 4096];
     let mut costs = if AIR { Vec::new() } else { vec![-1.0f32; 4096] };
     let mut added = if AIR {
