@@ -68,7 +68,14 @@ impl Game<'_> {
     /// Received events left for the next frame (`poll_remote`): until they
     /// are handled, the terrain the server sent is not all there.
     pub(super) fn remote_backlog_body(&self) -> usize {
-        self.remote.as_ref().map_or(0, |r| r.backlog.len())
+        self.remote.as_ref().map_or(0, |r| {
+            let pending = if r.flight_drain.active() {
+                r.session.queued_events()
+            } else {
+                0
+            };
+            r.backlog.len().saturating_add(pending)
+        })
     }
     /// A headless command oracle has a real connection but no movement tick.
     /// Acknowledge loaded terrain without predicting or sending movement.

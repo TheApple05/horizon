@@ -980,6 +980,7 @@ pub(super) struct Remote {
     /// `BACKLOG_LIMIT`.
     #[allow(dead_code)]
     backlog_since: Option<Instant>,
+    flight_drain: raw_ingress::FlightDrain,
     /// `ClientboundTransferPacket`'s target: when the connection ends the
     /// game connects here, the stored cookies carried over (`TransferState`).
     transfer: Option<String>,

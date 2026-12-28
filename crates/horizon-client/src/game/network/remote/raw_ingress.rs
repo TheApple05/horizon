@@ -25,15 +25,72 @@ fn backlog_head_since<T>(events: &VecDeque<(T, Instant)>) -> Option<Instant> {
     events.front().map(|(_, queued_at)| *queued_at)
 }
 
+/// A frame and its catch-up ticks share the cost of admitting transport
+/// events. Already scheduled packets still run before the next client tick.
+/// Even if a single bundle runs over, every following poll can make progress.
+#[derive(Default)]
+pub(super) struct FlightDrain {
+    frame: Option<u64>,
+    spent: Duration,
+    per_event: Duration,
+}
+
+impl FlightDrain {
+    pub(super) fn active(&self) -> bool {
+        self.frame.is_some()
+    }
+
+    fn allowance(&mut self, frame: u64, tick: Duration) -> usize {
+        if self.frame != Some(frame) {
+            self.frame = Some(frame);
+            self.spent = Duration::ZERO;
+        }
+        let budget = (tick / 4).clamp(Duration::from_millis(2), Duration::from_millis(12));
+        let left = budget.saturating_sub(self.spent);
+        let nanos = if self.per_event.is_zero() {
+            1000
+        } else {
+            self.per_event.as_nanos()
+        };
+        (left.as_nanos() / nanos).clamp(256, 65536) as usize
+    }
+
+    fn spent(&mut self, elapsed: Duration, count: usize) {
+        self.spent = self.spent.saturating_add(elapsed);
+        // A single large packet (e.g. a removal) is not a useful prediction
+        // for thousands of position packets. Learn only from sustained runs.
+        if count >= 512 {
+            let sample = (elapsed / count as u32)
+                .clamp(Duration::from_nanos(100), Duration::from_micros(50));
+            self.per_event = if self.per_event.is_zero() {
+                sample
+            } else {
+                (self.per_event + sample) / 2
+            };
+        }
+    }
+}
+
 impl Remote {
-    pub(super) fn receive_credited_backlog(&mut self, events: &mut VecDeque<(Received, Instant)>) {
+    fn receive_credited_backlog(
+        &mut self,
+        events: &mut VecDeque<(Received, Instant)>,
+        limit: Option<usize>,
+    ) -> usize {
         // Chunk packets start decoding now; the frame that reaches one in
         // order inserts its column.
         let now = Instant::now();
-        for receipt in self.session.poll() {
+        let turn = match limit {
+            Some(max) => self.session.poll_prefix(max),
+            None => self.session.poll(),
+        };
+        let count = turn.len();
+        events.reserve(count);
+        for receipt in turn {
             let (event, credit) = receipt.into_parts();
             events.push_back((self.received(event, credit), now));
         }
+        count
     }
 
     /// Turn one delivered event into backlog slots. A closed bundle becomes a
@@ -171,12 +228,41 @@ impl Game<'_> {
 
     fn poll_remote_events_body(&mut self, phase: Ingress) -> Result<()> {
         let gate = self.export_ingress();
+        // Only the overloaded, negotiated flight path changes admission.
+        // Keep tick controls, mods, recordings and vanilla peers on poll().
+        let flight = self.tnts.len() >= 16_384
+            && gate.is_none()
+            && self.export.is_none()
+            && !self.pause
+            && (self.spectator()
+                || (self.creative && self.player.as_ref().is_some_and(|p| p.flying)))
+            && self.automatic_world_prediction()
+            && mod_api::__private::mods().is_empty()
+            && self.remote.as_ref().is_some_and(|r| {
+                !r.session.is_recording()
+                    && (self
+                        .integrated
+                        .as_ref()
+                        .is_some_and(|s| s.presentation_fraction().is_some())
+                        || (r.receives_level_timing()
+                            && r.level_pace.fraction(Instant::now()).is_some()))
+            });
         let Some(r) = self.remote.as_mut() else {
             return Ok(());
         };
         let is_local = r.session.address == "local";
         let mut events = std::mem::take(&mut r.backlog);
-        r.receive_credited_backlog(&mut events);
+        let started = flight.then(Instant::now);
+        let limit = if flight {
+            Some(
+                r.flight_drain
+                    .allowance(self.frames, self.clock.tick_duration()),
+            )
+        } else {
+            r.flight_drain = Default::default();
+            None
+        };
+        let count = r.receive_credited_backlog(&mut events, limit);
         let cutoff = match gate.map(|gate| prepare_export_ingress(&mut events, gate)) {
             Some(Ok(cutoff)) => cutoff,
             Some(Err(())) => {
@@ -558,6 +644,10 @@ impl Game<'_> {
         }
         if let Some(r) = self.remote.as_mut() {
             r.backlog_since = backlog_head_since(&events);
+            if let Some(start) = started {
+                r.flight_drain
+                    .spent(start.elapsed(), if events.is_empty() { count } else { 0 });
+            }
             r.backlog = events;
         }
         self.send_suggestion_request();
@@ -567,6 +657,26 @@ impl Game<'_> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn tnt_flight_shares_ingress_time_across_catch_up_and_recovers() {
+        use std::time::Duration;
+        let mut drain = super::FlightDrain::default();
+        let tick = Duration::from_millis(50);
+        let first = drain.allowance(12, tick);
+        drain.spent(Duration::from_millis(24), first);
+        let catch_up = drain.allowance(12, tick);
+        assert!(catch_up > 0 && catch_up < first);
+        let slower = drain.allowance(13, tick);
+        assert!(slower > catch_up && slower < first);
+        drain.spent(Duration::from_millis(2), slower);
+        assert!(drain.allowance(14, tick) > slower);
+        // A huge indivisible bundle consumes this frame, not all future ones.
+        let before = drain.allowance(14, tick);
+        drain.spent(Duration::from_secs(3), 1);
+        assert!(drain.allowance(14, tick) < before);
+        assert_eq!(drain.allowance(15, tick), before);
+    }
+
     #[test]
     fn transfer_port_and_handshake_query_survive_reconnection_parsing() {
         use horizon_protocol::servers::parse_address_with_query;

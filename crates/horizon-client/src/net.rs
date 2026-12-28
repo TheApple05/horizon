@@ -711,6 +711,14 @@ impl Session {
     pub fn poll(&self) -> Vec<ingress::OwnedReceipt<Event>> {
         self.events.take_turn()
     }
+    /// A shorter transport turn when a slow level is being presented.
+    /// A closed bundle is one publication, never a partial delivery.
+    pub fn poll_prefix(&self, limit: usize) -> Vec<ingress::OwnedReceipt<Event>> {
+        self.events.take_prefix(limit)
+    }
+    pub fn queued_events(&self) -> usize {
+        self.events.stats().queued_items
+    }
     /// Starts recording into `recorder`. `initialize` runs first, while the network thread
     /// can't record, so what it writes (a snapshot of the world) comes before any live packet.
     pub fn start_recording<R: PacketRecorder + 'static>(

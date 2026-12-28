@@ -432,10 +432,20 @@ impl<T> Receiver<T> {
     /// one lock. One by one, the receiver fights a busy sender for the lock at every
     /// value: 49,000 packets took 66 ms instead of 3.
     pub fn try_recv_queued_owned(&self) -> Vec<OwnedReceipt<T>> {
+        self.try_recv_prefix_owned(usize::MAX)
+    }
+    /// Capture at most `limit` whole publications. Keep their credits on
+    /// the receipts and leave the tail in the same bounded FIFO. Publishing
+    /// while the actor handles this prefix can only append after that tail.
+    pub fn try_recv_prefix_owned(&self, limit: usize) -> Vec<OwnedReceipt<T>> {
         let mut state = self.0.lock();
-        let mut taken = Vec::with_capacity(state.queue.len());
-        while let Some(receipt) = self.pop_owned(&mut state) {
-            taken.push(receipt);
+        let count = state.queue.len().min(limit);
+        let mut taken = Vec::with_capacity(count);
+        for _ in 0..count {
+            taken.push(
+                self.pop_owned(&mut state)
+                    .expect("fixed queue length under lock"),
+            );
         }
         taken
     }
@@ -656,6 +666,31 @@ mod tests {
         assert_eq!(tx.stats().reserved_bytes, held);
         let values: Vec<u32> = taken.into_iter().map(|r| r.into_parts().0).collect();
         assert_eq!(values, [0, 1, 2, 3, 4]);
+        assert_eq!(tx.stats().reserved_bytes, 0);
+    }
+
+    #[test]
+    fn bounded_turn_keeps_the_tail_credited_and_ahead_of_concurrent_replies() {
+        let (tx, rx) = channel::<Vec<u32>>(4096).unwrap();
+        for batch in [vec![1, 2, 3], vec![4], vec![5, 6]] {
+            tx.try_send(batch, 16).unwrap();
+        }
+        let reserved = tx.stats().reserved_bytes;
+        assert!(rx.try_recv_prefix_owned(0).is_empty());
+        let first = rx.try_recv_prefix_owned(1);
+        assert_eq!(tx.stats().queued_items, 2);
+        assert_eq!(tx.stats().reserved_bytes, reserved);
+        tx.try_send(vec![7], 16).unwrap();
+        let (batch, credit) = first.into_iter().next().unwrap().into_parts();
+        assert_eq!(batch, [1, 2, 3]);
+        let rest: Vec<_> = rx
+            .try_recv_prefix_owned(8)
+            .into_iter()
+            .map(|r| r.into_parts().0)
+            .collect();
+        assert_eq!(rest, [vec![4], vec![5, 6], vec![7]]);
+        assert_eq!(tx.stats().reserved_bytes, reserved / 3);
+        drop(credit);
         assert_eq!(tx.stats().reserved_bytes, 0);
     }
 
