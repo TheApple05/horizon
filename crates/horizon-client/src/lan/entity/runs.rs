@@ -149,7 +149,7 @@ impl Entities {
             deferred_first,
             ..
         } = self;
-        // On one thread the changes can go straight into the chunks, in the entities' order.
+        // A single writer per run can put changes directly into its chunks.
         // A client viewing from another level is still given a body for each packet.
         let direct = runs && !parallel && viewers.iter().all(|v| v.sources.is_none());
         // One pass over each client's flags in index order (they are read in lanes), not a
@@ -246,36 +246,25 @@ impl Entities {
         // bounded block of entities before borrowing the next, in active order.
         // A run can end a little early here. Its packets, per-client charges
         // and tracking events stay ordered. Exact heads follow the whole tick.
-        let mut send = |made: &mut Vec<Made>| {
-            // Who wants what, from the flags: an entity some client tracks (or sees, for its
-            // pairing and synced first changes) is encoded; one nobody wants only has its
-            // state advanced in phase one.
-            let mut chunks = Chunks {
-                horizon: RunBuilder::default(),
-                vanilla: RunBuilder::default(),
-                any_horizon,
-                any_vanilla,
-                packet: Vec::new(),
-            };
-            if parallel {
-                crate::parallel::par_chunks_mut_on(made, 64, lanes, |part| phase_one(part, None));
-            } else {
-                phase_one(made, direct.then_some(&mut chunks));
-            }
-            // Nothing to send and nobody to pair with.
-            made.retain(|m| {
-                !m.changes.all.is_empty()
-                    || m.pairing.is_some()
-                    || m.span.iter().any(|(from, to)| from != to)
-            });
-            // Where each entity's changes are in the chunks (a span's marks).
-            if runs && !direct {
-                for m in made.iter_mut() {
-                    m.span = chunks.push(&m.changes);
-                }
-            }
+        // Pairings, movement bodies and run boundaries depend only on an entity's
+        // state and its own batch. Build several independent batches on the same
+        // helper pool as the many-viewer sender. Cap scratch even on big servers.
+        // Deliver each batch in active order, with one writer per viewer.
+        let batch_lanes = if direct && active.len() >= SEND_BATCH * 2 {
+            crate::parallel::helper_lanes().min(4)
+        } else {
+            1
+        };
+        let window = SEND_BATCH * batch_lanes;
+        let empty_chunks = || Chunks {
+            horizon: RunBuilder::default(),
+            vanilla: RunBuilder::default(),
+            any_horizon,
+            any_vanilla,
+            packet: Vec::new(),
+        };
+        let mut deliver = |made_ref: &[Made], chunks: Chunks| {
             let buffers = (chunks.horizon.finish(), chunks.vanilla.finish());
-            let made_ref = made.as_slice();
             let phase_two = |part: &mut [Recipient<'_, '_>]| {
                 for (v, flags, heads) in part {
                     let out_start = v.out.len();
@@ -371,9 +360,46 @@ impl Entities {
             } else {
                 phase_two(&mut clients);
             }
+        };
+        let mut send = |made: &mut Vec<Made>| {
+            if batch_lanes > 1 && made.len() > SEND_BATCH {
+                let mut batches: Vec<_> = made
+                    .chunks_mut(SEND_BATCH)
+                    .map(|batch| (batch, empty_chunks()))
+                    .collect();
+                crate::parallel::par_chunks_mut_on(&mut batches, 1, batch_lanes, |group| {
+                    for (batch, chunks) in group {
+                        phase_one(batch, Some(chunks));
+                    }
+                });
+                // No cross-batch run offsets or copies. Empty spans add no bodies.
+                for (batch, chunks) in batches {
+                    deliver(batch, chunks);
+                }
+            } else {
+                let mut chunks = empty_chunks();
+                if parallel {
+                    crate::parallel::par_chunks_mut_on(made, 64, lanes, |part| phase_one(part, None));
+                } else {
+                    phase_one(made, direct.then_some(&mut chunks));
+                }
+                // Nothing to send and nobody to pair with.
+                made.retain(|m| {
+                    !m.changes.all.is_empty()
+                        || m.pairing.is_some()
+                        || m.span.iter().any(|(from, to)| from != to)
+                });
+                // Where each entity's changes are in the chunks (a span's marks).
+                if runs && !direct {
+                    for m in made.iter_mut() {
+                        m.span = chunks.push(&m.changes);
+                    }
+                }
+                deliver(made, chunks);
+            }
             made.clear();
         };
-        made.reserve(active.len().min(SEND_BATCH));
+        made.reserve(active.len().min(window));
         states.for_indices_mut(active, |index, state| {
             let flag = requests.get(index).copied().unwrap_or(0);
             made.push(Made {
@@ -387,7 +413,7 @@ impl Entities {
                 head: None,
                 span: [(RunMark::default(), RunMark::default()); 2],
             });
-            if made.len() == SEND_BATCH {
+            if made.len() == window {
                 send(&mut made);
             }
         });
