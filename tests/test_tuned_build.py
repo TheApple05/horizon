@@ -39,12 +39,19 @@ class TunedBuildTests(unittest.TestCase):
              patch.object(tuned_build.lab, "ROOT", self.folder), patch.object(tuned_build.lab, "RESOURCES", self.folder), \
              patch.object(tuned_build.lab, "cargo_target", return_value=self.folder), \
              patch.object(tuned_build, "play_server"), patch.object(tuned_build, "play_game"), \
-             patch.object(tuned_build.sys, "argv", ["tuned_build.py"]), patch.object(tuned_build.sys, "platform", "linux"), \
+             patch.object(tuned_build.sys, "argv", ["tuned_build.py"]), \
              patch.dict(tuned_build.os.environ, RUSTFLAGS="-Ctarget-feature=+crt-static"):
             tuned_build.os.environ.pop("CARGO_ENCODED_RUSTFLAGS", None)
             tuned_build.main()
             tuned_build.main()
-        counting, final, _, second = calls
+        apart, counting, final, _, _, second = calls
+        # What the first build compiles alone is used by the second only when all settings are the same.
+        self.assertEqual(apart[1:], counting[1:])
+        # It must leave the game to the second one: both crates at once need too much memory.
+        self.assertEqual([word for before, word in zip(apart[0], apart[0][1:]) if before == "--bin"], ["chunk_install_bench"])
+        # Nor may another option choose programs, such as `--bins`.
+        choosing = ("--bin", "--all", "--workspace", "--example", "--test", "--bench")
+        self.assertEqual([word for word in apart[0] if word.startswith(choosing)], ["--bin"])
         # Cargo makes a function's name from its own command and settings: one that differed would lose the counts.
         self.assertEqual(counting[:2], final[:2])
         own = "-Ctarget-feature=+crt-static"
@@ -65,13 +72,13 @@ class TunedBuildTests(unittest.TestCase):
         # Two programs, each run twice in each of the three passes.
         counts = [f"server-{program}_0-{process}.profraw" for program in (11, 22) for process in range(6)]
 
-        def play(runs, counts):
+        def play(runs, counts, platform="linux"):
             shutil.rmtree(raw, ignore_errors=True)
             raw.mkdir()
             for name in counts:
                 (raw / name).touch()
             report.write_text(json.dumps({"runs": runs}))
-            with patch.object(tuned_build.subprocess, "run"):
+            with patch.object(tuned_build.subprocess, "run"), patch.object(tuned_build.sys, "platform", platform):
                 tuned_build.play_server(Path("programs"), Path("bots"), report, raw)
 
         play(runs, counts)
@@ -85,6 +92,11 @@ class TunedBuildTests(unittest.TestCase):
         for some in (counts[:-1], counts[:6], []):
             with self.subTest(counts=len(some)), self.assertRaises(SystemExit):
                 play(runs, some)
+        # On Windows the game's `--help` writes no counts.
+        play(runs, counts[3:], "win32")
+        for some in (counts, counts[4:], counts[3:-1]):
+            with self.subTest(windows=len(some)), self.assertRaises(SystemExit):
+                play(runs, some, "win32")
 
 
 if __name__ == "__main__":

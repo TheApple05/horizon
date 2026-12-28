@@ -3595,15 +3595,21 @@ impl Renderer {
         self.prepared_draws.extend_from_slice(draws);
     }
 
-    /// Whether blocks staged as instances are drawn like their vertices in the entity stream:
-    /// not while something reads that stream's vertices for motion (frame generation, the
-    /// motion guide), a resource pack's own entity shaders draw it, or
-    /// [`BlockInstances::usable`] says no.
-    pub fn instances_blocks(&self) -> bool {
-        self.core_models.is_none()
-            && !self.frame_gen.on
-            && !self.draws_motion_guide()
+    /// Still heads write world depth. Frame generation and the upscaler get their camera
+    /// motion from that depth, just as for other stationary blocks. Keep custom entity
+    /// shaders and mods that read the entity stream on the ordinary path.
+    pub fn instances_still_skulls(&self) -> bool {
+        self.pack_post.is_none()
+            && self.core_models.is_none()
+            && self.executor.is_none_or(still_skulls::ordinary_entities)
+            && !native_render::needs().entity_spans
+            && !native_render::world_drawn_hooked()
             && BlockInstances::usable(&self.device.limits())
+    }
+
+    /// Moving blocks also need the entity stream when tracking object motion.
+    pub fn instances_blocks(&self) -> bool {
+        !self.frame_gen.on && !self.draws_motion_guide() && self.instances_still_skulls()
     }
 
     /// This frame's blocks drawn as instances, their runs among the prepared draws. Leaves
@@ -11886,8 +11892,26 @@ impl Renderer {
             0
         };
         {
+            let draw_sky =
+                !defer_sky && (frame.title || (sky_visible && (frame.skybox || frame.end_sky)));
+            let after_sky = pass_primitives && !pack_draws_sky && !pack_draws_terrain;
+            // The ordinary sky has no depth and fs_solid_msaa writes alpha one.
+            // Keep the seed for any other sky/terrain writer or AfterSky draws.
+            let sky = msaa
+                .filter(|_| {
+                    draw_sky
+                        && !after_sky
+                        && !native_sky_pass
+                        && !pack_post
+                        && self.external.is_none()
+                        && self.executor.is_none()
+                        && self.core_sky.is_none()
+                        && !self.custom_sky.is_drawing()
+                        && mod_celestial_vertices == 0
+                })
+                .and_then(|p| p.sky(&self.device));
             let attachments = [Some(wgpu::RenderPassColorAttachment {
-                view: world_view,
+                view: sky.map_or(world_view, |s| &s.color),
                 resolve_target: None,
                 depth_slice: None,
                 ops: wgpu::Operations {
@@ -11983,7 +12007,7 @@ impl Renderer {
             );
             pass.set_bind_group(0, &self.group, &[]);
             pack_frame(&mut pass);
-            if !defer_sky && (frame.title || (sky_visible && (frame.skybox || frame.end_sky))) {
+            if draw_sky {
                 pass.stage(self.own_timing.as_mut(), "sky");
                 let native_sky = !frame.title
                     && frame.skybox
@@ -12093,7 +12117,7 @@ impl Renderer {
             // route does not draw its part of the world at goes with the next one it reaches.
             let mut primitive_stage = 0;
             // RenderLevelStageEvent.AfterSky: behind every terrain, once this pass drew the sky.
-            if pass_primitives && !pack_draws_sky && !pack_draws_terrain {
+            if after_sky {
                 self.world_primitives
                     .draw_through(&mut pass, &mut primitive_stage, 0);
                 pass.set_bind_group(0, &self.group, &[]);
@@ -12134,11 +12158,31 @@ impl Renderer {
             };
             if let Some(msaa) = msaa {
                 drop(pass);
-                msaa.seed(&self.device, &mut encoder, world_view, world_depth);
-                let mut multisampled = msaa.begin(&mut encoder).forget_lifetime();
+                // With the sky blocked or absent, a clear may be all the world pass did.
+                // Keep a pack's earlier sky and any AfterSky primitives, including their depth.
+                let background = if sky.is_some() {
+                    msaa::Background::Clear(wgpu::Color::TRANSPARENT)
+                } else if native_sky_pass || draw_sky || after_sky {
+                    msaa::Background::World(world_view, world_depth)
+                } else {
+                    msaa::Background::Clear(clear)
+                };
+                let mut multisampled = msaa
+                    .begin(
+                        &self.device,
+                        &mut encoder,
+                        background,
+                        self.own_timing.as_mut(),
+                    )
+                    .forget_lifetime();
                 multisampled.set_bind_group(0, &self.group, &[]);
                 pack_frame(&mut multisampled);
-                pass = pack_timing::CountedPass::plain(multisampled);
+                pass = pack_timing::counted(
+                    self.own_timing.as_mut(),
+                    multisampled,
+                    world_pixels,
+                    "terrain",
+                );
             } else if let Some(surface) = &surface {
                 drop(pass);
                 pass = terrain_pass(
@@ -12704,7 +12748,14 @@ impl Renderer {
             }
             if let Some(msaa) = msaa {
                 drop(pass);
-                msaa.resolve(&mut encoder, world_view, world_depth, surface);
+                msaa.resolve(
+                    &mut encoder,
+                    world_view,
+                    world_depth,
+                    surface,
+                    sky,
+                    self.own_timing.as_mut(),
+                );
                 pass = plain_pass(&mut encoder);
             } else if surface.is_some() {
                 drop(pass);

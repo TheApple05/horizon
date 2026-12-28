@@ -53,8 +53,9 @@ COUNTING = ("-Clinker-plugin-lto=no", "-Clto=off")
 STACK = str(128 << 20)
 
 
-def build(target: Path, *extra: str) -> Path:
-    """The release workflow's build with `extra` compiler flags; the folder the programs are in."""
+def build(target: Path, *extra: str, apart: bool = False) -> Path:
+    """The release workflow's build with `extra` compiler flags; the folder the programs are in. `apart` compiles the
+    game's second largest crate before the largest one: slower, but both at once need much more memory."""
     # The caller's own flags stay: Windows releases link the C runtime in. Cargo prefers the encoded ones too, and only
     # they can hold a path with a space. Flags of a cargo config are replaced, as in the other release builds
     # (.cargo/config.toml).
@@ -65,7 +66,13 @@ def build(target: Path, *extra: str) -> Path:
     # With a target named, the flags stay off build scripts and macros: they only run during the build.
     command = ["cargo", "build", "--release", "--locked", "--target", host()]
     for program in PROGRAMS:
-        command += ["-p", program, "--bin", program]
+        command += ["-p", program]
+    if apart:
+        # Any program of horizon-client-lib will do. The others are named too, or the crates would get other features.
+        subprocess.run([*command, "-p", "horizon-client-lib", "--bin", "chunk_install_bench"], cwd=lab.ROOT, env=environment,
+                       check=True)
+    for program in PROGRAMS:
+        command += ["--bin", program]
     subprocess.run(command, cwd=lab.ROOT, env=environment, check=True)
     folder = target / host() / "release"
     # Players, the server and the benchmarks know the official game by this name (.github/workflows/game-build.yml).
@@ -104,12 +111,14 @@ def play_server(programs: Path, bots: Path, out: Path, raw: Path) -> None:
         if wrong or run.get("bots_joined") != run["bots"]:
             raise SystemExit(f"the server's recording is incomplete ({run['behaviour']}, {run.get('bots_joined')} of "
                              f"{run['bots']} bots joined): {wrong}. Report: {out}")
-    # In each pass horizon-server and the game under it run twice: to import the settings, and to play. A process that
-    # crashed, even while it was stopping, wrote no counts.
+    # In each pass horizon-server runs twice, to import the settings and to play, and so does the game: `--help`, to see
+    # that it starts, and to play. A process that crashed, even while it was stopping, wrote no counts. Nor does the game's
+    # `--help` on Windows: it ends with std::process::exit, which skips the writing there.
+    game = len(PASSES) if sys.platform == "win32" else 2 * len(PASSES)
     written = Counter(file.name.split("-")[1] for file in raw.glob("server-*.profraw"))
-    if sorted(written.values()) != [2 * len(PASSES)] * 2:
-        raise SystemExit(f"horizon-server and the game should each have written counts {2 * len(PASSES)} times to {raw}, "
-                         f"not {sorted(written.values())}")
+    if sorted(written.values()) != [game, 2 * len(PASSES)]:
+        raise SystemExit(f"the game should have written counts {game} times to {raw} and horizon-server {2 * len(PASSES)} "
+                         f"times, not {sorted(written.values())}")
 
 
 def play_game(programs: Path, raw: Path) -> None:
@@ -164,7 +173,7 @@ def record(folder: Path, merge: Path) -> Path:
     bots = folder / "bots"
     subprocess.run(["cargo", "build", "--profile", "fast", "--locked", "--target", host(), "-p", "horizon-bots"],
                    cwd=lab.ROOT, check=True, env={**os.environ, "CARGO_TARGET_DIR": str(bots)})
-    built = build(folder / "recording", f"-Cprofile-generate={raw}", *COUNTING)
+    built = build(folder / "recording", f"-Cprofile-generate={raw}", *COUNTING, apart=True)
     # The server looks for the game files a few folders above itself, and the build's folder is too deep for that.
     programs = lab.ROOT / ".local/tuned-build"
     programs.mkdir(parents=True, exist_ok=True)
@@ -201,8 +210,6 @@ def main() -> int:
             parser.error(f"{recording}: no such recording")
     else:
         # Asked for now, not after half an hour of building.
-        if sys.platform == "win32":
-            parser.error("server_bench.py needs `ps`: make the recording on Linux or macOS")
         merge = profdata()
         if not lab.RESOURCES.is_dir():
             parser.error(f"{lab.RESOURCES}: the game files aren't prepared (docs/parity-workflow.md)")

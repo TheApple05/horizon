@@ -1047,6 +1047,21 @@ fn select_creative_tab(
     clicks.skip_release();
 }
 
+/// A press on a tab, and whether it selected it: `ItemTabButton` takes only the left button.
+fn press_creative_tab(
+    creative: &mut Creative,
+    clicks: &mut horizon_client::container_screen::Clicks,
+    tab: usize,
+    right: bool,
+) -> bool {
+    if right {
+        clicks.skip_release();
+    } else {
+        select_creative_tab(creative, clicks, tab);
+    }
+    !right
+}
+
 /// The icon the Select World list shows for the world in play
 /// (`GameRenderer.tryTakeScreenshotIfNeeded`): its path in the save, and when
 /// the last frame grab was asked for.
@@ -6311,7 +6326,7 @@ impl Game<'_> {
                             |_, _, _, _| {},
                         )
                 };
-            } else if self.instances_blocks() {
+            } else if r.instances_still_skulls() {
                 // Still skulls and heads are kept and drawn as instances; the rest goes on.
                 let renderer = self.res.block_entity_render();
                 let section_revision = |pos| r.block_entity_section_revision(pos);

@@ -106,7 +106,11 @@ touched. Then set the repository variable `QUEUE_LINT` to `off` (`gh variable se
 queue runs leave the part out and `verify` accepts that. A run that has already started doesn't change, so queue its
 entry again. Pull requests and main still lint. Delete the variable once main is fixed (`gh variable delete QUEUE_LINT`).
 
-Only `verify` is required, and it waits for all the parts. `SELF_HOSTED_CI=all` sends the Linux parts to our checks
+Only `verify` is required, and it waits for all the parts. A queue entry starts the Rust test steps
+alongside scope on the same class of runner as a PR. Exactly one of the two test jobs runs when Rust
+is required. The verdict checks both results. PR verdicts use `ubuntu-slim` for the short shell step
+(set `VERIFY_BLACKSMITH=true` to use the previous pool). Queue entries retain the full runner and
+delegated merge checks. `SELF_HOSTED_CI=all` sends the Linux parts to our checks
 runners. The Windows part runs the `horizon-mod-wasm` `module_cache` tests and the `horizon-chunk-store` tests on a
 fresh Blacksmith runner; main's pushes save the Rust cache pull requests read, once a day as above. The chunk-store step runs its non-ignored tests, the `power_cut_windows` checker
 tests included, with `CARGO_PROFILE_TEST_OPT_LEVEL=2` so the crash and fault campaigns fit the job's budget. `verify`
@@ -124,7 +128,11 @@ Each Linux Rust job keeps its Cargo build folder between runs on a Blacksmith st
 (`tools/ci/build_folder.sh`): one disk per job, so jobs that ran side by side don't replace each other's build. A
 checkout dates every file now; the script gives each file whose Git object is the one the disk's last job saw that
 job's date back (`tools/ci/source_mtimes.py`), so Cargo rebuilds only what changed, and empties a disk past 50 GB
-(`MAX_TARGET_GB`). A failed or cancelled job leaves its disk as it found it. The jobs build with
+(`MAX_TARGET_GB`). The Rust test job instead trims superseded hashed products above 40 GiB after a successful
+workspace run on a writer, using Cargo's artifact list. Read-only runs benefit from that same disk. Its emergency
+reset is at 70 GiB or over 50 GiB with less than 18 GiB free. For a prebuilt Ubuntu runner image, install
+`libasound2-dev libudev-dev mold` before taking the image. The setup step checks package status and falls back
+to the bounded apt update and install if any are missing. A failed or cancelled job leaves its disk as it found it. The jobs build with
 incremental compilation on, except `verify-test` (`BUILD_INCREMENTAL=0`): its builds are mostly several merges
 behind the disk, where writing the incremental state cost more than reusing it saved (#27157). Testboxes mount its
 disk and build the same way. Only main's pushes and the merge queue
