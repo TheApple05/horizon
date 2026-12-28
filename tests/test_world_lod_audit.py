@@ -33,6 +33,15 @@ def chunk(x, z, status, extra=b""):
     return b"\x0a\0\0" + coords + field + extra + b"\0"
 
 
+# LZ4Block records generated independently with liblz4 and libxxhash.
+LZ4_END = b"LZ4Block\x16" + bytes(12)
+LZ4_REPEAT = bytes.fromhex(
+    "4c5a34426c6f636b263900000031020000d8b6e103"
+    "f3030a000003000478506f73ffffffe00300047a0b00ff08080006537461747573"
+    "000466756c6c07000178000002000100ffea500000000000"
+)
+
+
 class AuditTests(unittest.TestCase):
     def setUp(self):
         temp = TemporaryDirectory()
@@ -81,7 +90,7 @@ class AuditTests(unittest.TestCase):
             (3, chunk(-32, -32, b"example:full"), "unknown_status"),
             (2, zlib.compress(raw)[:-1], "invalid_compression"),
             (1, gzip.compress(raw) + gzip.compress(raw), "invalid_compression"),
-            (4, raw, "unsupported_codec"),
+            (4, raw, "invalid_compression"),
         ]:
             with self.subTest(codec=codec, reason=reason):
                 fixture(self.region, [(0, 2, 1, codec, payload)])
@@ -92,6 +101,86 @@ class AuditTests(unittest.TestCase):
                 self.assertEqual(result["status_errors"], {reason: 1})
                 self.assertIsNone(rows[-1]["generation_status"])
                 self.assertEqual(rows[-1]["sha256"], hashlib.sha256(payload).hexdigest())
+
+    def test_lz4_checksum_seed_mask_and_portable_fallback(self):
+        raw = chunk(-32, -32, b"full")
+        for data, expected in [(b"", 0x0d3b42d8), (bytes(16), 0x0286ceea),
+                               (raw, 0x079c2248)]:
+            self.assertEqual(audit._lz4_checksum(data), expected)
+            with patch.object(audit, "_xxh32", None):
+                self.assertEqual(audit._lz4_checksum(data), expected)
+        with patch.object(audit, "_xxh32", return_value=0xf79c2248) as accelerated:
+            self.assertEqual(audit._lz4_checksum(raw), 0x079c2248)
+            accelerated.assert_called_once_with(raw, seed=0x9747b28c)
+
+    def test_lz4_stored_and_compressed_validate_the_actual_coordinates(self):
+        raw = chunk(-32, -32, b"full")
+        stored = b"LZ4Block\x16" + struct.pack("<III", 41, 41, 0x079c2248) + raw
+        for frame in (stored, LZ4_REPEAT):
+            fixture(self.region, [(0, 2, 1, 4, frame + LZ4_END),
+                                  (1, 3, 1, 4, frame + LZ4_END)], 4)
+            result, rows = self.inventory()
+            self.assertEqual(result["full_chunks"], 1)
+            self.assertEqual(rows[-2]["generation_status"], "minecraft:full")
+            self.assertEqual(rows[-1]["status_error"], "missing_or_wrong_position")
+            self.assertEqual(rows[-2]["sha256"], hashlib.sha256(frame + LZ4_END).hexdigest())
+
+    def test_lz4_external_blocks_share_a_budget_and_check_every_checksum(self):
+        raw = chunk(-32, -32, b"full", b"\x07\0\x01x" + struct.pack(">i", 65536) + bytes(65536))
+        first = b"LZ4Block\x16" + struct.pack("<III", 65536, 65536, 0x0e411743) + raw[:65536]
+        second = (b"LZ4Block\x26" + struct.pack("<III", 11, 49, 0x07e10581)
+                  + bytes.fromhex("1f00010018500000000000"))
+        fixture(self.region, [(0, 2, 1, 132, b"")])
+        sidecar = self.region.with_name("c.-32.-32.mcc")
+        sidecar.write_bytes(first + second + LZ4_END)
+        with patch.object(audit, "MAX_NBT", len(raw)):
+            self.assertEqual(self.inventory()[0]["full_chunks"], 1)
+        with patch.object(audit, "MAX_NBT", len(raw) - 1):
+            self.assertEqual(self.inventory()[0]["status_errors"], {"nbt_limit": 1})
+        for offset in (17, len(first) + 17, len(first + second) + 17):
+            damaged = bytearray(first + second + LZ4_END)
+            damaged[offset] ^= 1
+            sidecar.write_bytes(damaged)
+            result, rows = self.inventory()
+            self.assertEqual(result["full_chunks"], 0)
+            self.assertEqual(result["status_errors"], {"invalid_compression": 1})
+            self.assertEqual(rows[-1]["sha256"], hashlib.sha256(damaged).hexdigest())
+
+    def test_lz4_rejects_truncation_overruns_invalid_matches_and_trailing_data(self):
+        good = LZ4_REPEAT + LZ4_END
+        bad = [good[:i] for i in range(1, len(good))]
+        bad += [good + b"\0", good + good, good + LZ4_END,
+                b"LZ4Block\x20" + struct.pack("<III", 0xffffffff, 1, 0),
+                b"LZ4Block\x10" + struct.pack("<III", 1025, 1025, 0),
+                b"LZ4Block\x26" + struct.pack("<III", 2, 32, 0) + b"\xf0\xff"]
+        for offset in (0, 8, 9, 13, 20, 21, 41, 42, 69, 70):
+            changed = bytearray(good)
+            changed[offset] ^= 0xff
+            bad.append(changed)
+        for i, encoded in enumerate(bad):
+            with self.subTest(case=i):
+                row = dict(codec=4, x=-32, z=-32)
+                stream = io.BytesIO(encoded + b"next")
+                digest = audit.payload(stream, len(encoded), row)
+                self.assertEqual(stream.read(), b"next")
+                self.assertEqual(digest, hashlib.sha256(encoded).hexdigest())
+                self.assertEqual(row["status_error"], "invalid_compression")
+
+    def test_lz4_pinned_reader_checks_match_ends_and_offsets(self):
+        # Correct checksums, with end conditions from the world codec fixtures.
+        invalid = [
+            "4c5a34426c6f636b2620000000270000002817d90bb112cd89673ffd3d11ad9742"
+            "0600708664345bbd2cb70b00248fc80b0020a52b",
+            "4c5a34426c6f636b260500000005000000f5a1570e100301000c",
+        ]
+        for encoded in invalid:
+            data = bytes.fromhex(encoded) + LZ4_END
+            row = dict(codec=4, x=0, z=0)
+            audit.payload(io.BytesIO(data), len(data), row)
+            self.assertEqual(row["status_error"], "invalid_compression")
+        zero = bytes.fromhex("4c5a34426c6f636b260400000010000000eace86020c000007") + LZ4_END
+        self.assertEqual(audit._lz4_payload(io.BytesIO(zero), len(zero), hashlib.sha256()),
+                         (bytes(16), 0, None))
 
     def test_bounded_external_decompression_at_exact_limit(self):
         raw = chunk(-32, -32, b"full", b"\x07\0\x01x" + struct.pack(">i", 65536) + bytes(65536))
