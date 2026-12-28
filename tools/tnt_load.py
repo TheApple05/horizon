@@ -8,11 +8,12 @@ observation interval. Run audit, profile, flight and captures separately from
 plain timings. A sprint advances a fixed number of game ticks and is not FPS.
 """
 import argparse
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 import hashlib
 import json
 import math
 import mmap
+import os
 from pathlib import Path
 import shutil
 import struct
@@ -51,12 +52,38 @@ def distribution(ms):
                 over_50=sum(v > 50 for v in ms), over_100=sum(v > 100 for v in ms))
 
 
+def read_areas(ctl, prefix, boxes):
+    """Queue a few read-only queries at a time after the game is frozen.
+
+    Each request retains the normal 32k volume limit and authentication.
+    Consume in box order, independent of the order the replies become ready.
+    No command that changes the level is pipelined.
+    """
+    lines = [prefix + " ".join(map(str, box)) for box in boxes]
+    connection = getattr(ctl, "control", None)
+    if connection is None or len(lines) < 3:
+        for line in lines:
+            yield ctl(line, timeout=60)
+        return
+    for i in range(0, len(lines), 6):
+        with ExitStack() as stack:
+            requests = []
+            for line in lines[i:i+6]:
+                socket = stack.enter_context(connection.connect(timeout=60))
+                socket.sendall((line + "\n").encode())
+                requests.append((socket, line))
+            for socket, line in requests:
+                reply = json.loads(bench.read_line(socket))
+                if "error" in reply:
+                    raise RuntimeError(f"{line}: {reply['error']}")
+                yield reply
+
+
 def state(ctl, boxes, client=False):
     """Include coordinates and block states, so equal totals alone cannot pass."""
     sha = hashlib.sha256()
     counts = {}
-    for box in boxes:
-        data = ctl(("blocks " if client else "simulation blocks ") + " ".join(map(str, box)), timeout=60)
+    for data in read_areas(ctl, "blocks " if client else "simulation blocks ", boxes):
         sha.update(json.dumps(data["blocks"], separators=(",", ":")).encode())
         for name, n in data["counts"].items():
             counts[name] = counts.get(name, 0) + n
@@ -96,7 +123,7 @@ def affected_sections(rows):
 
 def synchronize(ctl, report):
     """Start generated entity IDs and per-entity randoms at the same point in
-    audit runs. The testing seed switch alone starts at process creation,
+    replay runs. The testing seed switch alone starts at process creation,
     before terrain and background entities have finished loading."""
     if report.get("start_frozen") and report.get("repeat_unseeded_rng"):
         value = "424243 100000 42"
@@ -119,19 +146,19 @@ def stacks(rows):
 
 
 def inspect_loot(ctl, area):
-    x0,y0,z0,x1,y1,z1 = area
+    x0, y0, z0, x1, y1, z1 = area
+    boxes = ((x, y, z, min(x+31, x1), min(y+31, y1), min(z+31, z1))
+             for y in range(y0, y1+1, 32)
+             for z in range(z0, z1+1, 32)
+             for x in range(x0, x1+1, 32))
     rows = []
-    for y in range(y0, y1+1, 32):
-        for z in range(z0, z1+1, 32):
-            for x in range(x0, x1+1, 32):
-                box = x,y,z,min(x+31,x1),min(y+31,y1),min(z+31,z1)
-                data = ctl("tnt-bench inspect " + " ".join(map(str, box)), timeout=60)
-                for e in data["entities"]:
-                    if e["type"] == "minecraft:item":
-                        s = e["stack"]
-                        rows.append([e["p"], s["item"], s["count"]])
-                    elif e["type"] == "minecraft:experience_orb":
-                        rows.append([e["p"], "xp", e["xp"]])
+    for data in read_areas(ctl, "tnt-bench inspect ", boxes):
+        for e in data["entities"]:
+            if e["type"] == "minecraft:item":
+                s = e["stack"]
+                rows.append([e["p"], s["item"], s["count"]])
+            elif e["type"] == "minecraft:experience_orb":
+                rows.append([e["p"], "xp", e["xp"]])
     return stacks(rows)
 
 
@@ -539,6 +566,9 @@ def memory_available():
     return None
 
 
+RESERVE_MB = int(os.environ.get("HORIZON_BENCH_RESERVE_MIB", "0"))
+
+
 def guard(proc, stop, report):
     # Every process here owns only a temporary save. Keep the machine
     # usable even during an unresponsive spawn, render, save or long tick.
@@ -548,7 +578,7 @@ def guard(proc, stop, report):
         reading = memory_available()
         if reading is not None:
             available, total = reading
-            floor = min(6 * 2**30, total // 8)
+            floor = max(RESERVE_MB * 2**20, min(6 * 2**30, total // 8))
             report["min_free_mb"] = min(report.get("min_free_mb", float("inf")), available / 2**20)
             if available < floor:
                 report["memory_stop"] = dict(floor_mb=floor / 2**20, available_mb=available / 2**20)
@@ -589,7 +619,9 @@ def session(args, report, world="Load"):
                 if exe.find(b"HORIZON_STATE_DIGEST_FREEZE") < 0:
                     raise RuntimeError("--start-frozen needs --features testing,horizon-client/state-digest")
             env["HORIZON_STATE_DIGEST_FREEZE"] = "1"
-        if args.detail == "audit":
+        # Timed TNT replays need the same contacts and block order as audits.
+        # Keep timing the ordinary parallel mob path in the other plain scenes.
+        if args.detail == "audit" or (report["start_frozen"] and args.scene in ("live", "burst", "chain")):
             env["HORIZON_TEST_SEEDS"] = "1"
             report["repeat_unseeded_rng"] = True
         cmd = [str(args.client.resolve()), "--resources", str(args.resources.resolve()), "--game-dir", temp,
@@ -611,6 +643,7 @@ def session(args, report, world="Load"):
                     raise RuntimeError(f"game exited {proc.returncode} during {line}")
                 return control(line, timeout=timeout)
             try:
+                ctl.control = control
                 ctl.world = root / "saves" / world if world else None
                 yield ctl, proc, sampler
             except Exception as exc:
@@ -621,7 +654,7 @@ def session(args, report, world="Load"):
                 if proc.poll() is None:
                     try:
                         control("quit", timeout=5)
-                        proc.wait(timeout=20)
+                        proc.wait(timeout=max(20, args.timeout) if getattr(args, "side", 0) >= 64 else 20)
                     except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired):
                         if proc.poll() is None:
                             report["forced_stop"] = True
@@ -797,7 +830,7 @@ def main():
     p.add_argument("--detail", choices=("plain", "audit", "profile"), default="plain")
     p.add_argument("--flight", choices=("still", "creative", "spectator"), default="still")
     p.add_argument("--view", choices=("close", "wide"), default="close")
-    p.add_argument("--start-frozen", action="store_true", help="stage before the first world tick (state-digest feature)")
+    p.add_argument("--start-frozen", action="store_true", help="start before tick one and synchronize TNT replay seeds (state-digest feature)")
     p.add_argument("--floor", action="store_true")
     p.add_argument("--reload", action="store_true")
     p.add_argument("--clip", action="store_true", help="sample up to 15 s of the live host view at 60 Hz")
