@@ -31,20 +31,36 @@ impl PickRows {
         reach: f64,
         size: f64,
     ) -> &[usize] {
-        // Keep the list across small camera moves and arbitrary turns. A
-        // list stamp changes on every write, removal and level replacement.
+        // Entity and block reach differ. A single input poll can ask for
+        // both repeatedly. Cache a superset for the normal ranges and
+        // keep using it for shorter requests. The final ray uses the
+        // requested reach, current pose and live box on every query.
         let center = eye.map(|x| (x / 4.0).round() * 4.0);
-        let key = (list.stamp(), center, reach, size);
-        if self.at != Some(key) {
-            self.at = None;
-            self.rows.clear();
-            self.rows.extend(
-                list.iter()
-                    .enumerate()
-                    .filter_map(|(i, t)| possible(t, center, reach + 2.0, size).then_some(i)),
-            );
-            self.at = Some(key);
+        let stamp = list.stamp();
+        if self.at.is_some_and(|(seen, origin, far, bound)| {
+            seen == stamp && origin == center && reach <= far && size <= bound
+        }) {
+            return &self.rows;
         }
+        self.at = None;
+        self.rows.clear();
+        self.rows.reserve(256);
+        let far = if reach < 6.0 { 6.0 } else { reach };
+        let mut base = 0;
+        for slice in list.parts().slices() {
+            horizon_client::par::extend_frame_indexed(
+                slice,
+                slice.len() >= 32_768,
+                &mut self.rows,
+                |start, part, out| {
+                    out.extend(part.iter().enumerate().filter_map(|(i, t)| {
+                        possible(t, center, far + 2.0, size).then_some(base + start + i)
+                    }));
+                },
+            );
+            base += slice.len();
+        }
+        self.at = Some((stamp, center, far, size));
         &self.rows
     }
 }
@@ -698,6 +714,46 @@ mod tests {
             block_state: None,
             size_answer: None,
         }
+    }
+
+    #[test]
+    fn tnt_picks_cover_both_reaches_moving_rows_and_replacement() {
+        use horizon_client::join_seq::{JoinSeq, sweep::Sweep};
+        let charge = |id, x| {
+            let mut t = primed_tnt(Vec3::new(x, 0., 0.));
+            t.id = id;
+            t.join = JoinSeq::next();
+            t
+        };
+        let mut list = Sweep::default();
+        list.extend([
+            charge(1, -1.),
+            charge(2, 7.),
+            charge(3, 24.),
+            charge(4, 40.),
+        ]);
+        let mut picks = PickRows::default();
+        let mut check = |list: &Sweep<PrimedTnt>, eye, reach, size| {
+            let rows = picks.candidates(list, eye, reach, size);
+            let exact = |i: &usize| possible(&list[*i], eye, reach, size);
+            assert_eq!(
+                rows.iter().copied().filter(exact).collect::<Vec<_>>(),
+                (0..list.len()).filter(exact).collect::<Vec<_>>()
+            );
+        };
+        check(&list, [0.; 3], 3., 0.98);
+        check(&list, [1.99, 0., 0.], 5., 0.98);
+        check(&list, [0.; 3], 26., 0.98);
+        check(&list, [0.; 3], 3., 80.);
+        check(&list, [24.; 3], 5., 0.98);
+        check(&list, [0.; 3], 3., 0.98);
+        list.update(3, |t| t.position.x = 1.);
+        check(&list, [0.; 3], 3., 0.98);
+        list.remove(0);
+        check(&list, [0.; 3], 3., 0.98);
+        let mut other = Sweep::default();
+        other.push(charge(2, 0.));
+        check(&other, [0.; 3], 3., 0.98);
     }
 
     #[test]

@@ -179,7 +179,10 @@ impl Game<'_> {
             return;
         }
         let animation = self.attack_animation();
-        let entity = self.entity_targeted();
+        // Releasing attack only stops the current dig. A normal client
+        // needs no crosshair ray for it. Preserve the original queries for
+        // mods, which can observe targeting callbacks.
+        let entity = (down || !mod_api::__private::mods().is_empty()) && self.entity_targeted();
         if down
             && !entity
             && let Some(hit) = self.pick()

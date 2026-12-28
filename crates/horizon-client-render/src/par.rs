@@ -147,12 +147,23 @@ pub fn extend_frame<T: Sync, R: Send>(
     out: &mut Vec<R>,
     f: impl Fn(&[T], &mut Vec<R>) + Sync,
 ) {
+    extend_frame_indexed(items, share, out, |_, part, out| f(part, out));
+}
+
+/// Like [`extend_frame`], with each part's first index in the full slice.
+/// A filtered result can still refer back to its original row.
+pub fn extend_frame_indexed<T: Sync, R: Send>(
+    items: &[T],
+    share: bool,
+    out: &mut Vec<R>,
+    f: impl Fn(usize, &[T], &mut Vec<R>) + Sync,
+) {
     let pool = frame_pool().filter(|_| share && items.len() >= 2 && !serial_frame());
     match pool.map(|pool| ((pool.lanes)(), pool.run)) {
         Some((lanes, run)) if lanes > 1 => {
             extend_on(items, frame_parts(lanes, items.len()), run, out, f);
         }
-        _ => f(items, out),
+        _ => f(0, items, out),
     }
 }
 
@@ -173,7 +184,7 @@ fn extend_on<T: Sync, R: Send>(
     parts: usize,
     run: FrameRun,
     out: &mut Vec<R>,
-    f: impl Fn(&[T], &mut Vec<R>) + Sync,
+    f: impl Fn(usize, &[T], &mut Vec<R>) + Sync,
 ) {
     if items.is_empty() {
         return;
@@ -185,7 +196,7 @@ fn extend_on<T: Sync, R: Send>(
     run(count, &|k: usize| {
         let part = &items[k * size..((k + 1) * size).min(items.len())];
         let mut done = Vec::with_capacity(if room > 0 { room } else { part.len() });
-        f(part, &mut done);
+        f(k * size, part, &mut done);
         *slots[k].lock().unwrap_or_else(PoisonError::into_inner) = done;
     });
     let done: Vec<Vec<R>> = slots
@@ -242,7 +253,10 @@ mod tests {
             f(&items, &mut serial);
             for parts in [1, 3, 32] {
                 let mut shared = vec![u64::MAX];
-                extend_on(&items, parts, test_run, &mut shared, f);
+                extend_on(&items, parts, test_run, &mut shared, |start, part, out| {
+                    assert_eq!(part[0], start as u64);
+                    f(part, out);
+                });
                 assert_eq!(shared, serial, "{n} items in {parts} parts");
             }
         }
