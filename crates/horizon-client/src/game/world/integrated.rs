@@ -108,6 +108,8 @@ pub(in crate::game) struct Flags {
     published: AtomicU16,
     smoothed_tick_ms: AtomicU32,
     pace: Mutex<pace::Pace>,
+    /// True only while the owner window is budgeting flight receipts.
+    owner_draining: AtomicBool,
     /// `options.renderDistance` and `options.simulationDistance`, which the
     /// server follows while it runs (IntegratedServer.tickServer).
     render_distance: AtomicI32,
@@ -420,6 +422,10 @@ impl Integrated {
     pub fn upgrade(&self) -> &horizon_world::datafix::progress::UpgradeProgress {
         &self.flags.upgrade
     }
+    pub(in crate::game) fn set_owner_draining(&self, active: bool) {
+        self.flags.owner_draining.store(active, Ordering::Relaxed);
+    }
+
     pub(in crate::game) fn advance_presentation(&self, budget: Option<Duration>) -> bool {
         let Ok(mut pace) = self.flags.pace.lock() else {
             return true;
@@ -1245,7 +1251,27 @@ impl Game<'_> {
             .is_some_and(|serving| serving.flags.stop.load(Ordering::Acquire))
     }
 
+    fn solo_delivery_queue(&self, flags: &Flags) -> usize {
+        if !flags.owner_draining.load(Ordering::Relaxed)
+            || flags.published.load(Ordering::Relaxed) != 0
+            || self.clock.sprinting() || self.clock.frozen() || self.clock.still()
+        {
+            return 0;
+        }
+        let (Some(host), Some(server)) = (&self.lan, &self.serving) else {
+            return 0;
+        };
+        let [owner] = host.hub.guests.as_slice() else { return 0 };
+        if owner.loaded && owner.uuid == server.owner
+            && owner.address == horizon_client::lan::conn::MEMORY_ADDRESS {
+            owner.sender.queued().1
+        } else {
+            0
+        }
+    }
+
     fn integrated_tick_loop(&mut self, flags: &Flags) -> Result<()> {
+        let mut delivery = pace::Delivery::default();
         let mut next = Instant::now();
         let mut was_paused = false;
         let mut was_lockstep = false;
@@ -1272,9 +1298,18 @@ impl Game<'_> {
                 self.wait_for_next_server_tick(&mut next, true);
                 continue;
             }
-            self.server_tick_deadline = Some(next + self.clock.tick_duration());
             let export_clock = flags.export_clock.load(Ordering::Acquire);
             let paused = export_clock || flags.paused.load(Ordering::Relaxed);
+            let queued = if paused { 0 } else { self.solo_delivery_queue(flags) };
+            if delivery.defer(Instant::now(), queued) {
+                // No game object or queue lock crosses this wait. Recheck
+                // shutdown and service the owner's synchronous tasks above.
+                // Start with fresh wall time instead of accumulating debt.
+                std::thread::sleep(Duration::from_millis(4));
+                next = Instant::now();
+                continue;
+            }
+            self.server_tick_deadline = Some(next + self.clock.tick_duration());
             let ticked = flags.run_tick(|| {
                 #[cfg(test)]
                 if flags.fail_tick.swap(false, Ordering::Relaxed) {

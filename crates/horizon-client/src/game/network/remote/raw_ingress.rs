@@ -271,6 +271,9 @@ impl Game<'_> {
                         .is_some_and(|s| s.presentation_fraction().is_some())
                         || (timed && r.level_pace.fraction(Instant::now()).is_some()))
             });
+        if let Some(server) = &self.integrated {
+            server.set_owner_draining(flight);
+        }
         let Some(r) = self.remote.as_mut() else {
             return Ok(());
         };

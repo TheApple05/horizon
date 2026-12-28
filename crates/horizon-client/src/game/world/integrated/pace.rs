@@ -3,6 +3,40 @@
 //! under the lock protecting these timestamps.
 use std::time::{Duration, Instant};
 
+/// A solo owner can take longer to apply a large turn than the server
+/// takes to generate it. The local outbox intentionally accepts arbitrarily
+/// large *individual* turns. Let it drain before producing the next one.
+#[derive(Default)]
+pub(super) struct Delivery {
+    waiting: Option<(usize, Instant)>,
+}
+
+impl Delivery {
+    pub(super) fn defer(&mut self, now: Instant, pending: usize) -> bool {
+        // Use hysteresis so a single frame releasing a few packets does
+        // not start another full turn. Bytes are the sender's retained
+        // bytes including shared runs, not the entity count.
+        const ENTER: usize = 4 << 20;
+        const LEAVE: usize = 1 << 20;
+        if pending < if self.waiting.is_some() { LEAVE } else { ENTER } {
+            self.waiting = None;
+            return false;
+        }
+        // A closed connection or a client waiting on a tick must be able
+        // to make progress. Never wait indefinitely for a receipt.
+        let (previous, changed) = self.waiting.get_or_insert((pending, now));
+        if pending < *previous {
+            *changed = now;
+        }
+        *previous = pending;
+        if now.saturating_duration_since(*changed) >= Duration::from_secs(2) {
+            self.waiting = None;
+            return false;
+        }
+        true
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Pace {
     started: Option<Instant>,
@@ -92,6 +126,21 @@ impl Pace {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_mass_transfer_waits_only_while_it_is_draining() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut flow = Delivery::default();
+        assert!(!flow.defer(at(0), 3 << 20));
+        assert!(flow.defer(at(5), 26 << 20));
+        assert!(flow.defer(at(1500), 2 << 20));
+        assert!(flow.defer(at(3000), 2 << 20));
+        assert!(!flow.defer(at(3500), 2 << 20));
+        assert!(flow.defer(at(3501), 4 << 20));
+        assert!(!flow.defer(at(3502), 0));
+        assert!(!flow.defer(at(3503), 2 << 20));
+    }
 
     #[test]
     fn prolonged_turn_holds_prediction_and_recovery_rejoins_the_window_clock() {
