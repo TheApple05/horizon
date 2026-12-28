@@ -1,0 +1,138 @@
+name: Windows private test preparation
+on:
+  push:
+    branches: [agent-ci-headless-4a030670]
+    paths: [.github/workflows/agent-windows-check.yml]
+permissions:
+  contents: read
+jobs:
+  binaries:
+    if: github.repository == 'TheApple05/horizon' && github.ref == 'refs/heads/agent-ci-headless-4a030670'
+    runs-on: windows-2025
+    timeout-minutes: 165
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - side: candidate
+            source: 7959667f2c22606a7e6a00fba0cc4148a73ab7bc
+          - side: baseline
+            source: ec103f73863e7c82b0de8d8499a990bf75b0d7a1
+    name: Build and check Windows ${{ matrix.side }}
+    env:
+      SIDE: ${{ matrix.side }}
+      SOURCE: ${{ matrix.source }}
+      HORIZON_TELEMETRY_URL: "off"
+      HORIZON_NO_AUDIO: "1"
+      HORIZON_LAUNCHER_NO_SELF_UPDATE: "1"
+      RUSTFLAGS: "-Zthreads=2 -Cdebuginfo=0"
+      CARGO_INCREMENTAL: "0"
+      CARGO_BUILD_JOBS: "2"
+      CMAKE_BUILD_PARALLEL_LEVEL: "2"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_DEV_OPT_LEVEL: "1"
+      CARGO_PROFILE_DEV_CODEGEN_UNITS: "48"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ matrix.source }}
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
+        with:
+          toolchain: 1.99.1-x86_64-pc-windows-msvc
+      - name: Build clients and verify the launch contract without game files
+        shell: python
+        run: |
+          import os, subprocess as sp, json, tempfile, shutil
+          from pathlib import Path
+          assert sp.check_output(['git','rev-parse','HEAD'],text=True).strip() == os.environ['SOURCE']
+          assert Path('tools/ci/rust-version').read_text().strip() == '1.99.1'
+          candidate = os.environ['SIDE'] == 'candidate'
+          out = Path(os.environ['RUNNER_TEMP']) / 'qualification'
+          out.mkdir()
+          cfg = [word for name in ['horizon-client','horizon-client-lib','horizon-client-render']
+                 for option in ['opt-level=0','codegen-units=128']
+                 for word in ['--config',f'profile.dev.package.{name}.{option}']]
+          def cargo(*args):
+              sp.run(['cargo',*args,'--locked',*cfg],check=True)
+          mods = ['-p','horizon-agent-session-game'] if candidate else []
+          cargo('build','-p','horizon-game','-p','horizon-ctl',*mods)
+          target = Path('target/debug').resolve()
+          def stage(path,name):
+              assert path.is_file() and path.resolve().is_relative_to(target)
+              shutil.copyfile(path,out / name)
+          stage(target/'horizon-ctl.exe','horizon-ctl.exe')
+          clients = ['horizon-client.exe'] + (['horizon-agent-session-game.exe'] if candidate else [])
+          for client in clients:
+              with tempfile.TemporaryDirectory() as home:
+                  env = dict(os.environ)
+                  for name in ['HORIZON_HOME','HORIZON_LAUNCHER_HOME','XDG_CONFIG_HOME','XDG_DATA_HOME']:
+                      env[name] = home
+                  api=json.loads(sp.check_output([target/client,'--launch-api'],cwd=home,env=env,timeout=45))
+                  assert api['launch_api'] == ('0.1.3' if candidate else '0.1.2')
+                  assert api['server_mod_http'] == 1
+                  assert ('--agent-session' in {o['name'] for o in api['options']}) == candidate
+                  print(client,'launch API',api['launch_api'],flush=True)
+              stage(target/client,client)
+          if candidate:
+              cargo('build','-p','horizon-client-lib','--example','client_probe')
+              stage(target/'examples/client_probe.exe','client_probe.exe')
+              messages = sp.check_output(['cargo','test','--no-run','--profile','dev','-p','horizon-client',
+                                          '--lib','--message-format=json-render-diagnostics','--locked',*cfg])
+              tests, = [Path(row['executable']) for row in map(json.loads,messages.splitlines())
+                        if row.get('executable') and row['profile']['test']]
+              listing=sp.check_output([tests,'--list','--ignored','control_input_tests::'],text=True)
+              assert 'isolated_control_disconnect_abandons_queued_input: test' in listing
+              assert listing.count(': test') == 6
+              stage(tests,'control_tests.exe')
+          print('Prepared',len(list(out.iterdir())),'test executables')
+      - name: Encrypt only the test executables to the local test recipient
+        shell: python
+        run: |
+          import pathlib, os, subprocess, zipfile, json, hashlib
+          tmp = pathlib.Path(os.environ['RUNNER_TEMP'])
+          folder = tmp / 'qualification'
+          cert = tmp / 'recipient.crt'
+          cert.write_text("""-----BEGIN CERTIFICATE-----
+          MIIEFTCCAn2gAwIBAgIUDDuM2LkdPABabUHdV67ruGmOr4IwDQYJKoZIhvcNAQEL
+          BQAwGjEYMBYGA1UEAwwPd2luZG93bGVzcy10ZXN0MB4XDTI2MTIyNzE5NDQzN1oX
+          DTI2MTIzMDE5NDQzN1owGjEYMBYGA1UEAwwPd2luZG93bGVzcy10ZXN0MIIBojAN
+          BgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAw8/oTkyJz/gpCiQlM52tiZmIaeA9
+          f4iijWrrELVDO4hc4zRtfwt9wZkIqe9CWPywJ0ergmePnM+eGKLy8hJ1DRKf7mPw
+          fHHQr67DNP77zhOsT2GfTe65plBpX7mMkT+tInalJ8xvN8+zpQ5bkiFNwz9PYpzN
+          Bjya2EwsIO9wsdAckGoXRF4nUAlUbxkVxy6HEFxM2Ium7pEY/vKZd+NEIJLLOkST
+          apLs8OcIA46KW2b9fPsDB97GpbkN/WPgyBaXgCGcjr/QbK1gcaFGi+AS/+FK3E6J
+          k5I9EfDUuR5NWQVyrub2R2Gd+l2efBMnzgpdEIRXMl8e50O1eESlSDoTmq3shxjk
+          +TrFsyaRfLmkhIZrXgYO8zocwIaf+k1QtaWYfmQfv3I/APz6dhHMmpTPUXGAs5da
+          Kgk0U8lnoXS7xExJjK9G7BYWWhd6qP5kd1D+19M62Y+4kV/WaDQ0ZU68P0J2hcbO
+          N3NTTsSD6OrA26L5aBFetkX47p5lDLoy9XnHAgMBAAGjUzBRMB0GA1UdDgQWBBS+
+          rJO6foSFyvnSAlhlk9aDk9g+KzAfBgNVHSMEGDAWgBS+rJO6foSFyvnSAlhlk9aD
+          k9g+KzAPBgNVHRMBAf8EBTADAQH/MA0GCSqGSIb3DQEBCwUAA4IBgQCUmhy36JSM
+          H/X5iREJRxNVF7j1x6GHrXB3r1CGJh+ngWhNzaw5SgJu/+1WKoJ857HwlIuoEBVh
+          /3fYriBdiK3R8dJbGb+5jOONAS69HmMgw3kjtsAphHVDYoSWswHHHK/cGHp9kT2v
+          AhZRunovBAUrtQ/IE+QjdY934szF1KGMaYOrIhxDY+A9LrnvG56Z4M8luiyZC5HT
+          6kUINz3QA40B0jXZlJ9I412UNr1c0M3iotbWMWJkl33YpRPrKOOpmWmDb3VRMf1o
+          IsG/+1wgMxNnVBV+JAEjnY1LFBK5wWx5JYNx9IQ9XRNSfSCv6sDZlkQCgWwVlmeu
+          jmgZpzdyvOA+QMUhT//QRY3c81jzAVGq7xQ74Su8hFrpAL9I/8SbkommZkBIcl7e
+          +2fd7xD/6x61wsmzt4XT22H/HDfVtsx2GGxFgcvkN1fQU5+rAoXSqWYdsPgtVSxm
+          4r7NrkL9DbC/3ve8+R2xrFSdNiwS3P9IxCuEFbeI6riYTKSQCYLWT0E=
+          -----END CERTIFICATE-----""",encoding='ascii')
+          checks = {}
+          with zipfile.ZipFile(tmp/'tests.zip','w',compression=zipfile.ZIP_DEFLATED,compresslevel=4) as bundle:
+              for f in sorted(folder.glob('*.exe')):
+                  with f.open('rb') as stream:
+                      checks[f.name] = hashlib.file_digest(stream,'sha256').hexdigest()
+                  bundle.write(f,f.name)
+              bundle.writestr('manifest.json',json.dumps(dict(revision=os.environ['SOURCE'],files=checks)))
+          subprocess.run([r'C:\Program Files\Git\usr\bin\openssl.exe','cms','-encrypt','-binary','-aes-256-gcm',
+                          '-outform','DER','-in',tmp/'tests.zip','-out',tmp/'qualification.cms',cert],check=True)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: sealed-windows-${{ matrix.side }}
+          path: ${{ runner.temp }}/qualification.cms
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
