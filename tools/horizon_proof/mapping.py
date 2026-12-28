@@ -17,6 +17,8 @@ import sys
 # Required predecessor in the same dimension. Visible handoff and independent
 # reopen can overlap one another. Each output must match the frozen oracle.
 PARENT = {"T1": None, "T2": "T1", "T3": "T2", "T4": "T3", "T5": "T3", "T6": "T4"}
+# The complete world must survive reopen. Visibility (T5) can be a subset.
+DURABLE_NEXT = {"T1": "T2", "T2": "T3", "T3": "T4", "T4": "T6"}
 ZERO = {
     "T1": ("unresolved_records", "multiple_owners"),
     "T2": ("unknown_cells", "stale_cells", "pending_samples", "pending_detail"),
@@ -85,9 +87,13 @@ def inventory(db, path):
         )
         stages = set()
         for parent in deps:
-            row = db.execute("SELECT dim, stage FROM jobs WHERE id=?", (parent,)).fetchone()
+            row = db.execute("SELECT dim, stage, consumed FROM jobs WHERE id=?", (parent,)).fetchone()
             require(row and row[0] == dim, key + " unknown, later or foreign prerequisite")
             stages.add(row[1])
+            # Jobs are topologically ordered, so a path of same-stage merges
+            # must eventually advance. Extra dependencies cannot skip a stage.
+            if not row[2] and row[1] in DURABLE_NEXT and stage in (row[1], DURABLE_NEXT[row[1]]):
+                db.execute("UPDATE jobs SET consumed=1 WHERE id=?", (parent,))
         need = PARENT[stage]
         require(need is None or need in stages, key + " missing predecessor")
         missing.discard((dim, stage))
@@ -96,13 +102,18 @@ def inventory(db, path):
             (key, dim, stage, job["expected"], json.dumps(deps)),
         )
     require(not missing, "incomplete dimension or stage inventory")
+    orphan = db.execute(
+        "SELECT id FROM jobs WHERE stage IN (?,?,?,?) AND NOT consumed LIMIT 1", tuple(DURABLE_NEXT)
+    ).fetchone()
+    if orphan:
+        raise ValueError(orphan[0] + " has no path to durable reopen")
     return scope, checksum.hexdigest()
 
 
 def reduce_jobs(db, plan, events):
     db.execute("PRAGMA cache_size=-2048")
     db.execute("""CREATE TABLE jobs(id TEXT PRIMARY KEY, dim TEXT, stage TEXT, hash TEXT,
-               deps TEXT, finish INTEGER, chain INTEGER, via TEXT) WITHOUT ROWID""")
+               deps TEXT, finish INTEGER, chain INTEGER, via TEXT, consumed INTEGER DEFAULT 0) WITHOUT ROWID""")
     scope, checksum = inventory(db, plan)
     stream = rows(events)
     start = next(stream, {})
