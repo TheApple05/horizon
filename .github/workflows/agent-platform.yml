@@ -34,15 +34,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 2
-          ref: 8d476c9861de0ede40572cdbd6004e9656056eab
+          fetch-depth: 5
+          ref: 20bb337cd0e18a3ead07f72e571e27abeb86c81e
       - name: Verify the exact client and tools together
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = 8d476c9861de0ede40572cdbd6004e9656056eab
-          git fetch --no-tags --depth=2 https://github.com/TheApple05/horizon.git 9321a0e31fca5745dd60c9ff20a454c5134eba0a
-          git -c user.name=CI -c user.email=ci@example.invalid merge --no-commit --no-ff 9321a0e31fca5745dd60c9ff20a454c5134eba0a
-          test "$(git write-tree)" = c5df338bec5f2e564b35c58f9f34c808fdb59f8b
+          test "$(git rev-parse HEAD)" = 20bb337cd0e18a3ead07f72e571e27abeb86c81e
+          git fetch --no-tags --depth=5 https://github.com/TheApple05/horizon.git 85e180d73307169c146cb4a22ed16321b2f8cd3f
+          git -c user.name=CI -c user.email=ci@example.invalid merge --no-commit --no-ff 85e180d73307169c146cb4a22ed16321b2f8cd3f
+          test "$(git write-tree)" = 603ed9595bab971526a92792cde7c0488004c2f2
           git diff --cached --check
           uname -m
           if [ "$RUNNER_OS" = macOS ]; then test "$(uname -m)" = arm64; fi
