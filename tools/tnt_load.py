@@ -263,8 +263,11 @@ def stage(args, ctl, report):
         # state. Enter Creative in midair from Spectator so the server
         # also knows this player is flying. Then use ordinary inputs.
         ctl("command gamemode spectator")
+        # The server cancels flight within one block of the ground when
+        # leaving Spectator. Clear the platform before changing mode.
+        ctl(f"tp 0.5 201 {z + .5}")
+        bench.wait_loaded(ctl, lambda p: abs(p[1] - 201) < .1, 90, chunks)
         ctl("command gamemode creative")
-        ctl(f"fly 0.5 201 {z + .5} 0.5 201 {z + .5} 0.25 0")
         ctl("look-at 0 200 0")
     status = ctl("status")
     report.update(renderer=status["renderer"], distance=status["render_distance"], viewpoint=z)
