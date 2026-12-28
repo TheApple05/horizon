@@ -6128,7 +6128,16 @@ impl Game<'_> {
                 .view_frustum
                 .as_ref()
                 .filter(|_| self.pack_ids.is_none() && self.native_shaders.picked.is_empty());
-            self.visit_shadow_casters(alpha, |(pos, radius, strength)| {
+            let nearby_tnt = self.tnts.len() >= 8192;
+            if nearby_tnt {
+                self.entity_draw
+                    .tnt_shadows
+                    .prepare(&self.tnts, camera, alpha);
+            } else if self.entity_draw.tnt_shadows.rows.capacity() != 0 {
+                self.entity_draw.tnt_shadows = Default::default();
+            }
+            let rows = nearby_tnt.then_some(self.entity_draw.tnt_shadows.rows.as_slice());
+            self.visit_shadow_casters(alpha, rows, |(pos, radius, strength)| {
                 if let Some(view) = shadow_view
                     && !horizon_client::shadows::in_view(view, camera, pos, radius, strength)
                 {

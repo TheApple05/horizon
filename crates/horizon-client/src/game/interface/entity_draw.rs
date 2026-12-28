@@ -13,6 +13,7 @@ pub(super) struct Scratch {
     layers: Vec<horizon_client::item_render::LayerRender>,
     frames: frames::FrameScratch,
     tnt: super::tnt_draw::Prepared,
+    pub(super) tnt_shadows: super::entity_shadows::TntShadows,
 }
 
 /// One cursor per typed list. Prepare its textures, view data and caches once,

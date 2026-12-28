@@ -6,6 +6,60 @@ use glam::DVec3;
 use horizon_client::shadows::{mob_casters, shadow_params};
 use horizon_core::geometry::Vec3;
 
+fn lerp(p: Vec3, q: Vec3, alpha: f64) -> DVec3 {
+    DVec3::new(
+        p.x + (q.x - p.x) * alpha,
+        p.y + (q.y - p.y) * alpha,
+        p.z + (q.z - p.z) * alpha,
+    )
+}
+
+/// A held level can draw thousands of frames of the same entity list. Keep
+/// only nearby *casters*, independently of model visibility. A shadow can
+/// enter the frustum even if the TNT itself is completely outside it.
+#[derive(Default)]
+pub(super) struct TntShadows {
+    at: Option<(horizon_client::join_seq::ListStamp, DVec3, f64)>,
+    pub(super) rows: Vec<(u32, DVec3)>,
+}
+
+impl TntShadows {
+    pub(super) fn prepare(
+        &mut self,
+        list: &horizon_client::join_seq::sweep::Sweep<super::tnt::PrimedTnt>,
+        camera: DVec3,
+        alpha: f64,
+    ) {
+        // shadow_gates reaches strictly less than 16 blocks. Gather out
+        // to 20 so a camera move <= 3 cannot introduce a missing caster.
+        // Interpolate *before* checking range, including fast projectiles.
+        if self.at.is_some_and(|(stamp, origin, phase)| {
+            stamp == list.stamp() && phase == alpha && origin.distance_squared(camera) <= 9.0
+        }) {
+            return;
+        }
+        self.at = None;
+        self.rows.clear();
+        self.rows.reserve(256);
+        for slice in list.parts().slices() {
+            horizon_client::par::extend_frame(
+                slice,
+                slice.len() >= 8192,
+                &mut self.rows,
+                |part, out| {
+                    for tnt in part {
+                        let at = lerp(tnt.previous, tnt.position, alpha);
+                        if at.distance_squared(camera) < 400.0 {
+                            out.push((tnt.id, at));
+                        }
+                    }
+                },
+            );
+        }
+        self.at = Some((list.stamp(), camera, alpha));
+    }
+}
+
 impl Game<'_> {
     /// `EntityRenderer.extractShadow`'s casters `alpha` into the tick: each at
     /// its render state's position (`EntityRenderer.extractRenderState`:
@@ -23,23 +77,18 @@ impl Game<'_> {
     pub(in crate::game) fn visit_shadow_casters(
         &self,
         alpha: f64,
+        nearby_tnt: Option<&[(u32, DVec3)]>,
         mut emit: impl FnMut((DVec3, f32, f32)),
     ) {
-        let lerp = |p: Vec3, q: Vec3| {
-            DVec3::new(
-                p.x + (q.x - p.x) * alpha,
-                p.y + (q.y - p.y) * alpha,
-                p.z + (q.z - p.z) * alpha,
-            )
-        };
+        let position = |p, q| lerp(p, q, alpha);
         mob_casters(&self.mobs, alpha).for_each(&mut emit);
         let item = shadow_params("minecraft:item");
         for i in self.dropped.iter().filter(|i| !self.render_canceled(i.id)) {
-            emit((lerp(i.previous, i.position), item.0, item.1));
+            emit((position(i.previous, i.position), item.0, item.1));
         }
         let orb = shadow_params("minecraft:experience_orb");
         for o in self.orbs.iter().filter(|o| !self.render_canceled(o.id)) {
-            emit((lerp(o.previous, o.position), orb.0, orb.1));
+            emit((position(o.previous, o.position), orb.0, orb.1));
         }
         // Text, block and item displays (DisplayRenderer's shadow radius).
         self.text_displays
@@ -47,42 +96,48 @@ impl Game<'_> {
             .filter(|(id, _)| !self.render_canceled(**id as u32))
             .filter_map(|(_, d)| d.shadow(alpha))
             .for_each(&mut emit);
-        let mut object = |id: u32, (radius, strength), previous: Vec3, position: Vec3| {
+        let mut object = |id: u32, (radius, strength), at| {
             if !self.hides_as_camera(id) && !self.render_canceled(id) {
-                emit((lerp(previous, position), radius, strength));
+                emit((at, radius, strength));
             }
         };
         let params = shadow_params("minecraft:boat");
         for b in &self.boats {
-            object(b.id, params, b.previous, b.position);
+            object(b.id, params, position(b.previous, b.position));
         }
         let params = shadow_params("minecraft:minecart");
         for c in &self.carts {
-            object(c.id, params, c.previous, c.position);
+            object(c.id, params, position(c.previous, c.position));
         }
         let params = shadow_params("minecraft:tnt");
-        for t in &self.tnts {
-            object(t.id, params, t.previous, t.position);
+        if let Some(rows) = nearby_tnt {
+            for &(id, at) in rows {
+                object(id, params, at);
+            }
+        } else {
+            for t in &self.tnts {
+                object(t.id, params, position(t.previous, t.position));
+            }
         }
         let params = shadow_params("minecraft:falling_block");
         for f in &self.falling {
-            object(f.id, params, f.previous, f.position);
+            object(f.id, params, position(f.previous, f.position));
         }
         // An end crystal never moves itself. Its old position is its own.
         let params = shadow_params("minecraft:end_crystal");
         for c in &self.crystals {
-            object(c.id, params, c.position, c.position);
+            object(c.id, params, position(c.position, c.position));
         }
         let params = shadow_params("minecraft:ender_dragon");
         for d in self.dragon.iter() {
-            object(d.id, params, d.previous, d.position);
+            object(d.id, params, position(d.previous, d.position));
         }
     }
 
     #[cfg(test)]
     pub(in crate::game) fn entity_shadow_casters(&self, alpha: f64) -> Vec<(DVec3, f32, f32)> {
         let mut casters = Vec::new();
-        self.visit_shadow_casters(alpha, |caster| casters.push(caster));
+        self.visit_shadow_casters(alpha, None, |caster| casters.push(caster));
         casters
     }
 }
@@ -136,6 +191,20 @@ mod tests {
                 join: Default::default(),
                 size_answer: None,
             });
+            // A shot traveling from outside one side of the view to the
+            // other still casts a shadow at the interpolated position.
+            let mut shadows = super::TntShadows::default();
+            let eye = DVec3::new(0.0, 64.0, 0.0);
+            shadows.prepare(&game.tnts, eye, 0.5);
+            assert!(shadows.rows.is_empty());
+            shadows.prepare(&game.tnts, eye + DVec3::X * 5.0, 0.5);
+            assert_eq!(shadows.rows[0].0, 903);
+            game.tnts[0].previous.x = -20.0;
+            shadows.prepare(&game.tnts, eye + DVec3::X * 5.0, 0.5);
+            assert_eq!(shadows.rows, [(903, eye)]);
+            shadows.prepare(&game.tnts, eye, 0.0);
+            assert!(shadows.rows.is_empty());
+            game.tnts[0].previous = tnt_at;
             let sand = game
                 .pack
                 .assets
