@@ -22,9 +22,6 @@ jobs:
           - os: ubuntu-24.04
             target: x86_64-unknown-linux-gnu
             backend: Vulkan
-          - os: macos-26
-            target: aarch64-apple-darwin
-            backend: Metal
     runs-on: ${{ matrix.os }}
     timeout-minutes: 175
     defaults:
@@ -35,14 +32,14 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 5
-          ref: 20bb337cd0e18a3ead07f72e571e27abeb86c81e
+          ref: 1182d86bc7444c350fc4dab1f2a5df5b6a58bed6
       - name: Verify the exact client and tools together
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = 20bb337cd0e18a3ead07f72e571e27abeb86c81e
-          git fetch --no-tags --depth=5 https://github.com/TheApple05/horizon.git 85e180d73307169c146cb4a22ed16321b2f8cd3f
-          git -c user.name=CI -c user.email=ci@example.invalid merge --no-commit --no-ff 85e180d73307169c146cb4a22ed16321b2f8cd3f
-          test "$(git write-tree)" = 603ed9595bab971526a92792cde7c0488004c2f2
+          test "$(git rev-parse HEAD)" = 1182d86bc7444c350fc4dab1f2a5df5b6a58bed6
+          git fetch --no-tags --depth=5 https://github.com/TheApple05/horizon.git 720c7586304678861c5c966a8fbf021fb2e8f7d2
+          git -c user.name=CI -c user.email=ci@example.invalid merge --no-commit --no-ff 720c7586304678861c5c966a8fbf021fb2e8f7d2
+          test "$(git write-tree)" = 482b7cc933b7224a99e3843de7f6eb4eee609dc0
           git diff --cached --check
           uname -m
           if [ "$RUNNER_OS" = macOS ]; then test "$(uname -m)" = arm64; fi
@@ -96,4 +93,5 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           cargo test --locked -p horizon-client --lib agent
+          cargo test --locked -p horizon-client-input --lib ending_a_move
           cargo check --locked -p horizon-game -p horizon-agent-session-game

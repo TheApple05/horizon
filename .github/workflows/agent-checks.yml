@@ -10,12 +10,12 @@ jobs:
     if: github.repository == 'TheApple05/horizon'
     uses: ./.github/workflows/self-check.yml
     with:
-      revision: 20bb337cd0e18a3ead07f72e571e27abeb86c81e
+      revision: 1182d86bc7444c350fc4dab1f2a5df5b6a58bed6
   tools:
     if: github.repository == 'TheApple05/horizon'
     uses: ./.github/workflows/self-check.yml
     with:
-      revision: 85e180d73307169c146cb4a22ed16321b2f8cd3f
+      revision: 720c7586304678861c5c966a8fbf021fb2e8f7d2
   pair:
     if: github.repository == 'TheApple05/horizon'
     uses: ./.github/workflows/agent-platform.yml
