@@ -20,7 +20,7 @@ use crate::{
     biome::Biomes,
     chunk::{BIOME_STRATEGY, Chunk, ColumnLayout, Light, Section, block_strategy},
     mobs::{spawner::SpawnerExt, trial_spawner::TrialSpawnerExt},
-    streaming::ChunkGenerator,
+    streaming::{ChunkGenerator, ChunkStart},
 };
 use horizon_core::{
     paletted::PalettedContainer,
@@ -2039,7 +2039,7 @@ impl RegionFiles {
 /// The region file at `path` through the cache, which readers and the writer
 /// share, so a read never sees a header older than the sectors it points to.
 /// `create` makes a missing file (for a write); otherwise a missing file is
-/// `None`, until a write creates it.
+/// `None`. Check that absence again on the next request.
 fn cached_region(
     cache: &RegionCache,
     key: (i32, i32),
@@ -2049,8 +2049,10 @@ fn cached_region(
     let mut cache = cache.lock().map_err(|_| "region cache poisoned")?;
     cache.clock += 1;
     let now = cache.clock;
+    // A miss in another slot must not hide a region created since then.
+    // Permission and metadata failures also need to reach the caller.
     if let Some((cached, used)) = cache.regions.get_mut(&key)
-        && (cached.is_some() || !create)
+        && (cached.is_some() || (!create && RegionFile::is_missing(path)?))
     {
         *used = now;
         return Ok(cached.clone());
@@ -2075,6 +2077,31 @@ fn cached_region(
     };
     cache.regions.insert(key, (region.clone(), now));
     Ok(region)
+}
+/// Use the retained file once. A replacement or an externally changed
+/// index can make the handle permanently unusable. Propagate the error and
+/// reopen on the next request. A failed batch may have committed a prefix.
+fn use_region<T>(
+    cache: &RegionCache,
+    key: (i32, i32),
+    region: &Arc<Mutex<RegionFile>>,
+    operation: impl FnOnce(&mut RegionFile) -> std::io::Result<T>,
+) -> Result<T> {
+    let result = {
+        let mut file = region.lock().map_err(|_| "region file poisoned")?;
+        operation(&mut file)
+    };
+    // Drop the file lock before touching the map. A newer request may
+    // already have replaced this handle. Contention needs no eviction.
+    if let Err(e) = &result
+        && e.kind() != std::io::ErrorKind::WouldBlock
+        && let Ok(mut cache) = cache.lock()
+        && let Some((Some(current), _)) = cache.regions.get(&key)
+        && Arc::ptr_eq(region, current)
+    {
+        cache.regions.remove(&key);
+    }
+    Ok(result?)
 }
 /// Write `records` into the region files of `folder` in place, as vanilla's
 /// `RegionFile.write` does: each chunk takes free sectors and the header
@@ -2107,10 +2134,12 @@ fn write_region_records(
         let Some(region) = cached_region(cache, (rx, rz), &path, create)? else {
             continue;
         };
-        let mut region = region.lock().map_err(|_| "region file poisoned")?;
-        if region.update_batch(&list, timestamp)? {
-            region.sync()?;
-        }
+        use_region(cache, (rx, rz), &region, |file| {
+            if file.update_batch(&list, timestamp)? {
+                file.sync()?;
+            }
+            Ok(())
+        })?;
     }
     Ok(())
 }
@@ -2266,10 +2295,7 @@ fn read_region_record(
     let Some(region) = cached_region(cache, key, &path, false)? else {
         return Ok(None);
     };
-    let record = region
-        .lock()
-        .map_err(|_| "region file poisoned")?
-        .read(ChunkPos::new(x, z))?;
+    let record = use_region(cache, key, &region, |file| file.read(ChunkPos::new(x, z)))?;
     Ok(match record {
         Some(r) => Some(r.nbt(Limits::saved())?),
         None => None,
@@ -2795,39 +2821,42 @@ impl SaveDir {
         }
     }
     /// A record as saved: the pending write first, then the region file.
-    fn read_record_raw(&self, folder: &str, x: i32, z: i32) -> Option<NamedTag> {
+    fn try_record_raw(&self, folder: &str, x: i32, z: i32) -> Result<Option<NamedTag>> {
         let pending = self
             .pending
             .lock()
-            .ok()?
+            .map_err(|_| "pending save queue poisoned")?
             .get(&(Folder::of(folder), x, z))
             .map(|(_, r)| r.clone());
         if let Some(record) = pending {
-            return record.tag().map(|t| (*t).clone());
+            return Ok(record.tag().map(|t| (*t).clone()));
         }
         let cache = match Folder::of(folder) {
             Folder::Region => &self.regions,
             Folder::Entities => &self.entity_regions,
             Folder::Poi => &self.poi_regions,
         };
-        match read_region_record(&self.root, cache, folder, x, z) {
-            Ok(record) => record,
-            Err(e) => {
-                crate::chunk_io::report_load_failure(&self.root, x, z, &e);
-                None
-            }
-        }
+        read_region_record(&self.root, cache, folder, x, z)
+    }
+    fn read_record_raw(&self, folder: &str, x: i32, z: i32) -> Option<NamedTag> {
+        self.try_record_raw(folder, x, z).unwrap_or_else(|e| {
+            crate::chunk_io::report_load_failure(&self.root, x, z, &e);
+            None
+        })
     }
     /// A record brought to the current version (`upgrade_record`).
-    fn read_record(&self, folder: &str, x: i32, z: i32) -> Option<NamedTag> {
-        let mut record = self.read_record_raw(folder, x, z)?;
-        match self.upgrade_record(Folder::of(folder), &mut record) {
-            Ok(()) => Some(record),
-            Err(e) => {
-                crate::chunk_io::report_load_failure(&self.root, x, z, &e);
-                None
-            }
+    fn try_record(&self, folder: &str, x: i32, z: i32) -> Result<Option<NamedTag>> {
+        let mut record = self.try_record_raw(folder, x, z)?;
+        if let Some(root) = &mut record {
+            self.upgrade_record(Folder::of(folder), root)?;
         }
+        Ok(record)
+    }
+    fn read_record(&self, folder: &str, x: i32, z: i32) -> Option<NamedTag> {
+        self.try_record(folder, x, z).unwrap_or_else(|e| {
+            crate::chunk_io::report_load_failure(&self.root, x, z, &e);
+            None
+        })
     }
     fn upgrade_record(&self, folder: Folder, record: &mut NamedTag) -> Result<()> {
         upgrade_record(folder, record, || {
@@ -2838,8 +2867,17 @@ impl SaveDir {
     }
     pub fn load(&self, x: i32, z: i32, registry: &BlockRegistry, biomes: &Biomes) -> Option<Chunk> {
         let root = self.read_record("region", x, z)?;
+        check_chunk_address(&root, x, z).ok()?;
+        self.loaded_column(&root, registry, biomes)
+    }
+    fn loaded_column(
+        &self,
+        root: &NamedTag,
+        registry: &BlockRegistry,
+        biomes: &Biomes,
+    ) -> Option<Chunk> {
         let tables = self.tables.get().map(|t| &**t);
-        let mut chunk = decode_with(&root, registry, biomes, tables, self.shape.column())?;
+        let mut chunk = decode_with(root, registry, biomes, tables, self.shape.column())?;
         load_light(&root.tag, &mut chunk, self.shape.sky_light);
         Some(chunk)
     }
@@ -2874,9 +2912,8 @@ impl SaveDir {
             self.upgrade_record(Folder::Region, &mut root).ok()?;
             root
         };
-        let tables = self.tables.get().map(|t| &**t);
-        let mut chunk = decode_with(&root, registry, biomes, tables, self.shape.column())?;
-        load_light(&root.tag, &mut chunk, self.shape.sky_light);
+        check_chunk_address(&root, x, z).ok()?;
+        let chunk = self.loaded_column(&root, registry, biomes)?;
         // Without its saved light (`isLightOn`) it would need the light engine: not one for the far ring.
         chunk.light_loaded.then_some(chunk)
     }
@@ -2893,6 +2930,7 @@ impl SaveDir {
         biomes: &Biomes,
     ) -> Option<SavedProto> {
         let root = self.read_record("region", x, z)?;
+        check_chunk_address(&root, x, z).ok()?;
         let tables = self.tables.get().map(|t| &**t);
         decode_proto(&root, registry, biomes, tables, self.shape.column())
     }
@@ -4875,9 +4913,14 @@ struct SavedLodSampler<G: ChunkGenerator> {
     /// Chunks the generator decorated for far terrain alone, kept from
     /// earlier sessions; saved chunks take precedence over them.
     generated: Arc<crate::lod::cache::DiskCache>,
+    // A single-column call has no error return. Its caller takes this flag
+    // once to distinguish an unavailable save from an actual air column.
+    waiting: bool,
 }
 impl<G: ChunkGenerator> SavedLodSampler<G> {
-    fn saved_columns(&mut self, key: (i32, i32), now: Instant) -> &LodObservation {
+    // None means retry. Only a current observation without saved columns
+    // authorizes procedural terrain or the generated disk cache.
+    fn saved_columns(&mut self, key: (i32, i32), now: Instant) -> Option<&LodObservation> {
         let save = &self.generator.save;
         let revision = save.lod_revision(key).load(Ordering::Acquire);
         let mut slot = self.cache.find(key);
@@ -4891,13 +4934,40 @@ impl<G: ChunkGenerator> SavedLodSampler<G> {
                 &self.generator.registry,
                 &self.generator.biomes,
             );
+            // A failed read carries the time of the attempt as its expiry.
+            // Recheck after I/O so the earlier grid time cannot make it
+            // look current, or a concurrent edit pass as the same save.
+            if !observation.current(
+                save.lod_revision(key).load(Ordering::Acquire),
+                Instant::now(),
+            ) {
+                return None;
+            }
             if slot == END {
                 slot = self.cache.insert(key, observation);
             } else {
                 self.cache.slots[slot as usize].data = observation;
             }
         }
-        &self.cache.slots[slot as usize].data
+        Some(&self.cache.slots[slot as usize].data)
+    }
+
+    fn detail(&mut self, key: (i32, i32)) -> Option<LodObservation> {
+        let mut observation = self.saved_columns(key, Instant::now())?.clone();
+        // Earlier sessions answer explicit requests only. Loading the
+        // generated cache for every column slows coarse tile sampling.
+        if observation.columns.is_none() {
+            observation.columns = self.generated.get(key.0, key.1);
+            let revision = self
+                .generator
+                .save
+                .lod_revision(key)
+                .load(Ordering::Acquire);
+            if !observation.current(revision, Instant::now()) {
+                return None;
+            }
+        }
+        Some(observation)
     }
 }
 impl<G: ChunkGenerator> crate::streaming::LodSampler for SavedLodSampler<G> {
@@ -4908,6 +4978,7 @@ impl<G: ChunkGenerator> crate::streaming::LodSampler for SavedLodSampler<G> {
             cache: Default::default(),
             details: Vec::new(),
             approximate: self.approximate,
+            waiting: false,
             generated: self.generated.clone(),
         }))
     }
@@ -4918,14 +4989,10 @@ impl<G: ChunkGenerator> crate::streaming::LodSampler for SavedLodSampler<G> {
     fn request_detail(&mut self, chunks: &[(i32, i32)], center: [i32; 2]) {
         let mut missing = Vec::new();
         for &key in chunks {
-            let observed = self.saved_columns(key, Instant::now()).clone();
-            // Generated chunks from earlier sessions answer only these
-            // requests: reading them for every sampled cell of a coarse tile
-            // slowed sampling more than it saved.
-            if let Some(columns) = observed
-                .columns
-                .or_else(|| self.generated.get(key.0, key.1))
-            {
+            let Some(observed) = self.detail(key) else {
+                continue;
+            };
+            if let Some(columns) = observed.columns {
                 self.details
                     .push((observed.revision, observed.expires, (key, columns)));
             } else {
@@ -4946,12 +5013,7 @@ impl<G: ChunkGenerator> crate::streaming::LodSampler for SavedLodSampler<G> {
                         .load(Ordering::Acquire)
             {
                 details.push((key, columns));
-            } else if let Some(newer) = self
-                .saved_columns(key, Instant::now())
-                .columns
-                .clone()
-                .or_else(|| self.generated.get(key.0, key.1))
-            {
+            } else if let Some(newer) = self.detail(key).and_then(|detail| detail.columns) {
                 // Changed between request and delivery. With no replacement
                 // the detail stays missing and can be requested again.
                 details.push((key, newer));
@@ -4961,15 +5023,23 @@ impl<G: ChunkGenerator> crate::streaming::LodSampler for SavedLodSampler<G> {
         for (key, generated) in self.inner.drain_details() {
             // A generation batch also returns neighbouring, unrequested chunks.
             // Their saved builds must take precedence too.
-            let columns = self
-                .saved_columns(key, Instant::now())
-                .columns
-                .clone()
-                .unwrap_or_else(|| {
-                    batch.put(&self.generated, key.0, key.1, &generated);
-                    generated
-                });
-            details.push((key, columns));
+            let Some(observed) = self.saved_columns(key, Instant::now()).cloned() else {
+                continue;
+            };
+            let columns = observed.columns.unwrap_or_else(|| {
+                batch.put(&self.generated, key.0, key.1, &generated);
+                generated
+            });
+            if Instant::now() < observed.expires
+                && observed.revision
+                    == self
+                        .generator
+                        .save
+                        .lod_revision(key)
+                        .load(Ordering::Acquire)
+            {
+                details.push((key, columns));
+            }
         }
         details
     }
@@ -4993,7 +5063,12 @@ impl<G: ChunkGenerator> crate::streaming::LodSampler for SavedLodSampler<G> {
                     x + (index % side) as i32 * stride,
                     z + (index / side) as i32 * stride,
                 );
-                if let Some(saved) = &self.saved_columns((wx >> 4, wz >> 4), now).columns {
+                let Some(observation) = self.saved_columns((wx >> 4, wz >> 4), now) else {
+                    // Fail the whole sample. The renderer keeps the old tile
+                    // and retries instead of promoting an incomplete grid.
+                    return Vec::new();
+                };
+                if let Some(saved) = &observation.columns {
                     *column = crate::lod::Column::reduced(
                         saved,
                         (wx & 15) as usize,
@@ -5012,96 +5087,192 @@ impl<G: ChunkGenerator> crate::streaming::LodSampler for SavedLodSampler<G> {
         self.reduced_column(x, z, 1)
     }
     fn reduced_column(&mut self, x: i32, z: i32, width: i32) -> crate::lod::Column {
-        if width <= 16
-            && let Some(columns) = &self.saved_columns((x >> 4, z >> 4), Instant::now()).columns
-        {
-            return crate::lod::Column::reduced(
-                columns,
-                (x & 15) as usize,
-                (z & 15) as usize,
-                width as usize,
-            );
+        if width <= 16 {
+            let Some(observation) = self.saved_columns((x >> 4, z >> 4), Instant::now()) else {
+                self.waiting = true;
+                return crate::lod::Column::default();
+            };
+            if let Some(columns) = &observation.columns {
+                return crate::lod::Column::reduced(
+                    columns,
+                    (x & 15) as usize,
+                    (z & 15) as usize,
+                    width as usize,
+                );
+            }
         }
         self.inner.reduced_column(x, z, width)
     }
+    fn waited(&mut self) -> bool {
+        // Drain both signals even when the save is already waiting.
+        std::mem::take(&mut self.waiting) | self.inner.waited()
+    }
 }
 
-/// Read one palette index without expanding the other entries in the section.
-fn lod_palette_index(
-    container: &Tag,
-    index: usize,
-    entries: usize,
-    minimum_bits: u32,
-) -> Option<usize> {
-    let Tag::List(palette) = container.get("palette")? else {
-        return None;
-    };
-    if palette.is_empty() || palette.len() > entries || index >= entries {
+/// Decode the non-straddling palette words once per section. The output
+/// is a block or biome palette index for every cell, including the tail.
+fn lod_indices(container: &Tag, count: usize, min_bits: u32, output: &mut [u16]) -> Option<()> {
+    if count == 0 || count > output.len() {
         return None;
     }
-    if palette.len() == 1 {
-        return Some(0);
+    if count == 1 {
+        output.fill(0);
+        return Some(());
     }
-    let bits = (usize::BITS - (palette.len() - 1).leading_zeros()).max(minimum_bits);
+    let bits = (usize::BITS - (count - 1).leading_zeros()).max(min_bits);
     let per_word = 64 / bits as usize;
-    let Tag::LongArray(data) = container.get("data")? else {
+    let Tag::LongArray(words) = container.get("data")? else {
         return None;
     };
-    if data.len() != entries.div_ceil(per_word) {
+    if words.len() != output.len().div_ceil(per_word) {
         return None;
     }
-    let value = ((data[index / per_word] as u64 >> ((index % per_word) * bits as usize))
-        & ((1 << bits) - 1)) as usize;
-    (value < palette.len()).then_some(value)
+    let mask = (1u64 << bits) - 1;
+    for (&word, cells) in words.iter().zip(output.chunks_mut(per_word)) {
+        let mut word = word as u64;
+        for id in cells {
+            let value = (word & mask) as usize;
+            if value >= count {
+                return None;
+            }
+            *id = value as u16;
+            word >>= bits;
+        }
+    }
+    Some(())
 }
-fn lod_light_layers(sections: &[(i32, &Tag)], layout: ColumnLayout, sky_light: bool) -> Box<[u8]> {
-    let mut layers = vec![(None, None); layout.sections()];
-    for &(y, section) in sections {
-        let layer = |name: &str| match section.get(name) {
-            Some(Tag::ByteArray(data)) if data.len() == 2048 => Some(&data[..]),
+
+// Uniform sky or emission needs one nibble. A missing sky section borrows
+// the 16x16 bottom slice of the next layer above it.
+#[derive(Clone, Copy)]
+enum Nibbles<'a> {
+    Flat(u8),
+    Packed(&'a [u8]),
+}
+impl<'a> Nibbles<'a> {
+    fn from_data(bytes: &'a [u8]) -> Self {
+        let first = bytes[0];
+        if first >> 4 == first & 15 && bytes.iter().all(|&n| n == first) {
+            Self::Flat(first & 15)
+        } else {
+            Self::Packed(bytes)
+        }
+    }
+    fn bottom(self) -> Self {
+        match self {
+            Self::Packed(bytes) => Self::from_data(&bytes[..128]),
+            flat => flat,
+        }
+    }
+    fn get(self, i: usize) -> u8 {
+        match self {
+            Self::Flat(n) => n,
+            // Either 2048 packed bytes or the inherited 128-byte row.
+            Self::Packed(bytes) => (bytes[(i / 2) & (bytes.len() - 1)] >> ((i & 1) * 4)) & 15,
+        }
+    }
+}
+#[derive(Clone, Copy)]
+struct LodLight<'a> {
+    sky: Nibbles<'a>,
+    block: Nibbles<'a>,
+}
+impl LodLight<'_> {
+    fn flat(self) -> Option<u8> {
+        match (self.sky, self.block) {
+            (Nibbles::Flat(s), Nibbles::Flat(b)) => Some(s << 4 | b),
             _ => None,
+        }
+    }
+    fn at(self, i: usize) -> u8 {
+        self.sky.get(i) << 4 | self.block.get(i)
+    }
+}
+
+fn lod_light_layers<'a>(
+    sections: &[Option<&'a Tag>],
+    sky_light: bool,
+) -> Option<Vec<LodLight<'a>>> {
+    let mut layers = Vec::with_capacity(sections.len());
+    let mut above = Nibbles::Flat(if sky_light { 15 } else { 0 });
+    for &section in sections.iter().rev() {
+        let layer = |name: &str| match section.and_then(|s| s.get(name)) {
+            Some(Tag::ByteArray(data)) if data.len() == 2048 => {
+                Some(Some(Nibbles::from_data(data)))
+            }
+            Some(_) => None,
+            None => Some(None),
         };
-        layers[(y - (layout.min_y() >> 4)) as usize] = (
-            if sky_light { layer("SkyLight") } else { None },
-            layer("BlockLight"),
-        );
-    }
-    let mut light = vec![0u8; layout.sections() * 4096].into_boxed_slice();
-    let mut above = [if sky_light { 15u8 } else { 0 }; 256];
-    let nibble = |data: &[u8], index: usize| (data[index / 2] >> ((index & 1) * 4)) & 15;
-    for si in (0..layout.sections()).rev() {
-        let (sky, block) = layers[si];
-        let section = &mut light[si * 4096..(si + 1) * 4096];
-        for (index, value) in section.iter_mut().enumerate() {
-            *value = sky.map_or(above[index & 255], |data| nibble(data, index)) << 4
-                | block.map_or(0, |data| nibble(data, index));
+        let block = layer("BlockLight")?.unwrap_or(Nibbles::Flat(0));
+        let mut sky = above;
+        if let Some(actual) = layer("SkyLight")?
+            && sky_light
+        {
+            sky = actual;
+            above = actual.bottom();
         }
-        // Missing sky layers inherit the bottom layer above, as load_light does.
-        for (index, value) in above.iter_mut().enumerate() {
-            *value = section[index] >> 4;
-        }
+        layers.push(LodLight { sky, block });
     }
-    light
+    layers.reverse();
+    Some(layers)
 }
-fn lod_face_light(light: &[u8], x: usize, y: usize, z: usize) -> u16 {
-    let index = y * 256 + z * 16 + x;
-    let mut sky = light[index] >> 4;
-    let mut block = light[index] & 15;
-    for (valid, index) in [
-        (x > 0, index.wrapping_sub(1)),
-        (x < 15, index + 1),
-        (z > 0, index.wrapping_sub(16)),
-        (z < 15, index + 16),
-        (y > 0, index.wrapping_sub(256)),
-        (index + 256 < light.len(), index + 256),
-    ] {
-        if valid {
-            sky = sky.max(light[index] >> 4);
-            block = block.max(light[index] & 15);
+
+// Expand at most one section plus two adjacent rows. A uniform section
+// with equal neighbors needs only one value for all 4,096 face samples.
+fn lod_faces(light: &[LodLight<'_>], si: usize, result: &mut [u8; 4096]) -> Option<u8> {
+    let section = light[si];
+    if let Some(n) = section.flat()
+        && (si == 0 || light[si - 1].flat() == Some(n))
+        && (si + 1 == light.len() || light[si + 1].flat() == Some(n))
+    {
+        return Some(n);
+    }
+    fn merge(a: u8, b: u8) -> u8 {
+        (a & 0xf0).max(b & 0xf0) | (a & 15).max(b & 15)
+    }
+    // The middle 4,096 bytes are indexed y-z-x, with one slice below
+    // and above. Each nibble takes its own maximum over the six faces.
+    let mut block = [0u8; 4096 + 512];
+    if si > 0 {
+        for (i, p) in block[..256].iter_mut().enumerate() {
+            *p = light[si - 1].at(i + 3840);
         }
     }
-    u16::from(sky) << 4 | u16::from(block) << 12
+    if si + 1 < light.len() {
+        for (i, p) in block[4352..].iter_mut().enumerate() {
+            *p = light[si + 1].at(i);
+        }
+    }
+    if let Some(value) = section.flat() {
+        result.fill(value);
+        for i in 0..256 {
+            result[i] = merge(value, block[i]);
+            result[3840 + i] = merge(value, block[4352 + i]);
+        }
+        return None;
+    }
+    for (i, p) in block[256..4352].iter_mut().enumerate() {
+        *p = section.at(i);
+    }
+    for (i, face) in result.iter_mut().enumerate() {
+        let mut v = merge(block[i + 256], merge(block[i], block[i + 512]));
+        if i & 15 != 0 {
+            v = merge(v, block[i + 255]);
+        }
+        if i & 15 != 15 {
+            v = merge(v, block[i + 257]);
+        }
+        if i & 240 != 0 {
+            v = merge(v, block[i + 240]);
+        }
+        if i & 240 != 240 {
+            v = merge(v, block[i + 272]);
+        }
+        *face = v;
+    }
+    None
 }
+
 fn decode_lod_surfaces(
     root: &NamedTag,
     assets: &crate::assets::Assets,
@@ -5113,103 +5284,131 @@ fn decode_lod_surfaces(
         return None;
     };
     let water_state = assets.registry.default_state("minecraft:water");
-    let mut sections: Vec<_> = sections
-        .iter()
-        .filter_map(|section| {
-            let y = number(section.get("Y"))? as i32;
-            layout
-                .section_index(y * 16)
-                .is_some()
-                .then_some((y, section))
-        })
-        .collect();
-    sections.sort_unstable_by_key(|(y, _)| std::cmp::Reverse(*y));
-    let mut columns: Box<[crate::lod::Column; 256]> =
-        Box::new(std::array::from_fn(|_| crate::lod::Column {
-            surface: None,
-            spans: crate::lod::Spans::new(),
-        }));
+    let mut ordered = vec![None; layout.sections()];
+    for section in sections {
+        // Java section addresses are signed bytes. Do not wrap a large
+        // integer into another section, or interpret NaN as section zero.
+        let raw = section.get("Y")?;
+        if matches!(raw, Tag::Float(_) | Tag::Double(_)) {
+            return None;
+        }
+        let y = i32::from(i8::try_from(number(Some(raw))?).ok()?);
+        if let Some(si) = layout.section_index(y * 16)
+            && ordered[si].replace(section).is_some()
+        {
+            return None;
+        }
+    }
+    // Fill the one shared result in place. A separate boxed copy costs
+    // another entire column array until it can be moved into an Arc.
+    let mut result: LodSurfaces = Arc::new(std::array::from_fn(|_| crate::lod::Column::default()));
+    let columns = Arc::get_mut(&mut result)?;
     let mut water = [None; 256];
-    let light = lod_light_layers(&sections, layout, sky_light);
+    let light = lod_light_layers(&ordered, sky_light)?;
     let mut states = BTreeMap::new();
-    for (section_y, section) in sections {
+    for (si, section) in ordered.into_iter().enumerate().rev() {
+        let Some(section) = section else {
+            continue;
+        };
+        let section_y = (layout.min_y() >> 4) + si as i32;
         if let Some(blocks) = section.get("block_states") {
             let Tag::List(palette) = blocks.get("palette")? else {
                 return None;
             };
+            if palette.is_empty() || palette.len() > 4096 {
+                return None;
+            }
             // Resolve each state once per palette, rather than parsing NBT for every block.
             let palette: Vec<_> = palette
                 .iter()
                 .map(|entry| {
                     let descriptor = BlockState::from_nbt(entry).ok()?;
-                    let state = *states.entry(descriptor.clone()).or_insert_with(|| {
-                        assets
+                    let resolved = states.entry(descriptor).or_insert_with_key(|descriptor| {
+                        let state = assets
                             .registry
-                            .id(&descriptor)
-                            .or_else(|| assets.registry.default_state(&descriptor.name))
-                    });
-                    Some(state.map(|state| {
-                        let properties = assets.properties.heightmap_state(state);
-                        let fluid = matches!(
-                            descriptor.name.as_str(),
-                            "minecraft:water" | "minecraft:lava"
-                        );
-                        // Chorus is thin and non-solid but still far-End detail.
-                        let chorus = matches!(
-                            descriptor.name.as_str(),
-                            "minecraft:chorus_plant" | "minecraft:chorus_flower"
-                        );
-                        let solid = properties.blocks_motion_in_heightmap();
-                        // Kelp and seagrass: the water they hold. Left out, the
-                        // water stopped short where they reach the surface.
-                        match water_state {
-                            Some(water) if !fluid && !solid && properties.has_fluid() => {
-                                (water, true, true)
+                            .id(descriptor)
+                            .or_else(|| assets.registry.default_state(&descriptor.name));
+                        state.map(|state| {
+                            let properties = assets.properties.heightmap_state(state);
+                            let fluid = matches!(
+                                descriptor.name.as_str(),
+                                "minecraft:water" | "minecraft:lava"
+                            );
+                            // Chorus is thin and non-solid but still far-End detail.
+                            let chorus = matches!(
+                                descriptor.name.as_str(),
+                                "minecraft:chorus_plant" | "minecraft:chorus_flower"
+                            );
+                            let solid = properties.blocks_motion_in_heightmap();
+                            // Kelp and seagrass: the water they hold. Left out, the
+                            // water stopped short where they reach the surface.
+                            match water_state {
+                                Some(water) if !fluid && !solid && properties.has_fluid() => {
+                                    (water, true, true)
+                                }
+                                _ => (state, fluid, fluid || solid || chorus),
                             }
-                            _ => (state, fluid, fluid || solid || chorus),
-                        }
-                    }))
+                        })
+                    });
+                    Some(*resolved)
                 })
                 .collect::<Option<_>>()?;
-            let biome_palette: Vec<_> = section
-                .get("biomes")
-                .and_then(|container| match container.get("palette")? {
-                    Tag::List(palette) => Some(palette),
-                    _ => None,
-                })
-                .into_iter()
-                .flatten()
-                .map(|entry| match entry {
-                    Tag::String(name) => biomes.id(&name.to_string_lossy()),
-                    _ => 0,
-                })
-                .collect();
+            let mut blocks_by_cell = [0; 4096];
+            lod_indices(blocks, palette.len(), 4, &mut blocks_by_cell)?;
+            let mut biomes_by_cell = [0u16; 64];
+            if let Some(container) = section.get("biomes") {
+                let Tag::List(names) = container.get("palette")? else {
+                    return None;
+                };
+                lod_indices(container, names.len(), 1, &mut biomes_by_cell)?;
+                let mut ids = [0u16; 64];
+                for (out, entry) in ids.iter_mut().zip(names) {
+                    let Tag::String(name) = entry else {
+                        return None;
+                    };
+                    *out = biomes.id(&name.to_string_lossy());
+                }
+                for id in &mut biomes_by_cell {
+                    *id = ids[usize::from(*id)];
+                }
+            }
+
+            if let [Some((_, _, false))] = &palette[..] {
+                continue;
+            }
+
+            let mut faces = [0u8; 4096];
+            let flat = lod_faces(&light, si, &mut faces);
+            let homogeneous = palette.len() == 1
+                && flat.is_some()
+                && biomes_by_cell.iter().all(|&b| b == biomes_by_cell[0]);
+            let vertical = palette.len() == 1 && light[si].flat().is_some();
             for z in 0..16 {
                 for x in 0..16 {
                     let cell = z * 16 + x;
                     let column = &mut columns[cell];
-                    for y in (0..16).rev() {
-                        let index = y * 256 + cell;
-                        let palette_index = lod_palette_index(blocks, index, 4096, 4)?;
-                        let Some((state, fluid, kept)) = palette[palette_index] else {
-                            continue;
+                    let mut upper = 16usize;
+                    while upper > 0 {
+                        let y = upper - 1;
+                        // Only the two boundary rows see light from another
+                        // section. Within them a run stops at the next 4-high
+                        // biome cell, even for a single solid material.
+                        let depth = if homogeneous {
+                            16
+                        } else if vertical && (1..15).contains(&y) {
+                            (1 + y % 4).min(y)
+                        } else {
+                            1
                         };
+                        upper -= depth;
+                        let index = y * 256 + cell;
+                        let palette_index = usize::from(blocks_by_cell[index]);
+                        // A used but unresolved state is not an air block.
+                        let (state, fluid, kept) = palette[palette_index]?;
                         if !kept {
                             continue;
                         }
-                        let biome = section
-                            .get("biomes")
-                            .and_then(|container| {
-                                lod_palette_index(
-                                    container,
-                                    (y / 4) * 16 + (z / 4) * 4 + x / 4,
-                                    64,
-                                    1,
-                                )
-                            })
-                            .and_then(|index| biome_palette.get(index))
-                            .copied()
-                            .unwrap_or(0);
+                        let biome = biomes_by_cell[(y / 4) * 16 + (z / 4) * 4 + x / 4];
                         let height = section_y * 16 + y as i32 + 1;
                         if column.surface.is_none() {
                             if fluid {
@@ -5223,9 +5422,9 @@ fn decode_lod_surfaces(
                                 });
                             }
                         }
-                        let light =
-                            lod_face_light(&light, x, (height - 1 - layout.min_y()) as usize, z);
-                        let min = (height - 1) as i16;
+                        let value = flat.unwrap_or(faces[index]);
+                        let light = u16::from(value & 0xf0) | u16::from(value & 15) << 12;
+                        let min = (height - depth as i32) as i16;
                         let max = height as i16;
                         if let Some(previous) = column.spans.last_mut()
                             && previous.min == max
@@ -5247,13 +5446,11 @@ fn decode_lod_surfaces(
             }
         }
     }
-    // Spans are pushed top down, so the reverse puts the topmost last, as
-    // `Column::from_chunk` leaves them. Water keeps the chunk's own light,
-    // a level less per block, as the generator's far columns shade it.
+    // Keep the same bottom-to-top span order as Column::from_chunk.
     for column in &mut *columns {
         column.spans.reverse();
     }
-    Some(Arc::from(columns))
+    Some(result)
 }
 
 impl SaveDir {
@@ -5375,12 +5572,15 @@ impl SaveDir {
     }
 
     fn lod_input(&self, x: i32, z: i32, miss_expires: &mut Instant) -> Option<LodInput> {
-        let pending = self
-            .pending
-            .lock()
-            .ok()?
-            .get(&(Folder::Region, x, z))
-            .map(|(_, record)| record.clone());
+        let pending = {
+            let Ok(records) = self.pending.lock() else {
+                *miss_expires = Instant::now();
+                return None;
+            };
+            records
+                .get(&(Folder::Region, x, z))
+                .map(|(_, record)| record.clone())
+        };
         if let Some(record) = pending {
             return match record {
                 Record::Delete => None,
@@ -5417,6 +5617,7 @@ impl SaveDir {
             from_disk = root;
             &from_disk
         };
+        check_chunk_address(root, x, z)?;
         // Proto saves may still be missing decoration from their neighbors.
         if text(root.tag.get("Status"))
             .is_some_and(|status| status != "minecraft:full" && status != "full")
@@ -5432,6 +5633,80 @@ impl SaveDir {
         )
         .map(Some)
         .ok_or_else(|| "invalid saved terrain".into())
+    }
+}
+
+fn check_chunk_address(root: &NamedTag, x: i32, z: i32) -> Result<()> {
+    if !matches!(root.tag.get("xPos"), Some(Tag::Int(value)) if *value == x)
+        || !matches!(root.tag.get("zPos"), Some(Tag::Int(value)) if *value == z)
+    {
+        return Err("saved terrain coordinates do not match the requested chunk".into());
+    }
+    Ok(())
+}
+
+impl<G: ChunkGenerator> Persistent<G> {
+    // Consume a single saved snapshot for both the final and proto cases.
+    // A second lookup after beginning generation can miss a saved edit or
+    // silently fail while a writer is publishing the very same region.
+    fn begin_saved(&self, worker: &mut G::Worker, x: i32, z: i32) -> Result<ChunkStart> {
+        let registry = self.registry.registry;
+        let tables = self
+            .save
+            .tables
+            .get_or_init(|| Arc::new(SaveTables::new(&self.registry)));
+        let Some(root) = self.save.try_record("region", x, z)? else {
+            return Ok(ChunkStart::Proto(self.inner.proto(worker, x, z)));
+        };
+        check_chunk_address(&root, x, z)?;
+        let status = root
+            .tag
+            .get("Status")
+            .map(ChunkStatus::from_nbt)
+            .transpose()?
+            .unwrap_or(ChunkStatus::Full);
+        if status != ChunkStatus::Full {
+            let saved = if status >= ChunkStatus::Terrain {
+                Some(
+                    decode_proto(
+                        &root,
+                        registry,
+                        &self.biomes,
+                        Some(tables),
+                        self.save.shape.column(),
+                    )
+                    .ok_or("invalid saved proto chunk")?,
+                )
+            } else {
+                None
+            };
+            drop(root);
+            let mut proto = self.inner.proto(worker, x, z);
+            if let Some(saved) = saved {
+                self.inner.restore_proto(&mut proto, saved);
+            }
+            return Ok(ChunkStart::Proto(proto));
+        }
+        let mut chunk = self
+            .save
+            .loaded_column(&root, registry, &self.biomes)
+            .ok_or("invalid saved full chunk")?;
+        drop(root);
+        for section in &mut chunk.sections {
+            Arc::make_mut(section).compact();
+        }
+        if let Some(mut entities) = self.save.try_record("entities", x, z)? {
+            if let Some(pos) = entities.tag.get("Position")
+                && !matches!(pos, Tag::IntArray(v) if v.as_slice() == [x, z])
+            {
+                return Err("saved entities do not match the requested chunk".into());
+            }
+            let Some(Tag::List(list)) = entities.tag.get_mut("Entities") else {
+                return Err("missing saved entity list".into());
+            };
+            chunk.entities = std::mem::take(list);
+        }
+        Ok(ChunkStart::Saved(chunk))
     }
 }
 
@@ -5477,8 +5752,24 @@ impl<G: ChunkGenerator> ChunkGenerator for Persistent<G> {
             cache: Default::default(),
             details: Vec::new(),
             approximate: false,
+            waiting: false,
             generated,
         })
+    }
+    fn start_chunk(&self, worker: &mut G::Worker, x: i32, z: i32) -> ChunkStart {
+        match self.begin_saved(worker, x, z) {
+            Ok(chunk) => chunk,
+            Err(e)
+                if e.downcast_ref::<std::io::Error>()
+                    .is_some_and(|e| e.kind() == std::io::ErrorKind::WouldBlock) =>
+            {
+                ChunkStart::Busy
+            }
+            Err(e) => {
+                crate::chunk_io::report_load_failure(&self.save.root, x, z, &e);
+                ChunkStart::Failed
+            }
+        }
     }
     fn load(&self, x: i32, z: i32) -> Option<Chunk> {
         self.save
@@ -6272,6 +6563,7 @@ mod tests {
             cache: Default::default(),
             details: Vec::new(),
             approximate: false,
+            waiting: false,
             generated: Arc::new(crate::lod::cache::DiskCache::new(dir.join("far"), 1)),
         };
         use crate::streaming::LodSampler;
@@ -6324,12 +6616,23 @@ mod tests {
             ("palette", Tag::List(vec![Tag::Byte(0), Tag::Byte(1)])),
             ("data", Tag::LongArray(vec![0; 256])),
         ]);
-        assert_eq!(lod_palette_index(&states, 4095, 4096, 4), Some(0));
-        assert_eq!(lod_palette_index(&states, 4096, 4096, 4), None);
-        put(&mut states, "data", Tag::LongArray(vec![15; 256]));
-        assert_eq!(lod_palette_index(&states, 0, 4096, 4), None);
+        let mut all = [u16::MAX; 4096];
+        assert_eq!(lod_indices(&states, 2, 4, &mut all), Some(()));
+        assert_eq!(all, [0; 4096]);
+        assert_eq!(lod_indices(&states, 0, 4, &mut all), None);
+        assert_eq!(lod_indices(&states, 4097, 4, &mut all), None);
+        let mut words = vec![0; 256];
+        words[255] = 15i64 << 60;
+        put(&mut states, "data", Tag::LongArray(words));
+        assert_eq!(lod_indices(&states, 2, 4, &mut all), None);
         put(&mut states, "data", Tag::LongArray(vec![0; 255]));
-        assert_eq!(lod_palette_index(&states, 0, 4096, 4), None);
+        assert_eq!(lod_indices(&states, 2, 4, &mut all), None);
+        // Five bits per cell leave four unused high bits and a short last word.
+        let mut words = vec![0; 342];
+        words[341] = (16 << 15) | (31 << 20);
+        put(&mut states, "data", Tag::LongArray(words));
+        assert_eq!(lod_indices(&states, 17, 4, &mut all), Some(()));
+        assert_eq!(all[4095], 16);
     }
 
     #[test]

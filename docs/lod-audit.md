@@ -35,6 +35,13 @@ once more. A present or just-removed marker defers the whole operation
 with `WouldBlock`. A second denial or a different lookup failure propagates.
 Only a fresh operation may proceed after that race.
 
+An absent header alone cannot establish an empty region. The inventory
+and region readers also look for a pending name without its header.
+Preserve the marker even if it is empty. A dangling header link is an
+invalid save input. If a header appears after an open fails, readers
+defer to a fresh attempt. A handle that loses its name cannot establish
+an empty region either.
+
 If the name remains after all writers have stopped, preserve a copy of the
 entire save including that file. Recover from a verified consistent snapshot
 or have the header, ownership, timestamp, codec and external NBT checked
@@ -49,10 +56,26 @@ directory. Inspect unresolved markers in the original snapshot first.
 Advisory locking does not protect against writers that ignore it or establish
 crash durability.
 
+The inventory rejects directory symlinks and Windows junctions at the world
+root and along each dimension path. A junction to the overworld could supply
+all of a missing dimension's chunks. The scanner also requires a nonzero
+file ID for each region header and rejects repeated device and file ID pairs
+across paths, even when a bind mount leaves the link count at one. These
+checks finish before the first manifest row. Use independent files on a
+filesystem that reports stable identities for the frozen snapshot.
+
 ```sh
 python3 tools/world_lod_audit.py "$WORLD" --manifest "$REPORT/world.jsonl" \
   --bounds minecraft:overworld -32 0 32 1
 ```
+
+Repeat `--bounds` once per requested dimension in the same command. For
+example, append `--bounds minecraft:the_nether 0 0 32 32` to require
+1,024 Nether chunks as well. The report adds per-dimension counts under
+`coverage` and sums every rectangle in `required`, `covered` and `gaps`.
+Even a dimension with no region files contributes its entire requested
+area. A second rectangle for the same dimension is an error. The manifest
+always covers the same saved records regardless of the requested bounds.
 
 Omit the bounds to inventory only allocated records across all dimensions.
 The manifest is deterministic in dimension, region and slot order. Check the
@@ -104,6 +127,37 @@ For a new timing comparison, freeze the same snapshot twice in separate
 processes at each revision. Compare the exact inventory and lock bytes
 before using the elapsed time. Change a single array byte and confirm the
 old lock fails. Report process CPU and peak residency separately.
+
+### Decoding saved columns and face light
+
+The saved sampler expands each packed block index once and resolves the 64
+biome cells before building the columns. The non-straddling final word can
+contain padding. Only actual cells participate. Duplicate section addresses,
+unrepresentable heights, damaged light arrays and unresolved block IDs in use
+leave the sample unavailable. A malformed record must never stand in for
+confirmed air.
+
+For an Overworld chunk the old decoder allocated 98,304 light bytes even
+when every section was uniform. A flat layer needs just one nibble.
+Nonuniform layers borrow their packed data, and a missing sky layer inherits
+the bottom slice above it. A varying section uses a 4,096-byte face buffer
+plus a 4,608-byte working area with one boundary slice on either side. These
+are stack buffers. Account for the separate 8,192 bytes of block indices
+and concurrent workers when measuring memory.
+
+Run the following checks with the same Rust toolchain as CI.
+
+```sh
+cargo test --locked -p horizon-client-lib --lib save::lod_tests::saved_
+cargo test --locked -p horizon-client-lib --lib saved_far_surface_rejects_invalid_packed_palettes
+```
+
+The lighting test reads a regular chunk through `load_light` and enumerates
+the neighbors independently. It exercises dark and sky dimensions, shuffled
+sections, a gap, unequal high and low nibbles, and edge cells. This checks
+the saved decoder on synthetic states. Real block classification, emission,
+maximum build height, visible seams and the full mapping clock require
+separate checks.
 
 ## Lossless storage experiment
 

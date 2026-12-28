@@ -3,7 +3,7 @@ use super::*;
 use crate::{
     assets::{Assets, Properties},
     lod::Surface,
-    streaming::{LodSampler, Proto},
+    streaming::{ChunkStart, LodSampler, Proto},
 };
 
 const KEY: (i32, i32) = (-33, 32);
@@ -134,6 +134,138 @@ fn saved(y: Option<i32>) -> NamedTag {
             ("zPos", Tag::Int(KEY.1)),
             ("sections", Tag::List(sections.into_iter().collect())),
         ]),
+    }
+}
+
+#[test]
+fn saved_section_errors_do_not_turn_into_empty_columns() {
+    let (_dir, world) = fixture();
+    let decode = |root: &NamedTag| {
+        decode_lod_surfaces(
+            root,
+            &world.registry,
+            &world.biomes,
+            ColumnLayout::VANILLA,
+            true,
+        )
+    };
+    let mut root = saved(Some(73));
+    assert!(decode(&root).is_some());
+    let Tag::List(sections) = root.tag.get_mut("sections").unwrap() else {
+        unreachable!()
+    };
+    let original = sections[0].clone();
+    sections.push(original.clone());
+    assert!(decode(&root).is_none());
+    let reject = |section: Tag| {
+        let mut root = saved(None);
+        put(&mut root.tag, "sections", Tag::List(vec![section]));
+        assert!(decode(&root).is_none());
+    };
+    for (key, value) in [
+        ("Y", Tag::Int(i32::MAX)),
+        ("Y", Tag::Long((1i64 << 32) + 4)),
+        ("Y", Tag::Float(f32::NAN.to_bits())),
+        ("BlockLight", Tag::ByteArray(vec![0; 2047])),
+        ("SkyLight", Tag::ByteArray(vec![0; 2049])),
+        (
+            "block_states",
+            Tag::compound([(
+                "palette",
+                Tag::List(vec![Tag::compound([("id", string("unknown:stone"))])]),
+            )]),
+        ),
+        (
+            "biomes",
+            Tag::compound([
+                (
+                    "palette",
+                    Tag::List(vec![string("a"), string("b"), string("c")]),
+                ),
+                ("data", Tag::LongArray(vec![0, 3i64 << 62])),
+            ]),
+        ),
+    ] {
+        let mut section = original.clone();
+        put(&mut section, key, value);
+        reject(section);
+    }
+}
+
+#[test]
+fn saved_face_light_matches_the_resident_chunk_across_gaps_and_edges() {
+    let (_dir, world) = fixture();
+    let mut root = saved(None);
+    put(&mut root.tag, "isLightOn", Tag::Byte(1));
+    let solid = Tag::compound([(
+        "palette",
+        Tag::List(vec![Tag::compound([("id", string(STATES[1]))])]),
+    )]);
+    let mut layers = Vec::new();
+    for y in [3i8, 0, 4, -1, 2] {
+        let mut section = Tag::compound([("Y", Tag::Byte(y))]);
+        if y == 4 {
+            // Repeated bytes with unequal nibbles, inherited through a gap.
+            put(&mut section, "SkyLight", Tag::ByteArray(vec![0xe5; 2048]));
+        } else {
+            put(&mut section, "block_states", solid.clone());
+        }
+        if y == 0 || y == 3 {
+            let mut data = vec![0; 2048];
+            for i in [0, 7, 127, 128, 2040, 2047] {
+                data[i] = 0xc3;
+            }
+            put(&mut section, "BlockLight", Tag::ByteArray(data));
+        }
+        layers.push(section);
+    }
+    put(&mut root.tag, "sections", Tag::List(layers));
+    for sky in [false, true] {
+        let mut chunk = Chunk::empty(KEY.0, KEY.1);
+        load_light(&root.tag, &mut chunk, sky);
+        let columns = decode_lod_surfaces(
+            &root,
+            &world.registry,
+            &world.biomes,
+            ColumnLayout::VANILLA,
+            sky,
+        )
+        .unwrap();
+        for (cell, column) in columns.iter().enumerate() {
+            let (x, z) = ((cell % 16) as i32, (cell / 16) as i32);
+            assert_eq!(column.surface.unwrap().height, 64);
+            for y in -16..64 {
+                let span = column
+                    .spans
+                    .iter()
+                    .find(|s| (i32::from(s.min)..i32::from(s.max)).contains(&y));
+                if (16..32).contains(&y) {
+                    assert!(span.is_none());
+                    continue;
+                }
+                let (mut s, mut b) = (0, 0);
+                for (p, q, r) in [
+                    (x, y, z),
+                    (x + 1, y, z),
+                    (x - 1, y, z),
+                    (x, y - 1, z),
+                    (x, y + 1, z),
+                    (x, y, z - 1),
+                    (x, y, z + 1),
+                ] {
+                    if (0..16).contains(&p) && (0..16).contains(&r) {
+                        let raw = chunk.light(p, q, r);
+                        s = s.max(raw >> 4);
+                        b = b.max(raw & 15);
+                    }
+                }
+                assert_eq!(
+                    span.unwrap().light,
+                    u16::from(b) << 12 | u16::from(s) << 4,
+                    "{x},{y},{z}"
+                );
+            }
+        }
     }
 }
 
@@ -477,6 +609,7 @@ fn worker(world: &Arc<Persistent<Seed>>) -> SavedLodSampler<Seed> {
         cache: Default::default(),
         details: Vec::new(),
         approximate: false,
+        waiting: false,
         generated: Arc::new(crate::lod::cache::DiskCache::new(
             world.save.root.join("far"),
             1,
@@ -497,7 +630,7 @@ fn local_miss_keeps_the_original_region_deadline() {
     assert!(!world.save.lod_saved(KEY.0, KEY.1));
     let group = LodRegions::address((KEY.0 >> 5, KEY.1 >> 5)).0;
     let at = world.save.lod_regions.lock().unwrap().rows[&group].checked;
-    let miss = reader.saved_columns(KEY, Instant::now());
+    let miss = reader.saved_columns(KEY, Instant::now()).unwrap();
     assert!(miss.columns.is_none());
     assert_eq!(miss.expires, at + LOD_REGION_TTL);
     assert!(!miss.current(miss.revision, miss.expires));
@@ -926,7 +1059,7 @@ fn transient_header_errors_are_not_cached_as_missing_files() {
     let backup = path.with_extension("held");
     fs::rename(&path, &backup).unwrap();
     fs::create_dir(&path).unwrap();
-    assert!(reader.saved_columns(KEY, Instant::now()).columns.is_none());
+    assert!(reader.saved_columns(KEY, Instant::now()).is_none());
     fs::remove_dir(&path).unwrap();
     fs::rename(&backup, &path).unwrap();
     check(&mut reader, Some(73));
@@ -951,8 +1084,10 @@ fn contended_region_reads_retry_after_publication() {
     let mut reader = worker(&world);
     let first = read_region_record(&save.root, &save.regions, "region", x, z);
     let busy = reader.saved_columns(KEY, Instant::now());
-    assert!(busy.columns.is_none());
-    assert!(busy.expires <= Instant::now());
+    assert!(busy.is_none());
+    let retry = save.lod_surfaces_shared(x, z, &world.registry, &world.biomes);
+    assert!(retry.columns.is_none());
+    assert!(retry.expires <= Instant::now());
     fs4::FileExt::unlock(&publishing).unwrap();
 
     // A failed open must not turn into a cached absence. Both the gameplay
@@ -1080,15 +1215,18 @@ fn retained_header_does_not_cache_a_temporary_payload_failure() {
             fs::write(&target, [0]).unwrap();
         }
         let missed = reader.saved_columns(KEY, Instant::now());
-        assert!(missed.columns.is_none());
+        assert!(missed.is_none());
         if truncated {
             fs::remove_file(&target).unwrap();
         }
         fs::rename(&backup, &target).unwrap();
-        let recovered = reader.saved_columns(KEY, Instant::now()).columns.is_some();
+        let recovered = reader
+            .saved_columns(KEY, Instant::now())
+            .is_some_and(|data| data.columns.is_some());
         assert!(
             worker(&world)
                 .saved_columns(KEY, Instant::now())
+                .unwrap()
                 .columns
                 .is_some()
         );
@@ -1102,4 +1240,408 @@ fn retained_header_does_not_cache_a_temporary_payload_failure() {
         stale.is_empty(),
         "fallback cached after restoration: {stale:?}"
     );
+}
+
+fn hold_publication(world: &Persistent<Seed>, warm: bool) -> std::fs::File {
+    save_separately(world, 73);
+    let (x, z) = KEY;
+    if warm {
+        assert!(world.save.lod_saved(x, z));
+    }
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(world.save.region_path("region", x >> 5, z >> 5))
+        .unwrap();
+    fs4::FileExt::try_lock(&file).unwrap();
+    file
+}
+
+/// Count calls that would generate a new gameplay column over an existing build.
+struct Counting;
+impl ChunkGenerator for Counting {
+    type Worker = usize;
+    fn worker(&self) -> usize {
+        0
+    }
+    fn proto(&self, count: &mut usize, _: i32, _: i32) -> Proto {
+        *count += 1;
+        Box::new(false)
+    }
+    fn restore_proto(&self, proto: &mut Proto, _: crate::chunk::SavedProto) {
+        *proto.downcast_mut::<bool>().unwrap() = true;
+    }
+    fn finish(&self, _: Proto) -> Chunk {
+        unreachable!()
+    }
+}
+
+fn gameplay(world: &Persistent<Seed>) -> Persistent<Counting> {
+    Persistent {
+        inner: Arc::new(Counting),
+        save: world.save.clone(),
+        registry: world.registry.clone(),
+        biomes: world.biomes.clone(),
+    }
+}
+
+#[test]
+fn gameplay_busy_save_never_generates_a_replacement() {
+    for warm in [false, true] {
+        let (_dir, world) = fixture();
+        let game = gameplay(&world);
+        let mut calls = 0;
+        let (x, z) = KEY;
+        if warm {
+            save_separately(&world, 31);
+            assert!(matches!(
+                game.start_chunk(&mut calls, x, z),
+                ChunkStart::Saved(_)
+            ));
+        }
+        let lock = hold_publication(&world, false);
+        let path = game.save.region_path("region", x >> 5, z >> 5);
+        for _ in 0..3 {
+            let result = game.start_chunk(&mut calls, x, z);
+            assert_eq!(calls, 0);
+            assert!(matches!(result, ChunkStart::Busy));
+        }
+        fs4::FileExt::unlock(&lock).unwrap();
+        let before = fs::read(&path).unwrap();
+        let ChunkStart::Saved(chunk) = game.start_chunk(&mut calls, x, z) else {
+            panic!("the released save should load");
+        };
+        assert_eq!((chunk.x, chunk.z), KEY);
+        assert_eq!(chunk.get(0, 73, 0), 2);
+        assert_eq!(chunk.get(0, 31, 0), 0);
+        assert_eq!(calls, 0);
+        assert_eq!(fs::read(&path).unwrap(), before);
+    }
+}
+
+#[test]
+fn gameplay_negative_lookup_cannot_hide_a_new_region() {
+    let (_dir, world) = fixture();
+    let game = gameplay(&world);
+    let mut calls = 0;
+    let (x, z) = KEY;
+    assert_eq!(x >> 5, (x - 1) >> 5);
+    assert!(matches!(
+        game.start_chunk(&mut calls, x - 1, z),
+        ChunkStart::Proto(_)
+    ));
+    assert_eq!(calls, 1);
+    save_separately(&world, 73);
+    assert!(matches!(
+        game.start_chunk(&mut calls, x, z),
+        ChunkStart::Saved(_)
+    ));
+    assert_eq!(calls, 1);
+}
+
+#[test]
+fn gameplay_invalid_terrain_stays_unavailable_until_repaired() {
+    let (_dir, world) = fixture();
+    let game = gameplay(&world);
+    let mut calls = 0;
+    let (x, z) = KEY;
+    for (key, value) in [
+        ("xPos", Tag::Int(x + 32)),
+        ("zPos", Tag::Int(z - 32)),
+        ("Status", string("test:unknown")),
+        ("Status", Tag::Int(42)),
+    ] {
+        let mut bad = saved(Some(73));
+        put(&mut bad.tag, key, value);
+        write(&world, Some(bad));
+        assert!(matches!(
+            game.start_chunk(&mut calls, x, z),
+            ChunkStart::Failed
+        ));
+        assert_eq!(calls, 0);
+    }
+    write(&world, Some(saved(Some(73))));
+    assert!(matches!(
+        game.start_chunk(&mut calls, x, z),
+        ChunkStart::Saved(_)
+    ));
+    assert_eq!(calls, 0);
+}
+
+#[test]
+fn gameplay_cannot_publish_a_chunk_while_entities_are_locked() {
+    let (_dir, world) = fixture();
+    let game = gameplay(&world);
+    let mut calls = 0;
+    let (x, z) = KEY;
+    write(&world, Some(saved(Some(73))));
+    let entities = NamedTag {
+        name: "".into(),
+        tag: Tag::compound([
+            ("DataVersion", Tag::Int(DATA_VERSION)),
+            ("Position", Tag::IntArray(vec![x, z])),
+            (
+                "Entities",
+                Tag::List(vec![Tag::compound([("id", string("minecraft:pig"))])]),
+            ),
+        ]),
+    };
+    game.save
+        .write_records("entities", vec![(KEY, Some(entities))], true)
+        .unwrap();
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(game.save.region_path("entities", x >> 5, z >> 5))
+        .unwrap();
+    fs4::FileExt::try_lock(&lock).unwrap();
+    assert!(matches!(
+        game.start_chunk(&mut calls, x, z),
+        ChunkStart::Busy
+    ));
+    fs4::FileExt::unlock(&lock).unwrap();
+    let ChunkStart::Saved(chunk) = game.start_chunk(&mut calls, x, z) else {
+        panic!("read both records after release");
+    };
+    assert_eq!(chunk.entities.len(), 1);
+    assert_eq!(calls, 0);
+}
+
+#[test]
+fn gameplay_restores_partial_terrain_and_only_generates_once() {
+    let (_dir, world) = fixture();
+    let game = gameplay(&world);
+    let mut calls = 0;
+    let mut partial = saved(Some(31));
+    put(&mut partial.tag, "Status", string("minecraft:features"));
+    write(&world, Some(partial));
+    let ChunkStart::Proto(proto) = game.start_chunk(&mut calls, KEY.0, KEY.1) else {
+        panic!("restore the partially decorated column");
+    };
+    assert!(*proto.downcast_ref::<bool>().unwrap());
+    assert_eq!(calls, 1);
+}
+
+#[test]
+fn busy_grid_keeps_the_old_tile_until_the_saved_payload_can_be_read() {
+    for warm in [false, true] {
+        let (_dir, world) = fixture();
+        let file = hold_publication(&world, warm);
+        let mut reader = worker(&world);
+        // The last cell hits the lock. Even the available prefix cannot be published.
+        let grid = reader.grid((KEY.0 - 1) * 16, (KEY.1 - 1) * 16, 16, 2);
+        assert!(
+            grid.is_empty(),
+            "published {} cells with an unknown save",
+            grid.len()
+        );
+        fs4::FileExt::unlock(&file).unwrap();
+        check(&mut reader, Some(73));
+    }
+}
+
+#[test]
+fn busy_single_column_signals_waiting_once_without_synthesizing_a_surface() {
+    let (_dir, world) = fixture();
+    let file = hold_publication(&world, true);
+    let mut reader = worker(&world);
+    let (x, z) = (KEY.0 * 16, KEY.1 * 16);
+    assert!(reader.sample(x, z).is_none());
+    assert!(reader.waited());
+    assert!(!reader.waited());
+    fs4::FileExt::unlock(&file).unwrap();
+    assert_eq!(reader.sample(x, z).unwrap().height, 74);
+    assert!(!reader.waited());
+}
+
+#[test]
+fn busy_detail_cannot_be_replaced_by_a_previous_session() {
+    for queued in [false, true] {
+        let (_dir, world) = fixture();
+        let file = hold_publication(&world, queued);
+        let mut reader = worker(&world);
+        let stale: LodSurfaces = Arc::new(std::array::from_fn(|_| crate::lod::Column::default()));
+        reader.generated.put(KEY.0, KEY.1, &stale);
+        if queued {
+            reader.details.push((0, Instant::now(), (KEY, stale)));
+        } else {
+            reader.request_detail(&[KEY], [0, 0]);
+        }
+        assert!(
+            reader.drain_details().is_empty(),
+            "stale generated detail queued={queued}"
+        );
+        fs4::FileExt::unlock(&file).unwrap();
+        reader.request_detail(&[KEY], [0, 0]);
+        let delivered = reader.drain_details();
+        assert_eq!(delivered.len(), 1);
+        assert_eq!(delivered[0].1[0].surface.unwrap().height, 74);
+    }
+}
+
+#[test]
+fn busy_neighbor_cannot_publish_a_speculative_disk_record() {
+    struct Delivery(Vec<crate::streaming::LodDetail>);
+    impl LodSampler for Delivery {
+        fn sample(&mut self, _: i32, _: i32) -> Option<Surface> {
+            unreachable!()
+        }
+        fn drain_details(&mut self) -> Vec<crate::streaming::LodDetail> {
+            std::mem::take(&mut self.0)
+        }
+    }
+    let (_dir, world) = fixture();
+    let file = hold_publication(&world, true);
+    let mut reader = worker(&world);
+    let other = (KEY.0 + 32, KEY.1);
+    let fresh: LodSurfaces = Arc::new(std::array::from_fn(|_| crate::lod::Column::default()));
+    reader.inner = Box::new(Delivery(vec![(KEY, fresh.clone()), (other, fresh.clone())]));
+    let results = reader.drain_details();
+    assert!(reader.generated.get(KEY.0, KEY.1).is_none());
+    assert_eq!(results, vec![(other, fresh.clone())]);
+    assert_eq!(reader.generated.get(other.0, other.1), Some(fresh));
+    fs4::FileExt::unlock(&file).unwrap();
+    // Restore normal sampling after the injected batch. Keep this worker
+    // and its caches across the failed and successful reads.
+    reader.inner = world.inner.clone().lod_sampler();
+    check(&mut reader, Some(73));
+}
+
+#[test]
+fn wrong_saved_position_cannot_replace_the_requested_columns() {
+    for field in ["xPos", "zPos"] {
+        let (_dir, world) = fixture();
+        let mut reader = worker(&world);
+        let mut misplaced = saved(Some(73));
+        put(&mut misplaced.tag, field, Tag::Int(0));
+        write(&world, Some(misplaced));
+        assert!(
+            reader.grid(KEY.0 * 16, KEY.1 * 16, 16, 1).is_empty(),
+            "{field}"
+        );
+        write(&world, Some(saved(Some(64))));
+        check(&mut reader, Some(64));
+    }
+}
+
+#[test]
+fn retained_region_reopens_after_a_replacement() {
+    let (_dir, world) = fixture();
+    let game = gameplay(&world);
+    let mut calls = 0;
+    let (x, z) = KEY;
+    save_separately(&world, 31);
+    let ChunkStart::Saved(first) = game.start_chunk(&mut calls, x, z) else {
+        panic!("missing original");
+    };
+    assert_eq!(first.get(0, 31, 0), 2);
+    let path = world.save.region_path("region", x >> 5, z >> 5);
+    let backup = path.with_extension("bak");
+    fs::rename(&path, &backup).unwrap();
+    save_separately(&world, 73);
+    let before = [fs::read(&path).unwrap(), fs::read(&backup).unwrap()];
+    assert!(matches!(
+        game.start_chunk(&mut calls, x, z),
+        ChunkStart::Failed | ChunkStart::Busy
+    ));
+    let ChunkStart::Saved(fresh) = game.start_chunk(&mut calls, x, z) else {
+        panic!("the next job still used the displaced file");
+    };
+    assert_eq!(fresh.get(0, 73, 0), 2);
+    assert_eq!(fresh.get(0, 31, 0), 0);
+    assert_eq!(calls, 0);
+    assert_eq!(
+        before,
+        [fs::read(&path).unwrap(), fs::read(&backup).unwrap()]
+    );
+}
+
+#[test]
+fn retained_region_reopens_only_on_a_new_save_request() {
+    let (_dir, world) = fixture();
+    let (x, z) = KEY;
+    let cache = &world.save.regions;
+    let root = &world.save.root;
+    let record = |height| Record::Tag(Arc::new(saved(Some(height))));
+    let write = |height| write_region_records(root, cache, "region", &[(KEY, &record(height))]);
+    write(31).unwrap();
+    let path = world.save.region_path("region", x >> 5, z >> 5);
+    let backup = path.with_extension("bak");
+    fs::rename(&path, &backup).unwrap();
+    save_separately(&world, 73);
+    let old = fs::read(&backup).unwrap();
+    let replaced = fs::read(&path).unwrap();
+    assert!(write(51).is_err());
+    assert_eq!(fs::read(&path).unwrap(), replaced);
+    assert_eq!(fs::read(&backup).unwrap(), old);
+    write(48).unwrap();
+    assert_eq!(fs::read(&backup).unwrap(), old);
+    let after = read_region_record(root, &RegionCache::default(), "region", x, z)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        after.tag.get("sections"),
+        saved(Some(48)).tag.get("sections")
+    );
+}
+
+#[test]
+fn retained_region_miss_does_not_hide_unresolved_publication() {
+    for warm in [false, true] {
+        let (_dir, world) = fixture();
+        let (x, z) = KEY;
+        let game = gameplay(&world);
+        let mut calls = 0;
+        if warm {
+            assert!(matches!(
+                game.start_chunk(&mut calls, x - 1, z),
+                ChunkStart::Proto(_)
+            ));
+        }
+        let path = world.save.region_path("region", x >> 5, z >> 5);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let pending = path.with_extension("mca.horizon-pending");
+        fs::write(&pending, b"pending").unwrap();
+        let result = game.start_chunk(&mut calls, x, z);
+        assert!(
+            matches!(result, ChunkStart::Busy),
+            "generation with an orphan marker, cached={warm}"
+        );
+        let mut reader = worker(&world);
+        assert!(reader.saved_columns(KEY, Instant::now()).is_none());
+        assert_eq!(calls, usize::from(warm));
+        assert!(!path.exists());
+        assert_eq!(fs::read(&pending).unwrap(), b"pending");
+        fs::remove_file(pending).unwrap();
+        save_separately(&world, 73);
+        assert!(matches!(
+            game.start_chunk(&mut calls, x, z),
+            ChunkStart::Saved(_)
+        ));
+        check(&mut reader, Some(73));
+    }
+}
+
+#[test]
+fn retained_region_late_error_cannot_evict_a_newer_handle() {
+    let (_dir, world) = fixture();
+    let (x, z) = KEY;
+    let key = (x >> 5, z >> 5);
+    let cache = &world.save.regions;
+    let path = world.save.region_path("region", key.0, key.1);
+    save_separately(&world, 31);
+    let get = || cached_region(cache, key, &path, false).unwrap().unwrap();
+    let first = get();
+    let fail = |kind| {
+        use_region(cache, key, &first, |_| {
+            Err::<(), _>(std::io::Error::from(kind))
+        })
+    };
+    assert!(fail(std::io::ErrorKind::WouldBlock).is_err());
+    assert!(Arc::ptr_eq(&first, &get()));
+    assert!(fail(std::io::ErrorKind::InvalidData).is_err());
+    let second = get();
+    assert!(!Arc::ptr_eq(&first, &second));
+    assert!(fail(std::io::ErrorKind::InvalidData).is_err());
+    assert!(Arc::ptr_eq(&second, &get()));
 }
