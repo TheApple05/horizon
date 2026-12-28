@@ -475,3 +475,60 @@ fn clearing_first_after_reopen_preserves_the_other_allocations() {
         record(8000).compressed
     );
 }
+
+#[test]
+fn a_shared_sector_is_free_only_after_its_last_owner_leaves() {
+    let dir = Directory::new();
+    let path = dir.region();
+    let pos = |i| ChunkPos::new(-32 + i, 0);
+    for owners in [2, 3] {
+        let mut bytes = vec![0; 3 * 4096];
+        for i in 0..owners {
+            bytes[4 * i..4 * i + 4].copy_from_slice(&[0, 0, 2, 1]);
+        }
+        bytes[4096..4100].copy_from_slice(&8u32.to_be_bytes());
+        bytes[8192..8198].copy_from_slice(&[0, 0, 0, 2, 3, 11]);
+        fs::write(&path, bytes).unwrap();
+        let mut file = RegionFile::open_writable(&path, false).unwrap();
+        for i in 1..owners as i32 {
+            assert!(file.clear(pos(i), 99).unwrap());
+            file.write(pos(4 + i), &record(1)).unwrap();
+            let mut fresh = RegionFile::open(&path).unwrap();
+            let survivor = fresh.read(pos(0)).unwrap().unwrap();
+            assert_eq!(survivor.compressed, [11]);
+            assert_eq!(survivor.timestamp, 8);
+        }
+        assert!(file.clear(pos(0), 100).unwrap());
+        file.write(pos(7), &record(1)).unwrap();
+        assert_eq!(fs::read(&path).unwrap()[28..32], [0, 0, 2, 1]);
+    }
+}
+
+#[test]
+fn rewriting_a_partly_shared_run_releases_only_its_unshared_prefix() {
+    let dir = Directory::new();
+    // The first chunk claims 2..5 and the second claims 3..6.
+    let mut bytes = vec![0; 6 * 4096];
+    bytes[..8].copy_from_slice(&[0, 0, 2, 3, 0, 0, 3, 3]);
+    bytes[8192..8198].copy_from_slice(&[0, 0, 0, 2, 3, 42]);
+    bytes[12288..12294].copy_from_slice(&[0, 0, 0, 2, 3, 11]);
+    fs::write(dir.region(), bytes).unwrap();
+    let mut file = RegionFile::open_writable(dir.region(), false).unwrap();
+    file.write(ChunkPos::new(-32, 0), &record(1)).unwrap();
+    file.write(ChunkPos::new(-30, 0), &record(1)).unwrap();
+    file.write(ChunkPos::new(-29, 0), &record(4096)).unwrap();
+    let mut fresh = RegionFile::open(dir.region()).unwrap();
+    assert_eq!(
+        fresh
+            .read(ChunkPos::new(-31, 0))
+            .unwrap()
+            .unwrap()
+            .compressed,
+        [11]
+    );
+    let bytes = fs::read(dir.region()).unwrap();
+    assert_eq!(
+        &bytes[..16],
+        &[0, 0, 6, 1, 0, 0, 3, 3, 0, 0, 2, 1, 0, 0, 7, 2]
+    );
+}

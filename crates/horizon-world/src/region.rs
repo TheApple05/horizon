@@ -61,6 +61,8 @@ pub struct RegionFile {
     /// The sectors in use (`RegionBitmap`): the header's two and every
     /// chunk's. Empty until the first mutation.
     used: Vec<bool>,
+    /// Multiple retained locations claimed at least one common sector on open.
+    overlapping: bool,
 }
 
 pub fn position_from_path(path: &Path) -> io::Result<ChunkPos> {
@@ -195,6 +197,7 @@ impl RegionFile {
             offsets,
             timestamps,
             used: Vec::new(),
+            overlapping: false,
         })
     }
 
@@ -203,8 +206,22 @@ impl RegionFile {
     fn prepare_bitmap(&mut self) {
         if self.used.is_empty() {
             self.force(0, 2);
-            for offset in self.offsets.into_iter().filter(|&o| o != 0) {
-                self.force((offset >> 8) as usize, (offset & 255) as usize);
+            for &offset in &self.offsets {
+                if offset == 0 {
+                    continue;
+                }
+                let start = (offset >> 8) as usize;
+                let end = start + (offset & 255) as usize;
+                if start == self.used.len() {
+                    self.used.resize(end, true);
+                    continue;
+                }
+                if end > self.used.len() {
+                    self.used.resize(end, false);
+                }
+                let sectors = &mut self.used[start..end];
+                self.overlapping |= sectors.contains(&true);
+                sectors.fill(true);
             }
         }
     }
@@ -221,6 +238,19 @@ impl RegionFile {
         let end = (start + count).min(self.used.len());
         if start < end {
             self.used[start..end].fill(false);
+            // Vanilla accepts overlapping locations. The writer has removed
+            // or replaced the old location, so keep every part of this run
+            // still claimed by another slot. New allocations never overlap.
+            if self.overlapping {
+                for &offset in &self.offsets {
+                    let other = (offset >> 8) as usize;
+                    let lo = start.max(other);
+                    let hi = end.min(other + (offset & 255) as usize);
+                    if lo < hi {
+                        self.used[lo..hi].fill(true);
+                    }
+                }
+            }
         }
     }
     /// `RegionBitmap.allocate`: the first run of free sectors long enough
