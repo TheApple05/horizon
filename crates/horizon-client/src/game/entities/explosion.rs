@@ -348,6 +348,15 @@ pub(super) fn blast_spares_decorations(
 /// side), so the floors of the ends moved out by this bound the cells it visits.
 const RAY_SLACK: f64 = 1.0e-3;
 const AIR_MEMO_REACH: i32 = 12;
+
+/// For a vanilla 0.98-wide primed TNT in a certified empty cube. At the
+/// near end even the farthest corner of its box grown by 0.5 lies less
+/// than 2.1 from its feet (0.99, 1.48, 0.99). At the far end a whole
+/// block for the box and a whole block for the ray still fit with slack.
+/// Use the normal box and rays at either boundary of the clear region.
+fn within_empty_tnt_cube(distance: f64) -> bool {
+    (2.25..=f64::from(AIR_MEMO_REACH - 3)).contains(&distance)
+}
 /// The first and last cell of an axis that rays with ends from `a` to `b` can visit.
 fn ray_cells(a: f64, b: f64) -> (i32, i32) {
     (
@@ -1528,21 +1537,27 @@ impl Game<'_> {
         diameter: f64,
         blast: &Blast,
         seen: bool,
+        vanilla_tnt_in_air: bool,
     ) -> Option<Hit> {
         if entity.ignores_explosion(blast) || !entity.pushed_by_explosion() {
             return None;
         }
         let feet = entity.position();
-        let dist = blast_distance(center, [feet.x, feet.y, feet.z]) / diameter;
+        let distance = blast_distance(center, [feet.x, feet.y, feet.z]);
+        let dist = distance / diameter;
         if dist > 1.0 {
             return None;
         }
-        let b = entity.explosion_box();
-        let (lo, hi) = (b.min_position(), b.max_position());
-        let exposure = if seen {
-            self.seen_percent(center, [lo.x, lo.y, lo.z], [hi.x, hi.y, hi.z])
+        let exposure = if seen && vanilla_tnt_in_air && within_empty_tnt_cube(distance) {
+            1.0
         } else {
-            0.0
+            let b = entity.explosion_box();
+            let (lo, hi) = (b.min_position(), b.max_position());
+            if seen {
+                self.seen_percent(center, [lo.x, lo.y, lo.z], [hi.x, hi.y, hi.z])
+            } else {
+                0.0
+            }
         };
         let dir = blast_direction(
             center,
@@ -1805,7 +1820,15 @@ impl Game<'_> {
                 && !mod_api::__private::listened(mod_api::HookId::ExplosionKnockback)
                 && let Some(rest) = cursor.remaining_tnt(&self.tnts)
             {
-                for i in std::iter::once(first).chain(rest) {
+                let seen = hurts || knockback != 0.0;
+                let mut clear = false;
+                for (n, i) in std::iter::once(first).chain(rest).enumerate() {
+                    // The third query can establish the empty cube. This
+                    // loop edits only velocity, so no change to blocks or
+                    // chunks can invalidate it between these neighbours.
+                    if n == 2 && seen {
+                        clear = self.collider_memo(center).is_some_and(|m| m.clear_box);
+                    }
                     let t = &self.tnts[i];
                     if t.is_removed()
                         || t.selector_target()
@@ -1813,9 +1836,14 @@ impl Game<'_> {
                     {
                         continue;
                     }
-                    let Some(hit) =
-                        self.blast_hit(t, center, diameter, &blast, hurts || knockback != 0.0)
-                    else {
+                    let Some(hit) = self.blast_hit(
+                        t,
+                        center,
+                        diameter,
+                        &blast,
+                        seen,
+                        clear && t.size_answer.is_none(),
+                    ) else {
                         continue;
                     };
                     #[cfg(feature = "testing")]
@@ -1848,7 +1876,7 @@ impl Game<'_> {
             let visited = with_entity!(self, handle, e => self.combat.visits(e.id()));
             let hit = if visited {
                 let seen = hurts || knockback != 0.0;
-                with_entity!(self, handle, e => self.blast_hit(e, center, diameter, &blast, seen))
+                with_entity!(self, handle, e => self.blast_hit(e, center, diameter, &blast, seen, false))
             } else {
                 None
             };
@@ -4203,6 +4231,33 @@ mod exposure_shortcut_tests {
                     open += 1;
                 } else {
                     partial += 1;
+                }
+            }
+        }
+        // A stable TNT run can share one empty-cube answer. Compare
+        // inclusive distances, diagonals and both adjacent floats with
+        // the actual collider rays before testing a block write below.
+        let origin = [15.5, 231.0, 15.5];
+        for _ in 0..3 {
+            let _ = game.collider_memo(origin);
+        }
+        assert!(game.collider_memo(origin).is_some_and(|m| m.clear_box));
+        let size = horizon_gameplay::tnt::PrimedTnt::SIZE;
+        let half = size * 0.5;
+        for d in [2.25_f64, 4.0, 8.0, 9.0] {
+            for dir in [
+                [1.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0],
+                [0.0, -1.0, 0.0],
+                [-0.6, 0.0, 0.8],
+            ] {
+                let feet: [f64; 3] = std::array::from_fn(|i| origin[i] + dir[i] * d);
+                for p in [feet.map(f64::next_down), feet, feet.map(f64::next_up)] {
+                    if super::within_empty_tnt_cube(super::blast_distance(origin, p)) {
+                        let lo = [p[0] - half, p[1], p[2] - half];
+                        let hi = [p[0] + half, p[1] + size, p[2] + half];
+                        assert_eq!(game.seen_percent_rays(origin, lo, hi, None, false), 1.0);
+                    }
                 }
             }
         }
