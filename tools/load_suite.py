@@ -46,6 +46,11 @@ def sorter(x, y=Y, z=Z):
 
 def machines(scene, n):
     commands = [f"fill -16 {Y} -18 16 {Y + 10} -17 obsidian"]
+    if scene == "mixed":
+        # A single wall does not stop a charge launched over or around it.
+        # Put the protective shell outside the inspected volume. Its clear
+        # sides and roof keep every moving block visible from the same camera.
+        commands.insert(0, "fill -16 194 -37 17 206 -18 barrier outline")
     for i in range(n):
         commands.extend(sorter(-12 + 3 * i))
     if scene == "farms":
@@ -153,7 +158,30 @@ def tracked(ctl, scene):
     return {k: counts.get("minecraft:" + k, 0) for k in kinds}
 
 
-def check_output(args, report):
+def check_sorters(layout, scale):
+    """A stopped return hopper keeps one item when the filter locks again.
+    Check each compartment separately, including spare slots and filler."""
+    inventory = {(x, y, z): slots for x, y, z, slots in layout["inventory"]}
+    blocks = {(x, y, z): state for x, y, z, state in layout["blocks"]}
+    for i in range(scale):
+        x = -12 + 3 * i
+        for pos, stacks in [
+            ((x, Y+2, Z-1), [(0, "iron_ingot", 31)]),
+            ((x, Y+2, Z), [(0, "iron_ingot", 1)]),
+            ((x, Y+3, Z), [(0, "iron_ingot", 41), (1, "diorite", 1), (2, "granite", 1),
+                           (3, "andesite", 1), (4, "tuff", 1)]),
+            ((x, Y+4, Z), [(1, "cobblestone", 16)]),
+        ]:
+            actual = [(slot, value["item"], value["count"])
+                      for slot, value in enumerate(inventory.get(pos, [])) if value]
+            if actual != [(slot, "minecraft:" + kind, count) for slot, kind, count in stacks]:
+                raise RuntimeError(f"wrong sorter contents at {pos} ({actual})")
+        hopper = blocks.get((x, Y+2, Z), "")
+        if not hopper.startswith("minecraft:hopper[") or "enabled=false" not in hopper:
+            raise RuntimeError(f"return hopper at x={x} did not lock")
+
+
+def check_output(args, report, sample):
     before, after = report["before"], report["after"]
     if args.scene in ("farms", "redstone", "mixed"):
         if len(before["signals"]) != args.scale:
@@ -162,12 +190,15 @@ def check_output(args, report):
             raise RuntimeError("wrong filter or supply inventory")
         if after["stored"].get("minecraft:iron_ingot") != 73 * args.scale:
             raise RuntimeError("iron lost or duplicated")
-        if args.ticks >= 320 and after["output_iron"] != 32 * args.scale:
-            raise RuntimeError("sorters did not transfer exactly 32 ingots each")
+        if args.ticks >= 320:
+            check_sorters(sample, args.scale)
         if args.scene == "farms":
             wheat = after["stored"].get("minecraft:wheat", 0)
-            if wheat == 0 or wheat + after["ground_items"] != 96 * args.scale:
+            expected = 96 * args.scale
+            if before["ground_items"] != expected or not wheat or wheat + after["ground_items"] != expected:
                 raise RuntimeError("missing farm production")
+            if before["ground_xp"] != expected or after["ground_xp"] != expected:
+                raise RuntimeError("incorrect farm XP total")
     elif args.scene == "physics":
         if after["counts"].get("minecraft:sand") != 45 * args.scale:
             raise RuntimeError("wrong landing count")
@@ -436,7 +467,7 @@ def run(args):
                     raise RuntimeError("sand did not land on its original footprint")
             if args.shots:
                 ctl(f"screenshot {args.out / 'after.png'}")
-            check_output(args, report)
+            check_output(args, report, sample)
             if args.scene == "farms":
                 collection(ctl, args, report)
         load.effects(ctl, report, "end")
