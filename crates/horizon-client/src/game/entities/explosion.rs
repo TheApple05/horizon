@@ -2549,9 +2549,14 @@ impl Game<'_> {
                 targets.swap(i - 1, swap);
             }
             let mut drops = ExplosionDrops::default();
-            for &pos in targets.iter() {
-                if self.explosion_hit_block(pos, radius, interaction, start, &mut drops)? {
-                    hit += 1;
+            // A mid-air blast still shuffles and reports the full list.
+            // Test after hooks and entity damage. A single non-air cell
+            // requires the ordered walk: one hit can change the next one.
+            if !self.explosion_only_air(targets) {
+                for &pos in targets.iter() {
+                    if self.explosion_hit_block(pos, radius, interaction, start, &mut drops)? {
+                        hit += 1;
+                    }
                 }
             }
             let before = std::mem::take(&mut drops.departures);
@@ -2585,6 +2590,23 @@ impl Game<'_> {
         }
         Ok(hit)
     }
+    fn explosion_only_air(&self, targets: &[[i32; 3]]) -> bool {
+        if targets.len() < 64 {
+            return false;
+        }
+        let (mut lo, mut hi) = (targets[0], targets[0]);
+        for p in &targets[1..] {
+            for axis in 0..3 {
+                lo[axis] = lo[axis].min(p[axis]);
+                hi[axis] = hi[axis].max(p[axis]);
+            }
+        }
+        let facts = self.res.facts();
+        !horizon_client::block_contact::may_hold_near(&self.world, lo, hi, |state| {
+            !facts.is_air(state)
+        })
+    }
+
     fn explosion_hit_block(
         &mut self,
         pos: [i32; 3],
@@ -3096,6 +3118,55 @@ mod tests {
             }
             mod_api::Flow::Continue
         }
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn air_explosion_keeps_shuffle_and_rechecks_the_current_world() {
+        use crate::game::native_entity_refs::tests::with_game;
+        with_game(|game| {
+            game.options.dedicated = Some(Vec::new());
+            game.world.chunks.insert(
+                (0, 0),
+                std::sync::Arc::new(horizon_client::chunk::Chunk::empty(0, 0)),
+            );
+            let mut positions: Vec<_> = (-4..4)
+                .flat_map(|x| (-4..4).map(move |z| [x, 64, z]))
+                .collect();
+            let mode = BlockInteraction::Destroy;
+            let start =
+                game.explosion_start([0.0, 64.0, 0.0], 4.0, mode, false, "minecraft:explosion");
+            let mut expected = positions.clone();
+            game.world.random.set_seed(92);
+            for i in (2..=expected.len()).rev() {
+                let swap = game.world.random.next_int_bound(i as i32).unwrap() as usize;
+                expected.swap(i - 1, swap);
+            }
+            let next = game.world.random.next_int();
+            game.world.random.set_seed(92);
+            assert!(game.explosion_only_air(&positions));
+            assert_eq!(
+                game.explosion_block_step(&mut positions, 4.0, mode, false, &start)
+                    .unwrap(),
+                0
+            );
+            assert_eq!(positions, expected);
+            assert_eq!(game.world.random.next_int(), next);
+            let dirt = game
+                .pack
+                .assets
+                .registry
+                .default_state("minecraft:dirt")
+                .unwrap();
+            game.world.set(3, 64, 3, dirt).unwrap();
+            assert!(!game.explosion_only_air(&positions));
+            assert_eq!(
+                game.explosion_block_step(&mut positions, 4.0, mode, false, &start)
+                    .unwrap(),
+                1
+            );
+            assert!(game.res.facts().is_air(game.world.block(3, 64, 3)));
+        });
     }
 
     /// A no-op listener preserves cross-block merging and level-random draws.
