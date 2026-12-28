@@ -494,7 +494,21 @@ def busy_frames(samples, rows, raw, report, other=False):
     frames = raw["frame_ms"][left:right]
     report["busy"] = dict(start_tick=busy[0], end_tick=busy[-1], first_frame=left, end_frame=right,
                           frame_ms=distribution(frames), fps=1000/statistics.mean(frames) if frames else None)
-    views = [viewpoint(s) for s in samples[max(start,0):end+1]]
+    # Movement before detonation can cost more than the burst. Split only
+    # at observed boundaries. Never assign an interpolated time to a tick.
+    all_views = [viewpoint(s) for s in samples]
+    report["all_control_ms"] = distribution(v["reply_ms"] for v in all_views)
+    if peak:
+        first = next(r["index"] for r in rows if r["blasts"])
+        last = max(r["index"] for r in rows if r["blasts"])
+        burning = [viewpoint(s) for s in samples if s["ticks"] < first]
+        if burning:
+            report["before_first_blast_ms"] = distribution(raw["frame_ms"][:burning[-1]["recorded"]])
+        settled = next((viewpoint(s) for s in samples if s["ticks"] >= last and not viewpoint(s)["tracked"]
+                        and not viewpoint(s).get("expired_waiting")), None)
+        if settled is not None:
+            report["after_removal_ms"] = distribution(raw["frame_ms"][settled["recorded"]:])
+    views = all_views[max(start,0):end+1]
     report["control_ms"] = distribution(v["reply_ms"] for v in views)
     report["sample_gaps_ms"] = distribution(
         (b["t"] - a["t"]) * 1e3 for a, b in zip(views, views[1:]))
