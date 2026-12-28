@@ -31,15 +31,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 5
-          ref: 1182d86bc7444c350fc4dab1f2a5df5b6a58bed6
+          fetch-depth: 8
+          ref: ccb6e2086aacdec742247a95a0cd250331f43712
       - name: Verify the exact client and tools together
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = 1182d86bc7444c350fc4dab1f2a5df5b6a58bed6
-          git fetch --no-tags --depth=5 https://github.com/TheApple05/horizon.git 720c7586304678861c5c966a8fbf021fb2e8f7d2
-          git -c user.name=CI -c user.email=ci@example.invalid merge --no-commit --no-ff 720c7586304678861c5c966a8fbf021fb2e8f7d2
-          test "$(git write-tree)" = 482b7cc933b7224a99e3843de7f6eb4eee609dc0
+          test "$(git rev-parse HEAD)" = ccb6e2086aacdec742247a95a0cd250331f43712
+          git fetch --no-tags --depth=8 https://github.com/TheApple05/horizon.git 9bc173cb80fa6791143b1dbf3e3083f9f5a04ea9
+          git -c user.name=CI -c user.email=ci@example.invalid merge --no-commit --no-ff 9bc173cb80fa6791143b1dbf3e3083f9f5a04ea9
+          test "$(git write-tree)" = 7a0a63880aafc4ccf546f1ee1bcb610b146283d8
           git diff --cached --check
           uname -m
           if [ "$RUNNER_OS" = macOS ]; then test "$(uname -m)" = arm64; fi
@@ -76,6 +76,39 @@ jobs:
           ctl=target/debug/horizon-ctl
           if [ "$RUNNER_OS" = Windows ]; then ctl=$ctl.exe; fi
           python tools/test_agent_session.py --scenario no-ai --bin-dir target/debug --resources target/no-ai --game "$ctl"
+      - name: Close MCP during an unresponsive Launch API probe
+        timeout-minutes: 2
+        run: |
+          python - <<'PY'
+          import json, os, pathlib, subprocess, sys, tempfile, time
+          from pathlib import Path
+          sys.path.insert(0, str(Path('tools').resolve()))
+          from test_agent_session import Mcp
+          with tempfile.TemporaryDirectory() as td:
+              pid = Path(td)/'probe.pid'
+              game = Path(td)/'probe'
+              game.write_text("#!/usr/bin/env python3\nimport time, os, pathlib\npathlib.Path(__file__).with_suffix('.pid').write_text(str(os.getpid()))\ntime.sleep(60)\n")
+              game.chmod(0o700)
+              proc = subprocess.Popen(['target/debug/horizon-ctl','mcp','--isolated'],
+                  text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+              try:
+                  mcp = Mcp(proc)
+                  args = dict(game=str(game), mode='logic', resources=str(Path('target/no-ai').resolve()))
+                  proc.stdin.write(json.dumps(dict(jsonrpc='2.0',id=12,method='tools/call',params=dict(name='launch',arguments=args)))+'\n')
+                  proc.stdin.flush()
+                  until = time.monotonic()+8
+                  while not pid.exists() and time.monotonic()<until:
+                      time.sleep(.05)
+                  assert pid.is_file(), 'probe never launched'
+                  proc.stdin.close()
+                  assert proc.wait(timeout=6)==0
+                  assert not Path('/proc',pid.read_text()).exists()
+                  print('PASS: owner EOF reaped a blocked probe in under six seconds')
+              finally:
+                  if proc.poll() is None:
+                      proc.kill()
+                      proc.wait()
+          PY
       - name: Build the offscreen pixel test
         run: cargo test --locked -p horizon-client-render --lib --no-run
       - name: Require real texture output from the requested API
