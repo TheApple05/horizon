@@ -67,9 +67,12 @@ def inventory(folder):
     return files
 
 
-def allocations(events, profile_digest, unit, duration):
+def allocations(events, profile_digest, unit, duration, meter=None):
     stream = rows(events)
-    require(next(stream, {}) == {"profile_sha256": profile_digest}, "foreign storage capture")
+    expected = {"profile_sha256": profile_digest}
+    if meter is not None:
+        expected["meter_sha256"] = meter
+    require(next(stream, {}) == expected, "foreign storage capture or meter")
     total = peak = last = 0
     live = {}
     ended = False
@@ -102,7 +105,7 @@ def allocations(events, profile_digest, unit, duration):
     return {k: v[:2] for k, v in live.items()}, total, peak
 
 
-def reduce_image(profile, checksum, events, world, mapping):
+def reduce_image(profile, checksum, events, world, mapping, *, active_end_ns=0):
     fields(profile, "schema kind run device workload_sha256 observer_sha256 block_bytes page_cap zlib canonical")
     observer = profile["observer_sha256"]
     require(profile["schema"] == "horizon-storage-1" and profile["kind"] == "capture"
@@ -113,8 +116,8 @@ def reduce_image(profile, checksum, events, world, mapping):
     require(unit & (unit - 1) == 0 and cap <= hlod.MAX_INPUT and profile["zlib"] == zlib.ZLIB_RUNTIME_VERSION,
             "unsupported allocation or codec profile")
     coverage = mapping["coverage"]
-    duration = max(coverage["duration_ns"], mapping["map_ns_upper"])
-    files, total, peak = allocations(events, checksum, unit, duration)
+    duration = max(coverage["duration_ns"], mapping["finish_ns_upper"], active_end_ns)
+    files, total, peak = allocations(events, checksum, unit, duration, mapping["meter_sha256"])
     folder = events.with_name("storage-image")
     require(files == inventory(folder), "storage image does not match final ledger")
     names = {name for name in files if name.lower().endswith(".hlod")}

@@ -232,6 +232,10 @@ def reduce_jobs(db, plan, events, lock=None, world=None):
     coverage = source_inventory(db, scope, lock, world) if lock is not None else None
     stream = rows(events)
     start = next(stream, {})
+    meter = start.get("meter_sha256")
+    if "meter_sha256" in start:
+        require(coverage and type(meter) is str and HEX.fullmatch(meter), "bad mapping meter binding")
+        del start["meter_sha256"]
     require(
         set(start) == {"plan_sha256", "request_ns", "uncertainty_ns", "epoch", "revision"},
         "missing T0 or clock bounds",
@@ -314,6 +318,9 @@ def reduce_jobs(db, plan, events, lock=None, world=None):
         longest_dependency_chain=path[::-1],
         dependency_work_ns=longest,
         elapsed_ns=last - t0,
+        meter_sha256=meter,
+        request_ns_lower=t0 - uncertainty,
+        finish_ns_upper=last + uncertainty,
         map_ns_upper=upper,
         under_ten_seconds=upper < LIMIT,
         ceiling="OPEN",

@@ -45,8 +45,10 @@ the projection itself. These LOD columns alone cannot establish full fidelity.
 
 ## Measure allocation through publication
 
-The storage role names a JSONL log starting with a single-field object
-`{"profile_sha256":"<digest of exact profile bytes>"}`. Start the ledger
+The storage role names a JSONL log starting with the profile binding
+`{"profile_sha256":"<digest of exact profile bytes>"}`. For separate
+[metering](CODEX.md#charge-the-entire-mapping-interval), include the
+matching `meter_sha256` in the same header. Start the ledger
 empty and record existing files before mutation. Include every subsequent
 file transition, with zero-based contiguous sequence numbers and elapsed
 nanoseconds in nondecreasing order. Record independent total allocated file
