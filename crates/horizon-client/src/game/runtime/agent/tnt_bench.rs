@@ -400,10 +400,14 @@ impl Game<'_> {
             .call(move |game| {
                 game.in_owner_level(move |g| {
                     let flight = g.lan.as_ref().and_then(|host| {
-                        let player = host.hub.guests.iter().find(|guest|
+                        let player = host.hub.guests.iter().find(|guest| {
                             guest.address == horizon_client::lan::conn::MEMORY_ADDRESS
-                        )?;
-                        Some((player.creative(), player.spectator(), player.abilities.flying))
+                        })?;
+                        Some((
+                            player.creative(),
+                            player.spectator(),
+                            player.abilities.flying,
+                        ))
                     });
                     if g.dim != Dim::Overworld
                         || !g.clock.frozen()
@@ -459,7 +463,7 @@ impl Game<'_> {
                             }
                         }
                     }
-                    Ok::<_,String>((g.tnts.len(), flight))
+                    Ok::<_, String>((g.tnts.len(), flight))
                 })
             })
             .ok_or(NO_ANSWER)??;
