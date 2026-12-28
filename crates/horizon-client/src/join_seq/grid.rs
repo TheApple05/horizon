@@ -83,12 +83,42 @@ pub(super) fn locate_dense<T: Joined>(items: &[T], join: JoinSeq) -> Option<usiz
     locate_near(items, join, offset)
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum Region {
+    Box([f64; 3], [f64; 3]),
+    Sphere([f64; 3]),
+}
+
+impl Region {
+    /// The distance to the closest point of the closed cell is a lower
+    /// bound on the distance to every member. Saturating coordinates at
+    /// either end of i32 can also file points beyond the nominal edge.
+    fn excludes(self, cell: [i32; 3], reach: f64) -> bool {
+        let Self::Sphere(center) = self else {
+            return false;
+        };
+        let mut distance = 0.0;
+        for (k, c) in cell.into_iter().enumerate() {
+            if c == i32::MIN || c == i32::MAX {
+                return false;
+            }
+            let edge = f64::from(c) * CELL;
+            let d = center[k].clamp(edge, edge + CELL) - center[k];
+            distance += d * d;
+        }
+        distance > reach * reach
+    }
+}
+
 #[derive(Debug)]
 struct PointHint {
     join: JoinSeq,
     // The list index plus the number removed from the front since the
     // last build. A middle removal can make the hint stale at any time.
     slot: usize,
+    // The last position supplied by grid_point. sync refreshes this even
+    // when a move stayed in the same cell.
+    point: [f64; 3],
 }
 
 #[derive(Debug, Default)]
@@ -160,16 +190,17 @@ impl JoinGrid {
             if let Some(p) = e.grid_point() {
                 self.unbounded |= p.into_iter().any(f64::is_nan);
                 let (join, cell) = (e.join_seq(), cell_of(p));
-                self.file(join, cell, index);
+                self.file(join, cell, index, p);
             }
         }
     }
-    fn file(&mut self, join: JoinSeq, cell: [i32; 3], index: usize) {
+    fn file(&mut self, join: JoinSeq, cell: [i32; 3], index: usize, point: [f64; 3]) {
         let entries = self.cells.entry(cell).or_default();
         self.at.insert(join, (cell, entries.len()));
         entries.push(PointHint {
             join,
             slot: index.wrapping_add(self.front),
+            point,
         });
     }
     fn unfile(&mut self, join: JoinSeq) {
@@ -210,10 +241,11 @@ impl JoinGrid {
                 && let Some(entries) = self.cells.get_mut(&old)
             {
                 entries[i].slot = index.wrapping_add(self.front);
+                entries[i].point = point;
                 continue;
             }
             self.unfile(join);
-            self.file(join, cell, index);
+            self.file(join, cell, index, point);
         }
         self.dirty = dirty;
         self.dirty.clear();
@@ -232,7 +264,7 @@ impl JoinGrid {
         entry.slot = index.wrapping_add(self.front);
         Some(index)
     }
-    /// The indices, ascending, of the entities whose grid point is within `reach` of the box `lo..hi`
+    /// The indices, ascending, of the entities whose grid point is within `reach` of the query region
     /// (so a superset of those whose own box meets it, when `reach` is the largest distance from a
     /// point to the edge of its box). May omit rows known to be out of reach via
     /// `skip`. None when the box touches too many cells.
@@ -240,15 +272,18 @@ impl JoinGrid {
         &mut self,
         items: &[T],
         locate: impl Fn(JoinSeq) -> Option<usize>,
-        lo: [f64; 3],
-        hi: [f64; 3],
+        region: Region,
         reach: f64,
-        skip: impl Fn(&T) -> bool,
+        skip: impl Fn([f64; 3]) -> bool,
     ) -> Option<Vec<usize>> {
         self.sync(items, &locate);
         if self.unbounded {
             return None;
         }
+        let (lo, hi) = match region {
+            Region::Box(lo, hi) => (lo, hi),
+            Region::Sphere(center) => (center, center),
+        };
         let (from, to) = (
             cell_of(lo.map(|v| v - reach)),
             cell_of(hi.map(|v| v + reach)),
@@ -268,10 +303,19 @@ impl JoinGrid {
         for x in from[0]..=to[0] {
             for y in from[1]..=to[1] {
                 for z in from[2]..=to[2] {
+                    if region.excludes([x, y, z], reach) {
+                        continue;
+                    }
                     let Some(entries) = self.cells.get_mut(&[x, y, z]) else {
                         continue;
                     };
                     for entry in entries {
+                        // Read adjacent coordinates before following a hint
+                        // into the much larger entity array. A match still
+                        // has to resolve to the resident join.
+                        if skip(entry.point) {
+                            continue;
+                        }
                         let hint = entry.slot.wrapping_sub(self.front);
                         let join = entry.join;
                         let index = if items.get(hint).is_some_and(|e| e.join_seq() == join) {
@@ -285,9 +329,7 @@ impl JoinGrid {
                             dead.push(join);
                             continue;
                         };
-                        if !skip(&items[index]) {
-                            found.push(index);
-                        }
+                        found.push(index);
                     }
                 }
             }
@@ -353,11 +395,44 @@ mod tests {
         grid.indices(
             items,
             locate,
-            [9.0, -1.0, -1.0],
-            [12.0, 1.0, 1.0],
+            Region::Box([9.0, -1.0, -1.0], [12.0, 1.0, 1.0]),
             0.5,
             |_| false,
         )
+    }
+
+    #[test]
+    fn spherical_candidates_refresh_inside_the_cell_and_leave_box_corners_intact() {
+        let mut grid = JoinGrid::unbuilt();
+        let mut rows = points(&[5.01, 4.0, 3.0, -12.0]);
+        rows[1].at = [4.0; 3];
+        rows[2].at = [3.0, 4.0, 0.0];
+        let origin = [0.0; 3];
+        let query = |g: &mut JoinGrid, v: &[Point], region| {
+            g.indices(
+                v,
+                |j| v.iter().position(|r| r.join == j),
+                region,
+                5.0,
+                |pt| pt[0].abs() > 5.0,
+            )
+            .unwrap()
+        };
+        // A degenerate box still covers the far corner. A sphere
+        // includes the tangent point but can reject the corner cell.
+        assert_eq!(query(&mut grid, &rows, Region::Box(origin, origin)), [1, 2]);
+        assert_eq!(query(&mut grid, &rows, Region::Sphere(origin)), [2]);
+        rows[0].at[0] = 4.99;
+        grid.note(rows[0].join, 0, rows.len());
+        assert_eq!(query(&mut grid, &rows, Region::Sphere(origin)), [0, 2]);
+        rows[0].at[0] = 5.001;
+        grid.note(rows[0].join, 0, rows.len());
+        rows[3].at = [-4.75, 0., 0.];
+        grid.note(rows[3].join, 3, rows.len());
+        assert_eq!(query(&mut grid, &rows, Region::Sphere(origin)), [2, 3]);
+        // A saturated cell represents a half-infinite interval.
+        assert!(!Region::Sphere(origin).excludes([i32::MAX, 1, 0], 5.));
+        assert!(!Region::Sphere(origin).excludes([0, i32::MIN, 0], 5.));
     }
 
     #[test]
@@ -370,10 +445,9 @@ mod tests {
         let candidates = grid.indices(
             &items,
             |_| panic!("consecutive joins"),
-            [10.0, 0.0, 0.0],
-            [12.0, 0.0, 0.0],
+            Region::Box([10.0, 0.0, 0.0], [12.0, 0.0, 0.0]),
             0.0,
-            |p| p.at[0] > 11.0,
+            |p| p[0] > 11.0,
         );
         assert_eq!(candidates, Some(vec![0, 2]));
         // The same endpoint span can occur after an out-of-order reload.
@@ -440,7 +514,13 @@ mod tests {
         // A box that touches too many cells is the caller's walk, also when the cell count overflows.
         let locate = |join| items.iter().position(|p| p.join == join);
         assert_eq!(
-            grid.indices(&items, locate, [-1.0e6; 3], [1.0e6; 3], 0.5, |_| false),
+            grid.indices(
+                &items,
+                locate,
+                Region::Box([-1.0e6; 3], [1.0e6; 3]),
+                0.5,
+                |_| false
+            ),
             None
         );
         let locate = |join| items.iter().position(|p| p.join == join);
@@ -448,8 +528,10 @@ mod tests {
             grid.indices(
                 &items,
                 locate,
-                [-2.0, -17_180_393_464.0, -34_358_689_800.0],
-                [2.0, 17_180_393_480.0, 34_358_689_800.0],
+                Region::Box(
+                    [-2.0, -17_180_393_464.0, -34_358_689_800.0],
+                    [2.0, 17_180_393_480.0, 34_358_689_800.0]
+                ),
                 0.5,
                 |_| false
             ),
@@ -542,8 +624,7 @@ mod tests {
             grid.indices(
                 &items,
                 locate,
-                [9.0, -1.0, -1.0],
-                [12.0, 1.0, 1.0],
+                Region::Box([9.0, -1.0, -1.0], [12.0, 1.0, 1.0]),
                 0.5,
                 |_| false
             ),

@@ -277,22 +277,31 @@ impl<T: Joined> Sweep<T> {
         a.iter().chain(self.rest.join_candidates(after, before))
     }
     pub fn grid_indices(&self, lo: [f64; 3], hi: [f64; 3], reach: f64) -> Option<Vec<usize>> {
-        self.grid_candidates(lo, hi, reach, |_| false)
+        self.grid_candidates(super::grid::Region::Box(lo, hi), reach, |_| false)
     }
-    pub fn grid_candidates(
+    /// A sphere query can reject whole corner cells before checking each
+    /// point. Keep storage order and use the caller's precise distance test.
+    pub fn grid_in_radius(
         &self,
-        lo: [f64; 3],
-        hi: [f64; 3],
+        center: [f64; 3],
         reach: f64,
-        skip: impl Fn(&T) -> bool,
+        skip: impl Fn([f64; 3]) -> bool,
+    ) -> Option<Vec<usize>> {
+        self.grid_candidates(super::grid::Region::Sphere(center), reach, skip)
+    }
+    fn grid_candidates(
+        &self,
+        region: super::grid::Region,
+        reach: f64,
+        skip: impl Fn([f64; 3]) -> bool,
     ) -> Option<Vec<usize>> {
         let Some(p) = &self.prefix else {
-            return self.rest.grid_candidates(lo, hi, reach, skip);
+            return self.rest.grid_candidates(region, reach, skip);
         };
-        let mut result = p.grid_candidates(lo, hi, reach, &skip)?;
+        let mut result = p.grid_candidates(region, reach, &skip)?;
         result.extend(
             self.rest
-                .grid_candidates(lo, hi, reach, skip)?
+                .grid_candidates(region, reach, skip)?
                 .into_iter()
                 .map(|i| i + p.len()),
         );
