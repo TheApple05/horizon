@@ -883,9 +883,17 @@ mod tests {
         let motion = horizon_client::motion::MotionResources::load(&root, &assets).unwrap();
         let collision = horizon_client::collisions::load(&root, assets.registry).unwrap();
         let mut world = horizon_client::world::World::test_scene(&assets, &render, 3).unwrap();
-        world.set(19, 4, 20, assets.registry.default_state("minecraft:water").unwrap()).unwrap();
+        world
+            .set(
+                19,
+                4,
+                20,
+                assets.registry.default_state("minecraft:water").unwrap(),
+            )
+            .unwrap();
         let context = crate::game::test_server_load().loop_context(LoopSide::Client, []);
-        let border = horizon_core::geometry::border::BorderGeometry::new([0., 0.], 50., 29_999_984).unwrap();
+        let border =
+            horizon_core::geometry::border::BorderGeometry::new([0., 0.], 50., 29_999_984).unwrap();
         let mut batch = JoinList::default();
         for id in 1..=5377 {
             let mut t = primed_tnt(Vec3::new(-0.05, 214.25, 15.97));
@@ -907,22 +915,51 @@ mod tests {
             batch.push(t);
         }
         let mut plain = batch.iter().cloned().collect::<Vec<_>>();
-        let state = |t: &PrimedTnt| (
-            t.id, t.previous, t.position, t.velocity, t.stuck, t.support,
-            t.on_ground, t.fuse, t.ticks, t.fall_distance.to_bits(), t.in_water
-        );
+        let state = |t: &PrimedTnt| {
+            (
+                t.id,
+                t.previous,
+                t.position,
+                t.velocity,
+                t.stuck,
+                t.support,
+                t.on_ground,
+                t.fuse,
+                t.ticks,
+                t.fall_distance.to_bits(),
+                t.in_water,
+            )
+        };
         // A distant box selects the full collision and immersion path.
         let far = horizon_core::geometry::Aabb::new(Vec3::new(8., 11., 8.), Vec3::new(9., 12., 9.));
         for _ in 0..4 {
             let mut removed = Vec::new();
             PrimedTnt::tick_client_list(
-                &mut batch, &world, &collision, &assets, &facts, &motion.fluids,
-                &context, Some(&border), Some(&motion.blocks), |t| removed.push(state(t)),
+                &mut batch,
+                &world,
+                &collision,
+                &assets,
+                &facts,
+                &motion.fluids,
+                &context,
+                Some(&border),
+                Some(&motion.blocks),
+                |t| removed.push(state(t)),
             );
             let mut expected = Vec::new();
             plain.retain_mut(|t| {
-                t.tick_among(&world, &collision, &assets, &facts, &motion.fluids,
-                    &context, Some(&border), Some(&motion.blocks), &[far]).unwrap();
+                t.tick_among(
+                    &world,
+                    &collision,
+                    &assets,
+                    &facts,
+                    &motion.fluids,
+                    &context,
+                    Some(&border),
+                    Some(&motion.blocks),
+                    &[far],
+                )
+                .unwrap();
                 if t.fuse <= 0 {
                     expected.push(state(t));
                 }

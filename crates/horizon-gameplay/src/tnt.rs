@@ -255,7 +255,9 @@ impl PrimedTnt {
                 lo.iter()
                     .chain(&hi)
                     .all(|&p| (-1_000_000_000..1_000_000_000).contains(&p))
-                    && !border.is_some_and(|b| b.is_inside_close_to_border(self.position.x, self.position.z, sweep))
+                    && !border.is_some_and(|b| {
+                        b.is_inside_close_to_border(self.position.x, self.position.z, sweep)
+                    })
                     && !horizon_client::block_contact::may_hold_near(world, lo, hi, |state| {
                         state != world.air
                     })
@@ -309,7 +311,9 @@ impl PrimedTnt {
                 t.advance_in_air(t.velocity, false, |_| Some(speed));
             } else {
                 // A failed fluid lookup leaves it where the move put it.
-                let _ = t.tick(world, collision, assets, facts, fluids, context, border, blocks);
+                let _ = t.tick(
+                    world, collision, assets, facts, fluids, context, border, blocks,
+                );
             }
             if t.fuse <= 0 {
                 expired(t);
@@ -328,8 +332,17 @@ impl PrimedTnt {
     /// A finite, uncut step always passes move_applies. Without ground
     /// contact check_support clears its two support fields and never queries
     /// the level. An expired charge keeps the old water bit until removal.
-    fn advance_in_air(&mut self, delta: Vec3, server: bool, speed: impl FnOnce(&Self) -> Option<f32>) {
-        self.position = Vec3::new(self.position.x + delta.x, self.position.y + delta.y, self.position.z + delta.z);
+    fn advance_in_air(
+        &mut self,
+        delta: Vec3,
+        server: bool,
+        speed: impl FnOnce(&Self) -> Option<f32>,
+    ) {
+        self.position = Vec3::new(
+            self.position.x + delta.x,
+            self.position.y + delta.y,
+            self.position.z + delta.z,
+        );
         if delta.y != 0.0 || server {
             self.support.on_ground_no_blocks = false;
             self.support.supporting_block = None;
@@ -411,17 +424,25 @@ impl PrimedTnt {
             self.advance_in_air(
                 wanted,
                 context.side() == horizon_world::native_load_context::LoopSide::Server,
-                |t| blocks.map(|blocks| {
-                    if t.support.supporting_block.is_none() {
-                        // MOVEMENT_SUPPORT_OFFSET reaches only 0.500001 below
-                        // the feet. The swept volume includes 1.01 blocks.
-                        horizon_client::motion::air_speed_factor_at(world, blocks, context, t.position)
-                    } else {
-                        horizon_client::motion::block_speed_factor_at(
-                            world, blocks, context, t.position, t.support.supporting_block,
-                        )
-                    }
-                }),
+                |t| {
+                    blocks.map(|blocks| {
+                        if t.support.supporting_block.is_none() {
+                            // MOVEMENT_SUPPORT_OFFSET reaches only 0.500001 below
+                            // the feet. The swept volume includes 1.01 blocks.
+                            horizon_client::motion::air_speed_factor_at(
+                                world, blocks, context, t.position,
+                            )
+                        } else {
+                            horizon_client::motion::block_speed_factor_at(
+                                world,
+                                blocks,
+                                context,
+                                t.position,
+                                t.support.supporting_block,
+                            )
+                        }
+                    })
+                },
             );
             return Ok((Vec::new(), None));
         }
@@ -507,12 +528,22 @@ impl PrimedTnt {
         // horizontal speed. `blocks` is None only for the isolated unit tests.
         if let Some(blocks) = blocks {
             let factor = horizon_client::motion::block_speed_factor_at(
-                world, blocks, context, self.position, self.support.supporting_block,
+                world,
+                blocks,
+                context,
+                self.position,
+                self.support.supporting_block,
             );
             self.velocity = horizon_world::entity_move::scale_by_block_speed(self.velocity, factor);
         }
         let tops = self.apply_effects_from_blocks(
-            world, assets, facts, collision, from, recorded.then_some(wanted), blocks,
+            world,
+            assets,
+            facts,
+            collision,
+            from,
+            recorded.then_some(wanted),
+            blocks,
         );
         // Entity.scale(getAirDrag()): 0.98F, widened before it scales motion.
         self.velocity = horizon_client::entity_rules::scale_air_drag(self.velocity);
