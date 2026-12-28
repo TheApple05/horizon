@@ -66,9 +66,18 @@ pub(super) fn walk<const AIR: bool, C>(
     cost: impl Fn(&mut C, [i32; 3]) -> f32,
 ) -> Vec<Key> {
     let start = packed(std::array::from_fn(|k| center[k] - f64::from(lo[k])));
-    let mut seen = [false; 4096];
+    let mut fresh = [1u8; 4096];
     let mut costs = if AIR { Vec::new() } else { vec![-1.0f32; 4096] };
-    let mut added = Vec::with_capacity(1024);
+    let mut added = if AIR {
+        Vec::new()
+    } else {
+        Vec::with_capacity(1024)
+    };
+    // Open air walks the full length of every ray. Record each first
+    // visit as a compact index and expand the coordinates just once at
+    // the end. An extra slot accommodates repeats after a full table.
+    let mut order = [0u16; 4097];
+    let mut count = 0;
     for (ray, &delta) in DELTAS.iter().enumerate() {
         let mut power = 4.0 * (0.7 + draw(ctx) * 0.6);
         let mut at = start;
@@ -86,8 +95,12 @@ pub(super) fn walk<const AIR: bool, C>(
                     break;
                 }
             }
-            if !seen[i] {
-                seen[i] = true;
+            if AIR {
+                order[count] = i as u16;
+                count += usize::from(fresh[i]);
+                fresh[i] = 0;
+            } else if fresh[i] != 0 {
+                fresh[i] = 0;
                 added.push(cell_key(lo, i));
             }
             power -= 0.225_000_01;
@@ -100,7 +113,14 @@ pub(super) fn walk<const AIR: bool, C>(
             i = cell_index(center, lo, ray, n, at);
         }
     }
-    added
+    if AIR {
+        order[..count]
+            .iter()
+            .map(|&i| cell_key(lo, usize::from(i)))
+            .collect()
+    } else {
+        added
+    }
 }
 
 #[cfg(test)]
