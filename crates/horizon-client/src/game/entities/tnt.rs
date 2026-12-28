@@ -335,7 +335,7 @@ impl Game<'_> {
             .tnt_probe
             .as_ref()
             .and_then(|probe| probe.timer());
-        let (tops, landed) = t.tick_among(
+        let step = t.tick_with_contacts(
             &self.world,
             self.collision,
             &self.pack.assets,
@@ -355,7 +355,10 @@ impl Game<'_> {
             }
             probe.moved(t);
         }
-        let (id, snow) = (t.id, (t.previous, t.position, t.bounds(), t.velocity));
+        let (id, from, to, speed) = (t.id, t.previous, t.position, t.velocity);
+        // An airborne sweep cannot land or touch powder snow. The proven
+        // volume covers the bounds reconstructed by the particle pass too.
+        let snow = (!step.swept_air).then(|| t.bounds());
         let support = t.support.supporting_block;
         // Entity.applyEffectsFromBlocks: TNT is fire immune, so it is never
         // `isOnFire` and its fire ticks are set to `-getFireImmuneTicks()`, 0.
@@ -365,15 +368,16 @@ impl Game<'_> {
             *fire = horizon_core::nbt::Tag::Short(0);
         }
         // Entity.checkFallDamage: fallOn and HIT_GROUND after a fall, during the move.
-        if let Some(fall) = landed {
-            self.non_living_fall_on(id, snow.1, snow.2, support, fall);
-            self.post_landing_event(snow.1, support, false);
+        if let Some(bounds) = snow {
+            if let Some(fall) = step.landed {
+                self.non_living_fall_on(id, to, bounds, support, fall);
+                self.post_landing_event(to, support, false);
+            }
+            self.entity_powder_snow_particles(from, to, bounds, speed, false);
         }
-        self.entity_powder_snow_particles(snow.0, snow.1, snow.2, snow.3, false);
         // Its move is filed at once, also for one about to explode.
-        let (from, to) = (snow.0, snow.1);
         self.entity_section_step(id, [from.x, from.y, from.z], [to.x, to.y, to.z]);
-        for pos in tops {
+        for pos in step.tops {
             self.bubble_column_particles(pos);
         }
         if self.tnts[i].fuse <= 0 {
@@ -947,10 +951,29 @@ mod tests {
                 };
                 let mut full = sky.clone();
                 let step = |t: &mut PrimedTnt, others: &[Aabb]| {
-                    t.tick_among(
-                        &world, &collision, &assets, &facts, &fluids, &context, None, None, others,
-                    )
-                    .unwrap()
+                    let r = t
+                        .tick_with_contacts(
+                            &world, &collision, &assets, &facts, &fluids, &context, None, None,
+                            others,
+                        )
+                        .unwrap();
+                    if !others.is_empty() {
+                        assert!(!r.swept_air);
+                    } else if t.ticks == 1 {
+                        assert!(r.swept_air);
+                    }
+                    if r.swept_air {
+                        assert!(r.landed.is_none());
+                        let snow = horizon_client::powder_snow::contacts(
+                            t.previous,
+                            t.position,
+                            t.bounds(),
+                            false,
+                            |p| world.block(p.x, p.y, p.z) != world.air,
+                        );
+                        assert!(snow.is_empty());
+                    }
+                    (r.tops, r.landed)
                 };
                 while full.fuse > 0 {
                     assert_eq!(step(&mut sky, &[]), step(&mut full, &[far]));

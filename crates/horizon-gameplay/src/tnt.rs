@@ -8,6 +8,15 @@ use horizon_core::{
     position::BlockPos,
 };
 
+/// Effects of a single completed TNT movement.
+pub struct TntStep {
+    pub tops: Vec<BlockPos>,
+    pub landed: Option<f64>,
+    /// Every cell touched by the move was certified to be the world's air
+    /// state. Valid only before any intervening block or chunk change.
+    pub swept_air: bool,
+}
+
 #[derive(Clone, Debug)]
 pub struct PrimedTnt {
     /// Entity-owned registration metadata; content clones are detached.
@@ -397,6 +406,25 @@ impl PrimedTnt {
         blocks: Option<&horizon_world::movement_properties::BoundMovementProperties>,
         entities: &[Aabb],
     ) -> Result<(Vec<BlockPos>, Option<f64>)> {
+        self.tick_with_contacts(
+            world, collision, assets, facts, fluids, context, border, blocks, entities,
+        )
+        .map(|step| (step.tops, step.landed))
+    }
+
+    /// [`Self::tick_among`] with the sweep result for the caller's particle pass.
+    pub fn tick_with_contacts(
+        &mut self,
+        world: &horizon_client::world::World,
+        collision: &horizon_world::block_collision::BlockCollisionRegistry<'_>,
+        assets: &horizon_client::assets::Assets,
+        facts: &horizon_client::blocks::BlockFacts,
+        fluids: &horizon_client::motion::FluidResources,
+        context: &horizon_world::native_load_context::LoopContext,
+        border: Option<&horizon_core::geometry::border::BorderGeometry>,
+        blocks: Option<&horizon_world::movement_properties::BoundMovementProperties>,
+        entities: &[Aabb],
+    ) -> Result<TntStep> {
         self.begin_tick();
         let wanted = self.velocity;
         // The TNT's Entity.move goes through the move gate (arismoko/horizon#2414), armed
@@ -444,7 +472,11 @@ impl PrimedTnt {
                     })
                 },
             );
-            return Ok((Vec::new(), None));
+            return Ok(TntStep {
+                tops: Vec::new(),
+                landed: None,
+                swept_air: true,
+            });
         }
         let scene = SceneCollisions {
             world,
@@ -579,7 +611,11 @@ impl PrimedTnt {
                 self.fall_distance = 0.0;
             }
         }
-        Ok((tops, landed))
+        Ok(TntStep {
+            tops,
+            landed,
+            swept_air: false,
+        })
     }
 }
 impl horizon_client::join_seq::Joined for PrimedTnt {
