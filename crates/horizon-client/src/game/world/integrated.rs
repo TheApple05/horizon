@@ -1254,16 +1254,22 @@ impl Game<'_> {
     fn solo_delivery_queue(&self, flags: &Flags) -> usize {
         if !flags.owner_draining.load(Ordering::Relaxed)
             || flags.published.load(Ordering::Relaxed) != 0
-            || self.clock.sprinting() || self.clock.frozen() || self.clock.still()
+            || self.clock.sprinting()
+            || self.clock.frozen()
+            || self.clock.still()
         {
             return 0;
         }
         let (Some(host), Some(server)) = (&self.lan, &self.serving) else {
             return 0;
         };
-        let [owner] = host.hub.guests.as_slice() else { return 0 };
-        if owner.loaded && owner.uuid == server.owner
-            && owner.address == horizon_client::lan::conn::MEMORY_ADDRESS {
+        let [owner] = host.hub.guests.as_slice() else {
+            return 0;
+        };
+        if owner.loaded
+            && owner.uuid == server.owner
+            && owner.address == horizon_client::lan::conn::MEMORY_ADDRESS
+        {
             owner.sender.queued().1
         } else {
             0
