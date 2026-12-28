@@ -79,9 +79,26 @@ impl EntityMirror {
                 );
             }
             C::RemoveEntities(p) => {
-                for id in &p.ids {
-                    // Snapshots sort by id before emitting any packets.
-                    self.entities.swap_remove(id);
+                // Nearly all copies can retire together. For a dense id
+                // range, mark the packet's ids and keep the survivors in
+                // pairing order. Never size a table from a remote id alone.
+                let n = self.entities.len();
+                if n >= 1024
+                    && p.ids.len() >= n.div_ceil(4)
+                    && let (Some(&lo), Some(&hi)) = (p.ids.iter().min(), p.ids.iter().max())
+                    && (hi.abs_diff(lo) as usize) < n.saturating_mul(8)
+                {
+                    let mut removed = vec![false; hi.abs_diff(lo) as usize + 1];
+                    for id in &p.ids {
+                        removed[id.abs_diff(lo) as usize] = true;
+                    }
+                    self.entities.retain(|id, _| {
+                        !(lo..=hi).contains(id) || !removed[id.abs_diff(lo) as usize]
+                    });
+                } else {
+                    for id in &p.ids {
+                        self.entities.swap_remove(id);
+                    }
                 }
             }
             C::SetEntityData(SetEntityData { id, values }) => {
@@ -379,6 +396,42 @@ mod tests {
         assert!(mirror.packets().iter().any(|packet| {
             matches!(packet, C::SetEntityData(data) if data.id == 5 && data.values == expected)
         }));
+    }
+
+    #[test]
+    fn tnt_removal_batches_preserve_replay_order_and_reused_ids() {
+        let mut all = EntityMirror::default();
+        for n in 1..=4096 {
+            let mut packet = add(n, [0.0; 3]);
+            if let C::AddEntity(p) = &mut packet {
+                p.id = n - 256;
+            }
+            all.apply(&packet);
+        }
+        let mut single = all.clone();
+        let mut ids: Vec<i32> = (-255..3841).rev().step_by(2).collect();
+        ids.extend([-2, -2, 0, 4098]);
+        for batch in [ids, vec![i32::MIN, i32::MAX, 123, 124, 0]] {
+            for &id in &batch {
+                single.apply(&C::RemoveEntities(RemoveEntities { ids: vec![id] }));
+            }
+            all.apply(&C::RemoveEntities(RemoveEntities { ids: batch }));
+            assert_eq!(all.packets(), single.packets());
+        }
+        for mirror in [&mut single, &mut all] {
+            mirror.apply(&add(124, [1.0; 3]));
+            for id in [1, 3, 124] {
+                mirror.apply(&C::SetEntityData(SetEntityData {
+                    id,
+                    values: vec![(
+                        8,
+                        horizon_protocol::entity_data::serializer::INT,
+                        Value::Int(id),
+                    )],
+                }));
+            }
+        }
+        assert_eq!(all.packets(), single.packets());
     }
 
     #[test]
