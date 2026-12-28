@@ -1798,14 +1798,17 @@ name = "horizon-world"
 version = "0.1.0"
 dependencies = [
  "flate2",
+ "fs4",
  "horizon-core",
  "libm",
  "log",
  "lz4_flex",
+ "parking_lot",
  "postcard",
  "serde",
  "serde_json",
  "sha2",
+ "winapi-util",
  "xxhash-rust",
 ]
 

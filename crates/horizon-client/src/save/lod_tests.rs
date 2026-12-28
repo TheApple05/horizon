@@ -934,6 +934,36 @@ fn transient_header_errors_are_not_cached_as_missing_files() {
 }
 
 #[test]
+fn contended_region_reads_retry_after_publication() {
+    let (_dir, world) = fixture();
+    let (x, z) = KEY;
+    save_separately(&world, 73);
+    let save = &world.save;
+    // Cache only the positive mask, so contention happens at payload open.
+    assert!(save.lod_saved(x, z));
+    let path = save.region_path("region", x >> 5, z >> 5);
+    let publishing = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&path)
+        .unwrap();
+    fs4::FileExt::try_lock(&publishing).unwrap();
+    let mut reader = worker(&world);
+    let first = read_region_record(&save.root, &save.regions, "region", x, z);
+    let busy = reader.saved_columns(KEY, Instant::now());
+    assert!(busy.columns.is_none());
+    assert!(busy.expires <= Instant::now());
+    fs4::FileExt::unlock(&publishing).unwrap();
+
+    // A failed open must not turn into a cached absence. Both the gameplay
+    // reader and a far worker should observe the saved edit on the next call.
+    let next = read_region_record(&save.root, &save.regions, "region", x, z).unwrap();
+    assert!(next.is_some(), "the available region still appears missing");
+    assert!(first.is_err());
+    check(&mut reader, Some(73));
+}
+
+#[test]
 fn late_readers_share_one_replacement_and_reuse_it() {
     for positive in [false, true] {
         let (_dir, world) = fixture();

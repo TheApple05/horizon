@@ -2068,7 +2068,9 @@ fn cached_region(
     };
     let region = match region {
         Ok(r) => Some(Arc::new(Mutex::new(r))),
-        Err(_) if !create => None,
+        // Contention and I/O failures say nothing about membership. Let
+        // the next read reopen the file, including after a publication.
+        Err(e) if !create && e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => return Err(e.into()),
     };
     cache.regions.insert(key, (region.clone(), now));
@@ -2106,17 +2108,7 @@ fn write_region_records(
             continue;
         };
         let mut region = region.lock().map_err(|_| "region file poisoned")?;
-        let mut changed = false;
-        for (pos, record) in &list {
-            match record {
-                Some(record) => {
-                    region.write(*pos, record)?;
-                    changed = true;
-                }
-                None => changed |= region.clear(*pos, timestamp)?,
-            }
-        }
-        if changed {
+        if region.update_batch(&list, timestamp)? {
             region.sync()?;
         }
     }
@@ -2872,12 +2864,13 @@ impl SaveDir {
             if !self.lod_saved(x, z) {
                 return None;
             }
-            let mut region = RegionFile::open(self.region_path("region", x >> 5, z >> 5)).ok()?;
-            let mut root = region
-                .read(ChunkPos::new(x, z))
-                .ok()??
-                .nbt(Limits::default())
-                .ok()?;
+            let mut root = RegionFile::read_chunk(
+                self.region_path("region", x >> 5, z >> 5),
+                ChunkPos::new(x, z),
+            )
+            .ok()??
+            .nbt(Limits::default())
+            .ok()?;
             self.upgrade_record(Folder::Region, &mut root).ok()?;
             root
         };
@@ -5414,11 +5407,12 @@ impl SaveDir {
             pending.as_ref()
         } else {
             // Far-only reads must not populate the gameplay region cache across the whole view.
-            let mut region = RegionFile::open(self.region_path("region", x >> 5, z >> 5))?;
-            let mut root = region
-                .read(ChunkPos::new(x, z))?
-                .ok_or("saved chunk disappeared")?
-                .nbt(Limits::default())?;
+            let mut root = RegionFile::read_chunk(
+                self.region_path("region", x >> 5, z >> 5),
+                ChunkPos::new(x, z),
+            )?
+            .ok_or("saved chunk disappeared")?
+            .nbt(Limits::default())?;
             self.upgrade_record(Folder::Region, &mut root)?;
             from_disk = root;
             &from_disk

@@ -8,6 +8,47 @@ Keep worlds, manifests and raw records private. Neither tool writes to the world
 Use a frozen snapshot and a new output path outside it. Coordinates are chunks,
 including the low corner and excluding the high corner.
 
+Horizon reserves `r.X.Z.mca.horizon-pending` before changing a region.
+Saves require permission to create and remove files in the region folder.
+An empty marker covers inline writes and deletions. The client can reuse it
+for up to 16 ordered updates. An oversized chunk needs its own reservation
+containing the external body. A successful rename publishes that body and
+removes the pending name together. Windows writers retain delete access
+through cleanup so another opener cannot prevent removal by denying delete
+sharing. The file is never marked for automatic deletion on close.
+
+Each slot commits separately. Earlier changes survive a later error, and
+cleanup can fail even after a header was published. If both attempts to
+restore a header fail, the writer leaves the pending file for inspection.
+If the region cannot shrink back to its previous length, the writer also
+checks all 1,024 locations and timestamps against the original index before
+releasing the marker. An identical header can refer to additional slots
+after the file grows. A failed or inconclusive check keeps the region blocked.
+While that name exists, including during a live write, Horizon readers can
+return `WouldBlock`. Retry transient errors. Treat the region as unresolved
+for inventory, even if the marker is empty.
+
+Inline updates take the region lock before reserving the name. They keep
+both until the last slot finishes and the marker retires. On Windows a
+lookup during deletion can return access denied. Horizon checks that name
+once more. A present or just-removed marker defers the whole operation
+with `WouldBlock`. A second denial or a different lookup failure propagates.
+Only a fresh operation may proceed after that race.
+
+If the name remains after all writers have stopped, preserve a copy of the
+entire save including that file. Recover from a verified consistent snapshot
+or have the header, ownership, timestamp, codec and external NBT checked
+together offline. Deleting the pending file alone can expose a mismatched
+record. Keep a single canonical region directory. A hard link into another
+directory cannot tie the header to the same pending name and external bodies.
+Horizon refuses noncanonical names, file symlinks and multiply linked region
+headers. An open reader or writer checks the path against the locked file
+identity before using its companions. A backup restored from a hard-linked
+snapshot needs its own independent copy of the complete, consistent region
+directory. Inspect unresolved markers in the original snapshot first.
+Advisory locking does not protect against writers that ignore it or establish
+crash durability.
+
 ```sh
 python3 tools/world_lod_audit.py "$WORLD" --manifest "$REPORT/world.jsonl" \
   --bounds minecraft:overworld -32 0 32 1
