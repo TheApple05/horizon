@@ -70,6 +70,26 @@ def fixture(root, workload):
 
 
 class Storage(unittest.TestCase):
+    def test_page_cap_counts_complete_decoded_chunks(self):
+        raw = struct.pack("<BiIHH", 1, 70, 71, 3, 0) * 256
+        chunks = [(0, 0, raw)]
+        self.assertLess(len(hlod.deflate(raw)), len(raw) - 1)
+        with self.assertRaisesRegex(ValueError, "decoded page cap"):
+            storage.minimum(47, chunks, len(raw) - 1)
+        _, plan = storage.minimum(47, chunks, len(raw))
+        self.assertEqual(hlod.reopen(hlod.frame(47, chunks, plan), len(raw)), (47, chunks))
+
+    def test_resident_index_exceeds_the_scope_of_dense_block_accounting(self):
+        with tempfile.TemporaryDirectory() as home:
+            events = Path(home) / "events.jsonl"
+            rows = [dict(profile_sha256="cd" * 32),
+                    dict(seq=0, ns=0, path="index", size=21, sha256=hashlib.sha256(bytes(21)).hexdigest(),
+                         allocated=24, platform_bytes=24),
+                    dict(seq=1, ns=1, lost_events=0, platform_bytes=24)]
+            events.write_text("".join(json.dumps(row) + "\n" for row in rows))
+            with self.assertRaisesRegex(ValueError, "invalid file allocation"):
+                storage.allocations(events, "cd" * 32, 4096, 1)
+
     def test_all_short_partitions_and_codecs(self):
         chunks = [(i, 0, bytes(768)) for i in range(4)]
 

@@ -21,7 +21,7 @@ An example for one region is shown below.
   "workload_sha256": "<workload lock digest>",
   "observer_sha256": "<observer binary digest>",
   "block_bytes": 4096,
-  "page_cap": 32768,
+  "page_cap": 262144,
   "zlib": "<zlib runtime version>",
   "canonical": {"0/r.-1.2.hlod": "<independent column digest>"}
 }
@@ -53,7 +53,7 @@ nanoseconds in nondecreasing order. Record independent total allocated file
 bytes after each transition. For instance, two sample records could be
 
 ```jsonl
-{"seq":0,"ns":0,"path":"index","size":21,"sha256":"<file digest>","allocated":4096,"platform_bytes":4096}
+{"seq":0,"ns":0,"path":"index","size":4096,"sha256":"<file digest>","allocated":4096,"platform_bytes":4096}
 {"seq":1,"ns":1000000000,"lost_events":0,"platform_bytes":4096}
 ```
 
@@ -67,12 +67,24 @@ of at least 512 bytes. Reconcile observed allocation with rounded logical
 size. Sparse, compressed, shared, preallocated or linked files require
 additional accounting. Leave their verdicts open.
 
+Use actual platform observations. A small NTFS file can reside inside
+its file record. For example, a 21-byte index with a reported allocation
+of 24 bytes falls outside the dense 4096-byte block model. Keep the
+observed value and leave the result open. Rounding that observation up
+would misstate the measurement.
+
 Report final physical file bytes as `allocated_lod_bytes`, final file lengths
 as `logical_lod_bytes`, and maximum simultaneous allocation including scratch
 as `temp_disk_peak_bytes`. Report superseded HLOD record bytes separately as
 `obsolete_record_bytes`. They are already counted in the file lengths.
 
 ## Challenge the codec comparison
+
+The cap applies to decoded bytes. Pages contain whole chunks, so the cap
+must accommodate the largest live decoded chunk in every region. A cap of
+32768 excludes a 74392-byte chunk even if it compresses to a few KiB.
+Check this when planning the run. Changing the cap requires a new profile
+and comparison.
 
 Report `hlp2_plans` by path, with ordered `[width, codec]` pairs from
 `lod_storage_bench.optimize`. Sum the winning framed lengths in

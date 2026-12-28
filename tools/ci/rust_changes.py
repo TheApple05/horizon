@@ -18,7 +18,7 @@ ROOT_RUST = {"Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "rustfmt.toml", 
 # The check itself: a change to it runs it.
 LAUNCHER_CHECK = {
     ".github/workflows/ci.yml", "tools/ci/rust_changes.py", "tools/release_train.py",
-    "tools/mod_batch_smoke.py", "tools/lab.py",
+    "tools/mod_batch_smoke.py", "tools/mod_save_probe.py", "tools/world_lod_audit.py", "tools/lab.py",
 }
 
 

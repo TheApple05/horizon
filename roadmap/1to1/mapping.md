@@ -148,6 +148,13 @@ allocation, an unreadable payload, hidden dimension or multiple owners
 prevent a valid lock. A world without records still has to pass the separate
 rectangle check. Keep private saves and registry contents out of the packet.
 
+Use a new `mapping-anvil-2` lock. The earlier scan could miss a dimension
+such as `lab:ridge/region/valley` below the region folder of `lab:ridge`.
+Repeat the private scan and freeze the inputs again. Renaming an old lock
+does not recover the lost rows. [Audit the directory layout](../../docs/lod-audit.md#saved-records)
+for ambiguous names and legacy files before capture. Check the registry
+independently for dimensions with no region files.
+
 The resulting `anvil` section in `workload-lock.json` binds the digests of
 the world, source inventory and allocation census plus the region and slot
 counts. The private replay repeats the scan. Registered CI checks the

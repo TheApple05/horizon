@@ -11937,6 +11937,13 @@ mod tests {
                 .write(&module, &info, None)
                 .unwrap_or_else(|e| panic!("{} {}: {e}", path.display(), entry.name));
                 assert!(!hlsl.is_empty());
+                // FXC rejects a component store through a variable vector subscript
+                // (X3500). Naga itself accepts it. Check all six packed terrain paths.
+                if entry.name.starts_with("vs_section") {
+                    let (_, tail) = hlsl.split_once("ArenaCorner packed_corner(").unwrap();
+                    let (body, _) = tail.split_once("\n}").unwrap();
+                    assert!(!body.contains("] ="), "{}: {body}", entry.name);
+                }
                 // OpenGL below 4.3 lacks ARB_arrays_of_arrays (#6267): no nested array may reach it.
                 // Compute and storage-buffer shaders (culling, frame generation) never run on GL.
                 if entry.stage == naga::ShaderStage::Compute

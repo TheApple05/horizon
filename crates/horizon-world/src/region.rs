@@ -59,8 +59,11 @@ pub struct RegionFile {
     offsets: [u32; 1024],
     timestamps: [u32; 1024],
     /// The sectors in use (`RegionBitmap`): the header's two and every
-    /// chunk's.
+    /// chunk's. Empty until the first mutation.
     used: Vec<bool>,
+    /// Multiple retained locations claimed at least one common sector on open.
+    overlapping: bool,
+    writable: bool,
 }
 
 pub fn position_from_path(path: &Path) -> io::Result<ChunkPos> {
@@ -115,7 +118,7 @@ impl RegionFile {
     pub fn open(path: impl AsRef<Path>) -> io::Result<Self> {
         let path = path.as_ref().to_owned();
         let file = File::open(&path)?;
-        Self::from_file(path, file)
+        Self::from_file(path, file, false)
     }
 
     /// Open for reading and in-place writes (`write`, `clear`), creating an
@@ -128,55 +131,101 @@ impl RegionFile {
             .create(create)
             .truncate(false)
             .open(&path)?;
-        Self::from_file(path, file)
+        Self::from_file(path, file, true)
     }
 
-    fn from_file(path: PathBuf, mut file: File) -> io::Result<Self> {
-        let position = position_from_path(&path)?;
+    /// Occupied local slots, with the same location validation as `chunks`.
+    /// Far terrain needs neither the second (timestamp) sector nor a writer's
+    /// allocation map. No chunk payloads or external records are opened.
+    pub fn chunk_mask(path: impl AsRef<Path>) -> io::Result<[u64; 16]> {
+        let path = path.as_ref();
+        let mut file = File::open(path)?;
+        position_from_path(path)?;
+        let (header, len) = Self::read_header::<SECTOR>(&mut file)?;
+        let mut bits = [0u64; 16];
+        for (i, word) in header.chunks_exact(4).enumerate() {
+            if Self::location(word, len) != 0 {
+                bits[i / 64] |= 1 << (i % 64);
+            }
+        }
+        Ok(bits)
+    }
+
+    fn read_header<const N: usize>(file: &mut File) -> io::Result<([u8; N], u64)> {
         let len = file.metadata()?.len();
-        // RegionFile's constructor: a short header (an empty or truncated file)
-        // reads as far as it goes, the rest stays zero (no chunks).
-        let mut header = [0; HEADER];
+        // Short headers read as far as possible. The rest stays zero.
+        let mut header = [0; N];
         let mut read = 0;
-        while read < HEADER {
+        while read < N {
             match file.read(&mut header[read..])? {
                 0 => break,
                 n => read += n,
             }
         }
+        Ok((header, len))
+    }
+
+    fn location(word: &[u8], len: u64) -> u32 {
+        let offset = u32::from_be_bytes(word.try_into().unwrap());
+        // Vanilla drops entries overlapping the header, with no sectors,
+        // or starting past EOF. Starting exactly at EOF is allowed here.
+        let start = offset >> 8;
+        let count = offset & 255;
+        if start < 2 || count == 0 || u64::from(start) * SECTOR as u64 > len {
+            0
+        } else {
+            offset
+        }
+    }
+
+    fn from_file(path: PathBuf, mut file: File, writable: bool) -> io::Result<Self> {
+        let position = position_from_path(&path)?;
+        let (header, len) = Self::read_header::<HEADER>(&mut file)?;
         let mut offsets = [0; 1024];
         let mut timestamps = [0; 1024];
         for i in 0..1024 {
-            offsets[i] = u32::from_be_bytes(header[i * 4..i * 4 + 4].try_into().unwrap());
+            offsets[i] = Self::location(&header[i * 4..i * 4 + 4], len);
             timestamps[i] = u32::from_be_bytes(
                 header[SECTOR + i * 4..SECTOR + i * 4 + 4]
                     .try_into()
                     .unwrap(),
             );
-            if offsets[i] == 0 {
-                continue;
-            }
-            let start = offsets[i] >> 8;
-            let count = offsets[i] & 255;
-            // Vanilla drops entries that overlap the header, are empty or start past
-            // the end of the file (logged as invalid sectors).
-            if start < 2 || count == 0 || u64::from(start) * SECTOR as u64 > len {
-                offsets[i] = 0;
-            }
         }
-        let mut region = Self {
+        Ok(Self {
             file,
             path,
             position,
             offsets,
             timestamps,
             used: Vec::new(),
-        };
-        region.force(0, 2);
-        for offset in offsets.into_iter().filter(|&o| o != 0) {
-            region.force((offset >> 8) as usize, (offset & 255) as usize);
+            overlapping: false,
+            writable,
+        })
+    }
+
+    // A sparse file can have millions of sectors but only one chunk.
+    // Materialize the same bitmap in the same order before any mutation.
+    fn prepare_bitmap(&mut self) {
+        if self.used.is_empty() {
+            self.force(0, 2);
+            for &offset in &self.offsets {
+                if offset == 0 {
+                    continue;
+                }
+                let start = (offset >> 8) as usize;
+                let end = start + (offset & 255) as usize;
+                if start == self.used.len() {
+                    self.used.resize(end, true);
+                    continue;
+                }
+                if end > self.used.len() {
+                    self.used.resize(end, false);
+                }
+                let sectors = &mut self.used[start..end];
+                self.overlapping |= sectors.contains(&true);
+                sectors.fill(true);
+            }
         }
-        Ok(region)
     }
 
     /// `RegionBitmap.force`.
@@ -191,6 +240,19 @@ impl RegionFile {
         let end = (start + count).min(self.used.len());
         if start < end {
             self.used[start..end].fill(false);
+            // Vanilla accepts overlapping locations. The writer has removed
+            // or replaced the old location, so keep every part of this run
+            // still claimed by another slot. New allocations never overlap.
+            if self.overlapping {
+                for &offset in &self.offsets {
+                    let other = (offset >> 8) as usize;
+                    let lo = start.max(other);
+                    let hi = end.min(other + (offset & 255) as usize);
+                    if lo < hi {
+                        self.used[lo..hi].fill(true);
+                    }
+                }
+            }
         }
     }
     /// `RegionBitmap.allocate`: the first run of free sectors long enough
@@ -210,6 +272,17 @@ impl RegionFile {
         }
     }
 
+    fn require_writable(&self) -> io::Result<()> {
+        if self.writable {
+            Ok(())
+        } else {
+            Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "read-only region",
+            ))
+        }
+    }
+
     /// `RegionFile.write`: the chunk goes to the first free run of sectors
     /// that holds it (an oversized one, 256 sectors or more, to its external
     /// `c.X.Z.mcc` file with a one-sector stub), the header points to it,
@@ -217,12 +290,14 @@ impl RegionFile {
     /// they are. A chunk's last sector is padded with zeros.
     pub fn write(&mut self, chunk: ChunkPos, record: &ChunkRecord) -> io::Result<()> {
         let i = slot(self.position, chunk)?;
+        self.require_writable()?;
         if record.compressed.len() > MAX_COMPRESSED {
             return Err(invalid("compressed chunk limit exceeded"));
         }
         let required = (record.compressed.len() + 5).div_ceil(SECTOR);
         let external = required >= 256;
         let sectors = if external { 1 } else { required };
+        self.prepare_bitmap();
         let start = self.allocate(sectors);
         if start + sectors > 0x100_0000 {
             self.free(start, sectors);
@@ -232,19 +307,6 @@ impl RegionFile {
         let external_file = external_path(&directory, chunk);
         let mut data = Vec::with_capacity(sectors * SECTOR);
         if external {
-            let temporary = directory.join(format!(".c.{}.{}.mcc.tmp", chunk.x, chunk.z));
-            let written = File::create(&temporary)
-                .and_then(|mut f| {
-                    f.write_all(&record.compressed)?;
-                    // The region's sync only covers the stub, not this external payload.
-                    f.sync_all()
-                })
-                .and_then(|_| fs::rename(&temporary, &external_file));
-            if let Err(e) = written {
-                let _ = fs::remove_file(&temporary);
-                self.free(start, sectors);
-                return Err(e);
-            }
             data.extend_from_slice(&1u32.to_be_bytes());
             data.push(record.compression as u8 | 128);
         } else {
@@ -253,10 +315,20 @@ impl RegionFile {
             data.extend_from_slice(&record.compressed);
         }
         data.resize(sectors * SECTOR, 0);
-        let written = self
-            .file
-            .seek(SeekFrom::Start((start * SECTOR) as u64))
-            .and_then(|_| self.file.write_all(&data));
+        let mut write_sectors = || {
+            self.file.seek(SeekFrom::Start((start * SECTOR) as u64))?;
+            self.file.write_all(&data)
+        };
+        let written = if external {
+            publish_external(
+                &directory,
+                &external_file,
+                &record.compressed,
+                write_sectors,
+            )
+        } else {
+            write_sectors()
+        };
         if let Err(e) = written {
             self.free(start, sectors);
             return Err(e);
@@ -278,10 +350,12 @@ impl RegionFile {
     /// Returns whether the region held it.
     pub fn clear(&mut self, chunk: ChunkPos, timestamp: u32) -> io::Result<bool> {
         let i = slot(self.position, chunk)?;
+        self.require_writable()?;
         let old = self.offsets[i];
         if old == 0 {
             return Ok(false);
         }
+        self.prepare_bitmap();
         self.offsets[i] = 0;
         self.timestamps[i] = timestamp;
         self.write_header()?;
@@ -393,6 +467,47 @@ type BTreeChanges<'a> = std::collections::BTreeMap<usize, Option<&'a ChunkRecord
 
 static NEXT_TEMP: AtomicU32 = AtomicU32::new(0);
 
+fn temporary_file(parent: &Path) -> io::Result<(PathBuf, File)> {
+    loop {
+        let path = parent.join(format!(
+            ".horizon-{}-{}.tmp",
+            std::process::id(),
+            NEXT_TEMP.fetch_add(1, Ordering::Relaxed)
+        ));
+        match OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(file) => return Ok((path, file)),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+/// Only publish the external body once its new stub has been written. The
+/// old header can still reference the same external filename until then.
+fn publish_external(
+    parent: &Path,
+    destination: &Path,
+    bytes: &[u8],
+    write_stub: impl FnOnce() -> io::Result<()>,
+) -> io::Result<()> {
+    let (temporary, mut file) = temporary_file(parent)?;
+    // The region's sync covers the stub but does not cover this payload.
+    let staged = file.write_all(bytes).and_then(|_| file.sync_all());
+    drop(file);
+    let result = staged
+        .and_then(|_| write_stub())
+        .and_then(|_| fs::rename(&temporary, destination));
+    if result.is_err() {
+        let _ = fs::remove_file(temporary);
+    }
+    result
+}
+
 /// Writes a complete new region to a temporary sibling, then publishes it with
 /// an atomic, non-overwriting hard link. Drop rolls back unpublished files.
 pub struct RegionWriter {
@@ -422,23 +537,7 @@ impl RegionWriter {
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or(Path::new("."));
         fs::create_dir_all(parent)?;
-        let (temporary, file) = loop {
-            let path = parent.join(format!(
-                ".horizon-{}-{}.tmp",
-                std::process::id(),
-                NEXT_TEMP.fetch_add(1, Ordering::Relaxed)
-            ));
-            match OpenOptions::new()
-                .read(true)
-                .write(true)
-                .create_new(true)
-                .open(&path)
-            {
-                Ok(file) => break (path, file),
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
-                Err(e) => return Err(e),
-            }
-        };
+        let (temporary, file) = temporary_file(parent)?;
         let mut writer = Self {
             file,
             temporary,

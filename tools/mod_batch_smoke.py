@@ -12,7 +12,7 @@ import tempfile
 import time
 import zipfile
 
-from . import lab
+from . import lab, mod_save_probe
 
 
 def check(ok, message):
@@ -32,7 +32,8 @@ def release(root, count, version):
                 'capabilities=["registries"]\n',
             )
             archive.writestr(
-                zipfile.ZipInfo(f"data/{name}/worldgen/biome/meadow.json"), '{"temperature":0.5}'
+                zipfile.ZipInfo(f"data/{name}/worldgen/biome/meadow.json"),
+                json.dumps(dict(temperature=0.5 if version == "1.0.0" else 0.8)),
             )
         file = dict(
             name=path.name, url=path.as_uri(), size=path.stat().st_size, sha256=lab.digest(path, "sha256")
@@ -79,14 +80,18 @@ def run(binary, count, root):
     for name in ("launcher", "data", "config"):
         (root / name).mkdir()
     timings = {}
+    world = game / "saves" / "fixture"
+    expected = None
 
-    def invoke(group, *args, success=True):
+    def invoke(group, *args, success=True, command="mods"):
         begin = time.monotonic_ns()
         result = subprocess.run(
-            [str(binary), "mods", *args, *instance], env=env, cwd=root, capture_output=True, text=True, timeout=90
+            [str(binary), command, *args, *instance], env=env, cwd=root, capture_output=True, text=True, timeout=90
         )
         timings[group] = timings.get(group, 0) + time.monotonic_ns() - begin
         check(result.returncode == (0 if success else 1), (group, result.returncode, result.stderr[:500]))
+        if expected is not None and command == "mods":
+            mod_save_probe.verify(world, expected)
         return result.stdout if success else result.stderr
 
     def snapshot():
@@ -103,6 +108,8 @@ def run(binary, count, root):
     before = manifest.read_bytes()
     packages = snapshot()
     check(len(packages) == count, "incomplete setup")
+    expected, previous = mod_save_probe.advance(world, invoke, 0, count > 1)
+    original_save = expected
     index = root / "index.json"
     first = json.loads(index.read_text())
     bad = release(root, count, "2.0.0")
@@ -133,9 +140,7 @@ def run(binary, count, root):
     # A new process must undo without downloading the originals. An edited file
     # or a newly revoked old digest must prevent any part of the batch moving.
     current = manifest.read_bytes()
-    save = game / "saves" / "fixture" / "level.dat"
-    save.parent.mkdir(parents=True, exist_ok=True)
-    save.write_bytes(b"progress after the update")
+    expected, progress = mod_save_probe.advance(world, invoke, 1, count > 1)
     for source in root.glob("*.hmod"):
         source.unlink()
 
@@ -172,11 +177,14 @@ def run(binary, count, root):
     invoke("consumed", "undo", success=False)
     check(packages == snapshot() and before == manifest.read_bytes(), "wrong restoration")
     check(flags.read_bytes() == settings, "undo changed disabled state")
-    check(save.read_bytes() == b"progress after the update", "undo changed player progress")
+    mod_save_probe.verify_listing(invoke, 1, expected)
+    mod_save_probe.verify(world, expected)
+    mod_save_probe.verify_backup(previous, original_save)
+    mod_save_probe.verify_backup(progress, expected)
     return dict(
         packages=count, ns=timings, corrupt_download="unchanged", retry="updated", disabled="preserved",
         edited="refused", missing_version="refused", revoked="refused", offline_revoked="refused",
-        offline_undo="restored", repeat="refused", save="preserved",
+        offline_undo="restored", repeat="refused", save="preserved", world_backups=2,
     )
 
 
