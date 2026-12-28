@@ -220,3 +220,114 @@ fn pending_edit_beats_a_detail_already_queued_for_delivery() {
     world.save.flush().unwrap();
     check(&mut *sampler, Some(83));
 }
+
+fn delayed_save_after_newer_change(latest: Option<i32>) {
+    let (_dir, world) = fixture();
+    let save = &world.save;
+    write(&world, Some(saved(Some(61))));
+    let mut sampler = world.clone().lod_sampler();
+    let height = |s: &mut dyn LodSampler| s.sample(KEY.0 * 16, KEY.1 * 16).unwrap().height;
+    assert_eq!(height(&mut *sampler), 62);
+
+    // Queue A publishes its pending record and revision before taking the
+    // writer lock. Hold just its outgoing batch to reproduce a delayed send.
+    let (hold, held) = mpsc::channel();
+    let send = {
+        let mut writer = save.writer.lock().unwrap();
+        std::mem::replace(&mut writer.as_mut().unwrap().send, hold)
+    };
+    save.write_records("region", vec![(KEY, Some(saved(Some(65))))], false)
+        .unwrap();
+    let delayed = held.try_recv().unwrap();
+    save.writer.lock().unwrap().as_mut().unwrap().send = send;
+    assert_eq!(save.pending_writes(), 1);
+    assert_eq!(height(&mut *sampler), 66);
+
+    // Queue B supersedes A. Deliver B first to the real single writer, so
+    // its sync and pending removal finish before A is examined.
+    let newest = latest.map(|y| saved(Some(y)));
+    save.write_records("region", vec![(KEY, newest.clone())], false)
+        .unwrap();
+    let expected = latest.map_or(42, |y| y + 1);
+    assert_eq!(height(&mut *sampler), expected);
+    let writer = save.writer.lock().unwrap();
+    writer.as_ref().unwrap().send.send(delayed).unwrap();
+    drop(writer);
+    save.flush().unwrap();
+    assert_eq!(save.pending_writes(), 0);
+    assert_eq!(height(&mut *sampler), expected);
+
+    // A hot sampler can still show B even if A silently replaced it on disk.
+    // Reopen the region directly, bypassing all SaveDir caches.
+    let path = save.region_path("region", KEY.0 >> 5, KEY.1 >> 5);
+    let persisted = RegionFile::open(path)
+        .unwrap()
+        .read(ChunkPos::new(KEY.0, KEY.1))
+        .unwrap()
+        .map(|record| record.nbt(Limits::default()).unwrap());
+    assert!(persisted == newest, "reopened region lost edit {latest:?}");
+}
+
+#[test]
+fn delayed_save_never_overwrites_a_newer_build() {
+    delayed_save_after_newer_change(Some(83));
+}
+
+#[test]
+fn delayed_save_never_resurrects_a_deleted_build() {
+    delayed_save_after_newer_change(None);
+}
+
+#[test]
+fn missed_regions_are_bounded_and_eviction_cannot_lose_a_save() {
+    let (_dir, world) = fixture();
+    let save = &world.save;
+    write(&world, Some(saved(Some(83))));
+    assert!(save.lod_saved(KEY.0, KEY.1));
+    let start = std::time::Instant::now();
+    for rx in -4096..4096 {
+        assert!(!save.lod_saved(rx * 32, 0));
+    }
+    let elapsed = start.elapsed();
+    let cache = save.lod_regions.lock().unwrap();
+    let retained = cache.rows.len();
+    assert_eq!(retained, cache.keys.len());
+    eprintln!(
+        "regions={retained}, capacity={}, value_bytes={}, elapsed={elapsed:?}",
+        cache.rows.capacity(),
+        std::mem::size_of::<LodRegion>()
+    );
+    drop(cache);
+    assert!(save.lod_saved(KEY.0, KEY.1));
+    write(&world, None);
+    assert!(!save.lod_saved(KEY.0, KEY.1));
+    write(&world, Some(saved(Some(88))));
+    assert!(save.lod_saved(KEY.0, KEY.1));
+    assert!(
+        retained <= LOD_REGIONS,
+        "retained {retained} distinct regions"
+    );
+}
+
+#[test]
+fn repeated_scans_and_writes_do_not_flush_the_whole_working_set() {
+    let mut cache = LodRegions::default();
+    let mut probes = 0;
+    for pass in 0..32 {
+        for rx in 0..=LOD_REGIONS {
+            let key = (rx as i32, -(rx as i32));
+            if rx == pass {
+                cache.invalidate(key);
+            }
+            let present = cache.contains(key, rx % 1024, || {
+                probes += 1;
+                (rx % 2 == 0).then_some([u64::MAX; 16])
+            });
+            assert_eq!(present, rx % 2 == 0);
+        }
+        assert_eq!(cache.rows.len(), LOD_REGIONS);
+        assert_eq!(cache.keys.len(), LOD_REGIONS);
+        assert!(cache.keys.iter().all(|key| cache.rows.contains_key(key)));
+    }
+    assert!(probes < LOD_REGIONS * 2, "{probes} probes");
+}
