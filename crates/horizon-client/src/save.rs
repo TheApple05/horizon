@@ -2854,12 +2854,15 @@ impl SaveDir {
                         Folder::Poi => &poi_regions,
                     };
                     let folder = kind.name();
-                    // IOWorker.pendingWrites: a chunk queued again since is
-                    // written once, by its newest batch.
+                    // Pending records and channel sends use separate locks.
+                    // A newer batch may already have synced and removed the
+                    // entry before an earlier producer reaches the channel.
                     let newest = |k: &(i32, i32), seq: u64| {
-                        pending.lock().map_or(true, |p| {
-                            p.get(&(kind, k.0, k.1)).is_none_or(|p| p.0 <= seq)
-                        })
+                        pending
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .get(&(kind, k.0, k.1))
+                            .is_some_and(|p| p.0 == seq)
                     };
                     let resolved: Vec<_> = batch
                         .iter()
