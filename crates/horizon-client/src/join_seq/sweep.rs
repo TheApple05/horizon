@@ -159,6 +159,9 @@ impl<T> Sweep<T> {
         }
         (&mut self.rest, i)
     }
+    pub fn pop(&mut self) -> Option<T> {
+        self.compact().pop()
+    }
     pub fn remove(&mut self, i: usize) -> T {
         let (list, index) = self.at_mut(i);
         list.remove(index)

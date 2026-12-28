@@ -18,7 +18,7 @@ use horizon_client::entities::{
 };
 use horizon_client::entity_rules::EntityRules;
 use horizon_client::join_seq::Joined as _;
-use horizon_client::join_seq::{JoinList, JoinSeq, ListStamp};
+use horizon_client::join_seq::{JoinSeq, ListStamp};
 use horizon_client::mobs::{Mob, Species};
 use horizon_client::projectiles::{Projectile, ProjectileKind};
 use horizon_core::geometry::{Aabb, Direction, Vec3};
