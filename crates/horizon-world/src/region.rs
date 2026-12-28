@@ -67,7 +67,7 @@ impl ChunkRecord {
 }
 
 pub struct RegionFile {
-    file: File,
+    file: Arc<File>,
     gate: Arc<RegionGate>,
     path: PathBuf,
     position: ChunkPos,
@@ -95,6 +95,12 @@ pub fn position_from_path(path: &Path) -> io::Result<ChunkPos> {
     let parts: Vec<_> = name.split('.').collect();
     if parts.len() != 4 || parts[0] != "r" || parts[3] != "mca" {
         return Err(invalid("expected r.<x>.<z>.mca"));
+    }
+    if parts[1..3]
+        .iter()
+        .any(|s| s.starts_with('+') || s.starts_with("-0") || (s.starts_with('0') && s.len() > 1))
+    {
+        return Err(invalid("noncanonical region coordinate"));
     }
     let x: i32 = parts[1]
         .parse()
@@ -174,6 +180,41 @@ type GateMap = HashMap<(u64, u64), Weak<RegionGate>>;
 static OPEN: LazyLock<Mutex<GateMap>> = LazyLock::new(Default::default);
 
 impl RegionGate {
+    // The lock follows a file ID, but the marker and .mcc bodies belong to
+    // one path. A linked header could see a different set of companions.
+    // Recheck retained handles under the same lock as the slot operation.
+    fn check_owner(&self, path: &Path) -> io::Result<()> {
+        #[cfg(unix)]
+        let (key, unique) = {
+            use std::os::unix::fs::MetadataExt;
+            let info = fs::symlink_metadata(path)?;
+            (
+                (info.dev(), info.ino()),
+                info.is_file() && info.nlink() == 1,
+            )
+        };
+        #[cfg(windows)]
+        let (key, unique) = {
+            use std::os::windows::fs::OpenOptionsExt;
+            const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+            const FILE_ATTRIBUTE_REPARSE_POINT: u64 = 0x400;
+            let owner = OpenOptions::new()
+                .access_mode(0)
+                .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+                .open(path)?;
+            let info = winapi_util::file::information(&owner)?;
+            (
+                (info.volume_serial_number(), info.file_index()),
+                info.number_of_links() == 1
+                    && info.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0,
+            )
+        };
+        if key != self.key || !unique {
+            return Err(invalid("region name changed or linked to another file"));
+        }
+        Ok(())
+    }
+
     fn for_file(file: &File) -> io::Result<Arc<Self>> {
         #[cfg(unix)]
         let key = {
@@ -264,7 +305,13 @@ impl RegionFile {
     pub fn open_writable(path: impl AsRef<Path>, create: bool) -> io::Result<Self> {
         let path = path.as_ref();
         if create {
-            reject_pending(path)?;
+            position_from_path(path)?;
+            match fs::symlink_metadata(path) {
+                Ok(meta) if meta.is_file() => (),
+                Ok(_) => return Err(invalid("region must be a regular file")),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => reject_pending(path)?,
+                Err(e) => return Err(e),
+            }
         }
         let file = OpenOptions::new()
             .read(true)
@@ -285,6 +332,7 @@ impl RegionFile {
         let gate = RegionGate::for_file(&file)?;
         let _lock = RegionLock::read(&file, &gate)?;
         reject_pending(path)?;
+        gate.check_owner(path)?;
         let (header, len) = Self::read_header::<SECTOR>(&file)?;
         let mut bits = [0u64; 16];
         for (i, word) in header.chunks_exact(4).enumerate() {
@@ -328,6 +376,7 @@ impl RegionFile {
         let (header, len) = {
             let _lock = RegionLock::read(&file, &gate)?;
             reject_pending(path)?;
+            gate.check_owner(path)?;
             Self::read_header::<HEADER>(&file)?
         };
         let mut offsets = [0; 1024];
@@ -341,7 +390,7 @@ impl RegionFile {
             );
         }
         Ok(Self {
-            file,
+            file: Arc::new(file),
             gate,
             path: path.to_owned(),
             position,
@@ -439,9 +488,7 @@ impl RegionFile {
     /// and only then are its old sectors freed. The other chunks stay where
     /// they are. A chunk's last sector is padded with zeros.
     pub fn write(&mut self, chunk: ChunkPos, record: &ChunkRecord) -> io::Result<()> {
-        let mut inline = None;
-        self.write_one(chunk, record, &mut inline)?;
-        self.retire_inline(&mut inline)
+        self.with_inline(|region, group| region.write_one(chunk, record, group))
     }
 
     /// Apply entries in order, clearing a chunk at `timestamp` for `None`.
@@ -457,22 +504,41 @@ impl RegionFile {
         // it sooner if an oversized record needs to stage its own body.
         const GROUP: usize = 16;
         for part in records.chunks(GROUP) {
-            let mut inline = None;
-            for (pos, record) in part {
-                if let Some(record) = record {
-                    self.write_one(*pos, record, &mut inline)?;
-                    changed = true;
-                } else {
-                    changed |= self.clear_one(*pos, timestamp, &mut inline)?;
+            self.with_inline(|region, group| {
+                for (pos, record) in part {
+                    if let Some(record) = record {
+                        region.write_one(*pos, record, group)?;
+                        changed = true;
+                    } else {
+                        changed |= region.clear_one(*pos, timestamp, group)?;
+                    }
                 }
-            }
-            self.retire_inline(&mut inline)?;
+                Ok(())
+            })?;
         }
         Ok(changed)
     }
 
-    fn retire_inline(&mut self, inline: &mut Option<PendingUpdate>) -> io::Result<()> {
-        if let Some(mut marker) = inline.take() {
+    // Keep both handles alive while individual commits mutate the bitmap.
+    // Acquire exclusively only on the first real change. In particular a
+    // group of empty clears never creates a marker or takes the write lock.
+    fn with_inline<T>(
+        &mut self,
+        update: impl FnOnce(&mut Self, &mut Inline<'_>) -> io::Result<T>,
+    ) -> io::Result<T> {
+        let (file, gate) = (self.file.clone(), self.gate.clone());
+        let mut group = Inline {
+            file: &file,
+            gate: &gate,
+            active: None,
+        };
+        let result = update(self, &mut group)?;
+        self.retire_inline(&mut group)?;
+        Ok(result)
+    }
+
+    fn retire_inline(&mut self, inline: &mut Inline<'_>) -> io::Result<()> {
+        if let Some((mut marker, _locked)) = inline.active.take() {
             // The last header already committed. If retiring the marker
             // fails, keep it for inspection and stop using this handle.
             marker.cleanup = false;
@@ -488,7 +554,7 @@ impl RegionFile {
         &mut self,
         chunk: ChunkPos,
         record: &ChunkRecord,
-        inline: &mut Option<PendingUpdate>,
+        inline: &mut Inline<'_>,
     ) -> io::Result<()> {
         let i = slot(self.position, chunk)?;
         self.require_writable()?;
@@ -537,26 +603,27 @@ impl RegionFile {
     /// `RegionFile.clear`: the chunk is gone; `timestamp` marks when.
     /// Returns whether the region held it.
     pub fn clear(&mut self, chunk: ChunkPos, timestamp: u32) -> io::Result<bool> {
-        let mut inline = None;
-        let changed = self.clear_one(chunk, timestamp, &mut inline)?;
-        self.retire_inline(&mut inline)?;
-        Ok(changed)
+        self.with_inline(|region, group| region.clear_one(chunk, timestamp, group))
     }
 
     fn clear_one(
         &mut self,
         chunk: ChunkPos,
         timestamp: u32,
-        inline: &mut Option<PendingUpdate>,
+        inline: &mut Inline<'_>,
     ) -> io::Result<bool> {
         let i = slot(self.position, chunk)?;
         self.require_writable()?;
         let old = self.offsets[i];
         if old == 0 {
-            let _lock = RegionLock::read(&self.file, &self.gate)?;
-            if inline.is_none() {
+            let _lock = if inline.active.is_none() {
+                let guard = RegionLock::read(&self.file, &self.gate)?;
                 reject_pending(&self.path)?;
-            }
+                self.gate.check_owner(&self.path)?;
+                Some(guard)
+            } else {
+                None
+            };
             let (offset, _) = Self::current_slot(&self.file, i)?;
             if offset != 0 && u64::from(offset >> 8) * SECTOR as u64 <= self.file.metadata()?.len()
             {
@@ -591,22 +658,37 @@ impl RegionFile {
     ) -> io::Result<()> {
         // A rejected write must preserve even the invalid locations that
         // vanilla would zero in the next successful full-header rewrite.
-        let mut file = &self.file;
-        let lock = RegionLock::write(file, &self.gate)?;
+        let mut file = self.file.as_ref();
+        // Inline entries already hold the group lock. External bodies are
+        // staged without it and take their own lock for publication only.
+        let lock = if staged.external {
+            let guard = RegionLock::write(file, &self.gate)?;
+            self.gate.check_owner(&self.path)?;
+            Some(guard)
+        } else {
+            None
+        };
         file.rewind()?;
         let (before, len) = Self::read_header::<HEADER>(file)?;
         let mut header = [0; HEADER];
-        for i in 0..1024 {
-            // Our allocation used the cached bitmap. A different writer
-            // may now own those sectors, even in another slot.
-            if Self::location(&before[i * 4..i * 4 + 4], len) != self.offsets[i]
-                || before[SECTOR + i * 4..SECTOR + i * 4 + 4] != self.timestamps[i].to_be_bytes()
-            {
-                return Err(invalid("region changed since open, reopen before writing"));
-            }
-            header[i * 4..i * 4 + 4].copy_from_slice(&self.offsets[i].to_be_bytes());
-            header[SECTOR + i * 4..SECTOR + i * 4 + 4]
-                .copy_from_slice(&self.timestamps[i].to_be_bytes());
+        for (bytes, n) in header[..SECTOR].chunks_exact_mut(4).zip(&self.offsets) {
+            bytes.copy_from_slice(&n.to_be_bytes());
+        }
+        for (bytes, n) in header[SECTOR..].chunks_exact_mut(4).zip(&self.timestamps) {
+            bytes.copy_from_slice(&n.to_be_bytes());
+        }
+        // If the file shrank, an identical location word may no longer
+        // denote a live slot. The cache only contains normalized offsets.
+        let largest = self.offsets.iter().copied().max().unwrap() >> 8;
+        if u64::from(largest) * SECTOR as u64 > len
+            || (header != before
+                && (header[SECTOR..] != before[SECTOR..]
+                    || before[..SECTOR]
+                        .chunks_exact(4)
+                        .zip(&self.offsets)
+                        .any(|(entry, &expected)| Self::location(entry, len) != expected)))
+        {
+            return Err(invalid("region changed since open, reopen before writing"));
         }
         let at = slot * 4;
         header[at..at + 4].copy_from_slice(&location.to_be_bytes());
@@ -778,6 +860,7 @@ impl RegionFile {
     ) -> io::Result<Option<ChunkRecord>> {
         let _lock = RegionLock::read(file, gate)?;
         reject_pending(path)?;
+        gate.check_owner(path)?;
         let (offset, timestamp) = Self::current_slot(file, i)?;
         if offset == 0 {
             return Ok(None);
@@ -902,6 +985,14 @@ struct PendingUpdate {
     external: bool,
 }
 
+type HeldWrite<'a> = (RegionLock<'a>, RwLockWriteGuard<'a, ()>);
+struct Inline<'a> {
+    file: &'a File,
+    gate: &'a RegionGate,
+    // Drop the pending file before releasing its write lock on error.
+    active: Option<(PendingUpdate, HeldWrite<'a>)>,
+}
+
 impl PendingUpdate {
     fn reserve(region: &Path, external: bool) -> io::Result<Self> {
         let path = pending_path(region);
@@ -927,17 +1018,24 @@ impl PendingUpdate {
         })
     }
 
-    fn inline<'a>(slot: &'a mut Option<Self>, region: &Path) -> io::Result<&'a mut Self> {
-        if slot.is_none() {
-            *slot = Some(Self::reserve(region, false).map_err(|error| {
+    fn inline<'a>(group: &'a mut Inline<'_>, region: &Path) -> io::Result<&'a mut Self> {
+        if group.active.is_none() {
+            let lock = RegionLock::write(group.file, group.gate)?;
+            group.gate.check_owner(region)?;
+            let marker = Self::reserve(region, false).map_err(|error| {
                 if error.kind() == io::ErrorKind::AlreadyExists {
                     io::Error::from(io::ErrorKind::WouldBlock)
                 } else {
                     error
                 }
-            })?);
+            })?;
+            group.active = Some((marker, lock));
         }
-        Ok(slot.as_mut().expect("inline reservation just acquired"))
+        Ok(&mut group
+            .active
+            .as_mut()
+            .expect("inline reservation just acquired")
+            .0)
     }
 
     fn external(region: &Path, bytes: &[u8]) -> io::Result<Self> {
@@ -1108,6 +1206,52 @@ fn region_gate_follows_the_open_file_and_releases_the_last_handle() {
     drop((file, other));
     fs::remove_file(alias).unwrap();
     fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn inline_publication_keeps_both_locks_until_the_marker_retires() -> io::Result<()> {
+    let (path, file) = temporary_file(&std::env::temp_dir())?;
+    let dir = path.with_extension("dir");
+    fs::create_dir(&dir)?;
+    let region = dir.join("r.0.0.mca");
+    let mut writer = RegionFile::open_writable(&region, true)?;
+    let observer = File::open(&region)?;
+    let gate = RegionGate::for_file(&observer)?;
+    let marker = pending_path(&region);
+    let check_open = || -> io::Result<()> {
+        assert!(!marker.exists());
+        let _shared = RegionLock::read(&observer, &gate)?;
+        Ok(())
+    };
+    let chunk = ChunkPos::new(0, 0);
+    let empty = ChunkPos::new(31, 31);
+    let record = ChunkRecord {
+        compression: Compression::None,
+        compressed: vec![1, 2, 3],
+        timestamp: 7,
+    };
+    writer.with_inline(|region, group| {
+        assert!(!region.clear_one(empty, 9, group)?);
+        check_open()?;
+        region.write_one(chunk, &record, group)?;
+        for _ in 0..2 {
+            assert!(marker.is_file());
+            assert!(gate.access.try_read().is_none());
+            assert!(matches!(
+                fs4::FileExt::try_lock_shared(&observer),
+                Err(fs4::TryLockError::WouldBlock)
+            ));
+            assert!(!region.clear_one(empty, 9, group)?);
+        }
+        assert!(region.clear_one(chunk, 9, group)?);
+        Ok(())
+    })?;
+    check_open()?;
+    assert!(RegionFile::read_chunk(&region, chunk)?.is_none());
+    drop((writer, observer, file));
+    fs::remove_file(path)?;
+    fs::remove_file(region)?;
+    fs::remove_dir(dir)
 }
 
 #[test]

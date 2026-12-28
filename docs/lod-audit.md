@@ -33,8 +33,14 @@ entire save including that file. Recover from a verified consistent snapshot
 or have the header, ownership, timestamp, codec and external NBT checked
 together offline. Deleting the pending file alone can expose a mismatched
 record. Keep a single canonical region directory. A hard link into another
-directory cannot link its companion files. Advisory locking does not protect
-against writers that ignore it or establish crash durability.
+directory cannot tie the header to the same pending name and external bodies.
+Horizon refuses noncanonical names, file symlinks and multiply linked region
+headers. An open reader or writer checks the path against the locked file
+identity before using its companions. A backup restored from a hard-linked
+snapshot needs its own independent copy of the complete, consistent region
+directory. Inspect unresolved markers in the original snapshot first.
+Advisory locking does not protect against writers that ignore it or establish
+crash durability.
 
 ```sh
 python3 tools/world_lod_audit.py "$WORLD" --manifest "$REPORT/world.jsonl" \

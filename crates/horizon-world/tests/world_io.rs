@@ -927,6 +927,128 @@ fn stale_allocations_cannot_overwrite_or_clear_a_neighbors_commit() {
 }
 
 #[test]
+fn byte_identical_locations_need_the_original_extent_and_timestamps() {
+    // A live location may start exactly at EOF. A one-byte shrink makes
+    // the same word invalid even though the entire header still matches.
+    let first = ChunkPos::new(-32, 0);
+    let last = ChunkPos::new(-1, 31);
+    for changed_time in [false, true] {
+        let dir = Directory::new();
+        let path = dir.region();
+        let mut bytes = vec![0; 4 * 4096];
+        bytes[4092..4096].copy_from_slice(&0x401u32.to_be_bytes());
+        fs::write(&path, &bytes).unwrap();
+        let mut retained = RegionFile::open_writable(&path, false).unwrap();
+        assert!(retained.chunks().any(|(chunk, _)| chunk == last));
+        if changed_time {
+            bytes[8191] = 17;
+        } else {
+            bytes.pop();
+        }
+        fs::write(&path, &bytes).unwrap();
+        assert!(retained.write(first, &record(9)).is_err());
+        assert!(retained.clear(last, 20).is_err());
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        let mut reopened = RegionFile::open_writable(&path, false).unwrap();
+        // The fresh writer normalizes the invalid location, or keeps the
+        // live one and the new timestamp when only the timestamp changed.
+        assert_eq!(reopened.chunks().any(|(p, _)| p == last), changed_time);
+        reopened.write(first, &record(12)).unwrap();
+        assert_eq!(fs::read(&path).unwrap()[8191], bytes[8191]);
+        assert_eq!(reopened.clear(last, 21).unwrap(), changed_time);
+        assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 1);
+    }
+}
+
+#[test]
+fn region_aliases_cannot_bypass_an_unresolved_external_update() {
+    let original = Directory::new();
+    let alternate = Directory::new();
+    let path = original.region();
+    let other = alternate.region();
+    let p = ChunkPos::new(-32, 0);
+    let mut writer = RegionFile::open_writable(&path, true).unwrap();
+    let mut old = record(256 * 4096);
+    old.timestamp = 10;
+    writer.write(p, &old).unwrap();
+    let mut reader = RegionFile::open(&path).unwrap();
+    // Model an interrupted update: the new stub timestamp is present,
+    // the old companion is still in place and only its owner has a marker.
+    let mut bytes = fs::read(&path).unwrap();
+    bytes[4096..4100].copy_from_slice(&20u32.to_be_bytes());
+    fs::write(&path, &bytes).unwrap();
+    let marker = path.with_extension("mca.horizon-pending");
+    fs::write(&marker, b"pending").unwrap();
+    let body = original.0.join("c.-32.0.mcc");
+    fs::hard_link(&body, alternate.0.join("c.-32.0.mcc")).unwrap();
+    fs::hard_link(&path, &other).unwrap();
+    assert!(RegionFile::read_chunk(&other, p).is_err());
+    assert!(RegionFile::chunk_mask(&other).is_err());
+    assert!(RegionFile::open(&other).is_err());
+    assert!(RegionFile::open_writable(&other, false).is_err());
+    // The writer and reader predate the second link. Even with the marker
+    // at the other name, neither may rely on an obsolete ownership check.
+    fs::rename(&marker, other.with_extension("mca.horizon-pending")).unwrap();
+    assert!(reader.read(p).is_err());
+    assert!(writer.clear(p, 30).is_err());
+    assert!(writer.write(p, &record(12)).is_err());
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+    assert_eq!(fs::read(&body).unwrap(), old.compressed);
+    fs::remove_file(other).unwrap();
+    bytes[4096..4100].copy_from_slice(&10u32.to_be_bytes());
+    fs::write(&path, bytes).unwrap();
+    assert_eq!(reader.read(p).unwrap().unwrap().timestamp, 10);
+}
+
+#[test]
+fn noncanonical_region_names_cannot_create_separate_markers() {
+    let dir = Directory::new();
+    for name in ["r.-01.0.mca", "r.-1.-0.mca", "r.-1.00.mca", "r.+1.0.mca"] {
+        let path = dir.0.join(name);
+        assert!(RegionFile::open_writable(&path, true).is_err());
+        assert!(!path.exists());
+        assert!(RegionWriter::create(&path).is_err());
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn a_region_symlink_cannot_lose_its_marker_or_create_a_missing_target() {
+    let owner = Directory::new();
+    let linked = Directory::new();
+    std::os::unix::fs::symlink(owner.region(), linked.region()).unwrap();
+    assert!(RegionFile::open_writable(linked.region(), true).is_err());
+    assert!(!owner.region().exists());
+    let p = ChunkPos::new(-32, 0);
+    let mut writer = RegionFile::open_writable(owner.region(), true).unwrap();
+    writer.write(p, &record(12)).unwrap();
+    fs::write(owner.region().with_extension("mca.horizon-pending"), []).unwrap();
+    assert!(RegionFile::read_chunk(linked.region(), p).is_err());
+    assert!(RegionFile::chunk_mask(linked.region()).is_err());
+    assert!(RegionFile::open_writable(linked.region(), false).is_err());
+    assert!(RegionFile::open(linked.region()).is_err());
+}
+
+#[test]
+fn retained_handles_cannot_mix_a_replaced_region_with_its_previous_body() {
+    let dir = Directory::new();
+    let path = dir.region();
+    let p = ChunkPos::new(-32, 0);
+    let mut writer = RegionFile::open_writable(&path, true).unwrap();
+    writer.write(p, &record(256 * 4096)).unwrap();
+    let mut reader = RegionFile::open(&path).unwrap();
+    let moved = dir.0.join("moved");
+    fs::rename(&path, &moved).unwrap();
+    let before = fs::read(&moved).unwrap();
+    let mut next = RegionFile::open_writable(&path, true).unwrap();
+    next.write(p, &record(257 * 4096)).unwrap();
+    assert!(reader.read(p).is_err());
+    assert!(writer.write(p, &record(12)).is_err());
+    assert_eq!(fs::read(moved).unwrap(), before);
+    assert_eq!(next.read(p).unwrap().unwrap().compressed.len(), 257 * 4096);
+}
+
+#[test]
 fn publication_excludes_masks_open_and_payload_reads_until_retry() {
     let dir = Directory::new();
     let path = dir.region();
