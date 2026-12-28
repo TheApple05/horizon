@@ -499,12 +499,13 @@ impl SceneCollisions<'_, '_> {
             // collision ordering, contextual shapes and borders untouched.
             let sections = [(lo.x, hi.x), (lo.y, hi.y), (lo.z, hi.z)]
                 .into_iter()
-                .try_fold(1i64, |n, (a,b)| n.checked_mul(size(a >> 4, b >> 4)));
+                .try_fold(1i64, |n, (a, b)| n.checked_mul(size(a >> 4, b >> 4)));
             return sections.is_some_and(|n| n <= 128)
-                && !self.world.may_hold(
-                    [lo.x,lo.y,lo.z], [hi.x,hi.y,hi.z],
-                    |s| self.binding.may_collide(s) || self.binding.reaches_out(s),
-                );
+                && !self
+                    .world
+                    .may_hold([lo.x, lo.y, lo.z], [hi.x, hi.y, hi.z], |s| {
+                        self.binding.may_collide(s) || self.binding.reaches_out(s)
+                    });
         }
         // A column and section at a time. Most boxes lie in a few sections whose palette says that no
         // block in them can matter (nothing that collides, nothing that reaches out of its cell), and
@@ -636,10 +637,10 @@ impl SceneCollisions<'_, '_> {
             .map(|section| &section.blocks);
         blocks.is_some_and(|blocks| {
             !crate::world::section_may_hold(blocks, |state| {
-                    self.binding
-                        .collision_block(state)
-                        .map_or(true, |block| !block.empty_shape)
-                })
+                self.binding
+                    .collision_block(state)
+                    .map_or(true, |block| !block.empty_shape)
+            })
         })
     }
 
@@ -1302,11 +1303,18 @@ mod section_tests {
         ] {
             world.set(18, 208, 17, state(block)).unwrap();
             let mut scene = SceneCollisions {
-                world: &world, binding: &binding, subject: None,
+                world: &world,
+                binding: &binding,
+                subject: None,
             };
             let mut scan = BlockCollisionScan::new(
-                &mut scene, CollisionContext::empty(false), sweep, false, 1_000_000
-            ).unwrap();
+                &mut scene,
+                CollisionContext::empty(false),
+                sweep,
+                false,
+                1_000_000,
+            )
+            .unwrap();
             assert_eq!(scan.next().is_none(), empty);
             assert_eq!(scene.cells_without_collision(sweep), empty);
         }
