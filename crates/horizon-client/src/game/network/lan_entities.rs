@@ -828,7 +828,23 @@ impl Game<'_> {
     /// `ClientSuggestionProvider.getSelectedEntities` suggests).
     pub(super) fn lan_entity_uuids(&mut self, states: &mut States) {
         // A bare state is never paired: its UUID is never read.
-        states.resolve_uuids(|id| ints_uuid(self.uuid_for(id)));
+        #[cfg(feature = "testing")]
+        let mut lookups = 0usize;
+        horizon_client::spans::time("lan_resolve_uuids", || {
+            states.resolve_uuids(|id| {
+                #[cfg(feature = "testing")]
+                {
+                    lookups += 1;
+                }
+                ints_uuid(self.uuid_for(id))
+            });
+        });
+        #[cfg(feature = "testing")]
+        if self.dim == super::Dim::Overworld
+            && let Some(probe) = &mut self.agent.tnt_probe
+        {
+            probe.track_lookups(states.as_slice().len(), lookups);
+        }
         if self.persist.forced_meta.is_empty() {
             return;
         }
@@ -865,7 +881,9 @@ impl Game<'_> {
         self.forget_untied_knots();
         let next = &mut self.next_entity;
         use super::entity_residency::assign_resident_ids;
-        assign_resident_ids!(self.tnts, t, next, None);
+        horizon_client::spans::time("lan_tnt_ids", || {
+            assign_resident_ids!(self.tnts, t, next, None);
+        });
         assign_resident_ids!(self.falling, f, next, Some(&f.attachment_lifetime));
         assign_resident_ids!(
             self.creatures.projectiles,
@@ -925,30 +943,32 @@ impl Game<'_> {
         for b in self.bolts.iter().filter(|b| b.id > after) {
             add_state(out, b.id, "minecraft:lightning_bolt", b.at, 0.0, false);
         }
-        // The initial state pass includes every assigned id. A later
-        // sync only asks for new arrivals and can be much smaller.
-        if after == 0 {
-            out.reserve(self.tnts.len());
-        }
-        let default_tnt_state = self
-            .tnts
-            .iter()
-            .any(|t| t.id > after)
-            .then(|| self.pack.assets.registry.default_state("minecraft:tnt"))
-            .flatten();
-        for t in self.tnts.iter().filter(|t| t.id > after) {
-            let e = out.add_tnt(
-                t.id as i32,
-                super::lan::entity_uuid(t.id),
-                t.fuse,
-                t.block_state,
-                default_tnt_state,
-            );
-            e.position = at(t.position);
-            e.on_ground = t.on_ground;
-            e.velocity = at(t.velocity);
-            e.precise = t.on_ground;
-        }
+        horizon_client::spans::time("lan_tnt_states", || {
+            // The initial state pass includes every assigned id. A later
+            // sync only asks for new arrivals and can be much smaller.
+            if after == 0 {
+                out.reserve(self.tnts.len());
+            }
+            let default_tnt_state = self
+                .tnts
+                .iter()
+                .any(|t| t.id > after)
+                .then(|| self.pack.assets.registry.default_state("minecraft:tnt"))
+                .flatten();
+            for t in self.tnts.iter().filter(|t| t.id > after) {
+                let e = out.add_tnt(
+                    t.id as i32,
+                    super::lan::entity_uuid(t.id),
+                    t.fuse,
+                    t.block_state,
+                    default_tnt_state,
+                );
+                e.position = at(t.position);
+                e.on_ground = t.on_ground;
+                e.velocity = at(t.velocity);
+                e.precise = t.on_ground;
+            }
+        });
         for f in self.falling.iter().filter(|f| f.id > after) {
             let e = add_state(
                 out,

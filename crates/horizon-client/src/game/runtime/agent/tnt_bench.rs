@@ -45,6 +45,7 @@ pub(in crate::game) struct Probe {
     ticks: usize,
     audit: Option<Audit>,
     stages: Option<[f64; 5]>,
+    tracking: [usize; 2],
 }
 
 impl Probe {
@@ -58,6 +59,11 @@ impl Probe {
             ms[index] += now.duration_since(*timer).as_secs_f64() * 1e3;
         }
         *timer = now;
+    }
+
+    pub(in crate::game) fn track_lookups(&mut self, states: usize, misses: usize) {
+        self.tracking[0] += states;
+        self.tracking[1] += misses;
     }
 
     pub(in crate::game) fn prime(&mut self) {
@@ -163,7 +169,7 @@ impl Probe {
             a.exploded.clear();
             value
         });
-        let row = json!({
+        let mut row = json!({
             "stage_ms":self.stages, "index":self.ticks, "game_time":time, "world_ms":elapsed,
             "network_ms":network.as_secs_f64() * 1e3,
             "end_ms":self.origin.elapsed().as_secs_f64() * 1e3,
@@ -171,8 +177,10 @@ impl Probe {
             "block_hits":self.hits, "live":live, "drops":drops, "audit":audit,
         });
         if let Some(ms) = &mut self.stages {
+            row["tracking"] = json!({"states":self.tracking[0],"uuid_lookups":self.tracking[1]});
             ms.fill(0.0);
         }
+        self.tracking = [0; 2];
         self.moved = 0;
         self.primed = 0;
         self.exploded = 0;
@@ -439,6 +447,7 @@ impl Game<'_> {
                         hits: 0,
                         audit: audit.then(Audit::default),
                         stages: profile.then_some([0.0; 5]),
+                        tracking: [0; 2],
                     });
                     if !track {
                         g.world.random.set_seed(42);
