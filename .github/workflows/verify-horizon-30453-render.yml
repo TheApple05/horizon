@@ -25,6 +25,7 @@ jobs:
             overlap.py
             compare_overlap.py
             scene
+            flat-264.bundle
           sparse-checkout-cone-mode: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -40,6 +41,7 @@ jobs:
           rustup default stable
           rustc --version
           xvfb-run -a vulkaninfo --summary
+          xvfb-run -a vulkaninfo | grep maxStorageBufferRange
       - name: Render a single child over a live parent in both revisions
         run: |
           set -euo pipefail
@@ -47,11 +49,11 @@ jobs:
           export XDG_RUNTIME_DIR="$(mktemp -d)"
           export HORIZON_HOME="$(mktemp -d)" HORIZON_LAUNCHER_HOME="$(mktemp -d)" XDG_CONFIG_HOME="$(mktemp -d)" XDG_DATA_HOME="$(mktemp -d)"
           root="$PWD"
-          mkdir -p before after casters_old casters_fixed
+          mkdir -p before after
           cd horizon
           python3 ../overlap.py .
-          echo 'c2d36f1c457ca5befa9bab6068f24760bbfa211f4e5d7e6c30bd229f44c7e88b  crates/horizon-client-render/examples/shoreline.rs' | sha256sum -c -
-          for item in before:a397caeaceaf33013856fcc42e439022effa5edb casters_old:f03b799db1a6d7758953b26ae18a821631529bc0 after:f2e6c84c78de1f2a1b9c5a145a89cd534e114109; do
+          echo '642ecccfe417a2d2281f3a2767e299123ef568aab91904e6c24668cd12e4ca06  crates/horizon-client-render/examples/shoreline.rs' | sha256sum -c -
+          for item in before:a397caeaceaf33013856fcc42e439022effa5edb after:f2e6c84c78de1f2a1b9c5a145a89cd534e114109; do
             rev="${item#*:}"
             dest="$root/${item%:*}"
             git switch --detach "$rev"
@@ -59,19 +61,10 @@ jobs:
             git diff --exit-code
             cargo build --locked -p horizon-client-render --example shoreline --jobs 3
             git rev-parse HEAD | tee "$dest/pin.txt"
-            program="$root/horizon/target/debug/examples/shoreline"
-            if [[ "$rev" != "f03b799db1a6d7758953b26ae18a821631529bc0" ]]; then
-              (cd "$dest" && xvfb-run -a "$program" "$root/scene" --size 960x540)
-            fi
-            if [[ "$rev" == "f2e6c84c78de1f2a1b9c5a145a89cd534e114109" || "$rev" == "f03b799db1a6d7758953b26ae18a821631529bc0" ]]; then
-              if [[ "$rev" == "f2e6c84c78de1f2a1b9c5a145a89cd534e114109" ]]; then dest="$root/casters_fixed"; fi
-              git rev-parse HEAD > "$dest/pin.txt"
-              (cd "$dest" && OVERLAP_WITH_CASTERS=1 xvfb-run -a "$program" "$root/scene" --size 960x540)
-            fi
+            (cd "$dest" && xvfb-run -a "$root/horizon/target/debug/examples/shoreline" "$root/scene" --size 960x540)
           done
           cd "$root"
           /usr/bin/python3 compare_overlap.py before after
-          /usr/bin/python3 compare_overlap.py casters_old casters_fixed
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
@@ -79,7 +72,46 @@ jobs:
           path: |
             before
             after
-            casters_old
-            casters_fixed
           if-no-files-found: warn
+          retention-days: 2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: TheApple05/appa-likes-lods
+          ref: 31496f6d838119e3c064af921f64f59d538e41b5
+          path: archive
+          persist-credentials: false
+      - name: Verify the same change against the public Fidelity archive
+        run: |
+          set -euo pipefail
+          ulimit -s 65536
+          root="$PWD"
+          export XDG_RUNTIME_DIR="$(mktemp -d)"
+          export HORIZON_HOME="$(mktemp -d)" HORIZON_LAUNCHER_HOME="$(mktemp -d)" XDG_CONFIG_HOME="$(mktemp -d)" XDG_DATA_HOME="$(mktemp -d)"
+          mkdir -p fidelity_before fidelity_after
+          cd horizon
+          git fetch --depth=1 --no-tags https://github.com/horizon-rust/horizon.git c2fa48c53ba54f2202b08cdba0fbcaf7ced29711:refs/heads/base-264 ac652f55d354b5b9a05a9d9493ea47e72e1df59f:refs/heads/base-263
+          for bundle in ../archive/horizon/lod-{history,vertical-264,fidelity-264}.bundle ../flat-264.bundle; do
+            git bundle verify "$bundle"
+            git fetch --no-tags "$bundle" 'refs/heads/codex/*:refs/remotes/lod/*'
+          done
+          test "$(git rev-parse refs/remotes/lod/fidelity-sand-stability^{tree})" = 0d95e747afb1229c22e18f044dbb26043edbd36b
+          for item in fidelity_before:b8a5470e7df062d3712fe25ee4818c5da7a3a0d1 fidelity_after:8ba8701d29a234d6f5f6b5e6980fc5f8b4f86c25; do
+            rev="${item#*:}"
+            dest="$root/${item%:*}"
+            git switch --detach "$rev"
+            test "$(git rev-parse HEAD)" = "$rev"
+            git diff --exit-code
+            cargo build --locked -p horizon-client-render --example shoreline --jobs 3
+            git rev-parse HEAD | tee "$dest/pin.txt"
+            (cd "$dest" && xvfb-run -a "$root/horizon/target/debug/examples/shoreline" "$root/scene" --size 960x540)
+          done
+          cd "$root"
+          /usr/bin/python3 compare_overlap.py fidelity_before fidelity_after
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: fidelity-30453
+          path: |
+            fidelity_before
+            fidelity_after
+          if-no-files-found: error
           retention-days: 2
