@@ -200,10 +200,19 @@ impl RegionGate {
     // one path. A linked header could see a different set of companions.
     // Recheck retained handles under the same lock as the slot operation.
     fn check_owner(&self, path: &Path) -> io::Result<()> {
+        // A name lost after open is a displaced handle. It cannot establish
+        // a cacheable miss or allow the old file to accept another update.
+        let displaced = |error: io::Error| {
+            if error.kind() == io::ErrorKind::NotFound {
+                invalid("region disappeared after open")
+            } else {
+                error
+            }
+        };
         #[cfg(unix)]
         let (key, unique) = {
             use std::os::unix::fs::MetadataExt;
-            let info = fs::symlink_metadata(path)?;
+            let info = fs::symlink_metadata(path).map_err(displaced)?;
             (
                 (info.dev(), info.ino()),
                 info.is_file() && info.nlink() == 1,
@@ -217,7 +226,8 @@ impl RegionGate {
             let owner = OpenOptions::new()
                 .access_mode(0)
                 .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-                .open(path)?;
+                .open(path)
+                .map_err(displaced)?;
             let info = winapi_util::file::information(&owner)?;
             (
                 (info.volume_serial_number(), info.file_index()),
@@ -310,9 +320,36 @@ impl RegionFile {
     pub fn position(&self) -> ChunkPos {
         self.position
     }
+    /// A missing region can still have a pending publication, or be a
+    /// dangling link. Only a genuine absence permits procedural generation.
+    pub fn is_missing(path: impl AsRef<Path>) -> io::Result<bool> {
+        let path = path.as_ref();
+        position_from_path(path)?;
+        match fs::symlink_metadata(path) {
+            Ok(meta) if meta.is_file() => Ok(false),
+            Ok(_) => Err(invalid("region must be a regular file")),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                reject_pending(path)?;
+                Ok(true)
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    // Check the companions only on a failed open. If the header reappeared
+    // between the two observations, a new operation must read it.
+    fn checked_open(path: &Path, file: io::Result<File>) -> io::Result<File> {
+        match file {
+            Err(e) if e.kind() == io::ErrorKind::NotFound && !Self::is_missing(path)? => {
+                Err(io::ErrorKind::WouldBlock.into())
+            }
+            other => other,
+        }
+    }
+
     pub fn open(path: impl AsRef<Path>) -> io::Result<Self> {
         let path = path.as_ref();
-        let file = File::open(path)?;
+        let file = Self::checked_open(path, File::open(path))?;
         Self::from_file(path, file, Access::ReadOnly)
     }
 
@@ -321,21 +358,15 @@ impl RegionFile {
     pub fn open_writable(path: impl AsRef<Path>, create: bool) -> io::Result<Self> {
         let path = path.as_ref();
         if create {
-            position_from_path(path)?;
-            match fs::symlink_metadata(path) {
-                Ok(meta) if meta.is_file() => (),
-                Ok(_) => return Err(invalid("region must be a regular file")),
-                Err(e) if e.kind() == io::ErrorKind::NotFound => reject_pending(path)?,
-                Err(e) => return Err(e),
-            }
+            Self::is_missing(path)?;
         }
         let file = OpenOptions::new()
             .read(true)
             .write(true)
             .create(create)
             .truncate(false)
-            .open(path)?;
-        Self::from_file(path, file, Access::Writable)
+            .open(path);
+        Self::from_file(path, Self::checked_open(path, file)?, Access::Writable)
     }
 
     /// Occupied local slots, with the same location validation as `chunks`.
@@ -343,7 +374,7 @@ impl RegionFile {
     /// allocation map. No chunk payloads or external records are opened.
     pub fn chunk_mask(path: impl AsRef<Path>) -> io::Result<[u64; 16]> {
         let path = path.as_ref();
-        let file = File::open(path)?;
+        let file = Self::checked_open(path, File::open(path))?;
         position_from_path(path)?;
         let gate = RegionGate::for_file(&file)?;
         let _lock = RegionLock::read(&file, &gate)?;
@@ -861,7 +892,7 @@ impl RegionFile {
     /// region. Use an open region for repeated reads from the same file.
     pub fn read_chunk(path: impl AsRef<Path>, chunk: ChunkPos) -> io::Result<Option<ChunkRecord>> {
         let path = path.as_ref();
-        let file = File::open(path)?;
+        let file = Self::checked_open(path, File::open(path))?;
         let i = slot(position_from_path(path)?, chunk)?;
         let gate = RegionGate::for_file(&file)?;
         Self::read_slot(&file, &gate, path, i, chunk)
@@ -1367,4 +1398,28 @@ fn pending_updates_exclude_handles_that_would_deny_cleanup() {
     }
     drop(file);
     fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn open_race_needs_a_new_check_instead_of_caching_absence() {
+    let dir = std::env::temp_dir().join(format!("region-open-race-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let path = dir.join("r.-1.-1.mca");
+    assert!(RegionFile::is_missing(&path).unwrap());
+    let miss = File::open(&path);
+    assert_eq!(miss.as_ref().unwrap_err().kind(), io::ErrorKind::NotFound);
+    fs::write(&path, []).unwrap();
+    assert_eq!(
+        RegionFile::checked_open(&path, miss).unwrap_err().kind(),
+        io::ErrorKind::WouldBlock
+    );
+    assert!(!RegionFile::is_missing(&path).unwrap());
+    let mut open = RegionFile::open(&path).unwrap();
+    fs::rename(&path, dir.join("prior")).unwrap();
+    assert_eq!(
+        open.read(ChunkPos::new(-1, -1)).unwrap_err().kind(),
+        io::ErrorKind::InvalidData
+    );
+    drop(open);
+    fs::remove_dir_all(dir).unwrap();
 }

@@ -1093,3 +1093,50 @@ fn publication_excludes_masks_open_and_payload_reads_until_retry() {
         record(18).compressed
     );
 }
+
+#[test]
+fn missing_header_cannot_hide_a_pending_publication() {
+    let dir = Directory::new();
+    let path = dir.region();
+    let marker = path.with_extension("mca.horizon-pending");
+    let pos = ChunkPos::new(-32, 0);
+    for active in [false, true] {
+        let kind = if active {
+            fs::write(&marker, b"unresolved").unwrap();
+            std::io::ErrorKind::WouldBlock
+        } else {
+            std::io::ErrorKind::NotFound
+        };
+        let errors = [
+            RegionFile::open(&path).err().unwrap().kind(),
+            RegionFile::open_writable(&path, false)
+                .err()
+                .unwrap()
+                .kind(),
+            RegionFile::read_chunk(&path, pos).unwrap_err().kind(),
+            RegionFile::chunk_mask(&path).unwrap_err().kind(),
+        ];
+        assert_eq!(errors, [kind; 4]);
+        assert!(!path.exists());
+    }
+    assert_eq!(fs::read(marker).unwrap(), b"unresolved");
+}
+
+#[cfg(unix)]
+#[test]
+fn dangling_region_link_is_not_a_missing_header() {
+    let dir = Directory::new();
+    let path = dir.region();
+    std::os::unix::fs::symlink(dir.0.join("backup"), &path).unwrap();
+    let pos = ChunkPos::new(-32, 0);
+    let errors = [
+        RegionFile::open(&path).err().unwrap().kind(),
+        RegionFile::open_writable(&path, false)
+            .err()
+            .unwrap()
+            .kind(),
+        RegionFile::read_chunk(&path, pos).unwrap_err().kind(),
+        RegionFile::chunk_mask(&path).unwrap_err().kind(),
+    ];
+    assert_eq!(errors, [std::io::ErrorKind::InvalidData; 4]);
+}

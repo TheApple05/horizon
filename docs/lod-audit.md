@@ -35,6 +35,13 @@ once more. A present or just-removed marker defers the whole operation
 with `WouldBlock`. A second denial or a different lookup failure propagates.
 Only a fresh operation may proceed after that race.
 
+An absent header alone cannot establish an empty region. The inventory
+and region readers also look for a pending name without its header.
+Preserve the marker even if it is empty. A dangling header link is an
+invalid save input. If a header appears after an open fails, readers
+defer to a fresh attempt. A handle that loses its name cannot establish
+an empty region either.
+
 If the name remains after all writers have stopped, preserve a copy of the
 entire save including that file. Recover from a verified consistent snapshot
 or have the header, ownership, timestamp, codec and external NBT checked
