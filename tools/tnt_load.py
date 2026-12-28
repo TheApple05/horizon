@@ -559,6 +559,8 @@ def observe(args, ctl, report, proc, observer=None):
     if loaded and "flight_loaded" not in report:
         raise RuntimeError("no flight sample after the full cohort reached this client")
     busy_frames(samples, rows, raw, report)
+    if args.scene in ("burst", "live"):
+        report["fully_tracked"] = fully_tracked(samples, raw, report["count"])
     if args.flight != "still":
         report["motion"] = flight_stats(samples)
         report["turns"] = turn_observations(report.get("input", []), samples)
@@ -569,6 +571,33 @@ def observe(args, ctl, report, proc, observer=None):
             report["overtook"] = any(s["pose"]["position"][1] >= s["observer"]["pose"]["position"][1]
                                      for s in samples if s.get("pose") and s["observer"].get("pose"))
     return rows
+
+
+def fully_tracked(samples, raw, expected, other=False):
+    """First unbroken interval with the entire moving load before any blast.
+
+    Keep both the renderer's frame series and independent observation times.
+    They need not have identical endpoints when a long frame is in progress.
+    """
+    views = []
+    for sample in samples:
+        if sample["blasts"]:
+            break
+        view = sample["observer"] if other else sample
+        if view["tracked"] == expected:
+            views.append(view)
+        elif views:
+            break
+    if len(views) < 2:
+        return None
+    start, end = views[0], views[-1]
+    left, right = start["recorded"], end["recorded"]
+    frames = raw["frame_ms"][left:right]
+    return dict(tracked=expected, samples=len(views), first_frame=left, end_frame=right,
+                frame_ms=distribution(frames), fps=1000 / statistics.mean(frames) if frames else None,
+                observed_s=end["t"] - start["t"], redraws=end["frame"] - start["frame"],
+                held_samples=sum(bool(v.get("holding")) for v in views),
+                control_ms=distribution(v["reply_ms"] for v in views))
 
 
 def busy_frames(samples, rows, raw, report, other=False):
@@ -1021,7 +1050,10 @@ def run(args):
                 write_json(args.out / "observer/stats.json", raw)
                 info.update(frame_ms=distribution(raw["frame_ms"]), **guest_memory.summary([(began, ended)]))
                 info["end"] = guest("tnt-bench view")
-                busy_frames(json.loads((args.out / "samples.json").read_text()), rows, raw, info, other=True)
+                samples = json.loads((args.out / "samples.json").read_text())
+                busy_frames(samples, rows, raw, info, other=True)
+                if args.scene in ("burst", "live"):
+                    info["fully_tracked"] = fully_tracked(samples, raw, report["count"], other=True)
             report["delivery"] = delivery(args, ctl, report, args.out)
             # Include any long frame finishing between the last server
             # sample and receipt of frame statistics. This is an upper
