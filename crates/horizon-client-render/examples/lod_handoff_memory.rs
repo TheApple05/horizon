@@ -1,5 +1,6 @@
 //! Exercise the actual LOD upload, fade and release path on an offscreen Vulkan renderer.
 //! Uses only generated geometry. Run in an isolated test home with a window system.
+mod common;
 use bytemuck::Zeroable;
 use horizon_client_render::{gfx::Renderer, graphics::GraphicsApi};
 use horizon_client_render::{
@@ -84,20 +85,34 @@ fn fixture(window: Arc<Window>) -> Result<(), Box<dyn std::error::Error>> {
         level: 2,
     };
     let budget = Duration::from_secs(1);
-    let record = |r: &Renderer, stage: &str, slots: u64| {
+    let measure = |r: &Renderer, stage: &str, slots: u64, expected: u64| {
         let [reserved, vertices] = r.section_vertex_bytes();
-        let far = r
-            .gpu_census()
+        let census = r.gpu_census();
+        let audit = r.render_audit();
+        let deferred = audit["deferred_buffer_bytes"].as_u64().unwrap();
+        let sorted = audit["sorted_index_arena"]["reserved_bytes"]
+            .as_u64()
+            .unwrap();
+        assert!(census.contains(&("sorted_index_pages", sorted)));
+        assert_eq!(deferred, expected);
+        assert!(census.contains(&("deferred_buffer_bytes", deferred)));
+        let far = census
             .into_iter()
             .find(|x| x.0 == "far_tile_vertices")
             .unwrap()
             .1;
-        println!("{stage},{reserved},{vertices},{far},{}", allocated(r));
+        println!(
+            "{stage},{reserved},{vertices},{far},{},{deferred},{sorted}",
+            allocated(r)
+        );
         assert_eq!(far, slots * std::mem::size_of::<TerrainVertex>() as u64);
         assert_eq!(vertices, far);
         assert!(vertices <= allocated(r));
     };
-    println!("stage,page_bytes,vertex_bytes,far_bytes,allocated_with_padding");
+    let record = |r: &Renderer, stage: &str, slots| measure(r, stage, slots, 0);
+    println!(
+        "stage,page_bytes,vertex_bytes,far_bytes,allocated_with_padding,deferred_buffer_bytes,sorted_index_bytes"
+    );
     record(&renderer, "empty", 0);
     renderer.queue_lods(vec![(key, mesh(7, 2, false))], vec![], None);
     renderer.upload_lods(budget);
@@ -148,6 +163,33 @@ fn fixture(window: Arc<Window>) -> Result<(), Box<dyn std::error::Error>> {
         }
         record(&renderer, &format!("{batch}-{n}-removed"), 0);
         assert_eq!(allocated(&renderer), before);
+    }
+    // Removal makes ranges reusable. Trimming on the next frame moves
+    // the empty pages to a deferred queue before background release.
+    let vertex_pages = renderer.section_vertex_bytes()[0];
+    let index_pages = renderer
+        .gpu_census()
+        .into_iter()
+        .find(|x| x.0 == "sorted_index_pages")
+        .unwrap()
+        .1;
+    assert!(vertex_pages > 0);
+    let pages = vertex_pages + index_pages;
+    let hud = horizon_client_render::hud::HudBatch::new([32, 32]);
+    let frame = common::fixture_frame(&hud);
+    for at in 1..=5 {
+        renderer.render(&frame)?;
+        measure(
+            &renderer,
+            &format!("cleanup-{at}"),
+            0,
+            if at < 4 { pages } else { 0 },
+        );
+        assert_eq!(renderer.section_vertex_bytes(), [0, 0]);
+        assert_eq!(
+            renderer.render_audit()["sorted_index_arena"]["reserved_bytes"],
+            0
+        );
     }
     Ok(())
 }
