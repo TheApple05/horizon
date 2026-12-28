@@ -877,14 +877,14 @@ impl Plan {
         }
         backdrop
     }
-    /// Whether chunk column (x, z) is drawn by the tile planned there (ready;
-    /// at level 0, also `filled`) rather than by a coarser ancestor standing
+    /// Whether chunk column (x, z) is drawn by a ready, current planned
+    /// tile rather than by a coarser ancestor standing
     /// in for it, or is past the far terrain.
     fn replaces(
         &self,
         (x, z): (i32, i32),
         ready: &FxHashMap<TileKey, impl Sized>,
-        filled: impl Fn(TileKey) -> bool,
+        current: impl Fn(TileKey) -> bool,
     ) -> bool {
         let Some(key) = (0..=MAX_LEVEL)
             .map(|level| TileKey {
@@ -897,7 +897,7 @@ impl Plan {
             return true;
         };
         // A split node's child there is out of range: nothing is drawn.
-        self.split.contains(&key) || (ready.contains_key(&key) && (key.level > 0 || filled(key)))
+        self.split.contains(&key) || (ready.contains_key(&key) && current(key))
     }
 }
 /// The tiles to sample, `Wanted`'s order best first. First the planned
@@ -1929,6 +1929,11 @@ impl Lod {
                     self.transfer_cutout_wait(node);
                 }
             }
+            // A parent that stopped standing in at the seam can remain
+            // inactive all the way through the last child's arrival.
+            if !active && !was_active && complete && old == Some(false) {
+                self.transfer_cutout_wait(node);
+            }
             // A pure completion change on an undrawn node changes no mesh;
             // only the ancestors' own transitions can. Marking descendants
             // here made tree completion remesh the whole view.
@@ -2712,7 +2717,7 @@ impl Lod {
                 // its columns replaced the full-detail mesh.
                 !plan.replaces(column, ready, |key| {
                     !self.observations.contains_key(&column)
-                        && masks.get(&key) == Some(&[u64::MAX; 4])
+                        && (key.level > 0 || masks.get(&key) == Some(&[u64::MAX; 4]))
                 })
             })
             .collect();
@@ -2781,12 +2786,17 @@ impl Lod {
             && !self.plan.split.contains(&key)
             && !self.ready.contains_key(&key)
     }
+    /// A previously drawn parent can enter the near seam before any
+    /// child is sampled. No active child exists yet to hold its place.
+    fn awaiting_refinement(&self, key: TileKey) -> bool {
+        self.plan.split.contains(&key) && self.complete.get(&key) == Some(&false)
+    }
     /// Transfer a departing tile's wait to the meshes replacing it.
     fn transfer_cutout_wait(&mut self, key: TileKey) {
         if !self.cutout_waiting.remove(&key) && !self.cutout_accepted.remove(&key) {
             return;
         }
-        if self.awaiting_coarse_leaf(key) {
+        if self.awaiting_coarse_leaf(key) || self.awaiting_refinement(key) {
             self.cutout_waiting.insert(key);
             return;
         }
@@ -2804,11 +2814,13 @@ impl Lod {
         }
         let mut descendants = Vec::new();
         self.collect_active_descendants(key, &mut descendants);
-        self.cutout_waiting.extend(
-            descendants
-                .into_iter()
-                .filter(|key| !self.meshed.contains(key)),
-        );
+        for child in descendants {
+            if !self.meshed.contains(&child) || self.unmeshed.contains(&child) {
+                self.cutout_waiting.insert(child);
+            } else {
+                self.cutout_accepted.insert(child);
+            }
+        }
     }
     /// Publishes the pending cutout once every active tile that had to stop
     /// clipping the changed columns has an accepted mesh.
@@ -2828,6 +2840,10 @@ impl Lod {
         }
         let mut blocked = FxHashSet::default();
         for &removed in &self.removed_pending {
+            if self.awaiting_refinement(removed) {
+                blocked.insert(removed);
+                continue;
+            }
             let mut node = removed;
             loop {
                 // An earlier mesh can be shown while its newer revision

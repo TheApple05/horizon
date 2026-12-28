@@ -546,3 +546,147 @@ fn a_pending_observation_cannot_hold_unrelated_or_departed_terrain() {
     assert!(lod.retiring.is_empty());
     assert_eq!(lod.observing(), 1);
 }
+
+#[test]
+fn a_ready_coarse_leaf_waits_for_the_retiring_chunks_observation() {
+    let chunk = (-1, -1);
+    for level in [1, 2, 4] {
+        let key = tile(-1, -1, level);
+        let mut lod = plan(&[key]);
+        lod.cover(Some([chunk].into_iter().collect()));
+        let clipped = lod.mesh_version[&key];
+        lod.accept_mesh(key, clipped, SectionMesh::default(), false, &mut Vec::new());
+        lod.publish_cutout_if_ready();
+        assert_eq!(lod.take_cutout(), Some([chunk].into_iter().collect()));
+
+        // The server removed the entire column. A previously sampled coarse
+        // tile must not bring it back while the worker summarizes the edit.
+        lod.queue_observation(Arc::new(Chunk::empty(-1, -1)));
+        lod.cover(Some(FxHashSet::default()));
+        lod.prune_retiring();
+        assert!(
+            lod.retiring.contains(&chunk),
+            "early handoff at level {level}"
+        );
+        assert_eq!(lod.mesh_version[&key], clipped);
+        let job = lod.shared.jobs.lock().unwrap().pop_front();
+        assert!(matches!(job, Some(Job::Observe((-1, -1)))));
+        lod.shared.observed.lock().unwrap().remove(&chunk).unwrap();
+        lod.prune_retiring();
+        assert!(lod.retiring.contains(&chunk));
+        lod.finish_observed(
+            chunk,
+            ReducedColumns::new(Arc::new(std::array::from_fn(|_| Column::default()))),
+        );
+        lod.prune_retiring();
+        assert!(lod.retiring.is_empty());
+        assert_eq!(lod.ready[&key][255], Column::default());
+        assert_eq!(lod.ready[&key][0], column(40));
+        lod.publish_cutout_if_ready();
+        assert!(lod.take_cutout().is_none());
+        lod.accept_mesh(
+            key,
+            lod.mesh_version[&key],
+            SectionMesh::default(),
+            false,
+            &mut Vec::new(),
+        );
+        lod.publish_cutout_if_ready();
+        assert_eq!(lod.take_cutout(), Some(FxHashSet::default()));
+    }
+}
+
+#[test]
+fn a_drawn_parent_entering_the_seam_waits_for_all_four_fine_meshes() {
+    let parent = tile(2, 0, 1);
+    let mut lod = Lod::scheduler_for_test();
+    lod.replan([-240, 0], 2, 32, 0, None);
+    lod.finish_sample(parent, vec![column(40); 256]);
+    lod.accept_mesh(
+        parent,
+        lod.mesh_version[&parent],
+        SectionMesh::default(),
+        false,
+        &mut Vec::new(),
+    );
+    assert!(lod.meshed.contains(&parent));
+    // Now 64 blocks away. No fresh coarse fallback may be selected
+    // this close, but the one already displayed still covers the seam.
+    lod.replan([0, 0], 2, 32, 0, None);
+    assert!(lod.plan.split.contains(&parent));
+    assert!(!lod.active.contains(&parent));
+    assert!(!lod.complete[&parent]);
+    for child in parent.children() {
+        lod.release_removed();
+        assert!(
+            lod.removed().is_empty(),
+            "removed before sampling {child:?}"
+        );
+        lod.finish_sample(child, vec![column(41); 256]);
+    }
+    assert!(lod.complete[&parent]);
+    for child in parent.children() {
+        lod.release_removed();
+        assert!(lod.removed().is_empty(), "removed before meshing {child:?}");
+        lod.accept_mesh(
+            child,
+            lod.mesh_version[&child],
+            SectionMesh::default(),
+            false,
+            &mut Vec::new(),
+        );
+    }
+    lod.release_removed();
+    assert_eq!(lod.removed(), [parent]);
+}
+
+#[test]
+fn a_clipped_parent_refining_before_its_uncut_mesh_preserves_the_near_column() {
+    let parent = tile(2, 0, 1);
+    let chunk = (4, 0);
+    for leaves_range in [true, false] {
+        let mut lod = Lod::scheduler_for_test();
+        lod.replan([-240, 0], 2, 32, 0, None);
+        lod.finish_sample(parent, vec![column(40); 256]);
+        lod.cover(Some([chunk].into_iter().collect()));
+        lod.accept_mesh(
+            parent,
+            lod.mesh_version[&parent],
+            SectionMesh::default(),
+            false,
+            &mut Vec::new(),
+        );
+        lod.publish_cutout_if_ready();
+        assert_eq!(lod.take_cutout(), Some([chunk].into_iter().collect()));
+
+        lod.cover(Some(FxHashSet::default()));
+        lod.prune_retiring();
+        assert!(lod.cutout_waiting.contains(&parent));
+        // Before the uncut mesh arrives, the camera returns to the seam.
+        // Keeping the old parent alone cannot fill the column it left out.
+        lod.replan([0, 0], 2, 32, 0, None);
+        lod.publish_cutout_if_ready();
+        assert!(lod.take_cutout().is_none(), "no child has arrived");
+        if leaves_range {
+            lod.replan([100_000, 100_000], 2, 32, 0, None);
+        } else {
+            for child in parent.children() {
+                lod.finish_sample(child, vec![column(41); 256]);
+            }
+            // Accept the tile with the old cutout last.
+            for child in parent.children().into_iter().rev() {
+                lod.publish_cutout_if_ready();
+                assert!(lod.take_cutout().is_none(), "unfilled near column");
+                lod.accept_mesh(
+                    child,
+                    lod.mesh_version[&child],
+                    SectionMesh::default(),
+                    false,
+                    &mut Vec::new(),
+                );
+            }
+        }
+        lod.publish_cutout_if_ready();
+        assert_eq!(lod.take_cutout(), Some(FxHashSet::default()));
+    }
+}
