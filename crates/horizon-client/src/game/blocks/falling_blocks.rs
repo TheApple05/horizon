@@ -227,6 +227,15 @@ impl Game<'_> {
         let Some(Some(mesh)) = mesh else {
             return false;
         };
+        // Transient blocks follow the flags in this buffer. A failed growth
+        // must leave those layers drawable and this block on the CPU path.
+        if !self
+            .renderer
+            .as_ref()
+            .is_some_and(|r| r.reserve_block_instances(&mut blocks, 1))
+        {
+            return false;
+        }
         blocks.push(
             &mut self.prepared_model_draws.borrow_mut(),
             out.len() as u32,
