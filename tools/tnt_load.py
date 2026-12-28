@@ -288,6 +288,29 @@ def flight_stats(views):
                 flying_samples=sum(p["flying"] for p in poses))
 
 
+def turn_observations(inputs, views):
+    """Bound time from a relative turn to the first sampled changed pose.
+    Multiple overdue commands can land between samples. Keep those unmatched
+    instead of treating their acknowledgements as proof of a rendered turn.
+    """
+    turns = []
+    for event in inputs:
+        if not event["command"].startswith("turn "):
+            continue
+        sent = event["sent"]
+        delta = float(event["command"].split()[1])
+        i = next((i for i, sample in enumerate(views) if sample["t"] >= sent), None)
+        observation = dict(sent=sent, degrees=delta)
+        if i and views[i].get("pose") and views[i-1].get("pose"):
+            a, b = views[i-1], views[i]
+            observed = (b["pose"]["yaw"] - a["pose"]["yaw"] + 180) % 360 - 180
+            observation.update(observed=observed, intervening_frames=b["frame"]-a["frame"])
+            if abs(observed-delta) < .01:
+                observation["observed_ms"] = (b["t"]-sent)*1e3
+        turns.append(observation)
+    return turns
+
+
 def opposite(command):
     """The second player trades height with the first and keeps looking in."""
     if command.startswith("turn "):
@@ -299,7 +322,7 @@ def opposite(command):
 def meet(players, level, out):
     """Use player inputs to approach a common view once the timed interval
     and the final block checks have ended. Never move the players by teleport."""
-    deadline = time.monotonic() + 12
+    deadline = time.perf_counter() + 12
     active = set(range(len(players)))
     poses = []
     with out.open("w", encoding="utf-8") as f:
@@ -307,7 +330,7 @@ def meet(players, level, out):
             for view in players:
                 view(f"look-at 0 {level} 0")
                 view("key w down")
-            while active and time.monotonic() < deadline:
+            while active and time.perf_counter() < deadline:
                 poses = [c("tnt-bench view")["pose"] for c in players]
                 if not all(poses):
                     raise RuntimeError("lost a player during approach")
@@ -348,13 +371,13 @@ def observe(args, ctl, report, proc, observer=None):
     next_pan = math.inf
     rows, samples = [], []
     seen, peak, next_shot = 0, 0, 0
-    start = time.monotonic()
+    start = time.perf_counter()
     deadline = start + args.timeout
     ctl(f"command tick sprint {args.ticks}" if args.mode == "sprint" else "command tick unfreeze",
         timeout=args.timeout)
     with (args.out / "progress.jsonl").open("w", encoding="utf-8") as log:
         while True:
-            now = time.monotonic()
+            now = time.perf_counter()
             left = deadline - now
             if left < 0:
                 raise TimeoutError(f"budget exceeded after {len(rows)} observed ticks")
@@ -377,17 +400,18 @@ def observe(args, ctl, report, proc, observer=None):
                 next_pan = due + 2.5
             while actions and actions[0][0] <= now - start:
                 due, command = actions.pop(0)
-                before = time.monotonic()
+                before = time.perf_counter()
                 ctl(command, timeout=left)
                 if observer:
                     observer(command, left)
                 report.setdefault("input", []).append(dict(command=command, due=due, sent=before-start,
-                                                          reply_ms=(time.monotonic()-before)*1e3))
-            before = time.monotonic()
+                                                          reply_ms=(time.perf_counter()-before)*1e3))
+            before = time.perf_counter()
             sample = ctl("tnt-bench read", timeout=left)
-            sample.update(t=time.monotonic()-start, reply_ms=(time.monotonic()-before)*1e3)
+            sample.update(t=time.perf_counter()-start, reply_ms=(time.perf_counter()-before)*1e3)
             if observer:
                 sample["observer"] = observer(None, left)
+                sample["observer"]["t"] = time.perf_counter() - start
             log.write(json.dumps(sample) + "\n")
             log.flush()
             if sample["overflow"]:
@@ -408,8 +432,14 @@ def observe(args, ctl, report, proc, observer=None):
             if args.mode == "realtime" and seen and len(rows) >= 20 and not actions and not maneuver:
                 if all(not r["live"] and not r["blasts"] for r in rows[-20:]):
                     break
-            time.sleep(.08 if args.flight != "still" else .2)
-    report.update(observed_s=time.monotonic()-start, peak_live_end_tick=peak, input_samples=len(samples))
+            # Avoid rounding a turn or a reversal to the next 80 ms poll.
+            # Keep the deadline independent of time spent waiting on a frame.
+            delay = .04 if args.flight != "still" else .2
+            if actions:
+                delay = min(delay, actions[0][0] + start - time.perf_counter())
+            if delay > 0:
+                time.sleep(delay)
+    report.update(observed_s=time.perf_counter()-start, peak_live_end_tick=peak, input_samples=len(samples))
     raw = ctl("stats raw", timeout=30)
     write_json(args.out / "stats.json", raw)
     for key in ("frame_ms", "cpu_ms", "gpu_ms"):
@@ -431,8 +461,11 @@ def observe(args, ctl, report, proc, observer=None):
     busy_frames(samples, rows, raw, report)
     if args.flight != "still":
         report["motion"] = flight_stats(samples)
+        report["turns"] = turn_observations(report.get("input", []), samples)
         if observer:
-            report["observer"]["motion"] = flight_stats([s["observer"] for s in samples])
+            views = [s["observer"] for s in samples]
+            report["observer"]["motion"] = flight_stats(views)
+            report["observer"]["turns"] = turn_observations(report.get("input", []), views)
             report["overtook"] = any(s["pose"]["position"][1] >= s["observer"]["pose"]["position"][1]
                                      for s in samples if s.get("pose") and s["observer"].get("pose"))
     return rows
@@ -463,6 +496,8 @@ def busy_frames(samples, rows, raw, report, other=False):
                           frame_ms=distribution(frames), fps=1000/statistics.mean(frames) if frames else None)
     views = [viewpoint(s) for s in samples[max(start,0):end+1]]
     report["control_ms"] = distribution(v["reply_ms"] for v in views)
+    report["sample_gaps_ms"] = distribution(
+        (b["t"] - a["t"]) * 1e3 for a, b in zip(views, views[1:]))
     report["tracked_peak_busy"] = max((v["tracked"] for v in views), default=0)
     report["peak_terminal_poses"] = max((v.get("terminal_poses", 0) for v in views), default=0)
     report["peak_waiting_for_removal"] = max((v.get("expired_waiting", 0) for v in views), default=0)
@@ -683,9 +718,9 @@ def guest_controls(guest, shots):
         if command:
             guest(opposite(command), timeout=left)
             return None
-        start = time.monotonic()
+        start = time.perf_counter()
         view = guest("tnt-bench view", timeout=left)
-        view["reply_ms"] = (time.monotonic() - start) * 1000
+        view["reply_ms"] = (time.perf_counter() - start) * 1000
         if not view.get("pose"):
             raise RuntimeError("lost the observing player")
         n += 1
@@ -794,9 +829,9 @@ def run(args):
             if report["client_after"] != report["after"]:
                 raise RuntimeError("displayed blocks do not match the level")
         if args.reload:
-            then = time.monotonic()
+            then = time.perf_counter()
             ctl("save-all", timeout=90)
-            report["save_s"] = time.monotonic() - then
+            report["save_s"] = time.perf_counter() - then
             ctl("disconnect")
             report["saved_loot"] = saved_loot(ctl.world, report["loot_area"])
             if report["saved_loot"] != report["loot"]:
