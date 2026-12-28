@@ -28,13 +28,33 @@ While that name exists, including during a live write, Horizon readers can
 return `WouldBlock`. Retry transient errors. Treat the region as unresolved
 for inventory, even if the marker is empty.
 
+Inline updates take the region lock before reserving the name. They keep
+both until the last slot finishes and the marker retires. On Windows a
+lookup during deletion can return access denied. Horizon checks that name
+once more. A present or just-removed marker defers the whole operation
+with `WouldBlock`. A second denial or a different lookup failure propagates.
+Only a fresh operation may proceed after that race.
+
+An absent header alone cannot establish an empty region. The inventory
+and region readers also look for a pending name without its header.
+Preserve the marker even if it is empty. A dangling header link is an
+invalid save input. If a header appears after an open fails, readers
+defer to a fresh attempt. A handle that loses its name cannot establish
+an empty region either.
+
 If the name remains after all writers have stopped, preserve a copy of the
 entire save including that file. Recover from a verified consistent snapshot
 or have the header, ownership, timestamp, codec and external NBT checked
 together offline. Deleting the pending file alone can expose a mismatched
 record. Keep a single canonical region directory. A hard link into another
-directory cannot link its companion files. Advisory locking does not protect
-against writers that ignore it or establish crash durability.
+directory cannot tie the header to the same pending name and external bodies.
+Horizon refuses noncanonical names, file symlinks and multiply linked region
+headers. An open reader or writer checks the path against the locked file
+identity before using its companions. A backup restored from a hard-linked
+snapshot needs its own independent copy of the complete, consistent region
+directory. Inspect unresolved markers in the original snapshot first.
+Advisory locking does not protect against writers that ignore it or establish
+crash durability.
 
 ```sh
 python3 tools/world_lod_audit.py "$WORLD" --manifest "$REPORT/world.jsonl" \
@@ -59,6 +79,12 @@ exist. A legacy region file alongside the modern destination for that same
 dimension is therefore unreachable, even when the modern folder is empty.
 The scanner reports `shadowed_legacy_regions` and keeps disjoint records
 visible in the census. Duplicate region coordinates abort the scan.
+
+For large LZ4 saves the audit automatically uses `xxhash.xxh32_intdigest`
+when available in your Python environment. The standard-library fallback
+checks the same bytes. Record the Python and optional package versions
+alongside timings. The comparison tests use `xxhash` 3.6.0 and also run
+without the package.
 
 ### Reusing NBT validation during a scan
 
@@ -179,6 +205,41 @@ a complete negative region reopened from disk, the largest span count
 and the first invalid count. Keep profile results separate from the
 [whole-client memory test](../roadmap/1to1/residency.md).
 
+### Reusing the compressor for a generation batch
+
+A terrain worker owns one `WriteBatch` while draining generated neighbors.
+Each record keeps the v2 header, a complete DEFLATE stream and its own
+keyed position checksum. The writer can reuse a previous small payload only
+when every canonical byte matches. A changed payload resets the compressor.
+A raw or framed buffer larger than 64 KiB is released after the write, and
+the compressor is dropped at the end of the delivery. Readers and unrelated
+workers never wait on a shared compressor.
+
+```sh
+cargo test --locked -p horizon-client-render --test lod_batch_allocations -- --nocapture
+cargo test --locked -p horizon-client-render --lib lod::cache::
+cargo test --locked -p horizon-client-lib --lib generated_batch_reopens
+```
+
+The first test writes 64 distinct chunks, reopens all 64 with a fresh
+index, and compares the full files. It meters successful allocation requests
+on the writing thread. On Linux, individual writes requested 26,847,914
+bytes and the batch requested 432,868. Peak live bytes rose from 424,521
+to 430,922. Both counters returned to zero. A control using a fresh writer
+for every chunk broke the fourfold savings requirement. The fixture also
+requires a batch peak below 1 MiB. These budgets cover this writer only.
+
+A separate release harness compared the previous and new writers on
+1,024 synthetic chunks at a time. Across 360 processes and 15 cases, the
+independently decoded records, framed bytes by address, and file sizes
+matched. The 64-chunk batches cut allocation traffic on mixed terrain.
+With one worker, median write CPU time for interleaved terrain rose from
+194.00 to 202.35 ms, while grouping similar terrain reduced it from 197.74
+to 188.03 ms. With 16 workers sharing one logical CPU, the grouped peak
+rose from 3,846.5 to 4,361.3 KiB. Timings include competing build activity.
+Recheck the comparison on a quiet host with real delivery sizes, concurrent
+uploads and a client memory trace before making a frame or residency claim.
+
 ## Splitting a chunk into column pages
 
 HLP2 needs at least one complete chunk per page. A chunk with 29 spans and
@@ -229,7 +290,12 @@ The v2 JSONL inventory records `generation_status` per structural record.
 A null value has a `status_error` included in the summary's `status_errors`.
 The scanner validates the entire named NBT compound, checks root `xPos` and
 `zPos` against the slot, and reads the root `Status` string. It accepts gzip,
-zlib and raw payloads, including external chunks. LZ4, unknown registry names,
+zlib, raw payloads and Minecraft's `LZ4Block` streams, including external
+chunks. The audit checks the method, declared block size, match bounds and
+28-bit XXH32 checksum on every LZ4 block. The blocks share one output budget.
+A zero-length terminator must have a zero checksum and end the record. The
+runtime can stop earlier when reading a chunk. This audit hashes every
+stored byte, including bytes after a rejected block. Unknown registry names,
 incomplete streams, malformed NBT, mismatched coordinates and records beyond
 the decoder limits stay unknown. The decoder limits each record to 8 MiB of
 NBT, nesting depth 64 and 100,000 tag visits. It skips packed arrays without

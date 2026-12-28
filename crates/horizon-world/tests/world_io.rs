@@ -66,12 +66,54 @@ fn external_threshold_negative_coordinates_and_timestamps_roundtrip() {
         [(a, inline.timestamp), (b, external.timestamp)]
     );
     for (pos, expected) in [(a, inline), (b, external)] {
-        let actual = reader.read(pos).unwrap().unwrap();
-        assert_eq!(actual.compressed, expected.compressed);
-        assert_eq!(actual.timestamp, expected.timestamp);
+        for actual in [
+            reader.read(pos).unwrap().unwrap(),
+            RegionFile::read_chunk(dir.region(), pos).unwrap().unwrap(),
+        ] {
+            assert_eq!(actual.compression, expected.compression);
+            assert_eq!(actual.compressed, expected.compressed);
+            assert_eq!(actual.timestamp, expected.timestamp);
+        }
     }
     assert!(reader.read(ChunkPos::new(-31, 0)).unwrap().is_none());
     assert!(reader.read(ChunkPos::new(0, 0)).is_err());
+    assert!(RegionFile::read_chunk(dir.region(), ChunkPos::new(0, 0)).is_err());
+}
+
+#[test]
+fn one_chunk_read_distinguishes_absent_offsets_from_truncated_records() {
+    use std::io::ErrorKind;
+    let dir = Directory::new();
+    let path = dir.region();
+    // Last slot, so the timestamp ends exactly at the header boundary.
+    let p = ChunkPos::new(-1, 31);
+    let mut image = vec![0u8; 8192];
+    image[4092..4096].copy_from_slice(&513u32.to_be_bytes());
+    image[8188..8192].copy_from_slice(&123456u32.to_be_bytes());
+    image.extend_from_slice(&[0, 0, 0, 4, 3, 6, 7, 8]);
+    for n in [
+        0, 4096, 4100, 8188, 8191, 8192, 8193, 8196, 8197, 8199, 8200,
+    ] {
+        fs::write(&path, &image[..n]).unwrap();
+        let mut handle = RegionFile::open(&path).unwrap();
+        for result in [handle.read(p), RegionFile::read_chunk(&path, p)] {
+            match n {
+                0..8192 => assert!(result.unwrap().is_none()),
+                8192..8200 => assert_eq!(result.unwrap_err().kind(), ErrorKind::UnexpectedEof),
+                _ => {
+                    let record = result.unwrap().unwrap();
+                    assert_eq!(record.timestamp, 123456);
+                    assert_eq!(record.compression, Compression::None);
+                    assert_eq!(record.compressed, [6, 7, 8]);
+                }
+            }
+        }
+    }
+    for location in [0u32, 257, 512, 769, u32::MAX] {
+        image[4092..4096].copy_from_slice(&location.to_be_bytes());
+        fs::write(&path, &image).unwrap();
+        assert!(RegionFile::read_chunk(&path, p).unwrap().is_none());
+    }
 }
 
 #[test]
@@ -210,6 +252,7 @@ fn corrupt_allocations_are_dropped_and_bad_payloads_fail() {
         malformed_region(&dir.region(), 513, 0, len, codec);
         let mut reader = RegionFile::open(dir.region()).unwrap();
         assert!(reader.read(ChunkPos::new(-32, 0)).is_err());
+        assert!(RegionFile::read_chunk(dir.region(), ChunkPos::new(-32, 0)).is_err());
     }
 }
 
@@ -605,6 +648,7 @@ fn interrupted_external_publication_blocks_use_without_replacing_the_evidence() 
     for bytes in [b"".as_slice(), b"preserve"] {
         fs::write(&pending, bytes).unwrap();
         assert_eq!(reader.read(p).unwrap_err().kind(), busy);
+        assert_eq!(RegionFile::read_chunk(&path, p).unwrap_err().kind(), busy);
         assert_eq!(RegionFile::open(&path).err().unwrap().kind(), busy);
         assert_eq!(RegionFile::chunk_mask(&path).unwrap_err().kind(), busy);
         assert_eq!(writer.clear(p, 20).unwrap_err().kind(), busy);
@@ -883,6 +927,128 @@ fn stale_allocations_cannot_overwrite_or_clear_a_neighbors_commit() {
 }
 
 #[test]
+fn byte_identical_locations_need_the_original_extent_and_timestamps() {
+    // A live location may start exactly at EOF. A one-byte shrink makes
+    // the same word invalid even though the entire header still matches.
+    let first = ChunkPos::new(-32, 0);
+    let last = ChunkPos::new(-1, 31);
+    for changed_time in [false, true] {
+        let dir = Directory::new();
+        let path = dir.region();
+        let mut bytes = vec![0; 4 * 4096];
+        bytes[4092..4096].copy_from_slice(&0x401u32.to_be_bytes());
+        fs::write(&path, &bytes).unwrap();
+        let mut retained = RegionFile::open_writable(&path, false).unwrap();
+        assert!(retained.chunks().any(|(chunk, _)| chunk == last));
+        if changed_time {
+            bytes[8191] = 17;
+        } else {
+            bytes.pop();
+        }
+        fs::write(&path, &bytes).unwrap();
+        assert!(retained.write(first, &record(9)).is_err());
+        assert!(retained.clear(last, 20).is_err());
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        let mut reopened = RegionFile::open_writable(&path, false).unwrap();
+        // The fresh writer normalizes the invalid location, or keeps the
+        // live one and the new timestamp when only the timestamp changed.
+        assert_eq!(reopened.chunks().any(|(p, _)| p == last), changed_time);
+        reopened.write(first, &record(12)).unwrap();
+        assert_eq!(fs::read(&path).unwrap()[8191], bytes[8191]);
+        assert_eq!(reopened.clear(last, 21).unwrap(), changed_time);
+        assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 1);
+    }
+}
+
+#[test]
+fn region_aliases_cannot_bypass_an_unresolved_external_update() {
+    let original = Directory::new();
+    let alternate = Directory::new();
+    let path = original.region();
+    let other = alternate.region();
+    let p = ChunkPos::new(-32, 0);
+    let mut writer = RegionFile::open_writable(&path, true).unwrap();
+    let mut old = record(256 * 4096);
+    old.timestamp = 10;
+    writer.write(p, &old).unwrap();
+    let mut reader = RegionFile::open(&path).unwrap();
+    // Model an interrupted update: the new stub timestamp is present,
+    // the old companion is still in place and only its owner has a marker.
+    let mut bytes = fs::read(&path).unwrap();
+    bytes[4096..4100].copy_from_slice(&20u32.to_be_bytes());
+    fs::write(&path, &bytes).unwrap();
+    let marker = path.with_extension("mca.horizon-pending");
+    fs::write(&marker, b"pending").unwrap();
+    let body = original.0.join("c.-32.0.mcc");
+    fs::hard_link(&body, alternate.0.join("c.-32.0.mcc")).unwrap();
+    fs::hard_link(&path, &other).unwrap();
+    assert!(RegionFile::read_chunk(&other, p).is_err());
+    assert!(RegionFile::chunk_mask(&other).is_err());
+    assert!(RegionFile::open(&other).is_err());
+    assert!(RegionFile::open_writable(&other, false).is_err());
+    // The writer and reader predate the second link. Even with the marker
+    // at the other name, neither may rely on an obsolete ownership check.
+    fs::rename(&marker, other.with_extension("mca.horizon-pending")).unwrap();
+    assert!(reader.read(p).is_err());
+    assert!(writer.clear(p, 30).is_err());
+    assert!(writer.write(p, &record(12)).is_err());
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+    assert_eq!(fs::read(&body).unwrap(), old.compressed);
+    fs::remove_file(other).unwrap();
+    bytes[4096..4100].copy_from_slice(&10u32.to_be_bytes());
+    fs::write(&path, bytes).unwrap();
+    assert_eq!(reader.read(p).unwrap().unwrap().timestamp, 10);
+}
+
+#[test]
+fn noncanonical_region_names_cannot_create_separate_markers() {
+    let dir = Directory::new();
+    for name in ["r.-01.0.mca", "r.-1.-0.mca", "r.-1.00.mca", "r.+1.0.mca"] {
+        let path = dir.0.join(name);
+        assert!(RegionFile::open_writable(&path, true).is_err());
+        assert!(!path.exists());
+        assert!(RegionWriter::create(&path).is_err());
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn a_region_symlink_cannot_lose_its_marker_or_create_a_missing_target() {
+    let owner = Directory::new();
+    let linked = Directory::new();
+    std::os::unix::fs::symlink(owner.region(), linked.region()).unwrap();
+    assert!(RegionFile::open_writable(linked.region(), true).is_err());
+    assert!(!owner.region().exists());
+    let p = ChunkPos::new(-32, 0);
+    let mut writer = RegionFile::open_writable(owner.region(), true).unwrap();
+    writer.write(p, &record(12)).unwrap();
+    fs::write(owner.region().with_extension("mca.horizon-pending"), []).unwrap();
+    assert!(RegionFile::read_chunk(linked.region(), p).is_err());
+    assert!(RegionFile::chunk_mask(linked.region()).is_err());
+    assert!(RegionFile::open_writable(linked.region(), false).is_err());
+    assert!(RegionFile::open(linked.region()).is_err());
+}
+
+#[test]
+fn retained_handles_cannot_mix_a_replaced_region_with_its_previous_body() {
+    let dir = Directory::new();
+    let path = dir.region();
+    let p = ChunkPos::new(-32, 0);
+    let mut writer = RegionFile::open_writable(&path, true).unwrap();
+    writer.write(p, &record(256 * 4096)).unwrap();
+    let mut reader = RegionFile::open(&path).unwrap();
+    let moved = dir.0.join("moved");
+    fs::rename(&path, &moved).unwrap();
+    let before = fs::read(&moved).unwrap();
+    let mut next = RegionFile::open_writable(&path, true).unwrap();
+    next.write(p, &record(257 * 4096)).unwrap();
+    assert!(reader.read(p).is_err());
+    assert!(writer.write(p, &record(12)).is_err());
+    assert_eq!(fs::read(moved).unwrap(), before);
+    assert_eq!(next.read(p).unwrap().unwrap().compressed.len(), 257 * 4096);
+}
+
+#[test]
 fn publication_excludes_masks_open_and_payload_reads_until_retry() {
     let dir = Directory::new();
     let path = dir.region();
@@ -907,6 +1073,7 @@ fn publication_excludes_masks_open_and_payload_reads_until_retry() {
     );
     assert_eq!(RegionFile::chunk_mask(&path).unwrap_err().kind(), busy);
     assert_eq!(reader.read(a).unwrap_err().kind(), busy);
+    assert_eq!(RegionFile::read_chunk(&path, a).unwrap_err().kind(), busy);
     fs4::FileExt::unlock(&publishing).unwrap();
     assert_eq!(
         reader.read(a).unwrap().unwrap().compressed,
@@ -915,7 +1082,61 @@ fn publication_excludes_masks_open_and_payload_reads_until_retry() {
     assert_eq!(RegionFile::chunk_mask(&path).unwrap()[15], 1 << 63);
     writer.write(a, &record(18)).unwrap();
     assert_eq!(
+        RegionFile::read_chunk(&path, a)
+            .unwrap()
+            .unwrap()
+            .compressed,
+        record(18).compressed
+    );
+    assert_eq!(
         reader.read(a).unwrap().unwrap().compressed,
         record(18).compressed
     );
+}
+
+#[test]
+fn missing_header_cannot_hide_a_pending_publication() {
+    let dir = Directory::new();
+    let path = dir.region();
+    let marker = path.with_extension("mca.horizon-pending");
+    let pos = ChunkPos::new(-32, 0);
+    for active in [false, true] {
+        let kind = if active {
+            fs::write(&marker, b"unresolved").unwrap();
+            std::io::ErrorKind::WouldBlock
+        } else {
+            std::io::ErrorKind::NotFound
+        };
+        let errors = [
+            RegionFile::open(&path).err().unwrap().kind(),
+            RegionFile::open_writable(&path, false)
+                .err()
+                .unwrap()
+                .kind(),
+            RegionFile::read_chunk(&path, pos).unwrap_err().kind(),
+            RegionFile::chunk_mask(&path).unwrap_err().kind(),
+        ];
+        assert_eq!(errors, [kind; 4]);
+        assert!(!path.exists());
+    }
+    assert_eq!(fs::read(marker).unwrap(), b"unresolved");
+}
+
+#[cfg(unix)]
+#[test]
+fn dangling_region_link_is_not_a_missing_header() {
+    let dir = Directory::new();
+    let path = dir.region();
+    std::os::unix::fs::symlink(dir.0.join("backup"), &path).unwrap();
+    let pos = ChunkPos::new(-32, 0);
+    let errors = [
+        RegionFile::open(&path).err().unwrap().kind(),
+        RegionFile::open_writable(&path, false)
+            .err()
+            .unwrap()
+            .kind(),
+        RegionFile::read_chunk(&path, pos).unwrap_err().kind(),
+        RegionFile::chunk_mask(&path).unwrap_err().kind(),
+    ];
+    assert_eq!(errors, [std::io::ErrorKind::InvalidData; 4]);
 }
