@@ -322,7 +322,9 @@ fn repeated_scans_and_writes_do_not_flush_the_whole_working_set() {
             }
             let present = save.lod_header(key, rx % 1024, || {
                 probes += 1;
-                (rx % 2 == 0).then_some([u64::MAX; 16])
+                (rx % 2 == 0)
+                    .then_some([u64::MAX; 16])
+                    .ok_or_else(|| std::io::ErrorKind::NotFound.into())
             });
             assert_eq!(present.0, rx % 2 == 0);
         }
@@ -342,7 +344,9 @@ fn sibling_headers_do_not_share_answers_or_refresh_expired_data() {
         for z in -4..4 {
             let present = (x + z) & 1 != 0;
             assert_eq!(
-                save.lod_header((x, z), 1023, || present.then_some([u64::MAX; 16]))
+                save.lod_header((x, z), 1023, || present
+                    .then_some([u64::MAX; 16])
+                    .ok_or_else(|| std::io::ErrorKind::NotFound.into()))
                     .0,
                 present
             );
@@ -354,7 +358,11 @@ fn sibling_headers_do_not_share_answers_or_refresh_expired_data() {
     }
     assert_eq!(save.lod_regions.lock().unwrap().rows.len(), 4);
     save.lod_regions.lock().unwrap().invalidate((-1, -2));
-    assert!(!save.lod_header((-1, -2), 1023, || None).0);
+    assert!(
+        !save
+            .lod_header((-1, -2), 1023, || Err(std::io::ErrorKind::NotFound.into()))
+            .0
+    );
     assert!(
         save.lod_header((-2, -1), 0, || panic!("invalidated sibling"))
             .0
@@ -366,8 +374,12 @@ fn sibling_headers_do_not_share_answers_or_refresh_expired_data() {
         .get_mut(&(-1, -1))
         .unwrap()
         .checked -= LOD_REGION_TTL;
-    assert!(save.lod_header((-1, -2), 0, || Some([u64::MAX; 16])).0);
-    assert!(!save.lod_header((-2, -1), 0, || None).0);
+    assert!(save.lod_header((-1, -2), 0, || Ok([u64::MAX; 16])).0);
+    assert!(
+        !save
+            .lod_header((-2, -1), 0, || Err(std::io::ErrorKind::NotFound.into()))
+            .0
+    );
     assert!(
         save.lod_header((0, 1), 0, || panic!("expired unrelated group"))
             .0
@@ -734,16 +746,20 @@ fn waiter_rejects_an_in_progress_result_that_expired_before_it_started() {
 fn header_read_leaves_the_cache_available_for_other_files() {
     let (_dir, world) = fixture();
     let save = &world.save;
-    let (known, _) = save.lod_header((0, 0), 7, || Some([128; 16]));
+    let (known, _) = save.lod_header((0, 0), 7, || Ok([128; 16]));
     assert!(known);
     let mut unlocked = false;
     let hit = save.lod_header((-3, -1), 1023, || {
         unlocked = save.lod_regions.try_lock().is_ok();
         if unlocked {
             assert!(save.lod_header((0, 0), 7, || panic!("reopened")).0);
-            assert!(!save.lod_header((-2, -1), 7, || None).0);
+            assert!(
+                !save
+                    .lod_header((-2, -1), 7, || Err(std::io::ErrorKind::NotFound.into()))
+                    .0
+            );
         }
-        Some([1 << 63; 16])
+        Ok([1 << 63; 16])
     });
     assert!(unlocked, "unrelated reads would block during header I/O");
     assert!(hit.0);
@@ -767,7 +783,7 @@ fn header_read_cannot_reinstate_a_miss_after_a_write() {
                     resume
                         .recv_timeout(std::time::Duration::from_secs(30))
                         .unwrap();
-                    None
+                    Err(std::io::ErrorKind::NotFound.into())
                 },
             )
         });
@@ -800,7 +816,7 @@ fn simultaneous_indices_join_one_cold_header_read() {
                 start.wait();
                 let (saved, _) = save.lod_header((-1, 1), i, || {
                     reads.fetch_add(1, Ordering::Relaxed);
-                    Some([0x55; 16])
+                    Ok([0x55; 16])
                 });
                 assert_eq!(saved, i % 2 == 0);
             });
@@ -829,20 +845,41 @@ fn saturated_and_expired_header_reads_do_not_stall_other_files() {
         save.lod_header((-1, 0), 0, || {
             let cache = save.lod_regions.try_lock().unwrap();
             assert_eq!(cache.loading.len(), LOD_LOADING);
-            Some([1; 16])
+            Ok([1; 16])
         })
         .0
     );
-    assert!(!save.lod_header((-1, 0), 0, || None).0);
+    assert!(
+        !save
+            .lod_header((-1, 0), 0, || Err(std::io::ErrorKind::NotFound.into()))
+            .0
+    );
 
     let mut cache = save.lod_regions.lock().unwrap();
     let stale = Arc::get_mut(cache.loading.get_mut(&(0, 0)).unwrap()).unwrap();
     stale.started -= LOD_REGION_TTL;
     stale.answer.set((None, stale.started)).unwrap();
     drop(cache);
-    assert!(save.lod_header((0, 0), 0, || Some([1; 16])).0);
+    assert!(save.lod_header((0, 0), 0, || Ok([1; 16])).0);
     assert_eq!(
         save.lod_regions.lock().unwrap().loading.len(),
         LOD_LOADING - 1
     );
+}
+
+#[test]
+fn transient_header_errors_are_not_cached_as_missing_files() {
+    let (_dir, world) = fixture();
+    let (x, z) = KEY;
+    let mut reader = worker(&world);
+    save_separately(&world, 73);
+    let path = world.save.region_path("region", x >> 5, z >> 5);
+    let backup = path.with_extension("held");
+    fs::rename(&path, &backup).unwrap();
+    fs::create_dir(&path).unwrap();
+    assert!(reader.saved_columns(KEY, Instant::now()).columns.is_none());
+    fs::remove_dir(&path).unwrap();
+    fs::rename(&backup, &path).unwrap();
+    check(&mut reader, Some(73));
+    assert!(world.save.lod_saved(x, z));
 }

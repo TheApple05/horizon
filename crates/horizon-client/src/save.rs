@@ -2666,11 +2666,13 @@ impl SaveDir {
     fn lod_saved(&self, x: i32, z: i32) -> bool {
         self.lod_membership(x, z).0
     }
+    /// Return the answer and its deadline. An I/O failure other than a
+    /// missing file is retryable on the very next sample, including locally.
     fn lod_membership(&self, x: i32, z: i32) -> (bool, Instant) {
         let key = (x >> 5, z >> 5);
         let index = ((x & 31) + (z & 31) * 32) as usize;
         self.lod_header(key, index, || {
-            RegionFile::chunk_mask(self.region_path("region", key.0, key.1)).ok()
+            RegionFile::chunk_mask(self.region_path("region", key.0, key.1))
         })
     }
     /// Join reads by region, never holding the dimension lock across file
@@ -2680,20 +2682,28 @@ impl SaveDir {
         &self,
         key: (i32, i32),
         index: usize,
-        read: impl FnOnce() -> Option<LodMask>,
+        read: impl FnOnce() -> std::io::Result<LodMask>,
     ) -> (bool, Instant) {
         let mut cache = self.lod_regions.lock().unwrap();
         let now = Instant::now();
-        if let Some(hit) = cache.cached(key, index, now) {
-            return hit;
+        if let Some((saved, checked)) = cache.cached(key, index, now) {
+            return (saved, checked + LOD_REGION_TTL);
         }
+        let probe = || match read() {
+            Ok(bits) => (Some(bits), true),
+            Err(e) => (None, e.kind() == std::io::ErrorKind::NotFound),
+        };
         if cache.loading.len() >= LOD_LOADING {
             cache
                 .loading
                 .retain(|_, r| now.duration_since(r.started) < LOD_REGION_TTL);
             if cache.loading.len() >= LOD_LOADING && !cache.loading.contains_key(&key) {
                 drop(cache);
-                return (read().is_some_and(|bits| mask_contains(&bits, index)), now);
+                let (bits, known) = probe();
+                return (
+                    bits.is_some_and(|bits| mask_contains(&bits, index)),
+                    if known { now + LOD_REGION_TTL } else { now },
+                );
             }
         }
         let entry = cache.loading.entry(key);
@@ -2710,8 +2720,8 @@ impl SaveDir {
         let request = request.clone();
         drop(cache);
 
-        let (bits, checked) = request.answer.get_or_init(|| {
-            let bits = read();
+        let (bits, expires) = request.answer.get_or_init(|| {
+            let (bits, known) = probe();
             let mut cache = self.lod_regions.lock().unwrap();
             let mut checked = request.started;
             if cache
@@ -2720,15 +2730,22 @@ impl SaveDir {
                 .is_some_and(|active| Arc::ptr_eq(active, &request))
             {
                 cache.loading.remove(&key);
-                if checked.elapsed() < LOD_REGION_TTL {
+                if known && checked.elapsed() < LOD_REGION_TTL {
                     checked = cache.store_header(key, bits, checked);
                 }
             }
-            (bits, checked)
+            (
+                bits,
+                if known {
+                    checked + LOD_REGION_TTL
+                } else {
+                    checked
+                },
+            )
         });
         (
             bits.as_ref().is_some_and(|bits| mask_contains(bits, index)),
-            *checked,
+            *expires,
         )
     }
     fn region_path(&self, folder: &str, rx: i32, rz: i32) -> PathBuf {
@@ -5262,13 +5279,13 @@ impl SaveDir {
         {
             return hit.clone();
         }
-        let mut checked = now;
+        let mut miss_expires = now + LOD_REGION_TTL;
         // A sweep of empty terrain should not allocate a shared request per
         // chunk. Check membership first, outside the decode table lock.
-        let Some(input) = self.lod_input(x, z, &mut checked) else {
+        let Some(input) = self.lod_input(x, z, &mut miss_expires) else {
             return LodObservation {
                 revision,
-                expires: checked + LOD_REGION_TTL,
+                expires: miss_expires,
                 columns: None,
             };
         };
@@ -5277,7 +5294,7 @@ impl SaveDir {
             let expires = if columns.is_some() {
                 now + LOD_DECODED_TTL
             } else {
-                checked + LOD_REGION_TTL
+                miss_expires
             };
             LodObservation {
                 revision,
@@ -5351,7 +5368,7 @@ impl SaveDir {
         answer.clone()
     }
 
-    fn lod_input(&self, x: i32, z: i32, checked: &mut Instant) -> Option<LodInput> {
+    fn lod_input(&self, x: i32, z: i32, miss_expires: &mut Instant) -> Option<LodInput> {
         let pending = self
             .pending
             .lock()
@@ -5364,8 +5381,8 @@ impl SaveDir {
                 other => Some(LodInput::Pending(other)),
             };
         }
-        let (saved, at) = self.lod_membership(x, z);
-        *checked = at;
+        let (saved, expires) = self.lod_membership(x, z);
+        *miss_expires = expires;
         saved.then_some(LodInput::Region)
     }
 
