@@ -635,8 +635,15 @@ impl RegionFile {
                 // Even growth alone can revive an ignored location past EOF.
                 // Never truncate a tail extending beyond our own write.
                 let end = start + written as u64;
-                if written > 0 && end > len {
-                    Self::undo_growth(file, len, end, &before)?;
+                if written > 0
+                    && end > len
+                    && let Err(error) = Self::undo_growth(file, len, end, &before)
+                {
+                    // A refused shrink can also be followed by failed
+                    // repairs. Retire the marker only if readers will
+                    // see precisely the old index at the current EOF.
+                    staged.cleanup = Self::index_restored(file, &before, len).unwrap_or(false);
+                    return Err(error);
                 }
                 Ok(())
             })();
@@ -655,6 +662,17 @@ impl RegionFile {
             self.free((old >> 8) as usize, (old & 255) as usize);
         }
         Ok(())
+    }
+
+    fn index_restored(mut file: &File, before: &[u8; HEADER], len: u64) -> io::Result<bool> {
+        file.rewind()?;
+        let (after, current_len) = Self::read_header::<HEADER>(file)?;
+        Ok(current_len >= len
+            && before[SECTOR..] == after[SECTOR..]
+            && before[..SECTOR]
+                .chunks_exact(4)
+                .zip(after[..SECTOR].chunks_exact(4))
+                .all(|(old, new)| Self::location(old, len) == Self::location(new, current_len)))
     }
 
     fn undo_growth(mut file: &File, len: u64, end: u64, before: &[u8; HEADER]) -> io::Result<()> {
@@ -1039,6 +1057,38 @@ fn region_gate_follows_the_open_file_and_releases_the_last_handle() {
     assert!(!OPEN.lock().contains_key(&key));
     drop((file, other));
     fs::remove_file(alias).unwrap();
+    fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn failed_shrink_needs_a_verified_index_before_releasing_the_marker() {
+    let (path, mut file) = temporary_file(&std::env::temp_dir()).unwrap();
+    let mut before = [0; HEADER];
+    let len = HEADER as u64;
+    let end = 3 * SECTOR as u64;
+    for i in [0, 1023] {
+        before[i * 4..i * 4 + 4].copy_from_slice(&0x301u32.to_be_bytes());
+    }
+    file.write_all(&before).unwrap();
+    file.set_len(end).unwrap();
+    // Even a byte-identical header can now point to a newly occupied slot.
+    assert!(!RegionFile::index_restored(&file, &before, len).unwrap());
+    for i in [0, 1023] {
+        file.seek(SeekFrom::Start(i * 4)).unwrap();
+        file.write_all(&[0; 4]).unwrap();
+        assert_eq!(
+            RegionFile::index_restored(&file, &before, len).unwrap(),
+            i == 1023
+        );
+    }
+    file.seek(SeekFrom::Start(SECTOR as u64)).unwrap();
+    file.write_all(&1u32.to_be_bytes()).unwrap();
+    assert!(!RegionFile::index_restored(&file, &before, len).unwrap());
+    file.seek(SeekFrom::Start(SECTOR as u64)).unwrap();
+    file.write_all(&[0; 4]).unwrap();
+    file.set_len(len - 1).unwrap();
+    assert!(!RegionFile::index_restored(&file, &before, len).unwrap());
+    drop(file);
     fs::remove_file(path).unwrap();
 }
 

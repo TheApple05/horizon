@@ -20,6 +20,10 @@ sharing. The file is never marked for automatic deletion on close.
 Each slot commits separately. Earlier changes survive a later error, and
 cleanup can fail even after a header was published. If both attempts to
 restore a header fail, the writer leaves the pending file for inspection.
+If the region cannot shrink back to its previous length, the writer also
+checks all 1,024 locations and timestamps against the original index before
+releasing the marker. An identical header can refer to additional slots
+after the file grows. A failed or inconclusive check keeps the region blocked.
 While that name exists, including during a live write, Horizon readers can
 return `WouldBlock`. Retry transient errors. Treat the region as unresolved
 for inventory, even if the marker is empty.
