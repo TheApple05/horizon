@@ -54,7 +54,7 @@ class Workloads(unittest.TestCase):
                      world="world", world_manifest="world.jsonl")
         for folder in ["world", "packs", "mods", "cache"]:
             (self.spec / folder).mkdir()
-        for f in ["world/state", "mods/test.mod", "reference.bin", "world.jsonl", "scene.txt"]:
+        for f in ["world/state", "mods/test.mod", "mods/a.mod", "reference.bin", "world.jsonl", "scene.txt"]:
             (self.spec / f).write_text(f)
         (self.spec / "observer.py").write_text(OBSERVER)
         (self.spec / "steps.txt").write_text("10\n20\n")

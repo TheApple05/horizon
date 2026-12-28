@@ -24,7 +24,19 @@ import struct
 import sys
 import zlib
 
+try:
+    from xxhash import xxh32_intdigest as _xxh32
+except ImportError:
+    _xxh32 = None
+
 MAX_NBT = 8 * 1024 * 1024
+MAX_VISITS = 100_000
+# Bound copied data to 192 KiB per scan. Keep one full list and up to
+# eight layouts for each of its first 32 positions. Metadata is separate.
+_LIST_BYTES = 65536
+_MEMBERS = 32
+_MEMBER_BYTES = 4096
+
 # Mirrors the 26.3 registry in crates/horizon-world/src/chunk_status.rs.
 STAGES = set("empty structure_starts structure_references biomes terrain features initialize_light light spawn full".split())
 
@@ -98,9 +110,52 @@ def overlaps(locations):
     return bad
 
 
-def generation_status(data, x, z):
+class _Validated:
+    """Local to one audit. Keep copied bytes, never the decoded chunk."""
+
+    def __init__(self):
+        self.whole = None
+        self.misses = 0
+        self.cooldown = 0
+        self.members = [()] * _MEMBERS
+
+    def find(self, i, data, pos):
+        for prefix, tail, size, cost, _ in self.members[i]:
+            if pos + size > len(data) or not data.startswith(prefix, pos):
+                continue
+            for offset, part in tail:
+                if not data.startswith(part, pos + offset):
+                    break
+            else:
+                return size, cost
+        return None
+
+    def remember(self, i, data, start, end, gaps, cost):
+        # Only omit array bodies, after their bounds have been checked.
+        # Their type, name, length and the final compound end marker are
+        # compared at the same offsets on every hit.
+        size = end - start
+        saved = size - sum(hi - lo for lo, hi in gaps)
+        if size < 64 or saved > _MEMBER_BYTES:
+            return
+        cursor, parts = start, []
+        for lo, hi in gaps:
+            parts.append((cursor - start, bytes(data[cursor:lo])))
+            cursor = hi
+        parts.append((cursor - start, bytes(data[cursor:end])))
+        entries = [(parts[0][1], parts[1:], size, cost, saved)]
+        for entry in self.members[i]:
+            saved += entry[4]
+            if len(entries) == 8 or saved > _MEMBER_BYTES:
+                break
+            entries.append(entry)
+        self.members[i] = entries
+
+
+def generation_status(data, x, z, validated=None):
     """Validate one complete named NBT compound without materializing its arrays or lists."""
     pos = visits = 0
+    gaps = None
     root = {}
     widths = (0, 1, 2, 4, 8, 4, 8)
 
@@ -115,7 +170,10 @@ def generation_status(data, x, z):
         n, = struct.unpack_from(">H", data, take(2))
         start = take(n)
         # Java's modified UTF-8 writes NUL in two bytes and encodes surrogate pairs.
-        return data[start:pos].replace(b"\xc0\x80", b"\0").decode("utf-8", "surrogatepass")
+        raw = data[start:pos]
+        if raw.isascii():
+            return raw.decode("ascii")
+        return raw.replace(b"\xc0\x80", b"\0").decode("utf-8", "surrogatepass")
 
     def count():
         n, = struct.unpack_from(">i", data, take(4))
@@ -124,16 +182,19 @@ def generation_status(data, x, z):
         return n
 
     def read(tag, depth):
-        nonlocal visits
+        nonlocal pos, visits, gaps
         visits += 1
-        if depth > 64 or visits > 100_000:
+        if depth > 64 or visits > MAX_VISITS:
             raise ValueError
         if 1 <= tag <= 6:
             start = take(widths[tag])
             if tag == 3:
                 return struct.unpack_from(">i", data, start)[0]
         elif tag in (7, 11, 12):
-            take(count() * {7: 1, 11: 4, 12: 8}[tag])
+            size = count() * {7: 1, 11: 4, 12: 8}[tag]
+            start = take(size)
+            if gaps is not None and size and len(gaps) < 4:
+                gaps.append((start, pos))
         elif tag == 8:
             return string()
         elif tag == 9:
@@ -143,6 +204,49 @@ def generation_status(data, x, z):
                 raise ValueError
             if inner <= 6:
                 take(n * widths[inner])
+            elif inner == 10 and depth == 1 and n and validated is not None:
+                # Direct children of the root still supply status and position.
+                # This list's self-delimiting compounds always start at depth
+                # two. Match all interpreted bytes and charge all nested visits.
+                start, prior = pos - 5, visits
+                cached = validated.whole
+                if cached and data.startswith(cached[0], start):
+                    validated.misses = 0
+                    pos = start + len(cached[0])
+                    visits += cached[1]
+                    if visits > MAX_VISITS:
+                        raise ValueError
+                    return
+                # When every layout changes, stop copying and comparing
+                # for the next 32 lists. Resume on a different workload.
+                if validated.cooldown:
+                    validated.cooldown -= 1
+                    for _ in range(n):
+                        read(10, 2)
+                    return
+                reused = False
+                for i in range(n):
+                    hit = validated.find(i, data, pos) if i < _MEMBERS else None
+                    if hit:
+                        reused = True
+                        pos += hit[0]
+                        visits += hit[1]
+                        if visits > MAX_VISITS:
+                            raise ValueError
+                    else:
+                        at, before = pos, visits
+                        gaps = [] if i < _MEMBERS else None
+                        read(10, 2)
+                        if gaps is not None:
+                            validated.remember(i, data, at, pos, gaps, visits - before)
+                            gaps = None
+                validated.misses = 0 if reused else validated.misses + 1
+                if validated.misses >= 12:
+                    validated.misses = 0
+                    validated.cooldown = 32
+                if 64 <= pos - start <= _LIST_BYTES:
+                    # Include the element type and count in the match.
+                    validated.whole = (bytes(data[start:pos]), visits - prior)
             else:
                 for _ in range(n):
                     read(inner, depth + 1)
@@ -159,10 +263,15 @@ def generation_status(data, x, z):
         else:
             raise ValueError
 
-    if data[take(1)] != 10:
-        raise ValueError
-    string()
-    read(10, 0)
+    try:
+        if data[take(1)] != 10:
+            raise ValueError
+        string()
+        read(10, 0)
+    finally:
+        # The recursive closure otherwise keeps the entire decoded chunk
+        # alive until cyclic collection, including after malformed input.
+        del read
     if pos != len(data):
         raise ValueError
     if (root.get("xPos"), root.get("zPos")) != (x, z):
@@ -176,13 +285,152 @@ def generation_status(data, x, z):
     return "minecraft:" + stage, None
 
 
-def payload(stream, length, row):
+def _lz4_checksum(data):
+    """The game's XXH32 Checksum adapter uses this seed and the low 28 bits."""
+    if _xxh32 is not None:
+        return _xxh32(data, seed=0x9747b28c) & 0x0fffffff
+    p1, p2, p3, p4, p5 = 2654435761, 2246822519, 3266489917, 668265263, 374761393
+    seed, mask = 0x9747b28c, 0xffffffff
+
+    def rotate(x, bits):
+        x &= mask
+        return ((x << bits) | (x >> (32 - bits))) & mask
+
+    bulk = len(data) & ~15
+    if bulk:
+        a, b, c, d = seed + p1 + p2, seed + p2, seed, seed - p1
+        for w, x, y, z in struct.iter_unpack("<4I", memoryview(data)[:bulk]):
+            a = rotate(a + w * p2, 13) * p1
+            b = rotate(b + x * p2, 13) * p1
+            c = rotate(c + y * p2, 13) * p1
+            d = rotate(d + z * p2, 13) * p1
+        h = rotate(a, 1) + rotate(b, 7) + rotate(c, 12) + rotate(d, 18)
+    else:
+        h = seed + p5
+    h += len(data)
+    while bulk + 4 <= len(data):
+        word, = struct.unpack_from("<I", data, bulk)
+        h = rotate(h + word * p3, 17) * p4
+        bulk += 4
+    for byte in data[bulk:]:
+        h = rotate(h + byte * p5, 11) * p1
+    h &= mask
+    h = ((h ^ (h >> 15)) * p2) & mask
+    h = ((h ^ (h >> 13)) * p3) & mask
+    return (h ^ (h >> 16)) & 0x0fffffff
+
+
+def _lz4_expand(block, size, capacity):
+    """Decode one independent block with the pinned Java reader's end checks."""
+    out = bytearray()
+    pos = 0
+
+    def run(n):
+        nonlocal pos
+        if n == 15:
+            while True:
+                if pos == len(block):
+                    raise ValueError
+                extra = block[pos]
+                pos += 1
+                n += extra
+                if extra < 255:
+                    break
+        return n
+
+    while pos < len(block):
+        token = block[pos]
+        pos += 1
+        count = run(token >> 4)
+        end = pos + count
+        left = size - len(out) - count
+        if end > len(block) or left < 0:
+            raise ValueError
+        out.extend(block[pos:end])
+        # The fast decoder's eight-byte copy guard uses the input buffer
+        # capacity. The stream also checks the exact consumed byte count.
+        if left < 8 or capacity - end < 8:
+            if left or end != len(block):
+                raise ValueError
+            return out
+        if end + 2 > len(block):
+            raise ValueError
+        distance = block[end] | block[end + 1] << 8
+        pos = end + 2
+        count = 4 + run(token & 15)
+        if distance > len(out) or count > left:
+            raise ValueError
+        if not distance:
+            # The pinned reader fills a zero-distance match with zeros.
+            out.extend(bytes(count))
+        elif count <= distance:
+            start = len(out) - distance
+            out.extend(out[start:start + count])
+        else:
+            # Overlap repeats the already decoded prefix of the match.
+            copies, tail = divmod(count, distance)
+            pattern = out[-distance:]
+            out.extend(pattern * copies)
+            out.extend(pattern[:tail])
+    raise ValueError
+
+
+def _lz4_payload(stream, length, digest):
+    """Read LZ4Block records within the payload and cumulative NBT limits."""
+    def take(n):
+        nonlocal length
+        if n > length:
+            raise ValueError
+        part = stream.read(min(n, 65536))
+        if len(part) < n:
+            part = bytearray(part)
+            while len(part) < n:
+                more = stream.read(min(n - len(part), 65536))
+                if not more:
+                    raise ValueError("short_payload")
+                part.extend(more)
+        length -= n
+        digest.update(part)
+        return part
+
+    data = bytearray()
+    capacity = 21
+    try:
+        while True:
+            magic, token, packed, size, check = struct.unpack("<8sBIII", take(21))
+            method = token >> 4
+            if magic != b"LZ4Block" or method not in (1, 2):
+                raise ValueError
+            if not size:
+                if packed or check or length:
+                    raise ValueError
+                return data, 0, None
+            if (size > 1 << (10 + (token & 15)) or not packed
+                    or packed > size + size // 255 + 16 or (method == 1 and packed != size)):
+                raise ValueError
+            if size > MAX_NBT - len(data):
+                return data, length, "nbt_limit"
+            block = take(packed)
+            if method == 2:
+                if packed > capacity:
+                    capacity = max(packed, capacity * 3 // 2)
+                block = _lz4_expand(block, size, capacity)
+            if _lz4_checksum(block) != check:
+                raise ValueError
+            data.extend(block)
+    except ValueError:
+        return data, length, "invalid_compression"
+
+
+def payload(stream, length, row, validated=None):
     # Keep hashing every stored byte even if the status decoder rejects the stream.
     digest = hashlib.sha256()
     codec = row["codec"]
     decoder = zlib.decompressobj(31 if codec == 1 else 15) if codec in (1, 2) else None
-    error = "unsupported_codec" if codec == 4 else None
-    data = bytearray()
+    if codec == 4:
+        data, length, error = _lz4_payload(stream, length, digest)
+    else:
+        data, error = bytearray(), None
     while length:
         block = stream.read(min(length, 65536))
         if not block:
@@ -203,7 +451,7 @@ def payload(stream, length, row):
     status = None
     if not error:
         try:
-            status, error = generation_status(data, row["x"], row["z"])
+            status, error = generation_status(data, row["x"], row["z"], validated)
         except ValueError:
             error = "invalid_nbt"
     row["generation_status"] = status
@@ -212,7 +460,7 @@ def payload(stream, length, row):
     return digest.hexdigest()
 
 
-def inspect_record(f, size, row, totals):
+def inspect_record(f, size, row, totals, validated=None):
     start, sectors = row["sector"], row["sectors"]
     if start < 2 or not sectors or (start + sectors) * 4096 > size:
         raise ValueError("invalid_extent")
@@ -236,18 +484,19 @@ def inspect_record(f, size, row, totals):
         if not 0 < n <= 64 * 1024 * 1024:
             raise ValueError("invalid_external_size")
         with path.open("rb") as data:
-            fingerprint = payload(data, n, row)
+            fingerprint = payload(data, n, row, validated)
     else:
         if not 1 < length <= sectors * 4096 - 4:
             raise ValueError("invalid_length")
         n = length - 1
-        fingerprint = payload(f, n, row)
+        fingerprint = payload(f, n, row, validated)
     row.update(payload_bytes=n, sha256=fingerprint)
     totals["payload_bytes"] += n
     totals["peak_payload_bytes"] = max(totals["peak_payload_bytes"], n)
 
 
-def audit(root, manifest=None, bounds=None):
+def audit(root, manifest=None, bounds=None, *, observe=None):
+    """Hash every canonical row. Optionally pass each row to a local coverage check."""
     totals = Counter(dict.fromkeys((
         "regions", "region_bytes", "peak_region_bytes", "external_bytes", "payload_bytes",
         "peak_payload_bytes", "allocated", "structural", "corrupt", "unknown_slots",
@@ -263,7 +512,11 @@ def audit(root, manifest=None, bounds=None):
         totals["manifest_bytes"] += len(line)
         if manifest is not None:
             manifest.write(line)
+        if observe is not None:
+            observe(row)
 
+    # Private to this scan. Never supplied by the world or manifest.
+    validated = _Validated()
     covered = 0
     if bounds:
         target, x0, z0, x1, z1 = bounds
@@ -306,7 +559,7 @@ def audit(root, manifest=None, bounds=None):
                     try:
                         if i in bad:
                             raise ValueError("overlap")
-                        inspect_record(f, size, row, totals)
+                        inspect_record(f, size, row, totals, validated)
                     except ValueError as e:
                         row["error"] = str(e)
                         errors[str(e)] += 1

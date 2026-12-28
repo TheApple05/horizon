@@ -3,13 +3,14 @@
 import json
 import unittest
 
+from tools import lod_storage_bench as hlod
 from tools.horizon_proof import captures, frames, residency
 from tools.horizon_proof.proof_check import digest
 
 if __package__:
-    from . import test_horizon_compute, test_horizon_frames, test_horizon_mapping
+    from . import test_horizon_compute, test_horizon_frames, test_horizon_mapping, test_horizon_mods, test_horizon_storage
 else:
-    import test_horizon_compute, test_horizon_frames, test_horizon_mapping
+    import test_horizon_compute, test_horizon_frames, test_horizon_mapping, test_horizon_mods, test_horizon_storage
 
 
 class Replay(unittest.TestCase):
@@ -52,9 +53,11 @@ class Replay(unittest.TestCase):
         counters.write_text(json.dumps(test_horizon_compute.fixture(result["workload_sha256"])))
         samples = root / "counters.jsonl"
         samples.write_text("".join(json.dumps(row) + "\n" for row in test_horizon_compute.samples(digest(counters))))
+        player, workflow = test_horizon_mods.write(root, result["workload_sha256"])
         self.plan = dict(
             workload="W08", device="test",
             captures=dict(
+                mods=digest(player),
                 compute=digest(counters),
                 frames=digest(root / "profile.json"),
                 mapping=digest(clock.plan),
@@ -63,6 +66,9 @@ class Replay(unittest.TestCase):
             ),
         )
         self.row = dict(
+            update_actions=1, undo_actions=1, mixed_updates=0, terminal_steps=0, unapproved_actions=0,
+            lost_settings=0, lost_saves=0, rollback_verified=True,
+            mods_recovery_ns=6000, mods_update_ns=5000, mods_undo_ns=5000,
             cpu_core_ns=10**9, gpu_busy_ns=500_000_000, energy_uj=30_000_000,
             host_peak_bytes=490000000,
             device_peak_bytes=300000000,
@@ -81,10 +87,14 @@ class Replay(unittest.TestCase):
             native_frames=native,
             residency=memory,
             compute=samples,
+            mods=workflow,
             mapping=clock.events,
             presentation=root / "capture.json",
             input=root / "inputs.csv",
         )
+        frozen, roles["storage"], sizes = test_horizon_storage.fixture(root, workload)
+        self.plan["captures"]["storage"] = frozen
+        self.row.update(sizes)
         self.row["evidence"] = {
             name: dict(file=path.name, sha256=digest(path)) for name, path in roles.items()
         }
@@ -94,6 +104,31 @@ class Replay(unittest.TestCase):
 
     def test_matched_traces(self):
         self.replay()
+
+    def test_player_workflow_requires_a_real_binding_and_complete_trace(self):
+        path = self.root / "mods.jsonl"
+        raw = path.read_bytes()
+        for content in (b"?", b'{"update_actions":1}\n', raw.replace(b"installed-mods", b"cli")):
+            path.write_bytes(content)
+            self.row["evidence"]["mods"]["sha256"] = digest(path)
+            with self.assertRaises(ValueError):
+                self.replay()
+        path.write_bytes(raw)
+        with self.assertRaisesRegex(ValueError, "changed capture mods"):
+            self.replay()
+
+    def test_player_workflow_is_bound_to_summary_and_workload(self):
+        for k in ("mods_update_ns", "mods_undo_ns", "update_actions", "undo_actions", "lost_saves"):
+            self.row[k] += 1
+            with self.subTest(key=k), self.assertRaisesRegex(ValueError, k):
+                self.replay()
+            self.row[k] -= 1
+        profile = self.root / "mods-profile.json"
+        data = json.loads(profile.read_text())
+        profile.write_text(json.dumps(dict(data, run="another-cell")))
+        self.plan["captures"]["mods"] = digest(profile)
+        with self.assertRaisesRegex(ValueError, "foreign mods scope"):
+            self.replay()
 
     def test_compute_totals_and_raw_counters_must_match(self):
         for key in ("cpu_core_ns", "gpu_busy_ns", "energy_uj"):
@@ -116,6 +151,53 @@ class Replay(unittest.TestCase):
             self.plan["captures"]["compute"] = digest(path)
             with self.subTest(change=change), self.assertRaisesRegex(ValueError, "compute scope"):
                 self.replay()
+
+    def test_storage_costs_include_temporary_files_and_superseded_records(self):
+        for key in ("temp_disk_peak_bytes", "allocated_lod_bytes", "logical_lod_bytes",
+                    "obsolete_record_bytes", "hlp2_minimum_bytes"):
+            self.row[key] -= 1
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, key):
+                self.replay()
+            self.row[key] += 1
+        self.row["hlp2_plans"] = {}
+        with self.assertRaisesRegex(ValueError, "partition"):
+            self.replay()
+
+    def omit_outlying_chunk(self, change_oracle=False):
+        path = self.root / "storage-image/0/r.0.0.hlod"
+        with path.open("rb") as stream:
+            _, chunks, _ = hlod.read_hlod(stream)
+        path.write_bytes(test_horizon_storage.region(chunks[:-1]))
+        if change_oracle:
+            spec = self.root / "storage-profile.json"
+            profile = json.loads(spec.read_text())
+            with path.open("rb") as stream:
+                stats = hlod.benchmark(stream, profile["page_cap"])
+            profile["canonical"]["0/r.0.0.hlod"] = stats["canonical_sha256"]
+            spec.write_text(json.dumps(profile))
+            self.plan["captures"]["storage"] = digest(spec)
+        stream = self.root / "storage.jsonl"
+        rows = [json.loads(line) for line in stream.read_text().splitlines()]
+        rows[0]["profile_sha256"] = self.plan["captures"]["storage"]
+        next(r for r in rows if r.get("path") == "0/r.0.0.hlod").update(
+            sha256=digest(path), size=path.stat().st_size)
+        stream.write_text("".join(json.dumps(row) + "\n" for row in rows))
+        self.row["evidence"]["storage"]["sha256"] = digest(stream)
+
+    def test_rehashed_storage_must_match_the_frozen_projection(self):
+        self.omit_outlying_chunk()
+        with self.assertRaisesRegex(ValueError, "oracle"):
+            self.replay()
+
+    def test_storage_coverage_includes_the_outlying_chunk_even_if_the_oracle_omits_it(self):
+        self.omit_outlying_chunk(change_oracle=True)
+        with self.assertRaisesRegex(ValueError, "missing stored chunk"):
+            self.replay()
+
+    def test_storage_ledger_cannot_ignore_auxiliary_files(self):
+        (self.root / "storage-image/rollback").write_bytes(b"another generation")
+        with self.assertRaisesRegex(ValueError, "final ledger"):
+            self.replay()
 
     def test_mapping_requires_the_same_world_even_in_the_same_scenario(self):
         clock = self.clock
