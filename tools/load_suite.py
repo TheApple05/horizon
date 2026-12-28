@@ -296,6 +296,40 @@ def setup(ctl, args, report):
     return area
 
 
+def coverage(ctl, z):
+    """Inspect every chunk centre in an eleven-chunk disc, plus the final
+    draw queue. The light probe returns a dot only at missing columns."""
+    width = 2*11*16+1
+    samples = {}
+    for row in range(-11, 12, 5):
+        last = min(row+4, 11)
+        plane = ctl(f"light -176 137 {z+16*row} 176 137 {z+16*last}")
+        for dz in range(row, last+1):
+            for dx in range(-11, 12):
+                if dx*dx+dz*dz <= 11**2:
+                    i = (dz-row)*16*width + (dx+11)*16
+                    samples[f"{dx},{dz}"] = plane["sky"][i] + plane["block"][i]
+    if any("." in value for value in samples.values()):
+        raise RuntimeError("missing chunks in settled view")
+    status = ctl("status")
+    renderer = status["renderer"]
+    return dict(checked=len(samples), light=fingerprint(samples), chunks=status["chunks"],
+                pending=status["pending_chunks"], dirty_light=status["dirty_light"],
+                resident=renderer.get("resident_sections"), drawn=renderer.get("drawn_sections"))
+
+
+def check_edits(ctl):
+    # This entity has its own list. The generic nearby mobs/items/orbs
+    # query does not include armor stands.
+    answer = ctl("command execute if entity @e[type=minecraft:armor_stand,x=0,y=201,z=0,distance=..3]")
+    if "test passed" not in json.dumps(answer).lower():
+        raise RuntimeError(f"missing saved armor stand ({answer})")
+    light = ctl("light -15 200 -15 15 201 15")
+    if "." in light["sky"] or light["block"][:961] != "f" * 961 or light["block"][961:] != "e" * 961:
+        raise RuntimeError("glowstone light did not settle")
+    return dict(stands=answer["chat"], light=fingerprint(light))
+
+
 def flight(ctl, args, report, sampler):
     """Same start, route, duration, distance and options on the two visits."""
     ctl("fill -15 200 -15 15 200 15 glowstone")
@@ -304,6 +338,8 @@ def flight(ctl, args, report, sampler):
     initial = load.state(ctl, [area])
     if initial["counts"].get("minecraft:glowstone") != 961:
         raise RuntimeError("missing edits")
+    bench.wait_loaded(ctl, lambda p: True, 180, bench.view_chunks(12))
+    report["initial_edits"] = check_edits(ctl)
     route = f"0.5 137 0.5 0.5 137 {64 * args.scale + .5} {args.seconds} 26 raw"
     report["route"] = route
     for visit in ("cold", "warm"):
@@ -318,11 +354,13 @@ def flight(ctl, args, report, sampler):
         stats["elapsed_s"] = end - begin
         status = ctl("status")
         stats["endpoint"] = {k: status.get(k) for k in ("chunks", "pending_chunks", "meshed_sections",
-                                                         "streaming", "generated_chunks", "position")}
+                                                         "streaming", "generated_chunks", "dirty_light")}
+        stats["endpoint"]["position"] = status["player"]["position"]
         if args.shots:
             ctl(f"screenshot {args.out / (visit + '.png')}")
         ready = bench.wait_loaded(ctl, lambda p: abs(p[2]-64*args.scale-.5) < 2, 180, bench.view_chunks(12))
-        stats["settle_s"] = ready - end
+        stats["settle_s"] = max(0, ready - end)
+        stats["coverage"] = coverage(ctl, 64*args.scale)
         since = time.monotonic()
         ctl("save-all", timeout=90)
         stats["save_s"] = time.monotonic() - since
@@ -335,9 +373,11 @@ def flight(ctl, args, report, sampler):
     if initial != load.state(ctl, [area]):
         raise RuntimeError("block mismatch after save")
     report["saved_blocks"] = initial
-    report["entities"] = ctl("entities 16")["entities"]
-    if not any(e["type"] == "minecraft:armor_stand" for e in report["entities"]):
-        raise RuntimeError("saved armor stand missing")
+    report["reloaded_edits"] = check_edits(ctl)
+    if report["reloaded_edits"] != report["initial_edits"]:
+        raise RuntimeError("saved light or armor stand differs")
+    if report["cold"]["coverage"]["light"] != report["warm"]["coverage"]["light"]:
+        raise RuntimeError("settled terrain differs between visits")
 
 
 def run(args):
@@ -387,12 +427,15 @@ def main():
     p.add_argument("--seconds", type=float, default=10)
     p.add_argument("--view", choices=("close", "wide"), default="close")
     p.add_argument("--detail", choices=("plain", "audit"), default="plain")
+    p.add_argument("--start-frozen", action="store_true", help="stage before the first world tick (state-digest feature)")
     p.add_argument("--shots", action="store_true")
     p.add_argument("--mix", action="store_true", help="full mixer with silent device output in testing builds")
     p.add_argument("--timeout", type=float, default=180)
     p.add_argument("--width", type=int, default=1920)
     p.add_argument("--height", type=int, default=1080)
     args = p.parse_args()
+    if args.start_frozen and args.scene == "chunks":
+        p.error("flight coverage must run on an unfrozen level")
     if not 1 <= args.ticks <= 8192 or min(args.width, args.height, args.timeout, args.seconds) <= 0:
         p.error("invalid size, ticks or time limit")
     run(args)

@@ -98,7 +98,7 @@ def synchronize(ctl, report):
     """Start generated entity IDs and per-entity randoms at the same point in
     audit runs. The testing seed switch alone starts at process creation,
     before terrain and background entities have finished loading."""
-    if report.get("repeat_unseeded_rng"):
+    if report.get("start_frozen") and report.get("repeat_unseeded_rng"):
         value = "424243 100000 42"
         if "digest-sync done" not in json.dumps(ctl("command digest-sync " + value)):
             raise RuntimeError("failed to synchronize level and entity randoms")
@@ -570,6 +570,14 @@ def session(args, report, world="Load"):
             env["HORIZON_TEST_SILENT_SINK"] = "1"
             report["options"] = report["options"].replace("soundCategory_master:0.0", "soundCategory_master:1.0")
             (root / "options.txt").write_text(report["options"])
+        report["start_frozen"] = bool(world and getattr(args, "start_frozen", False))
+        if report["start_frozen"]:
+            # The state-digest build supports a frozen start *before* the
+            # first world turn. All game rules and graphics remain unchanged.
+            with args.client.open("rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as exe:
+                if exe.find(b"HORIZON_STATE_DIGEST_FREEZE") < 0:
+                    raise RuntimeError("--start-frozen needs --features testing,horizon-client/state-digest")
+            env["HORIZON_STATE_DIGEST_FREEZE"] = "1"
         if args.detail == "audit":
             env["HORIZON_TEST_SEEDS"] = "1"
             report["repeat_unseeded_rng"] = True
@@ -773,6 +781,7 @@ def main():
     p.add_argument("--detail", choices=("plain", "audit", "profile"), default="plain")
     p.add_argument("--flight", choices=("still", "creative", "spectator"), default="still")
     p.add_argument("--view", choices=("close", "wide"), default="close")
+    p.add_argument("--start-frozen", action="store_true", help="stage before the first world tick (state-digest feature)")
     p.add_argument("--floor", action="store_true")
     p.add_argument("--reload", action="store_true")
     p.add_argument("--clip", action="store_true", help="sample up to 15 s of the live host view at 60 Hz")
