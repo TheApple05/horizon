@@ -1071,6 +1071,7 @@ impl Game<'_> {
             r.discarded.clear();
         }
         self.tnt_index.clear();
+        *self.tnt_picks.get_mut() = Default::default();
         self.falling.clear();
         self.falling_index.clear();
         self.dropped_index.clear();

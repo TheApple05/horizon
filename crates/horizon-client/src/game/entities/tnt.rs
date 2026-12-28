@@ -14,35 +14,64 @@ use horizon_world::level::flags as level_flags;
 
 pub(super) use horizon_gameplay::tnt::PrimedTnt;
 
+/// A frame can pick the same list many times (block focus, attack and HUD).
+/// Cache only the possible rows near the camera. The actual ray, vehicle
+/// chain and current tracked dimensions are evaluated afresh at every pick.
+#[derive(Default)]
+pub(super) struct PickRows {
+    at: Option<(horizon_client::join_seq::ListStamp, [f64; 3], f64)>,
+    rows: Vec<usize>,
+}
+
+impl PickRows {
+    fn candidates(&mut self, list: &horizon_client::join_seq::JoinList<PrimedTnt>, eye: [f64; 3], reach: f64) -> &[usize] {
+        // Keep the list across small camera moves and arbitrary turns. A
+        // list stamp changes on every write, removal and level replacement.
+        let center = eye.map(|x| (x / 4.0).round() * 4.0);
+        let key = (list.stamp(), center, reach);
+        if self.at != Some(key) {
+            self.at = None;
+            self.rows.clear();
+            self.rows.extend(list.iter().enumerate().filter_map(|(i,t)| {
+                possible(t, center, reach + 2.0).then_some(i)
+            }));
+            self.at = Some(key);
+        }
+        &self.rows
+    }
+}
+
+// A cached size answer can reach half its width to either side and its
+// full height above the feet. Leave an extra block for rounding.
+fn possible(t: &PrimedTnt, eye: [f64; 3], reach: f64) -> bool {
+    let size = f64::from(super::entity_sizes::MAX_SIZE);
+    let side = reach + size / 2.0 + 1.0;
+    let p = t.position;
+    t.id != 0 && !((p.x - eye[0]).abs() > side
+        || (p.z - eye[2]).abs() > side
+        || p.y - eye[1] > reach + 1.0
+        || eye[1] - p.y > reach + size + 1.0)
+}
+
 impl Game<'_> {
     /// `LocalPlayer.pick`: a live, tracked primed TNT is pickable using its own box.
     pub(super) fn primed_tnt_hit(&self, reach: f64) -> Option<(&PrimedTnt, f64)> {
         let (eye, direction) = self.aim()?;
         let in_chain = self.camera_chain();
-        // Picks run several times a frame. Reject distant centres before
-        // fetching tracked poses. Even cached mod answers fit this envelope:
-        // half the width on either side and the full height above the feet.
-        // Leave an extra block for rounding. Check the actual box on a hit.
-        let size = f64::from(super::entity_sizes::MAX_SIZE);
-        let side = reach + size / 2.0 + 1.0;
-        self.tnts
-            .iter()
-            .filter_map(|tnt| {
-                let p = tnt.position;
-                if tnt.id == 0
-                    || (p.x - eye[0]).abs() > side
-                    || (p.z - eye[2]).abs() > side
-                    || p.y - eye[1] > reach + 1.0
-                    || eye[1] - p.y > reach + size + 1.0
-                {
-                    return None;
-                }
-                let bounds =
-                    self.client_copy_box(tnt.id, tnt.position, [0.98, 0.98, 0.15], tnt.bounds());
-                let distance = ray_box(eye, direction, reach, bounds)?;
-                (distance < reach && !in_chain(tnt.id)).then_some((tnt, distance))
-            })
-            .min_by(|a, b| a.1.total_cmp(&b.1))
+        let hit = |i: usize| {
+            let tnt = &self.tnts[i];
+            if !possible(tnt, eye, reach) {
+                return None;
+            }
+            let bounds = self.client_copy_box(tnt.id, tnt.position, [0.98, 0.98, 0.15], tnt.bounds());
+            let distance = ray_box(eye, direction, reach, bounds)?;
+            (distance < reach && !in_chain(tnt.id)).then_some((tnt, distance))
+        };
+        if self.tnts.len() < 32_768 {
+            return (0..self.tnts.len()).filter_map(hit).min_by(|a,b|a.1.total_cmp(&b.1));
+        }
+        self.tnt_picks.borrow_mut().candidates(&self.tnts, eye, reach)
+            .iter().copied().filter_map(hit).min_by(|a,b|a.1.total_cmp(&b.1))
     }
 
     /// `Player.attack` reaches primed TNT, but `PrimedTnt.hurtServer`

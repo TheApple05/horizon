@@ -693,6 +693,18 @@ fn check_falling_blocks_and_camera_vehicle_chain() {
             );
             // A remote size answer can be wider than the pick range. Its
             // nearest face still covers the same ray as the original cube.
+            // Exercise the large-list cache. Include a move from outside
+            // its entire envelope and a resize with no list write at all.
+            for id in 100_000..132_768 {
+                let mut far = game.tnts[0].clone();
+                far.id = id;
+                far.position.z = 120.0;
+                game.tnts.push(far);
+            }
+            game.tnts[0].position.z = 130.0;
+            assert!(game.primed_tnt_hit(3.0).is_none());
+            game.tnts[0].position.z = 4.8;
+            assert_eq!(game.primed_tnt_hit(3.0).map(|(t, _)| t.id), Some(tnt_id));
             game.tnts[0].position.z += 16.0;
             let at = game.tnts[0].position;
             assert!(game.primed_tnt_hit(3.0).is_none());
@@ -710,6 +722,8 @@ fn check_falling_blocks_and_camera_vehicle_chain() {
             });
             assert_eq!(game.primed_tnt_hit(3.0).map(|(t, _)| t.id), Some(tnt_id));
             game.remove_entity(tnt_id as i32);
+            assert!(game.primed_tnt_hit(3.0).is_none());
+            game.tnts.clear();
 
             // A block a size answer made wider than the reach is picked by its box,
             // however far off its position is.

@@ -1952,6 +1952,7 @@ struct Game<'a> {
     falling_index: mob_index::IdIndex,
     /// `tnts` by network id, likewise.
     tnt_index: mob_index::IdIndex,
+    tnt_picks: RefCell<tnt::PickRows>,
     /// `dropped` by network id, likewise.
     dropped_index: mob_index::IdIndex,
     /// `orbs` by network id, likewise.
@@ -12687,6 +12688,7 @@ impl<'a> Game<'a> {
             falling_slots: Default::default(),
             falling_index: Default::default(),
             tnt_index: Default::default(),
+            tnt_picks: Default::default(),
             dropped_index: Default::default(),
             orb_index: Default::default(),
             falling: Default::default(),
