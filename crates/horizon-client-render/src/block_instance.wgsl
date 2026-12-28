@@ -47,8 +47,9 @@ fn flag_vertex(corner: u32, rect: vec3<f32>, key: u32, data: vec3<u32>) -> Out {
         bitcast<vec4<f32>>(block_meshes[p + 3u]));
     let position = (pose * vec4(a.xyz, 1.0)).xyz;
     let n = normalize((pose * vec4(b.yzw, 0.0)).xyz);
-    // Match the signed, normalized byte attributes of the ordinary flag.
-    let normal = unpack4x8snorm(pack4x8snorm(vec4(n, 0.0))).xyz;
+    // Match the ordinary flag's signed bytes. GLSL 330 lacks packSnorm4x8.
+    let bytes = vec3<u32>(vec3<i32>(sign(n) * floor(abs(n) * 127.0 + 0.5))) & vec3(255u);
+    let normal = unpack4x8snorm(bytes.x | (bytes.y << 8u) | (bytes.z << 16u)).xyz;
     let uv = rect.xy + vec2(rect.z, bitcast<f32>(data.x)) * vec2(a.w, b.x);
     let light = vec4(data.z & 255u, (data.z >> 8u) & 255u, 0u, 0u);
     var out = entity_vertex(position, uv, 0u, unorm8x4(data.y), light, vec4(normal, 1.0));
