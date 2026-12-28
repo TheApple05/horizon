@@ -105,6 +105,7 @@ class Response:
         self.pending_inputs = deque()
         self.ticks = self.inputs = self.presents = self.covered_periods = 0
         self.published = self.last_scan = self.last_call = self.last_input = self.last_sampled = 0
+        self.last_photon = 0
         self.counters = dict.fromkeys((
             "camera_to_retire_max_ns", "missed_ticks", "late_tick_views", "late_inputs", "late_presents", "avoidable_delay_ns",
             "input_to_photon_max_ns", "tick_to_view_max_ns", "sample_delay_max_ns", "max_scanout_gap_ns",
@@ -180,6 +181,10 @@ class Response:
         while self.pending_inputs and self.pending_inputs[0][0] == pid:
             _, photon, os_ns = self.pending_inputs.popleft()
             require(scanned <= photon <= duration, "photon before scanout or outside capture")
+            # The ordered marker path spans scanouts. Batching actions into
+            # one image can tie their timestamps, but cannot reverse them.
+            require(photon >= self.last_photon, "reordered photon responses")
+            self.last_photon = photon
             c["input_to_photon_max_ns"] = max(c["input_to_photon_max_ns"], photon - os_ns)
         self.presents, self.last_scan, self.last_call = pid, scanned, call
         self.present = next(self.files["present"], None)

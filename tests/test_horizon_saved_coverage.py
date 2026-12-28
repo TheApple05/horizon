@@ -73,6 +73,32 @@ class SavedCoverage(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "uncovered saved"):
             self.freeze()
 
+    def test_region_inside_a_dimension_path_cannot_hide_another_world(self):
+        # The region folder for ridge is also part of the path to the
+        # other two dimensions.
+        for path in ("ridge", "ridge/region", "ridge/region/valley"):
+            region = self.world / "dimensions/custom" / path / "region/r.0.0.mca"
+            body = test_world_lod_audit.chunk(0, 0, b"terrain")
+            test_world_lod_audit.fixture(region, [(0, 2, 1, 3, body)])
+            with self.subTest(path=path), self.assertRaisesRegex(ValueError, "uncovered saved dimension"):
+                self.freeze()
+            self.assertFalse(self.lock.exists())
+            self.bounds["custom:" + path] = [0, 0, 1, 1]
+            self.rows.append(dict(self.rows[-1], dimension="custom:" + path))
+        self.freeze()
+        anvil = json.loads(self.lock.read_text())["anvil"]
+        self.assertEqual((anvil["regions"], anvil["checked"], anvil["unfinished"]), (4, 6, 4))
+
+    def test_legacy_files_are_shadowed_when_the_migration_target_exists(self):
+        modern = self.world / "dimensions/minecraft/overworld/region"
+        modern.mkdir(parents=True)
+        with self.assertRaisesRegex(ValueError, "invalid saved"):
+            self.freeze()
+        full = test_world_lod_audit.chunk(0, 0, b"full")
+        test_world_lod_audit.fixture(modern / "r.0.0.mca", [(0, 2, 1, 3, full)])
+        with self.assertRaisesRegex(ValueError, "invalid saved"):
+            self.freeze()
+
     def test_only_deletions_still_need_owners(self):
         test_world_lod_audit.fixture(self.region, [(1, 0, 0, 0, b"")])
         self.rows = self.rows[-1:]
@@ -103,7 +129,9 @@ class SavedCoverage(unittest.TestCase):
         with closing(sqlite3.connect("")) as db:
             checked = mapping.source_inventory(db, scope, self.lock, self.inventory)
         self.assertEqual(checked["chunks"], 4)
-        for key, value in (("inventory_sha256", "ac" * 32), ("checked", 0), ("full", True)):
+        # The original scan could omit children below a region folder.
+        for key, value in (("inventory_sha256", "ac" * 32), ("checked", 0), ("full", True),
+                           ("schema", "mapping-anvil-1")):
             changed = dict(spec, anvil=dict(spec["anvil"], **{key: value}))
             self.lock.write_text(json.dumps(changed))
             scope["workload_sha256"] = workload.file_hash(self.lock)

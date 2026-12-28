@@ -311,20 +311,24 @@ fn missed_regions_are_bounded_and_eviction_cannot_lose_a_save() {
 
 #[test]
 fn repeated_scans_and_writes_do_not_flush_the_whole_working_set() {
-    let mut cache = LodRegions::default();
+    let (_dir, world) = fixture();
+    let save = &world.save;
     let mut probes = 0;
     for pass in 0..32 {
         for rx in 0..=LOD_REGIONS {
             let key = (rx as i32 * 4, -(rx as i32) * 4);
             if rx == pass {
-                cache.invalidate(key);
+                save.lod_regions.lock().unwrap().invalidate(key);
             }
-            let present = cache.membership(key, rx % 1024, || {
+            let present = save.lod_header(key, rx % 1024, || {
                 probes += 1;
-                (rx % 2 == 0).then_some([u64::MAX; 16])
+                (rx % 2 == 0)
+                    .then_some([u64::MAX; 16])
+                    .ok_or_else(|| std::io::ErrorKind::NotFound.into())
             });
             assert_eq!(present.0, rx % 2 == 0);
         }
+        let cache = save.lod_regions.lock().unwrap();
         assert_eq!(cache.rows.len(), LOD_REGIONS);
         assert_eq!(cache.keys.len(), LOD_REGIONS);
         assert!(cache.keys.iter().all(|key| cache.rows.contains_key(key)));
@@ -334,36 +338,50 @@ fn repeated_scans_and_writes_do_not_flush_the_whole_working_set() {
 
 #[test]
 fn sibling_headers_do_not_share_answers_or_refresh_expired_data() {
-    let mut cache = LodRegions::default();
+    let (_dir, world) = fixture();
+    let save = &world.save;
     for x in -4..4 {
         for z in -4..4 {
             let present = (x + z) & 1 != 0;
             assert_eq!(
-                cache
-                    .membership((x, z), 1023, || present.then_some([u64::MAX; 16]))
+                save.lod_header((x, z), 1023, || present
+                    .then_some([u64::MAX; 16])
+                    .ok_or_else(|| std::io::ErrorKind::NotFound.into()))
                     .0,
                 present
             );
             assert_eq!(
-                cache.membership((x, z), 1023, || panic!("reopened")).0,
+                save.lod_header((x, z), 1023, || panic!("reopened")).0,
                 present
             );
         }
     }
-    assert_eq!(cache.rows.len(), 4);
-    cache.invalidate((-1, -2));
-    assert!(!cache.membership((-1, -2), 1023, || None).0);
+    assert_eq!(save.lod_regions.lock().unwrap().rows.len(), 4);
+    save.lod_regions.lock().unwrap().invalidate((-1, -2));
     assert!(
-        cache
-            .membership((-2, -1), 0, || panic!("invalidated sibling"))
+        !save
+            .lod_header((-1, -2), 1023, || Err(std::io::ErrorKind::NotFound.into()))
             .0
     );
-    cache.rows.get_mut(&(-1, -1)).unwrap().checked -= LOD_REGION_TTL;
-    assert!(cache.membership((-1, -2), 0, || Some([u64::MAX; 16])).0);
-    assert!(!cache.membership((-2, -1), 0, || None).0);
     assert!(
-        cache
-            .membership((0, 1), 0, || panic!("expired unrelated group"))
+        save.lod_header((-2, -1), 0, || panic!("invalidated sibling"))
+            .0
+    );
+    save.lod_regions
+        .lock()
+        .unwrap()
+        .rows
+        .get_mut(&(-1, -1))
+        .unwrap()
+        .checked -= LOD_REGION_TTL;
+    assert!(save.lod_header((-1, -2), 0, || Ok([u64::MAX; 16])).0);
+    assert!(
+        !save
+            .lod_header((-2, -1), 0, || Err(std::io::ErrorKind::NotFound.into()))
+            .0
+    );
+    assert!(
+        save.lod_header((0, 1), 0, || panic!("expired unrelated group"))
             .0
     );
 }
@@ -668,10 +686,10 @@ fn refused_empty_and_overflow_reads_leave_no_new_requests() {
 
 #[test]
 fn waiter_rejects_an_in_progress_result_that_expired_before_it_started() {
-    let (_dir, world) = fixture();
-    let save = &world.save;
-    let now = Instant::now();
     for positive in [false, true] {
+        let (_dir, world) = fixture();
+        let save = &world.save;
+        let now = Instant::now();
         let (entered, ready) = mpsc::channel();
         let (resume, release) = mpsc::channel();
         std::thread::scope(|group| {
@@ -722,4 +740,287 @@ fn waiter_rejects_an_in_progress_result_that_expired_before_it_started() {
             assert!(result.columns.is_some());
         });
     }
+}
+
+#[test]
+fn header_read_leaves_the_cache_available_for_other_files() {
+    let (_dir, world) = fixture();
+    let save = &world.save;
+    let (known, _) = save.lod_header((0, 0), 7, || Ok([128; 16]));
+    assert!(known);
+    let mut unlocked = false;
+    let hit = save.lod_header((-3, -1), 1023, || {
+        unlocked = save.lod_regions.try_lock().is_ok();
+        if unlocked {
+            assert!(save.lod_header((0, 0), 7, || panic!("reopened")).0);
+            assert!(
+                !save
+                    .lod_header((-2, -1), 7, || Err(std::io::ErrorKind::NotFound.into()))
+                    .0
+            );
+        }
+        Ok([1 << 63; 16])
+    });
+    assert!(unlocked, "unrelated reads would block during header I/O");
+    assert!(hit.0);
+    assert!(!save.lod_header((-3, -1), 1022, || panic!("reopened")).0);
+}
+
+#[test]
+fn header_read_cannot_reinstate_a_miss_after_a_write() {
+    let (_dir, world) = fixture();
+    let save = &world.save;
+    let (x, z) = KEY;
+    let (entered, paused) = mpsc::channel();
+    let (release, resume) = mpsc::channel();
+    std::thread::scope(|group| {
+        let old = group.spawn(move || {
+            save.lod_header(
+                (x >> 5, z >> 5),
+                ((x & 31) + (z & 31) * 32) as usize,
+                || {
+                    entered.send(()).unwrap();
+                    resume
+                        .recv_timeout(std::time::Duration::from_secs(30))
+                        .unwrap();
+                    Err(std::io::ErrorKind::NotFound.into())
+                },
+            )
+        });
+        paused.recv().unwrap();
+        let (done, completed) = mpsc::channel();
+        let w = &world;
+        group.spawn(move || {
+            write(w, Some(saved(Some(91))));
+            let _ = done.send(save.lod_saved(x, z));
+        });
+        let before_release = completed.recv_timeout(std::time::Duration::from_secs(5));
+        release.send(()).unwrap();
+        assert!(!old.join().unwrap().0);
+        assert_eq!(before_release, Ok(true), "write waited for an older header");
+    });
+    assert!(save.lod_saved(x, z));
+    check(&mut worker(&world), Some(91));
+}
+
+#[test]
+fn simultaneous_indices_join_one_cold_header_read() {
+    let (_dir, world) = fixture();
+    let save = &world.save;
+    let start = std::sync::Barrier::new(8);
+    let reads = AtomicU64::new(0);
+    std::thread::scope(|scope| {
+        for i in 0..8 {
+            let (start, reads) = (&start, &reads);
+            scope.spawn(move || {
+                start.wait();
+                let (saved, _) = save.lod_header((-1, 1), i, || {
+                    reads.fetch_add(1, Ordering::Relaxed);
+                    Ok([0x55; 16])
+                });
+                assert_eq!(saved, i % 2 == 0);
+            });
+        }
+    });
+    assert_eq!(reads.load(Ordering::Relaxed), 1);
+    assert!(save.lod_regions.lock().unwrap().loading.is_empty());
+}
+
+#[test]
+fn saturated_and_expired_header_reads_do_not_stall_other_files() {
+    let (_dir, world) = fixture();
+    let save = &world.save;
+    let mut cache = save.lod_regions.lock().unwrap();
+    for i in 0..LOD_LOADING {
+        cache.loading.insert(
+            (i as i32, 0),
+            Arc::new(LodHeaderRead {
+                started: Instant::now(),
+                answer: OnceLock::new(),
+            }),
+        );
+    }
+    drop(cache);
+    assert!(
+        save.lod_header((-1, 0), 0, || {
+            let cache = save.lod_regions.try_lock().unwrap();
+            assert_eq!(cache.loading.len(), LOD_LOADING);
+            Ok([1; 16])
+        })
+        .0
+    );
+    assert!(
+        !save
+            .lod_header((-1, 0), 0, || Err(std::io::ErrorKind::NotFound.into()))
+            .0
+    );
+
+    let mut cache = save.lod_regions.lock().unwrap();
+    let stale = Arc::get_mut(cache.loading.get_mut(&(0, 0)).unwrap()).unwrap();
+    stale.started -= LOD_REGION_TTL;
+    stale.answer.set((None, stale.started)).unwrap();
+    drop(cache);
+    assert!(save.lod_header((0, 0), 0, || Ok([1; 16])).0);
+    assert_eq!(
+        save.lod_regions.lock().unwrap().loading.len(),
+        LOD_LOADING - 1
+    );
+}
+
+#[test]
+fn transient_header_errors_are_not_cached_as_missing_files() {
+    let (_dir, world) = fixture();
+    let (x, z) = KEY;
+    let mut reader = worker(&world);
+    save_separately(&world, 73);
+    let path = world.save.region_path("region", x >> 5, z >> 5);
+    let backup = path.with_extension("held");
+    fs::rename(&path, &backup).unwrap();
+    fs::create_dir(&path).unwrap();
+    assert!(reader.saved_columns(KEY, Instant::now()).columns.is_none());
+    fs::remove_dir(&path).unwrap();
+    fs::rename(&backup, &path).unwrap();
+    check(&mut reader, Some(73));
+    assert!(world.save.lod_saved(x, z));
+}
+
+#[test]
+fn late_readers_share_one_replacement_and_reuse_it() {
+    for positive in [false, true] {
+        let (_dir, world) = fixture();
+        let save = &world.save;
+        let start = Instant::now();
+        let deadline = start
+            + if positive {
+                LOD_DECODED_TTL
+            } else {
+                LOD_REGION_TTL
+            };
+        let (entered, ready) = mpsc::channel();
+        let (resume, release) = mpsc::channel();
+        let calls = AtomicU64::new(0);
+        let calls = &calls;
+        std::thread::scope(|scope| {
+            let old = scope.spawn(move || {
+                save.share_lod(KEY, 0, start, || {
+                    entered.send(()).unwrap();
+                    release
+                        .recv_timeout(std::time::Duration::from_secs(20))
+                        .unwrap();
+                    LodObservation {
+                        revision: 0,
+                        expires: deadline,
+                        columns: positive
+                            .then(|| Arc::new(std::array::from_fn(|_| Default::default()))),
+                    }
+                })
+            });
+            ready.recv().unwrap();
+            let waiters: Vec<_> = (0..8)
+                .map(|_| {
+                    scope.spawn(move || {
+                        save.share_lod(KEY, 0, deadline, || {
+                            calls.fetch_add(1, Ordering::Relaxed);
+                            LodObservation {
+                                revision: 0,
+                                expires: deadline + LOD_DECODED_TTL,
+                                columns: Some(Arc::new(std::array::from_fn(|_| {
+                                    Default::default()
+                                }))),
+                            }
+                        })
+                    })
+                })
+                .collect();
+            let began = Instant::now();
+            while Arc::strong_count(&save.lod_decoded.lock().unwrap().loading[&(KEY, 0)]) < 10 {
+                assert!(began.elapsed() < std::time::Duration::from_secs(15));
+                std::thread::yield_now();
+            }
+            resume.send(()).unwrap();
+            let initial = old.join().unwrap();
+            let results: Vec<_> = waiters.into_iter().map(|w| w.join().unwrap()).collect();
+            assert!(
+                results
+                    .iter()
+                    .all(|r| r.expires == deadline + LOD_DECODED_TTL)
+            );
+            assert_eq!(
+                calls.load(Ordering::Relaxed),
+                1,
+                "repeated replacement decode"
+            );
+            let hit = save.share_lod(KEY, 0, deadline, || panic!("replacement not retained"));
+            let current = hit.columns.as_ref().unwrap();
+            assert!(
+                initial
+                    .columns
+                    .as_ref()
+                    .is_none_or(|v| !Arc::ptr_eq(v, current))
+            );
+            assert!(
+                results
+                    .iter()
+                    .all(|r| Arc::ptr_eq(r.columns.as_ref().unwrap(), current))
+            );
+            let cache = save.lod_decoded.lock().unwrap();
+            assert!(cache.loading.is_empty());
+            assert_eq!(cache.order.len(), 1);
+        });
+    }
+}
+
+#[test]
+fn retained_header_does_not_cache_a_temporary_payload_failure() {
+    let mut stale = Vec::new();
+    for (external, truncated) in [(false, false), (false, true), (true, false), (true, true)] {
+        let (_dir, world) = fixture();
+        let (x, z) = KEY;
+        let mut reader = worker(&world);
+        save_separately(&world, 73);
+        let path = world.save.region_path("region", x >> 5, z >> 5);
+        let target = if external {
+            let mut bytes = fs::read(&path).unwrap();
+            let i = ((x & 31) + 32 * (z & 31)) as usize * 4;
+            let sector = u32::from_be_bytes(bytes[i..i + 4].try_into().unwrap()) as usize >> 8;
+            let at = sector * 4096;
+            let len = u32::from_be_bytes(bytes[at..at + 4].try_into().unwrap()) as usize;
+            let body = path.with_file_name(format!("c.{x}.{z}.mcc"));
+            fs::write(&body, &bytes[at + 5..at + 4 + len]).unwrap();
+            bytes[at..at + 4].copy_from_slice(&1u32.to_be_bytes());
+            bytes[at + 4] |= 128;
+            fs::write(&path, bytes).unwrap();
+            body
+        } else {
+            path
+        };
+        assert!(world.save.lod_saved(x, z));
+        let backup = target.with_extension("held");
+        fs::rename(&target, &backup).unwrap();
+        if truncated {
+            fs::write(&target, [0]).unwrap();
+        }
+        let missed = reader.saved_columns(KEY, Instant::now());
+        assert!(missed.columns.is_none());
+        if truncated {
+            fs::remove_file(&target).unwrap();
+        }
+        fs::rename(&backup, &target).unwrap();
+        let recovered = reader.saved_columns(KEY, Instant::now()).columns.is_some();
+        assert!(
+            worker(&world)
+                .saved_columns(KEY, Instant::now())
+                .columns
+                .is_some()
+        );
+        if recovered {
+            check(&mut reader, Some(73));
+        } else {
+            stale.push((external, truncated));
+        }
+    }
+    assert!(
+        stale.is_empty(),
+        "fallback cached after restoration: {stale:?}"
+    );
 }
