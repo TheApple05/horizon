@@ -218,6 +218,12 @@ impl Game<'_> {
                 entities.push(json!({"id":c.id,"type":"minecraft:minecart","p":[p.x,p.y,p.z]}));
             }
         }
+        self.collect_loot(inside, &mut entities);
+        result["entities"] = json!(entities);
+        result
+    }
+
+    fn collect_loot(&self, inside: impl Fn(f64, f64, f64) -> bool, entities: &mut Vec<Value>) {
         for d in &self.dropped {
             let p = d.position;
             if inside(p.x, p.y, p.z) {
@@ -234,11 +240,28 @@ impl Game<'_> {
                 );
             }
         }
-        result["entities"] = json!(entities);
-        result
     }
 
     pub(in crate::game) fn tnt_bench(&mut self, args: &[&str]) -> Result<Value> {
+        // A single actor turn for the entire loot census. This never walks
+        // terrain. Ordinary block inspections retain their normal volume cap.
+        if let ["loot", side] = args {
+            let side: i32 = side.parse()?;
+            if !(1..=100).contains(&side) {
+                return Err("expected side 1 to 100".into());
+            }
+            let edge = -(side / 2);
+            let high = edge + side - 1;
+            let lo = [edge - 16, 200 + edge - 35, edge - 16];
+            let hi = [high + 16, 200 + high + 16, high + 16];
+            let server = self.integrated.as_ref().ok_or("requires an integrated test world")?;
+            return server.call(move |g| g.in_owner_level(move |g| {
+                let mut entities = Vec::new();
+                g.collect_loot(|x, y, z| [x,y,z].into_iter().enumerate()
+                    .all(|(i,v)| f64::from(lo[i]) <= v && v < f64::from(hi[i]) + 1.0), &mut entities);
+                json!({"lo":lo, "hi":hi, "entities": entities})
+            })).ok_or_else(|| NO_ANSWER.into());
+        }
         if let ["inspect", xyz @ ..] = args {
             if xyz.len() != 6 {
                 return Err("inspect X Y Z X Y Z".into());
@@ -408,7 +431,7 @@ impl Game<'_> {
             })
             .ok_or(NO_ANSWER)??;
         self.agent.tnt_feed = Some(feed);
-        Ok(json!({"initial_live":count,"audit":audit,
+        Ok(json!({"initial_live":count,"audit":audit,"loot_census":true,
             "tnt_row_bytes":std::mem::size_of::<PrimedTnt>()}))
     }
 }

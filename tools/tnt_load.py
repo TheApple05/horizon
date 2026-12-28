@@ -145,14 +145,21 @@ def stacks(rows):
     return sorted(rows, key=lambda v: json.dumps(v, sort_keys=True))
 
 
-def inspect_loot(ctl, area):
+def inspect_loot(ctl, area, side=None):
     x0, y0, z0, x1, y1, z1 = area
     boxes = ((x, y, z, min(x+31, x1), min(y+31, y1), min(z+31, z1))
              for y in range(y0, y1+1, 32)
              for z in range(z0, z1+1, 32)
              for x in range(x0, x1+1, 32))
     rows = []
-    for data in read_areas(ctl, "tnt-bench inspect ", boxes):
+    if side is not None:
+        data = ctl(f"tnt-bench loot {side}", timeout=60)
+        if tuple(data["lo"] + data["hi"]) != tuple(area):
+            raise RuntimeError("loot sampling bounds differ")
+        samples = [data]
+    else:
+        samples = read_areas(ctl, "tnt-bench inspect ", boxes)
+    for data in samples:
         for e in data["entities"]:
             if e["type"] == "minecraft:item":
                 s = e["stack"]
@@ -807,7 +814,8 @@ def run(args):
                 busy_frames(json.loads((args.out / "samples.json").read_text()), rows, raw, info, other=True)
             report["after"] = state(ctl, boxes(args.side, args.floor))
             report["loot_area"] = loot_area(args.side)
-            report["loot"] = inspect_loot(ctl, report["loot_area"])
+            sample_side = args.side if report["start"].get("loot_census") else None
+            report["loot"] = inspect_loot(ctl, report["loot_area"], sample_side)
             affected = affected_sections(rows)
             if affected:
                 write_json(args.out / "affected.json", affected)
@@ -855,7 +863,7 @@ def run(args):
             report["reloaded"] = state(ctl, boxes(args.side, args.floor))
             if report["start_frozen"]:
                 # The level cannot have taken a gravity, merge or pickup step.
-                report["reloaded_loot"] = inspect_loot(ctl, report["loot_area"])
+                report["reloaded_loot"] = inspect_loot(ctl, report["loot_area"], sample_side)
                 if report["reloaded_loot"] != report["saved_loot"]:
                     raise RuntimeError("reloaded stacks, positions or XP differ from saved data")
             if affected:
