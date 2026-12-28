@@ -220,8 +220,10 @@ def collection(ctl, args, report):
     area = (-2, 199, -66, 2, 203, -62)
     count = 16 * args.scale
     ctl("fill -2 199 -66 2 199 -62 obsidian")
-    ctl("tp 0.5 200 -63.5")
-    bench.wait_loaded(ctl, lambda p: abs(p[2] + 63.5) < 1, 60, bench.view_chunks(12))
+    # A frozen world still ticks players. Stay outside pickup range while
+    # creating and counting the stacks, then enter the collection area.
+    ctl("tp 0.5 200 -47.5")
+    bench.wait_loaded(ctl, lambda p: abs(p[2] + 47.5) < 1, 60, bench.view_chunks(12))
 
     def carried():
         return {"wheat": ctl("inventory")["counts"].get("minecraft:wheat", 0),
@@ -231,9 +233,13 @@ def collection(ctl, args, report):
     for _ in range(count):
         ctl('command summon item 0.5 200.2 -63.5 {PickupDelay:0s,Item:{id:"minecraft:wheat",count:2}}')
         ctl('command summon experience_orb 0.5 200.2 -63.5 {Value:3s}')
-    initial = compact(inspect(ctl, area))
+    raw = inspect(ctl, area)
+    load.write_json(args.out / "pickup-before.json", raw)
+    initial = report["pickup_setup"] = compact(raw)
     if (initial["ground_items"], initial["ground_xp"]) != (2*count, 3*count):
-        raise RuntimeError("bad pickup setup")
+        raise RuntimeError(f"bad pickup setup ({initial['ground_items']} wheat, {initial['ground_xp']} XP)")
+    ctl("tp 0.5 200 -63.5")
+    bench.wait_loaded(ctl, lambda p: abs(p[2] + 63.5) < 1, 60, bench.view_chunks(12))
     ctl("tnt-bench start track 1")
     ticks = count * 2 + 40
     data = []
