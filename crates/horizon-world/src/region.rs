@@ -152,12 +152,28 @@ fn pending_path(path: &Path) -> PathBuf {
 }
 
 fn reject_pending(path: &Path) -> io::Result<()> {
-    match fs::symlink_metadata(pending_path(path)) {
-        Ok(_) => Err(io::Error::new(
+    let marker = pending_path(path);
+    check_pending(cfg!(windows), || fs::symlink_metadata(&marker).map(|_| ()))
+}
+
+fn check_pending(windows: bool, mut lookup: impl FnMut() -> io::Result<()>) -> io::Result<()> {
+    let busy = || {
+        io::Error::new(
             io::ErrorKind::WouldBlock,
             "pending write or unresolved region recovery",
-        )),
+        )
+    };
+    match lookup() {
+        Ok(()) => Err(busy()),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        // On Windows a name pending deletion can briefly return
+        // ERROR_ACCESS_DENIED. A successful second lookup identifies the
+        // race but never authorizes this read, even if the name is gone.
+        Err(e) if windows && e.raw_os_error() == Some(5) => match lookup() {
+            Ok(()) => Err(busy()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Err(busy()),
+            Err(e) => Err(e),
+        },
         Err(e) => Err(e),
     }
 }
@@ -1183,6 +1199,44 @@ impl Drop for RegionWriter {
                 let _ = fs::remove_file(path);
             }
         }
+    }
+}
+
+#[test]
+fn pending_name_races_allow_only_one_recheck_and_never_authorize_a_read() {
+    use io::ErrorKind::{NotFound, WouldBlock};
+    let denied = || io::Error::from_raw_os_error(5);
+    let run = |windows, mut steps: Vec<io::Result<()>>| {
+        let outcome = check_pending(windows, || steps.remove(0));
+        assert!(steps.is_empty());
+        outcome
+    };
+    for windows in [true, false] {
+        run(windows, vec![Err(NotFound.into())]).unwrap();
+        assert_eq!(run(windows, vec![Ok(())]).unwrap_err().kind(), WouldBlock);
+        let sharing = io::Error::from_raw_os_error(32);
+        assert_eq!(
+            run(windows, vec![Err(sharing)]).unwrap_err().raw_os_error(),
+            Some(32)
+        );
+    }
+    // Code 5 is EIO on Linux. It must still propagate immediately there.
+    assert_eq!(
+        run(false, vec![Err(denied())]).unwrap_err().raw_os_error(),
+        Some(5)
+    );
+    for second in [Ok(()), Err(NotFound.into())] {
+        assert_eq!(
+            run(true, vec![Err(denied()), second]).unwrap_err().kind(),
+            WouldBlock
+        );
+    }
+    for code in [5, 32] {
+        let result = run(
+            true,
+            vec![Err(denied()), Err(io::Error::from_raw_os_error(code))],
+        );
+        assert_eq!(result.unwrap_err().raw_os_error(), Some(code));
     }
 }
 
