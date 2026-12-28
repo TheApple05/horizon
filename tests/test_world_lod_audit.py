@@ -3,9 +3,12 @@ import gzip
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
 import struct
+import subprocess
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 import zlib
@@ -357,6 +360,68 @@ class AuditTests(unittest.TestCase):
         fixture(self.root / "dimensions/custom/valley/Region" / self.region.name, [])
         with self.assertRaisesRegex(ValueError, "invalid region directory"):
             self.inventory()
+
+    def test_mount_points_cannot_count_one_region_in_two_dimensions(self):
+        # Python 3.11 treats a Windows junction as a directory, not a symlink.
+        # Exercise every component on all hosts, including nested custom IDs.
+        folders = ("region", "DIM-1/region", "dimensions/lab/hill/region/cave/region")
+        bounds = [(dim, -32, -32, -31, -31) for dim in
+                  ("minecraft:overworld", "minecraft:the_nether", "lab:hill/region/cave")]
+        for name in folders:
+            fixture(self.root / name / self.region.name, [(0, 2, 1, 3, chunk(-32, -32, b"full"))])
+        self.assertEqual(self.inventory(bounds)[0]["covered"], 3)
+        lstat = Path.lstat
+
+        def junction(path):
+            info = lstat(path)
+            if path == target:
+                return SimpleNamespace(st_mode=info.st_mode, st_reparse_tag=0xA0000003)
+            return info
+
+        for name in ("", "region", "DIM-1", "DIM-1/region", "dimensions", "dimensions/lab",
+                     "dimensions/lab/hill", "dimensions/lab/hill/region",
+                     "dimensions/lab/hill/region/cave", folders[-1]):
+            target = self.root / name
+            out = io.BytesIO()
+            with self.subTest(name=name), patch.object(Path, "lstat", junction):
+                with self.assertRaisesRegex(ValueError, "linked"):
+                    audit.audit(self.root, out, bounds)
+                self.assertEqual(out.getvalue(), b"")
+        self.assertEqual(self.inventory(bounds)[0]["covered"], 3)
+
+    def test_linked_directory_cannot_supply_a_missing_dimension(self):
+        fixture(self.region, [(0, 2, 1, 3, chunk(-32, -32, b"full"))])
+        bounds = [(dim, -32, -32, -31, -31) for dim in ("minecraft:overworld", "minecraft:the_nether")]
+        self.assertEqual(self.inventory(bounds)[0]["gaps"], 1)
+        alias = self.root / "DIM-1" / "region"
+        alias.parent.mkdir()
+        if os.name == "nt":
+            subprocess.run(["cmd.exe", "/d", "/c", "mklink", "/J", r"DIM-1\region", "region"],
+                           cwd=self.root, check=True, capture_output=True)
+        else:
+            alias.symlink_to(self.region.parent, target_is_directory=True)
+        self.assertTrue((alias / self.region.name).samefile(self.region))
+        with self.assertRaisesRegex(ValueError, "linked"):
+            self.inventory(bounds)
+
+    def test_duplicate_file_identity_without_an_extra_link(self):
+        # Bind-mounted trees can report one link under both names.
+        other = self.root / "DIM1" / "region" / self.region.name
+        for path in (self.region, other):
+            fixture(path, [(0, 2, 1, 3, chunk(-32, -32, b"full"))])
+        self.assertEqual(self.inventory()[0]["structural"], 2)
+        lstat = Path.lstat
+
+        def shared(path):
+            info = lstat(path)
+            if path in (self.region, other):
+                return SimpleNamespace(st_mode=info.st_mode, st_dev=17, st_ino=2**100, st_nlink=1)
+            return info
+
+        out = io.BytesIO()
+        with patch.object(Path, "lstat", shared), self.assertRaisesRegex(ValueError, "duplicate region"):
+            audit.audit(self.root, out)
+        self.assertEqual(out.getvalue(), b"")
 
     def test_truncation_no_overwrite_and_duplicate_dimensions(self):
         fixture(self.region, [])
