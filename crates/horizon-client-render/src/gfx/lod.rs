@@ -63,6 +63,14 @@ impl Pending {
     }
 }
 
+// Clipping can remove a peak from the replacement. Keep the bounds of
+// the mesh we actually draw until the handoff finishes.
+struct StandIn {
+    mesh: SectionGpu,
+    bounds: Bounds,
+    since: Option<Instant>,
+}
+
 pub(super) struct Tile {
     pub mesh: SectionGpu,
     bounds: Bounds,
@@ -75,7 +83,7 @@ pub(super) struct Tile {
     /// Its mesh before near chunks took some of its columns, drawn in its
     /// place until they have faded in (from the job's end, the instant), so
     /// no hole shows through them.
-    previous: Option<(SectionGpu, Option<Instant>)>,
+    previous: Option<StandIn>,
     /// Its slot in occlusion culling's results (`cull::TILE`), kept while
     /// meshes of the same tile replace one another.
     pub cull_slot: u32,
@@ -168,11 +176,11 @@ pub(super) struct Visible {
 impl Tile {
     /// The mesh drawn this frame: the previous one while it stands in.
     pub fn drawn(&self) -> &SectionGpu {
-        self.previous.as_ref().map_or(&self.mesh, |(mesh, _)| mesh)
+        self.previous.as_ref().map_or(&self.mesh, |old| &old.mesh)
     }
     pub fn drawn_mut(&mut self) -> &mut SectionGpu {
         match &mut self.previous {
-            Some((mesh, _)) => mesh,
+            Some(old) => &mut old.mesh,
             None => &mut self.mesh,
         }
     }
@@ -190,7 +198,7 @@ impl Tile {
     }
     // The mesh chosen for drawing is only one of the allocations kept live.
     fn resident_meshes(&self) -> impl Iterator<Item = &SectionGpu> {
-        std::iter::once(&self.mesh).chain(self.previous.as_ref().map(|(mesh, _)| mesh))
+        std::iter::once(&self.mesh).chain(self.previous.as_ref().map(|old| &old.mesh))
     }
 
     pub(super) fn vertex_bytes(&self) -> u64 {
@@ -205,7 +213,7 @@ impl Tile {
 
     /// Both meshes it holds in the arena: its own and the stand-in, if any.
     pub fn meshes_mut(&mut self) -> impl Iterator<Item = &mut SectionGpu> {
-        std::iter::once(&mut self.mesh).chain(self.previous.as_mut().map(|(mesh, _)| mesh))
+        std::iter::once(&mut self.mesh).chain(self.previous.as_mut().map(|old| &mut old.mesh))
     }
     pub fn visible(
         &self,
@@ -219,9 +227,10 @@ impl Tile {
             _ => fade_code(self.shown, key.level, now)?,
         };
         let origin = DVec3::from(key.origin().map(f64::from)) - camera;
+        let bounds = self.previous.as_ref().map_or(self.bounds, |old| old.bounds);
         Some(Visible {
             key,
-            distance: self.bounds.visible(origin, frustum)?,
+            distance: bounds.visible(origin, frustum)?,
             origin: origin.as_vec3().to_array(),
             fade,
             old: self.dying.is_some() || self.previous.is_some(),
@@ -281,7 +290,14 @@ impl Renderer {
                     self.release_mesh(old.mesh);
                     (old.shown, Some(previous))
                 }
-                None if keep => (old.shown, Some((old.mesh, None))),
+                None if keep => (
+                    old.shown,
+                    Some(StandIn {
+                        mesh: old.mesh,
+                        bounds: old.bounds,
+                        since: None,
+                    }),
+                ),
                 None => {
                     self.release_mesh(old.mesh);
                     (old.shown, None)
@@ -319,8 +335,8 @@ impl Renderer {
                 );
             }
             None => {
-                if let Some((previous, _)) = previous {
-                    self.release_mesh(previous);
+                if let Some(previous) = previous {
+                    self.release_mesh(previous.mesh);
                 }
                 self.lod_cull_free.extend(old_slot);
             }
@@ -329,8 +345,8 @@ impl Renderer {
 
     fn release_tile(&mut self, tile: Tile) {
         self.release_mesh(tile.mesh);
-        if let Some((previous, _)) = tile.previous {
-            self.release_mesh(previous);
+        if let Some(previous) = tile.previous {
+            self.release_mesh(previous.mesh);
         }
     }
 
@@ -406,12 +422,14 @@ impl Renderer {
             .lods
             .values_mut()
             .filter_map(|tile| match tile.previous {
-                Some((_, Some(since))) if start - since >= FADE => tile.previous.take(),
+                Some(StandIn {
+                    since: Some(since), ..
+                }) if start - since >= FADE => tile.previous.take(),
                 _ => None,
             })
             .collect();
-        for (previous, _) in stood_in {
-            self.release_mesh(previous);
+        for previous in stood_in {
+            self.release_mesh(previous.mesh);
         }
         if self.lod_pending.is_none() {
             return;
@@ -508,8 +526,8 @@ impl Renderer {
                     if tile.shown.is_none() {
                         tile.shown = Some(if over_replaced(key) { start } else { whole });
                     }
-                    if let Some((_, since)) = &mut tile.previous {
-                        since.get_or_insert(start);
+                    if let Some(previous) = &mut tile.previous {
+                        previous.since.get_or_insert(start);
                     }
                 }
                 for key in pending.removed.into_keys() {
@@ -589,14 +607,21 @@ mod tests {
             shown: None,
             dying: None,
             alone: false,
-            previous: Some((old, None)),
+            previous: Some(StandIn {
+                mesh: old,
+                bounds: Bounds {
+                    min: Vec3::ZERO,
+                    max: Vec3::ONE,
+                },
+                since: None,
+            }),
             cull_slot: 0,
         };
         // 12 solid and 8 water slots plus the old 11 packed and 4 water.
         // Each generation owns its own boxed list, including shared layer 4.
         let stride = std::mem::size_of::<TerrainVertex>() as u64;
         for since in [None, Some(Instant::now())] {
-            tile.previous.as_mut().unwrap().1 = since;
+            tile.previous.as_mut().unwrap().since = since;
             assert_eq!(tile.drawn().solid, 9);
             assert_eq!(tile.vertex_bytes(), 35 * stride);
             assert_eq!(tile.animated_layer_bytes(), 10);
@@ -605,6 +630,57 @@ mod tests {
         assert_eq!(tile.drawn().solid, 3);
         assert_eq!(tile.vertex_bytes(), 20 * stride);
         assert_eq!(tile.animated_layer_bytes(), 4);
+    }
+
+    #[test]
+    fn a_stand_in_stays_visible_above_its_clipped_replacement_until_release() {
+        use super::super::tests::section;
+        let start = Instant::now();
+        let key = TileKey {
+            x: 0,
+            z: 0,
+            level: 0,
+        };
+        let camera = DVec3::new(8.0, 100.0, -16.0);
+        let view = Frustum {
+            planes: super::super::frustum(
+                super::super::world_projection(70.0, 16.0 / 9.0, 8192.0)
+                    * crate::camera::view_matrix(0.0, 0.0),
+            ),
+        };
+        let high = Bounds {
+            min: Vec3::ZERO,
+            max: Vec3::new(16.0, 100.0, 16.0),
+        };
+        let low = Bounds {
+            max: Vec3::new(16.0, 8.0, 16.0),
+            ..high
+        };
+        let expected = high.visible(-camera, &view).expect("old peak in view");
+        assert!(low.visible(-camera, &view).is_none());
+        let mut tile = Tile {
+            mesh: section(1, 0, None),
+            bounds: low,
+            shown: Some(start),
+            dying: None,
+            alone: false,
+            previous: Some(StandIn {
+                mesh: section(2, 0, None),
+                bounds: high,
+                since: None,
+            }),
+            cull_slot: 0,
+        };
+        let handoff = start + FADE;
+        for since in [None, Some(handoff)] {
+            tile.previous.as_mut().unwrap().since = since;
+            assert_eq!(tile.drawn().solid, 2);
+            let visible = tile.visible(key, camera, &view, handoff + FADE / 2);
+            assert_eq!(visible.map(|v| v.distance), Some(expected));
+        }
+        tile.previous.take();
+        assert_eq!(tile.drawn().solid, 1);
+        assert!(tile.visible(key, camera, &view, handoff + FADE).is_none());
     }
 
     #[test]
