@@ -811,6 +811,9 @@ def session(args, report, world="Load"):
                "--control-socket", str(sock),
                "--no-pause", "--weather", "clear", "--time", "6000", "--render-distance", "12",
                "--offscreen", "--width", str(args.width), "--height", str(args.height)]
+        # Keep the offline UUID and the source world's saved player identical
+        # across launches. A generated name would create a different guest.
+        cmd.extend(["--name", "LabHost" if world else "Observer"])
         if world:
             cmd.extend(["--world", world, "--creative", "--seed", "42"])
         with (args.out / "client.log").open("w", encoding="utf-8") as log:
@@ -834,6 +837,8 @@ def session(args, report, world="Load"):
                 raise
             finally:
                 report.update({k: v for k, v in sampler.summary([]).items() if k not in report})
+                close_start = time.perf_counter()
+                active_samples = len(sampler.samples)
                 if proc.poll() is None:
                     try:
                         control("quit", timeout=max(5, min(args.timeout, 60)) if getattr(args, "side", 0) >= 64 else 5)
@@ -843,13 +848,35 @@ def session(args, report, world="Load"):
                             report["forced_stop"] = True
                             proc.kill()
                             proc.wait()
+                report["shutdown_s"] = time.perf_counter() - close_start
                 sampler.stop.set()
                 sampler.join(timeout=3)
                 watchdog.join(timeout=3)
+                # Preserve the gameplay peak separately. Saving a large live
+                # crowd on exit may require more memory than ticking it did.
+                closing = [rss for _, rss in sampler.samples[active_samples:]]
+                report["shutdown_peak_mb"] = max(closing) / 2**20 if closing else None
+                report["through_exit_peak_mb"] = sampler.summary([]).get("rss_peak_mb")
                 report["exit"] = proc.returncode
-                if proc.returncode or report.get("forced_stop"):
+                failure = exit_failure(report)
+                if failure:
                     report["completed"] = False
+                    report.setdefault("error", failure)
                 write_json(args.out / "report.json", report)
+            if failure:
+                raise RuntimeError(failure)
+
+
+def exit_failure(report):
+    """Keep shutdown failures separate from the TNT still present at a motion checkpoint."""
+    if stop := report.get("memory_stop"):
+        return (f'memory guard stopped private world at {stop["available_mb"]:.0f} MiB free '
+                f'(reserve {stop["floor_mb"]:.0f} MiB)')
+    if report.get("forced_stop"):
+        return "client did not exit cleanly before the shutdown deadline"
+    if report["exit"] != 0:
+        return f'client exited with status {report["exit"]}'
+    return None
 
 
 def connection(ctl):
