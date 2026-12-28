@@ -754,7 +754,13 @@ impl ServerEntity {
     /// rotation every update interval (positions at least every 60 ticks, a
     /// full position sync every 400 or when the entity lands or leaves the
     /// ground), velocity for types that track it, changed data at once.
-    fn send_changes(&mut self, e: &EntityState, riding: &Riding, out: &mut Vec<play::Clientbound>) {
+    fn send_changes(
+        &mut self,
+        e: &EntityState,
+        riding: &Riding,
+        out: &mut Vec<play::Clientbound>,
+        meta: &mut Vec<(u8, i32, Value)>,
+    ) {
         if let Some(steps) = &e.minecart_steps {
             self.minecart_steps
                 .get_or_insert_with(|| Box::new(Vec::new()))
@@ -823,14 +829,14 @@ impl ServerEntity {
                 self.ticks_since_step = 0;
                 self.base = e.position;
                 self.was_riding = true;
-                self.send_dirty(e, dirty, out);
+                self.send_dirty(e, dirty, out, meta);
                 self.send_head(e, out);
                 self.tick += 1;
                 self.send_equipment(e, out);
                 return;
             }
             if e.minecart_steps.is_some() {
-                self.send_dirty(e, dirty, out);
+                self.send_dirty(e, dirty, out, meta);
                 self.send_minecart(e, rotation, rotate, out);
                 self.send_head(e, out);
                 self.tick += 1;
@@ -954,7 +960,7 @@ impl ServerEntity {
                     self.rotation = rotation;
                 }
             }
-            self.send_dirty(e, dirty, out);
+            self.send_dirty(e, dirty, out, meta);
             self.send_head(e, out);
         }
         self.tick += 1;
@@ -1029,17 +1035,24 @@ impl ServerEntity {
     /// ServerEntity.sendDirtyEntityData: the changed entity data, then the
     /// attribute instances that changed since they were last sent
     /// (`AttributeMap.getAttributesToSync`).
-    fn send_dirty(&mut self, e: &EntityState, dirty: bool, out: &mut Vec<play::Clientbound>) {
+    fn send_dirty(
+        &mut self,
+        e: &EntityState,
+        dirty: bool,
+        out: &mut Vec<play::Clientbound>,
+        changed: &mut Vec<(u8, i32, Value)>,
+    ) {
         if dirty {
-            let mut changed: Vec<_> = e
-                .meta
-                .iter()
-                .filter(|m| {
-                    e.forced_meta[usize::from(m.0) / 64] & (1 << (m.0 % 64)) != 0
-                        || !self.meta.contains(m)
-                })
-                .cloned()
-                .collect();
+            changed.clear();
+            changed.extend(
+                e.meta
+                    .iter()
+                    .filter(|m| {
+                        e.forced_meta[usize::from(m.0) / 64] & (1 << (m.0 % 64)) != 0
+                            || !self.meta.contains(m)
+                    })
+                    .cloned(),
+            );
             // A value back at its default is left out of the state, but the
             // clients still hold the old one: Entity's shared flags and pose go
             // back to 0 (a player standing up again, a mob no longer on fire),
@@ -1047,6 +1060,9 @@ impl ServerEntity {
             // rotation to 0 (ItemFrame.DATA_ITEM and DATA_ROTATION).
             let frame = e.kind.ends_with("item_frame");
             for (index, kind, _) in &self.meta {
+                if e.meta.iter().any(|m| m.0 == *index) {
+                    continue;
+                }
                 let default = match (*index, *kind) {
                     (0, serializer::BYTE) => Value::Byte(0),
                     (6, serializer::POSE) => Value::Id(0),
@@ -1058,9 +1074,7 @@ impl ServerEntity {
                         None => continue,
                     },
                 };
-                if !e.meta.iter().any(|m| m.0 == *index) {
-                    changed.push((*index, *kind, default));
-                }
+                changed.push((*index, *kind, default));
             }
             if e.forced_meta != [0; 4] {
                 for default in &e.defaults {
@@ -1076,7 +1090,7 @@ impl ServerEntity {
             if !changed.is_empty() {
                 out.push(play::Clientbound::SetEntityData(SetEntityData {
                     id: e.id,
-                    values: changed,
+                    values: std::mem::take(changed),
                 }));
             }
             self.meta.clone_from(&e.meta);
@@ -2361,7 +2375,7 @@ impl Entities {
                 if e.idle && !self.is_moved[index] && !e.needs_sync {
                     s.send_leash(e, &mut self.packets);
                 } else {
-                    s.send_changes(first, riding, &mut self.packets);
+                    s.send_changes(first, riding, &mut self.packets, &mut Vec::new());
                 }
             }
             s.added = false;
@@ -2842,7 +2856,7 @@ mod tests {
     }
     fn changes(s: &mut ServerEntity, e: &EntityState) -> Vec<play::Clientbound> {
         let mut out = Vec::new();
-        s.send_changes(e, &Riding::default(), &mut out);
+        s.send_changes(e, &Riding::default(), &mut out, &mut Vec::new());
         out
     }
 
@@ -2959,7 +2973,7 @@ mod tests {
         let mut tracker = added(&cart);
         cart.meta.clear();
         let mut packets = Vec::new();
-        tracker.send_dirty(&cart, true, &mut packets);
+        tracker.send_dirty(&cart, true, &mut packets, &mut Vec::new());
         assert!(packets.iter().any(|packet| matches!(packet,
             play::Clientbound::SetEntityData(data)
                 if data.values.contains(&(13, serializer::BOOLEAN, Value::Bool(false)))
@@ -3330,7 +3344,7 @@ mod tests {
         let mut s = added(&e);
         e.meta.clear();
         let mut packets = Vec::new();
-        s.send_dirty(&e, true, &mut packets);
+        s.send_dirty(&e, true, &mut packets, &mut Vec::new());
         let sent: Vec<_> = packets
             .iter()
             .filter_map(|p| match p {

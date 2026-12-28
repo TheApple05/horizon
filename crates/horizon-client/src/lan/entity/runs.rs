@@ -196,8 +196,15 @@ impl Entities {
         let (joined, deferred_first) = (&*joined, &*deferred_first);
         let phase_one = |part: &mut [Made], mut direct: Option<&mut Chunks>| {
             let mut packets = Vec::new();
+            let mut meta = Vec::new();
             for m in part {
                 let (s, e) = (&mut *m.state, entities[m.index]);
+                // Changes have already been encoded for all viewers. A
+                // changing fuse ends with SetEntityData on every tick.
+                // Recycle that buffer within this lane, never across frames.
+                if let Some(play::Clientbound::SetEntityData(data)) = packets.last_mut() {
+                    meta = std::mem::take(&mut data.values);
+                }
                 packets.clear();
                 // As in `send_in_order`: paired as it joined, its first changes go out with
                 // the pairing; an idle one sends only its leash.
@@ -217,6 +224,7 @@ impl Entities {
                             deferred_first.get(&e.id).unwrap_or(e),
                             riding,
                             &mut packets,
+                            &mut meta,
                         );
                     }
                 }

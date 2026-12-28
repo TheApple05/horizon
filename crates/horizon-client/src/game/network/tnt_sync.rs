@@ -13,6 +13,13 @@ pub(super) fn tnt_meta(
     block_state: Option<BlockStateId>,
     default_block_state: Option<BlockStateId>,
 ) {
+    // Each tracker's state retains these allocations between ticks. Value
+    // also holds large data types, so avoid spare slots on every fuse.
+    let custom = block_state.filter(|&s| Some(s) != default_block_state);
+    e.defaults
+        .reserve_exact(1 + usize::from(default_block_state.is_some()));
+    e.meta
+        .reserve_exact(usize::from(fuse != 80) + usize::from(custom.is_some()));
     e.defaults.push((8, serializer::INT, Value::Int(80)));
     if fuse != 80 {
         e.meta.push((8, serializer::INT, Value::Int(fuse)));
@@ -21,7 +28,7 @@ pub(super) fn tnt_meta(
         e.defaults
             .push((9, serializer::BLOCK_STATE, Value::Id(default.0 as i32)));
     }
-    if let Some(state) = block_state.filter(|&s| Some(s) != default_block_state) {
+    if let Some(state) = custom {
         e.meta
             .push((9, serializer::BLOCK_STATE, Value::Id(state.0 as i32)));
     }
