@@ -147,6 +147,12 @@ def fingerprint(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
+def tracked(ctl, scene):
+    kinds = ("minecart", "arrow", "cow") if scene == "physics" else ("item_frame", "firework_rocket")
+    counts = ctl("status")["server"]["entities"]
+    return {k: counts.get("minecraft:" + k, 0) for k in kinds}
+
+
 def check_output(args, report):
     before, after = report["before"], report["after"]
     if args.scene in ("farms", "redstone", "mixed"):
@@ -255,9 +261,17 @@ def watch(args, ctl, area, report):
         raise RuntimeError("missing game tick")
     load.write_json(args.out / "ticks.json", rows)
     report["world_ms"] = load.distribution(r["world_ms"] for r in rows)
+    report["network_ms"] = load.distribution(r["network_ms"] for r in rows)
+    report["total_world_ms"] = sum(r["world_ms"] for r in rows)
+    report["total_network_ms"] = sum(r["network_ms"] for r in rows)
+    if not steps:
+        report["server_intervals_ms"] = load.distribution(
+            b["end_ms"] - a["end_ms"] for a, b in zip(rows, rows[1:]))
     if args.scene == "mixed":
         report["tnt"] = {}
         load.summarize(argparse.Namespace(scene="chain", detail=args.detail, side=10), rows, report["tnt"])
+        if args.ticks >= 320 and (report["tnt"]["blasts"] != 1000 or report["tnt"]["final_live"]):
+            raise RuntimeError("incomplete mixed-scene detonation")
 
 
 def setup(ctl, args, report):
@@ -291,6 +305,10 @@ def setup(ctl, args, report):
     time.sleep(.75)
     if args.shots:
         ctl(f"screenshot {args.out / 'before.png'}")
+    if args.scene in ("physics", "effects"):
+        # Include actual client tracking in addition to the setup commands.
+        # A successful command by itself does not prove the scene was visible.
+        report["tracked_before"] = tracked(ctl, args.scene)
     if args.scene == "mixed":
         ctl("setblock 0 200 5 redstone_block")
     return area
@@ -405,6 +423,17 @@ def run(args):
             sample = inspect(ctl, area)
             load.write_json(args.out / "after.json", sample)
             report["after"] = compact(sample)
+            if args.scene in ("physics", "effects"):
+                report["tracked_after"] = tracked(ctl, args.scene)
+            if args.scene == "physics":
+                # The wall starts above y=304. Every column should finish on
+                # the platform, in the same footprint and with no gaps.
+                expected = {(x, y, -7) for x in range(-22, 23) for y in range(290, 290 + args.scale)}
+                landed = {(x, y, z) for x, y, z, state in sample["blocks"]
+                          if state.split("[")[0] == "minecraft:sand"}
+                report["landed"] = len(landed & expected)
+                if args.ticks >= 320 and landed != expected:
+                    raise RuntimeError("sand did not land on its original footprint")
             if args.shots:
                 ctl(f"screenshot {args.out / 'after.png'}")
             check_output(args, report)
