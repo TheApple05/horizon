@@ -169,6 +169,32 @@ When a workload lock approves a candidate, both its commit and binary
 must agree with the registered plan. A baseline-only lock still requires
 the reviewed client binary in the player restart events.
 
+### Freeze the frontier review
+
+For each registered cell, freeze the SHA-256 of `review-profile.json` as
+`frontier_review` in the baseline workload and its protected plan. The
+profile fixes the cell identity, baseline binary, baseline observation digest,
+independent lower-bound witnesses and named challenge input digests.
+Put the profile, `baseline-observations.json`, `compare.json`, `bound.json`,
+`challenges.json`, each `bound-source-<cost>.json` and each
+`challenge-<id>.jsonl` together in the cell directory. The three report roles
+`comparisons`, `bound_review` and `counterexample_search` point to the three
+named result files. `review_receipts.py` checks the frozen inputs, arithmetic,
+candidate identity and all eight candidate cost upper values against the
+reduced capture. An unsupported lower bound is `null`. The source witness
+specifies mandatory work and a justified maximum rate per second. The
+lower bound is the ceiling of work multiplied by one billion divided by rate.
+This formula yields nanoseconds. Keep byte and energy bounds `null` until a
+separately specified formula with matching units and an independent witness
+is checked by the required gate.
+
+Keep the physical source of each maximum rate, a valid baseline capture,
+and the real outcome of every challenge available for independent review.
+The automated check validates their digests and relationships. It cannot
+establish that a stated rate is a hard capacity or that a challenge was
+honestly run. A missing witness stays open. Generated fixture comparisons
+and a one-build frontier never establish a universal optimum.
+
 ### Reopen when the candidate changes
 
 The required check compares the measured candidate to the review head.
