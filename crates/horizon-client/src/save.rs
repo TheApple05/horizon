@@ -1654,6 +1654,21 @@ pub fn decode_lit(
     load_light(&root.tag, &mut chunk, sky_light);
     chunk.light_loaded.then_some(chunk)
 }
+// Missing properties use their defaults. Supplied properties known to this
+// registry still matter, in gameplay and in the distant representation.
+fn saved_state_id(registry: &BlockRegistry, state: &BlockState) -> Option<BlockStateId> {
+    registry.id(state).or_else(|| {
+        let default = registry.default_state(&state.name)?;
+        let mut full = registry.state(default)?.clone();
+        for (key, value) in &state.properties {
+            if full.properties.contains_key(key) {
+                full.properties.insert(key.clone(), value.clone());
+            }
+        }
+        registry.id(&full).or(Some(default))
+    })
+}
+
 /// `decode_with` whatever the chunk's status, into a chunk of `layout`
 /// (sections outside it are left out).
 fn decode_column(
@@ -1685,7 +1700,7 @@ fn decode_column(
         }
     }
     let air = registry.default_state("minecraft:air")?.0;
-    let mut cache: HashMap<String, u32> = HashMap::new();
+    let mut cache = BTreeMap::new();
     let Some(Tag::List(sections)) = tag.get("sections") else {
         return Some(chunk);
     };
@@ -1702,27 +1717,11 @@ fn decode_column(
             let palette: Vec<u32> = palette
                 .iter()
                 .map(|p| {
-                    let state = BlockState::from_nbt(p).ok();
-                    let key = state
-                        .as_ref()
-                        .map(|s| format!("{}{:?}", s.name, s.properties))
-                        .unwrap_or_default();
-                    *cache.entry(key).or_insert_with(|| {
-                        state
-                            .and_then(|s| {
-                                registry.id(&s).or_else(|| {
-                                    // Missing properties take the block's defaults.
-                                    let default = registry.default_state(&s.name)?;
-                                    let mut full = registry.state(default)?.clone();
-                                    for (k, v) in &s.properties {
-                                        if full.properties.contains_key(k) {
-                                            full.properties.insert(k.clone(), v.clone());
-                                        }
-                                    }
-                                    registry.id(&full).or(Some(default))
-                                })
-                            })
-                            .map_or(air, |id| id.0)
+                    let Ok(state) = BlockState::from_nbt(p) else {
+                        return air;
+                    };
+                    *cache.entry(state).or_insert_with_key(|state| {
+                        saved_state_id(registry, state).map_or(air, |id| id.0)
                     })
                 })
                 .collect();
@@ -5223,7 +5222,11 @@ fn lod_faces(light: &[LodLight<'_>], si: usize, result: &mut [u8; 4096]) -> Opti
     let section = light[si];
     if let Some(n) = section.flat()
         && (si == 0 || light[si - 1].flat() == Some(n))
-        && (si + 1 == light.len() || light[si + 1].flat() == Some(n))
+        && if si + 1 == light.len() {
+            n & 0xf0 == 0xf0
+        } else {
+            light[si + 1].flat() == Some(n)
+        }
     {
         return Some(n);
     }
@@ -5242,6 +5245,10 @@ fn lod_faces(light: &[LodLight<'_>], si: usize, result: &mut [u8; 4096]) -> Opti
         for (i, p) in block[4352..].iter_mut().enumerate() {
             *p = light[si + 1].at(i);
         }
+    } else {
+        // Chunk::section_at returns full sky above the column even in
+        // dimensions with no sky light inside the build interval.
+        block[4352..].fill(0xf0);
     }
     if let Some(value) = section.flat() {
         result.fill(value);
@@ -5324,10 +5331,7 @@ fn decode_lod_surfaces(
                 .map(|entry| {
                     let descriptor = BlockState::from_nbt(entry).ok()?;
                     let resolved = states.entry(descriptor).or_insert_with_key(|descriptor| {
-                        let state = assets
-                            .registry
-                            .id(descriptor)
-                            .or_else(|| assets.registry.default_state(&descriptor.name));
+                        let state = saved_state_id(assets.registry, descriptor);
                         state.map(|state| {
                             let properties = assets.properties.heightmap_state(state);
                             let fluid = matches!(
@@ -5446,9 +5450,20 @@ fn decode_lod_surfaces(
             }
         }
     }
-    // Keep the same bottom-to-top span order as Column::from_chunk.
-    for column in &mut *columns {
+    // Match Column::from_chunk for a fluid suspended above the void.
+    // Only the surface needs an air base. Keep the void out of the spans.
+    for (column, water) in columns.iter_mut().zip(water) {
         column.spans.reverse();
+        if column.surface.is_none()
+            && let Some(top) = water
+        {
+            column.surface = Some(crate::lod::Surface {
+                state: assets.registry.default_state("minecraft:air")?,
+                height: layout.min_y(),
+                water: Some(top),
+                biome: column.spans.last()?.biome,
+            });
+        }
     }
     Some(result)
 }

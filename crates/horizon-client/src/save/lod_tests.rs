@@ -1645,3 +1645,181 @@ fn retained_region_late_error_cannot_evict_a_newer_handle() {
     assert!(fail(std::io::ErrorKind::InvalidData).is_err());
     assert!(Arc::ptr_eq(&second, &get()));
 }
+
+fn uniform_save(section_y: i8, descriptor: Tag) -> NamedTag {
+    let mut root = saved(None);
+    put(&mut root.tag, "isLightOn", Tag::Byte(1));
+    put(
+        &mut root.tag,
+        "sections",
+        Tag::List(vec![Tag::compound([
+            ("Y", Tag::Byte(section_y)),
+            (
+                "block_states",
+                Tag::compound([("palette", Tag::List(vec![descriptor]))]),
+            ),
+        ])]),
+    );
+    root
+}
+
+#[test]
+fn saved_roof_sees_the_same_outside_light_as_a_resident_chunk() {
+    let (_dir, world) = fixture();
+    for layout in [
+        ColumnLayout::VANILLA,
+        ColumnLayout::new(ColumnLayout::LOWEST_Y, 16).unwrap(),
+        ColumnLayout::new(ColumnLayout::HIGHEST_Y - 15, 16).unwrap(),
+        ColumnLayout::new(
+            ColumnLayout::LOWEST_Y,
+            ColumnLayout::HIGHEST_Y - ColumnLayout::LOWEST_Y + 1,
+        )
+        .unwrap(),
+    ] {
+        let roof = layout.max_y() - 1;
+        let section_y = (roof >> 4) as i8;
+        for sky in [false, true] {
+            for gradient in [false, true] {
+                let mut root = uniform_save(section_y, string(STATES[1]));
+                let Tag::List(sections) = root.tag.get_mut("sections").unwrap() else {
+                    unreachable!()
+                };
+                let mut light = vec![0x55; 2048];
+                if gradient {
+                    light[2047] = 0xd7;
+                }
+                put(&mut sections[0], "BlockLight", Tag::ByteArray(light));
+                put(
+                    &mut sections[0],
+                    "SkyLight",
+                    Tag::ByteArray(vec![0x22; 2048]),
+                );
+                let live =
+                    decode_lit(&root, world.registry.registry, &world.biomes, layout, sky).unwrap();
+                let columns =
+                    decode_lod_surfaces(&root, &world.registry, &world.biomes, layout, sky)
+                        .unwrap();
+                for (cell, col) in columns.iter().enumerate() {
+                    let (x, z) = ((cell % 16) as i32, (cell / 16) as i32);
+                    for y in [roof - 1, roof] {
+                        let light = [
+                            (x, y, z),
+                            (x, y - 1, z),
+                            (x, y + 1, z),
+                            (x - 1, y, z),
+                            (x + 1, y, z),
+                            (x, y, z - 1),
+                            (x, y, z + 1),
+                        ]
+                        .into_iter()
+                        .filter(|&(x, _, z)| (0..16).contains(&x) && (0..16).contains(&z))
+                        .map(|(x, y, z)| live.light(x, y, z))
+                        .fold(0u16, |v, b| {
+                            (v & 0xf0).max(u16::from(b & 0xf0))
+                                | (v & 0xf000).max(u16::from(b & 15) << 12)
+                        });
+                        let got = col
+                            .spans
+                            .iter()
+                            .find(|s| (i32::from(s.min)..i32::from(s.max)).contains(&y))
+                            .unwrap();
+                        assert_eq!(got.light, light, "{cell} {y} {sky} {gradient}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn fluid_and_properties() -> Assets {
+    static REGISTRY: OnceLock<BlockRegistry> = OnceLock::new();
+    let registry = REGISTRY.get_or_init(|| {
+        let lamp = |lit: &str| {
+            Tag::compound([
+                ("id", string("test:lamp")),
+                (
+                    "properties",
+                    Tag::compound([("facing", string("north")), ("lit", string(lit))]),
+                ),
+            ])
+        };
+        BlockRegistry::from_nbt(&Tag::compound([
+            ("DataVersion", Tag::Int(DATA_VERSION)),
+            (
+                "states",
+                Tag::List(vec![
+                    string("minecraft:air"),
+                    string("minecraft:water"),
+                    lamp("false"),
+                    lamp("true"),
+                ]),
+            ),
+            (
+                "defaults",
+                Tag::compound([
+                    ("minecraft:air", Tag::Int(0)),
+                    ("minecraft:water", Tag::Int(1)),
+                    ("test:lamp", Tag::Int(2)),
+                ]),
+            ),
+        ]))
+        .unwrap()
+    });
+    Assets {
+        registry,
+        properties: Properties::for_tests(&[
+            (true, false, false, false),
+            (false, true, false, false),
+            (false, false, true, true),
+            (false, false, true, true),
+        ]),
+        material_states: [BlockStateId(2); 6],
+        blocks_fluid_flow: Default::default(),
+    }
+}
+
+#[test]
+fn saved_fluid_without_a_floor_keeps_its_surface() {
+    let (_dir, world) = fixture();
+    let assets = fluid_and_properties();
+    let root = uniform_save(-1, string("minecraft:water"));
+    let layout = ColumnLayout::VANILLA;
+    let live = decode_lit(&root, assets.registry, &world.biomes, layout, true).unwrap();
+    let columns = decode_lod_surfaces(&root, &assets, &world.biomes, layout, true).unwrap();
+    for (i, col) in columns.iter().enumerate() {
+        let x = (i % 16) as i32;
+        let z = (i / 16) as i32;
+        assert_eq!(
+            col.surface,
+            Some(Surface {
+                height: live.min_y(),
+                state: BlockStateId(live.get(x, live.min_y(), z)),
+                water: Some((0, BlockStateId(live.get(x, -1, z)))),
+                biome: live.biome(x, -1, z),
+            })
+        );
+        assert_eq!(col.spans.len(), 1);
+        assert_eq!((col.spans[0].min, col.spans[0].max), (-16, 0));
+    }
+}
+
+#[test]
+fn saved_partial_properties_preserve_a_nondefault_value() {
+    let (_dir, world) = fixture();
+    let assets = fluid_and_properties();
+    let layout = ColumnLayout::VANILLA;
+    let root = uniform_save(
+        0,
+        Tag::compound([
+            ("id", string("test:lamp")),
+            ("properties", Tag::compound([("lit", string("true"))])),
+        ]),
+    );
+    let live = decode_lit(&root, assets.registry, &world.biomes, layout, true).unwrap();
+    assert_eq!(live.get(1, 1, 1), 3);
+    let columns = decode_lod_surfaces(&root, &assets, &world.biomes, layout, true).unwrap();
+    for col in columns.iter() {
+        assert_eq!(col.surface.unwrap().state.0, live.get(1, 1, 1));
+        assert_eq!(col.spans[0].state.0, live.get(1, 1, 1));
+    }
+}
