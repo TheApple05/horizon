@@ -165,16 +165,114 @@ def base_name(name):
     return name.split("#")[0]
 
 
+def checkpoint_generation(info):
+    return (info.st_ino, info.st_mtime_ns, info.st_size) if info else None
+
+
+class Checkpoint(dict):
+    """Keep the last observed generation and its records out of the on-disk format."""
+
+    def remember(self, info):
+        self.generation = checkpoint_generation(info)
+        # The runner replaces records and hash entries. Diagnostic retries edit top-level fields in place.
+        self.original = {"harnesses": {k: v.copy() for k, v in self["harnesses"].items()},
+                         "hashes": self["hashes"].copy()}
+
+    def merge(self, latest):
+        # Keep the dictionaries held by run() and Hasher, including pending local edits and alias removals.
+        for field, before in self.original.items():
+            current = self[field]
+            for name in before.keys() | latest[field].keys():
+                if latest[field].get(name) == before.get(name):
+                    continue
+                # A pass discovered in the shared cache by stale() is never a new local result.
+                shared = field == "harnesses" and current.get(name, {}).get("shared")
+                if not shared and current.get(name) != before.get(name):
+                    continue
+                if name in latest[field]:
+                    current[name] = latest[field][name]
+                else:
+                    current.pop(name, None)
+
+
 def load_state():
-    return json.loads(STATE.read_text(encoding="utf-8")) if STATE.exists() else {"harnesses": {}, "hashes": {}}
+    try:
+        with STATE.open(encoding="utf-8") as stream:
+            data = stream.read()
+            info = os.fstat(stream.fileno())
+        # An open reader can block replacement on Windows.
+        state = Checkpoint(json.loads(data))
+        state.remember(info)
+    except FileNotFoundError:
+        state = Checkpoint(harnesses={}, hashes={})
+        state.remember(None)
+    return state
 
 
-def save_state(state):
+def checkpoint_json(value):
+    return json.dumps(value, separators=(",", ":"), sort_keys=True).encode()
+
+
+def checkpoint_record(record, previous):
+    """Reuse the encoding only while every path and all other fields still match.
+
+    A trace can hold thousands of path strings. Copy the list so in-place edits invalidate it too.
+    Encode the small remainder afresh because even a diagnostic retry can change nested fields.
+    """
+    fields = record.copy()
+    paths = fields.pop("dependencies", None)
+    if not isinstance(paths, list):
+        return None, None, checkpoint_json(record)
+    metadata = checkpoint_json(fields)
+    if previous and previous[0] == paths and previous[1] == metadata:
+        return previous
+    return paths.copy(), metadata, checkpoint_json(record)
+
+
+def save_state(state, encoded=None):
+    """Publish a complete checkpoint, merging concurrent saves only if our snapshot is stale."""
     STATE_DIR.mkdir(parents=True, exist_ok=True)
-    temporary = STATE.with_suffix(".tmp")
-    # This checkpoint includes every previous trace and is rewritten after each harness.
-    temporary.write_text(json.dumps(state, separators=(",", ":"), sort_keys=True))
-    temporary.replace(STATE)
+    # A simultaneous --list or --status can also save. Give each writer a private file
+    # so another writer cannot publish it while we are still streaming records.
+    stream = tempfile.NamedTemporaryFile(dir=STATE_DIR, prefix="state-", suffix=".tmp", delete=False)
+    temporary = Path(stream.name)
+    try:
+        with stream:
+            write_checkpoint(stream, state, encoded)
+        with (STATE_DIR / "state.lock").open("a") as lock:
+            file_lock.lock(lock)
+            if isinstance(state, Checkpoint):
+                info = STATE.stat() if STATE.exists() else None
+                if state.generation != checkpoint_generation(info):
+                    state.merge(load_state())
+                    with temporary.open("wb") as stream:
+                        write_checkpoint(stream, state, encoded)
+            temporary.replace(STATE)
+            if isinstance(state, Checkpoint):
+                state.remember(STATE.stat())
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def write_checkpoint(stream, state, encoded):
+    # Stream one object at a time instead of making another full copy of the state.
+    def write_object(mapping, write_value):
+        stream.write(b"{")
+        for index, key in enumerate(sorted(mapping)):
+            if index:
+                stream.write(b",")
+            stream.write(checkpoint_json(key) + b":")
+            write_value(key, mapping[key])
+        stream.write(b"}")
+    def write_record(name, record):
+        encoded[name] = checkpoint_record(record, encoded.get(name))
+        stream.write(encoded[name][2])
+    def write_field(key, value):
+        if key == "harnesses" and encoded is not None:
+            write_object(value, write_record)
+        else:
+            stream.write(checkpoint_json(value))
+    write_object(state, write_field)
 
 
 class Hasher:
@@ -1261,7 +1359,7 @@ def prebuild_lanes(commands):
 def prebuild(artifacts, jobs, tests=()):
     """Build the recorded probes and test selections (prebuild_commands) before the harnesses start, so they don't
     serialise on Cargo's lock or compile within their own time limits. The profile folders' runs go side by side
-    (prebuild_lanes) and share `jobs`.
+    (prebuild_lanes) and share `jobs`. Once only one profile remains, its next build can use all the jobs.
 
     On the self-hosted Mac the Cargo runs go one after another and wait for a turn on the machine (tools/compile_lock.py), as the job's
     HORIZON_COMPILE_LOCK_ROLE says: `main` for parity-main, else `pr`. A `pr` job gives the turn back between its runs
@@ -1271,7 +1369,8 @@ def prebuild(artifacts, jobs, tests=()):
     commands = prebuild_commands(artifacts, packages, tests)
     lanes = [list(enumerate(commands, 1))] if compile_lock.active(os.environ, sys.platform) \
         else prebuild_lanes(commands) or [[]]
-    environment["CARGO_BUILD_JOBS"] = str(max(1, math.ceil(jobs / len(lanes))))
+    remaining = len(lanes)
+    environment["CARGO_BUILD_JOBS"] = str(max(1, math.ceil(jobs / remaining)))
     role = os.environ.get("HORIZON_COMPILE_LOCK_ROLE") or "pr"
     timings = PrebuildTimings(environment) if os.environ.get(PREBUILD_TIMINGS) == "1" else None
     expired, stopping = threading.Event(), threading.Event()
@@ -1300,7 +1399,8 @@ def prebuild(artifacts, jobs, tests=()):
                 with lock:
                     if stopping.is_set():
                         raise SystemExit(1)
-                    process = subprocess.Popen(command, cwd=ROOT, env=environment, stdout=subprocess.DEVNULL,
+                    env = dict(environment, CARGO_BUILD_JOBS=str(max(1, jobs))) if remaining == 1 else environment
+                    process = subprocess.Popen(command, cwd=ROOT, env=env, stdout=subprocess.DEVNULL,
                                                stderr=subprocess.PIPE, text=True,
                                                encoding=locale.getpreferredencoding(False), errors="replace",
                                                start_new_session=os.name != "nt")
@@ -1379,12 +1479,17 @@ def prebuild(artifacts, jobs, tests=()):
                             timings.after_call(number, len(commands), summary, lines, dated, keep=not retried)
 
             def run_beside(lane, delay):
+                nonlocal remaining
                 try:
                     # Cargo names its timing report after the millisecond it starts in.
                     if not stopping.wait(delay):
                         run_lane(lane)
                 except BaseException as failure:  # raised again in the main thread
                     failures.append(failure)
+                finally:
+                    # A lane between two commands (or about to retry) still needs its share.
+                    with lock:
+                        remaining -= 1
 
             # Python runs signal handlers in the main thread only, and neither a signal that another thread receives
             # nor one that comes just before a wait ends that wait. So the main thread runs no lane, whose reads and
@@ -1801,6 +1906,11 @@ def clear_large_outputs(name, trace):
     oracle outputs under KEPT_ORACLE_OUTPUT are kept, since reusing an oracle
     run needs them in place; everything else large under the harness's .local
     directories (`<name>...` or `rust-<name>-parity`) is rebuilt on its next run."""
+    if base_name(name) == "datafix":
+        # Sources, downloads, runtimes and other shards' live worlds all share one
+        # root. The harness removes its own disposable copies under the source
+        # locks. By now even those paths may belong to a new run.
+        return
     local = LOCAL.resolve()
     keep = {os.path.realpath(line) for line in outputs_listing(name).read_text(encoding="utf-8").splitlines() if line}
     own = name.split("#")[0].replace("_", "-")
@@ -2196,6 +2306,7 @@ def run(selected, state, hasher, environment_digest, executors, reuse_oracles, r
     queue = sorted((name if index == 1 else f"{name}~{index}" for name in selected for index in range(1, rounds.get(name, 1) + 1)),
                    key=lambda label: (-records.get(harness_of(label), {}).get("seconds", 1e9), label))
     results, retried, busy, done = {}, set(), {}, {}
+    encoded = {}
     retry_status, cleared_reuse = {}, set()
     home = {}  # where a harness's first round ran: its later rounds run there too, reusing its oracle results
     started_all = time.monotonic()
@@ -2255,7 +2366,7 @@ def run(selected, state, hasher, environment_digest, executors, reuse_oracles, r
                     results[name]["retry_status"] = retry_status[name]
                     if passed:
                         results[name]["oracle_reuse"] = False
-                    save_state(state)
+                    save_state(state, encoded)
                 continue
             if name in second_chance:
                 # Diagnostic second run for a known flaky harness: never replaces the failure with a pass.
@@ -2264,7 +2375,7 @@ def run(selected, state, hasher, environment_digest, executors, reuse_oracles, r
                 retry_status[name] = "pass" if passed else "fail"
                 results[name]["retried"] = "known flaky"
                 results[name]["retry_status"] = retry_status[name]
-                save_state(state)
+                save_state(state, encoded)
                 continue
             prev_status = records.get(name, {}).get("status")
             flaky_retry = rounds.get(name, 1) == 1 and base_name(name) in known_flaky
@@ -2314,7 +2425,7 @@ def run(selected, state, hasher, environment_digest, executors, reuse_oracles, r
                 if target == name:
                     records.pop(alias, None)
             results[name] = record
-            save_state(state)
+            save_state(state, encoded)
             publish(name, record)
     return results, time.monotonic() - started_all
 

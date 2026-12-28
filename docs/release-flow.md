@@ -281,8 +281,11 @@ The mod SDK of a Nightly is built inside `nightly build`, for the exact main com
    also uploads `sdk-timings-<leg>` (3 days), the `cargo rustc --timings` report of its SDK build, apart from the
    SDK's own artifact: cargo fails a build that can't write the report, so a published SDK's build never makes one. The surface export reuses the `horizon-stage` that
    staging built (`target/prebuilt/tools`).
-2. After the game build (including its smoke test), `sdk-publish.yml` gathers identical build data and surfaces,
-   builds the generated API source, writes `sdk.json`, and checks every slice's commit, host, side, compiler,
+   Alongside the platform builds, a read-only job prepares the generated API source, surface comparison tool and
+   compiled wire layouts in a same-run artifact named for this commit. The layouts are filed under the previous SDK's full commit.
+2. After the game build (including its smoke test), `sdk-publish.yml` gathers identical build data and surfaces
+   and checks the previous SDK again. If another SDK has appeared or either layout is missing, it rebuilds
+   the pair for the comparison. It writes `sdk.json` and checks every slice's commit, host, side, compiler,
    checksums and exact carried registry patches. Publication requires a successful `checks` push run and a
    green [hosted parity full run](ci-runners.md#the-nightlys-gate) on that exact main SHA, no open `release-blocker`, and `RELEASES_PAUSED` unset.
 3. Only the signing job uses the existing protected, main-only `release` environment. It checks out only the
@@ -474,7 +477,7 @@ the notes.
 | `horizon-linux-x86_64.tar.gz` | Blacksmith `blacksmith-16vcpu-ubuntu-2204` (Ubuntu 22.04 image, older glibc, so it runs on any recent distribution) | the standard loader and libraries only (`tools/check_imports.py`) |
 | `horizon-linux-musl-x86_64.tar.gz` | Alpine 3.22 in Docker on the same Blacksmith `blacksmith-16vcpu-ubuntu-2204`, targeting `x86_64-unknown-linux-musl` | musl loader and libraries only (`tools/check_imports.py --musl`), CPU baseline and every program's startup checked inside Alpine |
 | `horizon-server-linux-x86_64.tar.gz` | the same Linux job, after the client archive: `horizon-server`, `horizon-prepare` and the game built with `--no-default-features` as `horizon-engine` (docs/server.md) | as above, and neither `libasound.so.2` nor `libudev.so.1` (`tools/check_imports.py --server`) |
-| `horizon-windows-x64.zip` | Blacksmith `blacksmith-32vcpu-windows-2025`, C runtime linked in | system DLLs only (`tools/check_imports.py`); PE machine is x64 |
+| `horizon-windows-x64.zip` | Blacksmith `blacksmith-16vcpu-windows-2025`, C runtime linked in | system DLLs only (`tools/check_imports.py`); PE machine is x64 |
 | `horizon-windows-arm64.zip` | GitHub `windows-11-vs2026-arm`, built for `aarch64-pc-windows-msvc`, C runtime linked in | system DLLs only (`tools/check_imports.py`); PE machine is ARM64 and binaries start on the native runner |
 | `horizon-macos-arm64.zip` | Blacksmith `blacksmith-12vcpu-macos-15` (Apple Silicon), every program signed ad hoc | system libraries only (`otool -L`); signatures verified before the checks and again in the packaged folder |
 | `horizon-macos-x64.zip` | the same Blacksmith Mac, cross-built for `x86_64-apple-darwin` (#1161), signed ad hoc | as `horizon-macos-arm64.zip`, every program's checks run under Rosetta 2 |
@@ -525,7 +528,7 @@ silent (no ping and Discord's @silent flag). Launcher releases post without a pi
 
 Before 2026-10-28 game releases were `vX.Y.Z` (numbering: [versioning.md](versioning.md)), each published by this
 workflow as the release and GitHub's *latest*. From 2026-10-23 there was one channel (the Alpha pre-releases and the
-daily promotion at 20:00 UTC ended: `promote.yml` and `tools/release_channels.py` are gone), and from 2026-10-27 the
+daily promotion at 20:00 UTC ended: `promote.yml` and its script are gone), and from 2026-10-27 the
 Nightly was opt-in beside it. Since 2026-10-28 the one channel is the Nightly ([Nightly only](#nightly-only)).
 
 ### Signed checksums
@@ -1039,6 +1042,7 @@ comment on any issue or pull request (`.github/workflows/nightly-command.yml`, `
 /nightly clear         empties the set: back to main alone; builds now
 /nightly status        what the set holds
 /nightly dry-run 2640  builds main + these and signs with a throwaway key; publishes nothing, the set stays
+                       (in a fork: here a Nightly is main's own commit, so it is refused)
 ```
 
 - **The answer.** The workflow answers in the thread with one comment starting `🤖 Nightly:`: the set, the build's

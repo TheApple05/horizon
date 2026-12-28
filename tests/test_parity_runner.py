@@ -27,6 +27,69 @@ def untimed(line):
 
 
 class ParityRunnerTests(unittest.TestCase):
+    def test_overlapping_checkpoints_publish_only_complete_files(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.multiple(
+                parity, STATE_DIR=Path(tmp), STATE=Path(tmp, "state.json")):
+            other = {"harnesses": {}, "hashes": {"other": 1}}
+
+            class Overlap(dict):
+                def __iter__(self):
+                    # The second save completes while the first is still writing its records.
+                    parity.save_state(other)
+                    return super().__iter__()
+
+            first = {"harnesses": Overlap(food={"status": "pass", "dependencies": ["a.rs"]}), "hashes": {}}
+            parity.save_state(first, {})
+            self.assertEqual(parity.load_state(), first)
+            with self.assertRaises(TypeError):
+                parity.save_state({"harnesses": Overlap(food={"status": object()})}, {})
+            self.assertEqual(parity.load_state(), other)
+            self.assertCountEqual(Path(tmp).iterdir(), [parity.STATE, Path(tmp, "state.lock")])
+
+    def test_stale_inspection_and_other_runs_keep_newer_results(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.multiple(
+                parity, STATE_DIR=Path(tmp), STATE=Path(tmp, "state.json")):
+            parity.save_state({"harnesses": {"food": {"status": "pass"}, "alias": {}}, "hashes": {}})
+            inspection, run, other = (parity.load_state() for _ in range(3))
+            run["harnesses"]["food"] = {"status": "fail"}
+            del run["harnesses"]["alias"]
+            run["hashes"]["a"] = [[1, 2], "new"]
+            parity.save_state(run, {})
+            other["harnesses"]["water"] = {"status": "pass"}
+            parity.save_state(other, {})
+            inspection["harnesses"]["food"] = {"status": "pass", "shared": True}
+            inspection["hashes"]["b"] = [[3, 4], "other"]
+            parity.save_state(inspection)
+            self.assertEqual(parity.load_state(), {
+                "harnesses": {"food": {"status": "fail"}, "water": {"status": "pass"}},
+                "hashes": {"a": [[1, 2], "new"], "b": [[3, 4], "other"]},
+            })
+
+    def test_checkpoints_include_edited_dependencies_and_diagnostic_retries(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.multiple(
+                parity, STATE_DIR=Path(tmp), STATE=Path(tmp, "state.json")):
+            record = {"status": "pass", "dependencies": ["a.rs", "b.rs"], "tests": [["--lib"]]}
+            state = {"harnesses": {"alias": {}, "é": record}, "hashes": {}}
+            encoded = {}
+
+            def checkpoint():
+                parity.save_state(state, encoded)
+                self.assertEqual(parity.load_state(), state)
+
+            checkpoint()
+            record["dependencies"][0] = 'new "path".rs'
+            checkpoint()
+            record["tests"][0].append("--locked")
+            checkpoint()
+            record.update(status="fail", retry_status="pass", oracle_reuse=False)
+            state["hashes"]["b.rs"] = [[1, 2], "digest"]
+            del state["harnesses"]["alias"]
+            checkpoint()
+            del record["dependencies"]
+            checkpoint()
+            record["dependencies"] = []
+            checkpoint()
+
     def test_dep_info_keeps_escaped_spaces(self):
         with tempfile.TemporaryDirectory() as temp:
             binary = Path(temp) / "probe"
@@ -403,6 +466,8 @@ class ParityRunnerTests(unittest.TestCase):
         cargo.write_text(textwrap.dedent("""
             import os, sys, pathlib, time
             name = sys.argv[1]
+            if name.startswith("jobs-"):
+                sys.argv.append(os.environ["CARGO_BUILD_JOBS"])
             open(os.environ["FAKE_CARGO_ARGV"], "a").write(repr(sys.argv[1:]) + "\\n")
             if name == "sleep":
                 time.sleep(60)
@@ -560,6 +625,20 @@ class ParityRunnerTests(unittest.TestCase):
                     ["cargo", "build", "--profile", "dev", "-p", "a"], ["cargo", "build", "--profile", "fast", "-p", "a"]]
         self.assertEqual(parity.prebuild_lanes(commands),
                          [[(1, commands[0]), (3, commands[2])], [(2, commands[1]), (4, commands[3])]])
+
+    def test_last_profile_can_use_both_jobs_after_the_other_finishes(self):
+        # Force the first lane to finish before the delayed lane starts, even on a busy runner.
+        class OrderedThread(parity.threading.Thread):
+            def start(self):
+                super().start()
+                self.join()
+
+        (built, _), runs, *_ = self.prebuild_with_fake_cargo(
+            ["jobs-fast", "jobs-test", "jobs-dev"], switch=False,
+            patches=[mock.patch.object(parity.compile_lock, "active", return_value=False),
+                     self.lanes_of([1], [2, 3]), mock.patch.object(parity.threading, "Thread", OrderedThread)])
+        self.assertTrue(built)
+        self.assertEqual(runs, [["jobs-fast", "1"], ["jobs-test", "2"], ["jobs-dev", "2"]])
 
     def test_lanes_side_by_side_keep_their_own_reports_and_errors(self):
         (built, errors), runs, events, state, _ = self.prebuild_with_fake_cargo(
@@ -2443,6 +2522,25 @@ class OracleCacheCreationTests(unittest.TestCase):
 
 
 class LargeOutputTests(unittest.TestCase):
+    def test_completed_datafix_shard_cannot_sweep_live_sources_or_other_runs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            local = Path(tmp) / ".local"
+            for root in (local / "datafix", local / "datafix-private"):
+                shared = [root / path for path in (
+                    "servers/1.14.4/server.jar", "java/runtime/lib/modules", "gen/1.14.4/world/region/r.0.0.mca",
+                    "worlds/26.4/region/r.0.0.mca", "worlds-pre-1.17/1.14.4.partial/level.dat",
+                    "run/26.4-vanilla/region/r.0.0.mca", "run/1.14.4-horizon/region/r.0.0.mca")]
+                for path in shared:
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_bytes(b"live input")
+                trace = {"commands": [["java", "-jar", str(shared[0])],
+                                      ["world_probe", "datafix_world", str(root / "worlds/26.4"),
+                                       str(root / "run/26.4-horizon")]]}
+                with mock.patch.multiple(parity, LOCAL=local, STATE_DIR=Path(tmp) / "state", LARGE_OUTPUT=8):
+                    parity.outputs_listing("datafix#1", fresh=True)
+                    parity.clear_large_outputs("datafix#1", trace)
+                self.assertEqual([path.read_bytes() for path in shared], [b"live input"] * len(shared))
+
     def test_a_pass_clears_only_its_own_directory(self):
         with tempfile.TemporaryDirectory() as tmp:
             local, state = Path(tmp) / ".local", Path(tmp) / "state"
