@@ -1,18 +1,19 @@
-name: Verify Horizon 30453 renderer
+name: Verify Horizon 30453 depth
 on:
   push:
     branches: [agent-verify-horizon-30453]
 permissions:
   contents: read
 jobs:
-  replay:
+  overlap:
     if: github.repository == 'TheApple05/horizon'
-    runs-on: windows-2025
-    timeout-minutes: 55
+    runs-on: ubuntu-24.04
+    timeout-minutes: 32
     env:
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_TERM_COLOR: never
+      WGPU_BACKEND: vulkan
       HORIZON_NO_AUDIO: "1"
       HORIZON_LAUNCHER_NO_SELF_UPDATE: "1"
       HORIZON_TELEMETRY_URL: "off"
@@ -21,7 +22,9 @@ jobs:
         with:
           persist-credentials: false
           sparse-checkout: |
-            shoreline.py
+            overlap.py
+            compare_overlap.py
+            scene
           sparse-checkout-cone-mode: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -29,39 +32,43 @@ jobs:
           ref: f03b799db1a6d7758953b26ae18a821631529bc0
           fetch-depth: 3
           persist-credentials: false
-      - name: Compile the two versions of the same offscreen example
-        shell: pwsh
+      - name: Set up Vulkan software renderer
         run: |
-          $ErrorActionPreference = 'Stop'
-          $PSNativeCommandUseErrorActionPreference = $true
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libasound2-dev libudev-dev libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev libfontconfig-dev libvulkan-dev mesa-vulkan-drivers vulkan-tools xvfb xauth python3-pil python3-numpy
           rustup update stable --no-self-update
           rustup default stable
           rustc --version
-          $artifacts = New-Item -ItemType Directory -Path 'comparisons'
-          Set-Location horizon
-          $source = 'crates/horizon-client-render/examples/shoreline.rs'
-          $heads = [ordered]@{
-            baseline='a397caeaceaf33013856fcc42e439022effa5edb'
-            horizon='f03b799db1a6d7758953b26ae18a821631529bc0'
-          }
-          foreach ($entry in $heads.GetEnumerator()) {
-            git switch --detach $entry.Value
-            if ((git rev-parse HEAD) -ne $entry.Value) {throw 'incorrect source'}
-            if (!(Test-Path -LiteralPath $source)) {python ../shoreline.py .}
-            if ((Get-FileHash $source).Hash -ne 'A13574479C14B27037831307697922C9866ECB6184CC1FA1050646193B841FC7') {throw 'incorrect harness'}
+          xvfb-run -a vulkaninfo --summary
+      - name: Render a single child over a live parent in both revisions
+        run: |
+          set -euo pipefail
+          ulimit -s 65536
+          export XDG_RUNTIME_DIR="$(mktemp -d)"
+          export HORIZON_HOME="$(mktemp -d)" HORIZON_LAUNCHER_HOME="$(mktemp -d)" XDG_CONFIG_HOME="$(mktemp -d)" XDG_DATA_HOME="$(mktemp -d)"
+          root="$PWD"
+          mkdir -p before after
+          cd horizon
+          python3 ../overlap.py .
+          echo '642ecccfe417a2d2281f3a2767e299123ef568aab91904e6c24668cd12e4ca06  crates/horizon-client-render/examples/shoreline.rs' | sha256sum -c -
+          for item in before:a397caeaceaf33013856fcc42e439022effa5edb after:f03b799db1a6d7758953b26ae18a821631529bc0; do
+            rev="${item#*:}"
+            dest="$root/${item%:*}"
+            git switch --detach "$rev"
+            test "$(git rev-parse HEAD)" = "$rev"
             git diff --exit-code
             cargo build --locked -p horizon-client-render --example shoreline --jobs 3
-            $out = Join-Path $artifacts.FullName $entry.Key
-            $null = New-Item -ItemType Directory -Path $out
-            Copy-Item -LiteralPath target/debug/examples/shoreline.exe -Destination $out
-            $entry.Value | Set-Content "$out/pin.txt"
-            $hash=(Get-FileHash "$out/shoreline.exe").Hash
-            $hash | Set-Content "$out/sha256.txt"
-            Write-Host "$($entry.Value) $hash"
-          }
+            git rev-parse HEAD | tee "$dest/pin.txt"
+            (cd "$dest" && xvfb-run -a "$root/horizon/target/debug/examples/shoreline" "$root/scene" --size 960x540)
+          done
+          cd "$root"
+          /usr/bin/python3 compare_overlap.py before after
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
         with:
-          name: renderer-30453
-          path: comparisons
-          if-no-files-found: error
-          retention-days: 1
+          name: overlap-30453
+          path: |
+            before
+            after
+          if-no-files-found: warn
+          retention-days: 2
