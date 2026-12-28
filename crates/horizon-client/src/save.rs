@@ -2430,61 +2430,79 @@ struct LodDecoded {
 /// for how long. Writes through this SaveDir invalidate them immediately.
 const LOD_DECODED: usize = 1024;
 const LOD_DECODED_TTL: std::time::Duration = std::time::Duration::from_secs(30);
-/// Cache at most a 32-by-32 working set of region headers per dimension.
-/// The ten-second freshness check alone never evicts a region left behind.
-const LOD_REGIONS: usize = 1024;
+/// Group adjacent headers so a camera sweep shares a lookup and expiry
+/// across a 4 × 4 square. No file is opened until the first query for it.
+const LOD_REGIONS: usize = 2048; // groups per dimension
 #[derive(Default)]
 struct LodRegions {
-    // An invalidated slot keeps its key, so writes never create duplicate
-    // eviction candidates. An absent file needs no 128-byte bitmap.
-    rows: crate::fast_hash::FxHashMap<(i32, i32), Option<LodRegion>>,
+    rows: crate::fast_hash::FxHashMap<(i32, i32), LodRegion>,
     keys: Vec<(i32, i32)>,
     cursor: u32,
 }
+type RegionMasks = [Option<Box<[u64; 16]>>; 16];
 struct LodRegion {
     checked: std::time::Instant,
-    chunks: Option<Box<[u64; 16]>>,
+    // One bit per queried file, including misses. Allocate masks only
+    // for existing files. A new query must not extend a sibling's TTL.
+    known: u16,
+    chunks: Option<Box<RegionMasks>>,
 }
 impl LodRegions {
-    fn invalidate(&mut self, key: (i32, i32)) {
+    fn address((x, z): (i32, i32)) -> ((i32, i32), usize) {
+        ((x >> 2, z >> 2), ((x & 3) + (z & 3) * 4) as usize)
+    }
+
+    fn invalidate(&mut self, region: (i32, i32)) {
+        let (key, slot) = Self::address(region);
         if let Some(row) = self.rows.get_mut(&key) {
-            *row = None;
+            row.known &= !(1 << slot);
+            if let Some(masks) = &mut row.chunks {
+                masks[slot] = None;
+            }
         }
     }
 
     fn contains(
         &mut self,
-        key: (i32, i32),
+        region: (i32, i32),
         index: usize,
         read: impl FnOnce() -> Option<[u64; 16]>,
     ) -> bool {
-        let present = |bits: &[u64; 16]| bits[index / 64] & (1 << (index % 64)) != 0;
-        if let Some(row) = self.rows.get(&key) {
-            if let Some(row) = row
-                && row.checked.elapsed() < LOD_REGION_TTL
-            {
-                return row.chunks.as_deref().is_some_and(present);
+        let (key, slot) = Self::address(region);
+        let row = if let Some(row) = self.rows.get_mut(&key) {
+            if row.checked.elapsed() >= LOD_REGION_TTL {
+                row.known = 0;
+                row.chunks = None;
+                row.checked = std::time::Instant::now();
             }
-        } else if self.keys.len() < LOD_REGIONS {
-            self.keys.push(key);
+            row
         } else {
-            // A 1,025-region loop defeats a FIFO on every visit. Disperse
-            // replacements with a golden-ratio step, leaving hits read-only.
-            self.cursor = self.cursor.wrapping_add(0x9e37_79b9);
-            let slot = (self.cursor >> (u32::BITS - LOD_REGIONS.ilog2())) as usize;
-            let evicted = std::mem::replace(&mut self.keys[slot], key);
-            self.rows.remove(&evicted);
-        }
-        let chunks = read().map(Box::new);
-        let found = chunks.as_deref().is_some_and(present);
-        self.rows.insert(
-            key,
-            Some(LodRegion {
+            if self.keys.len() < LOD_REGIONS {
+                self.keys.push(key);
+            } else {
+                // A 1,025-group loop defeats a FIFO on every visit. Disperse
+                // replacements with a golden-ratio step, leaving hits read-only.
+                self.cursor = self.cursor.wrapping_add(0x9e37_79b9);
+                let i = (self.cursor >> (u32::BITS - LOD_REGIONS.ilog2())) as usize;
+                let evicted = std::mem::replace(&mut self.keys[i], key);
+                self.rows.remove(&evicted);
+            }
+            self.rows.entry(key).or_insert_with(|| LodRegion {
                 checked: std::time::Instant::now(),
-                chunks,
-            }),
-        );
-        found
+                known: 0,
+                chunks: None,
+            })
+        };
+        if row.known & (1 << slot) == 0 {
+            if let Some(bits) = read() {
+                row.chunks.get_or_insert_default()[slot] = Some(Box::new(bits));
+            }
+            row.known |= 1 << slot;
+        }
+        row.chunks
+            .as_ref()
+            .and_then(|masks| masks[slot].as_deref())
+            .is_some_and(|bits| bits[index / 64] & (1 << (index % 64)) != 0)
     }
 }
 /// How long far terrain trusts a region file's chunk list between writes.

@@ -285,7 +285,7 @@ fn missed_regions_are_bounded_and_eviction_cannot_lose_a_save() {
     write(&world, Some(saved(Some(83))));
     assert!(save.lod_saved(KEY.0, KEY.1));
     let start = std::time::Instant::now();
-    for rx in -4096..4096 {
+    for rx in -8192..8192 {
         assert!(!save.lod_saved(rx * 32, 0));
     }
     let elapsed = start.elapsed();
@@ -293,7 +293,7 @@ fn missed_regions_are_bounded_and_eviction_cannot_lose_a_save() {
     let retained = cache.rows.len();
     assert_eq!(retained, cache.keys.len());
     eprintln!(
-        "regions={retained}, capacity={}, value_bytes={}, elapsed={elapsed:?}",
+        "groups={retained}, capacity={}, value_bytes={}, elapsed={elapsed:?}",
         cache.rows.capacity(),
         std::mem::size_of::<LodRegion>()
     );
@@ -305,7 +305,7 @@ fn missed_regions_are_bounded_and_eviction_cannot_lose_a_save() {
     assert!(save.lod_saved(KEY.0, KEY.1));
     assert!(
         retained <= LOD_REGIONS,
-        "retained {retained} distinct regions"
+        "retained {retained} distinct groups"
     );
 }
 
@@ -315,7 +315,7 @@ fn repeated_scans_and_writes_do_not_flush_the_whole_working_set() {
     let mut probes = 0;
     for pass in 0..32 {
         for rx in 0..=LOD_REGIONS {
-            let key = (rx as i32, -(rx as i32));
+            let key = (rx as i32 * 4, -(rx as i32) * 4);
             if rx == pass {
                 cache.invalidate(key);
             }
@@ -330,4 +330,62 @@ fn repeated_scans_and_writes_do_not_flush_the_whole_working_set() {
         assert!(cache.keys.iter().all(|key| cache.rows.contains_key(key)));
     }
     assert!(probes < LOD_REGIONS * 2, "{probes} probes");
+}
+
+#[test]
+fn sibling_headers_do_not_share_answers_or_refresh_expired_data() {
+    let mut cache = LodRegions::default();
+    for x in -4..4 {
+        for z in -4..4 {
+            let present = (x + z) & 1 != 0;
+            assert_eq!(
+                cache.contains((x, z), 1023, || present.then_some([u64::MAX; 16])),
+                present
+            );
+            assert_eq!(cache.contains((x, z), 1023, || panic!("reopened")), present);
+        }
+    }
+    assert_eq!(cache.rows.len(), 4);
+    cache.invalidate((-1, -2));
+    assert!(!cache.contains((-1, -2), 1023, || None));
+    assert!(cache.contains((-2, -1), 0, || panic!("invalidated sibling")));
+    cache.rows.get_mut(&(-1, -1)).unwrap().checked -= LOD_REGION_TTL;
+    assert!(cache.contains((-1, -2), 0, || Some([u64::MAX; 16])));
+    assert!(!cache.contains((-2, -1), 0, || None));
+    assert!(cache.contains((0, 1), 0, || panic!("expired unrelated group")));
+}
+
+#[test]
+fn revisit_spaced_region_headers() {
+    // Only membership is read. The three occupied sectors contain empty compounds.
+    let mut file = vec![0u8; 5 * 4096];
+    for (sector, slot) in [(2, 0), (3, 1023), (4, 123)] {
+        file[slot * 4 + 2] = sector as u8;
+        file[slot * 4 + 3] = 1;
+        file[sector * 4096..][..9].copy_from_slice(&[0, 0, 0, 5, 3, 10, 0, 0, 0]);
+    }
+    for (n, stride) in [(2048, 1), (2048, 4), (4096, 4)] {
+        let (_dir, world) = fixture();
+        let save = &world.save;
+        fs::create_dir_all(save.root.join("region")).unwrap();
+        let pos = |i: i32| ((i % 64 - 32) * stride, (i / 64 - n / 128) * stride);
+        for i in (0..n).step_by(8) {
+            let (rx, rz) = pos(i);
+            fs::write(save.region_path("region", rx, rz), &file).unwrap();
+        }
+        for lap in 0..4 {
+            let start = std::time::Instant::now();
+            for i in 0..n {
+                let (rx, rz) = pos(i);
+                for slot in [0, 31, 992, 1023, 123, 480, 539, 767] {
+                    let hit = save.lod_saved(rx * 32 + slot % 32, rz * 32 + slot / 32);
+                    assert_eq!(hit, i % 8 == 0 && matches!(slot, 0 | 1023 | 123));
+                }
+            }
+            eprintln!(
+                "regions={n} stride={stride} lap={lap} time={:?}",
+                start.elapsed()
+            );
+        }
+    }
 }
