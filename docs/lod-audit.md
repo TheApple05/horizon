@@ -32,6 +32,32 @@ dimension is therefore unreachable, even when the modern folder is empty.
 The scanner reports `shadowed_legacy_regions` and keeps disjoint records
 visible in the census. Duplicate region coordinates abort the scan.
 
+### Reusing NBT validation during a scan
+
+The scanner hashes every stored payload and serializes every manifest row.
+The workload lock indexes those same rows directly. It still takes both
+source fingerprints, checks the declared spans and rejects uncovered slots.
+The status parser always reads the current root, coordinates and status.
+
+Only a list of compounds directly below the root can reuse validation.
+The whole list must match byte for byte, including the type and count.
+An individual compound can also match at the same depth and list position.
+Its interpreted bytes must match at every original offset, through the
+end tag. Up to four previously bounds-checked array bodies can vary.
+The lengths remain part of the comparison. The parser originally skipped
+those bodies, and the current stored bytes still contribute to the digest.
+Each hit spends the original nested tag count against the 100,000-visit
+budget. A scan copies at most 192 KiB for these comparisons, plus bookkeeping.
+After repeated misses the scanner temporarily resumes ordinary traversal.
+No cache entry or reference to a decoded chunk survives the scan.
+
+Run the [regression cases](../tests/test_horizon_inventory_reuse.py)
+with `python3 -B -m unittest discover -s tests -p test_horizon_inventory_reuse.py`.
+For a new timing comparison, freeze the same snapshot twice in separate
+processes at each revision. Compare the exact inventory and lock bytes
+before using the elapsed time. Change a single array byte and confirm the
+old lock fails. Report process CPU and peak residency separately.
+
 ## Lossless storage experiment
 
 ```sh
