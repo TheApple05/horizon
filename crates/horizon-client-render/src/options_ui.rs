@@ -3782,105 +3782,7 @@ impl OptionsUi {
                 } => {
                     self.can_change_value = false;
                     events.push(Event::ButtonClick);
-                    match act {
-                        Act::Push(p) => {
-                            if *p == Page::ShaderPacks {
-                                // The pack list, and the picked pack's own settings with it.
-                                events.push(Event::ListShaderPacks);
-                                s.shader_options = None;
-                                events.push(Event::OpenShaderOptions);
-                            }
-                            if *p == Page::Music {
-                                events.push(Event::ListMusicTracks);
-                            }
-                            if *p == Page::ModBrowser {
-                                events.push(Event::BrowseMods);
-                            }
-                            self.push(*p)
-                        }
-                        Act::Done => events.extend(self.back(s)),
-                        Act::Cycle(opt) => {
-                            events.extend(self.cycle_option(s, *opt, self.shift, framebuffer));
-                        }
-                        Act::Extra(item) => {
-                            if let Some(name) = item.key_name() {
-                                self.selected_key = Some(name);
-                            } else {
-                                item.cycle(&mut s.extras, self.shift);
-                                events.push(Event::Changed);
-                            }
-                        }
-                        Act::PlayMusicTrack(event, track) => {
-                            events.push(Event::PlayMusicTrack(event.clone(), track.clone()));
-                        }
-                        Act::MusicTrackOn(track, was_on) => {
-                            s.extras
-                                .music_off
-                                .retain(|off| off.as_str() != track.as_str());
-                            if *was_on {
-                                s.extras.music_off.push(track.clone());
-                            }
-                            events.push(Event::Changed);
-                        }
-                        Act::Key(name) => self.selected_key = Some(*name),
-                        Act::ResetKey(name) => {
-                            s.bind_key(name, KeyBinds::default_of(name));
-                            events.push(Event::Changed);
-                        }
-                        Act::ResetKeys => {
-                            s.reset_bindings();
-                            s.mods.keys.clear();
-                            events.push(Event::Changed);
-                        }
-                        Act::ModKey(i, k) => {
-                            self.selected_key = Some(MOD_KEY);
-                            self.selected_mod_key = Some((*i, *k));
-                            self.pending_mod_key = None;
-                        }
-                        Act::ResetModKey(i, k) => {
-                            if let Some((id, mapping)) = mod_mapping(s, *i, *k) {
-                                s.mods.reset_binding(&id, &mapping);
-                                events.push(Event::Changed);
-                            }
-                        }
-                        Act::NativeAdd(..) | Act::NativeRemove(..) => {
-                            events.extend(self.change_list(s, act));
-                        }
-                        Act::NativeField(..) => {}
-                        Act::NativeSetting(i, j) => {
-                            let setting = s
-                                .mods
-                                .installed
-                                .get_mut(*i)
-                                .and_then(|m| m.native.as_mut())
-                                .and_then(|page| page.settings.get_mut(*j));
-                            if let Some(setting) = setting {
-                                setting.value.click();
-                                events.push(Event::NativeSetting(*i, *j));
-                            }
-                        }
-                        Act::ModProject(i) => {
-                            if let Some(listing) = self.mod_browser.listings.get(*i) {
-                                self.mod_project = listing.id.clone();
-                                self.push(Page::ModProject);
-                            }
-                        }
-                        Act::InstallMod => {
-                            self.mod_browser.message = None;
-                            events.push(Event::InstallMod(self.mod_project.clone()));
-                        }
-                        Act::OpenModPage => {
-                            if let Some(l) = self.mod_browser.listing(&self.mod_project) {
-                                events.push(Event::OpenModPage(l.page.clone()));
-                            }
-                        }
-                        Act::AccessibilityHelp => events.push(Event::AccessibilityHelp),
-                        Act::Credits => events.push(Event::Credits),
-                        Act::CopyAgentDetails => events.push(Event::CopyAgentDetails),
-                        Act::ToggleRecording => events.push(Event::ToggleRecording),
-                        Act::ExportRepro => events.push(Event::ExportRepro),
-                        Act::None => {}
-                    }
+                    self.activate_button(s, act, self.shift, framebuffer, &mut events);
                 }
                 WKind::Slider { opt, value, .. } => {
                     self.can_change_value = true;
@@ -3935,6 +3837,114 @@ impl OptionsUi {
             break;
         }
         events
+    }
+    fn activate_button(
+        &mut self,
+        s: &mut Settings,
+        act: &Act,
+        shift: bool,
+        framebuffer: [i32; 2],
+        events: &mut Vec<Event>,
+    ) {
+        match act {
+            Act::Push(p) => {
+                if *p == Page::ShaderPacks {
+                    // The pack list, and the picked pack's own settings with it.
+                    events.push(Event::ListShaderPacks);
+                    s.shader_options = None;
+                    events.push(Event::OpenShaderOptions);
+                }
+                if *p == Page::Music {
+                    events.push(Event::ListMusicTracks);
+                }
+                if *p == Page::ModBrowser {
+                    events.push(Event::BrowseMods);
+                }
+                self.push(*p)
+            }
+            Act::Done => events.extend(self.back(s)),
+            Act::Cycle(opt) => {
+                events.extend(self.cycle_option(s, *opt, shift, framebuffer));
+            }
+            Act::Extra(item) => {
+                if let Some(name) = item.key_name() {
+                    self.selected_key = Some(name);
+                } else {
+                    item.cycle(&mut s.extras, shift);
+                    events.push(Event::Changed);
+                }
+            }
+            Act::PlayMusicTrack(event, track) => {
+                events.push(Event::PlayMusicTrack(event.clone(), track.clone()));
+            }
+            Act::MusicTrackOn(track, was_on) => {
+                s.extras
+                    .music_off
+                    .retain(|off| off.as_str() != track.as_str());
+                if *was_on {
+                    s.extras.music_off.push(track.clone());
+                }
+                events.push(Event::Changed);
+            }
+            Act::Key(name) => self.selected_key = Some(*name),
+            Act::ResetKey(name) => {
+                s.bind_key(name, KeyBinds::default_of(name));
+                events.push(Event::Changed);
+            }
+            Act::ResetKeys => {
+                s.reset_bindings();
+                s.mods.keys.clear();
+                events.push(Event::Changed);
+            }
+            Act::ModKey(i, k) => {
+                self.selected_key = Some(MOD_KEY);
+                self.selected_mod_key = Some((*i, *k));
+                self.pending_mod_key = None;
+            }
+            Act::ResetModKey(i, k) => {
+                if let Some((id, mapping)) = mod_mapping(s, *i, *k) {
+                    s.mods.reset_binding(&id, &mapping);
+                    events.push(Event::Changed);
+                }
+            }
+            Act::NativeAdd(..) | Act::NativeRemove(..) => {
+                events.extend(self.change_list(s, act));
+            }
+            Act::NativeField(..) => {}
+            Act::NativeSetting(i, j) => {
+                let setting = s
+                    .mods
+                    .installed
+                    .get_mut(*i)
+                    .and_then(|m| m.native.as_mut())
+                    .and_then(|page| page.settings.get_mut(*j));
+                if let Some(setting) = setting {
+                    setting.value.click();
+                    events.push(Event::NativeSetting(*i, *j));
+                }
+            }
+            Act::ModProject(i) => {
+                if let Some(listing) = self.mod_browser.listings.get(*i) {
+                    self.mod_project = listing.id.clone();
+                    self.push(Page::ModProject);
+                }
+            }
+            Act::InstallMod => {
+                self.mod_browser.message = None;
+                events.push(Event::InstallMod(self.mod_project.clone()));
+            }
+            Act::OpenModPage => {
+                if let Some(l) = self.mod_browser.listing(&self.mod_project) {
+                    events.push(Event::OpenModPage(l.page.clone()));
+                }
+            }
+            Act::AccessibilityHelp => events.push(Event::AccessibilityHelp),
+            Act::Credits => events.push(Event::Credits),
+            Act::CopyAgentDetails => events.push(Event::CopyAgentDetails),
+            Act::ToggleRecording => events.push(Event::ToggleRecording),
+            Act::ExportRepro => events.push(Event::ExportRepro),
+            Act::None => {}
+        }
     }
     /// Where a slider's handle sits: its own position while held (or until
     /// a delayed one applies), else the option's stepped value.
@@ -4899,121 +4909,21 @@ impl OptionsUi {
                     // among the focusable (active) widgets, so Enter must
                     // not dispatch it, as the mouse path already refuses
                     // inactive buttons.
-                    if !focusables
-                        .iter()
-                        .any(|(id, ..)| matches!(id, FocusId::Act(a) if a == act))
-                    {
+                    let Some(button) = focusables.iter().find_map(|(id, ..)| match id {
+                        FocusId::Act(button) if button == act => Some(button),
+                        _ => None,
+                    }) else {
                         return Vec::new();
-                    }
+                    };
                     let mut events = vec![Event::ButtonClick];
-                    let act = act.clone();
-                    match act {
-                        Act::Push(p) => {
-                            self.focus = None;
-                            self.focus_from_keyboard = false;
-                            self.can_change_value = false;
-                            if p == Page::ShaderPacks {
-                                // The pack list, and the picked pack's own settings with it.
-                                events.push(Event::ListShaderPacks);
-                                s.shader_options = None;
-                                events.push(Event::OpenShaderOptions);
-                            }
-                            if p == Page::Music {
-                                events.push(Event::ListMusicTracks);
-                            }
-                            if p == Page::ModBrowser {
-                                events.push(Event::BrowseMods);
-                            }
-                            self.push(p);
-                        }
-                        Act::Done => {
-                            self.focus = None;
-                            self.focus_from_keyboard = false;
-                            self.can_change_value = false;
-                            events.extend(self.back(s));
-                        }
-                        Act::Cycle(opt) => {
-                            events.extend(self.cycle_option(s, opt, shift, self.framebuffer));
-                        }
-                        Act::Extra(item) => {
-                            if let Some(name) = item.key_name() {
-                                self.selected_key = Some(name);
-                            } else {
-                                item.cycle(&mut s.extras, shift);
-                                events.push(Event::Changed);
-                            }
-                        }
-                        Act::PlayMusicTrack(event, track) => {
-                            events.push(Event::PlayMusicTrack(event, track.clone()));
-                        }
-                        Act::MusicTrackOn(track, was_on) => {
-                            s.extras
-                                .music_off
-                                .retain(|off| off.as_str() != track.as_str());
-                            if was_on {
-                                s.extras.music_off.push(track.clone());
-                            }
-                            events.push(Event::Changed);
-                        }
-                        Act::Key(name) => self.selected_key = Some(name),
-                        Act::ResetKey(name) => {
-                            s.bind_key(name, KeyBinds::default_of(name));
-                            events.push(Event::Changed);
-                        }
-                        Act::ResetKeys => {
-                            s.reset_bindings();
-                            s.mods.keys.clear();
-                            events.push(Event::Changed);
-                        }
-                        Act::ModKey(i, k) => {
-                            self.selected_key = Some(MOD_KEY);
-                            self.selected_mod_key = Some((i, k));
-                            self.pending_mod_key = None;
-                        }
-                        Act::ResetModKey(i, k) => {
-                            if let Some((id, mapping)) = mod_mapping(s, i, k) {
-                                s.mods.reset_binding(&id, &mapping);
-                                events.push(Event::Changed);
-                            }
-                        }
-                        Act::NativeAdd(..) | Act::NativeRemove(..) => {
-                            events.extend(self.change_list(s, &act));
-                            self.relayout();
-                        }
-                        Act::NativeField(..) => {}
-                        Act::NativeSetting(i, j) => {
-                            let setting = s
-                                .mods
-                                .installed
-                                .get_mut(i)
-                                .and_then(|m| m.native.as_mut())
-                                .and_then(|page| page.settings.get_mut(j));
-                            if let Some(setting) = setting {
-                                setting.value.click();
-                                events.push(Event::NativeSetting(i, j));
-                            }
-                        }
-                        Act::ModProject(i) => {
-                            if let Some(listing) = self.mod_browser.listings.get(i) {
-                                self.mod_project = listing.id.clone();
-                                self.push(Page::ModProject);
-                            }
-                        }
-                        Act::InstallMod => {
-                            self.mod_browser.message = None;
-                            events.push(Event::InstallMod(self.mod_project.clone()));
-                        }
-                        Act::OpenModPage => {
-                            if let Some(l) = self.mod_browser.listing(&self.mod_project) {
-                                events.push(Event::OpenModPage(l.page.clone()));
-                            }
-                        }
-                        Act::AccessibilityHelp => events.push(Event::AccessibilityHelp),
-                        Act::Credits => events.push(Event::Credits),
-                        Act::CopyAgentDetails => events.push(Event::CopyAgentDetails),
-                        Act::ToggleRecording => events.push(Event::ToggleRecording),
-                        Act::ExportRepro => events.push(Event::ExportRepro),
-                        Act::None => {}
+                    if matches!(button, Act::Push(_) | Act::Done) {
+                        self.focus = None;
+                        self.focus_from_keyboard = false;
+                        self.can_change_value = false;
+                    }
+                    self.activate_button(s, button, shift, self.framebuffer, &mut events);
+                    if matches!(button, Act::NativeAdd(..) | Act::NativeRemove(..)) {
+                        self.relayout();
                     }
                     return events;
                 }
