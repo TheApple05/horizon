@@ -740,6 +740,8 @@
   "Players stay online: the world is saved, then zipped.": "שחקנים נשארים מקוונים: העולם נשמר, ואז מכווץ.",
   "Zips the world and the server's settings into its backups folder.": "רוכס את העולם ואת הגדרות השרת לתוך תיקיית הגיבויים שלו.",
   "This server's Horizon is too old to list its backups here: they're in its backups folder. Update it below.": "Horizon של שרת זה ישן מכדי לרשום את הגיבויים שלו כאן: הם נמצאים בתיקיית הגיבויים שלו. עדכן אותו למטה.",
+  "Undo last update": "ביטול העדכון האחרון",
+  "Independent data mods and resource packs only": "רק מודי נתונים עצמאיים וחבילות משאבים",
   "Back up automatically": "גיבוי אוטומטי",
   "On: every {every} while the server runs, keeping the last {keep}. Backups you make yourself are never deleted.": "פועל: כל {every} בזמן שהשרת פועל, תוך שמירה על ה-{keep} האחרון. גיבויים שאתה עושה בעצמך לעולם לא נמחקים.",
   "Off: only the backups you make.": "כבוי: רק הגיבויים שאתה עושה.",

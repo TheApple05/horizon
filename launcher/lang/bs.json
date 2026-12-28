@@ -738,6 +738,8 @@
   "Players stay online: the world is saved, then zipped.": "Igrači ostaju na mreži: svijet je sačuvan, a zatim komprimiran.",
   "Zips the world and the server's settings into its backups folder.": "Zipuje svijet i postavke servera u svoju mapu rezervnih kopija.",
   "This server's Horizon is too old to list its backups here: they're in its backups folder. Update it below.": "Horizon ovog servera je prestar da bi ovdje naveo njegove sigurnosne kopije: one su u njegovom folderu za sigurnosne kopije. Ažurirajte ga ispod.",
+  "Undo last update": "Poništi posljednje ažuriranje",
+  "Independent data mods and resource packs only": "Samo nezavisni modovi podataka i paketi resursa",
   "Back up automatically": "Sigurnosno kopirajte automatski",
   "On: every {every} while the server runs, keeping the last {keep}. Backups you make yourself are never deleted.": "Uključeno: svakih {every} dok server radi, zadržavajući zadnji {keep}. Sigurnosne kopije koje sami napravite se nikada ne brišu.",
   "Off: only the backups you make.": "Isključeno: samo sigurnosne kopije koje napravite.",

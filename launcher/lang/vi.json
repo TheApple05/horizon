@@ -740,6 +740,8 @@
   "Players stay online: the world is saved, then zipped.": "Người chơi luôn trực tuyến: thế giới được lưu lại, sau đó được nén lại.",
   "Zips the world and the server's settings into its backups folder.": "Nén thế giới và cài đặt của máy chủ vào thư mục sao lưu của nó.",
   "This server's Horizon is too old to list its backups here: they're in its backups folder. Update it below.": "Horizon của máy chủ này đã quá cũ để liệt kê các bản sao lưu của nó ở đây: chúng nằm trong thư mục sao lưu của nó. Cập nhật nó dưới đây.",
+  "Undo last update": "Hoàn tác lần cập nhật gần nhất",
+  "Independent data mods and resource packs only": "Chỉ dành cho mod dữ liệu độc lập và gói tài nguyên",
   "Back up automatically": "Tự động sao lưu",
   "On: every {every} while the server runs, keeping the last {keep}. Backups you make yourself are never deleted.": "Bật: cứ {every} trong khi máy chủ chạy, giữ {keep} cuối cùng. Các bản sao lưu bạn tự tạo sẽ không bao giờ bị xóa.",
   "Off: only the backups you make.": "Tắt: chỉ những bản sao lưu bạn thực hiện.",

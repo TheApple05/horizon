@@ -738,6 +738,8 @@
   "Players stay online: the world is saved, then zipped.": "Oyunçular onlayn qalırlar: dünya xilas olur, sonra sıxılır.",
   "Zips the world and the server's settings into its backups folder.": "Dünyanı və server parametrlərini ehtiyat nüsxələri qovluğuna köçürür.",
   "This server's Horizon is too old to list its backups here: they're in its backups folder. Update it below.": "Bu serverin Horizon ehtiyat nüsxələrini burada sadalamaq üçün çox köhnədir: onlar onun ehtiyat nüsxələri qovluğundadır. Aşağıda yeniləyin.",
+  "Undo last update": "Son yeniləməni geri al",
+  "Independent data mods and resource packs only": "Yalnız müstəqil məlumat modları və resurs paketləri",
   "Back up automatically": "Avtomatik yedəkləyin",
   "On: every {every} while the server runs, keeping the last {keep}. Backups you make yourself are never deleted.": "Aktivdir: server işlədiyi müddətdə hər {every}, sonuncu {keep} saxlanılır. Özünüz hazırladığınız ehtiyat nüsxələri heç vaxt silinmir.",
   "Off: only the backups you make.": "Deaktiv: yalnız etdiyiniz ehtiyat nüsxələri.",

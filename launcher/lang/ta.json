@@ -738,6 +738,8 @@
   "Players stay online: the world is saved, then zipped.": "வீரர்கள் ஆன்லைனில் இருப்பார்கள்: உலகம் சேமிக்கப்பட்டது, பின்னர் ஜிப் செய்யப்படுகிறது.",
   "Zips the world and the server's settings into its backups folder.": "உலகத்தையும் சேவையகத்தின் அமைப்புகளையும் அதன் காப்பு கோப்புறையில் ஜிப் செய்கிறது.",
   "This server's Horizon is too old to list its backups here: they're in its backups folder. Update it below.": "இந்த சேவையகத்தின் Horizon அதன் காப்புப்பிரதிகளை இங்கே பட்டியலிட மிகவும் பழையது: அவை அதன் காப்பு கோப்புறையில் உள்ளன. அதை கீழே புதுப்பிக்கவும்.",
+  "Undo last update": "கடைசிப் புதுப்பிப்பைத் திரும்பப் பெறு",
+  "Independent data mods and resource packs only": "தனித்துச் செயல்படும் தரவு மோடுகள் மற்றும் வளத் தொகுப்புகள் மட்டும்",
   "Back up automatically": "தானாக காப்புப்பிரதி எடுக்கவும்",
   "On: every {every} while the server runs, keeping the last {keep}. Backups you make yourself are never deleted.": "ஆன்: ஒவ்வொரு {every} சர்வர் இயங்கும் போது, கடைசி {keep} ஐ வைத்து. நீங்களே உருவாக்கும் காப்புப்பிரதிகள் ஒருபோதும் நீக்கப்படாது.",
   "Off: only the backups you make.": "ஆஃப்: நீங்கள் செய்யும் காப்புப்பிரதிகள் மட்டுமே.",

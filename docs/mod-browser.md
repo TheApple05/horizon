@@ -21,7 +21,7 @@ mods, `.hnmod`) aren't on Modrinth or CurseForge yet (Modrinth has no `horizon` 
 
 Mods, resource packs and shader packs go into the game folder of the instance selected in the sidebar, and the
 Installed list, updates and Remove are that instance's: picking another instance reads its list. The page says which
-instance it installs into when there is more than one. The CLI's `mods list|install|update|remove|enable|disable` take
+instance it installs into when there is more than one. The CLI's `mods list|install|update|undo|remove|enable|disable` take
 `--instance <name>` (default: the selected one). A modpack becomes an instance of its own.
 
 By default a search shows only what runs: Java mods made for 26.3, resource packs made for 26.3, and every modpack. **Show everything** lists the rest of the kind too, each marked with how well it runs; what doesn't run is
@@ -175,22 +175,34 @@ horizon-launcher mods update [faithful-32x] [--check]
 horizon-launcher mods remove faithful-32x
 ```
 
-### Future work · undo a completed update
+### Undo a completed update
 
-Interrupted browser updates can roll back before the next launch. A completed update has no retained undo
-copy today. Installing a registry modpack again still replaces members individually. New Java installs that
-add several packages also lack a single commit for the whole set.
+Before updating, turn on **Back up automatically** in the installed list for that instance. It starts off.
+The switch sets a 256 MiB limit. After a successful update, choose **Undo last update** to restore the
+whole batch in one action. You can close and reopen the launcher first. An offline update check can fail
+while Undo remains available. The command line uses the same instance and the same backup.
 
-A first **Undo** action would cover only independent, non-executable resource packs. Keep it off by default.
-Ask the player to opt into a per-instance storage limit before retaining one previous generation. Count all
-retained bytes and leave the last good copy intact on failure. Show when an update would exceed the limit.
+```sh
+horizon-launcher mods undo --limit-mib 128
+horizon-launcher mods update
+horizon-launcher mods undo
+```
 
-Under the instance lock, bind the retained generation to the user's approved plan and the current manifest.
-Before restoring, verify both generations, file ownership, disabled flags, current pins, source trust and
-revocation status. Refuse an unknown or changed state. Journal the restore so a crash can resume it safely.
-Keep saves and player settings outside the restore. Test edits made after the update, unavailable catalogs,
-a newly revoked package, low space and interruption at each rename. Native builds, Java code, dependencies
-and save migrations need separate compatibility and recovery tests before extending Undo to them.
+One backup covers independent resource pack ZIPs and Horizon data mods without code. The launcher
+rejects a batch before replacing any live file if a selected file is ineligible or if the old packages,
+manifest, journal and seal exceed the limit. Space is also needed temporarily for staging and replacing
+a previous backup. Turn off retention or use `--limit-mib 0` to update without keeping a new backup.
+That change by itself leaves the existing copy intact.
+
+Undo consumes the backup. It checks the instance, update identity, both manifests, packages and disabled
+flags under the update lock. For Horizon mods and packs it needs the matching historical release in the
+locally available registry. It refuses known revocations, conflicting pins, unreadable metadata and trust
+changes. An offline launcher cannot see later changes to the remote registry. An interruption during
+restore uses the same recovery on restart as an interrupted update.
+
+Saves and settings stay as they are. Back up worlds separately before opening them with changed mods.
+Native builds, Java code, dependencies, modpack installation and world migrations have separate lifecycles.
+A completed browser update with backups off does not offer undo.
 
 ## Sources
 

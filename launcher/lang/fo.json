@@ -738,6 +738,8 @@
   "Players stay online: the world is saved, then zipped.": "Spælarar halda seg online: heimurin er bjargaður, síðani zippaður.",
   "Zips the world and the server's settings into its backups folder.": "Zippar heimin og innstillingarnar hjá ambætaranum inn í sína backup mappu.",
   "This server's Horizon is too old to list its backups here: they're in its backups folder. Update it below.": "Horizon hjá hesum ambætaranum er ov gamal til at lista backup'ini her: tey eru í backup-mappuni. Dagfør tað niðanfyri.",
+  "Undo last update": "Angra seinastu dagføring",
+  "Independent data mods and resource packs only": "Bert sjálvstøðug dátumodd og tilfeingispakkar",
   "Back up automatically": "Tak backup sjálvvirkandi",
   "On: every {every} while the server runs, keeping the last {keep}. Backups you make yourself are never deleted.": "Á: hvønn {every} meðan ambætarin koyrir, og heldur seinasta {keep}. Backup'ir tú gert sjálvur verða ongantíð strikaðir.",
   "Off: only the backups you make.": "Sløkt: bert tey backup tú gert.",

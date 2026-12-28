@@ -738,6 +738,8 @@
   "Players stay online: the world is saved, then zipped.": "Ndị na-egwu egwuregwu na-anọ n'ịntanetị: a na-echekwa ụwa, wee zipu ya.",
   "Zips the world and the server's settings into its backups folder.": "Zips ụwa na ntọala sava n'ime nchekwa ndabere ya.",
   "This server's Horizon is too old to list its backups here: they're in its backups folder. Update it below.": "Ihe nkesa Horizon nke a emeela agadi nke ukwuu idepụta ndabere ya ebe a: ha nọ na nchekwa ndabere ya. Melite ya n'okpuru.",
+  "Undo last update": "Kagbuo mmelite ikpeazụ",
+  "Independent data mods and resource packs only": "Naanị mod data ndị kwụụrụ onwe ha na ngwugwu akụrụngwa",
   "Back up automatically": "Kwado na-akpaghị aka",
   "On: every {every} while the server runs, keeping the last {keep}. Backups you make yourself are never deleted.": "Na: kwa {every} mgbe ihe nkesa na-agba ọsọ, na-edebe {keep} ikpeazụ. A naghị ehichapụ nkwado ndabere nke ị na-eme onwe gị.",
   "Off: only the backups you make.": "Gbanyụọ: naanị nkwado ndabere na mpaghara ị na-eme.",

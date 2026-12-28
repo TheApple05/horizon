@@ -740,6 +740,8 @@
   "Players stay online: the world is saved, then zipped.": "Jucătorii rămân online: lumea este salvată, apoi arhivată.",
   "Zips the world and the server's settings into its backups folder.": "Arhivă lumea și setările serverului în folderul de copii de rezervă.",
   "This server's Horizon is too old to list its backups here: they're in its backups folder. Update it below.": "Horizonul acestui server este prea vechi pentru a-și lista copiile de rezervă aici: acestea se află în folderul său de copii de rezervă. Actualizați-l mai jos.",
+  "Undo last update": "Anulează ultima actualizare",
+  "Independent data mods and resource packs only": "Doar moduri de date independente și pachete de resurse",
   "Back up automatically": "Backup automat",
   "On: every {every} while the server runs, keeping the last {keep}. Backups you make yourself are never deleted.": "Pornit: la fiecare {every} în timp ce serverul rulează, păstrând ultimul {keep}. Backup-urile pe care le faci singur nu sunt niciodată șterse.",
   "Off: only the backups you make.": "Off: doar copiile de rezervă pe care le faceți.",

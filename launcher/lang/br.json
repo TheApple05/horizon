@@ -738,6 +738,8 @@
   "Players stay online: the world is saved, then zipped.": "Chom a ra ar c'hoarierien enlinenn : enrollet e vez ar bed, goude-se zipet.",
   "Zips the world and the server's settings into its backups folder.": "Enrollañ a ra ar bed hag arventennoù ar servijer en e renkell gwareziñ.",
   "This server's Horizon is too old to list its backups here: they're in its backups folder. Update it below.": "Re gozh eo Horizon ar servijer-mañ evit menegiñ e enrolladennoù amañ : en e renkell enrolladennoù emaint. Hizivait anezhañ amañ dindan.",
+  "Undo last update": "Dizober an hizivadenn diwezhañ",
+  "Independent data mods and resource packs only": "Modoù roadennoù dizalc'h ha pakadoù loazioù hepken",
   "Back up automatically": "Enrollañ ent emgefre",
   "On: every {every} while the server runs, keeping the last {keep}. Backups you make yourself are never deleted.": "War : bep {every} e-keit ma vez ar servijer o vont en-dro, en ur virout an {keep} diwezhañ. Ne vez ket diverket an enrolladennoù graet ganeoc'h hoc'h-unan.",
   "Off: only the backups you make.": "Diweredekaet : ar gwarezoù a rit hepken.",

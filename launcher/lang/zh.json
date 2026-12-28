@@ -740,6 +740,8 @@
   "Players stay online: the world is saved, then zipped.": "玩家保持在线：世界先保存，然后压缩为 zip。",
   "Zips the world and the server's settings into its backups folder.": "将世界和服务器设置压缩到其备份文件夹中。",
   "This server's Horizon is too old to list its backups here: they're in its backups folder. Update it below.": "此服务器的 Horizon 版本过旧，无法在此列出其备份：备份存放在其备份文件夹中。请在下方更新。",
+  "Undo last update": "撤销上次更新",
+  "Independent data mods and resource packs only": "仅限独立数据模组和资源包",
   "Back up automatically": "自动备份",
   "On: every {every} while the server runs, keeping the last {keep}. Backups you make yourself are never deleted.": "开启：服务器运行时每 {every} 备份一次，保留最近 {keep} 份。手动创建的备份绝不会被删除。",
   "Off: only the backups you make.": "关闭：仅保留你手动创建的备份。",

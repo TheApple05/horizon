@@ -740,6 +740,8 @@
   "Players stay online: the world is saved, then zipped.": "Žaidėjai lieka prisijungę: pasaulis išsaugomas, tada užrakinamas.",
   "Zips the world and the server's settings into its backups folder.": "Sujungia pasaulį ir serverio nustatymus į atsarginių kopijų aplanką.",
   "This server's Horizon is too old to list its backups here: they're in its backups folder. Update it below.": "Šio serverio „Horizon“ yra per senas, kad būtų galima čia išvardyti atsargines kopijas: jos yra atsarginių kopijų aplanke. Atnaujinkite jį žemiau.",
+  "Undo last update": "Atšaukti paskutinį naujinimą",
+  "Independent data mods and resource packs only": "Tik nepriklausomi duomenų modai ir išteklių paketai",
   "Back up automatically": "Automatiškai kurti atsargines kopijas",
   "On: every {every} while the server runs, keeping the last {keep}. Backups you make yourself are never deleted.": "Įjungta: kas {every}, kol serveris veikia, išlaikant paskutinius {keep}. Jūsų pačių sukurtos atsarginės kopijos niekada neištrinamos.",
   "Off: only the backups you make.": "Išjungta: tik jūsų sukurtos atsarginės kopijos.",
