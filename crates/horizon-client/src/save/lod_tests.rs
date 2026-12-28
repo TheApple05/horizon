@@ -489,13 +489,20 @@ fn local_hit_and_queued_detail_keep_the_shared_decode_deadline() {
 }
 
 #[test]
-fn collision_chains_preserve_recency_and_signed_chunk_identity() {
+fn colliding_hints_preserve_recency_and_signed_chunk_identity() {
     let mut cache = LocalChunks::default();
     let mut reference = std::collections::VecDeque::new();
     for i in 0..4096_i32 {
         let x = if i % 3 == 0 { -1 } else { (i * 61 % 193) - 96 };
-        // Same bucket with changing coordinates, plus a second chain.
+        // Force changing coordinates into the same two hint slots.
         let key = (if i % 5 == 0 { 1 } else { 0 } - 157 * x, x);
+        if i % 97 == 0 {
+            // Even a hint to an unrelated live slot must preserve the
+            // exact lookup and eviction order.
+            cache.hints.fill(cache.oldest);
+        } else if i % 43 == 0 {
+            cache.hints.fill(END);
+        }
         let mut slot = cache.find(key);
         let position = reference.iter().position(|entry| *entry == key);
         assert_eq!(slot != END, position.is_some());

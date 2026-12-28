@@ -4662,7 +4662,7 @@ impl LodObservation {
 }
 
 /// The sampler reuses 128 chunks. Index them without moving their full
-/// observations on every hit. A bucket collision always checks both coordinates.
+/// observations on every hit. The sorted index stores only slot numbers.
 const WORKER_LIMIT: usize = 128;
 const END: u8 = u8::MAX;
 struct LocalChunk {
@@ -4670,12 +4670,11 @@ struct LocalChunk {
     data: LodObservation,
     older: u8,
     newer: u8,
-    previous: u8,
-    next: u8,
 }
 struct LocalChunks {
     slots: Vec<LocalChunk>,
-    heads: [u8; 256],
+    by_key: [u8; WORKER_LIMIT],
+    hints: [u8; WORKER_LIMIT],
     newest: u8,
     oldest: u8,
 }
@@ -4683,36 +4682,44 @@ impl Default for LocalChunks {
     fn default() -> Self {
         Self {
             slots: Vec::new(),
-            heads: [END; 256],
+            by_key: [END; WORKER_LIMIT],
+            hints: [END; WORKER_LIMIT],
             newest: END,
             oldest: END,
         }
     }
 }
 impl LocalChunks {
-    fn bucket((x, z): (i32, i32)) -> usize {
-        // Mix high bits too. A low-byte index put chunks spaced by 256
-        // in a single chain even when every slot was free.
-        ((x as u32)
-            .wrapping_add((z as u32).wrapping_mul(157))
-            .wrapping_mul(0x9e37_79b9)
-            >> 24) as usize
+    fn hint((x, z): (i32, i32)) -> usize {
+        // Consecutive columns occupy consecutive slots. Fold in higher
+        // bits so a long stride need not keep selecting the same one.
+        let h = (x as u32).wrapping_add((z as u32).wrapping_mul(157));
+        ((h ^ (h >> 8) ^ (h >> 16) ^ (h >> 24)) as usize) % WORKER_LIMIT
+    }
+    fn search(&self, key: (i32, i32), n: usize) -> std::result::Result<usize, usize> {
+        self.by_key[..n].binary_search_by_key(&key, |i| self.slots[*i as usize].key)
     }
     fn find(&self, key: (i32, i32)) -> u8 {
-        // Consecutive cells often reuse one chunk, even when its bucket
-        // has a long chain of unrelated coordinates.
         if self.newest != END && self.slots[self.newest as usize].key == key {
             return self.newest;
         }
-        let mut i = self.heads[Self::bucket(key)];
-        while i != END {
-            let slot = &self.slots[i as usize];
-            if slot.key == key {
-                return i;
-            }
-            i = slot.next;
+        // A hint may have been displaced or its slot recycled. Only
+        // accept a full coordinate match. Reach the same result without
+        // any hints via a bounded search over the sorted live slots.
+        let guess = self.hints[Self::hint(key)];
+        if guess != END && self.slots[guess as usize].key == key {
+            return guess;
         }
-        END
+        if self.newest != END {
+            let second = self.slots[self.newest as usize].older;
+            if second != END && self.slots[second as usize].key == key {
+                return second;
+            }
+        }
+        match self.search(key, self.slots.len()) {
+            Ok(p) => self.by_key[p],
+            Err(_) => END,
+        }
     }
     fn touch(&mut self, i: u8) {
         if self.newest == i {
@@ -4731,7 +4738,6 @@ impl LocalChunks {
         self.newest = i;
     }
     fn insert(&mut self, key: (i32, i32), data: LodObservation) -> u8 {
-        let bucket = Self::bucket(key);
         let i = if self.slots.len() < WORKER_LIMIT {
             let i = self.slots.len() as u8;
             self.slots.push(LocalChunk {
@@ -4739,8 +4745,6 @@ impl LocalChunks {
                 data,
                 older: self.newest,
                 newer: END,
-                previous: END,
-                next: self.heads[bucket],
             });
             if self.newest == END {
                 self.oldest = i;
@@ -4751,30 +4755,21 @@ impl LocalChunks {
             i
         } else {
             let i = self.oldest;
-            let old = Self::bucket(self.slots[i as usize].key);
-            // Unlink the evicted chunk before reading the destination
-            // head. Both keys may belong to the same bucket.
-            let LocalChunk { previous, next, .. } = self.slots[i as usize];
-            if previous == END {
-                self.heads[old] = next;
-            } else {
-                self.slots[previous as usize].next = next;
-            }
-            if next != END {
-                self.slots[next as usize].previous = previous;
-            }
+            let old = self
+                .search(self.slots[i as usize].key, WORKER_LIMIT)
+                .unwrap();
+            self.by_key.copy_within(old + 1.., old);
             self.touch(i);
             let entry = &mut self.slots[i as usize];
             entry.key = key;
             entry.data = data;
-            entry.previous = END;
-            entry.next = self.heads[bucket];
             i
         };
-        if self.heads[bucket] != END {
-            self.slots[self.heads[bucket] as usize].previous = i;
-        }
-        self.heads[bucket] = i;
+        let n = self.slots.len() - 1;
+        let pos = self.search(key, n).unwrap_err();
+        self.by_key.copy_within(pos..n, pos + 1);
+        self.by_key[pos] = i;
+        self.hints[Self::hint(key)] = i;
         i
     }
 }
