@@ -50,6 +50,9 @@ def catalog(db, root):
         match = re.fullmatch(r"r\.(-?[0-9]+)\.(-?[0-9]+)\.mca", file.name)
         if not match or not file.is_file(follow_symlinks=False):
             raise ValueError(f"invalid region: {file.path}")
+        # DirEntry.stat can return zero for the link count on Windows.
+        if Path(file.path).lstat().st_nlink != 1:
+            raise ValueError(f"region has multiple links: {file.path}")
         x, z = map(int, match.groups())
         if file.name != f"r.{x}.{z}.mca":
             raise ValueError(f"invalid region name: {file.name}")

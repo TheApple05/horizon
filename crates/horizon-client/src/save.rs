@@ -2864,12 +2864,13 @@ impl SaveDir {
             if !self.lod_saved(x, z) {
                 return None;
             }
-            let mut region = RegionFile::open(self.region_path("region", x >> 5, z >> 5)).ok()?;
-            let mut root = region
-                .read(ChunkPos::new(x, z))
-                .ok()??
-                .nbt(Limits::default())
-                .ok()?;
+            let mut root = RegionFile::read_chunk(
+                self.region_path("region", x >> 5, z >> 5),
+                ChunkPos::new(x, z),
+            )
+            .ok()??
+            .nbt(Limits::default())
+            .ok()?;
             self.upgrade_record(Folder::Region, &mut root).ok()?;
             root
         };
@@ -5405,11 +5406,12 @@ impl SaveDir {
             pending.as_ref()
         } else {
             // Far-only reads must not populate the gameplay region cache across the whole view.
-            let mut region = RegionFile::open(self.region_path("region", x >> 5, z >> 5))?;
-            let mut root = region
-                .read(ChunkPos::new(x, z))?
-                .ok_or("saved chunk disappeared")?
-                .nbt(Limits::default())?;
+            let mut root = RegionFile::read_chunk(
+                self.region_path("region", x >> 5, z >> 5),
+                ChunkPos::new(x, z),
+            )?
+            .ok_or("saved chunk disappeared")?
+            .nbt(Limits::default())?;
             self.upgrade_record(Folder::Region, &mut root)?;
             from_disk = root;
             &from_disk
