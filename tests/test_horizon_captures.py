@@ -3,13 +3,14 @@
 import json
 import unittest
 
+from tools import lod_storage_bench as hlod
 from tools.horizon_proof import captures, frames, residency
 from tools.horizon_proof.proof_check import digest
 
 if __package__:
-    from . import test_horizon_frames, test_horizon_mapping
+    from . import test_horizon_compute, test_horizon_frames, test_horizon_mapping, test_horizon_storage
 else:
-    import test_horizon_frames, test_horizon_mapping
+    import test_horizon_compute, test_horizon_frames, test_horizon_mapping, test_horizon_storage
 
 
 class Replay(unittest.TestCase):
@@ -48,9 +49,14 @@ class Replay(unittest.TestCase):
         (root / "residency-profile.json").write_text(json.dumps(profile))
         memory = root / "memory.jsonl"
         memory.write_text("".join(json.dumps(event) + "\n" for event in events))
+        counters = root / "compute-profile.json"
+        counters.write_text(json.dumps(test_horizon_compute.fixture(result["workload_sha256"])))
+        samples = root / "counters.jsonl"
+        samples.write_text("".join(json.dumps(row) + "\n" for row in test_horizon_compute.samples(digest(counters))))
         self.plan = dict(
-            workload="W08",
+            workload="W08", device="test",
             captures=dict(
+                compute=digest(counters),
                 frames=digest(root / "profile.json"),
                 mapping=digest(clock.plan),
                 residency=digest(root / "residency-profile.json"),
@@ -58,6 +64,7 @@ class Replay(unittest.TestCase):
             ),
         )
         self.row = dict(
+            cpu_core_ns=10**9, gpu_busy_ns=500_000_000, energy_uj=30_000_000,
             host_peak_bytes=490000000,
             device_peak_bytes=300000000,
             combined_peak_bytes_upper=490000000,
@@ -74,10 +81,14 @@ class Replay(unittest.TestCase):
         roles = dict(
             native_frames=native,
             residency=memory,
+            compute=samples,
             mapping=clock.events,
             presentation=root / "capture.json",
             input=root / "inputs.csv",
         )
+        frozen, roles["storage"], sizes = test_horizon_storage.fixture(root, workload)
+        self.plan["captures"]["storage"] = frozen
+        self.row.update(sizes)
         self.row["evidence"] = {
             name: dict(file=path.name, sha256=digest(path)) for name, path in roles.items()
         }
@@ -87,6 +98,75 @@ class Replay(unittest.TestCase):
 
     def test_matched_traces(self):
         self.replay()
+
+    def test_compute_totals_and_raw_counters_must_match(self):
+        for key in ("cpu_core_ns", "gpu_busy_ns", "energy_uj"):
+            self.row[key] -= 1
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, key):
+                self.replay()
+            self.row[key] += 1
+        path = self.root / "counters.jsonl"
+        path.write_bytes(b"?")
+        self.row["evidence"]["compute"]["sha256"] = digest(path)
+        with self.assertRaises(ValueError):
+            self.replay()
+
+    def test_compute_observer_cannot_shift_the_window_or_omit_a_helper(self):
+        path = self.root / "compute-profile.json"
+        profile = json.loads(path.read_text())
+        for change in (dict(run="alien"), dict(device="alien"), dict(workload_sha256="de" * 32),
+                       dict(processes=["game"]), dict(start_ns=1), dict(duration_ns=10**9 - 1)):
+            path.write_text(json.dumps({**profile, **change}))
+            self.plan["captures"]["compute"] = digest(path)
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, "compute scope"):
+                self.replay()
+
+    def test_storage_costs_include_temporary_files_and_superseded_records(self):
+        for key in ("temp_disk_peak_bytes", "allocated_lod_bytes", "logical_lod_bytes",
+                    "obsolete_record_bytes", "hlp2_minimum_bytes"):
+            self.row[key] -= 1
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, key):
+                self.replay()
+            self.row[key] += 1
+        self.row["hlp2_plans"] = {}
+        with self.assertRaisesRegex(ValueError, "partition"):
+            self.replay()
+
+    def omit_outlying_chunk(self, change_oracle=False):
+        path = self.root / "storage-image/0/r.0.0.hlod"
+        with path.open("rb") as stream:
+            _, chunks, _ = hlod.read_hlod(stream)
+        path.write_bytes(test_horizon_storage.region(chunks[:-1]))
+        if change_oracle:
+            spec = self.root / "storage-profile.json"
+            profile = json.loads(spec.read_text())
+            with path.open("rb") as stream:
+                stats = hlod.benchmark(stream, profile["page_cap"])
+            profile["canonical"]["0/r.0.0.hlod"] = stats["canonical_sha256"]
+            spec.write_text(json.dumps(profile))
+            self.plan["captures"]["storage"] = digest(spec)
+        stream = self.root / "storage.jsonl"
+        rows = [json.loads(line) for line in stream.read_text().splitlines()]
+        rows[0]["profile_sha256"] = self.plan["captures"]["storage"]
+        next(r for r in rows if r.get("path") == "0/r.0.0.hlod").update(
+            sha256=digest(path), size=path.stat().st_size)
+        stream.write_text("".join(json.dumps(row) + "\n" for row in rows))
+        self.row["evidence"]["storage"]["sha256"] = digest(stream)
+
+    def test_rehashed_storage_must_match_the_frozen_projection(self):
+        self.omit_outlying_chunk()
+        with self.assertRaisesRegex(ValueError, "oracle"):
+            self.replay()
+
+    def test_storage_coverage_includes_the_outlying_chunk_even_if_the_oracle_omits_it(self):
+        self.omit_outlying_chunk(change_oracle=True)
+        with self.assertRaisesRegex(ValueError, "missing stored chunk"):
+            self.replay()
+
+    def test_storage_ledger_cannot_ignore_auxiliary_files(self):
+        (self.root / "storage-image/rollback").write_bytes(b"another generation")
+        with self.assertRaisesRegex(ValueError, "final ledger"):
+            self.replay()
 
     def test_mapping_requires_the_same_world_even_in_the_same_scenario(self):
         clock = self.clock
