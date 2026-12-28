@@ -1,0 +1,249 @@
+name: Windows developer SDK and native rendering fixture
+on:
+  push:
+    branches: [agent-ci-headless-4a030670]
+    paths: [.github/workflows/agent-registry.yml]
+permissions:
+  contents: read
+env:
+  HORIZON_TELEMETRY_URL: "off"
+  HORIZON_NO_AUDIO: "1"
+  PYTHONUTF8: "1"
+  CARGO_BUILD_JOBS: "2"
+  CMAKE_BUILD_PARALLEL_LEVEL: "2"
+jobs:
+  sdk:
+    if: github.repository == 'TheApple05/horizon'
+    name: Check Windows developer SDK
+    runs-on: windows-2025
+    timeout-minutes: 285
+    env:
+      CARGO_INCREMENTAL: "0"
+      HORIZON_LAUNCHER_NO_SELF_UPDATE: "1"
+      CFLAGS_x86_64_pc_windows_gnu: -DSDL_USE_BUILTIN_OPENGL_DEFINITIONS=1
+      CXXFLAGS_x86_64_pc_windows_gnu: -DSDL_USE_BUILTIN_OPENGL_DEFINITIONS=1
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: 7959667f2c22606a7e6a00fba0cc4148a73ab7bc
+      - name: Check the integrated source tree
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = 7959667f2c22606a7e6a00fba0cc4148a73ab7bc
+          test "$(git rev-parse HEAD^{tree})" = f0c1404228af3e2523f92ff41c0520080e59a3da
+          echo "Client ccb6e208 and tools 9bc173cb on main ec103f73"
+      - id: rust
+        run: echo "version=$(cat tools/ci/rust-version)" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
+        with:
+          toolchain: ${{ steps.rust.outputs.version }}-x86_64-pc-windows-gnu
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - run: bash -n tools/ci/fn_replace_check.sh
+      - name: Exact compiler host
+        env:
+          TARGET: x86_64-pc-windows-gnu
+        run: |
+          rustc -vV | grep -Fx "host: $TARGET"
+      - name: Build SDK from this revision
+        timeout-minutes: 180
+        run: python tools/prebuilt_game.py build prebuilt
+      - name: Check SDK exports
+        run: python tools/prebuilt_game.py exports prebuilt
+      - name: Link two dependent starter mods against the SDK alone
+        run: python tools/prebuilt_game.py smoke prebuilt
+      - name: Check launch contract on the installed client
+        timeout-minutes: 5
+        shell: python
+        run: |
+          import subprocess, json, os, pathlib, tempfile
+          import sys
+          sys.path.insert(0, str(pathlib.Path("tools").resolve()))
+          import prebuilt_game as sdk
+          for installation in (sdk.SMOKE, sdk.SMOKE_API):
+              path = pathlib.Path(installation, sdk.EXECUTABLE).resolve()
+              with tempfile.TemporaryDirectory() as home:
+                  env = dict(os.environ, HORIZON_HOME=home, HORIZON_LAUNCHER_HOME=home)
+                  raw = subprocess.check_output([path, "--launch-api"], env=env, cwd=home, timeout=60)
+                  api = json.loads(raw)
+                  assert api["launch_api"] == "0.1.3" and api["server_mod_http"] == 1
+                  flags = {v["name"] for v in api["options"]}
+                  assert {"--agent-session", "--agent-fps", "--control-socket"} <= flags
+                  print(installation, "supports agent sessions")
+      - name: Check installed runtime with and without native libraries using the missing-resources fixture
+        timeout-minutes: 10
+        run: python tools/prebuilt_game.py start prebuilt
+      - name: Release the SDK compiler outputs on this disposable runner
+        shell: python
+        run: |
+          from pathlib import Path
+          import shutil
+          root = Path.cwd().resolve()
+          cache = root / "target" / "prebuilt"
+          assert cache.resolve() == cache and (root / "prebuilt" / "horizon-prebuilt.json").is_file()
+          if cache.is_dir():
+              shutil.rmtree(cache)
+      - name: Build the launcher on its Windows MSVC host
+        env:
+          CARGO_PROFILE_DEV_DEBUG: "0"
+          RUSTFLAGS: -C target-feature=+crt-static
+        run: |
+          set -euo pipefail
+          df -h .
+          rustup toolchain install 1.99.1-x86_64-pc-windows-msvc --profile minimal
+          cd launcher
+          cargo +1.99.1-x86_64-pc-windows-msvc build --locked --bin horizon-launcher
+          df -h .
+      - name: Install the three render hooks and verify their shared library imports
+        shell: python
+        run: |
+          from pathlib import Path
+          import hashlib, json, os, re, shutil, subprocess, sys, tempfile
+          sys.path.insert(0, str(Path.cwd()))
+          from tools import lab, prebuilt_game as sdk, test_native_render_registry as registry
+          revision = "7959667f2c22606a7e6a00fba0cc4148a73ab7bc"
+          assert revision == sdk.head()
+          work = Path(tempfile.mkdtemp(prefix="hz", dir=os.environ["RUNNER_TEMP"]))
+          env = dict(os.environ, HORIZON_LAUNCHER_NO_SELF_UPDATE="1",
+                     HORIZON_LAUNCHER_DEVELOPER_SDK=str(Path("prebuilt").resolve()))
+          for key in ("HORIZON_HOME", "HORIZON_LAUNCHER_HOME", "HORIZON_LAUNCHER_TRASH",
+                      "HORIZON_LAUNCHER_CLIPBOARD", "HORIZON_LAUNCHER_DESKTOP", "XDG_DATA_HOME", "XDG_CONFIG_HOME"):
+              folder = work / key
+              folder.mkdir()
+              env[key] = str(folder)
+          data = Path(env["HORIZON_LAUNCHER_HOME"])
+          # The test is a developer install fixture. Nothing in it claims to be an official release.
+          version = "developer-" + hashlib.sha256(revision.encode()).hexdigest()
+          directory = data / "versions" / version
+          shutil.copytree(sdk.SMOKE_API, directory)
+          (directory / "developer.json").write_text(json.dumps({"revision":revision}))
+          subprocess.run(["git", "-c", "core.autocrlf=false", "-c", "core.eol=lf", "archive",
+                          "--format=tar", "-o", directory / "developer-source.tar", "HEAD"], check=True)
+          resources = directory / ".local" / "horizon-client" / lab.VERSION
+          resources.mkdir(parents=True)
+          # A synthetic installation for native-build only, matching the launcher test fixture.
+          for report in ("horizon-resources.json", "registries.json"):
+              (resources / report).write_text("{}")
+          (directory / ".installed").touch()
+          mods = work / "mods"
+          registry.stage_mod(mods)
+          manifest = mods / "render_registry" / "horizon-mod.toml"
+          tool = Path("crates/horizon-mod-package/src/mixins_tool.rs").read_text()
+          mixins = re.search(r'pub const REV: &str = "([0-9a-f]{40})";',tool).group(1)
+          import tomllib
+          descriptor = manifest.read_text().replace('horizon = "HEAD"',f'horizon = "{revision}"')
+          descriptor = descriptor.replace('mixins = "MIXINS"',f'mixins = "{mixins}"')
+          native = tomllib.loads(descriptor)["native"]
+          assert native["horizon"] == revision and native["mixins"] == mixins
+          assert [(m["id"], m["kind"]) for m in native["mixin"]] == [(w, "HEAD") for w, _ in registry.WRITERS]
+          manifest.write_text(descriptor)
+          (mods / "render_registry").rename(mods / registry.MOD)
+          def digest(p):
+              with p.open("rb") as f:
+                  return hashlib.file_digest(f,"sha256").hexdigest()
+          host = Path("prebuilt/deps/horizon_mod_host.dll")
+          original = digest(host)
+          launcher = Path("launcher/target/debug/horizon-launcher.exe").resolve()
+          build = subprocess.run([launcher, "native-build", mods, "--version", version, "--profile",
+                                  "optimized", "--trust-native-code"], env=env, timeout=3000)
+          logpath = data / "native" / "build.log"
+          if build.returncode and logpath.exists():
+              print("The developer install failed. Raw build logs remain on the disposable runner.")
+          build.check_returncode()
+          log = logpath.read_text()
+          assert "Function replacement:" in log
+          assert "Native mods route: prebuilt." in log
+          record, = (data / "versions").glob("native-*/native-mods.json")
+          engine = record.parent
+          registry.check_install(engine)
+          assert original == digest(engine / host.name) == digest(host)
+          assert b"horizon-private-holder-v2;" in (engine / sdk.EXECUTABLE).read_bytes()
+          raw = subprocess.check_output([engine / sdk.EXECUTABLE, "--launch-api"], cwd=work, env=env, timeout=60)
+          assert "--agent-session" in {o["name"] for o in json.loads(raw)["options"]}
+          print("Windows install verified with the developer SDK. No release signature or gameplay claim.")
+          # Only the runtime and this in-tree fixture. Never pack homes, tools, logs or resource directories.
+          runtime = Path(os.environ["RUNNER_TEMP"]) / "runtime"
+          runtime.mkdir()
+          meta = json.loads(record.read_text())
+          assert meta["horizon"] == revision and not meta.get("left_out")
+          names = {sdk.EXECUTABLE, record.name}
+          for item in meta["libraries"]:
+              assert item["kind"] in ("mod", "patch")
+              assert re.fullmatch(r"[a-zA-Z0-9_.-]+\.dll", item["file"], flags=re.I)
+              assert item["sha256"] == digest(engine / item["file"])
+              names.add(item["file"])
+          names.update(path.name for path in sdk.runtime_libraries(Path("prebuilt")))
+          assert host.name in names
+          for name in names:
+              assert Path(name).name == name and (name in (sdk.EXECUTABLE, record.name) or name.lower().endswith(".dll"))
+              shutil.copyfile(engine / name, runtime / name)
+          bundle = Path("horizon-native-mods") / registry.MOD
+          components = ["horizon-mod.toml", "Cargo.toml", "src/lib.rs"]
+          components += [f"src/mixins/{writer}.rs" for writer, _ in registry.WRITERS]
+          for name in components:
+              item = bundle / name
+              assert digest(engine / item) == digest(mods / registry.MOD / name)
+              (runtime / item).parent.mkdir(parents=True, exist_ok=True)
+              shutil.copyfile(engine / item, runtime / item)
+          registry.check_install(runtime)
+          env["PATH"] = os.pathsep.join(p for p in env["PATH"].split(os.pathsep)
+                                     if p and not any((Path(p) / dll).is_file() for dll in sdk.MINGW_RUNTIME))
+          raw = subprocess.check_output([runtime / sdk.EXECUTABLE, "--launch-api"], cwd=work, env=env, timeout=60)
+          assert "--agent-session" in {o["name"] for o in json.loads(raw)["options"]}
+          print("Verified the copied runtime without MinGW DLL folders on PATH.")
+      - name: Seal only the verified developer runtime for the private test
+        shell: python
+        run: |
+          import pathlib, os, subprocess, zipfile, json, hashlib
+          tmp = pathlib.Path(os.environ['RUNNER_TEMP'])
+          folder = tmp / 'runtime'
+          cert = tmp / 'recipient.crt'
+          cert.write_text("""-----BEGIN CERTIFICATE-----
+          MIIEFTCCAn2gAwIBAgIUDDuM2LkdPABabUHdV67ruGmOr4IwDQYJKoZIhvcNAQEL
+          BQAwGjEYMBYGA1UEAwwPd2luZG93bGVzcy10ZXN0MB4XDTI2MTIyNzE5NDQzN1oX
+          DTI2MTIzMDE5NDQzN1owGjEYMBYGA1UEAwwPd2luZG93bGVzcy10ZXN0MIIBojAN
+          BgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAw8/oTkyJz/gpCiQlM52tiZmIaeA9
+          f4iijWrrELVDO4hc4zRtfwt9wZkIqe9CWPywJ0ergmePnM+eGKLy8hJ1DRKf7mPw
+          fHHQr67DNP77zhOsT2GfTe65plBpX7mMkT+tInalJ8xvN8+zpQ5bkiFNwz9PYpzN
+          Bjya2EwsIO9wsdAckGoXRF4nUAlUbxkVxy6HEFxM2Ium7pEY/vKZd+NEIJLLOkST
+          apLs8OcIA46KW2b9fPsDB97GpbkN/WPgyBaXgCGcjr/QbK1gcaFGi+AS/+FK3E6J
+          k5I9EfDUuR5NWQVyrub2R2Gd+l2efBMnzgpdEIRXMl8e50O1eESlSDoTmq3shxjk
+          +TrFsyaRfLmkhIZrXgYO8zocwIaf+k1QtaWYfmQfv3I/APz6dhHMmpTPUXGAs5da
+          Kgk0U8lnoXS7xExJjK9G7BYWWhd6qP5kd1D+19M62Y+4kV/WaDQ0ZU68P0J2hcbO
+          N3NTTsSD6OrA26L5aBFetkX47p5lDLoy9XnHAgMBAAGjUzBRMB0GA1UdDgQWBBS+
+          rJO6foSFyvnSAlhlk9aDk9g+KzAfBgNVHSMEGDAWgBS+rJO6foSFyvnSAlhlk9aD
+          k9g+KzAPBgNVHRMBAf8EBTADAQH/MA0GCSqGSIb3DQEBCwUAA4IBgQCUmhy36JSM
+          H/X5iREJRxNVF7j1x6GHrXB3r1CGJh+ngWhNzaw5SgJu/+1WKoJ857HwlIuoEBVh
+          /3fYriBdiK3R8dJbGb+5jOONAS69HmMgw3kjtsAphHVDYoSWswHHHK/cGHp9kT2v
+          AhZRunovBAUrtQ/IE+QjdY934szF1KGMaYOrIhxDY+A9LrnvG56Z4M8luiyZC5HT
+          6kUINz3QA40B0jXZlJ9I412UNr1c0M3iotbWMWJkl33YpRPrKOOpmWmDb3VRMf1o
+          IsG/+1wgMxNnVBV+JAEjnY1LFBK5wWx5JYNx9IQ9XRNSfSCv6sDZlkQCgWwVlmeu
+          jmgZpzdyvOA+QMUhT//QRY3c81jzAVGq7xQ74Su8hFrpAL9I/8SbkommZkBIcl7e
+          +2fd7xD/6x61wsmzt4XT22H/HDfVtsx2GGxFgcvkN1fQU5+rAoXSqWYdsPgtVSxm
+          4r7NrkL9DbC/3ve8+R2xrFSdNiwS3P9IxCuEFbeI6riYTKSQCYLWT0E=
+          -----END CERTIFICATE-----""",encoding='ascii')
+          checks = {}
+          with zipfile.ZipFile(tmp/'tests.zip','w',compression=zipfile.ZIP_DEFLATED,compresslevel=4) as bundle:
+              for f in sorted(folder.rglob("*")):
+                  if f.is_dir():
+                      continue
+                  assert not f.is_symlink() and f.resolve().is_relative_to(folder.resolve())
+                  relative = f.relative_to(folder).as_posix()
+                  with f.open('rb') as stream:
+                      checks[relative] = hashlib.file_digest(stream,'sha256').hexdigest()
+                  bundle.write(f,relative)
+              bundle.writestr('manifest.json',json.dumps(dict(revision="7959667f2c22606a7e6a00fba0cc4148a73ab7bc",files=checks)))
+          subprocess.run([r'C:\Program Files\Git\usr\bin\openssl.exe','cms','-encrypt','-binary','-aes-256-gcm',
+                          '-outform','DER','-in',tmp/'tests.zip','-out',tmp/'qualification.cms',cert],check=True)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: sealed-registry-windows
+          path: ${{ runner.temp }}/qualification.cms
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
