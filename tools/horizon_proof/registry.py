@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import subprocess
 from .captures import replay
+from .review_receipts import replay as review_receipts
 from .proof_check import Inventory, check, load, require, unique
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -219,7 +220,10 @@ def verify():
         check_revision(filter(None, paths.split("\0")))
         summaries = load(report)["cells"]
         for cell, planned in data["cells"].items():
-            replay(folder, cell, planned, summaries[cell], client=data["binary_sha256"])
+            replay(folder, cell, planned, summaries[cell], client=data["binary_sha256"],
+                   candidate=candidate, inventory=inventory)
+            review_receipts(folder, cell, planned, summaries[cell],
+                            candidate=candidate, client=data["binary_sha256"], inventory=inventory)
     return len(tasks), len(runs), total
 
 

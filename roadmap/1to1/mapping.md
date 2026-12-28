@@ -53,10 +53,12 @@ actually used its inputs.
 
 ## Capture completions
 
-The first event has exactly `plan_sha256` over the original plan bytes,
+For a standalone trace, the first event has exactly `plan_sha256` over the original plan bytes,
 `request_ns`, `uncertainty_ns`, `epoch` and `revision`. Record T0 when the
 request is accepted, before discovery and sampling. Give each completion
-its continuous sequence number starting at one. Order by completion time.
+its continuous sequence number starting at one. In registered replay, follow the
+[clock binding](CODEX.md#charge-the-entire-mapping-interval) for shared and
+separate mapping runs. Order by completion time.
 Read the actual output independently, including the revision. End T5 at
 presentation and T6 after reopen with repair disabled. A completion looks
 like this if the T1 output matches the example plan.
