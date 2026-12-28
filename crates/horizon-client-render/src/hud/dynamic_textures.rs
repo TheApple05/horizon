@@ -430,7 +430,14 @@ struct Entry {
 
 // Fractional alpha, including from filtering, needs the per-quad sort.
 fn cutout_skin(size: [u32; 2], nearest: bool, rgba: &[u8]) -> bool {
-    nearest && size == [64, 64] && rgba.chunks_exact(4).all(|p| matches!(p[3], 0 | 255))
+    nearest && size == [64, 64] && cutout_alpha(rgba)
+}
+
+fn cutout_alpha(rgba: &[u8]) -> bool {
+    rgba.as_chunks::<4>()
+        .0
+        .iter()
+        .all(|p| matches!(p[3], 0 | 255))
 }
 
 /// Client-thread table of live mod dynamic textures and their pending GPU commands.
@@ -755,7 +762,7 @@ impl DynamicTextures {
         if size == tex_size {
             entry.cutout_skin = cutout_skin(size, entry.nearest, rgba);
         } else if entry.cutout_skin {
-            entry.cutout_skin = rgba.chunks_exact(4).all(|p| matches!(p[3], 0 | 255));
+            entry.cutout_skin = cutout_alpha(rgba);
         }
         self.pending.push(DynamicTextureCommand::UpdateRegion {
             handle,

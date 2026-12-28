@@ -2173,6 +2173,12 @@ impl RenderPacks<'_> {
     pub fn has_cem(&self) -> bool {
         !self.cem.is_empty()
     }
+
+    /// A retained atlas pose would keep the old UVs when a pack switches
+    /// to a random variant or its blink frame between pose updates.
+    pub fn has_sprite_variants(&self, texture: &str) -> bool {
+        self.random.get(texture).is_some() || self.blinks.get(texture).is_some()
+    }
 }
 /// Acquires [`RenderPacks`] once for a batch of mob renders.
 pub fn packs(data: &MobData) -> RenderPacks<'_> {
@@ -6042,6 +6048,20 @@ mod emissive_tests {
             glow.iter().map(|v| v.normal).collect::<Vec<_>>(),
             body.iter().map(|v| v.normal).collect::<Vec<_>>()
         );
+    }
+
+    #[test]
+    fn retained_avatars_exclude_only_skins_with_sprite_variants() {
+        let data = data(&[
+            "assets/minecraft/textures/entity/player/wide/steve.png",
+            "assets/minecraft/textures/entity/player/wide/steve_blink.png",
+            "assets/minecraft/optifine/random/entity/player/slim/alex.properties",
+            "assets/minecraft/optifine/random/entity/player/slim/alex2.png",
+        ]);
+        let packs = packs(&data);
+        assert!(packs.has_sprite_variants("entity/player/wide/steve"));
+        assert!(packs.has_sprite_variants("entity/player/slim/alex"));
+        assert!(!packs.has_sprite_variants("entity/player/wide/kai"));
     }
 
     #[test]

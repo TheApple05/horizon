@@ -10336,8 +10336,11 @@ impl Game<'_> {
             if distant && horizon_client::mobs::render::avatar(mob) {
                 use distant_mobs::{Avatar, Texture};
                 let texture = dynamic_skin.map(Texture::Standalone).or_else(|| {
-                    lookup(mob.skin.as_deref().unwrap_or(&mob.kind.texture))
-                        .map(|uv| Texture::Atlas(uv.map(f32::to_bits)))
+                    let name = mob.skin.as_deref().unwrap_or(&mob.kind.texture);
+                    if mob_packs.has_sprite_variants(name) {
+                        return None;
+                    }
+                    lookup(name).map(|uv| Texture::Atlas(uv.map(f32::to_bits)))
                 });
                 reuses &= mob.death_time == 0
                     && !horizon_client::mobs::render::red_overlay(mob)
