@@ -142,8 +142,10 @@ def saved_loot(world, area):
     else:
         import anvil_dump as nbt
     files = list(world.rglob("entities/r.*.*.mca"))
-    if not files:
-        raise RuntimeError("no saved entity regions")
+    if not files and not (world / "level.dat").is_file():
+        raise RuntimeError("missing saved world")
+    # An empty frozen world can have no entity regions at all. The caller
+    # checks this result against the live level and the reopened one.
     rows, ids = [], set()
     for file in files:
         if "dimensions" in file.parts and "overworld" not in file.parts:
@@ -760,6 +762,11 @@ def run(args):
             ctl("open Load")
             bench.wait_loaded(ctl, lambda p: True, 180, bench.view_chunks(12))
             report["reloaded"] = state(ctl, boxes(args.side, args.floor))
+            if report["start_frozen"]:
+                # The level cannot have taken a gravity, merge or pickup step.
+                report["reloaded_loot"] = inspect_loot(ctl, report["loot_area"])
+                if report["reloaded_loot"] != report["saved_loot"]:
+                    raise RuntimeError("reloaded stacks, positions or XP differ from saved data")
             if affected:
                 report["saved_terrain"] = state(ctl, affected)
                 if report["terrain"] != report["saved_terrain"]:
