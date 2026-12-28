@@ -24,7 +24,12 @@ pub(super) struct PickRows {
 }
 
 impl PickRows {
-    fn candidates(&mut self, list: &horizon_client::join_seq::JoinList<PrimedTnt>, eye: [f64; 3], reach: f64) -> &[usize] {
+    fn candidates(
+        &mut self,
+        list: &horizon_client::join_seq::JoinList<PrimedTnt>,
+        eye: [f64; 3],
+        reach: f64,
+    ) -> &[usize] {
         // Keep the list across small camera moves and arbitrary turns. A
         // list stamp changes on every write, removal and level replacement.
         let center = eye.map(|x| (x / 4.0).round() * 4.0);
@@ -32,9 +37,11 @@ impl PickRows {
         if self.at != Some(key) {
             self.at = None;
             self.rows.clear();
-            self.rows.extend(list.iter().enumerate().filter_map(|(i,t)| {
-                possible(t, center, reach + 2.0).then_some(i)
-            }));
+            self.rows.extend(
+                list.iter()
+                    .enumerate()
+                    .filter_map(|(i, t)| possible(t, center, reach + 2.0).then_some(i)),
+            );
             self.at = Some(key);
         }
         &self.rows
@@ -47,10 +54,11 @@ fn possible(t: &PrimedTnt, eye: [f64; 3], reach: f64) -> bool {
     let size = f64::from(super::entity_sizes::MAX_SIZE);
     let side = reach + size / 2.0 + 1.0;
     let p = t.position;
-    t.id != 0 && !((p.x - eye[0]).abs() > side
-        || (p.z - eye[2]).abs() > side
-        || p.y - eye[1] > reach + 1.0
-        || eye[1] - p.y > reach + size + 1.0)
+    t.id != 0
+        && !((p.x - eye[0]).abs() > side
+            || (p.z - eye[2]).abs() > side
+            || p.y - eye[1] > reach + 1.0
+            || eye[1] - p.y > reach + size + 1.0)
 }
 
 impl Game<'_> {
@@ -63,15 +71,23 @@ impl Game<'_> {
             if !possible(tnt, eye, reach) {
                 return None;
             }
-            let bounds = self.client_copy_box(tnt.id, tnt.position, [0.98, 0.98, 0.15], tnt.bounds());
+            let bounds =
+                self.client_copy_box(tnt.id, tnt.position, [0.98, 0.98, 0.15], tnt.bounds());
             let distance = ray_box(eye, direction, reach, bounds)?;
             (distance < reach && !in_chain(tnt.id)).then_some((tnt, distance))
         };
         if self.tnts.len() < 32_768 {
-            return (0..self.tnts.len()).filter_map(hit).min_by(|a,b|a.1.total_cmp(&b.1));
+            return (0..self.tnts.len())
+                .filter_map(hit)
+                .min_by(|a, b| a.1.total_cmp(&b.1));
         }
-        self.tnt_picks.borrow_mut().candidates(&self.tnts, eye, reach)
-            .iter().copied().filter_map(hit).min_by(|a,b|a.1.total_cmp(&b.1))
+        self.tnt_picks
+            .borrow_mut()
+            .candidates(&self.tnts, eye, reach)
+            .iter()
+            .copied()
+            .filter_map(hit)
+            .min_by(|a, b| a.1.total_cmp(&b.1))
     }
 
     /// `Player.attack` reaches primed TNT, but `PrimedTnt.hurtServer`

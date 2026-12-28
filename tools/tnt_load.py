@@ -709,7 +709,7 @@ def session(args, report, world="Load"):
                 report.update({k: v for k, v in sampler.summary([]).items() if k not in report})
                 if proc.poll() is None:
                     try:
-                        control("quit", timeout=5)
+                        control("quit", timeout=max(5, min(args.timeout, 60)) if getattr(args, "side", 0) >= 64 else 5)
                         proc.wait(timeout=max(20, args.timeout) if getattr(args, "side", 0) >= 64 else 20)
                     except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired):
                         if proc.poll() is None:
@@ -782,6 +782,39 @@ def other_player(args, host, report):
     host("lan close")
 
 
+def delivery(args, ctl, report, folder):
+    """Record the trailing time separately from the server observation window.
+
+    A view taken at the last server tick can still be behind by entire packet
+    batches. Only require a full live count in the stationary close replay,
+    where the initial cube lies inside the ordinary tracking volume.
+    """
+    expected = None
+    if not report["final_live"] and report["blasts"]:
+        expected = 0
+    elif (args.scene == "live" and args.mode == "sprint" and args.ticks <= 3
+          and args.flight == "still" and args.view == "close"):
+        expected = report["count"]
+    start = time.perf_counter()
+    initial = None
+    samples = 0
+    with (folder / "delivery.jsonl").open("w", encoding="utf-8") as output:
+        while True:
+            left = args.timeout - (time.perf_counter() - start)
+            if left <= 0:
+                raise TimeoutError("client did not catch up with the level")
+            view = ctl("tnt-bench view", timeout=left)
+            view["elapsed_s"] = time.perf_counter() - start
+            output.write(json.dumps(view) + "\n")
+            output.flush()
+            if initial is None:
+                initial = view
+            samples += 1
+            if expected is None or (view["tracked"] == expected and not view["expired_waiting"]):
+                return dict(expected=expected, initial=initial, end=view, sample_count=samples)
+            time.sleep(.05)
+
+
 def run(args):
     args.out = args.out.resolve()
     args.out.mkdir(parents=True)
@@ -812,6 +845,7 @@ def run(args):
                 info.update(frame_ms=distribution(raw["frame_ms"]), **guest_memory.summary([(began, ended)]))
                 info["end"] = guest("tnt-bench view")
                 busy_frames(json.loads((args.out / "samples.json").read_text()), rows, raw, info, other=True)
+            report["delivery"] = delivery(args, ctl, report, args.out)
             report["after"] = state(ctl, boxes(args.side, args.floor))
             report["loot_area"] = loot_area(args.side)
             sample_side = args.side if report["start"].get("loot_census") else None
@@ -848,6 +882,10 @@ def run(args):
                     report["meeting"] = meet([ctl,guest], 200-args.side//2, args.out/"meeting.jsonl")
                 if args.shots:
                     guest(f"screenshot {args.out / 'observer/after.png'}")
+            report["end_view"] = ctl("tnt-bench view", timeout=args.timeout)
+            expected = report["delivery"]["expected"]
+            if expected is not None and (report["end_view"]["tracked"] != expected or report["end_view"]["expired_waiting"]):
+                raise RuntimeError("final client entity count differs")
             if report["client_after"] != report["after"]:
                 raise RuntimeError("displayed blocks do not match the level")
         if args.reload:
