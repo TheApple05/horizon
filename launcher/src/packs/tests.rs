@@ -172,3 +172,18 @@ fn a_dropped_file_goes_to_its_folder_under_a_free_name() {
     fs::remove_dir_all(&home).unwrap();
     fs::remove_dir_all(&drops).unwrap();
 }
+
+#[test]
+fn pack_identity_cannot_change_while_updating_or_enable_a_removed_file() {
+    let home = home("identity-lock");
+    let pack = find(&home, Kind::Resource, "Glass.zip").unwrap();
+    let before = fs::read(home.join(OPTIONS)).unwrap();
+    let lock = crate::browser::installed::lock_instance(&home).unwrap();
+    assert!(set_enabled(&home, &pack, true).is_err());
+    assert_eq!(fs::read(home.join(OPTIONS)).unwrap(), before);
+    drop(lock);
+    fs::rename(&pack.path, home.join("resourcepacks/Renamed.zip")).unwrap();
+    assert!(set_enabled(&home, &pack, true).is_err());
+    assert_eq!(fs::read(home.join(OPTIONS)).unwrap(), before);
+    fs::remove_dir_all(home).unwrap();
+}

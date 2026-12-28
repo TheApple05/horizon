@@ -604,3 +604,26 @@ fn undo_retry_cannot_claim_an_interrupted_publication_as_a_restore() {
     assert!(undo::undo_current(home).is_err());
     assert_generation(home, "old", &old);
 }
+
+#[test]
+fn legacy_pack_identity_change_cannot_undo_across_a_selection() {
+    let fixture = Home::new();
+    let home = &fixture.0;
+    undo::set_undo_limit(home, 1).unwrap();
+    pack_update(home, "new").unwrap();
+    let options = home.join("options.txt");
+    for lines in [
+        "resourcePacks:[\"file/a-new.zip\"]",
+        "incompatibleResourcePacks:[\"file/a-old.zip\"]",
+        "resourcePacks:invalid",
+    ] {
+        fs::write(&options, lines).unwrap();
+        assert!(undo::undo_current(home).is_err(), "{lines}");
+        check_pack(home, "new");
+        assert!(!needs_recovery(home));
+        assert_eq!(fs::read_to_string(&options).unwrap(), lines);
+    }
+    fs::write(&options, "resourcePacks:[\"file/other.zip\"]").unwrap();
+    undo::undo_current(home).unwrap();
+    check_pack(home, "old");
+}

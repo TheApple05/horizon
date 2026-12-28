@@ -161,7 +161,14 @@ pub(in crate::browser) fn check_restore(
                 || version.api_level.is_some()
                 || !version.requires.is_empty()
                 || e.checksum != format!("SHA-256:{}", version.file.sha256)
-                || e.file != relative(e.kind, &project.id, &version.file.name)?
+                // A retained pack can keep a previous release's selection ID.
+                // The path must still belong to this project in every index.
+                || !(e.file == relative(e.kind, &project.id, &version.file.name)?
+                    || (e.kind == Kind::ResourcePack
+                        && version.file.name.ends_with(".zip")
+                        && project.versions.iter().any(|v| {
+                            e.file.strip_prefix("resourcepacks/") == Some(v.file.name.as_str())
+                        })))
                 || e.slug != project.id
                 || e.number != version.version
                 || e.page != format!("{SITE}/{}", project.id)

@@ -112,6 +112,29 @@ fn package(entry: &Entry, disabled: bool) -> io::Result<String> {
     }
 }
 
+/// Both active packs and accepted incompatibilities are keyed by ZIP name.
+/// Read all matching lines. Never rewrite the player's preferences during recovery.
+pub(super) fn pack_references(home: &Path) -> io::Result<HashSet<String>> {
+    let path = home.join("options.txt");
+    let mut ids = HashSet::new();
+    if exists(&path)? {
+        let bytes = read(&path)?;
+        let text = std::str::from_utf8(&bytes).map_err(io::Error::other)?;
+        for line in text.lines() {
+            if let Some(("resourcePacks" | "incompatibleResourcePacks", value)) =
+                line.split_once(':')
+            {
+                for id in serde_json::from_str::<Vec<String>>(value)? {
+                    if let Some(name) = id.strip_prefix("file/") {
+                        ids.insert(format!("resourcepacks/{name}"));
+                    }
+                }
+            }
+        }
+    }
+    Ok(ids)
+}
+
 impl<'a> Transaction<'a> {
     pub fn begin(home: &'a Path) -> Result<Self, String> {
         let lock = lock_instance(home)?;

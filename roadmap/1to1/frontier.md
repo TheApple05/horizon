@@ -13,6 +13,13 @@ The plan has three objects.
   bound lacks an independent justification. Keep the derivation and review
   with the report.
 
+The comparison can detect a missing observation only for a cell in the
+frozen plan. It cannot discover a device or a workload left out of that plan.
+Before interpreting a comparison, reconcile its cells against the independent
+device inventory and the [workload matrix](README.md), including the planned
+repeat and held-out assignments. Keep omissions open even when every declared
+cell has a result.
+
 The report carries `plan_sha256` and a list of `observations`. Each observation
 has `cell`, `identity`, `design`, `binary`, `correct` and `costs`. Identity and
 binary must match the plan and correctness must be independently established.

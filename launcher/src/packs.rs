@@ -219,6 +219,12 @@ fn set_line(path: &Path, key: &str, value: &str) -> Result<(), String> {
 pub fn set_enabled(home: &Path, pack: &Pack, on: bool) -> Result<(), String> {
     match pack.kind {
         Kind::Resource => {
+            // A picker may still show a file replaced by an update. Resolve
+            // interrupted work and exclude another publication during the edit.
+            let _lock = crate::browser::installed::lock_instance(home)?;
+            if on && !pack.path.exists() {
+                return Err(pack.path.display().to_string());
+            }
             let options = home.join(OPTIONS);
             let text = fs::read_to_string(&options).unwrap_or_default();
             let id = format!("file/{}", pack.file);

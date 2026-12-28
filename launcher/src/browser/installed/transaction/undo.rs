@@ -218,6 +218,12 @@ fn restore(home: &Path, offer: &UndoOffer) -> Result<(), String> {
             let entry = find(&old, *source, id)?;
             let next = find(&live, *source, id)?;
             require(eligible(next) && entry.verdict == next.verdict)?;
+            // Earlier launchers could publish a renamed pack. Refuse to orphan a
+            // current selection or silently activate a stale one on rollback.
+            if entry.kind == Kind::ResourcePack && entry.file != next.file {
+                let ids = pack_references(home)?;
+                require(!ids.contains(&next.file) && !ids.contains(&entry.file))?;
+            }
             if *source == SourceId::Horizon {
                 registry.push((entry, root.join(format!("old-{i}"))));
             }

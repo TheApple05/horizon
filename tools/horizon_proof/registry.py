@@ -2,6 +2,7 @@
 
 import graphlib
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -19,31 +20,103 @@ IDS = {
 RUN = re.compile("[a-z0-9][a-z0-9_-]{0,79}")
 
 
+def markdown_lines(lines):
+    """Keep the register's plain Markdown, with breaks at examples and comments."""
+    fence = None
+    comment = False
+    for line in lines:
+        if fence:
+            end = re.fullmatch(r" {0,3}(`{3,}|~{3,})\s*", line)
+            if end and end[1].startswith(fence):
+                fence = None
+        elif not comment and re.match(r" {0,3}<(?:/?[A-Za-z][^>]*|[!?](?!--))", line):
+            # This register uses plain Markdown. Raw HTML can hide an entire
+            # following table or heading even across intervening blank lines.
+            raise ValueError("raw HTML in plain Markdown evidence")
+        elif comment or "<!--" in line:
+            for marker in re.findall(r"<!--|-->", line):
+                comment = marker == "<!--"
+        else:
+            marker = re.match(r" {0,3}(`{3,}|~{3,})", line)
+            if not marker:
+                yield line
+                continue
+            fence = marker[1]
+        yield ""
+
+
+def table_rows(path, width):
+    """Only accept contiguous rows following a header and matching separator."""
+    header = active = False
+    for line in markdown_lines(path.read_text(encoding="utf-8").splitlines()):
+        if not (line.startswith("|") and line.endswith("|")):
+            header = active = False
+        elif active:
+            yield line
+        else:
+            cells = [s.strip() for s in line.split("|")[1:-1]]
+            active = header and len(cells) == width and all(re.fullmatch(r":?-{3,}:?", c) for c in cells)
+            header = len(cells) == width and all(cells)
+
+
+def section_exists(target, fragment):
+    """Resolve the register's plain Markdown headings and source line ranges."""
+    if not fragment:
+        return False
+    lines = target.read_text(encoding="utf-8").splitlines()
+    span = re.fullmatch(r"L([1-9][0-9]*)(?:-L([1-9][0-9]*))?", fragment)
+    if span:
+        return int(span[1]) <= int(span[2] or span[1]) <= len(lines)
+    if target.suffix.lower() != ".md":
+        return False
+    for line in markdown_lines(lines):
+        title = re.match(r" {0,3}#{1,6}[ \t]+(.+)", line)
+        if title:
+            text = re.sub(r"\s+#+\s*$", "", title[1]).strip().lower()
+            if re.sub(r"[^\w -]", "", text).replace(" ", "-") == fragment:
+                return True
+    return False
+
+
 def implementation_ids():
     # Only explicit implementation table entries count. The task list, the
     # roadmap itself and mentions in adjacent prose cannot provide evidence.
     path = PLAN / "implementation.md"
     require(path.resolve() == path and path.is_file(), "missing implementation table")
     ids = set()
-    for line in path.read_text(encoding="utf-8").splitlines():
+    listings = {}
+    for line in table_rows(path, 3):
         if not re.match(r"^\| [A-Z][0-9]{2}\b", line):
             continue
         fields = line.split("|")
         require(len(fields) == 5 and fields[3].strip(), "missing implementation challenge")
         names = fields[1].strip().split(", ")
-        links = re.findall(r"\]\(([^)#]+)(?:#[^)]*)?\)", fields[2])
+        prose = re.sub(r"(`+).*?\1", " ", fields[2])
+        links = re.findall(r"(?<![!\\])\[(?=\S)[^\[\]]+\]\(([^)]+)\)", prose)
         require(links and set(names) <= IDS, "missing implementation link or unknown task")
         for link in links:
-            target = (PLAN / link).resolve()
+            resource, marker, fragment = link.partition("#")
+            target = (PLAN / resource).resolve()
             require(ROOT in target.parents and target.is_file() and target not in
                     {path, PLAN / "tasks.json", PLAN / "README.md", PLAN / "claims.json"},
                     "bad implementation link " + link)
+            # A link that resolves locally on a case-insensitive volume can still break on GitHub.
+            local = Path(os.path.abspath(PLAN / resource))
+            require(ROOT in local.parents, "bad implementation path " + link)
+            parent = ROOT
+            for part in local.relative_to(ROOT).parts:
+                if parent not in listings:
+                    listings[parent] = set(os.listdir(parent))
+                require(part in listings[parent], "bad implementation spelling " + link)
+                parent /= part
+            if marker:
+                require(section_exists(target, fragment), "bad implementation section " + link)
         ids.update(names)
     return ids
 
 
 def validate_tasks(tasks, claims=None):
-    contracts = set((PLAN / "README.md").read_text(encoding="utf-8").splitlines())
+    contracts = set(table_rows(PLAN / "README.md", 4))
     records = implementation_ids()
     graph = {}
     covered = set()

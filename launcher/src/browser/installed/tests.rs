@@ -761,3 +761,47 @@ fn staged_port_and_resource_pack_updates_preserve_world_and_settings() {
     intact();
     fs::remove_dir_all(home).unwrap();
 }
+
+#[test]
+fn pack_identity_survives_update_and_later_selection_before_undo() {
+    for (case, opt_in, selected) in [
+        ("active", false, "p-1.zip"),
+        ("stale", false, "p-2.zip"),
+        ("later", true, "unrelated.zip"),
+        ("selected", true, "p-1.zip"),
+    ] {
+        let home = home(&format!("pack-id-{case}"));
+        let mut fake = Fake::default();
+        fake.add(project("p", Kind::ResourcePack));
+        fake.release("p", "1", &[], b"old", false);
+        install(&fake, &fake.project("p").unwrap(), false, &home, NONE).unwrap();
+        fake.release("p", "2", &[], b"next", false);
+        let options = home.join("options.txt");
+        let before =
+            format!("resourcePacks:[\"vanilla\",\"file/{selected}\"]\r\nrenderDistance:14\r\n");
+        fs::write(&options, &before).unwrap();
+        if opt_in {
+            set_undo_limit(&home, 1).unwrap();
+        }
+        let entries = Installed::load(&home).entries;
+        let sources: Vec<Box<dyn Source>> = vec![Box::new(fake)];
+        let selected = updates::check_with(&sources, &entries, None).unwrap();
+        let apply = || updates::apply_with(&sources, &home, &entries, None, &selected, NONE);
+        let stable = "resourcepacks/p-1.zip";
+        let updated = apply().unwrap();
+        assert_eq!(updated[0].file, stable, "{case}");
+        assert_eq!(Installed::load(&home).entries, updated);
+        assert_eq!(fs::read(home.join(stable)).unwrap(), b"next");
+        assert!(!home.join("resourcepacks/p-2.zip").exists());
+        assert_eq!(fs::read_to_string(&options).unwrap(), before);
+        if opt_in {
+            let edited = b"resourcePacks:[\"file/p-1.zip\"]\nrenderDistance:22\n";
+            fs::write(&options, edited).unwrap();
+            undo_current(&home).unwrap();
+            assert_eq!(fs::read(home.join(stable)).unwrap(), b"old");
+            assert_eq!(fs::read(&options).unwrap(), edited);
+            assert_eq!(Installed::load(&home).entries, entries);
+        }
+        fs::remove_dir_all(home).unwrap();
+    }
+}

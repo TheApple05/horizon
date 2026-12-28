@@ -202,7 +202,7 @@ pub(in crate::browser) fn apply_from<'a>(
         // returned records below, including when a later project updated a dependency.
         match java {
             Some(target) => java_instance::stage_install(src, target, &p, stage, &step),
-            None => super::install(src, &p, true, stage, &step),
+            None => super::stage_install(src, &p, true, stage, &step),
         }
         .map_err(|err| format!("{} {}: {err}", e.title, v.number))?;
         done.push(e);
@@ -214,6 +214,7 @@ pub(in crate::browser) fn apply_from<'a>(
     validate_owners(&now.entries)?;
     // Installers also traverse dependencies. Reject any addition, removal or change
     // outside the approved set, even if the new dependency verified successfully.
+    let mut pack_ids = None;
     for next in &mut now.entries {
         let prior = was
             .find(next.source, &next.project)
@@ -225,7 +226,34 @@ pub(in crate::browser) fn apply_from<'a>(
                 prior.title, prior.number, next.number
             ));
         }
+        // A pack's filename is its identity in options.txt. Keep that identity
+        // when either name is referenced, or when the player could enable the
+        // new version before undoing it. Rename only within the private stage.
+        if prior.kind == browser::Kind::ResourcePack && next.file != prior.file {
+            if pack_ids.is_none() {
+                pack_ids =
+                    Some(super::transaction::pack_references(home).map_err(|e| e.to_string())?);
+            }
+            let ids = pack_ids.as_ref().unwrap();
+            if ids.contains(&prior.file) || ids.contains(&next.file) || super::undo_limit(home)? > 0
+            {
+                let zip = |path: &str| {
+                    path.starts_with("resourcepacks/")
+                        && path.to_ascii_lowercase().ends_with(".zip")
+                };
+                if !zip(&prior.file)
+                    || !zip(&next.file)
+                    || super::exists(&home.join(&next.file)).map_err(|e| e.to_string())?
+                {
+                    return Err(next.file.clone());
+                }
+                super::move_into_empty(&stage.join(&next.file), &stage.join(&prior.file))
+                    .map_err(|e| e.to_string())?;
+                next.file.clone_from(&prior.file);
+            }
+        }
     }
+    validate_owners(&now.entries)?;
     if now.entries.len() != entries.len()
         || entries
             .iter()
@@ -278,6 +306,11 @@ pub(in crate::browser) fn apply_from<'a>(
     }
     if read_optional(&stage.join(java::MODS_LIST))? != flags {
         return Err(java::MODS_LIST.into());
+    }
+    if let Some(ids) = pack_ids {
+        if super::transaction::pack_references(home).map_err(|e| e.to_string())? != ids {
+            return Err("options.txt".into());
+        }
     }
     tx.publish(changes, &manifest, flags.as_deref())?;
     Ok(result)
