@@ -24,6 +24,21 @@ pub(super) struct PickRows {
 }
 
 impl PickRows {
+    /// A fuse or velocity packet writes the real entity and advances its
+    /// list generation. It changes neither the row nor the box used for
+    /// picking. Never validate an intervening move, removal or id change.
+    pub(super) fn same_positions(
+        &mut self,
+        before: horizon_client::join_seq::ListStamp,
+        after: horizon_client::join_seq::ListStamp,
+    ) {
+        if let Some((key, ..)) = &mut self.at
+            && *key == before
+        {
+            *key = after;
+        }
+    }
+
     fn candidates(
         &mut self,
         list: &horizon_client::join_seq::sweep::Sweep<PrimedTnt>,
@@ -751,6 +766,18 @@ mod tests {
         let mut other = Sweep::default();
         other.push(charge(2, 0.));
         check(&other, [0.; 3], 3., 0.98);
+        other.push(charge(4, 80.));
+        check(&other, [0.; 3], 3., 0.98);
+
+        let before = other.stamp();
+        other[0].fuse -= 1;
+        picks.same_positions(before, other.stamp());
+        assert!(picks.at.is_some_and(|(stamp, ..)| stamp == other.stamp()));
+        other[1].position.x = 1.;
+        let moved = other.stamp();
+        other.update(1, |t| t.velocity.x = 9.);
+        picks.same_positions(moved, other.stamp());
+        assert_eq!(picks.candidates(&other, [0.; 3], 3., 0.98), &[0, 1]);
     }
 
     #[test]

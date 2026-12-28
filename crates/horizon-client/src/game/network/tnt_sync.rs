@@ -24,7 +24,11 @@ impl super::Game<'_> {
         else {
             return false;
         };
+        let before = self.tnts.stamp();
         apply_tnt_data(&mut self.tnts[i], 8, value, self.pack.assets.registry);
+        self.tnt_picks
+            .get_mut()
+            .same_positions(before, self.tnts.stamp());
         true
     }
 }

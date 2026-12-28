@@ -113,7 +113,11 @@ impl Game<'_> {
                     self.tnt_index
                         .find_consecutive(self.tnts.compact(), |t| t.id, id as u32)
                 {
+                    let before = self.tnts.stamp();
                     self.tnts.update(i, |t| t.velocity = v);
+                    self.tnt_picks
+                        .get_mut()
+                        .same_positions(before, self.tnts.stamp());
                     return;
                 }
             }
