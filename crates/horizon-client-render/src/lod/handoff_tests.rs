@@ -690,3 +690,130 @@ fn a_clipped_parent_refining_before_its_uncut_mesh_preserves_the_near_column() {
         assert_eq!(lod.take_cutout(), Some(FxHashSet::default()));
     }
 }
+
+#[test]
+fn deleting_an_observed_build_on_a_late_tile_redraws_its_shared_edge() {
+    for level in 0..=4 {
+        let mut lod = Lod::scheduler_for_test();
+        let key = tile(-1, -1, level);
+        let east = tile(0, -1, level);
+        // Both seed tiles arrive after the observation. The last block
+        // column of the build touches the east tile at every resolution.
+        let build = Arc::new(std::array::from_fn(|_| column(95)));
+        lod.finish_observed((-1, -1), ReducedColumns::new(build.clone()));
+        for k in [key, east] {
+            lod.plan.nodes.insert(k);
+            lod.finish_sample(k, vec![Column::default(); 256]);
+        }
+        let old = lod.snapshot();
+        let before = contents(&old, east);
+        assert_eq!(contents(&old, key).0[255].spans[0].max, 95);
+        assert_eq!(before.1[0].last().unwrap().3.spans[0].max, 95);
+        lod.dirty.clear();
+        lod.finish_observed((-1, -1), ReducedColumns::new(build));
+        assert!(lod.dirty.is_empty(), "unchanged observation");
+        lod.finish_observed(
+            (-1, -1),
+            ReducedColumns::new(Arc::new(std::array::from_fn(|_| Column::default()))),
+        );
+        let new = lod.snapshot();
+        assert!(contents(&new, key).0[255].spans.is_empty());
+        assert!(contents(&new, east).1[0].last().unwrap().3.spans.is_empty());
+        assert_eq!(contents(&old, east), before, "worker input changed");
+        for k in [key, east] {
+            assert!(lod.dirty.contains_key(&k), "stale mesh at {k:?}");
+        }
+    }
+}
+
+#[test]
+fn a_late_fine_tile_and_the_aiming_ray_agree_on_the_observed_build() {
+    let mut lod = Lod::scheduler_for_test();
+    let key = tile(-1, -1, 0);
+    let build = Arc::new(std::array::from_fn(|_| column(95)));
+    lod.finish_observed((-1, -1), ReducedColumns::new(build));
+    lod.plan.nodes.insert(key);
+    lod.finish_sample(key, vec![column(40); 256]);
+    assert_eq!(contents(&lod.snapshot(), key).0[255], column(95));
+    assert_eq!(lod.ground(-1, -1), Some((95, BlockStateId(1))));
+}
+
+#[test]
+fn an_older_mesh_cannot_replace_a_build_after_leaving_and_returning() {
+    let mut lod = Lod::scheduler_for_test();
+    let key = tile(-1, -1, 0);
+    let dispatch = |lod: &mut Lod, height| {
+        lod.finish_sample(key, vec![column(height); 256]);
+        lod.dispatch_meshes([0, 0]);
+        let job = lod.shared.mesh_jobs.lock().unwrap().pop().unwrap().job;
+        assert_eq!(contents(&job.snapshot, key).0[255], column(height));
+        job
+    };
+    let mut meshes = Vec::new();
+    let finish = |lod: &mut Lod, job: MeshJob, meshes: &mut Vec<_>| {
+        lod.accept_mesh(
+            key,
+            job.version,
+            SectionMesh::default(),
+            job.canceled.load(Ordering::Acquire),
+            meshes,
+        );
+    };
+    lod.replan([0, 0], 2, 32, 0, None);
+    let old = dispatch(&mut lod, 40);
+    let edited = dispatch(&mut lod, 95);
+    finish(&mut lod, edited, &mut meshes);
+    assert_eq!(meshes.len(), 1);
+    meshes.clear();
+    lod.replan([100_000, 100_000], 2, 32, 0, None);
+    lod.replan([0, 0], 2, 32, 0, None);
+    let current = dispatch(&mut lod, 100);
+    finish(&mut lod, old, &mut meshes);
+    assert!(meshes.is_empty(), "stale mesh returned to the renderer");
+    finish(&mut lod, current, &mut meshes);
+    assert_eq!(meshes.len(), 1);
+}
+
+#[test]
+fn a_late_tile_keeps_the_observed_footprint_after_summary_eviction() {
+    for level in 0..=4 {
+        let key = tile(-1, -1, level);
+        let mut lod = Lod::scheduler_for_test();
+        let build = Arc::new(std::array::from_fn(|_| column(95)));
+        lod.finish_observed((-1, -1), ReducedColumns::new(build));
+        lod.plan.nodes.insert(key);
+        lod.finish_sample(key, vec![Column::default(); 256]);
+        let air = Arc::new(std::array::from_fn(|_| Column::default()));
+        for i in 0..MAX_SAVED {
+            lod.finish_observed((i as i32, 7), ReducedColumns::new(air.clone()));
+        }
+        assert!(!lod.saved.contains_key(&(-1, -1)));
+        let columns = contents(&lod.snapshot(), key).0;
+        let side = CELLS >> key.level;
+        for (i, col) in columns.iter().enumerate() {
+            let built = i % CELLS >= CELLS - side && i / CELLS >= CELLS - side;
+            assert_eq!(
+                col.spans.last().map(|s| s.max),
+                built.then_some(95),
+                "{key:?} cell {i}"
+            );
+        }
+    }
+}
+
+#[test]
+fn aiming_across_a_coarse_cell_uses_the_build_and_the_air_beside_it() {
+    for level in 1..=4 {
+        let mut lod = Lod::scheduler_for_test();
+        let key = tile(-1, -1, level);
+        let mut seen = std::array::from_fn(|_| Column::default());
+        seen[255] = column(95);
+        lod.finish_observed((-1, -1), ReducedColumns::new(Arc::new(seen)));
+        lod.plan.nodes.insert(key);
+        lod.finish_sample(key, vec![column(40); 256]);
+        assert_eq!(contents(&lod.snapshot(), key).0[255].spans[0].max, 95);
+        assert_eq!(lod.ground(-1, -1), Some((95, BlockStateId(1))));
+        assert_eq!(lod.ground(-2, -1), None);
+        assert_eq!(lod.ground(-17, -1), Some((40, BlockStateId(1))));
+    }
+}

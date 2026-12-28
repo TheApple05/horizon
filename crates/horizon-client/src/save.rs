@@ -2649,13 +2649,7 @@ impl SaveDir {
         let key = (x >> 5, z >> 5);
         let index = ((x & 31) + (z & 31) * 32) as usize;
         self.lod_regions.lock().unwrap().membership(key, index, || {
-            let region = RegionFile::open(self.region_path("region", key.0, key.1)).ok()?;
-            let mut bits = [0u64; 16];
-            for (pos, _) in region.chunks() {
-                let offset = ((pos.x & 31) + (pos.z & 31) * 32) as usize;
-                bits[offset / 64] |= 1 << (offset % 64);
-            }
-            Some(bits)
+            RegionFile::chunk_mask(self.region_path("region", key.0, key.1)).ok()
         })
     }
     fn region_path(&self, folder: &str, rx: i32, rz: i32) -> PathBuf {
