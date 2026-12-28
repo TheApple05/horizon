@@ -925,6 +925,11 @@ impl Game<'_> {
         for b in self.bolts.iter().filter(|b| b.id > after) {
             add_state(out, b.id, "minecraft:lightning_bolt", b.at, 0.0, false);
         }
+        // The initial state pass includes every assigned id. A later
+        // sync only asks for new arrivals and can be much smaller.
+        if after == 0 {
+            out.reserve(self.tnts.len());
+        }
         let default_tnt_state = self
             .tnts
             .iter()

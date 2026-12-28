@@ -1531,9 +1531,9 @@ impl EntityIdCursor {
         {
             return;
         }
-        if let Some(rows) = list.grid_candidates(center, center, diameter + 1.0e-5, |t| {
-            passed(t.position)
-        }) {
+        if let Some(rows) =
+            list.grid_candidates(center, center, diameter + 1.0e-5, |t| passed(t.position))
+        {
             self.nearby_tnt = Some(TntCandidates {
                 stamp: list.stamp(),
                 rows: rows.into_iter(),

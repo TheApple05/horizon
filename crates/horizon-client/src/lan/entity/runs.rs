@@ -135,7 +135,6 @@ impl Entities {
         runs: bool,
     ) {
         let mut wanted = std::mem::take(&mut self.wanted_scratch);
-        let mut needs = std::mem::take(&mut self.needs_scratch);
         let mut made: Vec<Made> = recycle(std::mem::take(&mut self.made_scratch));
         let Self {
             states,
@@ -162,36 +161,33 @@ impl Entities {
         let direct = runs && !parallel && viewers.iter().all(|v| v.sources.is_none());
         // One pass over each client's flags in index order (they are read in lanes), not a
         // lookup of every active entity in every client's flags.
-        wanted.clear();
-        wanted.resize(states_len(flags), 0);
-        for viewer in flags.iter() {
-            for (all, flag) in wanted.iter_mut().zip(viewer) {
-                *all |= *flag;
+        let requests = if let [only] = flags.as_slice() {
+            only.as_slice()
+        } else {
+            wanted.clear();
+            wanted.resize(states_len(flags), 0);
+            for viewer in flags.iter() {
+                for (all, flag) in wanted.iter_mut().zip(viewer) {
+                    *all |= *flag;
+                }
             }
-        }
-        needs.clear();
-        needs.extend(active.iter().map(|&index| {
-            let flag = wanted.get(index).copied().unwrap_or(0);
-            (flag & TRACKS != 0, flag & SEES != 0)
-        }));
-        made.extend(
-            states
-                .of_indices_mut(active)
-                .into_iter()
-                .zip(active)
-                .zip(&needs)
-                .map(|((state, &index), &(tracked, sees))| Made {
-                    index,
-                    state,
-                    changes: Bodies::default(),
-                    pairing: None,
-                    synced: false,
-                    tracked,
-                    sees,
-                    head: None,
-                    span: [(RunMark::default(), RunMark::default()); 2],
-                }),
-        );
+            wanted.as_slice()
+        };
+        made.reserve(active.len());
+        states.for_indices_mut(active, |index, state| {
+            let flag = requests.get(index).copied().unwrap_or(0);
+            made.push(Made {
+                index,
+                state,
+                changes: Bodies::default(),
+                pairing: None,
+                synced: false,
+                tracked: flag & TRACKS != 0,
+                sees: flag & SEES != 0,
+                head: None,
+                span: [(RunMark::default(), RunMark::default()); 2],
+            });
+        });
         let (pairs, is_moved, synced_ranges) = (&*pairs, &*is_moved, &*synced_ranges);
         let (joined, deferred_first) = (&*joined, &*deferred_first);
         let phase_one = |part: &mut [Made], mut direct: Option<&mut Chunks>| {
@@ -391,7 +387,6 @@ impl Entities {
         }
         drop(clients);
         self.wanted_scratch = wanted;
-        self.needs_scratch = needs;
         self.made_scratch = recycle(made);
     }
 }

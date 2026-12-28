@@ -136,7 +136,26 @@ impl ServerEntities {
 
     /// The entities of this tick's `indices` (in that order, each once), each borrowed on its
     /// own, so they can be worked on apart.
-    pub(super) fn of_indices_mut(&mut self, indices: &[usize]) -> Vec<&mut ServerEntity> {
+    pub(super) fn for_indices_mut<'a>(
+        &'a mut self,
+        indices: &[usize],
+        mut visit: impl FnMut(usize, &'a mut ServerEntity),
+    ) {
+        // Most large spawns keep their slots in tracking order, even when
+        // some have left or are quiet. Split off each reference once, in
+        // place. Reused or reordered slots still use the permutation below.
+        let order = &self.order;
+        let slots = indices.iter().map(|&index| order[index].1 as usize);
+        if slots.clone().is_sorted_by(|a, b| a < b) {
+            let mut rest = self.slots.iter_mut();
+            let mut next = 0;
+            for (&index, slot) in indices.iter().zip(slots) {
+                let entry = rest.nth(slot - next).expect("a tracked slot");
+                visit(index, &mut entry.as_mut().expect("a live slot").1);
+                next = slot + 1;
+            }
+            return;
+        }
         let mut wanted: Vec<(u32, usize)> = indices
             .iter()
             .enumerate()
@@ -154,9 +173,9 @@ impl ServerEntities {
                 out[k] = entry.as_mut().map(|(_, s)| s);
             }
         }
-        out.into_iter()
-            .map(|s| s.expect("each index is a live slot, met once"))
-            .collect()
+        for (&index, state) in indices.iter().zip(out) {
+            visit(index, state.expect("each index is a live slot, met once"));
+        }
     }
 
     /// Takes out the entities `take` says to, with their ids.
@@ -229,6 +248,32 @@ mod tests {
             .collect();
         all.end();
         met
+    }
+
+    #[test]
+    fn tracking_visits_sparse_and_recycled_slots_in_requested_order() {
+        let mut all = ServerEntities::default();
+        tick(&mut all, &[10, 11, 12, 13, 14, 15]);
+        for id in [11, 14] {
+            let slot = all.by_id[&id];
+            all.at_mut(slot).seen = 1;
+        }
+        all.retain(|s| s.seen == 0);
+        for ids in [&[10, 12, 13, 15][..], &[10, 20, 12, 30, 13, 15]] {
+            tick(&mut all, ids);
+            for indices in [&[][..], &[0, 2, 3], &[3, 0, 1]] {
+                let mut refs = Vec::new();
+                all.for_indices_mut(indices, |index, state| refs.push((index, state)));
+                assert!(refs.iter().map(|(i, _)| i).eq(indices));
+                for (index, state) in refs {
+                    state.seen = ids[index] as u32;
+                }
+                for &index in indices {
+                    let id = ids[index];
+                    assert_eq!(all.get(&id).unwrap().seen, id as u32);
+                }
+            }
+        }
     }
 
     /// The entities met in last tick's order are found there, past the ones

@@ -256,6 +256,15 @@ impl States {
         self.len += 1;
         e
     }
+    /// A dense run is known in advance. Avoid relocating the states and
+    /// resolved UUIDs repeatedly as the first frame grows to fit them.
+    pub fn reserve(&mut self, additional: usize) {
+        let total = self.len + additional;
+        self.list.reserve(total.saturating_sub(self.list.len()));
+        self.resolved
+            .reserve(total.saturating_sub(self.resolved.len()));
+    }
+
     /// The next entity's state, reset (`EntityState::reset`).
     pub fn add(&mut self, id: i32, uuid: u128, kind: &str) -> &mut EntityState {
         let e = self.slot();
@@ -1542,7 +1551,6 @@ pub struct Entities {
     /// `send_two_phase`'s and its caller's working vectors, kept between ticks (cleared each use).
     active_scratch: Vec<usize>,
     wanted_scratch: Vec<u8>,
-    needs_scratch: Vec<(bool, bool)>,
     made_scratch: Vec<runs::Made<'static>>,
     /// Whether a client starts tracking each entity this tick.
     pairs: Vec<bool>,
@@ -2405,7 +2413,6 @@ impl Entities {
         self.starts_scratch = Vec::new();
         self.active_scratch = Vec::new();
         self.wanted_scratch = Vec::new();
-        self.needs_scratch = Vec::new();
         self.made_scratch = Vec::new();
     }
 
