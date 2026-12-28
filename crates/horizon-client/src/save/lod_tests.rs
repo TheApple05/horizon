@@ -220,3 +220,172 @@ fn pending_edit_beats_a_detail_already_queued_for_delivery() {
     world.save.flush().unwrap();
     check(&mut *sampler, Some(83));
 }
+
+fn delayed_save_after_newer_change(latest: Option<i32>) {
+    let (_dir, world) = fixture();
+    let save = &world.save;
+    write(&world, Some(saved(Some(61))));
+    let mut sampler = world.clone().lod_sampler();
+    let height = |s: &mut dyn LodSampler| s.sample(KEY.0 * 16, KEY.1 * 16).unwrap().height;
+    assert_eq!(height(&mut *sampler), 62);
+
+    // Queue A publishes its pending record and revision before taking the
+    // writer lock. Hold just its outgoing batch to reproduce a delayed send.
+    let (hold, held) = mpsc::channel();
+    let send = {
+        let mut writer = save.writer.lock().unwrap();
+        std::mem::replace(&mut writer.as_mut().unwrap().send, hold)
+    };
+    save.write_records("region", vec![(KEY, Some(saved(Some(65))))], false)
+        .unwrap();
+    let delayed = held.try_recv().unwrap();
+    save.writer.lock().unwrap().as_mut().unwrap().send = send;
+    assert_eq!(save.pending_writes(), 1);
+    assert_eq!(height(&mut *sampler), 66);
+
+    // Queue B supersedes A. Deliver B first to the real single writer, so
+    // its sync and pending removal finish before A is examined.
+    let newest = latest.map(|y| saved(Some(y)));
+    save.write_records("region", vec![(KEY, newest.clone())], false)
+        .unwrap();
+    let expected = latest.map_or(42, |y| y + 1);
+    assert_eq!(height(&mut *sampler), expected);
+    let writer = save.writer.lock().unwrap();
+    writer.as_ref().unwrap().send.send(delayed).unwrap();
+    drop(writer);
+    save.flush().unwrap();
+    assert_eq!(save.pending_writes(), 0);
+    assert_eq!(height(&mut *sampler), expected);
+
+    // A hot sampler can still show B even if A silently replaced it on disk.
+    // Reopen the region directly, bypassing all SaveDir caches.
+    let path = save.region_path("region", KEY.0 >> 5, KEY.1 >> 5);
+    let persisted = RegionFile::open(path)
+        .unwrap()
+        .read(ChunkPos::new(KEY.0, KEY.1))
+        .unwrap()
+        .map(|record| record.nbt(Limits::default()).unwrap());
+    assert!(persisted == newest, "reopened region lost edit {latest:?}");
+}
+
+#[test]
+fn delayed_save_never_overwrites_a_newer_build() {
+    delayed_save_after_newer_change(Some(83));
+}
+
+#[test]
+fn delayed_save_never_resurrects_a_deleted_build() {
+    delayed_save_after_newer_change(None);
+}
+
+#[test]
+fn missed_regions_are_bounded_and_eviction_cannot_lose_a_save() {
+    let (_dir, world) = fixture();
+    let save = &world.save;
+    write(&world, Some(saved(Some(83))));
+    assert!(save.lod_saved(KEY.0, KEY.1));
+    let start = std::time::Instant::now();
+    for rx in -8192..8192 {
+        assert!(!save.lod_saved(rx * 32, 0));
+    }
+    let elapsed = start.elapsed();
+    let cache = save.lod_regions.lock().unwrap();
+    let retained = cache.rows.len();
+    assert_eq!(retained, cache.keys.len());
+    eprintln!(
+        "groups={retained}, capacity={}, value_bytes={}, elapsed={elapsed:?}",
+        cache.rows.capacity(),
+        std::mem::size_of::<LodRegion>()
+    );
+    drop(cache);
+    assert!(save.lod_saved(KEY.0, KEY.1));
+    write(&world, None);
+    assert!(!save.lod_saved(KEY.0, KEY.1));
+    write(&world, Some(saved(Some(88))));
+    assert!(save.lod_saved(KEY.0, KEY.1));
+    assert!(
+        retained <= LOD_REGIONS,
+        "retained {retained} distinct groups"
+    );
+}
+
+#[test]
+fn repeated_scans_and_writes_do_not_flush_the_whole_working_set() {
+    let mut cache = LodRegions::default();
+    let mut probes = 0;
+    for pass in 0..32 {
+        for rx in 0..=LOD_REGIONS {
+            let key = (rx as i32 * 4, -(rx as i32) * 4);
+            if rx == pass {
+                cache.invalidate(key);
+            }
+            let present = cache.contains(key, rx % 1024, || {
+                probes += 1;
+                (rx % 2 == 0).then_some([u64::MAX; 16])
+            });
+            assert_eq!(present, rx % 2 == 0);
+        }
+        assert_eq!(cache.rows.len(), LOD_REGIONS);
+        assert_eq!(cache.keys.len(), LOD_REGIONS);
+        assert!(cache.keys.iter().all(|key| cache.rows.contains_key(key)));
+    }
+    assert!(probes < LOD_REGIONS * 2, "{probes} probes");
+}
+
+#[test]
+fn sibling_headers_do_not_share_answers_or_refresh_expired_data() {
+    let mut cache = LodRegions::default();
+    for x in -4..4 {
+        for z in -4..4 {
+            let present = (x + z) & 1 != 0;
+            assert_eq!(
+                cache.contains((x, z), 1023, || present.then_some([u64::MAX; 16])),
+                present
+            );
+            assert_eq!(cache.contains((x, z), 1023, || panic!("reopened")), present);
+        }
+    }
+    assert_eq!(cache.rows.len(), 4);
+    cache.invalidate((-1, -2));
+    assert!(!cache.contains((-1, -2), 1023, || None));
+    assert!(cache.contains((-2, -1), 0, || panic!("invalidated sibling")));
+    cache.rows.get_mut(&(-1, -1)).unwrap().checked -= LOD_REGION_TTL;
+    assert!(cache.contains((-1, -2), 0, || Some([u64::MAX; 16])));
+    assert!(!cache.contains((-2, -1), 0, || None));
+    assert!(cache.contains((0, 1), 0, || panic!("expired unrelated group")));
+}
+
+#[test]
+fn revisit_spaced_region_headers() {
+    // Only membership is read. The three occupied sectors contain empty compounds.
+    let mut file = vec![0u8; 5 * 4096];
+    for (sector, slot) in [(2, 0), (3, 1023), (4, 123)] {
+        file[slot * 4 + 2] = sector as u8;
+        file[slot * 4 + 3] = 1;
+        file[sector * 4096..][..9].copy_from_slice(&[0, 0, 0, 5, 3, 10, 0, 0, 0]);
+    }
+    for (n, stride) in [(2048, 1), (2048, 4), (4096, 4)] {
+        let (_dir, world) = fixture();
+        let save = &world.save;
+        fs::create_dir_all(save.root.join("region")).unwrap();
+        let pos = |i: i32| ((i % 64 - 32) * stride, (i / 64 - n / 128) * stride);
+        for i in (0..n).step_by(8) {
+            let (rx, rz) = pos(i);
+            fs::write(save.region_path("region", rx, rz), &file).unwrap();
+        }
+        for lap in 0..4 {
+            let start = std::time::Instant::now();
+            for i in 0..n {
+                let (rx, rz) = pos(i);
+                for slot in [0, 31, 992, 1023, 123, 480, 539, 767] {
+                    let hit = save.lod_saved(rx * 32 + slot % 32, rz * 32 + slot / 32);
+                    assert_eq!(hit, i % 8 == 0 && matches!(slot, 0 | 1023 | 123));
+                }
+            }
+            eprintln!(
+                "regions={n} stride={stride} lap={lap} time={:?}",
+                start.elapsed()
+            );
+        }
+    }
+}

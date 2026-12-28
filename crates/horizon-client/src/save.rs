@@ -2407,7 +2407,7 @@ pub struct SaveDir {
     /// The dimension's skylight and height, from its folder name.
     pub shape: LevelShape,
     /// Which chunks each region file holds, for far terrain (`lod_saved`).
-    lod_regions: Arc<Mutex<crate::fast_hash::FxHashMap<(i32, i32), LodRegion>>>,
+    lod_regions: Arc<Mutex<LodRegions>>,
     /// Save sequence per local chunk position. Another region at the
     /// same position can cause a cache miss, never a stale hit. Bounded
     /// even when travelling, with no lock on a sampler's hot lookup.
@@ -2430,11 +2430,80 @@ struct LodDecoded {
 /// for how long. Writes through this SaveDir invalidate them immediately.
 const LOD_DECODED: usize = 1024;
 const LOD_DECODED_TTL: std::time::Duration = std::time::Duration::from_secs(30);
-/// A region file's saved chunks (bit `x + z * 32`), `None` without the file,
-/// as of `checked`.
+/// Group adjacent headers so a camera sweep shares a lookup and expiry
+/// across a 4 × 4 square. No file is opened until the first query for it.
+const LOD_REGIONS: usize = 2048; // groups per dimension
+#[derive(Default)]
+struct LodRegions {
+    rows: crate::fast_hash::FxHashMap<(i32, i32), LodRegion>,
+    keys: Vec<(i32, i32)>,
+    cursor: u32,
+}
+type RegionMasks = [Option<Box<[u64; 16]>>; 16];
 struct LodRegion {
     checked: std::time::Instant,
-    chunks: Option<[u64; 16]>,
+    // One bit per queried file, including misses. Allocate masks only
+    // for existing files. A new query must not extend a sibling's TTL.
+    known: u16,
+    chunks: Option<Box<RegionMasks>>,
+}
+impl LodRegions {
+    fn address((x, z): (i32, i32)) -> ((i32, i32), usize) {
+        ((x >> 2, z >> 2), ((x & 3) + (z & 3) * 4) as usize)
+    }
+
+    fn invalidate(&mut self, region: (i32, i32)) {
+        let (key, slot) = Self::address(region);
+        if let Some(row) = self.rows.get_mut(&key) {
+            row.known &= !(1 << slot);
+            if let Some(masks) = &mut row.chunks {
+                masks[slot] = None;
+            }
+        }
+    }
+
+    fn contains(
+        &mut self,
+        region: (i32, i32),
+        index: usize,
+        read: impl FnOnce() -> Option<[u64; 16]>,
+    ) -> bool {
+        let (key, slot) = Self::address(region);
+        let row = if let Some(row) = self.rows.get_mut(&key) {
+            if row.checked.elapsed() >= LOD_REGION_TTL {
+                row.known = 0;
+                row.chunks = None;
+                row.checked = std::time::Instant::now();
+            }
+            row
+        } else {
+            if self.keys.len() < LOD_REGIONS {
+                self.keys.push(key);
+            } else {
+                // A 1,025-group loop defeats a FIFO on every visit. Disperse
+                // replacements with a golden-ratio step, leaving hits read-only.
+                self.cursor = self.cursor.wrapping_add(0x9e37_79b9);
+                let i = (self.cursor >> (u32::BITS - LOD_REGIONS.ilog2())) as usize;
+                let evicted = std::mem::replace(&mut self.keys[i], key);
+                self.rows.remove(&evicted);
+            }
+            self.rows.entry(key).or_insert_with(|| LodRegion {
+                checked: std::time::Instant::now(),
+                known: 0,
+                chunks: None,
+            })
+        };
+        if row.known & (1 << slot) == 0 {
+            if let Some(bits) = read() {
+                row.chunks.get_or_insert_default()[slot] = Some(Box::new(bits));
+            }
+            row.known |= 1 << slot;
+        }
+        row.chunks
+            .as_ref()
+            .and_then(|masks| masks[slot].as_deref())
+            .is_some_and(|bits| bits[index / 64] & (1 << (index % 64)) != 0)
+    }
 }
 /// How long far terrain trusts a region file's chunk list between writes.
 const LOD_REGION_TTL: std::time::Duration = std::time::Duration::from_secs(10);
@@ -2564,33 +2633,16 @@ impl SaveDir {
     /// held the far view back for minutes.
     fn lod_saved(&self, x: i32, z: i32) -> bool {
         let key = (x >> 5, z >> 5);
-        let mut regions = self.lod_regions.lock().unwrap();
-        let fresh = regions
-            .get(&key)
-            .is_some_and(|region| region.checked.elapsed() < LOD_REGION_TTL);
-        if !fresh {
-            let chunks = RegionFile::open(self.region_path("region", key.0, key.1))
-                .ok()
-                .map(|region| {
-                    let mut bits = [0u64; 16];
-                    for (pos, _) in region.chunks() {
-                        let index = ((pos.x & 31) + (pos.z & 31) * 32) as usize;
-                        bits[index / 64] |= 1 << (index % 64);
-                    }
-                    bits
-                });
-            regions.insert(
-                key,
-                LodRegion {
-                    checked: std::time::Instant::now(),
-                    chunks,
-                },
-            );
-        }
         let index = ((x & 31) + (z & 31) * 32) as usize;
-        regions[&key]
-            .chunks
-            .is_some_and(|bits| bits[index / 64] & (1 << (index % 64)) != 0)
+        self.lod_regions.lock().unwrap().contains(key, index, || {
+            let region = RegionFile::open(self.region_path("region", key.0, key.1)).ok()?;
+            let mut bits = [0u64; 16];
+            for (pos, _) in region.chunks() {
+                let offset = ((pos.x & 31) + (pos.z & 31) * 32) as usize;
+                bits[offset / 64] |= 1 << (offset % 64);
+            }
+            Some(bits)
+        })
     }
     fn region_path(&self, folder: &str, rx: i32, rz: i32) -> PathBuf {
         region_path(&self.root, folder, rx, rz)
@@ -2854,12 +2906,15 @@ impl SaveDir {
                         Folder::Poi => &poi_regions,
                     };
                     let folder = kind.name();
-                    // IOWorker.pendingWrites: a chunk queued again since is
-                    // written once, by its newest batch.
+                    // Pending records and channel sends use separate locks.
+                    // A newer batch may already have synced and removed the
+                    // entry before an earlier producer reaches the channel.
                     let newest = |k: &(i32, i32), seq: u64| {
-                        pending.lock().map_or(true, |p| {
-                            p.get(&(kind, k.0, k.1)).is_none_or(|p| p.0 <= seq)
-                        })
+                        pending
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .get(&(kind, k.0, k.1))
+                            .is_some_and(|p| p.0 == seq)
                     };
                     let resolved: Vec<_> = batch
                         .iter()
@@ -2884,7 +2939,7 @@ impl SaveDir {
                         && let Ok(mut regions) = lod_regions.lock()
                     {
                         for ((x, z), _) in &records {
-                            regions.remove(&(x >> 5, z >> 5));
+                            regions.invalidate((x >> 5, z >> 5));
                         }
                     }
                     // Keep failed snapshots readable; never report them as durable.
