@@ -38,7 +38,12 @@ def replay(root: Path, cell, planned, summary):
 
     events = evidence("mapping")
     jobs = profile(events.with_name("mapping-plan.jsonl"), "mapping")
-    m = mapping.reduce(jobs, events)
+    lock = profile(events.with_name("workload-lock.json"), "workload")
+    world = inside(root, events.with_name("world-inventory.jsonl"))
+    m = mapping.reduce(jobs, events, lock=lock, world=world)
+    coverage = m["coverage"]
+    require(coverage["cell"] == cell and coverage["duration_ns"] == summary["observed_ns"],
+            "foreign mapping cell or duration")
     require(m["scope"]["workload"] == planned["workload"], "wrong mapping workload")
     require(m["under_ten_seconds"], "mapping deadline")
     compare(summary, m, (), ["map_ns_upper"])

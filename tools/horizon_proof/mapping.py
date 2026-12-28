@@ -1,6 +1,6 @@
 """Reduce a frozen mapping job inventory and independently captured JSONL completions.
 
-    python3 -m tools.horizon_proof.mapping PLAN.jsonl EVENTS.jsonl
+    python3 -m tools.horizon_proof.mapping PLAN.jsonl EVENTS.jsonl [--lock LOCK --world INVENTORY]
 
 A structurally complete run can miss the deadline. No result proves fidelity
 of the input oracle or a bound outside the declared inventory.
@@ -61,12 +61,110 @@ def rows(path, checksum=None):
             yield obj
 
 
-def inventory(db, path):
+# A bound inventory partitions full-height chunk columns into horizontal runs.
+# A saved run outside the generator rectangle remains mandatory at every stage.
+def coord(n):
+    return type(n) is int and -(2**31) <= n < 2**31
+
+
+def interval(lo, hi):
+    return coord(lo) and type(hi) is int and lo < hi <= 2**31
+
+
+def span_fields(row, keys):
+    require(type(row) is dict and set(row) == {"x0", "x1", "z", "revision"} | keys
+            and interval(row["x0"], row["x1"]) and coord(row["z"]) and name(row["revision"]),
+            "invalid source span")
+    return row["z"], row["x0"], row["x1"]
+
+
+def source_inventory(db, scope, lock, world):
+    data = lock.read_bytes()
+    require(hashlib.sha256(data).hexdigest() == scope["workload_sha256"], "foreign mapping workload lock")
+    spec = json.loads(data.decode("utf-8"), object_pairs_hook=unique)
+    require(spec["schema"] == "horizon-workload-lock-1" and spec["scenario"] == scope["workload"]
+            and spec["cache"]["state"] == scope["cache"] and scope["cache"] in ("cold", "warm", "stale")
+            and name(spec["cell"]) and integer(spec["duration_ns"]) and spec["duration_ns"] > 0,
+            "wrong mapping workload or cache")
+    checksum = hashlib.sha256()
+    stream = rows(world, checksum)
+    head = next(stream, {})
+    require(set(head) == {"schema", "epoch", "revision", "world_sha256", "registry_sha256", "bounds"}
+            and head["schema"] == "mapping-world-1" and integer(head["epoch"])
+            and all(head[k] == scope[k] for k in ("epoch", "revision"))
+            and all(isinstance(head[k], str) and HEX.fullmatch(head[k])
+                    for k in ("world_sha256", "registry_sha256"))
+            and head["world_sha256"] == spec["files"]["world"], "wrong mapping source snapshot")
+    bounds = head["bounds"]
+    require(type(bounds) is dict and set(bounds) == set(scope["dimensions"]), "wrong mapping dimensions")
+    missing = {}
+    for dim, rect in bounds.items():
+        require(type(rect) is list and len(rect) == 4 and interval(rect[0], rect[2])
+                and interval(rect[1], rect[3]), "invalid mapping bounds")
+        missing[dim] = (rect[2] - rect[0]) * (rect[3] - rect[1])
+    db.execute("""CREATE TABLE spans(dim TEXT, z INTEGER, x INTEGER, stop INTEGER, revision TEXT,
+               expected TEXT, t1 TEXT, t2 TEXT, t6 TEXT, PRIMARY KEY(dim,z,x)) WITHOUT ROWID""")
+    chunks = runs = 0
+    previous = {}
+    for row in stream:
+        z, x0, x1 = span_fields(row, {"dimension", "expected"})
+        dim = row["dimension"]
+        require(name(dim) and dim in bounds and isinstance(row["expected"], str)
+                and HEX.fullmatch(row["expected"]), "invalid inventory span")
+        require(dim not in previous or previous[dim] <= (z, x0), "unordered or overlapping inventory spans")
+        previous[dim] = (z, x1)
+        left, top, right, bottom = bounds[dim]
+        # Sorted, disjoint runs make clipped area an exact test, even when
+        # saved records outside the rectangle could otherwise mask a hole.
+        if top <= z < bottom:
+            missing[dim] -= max(0, min(right, x1) - max(left, x0))
+        db.execute("INSERT INTO spans(dim,z,x,stop,revision,expected) VALUES(?,?,?,?,?,?)",
+                   (dim, z, x0, x1, row["revision"], row["expected"]))
+        chunks += x1 - x0
+        runs += 1
+    require(checksum.hexdigest() == spec["files"]["world_manifest"], "wrong mapping inventory digest")
+    require(not any(missing.values()), "mapping inventory gap")
+    return dict(cell=spec["cell"], duration_ns=spec["duration_ns"], chunks=chunks, runs=runs)
+
+
+def claim_spans(db, key, dim, stage, spans):
+    require(type(spans) is list, "missing span list")
+    previous = {"T1": None, "T2": "T1", "T6": "T2"}[stage]
+    producers = set()
+    for row in spans:
+        z, x0, x1 = span_fields(row, set() if stage == "T1" else {"actual"})
+        source = db.execute(
+            "SELECT stop,revision,expected,t1,t2,t6 FROM spans WHERE dim=? AND z=? AND x=?",
+            (dim, z, x0),
+        ).fetchone()
+        require(source and source[:2] == (x1, row["revision"]), key + " unknown or stale span")
+        require(stage == "T1" or source[2] == row["actual"], key + " changed span output")
+        owners = dict(zip(("T1", "T2", "T6"), source[3:]))
+        require(owners[stage] is None, key + " repeated span")
+        if previous:
+            require(owners[previous] is not None, key + " premature span")
+            producers.add(owners[previous])
+        db.execute(f"UPDATE spans SET {stage}=? WHERE dim=? AND z=? AND x=?", (key, dim, z, x0))
+    if producers:
+        # Only same-stage and immediate durable edges count. A direct T2
+        # dependency on a T6 event cannot stand in for actual publication.
+        ids = ",".join("?" for _ in producers)
+        found = db.execute(f"""WITH RECURSIVE upstream(id) AS (
+            SELECT ? UNION SELECT parent FROM links JOIN upstream ON child=upstream.id)
+            SELECT COUNT(*) FROM upstream WHERE id IN ({ids})""", (key, *producers)).fetchone()
+        require(found[0] == len(producers), key + " disconnected span")
+
+
+def inventory(db, path, bound=False):
     checksum = hashlib.sha256()
     plan = rows(path, checksum)
     scope = next(plan, {})
-    require(set(scope) == {"schema", "dimensions", "epoch", "revision", "workload", "cache"}, "bad scope")
-    require(scope["schema"] == "mapping-1" and integer(scope["epoch"]), "bad plan version or epoch")
+    fields = {"schema", "dimensions", "epoch", "revision", "workload", "cache"}
+    if bound:
+        fields.add("workload_sha256")
+        db.execute("CREATE TABLE links(child TEXT, parent TEXT, PRIMARY KEY(child,parent)) WITHOUT ROWID")
+    require(set(scope) == fields and scope["schema"] == ("mapping-2" if bound else "mapping-1")
+            and integer(scope["epoch"]), "bad mapping version, scope or epoch")
     for field in ("revision", "workload", "cache"):
         require(name(scope[field]), "bad " + field)
     dims = scope["dimensions"]
@@ -92,8 +190,11 @@ def inventory(db, path):
             stages.add(row[1])
             # Jobs are topologically ordered, so a path of same-stage merges
             # must eventually advance. Extra dependencies cannot skip a stage.
-            if not row[2] and row[1] in DURABLE_NEXT and stage in (row[1], DURABLE_NEXT[row[1]]):
-                db.execute("UPDATE jobs SET consumed=1 WHERE id=?", (parent,))
+            if row[1] in DURABLE_NEXT and stage in (row[1], DURABLE_NEXT[row[1]]):
+                if bound:
+                    db.execute("INSERT INTO links VALUES(?,?)", (key, parent))
+                if not row[2]:
+                    db.execute("UPDATE jobs SET consumed=1 WHERE id=?", (parent,))
         need = PARENT[stage]
         require(need is None or need in stages, key + " missing predecessor")
         missing.discard((dim, stage))
@@ -110,11 +211,13 @@ def inventory(db, path):
     return scope, checksum.hexdigest()
 
 
-def reduce_jobs(db, plan, events):
+def reduce_jobs(db, plan, events, lock=None, world=None):
     db.execute("PRAGMA cache_size=-2048")
     db.execute("""CREATE TABLE jobs(id TEXT PRIMARY KEY, dim TEXT, stage TEXT, hash TEXT,
                deps TEXT, finish INTEGER, chain INTEGER, via TEXT, consumed INTEGER DEFAULT 0) WITHOUT ROWID""")
-    scope, checksum = inventory(db, plan)
+    require((lock is None) == (world is None), "mapping requires both workload lock and world inventory")
+    scope, checksum = inventory(db, plan, lock is not None)
+    coverage = source_inventory(db, scope, lock, world) if lock is not None else None
     stream = rows(events)
     start = next(stream, {})
     require(
@@ -134,10 +237,8 @@ def reduce_jobs(db, plan, events):
     longest = slow = 0
     tail = slowest = final = None
     for seq, event in enumerate(stream, 1):
-        require(
-            set(event) == {"seq", "id", "epoch", "revision", "begin_ns", "end_ns", "actual", "pending"},
-            "incomplete event",
-        )
+        fields = {"seq", "id", "epoch", "revision", "begin_ns", "end_ns", "actual", "pending"}
+        require(fields <= set(event), "incomplete event")
         key = event["id"]
         require(name(key) and integer(event["seq"]) and event["seq"] == seq, "lost or reordered event")
         require(
@@ -145,10 +246,14 @@ def reduce_jobs(db, plan, events):
             key + " stale revision",
         )
         job = db.execute(
-            "SELECT stage,hash,deps FROM jobs WHERE id=? AND finish IS NULL", (key,)
+            "SELECT stage,hash,deps,dim FROM jobs WHERE id=? AND finish IS NULL", (key,)
         ).fetchone()
         require(job, key + " unexpected or repeated job")
-        stage, expected, deps = job
+        stage, expected, deps, dim = job
+        if coverage and stage in ("T1", "T2", "T6"):
+            fields.add("spans")
+            claim_spans(db, key, dim, stage, event.get("spans"))
+        require(set(event) == fields, "unexpected event fields")
         require(event["actual"] == expected, key + " output differs from oracle")
         counts = event["pending"]
         require(
@@ -178,12 +283,16 @@ def reduce_jobs(db, plan, events):
     missing = db.execute("SELECT id FROM jobs WHERE finish IS NULL LIMIT 1").fetchone()
     if missing:
         raise ValueError("missing job " + missing[0])
+    if coverage:
+        require(not db.execute("SELECT 1 FROM spans WHERE t1 IS NULL OR t2 IS NULL OR t6 IS NULL LIMIT 1")
+                .fetchone(), "missing source span")
     path = []
     while tail is not None:
         path.append(tail)
         tail = db.execute("SELECT via FROM jobs WHERE id=?", (tail,)).fetchone()[0]
     upper = last - t0 + 2 * uncertainty
     return dict(
+        **({"coverage": coverage} if coverage else {}),
         scope=scope,
         plan_sha256=checksum,
         stages=totals,
@@ -199,12 +308,12 @@ def reduce_jobs(db, plan, events):
     )
 
 
-def reduce(plan, events):
+def reduce(plan, events, *, lock=None, world=None):
     # Empty database name selects private temporary storage. Only the returned
     # critical path grows with dependency depth, independent of leaf count.
     db = sqlite3.connect("")
     try:
-        return reduce_jobs(db, plan, events)
+        return reduce_jobs(db, plan, events, lock, world)
     finally:
         db.close()
 
@@ -213,10 +322,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("plan", type=Path)
     parser.add_argument("events", type=Path)
+    parser.add_argument("--lock", type=Path, help="workload lock for mapping-2")
+    parser.add_argument("--world", type=Path, help="source inventory for mapping-2")
     args = parser.parse_args()
     try:
-        result = reduce(args.plan, args.events)
-    except (OSError, ValueError, TypeError, sqlite3.Error) as exc:
+        result = reduce(args.plan, args.events, lock=args.lock, world=args.world)
+    except (OSError, ValueError, KeyError, TypeError, sqlite3.Error) as exc:
         print("Incomplete mapping evidence:", exc, file=sys.stderr)
         return 2
     print(json.dumps(result, sort_keys=True))
