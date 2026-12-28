@@ -2272,6 +2272,7 @@ impl BlockEntityRenderer {
         kind: &Kind,
         options: CacheOptions,
         entry: &StaticEntry,
+        light_at: &mut impl FnMut([i32; 3]) -> u8,
         section_revision: StaticSectionRevision,
         chest_openness: Option<(f32, Option<[i32; 3]>)>,
     ) -> bool {
@@ -2290,9 +2291,9 @@ impl BlockEntityRenderer {
                 if open != 0.0 {
                     return false;
                 }
-                let mut light = scene.world.light(pos[0], pos[1], pos[2]);
+                let mut light = light_at(pos);
                 if let Some(other) = other {
-                    let other_light = scene.world.light(other[0], other[1], other[2]);
+                    let other_light = light_at(other);
                     light = (light >> 4).max(other_light >> 4) << 4
                         | (light & 15).max(other_light & 15);
                 }
@@ -2312,7 +2313,7 @@ impl BlockEntityRenderer {
                     && (source.revision.is_some() && source.revision == scene.sign_revision
                         || (scene.sign)(pos).is_some_and(|data| source.data == *data))
                     && !scene.font.is_some_and(Font::world_text_pages)
-                    && entry.key.light == scene.world.light(pos[0], pos[1], pos[2])
+                    && entry.key.light == light_at(pos)
                     && entry.key.pose[0] == u32::from(near)
             }),
             // Sherd textures come from block-entity NBT. Re-resolve these few
@@ -2565,6 +2566,7 @@ impl BlockEntityRenderer {
         run_housekeeping: bool,
     ) -> RenderCacheResult {
         let lights = diffuse_lights(scene.nether);
+        let mut light_at = scene.world.lights_by_column();
         let clear_sign_texts = self
             .sign_cache_enabled
             .swap(options.signs, Ordering::Relaxed)
@@ -2690,7 +2692,7 @@ impl BlockEntityRenderer {
                 }
                 if cache.is_none() {
                     let origin = camera_relative(pos, scene.camera);
-                    let packed = scene.world.light(pos[0], pos[1], pos[2]);
+                    let packed = light_at(pos);
                     if matches!(kind, Kind::Sign { .. }) && scene.texts.is_none() {
                         if !self.is_dynamic_visible(scene, shapes, pos, state, kind, None) {
                             break 'draw;
@@ -2768,7 +2770,7 @@ impl BlockEntityRenderer {
                         && !still
                         && self.is_dynamic_visible(scene, shapes, pos, state, kind, None)
                     {
-                        let packed = scene.world.light(pos[0], pos[1], pos[2]);
+                        let packed = light_at(pos);
                         let origin = camera_relative(pos, scene.camera);
                         self.render_banner(
                             shapes_ref,
@@ -2801,6 +2803,7 @@ impl BlockEntityRenderer {
                         kind,
                         options,
                         &active_entries[index].1,
+                        &mut light_at,
                         current_section_revision,
                         chest_openness,
                     )
@@ -2828,7 +2831,7 @@ impl BlockEntityRenderer {
                         && !still
                         && self.is_dynamic_visible(scene, shapes, pos, state, kind, None)
                     {
-                        let packed = scene.world.light(pos[0], pos[1], pos[2]);
+                        let packed = light_at(pos);
                         let origin = camera_relative(pos, scene.camera);
                         self.render_banner(
                             shapes_ref,
@@ -2857,7 +2860,7 @@ impl BlockEntityRenderer {
                     break 'draw;
                 }
                 let origin = camera_relative(pos, scene.camera);
-                let mut packed = scene.world.light(pos[0], pos[1], pos[2]);
+                let mut packed = light_at(pos);
                 // A sign's text joins its section's buffer unless it changes every frame or
                 // draws from font pages; then it stays with the CPU's text cache.
                 let sign = matches!(kind, Kind::Sign { .. }) && scene.texts.is_none();

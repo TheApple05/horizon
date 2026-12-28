@@ -1391,10 +1391,31 @@ impl World {
         })
     }
     #[inline(always)]
+    fn column_light(chunk: Option<&Chunk>, [x, y, z]: [i32; 3]) -> u8 {
+        chunk.map_or(0xF0, |column| column.light(x & 15, y, z & 15))
+    }
+
+    #[inline(always)]
     pub fn light(&self, x: i32, y: i32, z: i32) -> u8 {
-        match self.chunks.get_chunk(x >> 4, z >> 4) {
-            Some(chunk) => chunk.light(x & 15, y, z & 15),
-            None => 0xF0,
+        Self::column_light(self.chunks.get_chunk(x >> 4, z >> 4), [x, y, z])
+    }
+
+    /// A section-ordered pass often reads hundreds of lights in one column.
+    /// The column borrow ends with the pass. Read the light of each block
+    /// independently, including either side of a chest on a chunk border.
+    pub fn lights_by_column(&self) -> impl FnMut([i32; 3]) -> u8 + '_ {
+        let mut last = None;
+        move |pos| {
+            let key = (pos[0] >> 4, pos[2] >> 4);
+            let column = match last {
+                Some((previous, chunk)) if previous == key => chunk,
+                _ => {
+                    let chunk = self.chunks.get_chunk(key.0, key.1);
+                    last = Some((key, chunk));
+                    chunk
+                }
+            };
+            Self::column_light(column, pos)
         }
     }
     #[inline(always)]
@@ -2050,6 +2071,30 @@ mod tests {
         }
         assert!(agreed > 0 && differed > 0, "{agreed} {differed}");
         assert_eq!(world.agreed_zoom_cell(31, 0, 0), None, "unloaded chunk");
+    }
+
+    #[test]
+    fn nearby_lights_follow_their_columns_and_heights() {
+        let mut world = World::new(BlockStateId(0), 0);
+        for (x, light) in [(-1, 0x13), (0, 0x24)] {
+            let mut chunk = Chunk::empty(x, 0);
+            let section = chunk.section_index(64).unwrap();
+            Arc::make_mut(&mut chunk.sections[section]).light = crate::chunk::Light::Uniform(light);
+            world.chunks.insert((x, 0), Arc::new(chunk));
+        }
+        let mut read = world.lights_by_column();
+        for (at, expected) in [
+            ([-16, 64, 0], 0x13),
+            ([-1, 79, 15], 0x13),
+            ([0, 64, 0], 0x24),
+            ([0, 80, 0], 0xF0),
+            ([0, 64, -1], 0xF0),
+            ([16, 64, 0], 0xF0),
+            ([15, 64, 0], 0x24),
+            ([-1, 64, 0], 0x13),
+        ] {
+            assert_eq!(read(at), expected, "{at:?}");
+        }
     }
 
     /// A box misses a state only where no section it reaches lists it, and

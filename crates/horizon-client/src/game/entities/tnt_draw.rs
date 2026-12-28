@@ -117,7 +117,7 @@ impl Pose {
 
     fn place(
         &self,
-        world: &horizon_client::world::World,
+        light_at: &mut impl FnMut([i32; 3]) -> u8,
         camera: glam::DVec3,
         alpha: f64,
     ) -> ([i32; 3], u32, glam::DVec3) {
@@ -127,7 +127,7 @@ impl Pose {
             (t.position.y + 0.5).floor() as i32,
             t.position.z.floor() as i32,
         ];
-        let light = world.light(block[0], block[1], block[2]);
+        let light = light_at(block);
         let packed = (u32::from(light >> 4) * 16) | ((u32::from(light & 15) * 16) << 8);
         let feet = glam::DVec3::new(
             t.previous.x + (t.position.x - t.previous.x) * alpha,
@@ -331,6 +331,7 @@ impl Game<'_> {
         let frustum = self.view_frustum.as_ref();
         let world: &horizon_client::world::World = &self.world;
         visible.extend(rows, |part, out| {
+            let mut light_at = world.lights_by_column();
             for row in part {
                 let t = pose(row);
                 // A caster can cross the view without its model entering
@@ -351,7 +352,7 @@ impl Game<'_> {
                 if frustum.is_some_and(|v| !v.intersects(lo, hi)) {
                     continue;
                 }
-                let (_, packed, feet) = t.place(world, camera, alpha);
+                let (_, packed, feet) = t.place(&mut light_at, camera, alpha);
                 out.visible.push(Visible {
                     join: row.join_seq(),
                     cube: t.cube(feet, alpha, packed),
@@ -502,6 +503,7 @@ impl Game<'_> {
         count: usize,
     ) -> impl FnMut(Pose, &mut Vec<Vertex>) + '_ {
         let mut submit = self.cube_drawer();
+        let mut light_at = self.world.lights_by_column();
         let mod_renderer = super::native_entity_renderers::tnt_renderer();
         let instanced = count >= 32 && mod_renderer.is_none() && self.instances_entity_blocks();
         let range = super::entity_culling::default_range(
@@ -531,7 +533,7 @@ impl Game<'_> {
             if !instance {
                 self.mark_motion(start, Self::MOTION_OBJECT | u64::from(t.id));
             }
-            let (block, packed, feet) = t.place(&self.world, camera, alpha);
+            let (block, packed, feet) = t.place(&mut light_at, camera, alpha);
             if !self.mod_entity_pre(camera, out, || {
                 super::native_thing_draw::Thing::new(
                     t.id,
