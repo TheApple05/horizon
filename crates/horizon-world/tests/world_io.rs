@@ -532,3 +532,84 @@ fn rewriting_a_partly_shared_run_releases_only_its_unshared_prefix() {
         &[0, 0, 6, 1, 0, 0, 3, 3, 0, 0, 2, 1, 0, 0, 7, 2]
     );
 }
+
+#[test]
+fn rejected_read_only_writes_leave_external_data_unchanged() {
+    let dir = Directory::new();
+    let pos = ChunkPos::new(-32, 0);
+    let mut original = record(256 * 4096);
+    original.compressed.fill(11);
+    let mut writer = RegionFile::open_writable(dir.region(), true).unwrap();
+    writer.write(pos, &original).unwrap();
+    drop(writer);
+    let before = fs::read(dir.region()).unwrap();
+    let mut reader = RegionFile::open(dir.region()).unwrap();
+    assert!(reader.write(pos, &record(256 * 4096)).is_err());
+    let bytes = fs::read(dir.0.join("c.-32.0.mcc")).unwrap();
+    assert_eq!(bytes[0], 11, "a rejected write published the new body");
+    assert!(bytes == original.compressed);
+    assert!(fs::read(dir.region()).unwrap() == before);
+    let mut fresh = RegionFile::open(dir.region()).unwrap();
+    assert!(fresh.read(pos).unwrap().unwrap().compressed == original.compressed);
+}
+
+#[test]
+fn rejected_clear_preserves_the_live_index() {
+    let dir = Directory::new();
+    let pos = ChunkPos::new(-32, 0);
+    let mut writer = RegionFile::open_writable(dir.region(), true).unwrap();
+    writer.write(pos, &record(31)).unwrap();
+    let mut reader = RegionFile::open(dir.region()).unwrap();
+    let before = reader.chunks().collect::<Vec<_>>();
+    assert!(reader.clear(pos, 8).is_err());
+    assert_eq!(reader.chunks().collect::<Vec<_>>(), before);
+    assert_eq!(reader.read(pos).unwrap().unwrap().compressed, [37; 31]);
+}
+
+#[test]
+fn replacing_external_data_leaves_unowned_staging_files_alone() {
+    let dir = Directory::new();
+    let pos = ChunkPos::new(-32, 0);
+    let stale = dir.0.join(".c.-32.0.mcc.tmp");
+    fs::write(&stale, b"unfinished").unwrap();
+    let mut writer = RegionFile::open_writable(dir.region(), true).unwrap();
+    writer.write(pos, &record(256 * 4096)).unwrap();
+    assert_eq!(fs::read(&stale).unwrap(), b"unfinished");
+    assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 3);
+    assert_eq!(
+        writer.read(pos).unwrap().unwrap().compressed.len(),
+        256 * 4096
+    );
+}
+
+#[test]
+fn failed_external_publication_releases_the_reservation_for_retry() {
+    let dir = Directory::new();
+    let pos = ChunkPos::new(-32, 0);
+    let external = dir.0.join("c.-32.0.mcc");
+    let mut writer = RegionFile::open_writable(dir.region(), true).unwrap();
+    writer.write(pos, &record(39)).unwrap();
+    // An existing directory cannot be replaced with a regular file.
+    fs::create_dir(&external).unwrap();
+    let mut next = record(256 * 4096);
+    next.timestamp = 5;
+    for _ in 0..3 {
+        assert!(writer.write(pos, &next).is_err());
+        assert!(external.is_dir());
+        assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 2);
+        let mut fresh = RegionFile::open(dir.region()).unwrap();
+        assert_eq!(fresh.read(pos).unwrap().unwrap().compressed, [37; 39]);
+        assert_eq!(writer.read(pos).unwrap().unwrap().compressed, [37; 39]);
+    }
+    fs::remove_dir(&external).unwrap();
+    writer.write(pos, &next).unwrap();
+    assert_eq!(&fs::read(dir.region()).unwrap()[..4], &[0, 0, 3, 1]);
+    next.compressed.fill(91);
+    next.timestamp += 1;
+    writer.write(pos, &next).unwrap();
+    let mut fresh = RegionFile::open(dir.region()).unwrap();
+    let saved = fresh.read(pos).unwrap().unwrap();
+    assert_eq!(saved.timestamp, 6);
+    assert!(saved.compressed == next.compressed);
+    assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 2);
+}
