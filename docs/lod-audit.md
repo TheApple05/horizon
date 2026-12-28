@@ -128,6 +128,37 @@ processes at each revision. Compare the exact inventory and lock bytes
 before using the elapsed time. Change a single array byte and confirm the
 old lock fails. Report process CPU and peak residency separately.
 
+### Decoding saved columns and face light
+
+The saved sampler expands each packed block index once and resolves the 64
+biome cells before building the columns. The non-straddling final word can
+contain padding. Only actual cells participate. Duplicate section addresses,
+unrepresentable heights, damaged light arrays and unresolved block IDs in use
+leave the sample unavailable. A malformed record must never stand in for
+confirmed air.
+
+For an Overworld chunk the old decoder allocated 98,304 light bytes even
+when every section was uniform. A flat layer needs just one nibble.
+Nonuniform layers borrow their packed data, and a missing sky layer inherits
+the bottom slice above it. A varying section uses a 4,096-byte face buffer
+plus a 4,608-byte working area with one boundary slice on either side. These
+are stack buffers. Account for the separate 8,192 bytes of block indices
+and concurrent workers when measuring memory.
+
+Run the following checks with the same Rust toolchain as CI.
+
+```sh
+cargo test --locked -p horizon-client-lib --lib save::lod_tests::saved_
+cargo test --locked -p horizon-client-lib --lib saved_far_surface_rejects_invalid_packed_palettes
+```
+
+The lighting test reads a regular chunk through `load_light` and enumerates
+the neighbors independently. It exercises dark and sky dimensions, shuffled
+sections, a gap, unequal high and low nibbles, and edge cells. This checks
+the saved decoder on synthetic states. Real block classification, emission,
+maximum build height, visible seams and the full mapping clock require
+separate checks.
+
 ## Lossless storage experiment
 
 ```sh

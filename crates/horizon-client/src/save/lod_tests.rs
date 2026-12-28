@@ -137,6 +137,138 @@ fn saved(y: Option<i32>) -> NamedTag {
     }
 }
 
+#[test]
+fn saved_section_errors_do_not_turn_into_empty_columns() {
+    let (_dir, world) = fixture();
+    let decode = |root: &NamedTag| {
+        decode_lod_surfaces(
+            root,
+            &world.registry,
+            &world.biomes,
+            ColumnLayout::VANILLA,
+            true,
+        )
+    };
+    let mut root = saved(Some(73));
+    assert!(decode(&root).is_some());
+    let Tag::List(sections) = root.tag.get_mut("sections").unwrap() else {
+        unreachable!()
+    };
+    let original = sections[0].clone();
+    sections.push(original.clone());
+    assert!(decode(&root).is_none());
+    let reject = |section: Tag| {
+        let mut root = saved(None);
+        put(&mut root.tag, "sections", Tag::List(vec![section]));
+        assert!(decode(&root).is_none());
+    };
+    for (key, value) in [
+        ("Y", Tag::Int(i32::MAX)),
+        ("Y", Tag::Long((1i64 << 32) + 4)),
+        ("Y", Tag::Float(f32::NAN.to_bits())),
+        ("BlockLight", Tag::ByteArray(vec![0; 2047])),
+        ("SkyLight", Tag::ByteArray(vec![0; 2049])),
+        (
+            "block_states",
+            Tag::compound([(
+                "palette",
+                Tag::List(vec![Tag::compound([("id", string("unknown:stone"))])]),
+            )]),
+        ),
+        (
+            "biomes",
+            Tag::compound([
+                (
+                    "palette",
+                    Tag::List(vec![string("a"), string("b"), string("c")]),
+                ),
+                ("data", Tag::LongArray(vec![0, 3i64 << 62])),
+            ]),
+        ),
+    ] {
+        let mut section = original.clone();
+        put(&mut section, key, value);
+        reject(section);
+    }
+}
+
+#[test]
+fn saved_face_light_matches_the_resident_chunk_across_gaps_and_edges() {
+    let (_dir, world) = fixture();
+    let mut root = saved(None);
+    put(&mut root.tag, "isLightOn", Tag::Byte(1));
+    let solid = Tag::compound([(
+        "palette",
+        Tag::List(vec![Tag::compound([("id", string(STATES[1]))])]),
+    )]);
+    let mut layers = Vec::new();
+    for y in [3i8, 0, 4, -1, 2] {
+        let mut section = Tag::compound([("Y", Tag::Byte(y))]);
+        if y == 4 {
+            // Repeated bytes with unequal nibbles, inherited through a gap.
+            put(&mut section, "SkyLight", Tag::ByteArray(vec![0xe5; 2048]));
+        } else {
+            put(&mut section, "block_states", solid.clone());
+        }
+        if y == 0 || y == 3 {
+            let mut data = vec![0; 2048];
+            for i in [0, 7, 127, 128, 2040, 2047] {
+                data[i] = 0xc3;
+            }
+            put(&mut section, "BlockLight", Tag::ByteArray(data));
+        }
+        layers.push(section);
+    }
+    put(&mut root.tag, "sections", Tag::List(layers));
+    for sky in [false, true] {
+        let mut chunk = Chunk::empty(KEY.0, KEY.1);
+        load_light(&root.tag, &mut chunk, sky);
+        let columns = decode_lod_surfaces(
+            &root,
+            &world.registry,
+            &world.biomes,
+            ColumnLayout::VANILLA,
+            sky,
+        )
+        .unwrap();
+        for (cell, column) in columns.iter().enumerate() {
+            let (x, z) = ((cell % 16) as i32, (cell / 16) as i32);
+            assert_eq!(column.surface.unwrap().height, 64);
+            for y in -16..64 {
+                let span = column
+                    .spans
+                    .iter()
+                    .find(|s| (i32::from(s.min)..i32::from(s.max)).contains(&y));
+                if (16..32).contains(&y) {
+                    assert!(span.is_none());
+                    continue;
+                }
+                let (mut s, mut b) = (0, 0);
+                for (p, q, r) in [
+                    (x, y, z),
+                    (x + 1, y, z),
+                    (x - 1, y, z),
+                    (x, y - 1, z),
+                    (x, y + 1, z),
+                    (x, y, z - 1),
+                    (x, y, z + 1),
+                ] {
+                    if (0..16).contains(&p) && (0..16).contains(&r) {
+                        let raw = chunk.light(p, q, r);
+                        s = s.max(raw >> 4);
+                        b = b.max(raw & 15);
+                    }
+                }
+                assert_eq!(
+                    span.unwrap().light,
+                    u16::from(b) << 12 | u16::from(s) << 4,
+                    "{x},{y},{z}"
+                );
+            }
+        }
+    }
+}
+
 fn write(world: &Persistent<Seed>, value: Option<NamedTag>) {
     world
         .save
