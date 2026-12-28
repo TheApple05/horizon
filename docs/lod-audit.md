@@ -154,10 +154,16 @@ cargo test --locked -p horizon-client-lib --lib saved_far_surface_rejects_invali
 
 The lighting test reads a regular chunk through `load_light` and enumerates
 the neighbors independently. It exercises dark and sky dimensions, shuffled
-sections, a gap, unequal high and low nibbles, and edge cells. This checks
-the saved decoder on synthetic states. Real block classification, emission,
-maximum build height, visible seams and the full mapping clock require
-separate checks.
+sections, a gap, unequal high and low nibbles, and edge cells. Roof tests
+also cover the shortest columns at both height limits and the full height
+range. The resident chunk supplies full sky above the build interval,
+including in a dark dimension. Only the uppermost face sees that neighbor.
+
+A fluid column over the void uses air at the dimension floor for the
+surface record and keeps all the space below the fluid empty. Both loaders
+resolve omitted properties from their defaults and preserve supplied
+values. These regressions use synthetic states. Real block classification,
+emission, visible seams and the full mapping clock require separate checks.
 
 ## Lossless storage experiment
 
