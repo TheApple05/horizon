@@ -1,38 +1,8 @@
 //! Server-side synched entity data emission and client-side application for
 //! `PrimedTnt` (`DATA_FUSE_ID` = 8, `DATA_BLOCK_STATE_ID` = 9).
 
-use horizon_client::lan::entity::EntityState;
 use horizon_protocol::entity_data::{Value, serializer};
 use horizon_world::registry::{BlockRegistry, BlockStateId};
-
-/// `PrimedTnt`'s `DATA_FUSE_ID` (entry 8, 80 by default) and
-/// `DATA_BLOCK_STATE_ID` (entry 9, `Blocks.TNT.defaultBlockState()`).
-pub(super) fn tnt_meta(
-    e: &mut EntityState,
-    fuse: i32,
-    block_state: Option<BlockStateId>,
-    default_block_state: Option<BlockStateId>,
-) {
-    // Each tracker's state retains these allocations between ticks. Value
-    // also holds large data types, so avoid spare slots on every fuse.
-    let custom = block_state.filter(|&s| Some(s) != default_block_state);
-    e.defaults
-        .reserve_exact(1 + usize::from(default_block_state.is_some()));
-    e.meta
-        .reserve_exact(usize::from(fuse != 80) + usize::from(custom.is_some()));
-    e.defaults.push((8, serializer::INT, Value::Int(80)));
-    if fuse != 80 {
-        e.meta.push((8, serializer::INT, Value::Int(fuse)));
-    }
-    if let Some(default) = default_block_state {
-        e.defaults
-            .push((9, serializer::BLOCK_STATE, Value::Id(default.0 as i32)));
-    }
-    if let Some(state) = custom {
-        e.meta
-            .push((9, serializer::BLOCK_STATE, Value::Id(state.0 as i32)));
-    }
-}
 
 impl super::Game<'_> {
     /// A fuse-only update is common on every tick. Slot 8 also holds the
@@ -89,18 +59,12 @@ mod tests {
     use super::*;
     use horizon_core::{geometry::Vec3, nbt::Tag};
 
-    fn tnt_state(id: i32) -> EntityState {
-        let mut e = EntityState::default();
-        e.reset(id, id as u128, "minecraft:tnt");
-        e
-    }
-
     #[test]
     fn primed_tnt_block_state_and_fuse_are_synched_with_defaults() {
         let default_tnt = BlockStateId(10);
         let stone = BlockStateId(42);
-        let mut custom = tnt_state(1);
-        tnt_meta(&mut custom, 40, Some(stone), Some(default_tnt));
+        let mut rows = horizon_client::lan::entity::States::default();
+        let custom = rows.add_tnt(1, 1, 40, Some(stone), Some(default_tnt));
         assert_eq!(
             custom.meta,
             vec![
@@ -116,8 +80,8 @@ mod tests {
             ]
         );
 
-        let mut plain = tnt_state(2);
-        tnt_meta(&mut plain, 80, None, Some(default_tnt));
+        rows.clear();
+        let plain = rows.add_tnt(2, 2, 80, None, Some(default_tnt));
         assert!(plain.meta.is_empty());
         assert_eq!(
             plain.defaults,
@@ -129,10 +93,48 @@ mod tests {
 
         // Explicitly setting the default TNT state matches plain TNT and
         // still carries the default so resetting from a custom state syncs.
-        let mut reset = tnt_state(1);
-        tnt_meta(&mut reset, 80, Some(default_tnt), Some(default_tnt));
+        let defaults = plain.defaults.clone();
+        rows.clear();
+        let reset = rows.add_tnt(1, 1, 80, Some(default_tnt), Some(default_tnt));
         assert!(reset.meta.is_empty());
-        assert_eq!(reset.defaults, plain.defaults);
+        assert_eq!(reset.defaults, defaults);
+    }
+
+    #[test]
+    fn tnt_tracking_reuse_clears_prior_flags_and_handles_new_defaults_and_custom_entries() {
+        use horizon_client::lan::entity::States;
+
+        let mut rows = States::default();
+        let default = Some(BlockStateId(10));
+        let stone = Some(BlockStateId(42));
+        for (n, (fuse, block, registry)) in [
+            (75, None, default),
+            (74, None, default),
+            (73, default, default),
+            (72, None, stone),
+            (71, None, stone),
+            (70, default, stone),
+            (80, default, None),
+            (69, None, None),
+            (68, None, default),
+            (80, None, default),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            rows.clear();
+            let id = (n + 1) as i32;
+            let row = rows.add_tnt(id, id as u128, fuse, block, registry);
+            let mut fresh = States::default();
+            assert_eq!(row, fresh.add_tnt(id, id as u128, fuse, block, registry));
+            row.forced_meta[0] = 1 << 9;
+            row.on_ground = true;
+            row.velocity = [0.01; 3];
+            row.precise = true;
+            if n == 3 {
+                row.meta.push((0, serializer::BYTE, Value::Byte(0x20)));
+            }
+        }
     }
 
     #[test]

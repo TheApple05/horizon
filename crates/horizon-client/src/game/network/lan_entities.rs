@@ -932,9 +932,16 @@ impl Game<'_> {
             .then(|| self.pack.assets.registry.default_state("minecraft:tnt"))
             .flatten();
         for t in self.tnts.iter().filter(|t| t.id > after) {
-            let e = add_state(out, t.id, "minecraft:tnt", at(t.position), 0.0, t.on_ground);
+            let e = out.add_tnt(
+                t.id as i32,
+                super::lan::entity_uuid(t.id),
+                t.fuse,
+                t.block_state,
+                default_tnt_state,
+            );
+            e.position = at(t.position);
+            e.on_ground = t.on_ground;
             e.velocity = at(t.velocity);
-            super::tnt_sync::tnt_meta(e, t.fuse, t.block_state, default_tnt_state);
             e.precise = t.on_ground;
         }
         for f in self.falling.iter().filter(|f| f.id > after) {

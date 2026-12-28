@@ -232,8 +232,7 @@ impl States {
         }
         self.len = 0;
     }
-    /// The next entity's state, reset (`EntityState::reset`).
-    pub fn add(&mut self, id: i32, uuid: u128, kind: &str) -> &mut EntityState {
+    fn slot(&mut self) -> &mut EntityState {
         if self.len == self.list.len() {
             self.list.push(EntityState::default());
         }
@@ -242,9 +241,69 @@ impl States {
         }
         let e = &mut self.list[self.len];
         self.len += 1;
+        e
+    }
+    /// The next entity's state, reset (`EntityState::reset`).
+    pub fn add(&mut self, id: i32, uuid: u128, kind: &str) -> &mut EntityState {
+        let e = self.slot();
         e.reset(id, uuid, kind);
         e
     }
+
+    /// `PrimedTnt` with its synched fuse (8) and block state (9), including
+    /// the defaults needed when either is reset on an existing tracker.
+    pub fn add_tnt(
+        &mut self,
+        id: i32,
+        uuid: u128,
+        fuse: i32,
+        block_state: Option<horizon_world::registry::BlockStateId>,
+        default_block_state: Option<horizon_world::registry::BlockStateId>,
+    ) -> &mut EntityState {
+        let e = self.slot();
+        // These are large tagged values. Most slots keep the same two
+        // defaults and one integer, with only the fuse changing. Check
+        // their actual contents: a new occupant, modded state or registry
+        // change must produce exactly the entries of a fresh row.
+        if fuse != 80
+            && let Some(default) = default_block_state
+            && block_state.is_none_or(|state| state == default)
+            && let [
+                (8, serializer::INT, Value::Int(80)),
+                (9, serializer::BLOCK_STATE, Value::Id(block)),
+            ] = e.defaults.as_slice()
+            && *block == default.0 as i32
+            && let [(8, serializer::INT, Value::Int(ticks))] = e.meta.as_mut_slice()
+        {
+            *ticks = fuse;
+            e.reset_fields(id, uuid, "minecraft:tnt");
+            e.equipment.clear();
+            e.attributes.clear();
+            return e;
+        }
+        e.reset(id, uuid, "minecraft:tnt");
+        // Each tracker's state retains these allocations between ticks. Value
+        // also holds large data types, so avoid spare slots on every fuse.
+        let custom = block_state.filter(|&s| Some(s) != default_block_state);
+        e.defaults
+            .reserve_exact(1 + usize::from(default_block_state.is_some()));
+        e.meta
+            .reserve_exact(usize::from(fuse != 80) + usize::from(custom.is_some()));
+        e.defaults.push((8, serializer::INT, Value::Int(80)));
+        if fuse != 80 {
+            e.meta.push((8, serializer::INT, Value::Int(fuse)));
+        }
+        if let Some(default) = default_block_state {
+            e.defaults
+                .push((9, serializer::BLOCK_STATE, Value::Id(default.0 as i32)));
+        }
+        if let Some(state) = custom {
+            e.meta
+                .push((9, serializer::BLOCK_STATE, Value::Id(state.0 as i32)));
+        }
+        e
+    }
+
     pub fn push(&mut self, e: EntityState) {
         match self.list.get_mut(self.len) {
             Some(slot) => *slot = e,
