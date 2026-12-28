@@ -144,6 +144,8 @@ def compact(sample):
                              for s in slots if s), Counter())),
         "output_iron": sum(s["count"] for _, y, z, slots in sample["inventory"] if y == Y+2 and z == Z-1
                            for s in slots if s and s["item"] == "minecraft:iron_ingot"),
+        "held_iron": sum(s["count"] for _, y, z, slots in sample["inventory"] if y == Y+2 and z == Z
+                         for s in slots if s and s["item"] == "minecraft:iron_ingot"),
         "block_digest": fingerprint(sample["blocks"]), "inventory_digest": fingerprint(sample["inventory"]),
     }
 
