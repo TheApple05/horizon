@@ -105,12 +105,13 @@ and the matching plan. Use the following named SHA-256 values.
 | mapping | [mapping-plan.jsonl](mapping.md) |
 | residency | [residency-profile.json](residency.md) with kind `capture` and run equal to the cell ID |
 | compute | [compute-profile.json](compute.md) with the observer, physical limits and gameplay interval |
+| mods | [mods-profile.json](mods.md) with the player workflow and expected generations |
 | frames | [profile.json](frames.md) including the intended input digest |
 | workload | [Workload lock](workload.md) digest recorded in the frame profile |
 
 Store each cell in its own evidence directory. Mapping requires a [bound source inventory](mapping.md#bind-a-registered-run-to-its-source-world)
 with `workload-lock.json` and `world-inventory.jsonl` next to the mapping plan.
-The storage, mapping, residency and compute evidence roles point to their respective JSONL event files with their frozen
+The mapping, storage, residency, compute and mods evidence roles point to their respective JSONL event files with their frozen
 profiles beside them. The presentation role points to `capture.json` with
 `profile.json` and all six frame streams beside it. The input role points to
 that same folder's `inputs.csv`. The native frames role points to the original
@@ -122,11 +123,77 @@ the packet. Keep all packet artifacts inside its directory and avoid symlinks.
 
 CI now compares the actual native IDs and retirement times, displayed
 generations, inputs, deadlines, memory peaks, CPU time, GPU busy time and
-energy against the combined report.
+energy against the combined report. Include the [three time-to-playable
+intervals](mods.md) in each cell. The workflow requires fresh client
+sessions, one successful update action and one undo action. Its separate
+failed attempt must recover the entire prior instance.
 It checks the mapping deadline including both clock uncertainties. Even
 a successful replay still requires external review of provenance, scope,
 non-replayed roles, shared timelines and the lower bound. Never commit a
 player's save, licensed assets or personally identifying telemetry.
+
+### Charge the entire mapping interval
+
+Normalize mapping, storage, compute and residency to the same monotonic
+nanosecond origin for each run. A shared capture must include T0 minus
+its clock error through the last required completion plus its clock error
+inside the active gameplay window. An eight-second mapping cannot use a
+one-second sample of its cost. The physical ledger must also include
+launch and teardown. Retain independent clock calibration. A duration
+alone cannot establish simultaneous load.
+
+For a **separate mapping run**, freeze both additional SHA-256 values
+`mapping_residency` and `mapping_compute` under the planned `captures`
+before measurement. Use both matching report evidence roles. Give the
+two profiles and their JSONL logs a separate directory under the cell.
+Keep the original profile filenames. Both profiles use the cell ID with
+`.mapping` appended as the run name. Use the same device, workload and
+approved client. In the second profiles, set the active interval to
+cover the complete mapping under load, with synchronized host and device
+measurements and no gaps. The primary gameplay window stays unchanged.
+
+Add `meter_sha256` equal to the exact digest of that second residency
+profile to both the mapping T0 and storage log header. In a single run
+the sole pair is implicit. An explicit binding must name that sole
+residency profile in both headers. Preserve all publication and scratch
+events through the active interval in the storage log.
+
+For separate runs report a `mapping_costs` object with exact
+`cpu_core_ns`, `gpu_busy_ns` and `energy_uj`. Keep the gameplay totals
+in their existing fields. A shared interval is charged once. For Q7
+report the larger host peak and larger device peak across complete
+captures. The combined bound must cover the largest simultaneous charge
+in either capture. Never add peaks from different times or runs.
+
+When a workload lock approves a candidate, both its commit and binary
+must agree with the registered plan. A baseline-only lock still requires
+the reviewed client binary in the player restart events.
+
+### Freeze the frontier review
+
+For each registered cell, freeze the SHA-256 of `review-profile.json` as
+`frontier_review` in the baseline workload and its protected plan. The
+profile fixes the cell identity, baseline binary, baseline observation digest,
+independent lower-bound witnesses and named challenge input digests.
+Put the profile, `baseline-observations.json`, `compare.json`, `bound.json`,
+`challenges.json`, each `bound-source-<cost>.json` and each
+`challenge-<id>.jsonl` together in the cell directory. The three report roles
+`comparisons`, `bound_review` and `counterexample_search` point to the three
+named result files. `review_receipts.py` checks the frozen inputs, arithmetic,
+candidate identity and all eight candidate cost upper values against the
+reduced capture. An unsupported lower bound is `null`. The source witness
+specifies mandatory work and a justified maximum rate per second. The
+lower bound is the ceiling of work multiplied by one billion divided by rate.
+This formula yields nanoseconds. Keep byte and energy bounds `null` until a
+separately specified formula with matching units and an independent witness
+is checked by the required gate.
+
+Keep the physical source of each maximum rate, a valid baseline capture,
+and the real outcome of every challenge available for independent review.
+The automated check validates their digests and relationships. It cannot
+establish that a stated rate is a hard capacity or that a challenge was
+honestly run. A missing witness stays open. Generated fixture comparisons
+and a one-build frontier never establish a universal optimum.
 
 ### Reopen when the candidate changes
 

@@ -47,13 +47,13 @@ class AuditTests(unittest.TestCase):
         self.assertEqual(result["manifest_bytes"], len(out.getvalue()))
         return result, [json.loads(line) for line in out.getvalue().splitlines()]
 
-    def test_pending_external_body_disqualifies_even_a_readable_region(self):
+    def test_pending_update_disqualifies_even_a_readable_region(self):
         raw = chunk(-32, -32, b"full")
         fixture(self.region, [(0, 2, 1, 3, raw)])
         pending = self.region.with_suffix(".mca.horizon-pending")
         for content in (b"", b"unpublished"):
             pending.write_bytes(content)
-            with self.assertRaisesRegex(ValueError, "unresolved external region write"):
+            with self.assertRaisesRegex(ValueError, "unresolved region write"):
                 self.inventory()
             self.assertEqual(pending.read_bytes(), content)
         pending.unlink()
