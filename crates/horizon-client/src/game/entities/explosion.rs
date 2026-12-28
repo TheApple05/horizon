@@ -1627,10 +1627,12 @@ impl Game<'_> {
         // shoulder inside a hurt is a new entity and must not be hit by
         // this same blast (vanilla gathers the affected list first).
         let mut cursor = self.entity_id_cursor();
+        let reach = squared_reach(diameter);
+        let outside = |p: Vec3| squared_distance(center, [p.x, p.y, p.z]) > reach;
         // A short contiguous list costs less to scan than to index. A
         // listener-supplied hit list always drives its own order.
         if self.tnts.len() >= 32_768 && self.combat.blast_hit_list.is_none() {
-            cursor.narrow_tnt(&self.tnts, center, diameter);
+            cursor.narrow_tnt(&self.tnts, center, diameter, outside);
         }
         let own = if self
             .lan_acting_entity
@@ -1765,7 +1767,6 @@ impl Game<'_> {
         // crystals, the dragon, hooks) answer no handle here: the player walk
         // and their own passes read the list for them.
         let mut listed_at = 0;
-        let reach = squared_reach(diameter);
         loop {
             let next = if let Some(list) = self.combat.blast_hit_list.as_ref() {
                 let Some(&id) = list.get(listed_at) else {
@@ -1776,9 +1777,7 @@ impl Game<'_> {
             } else {
                 // Out of reach, `blast_hit` answers `None` and only a
                 // projectile is looked at again.
-                let Some(next) = self.next_entity_id(&mut cursor, |p| {
-                    squared_distance(center, [p.x, p.y, p.z]) > reach
-                }) else {
+                let Some(next) = self.next_entity_id(&mut cursor, outside) else {
                     break;
                 };
                 Some(next)

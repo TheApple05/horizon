@@ -29,7 +29,7 @@ fn passing_over_entities_walks_as_skipping_each_does() {
         for move_later in [false, true] {
             let mut full = game.entity_id_cursor();
             let mut boxed = game.entity_id_cursor();
-            boxed.narrow_tnt(&game.tnts, [0.5, 70.0, 0.5], 10.0);
+            boxed.narrow_tnt(&game.tnts, [0.5, 70.0, 0.5], 10.0, far);
             let mut pushes = 0;
             loop {
                 let expected = game.next_entity_id(&mut full, far);
@@ -50,7 +50,7 @@ fn passing_over_entities_walks_as_skipping_each_does() {
         }
         let mut each = game.entity_id_cursor();
         let mut passing = game.entity_id_cursor();
-        passing.narrow_tnt(&game.tnts, [0.5, 70.0, 0.5], 10.0);
+        passing.narrow_tnt(&game.tnts, [0.5, 70.0, 0.5], 10.0, far);
         for step in 0.. {
             let expected = loop {
                 let Some((id, handle)) = game.next_entity_id(&mut each, |_| false) else {

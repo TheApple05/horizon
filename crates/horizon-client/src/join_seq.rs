@@ -1290,13 +1290,26 @@ impl<T: Joined, const DIRECT: bool> JoinList<T, DIRECT> {
     /// point, for the caller to check each against the entity as it stands. None for a kind with no grid point,
     /// and for a box too big for the grid. See `join_seq/grid.rs`.
     pub fn grid_indices(&self, lo: [f64; 3], hi: [f64; 3], reach: f64) -> Option<Vec<usize>> {
+        self.grid_candidates(lo, hi, reach, |_| false)
+    }
+
+    /// Like `grid_indices`, with permission to drop known misses before sorting.
+    /// Callers still check the survivors. The predicate runs under the grid
+    /// lock and must only inspect the supplied row.
+    pub fn grid_candidates(
+        &self,
+        lo: [f64; 3],
+        hi: [f64; 3],
+        reach: f64,
+        skip: impl Fn(&T) -> bool,
+    ) -> Option<Vec<usize>> {
         if self.0.first().is_some_and(|e| e.grid_point().is_none()) {
             return None;
         }
         let mut guard = self.5.lock().ok()?;
         let grid = guard.get_or_insert_with(grid::JoinGrid::unbuilt);
         // The grid is held here: its own search for a join must not ask it again.
-        grid.indices(&self.0, |join| self.locate_plain(join), lo, hi, reach)
+        grid.indices(&self.0, |join| self.locate_plain(join), lo, hi, reach, skip)
     }
     /// Temporarily lift one numbered owner without treating it as a retirement.
     pub fn extract(&mut self, join: JoinSeq) -> Option<T> {

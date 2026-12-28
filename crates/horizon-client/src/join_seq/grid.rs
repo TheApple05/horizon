@@ -188,7 +188,8 @@ impl JoinGrid {
     }
     /// The indices, ascending, of the entities whose grid point is within `reach` of the box `lo..hi`
     /// (so a superset of those whose own box meets it, when `reach` is the largest distance from a
-    /// point to the edge of its box). None when the box touches too many cells.
+    /// point to the edge of its box). May omit rows known to be out of reach via
+    /// `skip`. None when the box touches too many cells.
     pub(super) fn indices<T: Joined>(
         &mut self,
         items: &[T],
@@ -196,6 +197,7 @@ impl JoinGrid {
         lo: [f64; 3],
         hi: [f64; 3],
         reach: f64,
+        skip: impl Fn(&T) -> bool,
     ) -> Option<Vec<usize>> {
         self.sync(items, &locate);
         if self.unbounded {
@@ -212,12 +214,31 @@ impl JoinGrid {
         if !(1..=MAX_QUERY_CELLS).contains(&cells) {
             return None;
         }
+        // After a run of simultaneous spawns, removing from the front
+        // shifts every stored hint. Predict a slot from the first join,
+        // but check it on every use, including after an unordered restore.
+        let base = items.first().and_then(|first| {
+            let origin = first.join_seq().get();
+            (items.last()?.join_seq().get().checked_sub(origin)? == (items.len() - 1) as u64)
+                .then_some(origin)
+        });
         let mut found = Vec::new();
         let mut dead = Vec::new();
         for x in from[0]..=to[0] {
             for y in from[1]..=to[1] {
                 for z in from[2]..=to[2] {
                     for &join in self.cells.get(&[x, y, z]).into_iter().flatten() {
+                        if let Some(origin) = base {
+                            let i = join.get().wrapping_sub(origin) as usize;
+                            if let Some(row) = items.get(i).filter(|e| e.join_seq() == join) {
+                                // The row is already in cache. Cull here to
+                                // avoid sorting cells outside the blast sphere.
+                                if !skip(row) {
+                                    found.push(i);
+                                }
+                                continue;
+                            }
+                        }
                         let filed = self.at.get_mut(&join);
                         let hint = filed.as_ref().map_or(usize::MAX, |filed| filed.1);
                         match locate_near(items, join, hint).or_else(|| locate(join)) {
@@ -274,7 +295,39 @@ mod tests {
 
     fn query(grid: &mut JoinGrid, items: &[Point]) -> Option<Vec<usize>> {
         let locate = |join| items.iter().position(|p| p.join == join);
-        grid.indices(items, locate, [9.0, -1.0, -1.0], [12.0, 1.0, 1.0], 0.5)
+        grid.indices(
+            items,
+            locate,
+            [9.0, -1.0, -1.0],
+            [12.0, 1.0, 1.0],
+            0.5,
+            |_| false,
+        )
+    }
+
+    #[test]
+    fn a_predicted_slot_must_still_hold_the_right_join() {
+        let mut grid = JoinGrid::unbuilt();
+        let mut items = points(&[9.0, 10.0, 40.0, 11.0, 12.0]);
+        // Build once, then move the front without updating the other hints.
+        assert_eq!(query(&mut grid, &items), Some(vec![0, 1, 3, 4]));
+        grid.removed(items.remove(0).join);
+        let candidates = grid.indices(
+            &items,
+            |_| panic!("consecutive joins"),
+            [10.0, 0.0, 0.0],
+            [12.0, 0.0, 0.0],
+            0.0,
+            |p| p.at[0] > 11.0,
+        );
+        assert_eq!(candidates, Some(vec![0, 2]));
+        // The same endpoint span can occur after an out-of-order reload.
+        // A wrong slot would return the distant entity at index 2.
+        items.swap(1, 2);
+        grid.all_dirty = true;
+        assert_eq!(query(&mut grid, &items), Some(vec![0, 1, 3]));
+        grid.removed(items.remove(1).join);
+        assert_eq!(query(&mut grid, &items), Some(vec![0, 2]));
     }
 
     #[test]
@@ -304,7 +357,7 @@ mod tests {
         // A box that touches too many cells is the caller's walk, also when the cell count overflows.
         let locate = |join| items.iter().position(|p| p.join == join);
         assert_eq!(
-            grid.indices(&items, locate, [-1.0e6; 3], [1.0e6; 3], 0.5),
+            grid.indices(&items, locate, [-1.0e6; 3], [1.0e6; 3], 0.5, |_| false),
             None
         );
         let locate = |join| items.iter().position(|p| p.join == join);
@@ -314,7 +367,8 @@ mod tests {
                 locate,
                 [-2.0, -17_180_393_464.0, -34_358_689_800.0],
                 [2.0, 17_180_393_480.0, 34_358_689_800.0],
-                0.5
+                0.5,
+                |_| false
             ),
             None
         );
@@ -402,7 +456,14 @@ mod tests {
         // The list's own search is not asked for a join that left: it would panic here.
         let locate = |join| -> Option<usize> { panic!("asked the list for {join:?}") };
         assert_eq!(
-            grid.indices(&items, locate, [9.0, -1.0, -1.0], [12.0, 1.0, 1.0], 0.5),
+            grid.indices(
+                &items,
+                locate,
+                [9.0, -1.0, -1.0],
+                [12.0, 1.0, 1.0],
+                0.5,
+                |_| false
+            ),
             Some(vec![0, 1, 2])
         );
         assert!(grid.gone.is_empty() && grid.dirty.is_empty());

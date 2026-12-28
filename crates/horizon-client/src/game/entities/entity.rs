@@ -1522,6 +1522,7 @@ impl EntityIdCursor {
         list: &JoinList<PrimedTnt>,
         center: [f64; 3],
         diameter: f64,
+        passed: impl Fn(Vec3) -> bool,
     ) {
         // Round outward even at world limits. Non-finite or extraordinary
         // modded inputs and oversized queries use the ordinary walk.
@@ -1530,7 +1531,9 @@ impl EntityIdCursor {
         {
             return;
         }
-        if let Some(rows) = list.grid_indices(center, center, diameter + 1.0e-5) {
+        if let Some(rows) = list.grid_candidates(center, center, diameter + 1.0e-5, |t| {
+            passed(t.position)
+        }) {
             self.nearby_tnt = Some(TntCandidates {
                 stamp: list.stamp(),
                 rows: rows.into_iter(),
