@@ -14,13 +14,18 @@ else:
 
 class Replay(unittest.TestCase):
     def setUp(self):
-        clock = test_horizon_mapping.Clock()
+        clock = self.clock = test_horizon_mapping.Clock()
         clock.setUp()
         self.addCleanup(clock.doCleanups)
         root = self.root = clock.plan.parent.resolve()
         clock.plan = root / "mapping-plan.jsonl"
-        clock.check()
+        workload = test_horizon_mapping.bind(clock)
         test_horizon_frames.fixture(root)
+        # Keep the frame and memory traces fixed while varying the mapping plan.
+        spec = root / "profile.json"
+        capture = root / "capture.json"
+        spec.write_text(json.dumps(dict(json.loads(spec.read_text()), workload_sha256=workload)))
+        capture.write_text(json.dumps(dict(json.loads(capture.read_text()), profile_sha256=digest(spec))))
         native = root / "native.csv"
         native.write_text("".join(f"{i},{i * 50000}\n" for i in range(20002)))
         # Synthetic capture-format data local to the test. No fixture is ever
@@ -82,6 +87,33 @@ class Replay(unittest.TestCase):
 
     def test_matched_traces(self):
         self.replay()
+
+    def test_mapping_requires_the_same_world_even_in_the_same_scenario(self):
+        clock = self.clock
+        for field, value in [("cache", "warm"), ("workload_sha256", "bc" * 32), ("revision", "earlier")]:
+            original = clock.scope[field]
+            clock.scope[field] = value
+            if field == "revision":
+                for event in [clock.first, *clock.trace]:
+                    event[field] = value
+            clock.save()
+            self.plan["captures"]["mapping"] = digest(clock.plan)
+            self.row["evidence"]["mapping"]["sha256"] = digest(clock.events)
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, "mapping"):
+                self.replay()
+            clock.scope[field] = original
+
+    def test_timing_only_mapping_cannot_support_a_registered_packet(self):
+        clock = self.clock
+        clock.scope.pop("workload_sha256")
+        clock.scope["schema"] = "mapping-1"
+        for event in clock.trace:
+            event.pop("spans", None)
+        self.assertTrue(clock.check()["under_ten_seconds"])
+        self.plan["captures"]["mapping"] = digest(clock.plan)
+        self.row["evidence"]["mapping"]["sha256"] = digest(clock.events)
+        with self.assertRaisesRegex(ValueError, "mapping"):
+            self.replay()
 
     def test_rehashed_present_stream_cannot_hide_a_missed_scanout_period(self):
         test_horizon_frames.bunch_scans(self.root)
