@@ -32,6 +32,25 @@ struct Audit {
     drop_count: u64,
     audience: std::collections::BTreeMap<i32, u32>,
     digest: FxHasher,
+    trace_from: usize,
+    remaining: usize,
+}
+
+impl Audit {
+    /// Bounded diagnostics only. Each record includes the digest *through*
+    /// this event, so the first mismatch can be located inside a long turn.
+    fn record(&mut self, done: usize, event: std::fmt::Arguments<'_>) {
+        self.remaining -= 1;
+        eprintln!(
+            "tnt-audit {} {:016x} {event}",
+            done + 1,
+            self.digest.finish()
+        );
+        if self.remaining == 0 {
+            self.trace_from = usize::MAX;
+            eprintln!("tnt-audit record limit reached");
+        }
+    }
 }
 
 pub(in crate::game) struct Probe {
@@ -81,6 +100,20 @@ impl Probe {
             }
             t.on_ground.hash(&mut a.digest);
             t.in_water.hash(&mut a.digest);
+            if self.ticks >= a.trace_from {
+                a.record(
+                    self.ticks,
+                    format_args!(
+                        "move {} {} {:?} {:?} {} {}",
+                        t.id.wrapping_sub(self.first_id),
+                        t.fuse,
+                        t.position,
+                        t.velocity,
+                        t.on_ground,
+                        t.in_water
+                    ),
+                );
+            }
         }
     }
 
@@ -88,6 +121,9 @@ impl Probe {
         if let Some(a) = &mut self.audit {
             a.touched.insert(pos.map(|n| n >> 4));
             (1u8, pos, state).hash(&mut a.digest);
+            if self.ticks >= a.trace_from {
+                a.record(self.ticks, format_args!("block {pos:?} {state}"));
+            }
         }
     }
 
@@ -102,6 +138,15 @@ impl Probe {
                 push.map(f64::to_bits),
             )
                 .hash(&mut a.digest);
+            if self.ticks >= a.trace_from {
+                a.record(
+                    self.ticks,
+                    format_args!(
+                        "contact {} {exposure:?} {raw:?} {push:?}",
+                        id.wrapping_sub(self.first_id)
+                    ),
+                );
+            }
         }
     }
 
@@ -109,6 +154,12 @@ impl Probe {
         if let Some(a) = &mut self.audit {
             a.drop_count += u64::from(count);
             (3u8, pos, item, count, damage).hash(&mut a.digest);
+            if self.ticks >= a.trace_from {
+                a.record(
+                    self.ticks,
+                    format_args!("loot {pos:?} {item:?} {count} {damage}"),
+                );
+            }
         }
     }
 
@@ -127,6 +178,12 @@ impl Probe {
             a.digest.write_u32(id.wrapping_sub(self.first_id));
             center.map(f64::to_bits).hash(&mut a.digest);
             targets.hash(&mut a.digest);
+            if self.ticks >= a.trace_from {
+                a.record(
+                    self.ticks,
+                    format_args!("blast {} {center:?} {hits}", id.wrapping_sub(self.first_id)),
+                );
+            }
             // A separate full scan checks the normal spatially indexed
             // broadcast. Use each player's feet at this blast, not where
             // either player or charge was at the beginning of the turn.
@@ -448,7 +505,15 @@ impl Game<'_> {
                         moved: 0,
                         exploded: 0,
                         hits: 0,
-                        audit: audit.then(Audit::default),
+                        audit: audit.then(|| Audit {
+                            trace_from: std::env::var("HORIZON_TEST_TNT_TRACE")
+                                .ok()
+                                .and_then(|s| s.parse::<usize>().ok())
+                                .and_then(|tick| tick.checked_sub(1))
+                                .unwrap_or(usize::MAX),
+                            remaining: 4096,
+                            ..Audit::default()
+                        }),
                         stages: profile.then_some([0.0; 5]),
                         tracking: [0; 2],
                     });

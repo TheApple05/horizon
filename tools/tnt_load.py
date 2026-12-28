@@ -833,6 +833,12 @@ def session(args, report, world="Load"):
             if shutil.disk_usage(args.out).free < 12 * 2**30:
                 raise RuntimeError("insufficient space for the live clip")
             env["HORIZON_TEST_FRAME_FILE"] = str(args.out / "live.rgb")
+        env.pop("HORIZON_TEST_TNT_TRACE", None)
+        if world and getattr(args, "trace_from", None) is not None:
+            if args.detail != "audit" or args.trace_from < 1:
+                raise ValueError("--trace-from requires an audit and a positive tick")
+            report["trace_from"] = args.trace_from
+            env["HORIZON_TEST_TNT_TRACE"] = str(args.trace_from)
         report["mix"] = getattr(args, "mix", False)
         if report["mix"]:
             # Never enable speakers on a regular binary. Only our instrumented
@@ -1151,6 +1157,7 @@ def main():
     p.add_argument("--side", type=int, default=10)
     p.add_argument("--mode", choices=("sprint", "realtime"), default="sprint")
     p.add_argument("--detail", choices=("plain", "audit", "profile"), default="plain")
+    p.add_argument("--trace-from", type=int, help="log up to 4096 audit events from this tick to client.log")
     p.add_argument("--flight", choices=("still", "creative", "spectator"), default="still")
     p.add_argument("--view", choices=("close", "wide"), default="close")
     p.add_argument("--flight-loaded", action="store_true",
