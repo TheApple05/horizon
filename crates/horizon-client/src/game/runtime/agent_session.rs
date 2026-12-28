@@ -74,15 +74,34 @@ impl Game<'_> {
     /// A modded save must never start with a missing required mod, even on a
     /// slow controller. Leave the client at the title so hello can report why.
     pub(super) fn check_session_packages(&mut self) -> Result<()> {
-        let required: Vec<String> =
-            serde_json::from_str(&std::env::var("HORIZON_AGENT_REQUIRE_MODS")?)?;
-        let mods = self.session_mods();
-        if required
-            .iter()
-            .any(|id| !horizon_client::control::enabled_package(&mods, id))
-        {
+        if self.missing_session_package()?.is_some() {
             self.options.world = None;
             self.options.server = None;
+        }
+        Ok(())
+    }
+
+    fn missing_session_package(&self) -> Result<Option<String>> {
+        let required: Vec<String> =
+            serde_json::from_str(&std::env::var("HORIZON_AGENT_REQUIRE_MODS")?)?;
+        if required.is_empty() {
+            return Ok(None);
+        }
+        let mods = self.session_mods();
+        Ok(required
+            .into_iter()
+            .find(|id| !horizon_client::control::enabled_package(&mods, id)))
+    }
+
+    /// Title selection, control commands and deferred entry all converge
+    /// here before touching a save or connecting to a server.
+    pub(super) fn require_session_packages(&self) -> Result<()> {
+        if self.options.agent_session.is_some()
+            && let Some(id) = self.missing_session_package()?
+        {
+            return Err(
+                format!("required mod {id} is missing, disabled or the wrong version").into(),
+            );
         }
         Ok(())
     }
