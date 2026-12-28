@@ -66,12 +66,54 @@ fn external_threshold_negative_coordinates_and_timestamps_roundtrip() {
         [(a, inline.timestamp), (b, external.timestamp)]
     );
     for (pos, expected) in [(a, inline), (b, external)] {
-        let actual = reader.read(pos).unwrap().unwrap();
-        assert_eq!(actual.compressed, expected.compressed);
-        assert_eq!(actual.timestamp, expected.timestamp);
+        for actual in [
+            reader.read(pos).unwrap().unwrap(),
+            RegionFile::read_chunk(dir.region(), pos).unwrap().unwrap(),
+        ] {
+            assert_eq!(actual.compression, expected.compression);
+            assert_eq!(actual.compressed, expected.compressed);
+            assert_eq!(actual.timestamp, expected.timestamp);
+        }
     }
     assert!(reader.read(ChunkPos::new(-31, 0)).unwrap().is_none());
     assert!(reader.read(ChunkPos::new(0, 0)).is_err());
+    assert!(RegionFile::read_chunk(dir.region(), ChunkPos::new(0, 0)).is_err());
+}
+
+#[test]
+fn one_chunk_read_distinguishes_absent_offsets_from_truncated_records() {
+    use std::io::ErrorKind;
+    let dir = Directory::new();
+    let path = dir.region();
+    // Last slot, so the timestamp ends exactly at the header boundary.
+    let p = ChunkPos::new(-1, 31);
+    let mut image = vec![0u8; 8192];
+    image[4092..4096].copy_from_slice(&513u32.to_be_bytes());
+    image[8188..8192].copy_from_slice(&123456u32.to_be_bytes());
+    image.extend_from_slice(&[0, 0, 0, 4, 3, 6, 7, 8]);
+    for n in [
+        0, 4096, 4100, 8188, 8191, 8192, 8193, 8196, 8197, 8199, 8200,
+    ] {
+        fs::write(&path, &image[..n]).unwrap();
+        let mut handle = RegionFile::open(&path).unwrap();
+        for result in [handle.read(p), RegionFile::read_chunk(&path, p)] {
+            match n {
+                0..8192 => assert!(result.unwrap().is_none()),
+                8192..8200 => assert_eq!(result.unwrap_err().kind(), ErrorKind::UnexpectedEof),
+                _ => {
+                    let record = result.unwrap().unwrap();
+                    assert_eq!(record.timestamp, 123456);
+                    assert_eq!(record.compression, Compression::None);
+                    assert_eq!(record.compressed, [6, 7, 8]);
+                }
+            }
+        }
+    }
+    for location in [0u32, 257, 512, 769, u32::MAX] {
+        image[4092..4096].copy_from_slice(&location.to_be_bytes());
+        fs::write(&path, &image).unwrap();
+        assert!(RegionFile::read_chunk(&path, p).unwrap().is_none());
+    }
 }
 
 #[test]
@@ -210,6 +252,7 @@ fn corrupt_allocations_are_dropped_and_bad_payloads_fail() {
         malformed_region(&dir.region(), 513, 0, len, codec);
         let mut reader = RegionFile::open(dir.region()).unwrap();
         assert!(reader.read(ChunkPos::new(-32, 0)).is_err());
+        assert!(RegionFile::read_chunk(dir.region(), ChunkPos::new(-32, 0)).is_err());
     }
 }
 
@@ -792,6 +835,7 @@ fn publication_excludes_masks_open_and_payload_reads_until_retry() {
     );
     assert_eq!(RegionFile::chunk_mask(&path).unwrap_err().kind(), busy);
     assert_eq!(reader.read(a).unwrap_err().kind(), busy);
+    assert_eq!(RegionFile::read_chunk(&path, a).unwrap_err().kind(), busy);
     fs4::FileExt::unlock(&publishing).unwrap();
     assert_eq!(
         reader.read(a).unwrap().unwrap().compressed,
@@ -799,6 +843,13 @@ fn publication_excludes_masks_open_and_payload_reads_until_retry() {
     );
     assert_eq!(RegionFile::chunk_mask(&path).unwrap()[15], 1 << 63);
     writer.write(a, &record(18)).unwrap();
+    assert_eq!(
+        RegionFile::read_chunk(&path, a)
+            .unwrap()
+            .unwrap()
+            .compressed,
+        record(18).compressed
+    );
     assert_eq!(
         reader.read(a).unwrap().unwrap().compressed,
         record(18).compressed

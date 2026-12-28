@@ -120,6 +120,19 @@ fn position(region: ChunkPos, index: usize) -> ChunkPos {
 fn external_path(directory: &Path, chunk: ChunkPos) -> PathBuf {
     directory.join(format!("c.{}.{}.mcc", chunk.x, chunk.z))
 }
+fn read_at(file: &File, at: u64, bytes: &mut [u8]) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::FileExt::read_exact_at(file, bytes, at)
+    }
+    #[cfg(not(unix))]
+    {
+        let mut file = file;
+        file.seek(SeekFrom::Start(at))?;
+        file.read_exact(bytes)
+    }
+}
+
 fn remove_if_exists(path: &Path) -> io::Result<()> {
     match fs::remove_file(path) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
@@ -450,7 +463,9 @@ impl RegionFile {
         let old = self.offsets[i];
         if old == 0 {
             let _lock = RegionLock::read(&self.file, &self.gate)?;
-            if Self::current_slot(&self.file, i)?.0 != 0 {
+            let (offset, _) = Self::current_slot(&self.file, i)?;
+            if offset != 0 && u64::from(offset >> 8) * SECTOR as u64 <= self.file.metadata()?.len()
+            {
                 return Err(invalid("region changed since open, reopen before clearing"));
             }
             return Ok(false);
@@ -591,11 +606,19 @@ impl RegionFile {
 
     // Read the location and its matching timestamp in a single span. The
     // old location may already have been recycled for an unrelated chunk.
-    fn current_slot(mut file: &File, i: usize) -> io::Result<(u32, u32)> {
-        file.seek(SeekFrom::Start((i * 4) as u64))?;
-        let (header, len) = Self::read_header::<{ SECTOR + 4 }>(file)?;
+    // Validate the start against EOF in the caller, so a successful
+    // payload read doesn't also need to fetch the file length.
+    fn current_slot(file: &File, i: usize) -> io::Result<(u32, u32)> {
+        let mut header = [0; SECTOR + 4];
+        if let Err(error) = read_at(file, (i * 4) as u64, &mut header) {
+            // A short header cannot contain a sector after the header.
+            if error.kind() == io::ErrorKind::UnexpectedEof {
+                return Ok((0, 0));
+            }
+            return Err(error);
+        }
         Ok((
-            Self::location(&header[..4], len),
+            Self::location(&header[..4], u64::MAX),
             u32::from_be_bytes(header[SECTOR..].try_into().unwrap()),
         ))
     }
@@ -608,15 +631,41 @@ impl RegionFile {
             ));
         }
         let i = slot(self.position, chunk)?;
-        let mut file = &self.file;
-        let _lock = RegionLock::read(file, &self.gate)?;
+        Self::read_slot(&self.file, &self.gate, &self.path, i, chunk)
+    }
+
+    /// Read one committed chunk without building an index for the entire
+    /// region. Use an open region for repeated reads from the same file.
+    pub fn read_chunk(path: impl AsRef<Path>, chunk: ChunkPos) -> io::Result<Option<ChunkRecord>> {
+        let path = path.as_ref();
+        let file = File::open(path)?;
+        let i = slot(position_from_path(path)?, chunk)?;
+        let gate = RegionGate::for_file(&file)?;
+        Self::read_slot(&file, &gate, path, i, chunk)
+    }
+
+    fn read_slot(
+        file: &File,
+        gate: &RegionGate,
+        path: &Path,
+        i: usize,
+        chunk: ChunkPos,
+    ) -> io::Result<Option<ChunkRecord>> {
+        let _lock = RegionLock::read(file, gate)?;
         let (offset, timestamp) = Self::current_slot(file, i)?;
         if offset == 0 {
             return Ok(None);
         }
-        file.seek(SeekFrom::Start(u64::from(offset >> 8) * SECTOR as u64))?;
+        let start = u64::from(offset >> 8) * SECTOR as u64;
         let mut header = [0; 5];
-        file.read_exact(&mut header)?;
+        if let Err(error) = read_at(file, start, &mut header) {
+            // Preserve the distinction between an ignored location past
+            // EOF and an allocated but truncated record starting at EOF.
+            if error.kind() == io::ErrorKind::UnexpectedEof && start > file.metadata()?.len() {
+                return Ok(None);
+            }
+            return Err(error);
+        }
         let len = u32::from_be_bytes(header[..4].try_into().unwrap()) as usize;
         if len < 1 || len as u64 + 4 > (u64::from(offset & 255) * SECTOR as u64) {
             return Err(invalid("invalid chunk payload length"));
@@ -626,7 +675,7 @@ impl RegionFile {
             if len != 1 {
                 return Err(invalid("external chunk stub has inline data"));
             }
-            let path = external_path(self.path.parent().unwrap_or(Path::new(".")), chunk);
+            let path = external_path(path.parent().unwrap_or(Path::new(".")), chunk);
             let file = File::open(path)?;
             let mut data = Vec::new();
             file.take((MAX_COMPRESSED + 1) as u64)
@@ -637,7 +686,7 @@ impl RegionFile {
             data
         } else {
             let mut data = vec![0; len - 1];
-            file.read_exact(&mut data)?;
+            read_at(file, start + 5, &mut data)?;
             data
         };
         Ok(Some(ChunkRecord {
