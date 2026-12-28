@@ -6,18 +6,17 @@ name: self-check
 # crates in the fork's Actions cache (docs/ci-runners.md#forks).
 on:
   workflow_call:
-  workflow_dispatch:
     inputs:
-      upstream:
-        description: The repository the pull request goes to
-        default: horizon-rust/horizon
+      revision:
+        type: string
+        required: true
 permissions:
   contents: read
 concurrency:
-  group: self-check-${{ github.ref }}
+  group: self-check-${{ inputs.revision }}
   cancel-in-progress: true
 env:
-  UPSTREAM: ${{ inputs.upstream || 'horizon-rust/horizon' }}
+  UPSTREAM: horizon-rust/horizon
   HORIZON_TELEMETRY_URL: "off"
   # A backend Linux lacks: GPU tests return early, as in `checks`. The result job's block says so.
   WGPU_BACKEND: dx12
@@ -32,6 +31,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.revision }}
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
@@ -66,6 +66,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.revision }}
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
@@ -122,6 +123,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.revision }}
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
