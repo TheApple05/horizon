@@ -277,3 +277,57 @@ fn delayed_save_never_overwrites_a_newer_build() {
 fn delayed_save_never_resurrects_a_deleted_build() {
     delayed_save_after_newer_change(None);
 }
+
+#[test]
+fn missed_regions_are_bounded_and_eviction_cannot_lose_a_save() {
+    let (_dir, world) = fixture();
+    let save = &world.save;
+    write(&world, Some(saved(Some(83))));
+    assert!(save.lod_saved(KEY.0, KEY.1));
+    let start = std::time::Instant::now();
+    for rx in -4096..4096 {
+        assert!(!save.lod_saved(rx * 32, 0));
+    }
+    let elapsed = start.elapsed();
+    let cache = save.lod_regions.lock().unwrap();
+    let retained = cache.rows.len();
+    assert_eq!(retained, cache.keys.len());
+    eprintln!(
+        "regions={retained}, capacity={}, value_bytes={}, elapsed={elapsed:?}",
+        cache.rows.capacity(),
+        std::mem::size_of::<LodRegion>()
+    );
+    drop(cache);
+    assert!(save.lod_saved(KEY.0, KEY.1));
+    write(&world, None);
+    assert!(!save.lod_saved(KEY.0, KEY.1));
+    write(&world, Some(saved(Some(88))));
+    assert!(save.lod_saved(KEY.0, KEY.1));
+    assert!(
+        retained <= LOD_REGIONS,
+        "retained {retained} distinct regions"
+    );
+}
+
+#[test]
+fn repeated_scans_and_writes_do_not_flush_the_whole_working_set() {
+    let mut cache = LodRegions::default();
+    let mut probes = 0;
+    for pass in 0..32 {
+        for rx in 0..=LOD_REGIONS {
+            let key = (rx as i32, -(rx as i32));
+            if rx == pass {
+                cache.invalidate(key);
+            }
+            let present = cache.contains(key, rx % 1024, || {
+                probes += 1;
+                (rx % 2 == 0).then_some([u64::MAX; 16])
+            });
+            assert_eq!(present, rx % 2 == 0);
+        }
+        assert_eq!(cache.rows.len(), LOD_REGIONS);
+        assert_eq!(cache.keys.len(), LOD_REGIONS);
+        assert!(cache.keys.iter().all(|key| cache.rows.contains_key(key)));
+    }
+    assert!(probes < LOD_REGIONS * 2, "{probes} probes");
+}
