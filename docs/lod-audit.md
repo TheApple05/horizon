@@ -197,6 +197,22 @@ region when the shard is full, because a free handle is needed before
 opening the replacement. Do not infer network filesystem consistency
 or whole-world throughput from local tests.
 
+### Replacing a cache file with an open reader
+
+The lock stays with the file when its name moves. Each lookup verifies
+that the cache name still identifies that regular file and has no other
+hard links. A replacement forces a fresh index. This check also runs at
+the write boundary, so an old index cannot suppress a new record or send
+the append to a renamed backup. A new cache uses exclusive creation.
+A dangling link cannot direct creation to a different name.
+
+Run `cargo test --locked -p horizon-client-render --lib lod::cache::tests::region_name`.
+The tests replace a file with the same build key, remove it, introduce a
+hard link, and on Unix check both dangling and existing symbolic links.
+Measure the extra metadata queries on warm hits, duplicate puts and empty
+slots. Checks at operation boundaries cannot exclude a simultaneous rename
+between the final query and a write by a process ignoring the lock.
+
 ### Index memory and writer limits
 
 Only after verifying both signed region coordinates, map a chunk to the
