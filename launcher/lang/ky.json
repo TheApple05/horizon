@@ -738,6 +738,8 @@
   "Players stay online: the world is saved, then zipped.": "Оюнчулар онлайнда калышат: дүйнө сакталып, андан кийин сыдырмаланган.",
   "Zips the world and the server's settings into its backups folder.": "Дүйнөнү жана сервердин жөндөөлөрүн камдык көчүрмөлөр папкасына киргизет.",
   "This server's Horizon is too old to list its backups here: they're in its backups folder. Update it below.": "Бул сервердин Horizon камдык көчүрмөлөрүн бул жерде тизмелөө үчүн өтө эски: алар анын камдык көчүрмөлөр папкасында. Аны төмөндө жаңыртыңыз.",
+  "Undo last update": "Акыркы жаңыртууну артка кайтаруу",
+  "Independent data mods and resource packs only": "Көз карандысыз маалымат моддору жана ресурс топтомдору гана",
   "Back up automatically": "Камдык көчүрмөнү автоматтык түрдө сактоо",
   "On: every {every} while the server runs, keeping the last {keep}. Backups you make yourself are never deleted.": "Күйүк: сервер иштеп жатканда ар бир {every} сайын, акыркы {keep} сакталат. Өзүңүз жасаган камдык көчүрмөлөр эч качан жок кылынбайт.",
   "Off: only the backups you make.": "Өчүк: сиз жасаган камдык көчүрмөлөр гана.",

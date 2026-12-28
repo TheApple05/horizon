@@ -740,6 +740,8 @@
   "Players stay online: the world is saved, then zipped.": "플레이어 연결이 유지된 상태로 월드가 저장된 후 압축됩니다.",
   "Zips the world and the server's settings into its backups folder.": "월드 및 서버 설정을 백업 폴더에 압축하여 저장합니다.",
   "This server's Horizon is too old to list its backups here: they're in its backups folder. Update it below.": "이 서버의 Horizon 버전에 너무 오래되어 백업 목록을 표시할 수 없습니다. 백업 폴더에서 확인할 수 있으며 아래에서 업데이트할 수 있습니다.",
+  "Undo last update": "마지막 업데이트 실행 취소",
+  "Independent data mods and resource packs only": "독립형 데이터 모드 및 리소스 팩만 지원",
   "Back up automatically": "자동 백업",
   "On: every {every} while the server runs, keeping the last {keep}. Backups you make yourself are never deleted.": "켜짐: 서버가 실행되는 동안 {every}마다 백업하며 최대 {keep}개까지 유지합니다. 수동으로 만든 백업은 삭제되지 않습니다.",
   "Off: only the backups you make.": "꺼짐: 수동 백업만 유지됩니다.",

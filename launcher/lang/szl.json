@@ -740,6 +740,8 @@
   "Players stay online: the world is saved, then zipped.": "Grocze ôstowajōm w internecie: świat je uratowany, a potym zamkniynty.",
   "Zips the world and the server's settings into its backups folder.": "Zips świat i ustawiynia serwera w jego folderze kopijōw zapasowych.",
   "This server's Horizon is too old to list its backups here: they're in its backups folder. Update it below.": "Horizon tego serwera je za stary, coby tutaj wymiynić jego kopije zapasowe: sōm w jego folderze kopije zapasowych. Aktualizuj go niżyj.",
+  "Undo last update": "Cofnij ôstatnio aktualizacyjo",
+  "Independent data mods and resource packs only": "Ino niyznoleżne mody danych i paczki zasobōw",
   "Back up automatically": "Kopijo zapasowo autōmatycznie",
   "On: every {every} while the server runs, keeping the last {keep}. Backups you make yourself are never deleted.": "Włōnczōne: co {every} w czasie uruchomynio serwer, utrzimujōnc ôstatnie {keep}. Kopije zapasowe, kere robisz sōm, nikej niy sōm usuwane.",
   "Off: only the backups you make.": "Wyłōnczōne: ino kopije zapasowe, kere robisz.",

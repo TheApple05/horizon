@@ -740,6 +740,8 @@
   "Players stay online: the world is saved, then zipped.": "بازیکنان آنلاین می مانند: جهان ذخیره می شود، سپس فشرده می شود.",
   "Zips the world and the server's settings into its backups folder.": "جهان و تنظیمات سرور را در پوشه پشتیبان خود زیپ می کند.",
   "This server's Horizon is too old to list its backups here: they're in its backups folder. Update it below.": "Horizon این سرور برای فهرست کردن نسخه‌های پشتیبان آن در اینجا بسیار قدیمی است: آنها در پوشه پشتیبان‌گیری آن هستند. آن را در زیر به روز کنید.",
+  "Undo last update": "واگردانی آخرین به‌روزرسانی",
+  "Independent data mods and resource packs only": "فقط مادهای داده مستقل و بسته‌های منابع",
   "Back up automatically": "پشتیبان گیری خودکار",
   "On: every {every} while the server runs, keeping the last {keep}. Backups you make yourself are never deleted.": "روشن: هر {every} زمانی که سرور اجرا می شود، آخرین {keep} را حفظ می کند. بک آپ هایی که خودتان درست می کنید هرگز پاک نمی شوند.",
   "Off: only the backups you make.": "خاموش: فقط پشتیبان‌هایی که می‌سازید.",

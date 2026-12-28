@@ -740,6 +740,8 @@
   "Players stay online: the world is saved, then zipped.": "खिलाड़ी ऑनलाइन रहते हैं: दुनिया सहेजी जाती है, फिर ज़िप की जाती है।",
   "Zips the world and the server's settings into its backups folder.": "दुनिया और सर्वर की सेटिंग्स को उसके बैकअप फ़ोल्डर में ज़िप करता है।",
   "This server's Horizon is too old to list its backups here: they're in its backups folder. Update it below.": "इस सर्वर का Horizon यहाँ अपने बैकअप को सूचीबद्ध करने के लिए बहुत पुराना है: वे इसके बैकअप फ़ोल्डर में हैं। इसे नीचे अपडेट करें।",
+  "Undo last update": "पिछला अपडेट पूर्ववत करें",
+  "Independent data mods and resource packs only": "केवल स्वतंत्र डेटा मॉड और संसाधन पैक",
   "Back up automatically": "स्वचालित रूप से बैकअप लें",
   "On: every {every} while the server runs, keeping the last {keep}. Backups you make yourself are never deleted.": "चालू: सर्वर चलने के दौरान हर {every}, अंतिम {keep} को रखते हुए। आपके द्वारा बनाए गए बैकअप कभी नहीं हटाए जाते हैं।",
   "Off: only the backups you make.": "बंद: केवल आपके द्वारा बनाए गए बैकअप।",

@@ -738,6 +738,8 @@
   "Players stay online: the world is saved, then zipped.": "Il-plejers jibqgħu onlajn: id-dinja tiġi ffrankata, imbagħad zippjata.",
   "Zips the world and the server's settings into its backups folder.": "Iżżejjed id-dinja u s-settings tas-server fil-folder tal-backups tiegħu.",
   "This server's Horizon is too old to list its backups here: they're in its backups folder. Update it below.": "Horizon ta' dan is-server huwa antiki wisq biex jelenka l-backups tiegħu hawn: huma fil-folder tal-backups tiegħu. Aġġornaha hawn taħt.",
+  "Undo last update": "Ħassar l-aħħar aġġornament",
+  "Independent data mods and resource packs only": "Mods tad-data indipendenti u pakketti ta’ riżorsi biss",
   "Back up automatically": "Back up awtomatikament",
   "On: every {every} while the server runs, keeping the last {keep}. Backups you make yourself are never deleted.": "Mixgħul: kull {every} waqt li s-server jaħdem, filwaqt li żżomm l-aħħar {keep}. Il-backups li tagħmel lilek innifsek qatt ma jitħassru.",
   "Off: only the backups you make.": "Mitfi: il-backups li tagħmel biss.",

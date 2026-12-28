@@ -740,6 +740,8 @@
   "Players stay online: the world is saved, then zipped.": "Oyuncular çevrim içi kalır: dünya kaydedilir, ardından zip yapılır.",
   "Zips the world and the server's settings into its backups folder.": "Dünyayı ve sunucu ayarlarını yedekler klasörüne zip olarak kaydeder.",
   "This server's Horizon is too old to list its backups here: they're in its backups folder. Update it below.": "Bu sunucunun Horizon sürümü yedekleri burada listelemek için çok eski: yedekler klasöründeler. Aşağıdan güncelleyin.",
+  "Undo last update": "Son güncellemeyi geri al",
+  "Independent data mods and resource packs only": "Yalnızca bağımsız veri modları ve kaynak paketleri",
   "Back up automatically": "Otomatik yedekle",
   "On: every {every} while the server runs, keeping the last {keep}. Backups you make yourself are never deleted.": "Açık: sunucu çalışırken her {every} bir, son {keep} tanesi tutulur. Kendi aldığınız yedekler asla silinmez.",
   "Off: only the backups you make.": "Kapalı: yalnızca kendi aldığınız yedekler.",

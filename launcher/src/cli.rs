@@ -610,6 +610,15 @@ enum ModsCmd {
         #[arg(long)]
         instance: Option<String>,
     },
+    /// Restore the previous files from the last successful browser update, offline
+    Undo {
+        /// Instead of restoring, set the backup limit for future updates in MiB (0 disables backups)
+        #[arg(long)]
+        limit_mib: Option<u64>,
+        /// The instance (default: the selected one)
+        #[arg(long)]
+        instance: Option<String>,
+    },
     /// Install a native mod from a GitHub link (docs/native-mods.md, "Install from GitHub"):
     /// https://github.com/OWNER/REPO (its latest release, else its default branch),
     /// .../releases/tag/TAG, .../tree/REF or .../commit/SHA. Resolved to an exact release file or
@@ -2367,6 +2376,7 @@ fn mods(action: ModsCmd, as_json: bool) -> Result<(), String> {
         | ModsCmd::Search { instance, .. }
         | ModsCmd::Install { instance, .. }
         | ModsCmd::Update { instance, .. }
+        | ModsCmd::Undo { instance, .. }
         | ModsCmd::Remove { instance, .. }
         | ModsCmd::AddGithub { instance, .. }
         | ModsCmd::UpdateGithub { instance, .. }
@@ -2386,13 +2396,18 @@ fn mods(action: ModsCmd, as_json: bool) -> Result<(), String> {
         (ModsCmd::Search { .. }, _) | (_, None) => backend::game_home(),
         (_, Some(i)) => i.home,
     };
-    installed::ensure_ready(&home)?;
+    if !matches!(action, ModsCmd::Undo { .. }) {
+        installed::ensure_ready(&home)?;
+    }
     let entry_json = |e: &installed::Entry| serde_json::to_value(e).unwrap_or_default();
     let line = |label: &str, f: f32| progress(label.to_string())(f);
-    let from_registry = installed::Installed::load(&home)
-        .entries
-        .iter()
-        .any(|e| e.source == SourceId::Horizon);
+    // Undo checks locally known revocations under the instance lock. Do not fetch
+    // an index or edit the instance before validating the saved generation.
+    let from_registry = !matches!(action, ModsCmd::Undo { .. })
+        && installed::Installed::load(&home)
+            .entries
+            .iter()
+            .any(|e| e.source == SourceId::Horizon);
     if from_registry {
         if let Ok(index) = horizon::index() {
             for said in horizon::turn_off_revoked(&index, &home) {
@@ -2657,6 +2672,20 @@ fn mods(action: ModsCmd, as_json: bool) -> Result<(), String> {
                 for s in &e.skipped {
                     println!("  not ported: {s}");
                 }
+            }
+        }
+        ModsCmd::Undo { limit_mib, .. } => {
+            let result = if let Some(mib) = limit_mib {
+                installed::set_undo_limit(&home, mib)?;
+                serde_json::json!({ "limit_mib": mib })
+            } else {
+                installed::undo_current(&home)?;
+                serde_json::json!({ "undone": true })
+            };
+            if as_json {
+                json(result);
+            } else {
+                println!("{}", tr("Done"));
             }
         }
         ModsCmd::Update { project, check, .. } => {

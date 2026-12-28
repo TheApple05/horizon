@@ -738,6 +738,8 @@
   "Players stay online: the world is saved, then zipped.": "Pemain kekal dalam talian: dunia disimpan, kemudian dizip.",
   "Zips the world and the server's settings into its backups folder.": "Mengezip dunia dan tetapan pelayan ke dalam folder sandarannya.",
   "This server's Horizon is too old to list its backups here: they're in its backups folder. Update it below.": "Horizon pelayan ini terlalu lama untuk menyenaraikan sandarannya di sini: ia berada dalam folder sandarannya. Kemas kini di bawah.",
+  "Undo last update": "Buat asal kemas kini terakhir",
+  "Independent data mods and resource packs only": "Mod data kendiri dan pek sumber sahaja",
   "Back up automatically": "Sandarkan secara automatik",
   "On: every {every} while the server runs, keeping the last {keep}. Backups you make yourself are never deleted.": "Hidup: setiap {every} semasa pelayan berjalan, mengekalkan {keep} terakhir. Sandaran yang anda buat sendiri tidak akan dipadamkan.",
   "Off: only the backups you make.": "Mati: hanya sandaran yang anda buat.",

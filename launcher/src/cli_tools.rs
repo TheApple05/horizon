@@ -32,6 +32,7 @@ pub const DESTRUCTIVE: &[&str] = &[
     "remove",
     "modpack remove",
     "mods remove",
+    "mods undo",
     "servers forget",
     "account sign-out",
     "data delete",
@@ -495,6 +496,13 @@ mod tests {
                 .argv(&json!({ "tag": "v1", "confirm": true }))
                 .unwrap(),
             ["remove", "v1"]
+        );
+        let undo = tool("mods_undo");
+        assert!(undo.argv(&json!({ "instance": "A" })).is_err());
+        assert_eq!(
+            undo.argv(&json!({ "instance": "A", "confirm": true }))
+                .unwrap(),
+            ["mods", "undo", "--instance=A"]
         );
         for words in DESTRUCTIVE.iter().chain(OPEN_WORLD) {
             assert!(

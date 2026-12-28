@@ -406,3 +406,201 @@ fn recovery_preserves_both_save_versions_and_player_settings_edited_after_interr
         assert_eq!(fs::read(&options).unwrap(), b"renderDistance:20\n");
     }
 }
+
+fn pack_update(home: &Path, version: &str) -> Result<(), String> {
+    let tx = Transaction::begin(home)?;
+    let current = fs::read(home.join(MANIFEST)).unwrap();
+    let mut next: serde_json::Value =
+        serde_json::from_slice(&populate(&tx.stage, version)).unwrap();
+    next["entries"][1] =
+        serde_json::from_slice::<serde_json::Value>(&current).unwrap()["entries"][1].clone();
+    fs::write(tx.stage.join(MANIFEST), serde_json::to_vec(&next).unwrap()).unwrap();
+    tx.publish(vec![selection().remove(0)], &current, Some(FLAGS))
+}
+
+fn check_pack(home: &Path, version: &str) {
+    assert_eq!(fs::read_dir(home.join("resourcepacks")).unwrap().count(), 1);
+    assert_eq!(
+        fs::read_to_string(home.join(format!("resourcepacks/a-{version}.zip"))).unwrap(),
+        format!("a {version}")
+    );
+    let entries = strict_entries(&fs::read(home.join(MANIFEST)).unwrap()).unwrap();
+    assert_eq!(entries[0].version, version);
+    assert_eq!(entries[1].version, "old");
+    assert_eq!(
+        fs::read(home.join("mods/b.jar.disabled")).unwrap(),
+        b"b old"
+    );
+    assert_eq!(fs::read(home.join(java::MODS_LIST)).unwrap(), FLAGS);
+}
+
+#[test]
+fn offline_undo_requires_opt_in_and_the_same_generation() {
+    use undo::*;
+    let fixture = Home::new();
+    let home = &fixture.0;
+    assert_eq!(undo_limit(home).unwrap(), 0);
+    pack_update(home, "first").unwrap();
+    assert!(undo_offer(home).is_none());
+    set_undo_limit(home, 1).unwrap();
+    assert!(set_undo_limit(home, u64::MAX).is_err());
+    let before = fs::read(home.join(MANIFEST)).unwrap();
+    pack_update(home, "second").unwrap();
+    let offer = undo_offer(home).unwrap();
+    let lock = lock_instance(home).unwrap();
+    assert!(undo_last(home, &offer).is_err());
+    drop(lock);
+    undo_last(home, &offer).unwrap();
+    assert_eq!(fs::read(home.join(MANIFEST)).unwrap(), before);
+    pack_update(home, "second").unwrap();
+    assert!(undo_last(home, &offer).is_err());
+    check_pack(home, "second");
+    let current = undo_offer(home).unwrap();
+    for path in [
+        ".mod-browser-undo/old-0",
+        "resourcepacks/a-second.zip",
+        "horizon-mods.txt",
+        MANIFEST,
+    ] {
+        let file = home.join(path);
+        let data = fs::read(&file).unwrap();
+        fs::write(&file, "edited").unwrap();
+        assert!(undo_last(home, &current).is_err());
+        assert_eq!(fs::read(&file).unwrap(), b"edited");
+        assert!(!needs_recovery(home));
+        fs::write(&file, data).unwrap();
+    }
+    let extra = home.join(".mod-browser-undo/player.txt");
+    fs::write(&extra, "player").unwrap();
+    assert!(pack_update(home, "third").is_err());
+    assert_eq!(fs::read(&extra).unwrap(), b"player");
+    fs::remove_file(extra).unwrap();
+    undo_last(home, &current).unwrap();
+    check_pack(home, "first");
+    assert!(undo_offer(home).is_none());
+}
+
+#[test]
+fn backup_limit_counts_all_retained_bytes_and_refuses_executable_batches() {
+    let fixture = Home::new();
+    let home = &fixture.0;
+    undo::set_undo_limit(home, 1).unwrap();
+    let tx = Transaction::begin(home).unwrap();
+    populate(&tx.stage, "new");
+    let old = fs::read(home.join(MANIFEST)).unwrap();
+    assert!(tx.publish(selection(), &old, Some(FLAGS)).is_err());
+    assert_generation(home, "old", &old);
+    let bytes = vec![0; (1 << 20) - 1];
+    fs::write(home.join("resourcepacks/a-old.zip"), &bytes).unwrap();
+    let mut manifest: serde_json::Value = serde_json::from_slice(&old).unwrap();
+    manifest["entries"][0]["checksum"] = format!("SHA-256:{}", digest(&bytes)).into();
+    let before = serde_json::to_vec(&manifest).unwrap();
+    fs::write(home.join(MANIFEST), &before).unwrap();
+    assert!(pack_update(home, "next").unwrap_err().contains("> 1 MiB"));
+    assert_eq!(fs::read(home.join(MANIFEST)).unwrap(), before);
+    assert!(!needs_recovery(home));
+    undo::set_undo_limit(home, 2).unwrap();
+    pack_update(home, "next").unwrap();
+    undo::undo_last(home, &undo::undo_offer(home).unwrap()).unwrap();
+    assert_eq!(
+        fs::read(home.join("resourcepacks/a-old.zip")).unwrap(),
+        bytes
+    );
+}
+
+#[test]
+fn restart_at_every_rotation_and_explicit_undo_boundary() {
+    use undo::*;
+    const CHILD: &str = "HORIZON_TEST_UNDO_CRASH_AT";
+    if let Ok(point) = std::env::var(CHILD) {
+        let home = PathBuf::from(std::env::var_os("HORIZON_HOME").unwrap());
+        assert_eq!(home.parent(), Some(std::env::temp_dir().as_path()));
+        assert!(home
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with(UPDATE));
+        INTERRUPT.set(Some(point.parse().unwrap()));
+        if std::env::var("HORIZON_TEST_OPERATION").unwrap() == "undo" {
+            undo_last(&home, &undo_offer(&home).unwrap()).unwrap();
+        } else {
+            pack_update(&home, "third").unwrap();
+        }
+        return;
+    }
+    for operation in ["rotate", "undo"] {
+        for point in 0..100 {
+            let fixture = Home::new();
+            let home = &fixture.0;
+            set_undo_limit(home, 1).unwrap();
+            pack_update(home, "second").unwrap();
+            let before = undo_offer(home).unwrap();
+            let result = Command::new(std::env::current_exe().unwrap())
+                .arg("transaction::tests::restart_at_every_rotation_and_explicit_undo_boundary")
+                .env(CHILD, point.to_string())
+                .env("HORIZON_TEST_OPERATION", operation)
+                .env("HORIZON_HOME", home)
+                .output()
+                .unwrap();
+            assert!(
+                result.status.success() || result.status.code() == Some(EXIT),
+                "{result:?}"
+            );
+            if operation == "undo" && !result.status.success() {
+                if needs_recovery(home) {
+                    undo_current(home).unwrap();
+                } else if let Some(offer) = undo_offer(home) {
+                    check_pack(home, "second");
+                    undo_last(home, &offer).unwrap();
+                }
+            }
+            ensure_ready(home).unwrap();
+            ensure_ready(home).unwrap();
+            if operation == "undo" {
+                check_pack(home, "old");
+                assert!(undo_offer(home).is_none());
+            } else {
+                let retained = undo_offer(home).unwrap();
+                let committed = retained != before;
+                check_pack(home, if committed { "third" } else { "second" });
+                undo_last(home, &retained).unwrap();
+                check_pack(home, if committed { "second" } else { "old" });
+                assert!(undo_offer(home).is_none());
+                assert!(!result.status.success() || committed);
+            }
+            if result.status.success() {
+                assert!(point > 6);
+                eprintln!("{operation}: {point} interruptions");
+                break;
+            }
+            assert!(point < 99);
+        }
+    }
+}
+
+#[test]
+fn disabled_retention_cannot_revive_a_prior_offer_for_identical_versions() {
+    use undo::*;
+    let fixture = Home::new();
+    let home = &fixture.0;
+    set_undo_limit(home, 1).unwrap();
+    pack_update(home, "second").unwrap();
+    let stale = undo_offer(home).unwrap();
+    set_undo_limit(home, 0).unwrap();
+    pack_update(home, "third").unwrap();
+    pack_update(home, "second").unwrap();
+    set_undo_limit(home, 1).unwrap();
+    assert!(undo_offer(home).is_none());
+    assert!(undo_last(home, &stale).is_err());
+    check_pack(home, "second");
+}
+
+#[test]
+fn undo_retry_cannot_claim_an_interrupted_publication_as_a_restore() {
+    let fixture = Home::new();
+    let home = &fixture.0;
+    let old = fs::read(home.join(MANIFEST)).unwrap();
+    interrupt(home, 6);
+    assert!(undo::undo_current(home).is_err());
+    assert_generation(home, "old", &old);
+}

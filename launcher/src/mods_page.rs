@@ -36,6 +36,7 @@ pub(super) const SOURCES: [(SourceId, &str); 2] = [
     (SourceId::Modrinth, "Modrinth"),
 ];
 const PAGE: usize = 20;
+const DEFAULT_BACKUP_MIB: u64 = 256;
 
 #[path = "glass_mods.rs"]
 mod glass_mods;
@@ -46,6 +47,7 @@ pub(super) enum Event {
     Progress(String, f32),
     Done(Result<String, String>, bool),
     Recovered(u64, Result<(), String>),
+    BackupLimit(Result<u64, String>),
     Updates(u64, Result<installed::updates::Updates, String>),
     /// A Java mod's check: its jar read, or why it couldn't be.
     Checked((SourceId, String), Result<Box<Check>, String>),
@@ -71,6 +73,8 @@ struct Inventory {
     entries: Vec<installed::Entry>,
     check: u64,
     awaiting_recovery: bool,
+    undo: Option<installed::UndoOffer>,
+    backup_limit: u64,
 }
 
 impl Inventory {
@@ -81,6 +85,8 @@ impl Inventory {
         self.awaiting_recovery = installed::needs_recovery(&home);
         if self.awaiting_recovery {
             self.entries.clear();
+            self.undo = None;
+            self.backup_limit = 0;
             let check = self.check;
             let tx = tx.clone();
             std::thread::spawn(move || {
@@ -89,6 +95,10 @@ impl Inventory {
             });
         } else {
             self.entries = installed::Installed::load(&home).entries;
+            // Independent of the registry check. The worker rechecks the exact
+            // offer under lock, including all file bytes, before restoring.
+            self.undo = installed::undo_offer(&home);
+            self.backup_limit = installed::undo_limit(&home).unwrap_or_default();
         }
         self.entries.clone()
     }
@@ -389,6 +399,7 @@ impl Launcher {
         let mut to_check = Vec::new();
         let mut loaded = Vec::new();
         let mut done = false;
+        let mut restored = false;
         while let Ok(event) = self.mods.rx.try_recv() {
             changed = true;
             let m = &mut self.mods;
@@ -434,8 +445,17 @@ impl Launcher {
                     Err(error) => m.message = Some(Err(error)),
                 },
                 Event::Recovered(..) => {}
-                Event::Done(result, modpack) => {
+                Event::BackupLimit(result) => {
                     m.busy = None;
+                    if m.busy_home.take().as_ref() == Some(&m.home()) {
+                        match result {
+                            Ok(limit) => m.inventory.backup_limit = limit,
+                            Err(error) => m.message = Some(Err(error)),
+                        }
+                    }
+                }
+                Event::Done(result, modpack) => {
+                    let undo = m.busy.take().is_some_and(|(op, _, _)| op == "@undo");
                     if modpack {
                         // The Modpacks page reads its list again.
                         self.packs_loaded = None;
@@ -444,6 +464,7 @@ impl Launcher {
                         continue;
                     }
                     done = true;
+                    restored = undo;
                     if let Ok(said) = &result {
                         crate::glass_toast::say(said.clone());
                     }
@@ -502,7 +523,7 @@ impl Launcher {
         if done {
             // A data pack put into a world shows in its list on Home.
             self.world_packs.reread();
-            self.mods_check_updates();
+            self.mods_refresh(!restored);
         }
         for l in loaded {
             self.mods_loaded(l);
@@ -690,6 +711,12 @@ impl Launcher {
 
     /// Looks for newer versions of what the browser installed.
     fn mods_check_updates(&mut self) {
+        self.mods_refresh(true);
+    }
+
+    // A successful offline restore must not start a network request or have
+    // its result immediately replaced by a failed registry lookup.
+    fn mods_refresh(&mut self, check_online: bool) {
         self.instance_mods_changed();
         self.mods.installed_list.reset();
         self.mods.confirm_remove = None;
@@ -697,7 +724,7 @@ impl Launcher {
         let home = self.mods.home();
         let entries = self.mods.inventory.begin_check(home, &self.mods.tx);
         let check = self.mods.inventory.check;
-        if entries.is_empty() {
+        if !check_online || entries.is_empty() {
             return;
         }
         let tx = self.mods.tx.clone();
@@ -705,6 +732,56 @@ impl Launcher {
         std::thread::spawn(move || {
             let result = installed::updates::check(&entries, java.as_ref());
             let _ = tx.send(Event::Updates(check, result));
+        });
+    }
+
+    // A click on an old screen must never operate on a newly selected instance.
+    fn mods_backup(&mut self, check: u64, undo: bool) {
+        let home = self.mods.home();
+        if self.mods.busy.is_some()
+            || self.mods.inventory.check != check
+            || self.mods.awaiting_recovery()
+            || self.selected_instance().map(|i| &i.home) != self.mods.home.as_ref()
+        {
+            return;
+        }
+        let offer = if undo {
+            let Some(offer) = self.mods.inventory.undo.take() else {
+                return;
+            };
+            Some(offer)
+        } else {
+            None
+        };
+        let limit = if self.mods.inventory.backup_limit == 0 {
+            DEFAULT_BACKUP_MIB
+        } else {
+            0
+        };
+        self.mods.message = None;
+        self.mods.busy_home = Some(home.clone());
+        self.mods.busy = Some((
+            if undo { "@undo" } else { "@backup-limit" }.into(),
+            tr("Backups").into(),
+            0.,
+        ));
+        let tx = self.mods.tx.clone();
+        std::thread::spawn(move || {
+            let event = match offer {
+                Some(offer) => Event::Done(
+                    installed::undo_last(&home, &offer).map(|()| {
+                        format!(
+                            "{} · {} ({})",
+                            tr("Undo last update"),
+                            tr("Done"),
+                            offer.count()
+                        )
+                    }),
+                    false,
+                ),
+                None => Event::BackupLimit(installed::set_undo_limit(&home, limit).map(|()| limit)),
+            };
+            let _ = tx.send(event);
         });
     }
 
@@ -1285,16 +1362,13 @@ impl Launcher {
     pub(super) fn mods_busy_plate(&self, cx: &mut Context<Self>) -> Vec<Div> {
         let t = self.theme;
         let mut out = Vec::new();
-        if let Some((what, line, f)) = self
-            .mods
-            .busy
-            .as_ref()
-            .filter(|_| self.mods.busy_home.as_ref() == Some(&self.mods.home()))
-        {
-            let caption = if what == "all" {
-                tr("Updating")
-            } else {
-                tr("Installing")
+        if let Some((what, line, f)) = self.mods.busy.as_ref().filter(|(what, _, _)| {
+            what != "@backup-limit" && self.mods.busy_home.as_ref() == Some(&self.mods.home())
+        }) {
+            let caption = match what.as_str() {
+                "@undo" => tr("Undo last update"),
+                "all" => tr("Updating"),
+                _ => tr("Installing"),
             };
             out.push(
                 plate(&t)
@@ -1312,31 +1386,56 @@ impl Launcher {
                     ),
             );
         }
-        match &self.mods.message {
-            Some(Ok(done)) => out.push(
+        let check = self.mods.inventory.check;
+        let undo = self
+            .mods
+            .inventory
+            .undo
+            .as_ref()
+            .filter(|_| self.mods.busy.is_none());
+        let status = self
+            .mods
+            .message
+            .as_ref()
+            .and_then(|r| r.as_ref().ok())
+            .cloned()
+            .or_else(|| undo.map(|offer| format!("{} ({})", tr("Updated"), offer.count())));
+        if let Some(status) = status {
+            out.push(
                 plate(&t)
                     .p(px(16.))
+                    .flex()
+                    .items_center()
+                    .gap(px(12.))
                     .text_size(px(theme::UI.px))
                     .text_color(t.ink)
-                    .child(done.clone()),
-            ),
-            Some(Err(e)) => {
-                // Recovery failures leave no installed list. Keep the action with
-                // the error, including in Home's Mods tab and the glass theme.
-                let mut error = notice(e.clone(), &t);
-                if self.mods.updates.is_empty() && self.mods.busy.is_none() {
-                    error = error.child(
-                        button("mods-check-again", tr("Check again"), Kind::Secondary, &t)
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                this.mods.loaded = false;
-                                this.mods_load();
+                    .child(div().flex_1().min_w_0().child(status))
+                    .children(undo.map(|_| {
+                        button("mods-undo", tr("Undo last update"), Kind::Secondary, &t).on_click(
+                            cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                this.mods_backup(check, true);
                                 cx.notify();
-                            })),
-                    );
-                }
-                out.push(error);
+                            }),
+                        )
+                    })),
+            );
+        }
+        if let Some(Err(e)) = &self.mods.message {
+            // Recovery failures leave no installed list. Keep the action with
+            // the error, including in Home's Mods tab and the glass theme.
+            let mut error = notice(e.clone(), &t);
+            if self.mods.updates.is_empty() && self.mods.busy.is_none() {
+                error = error.child(
+                    button("mods-check-again", tr("Check again"), Kind::Secondary, &t).on_click(
+                        cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.mods.loaded = false;
+                            this.mods_load();
+                            cx.notify();
+                        }),
+                    ),
+                );
             }
-            None => {}
+            out.push(error);
         }
         out
     }
@@ -1555,6 +1654,43 @@ impl Launcher {
                 }))
             }
         });
+        let check = self.mods.inventory.check;
+        let limit = self.mods.inventory.backup_limit;
+        let size = if limit == 0 {
+            DEFAULT_BACKUP_MIB
+        } else {
+            limit
+        };
+        let backup = div()
+            .id("mods-backup")
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .min_w_0()
+            .child(switch("mods-backup-switch", limit != 0, &t))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .min_w_0()
+                    .child(
+                        text(theme::LABEL)
+                            .text_color(t.ink)
+                            .child(format!("{} ({size} MiB)", tr("Back up automatically"))),
+                    )
+                    .child(
+                        text(theme::CAPTION)
+                            .text_color(t.ink_soft)
+                            .child(tr("Independent data mods and resource packs only")),
+                    ),
+            )
+            .when(!busy, |d| {
+                d.cursor_pointer()
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.mods_backup(check, false);
+                        cx.notify();
+                    }))
+            });
         let list = self.mods.installed_list.column(
             &self.content_scroll.handle,
             entries.len() + native_entries.len(),
@@ -1575,8 +1711,10 @@ impl Launcher {
                     div()
                         .flex()
                         .items_center()
-                        .justify_between()
+                        .gap(px(16.))
                         .child(caps(tr("Installed")).text_color(t.muted))
+                        .child(backup)
+                        .child(div().flex_1())
                         .children(update_all),
                 )
                 .children(native.then(|| self.native_build(cx)).flatten())
@@ -2097,6 +2235,31 @@ mod tests {
         // A later check must also discard a cached version the CLI removed.
         installed::Installed::default().save(&dir).unwrap();
         assert!(inventory.begin_check(dir.clone(), &tx).is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn backup_opt_in_follows_the_instance_on_reload_without_a_registry() {
+        let dir = std::env::temp_dir().join(format!("mod-backups-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let (tx, _rx) = channel();
+        let mut inventory = Inventory::default();
+        let other = dir.join("other");
+        inventory.begin_check(dir.clone(), &tx);
+        assert_eq!(inventory.backup_limit, 0);
+        installed::set_undo_limit(&dir, 72).unwrap();
+        inventory.begin_check(dir.clone(), &tx);
+        assert_eq!(inventory.backup_limit, 72);
+        let check = inventory.check;
+        inventory.begin_check(other.clone(), &tx);
+        assert_eq!(inventory.backup_limit, 0);
+        assert!(!other.exists());
+        assert_ne!(inventory.check, check);
+        inventory.begin_check(dir.clone(), &tx);
+        assert_eq!(inventory.backup_limit, 72);
+        installed::set_undo_limit(&dir, 0).unwrap();
+        inventory.begin_check(dir.clone(), &tx);
+        assert_eq!(inventory.backup_limit, 0);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

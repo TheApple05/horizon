@@ -740,6 +740,8 @@
   "Players stay online: the world is saved, then zipped.": "Los jogaires demòran en linha: lo mond es salvat, puèi zipat.",
   "Zips the world and the server's settings into its backups folder.": "Zipa lo mond e los paramètres del servidor dins son dorsièr de còpias de seguretat.",
   "This server's Horizon is too old to list its backups here: they're in its backups folder. Update it below.": "Lo Horizon d'aqueste servidor es tròp vièlh per listar sas còpias de seguretat aicí : son dins son dorsièr de còpias de seguretat. Metètz-lo a jorn çai-jos.",
+  "Undo last update": "Anullar la darrièra mesa a jorn",
+  "Independent data mods and resource packs only": "Sonque los mods de donadas independents e los paquets de ressorsas",
   "Back up automatically": "Sauvagarda automaticament",
   "On: every {every} while the server runs, keeping the last {keep}. Backups you make yourself are never deleted.": "Activat: cada {every} del temps que lo servidor fonciona, en gardant lo darrièr {keep}. Las còpias de seguretat que fasètz vos-meteis son pas jamai suprimidas.",
   "Off: only the backups you make.": "Desactivat: sonque las còpias de seguretat que fasètz.",

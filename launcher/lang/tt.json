@@ -738,6 +738,8 @@
   "Players stay online: the world is saved, then zipped.": "Уенчылар онлайнда калалар: дөнья саклана, аннары сыгыла.",
   "Zips the world and the server's settings into its backups folder.": "Дөньяны һәм сервер көйләнмәләрен аның резерв папкасына кертә.",
   "This server's Horizon is too old to list its backups here: they're in its backups folder. Update it below.": "Бу серверның Horizon монда аның резервларын санап чыгу өчен бик иске: алар аның резерв папкасында. Аны түбәндә яңартыгыз.",
+  "Undo last update": "Соңгы яңартуны кире кайтару",
+  "Independent data mods and resource packs only": "Бәйсез мәгълүмат модлары һәм ресурс җыелмалары гына",
   "Back up automatically": "Автоматик резервлау",
   "On: every {every} while the server runs, keeping the last {keep}. Backups you make yourself are never deleted.": "On: һәрбер{every}сервер эшли, соңгысын саклый{keep}. Yourselfзегез ясаган резервлар беркайчан да бетерелми.",
   "Off: only the backups you make.": "Сүндерү: сез ясаган резервлар гына.",

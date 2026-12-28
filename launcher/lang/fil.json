@@ -738,6 +738,8 @@
   "Players stay online: the world is saved, then zipped.": "Ang mga manlalaro ay mananatiling online: ang mundo ay nai-save, pagkatapos ay naka-zip.",
   "Zips the world and the server's settings into its backups folder.": "Ni-zip ang mundo at ang mga setting ng server sa folder ng mga backup nito.",
   "This server's Horizon is too old to list its backups here: they're in its backups folder. Update it below.": "Masyadong luma ang Horizon ng server na ito upang ilista ang mga backup nito dito: nasa folder ng mga backup ang mga ito. I-update ito sa ibaba.",
+  "Undo last update": "Ibalik ang huling update",
+  "Independent data mods and resource packs only": "Mga hiwalay na data mod at resource pack lang",
   "Back up automatically": "Awtomatikong i-back up",
   "On: every {every} while the server runs, keeping the last {keep}. Backups you make yourself are never deleted.": "Naka-on: tuwing {every} habang tumatakbo ang server, pinapanatili ang huling {keep}. Ang mga backup na ginawa mo mismo ay hindi matatanggal.",
   "Off: only the backups you make.": "Naka-off: ang mga backup lang na ginagawa mo.",

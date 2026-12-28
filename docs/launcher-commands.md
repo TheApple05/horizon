@@ -906,6 +906,17 @@ Update what the browser installed (or one pack).
 
 MCP: `mods_update`.
 
+## `horizon-launcher mods undo`
+
+Restore the previous files from the last successful browser update, offline.
+
+    horizon-launcher mods undo
+
+- `--limit-mib`: Instead of restoring, set the backup limit for future updates in MiB (0 disables backups)
+- `--instance`: The instance (default: the selected one)
+
+MCP: `mods_undo`, needs `confirm: true`.
+
 ## `horizon-launcher mods add-github`
 
 Install a native mod from a GitHub link (docs/native-mods.md, "Install from GitHub"): https://github.com/OWNER/REPO (its latest release, else its default branch), .../releases/tag/TAG, .../tree/REF or .../commit/SHA. Resolved to an exact release file or commit, checked like a registry mod. NOT reviewed by the Horizon registry.

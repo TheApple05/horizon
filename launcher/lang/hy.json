@@ -738,6 +738,8 @@
   "Players stay online: the world is saved, then zipped.": "Խաղացողները մնում են առցանց. աշխարհը պահվում է, այնուհետև փակվում է սեղմակով:",
   "Zips the world and the server's settings into its backups folder.": "Տեղադրում է աշխարհը և սերվերի կարգավորումները իր պահուստային թղթապանակում:",
   "This server's Horizon is too old to list its backups here: they're in its backups folder. Update it below.": "Այս սերվերի Horizon-ը շատ հին է՝ դրա կրկնօրինակներն այստեղ թվարկելու համար. դրանք պահուստային թղթապանակում են: Թարմացրեք այն ստորև:",
+  "Undo last update": "Չեղարկել վերջին թարմացումը",
+  "Independent data mods and resource packs only": "Միայն անկախ տվյալների մոդեր և ռեսուրսների փաթեթներ",
   "Back up automatically": "Ավտոմատ կրկնօրինակում",
   "On: every {every} while the server runs, keeping the last {keep}. Backups you make yourself are never deleted.": "Միացված է՝ յուրաքանչյուր {every}, մինչ սերվերն աշխատում է՝ պահպանելով վերջին {keep}-ը: Պահուստային պատճենները, որոնք դուք ինքներդ եք պատրաստում, երբեք չեն ջնջվում:",
   "Off: only the backups you make.": "Անջատված. միայն ձեր պատրաստած կրկնօրինակները:",

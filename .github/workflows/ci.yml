@@ -159,6 +159,14 @@ jobs:
           cargo +stable fmt --check
           cargo +stable clippy --all-targets --locked -- -D warnings
           cargo +stable test --locked --lib
+          cargo +stable test --locked --bin horizon-launcher mods_page::tests::
+      - name: Verify offline recovery on 1, 10 and 100 browser packages
+        if: steps.launcher.outputs.required != 'false'
+        run: |
+          cargo +stable build --locked --manifest-path launcher/Cargo.toml --bin horizon-launcher
+          target=$(cargo +stable metadata --manifest-path launcher/Cargo.toml --format-version=1 --no-deps |
+            python3 -c 'import json, sys; print(json.load(sys.stdin)["target_directory"])')
+          python3 -m tools.mod_batch_smoke "$target/debug/horizon-launcher"
   # Compile and test Windows ARM64 on an actual ARM64 host, and inspect the resulting PE headers. By hand only
   # (`gh workflow run checks --ref <branch>`): GitHub's runner queue is the bottleneck, and main's runs gate the
   # releases (tools/release_train.py waits for them), so neither pull requests nor main's pushes start this

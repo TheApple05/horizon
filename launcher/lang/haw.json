@@ -738,6 +738,8 @@
   "Players stay online: the world is saved, then zipped.": "Noho nā mea pāʻani ma ka pūnaewele: mālama ʻia ka honua, a laila hoʻopaʻa ʻia.",
   "Zips the world and the server's settings into its backups folder.": "Zip i ka honua a me nā hoʻonohonoho o ke kikowaena i loko o kāna waihona waihona.",
   "This server's Horizon is too old to list its backups here: they're in its backups folder. Update it below.": "He kahiko loa ka Horizon o kēia kikowaena no ka papa inoa ʻana i kāna mau waihona ma ʻaneʻi: aia lākou i loko o kāna waihona waihona. Hōʻano hou ma lalo.",
+  "Undo last update": "Hoʻihoʻi i ka hōʻano hou hope",
+  "Independent data mods and resource packs only": "Nā mod ʻikepili kūʻokoʻa a me nā pūʻolo kumuwaiwai wale nō",
   "Back up automatically": "Hoʻihoʻi aunoa",
   "On: every {every} while the server runs, keeping the last {keep}. Backups you make yourself are never deleted.": "Ma: i kēlā me kēia {every} ʻoiai e holo ana ke kikowaena, e mālama ana i ka {keep} hope loa. ʻAʻole holoi ʻia nā waihona āu e hana ai iā ʻoe iho.",
   "Off: only the backups you make.": "Paʻa: ʻo nā waihona wale nō āu e hana ai.",

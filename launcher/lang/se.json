@@ -740,6 +740,8 @@
   "Players stay online: the world is saved, then zipped.": "Speallit bissot neahtas: máilbmi seailluhuvvo, de zippejuvvo.",
   "Zips the world and the server's settings into its backups folder.": "Zippe máilmmi ja bálvaleaddji njuolggadusaid dan backup-máhppii.",
   "This server's Horizon is too old to list its backups here: they're in its backups folder. Update it below.": "Dán bálvaleaddji Horizon lea menddo boaris čállit dan várrekopiijaid dáppe: dat leat dan várrekopiijaid máppas. Ođasmahttit dan dás vuolábealde.",
+  "Undo last update": "Gáđa maŋimuš ođasmahttima",
+  "Independent data mods and resource packs only": "Dušše sorjjasmeahttun dáhtamodat ja resurssapáhkat",
   "Back up automatically": "Várre automáhtalaččat",
   "On: every {every} while the server runs, keeping the last {keep}. Backups you make yourself are never deleted.": "On: juohke {every} dan botta go bálvaleaddji doaibmá, ja doalahit maŋimuš {keep}. Várrekopiijat maid ieš ráhkadat eai goassege sihkkojuvvo.",
   "Off: only the backups you make.": "Heaittihuvvon: dušše dat várrekopiijat maid dahkat.",

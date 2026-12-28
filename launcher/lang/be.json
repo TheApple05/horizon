@@ -738,6 +738,8 @@
   "Players stay online: the world is saved, then zipped.": "Гульцы застаюцца ў сетцы: свет выратаваны, потым зашпіляваны.",
   "Zips the world and the server's settings into its backups folder.": "Змяшчае свет і налады сервера ў тэчку рэзервовых копій.",
   "This server's Horizon is too old to list its backups here: they're in its backups folder. Update it below.": "Horizon гэтага сервера занадта стары, каб пералічваць яго рэзервовыя копіі тут: яны знаходзяцца ў яго тэчцы рэзервовых копій. Абнавіце яго ніжэй.",
+  "Undo last update": "Адмяніць апошняе абнаўленне",
+  "Independent data mods and resource packs only": "Толькі незалежныя моды даных і пакеты рэсурсаў",
   "Back up automatically": "Аўтаматычнае рэзервовае капіраванне",
   "On: every {every} while the server runs, keeping the last {keep}. Backups you make yourself are never deleted.": "Уключана: кожныя {every} падчас працы сервера, захоўваючы апошнія {keep}. Рэзервовыя копіі, якія вы ствараеце самі, ніколі не выдаляюцца.",
   "Off: only the backups you make.": "Выключана: толькі рэзервовыя копіі, якія вы робіце.",

@@ -740,6 +740,8 @@
   "Players stay online: the world is saved, then zipped.": "A játékosok online maradnak: a világot megmentik, majd becsomagolják.",
   "Zips the world and the server's settings into its backups folder.": "A világot és a szerver beállításait a biztonsági mentések mappájába tömöríti.",
   "This server's Horizon is too old to list its backups here: they're in its backups folder. Update it below.": "Ennek a szervernek a Horizontja túl régi ahhoz, hogy itt felsorolja a biztonsági másolatait: a biztonsági mentések mappájában vannak. Frissítse lent.",
+  "Undo last update": "Utolsó frissítés visszavonása",
+  "Independent data mods and resource packs only": "Csak önálló adatmodok és erőforráscsomagok",
   "Back up automatically": "Automatikus biztonsági mentés",
   "On: every {every} while the server runs, keeping the last {keep}. Backups you make yourself are never deleted.": "Be: minden {every}, amíg a szerver fut, az utolsó {keep} megtartásával. A saját maga által készített biztonsági másolatok soha nem törlődnek.",
   "Off: only the backups you make.": "Ki: csak az Ön által készített biztonsági másolatok.",
