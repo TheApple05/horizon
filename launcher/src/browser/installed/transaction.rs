@@ -11,6 +11,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 mod storage;
+pub(super) mod undo;
 pub(in crate::browser) use storage::{directory, exists, move_into_empty};
 use storage::{read, sync_dir, sync_tree};
 
@@ -80,6 +81,8 @@ struct Journal {
     next: String,
     flags: Option<String>,
     selected: Vec<Selection>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    backup: Option<String>,
 }
 
 fn digest(data: &[u8]) -> String {
@@ -124,14 +127,26 @@ impl<'a> Transaction<'a> {
         manifest: &[u8],
         flags: Option<&[u8]>,
     ) -> io::Result<()> {
-        let next = read(&self.stage.join(MANIFEST))?;
+        let path = self.stage.join(MANIFEST);
+        let mut next = read(&path)?;
         let entries = strict_entries(&next)?;
+        let limit = undo::limit(self.home)?;
+        let backup = (limit > 0).then(|| digest(self.root.as_os_str().as_encoded_bytes()));
+        if let Some(id) = &backup {
+            // Later saves through Installed discard the marker. Returning to the
+            // same versions after opting out must never revive an older offer.
+            let mut active: serde_json::Value = serde_json::from_slice(&next)?;
+            active["undo_generation"] = id.as_str().into();
+            next = serde_json::to_vec_pretty(&active)?;
+            fs::write(&path, &next)?;
+        }
         let journal = Journal {
             schema: 1,
             instance: instance(self.home)?,
             previous: digest(manifest),
             next: digest(&next),
             flags: flags.map(digest),
+            backup,
             selected,
         };
         for (i, (source, id, disabled)) in journal.selected.iter().enumerate() {
@@ -147,6 +162,9 @@ impl<'a> Transaction<'a> {
         File::create_new(self.root.join("seal"))?.write_all(digest(&bytes).as_bytes())?;
         sync_tree(&self.root)?;
         require(inspect(self.home, &self.root)?.completed == 0)?;
+        if limit > 0 {
+            undo::preflight(self, &journal, manifest, &entries, bytes.len(), limit)?;
+        }
         move_into_empty(&self.root, &self.home.join(UPDATE))?;
         sync_dir(self.home)
     }
@@ -167,7 +185,14 @@ impl<'a> Transaction<'a> {
                 return Err(format!("{}: {e}", to.display()));
             }
         }
-        finish(self.home, plan.moves.len()).map_err(|e| e.to_string())
+        finish(self.home, plan.moves.len()).map_err(|e| {
+            if needs_recovery(self.home) {
+                if let Err(undo) = recover(self.home) {
+                    return format!("{}: {e}. {undo}", root.display());
+                }
+            }
+            e.to_string()
+        })
     }
 }
 
@@ -194,10 +219,7 @@ struct Plan {
     completed: usize,
 }
 
-/// The private slot for each old file is full iff that move happened. A new slot is
-/// empty iff its move happened. This also describes every prefix reached during undo.
-/// Verify *all* live and private bytes before the first reverse rename.
-fn inspect(home: &Path, root: &Path) -> io::Result<Plan> {
+fn journal(home: &Path, root: &Path) -> io::Result<Journal> {
     directory(home)?;
     directory(root)?;
     let bytes = read(&root.join("moves"))?;
@@ -206,14 +228,25 @@ fn inspect(home: &Path, root: &Path) -> io::Result<Plan> {
     require(
         journal.schema == 1 && journal.instance == instance(home)? && !journal.selected.is_empty(),
     )?;
+    Ok(journal)
+}
+
+fn check_flags(home: &Path, expected: &Option<String>) -> io::Result<()> {
     let flags = home.join(java::MODS_LIST);
-    require(
-        if exists(&flags)? {
-            Some(digest(&read(&flags)?))
-        } else {
-            None
-        } == journal.flags,
-    )?;
+    let flags_digest = if exists(&flags)? {
+        Some(digest(&read(&flags)?))
+    } else {
+        None
+    };
+    require(flags_digest == *expected)
+}
+
+/// The private slot for each old file is full iff that move happened. A new slot is
+/// empty iff its move happened. This also describes every prefix reached during undo.
+/// Verify *all* live and private bytes before the first reverse rename.
+fn inspect(home: &Path, root: &Path) -> io::Result<Plan> {
+    let journal = journal(home, root)?;
+    check_flags(home, &journal.flags)?;
     let manifest = |slot: &str, hash: &str| {
         let file = root.join(slot);
         let path = if exists(&file)? {
@@ -312,6 +345,9 @@ fn recover(home: &Path) -> io::Result<()> {
         return Ok(());
     }
     let plan = inspect(home, &root)?;
+    if plan.completed == plan.moves.len() && journal(home, &root)?.backup.is_some() {
+        undo::resume(home)?;
+    }
     for (from, to) in plan.moves[..plan.completed].iter().rev() {
         relocate(to, from)?;
     }
@@ -321,6 +357,9 @@ fn recover(home: &Path) -> io::Result<()> {
 fn finish(home: &Path, expected: usize) -> io::Result<()> {
     let root = home.join(UPDATE);
     require(inspect(home, &root)?.completed == expected)?;
+    if expected > 0 && journal(home, &root)?.backup.is_some() {
+        return undo::commit(home, &root);
+    }
     let retired = scratch(home)?;
     move_into_empty(&root, &retired)?;
     sync_dir(home)?;

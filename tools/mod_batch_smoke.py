@@ -56,10 +56,16 @@ def release(root, count, version):
 
 
 def run(binary, count, root):
-    game = root / "game"
-    game.mkdir()
+    base = root / "game"
+    instance = ["--instance", "pack:fixture"] if count == 1 else []
+    game = base / "horizon-packs" / "fixture" / "home" if instance else base
+    game.mkdir(parents=True)
+    if instance:
+        record = game.parent / "pack.json"
+        pack = dict(id="fixture", name="Fixture", version="1.0.0", sha256="1" * 64, mods=[])
+        record.write_text(json.dumps(pack))
     env = lab.game_env(
-        HORIZON_HOME=game,
+        HORIZON_HOME=base,
         HORIZON_MOD_INDEX=root / "index.json",
         HORIZON_LAUNCHER_HOME=root / "launcher",
         HORIZON_TELEMETRY_URL="off",
@@ -77,10 +83,10 @@ def run(binary, count, root):
     def invoke(group, *args, success=True):
         begin = time.monotonic_ns()
         result = subprocess.run(
-            [str(binary), "mods", *args], env=env, cwd=root, capture_output=True, text=True, timeout=90
+            [str(binary), "mods", *args, *instance], env=env, cwd=root, capture_output=True, text=True, timeout=90
         )
         timings[group] = timings.get(group, 0) + time.monotonic_ns() - begin
-        check((result.returncode == 0) == success, (group, result.returncode, result.stderr[:500]))
+        check(result.returncode == (0 if success else 1), (group, result.returncode, result.stderr[:500]))
         return result.stdout if success else result.stderr
 
     def snapshot():
@@ -97,7 +103,14 @@ def run(binary, count, root):
     before = manifest.read_bytes()
     packages = snapshot()
     check(len(packages) == count, "incomplete setup")
+    index = root / "index.json"
+    first = json.loads(index.read_text())
     bad = release(root, count, "2.0.0")
+    latest_only = index.read_bytes()
+    catalog = json.loads(latest_only)
+    for new, old in zip(catalog["projects"], first["projects"], strict=True):
+        new["versions"].extend(old["versions"])
+    index.write_text(json.dumps(catalog))
     original = bad.read_bytes()
     bad.write_bytes(b"X" + original[1:])
     check(invoke("check", "update", "--check").count("2.0.0") == count, "incomplete offer")
@@ -108,6 +121,8 @@ def run(binary, count, root):
         "corruption changed active files",
     )
     bad.write_bytes(original)
+    config = invoke("opt_in", "undo", "--limit-mib", "1", "--json")
+    check(json.loads(config) == {"limit_mib": 1}, "wrong per-instance backup limit")
     invoke("retry", "update")
     installed = json.loads(manifest.read_text())["entries"]
     check(len(installed) == count and all(e["version"] == "2.0.0" for e in installed), "wrong versions")
@@ -115,8 +130,53 @@ def run(binary, count, root):
     check(len(after) == count and not (set(packages.values()) & set(after.values())), "mixed generation")
     check(settings == flags.read_bytes(), "disabled state changed")
     check(invoke("recheck", "update", "--check").count("up to date") == count, "stale updates")
+    # A new process must undo without downloading the originals. An edited file
+    # or a newly revoked old digest must prevent any part of the batch moving.
+    current = manifest.read_bytes()
+    save = game / "saves" / "fixture" / "level.dat"
+    save.parent.mkdir(parents=True, exist_ok=True)
+    save.write_bytes(b"progress after the update")
+    for source in root.glob("*.hmod"):
+        source.unlink()
+
+    def refuse(group):
+        expected = snapshot()
+        failure = invoke(group, "undo", success=False)
+        check(snapshot() == expected and manifest.read_bytes() == current, group)
+        check(flags.read_bytes() == settings, "failed undo changed disabled state")
+        return failure
+
+    active = game / installed[-1]["file"]
+    payload = active.read_bytes()
+    active.write_bytes(b"X" + payload[1:])
+    refuse("edited")
+    active.write_bytes(payload)
+    index.write_bytes(latest_only)
+    refuse("missing_version")
+    old = first["projects"][-1]
+    revoked = dict(id=old["id"], sha256=old["versions"][0]["file"]["sha256"], reason="Withdrawn")
+    index.write_text(json.dumps(dict(catalog, revoked=[revoked])))
+    check("Withdrawn" in refuse("revoked"), "missed registry revocation")
+    invoke("cache_revocation", "update", "--check")
+    index.unlink()
+    check("Withdrawn" in refuse("offline_revoked"), "missed cached revocation")
+    index.write_text(json.dumps(catalog))
+    invoke("refresh", "update", "--check")
+    index.unlink()
+    if instance:
+        for group, pin in [("pinned", "sample_0 2.0.0"), ("malformed_pin", "missing_version")]:
+            record.write_text(json.dumps(dict(pack, mods=[pin])))
+            check("pack.json" in refuse(group), group)
+        record.write_text(json.dumps(dict(pack, mods=["unrelated 3.0.0"])))
+    check(json.loads(invoke("undo", "undo", "--json")) == {"undone": True}, "missing offline undo")
+    invoke("consumed", "undo", success=False)
+    check(packages == snapshot() and before == manifest.read_bytes(), "wrong restoration")
+    check(flags.read_bytes() == settings, "undo changed disabled state")
+    check(save.read_bytes() == b"progress after the update", "undo changed player progress")
     return dict(
-        packages=count, ns=timings, corrupt_download="unchanged", retry="updated", disabled="preserved"
+        packages=count, ns=timings, corrupt_download="unchanged", retry="updated", disabled="preserved",
+        edited="refused", missing_version="refused", revoked="refused", offline_revoked="refused",
+        offline_undo="restored", repeat="refused", save="preserved",
     )
 
 

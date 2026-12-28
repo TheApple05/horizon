@@ -75,6 +75,110 @@ pub fn is_native_mod(id: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// No network. A revocation in any available index must veto an undo.
+fn restore_indexes() -> Result<Vec<Arc<Index>>, String> {
+    let cache = crate::backend::game_home().join(CACHE);
+    let local = local();
+    let parse = if local {
+        Index::parse_local
+    } else {
+        Index::parse
+    };
+    let mut indexes: Vec<_> = known_index().into_iter().collect();
+    for path in std::iter::once(cache.clone()).chain(local.then(|| PathBuf::from(location()))) {
+        let error = || path.display().to_string();
+        if installed::exists(&path).map_err(|_| error())? {
+            let meta = fs::metadata(&path).map_err(|_| error())?;
+            if !meta.is_file() || meta.len() > MAX_INDEX {
+                return Err(error());
+            }
+            let text = fs::read_to_string(&path).map_err(|_| error())?;
+            let index = parse(&text)?;
+            if !indexes.iter().any(|known| **known == index) {
+                indexes.push(Arc::new(index));
+            }
+        }
+    }
+    if indexes.is_empty() {
+        return Err(cache.display().to_string());
+    }
+    Ok(indexes)
+}
+
+/// An offline undo may use only the exact historical packages. Consult every
+/// available copy so a stale in-memory index cannot hide a newer revocation.
+pub(in crate::browser) fn check_restore(
+    home: &Path,
+    entries: &[(&installed::Entry, PathBuf)],
+) -> Result<(), String> {
+    if entries.is_empty() {
+        return Ok(());
+    }
+    if let Some(work) = home.parent().filter(|w| {
+        pack::home(w) == home
+            && (w.parent() == Some(pack::packs_dir().as_path())
+                || !matches!(installed::exists(&w.join("pack.json")), Ok(false)))
+    }) {
+        // A missing, damaged or redirected record cannot establish which files are pinned.
+        let record = work.join("pack.json");
+        let error = || record.display().to_string();
+        installed::directory(work).map_err(|_| error())?;
+        if !installed::exists(&record).map_err(|_| error())? {
+            return Err(error());
+        }
+        let pack: pack::Installed =
+            serde_json::from_slice(&fs::read(&record).map_err(|_| error())?)
+                .map_err(|_| error())?;
+        if work.file_name() != Some(pack.id.as_ref()) {
+            return Err(error());
+        }
+        for pin in &pack.mods {
+            let (id, version) = pin.split_once(' ').ok_or_else(error)?;
+            if !index::valid_id(id)
+                || version.trim().is_empty()
+                || entries.iter().any(|(e, _)| e.project == id)
+            {
+                return Err(error());
+            }
+        }
+    }
+
+    for index in restore_indexes()? {
+        for (e, path) in entries {
+            let error = || format!("{} · {}", e.file, crate::i18n::tr("Check again"));
+            let project = index.project(&e.project).ok_or_else(error)?;
+            let version = project
+                .versions
+                .iter()
+                .find(|v| v.version == e.version)
+                .ok_or_else(error)?;
+            if e.source != SourceId::Horizon
+                || e.dependency
+                || !matches!(project.kind, index::Kind::Mod | index::Kind::ResourcePack)
+                || kind_of(&project.kind) != Some(e.kind)
+                || version.game != GAME
+                || needs_port(version)
+                || version.api_level.is_some()
+                || !version.requires.is_empty()
+                || e.checksum != format!("SHA-256:{}", version.file.sha256)
+                || e.file != relative(e.kind, &project.id, &version.file.name)?
+                || e.slug != project.id
+                || e.number != version.version
+                || e.page != format!("{SITE}/{}", project.id)
+            {
+                return Err(error());
+            }
+            let trust = index::check_file(&index, project, version, path)?;
+            if e.verdict.as_deref() != Some(trust_label(trust))
+                || (e.kind == Kind::Mod && horizon_mods::Package::read(path)?.wasm.is_some())
+            {
+                return Err(error());
+            }
+        }
+    }
+    Ok(())
+}
+
 /// The index: the one fetched in the last ten minutes, else fetched again (and kept in the game
 /// folder), else the copy kept last time.
 pub fn index() -> Result<Arc<Index>, String> {
