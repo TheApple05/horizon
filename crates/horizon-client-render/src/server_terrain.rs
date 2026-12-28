@@ -182,6 +182,67 @@ type Masks = FxHashMap<(i32, i32), [u64; 16]>;
 struct Request {
     server: Headers,
     bobby: Headers,
+    ready: FxHashMap<(i32, i32), Columns>,
+}
+
+impl Request {
+    const WINDOW: usize = 64;
+
+    // The keys arrive in sampling order. Group just the cached ones by
+    // file, then index the verified hits by address. The original loop
+    // keeps the order of duplicates, misses, imports and map requests.
+    fn validate(&mut self, terrain: &ServerTerrain, keys: impl Iterator<Item = (i32, i32)>) {
+        self.ready.clear();
+        let mut slots = [ChunkPos::new(0, 0); Self::WINDOW];
+        let mut count = 0;
+        {
+            let state = terrain.state.lock().unwrap();
+            for key in keys.take(Self::WINDOW) {
+                if state.chunks.contains_key(&key) {
+                    slots[count] = ChunkPos::new(key.0, key.1);
+                    count += 1;
+                }
+            }
+        }
+        let slots = &mut slots[..count];
+        if slots.len() < 4 {
+            return;
+        }
+        slots.sort_unstable_by_key(|p| (p.x >> 5, p.z >> 5));
+        for group in slots.chunk_by(|a, b| a.region() == b.region()) {
+            if group.len() < 4 {
+                continue;
+            }
+            let key = (group[0].x >> 5, group[0].z >> 5);
+            let mut state = terrain.state.lock().unwrap();
+            let Some(file) = state.regions.get_mut(&key) else {
+                continue;
+            };
+            #[cfg(test)]
+            PROBES.set(PROBES.get() + 1);
+            // A busy, oversized or damaged batch falls back to normal
+            // per-slot validation, including the deferred retry rules.
+            let Ok(records) = file.read_inline_batch(group) else {
+                continue;
+            };
+            for (chunk, record) in group.iter().zip(records) {
+                let key = (chunk.x, chunk.z);
+                if let Some(record) = record
+                    && let Some(columns) = state.hit(key, &record)
+                {
+                    self.ready.insert(key, columns);
+                }
+            }
+        }
+    }
+}
+
+impl State {
+    fn hit(&self, key: (i32, i32), record: &ChunkRecord) -> Option<Columns> {
+        let hit = self.chunks.get(&key)?;
+        (hit.record.compression == record.compression && hit.record.compressed == record.compressed)
+            .then(|| hit.columns.clone())
+    }
 }
 
 type Headers = FxHashMap<(i32, i32), io::Result<[u64; 16]>>;
@@ -291,6 +352,9 @@ impl ServerTerrain {
         x: i32,
         z: i32,
     ) -> io::Result<Found<Columns>> {
+        if let Some(columns) = request.as_ref().and_then(|r| r.ready.get(&(x, z))) {
+            return Ok(Found::Ready(columns.clone()));
+        }
         if let Some(request) = request
             && !has_slot(&mut request.server, &self.dir, x, z)?
             && match &self.bobby {
@@ -388,11 +452,8 @@ impl ServerTerrain {
             let Some(record) = read(&mut state.regions, &self.dir, x, z, true)? else {
                 return Ok(None);
             };
-            if let Some(hit) = state.chunks.get(&(x, z))
-                && hit.record.compression == record.compression
-                && hit.record.compressed == record.compressed
-            {
-                return Ok(Some(hit.columns.clone()));
+            if let Some(columns) = state.hit((x, z), &record) {
+                return Ok(Some(columns));
             }
             record
         };
@@ -732,15 +793,20 @@ impl LodSampler for Sampler {
     fn request_detail(&mut self, chunks: &[(i32, i32)], _center: [i32; 2]) {
         let mut request = (chunks.len() >= 4).then(Request::default);
         let mut empty = None;
-        for &(x, z) in chunks {
-            let columns = match self.terrain.in_request(request.as_mut(), x, z) {
-                Ok(Found::Ready(columns)) => columns,
-                Ok(Found::Waiting) | Err(_) => continue,
-                Ok(Found::Absent) => empty
-                    .get_or_insert_with(|| Arc::new(std::array::from_fn(|_| Column::default())))
-                    .clone(),
-            };
-            self.details.push(((x, z), columns));
+        for part in chunks.chunks(Request::WINDOW) {
+            if let Some(request) = &mut request {
+                request.validate(&self.terrain, part.iter().copied());
+            }
+            for &(x, z) in part {
+                let columns = match self.terrain.in_request(request.as_mut(), x, z) {
+                    Ok(Found::Ready(columns)) => columns,
+                    Ok(Found::Waiting) | Err(_) => continue,
+                    Ok(Found::Absent) => empty
+                        .get_or_insert_with(|| Arc::new(std::array::from_fn(|_| Column::default())))
+                        .clone(),
+                };
+                self.details.push(((x, z), columns));
+            }
         }
     }
     fn drain_details(&mut self) -> Vec<LodDetail> {
@@ -801,6 +867,12 @@ impl Sampler {
     fn small_grid(&mut self, x: i32, z: i32, stride: i32, side: usize) -> io::Result<Vec<Column>> {
         let mut request = (side.saturating_mul(stride as usize) > 32).then(Request::default);
         let mut out = vec![Column::default(); side * side];
+        // Strides up to one chunk visit each chunk of the rectangle
+        // once, in row-major order. Keep only the next window of hits.
+        let last = side.saturating_sub(1) as i32 * stride;
+        let mut keys = (z >> 4..=(z + last) >> 4)
+            .flat_map(|cz| (x >> 4..=(x + last) >> 4).map(move |cx| (cx, cz)));
+        let mut next = 0;
         let end = |start: usize, pos: i32| {
             (start + ((16 - (pos & 15) + stride - 1) / stride) as usize).min(side)
         };
@@ -812,6 +884,13 @@ impl Sampler {
             while col < side {
                 let px = x + col as i32 * stride;
                 let next_col = end(col, px);
+                if let Some(request) = &mut request {
+                    if next == 0 {
+                        request.validate(&self.terrain, keys.by_ref());
+                        next = Request::WINDOW;
+                    }
+                    next -= 1;
+                }
                 let source = self
                     .terrain
                     .in_request(request.as_mut(), px >> 4, pz >> 4)?;
@@ -975,6 +1054,64 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("horizon-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         dir
+    }
+
+    #[test]
+    fn hot_batches_check_the_latest_bodies_in_bounded_groups() {
+        let dir = scratch("server-batch-freshness");
+        let reader = ServerTerrain::new(dir.clone(), None);
+        let mut sampler = reader.clone().sampler();
+        let normal = columns();
+        let empty: Columns = Arc::new(std::array::from_fn(|_| Column::default()));
+        let mut keys = vec![];
+        for z in -8..0 {
+            for x in -8..0 {
+                keys.push((x, z));
+                reader.store((x, z), &normal).unwrap();
+            }
+        }
+        // A nontrivial order and repeated addresses must be preserved.
+        keys.swap(8, 58);
+        keys[23] = keys[42];
+        let request = |sampler: &mut dyn LodSampler, changed: Option<(i32, i32)>| {
+            sampler.request_detail(&keys, [0, 0]);
+            let actual = sampler.drain_details();
+            assert_eq!(actual.len(), keys.len());
+            for (&key, (got, columns)) in keys.iter().zip(actual) {
+                assert_eq!(key, got);
+                assert_eq!(
+                    &columns,
+                    if Some(key) == changed {
+                        &empty
+                    } else {
+                        &normal
+                    }
+                );
+            }
+        };
+        PROBES.set(0);
+        request(sampler.as_mut(), None);
+        assert_eq!(PROBES.get(), 1);
+        PROBES.set(0);
+        let grid = sampler.grid(-128, -128, 16, 8);
+        assert_eq!(grid.len(), 64);
+        assert!(
+            grid.iter()
+                .all(|c| *c == Column::reduced(&normal, 0, 0, 16))
+        );
+        assert_eq!(PROBES.get(), 1);
+        let writer = ServerTerrain::new(dir.clone(), None);
+        writer.store(keys[42], &empty).unwrap();
+        request(sampler.as_mut(), Some(keys[42]));
+        let marker = dir.join("r.-1.-1.mca.horizon-pending");
+        std::fs::write(&marker, b"writing").unwrap();
+        sampler.request_detail(&keys, [0, 0]);
+        assert!(sampler.drain_details().is_empty());
+        assert!(sampler.grid(-128, -128, 16, 8).is_empty());
+        std::fs::remove_file(marker).unwrap();
+        writer.store(keys[42], &normal).unwrap();
+        request(sampler.as_mut(), None);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

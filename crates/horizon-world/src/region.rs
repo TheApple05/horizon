@@ -877,15 +877,66 @@ impl RegionFile {
         ))
     }
 
-    /// Read the current committed slot, even on a retained handle.
-    pub fn read(&mut self, chunk: ChunkPos) -> io::Result<Option<ChunkRecord>> {
+    fn check_readable(&self) -> io::Result<()> {
         if matches!(self.access, Access::FailedRollback) {
             return Err(invalid(
                 "region rollback failed, inspect the region before reuse",
             ));
         }
+        Ok(())
+    }
+
+    /// Read the current committed slot, even on a retained handle.
+    pub fn read(&mut self, chunk: ChunkPos) -> io::Result<Option<ChunkRecord>> {
+        self.check_readable()?;
         let i = slot(self.position, chunk)?;
         Self::read_slot(&self.file, &self.gate, &self.path, i, chunk)
+    }
+
+    /// Read at most 64 slots in the given order under one shared lock.
+    /// The combined inline payload may be at most 256 KiB. An external
+    /// record or a larger request returns InvalidInput before reading its
+    /// body. Callers may fall back to individual reads. No partial batch
+    /// escapes on failure, and decoding happens after the lock is dropped.
+    pub fn read_inline_batch(
+        &mut self,
+        chunks: &[ChunkPos],
+    ) -> io::Result<Vec<Option<ChunkRecord>>> {
+        self.check_readable()?;
+        if chunks.len() > 64 {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let mut records = Vec::with_capacity(chunks.len());
+        if chunks.is_empty() {
+            return Ok(records);
+        }
+        let _lock = RegionLock::read(&self.file, &self.gate)?;
+        reject_pending(&self.path)?;
+        self.gate.check_owner(&self.path)?;
+        let mut header = [0; HEADER];
+        if let Err(e) = read_at(&self.file, 0, &mut header) {
+            if e.kind() != io::ErrorKind::UnexpectedEof {
+                return Err(e);
+            }
+            // A short header cannot have a payload sector after it.
+            header.fill(0);
+        }
+        let mut left = 256 * 1024;
+        for &chunk in chunks {
+            let i = slot(self.position, chunk)? * 4;
+            let offset = Self::location(&header[i..i + 4], u64::MAX);
+            let timestamp =
+                u32::from_be_bytes(header[SECTOR + i..SECTOR + i + 4].try_into().unwrap());
+            let record =
+                Self::read_payload(&self.file, &self.path, chunk, offset, timestamp, Some(left))?;
+            if let Some(r) = &record {
+                left -= r.compressed.len();
+            }
+            records.push(record);
+        }
+        reject_pending(&self.path)?;
+        self.gate.check_owner(&self.path)?;
+        Ok(records)
     }
 
     /// Read one committed chunk without building an index for the entire
@@ -909,6 +960,17 @@ impl RegionFile {
         reject_pending(path)?;
         gate.check_owner(path)?;
         let (offset, timestamp) = Self::current_slot(file, i)?;
+        Self::read_payload(file, path, chunk, offset, timestamp, None)
+    }
+
+    fn read_payload(
+        file: &File,
+        path: &Path,
+        chunk: ChunkPos,
+        offset: u32,
+        timestamp: u32,
+        inline_budget: Option<usize>,
+    ) -> io::Result<Option<ChunkRecord>> {
         if offset == 0 {
             return Ok(None);
         }
@@ -927,7 +989,11 @@ impl RegionFile {
             return Err(invalid("invalid chunk payload length"));
         }
         let compression = Compression::try_from(header[4] & 127)?;
-        let compressed = if header[4] & 128 != 0 {
+        let external = header[4] & 128 != 0;
+        if inline_budget.is_some_and(|bytes| external || len - 1 > bytes) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let compressed = if external {
             if len != 1 {
                 return Err(invalid("external chunk stub has inline data"));
             }
