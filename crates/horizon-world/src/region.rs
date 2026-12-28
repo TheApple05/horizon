@@ -619,21 +619,11 @@ impl RegionFile {
         file.rewind()?;
         let (before, len) = Self::read_header::<HEADER>(file)?;
         let mut header = [0; HEADER];
-        for (bytes, n) in header[..SECTOR]
-            .as_chunks_mut::<4>()
-            .0
-            .iter_mut()
-            .zip(&self.offsets)
-        {
-            *bytes = n.to_be_bytes();
+        for (bytes, n) in header[..SECTOR].chunks_exact_mut(4).zip(&self.offsets) {
+            bytes.copy_from_slice(&n.to_be_bytes());
         }
-        for (bytes, n) in header[SECTOR..]
-            .as_chunks_mut::<4>()
-            .0
-            .iter_mut()
-            .zip(&self.timestamps)
-        {
-            *bytes = n.to_be_bytes();
+        for (bytes, n) in header[SECTOR..].chunks_exact_mut(4).zip(&self.timestamps) {
+            bytes.copy_from_slice(&n.to_be_bytes());
         }
         // If the file shrank, an identical location word may no longer
         // denote a live slot. The cache only contains normalized offsets.
@@ -642,9 +632,7 @@ impl RegionFile {
             || (header != before
                 && (header[SECTOR..] != before[SECTOR..]
                     || before[..SECTOR]
-                        .as_chunks::<4>()
-                        .0
-                        .iter()
+                        .chunks_exact(4)
                         .zip(&self.offsets)
                         .any(|(entry, &expected)| Self::location(entry, len) != expected)))
         {
