@@ -5313,6 +5313,26 @@ impl SaveDir {
         now: Instant,
         load: impl FnOnce() -> LodObservation,
     ) -> LodObservation {
+        let mut pending = Some(load);
+        // A slow owner can finish after our deadline. Join a replacement
+        // through the same table so late readers can reuse one fresh decode.
+        // Bound the retry even if a second, older request wins the race.
+        for _ in 0..2 {
+            let answer = self.try_share_lod(key, revision, now, &mut pending);
+            if answer.current(revision, now) || pending.is_none() {
+                return answer;
+            }
+        }
+        pending.expect("only a waiter can retry")()
+    }
+
+    fn try_share_lod(
+        &self,
+        key: (i32, i32),
+        revision: u64,
+        now: Instant,
+        pending: &mut Option<impl FnOnce() -> LodObservation>,
+    ) -> LodObservation {
         let request = (key, revision);
         let shared = {
             let mut table = self.lod_decoded.lock().unwrap();
@@ -5332,7 +5352,6 @@ impl SaveDir {
             }
         };
         // Never hold the global lock during disk access, decoding or a wait.
-        let mut pending = Some(load);
         let mut finish = || {
             let read = pending.take().expect("one load per initializer");
             let fresh = read();
@@ -5356,16 +5375,7 @@ impl SaveDir {
         let Some(slot) = &shared else {
             return finish();
         };
-        let answer = slot.get_or_init(finish);
-        // Another save handle does not advance this handle's revision.
-        // A slow owner may return a result already expired when we joined.
-        // Only a waiter still owns its loader. Retry outside the shared table.
-        if !answer.current(revision, now)
-            && let Some(read) = pending
-        {
-            return read();
-        }
-        answer.clone()
+        slot.get_or_init(finish).clone()
     }
 
     fn lod_input(&self, x: i32, z: i32, miss_expires: &mut Instant) -> Option<LodInput> {

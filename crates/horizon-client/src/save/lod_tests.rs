@@ -686,10 +686,10 @@ fn refused_empty_and_overflow_reads_leave_no_new_requests() {
 
 #[test]
 fn waiter_rejects_an_in_progress_result_that_expired_before_it_started() {
-    let (_dir, world) = fixture();
-    let save = &world.save;
-    let now = Instant::now();
     for positive in [false, true] {
+        let (_dir, world) = fixture();
+        let save = &world.save;
+        let now = Instant::now();
         let (entered, ready) = mpsc::channel();
         let (resume, release) = mpsc::channel();
         std::thread::scope(|group| {
@@ -882,4 +882,90 @@ fn transient_header_errors_are_not_cached_as_missing_files() {
     fs::rename(&backup, &path).unwrap();
     check(&mut reader, Some(73));
     assert!(world.save.lod_saved(x, z));
+}
+
+#[test]
+fn late_readers_share_one_replacement_and_reuse_it() {
+    for positive in [false, true] {
+        let (_dir, world) = fixture();
+        let save = &world.save;
+        let start = Instant::now();
+        let deadline = start
+            + if positive {
+                LOD_DECODED_TTL
+            } else {
+                LOD_REGION_TTL
+            };
+        let (entered, ready) = mpsc::channel();
+        let (resume, release) = mpsc::channel();
+        let calls = AtomicU64::new(0);
+        let calls = &calls;
+        std::thread::scope(|scope| {
+            let old = scope.spawn(move || {
+                save.share_lod(KEY, 0, start, || {
+                    entered.send(()).unwrap();
+                    release
+                        .recv_timeout(std::time::Duration::from_secs(20))
+                        .unwrap();
+                    LodObservation {
+                        revision: 0,
+                        expires: deadline,
+                        columns: positive
+                            .then(|| Arc::new(std::array::from_fn(|_| Default::default()))),
+                    }
+                })
+            });
+            ready.recv().unwrap();
+            let waiters: Vec<_> = (0..8)
+                .map(|_| {
+                    scope.spawn(move || {
+                        save.share_lod(KEY, 0, deadline, || {
+                            calls.fetch_add(1, Ordering::Relaxed);
+                            LodObservation {
+                                revision: 0,
+                                expires: deadline + LOD_DECODED_TTL,
+                                columns: Some(Arc::new(std::array::from_fn(|_| {
+                                    Default::default()
+                                }))),
+                            }
+                        })
+                    })
+                })
+                .collect();
+            let began = Instant::now();
+            while Arc::strong_count(&save.lod_decoded.lock().unwrap().loading[&(KEY, 0)]) < 10 {
+                assert!(began.elapsed() < std::time::Duration::from_secs(15));
+                std::thread::yield_now();
+            }
+            resume.send(()).unwrap();
+            let initial = old.join().unwrap();
+            let results: Vec<_> = waiters.into_iter().map(|w| w.join().unwrap()).collect();
+            assert!(
+                results
+                    .iter()
+                    .all(|r| r.expires == deadline + LOD_DECODED_TTL)
+            );
+            assert_eq!(
+                calls.load(Ordering::Relaxed),
+                1,
+                "repeated replacement decode"
+            );
+            let hit = save.share_lod(KEY, 0, deadline, || panic!("replacement not retained"));
+            let current = hit.columns.as_ref().unwrap();
+            assert!(
+                initial
+                    .columns
+                    .as_ref()
+                    .is_none_or(|v| !Arc::ptr_eq(v, current))
+            );
+            assert!(
+                results
+                    .iter()
+                    .all(|r| Arc::ptr_eq(r.columns.as_ref().unwrap(), current))
+            );
+            let cache = save.lod_decoded.lock().unwrap();
+            assert!(cache.loading.is_empty());
+            assert_eq!(cache.order.len(), 1);
+        });
+    }
 }
