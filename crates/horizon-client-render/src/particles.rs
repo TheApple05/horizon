@@ -1603,6 +1603,8 @@ impl ParticleEngine {
     pub fn trim(&mut self) {
         let live = self.particles.len();
         horizon_core::room::vec(&mut self.particles, live);
+        let pending = self.pending.len();
+        horizon_core::room::vec(&mut self.pending, pending);
         for group in &mut self.groups {
             let live = group.particles.len();
             horizon_core::room::vec(&mut group.particles, live);
@@ -1617,6 +1619,7 @@ impl ParticleEngine {
         self.starters.clear();
         self.elder_guardians.clear();
         self.pending.clear();
+        horizon_core::room::vec(&mut self.pending, 0);
     }
     /// `VibrationSignalParticle`'s body: the signal leaves `from` aimed at the
     /// listener at `to` and lands there in `ticks`.
@@ -3836,7 +3839,8 @@ impl ParticleEngine {
                 }
             }
         }
-        if !self.pending.is_empty() {
+        let requests = self.pending.len();
+        if requests != 0 {
             let mut pending = std::mem::take(&mut self.pending);
             for item in pending.drain(..) {
                 match item {
@@ -3875,16 +3879,16 @@ impl ParticleEngine {
                     }
                 }
             }
-            // Keep the pending buffer warm across ticks without hoarding after giant spikes.
-            if pending.capacity() > 4096 {
-                pending.shrink_to(1024);
-            }
-            if self.pending.is_empty() {
-                self.pending = pending;
-            } else {
-                pending.append(&mut self.pending);
-                self.pending = pending;
-            }
+            pending.append(&mut self.pending);
+            self.pending = pending;
+        }
+        // A dense cloud requests smoke again next tick. Avoid freeing and
+        // regrowing the same buffer each time. Return spare room on the
+        // first quiet tick, even when there is nothing to drain. Only the
+        // retained capacity estimate is bounded, never particle admission.
+        if self.pending.capacity() > 4096 {
+            let demand = requests.min(MAX_PARTICLES * 2).max(self.pending.len());
+            horizon_core::room::vec(&mut self.pending, demand.max(512));
         }
     }
     /// `ParticleGroup.add`: each group's last quarter fills with decreasing probability.

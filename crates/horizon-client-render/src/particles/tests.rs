@@ -72,6 +72,26 @@ fn clear_removes_live_and_pending_special_particles_without_resurrection() {
 }
 
 #[test]
+fn a_sustained_burst_reuses_pending_room_then_returns_it_after_a_quiet_tick() {
+    with_empty_particle_level(|level| {
+        let mut engine = empty_engine();
+        for round in 1..=2 {
+            for _ in 0..6000 {
+                engine.elder_guardian();
+            }
+            let room = engine.pending.capacity();
+            engine.tick(level);
+            assert_eq!(engine.elder_guardians.len(), 6000 * round);
+            assert!(engine.pending.is_empty());
+            assert_eq!(engine.pending.capacity(), room);
+        }
+        engine.tick(level);
+        assert_eq!(engine.elder_guardians.len(), 12_000);
+        assert!(engine.pending.capacity() < 6000);
+    });
+}
+
+#[test]
 fn cross_group_admission_preserves_fifo_reservoir_draws() {
     with_empty_particle_level(|level| {
         // Seed 0 draws 0.73096776, 0.831441, 0.24053639. A group at
