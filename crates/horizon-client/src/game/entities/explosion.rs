@@ -1631,7 +1631,7 @@ impl Game<'_> {
         let outside = |p: Vec3| squared_distance(center, [p.x, p.y, p.z]) > reach;
         // A short contiguous list costs less to scan than to index. A
         // listener-supplied hit list always drives its own order.
-        if self.tnts.len() >= 32_768 && self.combat.blast_hit_list.is_none() {
+        if self.tnts.len() >= 16_384 && self.combat.blast_hit_list.is_none() {
             cursor.narrow_tnt(&self.tnts, center, diameter, outside);
         }
         let own = if self

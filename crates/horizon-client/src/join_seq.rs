@@ -619,10 +619,10 @@ impl<T, const DIRECT: bool> JoinList<T, DIRECT> {
     }
     /// A removal of the entity `join`: the stamp moves, and the grid takes it out of its cell now (a join left
     /// behind would be searched for through the whole list at the next query that met it).
-    fn written_removal(&mut self, join: JoinSeq) {
+    fn written_removal(&mut self, join: JoinSeq, index: usize) {
         self.2.writes += 1;
         if let Ok(Some(grid)) = self.5.get_mut() {
-            grid.removed(join);
+            grid.removed(join, index);
         }
     }
     /// A single entity was lent out or pushed, at `index` of the list: the grid files it again at its next query.
@@ -827,7 +827,7 @@ impl<T, const DIRECT: bool> JoinList<T, DIRECT> {
         let entity = self.0.remove(index);
         // A bound list knows the join of what left; an unbound one has its grid start over.
         match self.1.as_ref().map(|binding| binding.read(&entity).1) {
-            Some(join) => self.written_removal(join),
+            Some(join) => self.written_removal(join, index),
             None => self.written(),
         }
         if let Some(binding) = &self.1 {

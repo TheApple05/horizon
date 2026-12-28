@@ -60,10 +60,19 @@ pub(super) fn locate_near<T: Joined>(items: &[T], join: JoinSeq, hint: usize) ->
     }
 }
 
+#[derive(Debug)]
+struct PointHint {
+    join: JoinSeq,
+    // The list index plus the number removed from the front since the
+    // last build. A middle removal can make the hint stale at any time.
+    slot: usize,
+}
+
 #[derive(Debug, Default)]
 pub(super) struct JoinGrid {
-    cells: FxHashMap<[i32; 3], Vec<JoinSeq>>,
-    /// The cell each join is filed in, and the index it was last found at.
+    cells: FxHashMap<[i32; 3], Vec<PointHint>>,
+    front: usize,
+    /// Which cell and which entry in that cell contain this join.
     at: FxHashMap<JoinSeq, ([i32; 3], usize)>,
     /// Entities lent out or pushed since the grid was last brought up to date, with their index then.
     dirty: Vec<(JoinSeq, usize)>,
@@ -104,9 +113,12 @@ impl JoinGrid {
         }
     }
     /// `join` left the list: it leaves its cell now, and a note of it is not looked up again.
-    pub(super) fn removed(&mut self, join: JoinSeq) {
+    pub(super) fn removed(&mut self, join: JoinSeq, index: usize) {
         if self.all_dirty {
             return;
+        }
+        if index == 0 {
+            self.front = self.front.wrapping_add(1);
         }
         self.unfile(join);
         if !self.dirty.is_empty() {
@@ -115,6 +127,7 @@ impl JoinGrid {
     }
     fn rebuild<T: Joined>(&mut self, items: &[T]) {
         self.cells.clear();
+        self.front = 0;
         self.at.clear();
         self.dirty.clear();
         self.gone.clear();
@@ -124,17 +137,23 @@ impl JoinGrid {
             if let Some(p) = e.grid_point() {
                 self.unbounded |= p.into_iter().any(f64::is_nan);
                 let (join, cell) = (e.join_seq(), cell_of(p));
-                self.cells.entry(cell).or_default().push(join);
-                self.at.insert(join, (cell, index));
+                self.file(join, cell, index);
             }
         }
     }
+    fn file(&mut self, join: JoinSeq, cell: [i32; 3], index: usize) {
+        let entries = self.cells.entry(cell).or_default();
+        self.at.insert(join, (cell, entries.len()));
+        entries.push(PointHint { join, slot: index.wrapping_add(self.front) });
+    }
     fn unfile(&mut self, join: JoinSeq) {
-        if let Some((old, _)) = self.at.remove(&join)
+        if let Some((old, i)) = self.at.remove(&join)
             && let Some(cell) = self.cells.get_mut(&old)
         {
-            if let Some(i) = cell.iter().position(|j| *j == join) {
-                cell.swap_remove(i);
+            let entry = cell.swap_remove(i);
+            debug_assert_eq!(entry.join, join);
+            if let Some(moved) = cell.get(i) {
+                self.at.insert(moved.join, (old, i));
             }
             if cell.is_empty() {
                 self.cells.remove(&old);
@@ -160,15 +179,15 @@ impl JoinGrid {
             };
             self.unbounded |= point.into_iter().any(f64::is_nan);
             let cell = cell_of(point);
-            if let Some(filed) = self.at.get_mut(&join)
-                && filed.0 == cell
+            if let Some(&(old, i)) = self.at.get(&join)
+                && old == cell
+                && let Some(entries) = self.cells.get_mut(&old)
             {
-                filed.1 = index;
+                entries[i].slot = index.wrapping_add(self.front);
                 continue;
             }
             self.unfile(join);
-            self.cells.entry(cell).or_default().push(join);
-            self.at.insert(join, (cell, index));
+            self.file(join, cell, index);
         }
         self.dirty = dirty;
         self.dirty.clear();
@@ -181,9 +200,10 @@ impl JoinGrid {
         if self.all_dirty {
             return None;
         }
-        let filed = self.at.get_mut(&join)?;
-        let index = locate_near(items, join, filed.1)?;
-        filed.1 = index;
+        let &(cell, i) = self.at.get(&join)?;
+        let entry = self.cells.get_mut(&cell)?.get_mut(i)?;
+        let index = locate_near(items, join, entry.slot.wrapping_sub(self.front))?;
+        entry.slot = index.wrapping_add(self.front);
         Some(index)
     }
     /// The indices, ascending, of the entities whose grid point is within `reach` of the box `lo..hi`
@@ -214,41 +234,29 @@ impl JoinGrid {
         if !(1..=MAX_QUERY_CELLS).contains(&cells) {
             return None;
         }
-        // After a run of simultaneous spawns, removing from the front
-        // shifts every stored hint. Predict a slot from the first join,
-        // but check it on every use, including after an unordered restore.
-        let base = items.first().and_then(|first| {
-            let origin = first.join_seq().get();
-            (items.last()?.join_seq().get().checked_sub(origin)? == (items.len() - 1) as u64)
-                .then_some(origin)
-        });
+        // Keep the last checked list slot next to each cell's join.
+        // A front removal shifts the origin for every cell at once,
+        // including mixed lists with gaps between join numbers.
         let mut found = Vec::new();
         let mut dead = Vec::new();
         for x in from[0]..=to[0] {
             for y in from[1]..=to[1] {
                 for z in from[2]..=to[2] {
-                    for &join in self.cells.get(&[x, y, z]).into_iter().flatten() {
-                        if let Some(origin) = base {
-                            let i = join.get().wrapping_sub(origin) as usize;
-                            if let Some(row) = items.get(i).filter(|e| e.join_seq() == join) {
-                                // The row is already in cache. Cull here to
-                                // avoid sorting cells outside the blast sphere.
-                                if !skip(row) {
-                                    found.push(i);
-                                }
-                                continue;
-                            }
-                        }
-                        let filed = self.at.get_mut(&join);
-                        let hint = filed.as_ref().map_or(usize::MAX, |filed| filed.1);
-                        match locate_near(items, join, hint).or_else(|| locate(join)) {
-                            Some(i) => {
-                                if let Some(filed) = filed {
-                                    filed.1 = i;
-                                }
-                                found.push(i);
-                            }
-                            None => dead.push(join),
+                    let Some(entries) = self.cells.get_mut(&[x, y, z]) else { continue };
+                    for entry in entries {
+                        let hint = entry.slot.wrapping_sub(self.front);
+                        let join = entry.join;
+                        let index = if items.get(hint).is_some_and(|e| e.join_seq() == join) {
+                            hint
+                        } else if let Some(index) = locate_near(items, join, hint).or_else(|| locate(join)) {
+                            entry.slot = index.wrapping_add(self.front);
+                            index
+                        } else {
+                            dead.push(join);
+                            continue;
+                        };
+                        if !skip(&items[index]) {
+                            found.push(index);
                         }
                     }
                 }
@@ -309,9 +317,9 @@ mod tests {
     fn a_predicted_slot_must_still_hold_the_right_join() {
         let mut grid = JoinGrid::unbuilt();
         let mut items = points(&[9.0, 10.0, 40.0, 11.0, 12.0]);
-        // Build once, then move the front without updating the other hints.
+        // Removing the first entry shifts the whole grid in one step.
         assert_eq!(query(&mut grid, &items), Some(vec![0, 1, 3, 4]));
-        grid.removed(items.remove(0).join);
+        grid.removed(items.remove(0).join, 0);
         let candidates = grid.indices(
             &items,
             |_| panic!("consecutive joins"),
@@ -326,8 +334,36 @@ mod tests {
         items.swap(1, 2);
         grid.all_dirty = true;
         assert_eq!(query(&mut grid, &items), Some(vec![0, 1, 3]));
-        grid.removed(items.remove(1).join);
+        grid.removed(items.remove(1).join, 1);
         assert_eq!(query(&mut grid, &items), Some(vec![0, 2]));
+    }
+
+    #[test]
+    fn gapped_joins_follow_middle_removals_and_cell_swaps() {
+        let mut grid = JoinGrid::unbuilt();
+        let mut items = points(&[10.0; 90]);
+        for p in &mut items {
+            p.join = JoinSeq(p.join.get() * 13);
+        }
+        query(&mut grid, &items);
+        // Each departure can put a different join in the vacated cell slot.
+        // Move that occupant across a cell boundary before the next query.
+        for turn in 0..76 {
+            let i = if turn % 3 == 0 { items.len() / 2 } else { 0 };
+            grid.removed(items.remove(i).join, i);
+            let k = (turn * 17 + 1) % items.len();
+            items[k].at[0] = if turn % 2 == 0 { 45.0 } else { 10.0 };
+            grid.note(items[k].join, k, items.len());
+            let expected = items
+                .iter()
+                .enumerate()
+                .filter_map(|(i, p)| (p.at[0] == 10.0).then_some(i))
+                .collect::<Vec<_>>();
+            assert_eq!(query(&mut grid, &items), Some(expected));
+            for (i, p) in items.iter().enumerate() {
+                assert_eq!(grid.hinted(&items, p.join), Some(i));
+            }
+        }
     }
 
     #[test]
@@ -432,7 +468,7 @@ mod tests {
             assert_eq!(grid.hinted(&items, p.join), Some(i));
         }
         let gone = items.remove(0).join;
-        grid.removed(gone);
+        grid.removed(gone, 0);
         assert_eq!(grid.hinted(&items, gone), None);
         for (i, p) in items.iter().enumerate() {
             assert_eq!(grid.hinted(&items, p.join), Some(i));
@@ -451,7 +487,7 @@ mod tests {
         assert_eq!(query(&mut grid, &items), Some(vec![0, 1, 2, 3]));
         grid.note(items[1].join, 1, items.len());
         let gone = items.remove(1).join;
-        grid.removed(gone);
+        grid.removed(gone, 1);
         assert!(!grid.at.contains_key(&gone));
         // The list's own search is not asked for a join that left: it would panic here.
         let locate = |join| -> Option<usize> { panic!("asked the list for {join:?}") };
