@@ -2654,23 +2654,23 @@ impl OptionsUi {
         self.discard_draw();
         self.stack.clear();
         self.data_pack_dir = None;
-        self.focus = None;
-        self.focus_from_keyboard = false;
-        self.can_change_value = false;
         self.push(page);
         self.in_world = in_world;
         self.selected_key = None;
         self.selected_mod_key = None;
         self.pending_mod_key = None;
     }
+    fn clear_widget_focus(&mut self) {
+        self.focus = None;
+        self.focus_from_keyboard = false;
+        self.can_change_value = false;
+    }
     fn push(&mut self, page: Page) {
         self.relayout();
         self.stack.push(page);
         self.scroll = 0.0;
         self.scrollbar_drag_y = None;
-        self.focus = None;
-        self.focus_from_keyboard = false;
-        self.can_change_value = false;
+        self.clear_widget_focus();
         if matches!(
             page,
             Page::Video | Page::Controls | Page::KeyBinds | Page::ModBrowser
@@ -4306,11 +4306,9 @@ impl OptionsUi {
         self.selected_mod_key = None;
         self.pending_mod_key = None;
         self.selected_pad_action = None;
-        self.focus = None;
-        self.focus_from_keyboard = false;
+        self.clear_widget_focus();
         self.settings_search.focused = false;
         self.language_search.focused = false;
-        self.can_change_value = false;
         match page {
             Page::PackOptions => {
                 let screen = std::mem::take(&mut self.pack_options.screen);
@@ -4916,10 +4914,9 @@ impl OptionsUi {
                         return Vec::new();
                     };
                     let mut events = vec![Event::ButtonClick];
-                    if matches!(button, Act::Push(_) | Act::Done) {
-                        self.focus = None;
-                        self.focus_from_keyboard = false;
-                        self.can_change_value = false;
+                    // Done can leave a shader subpage before back clears focus.
+                    if matches!(button, Act::Done) {
+                        self.clear_widget_focus();
                     }
                     self.activate_button(s, button, shift, self.framebuffer, &mut events);
                     if matches!(button, Act::NativeAdd(..) | Act::NativeRemove(..)) {
@@ -9797,36 +9794,27 @@ mod tests {
         let mut s = Settings::default();
         let atlas = atlas();
 
-        // 1. Focus a cycle button (e.g. Opt::ViewBobbing)
         ui.focus = Some(FocusId::Cycle(Opt::ViewBobbing));
-        let events = ui.key(&mut s, &atlas, KeyCode::Space, None);
-        assert!(
-            events.contains(&Event::ButtonClick),
-            "Space on FocusId::Cycle must emit Event::ButtonClick"
-        );
-        assert!(events.contains(&Event::Changed));
+        for key in [KeyCode::Space, KeyCode::Enter] {
+            let events = ui.key(&mut s, &atlas, key, None);
+            assert_eq!(events.first(), Some(&Event::ButtonClick), "{key:?}");
+            assert!(events.contains(&Event::Changed));
+        }
+        for key in [KeyCode::Space, KeyCode::Enter] {
+            ui.focus = Some(FocusId::Act(Act::Done));
+            let events = ui.key(&mut s, &atlas, key, None);
+            assert_eq!(events.first(), Some(&Event::ButtonClick), "{key:?}");
+            assert!(ui.focus.is_none());
+        }
 
+        ui.open(false);
+        ui.focus = Some(FocusId::Act(Act::Push(Page::Controls)));
+        ui.focus_from_keyboard = true;
         let events = ui.key(&mut s, &atlas, KeyCode::Enter, None);
-        assert!(
-            events.contains(&Event::ButtonClick),
-            "Enter on FocusId::Cycle must emit Event::ButtonClick"
-        );
-        assert!(events.contains(&Event::Changed));
-
-        // 2. Focus a default/action button (e.g. Act::Done)
-        ui.focus = Some(FocusId::Act(Act::Done));
-        let events = ui.key(&mut s, &atlas, KeyCode::Space, None);
-        assert!(
-            events.contains(&Event::ButtonClick),
-            "Space on FocusId::Act must emit Event::ButtonClick"
-        );
-
-        ui.focus = Some(FocusId::Act(Act::Done));
-        let events = ui.key(&mut s, &atlas, KeyCode::Enter, None);
-        assert!(
-            events.contains(&Event::ButtonClick),
-            "Enter on FocusId::Act must emit Event::ButtonClick"
-        );
+        assert_eq!(events, [Event::ButtonClick]);
+        assert_eq!(ui.page(), Page::Controls);
+        assert!(ui.focus.is_none());
+        assert!(!ui.focus_from_keyboard);
     }
 
     /// Browse Mods is on the Horizon settings page (the Mods footer has only Open Mods Folder
