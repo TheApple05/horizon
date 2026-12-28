@@ -126,6 +126,36 @@ class FrameTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "duplicate buffer"):
             self.result()
 
+    def test_response_order_includes_photons_within_and_across_scanouts(self):
+        for tick, frame, pid in [(1, 101, 1), (2, 1101, 6)]:
+            sample = (tick - 1) * 50_000_000 + 3_000_000
+            first = pid * 10_000_000 + 2
+            schedule = csv([(1, 2_000_000, 1, 1, first + 1),
+                            (2, sample, tick, pid, first + 1)]).encode()
+            (self.root / "intents.csv").write_bytes(schedule)
+            plan = json.loads(self.profile.read_bytes())
+            plan.update(inputs=2, intents_sha256=hashlib.sha256(schedule).hexdigest())
+            self.profile.write_bytes(json.dumps(plan).encode())
+            header = self.root / "capture.json"
+            capture = json.loads(header.read_bytes())
+            capture.update(profile_sha256=hashlib.sha256(self.profile.read_bytes()).hexdigest())
+            header.write_bytes(json.dumps(capture).encode())
+            # Both markers follow their scans, meet their deadlines and keep
+            # the same worst latency. Only the last case reverses the actions.
+            for delta in (1, 0, -1):
+                with self.subTest(tick=tick, delta=delta):
+                    (self.root / "inputs.csv").write_text(csv([
+                        (1, 1_000_000, 2_000_000, 1, 101, 1, first),
+                        (2, sample - 1_000_000, sample, tick, frame, pid, first + delta),
+                    ]))
+                    if delta < 0:
+                        with self.assertRaisesRegex(ValueError, "reordered photon"):
+                            self.result()
+                    else:
+                        result = self.result()
+                        self.assertEqual(result["status"], "WITHIN_TRACE")
+                        self.assertEqual(result["input_to_photon_max_ns"], first - 1_000_000)
+
     def test_late_sample_and_scanout(self):
         self.edit("inputs", 0, {2: 2000001})
         self.edit("present", 1, {5: 20000001})
