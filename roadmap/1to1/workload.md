@@ -74,6 +74,11 @@ This example uses illustrative hardware, filenames and commit IDs. Replace all v
 - `near_chunks` and `far_chunks` are effective distances. Keep requested distances separately. Record the selected framebuffer in pixels, the actual render scale in thousandths and the actual detail mode (`off`, `full`, `reduced`). Zero far distance requires `off`. A reduced-distance cell earns evidence only at its effective range.
 - The `base` role is mandatory. Omit `candidate` for repeat-only checks. For contrast, freeze distinct commit, source and executable identities for both roles. Only these build fields may differ between arms.
 
+For a registered mapping trial, supply the [typed Anvil inventory](mapping.md#cross-check-private-anvil-saves).
+The freezer checks the private world before issuing the lock. Preserve the lock
+and record its digest on an independent system. Replay checks the private
+files again. Timing studies with an opaque manifest are still separate.
+
 ## Observe each run
 
 Copy the specification's common fields into `run.json` for each independently observed launch. Change `schema` to `horizon-replay-1`. Replace `builds` with the single selected `build` object and add a unique `run` string, `role` (`base` or `candidate`), `lock_sha256` and a relative `observations` path. Resolve paths against that run's own captured files. Each verification hashes those files again.
