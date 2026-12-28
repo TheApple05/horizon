@@ -1,8 +1,8 @@
-"""Replay the mapping, physical memory, display, input and tick evidence for registered packets."""
+"""Replay the mapping, physical memory, compute, display, input and tick evidence for registered packets."""
 
 from pathlib import Path
 
-from . import frames, mapping, residency
+from . import compute, frames, mapping, residency
 from .proof_check import digest, load, require
 
 
@@ -22,7 +22,7 @@ def replay(root: Path, cell, planned, summary):
     # The frozen cell lives at the baseline. Measurements may have different
     # timestamps but cannot pick easier oracles, process inventories or input.
     locked = planned["captures"]
-    require(set(locked) == {"mapping", "residency", "frames", "workload"}, "missing capture locks")
+    require(set(locked) == {"mapping", "residency", "frames", "workload", "compute"}, "missing capture locks")
     refs = summary["evidence"]
 
     def evidence(role):
@@ -64,6 +64,17 @@ def replay(root: Path, cell, planned, summary):
         ["host_peak_bytes", "device_peak_bytes", "unexplained_bytes"],
         ["combined_peak_bytes_upper"],
     )
+
+    events = evidence("compute")
+    counters = load(profile(events.with_name("compute-profile.json"), "compute"))
+    require(type(counters) is dict and counters.get("run") == cell
+            and counters.get("device") == planned["device"]
+            and counters.get("processes") == sorted(process["processes"])
+            and all(counters.get(k) == window[k] for k in ("start_ns", "duration_ns", "workload_sha256")),
+            "foreign compute scope")
+    with events.open("rb") as data:
+        costs = compute.reduce_trace(counters, locked["compute"], iter(lambda: data.readline(65537), b""))
+    compare(summary, costs, compute.METRICS)
 
     capture = evidence("presentation")
     require(capture.name == "capture.json", "wrong frame metadata")
