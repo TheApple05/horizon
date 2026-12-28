@@ -34,6 +34,14 @@ readbacks. Every dimension needs all six stages. Where a dimension has no
 visible work, the oracle must independently verify the empty visible set.
 A camera index alone cannot supply this inventory.
 
+Every inventory, sample, reduction and publication job must feed an independent
+reopen. A result can pass through other jobs at the same stage before advancing
+through T1 → T2 → T3 → T4 → T6. A direct edge to a later stage cannot replace
+a missing link. T5 may cover only the visible subset. This rule rejects an
+unpublished reduction even when the renderer displayed it and all counters read
+zero. The independent oracle must still confirm that each declared consumer
+actually used its inputs.
+
 | Stage | Required predecessor | Counters that must all be zero |
 | --- | --- | --- |
 | T1 inventory | T0 request | unresolved_records, multiple_owners |

@@ -118,3 +118,35 @@ class Clock(unittest.TestCase):
         self.trace[-1].update(seq=6, end_ns=530)
         self.trace[-2]["seq"] = 5
         self.assertEqual(self.check()["final_job"], "T6")
+
+    def test_late_unpublished_output_is_not_a_complete_map(self):
+        for i in range(4):
+            job, trace = copy.deepcopy(self.jobs[i]), copy.deepcopy(self.trace[i])
+            job["id"] = trace["id"] = "omitted-" + job["stage"]
+            trace.update(seq=7, begin_ns=514, end_ns=515)
+            self.jobs.append(job)
+            with self.subTest(stage=job["stage"]), self.assertRaisesRegex(ValueError, job["id"]):
+                self.check([*self.trace, trace])
+            self.jobs.pop()
+
+    def test_visibility_and_shortcuts_cannot_substitute_for_publication(self):
+        # Reduction is independently presented and linked directly to the
+        # verifier, but the durable root never depended on its output.
+        self.jobs.insert(3, dict(self.jobs[2], id="peak"))
+        self.jobs[5]["after"].append("peak")
+        self.jobs[6]["after"].append("peak")
+        self.trace.insert(3, dict(self.trace[2], id="peak"))
+        for i, event in enumerate(self.trace, 1):
+            event["seq"] = i
+        with self.assertRaisesRegex(ValueError, "peak"):
+            self.check()
+        self.jobs[4]["after"].append("peak")
+        self.assertTrue(self.check()["under_ten_seconds"])
+
+    def test_same_stage_merge_feeds_reopen_without_forcing_visible_work(self):
+        self.jobs.insert(3, dict(self.jobs[2], id="join", after=["T2", "T3"]))
+        self.jobs[4]["after"] = ["join"]
+        self.trace.insert(3, dict(self.trace[2], id="join", begin_ns=505))
+        for i, event in enumerate(self.trace, 1):
+            event["seq"] = i
+        self.assertEqual(self.check()["stages"]["T3"]["jobs"], 2)
