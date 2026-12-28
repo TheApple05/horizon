@@ -219,7 +219,7 @@ def verify():
         check_revision(filter(None, paths.split("\0")))
         summaries = load(report)["cells"]
         for cell, planned in data["cells"].items():
-            replay(folder, cell, planned, summaries[cell])
+            replay(folder, cell, planned, summaries[cell], client=data["binary_sha256"])
     return len(tasks), len(runs), total
 
 

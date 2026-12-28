@@ -105,12 +105,13 @@ and the matching plan. Use the following named SHA-256 values.
 | mapping | [mapping-plan.jsonl](mapping.md) |
 | residency | [residency-profile.json](residency.md) with kind `capture` and run equal to the cell ID |
 | compute | [compute-profile.json](compute.md) with the observer, physical limits and gameplay interval |
+| mods | [mods-profile.json](mods.md) with the player workflow and expected generations |
 | frames | [profile.json](frames.md) including the intended input digest |
 | workload | [Workload lock](workload.md) digest recorded in the frame profile |
 
 Store each cell in its own evidence directory. Mapping requires a [bound source inventory](mapping.md#bind-a-registered-run-to-its-source-world)
 with `workload-lock.json` and `world-inventory.jsonl` next to the mapping plan.
-The storage, mapping, residency and compute evidence roles point to their respective JSONL event files with their frozen
+The mapping, storage, residency, compute and mods evidence roles point to their respective JSONL event files with their frozen
 profiles beside them. The presentation role points to `capture.json` with
 `profile.json` and all six frame streams beside it. The input role points to
 that same folder's `inputs.csv`. The native frames role points to the original
@@ -122,7 +123,10 @@ the packet. Keep all packet artifacts inside its directory and avoid symlinks.
 
 CI now compares the actual native IDs and retirement times, displayed
 generations, inputs, deadlines, memory peaks, CPU time, GPU busy time and
-energy against the combined report.
+energy against the combined report. Include the [three time-to-playable
+intervals](mods.md) in each cell. The workflow requires fresh client
+sessions, one successful update action and one undo action. Its separate
+failed attempt must recover the entire prior instance.
 It checks the mapping deadline including both clock uncertainties. Even
 a successful replay still requires external review of provenance, scope,
 non-replayed roles, shared timelines and the lower bound. Never commit a
