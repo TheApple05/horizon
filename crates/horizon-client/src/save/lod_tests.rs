@@ -428,6 +428,7 @@ fn worker(world: &Arc<Persistent<Seed>>) -> SavedLodSampler<Seed> {
         cache: Default::default(),
         details: Vec::new(),
         approximate: false,
+        waiting: false,
         generated: Arc::new(crate::lod::cache::DiskCache::new(
             world.save.root.join("far"),
             1,
@@ -448,7 +449,7 @@ fn local_miss_keeps_the_original_region_deadline() {
     assert!(!world.save.lod_saved(KEY.0, KEY.1));
     let group = LodRegions::address((KEY.0 >> 5, KEY.1 >> 5)).0;
     let at = world.save.lod_regions.lock().unwrap().rows[&group].checked;
-    let miss = reader.saved_columns(KEY, Instant::now());
+    let miss = reader.saved_columns(KEY, Instant::now()).unwrap();
     assert!(miss.columns.is_none());
     assert_eq!(miss.expires, at + LOD_REGION_TTL);
     assert!(!miss.current(miss.revision, miss.expires));
@@ -877,7 +878,7 @@ fn transient_header_errors_are_not_cached_as_missing_files() {
     let backup = path.with_extension("held");
     fs::rename(&path, &backup).unwrap();
     fs::create_dir(&path).unwrap();
-    assert!(reader.saved_columns(KEY, Instant::now()).columns.is_none());
+    assert!(reader.saved_columns(KEY, Instant::now()).is_none());
     fs::remove_dir(&path).unwrap();
     fs::rename(&backup, &path).unwrap();
     check(&mut reader, Some(73));
@@ -902,8 +903,10 @@ fn contended_region_reads_retry_after_publication() {
     let mut reader = worker(&world);
     let first = read_region_record(&save.root, &save.regions, "region", x, z);
     let busy = reader.saved_columns(KEY, Instant::now());
-    assert!(busy.columns.is_none());
-    assert!(busy.expires <= Instant::now());
+    assert!(busy.is_none());
+    let retry = save.lod_surfaces_shared(x, z, &world.registry, &world.biomes);
+    assert!(retry.columns.is_none());
+    assert!(retry.expires <= Instant::now());
     fs4::FileExt::unlock(&publishing).unwrap();
 
     // A failed open must not turn into a cached absence. Both the gameplay
@@ -1031,15 +1034,18 @@ fn retained_header_does_not_cache_a_temporary_payload_failure() {
             fs::write(&target, [0]).unwrap();
         }
         let missed = reader.saved_columns(KEY, Instant::now());
-        assert!(missed.columns.is_none());
+        assert!(missed.is_none());
         if truncated {
             fs::remove_file(&target).unwrap();
         }
         fs::rename(&backup, &target).unwrap();
-        let recovered = reader.saved_columns(KEY, Instant::now()).columns.is_some();
+        let recovered = reader
+            .saved_columns(KEY, Instant::now())
+            .is_some_and(|data| data.columns.is_some());
         assert!(
             worker(&world)
                 .saved_columns(KEY, Instant::now())
+                .unwrap()
                 .columns
                 .is_some()
         );
@@ -1053,4 +1059,121 @@ fn retained_header_does_not_cache_a_temporary_payload_failure() {
         stale.is_empty(),
         "fallback cached after restoration: {stale:?}"
     );
+}
+
+fn hold_publication(world: &Persistent<Seed>, warm: bool) -> std::fs::File {
+    save_separately(world, 73);
+    let (x, z) = KEY;
+    if warm {
+        assert!(world.save.lod_saved(x, z));
+    }
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(world.save.region_path("region", x >> 5, z >> 5))
+        .unwrap();
+    fs4::FileExt::try_lock(&file).unwrap();
+    file
+}
+
+#[test]
+fn busy_grid_keeps_the_old_tile_until_the_saved_payload_can_be_read() {
+    for warm in [false, true] {
+        let (_dir, world) = fixture();
+        let file = hold_publication(&world, warm);
+        let mut reader = worker(&world);
+        // The last cell hits the lock. Even the available prefix cannot be published.
+        let grid = reader.grid((KEY.0 - 1) * 16, (KEY.1 - 1) * 16, 16, 2);
+        assert!(
+            grid.is_empty(),
+            "published {} cells with an unknown save",
+            grid.len()
+        );
+        fs4::FileExt::unlock(&file).unwrap();
+        check(&mut reader, Some(73));
+    }
+}
+
+#[test]
+fn busy_single_column_signals_waiting_once_without_synthesizing_a_surface() {
+    let (_dir, world) = fixture();
+    let file = hold_publication(&world, true);
+    let mut reader = worker(&world);
+    let (x, z) = (KEY.0 * 16, KEY.1 * 16);
+    assert!(reader.sample(x, z).is_none());
+    assert!(reader.waited());
+    assert!(!reader.waited());
+    fs4::FileExt::unlock(&file).unwrap();
+    assert_eq!(reader.sample(x, z).unwrap().height, 74);
+    assert!(!reader.waited());
+}
+
+#[test]
+fn busy_detail_cannot_be_replaced_by_a_previous_session() {
+    for queued in [false, true] {
+        let (_dir, world) = fixture();
+        let file = hold_publication(&world, queued);
+        let mut reader = worker(&world);
+        let stale: LodSurfaces = Arc::new(std::array::from_fn(|_| crate::lod::Column::default()));
+        reader.generated.put(KEY.0, KEY.1, &stale);
+        if queued {
+            reader.details.push((0, Instant::now(), (KEY, stale)));
+        } else {
+            reader.request_detail(&[KEY], [0, 0]);
+        }
+        assert!(
+            reader.drain_details().is_empty(),
+            "stale generated detail queued={queued}"
+        );
+        fs4::FileExt::unlock(&file).unwrap();
+        reader.request_detail(&[KEY], [0, 0]);
+        let delivered = reader.drain_details();
+        assert_eq!(delivered.len(), 1);
+        assert_eq!(delivered[0].1[0].surface.unwrap().height, 74);
+    }
+}
+
+#[test]
+fn busy_neighbor_cannot_publish_a_speculative_disk_record() {
+    struct Delivery(Vec<crate::streaming::LodDetail>);
+    impl LodSampler for Delivery {
+        fn sample(&mut self, _: i32, _: i32) -> Option<Surface> {
+            unreachable!()
+        }
+        fn drain_details(&mut self) -> Vec<crate::streaming::LodDetail> {
+            std::mem::take(&mut self.0)
+        }
+    }
+    let (_dir, world) = fixture();
+    let file = hold_publication(&world, true);
+    let mut reader = worker(&world);
+    let other = (KEY.0 + 32, KEY.1);
+    let fresh: LodSurfaces = Arc::new(std::array::from_fn(|_| crate::lod::Column::default()));
+    reader.inner = Box::new(Delivery(vec![(KEY, fresh.clone()), (other, fresh.clone())]));
+    let results = reader.drain_details();
+    assert!(reader.generated.get(KEY.0, KEY.1).is_none());
+    assert_eq!(results, vec![(other, fresh.clone())]);
+    assert_eq!(reader.generated.get(other.0, other.1), Some(fresh));
+    fs4::FileExt::unlock(&file).unwrap();
+    // Restore normal sampling after the injected batch. Keep this worker
+    // and its caches across the failed and successful reads.
+    reader.inner = world.inner.clone().lod_sampler();
+    check(&mut reader, Some(73));
+}
+
+#[test]
+fn wrong_saved_position_cannot_replace_the_requested_columns() {
+    for field in ["xPos", "zPos"] {
+        let (_dir, world) = fixture();
+        let mut reader = worker(&world);
+        let mut misplaced = saved(Some(73));
+        put(&mut misplaced.tag, field, Tag::Int(0));
+        write(&world, Some(misplaced));
+        assert!(
+            reader.grid(KEY.0 * 16, KEY.1 * 16, 16, 1).is_empty(),
+            "{field}"
+        );
+        write(&world, Some(saved(Some(64))));
+        check(&mut reader, Some(64));
+    }
 }

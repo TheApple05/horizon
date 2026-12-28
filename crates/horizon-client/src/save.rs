@@ -4875,9 +4875,14 @@ struct SavedLodSampler<G: ChunkGenerator> {
     /// Chunks the generator decorated for far terrain alone, kept from
     /// earlier sessions; saved chunks take precedence over them.
     generated: Arc<crate::lod::cache::DiskCache>,
+    // A single-column call has no error return. Its caller takes this flag
+    // once to distinguish an unavailable save from an actual air column.
+    waiting: bool,
 }
 impl<G: ChunkGenerator> SavedLodSampler<G> {
-    fn saved_columns(&mut self, key: (i32, i32), now: Instant) -> &LodObservation {
+    // None means retry. Only a current observation without saved columns
+    // authorizes procedural terrain or the generated disk cache.
+    fn saved_columns(&mut self, key: (i32, i32), now: Instant) -> Option<&LodObservation> {
         let save = &self.generator.save;
         let revision = save.lod_revision(key).load(Ordering::Acquire);
         let mut slot = self.cache.find(key);
@@ -4891,13 +4896,40 @@ impl<G: ChunkGenerator> SavedLodSampler<G> {
                 &self.generator.registry,
                 &self.generator.biomes,
             );
+            // A failed read carries the time of the attempt as its expiry.
+            // Recheck after I/O so the earlier grid time cannot make it
+            // look current, or a concurrent edit pass as the same save.
+            if !observation.current(
+                save.lod_revision(key).load(Ordering::Acquire),
+                Instant::now(),
+            ) {
+                return None;
+            }
             if slot == END {
                 slot = self.cache.insert(key, observation);
             } else {
                 self.cache.slots[slot as usize].data = observation;
             }
         }
-        &self.cache.slots[slot as usize].data
+        Some(&self.cache.slots[slot as usize].data)
+    }
+
+    fn detail(&mut self, key: (i32, i32)) -> Option<LodObservation> {
+        let mut observation = self.saved_columns(key, Instant::now())?.clone();
+        // Earlier sessions answer explicit requests only. Loading the
+        // generated cache for every column slows coarse tile sampling.
+        if observation.columns.is_none() {
+            observation.columns = self.generated.get(key.0, key.1);
+            let revision = self
+                .generator
+                .save
+                .lod_revision(key)
+                .load(Ordering::Acquire);
+            if !observation.current(revision, Instant::now()) {
+                return None;
+            }
+        }
+        Some(observation)
     }
 }
 impl<G: ChunkGenerator> crate::streaming::LodSampler for SavedLodSampler<G> {
@@ -4908,6 +4940,7 @@ impl<G: ChunkGenerator> crate::streaming::LodSampler for SavedLodSampler<G> {
             cache: Default::default(),
             details: Vec::new(),
             approximate: self.approximate,
+            waiting: false,
             generated: self.generated.clone(),
         }))
     }
@@ -4918,14 +4951,10 @@ impl<G: ChunkGenerator> crate::streaming::LodSampler for SavedLodSampler<G> {
     fn request_detail(&mut self, chunks: &[(i32, i32)], center: [i32; 2]) {
         let mut missing = Vec::new();
         for &key in chunks {
-            let observed = self.saved_columns(key, Instant::now()).clone();
-            // Generated chunks from earlier sessions answer only these
-            // requests: reading them for every sampled cell of a coarse tile
-            // slowed sampling more than it saved.
-            if let Some(columns) = observed
-                .columns
-                .or_else(|| self.generated.get(key.0, key.1))
-            {
+            let Some(observed) = self.detail(key) else {
+                continue;
+            };
+            if let Some(columns) = observed.columns {
                 self.details
                     .push((observed.revision, observed.expires, (key, columns)));
             } else {
@@ -4946,12 +4975,7 @@ impl<G: ChunkGenerator> crate::streaming::LodSampler for SavedLodSampler<G> {
                         .load(Ordering::Acquire)
             {
                 details.push((key, columns));
-            } else if let Some(newer) = self
-                .saved_columns(key, Instant::now())
-                .columns
-                .clone()
-                .or_else(|| self.generated.get(key.0, key.1))
-            {
+            } else if let Some(newer) = self.detail(key).and_then(|detail| detail.columns) {
                 // Changed between request and delivery. With no replacement
                 // the detail stays missing and can be requested again.
                 details.push((key, newer));
@@ -4960,15 +4984,23 @@ impl<G: ChunkGenerator> crate::streaming::LodSampler for SavedLodSampler<G> {
         for (key, generated) in self.inner.drain_details() {
             // A generation batch also returns neighbouring, unrequested chunks.
             // Their saved builds must take precedence too.
-            let columns = self
-                .saved_columns(key, Instant::now())
-                .columns
-                .clone()
-                .unwrap_or_else(|| {
-                    self.generated.put(key.0, key.1, &generated);
-                    generated
-                });
-            details.push((key, columns));
+            let Some(observed) = self.saved_columns(key, Instant::now()).cloned() else {
+                continue;
+            };
+            let columns = observed.columns.unwrap_or_else(|| {
+                self.generated.put(key.0, key.1, &generated);
+                generated
+            });
+            if Instant::now() < observed.expires
+                && observed.revision
+                    == self
+                        .generator
+                        .save
+                        .lod_revision(key)
+                        .load(Ordering::Acquire)
+            {
+                details.push((key, columns));
+            }
         }
         details
     }
@@ -4992,7 +5024,12 @@ impl<G: ChunkGenerator> crate::streaming::LodSampler for SavedLodSampler<G> {
                     x + (index % side) as i32 * stride,
                     z + (index / side) as i32 * stride,
                 );
-                if let Some(saved) = &self.saved_columns((wx >> 4, wz >> 4), now).columns {
+                let Some(observation) = self.saved_columns((wx >> 4, wz >> 4), now) else {
+                    // Fail the whole sample. The renderer keeps the old tile
+                    // and retries instead of promoting an incomplete grid.
+                    return Vec::new();
+                };
+                if let Some(saved) = &observation.columns {
                     *column = crate::lod::Column::reduced(
                         saved,
                         (wx & 15) as usize,
@@ -5011,17 +5048,25 @@ impl<G: ChunkGenerator> crate::streaming::LodSampler for SavedLodSampler<G> {
         self.reduced_column(x, z, 1)
     }
     fn reduced_column(&mut self, x: i32, z: i32, width: i32) -> crate::lod::Column {
-        if width <= 16
-            && let Some(columns) = &self.saved_columns((x >> 4, z >> 4), Instant::now()).columns
-        {
-            return crate::lod::Column::reduced(
-                columns,
-                (x & 15) as usize,
-                (z & 15) as usize,
-                width as usize,
-            );
+        if width <= 16 {
+            let Some(observation) = self.saved_columns((x >> 4, z >> 4), Instant::now()) else {
+                self.waiting = true;
+                return crate::lod::Column::default();
+            };
+            if let Some(columns) = &observation.columns {
+                return crate::lod::Column::reduced(
+                    columns,
+                    (x & 15) as usize,
+                    (z & 15) as usize,
+                    width as usize,
+                );
+            }
         }
         self.inner.reduced_column(x, z, width)
+    }
+    fn waited(&mut self) -> bool {
+        // Drain both signals even when the save is already waiting.
+        std::mem::take(&mut self.waiting) | self.inner.waited()
     }
 }
 
@@ -5374,12 +5419,15 @@ impl SaveDir {
     }
 
     fn lod_input(&self, x: i32, z: i32, miss_expires: &mut Instant) -> Option<LodInput> {
-        let pending = self
-            .pending
-            .lock()
-            .ok()?
-            .get(&(Folder::Region, x, z))
-            .map(|(_, record)| record.clone());
+        let pending = {
+            let Ok(records) = self.pending.lock() else {
+                *miss_expires = Instant::now();
+                return None;
+            };
+            records
+                .get(&(Folder::Region, x, z))
+                .map(|(_, record)| record.clone())
+        };
         if let Some(record) = pending {
             return match record {
                 Record::Delete => None,
@@ -5416,6 +5464,11 @@ impl SaveDir {
             from_disk = root;
             &from_disk
         };
+        if !matches!(root.tag.get("xPos"),Some(Tag::Int(value)) if *value==x)
+            || !matches!(root.tag.get("zPos"),Some(Tag::Int(value)) if *value==z)
+        {
+            return Err("saved terrain coordinates do not match the requested chunk".into());
+        }
         // Proto saves may still be missing decoration from their neighbors.
         if text(root.tag.get("Status"))
             .is_some_and(|status| status != "minecraft:full" && status != "full")
@@ -5476,6 +5529,7 @@ impl<G: ChunkGenerator> ChunkGenerator for Persistent<G> {
             cache: Default::default(),
             details: Vec::new(),
             approximate: false,
+            waiting: false,
             generated,
         })
     }
@@ -6271,6 +6325,7 @@ mod tests {
             cache: Default::default(),
             details: Vec::new(),
             approximate: false,
+            waiting: false,
             generated: Arc::new(crate::lod::cache::DiskCache::new(dir.join("far"), 1)),
         };
         use crate::streaming::LodSampler;
