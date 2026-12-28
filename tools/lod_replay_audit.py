@@ -32,6 +32,7 @@ execution of a particular binary, or equivalence outside those observations.
 """
 import argparse
 from collections import Counter
+from contextlib import nullcontext
 import hashlib
 from itertools import zip_longest
 import json
@@ -98,10 +99,12 @@ def plan_data(raw):
     return plan
 
 
-def trace(root, route, mode, plan, runs, summaries):
-    folder = local(root, f"{route}/{mode}")
-    path = local(folder, "events.jsonl")
-    require(path.is_file(), f"bad trace {path}")
+def trace(root, route, mode, plan, runs, summaries, *, commitments=None):
+    """Export verified digest rows with raw evidence, or inspect public commitments with root=None."""
+    require(root is not None or commitments is not None, "missing evidence")
+    folder = local(root, f"{route}/{mode}") if root is not None else None
+    path = local(folder, "events.jsonl") if folder else f"{route}/{mode} commitments"
+    require(folder is None or path.is_file(), f"bad trace {path}")
     checksum = hashlib.sha256()
     counts = Counter()
     start = plan["first_tick"]
@@ -109,15 +112,26 @@ def trace(root, route, mode, plan, runs, summaries):
     visual = False
     saved = None
     active_ticks = 0
-    with path.open("rb") as stream:
+    with path.open("rb") if folder else nullcontext(commitments) as stream:
         def row():
             line = stream.readline(65537)
+            if folder is None:
+                require(line, "truncated commitments")
+                if line == b"\n":
+                    return None
             if not line:
+                if commitments is not None:
+                    commitments.write(b"\n")
                 return None
             require(len(line) <= 65536, f"oversized row in {path}")
             checksum.update(line)
             data = parse(line)
             require(type(data) is dict, f"expected JSON object in {path}")
+            if commitments is not None:
+                canonical = json.dumps(data, sort_keys=True, separators=(",", ":")).encode("ascii") + b"\n"
+                require(line == canonical, "noncanonical commitment")
+                if folder:
+                    commitments.write(line)
             return data
 
         header = row()
@@ -128,6 +142,8 @@ def trace(root, route, mode, plan, runs, summaries):
         require(header and "run" in header, f"missing header in {path}")
         run = header.pop("run")
         name(run)
+        if commitments is not None:
+            sha(run, "public run token")
         require(run not in runs and header == expected, f"reused run or wrong replay pins in {path}")
         runs.add(run)
         seq = 0
@@ -158,18 +174,22 @@ def trace(root, route, mode, plan, runs, summaries):
             event["in_tick"] = seq - tick_start
             if kind == "save":
                 require(saved is None, f"save never reopened before {where}")
-                evidence = snapshot(local(folder, f"save-{seq}"))
-                require(evidence["sha256"] == event["sha256"], f"save digest mismatch at {where}")
+                if folder:
+                    evidence = snapshot(local(folder, f"save-{seq}"))
+                    require(evidence["sha256"] == event["sha256"], f"save digest mismatch at {where}")
                 saved = tick
             elif kind == "reopen":
                 require(saved is not None and tick > saved, f"reopen without a prior save at {where}")
                 saved = None
             elif kind == "visual":
-                pixels = local(folder, f"visual-{seq}.rgba")
-                w, h = plan["framebuffer"]
-                require(pixels.stat().st_size == w * h * 4 and file_hash(pixels) == event["sha256"],
-                        f"missing pixels or visual digest mismatch at {where}")
+                if folder:
+                    pixels = local(folder, f"visual-{seq}.rgba")
+                    w, h = plan["framebuffer"]
+                    require(pixels.stat().st_size == w * h * 4 and file_hash(pixels) == event["sha256"],
+                            f"missing pixels or visual digest mismatch at {where}")
                 visual = True
+            if commitments is not None and mode != "vanilla" and kind == "tick":
+                event["status"] = dict(lod, active_tiles=tiles, resident_quads=quads)
             counts[kind] += 1
             seq += 1
             yield event

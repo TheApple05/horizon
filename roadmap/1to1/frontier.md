@@ -23,6 +23,13 @@ cell has a result.
 The report carries `plan_sha256` and a list of `observations`. Each observation
 has `cell`, `identity`, `design`, `binary`, `correct` and `costs`. Identity and
 binary must match the plan and correctness must be independently established.
+
+For registered review, [the frozen frontier receipt](CODEX.md#freeze-the-frontier-review)
+pins the baseline observation and every challenge input before candidate
+measurement. The required gate recomputes the candidate cost upper values
+from the combined capture and checks each declared lower-bound calculation.
+An accepted receipt is still subject to independent examination of the
+baseline, capacity witness and actual challenge results.
 Use inclusive [lower, upper] pairs of nonnegative integers for map_ns, gap_ns,
 latency_ns, peak_bytes, lod_bytes, cpu_ns, gpu_ns and energy_uj.
 

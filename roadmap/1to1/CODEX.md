@@ -132,6 +132,32 @@ a successful replay still requires external review of provenance, scope,
 non-replayed roles, shared timelines and the lower bound. Never commit a
 player's save, licensed assets or personally identifying telemetry.
 
+### Keep private captures out of Git
+
+The registry checks [every packet file](../../tools/horizon_proof/packet_files.py)
+before replay. The public tree hook also checks staged blobs and the original
+trees of packet changes. Removing a private file in a later commit leaves it
+in history. Assemble the complete packet outside Git and check the staged
+tree with `python3 -B tools/check_public_tree.py` before committing.
+
+Include only the plan, report, named evidence roles, required profiles and
+streams, and reviewed comparison inputs. Use JSON for authority, comparison
+and presentation files, CSV for native frames and inputs, JSONL for event
+streams and parity, and .sig or .sshsig for a detached parity approval.
+Reject links, unlisted files, raw observations, columns, private binaries,
+pixels, NBT and Anvil data. Keep player information out of paths, labels
+and allowed file contents. Review every approved file for redistributability.
+The path check cannot determine the origin of its contents.
+
+Use only redistributable generated storage images. The canonical HLOD
+regions and final ledger-bound `storage-image/index` are supported.
+For other required generated companions, freeze `public_storage` in the
+protected workload cell as a map of relative image paths to SHA-256.
+Use index, dictionary or rollback, optionally followed by a dot or dash
+and a numeric generation, under an optional numeric dimension directory.
+Include every companion in the final allocation ledger. If an image
+cannot be shared in full, withhold registration and keep its costs open.
+
 ### Charge the entire mapping interval
 
 Normalize mapping, storage, compute and residency to the same monotonic
@@ -169,6 +195,32 @@ When a workload lock approves a candidate, both its commit and binary
 must agree with the registered plan. A baseline-only lock still requires
 the reviewed client binary in the player restart events.
 
+### Freeze the frontier review
+
+For each registered cell, freeze the SHA-256 of `review-profile.json` as
+`frontier_review` in the baseline workload and its protected plan. The
+profile fixes the cell identity, baseline binary, baseline observation digest,
+independent lower-bound witnesses and named challenge input digests.
+Put the profile, `baseline-observations.json`, `compare.json`, `bound.json`,
+`challenges.json`, each `bound-source-<cost>.json` and each
+`challenge-<id>.jsonl` together in the cell directory. The three report roles
+`comparisons`, `bound_review` and `counterexample_search` point to the three
+named result files. `review_receipts.py` checks the frozen inputs, arithmetic,
+candidate identity and all eight candidate cost upper values against the
+reduced capture. An unsupported lower bound is `null`. The source witness
+specifies mandatory work and a justified maximum rate per second. The
+lower bound is the ceiling of work multiplied by one billion divided by rate.
+This formula yields nanoseconds. Keep byte and energy bounds `null` until a
+separately specified formula with matching units and an independent witness
+is checked by the required gate.
+
+Keep the physical source of each maximum rate, a valid baseline capture,
+and the real outcome of every challenge available for independent review.
+The automated check validates their digests and relationships. It cannot
+establish that a stated rate is a hard capacity or that a challenge was
+honestly run. A missing witness stays open. Generated fixture comparisons
+and a one-build frontier never establish a universal optimum.
+
 ### Reopen when the candidate changes
 
 The required check compares the measured candidate to the review head.
@@ -186,3 +238,5 @@ Add an explicit row to [implementation.md](implementation.md) with a local
 source or test link and a next challenge for any task that leaves OPEN.
 A MEASURED row also needs a `run` registered for each of its targets. CI
 replays that packet. Review its relevance to the task before changing status.
+
+For registered authority and parity evidence, follow [source and reference review](reference-review.md).

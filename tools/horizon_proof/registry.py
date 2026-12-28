@@ -6,7 +6,9 @@ import os
 from pathlib import Path
 import re
 import subprocess
+from . import packet_files, transcript
 from .captures import replay
+from .review_receipts import replay as review_receipts
 from .proof_check import Inventory, check, load, require, unique
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -191,6 +193,7 @@ def verify():
     runs = registered(claims)
     tasks = validate_tasks(load(PLAN / "tasks.json"), claims)
     evidence = PLAN / "evidence"
+    require(not evidence.is_symlink(), "linked evidence directory")
     if evidence.exists():
         require(
             evidence.resolve() == evidence and {p.name for p in evidence.iterdir()} == runs,
@@ -200,6 +203,7 @@ def verify():
     inventory = Inventory()
     for run in sorted(runs):
         folder = evidence / run
+        packet_files.directory(folder)
         plan, report = folder / "plan.json", folder / "report.json"
         require(all(p.resolve() == p for p in (plan, report)), "external evidence path")
         total += check(plan, report, inventory)
@@ -221,6 +225,9 @@ def verify():
         for cell, planned in data["cells"].items():
             replay(folder, cell, planned, summaries[cell], client=data["binary_sha256"],
                    candidate=candidate, inventory=inventory)
+            review_receipts(folder, cell, planned, summaries[cell],
+                            candidate=candidate, client=data["binary_sha256"], inventory=inventory)
+            transcript.registered(folder, cell, planned, summaries[cell], data["binary_sha256"], candidate)
     return len(tasks), len(runs), total
 
 
