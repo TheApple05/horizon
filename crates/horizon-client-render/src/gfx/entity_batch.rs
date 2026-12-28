@@ -498,7 +498,7 @@ pub(super) struct ParticleRoom<'a> {
 }
 
 #[inline]
-fn quad_distance_sq(q: &[Vertex; 4]) -> f32 {
+pub(super) fn quad_distance_sq(q: &[Vertex; 4]) -> f32 {
     let dx = (q[0].pos[0] + q[2].pos[0]) * 0.5;
     let dy = (q[0].pos[1] + q[2].pos[1]) * 0.5;
     let dz = (q[0].pos[2] + q[2].pos[2]) * 0.5;

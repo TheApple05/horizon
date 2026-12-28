@@ -3446,7 +3446,7 @@ fn render_visible_with_packs(
         };
         if let (Some(tint), Some(uv)) = (paint, uv) {
             let start = out.len();
-            let first_job = skin.as_deref().map(|skin| skin.frame.jobs.len());
+            let mark = skin.as_deref().map(|skin| skin.frame.mark());
             put(
                 skin,
                 model,
@@ -3459,12 +3459,23 @@ fn render_visible_with_packs(
                 body_overlay(m, alpha),
                 out,
             );
-            let body_end = out.len();
             if let Some(handle) = dynamic_handle {
-                if let (Some(skin), Some(first)) = (skin.as_deref_mut(), first_job) {
-                    // The world draw only sends standalone skins here for
-                    // depth-writing cutouts. Keep any other layers on the atlas.
-                    skin.frame.cutout_since(first, handle);
+                if let (Some(s), Some(mark)) = (skin.as_deref_mut(), mark)
+                    && !s.frame.cutout_since(mark.0, handle)
+                {
+                    s.frame.truncate(mark);
+                    *skin = None;
+                    draw_scrolled(
+                        model,
+                        base,
+                        body_main,
+                        uv,
+                        0.0,
+                        tint,
+                        light,
+                        body_overlay(m, alpha),
+                        out,
+                    );
                 }
                 let dynamic_layer = if translucent_body(m) || tint >> 24 != 0xFF {
                     crate::gfx::DYNAMIC_TRANSLUCENT_OVERLAY
@@ -3472,7 +3483,7 @@ fn render_visible_with_packs(
                     crate::gfx::DYNAMIC_OPAQUE_OVERLAY
                 };
                 let glint_uv = crate::gfx::encode_dynamic_texture_handle(handle);
-                for v in &mut out[start..body_end] {
+                for v in &mut out[start..] {
                     v.layer = (v.layer & !0xffff) | dynamic_layer;
                     v.glint_uv = glint_uv;
                 }
@@ -3527,7 +3538,7 @@ fn render_visible_with_packs(
             // A body below full alpha (`forceTransparent`'s 654311423) blends too.
             if dynamic_handle.is_none() && (translucent_body(m) || tint >> 24 != 0xFF) {
                 mark_oit(&mut out[start..]);
-                if let (Some(skin), Some(first)) = (skin.as_deref_mut(), first_job) {
+                if let (Some(skin), Some((first, ..))) = (skin.as_deref_mut(), mark) {
                     for job in &mut skin.frame.jobs[first..] {
                         job.overlay |= crate::gfx::OIT_ENTITY;
                     }

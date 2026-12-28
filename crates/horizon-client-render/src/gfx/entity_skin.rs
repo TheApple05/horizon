@@ -213,14 +213,18 @@ impl SkinFrame {
             || !self.outline_jobs.is_empty()
     }
 
-    /// A standalone skin takes the body's jobs only. The layers keep their
-    /// atlas texture and a culled mob can still be truncated as a whole.
-    pub fn cutout_since(&mut self, first: usize, handle: u32) {
+    /// A single workgroup sorts the body's faces. Leave split or oversized
+    /// models (e.g. hidden parts) to the CPU, which can sort across runs.
+    pub fn cutout_since(&mut self, first: usize, handle: u32) -> bool {
+        let job = match &mut self.jobs[first..] {
+            [] => return true,
+            [job] if job.count <= 72 * 4 && job.count.is_multiple_of(4) => job,
+            _ => return false,
+        };
         self.has_cutouts = true;
-        for job in &mut self.jobs[first..] {
-            job.overlay = (job.overlay & !0xffff) | super::DYNAMIC_OPAQUE_OVERLAY;
-            job.glint = handle;
-        }
+        job.overlay = (job.overlay & !0xffff) | super::DYNAMIC_OPAQUE_OVERLAY;
+        job.glint = handle;
+        true
     }
 
     /// After culling and pose retention, keep the atlas draws contiguous.
@@ -700,6 +704,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_skin_that_cannot_be_sorted_as_one_job_stays_on_the_cpu() {
+        let mut frame = SkinFrame::default();
+        frame.jobs.push(SkinJob {
+            count: 73 * 4,
+            ..Default::default()
+        });
+        assert!(!frame.cutout_since(0, 17));
+        frame.jobs[0].count = 36 * 4;
+        frame.jobs.push(frame.jobs[0]);
+        assert!(!frame.cutout_since(0, 17));
+        assert!(!frame.has_cutouts);
+        assert!(frame.jobs.iter().all(|j| j.overlay == 0 && j.glint == 0));
+    }
+
+    #[test]
     fn a_culled_skin_leaves_no_run_and_other_layers_stay_on_the_atlas() {
         let mut frame = SkinFrame::default();
         let atlas = SkinJob {
@@ -708,8 +727,6 @@ mod tests {
         };
         let skin = SkinJob {
             count: 8,
-            overlay: crate::gfx::DYNAMIC_OPAQUE_OVERLAY,
-            glint: 17,
             ..Default::default()
         };
         for job in [atlas, skin, atlas, skin] {
@@ -717,15 +734,17 @@ mod tests {
                 dst: frame.vertices,
                 ..job
             });
+            if job.count == skin.count {
+                assert!(frame.cutout_since(frame.jobs.len() - 1, 17));
+            }
             frame.vertices += job.count;
         }
-        frame.has_cutouts = true;
         let keep = frame.mark();
         frame.jobs.push(SkinJob {
             dst: frame.vertices,
-            glint: 9,
             ..skin
         });
+        assert!(frame.cutout_since(keep.0, 9));
         frame.vertices += skin.count;
         frame.truncate(keep);
         frame.separate_cutouts();
@@ -1016,13 +1035,26 @@ mod tests {
         assert_eq!(frame.outline_vertices, 72);
         let expected = expand(&model, &frame);
         let outline = expand_outline(&model, &frame);
+        // The standalone body follows the outlines. It gets its own texture
+        // run but keeps the CPU sort within that run, including equal depths.
+        let job = SkinJob {
+            overlay: crate::gfx::DYNAMIC_OPAQUE_OVERLAY,
+            ..frame.jobs[0]
+        };
+        let mut cutout = expand_jobs(&model, &frame, &[job], job.count);
+        let distance = super::super::entity_batch::quad_distance_sq;
+        cutout
+            .as_chunks_mut::<4>()
+            .0
+            .sort_by(|a, b| distance(b).total_cmp(&distance(a)));
+        frame.cutouts.push((17, job));
         // The posed vertices land after 5 others, which they leave alone, and the
         // silhouettes 3 past them.
         let before = 5u32;
         let outline_base = before + frame.vertices + 3;
         let out = device.create_buffer(&wgpu::BufferDescriptor {
             label: None,
-            size: u64::from(outline_base + frame.outline_vertices) * 44,
+            size: u64::from(outline_base + frame.outline_vertices + frame.cutout_vertices()) * 44,
             usage: EntitySkin::usage(true) | wgpu::BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         });
@@ -1062,8 +1094,12 @@ mod tests {
                 "vertex {i}: {got:?} != {want:?}"
             );
         }
-        let silhouettes = &got[(outline_base - before) as usize..];
-        assert_eq!(silhouettes.len(), outline.len());
+        let (silhouettes, body) = got[(outline_base - before) as usize..].split_at(outline.len());
+        assert_eq!(
+            bytemuck::cast_slice::<_, u8>(body),
+            bytemuck::cast_slice::<_, u8>(&cutout)
+        );
+        frame.cutouts.clear();
         for (i, (got, want)) in silhouettes.iter().zip(&outline).enumerate() {
             assert_eq!(
                 bytemuck::bytes_of(got),

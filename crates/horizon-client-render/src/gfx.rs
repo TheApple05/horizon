@@ -7512,6 +7512,9 @@ impl Renderer {
         self.skins_tagged()
             && self.executor.is_none()
             && self.core_models.is_none()
+            // entity_vertex multiplies alpha by the lightmap. Only the CPU
+            // table guarantees that a covered texel stays opaque.
+            && (self.fullbright || self.pack_lightmap.is_none())
             && !native_render::needs().entity_spans
             && !native_render::world_drawn_hooked()
     }

@@ -10319,7 +10319,7 @@ impl Game<'_> {
                 .as_deref()
                 .and_then(|s| self.dynamic_textures.player_skin(s));
             let dynamic_skin = dynamic.map(|(handle, _)| handle);
-            // Only a nearest-filtered cutout can bypass the CPU's per-quad sort.
+            // Sort faces on the GPU only for a nearest-filtered cutout.
             let posable = posable
                 && dynamic.is_none_or(|(_, cutout)| cutout && outline.is_none() && separate_skins);
             let mut reuses = distant && posable && !want_parts && !mob_packs.has_cem();

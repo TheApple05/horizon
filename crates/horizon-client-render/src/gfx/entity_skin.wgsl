@@ -67,6 +67,50 @@ fn pack(n: vec3<f32>) -> u32 {
         | (u32(-127 & 0xff) << 24u);
 }
 
+fn skin_position(part: u32, p: vec3<f32>) -> vec3<f32> {
+    // glam's Mat4::transform_point3, in its order, each operation rounded.
+    var pos = r3(vec3(part_f(part, 0u), part_f(part, 1u), part_f(part, 2u)) * p.x);
+    pos = r3(r3(vec3(part_f(part, 3u), part_f(part, 4u), part_f(part, 5u)) * p.y) + pos);
+    pos = r3(r3(vec3(part_f(part, 6u), part_f(part, 7u), part_f(part, 8u)) * p.z) + pos);
+    pos = r3(vec3(part_f(part, 9u), part_f(part, 10u), part_f(part, 11u)) + pos);
+    return pos;
+}
+
+// At equal depth the last face wins. Respect the original back-to-front
+// order within a cutout skin where sleeves and neighbouring faces touch.
+// The standard and slim bodies each have twelve six-sided cuboids.
+const SKIN_QUADS: u32 = 72u;
+var<workgroup> distances: array<u32, SKIN_QUADS>;
+var<workgroup> ranks: array<u32, SKIN_QUADS>;
+
+fn corner_position_at(first_part: u32, vertex: u32) -> vec3<f32> {
+    let v = vertex * MODEL_WORDS;
+    let p = vec3(f(model[v]), f(model[v + 1u]), f(model[v + 2u]));
+    return skin_position(first_part + model[v + 6u], p);
+}
+
+fn order_faces(lane: u32, first: u32, first_part: u32, quads: u32) {
+    for (var i = lane; i < quads; i += 64u) {
+        let a = corner_position_at(first_part, first + i * 4u);
+        let b = corner_position_at(first_part, first + i * 4u + 2u);
+        let d = r3(a + b) * 0.5;
+        // Nonnegative finite floats sort by their bits. A total order also
+        // keeps invalid poses from giving two faces the same output address.
+        distances[i] = bitcast<u32>(r(r(r(d.x * d.x) + r(d.y * d.y)) + r(d.z * d.z)));
+    }
+    workgroupBarrier();
+    for (var i = lane; i < quads; i += 64u) {
+        var rank = 0u;
+        let dist = distances[i];
+        for (var j = 0u; j < quads; j++) {
+            let other = distances[j];
+            rank += u32(other > dist || (other == dist && j < i));
+        }
+        ranks[i] = rank;
+    }
+    workgroupBarrier();
+}
+
 @compute @workgroup_size(64)
 fn skin(
     @builtin(workgroup_id) group: vec3<u32>,
@@ -98,17 +142,17 @@ fn skin(
     let core = (mode == 0u || mode == 3u) && scroll == 0.0
         && ordinary && rect.x < rect.z && rect.y < rect.w;
     keep = jobs[j + 15u];
+    let cutout = base == 49u && count <= SKIN_QUADS * 4u && count % 4u == 0u;
+    if cutout {
+        order_faces(lane, first, first_part, count / 4u);
+    }
     for (var k = lane; k < count; k += 64u) {
         let v = (first + k) * MODEL_WORDS;
         let p = vec3(f(model[v]), f(model[v + 1u]), f(model[v + 2u]));
         let uv = vec2(f(model[v + 3u]), f(model[v + 4u]));
         let axis = model[v + 5u];
         let part = first_part + model[v + 6u];
-        // glam's Mat4::transform_point3, in its order, each operation rounded.
-        var pos = r3(vec3(part_f(part, 0u), part_f(part, 1u), part_f(part, 2u)) * p.x);
-        pos = r3(r3(vec3(part_f(part, 3u), part_f(part, 4u), part_f(part, 5u)) * p.y) + pos);
-        pos = r3(r3(vec3(part_f(part, 6u), part_f(part, 7u), part_f(part, 8u)) * p.z) + pos);
-        pos = r3(vec3(part_f(part, 9u), part_f(part, 10u), part_f(part, 11u)) + pos);
+        let pos = skin_position(part, p);
         // An axis normal times the normal matrix is that column, exactly.
         let c = 12u + (axis % 3u) * 3u;
         var n = vec3(part_f(part, c), part_f(part, c + 1u), part_f(part, c + 2u));
@@ -129,7 +173,11 @@ fn skin(
             // Eyes and outlines have no normal.
             normal = 0u;
         }
-        let o = (dst + k) * VERTEX_WORDS;
+        var to = k;
+        if cutout {
+            to = 4u * ranks[k / 4u] + k % 4u;
+        }
+        let o = (dst + to) * VERTEX_WORDS;
         out[o] = bitcast<u32>(pos.x);
         out[o + 1u] = bitcast<u32>(pos.y);
         out[o + 2u] = bitcast<u32>(pos.z);
