@@ -27,7 +27,11 @@ use navigation::{Cell, Node, Plan, Progress};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, HashMap, HashSet, VecDeque},
-    sync::mpsc::Sender,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc::Sender,
+    },
     time::{Duration, Instant},
 };
 use winit::{
@@ -61,9 +65,9 @@ pub(super) const HELP: &[&str] = &[
     "drop [all]                     drop one of the held item (all: the stack)",
     "open-inventory                 open the inventory screen",
     "click-button LABEL             click a button of the open screen or menu by its label",
-    "click-at X Y [right|middle]    click at GUI pixel X Y of the window",
-    "drag-at [right] X Y X Y...     press at the first GUI point, move through the others, release",
-    "scroll-at X Y STEPS            turn the wheel at GUI pixel X Y (positive scrolls up)",
+    "click-at X Y [right|middle] [--if-frame N]  click at GUI pixel X Y of the viewport",
+    "drag-at [right] X Y X Y... [--if-frame N]   press at the first GUI point, move through the others, release",
+    "scroll-at X Y STEPS [--if-frame N]          turn the wheel at GUI pixel X Y (positive scrolls up)",
     "command TEXT                   run a /command",
     "pause                          open the pause menu",
     "wait TICKS                     wait for game ticks to pass (held keys stay held)",
@@ -88,7 +92,9 @@ pub(super) struct Args<'a> {
     pub flags: HashMap<&'a str, Option<&'a str>>,
 }
 /// Options that take a value (`--timeout 10` or `--timeout=10`).
-const VALUE_FLAGS: &[&str] = &["timeout", "near", "item", "radius", "hold", "face", "over"];
+const VALUE_FLAGS: &[&str] = &[
+    "timeout", "near", "item", "radius", "hold", "face", "over", "if-frame",
+];
 
 pub(super) fn parse_args<'a>(words: &[&'a str]) -> Args<'a> {
     let mut args = Args::default();
@@ -117,7 +123,11 @@ impl Args<'_> {
     }
     fn num(&self, flag: &str, default: f64) -> Result<f64> {
         match self.flags.get(flag) {
-            Some(Some(v)) => Ok(v.parse()?),
+            Some(Some(v)) => v
+                .parse::<f64>()
+                .ok()
+                .filter(|v| v.is_finite())
+                .ok_or_else(|| format!("--{flag} needs a finite number").into()),
             Some(None) => Err(format!("--{flag} needs a value").into()),
             None => Ok(default),
         }
@@ -130,8 +140,10 @@ impl Args<'_> {
     }
     fn f64(&self, i: usize, what: &str) -> Result<f64> {
         let v = self.get(i, what)?;
-        v.parse()
-            .map_err(|_| format!("{what} must be a number, not {v}").into())
+        v.parse::<f64>()
+            .ok()
+            .filter(|v| v.is_finite())
+            .ok_or_else(|| format!("{what} must be a finite number, not {v}").into())
     }
     /// X or Z of a goto target: a whole number names a block, so aim at its
     /// center the way the player stands in it; a decimal is an exact position.
@@ -207,7 +219,7 @@ fn whole(v: &str) -> bool {
 /// `click-at X Y [right|middle]`: the button its third word names, left without one. Any other
 /// word or option (`--middle`) is refused rather than taken for a left click.
 fn click_at_button(a: &Args) -> Result<MouseButton> {
-    if let Some(flag) = a.flags.keys().next() {
+    if let Some(flag) = a.flags.keys().find(|&&flag| flag != "if-frame") {
         return Err(format!(
             "click-at: no option --{flag} (the button is a word: right or middle)"
         )
@@ -334,8 +346,10 @@ struct SneakClick {
     hold: f64,
 }
 struct Task {
+    input_seq: u64,
     kind: TaskKind,
     reply: Sender<String>,
+    cancelled: Arc<AtomicBool>,
     deadline: Instant,
     name: &'static str,
 }
@@ -343,16 +357,17 @@ struct Task {
 /// Mouse motion an agent feeds over frames (`mouse-move`, `turn --over`,
 /// `look-at --over`): eased, through `MouseHandler`'s accumulated movement.
 struct Glide {
+    input_seq: u64,
     /// The whole motion, in mouse units, and how much has been fed.
     total: (f64, f64),
     fed: (f64, f64),
     started: Instant,
     over: Duration,
-    /// The frame count when motion was last fed: the reply waits for the
-    /// frame that turns the view with it.
-    fed_frame: u64,
+    /// Set when feeding motion, cleared by the mouse handler even without a GPU.
+    awaiting_turn: bool,
     deadline: Instant,
     reply: Sender<String>,
+    cancelled: Arc<AtomicBool>,
     /// What `look-at` aimed at, reported once the turn is done.
     aim: Option<&'static str>,
 }
@@ -369,6 +384,14 @@ pub(super) struct Agent {
     pub(in crate::game) mods_passed: bool,
     /// Control-fixture barrier: hold simulation and packet handling, not transport threads.
     pub hold_server: bool,
+}
+
+impl Agent {
+    pub(super) fn mouse_look_applied(&mut self) {
+        if let Some(glide) = &mut self.glide {
+            glide.awaiting_turn = false;
+        }
+    }
 }
 
 pub(super) enum Handled {
@@ -647,11 +670,22 @@ impl Game<'_> {
             // Mouse movement turns the camera (`apply_mouse_look`): the real
             // pointer is grabbed, or an agent's `mouse-move` stands in for it.
             "pointer_grabbed": self.captured || self.agent_pointer,
+            "pointer": {
+                "virtual": self.options.agent_session.is_some(),
+                "os_grabbed": self.capture_mode.is_some(),
+                "focused": self.focused,
+                "gui": self.cursor.input(),
+            },
             "player": player,
             "selected": self.selected + 1,
             "held": self.held().map(|s| self.stack_value(s)),
             "looking_at": self.looking_at(),
-            "busy": self.agent.task.as_ref().map(|t| t.name),
+            "busy": self.agent.task.as_ref().map(|t| t.name).or_else(|| {
+                self.options.agent_session.and_then(|_| {
+                    self.agent.drop.as_ref().map(|_| "drop")
+                        .or_else(|| (!self.agent.chats.is_empty()).then_some("chat"))
+                })
+            }),
             "ticks": self.ticks,
         });
         // Who caused the input, and whether a repro recording runs.
@@ -926,7 +960,7 @@ impl Game<'_> {
         })
     }
 
-    fn screen_value(&mut self) -> Value {
+    pub(super) fn screen_value(&mut self) -> Value {
         let buttons: Vec<Value> = widgets::last()
             .iter()
             .map(|w| json!({ "label": w.label, "enabled": w.enabled, "x": w.x, "y": w.y, "w": w.w, "h": w.h }))
@@ -1095,6 +1129,39 @@ impl Game<'_> {
     ) -> Result<()> {
         self.synth_drag(event_loop, &[(x, y)], button)
     }
+
+    /// Raw buttons must pass the same pre/cancel/post hooks and key mappings
+    /// as a player's press. Convenience actions (e.g. `break`) use mappings directly.
+    pub(super) fn agent_mouse_event(
+        &mut self,
+        event_loop: &dyn EventLoopCtl,
+        button: MouseButton,
+        action: &str,
+    ) -> Result<()> {
+        let id = self.virtual_window_id().ok_or("no window yet")?;
+        let states: &[ElementState] = match action {
+            "down" => &[ElementState::Pressed],
+            "up" => &[ElementState::Released],
+            "click" => &[ElementState::Pressed, ElementState::Released],
+            _ => return Err("mouse action must be down, up or click".into()),
+        };
+        for &state in states {
+            self.handle_window_event(
+                event_loop,
+                id,
+                WindowEvent::MouseInput {
+                    device_id: DeviceId::dummy(),
+                    state,
+                    button,
+                },
+                super::input_trace::InputOrigin::Agent,
+            );
+        }
+        if self.options.agent_rendered() {
+            self.ui_wait.clicked();
+        }
+        Ok(())
+    }
     /// The window events of a press at the first GUI point, moves through
     /// the others and a release at the last (one point is a click).
     fn synth_drag(
@@ -1103,8 +1170,11 @@ impl Game<'_> {
         points: &[(f32, f32)],
         button: MouseButton,
     ) -> Result<()> {
-        let id = self.window.as_ref().ok_or("no window yet")?.id();
+        let id = self.virtual_window_id().ok_or("no window yet")?;
         let metrics = self.pointer_metrics().ok_or("no renderer yet")?;
+        if points.iter().any(|(x, y)| !x.is_finite() || !y.is_finite()) {
+            return Err("pointer coordinates must be finite".into());
+        }
         let device_id = DeviceId::dummy();
         for (i, &(x, y)) in points.iter().enumerate() {
             let position = metrics.window_position((x, y));
@@ -1119,16 +1189,7 @@ impl Game<'_> {
                 super::input_trace::InputOrigin::Agent,
             );
             if i == 0 {
-                self.handle_window_event(
-                    event_loop,
-                    id,
-                    WindowEvent::MouseInput {
-                        device_id,
-                        state: ElementState::Pressed,
-                        button,
-                    },
-                    super::input_trace::InputOrigin::Agent,
-                );
+                self.agent_mouse_event(event_loop, button, "down")?;
                 // A hand's drag also moves over what it pressed: that takes the first slot.
                 if points.len() > 1 {
                     self.handle_window_event(
@@ -1140,17 +1201,7 @@ impl Game<'_> {
                 }
             }
         }
-        self.handle_window_event(
-            event_loop,
-            id,
-            WindowEvent::MouseInput {
-                device_id,
-                state: ElementState::Released,
-                button,
-            },
-            super::input_trace::InputOrigin::Agent,
-        );
-        Ok(())
+        self.agent_mouse_event(event_loop, button, "up")
     }
 
     fn start_task(
@@ -1158,11 +1209,14 @@ impl Game<'_> {
         name: &'static str,
         kind: TaskKind,
         reply: &Sender<String>,
+        cancelled: &Arc<AtomicBool>,
         timeout: f64,
     ) -> Result<Handled> {
         self.agent.task = Some(Task {
+            input_seq: self.input_trace.events(),
             kind,
             reply: reply.clone(),
+            cancelled: cancelled.clone(),
             deadline: Instant::now() + Duration::from_secs_f64(timeout.clamp(0.05, 3600.0)),
             name,
         });
@@ -1180,6 +1234,7 @@ impl Game<'_> {
         words: &[&str],
         line: &str,
         reply: &Sender<String>,
+        cancelled: &Arc<AtomicBool>,
         event_loop: &dyn EventLoopCtl,
     ) -> Result<Handled> {
         let name = words[0];
@@ -1317,6 +1372,7 @@ impl Game<'_> {
                     "move",
                     TaskKind::Move { keys, until, from },
                     reply,
+                    cancelled,
                     seconds + 5.0,
                 )
             }
@@ -1332,6 +1388,7 @@ impl Game<'_> {
                         from_y,
                     },
                     reply,
+                    cancelled,
                     5.0,
                 )
             }
@@ -1374,19 +1431,25 @@ impl Game<'_> {
                     jump_until: 0,
                     warning,
                 };
-                self.start_task("goto", TaskKind::Goto(Box::new(goto)), reply, timeout)
+                self.start_task(
+                    "goto",
+                    TaskKind::Goto(Box::new(goto)),
+                    reply,
+                    cancelled,
+                    timeout,
+                )
             }
             "mouse-move" => {
                 self.turning()?;
                 let motion = (a.f64(0, "DX")?, a.f64(1, "DY")?);
-                self.start_glide(motion, 0.0, None, reply)
+                self.start_glide(motion, 0.0, None, reply, cancelled)
             }
             "turn" if a.has("over") => {
                 self.turning()?;
                 let (dyaw, dpitch) = (a.f64(0, "DYAW")?, a.f64(1, "DPITCH")?);
                 let motion =
                     horizon_client::mouse::motion_for_turn(dyaw, dpitch, self.look_options());
-                self.start_glide(motion, a.num("over", 0.0)?, None, reply)
+                self.start_glide(motion, a.num("over", 0.0)?, None, reply, cancelled)
             }
             "look-at" => {
                 self.need_world()?;
@@ -1438,7 +1501,7 @@ impl Game<'_> {
                 let dpitch = f64::from(target.1 - before.1);
                 let motion =
                     horizon_client::mouse::motion_for_turn(dyaw, dpitch, self.look_options());
-                self.start_glide(motion, over, Some(aim), reply)
+                self.start_glide(motion, over, Some(aim), reply, cancelled)
             }
             "attack" => {
                 self.require_playing_screen()?;
@@ -1469,6 +1532,7 @@ impl Game<'_> {
                         report_tick,
                     },
                     reply,
+                    cancelled,
                     5.0,
                 )
             }
@@ -1492,7 +1556,13 @@ impl Game<'_> {
                     drops: BTreeMap::new(),
                 };
                 self.agent_mouse(MouseButton::Left, true)?;
-                self.start_task("break", TaskKind::Break(Box::new(task)), reply, timeout)
+                self.start_task(
+                    "break",
+                    TaskKind::Break(Box::new(task)),
+                    reply,
+                    cancelled,
+                    timeout,
+                )
             }
             "place" => {
                 self.require_playing_screen()?;
@@ -1561,12 +1631,16 @@ impl Game<'_> {
                         sneak,
                     },
                     reply,
+                    cancelled,
                     5.0,
                 )
             }
             "interact" | "use-item" => {
                 self.require_playing_screen()?;
                 let hold = a.num("hold", 0.0)?;
+                if !(0.0..=3600.0).contains(&hold) {
+                    return Err("--hold takes 0 to 3600 seconds".into());
+                }
                 let mut aim_at = None;
                 let pos = if name == "interact" {
                     let pos = a.block_pos(0)?;
@@ -1608,6 +1682,7 @@ impl Game<'_> {
                         sneak,
                     },
                     reply,
+                    cancelled,
                     hold + 5.0,
                 )
             }
@@ -1627,7 +1702,7 @@ impl Game<'_> {
                 self.require_playing_screen()?;
                 let all = a.pos.first() == Some(&"all");
                 Ok(self
-                    .agent_drop(all, reply)?
+                    .agent_drop(all, reply, cancelled)?
                     .map_or(Handled::Deferred, Handled::Reply))
             }
             "open-inventory" => {
@@ -1681,7 +1756,10 @@ impl Game<'_> {
             "scroll-at" => {
                 let (x, y) = (a.f64(0, "X")? as f32, a.f64(1, "Y")? as f32);
                 let steps = a.f64(2, "STEPS")? as f32;
-                let id = self.window.as_ref().ok_or("no window yet")?.id();
+                if !x.is_finite() || !y.is_finite() || !steps.is_finite() || steps.abs() > 1024.0 {
+                    return Err("scroll-at needs finite coordinates and at most 1024 steps".into());
+                }
+                let id = self.virtual_window_id().ok_or("no window yet")?;
                 let metrics = self.pointer_metrics().ok_or("no renderer yet")?;
                 let device_id = DeviceId::dummy();
                 let position = metrics.window_position((x, y));
@@ -1705,6 +1783,9 @@ impl Game<'_> {
                         },
                         super::input_trace::InputOrigin::Agent,
                     );
+                }
+                if self.options.agent_rendered() {
+                    self.ui_wait.clicked();
                 }
                 ok(json!({ "ok": true, "screen": self.screen_label() }))
             }
@@ -1822,7 +1903,7 @@ impl Game<'_> {
                     return ok(json!({ "ok": true, "chat": chat }));
                 }
                 if self.remote.is_some() {
-                    self.chat_as_typed(command, json!({ "ok": true }), true, reply);
+                    self.chat_as_typed(command, json!({ "ok": true }), true, reply, cancelled);
                     return Ok(Handled::Deferred);
                 }
                 self.as_console(|g| g.handle_chat_input(&command));
@@ -1862,9 +1943,18 @@ impl Game<'_> {
             "wait" => {
                 self.need_world()?;
                 let ticks: u64 = a.get(0, "TICKS")?.parse()?;
-                let until_tick = self.ticks + ticks;
+                let until_tick = self
+                    .ticks
+                    .checked_add(ticks)
+                    .ok_or("wait exceeds the tick range")?;
                 let timeout = ticks as f64 / 20.0 * 4.0 + 10.0;
-                self.start_task("wait", TaskKind::Wait { until_tick }, reply, timeout)
+                self.start_task(
+                    "wait",
+                    TaskKind::Wait { until_tick },
+                    reply,
+                    cancelled,
+                    timeout,
+                )
             }
             "stop" => {
                 let cancelled = self.agent.task.take().map(|t| {
@@ -1884,6 +1974,9 @@ impl Game<'_> {
                     .cancel_deferred(&json!({ "error": "cancelled by stop", "cancelled": true }));
                 let cancelled = cancelled.or(turning).or(deferred);
                 self.release_agent_keys();
+                if self.options.agent_session.is_some() {
+                    self.release_control_input();
+                }
                 ok(json!({ "ok": true, "cancelled": cancelled }))
             }
             _ => Ok(Handled::No),
@@ -1923,6 +2016,7 @@ impl Game<'_> {
         over: f64,
         aim: Option<&'static str>,
         reply: &Sender<String>,
+        cancelled: &Arc<AtomicBool>,
     ) -> Result<Handled> {
         if !over.is_finite() || !(0.0..=60.0).contains(&over) {
             return Err("--over takes 0 to 60 seconds".into());
@@ -1933,13 +2027,15 @@ impl Game<'_> {
         let now = Instant::now();
         let over = Duration::from_secs_f64(over);
         self.agent.glide = Some(Glide {
+            input_seq: self.input_trace.events(),
             total,
             fed: (0.0, 0.0),
             started: now,
             over,
-            fed_frame: self.frames,
+            awaiting_turn: false,
             deadline: now + over + Duration::from_secs(10),
             reply: reply.clone(),
+            cancelled: cancelled.clone(),
             aim,
         });
         self.advance_glide();
@@ -1952,6 +2048,9 @@ impl Game<'_> {
         let Some(mut g) = self.agent.glide.take() else {
             return;
         };
+        if g.cancelled.load(Ordering::Relaxed) {
+            return;
+        }
         let done = |game: &Self, extra: Value| {
             let mut v = json!({
                 "ok": true,
@@ -1959,6 +2058,10 @@ impl Game<'_> {
                 "pitch": game.pitch,
                 "motion": [g.total.0, g.total.1],
             });
+            if game.options.agent_session.is_some() {
+                v["action"] = game.action_stamp();
+                v["action"]["input_seq"] = g.input_seq.into();
+            }
             if let (Value::Object(m), Value::Object(e)) = (&mut v, extra) {
                 m.extend(e);
             }
@@ -1984,9 +2087,9 @@ impl Game<'_> {
             self.mouse.add_motion(step.0, step.1);
             self.agent_pointer = true;
             g.fed = due;
-            g.fed_frame = self.frames;
+            g.awaiting_turn = true;
         }
-        if t >= 1.0 && self.frames > g.fed_frame {
+        if t >= 1.0 && !g.awaiting_turn {
             let extra = match g.aim {
                 Some("block") | Some("entity") => json!({ "target": self.looking_at() }),
                 _ => json!({}),
@@ -1995,9 +2098,7 @@ impl Game<'_> {
             return;
         }
         if now >= g.deadline {
-            let why = (self.renderer.as_ref().and_then(|r| r.not_drawn()))
-                .map_or("unknown", |n| n.as_str());
-            let error = format!("no frame was drawn to turn the view ({why})");
+            let error = "the mouse handler did not consume the requested turn";
             let _ = g
                 .reply
                 .send(json!({ "error": error, "yaw": self.yaw, "pitch": self.pitch }).to_string());
@@ -2014,6 +2115,12 @@ impl Game<'_> {
         let Some(mut task) = self.agent.task.take() else {
             return;
         };
+        if task.cancelled.load(Ordering::Relaxed) {
+            if task.kind.releases_input() {
+                self.release_agent_keys();
+            }
+            return;
+        }
         let timed_out = Instant::now() >= task.deadline;
         let result = self.step_task(&mut task.kind, timed_out);
         match result {
@@ -2022,7 +2129,11 @@ impl Game<'_> {
         }
     }
 
-    fn finish_agent_task(&mut self, task: Task, value: Value) {
+    fn finish_agent_task(&mut self, task: Task, mut value: Value) {
+        if self.options.agent_session.is_some() && value.is_object() {
+            value["action"] = self.action_stamp();
+            value["action"]["input_seq"] = task.input_seq.into();
+        }
         if task.kind.releases_input() {
             self.release_agent_keys();
         }
