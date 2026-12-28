@@ -10,11 +10,17 @@ use crate::{
     nbt::{self, Limits, NamedTag},
 };
 use horizon_core::position::ChunkPos;
+use parking_lot::{Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::{
+    collections::HashMap,
     fs::{self, File, OpenOptions},
     io::{self, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU32, Ordering},
+    sync::{
+        Arc, LazyLock, Weak,
+        atomic::{AtomicU32, Ordering},
+    },
+    time::{Duration, Instant},
 };
 
 const SECTOR: usize = 4096;
@@ -57,6 +63,7 @@ impl ChunkRecord {
 
 pub struct RegionFile {
     file: File,
+    gate: Arc<RegionGate>,
     path: PathBuf,
     position: ChunkPos,
     offsets: [u32; 1024],
@@ -120,30 +127,84 @@ fn remove_if_exists(path: &Path) -> io::Result<()> {
     }
 }
 
-// Lock this open file, including through directory aliases. Never carry a
-// lock in the region cache or across NBT decoding or external staging.
+// A stream of readers can continuously reacquire a shared file lock.
+// Queue by open file identity within this process, even for directory
+// aliases. The file lock itself coordinates with other processes.
+struct RegionGate {
+    key: (u64, u64),
+    access: RwLock<()>,
+}
+type GateMap = HashMap<(u64, u64), Weak<RegionGate>>;
+static OPEN: LazyLock<Mutex<GateMap>> = LazyLock::new(Default::default);
+
+impl RegionGate {
+    fn for_file(file: &File) -> io::Result<Arc<Self>> {
+        #[cfg(unix)]
+        let key = {
+            use std::os::unix::fs::MetadataExt;
+            let info = file.metadata()?;
+            (info.dev(), info.ino())
+        };
+        #[cfg(windows)]
+        let key = {
+            let info = winapi_util::file::information(file)?;
+            (info.volume_serial_number(), info.file_index())
+        };
+        let mut open = OPEN.lock();
+        if let Some(current) = open.get(&key).and_then(Weak::upgrade) {
+            return Ok(current);
+        }
+        let gate = Arc::new(Self {
+            key,
+            access: RwLock::new(()),
+        });
+        open.insert(key, Arc::downgrade(&gate));
+        Ok(gate)
+    }
+}
+impl Drop for RegionGate {
+    fn drop(&mut self) {
+        // A new open may have replaced this weak entry before drop ran.
+        let mut open = OPEN.lock();
+        if open
+            .get(&self.key)
+            .is_some_and(|gate| std::ptr::eq(gate.as_ptr(), self))
+        {
+            open.remove(&self.key);
+        }
+    }
+}
+
+// Tuple fields drop in order. Unlock the file before admitting a waiter.
+// No guard survives into NBT decoding or external staging.
 struct RegionLock<'a>(&'a File);
 impl<'a> RegionLock<'a> {
-    fn read(file: &'a File) -> io::Result<Self> {
+    fn read(file: &'a File, gate: &'a RegionGate) -> io::Result<(Self, RwLockReadGuard<'a, ()>)> {
+        let queued = gate
+            .access
+            .try_read_for(Duration::from_millis(1))
+            .ok_or(io::ErrorKind::WouldBlock)?;
         fs4::FileExt::try_lock_shared(file)?;
-        Ok(Self(file))
+        Ok((Self(file), queued))
     }
 
-    fn write(file: &'a File) -> io::Result<Self> {
-        // A brief overlapping terrain read must not lose a save. Give
-        // existing readers time to finish, with a bound for a stuck peer.
-        for delay in [0, 1, 2, 4, 8, 16, 32, 64, 128] {
+    fn write(file: &'a File, gate: &'a RegionGate) -> io::Result<(Self, RwLockWriteGuard<'a, ()>)> {
+        let deadline = Instant::now() + Duration::from_millis(250);
+        let queued = gate
+            .access
+            .try_write_until(deadline)
+            .ok_or(io::ErrorKind::WouldBlock)?;
+        // Another process can briefly hold a shared lock. A stopped
+        // process must not leave a saving thread asleep indefinitely.
+        loop {
             match fs4::FileExt::try_lock(file) {
-                Ok(()) => return Ok(Self(file)),
-                Err(fs4::TryLockError::WouldBlock) if delay == 0 => std::thread::yield_now(),
-                Err(fs4::TryLockError::WouldBlock) => {
-                    std::thread::sleep(std::time::Duration::from_millis(delay))
+                Ok(()) => return Ok((Self(file), queued)),
+                Err(fs4::TryLockError::WouldBlock) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_micros(100));
                 }
                 Err(e) => return Err(e.into()),
             }
         }
-        fs4::FileExt::try_lock(file)?;
-        Ok(Self(file))
     }
 }
 impl Drop for RegionLock<'_> {
@@ -157,21 +218,21 @@ impl RegionFile {
         self.position
     }
     pub fn open(path: impl AsRef<Path>) -> io::Result<Self> {
-        let path = path.as_ref().to_owned();
-        let file = File::open(&path)?;
+        let path = path.as_ref();
+        let file = File::open(path)?;
         Self::from_file(path, file, Access::ReadOnly)
     }
 
     /// Open for reading and in-place writes (`write`, `clear`), creating an
     /// empty region with `create`.
     pub fn open_writable(path: impl AsRef<Path>, create: bool) -> io::Result<Self> {
-        let path = path.as_ref().to_owned();
+        let path = path.as_ref();
         let file = OpenOptions::new()
             .read(true)
             .write(true)
             .create(create)
             .truncate(false)
-            .open(&path)?;
+            .open(path)?;
         Self::from_file(path, file, Access::Writable)
     }
 
@@ -182,7 +243,8 @@ impl RegionFile {
         let path = path.as_ref();
         let file = File::open(path)?;
         position_from_path(path)?;
-        let _lock = RegionLock::read(&file)?;
+        let gate = RegionGate::for_file(&file)?;
+        let _lock = RegionLock::read(&file, &gate)?;
         let (header, len) = Self::read_header::<SECTOR>(&file)?;
         let mut bits = [0u64; 16];
         for (i, word) in header.chunks_exact(4).enumerate() {
@@ -220,10 +282,11 @@ impl RegionFile {
         }
     }
 
-    fn from_file(path: PathBuf, file: File, access: Access) -> io::Result<Self> {
-        let position = position_from_path(&path)?;
+    fn from_file(path: &Path, file: File, access: Access) -> io::Result<Self> {
+        let position = position_from_path(path)?;
+        let gate = RegionGate::for_file(&file)?;
         let (header, len) = {
-            let _lock = RegionLock::read(&file)?;
+            let _lock = RegionLock::read(&file, &gate)?;
             Self::read_header::<HEADER>(&file)?
         };
         let mut offsets = [0; 1024];
@@ -238,7 +301,8 @@ impl RegionFile {
         }
         Ok(Self {
             file,
-            path,
+            gate,
+            path: path.to_owned(),
             position,
             offsets,
             timestamps,
@@ -385,7 +449,7 @@ impl RegionFile {
         self.require_writable()?;
         let old = self.offsets[i];
         if old == 0 {
-            let _lock = RegionLock::read(&self.file)?;
+            let _lock = RegionLock::read(&self.file, &self.gate)?;
             if Self::current_slot(&self.file, i)?.0 != 0 {
                 return Err(invalid("region changed since open, reopen before clearing"));
             }
@@ -417,7 +481,7 @@ impl RegionFile {
         // A rejected write must preserve even the invalid locations that
         // vanilla would zero in the next successful full-header rewrite.
         let mut file = &self.file;
-        let lock = RegionLock::write(file)?;
+        let lock = RegionLock::write(file, &self.gate)?;
         file.rewind()?;
         let (before, len) = Self::read_header::<HEADER>(file)?;
         let mut header = [0; HEADER];
@@ -545,7 +609,7 @@ impl RegionFile {
         }
         let i = slot(self.position, chunk)?;
         let mut file = &self.file;
-        let _lock = RegionLock::read(file)?;
+        let _lock = RegionLock::read(file, &self.gate)?;
         let (offset, timestamp) = Self::current_slot(file, i)?;
         if offset == 0 {
             return Ok(None);
@@ -798,4 +862,26 @@ impl Drop for RegionWriter {
             }
         }
     }
+}
+
+#[test]
+fn region_gate_follows_the_open_file_and_releases_the_last_handle() {
+    let (path, file) = temporary_file(&std::env::temp_dir()).unwrap();
+    let alias = path.with_extension("alias");
+    fs::hard_link(&path, &alias).unwrap();
+    let other = File::open(&alias).unwrap();
+    let a = RegionGate::for_file(&file).unwrap();
+    let b = RegionGate::for_file(&other).unwrap();
+    assert!(Arc::ptr_eq(&a, &b));
+    let key = a.key;
+    let held = a.access.write();
+    assert!(b.access.try_read().is_none());
+    drop(held);
+    drop(a);
+    assert!(b.access.try_read().is_some());
+    drop(b);
+    assert!(!OPEN.lock().contains_key(&key));
+    drop((file, other));
+    fs::remove_file(alias).unwrap();
+    fs::remove_file(path).unwrap();
 }
