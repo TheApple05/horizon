@@ -88,6 +88,27 @@ pub struct IdIndex {
 }
 
 impl IdIndex {
+    /// Dense waves of primed TNT typically arrive in consecutive id
+    /// order. Use the endpoints only to predict a slot. Even when the
+    /// range fits, a removal, swap or reused id can leave holes inside it.
+    pub fn find_consecutive<T>(
+        &mut self,
+        items: &[T],
+        id_of: impl Fn(&T) -> u32,
+        id: u32,
+    ) -> Option<usize> {
+        if items.len() >= 1024 && self.slots.len() <= items.len().saturating_mul(2) {
+            let first = id_of(&items[0]);
+            let last = items.len() - 1;
+            if id_of(&items[last]).wrapping_sub(first) as usize == last {
+                let i = id.wrapping_sub(first) as usize;
+                if items.get(i).is_some_and(|t| id_of(t) == id) {
+                    return Some(i);
+                }
+            }
+        }
+        self.find(items, id_of, id)
+    }
     /// The position of the entry with this id, as
     /// `items.iter().position(|item| id_of(item) == id)`: the cache when its
     /// slot still holds the id or the entry has moved back from it, otherwise the tail (a fresh spawn is appended
@@ -151,6 +172,26 @@ impl IdIndex {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn consecutive_hints_follow_the_actual_copy_across_wrap_and_gaps() {
+        let mut index = IdIndex::default();
+        let mut ids: Vec<_> = (0..2048u32).map(|n| n.wrapping_sub(1000)).collect();
+        let check = |ix: &mut IdIndex, ids: &[u32]| {
+            for id in [0, 1, 23, 514, 1024, u32::MAX, 56555, ids[0]] {
+                let found = ix.find_consecutive(ids, |&n| n, id);
+                assert_eq!(found, ids.iter().position(|&n| n == id));
+            }
+        };
+        check(&mut index, &ids);
+        ids.swap(1001, 1514);
+        ids[1023] = 56555;
+        check(&mut index, &ids);
+        ids.remove(1000);
+        check(&mut index, &ids);
+        ids.rotate_left(1);
+        check(&mut index, &ids);
+    }
 
     /// Whatever the list went through since the last lookup, the index
     /// answers as the linear search does.

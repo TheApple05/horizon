@@ -674,7 +674,9 @@ impl Game<'_> {
             // Primed TNT and falling blocks through their indexes: a burst sends each of
             // thousands its data, and a walk of the list per value freezes the frame.
             if kind != TrackedKind::FallingBlock
-                && let Some(i) = self.tnt_index.find(self.tnts.compact(), |t| t.id, id)
+                && let Some(i) = self
+                    .tnt_index
+                    .find_consecutive(self.tnts.compact(), |t| t.id, id)
             {
                 if let Some(t) = self.tnts.get_mut(i) {
                     super::tnt_sync::apply_tnt_data(t, *index, value, self.pack.assets.registry);
@@ -1040,7 +1042,10 @@ impl Game<'_> {
         // (the batched `RemoveEntities` path in `remove_entities` still
         // filters both lists once per packet). The removal shifts the tail
         // of its list; the index's next lookup validates and rebuilds.
-        if let Some(i) = self.tnt_index.find(self.tnts.compact(), |t| t.id, id) {
+        if let Some(i) = self
+            .tnt_index
+            .find_consecutive(self.tnts.compact(), |t| t.id, id)
+        {
             self.tnts.remove(i);
         }
         if let Some(i) = self.falling_index.find(&self.falling, |f| f.id, id) {

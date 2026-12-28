@@ -20,7 +20,7 @@ impl super::Game<'_> {
         }
         let Some(i) = self
             .tnt_index
-            .find(self.tnts.compact(), |t| t.id, id as u32)
+            .find_consecutive(self.tnts.compact(), |t| t.id, id as u32)
         else {
             return false;
         };

@@ -330,10 +330,11 @@ impl Game<'_> {
                         }
                     }
                     TrackedKind::Tnt => {
-                        if let Some(i) =
-                            self.tnt_index
-                                .find(self.tnts.compact(), |t| t.id, id as u32)
-                        {
+                        if let Some(i) = self.tnt_index.find_consecutive(
+                            self.tnts.compact(),
+                            |t| t.id,
+                            id as u32,
+                        ) {
                             self.tnts.update(i, |t| {
                                 t.position = at;
                                 t.set_ground_with_support(&mut scene, on_ground);
