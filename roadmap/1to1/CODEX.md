@@ -106,8 +106,9 @@ and the matching plan. Use four named SHA-256 values.
 | frames | [profile.json](frames.md) including the intended input digest |
 | workload | [Workload lock](workload.md) digest recorded in the frame profile |
 
-Store each cell in its own evidence directory. The mapping and residency
-evidence roles point to their respective JSONL event files with their frozen
+Store each cell in its own evidence directory. Mapping requires a [bound source inventory](mapping.md#bind-a-registered-run-to-its-source-world)
+with `workload-lock.json` and `world-inventory.jsonl` next to the mapping plan.
+The mapping and residency evidence roles point to their respective JSONL event files with their frozen
 profiles beside them. The presentation role points to `capture.json` with
 `profile.json` and all six frame streams beside it. The input role points to
 that same folder's `inputs.csv`. The native frames role points to the original
