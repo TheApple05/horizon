@@ -714,3 +714,93 @@ fn rejected_growth_does_not_revive_a_location_past_eof() {
         assert_eq!(fresh.read(chunk).unwrap().unwrap().compressed, [37; 23]);
     }
 }
+
+#[test]
+fn retained_reader_follows_the_slot_through_moves_reuse_and_clear() {
+    let dir = Directory::new();
+    let path = dir.region();
+    let a = ChunkPos::new(-32, 0);
+    let b = ChunkPos::new(-1, 31);
+    let mut writer = RegionFile::open_writable(&path, true).unwrap();
+    let mut early = RegionFile::open(&path).unwrap();
+    writer.write(a, &record(9)).unwrap();
+    let mut late = RegionFile::open(&path).unwrap();
+    let mut external = record(256 * 4096);
+    external.timestamp = 20;
+    external.compression = Compression::Lz4;
+    writer.write(a, &external).unwrap();
+    writer.write(b, &record(11)).unwrap();
+    for reader in [&mut late, &mut early] {
+        let got = reader.read(a).unwrap().unwrap();
+        assert_eq!(got.timestamp, external.timestamp);
+        assert_eq!(got.compression, external.compression);
+        assert_eq!(got.compressed, external.compressed);
+        assert_eq!(
+            reader.read(b).unwrap().unwrap().compressed,
+            record(11).compressed
+        );
+    }
+    assert!(writer.clear(a, 21).unwrap());
+    writer.write(b, &record(31)).unwrap();
+    assert!(late.read(a).unwrap().is_none());
+    assert!(early.read(a).unwrap().is_none());
+}
+
+#[test]
+fn stale_allocations_cannot_overwrite_or_clear_a_neighbors_commit() {
+    let dir = Directory::new();
+    let path = dir.region();
+    let a = ChunkPos::new(-32, 0);
+    let b = ChunkPos::new(-31, 0);
+    let mut writer = RegionFile::open_writable(&path, true).unwrap();
+    let mut stale = RegionFile::open_writable(&path, false).unwrap();
+    writer.write(a, &record(43)).unwrap();
+    let before = fs::read(&path).unwrap();
+    assert!(stale.write(b, &record(11)).is_err());
+    assert!(stale.clear(a, 22).is_err());
+    assert_eq!(fs::read(&path).unwrap(), before);
+    let mut fresh = RegionFile::open_writable(&path, false).unwrap();
+    fresh.write(b, &record(11)).unwrap();
+    assert_eq!(
+        fresh.read(a).unwrap().unwrap().compressed,
+        record(43).compressed
+    );
+}
+
+#[test]
+fn publication_excludes_masks_open_and_payload_reads_until_retry() {
+    let dir = Directory::new();
+    let path = dir.region();
+    let a = ChunkPos::new(-1, 31);
+    let mut writer = RegionFile::open_writable(&path, true).unwrap();
+    writer.write(a, &record(17)).unwrap();
+    let mut reader = RegionFile::open(&path).unwrap();
+    let publishing = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&path)
+        .unwrap();
+    fs4::FileExt::try_lock(&publishing).unwrap();
+    let busy = std::io::ErrorKind::WouldBlock;
+    assert_eq!(RegionFile::open(&path).err().unwrap().kind(), busy);
+    assert_eq!(
+        RegionFile::open_writable(&path, false)
+            .err()
+            .unwrap()
+            .kind(),
+        busy
+    );
+    assert_eq!(RegionFile::chunk_mask(&path).unwrap_err().kind(), busy);
+    assert_eq!(reader.read(a).unwrap_err().kind(), busy);
+    fs4::FileExt::unlock(&publishing).unwrap();
+    assert_eq!(
+        reader.read(a).unwrap().unwrap().compressed,
+        record(17).compressed
+    );
+    assert_eq!(RegionFile::chunk_mask(&path).unwrap()[15], 1 << 63);
+    writer.write(a, &record(18)).unwrap();
+    assert_eq!(
+        reader.read(a).unwrap().unwrap().compressed,
+        record(18).compressed
+    );
+}

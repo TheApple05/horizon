@@ -2,6 +2,9 @@
 //! as vanilla's `RegionFile` makes them (a file opened with `open_writable`).
 //! Exports never overwrite a file: use a separate directory for offline
 //! edits and copied .mcc data.
+//! RegionFile operations coordinate through the region file itself. Readers
+//! can return WouldBlock during publication. This does not protect against
+//! programs ignoring advisory locks or a crash between the two file updates.
 use crate::{
     compression::{Compression, invalid},
     nbt::{self, Limits, NamedTag},
@@ -63,7 +66,13 @@ pub struct RegionFile {
     used: Vec<bool>,
     /// Multiple retained locations claimed at least one common sector on open.
     overlapping: bool,
-    writable: bool,
+    access: Access,
+}
+
+enum Access {
+    ReadOnly,
+    Writable,
+    FailedRollback,
 }
 
 pub fn position_from_path(path: &Path) -> io::Result<ChunkPos> {
@@ -111,6 +120,38 @@ fn remove_if_exists(path: &Path) -> io::Result<()> {
     }
 }
 
+// Lock this open file, including through directory aliases. Never carry a
+// lock in the region cache or across NBT decoding or external staging.
+struct RegionLock<'a>(&'a File);
+impl<'a> RegionLock<'a> {
+    fn read(file: &'a File) -> io::Result<Self> {
+        fs4::FileExt::try_lock_shared(file)?;
+        Ok(Self(file))
+    }
+
+    fn write(file: &'a File) -> io::Result<Self> {
+        // A brief overlapping terrain read must not lose a save. Give
+        // existing readers time to finish, with a bound for a stuck peer.
+        for delay in [0, 1, 2, 4, 8, 16, 32, 64, 128] {
+            match fs4::FileExt::try_lock(file) {
+                Ok(()) => return Ok(Self(file)),
+                Err(fs4::TryLockError::WouldBlock) if delay == 0 => std::thread::yield_now(),
+                Err(fs4::TryLockError::WouldBlock) => {
+                    std::thread::sleep(std::time::Duration::from_millis(delay))
+                }
+                Err(e) => return Err(e.into()),
+            }
+        }
+        fs4::FileExt::try_lock(file)?;
+        Ok(Self(file))
+    }
+}
+impl Drop for RegionLock<'_> {
+    fn drop(&mut self) {
+        let _ = fs4::FileExt::unlock(self.0);
+    }
+}
+
 impl RegionFile {
     pub fn position(&self) -> ChunkPos {
         self.position
@@ -118,7 +159,7 @@ impl RegionFile {
     pub fn open(path: impl AsRef<Path>) -> io::Result<Self> {
         let path = path.as_ref().to_owned();
         let file = File::open(&path)?;
-        Self::from_file(path, file, false)
+        Self::from_file(path, file, Access::ReadOnly)
     }
 
     /// Open for reading and in-place writes (`write`, `clear`), creating an
@@ -131,7 +172,7 @@ impl RegionFile {
             .create(create)
             .truncate(false)
             .open(&path)?;
-        Self::from_file(path, file, true)
+        Self::from_file(path, file, Access::Writable)
     }
 
     /// Occupied local slots, with the same location validation as `chunks`.
@@ -139,9 +180,10 @@ impl RegionFile {
     /// allocation map. No chunk payloads or external records are opened.
     pub fn chunk_mask(path: impl AsRef<Path>) -> io::Result<[u64; 16]> {
         let path = path.as_ref();
-        let mut file = File::open(path)?;
+        let file = File::open(path)?;
         position_from_path(path)?;
-        let (header, len) = Self::read_header::<SECTOR>(&mut file)?;
+        let _lock = RegionLock::read(&file)?;
+        let (header, len) = Self::read_header::<SECTOR>(&file)?;
         let mut bits = [0u64; 16];
         for (i, word) in header.chunks_exact(4).enumerate() {
             if Self::location(word, len) != 0 {
@@ -151,7 +193,7 @@ impl RegionFile {
         Ok(bits)
     }
 
-    fn read_header<const N: usize>(file: &mut File) -> io::Result<([u8; N], u64)> {
+    fn read_header<const N: usize>(mut file: &File) -> io::Result<([u8; N], u64)> {
         let len = file.metadata()?.len();
         // Short headers read as far as possible. The rest stays zero.
         let mut header = [0; N];
@@ -178,9 +220,12 @@ impl RegionFile {
         }
     }
 
-    fn from_file(path: PathBuf, mut file: File, writable: bool) -> io::Result<Self> {
+    fn from_file(path: PathBuf, file: File, access: Access) -> io::Result<Self> {
         let position = position_from_path(&path)?;
-        let (header, len) = Self::read_header::<HEADER>(&mut file)?;
+        let (header, len) = {
+            let _lock = RegionLock::read(&file)?;
+            Self::read_header::<HEADER>(&file)?
+        };
         let mut offsets = [0; 1024];
         let mut timestamps = [0; 1024];
         for i in 0..1024 {
@@ -199,7 +244,7 @@ impl RegionFile {
             timestamps,
             used: Vec::new(),
             overlapping: false,
-            writable,
+            access,
         })
     }
 
@@ -273,7 +318,7 @@ impl RegionFile {
     }
 
     fn require_writable(&self) -> io::Result<()> {
-        if self.writable {
+        if matches!(self.access, Access::Writable) {
             Ok(())
         } else {
             Err(io::Error::new(
@@ -340,6 +385,10 @@ impl RegionFile {
         self.require_writable()?;
         let old = self.offsets[i];
         if old == 0 {
+            let _lock = RegionLock::read(&self.file)?;
+            if Self::current_slot(&self.file, i)?.0 != 0 {
+                return Err(invalid("region changed since open, reopen before clearing"));
+            }
             return Ok(false);
         }
         self.prepare_bitmap();
@@ -367,10 +416,19 @@ impl RegionFile {
     ) -> io::Result<()> {
         // A rejected write must preserve even the invalid locations that
         // vanilla would zero in the next successful full-header rewrite.
-        self.file.rewind()?;
-        let (before, len) = Self::read_header::<HEADER>(&mut self.file)?;
+        let mut file = &self.file;
+        let lock = RegionLock::write(file)?;
+        file.rewind()?;
+        let (before, len) = Self::read_header::<HEADER>(file)?;
         let mut header = [0; HEADER];
         for i in 0..1024 {
+            // Our allocation used the cached bitmap. A different writer
+            // may now own those sectors, even in another slot.
+            if Self::location(&before[i * 4..i * 4 + 4], len) != self.offsets[i]
+                || before[SECTOR + i * 4..SECTOR + i * 4 + 4] != self.timestamps[i].to_be_bytes()
+            {
+                return Err(invalid("region changed since open, reopen before writing"));
+            }
             header[i * 4..i * 4 + 4].copy_from_slice(&self.offsets[i].to_be_bytes());
             header[SECTOR + i * 4..SECTOR + i * 4 + 4]
                 .copy_from_slice(&self.timestamps[i].to_be_bytes());
@@ -385,38 +443,42 @@ impl RegionFile {
         let (mut written, mut changed) = (0, 0);
         let result = (|| {
             if !sectors.is_empty() {
-                self.file.seek(SeekFrom::Start(start))?;
-                write_counted(&mut self.file, sectors, &mut written)?;
+                file.seek(SeekFrom::Start(start))?;
+                write_counted(file, sectors, &mut written)?;
             }
-            self.file.rewind()?;
-            write_counted(&mut self.file, &header, &mut changed)?;
+            file.rewind()?;
+            write_counted(file, &header, &mut changed)?;
             publish()
         })();
         if let Err(error) = result {
             let restore = (|| -> io::Result<()> {
                 if changed > 0 {
-                    self.file.rewind()?;
-                    self.file.write_all(&before[..changed])?;
+                    // A second transient error in recovery must not expose
+                    // a new stub over the old external body. Rewind even
+                    // after a partial restore and retry the same prefix once.
+                    let mut restore_header = || {
+                        file.rewind()?;
+                        file.write_all(&before[..changed])
+                    };
+                    restore_header().or_else(|_| restore_header())?;
                 }
                 // Even growth alone can revive an ignored location past EOF.
                 // Never truncate a tail extending beyond our own write.
                 let end = start + written as u64;
                 if written > 0 && end > len {
-                    if self.file.metadata()?.len() != end {
-                        return Err(invalid("unexpected region length during rollback"));
-                    }
-                    self.file.set_len(len)?;
+                    Self::undo_growth(file, len, end, &before)?;
                 }
                 Ok(())
             })();
             if let Err(rollback) = restore {
-                self.writable = false;
+                self.access = Access::FailedRollback;
                 return Err(io::Error::other(format!(
                     "region update failed ({error}), restoring header failed ({rollback})"
                 )));
             }
             return Err(error);
         }
+        drop(lock);
         let old = std::mem::replace(&mut self.offsets[slot], location);
         self.timestamps[slot] = timestamp;
         if old != 0 {
@@ -425,6 +487,36 @@ impl RegionFile {
         Ok(())
     }
 
+    fn undo_growth(mut file: &File, len: u64, end: u64, before: &[u8; HEADER]) -> io::Result<()> {
+        let check_end = || {
+            if file.metadata()?.len() != end {
+                return Err(invalid("unexpected region length during rollback"));
+            }
+            Ok(())
+        };
+        check_end()?;
+        if file.set_len(len).is_ok() {
+            return Ok(());
+        }
+        check_end()?;
+        if let Err(error) = file.set_len(len) {
+            // A mapped file on Windows can grow but refuse truncation.
+            // Keep ignored slots absent even with the longer file. Touch
+            // only locations newly revived by our own growth and report
+            // the failed rollback regardless of this repair's success.
+            check_end()?;
+            for (i, word) in before[..SECTOR].chunks_exact(4).enumerate() {
+                if Self::location(word, len) == 0 && Self::location(word, end) != 0 {
+                    file.seek(SeekFrom::Start((i * 4) as u64))?;
+                    file.write_all(&[0; 4])?;
+                }
+            }
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    /// Index snapshot at open, updated by this handle's own commits.
     pub fn chunks(&self) -> impl Iterator<Item = (ChunkPos, u32)> + '_ {
         self.offsets
             .iter()
@@ -433,16 +525,34 @@ impl RegionFile {
             .map(|(i, _)| (position(self.position, i), self.timestamps[i]))
     }
 
+    // Read the location and its matching timestamp in a single span. The
+    // old location may already have been recycled for an unrelated chunk.
+    fn current_slot(mut file: &File, i: usize) -> io::Result<(u32, u32)> {
+        file.seek(SeekFrom::Start((i * 4) as u64))?;
+        let (header, len) = Self::read_header::<{ SECTOR + 4 }>(file)?;
+        Ok((
+            Self::location(&header[..4], len),
+            u32::from_be_bytes(header[SECTOR..].try_into().unwrap()),
+        ))
+    }
+
+    /// Read the current committed slot, even on a retained handle.
     pub fn read(&mut self, chunk: ChunkPos) -> io::Result<Option<ChunkRecord>> {
+        if matches!(self.access, Access::FailedRollback) {
+            return Err(invalid(
+                "region rollback failed, inspect the region before reuse",
+            ));
+        }
         let i = slot(self.position, chunk)?;
-        let offset = self.offsets[i];
+        let mut file = &self.file;
+        let _lock = RegionLock::read(file)?;
+        let (offset, timestamp) = Self::current_slot(file, i)?;
         if offset == 0 {
             return Ok(None);
         }
-        self.file
-            .seek(SeekFrom::Start(u64::from(offset >> 8) * SECTOR as u64))?;
+        file.seek(SeekFrom::Start(u64::from(offset >> 8) * SECTOR as u64))?;
         let mut header = [0; 5];
-        self.file.read_exact(&mut header)?;
+        file.read_exact(&mut header)?;
         let len = u32::from_be_bytes(header[..4].try_into().unwrap()) as usize;
         if len < 1 || len as u64 + 4 > (u64::from(offset & 255) * SECTOR as u64) {
             return Err(invalid("invalid chunk payload length"));
@@ -463,13 +573,13 @@ impl RegionFile {
             data
         } else {
             let mut data = vec![0; len - 1];
-            self.file.read_exact(&mut data)?;
+            file.read_exact(&mut data)?;
             data
         };
         Ok(Some(ChunkRecord {
             compression,
             compressed,
-            timestamp: self.timestamps[i],
+            timestamp,
         }))
     }
 
@@ -530,7 +640,7 @@ fn temporary_file(parent: &Path) -> io::Result<(PathBuf, File)> {
 }
 
 /// Like write_all, retaining progress for rollback on an I/O error.
-fn write_counted(file: &mut File, bytes: &[u8], written: &mut usize) -> io::Result<()> {
+fn write_counted(mut file: &File, bytes: &[u8], written: &mut usize) -> io::Result<()> {
     while *written < bytes.len() {
         match file.write(&bytes[*written..]) {
             Ok(0) => return Err(io::ErrorKind::WriteZero.into()),

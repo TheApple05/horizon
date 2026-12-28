@@ -1798,6 +1798,7 @@ name = "horizon-world"
 version = "0.1.0"
 dependencies = [
  "flate2",
+ "fs4",
  "horizon-core",
  "libm",
  "log",
