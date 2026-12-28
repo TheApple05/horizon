@@ -148,6 +148,40 @@ class ResidencyTests(unittest.TestCase):
         self.assertEqual(report["steady_growth_bytes"], 211999999)
         self.assertEqual(report["swap_out_bytes"], 4096)
 
+    def test_initial_high_water_cannot_hide_subsequent_steady_growth(self):
+        profile, rows = below()
+        rows[5].update(bytes=100_000_000, platform_bytes=400_000_000)
+        # Repeat the same quiescent workload four times with a shared base
+        # and helper copies. All changes occur in committed sequence order.
+        rows[6:8] = [
+            dict(op="steady", ns=5, platform_bytes=400_000_000),
+            dict(rows[6], ns=5),
+            dict(op="steady", ns=5, platform_bytes=300_000_000),
+            dict(rows[5], id=4, backing=3, bytes=50_000_000, platform_bytes=350_000_000),
+            dict(op="steady", ns=5, platform_bytes=350_000_000),
+            dict(rows[5], id=5, backing=4, bytes=40_000_000, platform_bytes=390_000_000),
+            dict(op="steady", ns=5, platform_bytes=390_000_000),
+            dict(rows[6], id=5, platform_bytes=350_000_000),
+            dict(rows[6], id=4), rows[7],
+        ]
+        seal(profile, rows)
+        report = reduce(profile, rows)
+        self.assertEqual(report["status"], "OPEN")
+        self.assertEqual(report["steady_growth_bytes"], 0)  # above the first checkpoint
+        self.assertEqual(report["steady_checkpoints"], 4)
+        self.assertEqual(report["steady_max_increase_bytes"], 90_000_000)
+        self.assertEqual(report["steady_growth_witness"], dict(
+            earlier=dict(seq=8, ns=5, bytes=300_000_000),
+            later=dict(seq=12, ns=5, bytes=390_000_000)))
+        # Transient changes between decreasing checkpoints are peak charges only.
+        del rows[12], rows[10]
+        seal(profile, rows)
+        report = reduce(profile, rows)
+        self.assertEqual(report["status"], "BELOW_LIMIT")
+        self.assertEqual(report["steady_checkpoints"], 2)
+        self.assertEqual(report["steady_max_increase_bytes"], 0)
+        self.assertIsNone(report["steady_growth_witness"])
+
     def test_binding_schema_balance_and_lost_observations(self):
         for index, changes in [
             (0, dict(profile_sha256="0" * 64)), (1, dict(bytes=True)), (1, dict(space="gpu")),
