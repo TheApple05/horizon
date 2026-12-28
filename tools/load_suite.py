@@ -466,12 +466,14 @@ def run(args):
         report["renderer"] = ctl("status")["renderer"]
         load.effects(ctl, report, "start")
         if args.scene == "chunks":
+            ctl.work_started = time.perf_counter()
             flight(ctl, args, report, sampler)
         else:
             if args.warmup:
                 warmup(ctl, args, report)
             area = setup(ctl, args, report)
             ctl("stats reset")
+            ctl.work_started = time.perf_counter()
             begin = time.time()
             watch(args, ctl, area, report)
             end = time.time()
@@ -517,6 +519,8 @@ def main():
     p.add_argument("--detail", choices=("plain", "audit"), default="plain")
     p.add_argument("--base-world", type=Path, help="private copy of a prepared world")
     p.add_argument("--start-frozen", action="store_true", help="stage before the first world tick (state-digest feature)")
+    p.add_argument("--lock-seeds", action="store_true",
+                   help="synchronize test randoms for matched replays (serial mob tick path)")
     p.add_argument("--warmup", type=int, default=0, help="empty ticks before staging, to match a frozen reference clock")
     p.add_argument("--shots", action="store_true")
     p.add_argument("--mix", action="store_true", help="full mixer with silent device output in testing builds")
@@ -526,6 +530,8 @@ def main():
     args = p.parse_args()
     if args.base_world and (not args.start_frozen or args.scene == "chunks"):
         p.error("world replay requires --start-frozen and a fixed scene")
+    if args.lock_seeds and not args.start_frozen:
+        p.error("--lock-seeds needs --start-frozen and state-digest support")
     if args.warmup and (not args.start_frozen or not 1 <= args.warmup <= 8192):
         p.error("--warmup requires --start-frozen and at most 8192 empty ticks")
     if args.start_frozen and args.scene == "chunks":

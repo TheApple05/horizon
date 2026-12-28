@@ -854,7 +854,8 @@ def session(args, report, world="Load"):
             env["HORIZON_STATE_DIGEST_FREEZE"] = "1"
         # Timed TNT replays need the same contacts and block order as audits.
         # Keep timing the ordinary parallel mob path in the other plain scenes.
-        if args.detail == "audit" or (report["start_frozen"] and args.scene in ("live", "burst", "chain")):
+        if (args.detail == "audit" or getattr(args, "lock_seeds", False)
+                or (report["start_frozen"] and args.scene in ("live", "burst", "chain"))):
             env["HORIZON_TEST_SEEDS"] = "1"
             report["repeat_unseeded_rng"] = True
         cmd = [str(args.client.resolve()), "--resources", str(args.resources.resolve()), "--game-dir", temp,
@@ -898,7 +899,11 @@ def session(args, report, world="Load"):
                             report["forced_stop"] = True
                             proc.kill()
                             proc.wait()
-                report["shutdown_s"] = time.perf_counter() - close_start
+                stopped = time.perf_counter()
+                report["shutdown_s"] = stopped - close_start
+                if hasattr(ctl, "work_started"):
+                    # Include queued work, checks, recovery and the terminal save.
+                    report["through_exit_s"] = stopped - ctl.work_started
                 sampler.stop.set()
                 sampler.join(timeout=3)
                 watchdog.join(timeout=3)
@@ -1043,7 +1048,7 @@ def run(args):
                 handler = guest_controls(guest, args.out / "observer" if args.shots else None)
                 ctl("stats reset")
             began = time.time()
-            wall_start = time.perf_counter()
+            ctl.work_started = wall_start = time.perf_counter()
             rows = observe(args, ctl, report, proc, handler)
             ended = time.time()
             report.update(sampler.summary([(began, ended)]))
