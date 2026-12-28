@@ -411,3 +411,67 @@ fn a_chunk_write_rewrites_the_whole_region_header() {
     }
     assert_eq!(bytes[4096 + 20..4096 + 24], 12345u32.to_be_bytes());
 }
+
+#[test]
+fn location_sector_matches_every_slot_without_requiring_a_payload() {
+    let dir = Directory::new();
+    let path = dir.region();
+    assert_eq!(
+        RegionFile::chunk_mask(&path).unwrap_err().kind(),
+        std::io::ErrorKind::NotFound
+    );
+    for len in [0, 3, 4095, 4096, 8191, 8192, 8193, 3 * 4096, 4 * 4096 - 1] {
+        let mut bytes = vec![0u8; 4 * 4096];
+        for (i, word) in bytes[..4096].chunks_exact_mut(4).enumerate() {
+            let location: u32 = [0, 1, 257, 512, 513, 767, 769, 1025, u32::MAX][i % 9];
+            word.copy_from_slice(&location.to_be_bytes());
+        }
+        bytes[4096..8192].fill(255);
+        fs::write(&path, &bytes[..len]).unwrap();
+        let bits = RegionFile::chunk_mask(&path).unwrap();
+        let mut seen = [false; 1024];
+        for (chunk, _) in RegionFile::open(&path).unwrap().chunks() {
+            seen[(chunk.x + 32 + chunk.z * 32) as usize] = true;
+        }
+        for (i, observed) in seen.into_iter().enumerate() {
+            let expected = match i % 9 {
+                4 | 5 => len >= 8192,
+                6 => len >= 12288,
+                _ => false,
+            };
+            assert_eq!(observed, expected, "full open at {len} slot {i}");
+            assert_eq!(
+                bits[i / 64] & (1 << (i % 64)) != 0,
+                expected,
+                "mask at {len} slot {i}"
+            );
+        }
+    }
+}
+
+#[test]
+fn clearing_first_after_reopen_preserves_the_other_allocations() {
+    let dir = Directory::new();
+    let a = ChunkPos::new(-32, 0);
+    let b = ChunkPos::new(-31, 0);
+    let c = ChunkPos::new(-1, 31);
+    {
+        let mut file = RegionFile::open_writable(dir.region(), true).unwrap();
+        file.write(a, &record(7)).unwrap();
+        file.write(b, &record(4500)).unwrap();
+    }
+    let mut file = RegionFile::open_writable(dir.region(), false).unwrap();
+    assert!(file.clear(a, 2).unwrap());
+    file.write(c, &record(8000)).unwrap();
+    drop(file);
+    let mut reader = RegionFile::open(dir.region()).unwrap();
+    assert!(reader.read(a).unwrap().is_none());
+    assert_eq!(
+        reader.read(b).unwrap().unwrap().compressed,
+        record(4500).compressed
+    );
+    assert_eq!(
+        reader.read(c).unwrap().unwrap().compressed,
+        record(8000).compressed
+    );
+}

@@ -59,7 +59,7 @@ pub struct RegionFile {
     offsets: [u32; 1024],
     timestamps: [u32; 1024],
     /// The sectors in use (`RegionBitmap`): the header's two and every
-    /// chunk's.
+    /// chunk's. Empty until the first mutation.
     used: Vec<bool>,
 }
 
@@ -131,52 +131,82 @@ impl RegionFile {
         Self::from_file(path, file)
     }
 
-    fn from_file(path: PathBuf, mut file: File) -> io::Result<Self> {
-        let position = position_from_path(&path)?;
+    /// Occupied local slots, with the same location validation as `chunks`.
+    /// Far terrain needs neither the second (timestamp) sector nor a writer's
+    /// allocation map. No chunk payloads or external records are opened.
+    pub fn chunk_mask(path: impl AsRef<Path>) -> io::Result<[u64; 16]> {
+        let path = path.as_ref();
+        let mut file = File::open(path)?;
+        position_from_path(path)?;
+        let (header, len) = Self::read_header::<SECTOR>(&mut file)?;
+        let mut bits = [0u64; 16];
+        for (i, word) in header.chunks_exact(4).enumerate() {
+            if Self::location(word, len) != 0 {
+                bits[i / 64] |= 1 << (i % 64);
+            }
+        }
+        Ok(bits)
+    }
+
+    fn read_header<const N: usize>(file: &mut File) -> io::Result<([u8; N], u64)> {
         let len = file.metadata()?.len();
-        // RegionFile's constructor: a short header (an empty or truncated file)
-        // reads as far as it goes, the rest stays zero (no chunks).
-        let mut header = [0; HEADER];
+        // Short headers read as far as possible. The rest stays zero.
+        let mut header = [0; N];
         let mut read = 0;
-        while read < HEADER {
+        while read < N {
             match file.read(&mut header[read..])? {
                 0 => break,
                 n => read += n,
             }
         }
+        Ok((header, len))
+    }
+
+    fn location(word: &[u8], len: u64) -> u32 {
+        let offset = u32::from_be_bytes(word.try_into().unwrap());
+        // Vanilla drops entries overlapping the header, with no sectors,
+        // or starting past EOF. Starting exactly at EOF is allowed here.
+        let start = offset >> 8;
+        let count = offset & 255;
+        if start < 2 || count == 0 || u64::from(start) * SECTOR as u64 > len {
+            0
+        } else {
+            offset
+        }
+    }
+
+    fn from_file(path: PathBuf, mut file: File) -> io::Result<Self> {
+        let position = position_from_path(&path)?;
+        let (header, len) = Self::read_header::<HEADER>(&mut file)?;
         let mut offsets = [0; 1024];
         let mut timestamps = [0; 1024];
         for i in 0..1024 {
-            offsets[i] = u32::from_be_bytes(header[i * 4..i * 4 + 4].try_into().unwrap());
+            offsets[i] = Self::location(&header[i * 4..i * 4 + 4], len);
             timestamps[i] = u32::from_be_bytes(
                 header[SECTOR + i * 4..SECTOR + i * 4 + 4]
                     .try_into()
                     .unwrap(),
             );
-            if offsets[i] == 0 {
-                continue;
-            }
-            let start = offsets[i] >> 8;
-            let count = offsets[i] & 255;
-            // Vanilla drops entries that overlap the header, are empty or start past
-            // the end of the file (logged as invalid sectors).
-            if start < 2 || count == 0 || u64::from(start) * SECTOR as u64 > len {
-                offsets[i] = 0;
-            }
         }
-        let mut region = Self {
+        Ok(Self {
             file,
             path,
             position,
             offsets,
             timestamps,
             used: Vec::new(),
-        };
-        region.force(0, 2);
-        for offset in offsets.into_iter().filter(|&o| o != 0) {
-            region.force((offset >> 8) as usize, (offset & 255) as usize);
+        })
+    }
+
+    // A sparse file can have millions of sectors but only one chunk.
+    // Materialize the same bitmap in the same order before any mutation.
+    fn prepare_bitmap(&mut self) {
+        if self.used.is_empty() {
+            self.force(0, 2);
+            for offset in self.offsets.into_iter().filter(|&o| o != 0) {
+                self.force((offset >> 8) as usize, (offset & 255) as usize);
+            }
         }
-        Ok(region)
     }
 
     /// `RegionBitmap.force`.
@@ -223,6 +253,7 @@ impl RegionFile {
         let required = (record.compressed.len() + 5).div_ceil(SECTOR);
         let external = required >= 256;
         let sectors = if external { 1 } else { required };
+        self.prepare_bitmap();
         let start = self.allocate(sectors);
         if start + sectors > 0x100_0000 {
             self.free(start, sectors);
@@ -282,6 +313,7 @@ impl RegionFile {
         if old == 0 {
             return Ok(false);
         }
+        self.prepare_bitmap();
         self.offsets[i] = 0;
         self.timestamps[i] = timestamp;
         self.write_header()?;
