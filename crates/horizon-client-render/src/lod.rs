@@ -1046,6 +1046,33 @@ impl ReducedColumns {
             levels: std::array::from_fn(|_| std::sync::OnceLock::new()),
         }
     }
+    /// Write one aligned chunk into a tile that samples cells up to one
+    /// chunk wide. The mask protects even known air from later seed samples.
+    fn write_chunk(
+        &self,
+        (cx, cz): (i32, i32),
+        level: u8,
+        samples: &mut Arc<Vec<Column>>,
+        mask: &mut [u64; 4],
+    ) -> bool {
+        let stride = 1usize << level;
+        let side = CELLS / stride;
+        let x0 = cx.rem_euclid(stride as i32) as usize * side;
+        let z0 = cz.rem_euclid(stride as i32) as usize * side;
+        let mut changed = false;
+        for z in 0..side {
+            for x in 0..side {
+                let index = (z0 + z) * CELLS + x0 + x;
+                let column = self.get(x * stride, z * stride, stride);
+                if samples[index] != *column {
+                    Arc::make_mut(samples)[index] = column.clone();
+                    changed = true;
+                }
+                mask[index / 64] |= 1 << (index % 64);
+            }
+        }
+        changed
+    }
     fn get(&self, x: usize, z: usize, width: usize) -> &Column {
         if width == 1 {
             return &self.columns[z * 16 + x];
@@ -1257,8 +1284,8 @@ pub struct Lod {
     dirty: FxHashMap<TileKey, u64>,
     /// The newest revision of each active tile's mesh.
     mesh_version: FxHashMap<TileKey, u64>,
-    /// The newest revision accepted by the renderer for each active tile.
-    /// Older in-flight results can still fill a hole while a newer job waits.
+    /// Last accepted mesh version, or the floor just before this selection's
+    /// first version. Only jobs from this selection can fill a hole.
     shown_version: FxHashMap<TileKey, u64>,
     /// Cancellation tokens for queued or running jobs of active tiles.
     mesh_cancel: FxHashMap<TileKey, Arc<AtomicBool>>,
@@ -1651,19 +1678,31 @@ impl Lod {
     /// resident chunks (`game.raycast`); water is passed, as the view's ray
     /// passes it.
     pub fn ground(&self, x: i32, z: i32) -> Option<(i32, BlockStateId)> {
-        (0..=MAX_LEVEL).find_map(|level| {
+        for level in 0..=MAX_LEVEL {
             let size = 16 << level;
             let key = TileKey {
                 x: x.div_euclid(size),
                 z: z.div_euclid(size),
                 level,
             };
-            let columns = self.ready.get(&key).filter(|c| c.len() == CELLS * CELLS)?;
+            let Some(columns) = self.ready.get(&key).filter(|c| c.len() == CELLS * CELLS) else {
+                continue;
+            };
+            // The mesh reads a visited chunk over a late tile up to a
+            // 16-block stride. Aim at the precise block, including known air.
+            if level <= 4
+                && let Some(visited) = self.saved.get(&(x >> 4, z >> 4))
+            {
+                let surface = visited[((z & 15) * 16 + (x & 15)) as usize].surface?;
+                return Some((surface.height, surface.state));
+            }
             let cell = size / CELLS as i32;
             let (cx, cz) = ((x - key.x * size) / cell, (z - key.z * size) / cell);
-            let surface = columns[cz as usize * CELLS + cx as usize].surface?;
-            Some((surface.height, surface.state))
-        })
+            if let Some(surface) = columns[cz as usize * CELLS + cx as usize].surface {
+                return Some((surface.height, surface.state));
+            }
+        }
+        None
     }
     pub fn stats(&self) -> (usize, usize) {
         (self.active.len(), self.ready.len())
@@ -1750,7 +1789,11 @@ impl Lod {
         let version = self.next_version;
         self.next_version += 1;
         self.dirty.insert(key, version);
-        self.mesh_version.insert(key, version);
+        if self.mesh_version.insert(key, version).is_none() {
+            // More than one job can be running when a tile leaves the view.
+            // Its last cancellation token cannot stop all the older replies.
+            self.shown_version.insert(key, version - 1);
+        }
         self.meshed.remove(&key);
         self.unmeshed.insert(key);
     }
@@ -2092,6 +2135,26 @@ impl Lod {
     pub fn sampling(&self) -> bool {
         !self.pending.is_empty()
     }
+    /// A tile can arrive after this observation. Its mesh and edges then
+    /// read the observed columns over the seed, without updating the tile.
+    /// Before dropping that override, preserve what was actually drawn so
+    /// eviction loses no detail and a return to seed data counts as an edit.
+    fn retain_observation(&mut self, chunk: (i32, i32)) {
+        let Some(previous) = self.reduced.remove(&chunk) else {
+            return;
+        };
+        for level in 0..=4 {
+            let key = TileKey {
+                x: chunk.0 >> level,
+                z: chunk.1 >> level,
+                level,
+            };
+            if let Some(samples) = self.ready.get_mut(&key) {
+                let mask = self.detail_masks.entry(key).or_default();
+                previous.write_chunk(chunk, level, samples, mask);
+            }
+        }
+    }
     /// Keeps a visited chunk's summary, unless it is unchanged.
     fn finish_observed(&mut self, key: (i32, i32), columns: ReducedColumns) {
         // A single worker sends summaries in order. Even an unchanged
@@ -2109,11 +2172,13 @@ impl Lod {
         {
             return;
         }
-        if !self.saved.contains_key(&key) {
+        if self.saved.contains_key(&key) {
+            self.retain_observation(key);
+        } else {
             while self.saved.len() >= MAX_SAVED {
                 if let Some(old) = self.saved_order.pop_front() {
                     self.saved.remove(&old);
-                    self.reduced.remove(&old);
+                    self.retain_observation(old);
                 }
             }
             self.saved_order.push_back(key);
@@ -2173,34 +2238,8 @@ impl Lod {
             let Some(samples) = self.ready.get_mut(&key) else {
                 continue;
             };
-            let [ox, _, oz] = key.origin();
-            let stride = key.size() / 16;
-            let x0 = ((cx * 16 - ox + stride - 1).div_euclid(stride)).clamp(0, 16);
-            let x1 = (((cx + 1) * 16 - ox + stride - 1).div_euclid(stride)).clamp(0, 16);
-            let z0 = ((cz * 16 - oz + stride - 1).div_euclid(stride)).clamp(0, 16);
-            let z1 = (((cz + 1) * 16 - oz + stride - 1).div_euclid(stride)).clamp(0, 16);
-            if x0 == x1 || z0 == z1 {
-                continue;
-            }
             let mask = self.detail_masks.entry(key).or_default();
-            let mut changed = false;
-            for z in z0..z1 {
-                for x in x0..x1 {
-                    let index = (z * 16 + x) as usize;
-                    let column = columns.get(
-                        (ox + x * stride).rem_euclid(16) as usize,
-                        (oz + z * stride).rem_euclid(16) as usize,
-                        stride as usize,
-                    );
-                    // Copied (from a mesh job's snapshot) only to change it.
-                    if samples[index] != *column {
-                        Arc::make_mut(samples)[index] = column.clone();
-                        changed = true;
-                    }
-                    mask[index / 64] |= 1 << (index % 64);
-                }
-            }
-            if changed {
+            if columns.write_chunk((cx, cz), level, samples, mask) {
                 modified.push(key);
             }
         }
