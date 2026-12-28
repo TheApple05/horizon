@@ -47,11 +47,23 @@ pub struct EntityMirror {
 }
 
 impl EntityMirror {
-    /// Most metadata runs follow pairing order. Confirm the actual key
+    /// Movement, velocity and data can follow each other for a row, then
+    /// move on in pairing order. Confirm the actual key
     /// before using its dense slot, including after a swap or fresh level.
-    fn data_row(&mut self, id: i32) -> Option<&mut Entity> {
-        let at = if self.entities.get_index(self.next_data).is_some_and(|(key, _)| *key == id) {
+    fn update_row(&mut self, id: i32) -> Option<&mut Entity> {
+        let at = if self
+            .entities
+            .get_index(self.next_data)
+            .is_some_and(|(key, _)| *key == id)
+        {
             self.next_data
+        } else if self.next_data > 0
+            && self
+                .entities
+                .get_index(self.next_data - 1)
+                .is_some_and(|(key, _)| *key == id)
+        {
+            self.next_data - 1
         } else {
             self.entities.get_index_of(&id)?
         };
@@ -102,7 +114,7 @@ impl EntityMirror {
                 }
             }
             C::SetEntityData(SetEntityData { id, values }) => {
-                if let Some(entity) = self.data_row(*id) {
+                if let Some(entity) = self.update_row(*id) {
                     // A single entry may replace only its own slot. A second
                     // field or a custom value keeps the ordinary ordered merge.
                     if matches!(entity.data.as_ref(), [] | [(8, ..)])
@@ -145,19 +157,19 @@ impl EntityMirror {
                 }
             }
             C::SetEntityMotion(p) => {
-                if let Some(entity) = self.entities.get_mut(&p.id) {
+                if let Some(entity) = self.update_row(p.id) {
                     entity.add.velocity = p.velocity;
                 }
             }
             C::RotateHead(p) => {
-                if let Some(entity) = self.entities.get_mut(&p.id) {
+                if let Some(entity) = self.update_row(p.id) {
                     entity.add.head_yaw = p.head_yaw;
                 }
             }
             C::MoveEntityPos(play::MoveEntityPos(m))
             | C::MoveEntityPosRot(play::MoveEntityPosRot(m))
             | C::MoveEntityRot(play::MoveEntityRot(m)) => {
-                if let Some(entity) = self.entities.get_mut(&m.id) {
+                if let Some(entity) = self.update_row(m.id) {
                     if let Some(delta) = &m.delta {
                         // handleMoveEntity: the delta counts from the codec's base, which
                         // then moves to the delta's end, and the entity with it.
@@ -171,7 +183,7 @@ impl EntityMirror {
                 }
             }
             C::EntityPositionSync(p) => {
-                if let Some(entity) = self.entities.get_mut(&p.id) {
+                if let Some(entity) = self.update_row(p.id) {
                     entity.base = p.path.end();
                     entity.add.position = entity.base;
                     entity.add.yaw = pack_degrees(p.yaw);
@@ -179,7 +191,7 @@ impl EntityMirror {
                 }
             }
             C::TeleportEntity(p) => {
-                if let Some(entity) = self.entities.get_mut(&p.id) {
+                if let Some(entity) = self.update_row(p.id) {
                     let at = entity.add.position;
                     let axis = |bit: i32, i: usize| {
                         if p.relatives & bit != 0 {
@@ -421,6 +433,10 @@ mod tests {
         for mirror in [&mut single, &mut all] {
             mirror.apply(&add(124, [1.0; 3]));
             for id in [1, 3, 124] {
+                mirror.apply(&C::SetEntityMotion(SetEntityMotion {
+                    id,
+                    velocity: [0.0, f64::from(id) / 512., 0.0],
+                }));
                 mirror.apply(&C::SetEntityData(SetEntityData {
                     id,
                     values: vec![(
