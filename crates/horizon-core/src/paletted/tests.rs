@@ -1,6 +1,16 @@
 use super::*;
 const BLOCKS: Strategy = Strategy::blocks(16);
 
+#[test]
+fn a_section_stamp_cannot_repeat_after_the_edit_counter_wraps() {
+    let mut palette = PalettedContainer::new(BLOCKS, 0);
+    let original = palette.stamp();
+    palette.identity.edits = u32::MAX;
+    palette.set(47, 3);
+    assert_ne!(palette.stamp(), original);
+    assert_eq!(palette.get(47), 3);
+}
+
 /// A container whose palette keeps a value no cell uses, so its own storage is
 /// not the saved form.
 fn stale_palette() -> PalettedContainer {

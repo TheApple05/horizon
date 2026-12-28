@@ -316,7 +316,7 @@ pub struct Packed {
 
 /// A container's identity for a reader that remembers what it read: `uid` is unique among every
 /// container ever made (a clone, which is copy-on-write's way of editing a shared one, gets a new
-/// one), `edits` counts the `set` calls of this container since it was made. A reader that kept
+/// one), `edits` counts the `set` calls under that uid. A reader that kept
 /// `(uid, edits)` and finds the same pair later knows the entries are the ones it read.
 #[derive(Debug)]
 struct Identity {
@@ -525,8 +525,7 @@ pub struct PalettedContainer {
 }
 impl PalettedContainer {
     /// `(uid, edits)`: equal to an earlier answer only if this is the same container and none of
-    /// its entries was written since (`edits` wraps after 2^32 writes; a reader that keeps a
-    /// stamp for that long is not one this serves).
+    /// its entries was written since. On counter rollover the container gets a fresh uid.
     #[inline]
     pub fn stamp(&self) -> (u64, u32) {
         (self.identity.uid, self.identity.edits)
@@ -942,6 +941,10 @@ impl PalettedContainer {
     pub fn set(&mut self, i: usize, value: u32) -> u32 {
         self.decompress_words();
         self.identity.edits = self.identity.edits.wrapping_add(1);
+        if self.identity.edits == 0 {
+            // A thread-local section cache may outlive a whole counter cycle.
+            self.identity = Identity::default();
+        }
         if (self.saved_nbt.get().is_some() || self.packed_once.0.load(Ordering::Relaxed))
             && self.get(i) != value
         {
