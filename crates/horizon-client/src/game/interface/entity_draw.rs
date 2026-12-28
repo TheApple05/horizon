@@ -136,8 +136,13 @@ impl Game<'_> {
             let mobs = self.mob_geometry(camera, alpha);
             let bobber = std::cell::LazyCell::new(|| self.fishing_geometry(camera, alpha));
             let flashes = self.tnt_flashes();
-            let (prepared, retired) =
-                self.prepare_tnt_draws(camera, alpha, flashes, &mut scratch.tnt);
+            let (prepared, retired) = self.prepare_tnt_draws(
+                camera,
+                alpha,
+                flashes,
+                &mut scratch.tnt,
+                &mut scratch.tnt_shadows,
+            );
             let live_rows = self
                 .tnts
                 .iter()

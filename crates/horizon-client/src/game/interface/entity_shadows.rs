@@ -3,6 +3,7 @@
 //! Horizon keeps in their own lists. The quads are `horizon_client::shadows`.
 use super::Game;
 use glam::DVec3;
+use horizon_client::join_seq::ListStamp;
 use horizon_client::shadows::{mob_casters, shadow_params};
 use horizon_core::geometry::Vec3;
 
@@ -19,23 +20,52 @@ fn lerp(p: Vec3, q: Vec3, alpha: f64) -> DVec3 {
 /// enter the frustum even if the TNT itself is completely outside it.
 #[derive(Default)]
 pub(super) struct TntShadows {
-    at: Option<(horizon_client::join_seq::ListStamp, DVec3, f64)>,
+    at: Option<(ListStamp, DVec3, f64)>,
     pub(super) rows: Vec<(u32, DVec3)>,
 }
 
 impl TntShadows {
+    pub(super) fn current(&self, stamp: ListStamp, camera: DVec3, alpha: f64) -> bool {
+        // shadow_gates reaches strictly less than 16 blocks. Gather out
+        // to 20 so a camera move <= 3 cannot introduce a missing caster.
+        self.at.is_some_and(|(key, origin, phase)| {
+            key == stamp && phase == alpha && origin.distance_squared(camera) <= 9.0
+        })
+    }
+
+    pub(super) fn nearby(
+        previous: Vec3,
+        position: Vec3,
+        camera: DVec3,
+        alpha: f64,
+    ) -> Option<DVec3> {
+        // Interpolate before checking range, including fast projectiles.
+        let at = lerp(previous, position, alpha);
+        (at.distance_squared(camera) < 400.0).then_some(at)
+    }
+
+    /// A parallel model pass already visited all live rows. Store its
+    /// independent caster runs in list order for the later shadow pass.
+    pub(super) fn gathered(
+        &mut self,
+        stamp: ListStamp,
+        camera: DVec3,
+        alpha: f64,
+        rows: impl Iterator<Item = (u32, DVec3)>,
+    ) {
+        self.at = None;
+        self.rows.clear();
+        self.rows.extend(rows);
+        self.at = Some((stamp, camera, alpha));
+    }
+
     pub(super) fn prepare(
         &mut self,
         list: &horizon_client::join_seq::sweep::Sweep<super::tnt::PrimedTnt>,
         camera: DVec3,
         alpha: f64,
     ) {
-        // shadow_gates reaches strictly less than 16 blocks. Gather out
-        // to 20 so a camera move <= 3 cannot introduce a missing caster.
-        // Interpolate *before* checking range, including fast projectiles.
-        if self.at.is_some_and(|(stamp, origin, phase)| {
-            stamp == list.stamp() && phase == alpha && origin.distance_squared(camera) <= 9.0
-        }) {
+        if self.current(list.stamp(), camera, alpha) {
             return;
         }
         self.at = None;
@@ -48,8 +78,7 @@ impl TntShadows {
                 &mut self.rows,
                 |part, out| {
                     for tnt in part {
-                        let at = lerp(tnt.previous, tnt.position, alpha);
-                        if at.distance_squared(camera) < 400.0 {
+                        if let Some(at) = Self::nearby(tnt.previous, tnt.position, camera, alpha) {
                             out.push((tnt.id, at));
                         }
                     }

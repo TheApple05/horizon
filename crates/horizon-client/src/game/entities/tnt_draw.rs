@@ -2,6 +2,7 @@
 //! and flashing white every 5 ticks, or a mod's registered `minecraft:tnt` renderer
 //! (`register_entity_renderers`) when present.
 use super::Game;
+use super::entity_shadows::TntShadows;
 use super::tnt::PrimedTnt;
 use horizon_client::join_seq::{JoinSeq, Joined};
 use horizon_client::mesher::Vertex;
@@ -181,11 +182,17 @@ impl Joined for Visible {
     }
 }
 
+#[derive(Default)]
+struct Part {
+    visible: Vec<Visible>,
+    shadows: Vec<(u32, glam::DVec3)>,
+}
+
 /// Keep the workers' output runs. Joining the runs by iteration avoids
 /// allocating and copying another frame's worth of visible TNT every draw.
 #[derive(Default)]
 pub(super) struct Batches {
-    parts: Vec<std::sync::Mutex<Vec<Visible>>>,
+    parts: Vec<std::sync::Mutex<Part>>,
     used: usize,
 }
 
@@ -205,11 +212,22 @@ impl Batches {
         self.parts[..self.used].iter_mut().flat_map(|slot| {
             slot.get_mut()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .visible
                 .iter()
         })
     }
 
-    fn extend<T: Sync>(&mut self, rows: &[T], gather: impl Fn(&[T], &mut Vec<Visible>) + Sync) {
+    fn shadows(&mut self) -> impl Iterator<Item = (u32, glam::DVec3)> + '_ {
+        self.parts[..self.used].iter_mut().flat_map(|slot| {
+            slot.get_mut()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .shadows
+                .iter()
+                .copied()
+        })
+    }
+
+    fn extend<T: Sync>(&mut self, rows: &[T], gather: impl Fn(&[T], &mut Part) + Sync) {
         if rows.is_empty() {
             return;
         }
@@ -235,9 +253,11 @@ impl Batches {
             let mut out = slots[i]
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            out.clear();
-            horizon_core::room::vec(&mut out, part.len());
-            out.reserve(part.len());
+            out.visible.clear();
+            out.shadows.clear();
+            horizon_core::room::vec(&mut out.visible, part.len());
+            horizon_core::room::vec(&mut out.shadows, part.len());
+            out.visible.reserve(part.len());
             gather(part, &mut out);
         });
     }
@@ -258,6 +278,7 @@ impl Game<'_> {
         alpha: f64,
         flashes: &[Flash],
         out: &mut Prepared,
+        shadows: &mut TntShadows,
     ) -> (bool, bool) {
         let live = self.tnts.len() >= 8192;
         let retired = flashes.len() >= 8192;
@@ -273,14 +294,19 @@ impl Game<'_> {
             return (false, false);
         }
         if live {
+            let stamp = self.tnts.stamp();
+            let collect = self.settings.entity_shadows && !shadows.current(stamp, camera, alpha);
             for slice in self.tnts.parts().slices() {
                 if !slice.is_empty() {
-                    self.gather_tnt(slice, Pose::live, camera, alpha, &mut out.live);
+                    self.gather_tnt(slice, Pose::live, camera, alpha, collect, &mut out.live);
                 }
+            }
+            if collect {
+                shadows.gathered(stamp, camera, alpha, out.live.shadows());
             }
         }
         if retired {
-            self.gather_tnt(flashes, Pose::retired, camera, 1.0, &mut out.flashes);
+            self.gather_tnt(flashes, Pose::retired, camera, 1.0, false, &mut out.flashes);
         }
         (live, retired)
     }
@@ -291,6 +317,7 @@ impl Game<'_> {
         pose: impl Fn(&T) -> Pose + Sync,
         camera: glam::DVec3,
         alpha: f64,
+        collect_shadows: bool,
         visible: &mut Batches,
     ) {
         use super::entity_culling::{at, default_range, relative_box, standing_box};
@@ -302,6 +329,13 @@ impl Game<'_> {
         visible.extend(rows, |part, out| {
             for row in part {
                 let t = pose(row);
+                // A caster can cross the view without its model entering
+                // the frustum. Include even the hidden camera entity.
+                if collect_shadows
+                    && let Some(at) = TntShadows::nearby(t.previous, t.position, camera, alpha)
+                {
+                    out.shadows.push((t.id, at));
+                }
                 if hidden == Some(t.id) {
                     continue;
                 }
@@ -314,7 +348,7 @@ impl Game<'_> {
                     continue;
                 }
                 let (_, packed, feet) = t.place(world, camera, alpha);
-                out.push(Visible {
+                out.visible.push(Visible {
                     join: row.join_seq(),
                     cube: t.cube(feet, alpha, packed),
                 });
@@ -630,11 +664,15 @@ mod tests {
                 let pos = BlockPos::new(
                     if n % 7 == 0 { 4000 } else { n % 127 - 63 },
                     62 + n % 19,
-                    n % 23 - 11,
+                    if n == 0 { 9 } else { n % 23 - 11 },
                 );
                 game.add_primed_tnt(pos, 0.0, n % 81, None, None);
                 let t = game.tnts.last_mut().unwrap();
                 t.previous.x -= 0.3125;
+                if n == 0 {
+                    // Outside model range at both endpoints, visible shadow in between.
+                    t.previous.x = -0.6 * t.position.x;
+                }
                 t.previous.y += 0.875;
                 t.previous.z -= 0.01;
             }
@@ -653,8 +691,17 @@ mod tests {
                 let chunk = if alpha < 0.5 { 2081 } else { 4181 };
                 for slice in game.tnts.parts().slices() {
                     for part in slice.chunks(chunk) {
-                        game.gather_tnt(part, Pose::live, camera, alpha, &mut selected);
+                        game.gather_tnt(part, Pose::live, camera, alpha, true, &mut selected);
                     }
+                }
+                let mut separate = TntShadows::default();
+                separate.prepare(&game.tnts, camera, alpha);
+                let mut fused = TntShadows::default();
+                fused.gathered(game.tnts.stamp(), camera, alpha, selected.shadows());
+                assert_eq!(fused.rows, separate.rows);
+                assert!(fused.current(game.tnts.stamp(), camera, alpha));
+                if alpha == 0.375 {
+                    assert_eq!(fused.rows[0].0, game.tnts[0].id);
                 }
                 let rows: Vec<_> = selected.iter().collect();
                 assert!(!rows.is_empty());
