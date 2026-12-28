@@ -106,12 +106,13 @@ class Response:
         self.ticks = self.inputs = self.presents = self.covered_periods = 0
         self.published = self.last_scan = self.last_call = self.last_input = self.last_sampled = 0
         self.counters = dict.fromkeys((
-            "missed_ticks", "late_tick_views", "late_inputs", "late_presents", "avoidable_delay_ns",
+            "camera_to_retire_max_ns", "missed_ticks", "late_tick_views", "late_inputs", "late_presents", "avoidable_delay_ns",
             "input_to_photon_max_ns", "tick_to_view_max_ns", "sample_delay_max_ns", "max_scanout_gap_ns",
         ), 0)
 
     def sample(self, frame, sample_ns, snapshot, retire):
         c = self.counters
+        c["camera_to_retire_max_ns"] = max(c["camera_to_retire_max_ns"], retire - sample_ns)
         while self.tick and self.tick[1] <= sample_ns:
             tick, ready, due = self.tick
             require(tick == self.ticks + 1 and max(self.published, (tick - 1) * TICK) <= ready,
@@ -122,7 +123,10 @@ class Response:
             require(due == first_due, "invalid tick opportunity")
             self.ticks, self.published = tick, ready
             c["missed_ticks"] += ready > tick * TICK
-            self.pending_ticks.append((tick, ready, due))
+            # The measured due ID still has to match the GPU join. A backlog
+            # of old samples must not postpone the independent response target.
+            target = (ready + BUDGET + self.period - 1) // self.period
+            self.pending_ticks.append((tick, ready, min(due, target)))
             while self.input and self.input[3] == tick:
                 event, os_ns, sampled, _, first, visible, photon = self.input
                 intent = next(self.files["intents"], None)
@@ -233,6 +237,15 @@ def reduce_frames(profile_path, folder, *, native_csv=None):
             if 0 < retire <= duration:
                 response.sample(frame, sample, snapshot, retire)
                 response.display(frame, generation, submitted, retire, duration)
+            elif retire <= 0:
+                require(snapshot == 0, "invalid leading guard snapshot")
+            elif sample <= duration:
+                require(snapshot == response.ticks, "invalid trailing guard snapshot")
+            else:
+                # After the capture only a range can be checked. The guard
+                # cannot go backwards or reference a tick yet to start.
+                require(response.ticks <= snapshot <= sample // TICK + 1,
+                        "invalid post-window snapshot")
             prev = generation, camera, sample, submitted, retire
             if native_csv is not None:
                 require(next(native_csv, "").strip() == f"{frame},{retire}", "foreign native completion")

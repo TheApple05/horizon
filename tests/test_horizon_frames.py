@@ -217,6 +217,48 @@ class FrameTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "final guard"):
             self.result()
 
+    def test_retiring_old_samples_cannot_move_the_tick_deadline(self):
+        # Drain old camera samples into a 20 kHz stream. GPU completion and
+        # scanout remain punctual but the 55 ms tick is hidden until 100 ms.
+        path = self.root / "render.csv"
+        rows = path.read_text().splitlines()
+        for offset in range(800):
+            frame = rows[1101 + offset].split(",")
+            frame[3:5] = ["1", str(54_960_020 + offset * 20)]
+            rows[1101 + offset] = ",".join(frame)
+        path.write_text("\n".join(rows) + "\n")
+        self.edit("ticks", 1, {2: 10})
+        result = self.result()
+        self.assertEqual(result["rolling_observed"], 20000)
+        self.assertEqual(result["tick_to_view_max_ns"], 45_000_000)
+        self.assertEqual(result["status"], "MISSED")
+        self.assertEqual(result["late_tick_views"], 1)
+        self.assertEqual(result["avoidable_delay_ns"], 40_000_000)
+        self.assertEqual(result["camera_to_retire_max_ns"], 40_024_000)
+
+    def test_published_tick_budget_on_display_boundary(self):
+        period = 1_000_000
+        for delta, late in [(-1, 1), (0, 1), (1, 0)]:
+            ready = period - frames.BUDGET + delta
+            files = dict(ticks=iter([(1, ready, 2)]), inputs=iter(()),
+                         present=iter([(1, 1, 1, 5, 6, period),
+                                       (2, 2, 2, period, period, 2 * period)]))
+            state = frames.Response(files, period)
+            state.display(1, 1, 4, 8, 2 * period)
+            state.sample(2, ready, 1, period + 1)
+            state.display(2, 2, period, period + 1, 2 * period)
+            self.assertEqual(state.counters["late_tick_views"], late, delta)
+            self.assertEqual(state.counters["avoidable_delay_ns"], late * period, delta)
+
+    def test_guard_frames_must_use_the_snapshot_at_sample_time(self):
+        self.edit("render", 0, {3: 20})
+        with self.assertRaisesRegex(ValueError, "snapshot"):
+            self.result()
+        self.edit("render", 0, {3: 0})
+        self.edit("render", -1, {3: 0, 4: 999_999_999})
+        with self.assertRaisesRegex(ValueError, "snapshot"):
+            self.result()
+
 
 if __name__ == "__main__":
     unittest.main()
