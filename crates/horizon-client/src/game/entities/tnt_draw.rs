@@ -562,7 +562,9 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn visible_tnt_matches_the_scalar_vertex_stream() {
-        crate::game::native_entity_refs::tests::with_game(|game| {
+        // The server test fixture only loads fonts. The client supplies
+        // the block models, layer names and sprites used in both streams.
+        crate::game::native_entity_refs::tests::with_client_game(|game| {
             game.tnts.clear();
             for n in 0..8193 {
                 let pos = BlockPos::new(
@@ -580,6 +582,10 @@ mod tests {
             for alpha in [0.0, 0.375, 0.99999, 1.0] {
                 let mut scalar = Vec::new();
                 game.tnt_geometry(camera, alpha, &mut scalar);
+                assert!(
+                    !scalar.is_empty(),
+                    "client TNT model did not submit vertices"
+                );
                 let mut selected = Vec::new();
                 for slice in game.tnts.parts().slices() {
                     if !slice.is_empty() {
