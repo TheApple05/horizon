@@ -2422,8 +2422,16 @@ pub struct SaveDir {
 fn is_forced_ticket(ticket: &Tag) -> bool {
     matches!(ticket.get("type"), Some(Tag::String(t)) if *t == JavaString::from("minecraft:forced"))
 }
+enum LodInput {
+    Pending(Record),
+    Region,
+}
+
+type LodRequest = ((i32, i32), u64);
+const LOD_LOADING: usize = 64;
 #[derive(Default)]
 struct LodDecoded {
+    loading: crate::fast_hash::FxHashMap<LodRequest, Arc<OnceLock<LodObservation>>>,
     chunks: crate::fast_hash::FxHashMap<(i32, i32), LodObservation>,
     order: std::collections::VecDeque<(i32, i32)>,
 }
@@ -5165,7 +5173,7 @@ fn decode_lod_surfaces(
 }
 
 impl SaveDir {
-    /// `lod_surfaces`, decoded once for all far sampling threads: each saved
+    /// Share saved chunks between the far sampling threads. Each saved
     /// chunk lies under far tiles of several levels, sampled on any thread.
     fn lod_surfaces_shared(
         &self,
@@ -5182,58 +5190,126 @@ impl SaveDir {
             return hit.clone();
         }
         let mut checked = now;
-        let columns = self.lod_surfaces(x, z, assets, biomes, &mut checked);
-        let expires = if columns.is_some() {
-            now + LOD_DECODED_TTL
-        } else {
-            checked + LOD_REGION_TTL
+        // A sweep of empty terrain should not allocate a shared request per
+        // chunk. Check membership first, outside the decode table lock.
+        let Some(input) = self.lod_input(x, z, &mut checked) else {
+            return LodObservation {
+                revision,
+                expires: checked + LOD_REGION_TTL,
+                columns: None,
+            };
         };
-        let fresh = LodObservation {
-            revision,
-            expires,
-            columns,
+        self.share_lod((x, z), revision, now, || {
+            let columns = self.decode_saved_lod(input, x, z, assets, biomes);
+            let expires = if columns.is_some() {
+                now + LOD_DECODED_TTL
+            } else {
+                checked + LOD_REGION_TTL
+            };
+            LodObservation {
+                revision,
+                expires,
+                columns,
+            }
+        })
+    }
+
+    /// Concurrent cold reads of the same saved revision share the file read,
+    /// decode and original expiry. A newer save never waits for the old decode.
+    fn share_lod(
+        &self,
+        key: (i32, i32),
+        revision: u64,
+        now: Instant,
+        load: impl FnOnce() -> LodObservation,
+    ) -> LodObservation {
+        let request = (key, revision);
+        let shared = {
+            let mut table = self.lod_decoded.lock().unwrap();
+            // Another worker may have finished while we checked membership.
+            if let Some(hit) = table.chunks.get(&key)
+                && hit.current(revision, now)
+            {
+                return hit.clone();
+            }
+            if let Some(slot) = table.loading.get(&request) {
+                Some(slot.clone())
+            } else if table.loading.len() < LOD_LOADING {
+                Some(table.loading.entry(request).or_default().clone())
+            } else {
+                // Keep progress on unrelated requests even at the limit.
+                None
+            }
         };
-        if fresh.columns.is_none() {
-            return fresh;
-        }
-        let mut decoded = self.lod_decoded.lock().unwrap();
-        // A decode that overlapped a save must never be cached under the
-        // new revision or replace another sampler's newer result.
-        if revision != self.lod_revision((x, z)).load(Ordering::Acquire) {
-            return fresh;
-        }
-        if decoded.chunks.insert((x, z), fresh.clone()).is_none() {
-            decoded.order.push_back((x, z));
-            while decoded.order.len() > LOD_DECODED {
-                if let Some(old) = decoded.order.pop_front() {
-                    decoded.chunks.remove(&old);
+        // Never hold the global lock during disk access, decoding or a wait.
+        let mut pending = Some(load);
+        let mut finish = || {
+            let read = pending.take().expect("one load per initializer");
+            let fresh = read();
+            let mut decoded = self.lod_decoded.lock().unwrap();
+            if shared.is_some() {
+                decoded.loading.remove(&request);
+            }
+            if fresh.columns.is_some()
+                && revision == self.lod_revision(key).load(Ordering::Acquire)
+                && decoded.chunks.insert(key, fresh.clone()).is_none()
+            {
+                decoded.order.push_back(key);
+                while decoded.order.len() > LOD_DECODED {
+                    if let Some(old) = decoded.order.pop_front() {
+                        decoded.chunks.remove(&old);
+                    }
                 }
             }
+            fresh
+        };
+        let Some(slot) = &shared else {
+            return finish();
+        };
+        let answer = slot.get_or_init(finish);
+        // Another save handle does not advance this handle's revision.
+        // A slow owner may return a result already expired when we joined.
+        // Only a waiter still owns its loader. Retry outside the shared table.
+        if !answer.current(revision, now)
+            && let Some(read) = pending
+        {
+            return read();
         }
-        fresh
+        answer.clone()
     }
-    fn lod_surfaces(
-        &self,
-        x: i32,
-        z: i32,
-        assets: &crate::assets::Assets,
-        biomes: &Biomes,
-        checked: &mut Instant,
-    ) -> Option<LodSurfaces> {
+
+    fn lod_input(&self, x: i32, z: i32, checked: &mut Instant) -> Option<LodInput> {
         let pending = self
             .pending
             .lock()
             .ok()?
             .get(&(Folder::Region, x, z))
             .map(|(_, record)| record.clone());
-        let root = if let Some(record) = pending {
-            record.tag().map(|tag| (*tag).clone())?
+        if let Some(record) = pending {
+            return match record {
+                Record::Delete => None,
+                other => Some(LodInput::Pending(other)),
+            };
+        }
+        let (saved, at) = self.lod_membership(x, z);
+        *checked = at;
+        saved.then_some(LodInput::Region)
+    }
+
+    fn decode_saved_lod(
+        &self,
+        input: LodInput,
+        x: i32,
+        z: i32,
+        assets: &crate::assets::Assets,
+        biomes: &Biomes,
+    ) -> Option<LodSurfaces> {
+        let pending;
+        let from_disk;
+        let root = if let LodInput::Pending(record) = input {
+            pending = record.tag()?;
+            pending.as_ref()
         } else {
-            let (saved, at) = self.lod_membership(x, z);
-            *checked = at;
-            if !saved {
-                return None;
-            }
             // Far-only reads must not populate the gameplay region cache across the whole view.
             let mut region = RegionFile::open(self.region_path("region", x >> 5, z >> 5)).ok()?;
             let mut root = region
@@ -5242,7 +5318,8 @@ impl SaveDir {
                 .nbt(Limits::default())
                 .ok()?;
             self.upgrade_record(Folder::Region, &mut root).ok()?;
-            root
+            from_disk = root;
+            &from_disk
         };
         // Proto saves may still be missing decoration from their neighbors.
         if text(root.tag.get("Status"))
@@ -5251,7 +5328,7 @@ impl SaveDir {
             return None;
         }
         decode_lod_surfaces(
-            &root,
+            root,
             assets,
             biomes,
             self.shape.column(),
@@ -5973,7 +6050,8 @@ mod tests {
             .unwrap();
         let reopened = SaveDir::new(dir.clone(), LevelShape::OVERWORLD);
         let surfaces = reopened
-            .lod_surfaces(-2, 3, &assets, &biomes, &mut Instant::now())
+            .lod_surfaces_shared(-2, 3, &assets, &biomes)
+            .columns
             .expect("saved summary");
         assert_eq!(surfaces[0].surface.unwrap().height, 110);
         assert_eq!(surfaces[0].surface.unwrap().state, stone);
@@ -6052,13 +6130,15 @@ mod tests {
             .unwrap();
         assert!(
             reopened
-                .lod_surfaces(-3, 3, &assets, &biomes, &mut Instant::now())
+                .lod_surfaces_shared(-3, 3, &assets, &biomes)
+                .columns
                 .is_none(),
             "unfinished proto saves must not suppress complete decoration"
         );
         let nether = SaveDir::new(dir.clone(), LevelShape::NETHER);
         let dark = nether
-            .lod_surfaces(-2, 3, &assets, &biomes, &mut Instant::now())
+            .lod_surfaces_shared(-2, 3, &assets, &biomes)
+            .columns
             .unwrap();
         assert!(
             dark.iter()

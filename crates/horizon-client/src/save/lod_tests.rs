@@ -567,3 +567,159 @@ fn persistent_worker_converges_with_a_new_reader_after_external_save() {
     assert_eq!(samples[1].0.0, 76);
     assert_eq!(samples[3].0, (76, 93));
 }
+
+#[test]
+fn simultaneous_cold_readers_share_one_saved_chunk() {
+    let (_dir, world) = fixture();
+    write(&world, Some(saved(Some(81))));
+    let start = std::sync::Barrier::new(8);
+    let results = std::thread::scope(|group| {
+        let mut workers = Vec::new();
+        for _ in 0..8 {
+            workers.push(group.spawn(|| {
+                start.wait();
+                world
+                    .save
+                    .lod_surfaces_shared(KEY.0, KEY.1, &world.registry, &world.biomes)
+            }));
+        }
+        workers
+            .into_iter()
+            .map(|w| w.join().unwrap())
+            .collect::<Vec<_>>()
+    });
+    let first = results[0].columns.as_ref().unwrap();
+    assert_eq!(first[0].surface.unwrap().height, 82);
+    for item in &results {
+        assert!(
+            Arc::ptr_eq(first, item.columns.as_ref().unwrap()),
+            "duplicate cold decode"
+        );
+        assert_eq!(item.expires, results[0].expires);
+    }
+}
+
+#[test]
+fn changed_revision_can_finish_before_an_older_decode() {
+    let (_dir, world) = fixture();
+    let save = &world.save;
+    write(&world, Some(saved(Some(61))));
+    let revision = save.lod_revision(KEY).load(Ordering::Acquire);
+    let now = Instant::now();
+    let (entered, ready) = mpsc::channel();
+    let (resume, release) = mpsc::channel();
+    std::thread::scope(|group| {
+        let old = group.spawn(move || {
+            save.share_lod(KEY, revision, now, || {
+                entered.send(()).unwrap();
+                release
+                    .recv_timeout(std::time::Duration::from_secs(15))
+                    .unwrap();
+                LodObservation {
+                    revision,
+                    expires: now + LOD_DECODED_TTL,
+                    columns: Some(Arc::new(std::array::from_fn(|_| Default::default()))),
+                }
+            })
+        });
+        ready.recv().unwrap();
+        write(&world, Some(saved(Some(93))));
+        let current = save.lod_surfaces_shared(KEY.0, KEY.1, &world.registry, &world.biomes);
+        assert_eq!(
+            current.columns.as_ref().unwrap()[0].surface.unwrap().height,
+            94
+        );
+        resume.send(()).unwrap();
+        old.join().unwrap();
+        let table = save.lod_decoded.lock().unwrap();
+        assert!(table.loading.is_empty());
+        assert_eq!(table.order.len(), 1);
+        assert!(Arc::ptr_eq(
+            current.columns.as_ref().unwrap(),
+            table.chunks[&KEY].columns.as_ref().unwrap()
+        ));
+    });
+}
+
+#[test]
+fn refused_empty_and_overflow_reads_leave_no_new_requests() {
+    let (_dir, world) = fixture();
+    let save = &world.save;
+    let read = || save.lod_surfaces_shared(KEY.0, KEY.1, &world.registry, &world.biomes);
+    assert!(read().columns.is_none());
+    assert_eq!(save.lod_decoded.lock().unwrap().loading.capacity(), 0);
+    let mut bad = saved(Some(69));
+    put(&mut bad.tag, "Status", string("minecraft:noise"));
+    write(&world, Some(bad));
+    assert!(read().columns.is_none());
+    {
+        let mut table = save.lod_decoded.lock().unwrap();
+        assert!(table.loading.is_empty() && table.chunks.is_empty());
+        for i in 0..LOD_LOADING as i32 {
+            table.loading.entry(((i, 0), 0)).or_default();
+        }
+    }
+    write(&world, Some(saved(Some(89))));
+    assert_eq!(read().columns.unwrap()[0].surface.unwrap().height, 90);
+    let table = save.lod_decoded.lock().unwrap();
+    assert_eq!(table.loading.len(), LOD_LOADING);
+    assert_eq!(table.chunks.len(), 1);
+}
+
+#[test]
+fn waiter_rejects_an_in_progress_result_that_expired_before_it_started() {
+    let (_dir, world) = fixture();
+    let save = &world.save;
+    let now = Instant::now();
+    for positive in [false, true] {
+        let (entered, ready) = mpsc::channel();
+        let (resume, release) = mpsc::channel();
+        std::thread::scope(|group| {
+            let owner = group.spawn(move || {
+                save.share_lod(KEY, 0, now, || {
+                    entered.send(()).unwrap();
+                    release
+                        .recv_timeout(std::time::Duration::from_secs(15))
+                        .unwrap();
+                    LodObservation {
+                        revision: 0,
+                        expires: now
+                            + if positive {
+                                LOD_DECODED_TTL
+                            } else {
+                                LOD_REGION_TTL
+                            },
+                        columns: positive
+                            .then(|| Arc::new(std::array::from_fn(|_| Default::default()))),
+                    }
+                })
+            });
+            ready.recv().unwrap();
+            // A different SaveDir can edit a file without advancing our revision.
+            // Force the later caller to take a reference before releasing the owner.
+            let later = now
+                + if positive {
+                    LOD_DECODED_TTL
+                } else {
+                    LOD_REGION_TTL
+                };
+            let waiter = group.spawn(move || {
+                save.share_lod(KEY, 0, later, || LodObservation {
+                    revision: 0,
+                    expires: later + LOD_DECODED_TTL,
+                    columns: Some(Arc::new(std::array::from_fn(|_| Default::default()))),
+                })
+            });
+            let start = Instant::now();
+            while Arc::strong_count(&save.lod_decoded.lock().unwrap().loading[&(KEY, 0)]) < 3 {
+                assert!(start.elapsed() < std::time::Duration::from_secs(10));
+                std::thread::yield_now();
+            }
+            resume.send(()).unwrap();
+            assert_eq!(owner.join().unwrap().expires, later);
+            let result = waiter.join().unwrap();
+            assert_eq!(result.expires, later + LOD_DECODED_TTL);
+            assert!(result.columns.is_some());
+        });
+    }
+}
