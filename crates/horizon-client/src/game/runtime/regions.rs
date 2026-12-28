@@ -4812,7 +4812,7 @@ impl Game<'_> {
             rockets = split_list(&mut self.rockets, regions, |r| v3(&r.position));
             ominous_spawners =
                 split_resident(&mut self.ominous_spawners, regions, |o| a3(&o.position));
-            tnts = split_list(&mut self.tnts, regions, |t| v3(&t.position));
+            tnts = split_list(self.tnts.compact(), regions, |t| v3(&t.position));
             hoppers = fx_split(&mut self.hoppers, regions, |p| block_chunk(*p));
             jukebox_sounds = split_map(&mut self.jukebox_sounds, regions, |p| block_chunk(*p));
             lid_openers = split_map(&mut self.lid_openers, regions, |p| block_chunk(*p));

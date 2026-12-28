@@ -19,6 +19,8 @@ use std::{
 mod grid;
 #[path = "join_seq/residency.rs"]
 pub mod residency;
+#[path = "join_seq/sweep.rs"]
+pub mod sweep;
 #[path = "join_seq/visibility.rs"]
 pub mod visibility;
 

@@ -33,6 +33,15 @@ impl Game<'_> {
         }
         list.iter().find(|e| id_of(e) == id)
     }
+    pub(in crate::game) fn find_tnt(&self, id: u32) -> Option<&horizon_gameplay::tnt::PrimedTnt> {
+        if let Some(join) = self.indexed_join(id, Kind::Tnt)
+            && let Some(i) = self.tnts.locate(join)
+            && self.tnts[i].id == id
+        {
+            return self.tnts.get(i);
+        }
+        self.tnts.iter().find(|t| t.id == id)
+    }
     /// The level `t` is in (`Entity.level`): a server's players have their
     /// own, which need not be the one in place; everything else is in the
     /// level in place.
@@ -206,7 +215,7 @@ impl Game<'_> {
                 [p.x, p.y, p.z]
             }),
             Target::Tnt(id) => self
-                .find_listed(&self.tnts, Kind::Tnt, id, |e| e.id)
+                .find_tnt(id)
                 .map(|t| [t.position.x, t.position.y, t.position.z]),
             Target::Falling(id) => self
                 .find_listed(&self.falling, Kind::Falling, id, |e| e.id)

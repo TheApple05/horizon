@@ -2137,7 +2137,7 @@ struct Game<'a> {
     trident_model: Option<horizon_client::mobs::Part>,
     arrow_model: Option<horizon_client::mobs::Part>,
     bee_stinger_model: Option<horizon_client::mobs::Part>,
-    tnts: horizon_client::join_seq::JoinList<tnt::PrimedTnt>,
+    tnts: horizon_client::join_seq::sweep::Sweep<tnt::PrimedTnt>,
     hoppers: FxHashMap<(i32, i32, i32), machines::HopperState>,
     /// The open `host.transaction`s, innermost last (`transactions.rs`).
     transactions: transactions::OpenTransactions,

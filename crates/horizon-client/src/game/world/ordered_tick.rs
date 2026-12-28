@@ -635,6 +635,7 @@ impl Game<'_> {
                 }
             }
         }
+        self.tnts.compact();
         self.ordered.unsimulated = unsimulated_round;
         if let Some(r) = round {
             self.native_tick_post_batch(r);

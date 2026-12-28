@@ -485,7 +485,7 @@ pub(super) struct CameraEntities<'a> {
     pub stands: &'a [ArmorStand],
     pub boats: &'a [super::boats::Boat],
     pub frames: &'a [ItemFrame],
-    pub tnts: &'a [super::tnt::PrimedTnt],
+    pub tnts: horizon_client::join_seq::sweep::Parts<'a, super::tnt::PrimedTnt>,
     /// Text, block and item displays (`Display`), by entity id.
     pub displays: &'a std::collections::HashMap<i32, super::text_displays::RemoteTextDisplay>,
     pub dropped: &'a [ItemEntity],
@@ -723,7 +723,7 @@ impl Game<'_> {
             stands: &self.armor_stands,
             boats: &self.boats,
             frames: &self.item_frames,
-            tnts: &self.tnts,
+            tnts: self.tnts.parts(),
             displays: &self.text_displays,
             dropped: &self.dropped,
             orbs: &self.orbs,

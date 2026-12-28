@@ -1242,13 +1242,18 @@ macro_rules! direct_entity_edit {
 }
 pub(crate) use direct_entity_edit;
 
+macro_rules! read_list {
+    (Tnt, $life:lifetime, $ty:ty) => { horizon_client::join_seq::sweep::Parts<$life, $ty> };
+    ($kind:ident, $life:lifetime, $ty:ty) => { &$life [$ty] };
+}
+
 macro_rules! define_entity_handles {
     (() $($kind:ident($ty:ty) $field:ident: $($list:ident).+,)*) => {
         /// Every list, borrowed apart from the rest of `Game`, for
         /// [`for_each_entity`] while the world is borrowed mutably.
         #[derive(Clone, Copy)]
         pub(super) struct EntityLists<'w> {
-            $(pub(super) $field: &'w [$ty],)*
+            $(pub(super) $field: read_list!($kind, 'w, $ty),)*
         }
 
         /// One entity, by list and index.
@@ -1383,8 +1388,8 @@ macro_rules! define_entity_handles {
                                     } else {
                                         None
                                     };
-                                    let run = skip.unwrap_or_else(|| self$(.$list)+[i..]
-                                        .iter()
+                                    let run = skip.unwrap_or_else(|| self$(.$list)+.iter()
+                                        .skip(i)
                                         .take(*remaining)
                                         .take_while(|e| e.join_seq() < cursor.before && passed(Entity::position(*e)))
                                         .count());
@@ -1500,7 +1505,7 @@ struct TntCandidates {
 impl TntCandidates {
     fn skip(
         &mut self,
-        list: &JoinList<PrimedTnt>,
+        list: &horizon_client::join_seq::sweep::Sweep<PrimedTnt>,
         from: usize,
         remaining: usize,
         passed: &impl Fn(Vec3) -> bool,
@@ -1519,7 +1524,7 @@ impl TntCandidates {
 impl EntityIdCursor {
     pub(super) fn narrow_tnt(
         &mut self,
-        list: &JoinList<PrimedTnt>,
+        list: &horizon_client::join_seq::sweep::Sweep<PrimedTnt>,
         center: [f64; 3],
         diameter: f64,
         passed: impl Fn(Vec3) -> bool,
@@ -1541,7 +1546,12 @@ impl EntityIdCursor {
         }
     }
 
-    pub(super) fn push_tnt(&mut self, list: &mut JoinList<PrimedTnt>, i: usize, push: Vec3) {
+    pub(super) fn push_tnt(
+        &mut self,
+        list: &mut horizon_client::join_seq::sweep::Sweep<PrimedTnt>,
+        i: usize,
+        push: Vec3,
+    ) {
         let before = list.stamp();
         list.update(i, |t| t.push_from_explosion(push));
         // This write only adds velocity. Never bless a previous change from
@@ -3715,7 +3725,7 @@ mod join_order_tests {
                 boats: &self.boats,
                 carts: &[],
                 armor_stands: &self.stands,
-                tnts: &[],
+                tnts: Default::default(),
                 falling: &[],
                 orbs: &[],
                 projectiles: &[],

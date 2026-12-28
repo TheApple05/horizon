@@ -18,7 +18,10 @@ impl super::Game<'_> {
         {
             return false;
         }
-        let Some(i) = self.tnt_index.find(&self.tnts, |t| t.id, id as u32) else {
+        let Some(i) = self
+            .tnt_index
+            .find(self.tnts.compact(), |t| t.id, id as u32)
+        else {
             return false;
         };
         apply_tnt_data(&mut self.tnts[i], 8, value, self.pack.assets.registry);

@@ -203,7 +203,7 @@ pub(super) struct Parked {
     rockets: horizon_client::join_seq::JoinList<fireworks::Rocket>,
     ominous_spawners:
         horizon_client::join_seq::ResidentList<ominous_item_spawner::OminousItemSpawner>,
-    tnts: horizon_client::join_seq::JoinList<tnt::PrimedTnt>,
+    tnts: horizon_client::join_seq::sweep::Sweep<tnt::PrimedTnt>,
     /// Its orbs', TNT's and falling blocks' place in the tick order beyond
     /// their joins (`ordered_tick::TickRestarts`).
     tick_restarts: super::ordered_tick::TickRestarts,

@@ -26,7 +26,7 @@ pub(super) struct PickRows {
 impl PickRows {
     fn candidates(
         &mut self,
-        list: &horizon_client::join_seq::JoinList<PrimedTnt>,
+        list: &horizon_client::join_seq::sweep::Sweep<PrimedTnt>,
         eye: [f64; 3],
         reach: f64,
     ) -> &[usize] {
@@ -339,7 +339,7 @@ impl Game<'_> {
             self.bubble_column_particles(pos);
         }
         if self.tnts[i].fuse <= 0 {
-            self.explode_primed_tnt(i)?;
+            self.explode_primed_tnt_at(i, true)?;
         }
         Ok(())
     }
@@ -347,6 +347,10 @@ impl Game<'_> {
     /// power, owner, silence and the TNT drop rule. Runs when its fuse ends, and for
     /// `entity_detonate`. Nothing explodes while the `tnt_explodes` rule is off.
     pub(in crate::game) fn explode_primed_tnt(&mut self, i: usize) -> Result<()> {
+        self.explode_primed_tnt_at(i, false)
+    }
+
+    fn explode_primed_tnt_at(&mut self, i: usize, ordered: bool) -> Result<()> {
         let t = &self.tnts[i];
         let center = [
             t.position.x,
@@ -360,7 +364,11 @@ impl Game<'_> {
         let (owner, guest) = self.tnt_owner(id, owner, guest);
         let tnt_owner = t.primer.or_else(|| self.tnt_player_uuid(owner, guest));
         let in_water = self.bounds_in_water(bounds);
-        self.tnts.remove(i);
+        if ordered {
+            self.tnts.remove_in_order(i);
+        } else {
+            self.tnts.remove(i);
+        }
         // `PrimedTnt.tick` discards the entity as its fuse ends.
         self.note_leave(id, mod_api::LeaveReason::Discarded, None);
         // PrimedTnt.tick: with `tnt_explodes` off it goes away without exploding.

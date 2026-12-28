@@ -1135,7 +1135,7 @@ impl Game<'_> {
         take!(tridents);
         take!(rockets);
         take!(ominous_spawners);
-        take!(tnts);
+        take!(tnts, self.tnts.compact());
         take!(paintings);
         take!(item_frames);
         take!(fangs, self.fangs.list);
@@ -1279,7 +1279,7 @@ impl Game<'_> {
         let rockets = take_from(&mut self.rockets, &route, |r| v3(&r.position));
         let ominous_spawners =
             take_resident(&mut self.ominous_spawners, &route, |o| a3(&o.position));
-        let tnts = take_from(&mut self.tnts, &route, |t| v3(&t.position));
+        let tnts = take_from(self.tnts.compact(), &route, |t| v3(&t.position));
         let dests = route.dests.into_inner();
         if dests.is_empty() {
             return Vec::new();

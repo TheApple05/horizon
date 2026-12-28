@@ -172,14 +172,24 @@ impl Game<'_> {
         if !self.is_logical_server() || !mod_api::__private::listened(mod_api::HookId::EntitySize) {
             return;
         }
-        let len = list(self).len();
+        self.ask_row_sizes(list(self).len(), |g, i| list(g).get(i), read, write)
+    }
+
+    fn ask_row_sizes<T>(
+        &mut self,
+        len: usize,
+        row: impl Fn(&Self, usize) -> Option<&T>,
+        read: impl Fn(&T) -> (u32, [f32; 3], Option<SizeAnswer>),
+        write: impl Fn(&mut Self, usize, SizeAnswer),
+    ) {
         for i in 0..len {
-            let (id, vanilla, previous) = read(&list(self)[i]);
+            let Some(e) = row(self, i) else { break };
+            let (id, vanilla, previous) = read(e);
             if id == 0 {
                 continue;
             }
             if let Some(answer) = self.ask_entity_size(id, Pose::Standing, vanilla, previous)
-                && list(self).get(i).is_some_and(|e| read(e).0 == id)
+                && row(self, i).is_some_and(|e| read(e).0 == id)
             {
                 write(self, i, answer);
             }
@@ -245,8 +255,12 @@ impl Game<'_> {
     }
 
     pub(super) fn native_tnt_sizes(&mut self) {
-        self.ask_list_sizes(
-            |g| &g.tnts,
+        if !self.is_logical_server() || !mod_api::__private::listened(mod_api::HookId::EntitySize) {
+            return;
+        }
+        self.ask_row_sizes(
+            self.tnts.len(),
+            |g, i| g.tnts.get(i),
             |e| (e.id, e.vanilla_dims(), e.size_answer),
             |g, i, answer| g.tnts.update(i, |e| e.size_answer = Some(answer)),
         );

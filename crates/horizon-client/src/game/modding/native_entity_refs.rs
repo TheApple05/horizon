@@ -494,7 +494,7 @@ impl Game<'_> {
         head.boats = &[];
         head.carts = &[];
         head.armor_stands = &[];
-        head.tnts = &[];
+        head.tnts = Default::default();
         head.falling = &[];
         head.orbs = &[];
         head.projectiles = &[];
@@ -503,7 +503,7 @@ impl Game<'_> {
         head.general = &[];
         middle.mobs = &[];
         middle.dropped = &[];
-        middle.tnts = &[];
+        middle.tnts = Default::default();
         middle.falling = &[];
         middle.orbs = &[];
         middle.projectiles = &[];
@@ -515,7 +515,7 @@ impl Game<'_> {
         tail.boats = &[];
         tail.carts = &[];
         tail.armor_stands = &[];
-        tail.tnts = &[];
+        tail.tnts = Default::default();
         scan!(head, ids);
         for i in items {
             let entity = &self.dropped[i];

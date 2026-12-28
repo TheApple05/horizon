@@ -52,9 +52,7 @@ impl Game<'_> {
             Target::Cart(id) => self
                 .find_listed(&self.carts, Kind::Cart, id, |e| e.id)
                 .map(Entity::bounds),
-            Target::Tnt(id) => self
-                .find_listed(&self.tnts, Kind::Tnt, id, |e| e.id)
-                .map(Entity::bounds),
+            Target::Tnt(id) => self.find_tnt(id).map(Entity::bounds),
             Target::Falling(id) => self
                 .find_listed(&self.falling, Kind::Falling, id, |e| e.id)
                 .map(Entity::bounds),

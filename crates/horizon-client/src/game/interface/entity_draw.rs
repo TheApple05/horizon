@@ -17,9 +17,9 @@ pub(super) struct Scratch {
 /// One cursor per typed list. Prepare its textures, view data and caches once,
 /// only if populated. Each call consumes a whole prefix through `until`, returning
 /// the first unconsumed stamp. No bound just reads the initial head.
-fn family<'a, T: Joined, F: FnMut(&'a T, &mut Vec<Vertex>)>(
+fn family<'a, T: Joined + 'a, F: FnMut(&'a T, &mut Vec<Vertex>)>(
     post: Option<&'a dyn Fn(&mut Vec<Vertex>)>,
-    rows: &'a [T],
+    rows: impl IntoIterator<Item = &'a T>,
     prepare: impl FnOnce() -> F,
 ) -> impl FnMut(Option<JoinSeq>, &mut Vec<Vertex>) -> JoinSeq {
     family_with_state(
@@ -38,20 +38,21 @@ fn family<'a, T: Joined, F: FnMut(&'a T, &mut Vec<Vertex>)>(
 ///
 /// `post` runs after each entity: the mods' `render_non_living_post`, when one listens, for the
 /// kinds whose drawer asks `render_non_living_pre`.
-fn family_with_state<'a, T: Joined, S, F: FnMut(&'a T, &mut Vec<Vertex>, &mut S)>(
+fn family_with_state<'a, T: Joined + 'a, S, F: FnMut(&'a T, &mut Vec<Vertex>, &mut S)>(
     post: Option<&'a dyn Fn(&mut Vec<Vertex>)>,
-    mut rows: &'a [T],
+    rows: impl IntoIterator<Item = &'a T>,
     open: impl Fn() -> S,
     prepare: impl FnOnce() -> F,
 ) -> impl FnMut(Option<JoinSeq>, &mut Vec<Vertex>) -> JoinSeq {
-    let mut draw = (!rows.is_empty()).then(prepare);
+    let mut rows = rows.into_iter().peekable();
+    let mut draw = rows.peek().is_some().then(prepare);
     move |until: Option<JoinSeq>, out| {
         let Some(until) = until else {
-            return rows.first().map_or(JoinSeq::MAX, Joined::join_seq);
+            return rows.peek().map_or(JoinSeq::MAX, |e| e.join_seq());
         };
         if let Some(draw) = &mut draw {
             let mut state = open();
-            while let Some((entity, rest)) = rows.split_first() {
+            while let Some(&entity) = rows.peek() {
                 let join = entity.join_seq();
                 if join > until {
                     return join;
@@ -60,7 +61,7 @@ fn family_with_state<'a, T: Joined, S, F: FnMut(&'a T, &mut Vec<Vertex>, &mut S)
                 if let Some(post) = post {
                     post(out);
                 }
-                rows = rest;
+                rows.next();
             }
         }
         JoinSeq::MAX

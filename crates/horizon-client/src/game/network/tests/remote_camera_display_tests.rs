@@ -18,7 +18,7 @@ fn a_server_camera_on_a_display_takes_the_view_from_the_player() {
         stands: &[],
         boats: &[],
         frames: &[],
-        tnts: &[],
+        tnts: Default::default(),
         displays: &displays,
         dropped: &[],
         orbs: &[],
