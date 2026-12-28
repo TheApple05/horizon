@@ -15,6 +15,34 @@ use horizon_client::random_source;
 use horizon_core::geometry::Vec3;
 use horizon_core::random::RandomSource as _;
 
+fn watching_slow_turn(guest: &horizon_client::lan::guest::Guest) -> bool {
+    guest.loaded
+        && (guest.spectator() || (guest.creative() && guest.abilities.flying))
+        && (guest.address == horizon_client::lan::conn::MEMORY_ADDRESS
+            || horizon_client::raw_payloads::negotiated(
+                guest.sender.payload_transport(),
+                horizon_protocol::level_step::CHANNEL,
+            ))
+}
+
+/// Only the contiguous prefix ready for the same Hub::captured_sound call as
+/// lan_prepare_captured_sounds. A position at a block center might still be
+/// suppressed by a later break event (captured_block_break). An entity sound
+/// might need a pairing. Neither can be passed by a later sound.
+fn ready_blast_sounds(sounds: &[horizon_client::audio::CapturedSound]) -> usize {
+    sounds
+        .iter()
+        .take_while(|s| {
+            s.event == "minecraft:entity.generic.explode"
+                && s.entity.is_none()
+                && s.except_entity.is_none()
+                && s.position
+                    .iter()
+                    .any(|&v| (v.floor() + 0.5 - v).abs() >= 1e-6)
+        })
+        .count()
+}
+
 /// What this tick has ticked of the three kinds.
 #[derive(Default, Clone)]
 pub(super) struct OrderedTicks {
@@ -403,21 +431,29 @@ impl Game<'_> {
                             && !self.clock.frozen()
                             && !self.clock.still()
                         {
+                            // 26.4 sends the sound separately from the emitter.
+                            // With only unmodified Horizon flight observers, keep
+                            // that positional prefix with the visuals. Keep the
+                            // usual hand-off for mixed audiences and packet hooks.
+                            let viewers = &host.hub.guests;
+                            if let Some(sounds) = &mut self.audio.capture
+                                && !sounds.is_empty()
+                                && !viewers.is_empty()
+                                && viewers.iter().all(watching_slow_turn)
+                                && mod_api::__private::mods().is_empty()
+                                && !mod_api::__private::listened(
+                                    mod_api::HookId::PlayLevelSoundAtPosition,
+                                )
+                            {
+                                let ready = ready_blast_sounds(sounds);
+                                for sound in sounds.drain(..ready) {
+                                    host.hub.captured_sound(&sound, None);
+                                }
+                            }
                             horizon_client::lan::flush_all(
-                                host.hub
-                                    .guests
+                                viewers
                                     .iter()
-                                    .filter(|g| {
-                                        g.loaded
-                                            && (g.spectator()
-                                                || (g.creative() && g.abilities.flying))
-                                            && (g.address
-                                                == horizon_client::lan::conn::MEMORY_ADDRESS
-                                                || horizon_client::raw_payloads::negotiated(
-                                                    g.sender.payload_transport(),
-                                                    horizon_protocol::level_step::CHANNEL,
-                                                ))
-                                    })
+                                    .filter(|g| watching_slow_turn(g))
                                     .map(|g| &g.sender),
                             );
                             next_delivery = Some(
@@ -748,6 +784,32 @@ mod tests {
     use horizon_client::join_seq::{JoinList, JoinSeq, Joined as _};
     use horizon_core::position::ChunkPos;
     use std::sync::Arc;
+
+    #[test]
+    fn tnt_sound_prefix_waits_for_pairs_breaks_and_other_sounds_in_order() {
+        let blast = horizon_client::audio::CapturedSound {
+            event: "minecraft:entity.generic.explode".to_owned(),
+            position: [-1.5, 75.06125, 0.5],
+            volume: 4.0,
+            pitch: 0.7,
+            source: mod_api::SoundSource::Blocks as usize,
+            entity: None,
+            except_entity: None,
+        };
+        let mut sounds = vec![blast; 3];
+        assert_eq!(super::ready_blast_sounds(&sounds), 3);
+        sounds[1].position = [-1.5 + 4e-7, 75.5, -0.5];
+        assert_eq!(super::ready_blast_sounds(&sounds), 1);
+        sounds[1].position[0] -= 3e-6;
+        assert_eq!(super::ready_blast_sounds(&sounds), 3);
+        sounds[1].entity = Some(3);
+        assert_eq!(super::ready_blast_sounds(&sounds), 1);
+        sounds[1].entity = None;
+        sounds[1].except_entity = Some(8);
+        assert_eq!(super::ready_blast_sounds(&sounds), 1);
+        sounds[0].event = "minecraft:block.stone.break".into();
+        assert_eq!(super::ready_blast_sounds(&sounds), 0);
+    }
 
     #[test]
     #[ignore = "daily"]
