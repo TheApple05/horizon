@@ -319,11 +319,11 @@ fn repeated_scans_and_writes_do_not_flush_the_whole_working_set() {
             if rx == pass {
                 cache.invalidate(key);
             }
-            let present = cache.contains(key, rx % 1024, || {
+            let present = cache.membership(key, rx % 1024, || {
                 probes += 1;
                 (rx % 2 == 0).then_some([u64::MAX; 16])
             });
-            assert_eq!(present, rx % 2 == 0);
+            assert_eq!(present.0, rx % 2 == 0);
         }
         assert_eq!(cache.rows.len(), LOD_REGIONS);
         assert_eq!(cache.keys.len(), LOD_REGIONS);
@@ -339,20 +339,33 @@ fn sibling_headers_do_not_share_answers_or_refresh_expired_data() {
         for z in -4..4 {
             let present = (x + z) & 1 != 0;
             assert_eq!(
-                cache.contains((x, z), 1023, || present.then_some([u64::MAX; 16])),
+                cache
+                    .membership((x, z), 1023, || present.then_some([u64::MAX; 16]))
+                    .0,
                 present
             );
-            assert_eq!(cache.contains((x, z), 1023, || panic!("reopened")), present);
+            assert_eq!(
+                cache.membership((x, z), 1023, || panic!("reopened")).0,
+                present
+            );
         }
     }
     assert_eq!(cache.rows.len(), 4);
     cache.invalidate((-1, -2));
-    assert!(!cache.contains((-1, -2), 1023, || None));
-    assert!(cache.contains((-2, -1), 0, || panic!("invalidated sibling")));
+    assert!(!cache.membership((-1, -2), 1023, || None).0);
+    assert!(
+        cache
+            .membership((-2, -1), 0, || panic!("invalidated sibling"))
+            .0
+    );
     cache.rows.get_mut(&(-1, -1)).unwrap().checked -= LOD_REGION_TTL;
-    assert!(cache.contains((-1, -2), 0, || Some([u64::MAX; 16])));
-    assert!(!cache.contains((-2, -1), 0, || None));
-    assert!(cache.contains((0, 1), 0, || panic!("expired unrelated group")));
+    assert!(cache.membership((-1, -2), 0, || Some([u64::MAX; 16])).0);
+    assert!(!cache.membership((-2, -1), 0, || None).0);
+    assert!(
+        cache
+            .membership((0, 1), 0, || panic!("expired unrelated group"))
+            .0
+    );
 }
 
 #[test]
@@ -388,4 +401,162 @@ fn revisit_spaced_region_headers() {
             );
         }
     }
+}
+
+fn worker(world: &Arc<Persistent<Seed>>) -> SavedLodSampler<Seed> {
+    SavedLodSampler {
+        generator: world.clone(),
+        inner: world.inner.clone().lod_sampler(),
+        cache: Default::default(),
+        details: Vec::new(),
+        approximate: false,
+        generated: Arc::new(crate::lod::cache::DiskCache::new(
+            world.save.root.join("far"),
+            1,
+        )),
+    }
+}
+
+fn save_separately(world: &Persistent<Seed>, height: i32) {
+    let save = SaveDir::new(world.save.root.clone(), LevelShape::OVERWORLD);
+    save.write_records("region", vec![(KEY, Some(saved(Some(height))))], true)
+        .unwrap();
+}
+
+#[test]
+fn local_miss_keeps_the_original_region_deadline() {
+    let (_dir, world) = fixture();
+    let mut reader = worker(&world);
+    assert!(!world.save.lod_saved(KEY.0, KEY.1));
+    let group = LodRegions::address((KEY.0 >> 5, KEY.1 >> 5)).0;
+    let at = world.save.lod_regions.lock().unwrap().rows[&group].checked;
+    let miss = reader.saved_columns(KEY, Instant::now());
+    assert!(miss.columns.is_none());
+    assert_eq!(miss.expires, at + LOD_REGION_TTL);
+    assert!(!miss.current(miss.revision, miss.expires));
+
+    // A second handle has a separate revision table. Advance the two
+    // timestamps together so the regression needs no wall-clock sleep.
+    save_separately(&world, 75);
+    world
+        .save
+        .lod_regions
+        .lock()
+        .unwrap()
+        .rows
+        .get_mut(&group)
+        .unwrap()
+        .checked -= LOD_REGION_TTL;
+    reader.cache.slots[0].data.expires = Instant::now();
+    check(&mut reader, Some(75));
+}
+
+#[test]
+fn local_hit_and_queued_detail_keep_the_shared_decode_deadline() {
+    let (_dir, world) = fixture();
+    write(&world, Some(saved(Some(68))));
+    let mut first = worker(&world);
+    let mut second = worker(&world);
+    check(&mut first, Some(68));
+    let expires = first.cache.slots[0].data.expires;
+    second.request_detail(&[KEY], [0, 0]);
+    assert_eq!(second.cache.slots[0].data.expires, expires);
+    assert_eq!(second.details[0].1, expires);
+    assert_eq!(
+        world.save.lod_decoded.lock().unwrap().chunks[&KEY].expires,
+        expires
+    );
+
+    save_separately(&world, 92);
+    let now = Instant::now();
+    world
+        .save
+        .lod_decoded
+        .lock()
+        .unwrap()
+        .chunks
+        .get_mut(&KEY)
+        .unwrap()
+        .expires = now;
+    first.cache.slots[0].data.expires = now;
+    second.cache.slots[0].data.expires = now;
+    second.details[0].1 = now;
+    let details = second.drain_details();
+    assert_eq!(details.len(), 1);
+    assert_eq!(details[0].1[0].surface.unwrap().height, 93);
+    check(&mut first, Some(92));
+    check(&mut second, Some(92));
+}
+
+#[test]
+fn collision_chains_preserve_recency_and_signed_chunk_identity() {
+    let mut cache = LocalChunks::default();
+    let mut reference = std::collections::VecDeque::new();
+    for i in 0..4096_i32 {
+        let x = if i % 3 == 0 { -1 } else { (i * 61 % 193) - 96 };
+        // Same bucket with changing coordinates, plus a second chain.
+        let key = (if i % 5 == 0 { 1 } else { 0 } - 157 * x, x);
+        let mut slot = cache.find(key);
+        let position = reference.iter().position(|entry| *entry == key);
+        assert_eq!(slot != END, position.is_some());
+        if let Some(position) = position {
+            reference.remove(position);
+            cache.touch(slot);
+        } else {
+            slot = cache.insert(
+                key,
+                LodObservation {
+                    columns: None,
+                    expires: Instant::now(),
+                    revision: i as u64,
+                },
+            );
+        }
+        reference.push_front(key);
+        reference.truncate(128);
+        assert_eq!(cache.newest, slot);
+        assert_eq!(cache.slots.len(), reference.len());
+        assert_eq!(
+            cache.slots[cache.oldest as usize].key,
+            *reference.back().unwrap()
+        );
+        for &expected in &reference {
+            assert_ne!(slot, END);
+            let entry = &cache.slots[slot as usize];
+            assert_eq!(entry.key, expected);
+            slot = entry.older;
+        }
+        assert_eq!(slot, END);
+    }
+}
+
+#[test]
+#[ignore = "real 10 and 30 second cache deadlines"]
+fn persistent_worker_converges_with_a_new_reader_after_external_save() {
+    let (_d1, one) = fixture();
+    let (_d2, two) = fixture();
+    write(&two, Some(saved(Some(68))));
+    let mut first = one.clone().lod_sampler();
+    let mut second = two.clone().lod_sampler();
+    let sample = |s: &mut dyn LodSampler| s.sample(KEY.0 * 16, KEY.1 * 16).unwrap().height;
+    assert_eq!(sample(&mut *first), 42);
+    assert_eq!(sample(&mut *second), 69);
+    save_separately(&one, 75);
+    save_separately(&two, 92);
+    let start = Instant::now();
+    let mut samples = vec![];
+    for sec in [9, 11, 29, 31] {
+        std::thread::sleep(std::time::Duration::from_secs(sec).saturating_sub(start.elapsed()));
+        let pair = (sample(&mut *first), sample(&mut *second));
+        let control = (
+            sample(&mut *one.clone().lod_sampler()),
+            sample(&mut *two.clone().lod_sampler()),
+        );
+        eprintln!("time={:?} old={pair:?} new={control:?}", start.elapsed());
+        samples.push((pair, control));
+    }
+    assert_eq!(samples[3].1, (76, 93));
+    assert_eq!(samples[1].1.0, 76);
+    assert_eq!(samples[1].0.0, 76);
+    assert_eq!(samples[3].0, (76, 93));
 }
