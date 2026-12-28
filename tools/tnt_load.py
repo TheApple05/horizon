@@ -835,6 +835,7 @@ def run(args):
                 handler = guest_controls(guest, args.out / "observer" if args.shots else None)
                 ctl("stats reset")
             began = time.time()
+            wall_start = time.perf_counter()
             rows = observe(args, ctl, report, proc, handler)
             ended = time.time()
             report.update(sampler.summary([(began, ended)]))
@@ -846,6 +847,10 @@ def run(args):
                 info["end"] = guest("tnt-bench view")
                 busy_frames(json.loads((args.out / "samples.json").read_text()), rows, raw, info, other=True)
             report["delivery"] = delivery(args, ctl, report, args.out)
+            # Include any long frame finishing between the last server
+            # sample and receipt of frame statistics. This is an upper
+            # bound with observation overhead, never a pure server time.
+            report["until_delivery_s"] = time.perf_counter() - wall_start
             report["after"] = state(ctl, boxes(args.side, args.floor))
             report["loot_area"] = loot_area(args.side)
             sample_side = args.side if report["start"].get("loot_census") else None
@@ -886,6 +891,7 @@ def run(args):
             expected = report["delivery"]["expected"]
             if expected is not None and (report["end_view"]["tracked"] != expected or report["end_view"]["expired_waiting"]):
                 raise RuntimeError("final client entity count differs")
+            report["through_recovery_s"] = time.perf_counter() - wall_start
             if report["client_after"] != report["after"]:
                 raise RuntimeError("displayed blocks do not match the level")
         if args.reload:
