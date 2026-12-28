@@ -17,11 +17,45 @@ fn drop_long_properties(entries: &mut [horizon_protocol::packets::play::PlayerIn
 }
 
 impl Game<'_> {
-    pub(super) fn apply_packet_body(&mut self, packet: C) -> Result<()> {
-        self.observe_client_packet(&packet);
-        if let Some(r) = self.remote.as_mut() {
-            r.entity_mirror.apply(&packet);
+    /// Only data packets can finish without taking ownership. Unlike
+    /// spawns and removals, they do not change section membership.
+    pub(super) fn apply_wire_packet(&mut self, packet: Box<C>) -> Result<()> {
+        match packet.as_ref() {
+            C::CustomPayload(p) if p.channel == horizon_client::perf_net::CHANNEL => {
+                self.remote_perf_reply(&p.data);
+                Ok(())
+            }
+            C::SetEntityData(_) if self.observe_and_apply_fuse(&packet) => Ok(()),
+            C::SetEntityData(_) => self.apply_observed_packet(*packet),
+            _ => self.handle_packet(*packet),
         }
+    }
+
+    pub(super) fn apply_packet_body(&mut self, packet: C) -> Result<()> {
+        if self.observe_and_apply_fuse(&packet) {
+            return Ok(());
+        }
+        self.apply_observed_packet(packet)
+    }
+
+    /// Let every observer and the replay mirror see the original packet,
+    /// once and in that order. A fuse-only update can finish here without
+    /// moving the full Clientbound enum out of its receive buffer.
+    fn observe_and_apply_fuse(&mut self, packet: &C) -> bool {
+        self.observe_client_packet(packet);
+        if let Some(r) = self.remote.as_mut() {
+            r.entity_mirror.apply(packet);
+        }
+        if let C::SetEntityData(p) = packet
+            && self.apply_tnt_fuse(p.id, &p.values)
+        {
+            self.native_client_entity_data_size(p.id, &p.values);
+            return true;
+        }
+        false
+    }
+
+    fn apply_observed_packet(&mut self, packet: C) -> Result<()> {
         match packet {
             // ClientCommonPacketListenerImpl.handlePing runs on the game
             // thread, after all preceding packets (especially teleports).
@@ -834,9 +868,6 @@ impl Game<'_> {
                 }
             }
             // Packet hooks and the replay mirror already saw the full packet.
-            C::SetEntityData(p) if self.apply_tnt_fuse(p.id, &p.values) => {
-                self.native_client_entity_data_size(p.id, &p.values);
-            }
             C::SetEntityData(p) => {
                 if let Some(r) = self.remote.as_mut() {
                     for (index, _, value) in &p.values {

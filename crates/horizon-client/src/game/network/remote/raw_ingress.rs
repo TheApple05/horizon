@@ -538,16 +538,11 @@ impl Game<'_> {
                         break;
                     }
                 }
-                Event::Packet(packet) => match *packet {
-                    C::CustomPayload(p) if p.channel == horizon_client::perf_net::CHANNEL => {
-                        self.remote_perf_reply(&p.data)
+                Event::Packet(packet) => {
+                    if let Err(error) = self.apply_wire_packet(packet) {
+                        return self.packet_error(&error.to_string());
                     }
-                    packet => {
-                        if let Err(error) = self.handle_packet(packet) {
-                            return self.packet_error(&error.to_string());
-                        }
-                    }
-                },
+                }
                 Event::Bundle(_) => {
                     unreachable!("bundles are not transported inside bundles")
                 }

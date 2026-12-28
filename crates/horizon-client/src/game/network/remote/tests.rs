@@ -4135,6 +4135,67 @@ fn client_epochs_follow_level_replacement_and_logout() {
 
 #[test]
 #[ignore = "daily"]
+fn tnt_wire_updates_reach_hooks_and_the_replay_mirror_once() {
+    use std::sync::Mutex;
+    struct Heard(Arc<Mutex<Vec<Vec<u8>>>>);
+    #[mod_api::__subscriptions]
+    impl mod_api::Hooks for Heard {
+        fn client_packet_body(
+            &self,
+            _: &mut dyn mod_api::ClientHost,
+            event: &mut mod_api::ClientPacketBodyEvent<'_>,
+        ) {
+            self.0.lock().unwrap().push(event.body.clone());
+        }
+    }
+    let heard = Arc::new(Mutex::new(Vec::new()));
+    let entry = mod_api::ModEntry::new("fuse_listen", Box::new(Heard(heard.clone())));
+    mod_platform::testing::with_mods(vec![entry].into(), || {
+        with_client_game(|game| {
+            let (client, _server) = Pipe::pair();
+            game.connect_local(client, "FuseTest").unwrap();
+            let r = game.remote.as_mut().unwrap();
+            r.entity_id = 7;
+            r.logged_in = true;
+            let kind = r.builtin.get("minecraft:entity_type").unwrap().id("minecraft:tnt").unwrap();
+            let id = 31;
+            let add = |uuid| C::AddEntity(play::AddEntity {
+                id, uuid, kind, position: [0.5, 64.0, 0.5], velocity: [0.0; 3],
+                pitch: 0, yaw: 0, head_yaw: 0, data: 0,
+            });
+            let slot = |n| (8, serializer::INT, Value::Int(n));
+            let data = |values| C::SetEntityData(play::SetEntityData { id, values });
+            let mut expected = Vec::new();
+            heard.lock().unwrap().clear();
+            for (packet, fuse) in [
+                (add(1), Some(80)),
+                (data(vec![slot(37)]), Some(37)),
+                (data(vec![slot(26), (4, serializer::BOOLEAN, Value::Bool(true))]), Some(26)),
+                (C::RemoveEntities(play::RemoveEntities { ids: vec![id] }), None),
+                (data(vec![slot(1)]), None),
+                (add(2), Some(80)),
+                (data(vec![slot(55)]), Some(55)),
+            ] {
+                let encoded = packet.encode();
+                let mut body = horizon_protocol::buf::Reader::new(&encoded);
+                body.varint().unwrap();
+                expected.push(body.rest().to_vec());
+                game.apply_wire_packet(Box::new(packet)).unwrap();
+                assert_eq!(game.tnts.first().map(|t| t.fuse), fuse);
+                let mirror = &game.remote.as_ref().unwrap().entity_mirror;
+                if let Some(n) = fuse.filter(|&n| n != 80) {
+                    assert!(mirror.data(id).unwrap().contains(&slot(n)));
+                } else {
+                    assert!(mirror.data(id).is_none());
+                }
+            }
+            assert_eq!(*heard.lock().unwrap(), expected);
+        });
+    });
+}
+
+#[test]
+#[ignore = "daily"]
 fn received_blast_animates_during_a_slow_turn_and_waits_under_tick_freeze() {
     use horizon_client::particles::{ParticleOptions, ParticleType};
     use std::time::{Duration, Instant};
