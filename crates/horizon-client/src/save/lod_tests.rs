@@ -3,7 +3,7 @@ use super::*;
 use crate::{
     assets::{Assets, Properties},
     lod::Surface,
-    streaming::{LodSampler, Proto},
+    streaming::{ChunkStart, LodSampler, Proto},
 };
 
 const KEY: (i32, i32) = (-33, 32);
@@ -1074,6 +1074,171 @@ fn hold_publication(world: &Persistent<Seed>, warm: bool) -> std::fs::File {
         .unwrap();
     fs4::FileExt::try_lock(&file).unwrap();
     file
+}
+
+/// Count calls that would generate a new gameplay column over an existing build.
+struct Counting;
+impl ChunkGenerator for Counting {
+    type Worker = usize;
+    fn worker(&self) -> usize {
+        0
+    }
+    fn proto(&self, count: &mut usize, _: i32, _: i32) -> Proto {
+        *count += 1;
+        Box::new(false)
+    }
+    fn restore_proto(&self, proto: &mut Proto, _: crate::chunk::SavedProto) {
+        *proto.downcast_mut::<bool>().unwrap() = true;
+    }
+    fn finish(&self, _: Proto) -> Chunk {
+        unreachable!()
+    }
+}
+
+fn gameplay(world: &Persistent<Seed>) -> Persistent<Counting> {
+    Persistent {
+        inner: Arc::new(Counting),
+        save: world.save.clone(),
+        registry: world.registry.clone(),
+        biomes: world.biomes.clone(),
+    }
+}
+
+#[test]
+fn gameplay_busy_save_never_generates_a_replacement() {
+    for warm in [false, true] {
+        let (_dir, world) = fixture();
+        let game = gameplay(&world);
+        let mut calls = 0;
+        let (x, z) = KEY;
+        if warm {
+            save_separately(&world, 31);
+            assert!(matches!(
+                game.start_chunk(&mut calls, x, z),
+                ChunkStart::Saved(_)
+            ));
+        }
+        let lock = hold_publication(&world, false);
+        let path = game.save.region_path("region", x >> 5, z >> 5);
+        for _ in 0..3 {
+            let result = game.start_chunk(&mut calls, x, z);
+            assert_eq!(calls, 0);
+            assert!(matches!(result, ChunkStart::Busy));
+        }
+        fs4::FileExt::unlock(&lock).unwrap();
+        let before = fs::read(&path).unwrap();
+        let ChunkStart::Saved(chunk) = game.start_chunk(&mut calls, x, z) else {
+            panic!("the released save should load");
+        };
+        assert_eq!((chunk.x, chunk.z), KEY);
+        assert_eq!(chunk.get(0, 73, 0), 2);
+        assert_eq!(chunk.get(0, 31, 0), 0);
+        assert_eq!(calls, 0);
+        assert_eq!(fs::read(&path).unwrap(), before);
+    }
+}
+
+#[test]
+fn gameplay_negative_lookup_cannot_hide_a_new_region() {
+    let (_dir, world) = fixture();
+    let game = gameplay(&world);
+    let mut calls = 0;
+    let (x, z) = KEY;
+    assert_eq!(x >> 5, (x - 1) >> 5);
+    assert!(matches!(
+        game.start_chunk(&mut calls, x - 1, z),
+        ChunkStart::Proto(_)
+    ));
+    assert_eq!(calls, 1);
+    save_separately(&world, 73);
+    assert!(matches!(
+        game.start_chunk(&mut calls, x, z),
+        ChunkStart::Saved(_)
+    ));
+    assert_eq!(calls, 1);
+}
+
+#[test]
+fn gameplay_invalid_terrain_stays_unavailable_until_repaired() {
+    let (_dir, world) = fixture();
+    let game = gameplay(&world);
+    let mut calls = 0;
+    let (x, z) = KEY;
+    for (key, value) in [
+        ("xPos", Tag::Int(x + 32)),
+        ("zPos", Tag::Int(z - 32)),
+        ("Status", string("test:unknown")),
+        ("Status", Tag::Int(42)),
+    ] {
+        let mut bad = saved(Some(73));
+        put(&mut bad.tag, key, value);
+        write(&world, Some(bad));
+        assert!(matches!(
+            game.start_chunk(&mut calls, x, z),
+            ChunkStart::Failed
+        ));
+        assert_eq!(calls, 0);
+    }
+    write(&world, Some(saved(Some(73))));
+    assert!(matches!(
+        game.start_chunk(&mut calls, x, z),
+        ChunkStart::Saved(_)
+    ));
+    assert_eq!(calls, 0);
+}
+
+#[test]
+fn gameplay_cannot_publish_a_chunk_while_entities_are_locked() {
+    let (_dir, world) = fixture();
+    let game = gameplay(&world);
+    let mut calls = 0;
+    let (x, z) = KEY;
+    write(&world, Some(saved(Some(73))));
+    let entities = NamedTag {
+        name: "".into(),
+        tag: Tag::compound([
+            ("DataVersion", Tag::Int(DATA_VERSION)),
+            ("Position", Tag::IntArray(vec![x, z])),
+            (
+                "Entities",
+                Tag::List(vec![Tag::compound([("id", string("minecraft:pig"))])]),
+            ),
+        ]),
+    };
+    game.save
+        .write_records("entities", vec![(KEY, Some(entities))], true)
+        .unwrap();
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(game.save.region_path("entities", x >> 5, z >> 5))
+        .unwrap();
+    fs4::FileExt::try_lock(&lock).unwrap();
+    assert!(matches!(
+        game.start_chunk(&mut calls, x, z),
+        ChunkStart::Busy
+    ));
+    fs4::FileExt::unlock(&lock).unwrap();
+    let ChunkStart::Saved(chunk) = game.start_chunk(&mut calls, x, z) else {
+        panic!("read both records after release");
+    };
+    assert_eq!(chunk.entities.len(), 1);
+    assert_eq!(calls, 0);
+}
+
+#[test]
+fn gameplay_restores_partial_terrain_and_only_generates_once() {
+    let (_dir, world) = fixture();
+    let game = gameplay(&world);
+    let mut calls = 0;
+    let mut partial = saved(Some(31));
+    put(&mut partial.tag, "Status", string("minecraft:features"));
+    write(&world, Some(partial));
+    let ChunkStart::Proto(proto) = game.start_chunk(&mut calls, KEY.0, KEY.1) else {
+        panic!("restore the partially decorated column");
+    };
+    assert!(*proto.downcast_ref::<bool>().unwrap());
+    assert_eq!(calls, 1);
 }
 
 #[test]
