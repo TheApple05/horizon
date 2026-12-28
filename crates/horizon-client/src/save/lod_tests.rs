@@ -3,7 +3,7 @@ use super::*;
 use crate::{
     assets::{Assets, Properties},
     lod::Surface,
-    streaming::{LodSampler, Proto},
+    streaming::{ChunkStart, LodSampler, Proto},
 };
 
 const KEY: (i32, i32) = (-33, 32);
@@ -1257,6 +1257,171 @@ fn hold_publication(world: &Persistent<Seed>, warm: bool) -> std::fs::File {
     file
 }
 
+/// Count calls that would generate a new gameplay column over an existing build.
+struct Counting;
+impl ChunkGenerator for Counting {
+    type Worker = usize;
+    fn worker(&self) -> usize {
+        0
+    }
+    fn proto(&self, count: &mut usize, _: i32, _: i32) -> Proto {
+        *count += 1;
+        Box::new(false)
+    }
+    fn restore_proto(&self, proto: &mut Proto, _: crate::chunk::SavedProto) {
+        *proto.downcast_mut::<bool>().unwrap() = true;
+    }
+    fn finish(&self, _: Proto) -> Chunk {
+        unreachable!()
+    }
+}
+
+fn gameplay(world: &Persistent<Seed>) -> Persistent<Counting> {
+    Persistent {
+        inner: Arc::new(Counting),
+        save: world.save.clone(),
+        registry: world.registry.clone(),
+        biomes: world.biomes.clone(),
+    }
+}
+
+#[test]
+fn gameplay_busy_save_never_generates_a_replacement() {
+    for warm in [false, true] {
+        let (_dir, world) = fixture();
+        let game = gameplay(&world);
+        let mut calls = 0;
+        let (x, z) = KEY;
+        if warm {
+            save_separately(&world, 31);
+            assert!(matches!(
+                game.start_chunk(&mut calls, x, z),
+                ChunkStart::Saved(_)
+            ));
+        }
+        let lock = hold_publication(&world, false);
+        let path = game.save.region_path("region", x >> 5, z >> 5);
+        for _ in 0..3 {
+            let result = game.start_chunk(&mut calls, x, z);
+            assert_eq!(calls, 0);
+            assert!(matches!(result, ChunkStart::Busy));
+        }
+        fs4::FileExt::unlock(&lock).unwrap();
+        let before = fs::read(&path).unwrap();
+        let ChunkStart::Saved(chunk) = game.start_chunk(&mut calls, x, z) else {
+            panic!("the released save should load");
+        };
+        assert_eq!((chunk.x, chunk.z), KEY);
+        assert_eq!(chunk.get(0, 73, 0), 2);
+        assert_eq!(chunk.get(0, 31, 0), 0);
+        assert_eq!(calls, 0);
+        assert_eq!(fs::read(&path).unwrap(), before);
+    }
+}
+
+#[test]
+fn gameplay_negative_lookup_cannot_hide_a_new_region() {
+    let (_dir, world) = fixture();
+    let game = gameplay(&world);
+    let mut calls = 0;
+    let (x, z) = KEY;
+    assert_eq!(x >> 5, (x - 1) >> 5);
+    assert!(matches!(
+        game.start_chunk(&mut calls, x - 1, z),
+        ChunkStart::Proto(_)
+    ));
+    assert_eq!(calls, 1);
+    save_separately(&world, 73);
+    assert!(matches!(
+        game.start_chunk(&mut calls, x, z),
+        ChunkStart::Saved(_)
+    ));
+    assert_eq!(calls, 1);
+}
+
+#[test]
+fn gameplay_invalid_terrain_stays_unavailable_until_repaired() {
+    let (_dir, world) = fixture();
+    let game = gameplay(&world);
+    let mut calls = 0;
+    let (x, z) = KEY;
+    for (key, value) in [
+        ("xPos", Tag::Int(x + 32)),
+        ("zPos", Tag::Int(z - 32)),
+        ("Status", string("test:unknown")),
+        ("Status", Tag::Int(42)),
+    ] {
+        let mut bad = saved(Some(73));
+        put(&mut bad.tag, key, value);
+        write(&world, Some(bad));
+        assert!(matches!(
+            game.start_chunk(&mut calls, x, z),
+            ChunkStart::Failed
+        ));
+        assert_eq!(calls, 0);
+    }
+    write(&world, Some(saved(Some(73))));
+    assert!(matches!(
+        game.start_chunk(&mut calls, x, z),
+        ChunkStart::Saved(_)
+    ));
+    assert_eq!(calls, 0);
+}
+
+#[test]
+fn gameplay_cannot_publish_a_chunk_while_entities_are_locked() {
+    let (_dir, world) = fixture();
+    let game = gameplay(&world);
+    let mut calls = 0;
+    let (x, z) = KEY;
+    write(&world, Some(saved(Some(73))));
+    let entities = NamedTag {
+        name: "".into(),
+        tag: Tag::compound([
+            ("DataVersion", Tag::Int(DATA_VERSION)),
+            ("Position", Tag::IntArray(vec![x, z])),
+            (
+                "Entities",
+                Tag::List(vec![Tag::compound([("id", string("minecraft:pig"))])]),
+            ),
+        ]),
+    };
+    game.save
+        .write_records("entities", vec![(KEY, Some(entities))], true)
+        .unwrap();
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(game.save.region_path("entities", x >> 5, z >> 5))
+        .unwrap();
+    fs4::FileExt::try_lock(&lock).unwrap();
+    assert!(matches!(
+        game.start_chunk(&mut calls, x, z),
+        ChunkStart::Busy
+    ));
+    fs4::FileExt::unlock(&lock).unwrap();
+    let ChunkStart::Saved(chunk) = game.start_chunk(&mut calls, x, z) else {
+        panic!("read both records after release");
+    };
+    assert_eq!(chunk.entities.len(), 1);
+    assert_eq!(calls, 0);
+}
+
+#[test]
+fn gameplay_restores_partial_terrain_and_only_generates_once() {
+    let (_dir, world) = fixture();
+    let game = gameplay(&world);
+    let mut calls = 0;
+    let mut partial = saved(Some(31));
+    put(&mut partial.tag, "Status", string("minecraft:features"));
+    write(&world, Some(partial));
+    let ChunkStart::Proto(proto) = game.start_chunk(&mut calls, KEY.0, KEY.1) else {
+        panic!("restore the partially decorated column");
+    };
+    assert!(*proto.downcast_ref::<bool>().unwrap());
+    assert_eq!(calls, 1);
+}
+
 #[test]
 fn busy_grid_keeps_the_old_tile_until_the_saved_payload_can_be_read() {
     for warm in [false, true] {
@@ -1357,4 +1522,126 @@ fn wrong_saved_position_cannot_replace_the_requested_columns() {
         write(&world, Some(saved(Some(64))));
         check(&mut reader, Some(64));
     }
+}
+
+#[test]
+fn retained_region_reopens_after_a_replacement() {
+    let (_dir, world) = fixture();
+    let game = gameplay(&world);
+    let mut calls = 0;
+    let (x, z) = KEY;
+    save_separately(&world, 31);
+    let ChunkStart::Saved(first) = game.start_chunk(&mut calls, x, z) else {
+        panic!("missing original");
+    };
+    assert_eq!(first.get(0, 31, 0), 2);
+    let path = world.save.region_path("region", x >> 5, z >> 5);
+    let backup = path.with_extension("bak");
+    fs::rename(&path, &backup).unwrap();
+    save_separately(&world, 73);
+    let before = [fs::read(&path).unwrap(), fs::read(&backup).unwrap()];
+    assert!(matches!(
+        game.start_chunk(&mut calls, x, z),
+        ChunkStart::Failed | ChunkStart::Busy
+    ));
+    let ChunkStart::Saved(fresh) = game.start_chunk(&mut calls, x, z) else {
+        panic!("the next job still used the displaced file");
+    };
+    assert_eq!(fresh.get(0, 73, 0), 2);
+    assert_eq!(fresh.get(0, 31, 0), 0);
+    assert_eq!(calls, 0);
+    assert_eq!(
+        before,
+        [fs::read(&path).unwrap(), fs::read(&backup).unwrap()]
+    );
+}
+
+#[test]
+fn retained_region_reopens_only_on_a_new_save_request() {
+    let (_dir, world) = fixture();
+    let (x, z) = KEY;
+    let cache = &world.save.regions;
+    let root = &world.save.root;
+    let record = |height| Record::Tag(Arc::new(saved(Some(height))));
+    let write = |height| write_region_records(root, cache, "region", &[(KEY, &record(height))]);
+    write(31).unwrap();
+    let path = world.save.region_path("region", x >> 5, z >> 5);
+    let backup = path.with_extension("bak");
+    fs::rename(&path, &backup).unwrap();
+    save_separately(&world, 73);
+    let old = fs::read(&backup).unwrap();
+    let replaced = fs::read(&path).unwrap();
+    assert!(write(51).is_err());
+    assert_eq!(fs::read(&path).unwrap(), replaced);
+    assert_eq!(fs::read(&backup).unwrap(), old);
+    write(48).unwrap();
+    assert_eq!(fs::read(&backup).unwrap(), old);
+    let after = read_region_record(root, &RegionCache::default(), "region", x, z)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        after.tag.get("sections"),
+        saved(Some(48)).tag.get("sections")
+    );
+}
+
+#[test]
+fn retained_region_miss_does_not_hide_unresolved_publication() {
+    for warm in [false, true] {
+        let (_dir, world) = fixture();
+        let (x, z) = KEY;
+        let game = gameplay(&world);
+        let mut calls = 0;
+        if warm {
+            assert!(matches!(
+                game.start_chunk(&mut calls, x - 1, z),
+                ChunkStart::Proto(_)
+            ));
+        }
+        let path = world.save.region_path("region", x >> 5, z >> 5);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let pending = path.with_extension("mca.horizon-pending");
+        fs::write(&pending, b"pending").unwrap();
+        let result = game.start_chunk(&mut calls, x, z);
+        assert!(
+            matches!(result, ChunkStart::Busy),
+            "generation with an orphan marker, cached={warm}"
+        );
+        let mut reader = worker(&world);
+        assert!(reader.saved_columns(KEY, Instant::now()).is_none());
+        assert_eq!(calls, usize::from(warm));
+        assert!(!path.exists());
+        assert_eq!(fs::read(&pending).unwrap(), b"pending");
+        fs::remove_file(pending).unwrap();
+        save_separately(&world, 73);
+        assert!(matches!(
+            game.start_chunk(&mut calls, x, z),
+            ChunkStart::Saved(_)
+        ));
+        check(&mut reader, Some(73));
+    }
+}
+
+#[test]
+fn retained_region_late_error_cannot_evict_a_newer_handle() {
+    let (_dir, world) = fixture();
+    let (x, z) = KEY;
+    let key = (x >> 5, z >> 5);
+    let cache = &world.save.regions;
+    let path = world.save.region_path("region", key.0, key.1);
+    save_separately(&world, 31);
+    let get = || cached_region(cache, key, &path, false).unwrap().unwrap();
+    let first = get();
+    let fail = |kind| {
+        use_region(cache, key, &first, |_| {
+            Err::<(), _>(std::io::Error::from(kind))
+        })
+    };
+    assert!(fail(std::io::ErrorKind::WouldBlock).is_err());
+    assert!(Arc::ptr_eq(&first, &get()));
+    assert!(fail(std::io::ErrorKind::InvalidData).is_err());
+    let second = get();
+    assert!(!Arc::ptr_eq(&first, &second));
+    assert!(fail(std::io::ErrorKind::InvalidData).is_err());
+    assert!(Arc::ptr_eq(&second, &get()));
 }
