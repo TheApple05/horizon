@@ -28,6 +28,13 @@ While that name exists, including during a live write, Horizon readers can
 return `WouldBlock`. Retry transient errors. Treat the region as unresolved
 for inventory, even if the marker is empty.
 
+Inline updates take the region lock before reserving the name. They keep
+both until the last slot finishes and the marker retires. On Windows a
+lookup during deletion can return access denied. Horizon checks that name
+once more. A present or just-removed marker defers the whole operation
+with `WouldBlock`. A second denial or a different lookup failure propagates.
+Only a fresh operation may proceed after that race.
+
 If the name remains after all writers have stopped, preserve a copy of the
 entire save including that file. Recover from a verified consistent snapshot
 or have the header, ownership, timestamp, codec and external NBT checked
