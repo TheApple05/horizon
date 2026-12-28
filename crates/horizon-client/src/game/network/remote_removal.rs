@@ -426,7 +426,6 @@ mod tests {
                 id,
                 CartKind::Tnt,
                 horizon_core::geometry::Vec3::new(2.5, 64.0, 0.5),
-                0.0,
             ));
             game.end.add_remote_eye(id + 2, [2.0, 64.0, 0.0], [0.0; 3]);
         }
