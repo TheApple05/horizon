@@ -483,7 +483,7 @@ impl Session {
     fn game(&mut self) -> Option<&mut GameTools> {
         if self.game.is_none() && !self.isolated && !backend::no_ai() {
             // The selected instance's version, as Play starts it.
-            let selected = instances::for_isolated_launch(None).ok()?;
+            let selected = instances::launch_selection(None).ok()?;
             let tag = match selected.java {
                 None => selected.resolve_version(None),
                 Some(_) => backend::resolve_version(None),
@@ -500,6 +500,15 @@ impl Session {
         }
     }
 
+    fn deny_ai(&mut self, params: &Value) -> Result<Value, (i64, String)> {
+        // Refusing the very first request must also detach the ordinary controller.
+        self.isolated |= params["name"] == "play_isolated";
+        if self.isolated {
+            self.game = None;
+        }
+        Err((-32000, horizon_platform::no_ai::REFUSAL.to_string()))
+    }
+
     /// The two tool methods; `horizon_mcp` answers the protocol's own (`initialize`,
     /// `server/discover`) and frames these results for the revision the request speaks.
     fn handle(&mut self, method: &str, params: &Value) -> Result<Value, (i64, String)> {
@@ -512,12 +521,7 @@ impl Session {
                 Ok(json!({ "tools": list }))
             }
             // No AI turned on during the session: nothing more runs.
-            "tools/call" if backend::no_ai() => {
-                if self.isolated {
-                    self.game = None;
-                }
-                Err((-32000, horizon_platform::no_ai::REFUSAL.to_string()))
-            }
+            "tools/call" if backend::no_ai() => self.deny_ai(params),
             "tools/call" => {
                 let name = params
                     .get("name")
@@ -631,6 +635,10 @@ mod tests {
             sign_in: None,
             isolated: false,
         };
+        assert!(session.deny_ai(&json!({"name":"play_isolated"})).is_err());
+        assert!(session.isolated);
+        assert!(session.call("play", &json!({})).is_err());
+        session.isolated = false;
         for args in [
             json!({"arg":["--control"]}),
             json!({"game":"other.exe"}),

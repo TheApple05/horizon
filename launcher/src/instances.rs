@@ -1140,7 +1140,7 @@ pub fn for_isolated_launch(query: Option<&str>) -> Result<Instance, String> {
     Ok(instance)
 }
 
-fn launch_selection(query: Option<&str>) -> Result<Instance, String> {
+pub(crate) fn launch_selection(query: Option<&str>) -> Result<Instance, String> {
     let all = launch_instances()?;
     match query {
         Some(query) => take_in(all, query),
