@@ -936,7 +936,7 @@ impl Game<'_> {
             // The initial state pass includes every assigned id. A later
             // sync only asks for new arrivals and can be much smaller.
             if after == 0 {
-                out.reserve(self.tnts.len());
+                out.reserve_tnt(self.tnts.len());
             }
             if after != 0
                 && self.native_lifecycle.ids_assigned[0]
@@ -953,6 +953,7 @@ impl Game<'_> {
                 let e = out.add_tnt(
                     t.id as i32,
                     super::lan::entity_uuid(t.id),
+                    t.join,
                     t.fuse,
                     t.block_state,
                     default_tnt_state,

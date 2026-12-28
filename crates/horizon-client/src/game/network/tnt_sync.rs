@@ -60,6 +60,7 @@ pub(super) fn apply_tnt_data(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use horizon_client::join_seq::JoinSeq;
     use horizon_core::{geometry::Vec3, nbt::Tag};
 
     #[test]
@@ -67,7 +68,7 @@ mod tests {
         let default_tnt = BlockStateId(10);
         let stone = BlockStateId(42);
         let mut rows = horizon_client::lan::entity::States::default();
-        let custom = rows.add_tnt(1, 1, 40, Some(stone), Some(default_tnt));
+        let custom = rows.add_tnt(1, 1, JoinSeq::next(), 40, Some(stone), Some(default_tnt));
         assert_eq!(
             custom.meta,
             vec![
@@ -84,7 +85,7 @@ mod tests {
         );
 
         rows.clear();
-        let plain = rows.add_tnt(2, 2, 80, None, Some(default_tnt));
+        let plain = rows.add_tnt(2, 2, JoinSeq::next(), 80, None, Some(default_tnt));
         assert!(plain.meta.is_empty());
         assert_eq!(
             plain.defaults,
@@ -98,7 +99,14 @@ mod tests {
         // still carries the default so resetting from a custom state syncs.
         let defaults = plain.defaults.clone();
         rows.clear();
-        let reset = rows.add_tnt(1, 1, 80, Some(default_tnt), Some(default_tnt));
+        let reset = rows.add_tnt(
+            1,
+            1,
+            JoinSeq::next(),
+            80,
+            Some(default_tnt),
+            Some(default_tnt),
+        );
         assert!(reset.meta.is_empty());
         assert_eq!(reset.defaults, defaults);
     }
@@ -127,9 +135,12 @@ mod tests {
         {
             rows.clear();
             let id = (n + 1) as i32;
-            let row = rows.add_tnt(id, id as u128, fuse, block, registry);
+            let row = rows.add_tnt(id, id as u128, JoinSeq::next(), fuse, block, registry);
             let mut fresh = States::default();
-            assert_eq!(row, fresh.add_tnt(id, id as u128, fuse, block, registry));
+            assert_eq!(
+                row,
+                fresh.add_tnt(id, id as u128, JoinSeq::next(), fuse, block, registry)
+            );
             row.forced_meta[0] = 1 << 9;
             row.on_ground = true;
             row.velocity = [0.01; 3];

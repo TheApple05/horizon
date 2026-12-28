@@ -6,6 +6,7 @@
 //! date at the entity type's update interval (`tracking`); each client's
 //! `Tracker` is the set of entities it has been paired with.
 use super::tracking;
+use crate::join_seq::JoinSeq;
 use horizon_protocol::viewed_levels::MAX_ENTITIES;
 use horizon_protocol::{
     buf::pack_degrees,
@@ -218,6 +219,14 @@ impl Slack {
     }
 }
 
+#[derive(Clone, Copy, Default)]
+struct Resolved {
+    // Every i32 is a valid entity id. None means the slot still needs a UUID.
+    id: Option<i32>,
+    join: JoinSeq,
+    uuid: u128,
+}
+
 /// The states a level describes its entities with, kept from tick to tick:
 /// each tick's are written over the last tick's in place, so the strings and
 /// vectors in them are reused instead of being made and freed again for every
@@ -229,9 +238,8 @@ pub struct States {
     /// For each slot, the entity id and the UUID last resolved for it by
     /// [`States::resolve_uuids`]: an entity keeps its UUID while its id stays
     /// the same, so the same slot's next state need not ask for it again.
-    /// None until the slot resolves; every `i32` (including `i32::MIN`) is a
-    /// valid entity id.
-    resolved: Vec<Option<(i32, u128)>>,
+    resolved: Vec<Resolved>,
+    tnt_run: (usize, usize),
     drops: drop_stacks::Sources,
     slack: Slack,
 }
@@ -245,29 +253,46 @@ impl States {
         }
         self.len = 0;
     }
-    fn slot(&mut self) -> &mut EntityState {
+    fn slot(&mut self, join: JoinSeq) -> &mut EntityState {
         if self.len == self.list.len() {
             self.list.push(EntityState::default());
         }
         if self.len == self.resolved.len() {
-            self.resolved.push(None);
+            self.resolved.push(Resolved::default());
+        }
+        let key = &mut self.resolved[self.len];
+        if key.join != join {
+            key.join = join;
+            key.id = None;
         }
         let e = &mut self.list[self.len];
         self.len += 1;
         e
     }
-    /// A dense run is known in advance. Avoid relocating the states and
-    /// resolved UUIDs repeatedly as the first frame grows to fit them.
-    pub fn reserve(&mut self, additional: usize) {
+    /// The number of mobs before the TNT run can change every tick. Align
+    /// the cached UUIDs with the new start before filling the run. This
+    /// moves only hints, never states. A changed JoinSeq invalidates a hint
+    /// in slot(), and resolve_uuids still verifies the individual entity id.
+    pub fn reserve_tnt(&mut self, additional: usize) {
         let total = self.len + additional;
         self.list.reserve(total.saturating_sub(self.list.len()));
         self.resolved
             .reserve(total.saturating_sub(self.resolved.len()));
+        let (old, count) = std::mem::replace(&mut self.tnt_run, (self.len, additional));
+        if old != self.len {
+            // Copy just the overlap with allocated rows. A shortened list,
+            // a pushed row or a new tail can always resolve the usual way.
+            let room = self.resolved.len().saturating_sub(old.max(self.len));
+            let n = count.min(additional).min(room);
+            if n != 0 {
+                self.resolved.copy_within(old..old + n, self.len);
+            }
+        }
     }
 
     /// The next entity's state, reset (`EntityState::reset`).
     pub fn add(&mut self, id: i32, uuid: u128, kind: &str) -> &mut EntityState {
-        let e = self.slot();
+        let e = self.slot(JoinSeq::UNJOINED);
         e.reset(id, uuid, kind);
         e
     }
@@ -278,11 +303,12 @@ impl States {
         &mut self,
         id: i32,
         uuid: u128,
+        join: JoinSeq,
         fuse: i32,
         block_state: Option<horizon_world::registry::BlockStateId>,
         default_block_state: Option<horizon_world::registry::BlockStateId>,
     ) -> &mut EntityState {
-        let e = self.slot();
+        let e = self.slot(join);
         // These are large tagged values. Most slots keep the same two
         // defaults and one integer, with only the fuse changing. Check
         // their actual contents: a new occupant, modded state or registry
@@ -332,10 +358,10 @@ impl States {
             None => self.list.push(e),
         }
         if self.len == self.resolved.len() {
-            self.resolved.push(None);
+            self.resolved.push(Resolved::default());
         } else {
             // A pushed state's UUID is not one `resolve_uuids` resolved.
-            self.resolved[self.len] = None;
+            self.resolved[self.len] = Resolved::default();
         }
         self.len += 1;
     }
@@ -346,16 +372,12 @@ impl States {
             if e.bare {
                 continue;
             }
-            if let Some((id, uuid)) = self.resolved.get(slot).copied().flatten()
-                && id == e.id
-            {
-                e.uuid = uuid;
-                continue;
+            let key = &mut self.resolved[slot];
+            if key.id != Some(e.id) {
+                key.uuid = resolve(e.id as u32);
+                key.id = Some(e.id);
             }
-            e.uuid = resolve(e.id as u32);
-            if let Some(entry) = self.resolved.get_mut(slot) {
-                *entry = Some((e.id, e.uuid));
-            }
+            e.uuid = key.uuid;
         }
     }
     /// Drops the states past this tick's, which are kept for the next ones to be written over:
@@ -2892,6 +2914,47 @@ mod tests {
             equipment,
             "clearing keeps the allocation"
         );
+    }
+
+    #[test]
+    fn tnt_uuid_alignment_checks_join_and_id_across_both_shift_directions() {
+        let mut states = States::default();
+        let mut rows: Vec<_> = (10..20).map(|id| (id, JoinSeq::next())).collect();
+        let stage = |states: &mut States, before: i32, rows: &[(i32, JoinSeq)]| {
+            states.clear();
+            for id in 0..before {
+                states.add(id, 0, "minecraft:cow");
+            }
+            states.reserve_tnt(rows.len());
+            for &(id, join) in rows {
+                states.add_tnt(id, 0, join, 49, None, None);
+            }
+            let mut calls = Vec::new();
+            states.resolve_uuids(|id| {
+                if id >= 10 {
+                    calls.push(id);
+                }
+                u128::from(id) + 1
+            });
+            for e in states.as_slice() {
+                assert_eq!(e.uuid, e.id as u128 + 1);
+            }
+            calls
+        };
+        assert_eq!(
+            stage(&mut states, 4, &rows),
+            (10u32..20).collect::<Vec<_>>()
+        );
+        assert!(stage(&mut states, 1, &rows).is_empty());
+        rows[3].1 = JoinSeq::next();
+        rows[7].0 = 100;
+        // A longer prefix may already have written over the first two
+        // keys. It must never revive a key from another incarnation.
+        assert_eq!(stage(&mut states, 3, &rows), [10, 11, 13, 100]);
+        assert!(stage(&mut states, 3, &rows).is_empty());
+        states.clear();
+        states.shrink_to_fit();
+        assert_eq!(stage(&mut states, 0, &rows).len(), rows.len());
     }
 
     #[test]
