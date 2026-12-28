@@ -17,7 +17,14 @@ impl Game<'_> {
     /// (0.5). The camera entity seen from its own eyes is never extracted
     /// (`LevelRenderer`), so it casts none, nor does an entity that isn't living whose
     /// `render_non_living_pre` was canceled.
-    pub(in crate::game) fn entity_shadow_casters(&self, alpha: f64) -> Vec<(DVec3, f32, f32)> {
+    ///
+    /// Stream in the original order. A large group can have a million casters
+    /// and only a few in shadow range, so don't materialize all the positions.
+    pub(in crate::game) fn visit_shadow_casters(
+        &self,
+        alpha: f64,
+        mut emit: impl FnMut((DVec3, f32, f32)),
+    ) {
         let lerp = |p: Vec3, q: Vec3| {
             DVec3::new(
                 p.x + (q.x - p.x) * alpha,
@@ -25,53 +32,57 @@ impl Game<'_> {
                 p.z + (q.z - p.z) * alpha,
             )
         };
-        let mut casters: Vec<(DVec3, f32, f32)> = mob_casters(&self.mobs, alpha).collect();
+        mob_casters(&self.mobs, alpha).for_each(&mut emit);
         let item = shadow_params("minecraft:item");
-        casters.extend(
-            self.dropped
-                .iter()
-                .filter(|i| !self.render_canceled(i.id))
-                .map(|i| (lerp(i.previous, i.position), item.0, item.1)),
-        );
+        for i in self.dropped.iter().filter(|i| !self.render_canceled(i.id)) {
+            emit((lerp(i.previous, i.position), item.0, item.1));
+        }
         let orb = shadow_params("minecraft:experience_orb");
-        casters.extend(
-            self.orbs
-                .iter()
-                .filter(|o| !self.render_canceled(o.id))
-                .map(|o| (lerp(o.previous, o.position), orb.0, orb.1)),
-        );
+        for o in self.orbs.iter().filter(|o| !self.render_canceled(o.id)) {
+            emit((lerp(o.previous, o.position), orb.0, orb.1));
+        }
         // Text, block and item displays (DisplayRenderer's shadow radius).
-        casters.extend(
-            self.text_displays
-                .iter()
-                .filter(|(id, _)| !self.render_canceled(**id as u32))
-                .filter_map(|(_, d)| d.shadow(alpha)),
-        );
-        let mut object = |id: u32, kind: &str, previous: Vec3, position: Vec3| {
+        self.text_displays
+            .iter()
+            .filter(|(id, _)| !self.render_canceled(**id as u32))
+            .filter_map(|(_, d)| d.shadow(alpha))
+            .for_each(&mut emit);
+        let mut object = |id: u32, (radius, strength), previous: Vec3, position: Vec3| {
             if !self.hides_as_camera(id) && !self.render_canceled(id) {
-                let (radius, strength) = shadow_params(kind);
-                casters.push((lerp(previous, position), radius, strength));
+                emit((lerp(previous, position), radius, strength));
             }
         };
+        let params = shadow_params("minecraft:boat");
         for b in &self.boats {
-            object(b.id, "minecraft:boat", b.previous, b.position);
+            object(b.id, params, b.previous, b.position);
         }
+        let params = shadow_params("minecraft:minecart");
         for c in &self.carts {
-            object(c.id, "minecraft:minecart", c.previous, c.position);
+            object(c.id, params, c.previous, c.position);
         }
+        let params = shadow_params("minecraft:tnt");
         for t in &self.tnts {
-            object(t.id, "minecraft:tnt", t.previous, t.position);
+            object(t.id, params, t.previous, t.position);
         }
+        let params = shadow_params("minecraft:falling_block");
         for f in &self.falling {
-            object(f.id, "minecraft:falling_block", f.previous, f.position);
+            object(f.id, params, f.previous, f.position);
         }
-        // An end crystal never moves itself (`EndCrystal.tick`): its old position is its own.
+        // An end crystal never moves itself. Its old position is its own.
+        let params = shadow_params("minecraft:end_crystal");
         for c in &self.crystals {
-            object(c.id, "minecraft:end_crystal", c.position, c.position);
+            object(c.id, params, c.position, c.position);
         }
+        let params = shadow_params("minecraft:ender_dragon");
         for d in self.dragon.iter() {
-            object(d.id, "minecraft:ender_dragon", d.previous, d.position);
+            object(d.id, params, d.previous, d.position);
         }
+    }
+
+    #[cfg(test)]
+    pub(in crate::game) fn entity_shadow_casters(&self, alpha: f64) -> Vec<(DVec3, f32, f32)> {
+        let mut casters = Vec::new();
+        self.visit_shadow_casters(alpha, |caster| casters.push(caster));
         casters
     }
 }

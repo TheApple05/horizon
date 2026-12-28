@@ -6122,17 +6122,16 @@ impl Game<'_> {
         if let Some(sprite) = shadow_sprite {
             let ambient = self.dimension_type().ambient_light;
             let darken = self.sky_darken();
-            let casters = self.entity_shadow_casters(alpha);
             // Packs may move vertices or draw from another view.
             let shadow_view = self
                 .view_frustum
                 .as_ref()
                 .filter(|_| self.pack_ids.is_none() && self.native_shaders.picked.is_empty());
-            for (pos, radius, strength) in casters {
+            self.visit_shadow_casters(alpha, |(pos, radius, strength)| {
                 if let Some(view) = shadow_view
                     && !horizon_client::shadows::in_view(view, camera, pos, radius, strength)
                 {
-                    continue;
+                    return;
                 }
                 horizon_client::shadows::shadow(
                     &self.world,
@@ -6155,7 +6154,7 @@ impl Game<'_> {
                     darken,
                     &mut out,
                 );
-            }
+            });
         }
         laps.lap("eg_shadows");
         // Block entities (BlockEntityRenderers): chests, shulker boxes, banners, skulls...
