@@ -189,9 +189,7 @@ impl Game<'_> {
                     &mut family(post, live_rows, || {
                         self.lit("minecraft:tnt", self.tnt_drawer(camera, alpha))
                     }),
-                    &mut family(None, scratch.tnt.live.iter(), || {
-                        self.visible_tnt_drawer()
-                    }),
+                    &mut family(None, scratch.tnt.live.iter(), || self.visible_tnt_drawer()),
                     &mut family(None, retired_rows, || {
                         self.lit(
                             "minecraft:tnt",

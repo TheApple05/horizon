@@ -31,6 +31,8 @@ fn backlog_head_since<T>(events: &VecDeque<(T, Instant)>) -> Option<Instant> {
 #[derive(Default)]
 pub(super) struct FlightDrain {
     frame: Option<u64>,
+    frame_start: Option<Instant>,
+    allowance: Duration,
     spent: Duration,
     per_event: Duration,
 }
@@ -45,13 +47,26 @@ impl FlightDrain {
         // of it so an ordinary poll can finish the tail without stalling.
         queued >= if self.active() { 4096 } else { 16_384 }
     }
-    fn allowance(&mut self, frame: u64, tick: Duration) -> usize {
+    fn allowance(&mut self, frame: u64, tick: Duration, now: Instant, queued: usize) -> usize {
         if self.frame != Some(frame) {
             self.frame = Some(frame);
+            let base = (tick / 4).clamp(Duration::from_millis(2), Duration::from_millis(12));
+            self.allowance = base;
+            if let Some(start) = self.frame_start.replace(now)
+                && queued >= 65536
+            {
+                // On a frame which took 60 ms outside of ingress, 12 ms
+                // can leave several whole turns stacked up. Spend at most
+                // half the other work, with room for input and pacing
+                // variation. Never extend a frame after an overrun.
+                let elapsed = now.saturating_duration_since(start);
+                let other = elapsed.saturating_sub(self.spent);
+                let room = Duration::from_millis(82).saturating_sub(other);
+                self.allowance = base.max((other / 2).min(room).min(Duration::from_millis(28)));
+            }
             self.spent = Duration::ZERO;
         }
-        let budget = (tick / 4).clamp(Duration::from_millis(2), Duration::from_millis(12));
-        let left = budget.saturating_sub(self.spent);
+        let left = self.allowance.saturating_sub(self.spent);
         let nanos = if self.per_event.is_zero() {
             1000
         } else {
@@ -280,11 +295,13 @@ impl Game<'_> {
         let is_local = r.session.address == "local";
         let mut events = std::mem::take(&mut r.backlog);
         let started = flight.then(Instant::now);
-        let limit = if flight {
-            Some(
-                r.flight_drain
-                    .allowance(self.frames, self.clock.tick_duration()),
-            )
+        let limit = if let Some(now) = started {
+            Some(r.flight_drain.allowance(
+                self.frames,
+                self.clock.tick_duration(),
+                now,
+                r.session.queued_events(),
+            ))
         } else {
             r.flight_drain = Default::default();
             None
@@ -688,24 +705,44 @@ mod tests {
     fn tnt_flight_shares_ingress_time_across_catch_up_and_recovers() {
         use std::time::Duration;
         let mut drain = super::FlightDrain::default();
+        let now = std::time::Instant::now();
         let tick = Duration::from_millis(50);
         assert!(!drain.burst(9000));
         assert!(drain.burst(20_000));
-        let first = drain.allowance(12, tick);
+        let first = drain.allowance(12, tick, now, 0);
         assert!(drain.burst(9000));
         assert!(!drain.burst(800));
         drain.spent(Duration::from_millis(24), first);
-        let catch_up = drain.allowance(12, tick);
+        let catch_up = drain.allowance(12, tick, now, 0);
         assert!(catch_up > 0 && catch_up < first);
-        let slower = drain.allowance(13, tick);
+        let slower = drain.allowance(13, tick, now, 0);
         assert!(slower > catch_up && slower < first);
         drain.spent(Duration::from_millis(2), slower);
-        assert!(drain.allowance(14, tick) > slower);
+        assert!(drain.allowance(14, tick, now, 0) > slower);
         // A huge indivisible bundle consumes this frame, not all future ones.
-        let before = drain.allowance(14, tick);
+        let before = drain.allowance(14, tick, now, 0);
         drain.spent(Duration::from_secs(3), 1);
-        assert!(drain.allowance(14, tick) < before);
-        assert_eq!(drain.allowance(15, tick), before);
+        assert!(drain.allowance(14, tick, now, 0) < before);
+        assert_eq!(drain.allowance(15, tick, now, 0), before);
+    }
+
+    #[test]
+    fn sustained_pressure_uses_spare_frame_time_only_once() {
+        let start = std::time::Instant::now();
+        let elapsed = std::time::Duration::from_millis;
+        let mut drain = super::FlightDrain::default();
+        let tick = elapsed(50);
+        let first = drain.allowance(0, tick, start, 1_000_000);
+        drain.spent(elapsed(12), first);
+        let next = drain.allowance(1, tick, start + elapsed(62), 1_000_000);
+        assert!(next > first && next <= first * 3);
+        drain.spent(elapsed(25), next);
+        assert!(drain.allowance(1, tick, start + elapsed(87), 1_000_000) < first);
+        assert_eq!(
+            drain.allowance(2, tick, start + elapsed(220), 1_000_000),
+            first
+        );
+        assert_eq!(drain.allowance(3, tick, start + elapsed(280), 32), first);
     }
 
     #[test]
