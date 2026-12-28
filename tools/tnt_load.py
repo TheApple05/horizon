@@ -90,6 +90,26 @@ def state(ctl, boxes, client=False):
     return dict(counts=counts, digest=sha.hexdigest())
 
 
+def differences(ctl, affected, guest=None):
+    """On failure, recheck the frozen blocks and keep actual coordinates
+    and states. An empty recheck suggests a late update, still a failure."""
+    count = 0
+    first = []
+    for box in affected:
+        a, = read_areas(ctl, "simulation blocks ", [box])
+        b, = read_areas(guest or ctl, "blocks ", [box])
+        if a["blocks"] == b["blocks"]:
+            continue
+        have = {tuple(v[:3]): v[3] for v in a["blocks"]}
+        seen = {tuple(v[:3]): v[3] for v in b["blocks"]}
+        for pos in sorted(have.keys() | seen.keys()):
+            if have.get(pos) != seen.get(pos):
+                count += 1
+                if len(first) < 16:
+                    first.append([pos, have.get(pos), seen.get(pos)])
+    return dict(count=count, first=first)
+
+
 def boxes(side, floor):
     yield from chain.slabs(side)
     edge = -(side // 2)
@@ -696,11 +716,47 @@ def guard(proc, stop, report):
                 return
 
 
+def copy_level(source, destination):
+    """Use a private copy of the same closed save, including terrain and mobs."""
+    if not (source / "level.dat").is_file():
+        raise ValueError(f"missing level.dat in {source}")
+
+    def ignore(root, names):
+        for name in names:
+            path = Path(root) / name
+            if path.is_symlink() or getattr(path, "is_junction", lambda: False)():
+                raise ValueError(f"linked path in replay world: {name}")
+        return {"session.lock"}
+
+    shutil.copytree(source, destination, ignore=ignore)
+    files = [[path.relative_to(destination).as_posix(), digest(path)]
+             for path in sorted(destination.rglob("*")) if path.is_file()]
+    return hashlib.sha256(json.dumps(files).encode()).hexdigest()
+
+
+def save_base(args, ctl, proc, report):
+    """Prepare both camera areas once. Generation can populate different
+    background animals before the first tick, even with a fixed world seed."""
+    count = bench.view_chunks(12)
+    bench.wait_loaded(ctl, lambda p: True, 180, count)
+    for z in (96, 28):
+        ctl(f"tp 0.5 199 {z + .5}")
+        bench.wait_loaded(ctl, lambda p: abs(p[2] - z - .5) < 1, 180, count)
+    ctl("save-all", timeout=90)
+    ctl("quit", timeout=30)
+    if proc.wait(timeout=45):
+        raise RuntimeError("failed to close the source world")
+    report["base_sha256"] = copy_level(ctl.world, args.out / "base")
+    report["completed"] = True
+
+
 @contextmanager
 def session(args, report, world="Load"):
     """One window with its own launcher home, save directory and control socket."""
     with tempfile.TemporaryDirectory(prefix="tnt-load-") as temp:
         root = Path(temp)
+        if world and getattr(args, "base_world", None):
+            report["base_sha256"] = copy_level(args.base_world, root / "saves" / world)
         sock = root / ("ctl" + bench.control_path().suffix)
         report["options"] = bench.write_options(root, 12)
         env = lab.game_env(HORIZON_HOME=root / "home", HORIZON_LAUNCHER_HOME=root / "launcher",
@@ -877,6 +933,10 @@ def run(args):
                   shots=args.shots, lan=args.lan, seed=42, size=[args.width, args.height], offscreen=True,
                   binary=args.client.name, sha256=digest(args.client), completed=False)
     with session(args, report) as (ctl, proc, sampler):
+        if args.save_base:
+            report["scene"] = "prepare"
+            save_base(args, ctl, proc, report)
+            return
         with other_player(args, ctl, report) as other:
             stage(args, ctl, report)
             handler = None
@@ -919,6 +979,7 @@ def run(args):
             if affected:
                 report["client_terrain"] = state(ctl, affected, client=True)
                 if report["client_terrain"] != report["terrain"]:
+                    report["terrain_recheck"] = differences(ctl, affected)
                     raise RuntimeError("client differs on blast-affected terrain")
             effects(ctl, report, "end")
             report["remaining"] = report["after"]["counts"].get("minecraft:tnt", 0)
@@ -929,6 +990,7 @@ def run(args):
                 if affected:
                     info["terrain"] = state(guest, affected, client=True)
                     if info["terrain"] != report["terrain"]:
+                        info["terrain_recheck"] = differences(ctl, affected, guest)
                         raise RuntimeError("observer differs on blast-affected terrain")
                 effects(guest, info, "end")
                 info["wire_end"] = connection(ctl)
@@ -988,6 +1050,9 @@ def main():
     p.add_argument("--flight", choices=("still", "creative", "spectator"), default="still")
     p.add_argument("--view", choices=("close", "wide"), default="close")
     p.add_argument("--start-frozen", action="store_true", help="start before tick one and synchronize TNT replay seeds (state-digest feature)")
+    copy = p.add_mutually_exclusive_group()
+    copy.add_argument("--save-base", action="store_true", help="save a frozen world under OUT/base and exit")
+    copy.add_argument("--base-world", type=Path, help="replay from a private copy of a prepared world")
     p.add_argument("--floor", action="store_true")
     p.add_argument("--reload", action="store_true")
     p.add_argument("--clip", action="store_true", help="sample up to 15 s of the live host view at 60 Hz")
@@ -1003,6 +1068,8 @@ def main():
     p.add_argument("--width", type=int, default=1920)
     p.add_argument("--height", type=int, default=1080)
     args = p.parse_args()
+    if (args.save_base or args.base_world) and not args.start_frozen:
+        p.error("world preparation and replay require --start-frozen")
     if not 1 <= args.side <= 100:
         p.error("side must be in 1..100")
     if min(args.width, args.height, args.timeout) < 1 or args.ticks is not None and not 1 <= args.ticks <= 8192:

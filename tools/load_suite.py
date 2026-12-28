@@ -515,6 +515,7 @@ def main():
     p.add_argument("--seconds", type=float, default=10)
     p.add_argument("--view", choices=("close", "wide"), default="close")
     p.add_argument("--detail", choices=("plain", "audit"), default="plain")
+    p.add_argument("--base-world", type=Path, help="private copy of a prepared world")
     p.add_argument("--start-frozen", action="store_true", help="stage before the first world tick (state-digest feature)")
     p.add_argument("--warmup", type=int, default=0, help="empty ticks before staging, to match a frozen reference clock")
     p.add_argument("--shots", action="store_true")
@@ -523,6 +524,8 @@ def main():
     p.add_argument("--width", type=int, default=1920)
     p.add_argument("--height", type=int, default=1080)
     args = p.parse_args()
+    if args.base_world and (not args.start_frozen or args.scene == "chunks"):
+        p.error("world replay requires --start-frozen and a fixed scene")
     if args.warmup and (not args.start_frozen or not 1 <= args.warmup <= 8192):
         p.error("--warmup requires --start-frozen and at most 8192 empty ticks")
     if args.start_frozen and args.scene == "chunks":
