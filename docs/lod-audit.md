@@ -21,6 +21,17 @@ An absent slot with a timestamp is a possible deletion. The inventory checks
 the stored representation only. It cannot determine whether the payload
 decodes to the right blocks or whether the renderer ever shows them.
 
+The reader follows nested dimension paths, including `region` as a path
+component. Only files named exactly `r.X.Z.mca` with canonical decimal
+coordinates count. Mixed-case extensions, padded coordinates and negative
+zero make the scan fail. Keep the original files intact for review.
+
+Horizon migrates a legacy region folder only if its destination does not
+exist. A legacy region file alongside the modern destination for that same
+dimension is therefore unreachable, even when the modern folder is empty.
+The scanner reports `shadowed_legacy_regions` and keeps disjoint records
+visible in the census. Duplicate region coordinates abort the scan.
+
 ## Lossless storage experiment
 
 ```sh

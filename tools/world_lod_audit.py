@@ -34,46 +34,55 @@ def catalog(db, root):
     db.execute("PRAGMA cache_size=-1024")
     db.execute("CREATE TABLE files(dim, rx, rz, path, PRIMARY KEY(dim,rx,rz)) WITHOUT ROWID")
 
-    def regions(folder, dim):
+    def register(file, dim):
+        match = re.fullmatch(r"r\.(-?[0-9]+)\.(-?[0-9]+)\.mca", file.name)
+        if not match or not file.is_file(follow_symlinks=False):
+            raise ValueError(f"invalid region: {file.path}")
+        x, z = map(int, match.groups())
+        if file.name != f"r.{x}.{z}.mca":
+            raise ValueError(f"invalid region name: {file.name}")
+        if not all(-(2**26) <= n < 2**26 for n in (x, z)):
+            raise ValueError(f"chunk coordinate overflow: {file.name}")
+        try:
+            db.execute("INSERT INTO files VALUES(?,?,?,?)", (dim, x, z, file.path))
+        except sqlite3.IntegrityError:
+            raise ValueError(f"duplicate region {dim} ({x}, {z})") from None
+
+    def visit(folder, dim=None, parts=None):
         if folder.is_symlink():
-            raise ValueError(f"linked region directory: {folder}")
+            raise ValueError(f"linked directory: {folder}")
         if not folder.exists():
             return
-        with os.scandir(folder) as files:
-            for file in files:
-                if not file.name.endswith(".mca"):
-                    continue
-                m = re.fullmatch(r"r\.(-?[0-9]+)\.(-?[0-9]+)\.mca", file.name)
-                if not m or not file.is_file(follow_symlinks=False):
-                    raise ValueError(f"invalid region: {file.path}")
-                x, z = map(int, m.groups())
-                if not all(-(2**26) <= n < 2**26 for n in (x, z)):
-                    raise ValueError(f"chunk coordinate overflow: {file.name}")
-                try:
-                    db.execute("INSERT INTO files VALUES(?,?,?,?)", (dim, x, z, file.path))
-                except sqlite3.IntegrityError:
-                    raise ValueError(f"duplicate region {dim} ({x}, {z})") from None
-
-    def dimensions(folder, parts):
-        if folder.is_symlink():
-            raise ValueError(f"linked dimension directory: {folder}")
         with os.scandir(folder) as entries:
             for entry in entries:
-                if entry.is_symlink():
-                    raise ValueError(f"linked dimension entry: {entry.path}")
-                if entry.is_dir():
-                    if len(parts) >= 2 and entry.name == "region":
-                        regions(Path(entry.path), parts[0] + ":" + "/".join(parts[1:]))
-                    else:
-                        dimensions(Path(entry.path), parts + [entry.name])
+                if dim is not None and entry.name.casefold().endswith(".mca"):
+                    register(entry, dim)
+                elif parts is not None:
+                    if entry.is_symlink():
+                        raise ValueError(f"linked dimension entry: {entry.path}")
+                    if entry.is_dir():
+                        # A region folder can also be part of another ID, e.g.
+                        # lab:hill and lab:hill/region/cave. Visit its children.
+                        owner = None
+                        if len(parts) >= 2 and entry.name.casefold() == "region":
+                            if entry.name != "region":
+                                raise ValueError(f"invalid region directory: {entry.path}")
+                            owner = parts[0] + ":" + "/".join(parts[1:])
+                        visit(Path(entry.path), owner, parts + [entry.name])
 
+    legacy = {}
     for name, dim in (("", "overworld"), ("DIM-1", "the_nether"), ("DIM1", "the_end")):
         if (root / name).is_symlink():
             raise ValueError(f"linked dimension: {name}")
-        regions(root / name / "region", "minecraft:" + dim)
-    if (root / "dimensions").exists() or (root / "dimensions").is_symlink():
-        dimensions(root / "dimensions", [])
+        before = db.total_changes
+        visit(root / name / "region", "minecraft:" + dim)
+        legacy[dim] = db.total_changes - before
+    visit(root / "dimensions", parts=[])
     db.commit()
+    # save::migrate_legacy only moves a directory if the destination is
+    # absent. Preserve the census of shadowed files but fail coverage.
+    return sum(n for dim, n in legacy.items()
+               if n and (root / "dimensions/minecraft" / dim / "region").exists())
 
 
 def overlaps(locations):
@@ -261,7 +270,9 @@ def audit(root, manifest=None, bounds=None):
         if x1 <= x0 or z1 <= z0:
             raise ValueError("empty or inverted bounds")
     with closing(sqlite3.connect("")) as db:
-        catalog(db, root)
+        shadowed = catalog(db, root)
+        if shadowed:
+            errors["shadowed_legacy_regions"] = shadowed
         emit(format="horizon-anvil-inventory-v2")
         for dim, rx, rz, path in db.execute("SELECT * FROM files ORDER BY dim,rx,rz"):
             with open(path, "rb") as f:

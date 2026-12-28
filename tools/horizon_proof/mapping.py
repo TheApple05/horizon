@@ -124,7 +124,19 @@ def source_inventory(db, scope, lock, world):
         runs += 1
     require(checksum.hexdigest() == spec["files"]["world_manifest"], "wrong mapping inventory digest")
     require(not any(missing.values()), "mapping inventory gap")
-    return dict(cell=spec["cell"], duration_ns=spec["duration_ns"], chunks=chunks, runs=runs)
+    # Registered replay has the approved lock, never the private snapshot.
+    # Check the independent allocation census against this exact inventory.
+    scan = spec.get("anvil")
+    counters = {"regions", "full", "unfinished", "possible_deletions", "checked"}
+    require(type(scan) is dict and set(scan) == counters | {
+        "schema", "world_sha256", "inventory_sha256", "allocation_sha256"
+    } and scan["schema"] == "mapping-anvil-2" and scan["world_sha256"] == head["world_sha256"]
+            and scan["inventory_sha256"] == checksum.hexdigest()
+            and isinstance(scan["allocation_sha256"], str) and HEX.fullmatch(scan["allocation_sha256"])
+            and all(integer(scan[key]) for key in counters)
+            and scan["checked"] == scan["full"] + scan["unfinished"] + scan["possible_deletions"]
+            and scan["checked"] <= min(chunks, 1024 * scan["regions"]), "invalid Anvil coverage lock")
+    return dict(cell=spec["cell"], duration_ns=spec["duration_ns"], chunks=chunks, runs=runs, anvil=scan)
 
 
 def claim_spans(db, key, dim, stage, spans):
