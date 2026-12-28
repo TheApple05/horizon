@@ -4157,12 +4157,26 @@ fn tnt_wire_updates_reach_hooks_and_the_replay_mirror_once() {
             let r = game.remote.as_mut().unwrap();
             r.entity_id = 7;
             r.logged_in = true;
-            let kind = r.builtin.get("minecraft:entity_type").unwrap().id("minecraft:tnt").unwrap();
+            let kind = r
+                .builtin
+                .get("minecraft:entity_type")
+                .unwrap()
+                .id("minecraft:tnt")
+                .unwrap();
             let id = 31;
-            let add = |uuid| C::AddEntity(play::AddEntity {
-                id, uuid, kind, position: [0.5, 64.0, 0.5], velocity: [0.0; 3],
-                pitch: 0, yaw: 0, head_yaw: 0, data: 0,
-            });
+            let add = |uuid| {
+                C::AddEntity(play::AddEntity {
+                    id,
+                    uuid,
+                    kind,
+                    position: [0.5, 64.0, 0.5],
+                    velocity: [0.0; 3],
+                    pitch: 0,
+                    yaw: 0,
+                    head_yaw: 0,
+                    data: 0,
+                })
+            };
             let slot = |n| (8, serializer::INT, Value::Int(n));
             let data = |values| C::SetEntityData(play::SetEntityData { id, values });
             let mut expected = Vec::new();
@@ -4170,8 +4184,14 @@ fn tnt_wire_updates_reach_hooks_and_the_replay_mirror_once() {
             for (packet, fuse) in [
                 (add(1), Some(80)),
                 (data(vec![slot(37)]), Some(37)),
-                (data(vec![slot(26), (4, serializer::BOOLEAN, Value::Bool(true))]), Some(26)),
-                (C::RemoveEntities(play::RemoveEntities { ids: vec![id] }), None),
+                (
+                    data(vec![slot(26), (4, serializer::BOOLEAN, Value::Bool(true))]),
+                    Some(26),
+                ),
+                (
+                    C::RemoveEntities(play::RemoveEntities { ids: vec![id] }),
+                    None,
+                ),
                 (data(vec![slot(1)]), None),
                 (add(2), Some(80)),
                 (data(vec![slot(55)]), Some(55)),

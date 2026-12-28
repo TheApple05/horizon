@@ -13,8 +13,8 @@ use horizon_protocol::{
         SetEquipment, SetPassengers, UpdateAttributes,
     },
 };
-use std::borrow::Cow;
 use indexmap::IndexMap;
+use std::borrow::Cow;
 
 /// One entity as the server last described it.
 #[derive(Clone, Debug)]
