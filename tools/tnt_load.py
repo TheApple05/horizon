@@ -414,6 +414,9 @@ def observe(args, ctl, report, proc, observer=None):
     if stop_after:
         report["motion_only"] = True
         report["requested_ticks"] = stop_after
+    # A large spawn may still be travelling to the client after several
+    # server ticks. A turn during that wait is not evidence of loaded flight.
+    loaded = getattr(args, "flight_loaded", False)
     approach = 0 if stop_after else 6 if args.scene == "burst" else 64
     maneuver = args.flight != "still"
     next_pan = math.inf
@@ -434,7 +437,12 @@ def observe(args, ctl, report, proc, observer=None):
             if args.clip and "clip" not in report and (len(rows) >= approach or seen):
                 report["clip"] = ctl("tnt-bench clip start")
                 report["clip"].update(tick=len(rows), started_s=now-start)
-            if maneuver and (len(rows) >= approach or seen):
+            ready = not loaded or (samples and rows and samples[-1]["tracked"] == report["count"])
+            if maneuver and ready and (len(rows) >= approach or seen):
+                if loaded:
+                    report["flight_loaded"] = dict(
+                        sample=len(samples)-1, tracked=samples[-1]["tracked"], tick=len(rows),
+                        time=samples[-1]["t"])
                 turn_start = now - start
                 actions = [(turn_start + t, key) for t, key in maneuvers()]
                 report["turn_start_tick"] = len(rows)
@@ -540,6 +548,8 @@ def observe(args, ctl, report, proc, observer=None):
         raise RuntimeError(f"expected {args.ticks} ticks, observed {len(rows)}")
     write_json(args.out / "ticks.json", rows)
     write_json(args.out / "samples.json", samples)
+    if loaded and "flight_loaded" not in report:
+        raise RuntimeError("no flight sample after the full cohort reached this client")
     busy_frames(samples, rows, raw, report)
     if args.flight != "still":
         report["motion"] = flight_stats(samples)
@@ -1095,6 +1105,8 @@ def main():
     p.add_argument("--detail", choices=("plain", "audit", "profile"), default="plain")
     p.add_argument("--flight", choices=("still", "creative", "spectator"), default="still")
     p.add_argument("--view", choices=("close", "wide"), default="close")
+    p.add_argument("--flight-loaded", action="store_true",
+                   help="delay motion-only flight until this client tracks all live charges")
     p.add_argument("--start-frozen", action="store_true", help="start before tick one and synchronize TNT replay seeds (state-digest feature)")
     copy = p.add_mutually_exclusive_group()
     copy.add_argument("--save-base", action="store_true", help="save a frozen world under OUT/base and exit")
@@ -1124,6 +1136,8 @@ def main():
         p.error("take the live clip in a separate real-time run up to 1080p")
     if args.flight != "still" and args.mode != "realtime":
         p.error("flight requires realtime mode")
+    if args.flight_loaded and (args.stop_after is None or args.flight == "still" or args.lan):
+        p.error("--flight-loaded requires singleplayer --stop-after and a moving flight path")
     if args.stop_after is not None and (
         args.scene != "live" or args.mode != "realtime" or args.ticks is not None
         or args.clip or not 1 <= args.stop_after < 80
