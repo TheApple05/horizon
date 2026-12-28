@@ -363,7 +363,9 @@ struct Glide {
     fed: (f64, f64),
     started: Instant,
     over: Duration,
-    /// Set when feeding motion, cleared by the mouse handler even without a GPU.
+    /// A regular client completes motion only after its next rendered frame.
+    fed_frame: u64,
+    /// Agent sessions also work without a GPU. The mouse handler acknowledges motion.
     awaiting_turn: bool,
     deadline: Instant,
     reply: Sender<String>,
@@ -2032,6 +2034,7 @@ impl Game<'_> {
             fed: (0.0, 0.0),
             started: now,
             over,
+            fed_frame: self.frames,
             awaiting_turn: false,
             deadline: now + over + Duration::from_secs(10),
             reply: reply.clone(),
@@ -2087,9 +2090,15 @@ impl Game<'_> {
             self.mouse.add_motion(step.0, step.1);
             self.agent_pointer = true;
             g.fed = due;
+            g.fed_frame = self.frames;
             g.awaiting_turn = true;
         }
-        if t >= 1.0 && !g.awaiting_turn {
+        let turned = if self.options.agent_session.is_some() {
+            !g.awaiting_turn
+        } else {
+            self.frames > g.fed_frame
+        };
+        if t >= 1.0 && turned {
             let extra = match g.aim {
                 Some("block") | Some("entity") => json!({ "target": self.looking_at() }),
                 _ => json!({}),

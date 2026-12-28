@@ -63,7 +63,7 @@ pub const OPTIONS: &[LaunchOption] = &[
     option(
         "--agent-session",
         Some("MODE"),
-        "Windowless client with private virtual input. MODE is rendered or logic. Requires --control-socket.",
+        "Windowless client with private virtual input. MODE is rendered or logic. Supply --control-socket, a scratch game directory and HORIZON_AGENT_REQUIRE_MODS (JSON array, [] for none).",
     ),
     option(
         "--control-socket",

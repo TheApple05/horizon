@@ -480,7 +480,11 @@ impl Game<'_> {
             self.mod_mappings_button(*button, *state == ElementState::Pressed);
         }
         let resized = matches!(event, WindowEvent::Resized(_));
-        self.dispatch_window_event(event_loop, event, origin);
+        if origin == input_trace::InputOrigin::User {
+            self.handle_window_event_inner(event_loop, event);
+        } else {
+            self.dispatch_window_event(event_loop, event, origin);
+        }
         if resized {
             self.notify_window_resize();
         }
