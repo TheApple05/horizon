@@ -5290,11 +5290,13 @@ impl SaveDir {
             };
         };
         self.share_lod((x, z), revision, now, || {
-            let columns = self.decode_saved_lod(input, x, z, assets, biomes);
-            let expires = if columns.is_some() {
-                now + LOD_DECODED_TTL
-            } else {
-                miss_expires
+            // A positive header cannot tell us that the body is missing.
+            // Retry failed reads immediately. A decoded but unfinished
+            // chunk can still use the original membership deadline.
+            let (columns, expires) = match self.decode_saved_lod(input, x, z, assets, biomes) {
+                Ok(Some(columns)) => (Some(columns), now + LOD_DECODED_TTL),
+                Ok(None) => (None, miss_expires),
+                Err(_) => (None, now),
             };
             LodObservation {
                 revision,
@@ -5403,21 +5405,20 @@ impl SaveDir {
         z: i32,
         assets: &crate::assets::Assets,
         biomes: &Biomes,
-    ) -> Option<LodSurfaces> {
+    ) -> Result<Option<LodSurfaces>> {
         let pending;
         let from_disk;
         let root = if let LodInput::Pending(record) = input {
-            pending = record.tag()?;
+            pending = record.tag().ok_or("missing pending chunk")?;
             pending.as_ref()
         } else {
             // Far-only reads must not populate the gameplay region cache across the whole view.
-            let mut region = RegionFile::open(self.region_path("region", x >> 5, z >> 5)).ok()?;
+            let mut region = RegionFile::open(self.region_path("region", x >> 5, z >> 5))?;
             let mut root = region
-                .read(ChunkPos::new(x, z))
-                .ok()??
-                .nbt(Limits::default())
-                .ok()?;
-            self.upgrade_record(Folder::Region, &mut root).ok()?;
+                .read(ChunkPos::new(x, z))?
+                .ok_or("saved chunk disappeared")?
+                .nbt(Limits::default())?;
+            self.upgrade_record(Folder::Region, &mut root)?;
             from_disk = root;
             &from_disk
         };
@@ -5425,7 +5426,7 @@ impl SaveDir {
         if text(root.tag.get("Status"))
             .is_some_and(|status| status != "minecraft:full" && status != "full")
         {
-            return None;
+            return Ok(None);
         }
         decode_lod_surfaces(
             root,
@@ -5434,6 +5435,8 @@ impl SaveDir {
             self.shape.column(),
             self.shape.sky_light,
         )
+        .map(Some)
+        .ok_or_else(|| "invalid saved terrain".into())
     }
 }
 

@@ -969,3 +969,58 @@ fn late_readers_share_one_replacement_and_reuse_it() {
         });
     }
 }
+
+#[test]
+fn retained_header_does_not_cache_a_temporary_payload_failure() {
+    let mut stale = Vec::new();
+    for (external, truncated) in [(false, false), (false, true), (true, false), (true, true)] {
+        let (_dir, world) = fixture();
+        let (x, z) = KEY;
+        let mut reader = worker(&world);
+        save_separately(&world, 73);
+        let path = world.save.region_path("region", x >> 5, z >> 5);
+        let target = if external {
+            let mut bytes = fs::read(&path).unwrap();
+            let i = ((x & 31) + 32 * (z & 31)) as usize * 4;
+            let sector = u32::from_be_bytes(bytes[i..i + 4].try_into().unwrap()) as usize >> 8;
+            let at = sector * 4096;
+            let len = u32::from_be_bytes(bytes[at..at + 4].try_into().unwrap()) as usize;
+            let body = path.with_file_name(format!("c.{x}.{z}.mcc"));
+            fs::write(&body, &bytes[at + 5..at + 4 + len]).unwrap();
+            bytes[at..at + 4].copy_from_slice(&1u32.to_be_bytes());
+            bytes[at + 4] |= 128;
+            fs::write(&path, bytes).unwrap();
+            body
+        } else {
+            path
+        };
+        assert!(world.save.lod_saved(x, z));
+        let backup = target.with_extension("held");
+        fs::rename(&target, &backup).unwrap();
+        if truncated {
+            fs::write(&target, [0]).unwrap();
+        }
+        let missed = reader.saved_columns(KEY, Instant::now());
+        assert!(missed.columns.is_none());
+        if truncated {
+            fs::remove_file(&target).unwrap();
+        }
+        fs::rename(&backup, &target).unwrap();
+        let recovered = reader.saved_columns(KEY, Instant::now()).columns.is_some();
+        assert!(
+            worker(&world)
+                .saved_columns(KEY, Instant::now())
+                .columns
+                .is_some()
+        );
+        if recovered {
+            check(&mut reader, Some(73));
+        } else {
+            stale.push((external, truncated));
+        }
+    }
+    assert!(
+        stale.is_empty(),
+        "fallback cached after restoration: {stale:?}"
+    );
+}
