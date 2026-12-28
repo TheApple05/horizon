@@ -52,6 +52,8 @@ struct Level {
     source: Arc<Source>,
     /// Bodies read of the level, with when.
     bodies: FxHashMap<(i32, i32), (Instant, Arc<[u8]>)>,
+    // A miss belongs to this save just as a cached body does.
+    missing: FxHashMap<(i32, i32), Instant>,
 }
 
 /// A far chunk as [`Far::saved`] finds it.
@@ -76,7 +78,6 @@ pub struct Far {
     bytes: usize,
     /// The reads asked for, true once what they read is out of date.
     asked: FxHashMap<Key, bool>,
-    missing: FxHashMap<Key, Instant>,
     jobs: mpsc::Sender<(Key, Arc<Source>)>,
     done: mpsc::Receiver<(Key, Option<Vec<u8>>)>,
 }
@@ -125,7 +126,6 @@ impl Far {
             order: VecDeque::new(),
             bytes: 0,
             asked: Default::default(),
-            missing: Default::default(),
             jobs,
             done,
         }
@@ -158,6 +158,7 @@ impl Far {
                     name: name.to_owned(),
                     source: source(),
                     bodies: Default::default(),
+                    missing: Default::default(),
                 });
                 self.levels.len() - 1
             }
@@ -177,10 +178,11 @@ impl Far {
             Some(_) => self.bytes -= bodies.remove(&(x, z)).map_or(0, |(_, b)| b.len()),
             None => {}
         }
-        match self.missing.get(&key) {
+        let missing = &mut self.levels[level].missing;
+        match missing.get(&(x, z)) {
             Some(at) if at.elapsed() < MISSING_FOR => return Saved::Missing,
             Some(_) => {
-                self.missing.remove(&key);
+                missing.remove(&(x, z));
             }
             None => {}
         }
@@ -201,7 +203,8 @@ impl Far {
                 _ if self.asked.remove(&key).is_none_or(|stale| stale) => {}
                 Some(body) => self.keep(key, body.into()),
                 None => {
-                    self.missing.insert(key, Instant::now());
+                    let (level, x, z) = key;
+                    self.levels[level].missing.insert((x, z), Instant::now());
                 }
             }
         }
@@ -250,6 +253,7 @@ impl Far {
         let Some(level) = self.here else {
             return;
         };
+        self.levels[level].missing.remove(&(x, z));
         if let Some((_, body)) = self.levels[level].bodies.remove(&(x, z)) {
             self.bytes -= body.len();
         }
@@ -264,6 +268,7 @@ impl Far {
         let Some(level) = self.here else {
             return;
         };
+        self.levels[level].missing.clear();
         let bodies = &mut self.levels[level].bodies;
         if !bodies.is_empty() {
             self.bytes -= bodies.drain().map(|(_, (_, b))| b.len()).sum::<usize>();
@@ -283,7 +288,9 @@ impl Far {
         {
             self.drop_oldest();
         }
-        self.missing.retain(|_, at| at.elapsed() < MISSING_FOR);
+        for level in &mut self.levels {
+            level.missing.retain(|_, at| at.elapsed() < MISSING_FOR);
+        }
     }
 }
 
@@ -353,13 +360,14 @@ mod tests {
 
     /// Reads (x, z) as a body of x when x is even, none otherwise; counts them.
     fn far(reads: Arc<std::sync::atomic::AtomicUsize>) -> Far {
-        let mut far = Far::reading(
-            16,
-            Arc::new(move |_: &Source, x, _| {
-                reads.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                (x % 2 == 0).then(|| vec![x as u8])
-            }),
-        );
+        with_reader(Arc::new(move |_: &Source, x, _| {
+            reads.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            (x % 2 == 0).then(|| vec![x as u8])
+        }))
+    }
+
+    fn with_reader(reader: Reader) -> Far {
+        let mut far = Far::reading(16, reader);
         let save = Arc::new(SaveDir::new(
             std::env::temp_dir().join("horizon-far-ring-test"),
             LevelShape::OVERWORLD,
@@ -407,6 +415,63 @@ mod tests {
         far.forget_level();
         assert!(matches!(far.saved(4, 1), Saved::Waiting));
         assert_eq!(far.bytes, 0);
+    }
+
+    #[test]
+    fn changed_column_retries_its_miss_but_keeps_its_neighbors() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let ready = Arc::new(AtomicBool::new(false));
+        let now_saved = ready.clone();
+        let mut far = with_reader(Arc::new(move |_, _, _| {
+            now_saved.load(Ordering::Acquire).then(|| vec![91])
+        }));
+        assert!(matches!(read(&mut far, -33, 32), Saved::Missing));
+        assert!(matches!(read(&mut far, -34, 32), Saved::Missing));
+        ready.store(true, Ordering::Release);
+        far.changed(-33, 32);
+        assert!(matches!(far.saved(-34, 32), Saved::Missing));
+        assert!(matches!(read(&mut far, -33, 32), Saved::Body(b) if *b == [91]));
+    }
+
+    #[test]
+    fn forgetting_a_level_clears_only_its_own_misses() {
+        let mut far = far(Arc::default());
+        let source = far.levels[0].source.clone();
+        assert!(matches!(read(&mut far, 3, 1), Saved::Missing));
+        far.set_level("nether", &source.save, &source.encoder);
+        assert!(matches!(read(&mut far, 3, 1), Saved::Missing));
+        far.forget_level();
+        far.set_level("overworld", &source.save, &source.encoder);
+        assert!(matches!(far.saved(3, 1), Saved::Missing));
+        far.set_level("nether", &source.save, &source.encoder);
+        assert!(matches!(far.saved(3, 1), Saved::Waiting));
+    }
+
+    #[test]
+    fn another_world_cannot_inherit_a_missing_chunk() {
+        let mut far = with_reader(Arc::new(|source, _, _| {
+            source.save.root.ends_with("replacement").then(|| vec![7])
+        }));
+        assert!(matches!(read(&mut far, 3, 1), Saved::Missing));
+        let source = far.levels[0].source.clone();
+        let replacement = Arc::new(SaveDir::new(
+            source.save.root.join("replacement"),
+            LevelShape::OVERWORLD,
+        ));
+        far.set_level("overworld", &replacement, &source.encoder);
+        assert!(matches!(read(&mut far, 3, 1), Saved::Body(b) if *b == [7]));
+    }
+
+    #[test]
+    fn invalidated_pending_miss_is_discarded() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let reads = AtomicUsize::new(0);
+        let mut far = with_reader(Arc::new(move |_, _, _| {
+            (reads.fetch_add(1, Ordering::Relaxed) != 0).then(|| vec![5])
+        }));
+        assert!(matches!(far.saved(3, 1), Saved::Waiting));
+        far.changed(3, 1);
+        assert!(matches!(read(&mut far, 3, 1), Saved::Body(b) if *b == [5]));
     }
 
     /// A read that a change overtook is not kept.

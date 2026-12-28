@@ -411,3 +411,205 @@ fn a_chunk_write_rewrites_the_whole_region_header() {
     }
     assert_eq!(bytes[4096 + 20..4096 + 24], 12345u32.to_be_bytes());
 }
+
+#[test]
+fn location_sector_matches_every_slot_without_requiring_a_payload() {
+    let dir = Directory::new();
+    let path = dir.region();
+    assert_eq!(
+        RegionFile::chunk_mask(&path).unwrap_err().kind(),
+        std::io::ErrorKind::NotFound
+    );
+    for len in [0, 3, 4095, 4096, 8191, 8192, 8193, 3 * 4096, 4 * 4096 - 1] {
+        let mut bytes = vec![0u8; 4 * 4096];
+        for (i, word) in bytes[..4096].chunks_exact_mut(4).enumerate() {
+            let location: u32 = [0, 1, 257, 512, 513, 767, 769, 1025, u32::MAX][i % 9];
+            word.copy_from_slice(&location.to_be_bytes());
+        }
+        bytes[4096..8192].fill(255);
+        fs::write(&path, &bytes[..len]).unwrap();
+        let bits = RegionFile::chunk_mask(&path).unwrap();
+        let mut seen = [false; 1024];
+        for (chunk, _) in RegionFile::open(&path).unwrap().chunks() {
+            seen[(chunk.x + 32 + chunk.z * 32) as usize] = true;
+        }
+        for (i, observed) in seen.into_iter().enumerate() {
+            let expected = match i % 9 {
+                4 | 5 => len >= 8192,
+                6 => len >= 12288,
+                _ => false,
+            };
+            assert_eq!(observed, expected, "full open at {len} slot {i}");
+            assert_eq!(
+                bits[i / 64] & (1 << (i % 64)) != 0,
+                expected,
+                "mask at {len} slot {i}"
+            );
+        }
+    }
+}
+
+#[test]
+fn clearing_first_after_reopen_preserves_the_other_allocations() {
+    let dir = Directory::new();
+    let a = ChunkPos::new(-32, 0);
+    let b = ChunkPos::new(-31, 0);
+    let c = ChunkPos::new(-1, 31);
+    {
+        let mut file = RegionFile::open_writable(dir.region(), true).unwrap();
+        file.write(a, &record(7)).unwrap();
+        file.write(b, &record(4500)).unwrap();
+    }
+    let mut file = RegionFile::open_writable(dir.region(), false).unwrap();
+    assert!(file.clear(a, 2).unwrap());
+    file.write(c, &record(8000)).unwrap();
+    drop(file);
+    let mut reader = RegionFile::open(dir.region()).unwrap();
+    assert!(reader.read(a).unwrap().is_none());
+    assert_eq!(
+        reader.read(b).unwrap().unwrap().compressed,
+        record(4500).compressed
+    );
+    assert_eq!(
+        reader.read(c).unwrap().unwrap().compressed,
+        record(8000).compressed
+    );
+}
+
+#[test]
+fn a_shared_sector_is_free_only_after_its_last_owner_leaves() {
+    let dir = Directory::new();
+    let path = dir.region();
+    let pos = |i| ChunkPos::new(-32 + i, 0);
+    for owners in [2, 3] {
+        let mut bytes = vec![0; 3 * 4096];
+        for i in 0..owners {
+            bytes[4 * i..4 * i + 4].copy_from_slice(&[0, 0, 2, 1]);
+        }
+        bytes[4096..4100].copy_from_slice(&8u32.to_be_bytes());
+        bytes[8192..8198].copy_from_slice(&[0, 0, 0, 2, 3, 11]);
+        fs::write(&path, bytes).unwrap();
+        let mut file = RegionFile::open_writable(&path, false).unwrap();
+        for i in 1..owners as i32 {
+            assert!(file.clear(pos(i), 99).unwrap());
+            file.write(pos(4 + i), &record(1)).unwrap();
+            let mut fresh = RegionFile::open(&path).unwrap();
+            let survivor = fresh.read(pos(0)).unwrap().unwrap();
+            assert_eq!(survivor.compressed, [11]);
+            assert_eq!(survivor.timestamp, 8);
+        }
+        assert!(file.clear(pos(0), 100).unwrap());
+        file.write(pos(7), &record(1)).unwrap();
+        assert_eq!(fs::read(&path).unwrap()[28..32], [0, 0, 2, 1]);
+    }
+}
+
+#[test]
+fn rewriting_a_partly_shared_run_releases_only_its_unshared_prefix() {
+    let dir = Directory::new();
+    // The first chunk claims 2..5 and the second claims 3..6.
+    let mut bytes = vec![0; 6 * 4096];
+    bytes[..8].copy_from_slice(&[0, 0, 2, 3, 0, 0, 3, 3]);
+    bytes[8192..8198].copy_from_slice(&[0, 0, 0, 2, 3, 42]);
+    bytes[12288..12294].copy_from_slice(&[0, 0, 0, 2, 3, 11]);
+    fs::write(dir.region(), bytes).unwrap();
+    let mut file = RegionFile::open_writable(dir.region(), false).unwrap();
+    file.write(ChunkPos::new(-32, 0), &record(1)).unwrap();
+    file.write(ChunkPos::new(-30, 0), &record(1)).unwrap();
+    file.write(ChunkPos::new(-29, 0), &record(4096)).unwrap();
+    let mut fresh = RegionFile::open(dir.region()).unwrap();
+    assert_eq!(
+        fresh
+            .read(ChunkPos::new(-31, 0))
+            .unwrap()
+            .unwrap()
+            .compressed,
+        [11]
+    );
+    let bytes = fs::read(dir.region()).unwrap();
+    assert_eq!(
+        &bytes[..16],
+        &[0, 0, 6, 1, 0, 0, 3, 3, 0, 0, 2, 1, 0, 0, 7, 2]
+    );
+}
+
+#[test]
+fn rejected_read_only_writes_leave_external_data_unchanged() {
+    let dir = Directory::new();
+    let pos = ChunkPos::new(-32, 0);
+    let mut original = record(256 * 4096);
+    original.compressed.fill(11);
+    let mut writer = RegionFile::open_writable(dir.region(), true).unwrap();
+    writer.write(pos, &original).unwrap();
+    drop(writer);
+    let before = fs::read(dir.region()).unwrap();
+    let mut reader = RegionFile::open(dir.region()).unwrap();
+    assert!(reader.write(pos, &record(256 * 4096)).is_err());
+    let bytes = fs::read(dir.0.join("c.-32.0.mcc")).unwrap();
+    assert_eq!(bytes[0], 11, "a rejected write published the new body");
+    assert!(bytes == original.compressed);
+    assert!(fs::read(dir.region()).unwrap() == before);
+    let mut fresh = RegionFile::open(dir.region()).unwrap();
+    assert!(fresh.read(pos).unwrap().unwrap().compressed == original.compressed);
+}
+
+#[test]
+fn rejected_clear_preserves_the_live_index() {
+    let dir = Directory::new();
+    let pos = ChunkPos::new(-32, 0);
+    let mut writer = RegionFile::open_writable(dir.region(), true).unwrap();
+    writer.write(pos, &record(31)).unwrap();
+    let mut reader = RegionFile::open(dir.region()).unwrap();
+    let before = reader.chunks().collect::<Vec<_>>();
+    assert!(reader.clear(pos, 8).is_err());
+    assert_eq!(reader.chunks().collect::<Vec<_>>(), before);
+    assert_eq!(reader.read(pos).unwrap().unwrap().compressed, [37; 31]);
+}
+
+#[test]
+fn replacing_external_data_leaves_unowned_staging_files_alone() {
+    let dir = Directory::new();
+    let pos = ChunkPos::new(-32, 0);
+    let stale = dir.0.join(".c.-32.0.mcc.tmp");
+    fs::write(&stale, b"unfinished").unwrap();
+    let mut writer = RegionFile::open_writable(dir.region(), true).unwrap();
+    writer.write(pos, &record(256 * 4096)).unwrap();
+    assert_eq!(fs::read(&stale).unwrap(), b"unfinished");
+    assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 3);
+    assert_eq!(
+        writer.read(pos).unwrap().unwrap().compressed.len(),
+        256 * 4096
+    );
+}
+
+#[test]
+fn failed_external_publication_releases_the_reservation_for_retry() {
+    let dir = Directory::new();
+    let pos = ChunkPos::new(-32, 0);
+    let external = dir.0.join("c.-32.0.mcc");
+    let mut writer = RegionFile::open_writable(dir.region(), true).unwrap();
+    writer.write(pos, &record(39)).unwrap();
+    // An existing directory cannot be replaced with a regular file.
+    fs::create_dir(&external).unwrap();
+    let mut next = record(256 * 4096);
+    next.timestamp = 5;
+    for _ in 0..3 {
+        assert!(writer.write(pos, &next).is_err());
+        assert!(external.is_dir());
+        assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 2);
+        let mut fresh = RegionFile::open(dir.region()).unwrap();
+        assert_eq!(fresh.read(pos).unwrap().unwrap().compressed, [37; 39]);
+        assert_eq!(writer.read(pos).unwrap().unwrap().compressed, [37; 39]);
+    }
+    fs::remove_dir(&external).unwrap();
+    writer.write(pos, &next).unwrap();
+    assert_eq!(&fs::read(dir.region()).unwrap()[..4], &[0, 0, 3, 1]);
+    next.compressed.fill(91);
+    next.timestamp += 1;
+    writer.write(pos, &next).unwrap();
+    let mut fresh = RegionFile::open(dir.region()).unwrap();
+    let saved = fresh.read(pos).unwrap().unwrap();
+    assert_eq!(saved.timestamp, 6);
+    assert!(saved.compressed == next.compressed);
+    assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 2);
+}
