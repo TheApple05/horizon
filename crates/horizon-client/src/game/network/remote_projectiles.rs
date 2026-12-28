@@ -859,28 +859,26 @@ impl Game<'_> {
         );
         let mut remote = self.remote.as_mut();
         let start = remote.as_ref().map_or(0, |r| r.discarded.flashes().len());
-        self.tnts.retain_mut(|t| {
-            // A fluid lookup that fails leaves it where its move put it.
-            let _ = t.tick(
-                world,
-                collision,
-                assets,
-                facts,
-                fluids,
-                &self.loop_context,
-                border,
-                blocks,
-            );
-            if t.fuse <= 0
-                && let Some(r) = remote.as_mut()
-                && r.entities
-                    .get(&(t.id as i32))
-                    .is_some_and(|tracked| tracked_kind(&tracked.kind) == TrackedKind::Tnt)
-            {
-                r.discarded.discard(t, present);
-            }
-            t.fuse > 0
-        });
+        horizon_gameplay::tnt::PrimedTnt::tick_client_list(
+            &mut self.tnts,
+            world,
+            collision,
+            assets,
+            facts,
+            fluids,
+            &self.loop_context,
+            border,
+            blocks,
+            |t| {
+                if let Some(r) = remote.as_mut()
+                    && r.entities
+                        .get(&(t.id as i32))
+                        .is_some_and(|tracked| tracked_kind(&tracked.kind) == TrackedKind::Tnt)
+                {
+                    r.discarded.discard(t, present);
+                }
+            },
+        );
         if let Some(r) = remote {
             r.discarded.finish_run(start);
         }

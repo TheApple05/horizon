@@ -873,6 +873,72 @@ mod tests {
         }
     }
 
+    #[test]
+    fn predicted_tnt_preserves_mixed_sweeps_and_expiry_order() {
+        use horizon_client::join_seq::JoinList;
+        use horizon_world::native_load_context::LoopSide;
+        let Some((root, assets, render, facts)) = movement_blocks() else {
+            return;
+        };
+        let motion = horizon_client::motion::MotionResources::load(&root, &assets).unwrap();
+        let collision = horizon_client::collisions::load(&root, assets.registry).unwrap();
+        let mut world = horizon_client::world::World::test_scene(&assets, &render, 3).unwrap();
+        world.set(19, 4, 20, assets.registry.default_state("minecraft:water").unwrap()).unwrap();
+        let context = crate::game::test_server_load().loop_context(LoopSide::Client, []);
+        let border = horizon_core::geometry::border::BorderGeometry::new([0., 0.], 50., 29_999_984).unwrap();
+        let mut batch = JoinList::default();
+        for id in 1..=5377 {
+            let mut t = primed_tnt(Vec3::new(-0.05, 214.25, 15.97));
+            t.id = id;
+            t.fuse = if id % 13 == 0 { 1 } else { 4 };
+            t.velocity = Vec3::new(0.23, -0.011, -0.16);
+            t.in_water = id % 3 == 0;
+            t.no_gravity = id % 2 == 0;
+            t.fall_distance = 2.5;
+            t.support.on_ground_no_blocks = true;
+            match id % 11 {
+                1 => t.position = Vec3::new(19.5, 4.0, 20.5),
+                2 => t.position.x = 24.47,
+                3 => t.stuck = Vec3::new(0.25, 0.05, 0.25),
+                4 => t.velocity.y = 0.,
+                5 => t.velocity.x = 9.,
+                _ => {}
+            }
+            batch.push(t);
+        }
+        let mut plain = batch.iter().cloned().collect::<Vec<_>>();
+        let state = |t: &PrimedTnt| (
+            t.id, t.previous, t.position, t.velocity, t.stuck, t.support,
+            t.on_ground, t.fuse, t.ticks, t.fall_distance.to_bits(), t.in_water
+        );
+        // A distant box selects the full collision and immersion path.
+        let far = horizon_core::geometry::Aabb::new(Vec3::new(8., 11., 8.), Vec3::new(9., 12., 9.));
+        for _ in 0..4 {
+            let mut removed = Vec::new();
+            PrimedTnt::tick_client_list(
+                &mut batch, &world, &collision, &assets, &facts, &motion.fluids,
+                &context, Some(&border), Some(&motion.blocks), |t| removed.push(state(t)),
+            );
+            let mut expected = Vec::new();
+            plain.retain_mut(|t| {
+                t.tick_among(&world, &collision, &assets, &facts, &motion.fluids,
+                    &context, Some(&border), Some(&motion.blocks), &[far]).unwrap();
+                if t.fuse <= 0 {
+                    expected.push(state(t));
+                }
+                t.fuse > 0
+            });
+            assert_eq!((removed.len(), batch.len()), (expected.len(), plain.len()));
+            for (left, right) in removed.iter().zip(&expected) {
+                assert_eq!(left, right);
+            }
+            for (left, right) in batch.iter().zip(&plain) {
+                assert_eq!(state(left), state(right));
+            }
+        }
+        assert!(batch.is_empty());
+    }
+
     /// `Entity.collectColliders` (#7080): the world border's wall stops primed
     /// TNT. A border of size 10 around (20, 20) has its east wall at x = 25;
     /// the TNT starts at x = 24 on the test scene's flat ground, 1.5 east.
