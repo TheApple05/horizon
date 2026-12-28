@@ -10,7 +10,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 mod transaction;
-pub use transaction::undo::{set_undo_limit, undo_last, undo_limit, undo_offer, UndoOffer};
+pub use transaction::undo::{
+    set_undo_limit, undo_current, undo_last, undo_limit, undo_offer, UndoOffer,
+};
 pub use transaction::{ensure_ready, lock_instance, needs_recovery};
 
 pub(super) use transaction::{directory, exists, move_into_empty, scratch};

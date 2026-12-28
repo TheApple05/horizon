@@ -2396,7 +2396,9 @@ fn mods(action: ModsCmd, as_json: bool) -> Result<(), String> {
         (ModsCmd::Search { .. }, _) | (_, None) => backend::game_home(),
         (_, Some(i)) => i.home,
     };
-    installed::ensure_ready(&home)?;
+    if !matches!(action, ModsCmd::Undo { .. }) {
+        installed::ensure_ready(&home)?;
+    }
     let entry_json = |e: &installed::Entry| serde_json::to_value(e).unwrap_or_default();
     let line = |label: &str, f: f32| progress(label.to_string())(f);
     // Undo checks locally known revocations under the instance lock. Do not fetch
@@ -2677,8 +2679,7 @@ fn mods(action: ModsCmd, as_json: bool) -> Result<(), String> {
                 installed::set_undo_limit(&home, mib)?;
                 serde_json::json!({ "limit_mib": mib })
             } else {
-                let offer = installed::undo_offer(&home).ok_or_else(|| tr("No backup yet."))?;
-                installed::undo_last(&home, &offer)?;
+                installed::undo_current(&home)?;
                 serde_json::json!({ "undone": true })
             };
             if as_json {

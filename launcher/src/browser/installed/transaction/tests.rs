@@ -546,6 +546,14 @@ fn restart_at_every_rotation_and_explicit_undo_boundary() {
                 result.status.success() || result.status.code() == Some(EXIT),
                 "{result:?}"
             );
+            if operation == "undo" && !result.status.success() {
+                if needs_recovery(home) {
+                    undo_current(home).unwrap();
+                } else if let Some(offer) = undo_offer(home) {
+                    check_pack(home, "second");
+                    undo_last(home, &offer).unwrap();
+                }
+            }
             ensure_ready(home).unwrap();
             ensure_ready(home).unwrap();
             if operation == "undo" {
@@ -585,4 +593,14 @@ fn disabled_retention_cannot_revive_a_prior_offer_for_identical_versions() {
     assert!(undo_offer(home).is_none());
     assert!(undo_last(home, &stale).is_err());
     check_pack(home, "second");
+}
+
+#[test]
+fn undo_retry_cannot_claim_an_interrupted_publication_as_a_restore() {
+    let fixture = Home::new();
+    let home = &fixture.0;
+    let old = fs::read(home.join(MANIFEST)).unwrap();
+    interrupt(home, 6);
+    assert!(undo::undo_current(home).is_err());
+    assert_generation(home, "old", &old);
 }

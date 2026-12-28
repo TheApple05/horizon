@@ -5,6 +5,7 @@ use crate::browser::{horizon, Kind};
 use crate::i18n::tr;
 
 const LIMIT: &str = ".mod-browser-undo-mib";
+pub(super) const RESTORING: &str = "undo-seal";
 const UNDO: &str = ".mod-browser-undo";
 const PRIOR: &str = ".mod-browser-undo-prior";
 const MIB: u64 = 1 << 20;
@@ -183,6 +184,27 @@ pub fn undo_offer(home: &Path) -> Option<UndoOffer> {
 
 pub fn undo_last(home: &Path, offer: &UndoOffer) -> Result<(), String> {
     let _lock = lock_instance(home)?;
+    restore(home, offer)
+}
+
+/// A CLI retry may be the very operation which finishes the interrupted
+/// restore. Never consume a second backup after recovering a publication.
+pub fn undo_current(home: &Path) -> Result<(), String> {
+    let _lock = acquire(home)?;
+    if needs_recovery(home) {
+        let restoring = exists(&home.join(UPDATE).join(RESTORING)).map_err(|e| e.to_string())?;
+        recover(home).map_err(|e| e.to_string())?;
+        return if restoring {
+            Ok(())
+        } else {
+            Err(tr("Check again").into())
+        };
+    }
+    let offer = undo_offer(home).ok_or_else(|| tr("No backup yet."))?;
+    restore(home, &offer)
+}
+
+fn restore(home: &Path, offer: &UndoOffer) -> Result<(), String> {
     let restore = || -> io::Result<()> {
         require(undo_offer(home).as_ref() == Some(offer))?;
         let root = home.join(UNDO);
@@ -202,6 +224,12 @@ pub fn undo_last(home: &Path, offer: &UndoOffer) -> Result<(), String> {
         }
         horizon::check_restore(home, &registry).map_err(io::Error::other)?;
         retire_prior(home)?;
+        // Distinguish this from an interrupted publication without adding
+        // any backup bytes. While still in UNDO the offer remains retryable.
+        if !exists(&root.join(RESTORING))? {
+            move_into_empty(&root.join("seal"), &root.join(RESTORING))?;
+        }
+        sync_dir(&root)?;
         // This one rename durably requests rollback. Ordinary recovery can resume
         // at every subsequent prefix, even if the registry is now offline.
         move_into_empty(&root, &home.join(UPDATE))?;

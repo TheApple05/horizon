@@ -29,10 +29,16 @@ impl Drop for InstanceLock {
     }
 }
 
-pub fn lock_instance(home: &Path) -> Result<InstanceLock, String> {
+fn acquire(home: &Path) -> Result<InstanceLock, String> {
     fs::create_dir_all(home).map_err(|e| format!("{}: {e}", home.display()))?;
     let path = home.join(LOCK);
-    let lock = InstanceLock(storage::lock(&path).map_err(|e| format!("{}: {e}", path.display()))?);
+    storage::lock(&path)
+        .map(InstanceLock)
+        .map_err(|e| format!("{}: {e}", path.display()))
+}
+
+pub fn lock_instance(home: &Path) -> Result<InstanceLock, String> {
+    let lock = acquire(home)?;
     recover(home).map_err(|e| format!("{}: {e}", home.join(UPDATE).display()))?;
     Ok(lock)
 }
@@ -223,8 +229,11 @@ fn journal(home: &Path, root: &Path) -> io::Result<Journal> {
     directory(home)?;
     directory(root)?;
     let bytes = read(&root.join("moves"))?;
-    require(read(&root.join("seal"))? == digest(&bytes).as_bytes())?;
+    let restoring = exists(&root.join(undo::RESTORING))?;
+    let seal = if restoring { undo::RESTORING } else { "seal" };
+    require(read(&root.join(seal))? == digest(&bytes).as_bytes())?;
     let journal: Journal = serde_json::from_slice(&bytes)?;
+    require(!restoring || journal.backup.is_some())?;
     require(
         journal.schema == 1 && journal.instance == instance(home)? && !journal.selected.is_empty(),
     )?;
