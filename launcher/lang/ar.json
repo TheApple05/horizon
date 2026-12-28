@@ -740,6 +740,8 @@
   "Players stay online: the world is saved, then zipped.": "يبقى اللاعبون متصلين: يتم حفظ العالم ثم ضغطه.",
   "Zips the world and the server's settings into its backups folder.": "يقوم بضغط العالم وإعدادات الخادم في مجلد النسخ الاحتياطي الخاص به.",
   "This server's Horizon is too old to list its backups here: they're in its backups folder. Update it below.": "إصدار هورايزون لهذا الخادم قديم جداً لعرض نسخه الاحتياطية هنا: وهي موجودة في مجلد النسخ الاحتياطي الخاص به. قم بتحديثه أدناه.",
+  "Undo last update": "التراجع عن آخر تحديث",
+  "Independent data mods and resource packs only": "تعديلات البيانات المستقلة وحزم الموارد فقط",
   "Back up automatically": "نسخ احتياطي تلقائي",
   "On: every {every} while the server runs, keeping the last {keep}. Backups you make yourself are never deleted.": "مشغل: كل {every} أثناء تشغيل الخادم، مع الاحتفاظ بآخر {keep}. النسخ الاحتياطية التي تنشئها بنفسك لا تُحذف أبدًا.",
   "Off: only the backups you make.": "متوقف: النسخ الاحتياطية التي تنشئها بنفسك فقط.",

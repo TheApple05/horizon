@@ -740,6 +740,8 @@
   "Players stay online: the world is saved, then zipped.": "Spelers blijven online: de wereld wordt opgeslagen en vervolgens gecomprimeerd.",
   "Zips the world and the server's settings into its backups folder.": "Zipt de wereld en de serverinstellingen in de back-upmap.",
   "This server's Horizon is too old to list its backups here: they're in its backups folder. Update it below.": "De Horizon van deze server is te oud om de back-ups hier weer te geven: ze staan in de back-upmap. Update het hieronder.",
+  "Undo last update": "Laatste update ongedaan maken",
+  "Independent data mods and resource packs only": "Alleen zelfstandige datamods en bronpakketten",
   "Back up automatically": "Maak automatisch een back-up",
   "On: every {every} while the server runs, keeping the last {keep}. Backups you make yourself are never deleted.": "Aan: elke {every} terwijl de server draait, waarbij de laatste {keep} behouden blijft. Back-ups die u zelf maakt, worden nooit verwijderd.",
   "Off: only the backups you make.": "Uit: alleen de back-ups die u maakt.",

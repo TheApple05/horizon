@@ -740,6 +740,8 @@
   "Players stay online: the world is saved, then zipped.": "Hráči zostávajú online: svet sa uloží a potom sa skomprimuje.",
   "Zips the world and the server's settings into its backups folder.": "Zazipsuje svet a nastavenia servera do priečinka so zálohami.",
   "This server's Horizon is too old to list its backups here: they're in its backups folder. Update it below.": "Horizon tohto servera je príliš starý na to, aby tu uvádzal svoje zálohy: sú v jeho priečinku so zálohami. Aktualizujte ho nižšie.",
+  "Undo last update": "Vrátiť poslednú aktualizáciu",
+  "Independent data mods and resource packs only": "Iba nezávislé dátové mody a balíky zdrojov",
   "Back up automatically": "Zálohujte automaticky",
   "On: every {every} while the server runs, keeping the last {keep}. Backups you make yourself are never deleted.": "Zapnuté: každých {every}, kým je server spustený, pričom sa ponechá posledných {keep}. Zálohy, ktoré si sami vytvoríte, sa nikdy neodstránia.",
   "Off: only the backups you make.": "Vypnuté: iba zálohy, ktoré vytvoríte.",

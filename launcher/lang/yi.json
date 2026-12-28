@@ -738,6 +738,8 @@
   "Players stay online: the world is saved, then zipped.": "פּלייַערס בלייבן אָנליין: די וועלט איז געראטעוועט, דערנאָך זיפּט.",
   "Zips the world and the server's settings into its backups folder.": "זיפּס די וועלט און די סעטטינגס פון די סערווער אין זיין באַקאַפּס טעקע.",
   "This server's Horizon is too old to list its backups here: they're in its backups folder. Update it below.": "די Horizon פון דעם סערווער איז צו אַלט צו רשימה זיין באַקאַפּס דאָ: זיי זענען אין זיין באַקאַפּס טעקע. דערהייַנטיקן עס אונטן.",
+  "Undo last update": "מאַך בטל דעם לעצטן דערהײַנטיקונג",
+  "Independent data mods and resource packs only": "נאָר אומאָפּהענגיקע דאַטן־מאָדס און רעסורסן־פּאַקעטן",
   "Back up automatically": "באַקקופּ אויטאָמאַטיש",
   "On: every {every} while the server runs, keeping the last {keep}. Backups you make yourself are never deleted.": "אויף: יעדער {every} בשעת דער סערווער לויפט, מיט די לעצטע {keep}. באַקאַפּס איר מאַכן זיך זענען קיינמאָל אויסגעמעקט.",
   "Off: only the backups you make.": "אויסגעלאשן: בלויז די באַקאַפּס איר מאַכן.",

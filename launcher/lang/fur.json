@@ -740,6 +740,8 @@
   "Players stay online: the world is saved, then zipped.": "I zuiadôrs a restin in rêt: il mont al è salvât, daspò zipât.",
   "Zips the world and the server's settings into its backups folder.": "Zip il mont e lis impostazions dal servidôr inte sô cjarte di backup.",
   "This server's Horizon is too old to list its backups here: they're in its backups folder. Update it below.": "Il Horizon di chest servidôr al è masse vecjo par elencâ i siei backup culì: a son inte sô cjarte di backup. Agjiornâlu sot.",
+  "Undo last update": "Anule l'ultin inzornament",
+  "Independent data mods and resource packs only": "Dome mod di dâts indipendents e pacuts di risorsis",
   "Back up automatically": "Copiâ in mût automatic",
   "On: every {every} while the server runs, keeping the last {keep}. Backups you make yourself are never deleted.": "On: ogni {every} intant che il servidôr al cor, mantignint l’ultin {keep}. I backup che tu fâs tu stes no vegnin mai cancelâts.",
   "Off: only the backups you make.": "Off: dome i backup che tu fâs.",

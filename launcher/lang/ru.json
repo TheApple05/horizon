@@ -740,6 +740,8 @@
   "Players stay online: the world is saved, then zipped.": "Игроки остаются в сети: мир сохраняется, затем сжимается в zip.",
   "Zips the world and the server's settings into its backups folder.": "Упаковывает мир и настройки сервера в папку резервных копий.",
   "This server's Horizon is too old to list its backups here: they're in its backups folder. Update it below.": "Версия Horizon на этом сервере устарела для отображения списка копий: они находятся в папке копий. Обновите её ниже.",
+  "Undo last update": "Отменить последнее обновление",
+  "Independent data mods and resource packs only": "Только независимые моды данных и наборы ресурсов",
   "Back up automatically": "Автоматическое резервное копирование",
   "On: every {every} while the server runs, keeping the last {keep}. Backups you make yourself are never deleted.": "Вкл: каждые {every} во время работы сервера, сохраняются последние {keep}. Созданные вами копии никогда не удаляются.",
   "Off: only the backups you make.": "Выкл: только резервные копии, созданные вручную.",

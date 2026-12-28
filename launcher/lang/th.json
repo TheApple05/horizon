@@ -740,6 +740,8 @@
   "Players stay online: the world is saved, then zipped.": "ผู้เล่นออนไลน์: โลกจะถูกบันทึกไว้แล้วถูกบีบอัด",
   "Zips the world and the server's settings into its backups folder.": "ซิปโลกและการตั้งค่าของเซิร์ฟเวอร์ลงในโฟลเดอร์สำรองข้อมูล",
   "This server's Horizon is too old to list its backups here: they're in its backups folder. Update it below.": "Horizon ของเซิร์ฟเวอร์นี้เก่าเกินกว่าจะแสดงรายการข้อมูลสำรองที่นี่: อยู่ในโฟลเดอร์ข้อมูลสำรอง อัปเดตด้านล่าง",
+  "Undo last update": "เลิกทำการอัปเดตล่าสุด",
+  "Independent data mods and resource packs only": "เฉพาะม็อดข้อมูลแบบอิสระและแพ็กทรัพยากร",
   "Back up automatically": "สำรองข้อมูลโดยอัตโนมัติ",
   "On: every {every} while the server runs, keeping the last {keep}. Backups you make yourself are never deleted.": "เปิด: ทุกๆ {every} ในขณะที่เซิร์ฟเวอร์ทำงาน โดยคง {keep} ตัวสุดท้ายไว้ ข้อมูลสำรองที่คุณทำเองจะไม่ถูกลบ",
   "Off: only the backups you make.": "ปิด: เฉพาะข้อมูลสำรองที่คุณทำ",

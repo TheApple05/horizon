@@ -740,6 +740,8 @@
   "Players stay online: the world is saved, then zipped.": "Los jugadores siguen en línea: el mundo se guarda y luego se comprime.",
   "Zips the world and the server's settings into its backups folder.": "Comprime el mundo y los ajustes del servidor en su carpeta de copias de seguridad.",
   "This server's Horizon is too old to list its backups here: they're in its backups folder. Update it below.": "La versión de Horizon de este servidor es muy antigua para listar sus copias de seguridad aquí: están en su carpeta de copias. Actualízala abajo.",
+  "Undo last update": "Deshacer la última actualización",
+  "Independent data mods and resource packs only": "Solo mods de datos independientes y paquetes de recursos",
   "Back up automatically": "Copia de seguridad automática",
   "On: every {every} while the server runs, keeping the last {keep}. Backups you make yourself are never deleted.": "Activado: cada {every} mientras el servidor funcione, conservando las últimas {keep}. Las copias que hagas tú nunca se eliminan.",
   "Off: only the backups you make.": "Desactivado: solo las copias de seguridad que hagas.",

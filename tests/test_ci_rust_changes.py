@@ -29,7 +29,7 @@ class RustChangesTests(unittest.TestCase):
         for path in ["launcher/src/main.rs", "launcher/Cargo.lock", "crates/horizon-port-pack/src/net.rs",
                      "crates/horizon-mcp/src/lib.rs", "crates/horizon-mod-api-gen/src/injection.rs",
                      "crates/horizon-theme/src/lib.rs", "Cargo.toml", "Cargo.lock",
-                     ".github/workflows/ci.yml"]:
+                     ".github/workflows/ci.yml", "tools/mod_batch_smoke.py", "tools/lab.py"]:
             with self.subTest(path=path):
                 self.assertTrue(needs_launcher(["README.md", path]))
 
