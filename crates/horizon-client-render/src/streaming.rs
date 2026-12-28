@@ -7938,7 +7938,7 @@ mod tests {
                 world,
                 &mut candidates,
                 room,
-                7,
+                usize::MAX, // Isolate the section budget from shared mesh timings.
                 0,
                 &air_mesh_settings(),
                 &mut self.meshed,
