@@ -26,6 +26,7 @@ use horizon_world::{
     registry::BlockStateId,
 };
 use std::{
+    io,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
@@ -40,6 +41,7 @@ const MAX_REGIONS: usize = 64;
 const MAX_KEPT_SIDE: i32 = 128;
 
 type Columns = Arc<[Column; 256]>;
+type Kept = (usize, Option<(i32, i32)>);
 
 /// The folder of a server's terrain: its address as typed, lowercased, with
 /// the default port left out, and every character a file name can't hold
@@ -163,6 +165,12 @@ struct Region {
     present: [bool; 1024],
 }
 
+#[derive(PartialEq, Eq)]
+enum Source {
+    Server,
+    Bobby,
+}
+
 /// Open region files by region; `None`: the file doesn't exist.
 type Regions = FxHashMap<(i32, i32), Option<Region>>;
 
@@ -237,35 +245,36 @@ impl ServerTerrain {
     }
 
     /// A chunk's columns: stored, else BlueMap's (`Waiting`: on its way).
-    fn chunk_or_map(&self, x: i32, z: i32) -> Found<Columns> {
-        if let Some(columns) = self.chunk(x, z) {
-            return Found::Ready(columns);
-        }
-        self.blue_map
-            .as_ref()
-            .map_or(Found::Absent, |map| map.chunk(x, z))
+    fn chunk_or_map(&self, x: i32, z: i32) -> io::Result<Found<Columns>> {
+        Ok(match self.try_chunk(x, z)? {
+            Some(columns) => Found::Ready(columns),
+            None => self
+                .blue_map
+                .as_ref()
+                .map_or(Found::Absent, |map| map.chunk(x, z)),
+        })
     }
 
     /// The stored chunk nearest the middle of the `side` × `side` chunks
     /// from `(x, z)`, found in the region headers without reading any.
     #[cfg(test)]
     fn nearest(&self, x: i32, z: i32, side: i32) -> Option<(i32, i32)> {
-        self.kept(x, z, side).1
+        self.kept(x, z, side).unwrap().1
     }
 
     /// How many of the `side` × `side` chunks from `(x, z)` are stored here
     /// or in Bobby's cache, and the one nearest their middle (`nearest`).
-    fn kept(&self, x: i32, z: i32, side: i32) -> (usize, Option<(i32, i32)>) {
+    fn kept(&self, x: i32, z: i32, side: i32) -> io::Result<Kept> {
         let mut state = self.state.lock().unwrap();
         let middle = (x * 2 + side, z * 2 + side);
         let mut count = 0;
         let mut best: Option<(i64, (i32, i32))> = None;
         for rz in z >> 5..=(z + side - 1) >> 5 {
             for rx in x >> 5..=(x + side - 1) >> 5 {
-                let mut present = region(&mut state.regions, &self.dir, (rx, rz))
+                let mut present = region(&mut state.regions, &self.dir, (rx, rz))?
                     .map_or([false; 1024], |r| r.present);
                 if let Some(bobby) = &self.bobby
-                    && let Some(theirs) = read_only(&mut state.bobby, &bobby.dir, (rx, rz))
+                    && let Some(theirs) = read_only(&mut state.bobby, &bobby.dir, (rx, rz))?
                 {
                     for (here, there) in present.iter_mut().zip(theirs.present) {
                         *here |= there;
@@ -288,68 +297,71 @@ impl ServerTerrain {
                 }
             }
         }
-        (count, best.map(|(_, chunk)| chunk))
+        Ok((count, best.map(|(_, chunk)| chunk)))
     }
 
     /// A stored chunk's columns, else Bobby's (kept here from then on).
     pub fn chunk(&self, x: i32, z: i32) -> Option<Columns> {
+        self.try_chunk(x, z).ok().flatten()
+    }
+
+    // A failed lookup must not cache a hole or let an older source replace
+    // the server's chunk. The sampler retries it like a pending map tile.
+    fn try_chunk(&self, x: i32, z: i32) -> io::Result<Option<Columns>> {
         if let Some(known) = self.state.lock().unwrap().chunks.get(&(x, z)) {
-            return known.clone();
+            return Ok(known.clone());
         }
-        let columns = self.stored(x, z).or_else(|| self.bobby_chunk(x, z));
+        let columns = match self.stored(x, z)? {
+            Some(columns) => Some(columns),
+            None => self.bobby_chunk(x, z)?,
+        };
         let mut state = self.state.lock().unwrap();
         // Stored by another thread meanwhile (`write`): that, newer than
         // what was read here.
         if let Some(Some(stored)) = state.chunks.get(&(x, z)) {
-            return Some(stored.clone());
+            return Ok(Some(stored.clone()));
         }
         remember(&mut state, (x, z), columns.clone());
-        columns
+        Ok(columns)
     }
 
     /// The chunk's record in the level's own folder; one of another game
     /// version or layout is none.
-    fn stored(&self, x: i32, z: i32) -> Option<Columns> {
+    fn stored(&self, x: i32, z: i32) -> io::Result<Option<Columns>> {
         let record = {
             let mut state = self.state.lock().unwrap();
             read(
-                region(&mut state.regions, &self.dir, (x >> 5, z >> 5)),
+                region(&mut state.regions, &self.dir, (x >> 5, z >> 5))?,
                 x,
                 z,
-            )
-        }?;
-        record
-            .nbt(Limits::default())
-            .ok()
-            .and_then(|root| decode(&root.tag))
+            )?
+        };
+        checked_summary(record, x, z)
     }
 
     /// A chunk in Bobby's cache, summarized and kept here. One of another
     /// game version, or that doesn't decode, is none.
-    fn bobby_chunk(&self, x: i32, z: i32) -> Option<Columns> {
-        let bobby = self.bobby.as_ref()?;
-        let (record, kept) = {
+    fn bobby_chunk(&self, x: i32, z: i32) -> io::Result<Option<Columns>> {
+        let Some(bobby) = &self.bobby else {
+            return Ok(None);
+        };
+        let record = {
             let mut state = self.state.lock().unwrap();
             let key = (x >> 5, z >> 5);
-            let kept =
-                region(&mut state.regions, &self.dir, key).is_some_and(|r| r.present[slot(x, z)]);
-            (
-                read(read_only(&mut state.bobby, &bobby.dir, key), x, z),
-                kept,
-            )
+            read(read_only(&mut state.bobby, &bobby.dir, key)?, x, z)?
         };
-        let record = record?;
-        let root = record.nbt(Limits::default()).ok()?;
-        if root.tag.get("DataVersion") != Some(&Tag::Int(DATA_VERSION)) {
-            return None;
-        }
-        let chunk = (bobby.decode)(&root).filter(|chunk| (chunk.x, chunk.z) == (x, z))?;
+        let Some(chunk) = record
+            .and_then(|r| r.nbt(Limits::default()).ok())
+            .filter(|root| root.tag.get("DataVersion") == Some(&Tag::Int(DATA_VERSION)))
+            .and_then(|root| (bobby.decode)(&root))
+            .filter(|chunk| (chunk.x, chunk.z) == (x, z))
+        else {
+            return Ok(None);
+        };
         let columns = summarize(&chunk, &bobby.kinds);
-        // Not over a chunk the server sent while this one was decoded.
-        if let Err(e) = self.write((x, z), &columns, Some(kept)) {
-            self.warn_once(&e);
-        }
-        Some(columns)
+        self.write((x, z), &columns, Source::Bobby)
+            .inspect_err(|e| self.warn_once(e))
+            .map(Some)
     }
 
     /// A chunk couldn't be kept (disk full, a folder it can't write): said
@@ -363,28 +375,25 @@ impl ServerTerrain {
     /// Keep a chunk's columns, unless they are what is stored already.
     pub fn store(&self, key: (i32, i32), columns: &Columns) -> std::io::Result<()> {
         let known = self.state.lock().unwrap().chunks.get(&key).cloned();
-        let old = known.unwrap_or_else(|| {
-            let old = self.stored(key.0, key.1);
+        let old = if let Some(known) = known {
+            known
+        } else {
+            let old = self.stored(key.0, key.1)?;
             let mut state = self.state.lock().unwrap();
             if !state.chunks.contains_key(&key) {
                 remember(&mut state, key, old.clone());
             }
             old
-        });
+        };
         if old.is_some_and(|old| *old == **columns) {
             return Ok(());
         }
-        self.write(key, columns, None)
+        self.write(key, columns, Source::Server).map(drop)
     }
 
-    /// `kept`: whether the chunk's record was in the folder before; the
-    /// columns aren't written over one another thread kept meanwhile.
-    fn write(
-        &self,
-        (x, z): (i32, i32),
-        columns: &Columns,
-        kept: Option<bool>,
-    ) -> std::io::Result<()> {
+    /// Return the winning columns. A server update may arrive while a
+    /// worker decodes an older chunk, even through a different handle.
+    fn write(&self, (x, z): (i32, i32), columns: &Columns, source: Source) -> io::Result<Columns> {
         let root = NamedTag {
             name: "".into(),
             tag: encode(x, z, columns),
@@ -392,24 +401,33 @@ impl ServerTerrain {
         let record = ChunkRecord::from_nbt(&root, Compression::Zlib, now(), Limits::default())?;
         let mut state = self.state.lock().unwrap();
         let key = (x >> 5, z >> 5);
-        if let Some(kept) = kept
-            && (matches!(state.chunks.get(&(x, z)), Some(Some(_)))
-                || (!kept
-                    && region(&mut state.regions, &self.dir, key)
-                        .is_some_and(|r| r.present[slot(x, z)])))
+        if source == Source::Bobby
+            && let Some(Some(current)) = state.chunks.get(&(x, z))
         {
-            return Ok(());
+            return Ok(current.clone());
         }
-        if region(&mut state.regions, &self.dir, key).is_none() {
+        if region(&mut state.regions, &self.dir, key)?.is_none() {
             std::fs::create_dir_all(&self.dir)?;
             let file = RegionFile::open_writable(region_path(&self.dir, key), true)?;
             state.regions.insert(key, Some(Region::new(file)));
         }
-        let region = region(&mut state.regions, &self.dir, key).expect("region just opened");
-        region.file.write(ChunkPos::new(x, z), &record)?;
+        let region = region(&mut state.regions, &self.dir, key)?.expect("region just opened");
+        // Check the live slot after opening or creating the destination.
+        // Another instance may have created this file during the import.
+        if source == Source::Bobby
+            && let Some(newer) = checked_summary(read(Some(region), x, z)?, x, z)?
+        {
+            return Ok(newer);
+        }
+        if let Err(error) = region.file.write(ChunkPos::new(x, z), &record) {
+            // A sibling slot can also invalidate the writer's allocation
+            // map. Open a fresh index on the next attempt.
+            state.regions.remove(&key);
+            return Err(error);
+        }
         region.present[slot(x, z)] = true;
         remember(&mut state, (x, z), Some(columns.clone()));
-        Ok(())
+        Ok(columns.clone())
     }
 }
 
@@ -418,14 +436,22 @@ fn region_path(dir: &Path, (rx, rz): (i32, i32)) -> PathBuf {
 }
 
 /// A region of `dir`, opened on first use.
-fn region<'a>(regions: &'a mut Regions, dir: &Path, key: (i32, i32)) -> Option<&'a mut Region> {
+fn region<'a>(
+    regions: &'a mut Regions,
+    dir: &Path,
+    key: (i32, i32),
+) -> io::Result<Option<&'a mut Region>> {
     open(regions, key, || {
         RegionFile::open_writable(region_path(dir, key), false)
     })
 }
 
 /// A region of Bobby's `dir`, opened for reading only.
-fn read_only<'a>(regions: &'a mut Regions, dir: &Path, key: (i32, i32)) -> Option<&'a mut Region> {
+fn read_only<'a>(
+    regions: &'a mut Regions,
+    dir: &Path,
+    key: (i32, i32),
+) -> io::Result<Option<&'a mut Region>> {
     open(regions, key, || RegionFile::open(region_path(dir, key)))
 }
 
@@ -433,19 +459,52 @@ fn open(
     regions: &mut Regions,
     key: (i32, i32),
     file: impl FnOnce() -> std::io::Result<RegionFile>,
-) -> Option<&mut Region> {
+) -> io::Result<Option<&mut Region>> {
     if !regions.contains_key(&key) {
+        let opened = match file() {
+            Ok(file) => Some(Region::new(file)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e),
+        };
         if regions.len() >= MAX_REGIONS {
             regions.clear();
         }
-        regions.insert(key, file().ok().map(Region::new));
+        regions.insert(key, opened);
     }
-    regions.get_mut(&key)?.as_mut()
+    Ok(regions.get_mut(&key).and_then(Option::as_mut))
 }
 
-fn read(region: Option<&mut Region>, x: i32, z: i32) -> Option<ChunkRecord> {
-    let region = region.filter(|r| r.present[slot(x, z)])?;
-    region.file.read(ChunkPos::new(x, z)).ok().flatten()
+fn read(region: Option<&mut Region>, x: i32, z: i32) -> io::Result<Option<ChunkRecord>> {
+    let Some(region) = region else {
+        return Ok(None);
+    };
+    // The index describes the region at open time. Even a previously
+    // absent slot can now be pending or contain a newly committed record.
+    let record = region.file.read(ChunkPos::new(x, z))?;
+    region.present[slot(x, z)] = record.is_some();
+    Ok(record)
+}
+
+fn checked_summary(record: Option<ChunkRecord>, x: i32, z: i32) -> io::Result<Option<Columns>> {
+    let Some(record) = record else {
+        return Ok(None);
+    };
+    let root = record.nbt(Limits::default())?;
+    let tag = &root.tag;
+    if tag.get("DataVersion") != Some(&Tag::Int(DATA_VERSION))
+        || tag.get("HorizonFarTerrain") != Some(&Tag::Int(FORMAT))
+    {
+        return Ok(None);
+    }
+    if tag.get("xPos") != Some(&Tag::Int(x)) || tag.get("zPos") != Some(&Tag::Int(z)) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "wrong terrain chunk",
+        ));
+    }
+    decode(tag)
+        .map(Some)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "invalid terrain summary"))
 }
 
 impl Region {
@@ -619,9 +678,9 @@ impl LodSampler for Sampler {
     fn request_detail(&mut self, chunks: &[(i32, i32)], _center: [i32; 2]) {
         for &(x, z) in chunks {
             let columns = match self.terrain.chunk_or_map(x, z) {
-                Found::Ready(columns) => columns,
-                Found::Waiting => continue,
-                Found::Absent => Arc::new(std::array::from_fn(|_| Column::default())),
+                Ok(Found::Ready(columns)) => columns,
+                Ok(Found::Waiting) | Err(_) => continue,
+                Ok(Found::Absent) => Arc::new(std::array::from_fn(|_| Column::default())),
             };
             self.details.push(((x, z), columns));
         }
@@ -639,40 +698,70 @@ impl LodSampler for Sampler {
     }
     fn column(&mut self, x: i32, z: i32) -> Column {
         match self.terrain.chunk_or_map(x >> 4, z >> 4) {
-            Found::Ready(c) => c[((z & 15) * 16 + (x & 15)) as usize].clone(),
-            Found::Waiting => self.coarser(x, z),
-            Found::Absent => Column::default(),
+            Ok(Found::Ready(c)) => c[((z & 15) * 16 + (x & 15)) as usize].clone(),
+            Ok(Found::Waiting) => self.coarser(x, z),
+            Ok(Found::Absent) => Column::default(),
+            Err(_) => self.retry(),
         }
     }
     fn waited(&mut self) -> bool {
         std::mem::take(&mut self.waited)
     }
+    fn reduced_column(&mut self, x: i32, z: i32, width: i32) -> Column {
+        self.try_reduced(x, z, width)
+            .unwrap_or_else(|_| self.retry())
+    }
+
+    // Abort this sample at the first failed access. Otherwise a single
+    // locked file can stall all 256 columns and get drawn as empty space.
+    fn grid(&mut self, x: i32, z: i32, stride: i32, side: usize) -> Vec<Column> {
+        let mut columns = Vec::with_capacity(side * side);
+        for dz in 0..side {
+            for dx in 0..side {
+                let Ok(c) =
+                    self.try_reduced(x + dx as i32 * stride, z + dz as i32 * stride, stride)
+                else {
+                    return Vec::new();
+                };
+                columns.push(c);
+            }
+        }
+        columns
+    }
+}
+
+impl Sampler {
+    fn retry(&mut self) -> Column {
+        self.waited = true;
+        Column::default()
+    }
+
     /// A cell of `width` blocks from one stored chunk: its own area up to a
     /// chunk, else the stored chunk nearest the cell's middle (the server
     /// sent only the chunks a player came near), when most of the cell is
     /// stored. With a BlueMap, a wider
     /// cell takes the chunk at its middle if stored, else the map's pixel
     /// there, and the nearest stored chunk only while the map has none.
-    fn reduced_column(&mut self, x: i32, z: i32, width: i32) -> Column {
+    fn try_reduced(&mut self, x: i32, z: i32, width: i32) -> io::Result<Column> {
         if width <= 16 {
-            let chunk = match self.terrain.chunk_or_map(x >> 4, z >> 4) {
+            let chunk = match self.terrain.chunk_or_map(x >> 4, z >> 4)? {
                 Found::Ready(chunk) => chunk,
-                Found::Waiting => return self.coarser(x, z),
-                Found::Absent => return Column::default(),
+                Found::Waiting => return Ok(self.coarser(x, z)),
+                Found::Absent => return Ok(Column::default()),
             };
             let width = width.max(1) as usize;
             let lx = (x & 15) as usize & !(width - 1);
             let lz = (z & 15) as usize & !(width - 1);
-            return Column::reduced(&chunk, lx, lz, width);
+            return Ok(Column::reduced(&chunk, lx, lz, width));
         }
         let mut waiting = false;
         if let Some(map) = &self.terrain.blue_map {
             let (mx, mz) = ((x + width / 2) >> 4, (z + width / 2) >> 4);
-            if let Some(chunk) = self.terrain.chunk(mx, mz) {
-                return Column::reduced(&chunk, 0, 0, 16);
+            if let Some(chunk) = self.terrain.try_chunk(mx, mz)? {
+                return Ok(Column::reduced(&chunk, 0, 0, 16));
             }
             match map.reduced_column(x, z, width) {
-                Found::Ready(column) => return column,
+                Found::Ready(column) => return Ok(column),
                 Found::Waiting => waiting = true,
                 Found::Absent => {}
             }
@@ -686,15 +775,17 @@ impl LodSampler for Sampler {
         // thousands of region files.
         if side > MAX_KEPT_SIDE {
             self.waited |= waiting;
-            return Column::default();
+            return Ok(Column::default());
         }
-        let (count, nearest) = self.terrain.kept(x >> 4, z >> 4, side);
-        let column = (count * 2 >= (side * side) as usize)
-            .then(|| nearest.and_then(|(cx, cz)| self.terrain.chunk(cx, cz)))
-            .flatten()
-            .map(|chunk| Column::reduced(&chunk, 0, 0, 16));
-        self.waited |= waiting && column.is_none();
-        column.unwrap_or_default()
+        let (count, nearest) = self.terrain.kept(x >> 4, z >> 4, side)?;
+        if count * 2 >= (side * side) as usize
+            && let Some((cx, cz)) = nearest
+            && let Some(chunk) = self.terrain.try_chunk(cx, cz)?
+        {
+            return Ok(Column::reduced(&chunk, 0, 0, 16));
+        }
+        self.waited |= waiting;
+        Ok(Column::default())
     }
 }
 
@@ -794,6 +885,170 @@ mod tests {
         assert_eq!(sampler.column(0, 0), Column::default());
         // One chunk doesn't stand for a far cell of 64 × 64.
         assert_eq!(sampler.reduced_column(-64 * 16, 0, 1024), Column::default());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn busy_open_is_neither_an_empty_detail_nor_a_missing_region() {
+        let dir = scratch("server-busy-open");
+        let expected = columns();
+        let written = ServerTerrain::new(dir.clone(), None);
+        for key in [(0, 0), (1, 1)] {
+            written.store(key, &expected).unwrap();
+        }
+        drop(written);
+        let terrain = ServerTerrain::new(dir.clone(), None);
+        let mut sampler = terrain.clone().sampler();
+        let pending = dir.join("r.0.0.mca.horizon-pending");
+        std::fs::write(&pending, b"pending").unwrap();
+        sampler.request_detail(&[(0, 0)], [0, 0]);
+        assert!(sampler.drain_details().is_empty());
+        assert_eq!(sampler.reduced_column(0, 0, 32), Column::default());
+        assert!(sampler.waited());
+        assert!(sampler.grid(0, 0, 1, 16).is_empty());
+        assert!(sampler.grid(0, 0, 32, 16).is_empty());
+        assert!(!terrain.state.lock().unwrap().regions.contains_key(&(0, 0)));
+        assert_eq!(std::fs::read(&pending).unwrap(), b"pending");
+        std::fs::remove_file(&pending).unwrap();
+        sampler.request_detail(&[(0, 0)], [0, 0]);
+        assert_eq!(sampler.drain_details(), vec![((0, 0), expected.clone())]);
+        assert_eq!(sampler.grid(0, 0, 1, 16), expected.as_slice());
+        assert_eq!(sampler.grid(-256, 0, 1, 16), vec![Column::default(); 256]);
+        assert_eq!(
+            sampler.reduced_column(0, 0, 32),
+            Column::reduced(&expected, 0, 0, 16)
+        );
+        assert!(!sampler.waited());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn busy_retained_record_does_not_admit_an_older_bobby_chunk() {
+        let dir = scratch("server-busy-retained");
+        let (own, theirs) = (dir.join("own"), dir.join("bobby"));
+        let expected = columns();
+        ServerTerrain::new(own.clone(), None)
+            .store((-2, 5), &expected)
+            .unwrap();
+        bobby_region(&theirs, &[(-2, 5), (-3, 5)], DATA_VERSION);
+        let bobby = Bobby {
+            dir: theirs.clone(),
+            decode: Box::new(stone),
+            kinds: vec![4, 1],
+        };
+        let terrain = ServerTerrain::with_bobby(own.clone(), None, Some(bobby));
+        assert_eq!(terrain.nearest(-2, 5, 1), Some((-2, 5)));
+        let path = region_path(&own, (-1, 0));
+        let image = std::fs::read(&path).unwrap();
+        let pending = path.with_extension("mca.horizon-pending");
+        std::fs::write(&pending, b"pending").unwrap();
+        assert!(terrain.chunk(-2, 5).is_none());
+        let mut sampler = terrain.clone().sampler();
+        assert_eq!(sampler.column(-31, 80), Column::default());
+        assert!(sampler.waited());
+        assert!(!terrain.state.lock().unwrap().chunks.contains_key(&(-2, 5)));
+        std::fs::remove_file(&pending).unwrap();
+        assert_eq!(terrain.chunk(-2, 5), Some(expected));
+        assert_eq!(std::fs::read(&path).unwrap(), image);
+        let pending = theirs.join("r.-1.0.mca.horizon-pending");
+        std::fs::write(&pending, b"pending").unwrap();
+        sampler.request_detail(&[(-3, 5)], [0, 0]);
+        assert!(sampler.drain_details().is_empty());
+        std::fs::remove_file(&pending).unwrap();
+        assert!(terrain.chunk(-3, 5).is_some());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn server_write_wins_while_importing_into_a_missing_region() {
+        check_bobby_race("terrain-import-create", false);
+    }
+
+    #[test]
+    fn server_write_wins_while_importing_into_an_open_region() {
+        check_bobby_race("terrain-import-open", true);
+    }
+
+    fn check_bobby_race(name: &str, existing: bool) {
+        let dir = scratch(name);
+        let (own, theirs) = (dir.join("own"), dir.join("bobby"));
+        let expected = columns();
+        let writer = ServerTerrain::new(own.clone(), None);
+        if existing {
+            writer.store((-1, 5), &expected).unwrap();
+        }
+        bobby_region(&theirs, &[(-2, 5)], DATA_VERSION);
+        let bobby = Bobby {
+            dir: theirs,
+            decode: Box::new(move |root| {
+                // A different region handle publishes during the slow decode.
+                writer.store((-2, 5), &columns()).unwrap();
+                stone(root)
+            }),
+            kinds: vec![4, 1],
+        };
+        let terrain = ServerTerrain::with_bobby(own.clone(), None, Some(bobby));
+        let immediate = terrain.chunk(-2, 5);
+        let fresh = ServerTerrain::new(own, None);
+        let kept = fresh.chunk(-2, 5);
+        assert!(
+            kept.as_ref() == Some(&expected),
+            "server record was replaced"
+        );
+        assert!(immediate == kept, "returned an older cache record");
+        assert!(terrain.chunk(-2, 5) == kept, "cached an older record");
+        if existing {
+            assert!(fresh.chunk(-1, 5) == kept);
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn pending_slot_in_a_retained_empty_index_does_not_publish_bobby() {
+        let dir = scratch("terrain-import-hole");
+        let (own, theirs) = (dir.join("own"), dir.join("bobby"));
+        let writer = ServerTerrain::new(own.clone(), None);
+        writer.store((-1, 5), &columns()).unwrap();
+        bobby_region(&theirs, &[(-2, 5)], DATA_VERSION);
+        let bobby = Bobby {
+            dir: theirs,
+            decode: Box::new(stone),
+            kinds: vec![4, 1],
+        };
+        let terrain = ServerTerrain::with_bobby(own.clone(), None, Some(bobby));
+        assert!(terrain.chunk(-1, 5).is_some());
+        let pending = own.join("r.-1.0.mca.horizon-pending");
+        std::fs::write(&pending, []).unwrap();
+        assert!(terrain.try_chunk(-2, 5).is_err());
+        assert!(!terrain.state.lock().unwrap().chunks.contains_key(&(-2, 5)));
+        std::fs::remove_file(pending).unwrap();
+        writer.store((-2, 5), &columns()).unwrap();
+        assert!(terrain.chunk(-2, 5) == Some(columns()));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_mismatched_server_summary_cannot_represent_its_neighbor() {
+        let dir = scratch("terrain-wrong-position");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = region_path(&dir, (-1, 0));
+        let root = NamedTag {
+            name: "".into(),
+            tag: encode(-3, 5, &columns()),
+        };
+        let record = ChunkRecord::from_nbt(&root, Compression::Zlib, 0, Limits::default()).unwrap();
+        let mut file = RegionFile::open_writable(&path, true).unwrap();
+        file.write(ChunkPos::new(-2, 5), &record).unwrap();
+        let terrain = ServerTerrain::new(dir.clone(), None);
+        assert!(terrain.try_chunk(-2, 5).is_err());
+        assert!(!terrain.state.lock().unwrap().chunks.contains_key(&(-2, 5)));
+        let root = NamedTag {
+            name: "".into(),
+            tag: encode(-2, 5, &columns()),
+        };
+        let fixed = ChunkRecord::from_nbt(&root, Compression::Zlib, 1, Limits::default()).unwrap();
+        file.write(ChunkPos::new(-2, 5), &fixed).unwrap();
+        assert!(terrain.chunk(-2, 5) == Some(columns()));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -967,7 +1222,7 @@ mod tests {
         };
         let terrain = ServerTerrain::with_bobby(own.clone(), None, Some(bobby(&theirs)));
         // Counted for wide cells before they are read.
-        assert_eq!(terrain.kept(-4, 4, 4), (3, Some((-3, 5))));
+        assert_eq!(terrain.kept(-4, 4, 4).unwrap(), (3, Some((-3, 5))));
         let expected = summarize(
             &stone(&NamedTag {
                 name: "".into(),
