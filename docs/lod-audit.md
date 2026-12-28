@@ -60,6 +60,12 @@ dimension is therefore unreachable, even when the modern folder is empty.
 The scanner reports `shadowed_legacy_regions` and keeps disjoint records
 visible in the census. Duplicate region coordinates abort the scan.
 
+For large LZ4 saves the audit automatically uses `xxhash.xxh32_intdigest`
+when available in your Python environment. The standard-library fallback
+checks the same bytes. Record the Python and optional package versions
+alongside timings. The comparison tests use `xxhash` 3.6.0 and also run
+without the package.
+
 ### Reusing NBT validation during a scan
 
 The scanner hashes every stored payload and serializes every manifest row.
@@ -229,7 +235,12 @@ The v2 JSONL inventory records `generation_status` per structural record.
 A null value has a `status_error` included in the summary's `status_errors`.
 The scanner validates the entire named NBT compound, checks root `xPos` and
 `zPos` against the slot, and reads the root `Status` string. It accepts gzip,
-zlib and raw payloads, including external chunks. LZ4, unknown registry names,
+zlib, raw payloads and Minecraft's `LZ4Block` streams, including external
+chunks. The audit checks the method, declared block size, match bounds and
+28-bit XXH32 checksum on every LZ4 block. The blocks share one output budget.
+A zero-length terminator must have a zero checksum and end the record. The
+runtime can stop earlier when reading a chunk. This audit hashes every
+stored byte, including bytes after a rejected block. Unknown registry names,
 incomplete streams, malformed NBT, mismatched coordinates and records beyond
 the decoder limits stay unknown. The decoder limits each record to 8 MiB of
 NBT, nesting depth 64 and 100,000 tag visits. It skips packed arrays without
