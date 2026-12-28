@@ -106,8 +106,18 @@ def main():
     args = parser.parse_args()
     revisions = pushed_revisions(sys.stdin) if args.pre_push else [args.range] if args.range else None
     history = args.history or args.pre_push or bool(args.range)
-    rejected = sorted({path for path in paths_in_repository(history, revisions)
-                       if path and prohibited(path)})
+    paths = paths_in_repository(history, revisions)
+    rejected = sorted({path for path in paths if path and prohibited(path)})
+    if any(p == "roadmap/1to1/evidence" or p.startswith("roadmap/1to1/evidence/") for p in paths):
+        if __package__:
+            from .horizon_proof.packet_files import git_packets
+        else:
+            from horizon_proof.packet_files import git_packets
+        try:
+            git_packets(history, revisions)
+        except (ValueError, KeyError, TypeError, AttributeError):
+            print("Unsafe or incomplete public evidence packet.", file=sys.stderr)
+            return 1
     if args.history:
         rejected = [path for path in rejected if not archived_tool_only(path)]
     if rejected:

@@ -4981,6 +4981,7 @@ impl<G: ChunkGenerator> crate::streaming::LodSampler for SavedLodSampler<G> {
                 details.push((key, newer));
             }
         }
+        let mut batch = crate::lod::cache::WriteBatch::default();
         for (key, generated) in self.inner.drain_details() {
             // A generation batch also returns neighbouring, unrequested chunks.
             // Their saved builds must take precedence too.
@@ -4988,7 +4989,7 @@ impl<G: ChunkGenerator> crate::streaming::LodSampler for SavedLodSampler<G> {
                 continue;
             };
             let columns = observed.columns.unwrap_or_else(|| {
-                self.generated.put(key.0, key.1, &generated);
+                batch.put(&self.generated, key.0, key.1, &generated);
                 generated
             });
             if Instant::now() < observed.expires
