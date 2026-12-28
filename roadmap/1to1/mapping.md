@@ -70,3 +70,95 @@ synthetic plan with T5 and T6 completing in either order. Always retain failed
 and incomplete runs. The reducer checks consistency of declared evidence.
 Independently audit source coverage, dependency completeness, correctness,
 collector accuracy and the observer's cost before making any product claim.
+
+## Bind a registered run to its source world
+
+The standalone `mapping-1` example above checks the declared job graph and
+clock. A registered packet must also supply source coverage. Use `mapping-2`
+and put the following four files beside each other in the cell directory.
+Run the same reducer as CI before submitting the packet.
+
+```sh
+python3 -B -m tools.horizon_proof.mapping mapping-plan.jsonl mapping-events.jsonl \
+  --lock workload-lock.json --world world-inventory.jsonl
+```
+
+1. Freeze the complete save and registry before measurement. Record the
+   [world directory fingerprint](workload.md), dimension extents, epoch and
+   revision independently. Prepare `world-inventory.jsonl` outside the save.
+   Include it as `files.world_manifest` in the workload specification. Freeze
+   the specification into `workload-lock.json`.
+2. In `mapping-plan.jsonl`, change the scope schema to `mapping-2` and add
+   `workload_sha256`, the digest of those exact lock bytes. Use the same
+   digest for the frame and residency profiles. The workload must name
+   the same scenario, cache state, cell and observation duration.
+3. Capture `mapping-events.jsonl` with the T0 record above and complete
+   all stages. Add `spans` to each T1, T2 and T6 completion only. The job
+   supplies the dimension. Enter the exact source coordinates and revision
+   on each span. At T2 and T6 include `actual` for the independently observed
+   canonical column content. Use an empty array for a support job that owns
+   no spans. Job output digests and completion counters still apply.
+
+### Inventory and observations
+
+The inventory starts with `schema` equal to `mapping-world-1`, the same
+`epoch` and `revision` as the plan, `world_sha256` equal to the locked
+world directory fingerprint, `registry_sha256` for the pinned registry and
+`bounds` mapping each planned dimension to `[x0,z0,x1,z1]`. Bounds are in
+signed chunk coordinates with exclusive upper ends. Each subsequent line
+describes full-height chunk columns on one Z row. This fragment covers
+three columns with X equal to −2, −1 and 0.
+
+```jsonl
+{"dimension":"overworld","z":7,"x0":-2,"x1":1,"revision":"edit-17","expected":"b2c7ca7acaccc58711f77c253c50f3dcae55e5990824540b4e0742949890d779"}
+```
+
+Order runs within a dimension by Z then starting X. Use one unambiguous,
+independently audited serialization of full column content and record the
+version with the oracle. Pin the length, order, coordinates, lighting, block
+states and revisions of the columns. Retain the original bytes privately.
+The inventory gives their expected SHA-256 per run. At T1 omit `dimension`
+and `expected` from each observed span. At T2 and T6 omit `dimension` and
+replace `expected` with `actual`. Split long lists across jobs before the
+65,536-byte line limit.
+
+The check requires disjoint runs and exact coverage inside each rectangle.
+Saved runs outside a rectangle remain mandatory. Extra area cannot cancel
+a gap. Every run needs one owner at each of T1, T2 and T6, connected by
+the required publication path. A matching digest checks agreement with
+the supplied inventory. Compare the inventory independently to the actual
+source, including outlying saves, deletion records and custom dimensions.
+A record missing from both the manifest and the trace can evade this check.
+
+### Cross-check private Anvil saves
+
+When the workload manifest starts with `mapping-world-1`, the [workload
+freezer](../../tools/horizon_proof/workload.py) scans the actual saved
+regions using the [Anvil reader](../../tools/world_lod_audit.py). Use the
+source dimension IDs, including `minecraft:overworld`,
+`minecraft:the_nether`, `minecraft:the_end` and any `namespace:path` IDs
+under `dimensions`. Use the same IDs in the bound plan and all source runs.
+Close the world and keep the snapshot immutable during both scans.
+
+Count each allocated slot and each timestamp without a location, including
+records outside the generated rectangle. A timestamp alone is a possible
+deletion. Do not infer a confirmed deletion from the marker alone. Full and
+unfinished chunks both need exactly one source owner. Unknown status, bad
+allocation, an unreadable payload, hidden dimension or multiple owners
+prevent a valid lock. A world without records still has to pass the separate
+rectangle check. Keep private saves and registry contents out of the packet.
+
+Use a new `mapping-anvil-2` lock. The earlier scan could miss a dimension
+such as `lab:ridge/region/valley` below the region folder of `lab:ridge`.
+Repeat the private scan and freeze the inputs again. Renaming an old lock
+does not recover the lost rows. [Audit the directory layout](../../docs/lod-audit.md#saved-records)
+for ambiguous names and legacy files before capture. Check the registry
+independently for dimensions with no region files.
+
+The resulting `anvil` section in `workload-lock.json` binds the digests of
+the world, source inventory and allocation census plus the region and slot
+counts. The private replay repeats the scan. Registered CI checks the
+reviewed lock and arithmetic. It needs a trusted capture of the lock digest
+from the private scan. Independently verify the registry, source bytes,
+unsupported storage formats and oracle. A fabricated lock cannot attest to
+the contents of files the reviewer has never seen.

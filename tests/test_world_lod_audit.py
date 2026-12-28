@@ -148,6 +148,40 @@ class AuditTests(unittest.TestCase):
         external.write_bytes(b"z" * 69999 + b"x")
         self.assertNotEqual(first["manifest_sha256"], audit.audit(self.root)["manifest_sha256"])
 
+    def test_only_canonical_region_names_can_supply_coordinates(self):
+        for name in ("r.-1.-1.MCA", "R.-1.-1.mca", "r.-01.-1.mca", "r.-0.0.mca"):
+            with self.subTest(name=name):
+                path = fixture(self.region.with_name(name), [])
+                with self.assertRaisesRegex(ValueError, "invalid region"):
+                    self.inventory()
+                path.unlink()
+
+    def test_dimensions_can_contain_repeated_region_components(self):
+        expected = {"custom:ridge", "custom:ridge/region", "custom:ridge/region/region",
+                    "custom:ridge/region/valley", "custom:region/region"}
+        for dim in expected:
+            path = self.root / "dimensions" / dim.replace(":", "/")
+            fixture(path / "region" / self.region.name, [(1, 0, 0, 0, b"")])
+            fixture(path / "entities" / self.region.name, [])
+        result, rows = self.inventory()
+        self.assertEqual(result["regions"], len(expected))
+        self.assertEqual(result["possible_deletions"], len(expected))
+        self.assertEqual({row["dim"] for row in rows if "x" in row}, expected)
+
+    def test_mixed_layout_preserves_the_census_but_fails_coverage(self):
+        fixture(self.region, [(0, 2, 1, 3, chunk(-32, -32, b"full"))])
+        current = self.root / "dimensions/minecraft/overworld/region/r.0.0.mca"
+        fixture(current, [(0, 2, 1, 3, chunk(0, 0, b"full"))])
+        result, rows = self.inventory()
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["errors"], {"shadowed_legacy_regions": 1})
+        self.assertEqual([row["x"] for row in rows if "x" in row], [-32, 0])
+
+    def test_mixed_case_region_directory_is_ambiguous(self):
+        fixture(self.root / "dimensions/custom/valley/Region" / self.region.name, [])
+        with self.assertRaisesRegex(ValueError, "invalid region directory"):
+            self.inventory()
+
     def test_truncation_no_overwrite_and_duplicate_dimensions(self):
         fixture(self.region, [])
         self.region.write_bytes(b"short")

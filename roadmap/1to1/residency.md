@@ -71,7 +71,7 @@ Each line is one atomic transition with exactly `seq`, `ns`, `op`, `platform_byt
 | `retire` | `id` | Optional release request. Charge the mapping until actual release. |
 | `unmap` | `id` | End one live mapping. Reject duplicate frees. |
 | `swap` | `bytes` | Positive observed swap-out traffic. Emit separate unmaps for lost residency. |
-| `steady` | none | Optional repeat of the same quiescent workload point. Track maximum growth above the first observation. |
+| `steady` | none | Optional repeat of the same quiescent workload point. Retain both growth above the first observation and the largest later increase. |
 | `end` | `lost_events`, `swap_out_bytes` | Exact declared end time, no remaining mappings, zero losses, matching swap total |
 
 Normalize overlapping physical ranges into disjoint extents first. Give every new physical incarnation a strictly increasing positive `backing` integer. A live backing may be referenced at multiple addresses, in another process, or from host and device. Every alias must cover that **same entire extent** with the same byte count. Never infer aliasing from size, a virtual address or identical contents. Use `null` for unknown physical identity. It receives a separate full charge in the upper bound. A helper copy gets a fresh backing. A transfer that retains physical identity maps the receiving alias before releasing the sender's alias.
@@ -90,6 +90,16 @@ The output records the peak sequence, time, space breakdown, upper-bound witness
 | `OPEN` | The upper bound is missing or reaches the limit, or attribution, swap or growth needs investigation. Exit 1. |
 | `BELOW_LIMIT` | This trace's upper bound is strictly below the limit and the listed guards are clean. Exit 0. |
 | Invalid input | The trace fails structural checks. Exit 2. |
+
+A large first checkpoint can conceal subsequent growth. At 400, 300, 350
+and 390 MB, `steady_growth_bytes` above the first observation remains zero.
+The largest rise from any earlier checkpoint (`steady_max_increase_bytes`)
+is 90,000,000 bytes. Its `steady_growth_witness` records the two events.
+Use only repeats of the same quiescent workload. Temporary peaks between
+visits still count toward the limit. The reducer reports
+`steady_checkpoints` and keeps a rise of even one byte open for investigation.
+A rise by itself does not establish a leak. Fewer than two visits provide
+no comparison.
 
 Repeat actual cold mapping, reload, rollback and stress runs with matching checkpoints on discrete and unified hardware. Keep each failed trace. Optional checkpoint growth is a diagnostic, and absent checkpoints say nothing about leaks. This reducer cannot establish energy, complete workload coverage, authenticity, or results for other devices or runs. Synthetic data is for verifier tests only.
 
