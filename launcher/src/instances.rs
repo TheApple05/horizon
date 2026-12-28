@@ -1140,7 +1140,15 @@ pub fn for_isolated_launch(query: Option<&str>) -> Result<Instance, String> {
     Ok(instance)
 }
 
-pub(crate) fn launch_selection(query: Option<&str>) -> Result<Instance, String> {
+/// Resolve game tool discovery without starting install recovery or using
+/// an unfinished mod install as a prerequisite for an already running game.
+pub fn for_control_discovery() -> Result<Instance, String> {
+    let instance = launch_selection(None)?;
+    horizon_platform::no_ai::check(&instance.home).map_err(String::from)?;
+    Ok(instance)
+}
+
+fn launch_selection(query: Option<&str>) -> Result<Instance, String> {
     let all = launch_instances()?;
     match query {
         Some(query) => take_in(all, query),

@@ -187,7 +187,10 @@ impl Session {
         let settings = backend::Settings::load();
         let chosen =
             instance.installed_version(&backend::installed(), settings.selected.as_deref());
-        let tag = instance.resolve_version(chosen.as_deref())?;
+        let requested = instance.resolve_version(chosen.as_deref())?;
+        let _install = backend::hold_agent_build(&requested)?;
+        // Revalidate under the shared version lock before checking consent.
+        let tag = instance.resolve_version(Some(&requested))?;
         if let Some(error) = backend::game_architecture_launch_error(&tag) {
             return Err(error);
         }
@@ -483,7 +486,7 @@ impl Session {
     fn game(&mut self) -> Option<&mut GameTools> {
         if self.game.is_none() && !self.isolated && !backend::no_ai() {
             // The selected instance's version, as Play starts it.
-            let selected = instances::launch_selection(None).ok()?;
+            let selected = instances::for_control_discovery().ok()?;
             let tag = match selected.java {
                 None => selected.resolve_version(None),
                 Some(_) => backend::resolve_version(None),

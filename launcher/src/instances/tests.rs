@@ -544,7 +544,29 @@ fn isolated_selection_leaves_an_unfinished_install_and_player_files_alone() {
     );
     let before = files(&home);
     assert!(for_isolated_launch(Some("example")).is_err());
+    backend::Settings {
+        instance: Some("example".into()),
+        ..backend::Settings::default()
+    }
+    .save()
+    .unwrap();
+    assert_eq!(for_control_discovery().unwrap().home, home);
     assert_eq!(files(&home), before);
+
+    put(&backend::version_dir(NOV_21).join(backend::COMPLETE), "");
+    let handoff = backend::hold_agent_build(NOV_21).unwrap();
+    let lock = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(
+            backend::versions_dir()
+                .join(".locks")
+                .join(format!("{NOV_21}.lock")),
+        )
+        .unwrap();
+    assert!(lock.try_lock().is_err());
+    drop(handoff);
+    lock.try_lock().unwrap();
 }
 
 #[test]
