@@ -180,7 +180,7 @@ def saved_coverage(root, paths, files):
 
     for key in ("world", "world_manifest"):
         require(fingerprint(root, paths[key]) == files[key], "changed saved snapshot")
-    return dict(schema="mapping-anvil-1", world_sha256=files["world"],
+    return dict(schema="mapping-anvil-2", world_sha256=files["world"],
                 inventory_sha256=files["world_manifest"], allocation_sha256=result["manifest_sha256"],
                 regions=result["regions"], full=result["full_chunks"], unfinished=result["proto_chunks"],
                 possible_deletions=result["possible_deletions"], checked=checked)

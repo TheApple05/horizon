@@ -130,7 +130,7 @@ def source_inventory(db, scope, lock, world):
     counters = {"regions", "full", "unfinished", "possible_deletions", "checked"}
     require(type(scan) is dict and set(scan) == counters | {
         "schema", "world_sha256", "inventory_sha256", "allocation_sha256"
-    } and scan["schema"] == "mapping-anvil-1" and scan["world_sha256"] == head["world_sha256"]
+    } and scan["schema"] == "mapping-anvil-2" and scan["world_sha256"] == head["world_sha256"]
             and scan["inventory_sha256"] == checksum.hexdigest()
             and isinstance(scan["allocation_sha256"], str) and HEX.fullmatch(scan["allocation_sha256"])
             and all(integer(scan[key]) for key in counters)
