@@ -665,6 +665,83 @@ fn interrupted_external_publication_blocks_use_without_replacing_the_evidence() 
 }
 
 #[test]
+fn mixed_batches_match_sequential_updates_across_inline_and_external_records() {
+    let seq = Directory::new();
+    let batch = Directory::new();
+    let mut a = RegionFile::open_writable(seq.region(), true).unwrap();
+    let mut b = RegionFile::open_writable(batch.region(), true).unwrap();
+    let pos = |i: i32| ChunkPos::new(-32 + i % 32, i / 32);
+    assert!(!b.update_batch(&[(pos(0), None)], 8).unwrap());
+    let mut updates = Vec::new();
+    for i in 0..36 {
+        let mut next = record(if matches!(i, 2 | 16 | 35) {
+            256 * 4096
+        } else {
+            31
+        });
+        next.timestamp = i as u32 + 1;
+        next.compressed.fill(i as u8);
+        updates.push((pos(i), Some(next)));
+    }
+    updates.extend([
+        (pos(2), None),
+        (pos(38), None),
+        (pos(16), Some(record(17))),
+        (pos(17), None),
+        (pos(0), Some(record(7))),
+    ]);
+    for (p, r) in &updates {
+        if let Some(r) = r {
+            a.write(*p, r).unwrap();
+        } else {
+            a.clear(*p, 90).unwrap();
+        }
+    }
+    assert!(b.update_batch(&updates, 90).unwrap());
+    assert!(fs::read(seq.region()).unwrap() == fs::read(batch.region()).unwrap());
+    assert_eq!(
+        a.chunks().collect::<Vec<_>>(),
+        b.chunks().collect::<Vec<_>>()
+    );
+    let mut reopened = RegionFile::open(batch.region()).unwrap();
+    for i in 0..39 {
+        let snapshot = |r: ChunkRecord| (r.timestamp, r.compression, r.compressed);
+        assert!(
+            a.read(pos(i)).unwrap().map(snapshot) == reopened.read(pos(i)).unwrap().map(snapshot)
+        );
+    }
+    assert_eq!(fs::read_dir(&batch.0).unwrap().count(), 2);
+}
+
+#[test]
+fn batch_error_keeps_earlier_commits_and_does_not_touch_later_entries() {
+    let dir = Directory::new();
+    let mut writer = RegionFile::open_writable(dir.region(), true).unwrap();
+    let first = ChunkPos::new(-32, 0);
+    let second = ChunkPos::new(-31, 0);
+    let last = ChunkPos::new(-30, 0);
+    writer.write(second, &record(13)).unwrap();
+    // A file operation that fails even when the process has elevated privileges.
+    let blocked = dir.0.join("c.-31.0.mcc");
+    fs::create_dir(&blocked).unwrap();
+    let updates = [
+        (first, Some(record(9))),
+        (second, None),
+        (last, Some(record(11))),
+    ];
+    assert!(writer.update_batch(&updates, 89).is_err());
+    let mut reader = RegionFile::open(dir.region()).unwrap();
+    assert_eq!(reader.read(first).unwrap().unwrap().compressed, [37; 9]);
+    assert_eq!(reader.read(second).unwrap().unwrap().compressed, [37; 13]);
+    assert!(reader.read(last).unwrap().is_none());
+    assert!(blocked.is_dir());
+    fs::remove_dir(blocked).unwrap();
+    assert!(writer.update_batch(&updates[1..], 90).unwrap());
+    assert!(reader.read(second).unwrap().is_none());
+    assert_eq!(reader.read(last).unwrap().unwrap().compressed, [37; 11]);
+}
+
+#[test]
 fn failed_external_publication_releases_the_reservation_for_retry() {
     let dir = Directory::new();
     let pos = ChunkPos::new(-32, 0);

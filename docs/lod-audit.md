@@ -8,12 +8,21 @@ Keep worlds, manifests and raw records private. Neither tool writes to the world
 Use a frozen snapshot and a new output path outside it. Coordinates are chunks,
 including the low corner and excluding the high corner.
 
-Horizon reserves `r.X.Z.mca.horizon-pending` in the region folder while
-staging an oversized chunk. A successful rename publishes the new external
-body and removes that name together. A failed header restore can leave the
-pending file alongside an older `.mcc` body. Readers, writers and the
-inventory must treat that region as unresolved, even for an empty marker.
-Transient open errors must remain retryable.
+Horizon reserves `r.X.Z.mca.horizon-pending` before changing a region.
+Saves require permission to create and remove files in the region folder.
+An empty marker covers inline writes and deletions. The client can reuse it
+for up to 16 ordered updates. An oversized chunk needs its own reservation
+containing the external body. A successful rename publishes that body and
+removes the pending name together. Windows writers retain delete access
+through cleanup so another opener cannot prevent removal by denying delete
+sharing. The file is never marked for automatic deletion on close.
+
+Each slot commits separately. Earlier changes survive a later error, and
+cleanup can fail even after a header was published. If both attempts to
+restore a header fail, the writer leaves the pending file for inspection.
+While that name exists, including during a live write, Horizon readers can
+return `WouldBlock`. Retry transient errors. Treat the region as unresolved
+for inventory, even if the marker is empty.
 
 If the name remains after all writers have stopped, preserve a copy of the
 entire save including that file. Recover from a verified consistent snapshot
@@ -46,6 +55,32 @@ exist. A legacy region file alongside the modern destination for that same
 dimension is therefore unreachable, even when the modern folder is empty.
 The scanner reports `shadowed_legacy_regions` and keeps disjoint records
 visible in the census. Duplicate region coordinates abort the scan.
+
+### Reusing NBT validation during a scan
+
+The scanner hashes every stored payload and serializes every manifest row.
+The workload lock indexes those same rows directly. It still takes both
+source fingerprints, checks the declared spans and rejects uncovered slots.
+The status parser always reads the current root, coordinates and status.
+
+Only a list of compounds directly below the root can reuse validation.
+The whole list must match byte for byte, including the type and count.
+An individual compound can also match at the same depth and list position.
+Its interpreted bytes must match at every original offset, through the
+end tag. Up to four previously bounds-checked array bodies can vary.
+The lengths remain part of the comparison. The parser originally skipped
+those bodies, and the current stored bytes still contribute to the digest.
+Each hit spends the original nested tag count against the 100,000-visit
+budget. A scan copies at most 192 KiB for these comparisons, plus bookkeeping.
+After repeated misses the scanner temporarily resumes ordinary traversal.
+No cache entry or reference to a decoded chunk survives the scan.
+
+Run the [regression cases](../tests/test_horizon_inventory_reuse.py)
+with `python3 -B -m unittest discover -s tests -p test_horizon_inventory_reuse.py`.
+For a new timing comparison, freeze the same snapshot twice in separate
+processes at each revision. Compare the exact inventory and lock bytes
+before using the elapsed time. Change a single array byte and confirm the
+old lock fails. Report process CPU and peak residency separately.
 
 ## Lossless storage experiment
 

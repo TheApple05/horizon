@@ -1,8 +1,8 @@
-"""Replay the mapping, storage, physical memory, compute, display, input and tick evidence for registered packets."""
+"""Replay the mapping, storage, physical memory, compute, mods, display, input and tick evidence for registered packets."""
 
 from pathlib import Path
 
-from . import compute, frames, mapping, residency, storage
+from . import compute, frames, mapping, mods, residency, storage
 from .proof_check import digest, load, require
 
 
@@ -18,11 +18,12 @@ def compare(summary, outputs, exact, upper=()):
         require(type(outputs[key]) is int and outputs[key] <= summary[key], "underreported " + key)
 
 
-def replay(root: Path, cell, planned, summary):
+def replay(root: Path, cell, planned, summary, *, client=None):
     # The frozen cell lives at the baseline. Measurements may have different
     # timestamps but cannot pick easier oracles, process inventories or input.
     locked = planned["captures"]
-    require(set(locked) == {"mapping", "residency", "frames", "workload", "compute", "storage"}, "missing capture locks")
+    require(set(locked) == {"mapping", "residency", "frames", "workload", "compute", "storage", "mods"},
+            "missing capture locks")
     refs = summary["evidence"]
 
     def evidence(role):
@@ -85,6 +86,17 @@ def replay(root: Path, cell, planned, summary):
     with events.open("rb") as data:
         costs = compute.reduce_trace(counters, locked["compute"], iter(lambda: data.readline(65537), b""))
     compare(summary, costs, compute.METRICS)
+
+    events = evidence("mods")
+    player = load(profile(events.with_name("mods-profile.json"), "mods"))
+    require(type(player) is dict and player.get("run") == cell and player.get("device") == planned["device"]
+            and player.get("workload_sha256") == locked["workload"], "foreign mods scope")
+    workload = load(lock)
+    with events.open("rb") as data:
+        workflow = mods.reduce_trace(player, locked["mods"], iter(lambda: data.readline(65537), b""), workload, client)
+    require(summary.get("rollback_verified") is True, "unconfirmed mods recovery")
+    for key, value in workflow.items():
+        require(type(summary.get(key)) is int and summary[key] == value, "raw mismatch " + key)
 
     capture = evidence("presentation")
     require(capture.name == "capture.json", "wrong frame metadata")

@@ -2108,17 +2108,7 @@ fn write_region_records(
             continue;
         };
         let mut region = region.lock().map_err(|_| "region file poisoned")?;
-        let mut changed = false;
-        for (pos, record) in &list {
-            match record {
-                Some(record) => {
-                    region.write(*pos, record)?;
-                    changed = true;
-                }
-                None => changed |= region.clear(*pos, timestamp)?,
-            }
-        }
-        if changed {
+        if region.update_batch(&list, timestamp)? {
             region.sync()?;
         }
     }
