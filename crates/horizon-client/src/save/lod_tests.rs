@@ -311,20 +311,22 @@ fn missed_regions_are_bounded_and_eviction_cannot_lose_a_save() {
 
 #[test]
 fn repeated_scans_and_writes_do_not_flush_the_whole_working_set() {
-    let mut cache = LodRegions::default();
+    let (_dir, world) = fixture();
+    let save = &world.save;
     let mut probes = 0;
     for pass in 0..32 {
         for rx in 0..=LOD_REGIONS {
             let key = (rx as i32 * 4, -(rx as i32) * 4);
             if rx == pass {
-                cache.invalidate(key);
+                save.lod_regions.lock().unwrap().invalidate(key);
             }
-            let present = cache.membership(key, rx % 1024, || {
+            let present = save.lod_header(key, rx % 1024, || {
                 probes += 1;
                 (rx % 2 == 0).then_some([u64::MAX; 16])
             });
             assert_eq!(present.0, rx % 2 == 0);
         }
+        let cache = save.lod_regions.lock().unwrap();
         assert_eq!(cache.rows.len(), LOD_REGIONS);
         assert_eq!(cache.keys.len(), LOD_REGIONS);
         assert!(cache.keys.iter().all(|key| cache.rows.contains_key(key)));
@@ -334,36 +336,40 @@ fn repeated_scans_and_writes_do_not_flush_the_whole_working_set() {
 
 #[test]
 fn sibling_headers_do_not_share_answers_or_refresh_expired_data() {
-    let mut cache = LodRegions::default();
+    let (_dir, world) = fixture();
+    let save = &world.save;
     for x in -4..4 {
         for z in -4..4 {
             let present = (x + z) & 1 != 0;
             assert_eq!(
-                cache
-                    .membership((x, z), 1023, || present.then_some([u64::MAX; 16]))
+                save.lod_header((x, z), 1023, || present.then_some([u64::MAX; 16]))
                     .0,
                 present
             );
             assert_eq!(
-                cache.membership((x, z), 1023, || panic!("reopened")).0,
+                save.lod_header((x, z), 1023, || panic!("reopened")).0,
                 present
             );
         }
     }
-    assert_eq!(cache.rows.len(), 4);
-    cache.invalidate((-1, -2));
-    assert!(!cache.membership((-1, -2), 1023, || None).0);
+    assert_eq!(save.lod_regions.lock().unwrap().rows.len(), 4);
+    save.lod_regions.lock().unwrap().invalidate((-1, -2));
+    assert!(!save.lod_header((-1, -2), 1023, || None).0);
     assert!(
-        cache
-            .membership((-2, -1), 0, || panic!("invalidated sibling"))
+        save.lod_header((-2, -1), 0, || panic!("invalidated sibling"))
             .0
     );
-    cache.rows.get_mut(&(-1, -1)).unwrap().checked -= LOD_REGION_TTL;
-    assert!(cache.membership((-1, -2), 0, || Some([u64::MAX; 16])).0);
-    assert!(!cache.membership((-2, -1), 0, || None).0);
+    save.lod_regions
+        .lock()
+        .unwrap()
+        .rows
+        .get_mut(&(-1, -1))
+        .unwrap()
+        .checked -= LOD_REGION_TTL;
+    assert!(save.lod_header((-1, -2), 0, || Some([u64::MAX; 16])).0);
+    assert!(!save.lod_header((-2, -1), 0, || None).0);
     assert!(
-        cache
-            .membership((0, 1), 0, || panic!("expired unrelated group"))
+        save.lod_header((0, 1), 0, || panic!("expired unrelated group"))
             .0
     );
 }
@@ -722,4 +728,121 @@ fn waiter_rejects_an_in_progress_result_that_expired_before_it_started() {
             assert!(result.columns.is_some());
         });
     }
+}
+
+#[test]
+fn header_read_leaves_the_cache_available_for_other_files() {
+    let (_dir, world) = fixture();
+    let save = &world.save;
+    let (known, _) = save.lod_header((0, 0), 7, || Some([128; 16]));
+    assert!(known);
+    let mut unlocked = false;
+    let hit = save.lod_header((-3, -1), 1023, || {
+        unlocked = save.lod_regions.try_lock().is_ok();
+        if unlocked {
+            assert!(save.lod_header((0, 0), 7, || panic!("reopened")).0);
+            assert!(!save.lod_header((-2, -1), 7, || None).0);
+        }
+        Some([1 << 63; 16])
+    });
+    assert!(unlocked, "unrelated reads would block during header I/O");
+    assert!(hit.0);
+    assert!(!save.lod_header((-3, -1), 1022, || panic!("reopened")).0);
+}
+
+#[test]
+fn header_read_cannot_reinstate_a_miss_after_a_write() {
+    let (_dir, world) = fixture();
+    let save = &world.save;
+    let (x, z) = KEY;
+    let (entered, paused) = mpsc::channel();
+    let (release, resume) = mpsc::channel();
+    std::thread::scope(|group| {
+        let old = group.spawn(move || {
+            save.lod_header(
+                (x >> 5, z >> 5),
+                ((x & 31) + (z & 31) * 32) as usize,
+                || {
+                    entered.send(()).unwrap();
+                    resume
+                        .recv_timeout(std::time::Duration::from_secs(30))
+                        .unwrap();
+                    None
+                },
+            )
+        });
+        paused.recv().unwrap();
+        let (done, completed) = mpsc::channel();
+        let w = &world;
+        group.spawn(move || {
+            write(w, Some(saved(Some(91))));
+            let _ = done.send(save.lod_saved(x, z));
+        });
+        let before_release = completed.recv_timeout(std::time::Duration::from_secs(5));
+        release.send(()).unwrap();
+        assert!(!old.join().unwrap().0);
+        assert_eq!(before_release, Ok(true), "write waited for an older header");
+    });
+    assert!(save.lod_saved(x, z));
+    check(&mut worker(&world), Some(91));
+}
+
+#[test]
+fn simultaneous_indices_join_one_cold_header_read() {
+    let (_dir, world) = fixture();
+    let save = &world.save;
+    let start = std::sync::Barrier::new(8);
+    let reads = AtomicU64::new(0);
+    std::thread::scope(|scope| {
+        for i in 0..8 {
+            let (start, reads) = (&start, &reads);
+            scope.spawn(move || {
+                start.wait();
+                let (saved, _) = save.lod_header((-1, 1), i, || {
+                    reads.fetch_add(1, Ordering::Relaxed);
+                    Some([0x55; 16])
+                });
+                assert_eq!(saved, i % 2 == 0);
+            });
+        }
+    });
+    assert_eq!(reads.load(Ordering::Relaxed), 1);
+    assert!(save.lod_regions.lock().unwrap().loading.is_empty());
+}
+
+#[test]
+fn saturated_and_expired_header_reads_do_not_stall_other_files() {
+    let (_dir, world) = fixture();
+    let save = &world.save;
+    let mut cache = save.lod_regions.lock().unwrap();
+    for i in 0..LOD_LOADING {
+        cache.loading.insert(
+            (i as i32, 0),
+            Arc::new(LodHeaderRead {
+                started: Instant::now(),
+                answer: OnceLock::new(),
+            }),
+        );
+    }
+    drop(cache);
+    assert!(
+        save.lod_header((-1, 0), 0, || {
+            let cache = save.lod_regions.try_lock().unwrap();
+            assert_eq!(cache.loading.len(), LOD_LOADING);
+            Some([1; 16])
+        })
+        .0
+    );
+    assert!(!save.lod_header((-1, 0), 0, || None).0);
+
+    let mut cache = save.lod_regions.lock().unwrap();
+    let stale = Arc::get_mut(cache.loading.get_mut(&(0, 0)).unwrap()).unwrap();
+    stale.started -= LOD_REGION_TTL;
+    stale.answer.set((None, stale.started)).unwrap();
+    drop(cache);
+    assert!(save.lod_header((0, 0), 0, || Some([1; 16])).0);
+    assert_eq!(
+        save.lod_regions.lock().unwrap().loading.len(),
+        LOD_LOADING - 1
+    );
 }

@@ -2445,10 +2445,19 @@ const LOD_REGIONS: usize = 2048; // groups per dimension
 #[derive(Default)]
 struct LodRegions {
     rows: crate::fast_hash::FxHashMap<(i32, i32), LodRegion>,
+    loading: crate::fast_hash::FxHashMap<(i32, i32), Arc<LodHeaderRead>>,
     keys: Vec<(i32, i32)>,
     cursor: u32,
 }
-type RegionMasks = [Option<Box<[u64; 16]>>; 16];
+type LodMask = [u64; 16];
+type RegionMasks = [Option<Box<LodMask>>; 16];
+struct LodHeaderRead {
+    started: Instant,
+    answer: OnceLock<(Option<LodMask>, Instant)>,
+}
+fn mask_contains(bits: &LodMask, index: usize) -> bool {
+    bits[index / 64] & (1 << (index % 64)) != 0
+}
 struct LodRegion {
     checked: std::time::Instant,
     // One bit per queried file, including misses. Allocate masks only
@@ -2462,6 +2471,8 @@ impl LodRegions {
     }
 
     fn invalidate(&mut self, region: (i32, i32)) {
+        // Detach any older read before the pending write stops masking it.
+        self.loading.remove(&region);
         let (key, slot) = Self::address(region);
         if let Some(row) = self.rows.get_mut(&key) {
             row.known &= !(1 << slot);
@@ -2471,19 +2482,35 @@ impl LodRegions {
         }
     }
 
-    fn membership(
+    fn cached(&self, region: (i32, i32), index: usize, now: Instant) -> Option<(bool, Instant)> {
+        let (key, slot) = Self::address(region);
+        let row = self.rows.get(&key)?;
+        if row.known & (1 << slot) == 0 || now.duration_since(row.checked) >= LOD_REGION_TTL {
+            return None;
+        }
+        let saved = row
+            .chunks
+            .as_ref()
+            .and_then(|masks| masks[slot].as_deref())
+            .is_some_and(|bits| mask_contains(bits, index));
+        Some((saved, row.checked))
+    }
+
+    fn store_header(
         &mut self,
         region: (i32, i32),
-        index: usize,
-        read: impl FnOnce() -> Option<[u64; 16]>,
-    ) -> (bool, Instant) {
+        bits: Option<LodMask>,
+        started: Instant,
+    ) -> Instant {
         let (key, slot) = Self::address(region);
         let row = if let Some(row) = self.rows.get_mut(&key) {
             if row.checked.elapsed() >= LOD_REGION_TTL {
                 row.known = 0;
                 row.chunks = None;
-                row.checked = std::time::Instant::now();
+                row.checked = started;
             }
+            // A slow sibling can finish last. Keep the earliest deadline.
+            row.checked = row.checked.min(started);
             row
         } else {
             if self.keys.len() < LOD_REGIONS {
@@ -2496,24 +2523,18 @@ impl LodRegions {
                 let evicted = std::mem::replace(&mut self.keys[i], key);
                 self.rows.remove(&evicted);
             }
-            self.rows.entry(key).or_insert_with(|| LodRegion {
-                checked: std::time::Instant::now(),
+            self.rows.entry(key).or_insert(LodRegion {
+                checked: started,
                 known: 0,
                 chunks: None,
             })
         };
-        if row.known & (1 << slot) == 0 {
-            if let Some(bits) = read() {
-                row.chunks.get_or_insert_default()[slot] = Some(Box::new(bits));
-            }
-            row.known |= 1 << slot;
+        debug_assert_eq!(row.known & (1 << slot), 0);
+        if let Some(mask) = bits {
+            row.chunks.get_or_insert_default()[slot] = Some(Box::new(mask));
         }
-        let saved = row
-            .chunks
-            .as_ref()
-            .and_then(|masks| masks[slot].as_deref())
-            .is_some_and(|bits| bits[index / 64] & (1 << (index % 64)) != 0);
-        (saved, row.checked)
+        row.known |= 1 << slot;
+        row.checked
     }
 }
 /// How long far terrain trusts a region file's chunk list between writes.
@@ -2648,7 +2669,7 @@ impl SaveDir {
     fn lod_membership(&self, x: i32, z: i32) -> (bool, Instant) {
         let key = (x >> 5, z >> 5);
         let index = ((x & 31) + (z & 31) * 32) as usize;
-        self.lod_regions.lock().unwrap().membership(key, index, || {
+        self.lod_header(key, index, || {
             let region = RegionFile::open(self.region_path("region", key.0, key.1)).ok()?;
             let mut bits = [0u64; 16];
             for (pos, _) in region.chunks() {
@@ -2657,6 +2678,64 @@ impl SaveDir {
             }
             Some(bits)
         })
+    }
+    /// Join reads by region, never holding the dimension lock across file
+    /// access or a wait. A flushed write detaches the old request so a late
+    /// result cannot replace the new occupancy, even at the same coordinates.
+    fn lod_header(
+        &self,
+        key: (i32, i32),
+        index: usize,
+        read: impl FnOnce() -> Option<LodMask>,
+    ) -> (bool, Instant) {
+        let mut cache = self.lod_regions.lock().unwrap();
+        let now = Instant::now();
+        if let Some(hit) = cache.cached(key, index, now) {
+            return hit;
+        }
+        if cache.loading.len() >= LOD_LOADING {
+            cache
+                .loading
+                .retain(|_, r| now.duration_since(r.started) < LOD_REGION_TTL);
+            if cache.loading.len() >= LOD_LOADING && !cache.loading.contains_key(&key) {
+                drop(cache);
+                return (read().is_some_and(|bits| mask_contains(&bits, index)), now);
+            }
+        }
+        let entry = cache.loading.entry(key);
+        let fresh = || {
+            Arc::new(LodHeaderRead {
+                started: now,
+                answer: OnceLock::new(),
+            })
+        };
+        let request = entry.or_insert_with(fresh);
+        if now.duration_since(request.started) >= LOD_REGION_TTL {
+            *request = fresh();
+        }
+        let request = request.clone();
+        drop(cache);
+
+        let (bits, checked) = request.answer.get_or_init(|| {
+            let bits = read();
+            let mut cache = self.lod_regions.lock().unwrap();
+            let mut checked = request.started;
+            if cache
+                .loading
+                .get(&key)
+                .is_some_and(|active| Arc::ptr_eq(active, &request))
+            {
+                cache.loading.remove(&key);
+                if checked.elapsed() < LOD_REGION_TTL {
+                    checked = cache.store_header(key, bits, checked);
+                }
+            }
+            (bits, checked)
+        });
+        (
+            bits.as_ref().is_some_and(|bits| mask_contains(bits, index)),
+            *checked,
+        )
     }
     fn region_path(&self, folder: &str, rx: i32, rz: i32) -> PathBuf {
         region_path(&self.root, folder, rx, rz)
