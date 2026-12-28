@@ -82,4 +82,3 @@ if __name__ == "__main__":
     if len(sys.argv) != 2:
         sys.exit("Usage: python -m tools.horizon_proof.contract <base commit SHA>")
     main(sys.argv[1])
-

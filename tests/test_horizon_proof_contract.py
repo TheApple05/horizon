@@ -110,4 +110,3 @@ class FrozenContract(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "missing cell"):
                 contract.main(self.base)
             lock.assert_called_once_with(self.base)
-
