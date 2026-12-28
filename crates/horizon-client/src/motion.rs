@@ -3953,14 +3953,14 @@ impl MovementBlockProvider for WorldBlocks<'_> {
     }
 }
 
-fn block_factor_at(
-    world: &World,
+fn block_factor_at<W: MovementBlockProvider<Error = ()>>(
+    mut view: W,
     properties: &BoundMovementProperties,
     context: &LoopContext,
     position: Vec3,
     supporting_block: Option<BlockPos>,
     read: impl FnOnce(
-        &mut RegistryMovementWorld<'_, WorldBlocks<'_>>,
+        &mut RegistryMovementWorld<'_, W>,
         movement_support::MovementLocation,
     ) -> std::result::Result<f32, MovementBlockError<()>>,
 ) -> f32 {
@@ -3973,7 +3973,6 @@ fn block_factor_at(
         ),
         supporting_block,
     };
-    let mut view = WorldBlocks(world);
     read(
         &mut RegistryMovementWorld {
             properties,
@@ -3994,11 +3993,37 @@ pub fn block_speed_factor_at(
     supporting_block: Option<BlockPos>,
 ) -> f32 {
     block_factor_at(
-        world,
+        WorldBlocks(world),
         properties,
         context,
         position,
         supporting_block,
+        |blocks, location| movement_support::block_speed_factor(blocks, location),
+    )
+}
+
+/// The entire unsupported sweep is known to be air, including the
+/// speed-factor cell below the feet. Still read the bound properties and
+/// call the mod hook for each lookup, including the second read of air.
+pub fn air_speed_factor_at(
+    world: &World,
+    properties: &BoundMovementProperties,
+    context: &LoopContext,
+    position: Vec3,
+) -> f32 {
+    struct Air(BlockStateId);
+    impl MovementBlockProvider for Air {
+        type Error = ();
+        fn movement_block_state(&mut self, _: BlockPos) -> std::result::Result<BlockStateId, ()> {
+            Ok(self.0)
+        }
+    }
+    block_factor_at(
+        Air(world.air),
+        properties,
+        context,
+        position,
+        None,
         |blocks, location| movement_support::block_speed_factor(blocks, location),
     )
 }
@@ -4012,7 +4037,7 @@ pub fn block_jump_factor_at(
     supporting_block: Option<BlockPos>,
 ) -> f32 {
     block_factor_at(
-        world,
+        WorldBlocks(world),
         properties,
         context,
         position,
