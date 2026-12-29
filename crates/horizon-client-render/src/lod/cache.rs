@@ -4,7 +4,7 @@
 //! or format is replaced only on a write.
 use super::{Column, Span, Surface};
 use crate::fast_hash::FxBuild;
-use horizon_world::registry::BlockStateId;
+use horizon_world::{region::RegionFileId, registry::BlockStateId};
 use std::{
     fs::{File, OpenOptions},
     hash::BuildHasher,
@@ -51,6 +51,8 @@ fn descriptor(x: i32, z: i32, len: u32) -> u32 {
 struct Region {
     key: u64,
     file: File,
+    owner: RegionFileId,
+    path: PathBuf,
     /// Each chunk's latest record: the offset of its deflated columns, and
     /// their length.
     index: Index,
@@ -67,6 +69,10 @@ impl Drop for Region {
 }
 
 impl Region {
+    fn current(&self) -> bool {
+        self.owner.check_owner(&self.path).is_ok()
+    }
+
     fn read(&mut self, entry: Entry) -> Option<Vec<u8>> {
         let mut bytes = vec![0; entry.len()];
         self.file.seek(SeekFrom::Start(entry.offset)).ok()?;
@@ -177,7 +183,9 @@ impl DiskCache {
             if region.contains((x, z)) {
                 return;
             }
-            if region.file.seek(SeekFrom::End(0)).ok() != Some(region.end) {
+            // Checking a cold duplicate can decode a full record. Recheck
+            // the name at the write boundary as well as the file length.
+            if region.file.seek(SeekFrom::End(0)).ok() != Some(region.end) || !region.current() {
                 regions.remove(0);
                 continue;
             }
@@ -207,8 +215,13 @@ impl DiskCache {
         let at @ (rx, rz) = (x >> 5, z >> 5);
         // Most recent first. A hit on the current region moves nothing.
         if let Some(i) = regions.iter().position(|entry| entry.0 == at) {
-            regions[..=i].rotate_right(1);
-            return Some(&mut regions[0].1);
+            // An exclusive file lock survives a rename. Never reuse its
+            // index or let it suppress an append at the new location.
+            if regions[i].1.current() {
+                regions[..=i].rotate_right(1);
+                return Some(&mut regions[0].1);
+            }
+            regions.remove(i);
         }
         // A different sampler may publish a region immediately after a miss.
         // Probe again on each read, before evicting a useful open file.
@@ -233,12 +246,18 @@ impl DiskCache {
         if create {
             std::fs::create_dir_all(&self.dir)?;
         }
-        let file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(create)
-            .truncate(false)
-            .open(path)?;
+        let mut options = OpenOptions::new();
+        options.read(true).write(true);
+        let file = match std::fs::symlink_metadata(path) {
+            Ok(meta) if meta.is_file() => options.open(path)?,
+            Ok(_) => return Ok(None),
+            // Never follow a dangling link when creating a new cache.
+            Err(e) if create && e.kind() == std::io::ErrorKind::NotFound => {
+                options.create_new(true).open(path)?
+            }
+            Err(e) => return Err(e),
+        };
+        let owner = RegionFileId::of(&file)?;
         // Hold a nonblocking OS lock for the entire lifetime of the index.
         // A second sampler must never truncate the region beneath our cursor,
         // even if the replacement would have exactly the same length.
@@ -248,9 +267,12 @@ impl DiskCache {
         let mut region = Region {
             key: self.key,
             file,
+            owner,
+            path: path.to_owned(),
             index: Index::default(),
             end: HEADER,
         };
+        owner.check_owner(path)?;
         let file = &mut region.file;
         let mut header = [0; HEADER as usize];
         let size = file.metadata()?.len();
@@ -285,12 +307,14 @@ impl DiskCache {
             // an intact suffix. Reading must never discard those bytes.
             // A new put reopens a changed tail in write mode before repair.
             if create && at < size {
+                owner.check_owner(path)?;
                 file.set_len(at)?;
             }
         } else {
             if !create {
                 return Ok(None);
             }
+            owner.check_owner(path)?;
             file.set_len(0)?;
             file.seek(SeekFrom::Start(0))?;
             let mut header = Vec::with_capacity(HEADER as usize);
@@ -604,6 +628,100 @@ mod tests {
                     .collect(),
             }
         })
+    }
+
+    fn owner_fixture(label: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "horizon-lod-{label}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn region_name_controls_a_warm_hit_even_when_the_key_matches() {
+        let dir = owner_fixture("replace");
+        let path = dir.join("r.-1.0.hlod");
+        let cache = DiskCache::new(dir.clone(), 7);
+        cache.put(-7, 19, &columns(1));
+        assert_eq!(*cache.get(-7, 19).unwrap(), columns(1));
+        std::fs::rename(&path, dir.join("old")).unwrap();
+        DiskCache::new(dir.clone(), 7).put(-7, 19, &columns(2));
+        assert_eq!(*cache.get(-7, 19).expect("replacement"), columns(2));
+        std::fs::rename(&path, dir.join("moved")).unwrap();
+        assert!(cache.get(-7, 19).is_none());
+        drop(cache);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn region_name_controls_both_duplicate_detection_and_appends() {
+        let dir = owner_fixture("redirect");
+        let path = dir.join("r.-1.0.hlod");
+        let backup = dir.join("old");
+        DiskCache::new(dir.clone(), 7).put(-7, 19, &columns(1));
+        let before = std::fs::read(&path).unwrap();
+        let cache = DiskCache::new(dir.clone(), 7);
+        assert!(cache.get(-7, 19).is_some());
+        std::fs::rename(&path, &backup).unwrap();
+        DiskCache::new(dir.clone(), 7).put(-8, 19, &columns(2));
+        cache.put(-7, 19, &columns(3));
+        cache.put(-6, 19, &columns(4));
+        drop(cache);
+        assert!(std::fs::read(backup).unwrap() == before);
+        let read = DiskCache::new(dir.clone(), 7);
+        for (x, seed) in [(-8, 2), (-7, 3), (-6, 4)] {
+            assert_eq!(*read.get(x, 19).unwrap(), columns(seed));
+        }
+        drop(read);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn region_name_must_be_unique_before_open_and_while_retained() {
+        let dir = owner_fixture("linked");
+        let path = dir.join("r.0.0.hlod");
+        let backup = dir.join("backup");
+        DiskCache::new(dir.clone(), 7).put(5, 1, &columns(1));
+        let before = std::fs::read(&path).unwrap();
+        let cache = DiskCache::new(dir.clone(), 7);
+        assert!(cache.get(5, 1).is_some());
+        std::fs::hard_link(&path, &backup).unwrap();
+        cache.put(6, 1, &columns(2));
+        assert!(cache.get(5, 1).is_none());
+        drop(cache);
+        DiskCache::new(dir.clone(), 8).put(6, 1, &columns(3));
+        assert!(std::fs::read(&backup).unwrap() == before);
+        std::fs::remove_file(backup).unwrap();
+        let cache = DiskCache::new(dir.clone(), 7);
+        assert_eq!(*cache.get(5, 1).unwrap(), columns(1));
+        cache.put(6, 1, &columns(4));
+        assert_eq!(*cache.get(6, 1).unwrap(), columns(4));
+        drop(cache);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn region_name_cannot_create_a_missing_link_target() {
+        let dir = owner_fixture("link");
+        let path = dir.join("r.0.0.hlod");
+        let other = dir.join("other");
+        std::os::unix::fs::symlink(&other, &path).unwrap();
+        let cache = DiskCache::new(dir.clone(), 7);
+        cache.put(1, 2, &columns(1));
+        assert!(!other.try_exists().unwrap());
+        std::fs::write(&other, b"keep").unwrap();
+        cache.put(1, 2, &columns(2));
+        assert!(cache.get(1, 2).is_none());
+        assert_eq!(std::fs::read(other).unwrap(), b"keep");
+        drop(cache);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
