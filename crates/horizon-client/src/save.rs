@@ -5016,12 +5016,19 @@ impl<G: ChunkGenerator> SavedLodSampler<G> {
         Some(&self.cache.slots[slot as usize].data)
     }
 
-    fn detail(&mut self, key: (i32, i32)) -> Option<LodObservation> {
+    fn detail(
+        &mut self,
+        key: (i32, i32),
+        read: Option<&mut crate::lod::cache::ReadBatch>,
+    ) -> Option<LodObservation> {
         let mut observation = self.saved_columns(key, Instant::now())?.clone();
         // Earlier sessions answer explicit requests only. Loading the
         // generated cache for every column slows coarse tile sampling.
         if observation.columns.is_none() {
-            observation.columns = self.generated.get(key.0, key.1);
+            observation.columns = match read {
+                Some(batch) => batch.get(&self.generated, key.0, key.1),
+                None => self.generated.get(key.0, key.1),
+            };
             let revision = self
                 .generator
                 .save
@@ -5052,8 +5059,9 @@ impl<G: ChunkGenerator> crate::streaming::LodSampler for SavedLodSampler<G> {
     }
     fn request_detail(&mut self, chunks: &[(i32, i32)], center: [i32; 2]) {
         let mut missing = Vec::new();
+        let mut read = (chunks.len() > 1).then(crate::lod::cache::ReadBatch::default);
         for &key in chunks {
-            let Some(observed) = self.detail(key) else {
+            let Some(observed) = self.detail(key, read.as_mut()) else {
                 continue;
             };
             if let Some(columns) = observed.columns {
@@ -5063,6 +5071,7 @@ impl<G: ChunkGenerator> crate::streaming::LodSampler for SavedLodSampler<G> {
                 missing.push(key);
             }
         }
+        drop(read);
         self.inner.request_detail(&missing, center);
     }
     fn drain_details(&mut self) -> Vec<crate::streaming::LodDetail> {
@@ -5077,7 +5086,7 @@ impl<G: ChunkGenerator> crate::streaming::LodSampler for SavedLodSampler<G> {
                         .load(Ordering::Acquire)
             {
                 details.push((key, columns));
-            } else if let Some(newer) = self.detail(key).and_then(|detail| detail.columns) {
+            } else if let Some(newer) = self.detail(key, None).and_then(|detail| detail.columns) {
                 // Changed between request and delivery. With no replacement
                 // the detail stays missing and can be requested again.
                 details.push((key, newer));
