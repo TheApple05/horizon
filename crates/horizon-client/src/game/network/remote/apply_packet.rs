@@ -31,6 +31,38 @@ impl Game<'_> {
         }
     }
 
+    /// The receiving thread has already decoded this as a SetEntityData.
+    /// If anyone wants the packet, take its usual path before applying it.
+    pub(super) fn apply_wire_counter(&mut self, id: i32, value: i32) -> Result<()> {
+        use horizon_protocol::entity_data::{serializer, Value};
+        let entry = (8, serializer::INT, Value::Int(value));
+        let packet = |entry| C::SetEntityData(play::SetEntityData { id, values: vec![entry] });
+        if mod_api::__private::listened(mod_api::HookId::ClientPacket)
+            || mod_api::__private::listened(mod_api::HookId::ClientPacketBody)
+        {
+            return self.apply_packet_body(packet(entry));
+        }
+        if self.mirror_and_apply_fuse(id, std::slice::from_ref(&entry)) {
+            return Ok(());
+        }
+        self.apply_observed_packet(packet(entry))
+    }
+
+    fn mirror_and_apply_fuse(
+        &mut self,
+        id: i32,
+        values: &[(u8, i32, horizon_protocol::entity_data::Value)],
+    ) -> bool {
+        if let Some(r) = self.remote.as_mut() {
+            r.entity_mirror.apply_data(id, values);
+        }
+        if !self.apply_tnt_fuse(id, values) {
+            return false;
+        }
+        self.native_client_entity_data_size(id, values);
+        true
+    }
+
     pub(super) fn apply_packet_body(&mut self, packet: C) -> Result<()> {
         if self.observe_and_apply_fuse(&packet) {
             return Ok(());
@@ -43,14 +75,11 @@ impl Game<'_> {
     /// moving the full Clientbound enum out of its receive buffer.
     fn observe_and_apply_fuse(&mut self, packet: &C) -> bool {
         self.observe_client_packet(packet);
+        if let C::SetEntityData(p) = packet {
+            return self.mirror_and_apply_fuse(p.id, &p.values);
+        }
         if let Some(r) = self.remote.as_mut() {
             r.entity_mirror.apply(packet);
-        }
-        if let C::SetEntityData(p) = packet
-            && self.apply_tnt_fuse(p.id, &p.values)
-        {
-            self.native_client_entity_data_size(p.id, &p.values);
-            return true;
         }
         false
     }

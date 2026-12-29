@@ -4200,7 +4200,13 @@ fn tnt_wire_updates_reach_hooks_and_the_replay_mirror_once() {
                 let mut body = horizon_protocol::buf::Reader::new(&encoded);
                 body.varint().unwrap();
                 expected.push(body.rest().to_vec());
-                game.apply_wire_packet(Box::new(packet)).unwrap();
+                if packet == data(vec![slot(37)]) {
+                    game.apply_wire_counter(id, 37).unwrap();
+                } else if packet == data(vec![slot(1)]) {
+                    game.apply_wire_counter(id, 1).unwrap();
+                } else {
+                    game.apply_wire_packet(Box::new(packet)).unwrap();
+                }
                 assert_eq!(game.tnts.first().map(|t| t.fuse), fuse);
                 let mirror = &game.remote.as_ref().unwrap().entity_mirror;
                 if let Some(n) = fuse.filter(|&n| n != 80) {

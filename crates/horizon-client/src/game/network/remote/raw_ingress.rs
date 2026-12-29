@@ -325,10 +325,17 @@ impl Game<'_> {
         let mut direct = if flight
             && events.is_empty()
             && count >= 512
-            && turn.iter().all(|receipt| {
-                matches!(receipt.value(),Event::Packet(p) if matches!(p.as_ref(),
-                    C::MoveEntityPos(_) | C::MoveEntityPosRot(_) | C::MoveEntityRot(_)
-                    | C::SetEntityMotion(_) | C::SetEntityData(_)))
+            && turn.iter().all(|receipt| match receipt.value() {
+                Event::EntityCounter { .. } => true,
+                Event::Packet(p) => matches!(
+                    p.as_ref(),
+                    C::MoveEntityPos(_)
+                        | C::MoveEntityPosRot(_)
+                        | C::MoveEntityRot(_)
+                        | C::SetEntityMotion(_)
+                        | C::SetEntityData(_)
+                ),
+                _ => false,
             }) {
             Some(turn.into_iter())
         } else {
@@ -708,6 +715,11 @@ impl Game<'_> {
                             queued_at,
                         ));
                         break;
+                    }
+                }
+                Event::EntityCounter { id, value } => {
+                    if let Err(error) = self.apply_wire_counter(id, value) {
+                        return self.packet_error(&error.to_string());
                     }
                 }
                 Event::Packet(packet) => {

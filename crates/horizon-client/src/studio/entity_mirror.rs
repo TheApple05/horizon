@@ -78,6 +78,30 @@ impl EntityMirror {
         self.entities.get_index_mut(at).map(|(_, value)| value)
     }
 
+    /// Merge a decoded metadata update in packet order, including when
+    /// the receiving queue kept a single counter inline.
+    pub fn apply_data(&mut self, id: i32, values: &[(u8, i32, Value)]) {
+        if let Some(entity) = self.update_row(id) {
+            // A single entry may replace only its own slot. A second
+            // field or a custom value keeps the ordinary ordered merge.
+            if matches!(entity.data.as_ref(), [] | [(8, ..)])
+                && let Some(data) = crate::lan::entity::shared_counter(values)
+            {
+                entity.data = Cow::Borrowed(data);
+                return;
+            }
+            for value in values {
+                let data = entity.data.to_mut();
+                match data.iter_mut().find(|(index, ..)| *index == value.0) {
+                    // An update that says what is held already costs nothing.
+                    Some(held) if *held == *value => {}
+                    Some(held) => *held = value.clone(),
+                    None => data.push(value.clone()),
+                }
+            }
+        }
+    }
+
     /// Takes what `packet` says about the entities in view. The session [`clear`](Self::clear)s
     /// the mirror when the client drops its level: a respawn in the same level keeps its
     /// entities, so it must not.
@@ -120,27 +144,7 @@ impl EntityMirror {
                     }
                 }
             }
-            C::SetEntityData(SetEntityData { id, values }) => {
-                if let Some(entity) = self.update_row(*id) {
-                    // A single entry may replace only its own slot. A second
-                    // field or a custom value keeps the ordinary ordered merge.
-                    if matches!(entity.data.as_ref(), [] | [(8, ..)])
-                        && let Some(data) = crate::lan::entity::shared_counter(values)
-                    {
-                        entity.data = Cow::Borrowed(data);
-                        return;
-                    }
-                    for value in values {
-                        let data = entity.data.to_mut();
-                        match data.iter_mut().find(|(index, ..)| *index == value.0) {
-                            // An update that says what is held already costs nothing.
-                            Some(held) if *held == *value => {}
-                            Some(held) => *held = value.clone(),
-                            None => data.push(value.clone()),
-                        }
-                    }
-                }
-            }
+            C::SetEntityData(SetEntityData { id, values }) => self.apply_data(*id, values),
             C::SetEquipment(SetEquipment { id, slots }) => {
                 if let Some(entity) = self.entities.get_mut(id) {
                     for slot in slots {
