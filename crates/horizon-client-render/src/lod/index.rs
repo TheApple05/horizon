@@ -75,7 +75,7 @@ impl WorldIndex {
         if key.level > 0
             && (plan.split_band(key, i64::from(key.distance(plan.camera)), detail, reduced)
                 == Split::Enter
-                || plan.split.contains(&key))
+                || plan.nodes.split(&key))
         {
             for child in key.children() {
                 self.visit(child, plan, detail, reduced);
@@ -214,7 +214,7 @@ mod tests {
         for x in [4 - EDGE, 0, EDGE - 4] {
             for z in [4 - EDGE, 0, EDGE - 4] {
                 let plan = Plan::new([x, z], 12, MAX_CHUNKS);
-                let view = plan.nodes.difference(&plan.split).map(|key| {
+                let view = plan.nodes.leaves().map(|key| {
                     let [l, _, b] = key.origin();
                     [l, b, l + key.size(), b + key.size()]
                 });
@@ -242,8 +242,8 @@ mod tests {
         let old = Plan::new([-500, 32], 2, 128);
         let moved = Plan::with_previous([-540, 32], 2, 128, &old, 0, false, None);
         let fresh = Plan::new([-540, 32], 2, 128);
-        assert!(old.split.contains(&tile) && moved.split.contains(&tile));
-        assert!(!fresh.split.contains(&tile));
+        assert!(old.nodes.split(&tile) && moved.nodes.split(&tile));
+        assert!(!fresh.nodes.split(&tile));
         let map = WorldIndex::new(&moved, 2, false, bounds).unwrap();
         let cold = WorldIndex::new(&fresh, 2, false, bounds).unwrap();
         let near = Plan::new([31, 31], 2, 128);

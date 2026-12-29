@@ -12,6 +12,8 @@ pub mod cache;
 mod handoff_tests;
 mod index;
 mod mesh;
+mod nodes;
+use nodes::Nodes;
 mod reduction;
 #[cfg(test)]
 mod reduction_tests;
@@ -768,8 +770,7 @@ enum Split {
 #[derive(Default)]
 struct Plan {
     roots: Vec<TileKey>,
-    nodes: FxHashSet<TileKey>,
-    split: FxHashSet<TileKey>,
+    nodes: Nodes,
     /// `nodes` by level: children (level - 1) come before their parents when
     /// selection is rebuilt, without sorting the whole set.
     by_level: [Vec<TileKey>; MAX_LEVEL as usize + 1],
@@ -831,6 +832,7 @@ impl Plan {
                 result.visit(key, camera, detail, range, previous, reduced);
             }
         }
+        result.nodes.set_grid(&result.roots);
         result
     }
     fn visit(
@@ -850,11 +852,11 @@ impl Plan {
         if distance > i64::from(range) || x * x + z * z > i64::from(range) * i64::from(range) {
             return;
         }
-        if self.nodes.insert(key) {
+        let split = key.level > 0 && self.should_split(key, distance, detail, reduced, previous);
+        if self.nodes.add(key, split) {
             self.by_level[key.level as usize].push(key);
         }
-        if key.level > 0 && self.should_split(key, distance, detail, reduced, previous) {
-            self.split.insert(key);
+        if split {
             for child in key.children() {
                 self.visit(child, camera, detail, range, previous, reduced);
             }
@@ -870,7 +872,7 @@ impl Plan {
     ) -> bool {
         match self.split_band(key, distance, detail, reduced) {
             Split::Enter => true,
-            Split::Hold => previous.split.contains(&key),
+            Split::Hold => previous.nodes.split(&key),
             Split::Leave => false,
         }
     }
@@ -930,10 +932,10 @@ impl Plan {
         ready: &FxHashMap<TileKey, impl Sized>,
         out: &mut Vec<TileKey>,
     ) -> bool {
-        if !self.nodes.contains(&key) {
+        let Some(split) = self.nodes.state(&key) else {
             return true;
-        }
-        if self.split.contains(&key) {
+        };
+        if split {
             // Visit every child: a missing sibling must not hide ready detail.
             let complete = key
                 .children()
@@ -996,7 +998,7 @@ impl Plan {
             return true;
         };
         // A split node's child there is out of range: nothing is drawn.
-        self.split.contains(&key) || (ready.contains_key(&key) && current(key))
+        self.nodes.split(&key) || (ready.contains_key(&key) && current(key))
     }
 }
 /// The tiles to sample, `Wanted`'s order best first. First the planned
@@ -1025,9 +1027,9 @@ fn wanted_tiles(
     let mut backdrop = FxHashSet::default();
     let mut tiles: Vec<_> = plan
         .nodes
-        .iter()
-        .filter(|key| !plan.split.contains(key) && !sampled(key))
-        .map(|&key| {
+        .leaves()
+        .filter(|key| !sampled(key))
+        .map(|key| {
             if !ready.contains_key(&key)
                 && let Some(coarse) = plan.backdrop(key)
                 && !sampled(&coarse)
@@ -1057,8 +1059,7 @@ struct Snapshot {
     reduced: Reduced,
     /// The plan's tiles, to tell terrain not drawn yet from terrain out of
     /// range (`Snapshot::planned_leaf`).
-    nodes: FxHashSet<TileKey>,
-    split: FxHashSet<TileKey>,
+    nodes: Nodes,
 }
 /// One column of a mesh input, by reference into the snapshot. Mesh jobs used
 /// to clone all 256 columns of a tile (each with its own span allocation);
@@ -1820,11 +1821,9 @@ impl Lod {
     pub fn progress(&self) -> (usize, usize) {
         let mut desired = 0;
         let mut sampled = 0;
-        for key in &self.plan.nodes {
-            if !self.plan.split.contains(key) {
-                desired += 1;
-                sampled += usize::from(self.sampled(*key));
-            }
+        for key in self.plan.nodes.leaves() {
+            desired += 1;
+            sampled += usize::from(self.sampled(key));
         }
         (desired, sampled)
     }
@@ -1850,7 +1849,7 @@ impl Lod {
     /// An active tile whose columns take generated chunks' detail.
     fn wants_detail(&self, key: &TileKey) -> bool {
         key.level <= DETAIL_LEVEL
-            && !self.plan.split.contains(key)
+            && !self.plan.nodes.split(key)
             && !(key.level == 0 && self.covered.contains(&(key.x, key.z)))
     }
     pub fn removed(&mut self) -> Vec<TileKey> {
@@ -1930,7 +1929,7 @@ impl Lod {
     /// An active descendant's edge columns can resolve to this tile when the
     /// finer tile it faces is not selected; its mesh must follow this one.
     fn mark_active_descendants(&mut self, key: TileKey) {
-        if !self.plan.split.contains(&key) {
+        if !self.plan.nodes.split(&key) {
             return;
         }
         for child in key.children() {
@@ -2019,7 +2018,7 @@ impl Lod {
         if self.active.contains(&neighbor) {
             self.mark_mesh(neighbor);
         }
-        if self.plan.split.contains(&neighbor) {
+        if self.plan.nodes.split(&neighbor) {
             for child in neighbor.children() {
                 if Self::side_flush(child, side, neighbor)
                     && Self::side_overlaps(child, side, changed)
@@ -2038,7 +2037,7 @@ impl Lod {
         // Mirrors `Plan::select`: a ready split tile away from the seam is a
         // complete stand-in even while its children are still incomplete,
         // so no second fallback is drawn above it.
-        let (complete, active) = if self.plan.split.contains(&key) {
+        let (complete, active) = if self.plan.nodes.split(&key) {
             let children = key.children().into_iter().all(|child| {
                 !self.plan.nodes.contains(&child)
                     || self.complete.get(&child).copied().unwrap_or(false)
@@ -2491,7 +2490,7 @@ impl Lod {
             // queue each time cost more than the samples it held back.
             let camera = self.plan.camera;
             self.wanted.extend(dropped.into_iter().map(|key| {
-                let class = if self.plan.split.contains(&key) {
+                let class = if self.plan.nodes.split(&key) {
                     BACKDROP
                 } else if key.reach(camera) < self.plan.first {
                     SEAM
@@ -2722,7 +2721,6 @@ impl Lod {
             .nodes
             .iter()
             .filter(|key| !plan.nodes.contains(key) && !self.ready.contains_key(key))
-            .copied()
             .collect();
         self.plan = plan;
         self.epoch += 1;
@@ -2769,7 +2767,7 @@ impl Lod {
         let keys: Vec<TileKey> = if self.plan.by_level.iter().any(|level| !level.is_empty()) {
             self.plan.by_level.iter().flatten().copied().collect()
         } else {
-            let mut keys: Vec<_> = self.plan.nodes.iter().copied().collect();
+            let mut keys: Vec<_> = self.plan.nodes.iter().collect();
             keys.sort_unstable_by_key(|key| (key.level, key.x, key.z));
             keys
         };
@@ -2978,13 +2976,13 @@ impl Lod {
     fn awaiting_coarse_leaf(&self, key: TileKey) -> bool {
         key.level > 0
             && self.plan.nodes.contains(&key)
-            && !self.plan.split.contains(&key)
+            && !self.plan.nodes.split(&key)
             && !self.ready.contains_key(&key)
     }
     /// A previously drawn parent can enter the near seam before any
     /// child is sampled. No active child exists yet to hold its place.
     fn awaiting_refinement(&self, key: TileKey) -> bool {
-        self.plan.split.contains(&key) && self.complete.get(&key) == Some(&false)
+        self.plan.nodes.split(&key) && self.complete.get(&key) == Some(&false)
     }
     /// Transfer a departing tile's wait to the meshes replacing it.
     fn transfer_cutout_wait(&mut self, key: TileKey) {
@@ -3107,7 +3105,6 @@ impl Lod {
             saved: self.saved.clone(),
             reduced: self.reduced.clone(),
             nodes: self.plan.nodes.clone(),
-            split: self.plan.split.clone(),
         });
         let covered = Arc::new(self.covered.clone());
         let mut queued = self.shared.mesh_jobs.lock().unwrap();
@@ -3137,7 +3134,7 @@ impl Lod {
         self.shared.mesh_wake.notify_all();
     }
     fn finer_of(&self, key: TileKey) -> Vec<TileKey> {
-        if !self.plan.split.contains(&key) {
+        if !self.plan.nodes.split(&key) {
             return Vec::new();
         }
         let mut finer = Vec::new();
@@ -3152,7 +3149,7 @@ impl Lod {
             if self.active.contains(&child) {
                 out.push(child);
             }
-            if self.plan.split.contains(&child) {
+            if self.plan.nodes.split(&child) {
                 self.collect_active_descendants(child, out);
             }
         }
@@ -3209,7 +3206,7 @@ impl Lod {
             // Final tiles and the backdrop only (`wanted_tiles`).
             if self.pending.contains(&key)
                 || self.sampled(key)
-                || (self.plan.split.contains(&key) && wanted.class != BACKDROP)
+                || (self.plan.nodes.split(&key) && wanted.class != BACKDROP)
                 || !self.plan.nodes.contains(&key)
                 || self.retry.contains_key(&key)
             {
@@ -3256,7 +3253,6 @@ impl Lod {
             saved: self.saved.clone(),
             reduced: self.reduced.clone(),
             nodes: self.plan.nodes.clone(),
-            split: self.plan.split.clone(),
         }
     }
     #[cfg(test)]
@@ -3333,17 +3329,7 @@ impl Snapshot {
     /// there. Past a split tile's out-of-range children, or past the plan,
     /// there is no terrain to wait for.
     fn planned_leaf(&self, wx: i32, wz: i32) -> bool {
-        (0..=MAX_LEVEL)
-            .map(|level| {
-                let size = 16 << level;
-                TileKey {
-                    x: wx.div_euclid(size),
-                    z: wz.div_euclid(size),
-                    level,
-                }
-            })
-            .find(|key| self.nodes.contains(key))
-            .is_some_and(|key| !self.split.contains(&key))
+        self.nodes.planned_leaf(wx, wz)
     }
     fn mesh_input(&self, key: TileKey, finer: Vec<TileKey>) -> MeshInput {
         let stride = key.size() / CELLS as i32;
@@ -3851,14 +3837,14 @@ mod tests {
         );
         // Behind the camera the two agree. Tiles there are the same level in
         // both, so every plain node well behind is still a node when zoomed.
-        let behind = |key: &&TileKey| {
+        let behind = |key: &TileKey| {
             let [_, _, oz] = key.origin();
             oz + key.size() < -1024
         };
         let plain_behind: std::collections::BTreeSet<_> =
-            plain.nodes.iter().filter(behind).copied().collect();
+            plain.nodes.iter().filter(behind).collect();
         let zoomed_behind: std::collections::BTreeSet<_> =
-            zoomed.nodes.iter().filter(behind).copied().collect();
+            zoomed.nodes.iter().filter(behind).collect();
         assert!(!plain_behind.is_empty(), "nothing behind to compare");
         assert_eq!(
             plain_behind, zoomed_behind,
@@ -3928,12 +3914,7 @@ mod tests {
     }
     #[test]
     fn reduced_far_detail_only_merges_tiles_away_from_the_near_terrain() {
-        let leaves = |plan: &Plan| {
-            plan.nodes
-                .iter()
-                .filter(|k| !plan.split.contains(k))
-                .count()
-        };
+        let leaves = |plan: &Plan| plan.nodes.leaves().count();
         for camera in [[0, 0], [100, -40]] {
             for distance in [64, 128, 512, 1024] {
                 let full = Plan::new(camera, 12, distance);
@@ -3941,9 +3922,14 @@ mod tests {
                     Plan::with_previous(camera, 12, distance, &Plan::default(), 0, true, None);
                 // Never finer than Full anywhere, and as fine next to the
                 // full-detail area, whose edge the finest tiles match.
-                assert!(reduced.split.is_subset(&full.split));
+                assert!(
+                    reduced
+                        .nodes
+                        .iter()
+                        .all(|key| !reduced.nodes.split(&key) || full.nodes.split(&key))
+                );
                 assert_eq!(reduced.roots, full.roots);
-                for key in reduced.nodes.iter().filter(|k| !reduced.split.contains(k)) {
+                for key in reduced.nodes.leaves() {
                     if key.distance(camera) < 12 * 16 + 16 {
                         assert_eq!(key.level, 0, "{key:?}");
                     }
@@ -3966,16 +3952,12 @@ mod tests {
                 let plan = Plan::new(camera, 12, distance);
                 assert!(plan.nodes.len() < 12000, "{} nodes", plan.nodes.len());
                 assert!(plan.roots.iter().all(|key| key.level <= MAX_LEVEL));
-                for key in &plan.nodes {
-                    if !plan.split.contains(key) && key.distance(camera) < 12 * 16 {
+                for key in plan.nodes.leaves() {
+                    if key.distance(camera) < 12 * 16 {
                         assert_eq!(key.level, 0);
                     }
                 }
-                let cells = plan
-                    .nodes
-                    .iter()
-                    .filter(|k| !plan.split.contains(k))
-                    .count();
+                let cells = plan.nodes.leaves().count();
                 assert!(cells < 10000);
             }
         }
@@ -4053,9 +4035,9 @@ mod tests {
                 (ZoomAim::new(90.0, 20.0, 3.0), 1),
             ] {
                 for held in [false, true] {
-                    previous.split.clear();
+                    previous.nodes = Nodes::default();
                     if held {
-                        previous.split.insert(key);
+                        previous.nodes.set_split(key, true);
                     }
                     let threshold = if held {
                         enter * boost * numerator / denominator
@@ -4161,7 +4143,7 @@ mod tests {
         let mut plan = Plan::default();
         plan.roots.push(parent);
         plan.nodes.insert(parent);
-        plan.split.insert(parent);
+        plan.nodes.set_split(parent, true);
         plan.nodes.extend(parent.children());
         let mut ready: FxHashMap<TileKey, Vec<Column>> = FxHashMap::default();
         ready.insert(parent, vec![]);
@@ -4192,7 +4174,7 @@ mod tests {
             .nodes
             .iter()
             .filter(|key| key.level == 0 || before.roots.contains(key))
-            .map(|&key| (key, ()))
+            .map(|key| (key, ()))
             .collect();
         ready.retain(|key, _| after.nodes.contains(key));
         let contains = |key: &TileKey, (x, z): (i32, i32)| {
@@ -4214,7 +4196,7 @@ mod tests {
             z: 0,
             level: 1,
         };
-        assert!(after.nodes.contains(&planned) && before.split.contains(&planned));
+        assert!(after.nodes.contains(&planned) && before.nodes.split(&planned));
         ready.insert(planned, ());
         assert!(after.replaces(column, &ready, |_| true));
         // 12 chunks out, its level-0 tile is the stand-in until filled.
@@ -4229,9 +4211,9 @@ mod tests {
         let after = Plan::with_previous([16, 0], 2, 256, &before, 0, false, None);
         let mut retained = 0;
         let range = i64::from(256 * 16);
-        for key in &before.split {
+        for key in before.nodes.iter().filter(|key| before.nodes.split(key)) {
             if key.distance([16, 0]) < key.size() * 10 && key.reach([16, 0]) <= range * range {
-                assert!(after.split.contains(key));
+                assert!(after.nodes.split(&key));
                 retained += 1;
             }
         }
@@ -4249,15 +4231,15 @@ mod tests {
             level: 2,
         };
         let before = Plan::new([0, 0], 40, 256);
-        assert!(before.split.contains(&tile));
+        assert!(before.nodes.split(&tile));
         // 670 blocks: past the ring, inside 5% of it.
         let held = Plan::with_previous([-30, 0], 40, 256, &before, 0, false, None);
-        assert!(held.split.contains(&tile));
+        assert!(held.nodes.split(&tile));
         // Not held without having been split: it was never in the ring.
-        assert!(!Plan::new([-30, 0], 40, 256).split.contains(&tile));
+        assert!(!Plan::new([-30, 0], 40, 256).nodes.split(&tile));
         // 700 blocks: past the margin.
         let gone = Plan::with_previous([-60, 0], 40, 256, &before, 0, false, None);
-        assert!(!gone.split.contains(&tile));
+        assert!(!gone.nodes.split(&tile));
     }
     #[test]
     fn reduced_material_votes_ignore_light_and_retain_exposure() {
@@ -4783,7 +4765,7 @@ mod tests {
         assert_eq!(uploaded.len(), 1);
         assert_eq!(uploaded[0].0, key);
         assert!(lod.active.contains(&key));
-        lod.plan.split.insert(key);
+        lod.plan.nodes.set_split(key, true);
         for child in key.children() {
             lod.plan.nodes.insert(child);
             lod.ready.insert(child, lod.ready[&key].clone());
@@ -5369,7 +5351,7 @@ mod tests {
             panic!("the next ring was not scheduled");
         };
         assert!(
-            !lod.plan.split.contains(&next) && next.distance([-256, -256]) <= 64,
+            !lod.plan.nodes.split(&next) && next.distance([-256, -256]) <= 64,
             "the next nearest final tile, never a coarse one under it: {next:?}"
         );
         lod.shared.jobs.lock().unwrap().clear();
@@ -5388,7 +5370,7 @@ mod tests {
         lod.ready.clear();
         for parent in [near, far] {
             lod.plan.nodes.insert(parent);
-            lod.plan.split.insert(parent);
+            lod.plan.nodes.set_split(parent, true);
             lod.plan.nodes.extend(parent.children());
             lod.ready
                 .insert(parent, Arc::new(vec![Column::default(); 256]));
@@ -5418,7 +5400,9 @@ mod tests {
         lod.active = (0..DETAIL_REQUEST as i32 + 8)
             .map(|x| TileKey { x, z: 0, level: 0 })
             .collect();
-        lod.plan.split.clear();
+        for parent in [near, far] {
+            lod.plan.nodes.set_split(parent, false);
+        }
         lod.detail_masks.clear();
         lod.covered = [(0, 0)].into_iter().collect();
         lod.detail_request_pending = false;
@@ -5465,7 +5449,7 @@ mod tests {
         // keeps 1 to the near terrain's edge and 2 to 256.
         for (reduced, [one, two]) in [(false, [256, 512]), (true, [208, 256])] {
             let plan = Plan::with_previous([8, 8], 12, 128, &Plan::default(), 0, reduced, None);
-            for key in plan.nodes.iter().filter(|key| !plan.split.contains(key)) {
+            for key in plan.nodes.leaves() {
                 let distance = key.distance([8, 8]);
                 if distance < one {
                     assert_eq!(key.size() / 16, 1, "{key:?} reduced {reduced}");
@@ -5503,7 +5487,7 @@ mod tests {
                     z: z.div_euclid(16 << level),
                     level,
                 })
-                .find(|key| plan.nodes.contains(key) && !plan.split.contains(key))
+                .find(|key| plan.nodes.contains(key) && !plan.nodes.split(key))
         };
         let mut seam = Vec::new();
         for z in (camera[1] - 256..camera[1] + 256).step_by(2) {
@@ -5526,16 +5510,12 @@ mod tests {
             }
         }
         let mut ready: FxHashMap<TileKey, ()> = FxHashMap::default();
-        for key in &plan.nodes {
+        for key in plan.nodes.iter() {
             if key.level == 0 && covered.contains(&(key.x, key.z)) {
-                ready.insert(*key, ());
+                ready.insert(key, ());
             }
         }
-        let leaves = plan
-            .nodes
-            .iter()
-            .filter(|k| !plan.split.contains(k))
-            .count();
+        let leaves = plan.nodes.leaves().count();
         let (mut cost, mut fine, mut reached) = (0, None, None);
         for jobs in 0.. {
             let mut selected = Vec::new();
@@ -5733,7 +5713,7 @@ mod tests {
             level: 1,
         };
         lod.plan.nodes.insert(parent);
-        lod.plan.split.insert(parent);
+        lod.plan.nodes.set_split(parent, true);
         lod.plan.nodes.extend(parent.children().into_iter().take(3));
         let snapshot = lod.snapshot();
         let [x, _, z] = parent.origin();
@@ -5874,7 +5854,7 @@ mod tests {
         let (fine, covered, coarse, split) = (tile(0, 0), tile(1, 0), tile(1, 3), tile(1, 2));
         lod.active = [fine, covered, coarse, split].into_iter().collect();
         lod.covered.insert((1, 0));
-        lod.plan.split.insert(split);
+        lod.plan.nodes.set_split(split, true);
         lod.detail_masks.insert(fine, [u64::MAX, 1, 0, 0]);
         lod.detail_masks.insert(coarse, [u64::MAX; 4]);
         // Only the fine tile: the covered one is the near chunk's, the split
@@ -5936,7 +5916,9 @@ mod tests {
             behind_child,
             far_child,
         ]);
-        lod.plan.split.extend([parent, grand, west, near, far]);
+        for parent in [parent, grand, west, near, far] {
+            lod.plan.nodes.set_split(parent, true);
+        }
         lod.active
             .extend([key, grand, near_child, behind_child, far_child]);
         lod.mark_selection_changed(key);
@@ -6071,7 +6053,7 @@ mod tests {
         };
         let child = parent.children()[0];
         lod.plan.nodes.insert(parent);
-        lod.plan.split.insert(parent);
+        lod.plan.nodes.set_split(parent, true);
         lod.plan.nodes.insert(child);
         lod.active.insert(child);
         lod.unmeshed.insert(child);
@@ -6170,7 +6152,7 @@ mod tests {
         };
         let children = parent.children();
         lod.plan.nodes.insert(parent);
-        lod.plan.split.insert(parent);
+        lod.plan.nodes.set_split(parent, true);
         lod.active.extend(children);
         for child in children {
             lod.plan.nodes.insert(child);
@@ -6380,11 +6362,11 @@ mod tests {
                 lod.update(camera, detail, distance, covered.take(), None);
                 lod.removed();
                 // Every tile sampled, but those waiting for their data.
-                let unsampled = lod.plan.nodes.iter().any(|key| {
-                    !lod.plan.split.contains(key)
-                        && !lod.ready.contains_key(key)
-                        && !lod.retry.contains_key(key)
-                });
+                let unsampled = lod
+                    .plan
+                    .nodes
+                    .leaves()
+                    .any(|key| !lod.ready.contains_key(&key) && !lod.retry.contains_key(&key));
                 let idle = lod.pending.is_empty()
                     && lod.outstanding_meshes == 0
                     && lod.dirty.is_empty()
@@ -6407,10 +6389,8 @@ mod tests {
                     lod.shared.jobs.lock().unwrap().len(),
                     lod.plan
                         .nodes
-                        .iter()
-                        .filter(|key| !lod.plan.split.contains(key)
-                            && !lod.ready.contains_key(key)
-                            && !lod.retry.contains_key(key))
+                        .leaves()
+                        .filter(|key| !lod.ready.contains_key(key) && !lod.retry.contains_key(key))
                         .count(),
                     lod.retry.len(),
                 );
