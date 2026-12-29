@@ -13,8 +13,8 @@ env:
 jobs:
   sdk:
     if: github.repository == 'TheApple05/horizon'
-    name: Build and test the native Intel Mac SDK
-    runs-on: macos-15-intel
+    name: Build and test the native Intel Mac SDK on macOS 26
+    runs-on: macos-26-intel
     timeout-minutes: 355
     defaults:
       run:
