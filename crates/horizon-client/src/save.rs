@@ -5016,12 +5016,19 @@ impl<G: ChunkGenerator> SavedLodSampler<G> {
         Some(&self.cache.slots[slot as usize].data)
     }
 
-    fn detail(&mut self, key: (i32, i32)) -> Option<LodObservation> {
+    fn detail(
+        &mut self,
+        key: (i32, i32),
+        read: Option<&mut crate::lod::cache::ReadBatch>,
+    ) -> Option<LodObservation> {
         let mut observation = self.saved_columns(key, Instant::now())?.clone();
         // Earlier sessions answer explicit requests only. Loading the
         // generated cache for every column slows coarse tile sampling.
         if observation.columns.is_none() {
-            observation.columns = self.generated.get(key.0, key.1);
+            observation.columns = match read {
+                Some(batch) => batch.get(&self.generated, key.0, key.1),
+                None => self.generated.get(key.0, key.1),
+            };
             let revision = self
                 .generator
                 .save
@@ -5052,8 +5059,9 @@ impl<G: ChunkGenerator> crate::streaming::LodSampler for SavedLodSampler<G> {
     }
     fn request_detail(&mut self, chunks: &[(i32, i32)], center: [i32; 2]) {
         let mut missing = Vec::new();
+        let mut read = (chunks.len() > 1).then(crate::lod::cache::ReadBatch::default);
         for &key in chunks {
-            let Some(observed) = self.detail(key) else {
+            let Some(observed) = self.detail(key, read.as_mut()) else {
                 continue;
             };
             if let Some(columns) = observed.columns {
@@ -5063,6 +5071,7 @@ impl<G: ChunkGenerator> crate::streaming::LodSampler for SavedLodSampler<G> {
                 missing.push(key);
             }
         }
+        drop(read);
         self.inner.request_detail(&missing, center);
     }
     fn drain_details(&mut self) -> Vec<crate::streaming::LodDetail> {
@@ -5077,7 +5086,7 @@ impl<G: ChunkGenerator> crate::streaming::LodSampler for SavedLodSampler<G> {
                         .load(Ordering::Acquire)
             {
                 details.push((key, columns));
-            } else if let Some(newer) = self.detail(key).and_then(|detail| detail.columns) {
+            } else if let Some(newer) = self.detail(key, None).and_then(|detail| detail.columns) {
                 // Changed between request and delivery. With no replacement
                 // the detail stays missing and can be requested again.
                 details.push((key, newer));
@@ -5131,7 +5140,8 @@ impl<G: ChunkGenerator> crate::streaming::LodSampler for SavedLodSampler<G> {
             return Vec::new();
         };
         let mut columns = Vec::new();
-        let mut generated = false;
+        let mut missing = false;
+        let mut covered = Vec::new();
         let chunks = |origin: i32| {
             (side + ((origin & 15) / stride) as usize).div_ceil((16 / stride) as usize)
         };
@@ -5168,6 +5178,14 @@ impl<G: ChunkGenerator> crate::streaming::LodSampler for SavedLodSampler<G> {
                     if columns.is_empty() {
                         columns.resize_with(len, crate::lod::Column::default);
                     }
+                    if missing {
+                        if covered.is_empty() {
+                            covered.resize(len, false);
+                        }
+                        for j in dz..bottom {
+                            covered[j * side + dx..j * side + right].fill(true);
+                        }
+                    }
                     for j in dz..bottom {
                         let local_z = ((z + j as i32 * stride) & 15) as usize;
                         for i in dx..right {
@@ -5179,27 +5197,36 @@ impl<G: ChunkGenerator> crate::streaming::LodSampler for SavedLodSampler<G> {
                             );
                         }
                     }
-                } else if !generated {
-                    let mut fallback = self.inner.grid(x, z, stride, side);
-                    if fallback.len() != len {
-                        return Vec::new();
-                    }
-                    if !columns.is_empty() {
-                        // Everything before this chunk was saved, including
-                        // complete rows and the left end of this row group.
-                        let top = dz * side;
-                        columns[..top].swap_with_slice(&mut fallback[..top]);
+                } else {
+                    // The first gap follows saved rows and possibly a saved
+                    // prefix of this row group. Only mixed grids need a mask.
+                    if !missing && !columns.is_empty() {
+                        covered.resize(len, false);
+                        covered[..dz * side].fill(true);
                         for j in dz..bottom {
-                            let prior = j * side..j * side + dx;
-                            columns[prior.clone()].swap_with_slice(&mut fallback[prior]);
+                            covered[j * side..j * side + dx].fill(true);
                         }
                     }
-                    columns = fallback;
-                    generated = true;
+                    missing = true;
                 }
                 dx = right;
             }
             dz = bottom;
+        }
+        // A saved air column is also authoritative. Only the observation
+        // above decides what may be skipped, never the contents of a cell.
+        if missing {
+            if columns.is_empty() {
+                columns = self.inner.grid(x, z, stride, side);
+                if columns.len() != len {
+                    return Vec::new();
+                }
+            } else if !self
+                .inner
+                .fill_grid_gaps(x, z, stride, side, &covered, &mut columns)
+            {
+                return Vec::new();
+            }
         }
         // Disk reads or the fallback may have outlived the first observation.
         // Keep the previous tile until every row is from a current revision.
