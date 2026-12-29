@@ -237,9 +237,19 @@ struct Visible {
     cube: Cube,
 }
 
-// Spread fuses mix flashing and unlit blocks before either one swells.
-// Remember the exact scale bits and optional mesh of each variant.
-type MeshCache = [Option<(u32, Option<u32>)>; 2];
+// Keep the white overlay in a separate lane. In mixed runs, use four
+// mantissa bits to spread the swelling scales over a small direct cache.
+// A collision only costs a lookup. Both writers compare every scale bit.
+pub(super) const SINGLE_SCALE: usize = 2;
+pub(super) const MIXED_SCALES: usize = 32;
+type MeshCache<const N: usize> = [Option<(u32, Option<u32>)>; N];
+
+impl Cube {
+    fn mesh_slot<const N: usize>(&self) -> usize {
+        let scale = ((self.scale.to_bits() >> 8) as usize) & (N / 2 - 1);
+        scale * 2 + self.lit as usize
+    }
+}
 
 #[derive(Default)]
 struct Part {
@@ -291,6 +301,15 @@ impl Batches {
         }
         self.input_len = count;
         self.used = 0;
+    }
+
+    /// Select a frame-local cache from a short prefix. Both paths still
+    /// process all visible models and check each mesh for exact equality.
+    pub(super) fn mixed_scales(&mut self) -> bool {
+        let mut scales = self.iter().take(32).map(|e| e.cube.scale.to_bits());
+        scales
+            .next()
+            .is_some_and(|first| scales.any(|s| s != first))
     }
 
     fn iter(&mut self) -> impl Iterator<Item = &Visible> {
@@ -830,13 +849,13 @@ impl Game<'_> {
     // Follow the merge contract in entity_draw::family. The prepared path
     // has no per-entity mod callback. Only borrow both instance buffers
     // during our turn, so another family can use them between prefixes.
-    pub(super) fn visible_tnt_family<'a>(
+    pub(super) fn visible_tnt_family<'a, const N: usize>(
         &'a self,
         batches: &'a mut Batches,
     ) -> impl FnMut(Option<JoinSeq>, &mut Vec<Vertex>) -> JoinSeq + 'a {
         let mut rows = batches.iter().peekable();
         let mut submit = self.cube_drawer();
-        let mut last = [None; 2];
+        let mut last = [None; N];
         let mut last_scale = 1.0;
         move |until, out| {
             let Some(until) = until else {
@@ -849,12 +868,11 @@ impl Game<'_> {
                 }
                 submit(e.cube, Some(&mut run), out, &mut last);
                 rows.next();
-                // A shared fuse can swell an entire run at once. Try batching
-                // after two matching scales, starting with the ordinary cube.
-                // Every appended row still has to match the exact cached mesh.
+                // Stop at the first unknown mesh or other family. Mixed
+                // runs can reuse several exact scales in one submission.
                 let previous = std::mem::replace(&mut last_scale, e.cube.scale);
-                if e.cube.scale != previous
-                    || !matches!(last[e.cube.lit as usize], Some((_, Some(_))))
+                if (N == 2 && e.cube.scale != previous)
+                    || !matches!(last[e.cube.mesh_slot::<N>()], Some((_, Some(_))))
                 {
                     continue;
                 }
@@ -867,7 +885,7 @@ impl Game<'_> {
                             return None;
                         }
                         let c = row.cube;
-                        let (bits, mesh) = last[c.lit as usize]?;
+                        let (bits, mesh) = last[c.mesh_slot::<N>()]?;
                         if c.scale.to_bits() != bits {
                             return None;
                         }
@@ -881,9 +899,10 @@ impl Game<'_> {
         }
     }
 
-    fn cube_drawer(
+    fn cube_drawer<const N: usize>(
         &self,
-    ) -> impl FnMut(Cube, Option<&mut InstanceRun<'_>>, &mut Vec<Vertex>, &mut MeshCache) + '_ {
+    ) -> impl FnMut(Cube, Option<&mut InstanceRun<'_>>, &mut Vec<Vertex>, &mut MeshCache<N>) + '_
+    {
         let mut fallback = None;
         let load_sprites = || {
             let state = self.pack.assets.registry.default_state("minecraft:tnt")?;
@@ -914,19 +933,20 @@ impl Game<'_> {
             }
             Some(sprites)
         };
-        move |Cube {
-                  id,
-                  o,
-                  packed,
-                  scale,
-                  lit,
-              },
+        move |cube: Cube,
               run: Option<&mut InstanceRun<'_>>,
               out: &mut Vec<Vertex>,
-              last: &mut MeshCache| {
+              last: &mut MeshCache<N>| {
+            let Cube {
+                id,
+                o,
+                packed,
+                scale,
+                lit,
+            } = cube;
             let start = out.len();
             if let Some(run) = run {
-                let slot = &mut last[lit as usize];
+                let slot = &mut last[cube.mesh_slot::<N>()];
                 let mesh = match *slot {
                     Some((bits, mesh)) if bits == scale.to_bits() => mesh,
                     _ => {
@@ -1239,8 +1259,10 @@ mod tests {
         let mut expected = Vec::new();
         {
             let mut submit = game.cube_drawer();
-            let mut cache = [None; 2];
             for (n, e) in selected.iter().enumerate() {
+                // Resolve each reference instance independently so a bad
+                // cache hit cannot affect both sides of this comparison.
+                let mut cache = [None; 2];
                 if n.is_multiple_of(113) {
                     expected.extend_from_slice(separator);
                 }
@@ -1252,7 +1274,7 @@ mod tests {
         assert!(!blocks.is_empty());
         let mut actual = Vec::new();
         {
-            let mut emit = game.visible_tnt_family(selected);
+            let mut emit = game.visible_tnt_family::<MIXED_SCALES>(selected);
             assert_eq!(emit(None, &mut actual), joins[0]);
             for (i, part) in joins.chunks(113).enumerate() {
                 actual.extend_from_slice(separator);
@@ -1298,7 +1320,11 @@ mod tests {
                     if n == 0 { 9 } else { n % 23 - 11 },
                 );
                 // Include a long run of identical, already swollen charges.
-                let fuse = if (1664..3072).contains(&n) { 3 } else { n % 81 };
+                let fuse = match n {
+                    1664..3072 => 3,
+                    3072..5120 => (n * 7) % 10,
+                    _ => n % 81,
+                };
                 game.add_primed_tnt(pos, 0.0, fuse, None, None);
                 let t = game.tnts.last_mut().unwrap();
                 t.previous.x -= 0.3125;

@@ -2,6 +2,7 @@
 //! (the linked `EntityLookup`); `LevelRenderer.submitEntities` consumes that order
 //! before block entities. This is submission order, not a sort of the GPU batches.
 
+use super::tnt_draw::{MIXED_SCALES, SINGLE_SCALE};
 use super::{Game, Vertex, frames};
 use horizon_client::join_seq::{JoinSeq, Joined};
 
@@ -131,6 +132,15 @@ impl Game<'_> {
             let post = |out: &mut Vec<Vertex>| self.mod_entity_post(camera, out);
             let post =
                 super::native_thing_draw::post_listened().then_some(&post as &dyn Fn(&mut Vec<_>));
+            let mut mixed;
+            let mut common;
+            let live_tnt: &mut Run<'_> = if scratch.tnt.live.mixed_scales() {
+                mixed = self.visible_tnt_family::<MIXED_SCALES>(&mut scratch.tnt.live);
+                &mut mixed
+            } else {
+                common = self.visible_tnt_family::<SINGLE_SCALE>(&mut scratch.tnt.live);
+                &mut common
+            };
             self.submit_runs(
                 [
                     &mut family(post, &self.mobs, || mobs),
@@ -169,14 +179,15 @@ impl Game<'_> {
                     &mut family(post, live_rows, || {
                         self.lit("minecraft:tnt", self.tnt_drawer(camera, alpha))
                     }),
-                    &mut self.visible_tnt_family(&mut scratch.tnt.live),
+                    live_tnt,
                     &mut family(None, retired_rows, || {
                         self.lit(
                             "minecraft:tnt",
                             self.tnt_flash_drawer(camera, flashes.len()),
                         )
                     }),
-                    &mut self.visible_tnt_family(&mut scratch.tnt.flashes),
+                    // Every retired charge uses the same terminal fuse.
+                    &mut self.visible_tnt_family::<SINGLE_SCALE>(&mut scratch.tnt.flashes),
                     &mut family(post, &self.paintings, || {
                         self.lit(
                             "minecraft:painting",
