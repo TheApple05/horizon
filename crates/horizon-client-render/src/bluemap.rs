@@ -287,7 +287,7 @@ impl Lowres {
         let blocks = self.tile[axis].saturating_mul(self.scale(level));
         (
             tile.saturating_mul(blocks),
-            (tile + 1).saturating_mul(blocks),
+            tile.saturating_add(1).saturating_mul(blocks),
         )
     }
 }
@@ -792,10 +792,10 @@ impl BlueMap {
     pub fn set_center(&self, x: i32, z: i32) {
         let mut state = self.inner.state.lock().unwrap();
         state.center = Some([x, z]);
-        let step = (self.inner.radius / 4).max(64);
+        let step = (self.inner.radius / 4).max(64) as u32;
         let moved = state
             .anchor
-            .is_none_or(|[ax, az]| (x - ax).abs() >= step || (z - az).abs() >= step);
+            .is_none_or(|[ax, az]| x.abs_diff(ax) >= step || z.abs_diff(az) >= step);
         if moved {
             state.anchor = Some([x, z]);
             state.reach(self.inner.radius, &self.inner.wake);
@@ -824,24 +824,42 @@ impl BlueMap {
             };
             (map, state.generation)
         };
+        let (Some(ox), Some(oz)) = (cx.checked_mul(16), cz.checked_mul(16)) else {
+            return Found::Absent;
+        };
+        let built = self.chunk_from(&map, ox, oz);
+        self.finish_chunk(&map, generation, (cx, cz), built)
+    }
+    /// Keep the same map for the finest pixels and every fallback.
+    fn chunk_from(&self, map: &MapInfo, ox: i32, oz: i32) -> Found<Columns> {
         // The chunk's pixels and a ring around (their tops bound its depth).
         let mut last = None;
         let mut ring = [None; 18 * 18];
         // Columns whose finest tile is out of reach (not one the server has
         // none of): the coarser levels, which reach farther, stand in.
         let mut unreached = [false; 256];
-        for (i, slot) in ring.iter_mut().enumerate() {
-            let (dx, dz) = ((i % 18) as i32 - 1, (i / 18) as i32 - 1);
-            let inside = (0..16).contains(&dx) && (0..16).contains(&dz);
-            let (x, z) = (cx * 16 + dx, cz * 16 + dz);
-            match self.inner.pixel(&map, &mut last, 1, x, z) {
-                Found::Ready(pixel) => *slot = Some(pixel).filter(|p| p.color >> 24 != 0),
-                // A neighbour on its way only bounds the depth when here.
-                Found::Waiting if inside => return Found::Waiting,
-                Found::Absent if inside => {
-                    unreached[(dz * 16 + dx) as usize] = self.inner.unreached(&map, 1, x, z)
+        // A chunk origin is aligned to 16. Only its one-block ring can
+        // fall beyond the coordinate range. Leave that part empty.
+        let offsets = |base: i32| {
+            let first = if base == i32::MIN { 0 } else { -1 };
+            let last = if base == i32::MAX - 15 { 15 } else { 16 };
+            first..=last
+        };
+        for dz in offsets(oz) {
+            let z = oz + dz;
+            for dx in offsets(ox) {
+                let x = ox + dx;
+                let slot = &mut ring[((dz + 1) * 18 + dx + 1) as usize];
+                let inside = (0..16).contains(&dx) && (0..16).contains(&dz);
+                match self.inner.pixel(map, &mut last, 1, x, z) {
+                    Found::Ready(pixel) => *slot = Some(pixel).filter(|p| p.color >> 24 != 0),
+                    // A neighbour on its way only bounds the depth when here.
+                    Found::Waiting if inside => return Found::Waiting,
+                    Found::Absent if inside => {
+                        unreached[(dz * 16 + dx) as usize] = self.inner.unreached(map, 1, x, z)
+                    }
+                    _ => {}
                 }
-                _ => {}
             }
         }
         if !unreached.contains(&true)
@@ -865,8 +883,8 @@ impl BlueMap {
         let mut found = pixels.iter().any(Option::is_some);
         for (i, column) in columns.iter_mut().enumerate() {
             if unreached[i] {
-                let (x, z) = (cx * 16 + (i % 16) as i32, cz * 16 + (i / 16) as i32);
-                match self.coarser_column(x, z) {
+                let (x, z) = (ox + (i % 16) as i32, oz + (i / 16) as i32);
+                match self.coarser_in(map, &mut last, x, z) {
                     Found::Ready(coarse) => {
                         *column = coarse;
                         found = true;
@@ -879,26 +897,47 @@ impl BlueMap {
         if !found {
             return Found::Absent;
         }
-        let columns = Arc::new(columns);
+        Found::Ready(Arc::new(columns))
+    }
+    fn finish_chunk(
+        &self,
+        map: &MapInfo,
+        generation: u64,
+        key: (i32, i32),
+        built: Found<Columns>,
+    ) -> Found<Columns> {
         let mut state = self.inner.state.lock().unwrap();
-        // Built from tiles since replaced: drawn this once, not kept.
         if state.generation != generation {
-            return Found::Ready(columns);
+            // A tile changed on this map: draw once without caching. A new
+            // map needs its own lookup, even when the old one found nothing.
+            return match state.map.as_deref() {
+                Some(now) if std::ptr::eq(now, map) => built,
+                Some(_) => Found::Waiting,
+                None => Found::Absent,
+            };
         }
-        if state.chunks.len() >= MAX_CHUNKS {
-            state.chunks.clear();
+        if let Found::Ready(columns) = &built {
+            if state.chunks.len() >= MAX_CHUNKS {
+                state.chunks.clear();
+            }
+            state.chunks.insert(key, columns.clone());
         }
-        state.chunks.insert((cx, cz), columns.clone());
-        Found::Ready(columns)
+        built
     }
     /// The column of a far-terrain cell `width` blocks wide, from the
     /// coarsest level fine enough for it.
     pub fn reduced_column(&self, x: i32, z: i32, width: i32) -> Found<Column> {
+        if width <= 0 {
+            return Found::Absent;
+        }
         let Some(map) = self.inner.state.lock().unwrap().map.clone() else {
             return Found::Absent;
         };
+        let (Some(x), Some(z)) = (x.checked_add(width / 2), z.checked_add(width / 2)) else {
+            return Found::Absent;
+        };
         let level = map.lowres.level_for(width);
-        self.column_at(&map, level, x + width / 2, z + width / 2, width)
+        self.column_at(&map, &mut None, level, x, z, width)
     }
     /// Block (x, z)'s column from the finest of the coarser levels (2 and
     /// up) that has it: drawn while level 1 is on its way or out of reach
@@ -907,9 +946,12 @@ impl BlueMap {
         let Some(map) = self.inner.state.lock().unwrap().map.clone() else {
             return Found::Absent;
         };
+        self.coarser_in(&map, &mut None, x, z)
+    }
+    fn coarser_in(&self, map: &MapInfo, last: &mut Last, x: i32, z: i32) -> Found<Column> {
         let mut found = Found::Absent;
         for level in 2..=map.lowres.levels {
-            match self.column_at(&map, level, x, z, map.lowres.scale(level)) {
+            match self.column_at(map, last, level, x, z, map.lowres.scale(level)) {
                 Found::Ready(column) => return Found::Ready(column),
                 Found::Waiting => found = Found::Waiting,
                 Found::Absent => {}
@@ -919,9 +961,16 @@ impl BlueMap {
     }
     /// The column of `level`'s pixel at block (x, z), its depth bound by the
     /// pixels `width` blocks each way.
-    fn column_at(&self, map: &MapInfo, level: u8, x: i32, z: i32, width: i32) -> Found<Column> {
-        let mut last = None;
-        let pixel = match self.inner.pixel(map, &mut last, level, x, z) {
+    fn column_at(
+        &self,
+        map: &MapInfo,
+        last: &mut Last,
+        level: u8,
+        x: i32,
+        z: i32,
+        width: i32,
+    ) -> Found<Column> {
+        let pixel = match self.inner.pixel(map, last, level, x, z) {
             Found::Ready(pixel) => pixel,
             Found::Waiting => return Found::Waiting,
             Found::Absent => return Found::Absent,
@@ -929,12 +978,15 @@ impl BlueMap {
         // The neighbouring cells' middles bound its depth.
         let low = [(-width, 0), (width, 0), (0, -width), (0, width)]
             .into_iter()
-            .filter_map(
-                |(dx, dz)| match self.inner.pixel(map, &mut last, level, x + dx, z + dz) {
+            .filter_map(|(dx, dz)| {
+                match self
+                    .inner
+                    .pixel(map, last, level, x.checked_add(dx)?, z.checked_add(dz)?)
+                {
                     Found::Ready(p) if p.color >> 24 != 0 => Some(i32::from(p.height) + 1),
                     _ => None,
-                },
-            )
+                }
+            })
             .fold(i32::from(pixel.height) + 1, i32::min);
         Found::Ready(self.inner.palette.column(pixel, low))
     }
@@ -976,9 +1028,31 @@ impl State {
         let [x, z] = self.center?;
         let (x0, x1) = lowres.span(0, key.0, key.1);
         let (z0, z1) = lowres.span(1, key.0, key.2);
-        let dx = (x0 - x).max(x - x1).max(0);
-        let dz = (z0 - z).max(z - z1).max(0);
-        (dx.max(dz) <= radius).then(|| i64::from(dx).pow(2) + i64::from(dz).pow(2))
+        // A jump across the map can be wider than i32. Bound both
+        // components by the radius before squaring their distances.
+        let gap = |lo: i32, hi: i32, p: i32| {
+            if p < lo {
+                lo.abs_diff(p)
+            } else if p > hi {
+                p.abs_diff(hi)
+            } else {
+                0
+            }
+        };
+        let dx = i64::from(gap(x0, x1, x));
+        if dx > i64::from(radius) {
+            return None;
+        }
+        let dz = i64::from(gap(z0, z1, z));
+        (dz <= i64::from(radius)).then(|| dx * dx + dz * dz)
+    }
+    /// The ring includes the block before the start and the first one
+    /// past the end. Work in chunks so the last chunk needs no end block.
+    fn invalidate_chunks(&mut self, [x0, z0, x1, z1]: [i32; 4]) {
+        let xs = x0.saturating_sub(1).div_euclid(16)..=x1.div_euclid(16);
+        let zs = z0.saturating_sub(1).div_euclid(16)..=z1.div_euclid(16);
+        self.chunks
+            .retain(|&(x, z), _| !xs.contains(&x) || !zs.contains(&z));
     }
     fn online(&self) -> bool {
         self.offline_until.is_none_or(|t| t <= Instant::now())
@@ -1058,19 +1132,17 @@ impl Inner {
         let (tx, px) = map.lowres.locate(0, level, x);
         let (tz, pz) = map.lowres.locate(1, level, z);
         let key = (level, tx, tz);
-        let tile = match last {
-            Some((k, tile)) if *k == key => tile.clone(),
-            _ => {
-                let tile = match self.tile(map, key) {
-                    Found::Ready(tile) => Some(tile),
-                    Found::Waiting => return Found::Waiting,
-                    Found::Absent => None,
-                };
-                *last = Some((key, tile.clone()));
-                tile
-            }
-        };
-        tile.map_or(Found::Absent, |t| Found::Ready(t.pixel(px, pz)))
+        if last.as_ref().is_none_or(|(k, _)| *k != key) {
+            let tile = match self.tile(map, key) {
+                Found::Ready(tile) => Some(tile),
+                Found::Waiting => return Found::Waiting,
+                Found::Absent => None,
+            };
+            *last = Some((key, tile));
+        }
+        last.as_ref()
+            .and_then(|(_, tile)| tile.as_ref())
+            .map_or(Found::Absent, |t| Found::Ready(t.pixel(px, pz)))
     }
     /// A tile from memory, else the disk cache, else wanted from the server
     /// when it is in reach.
@@ -1422,9 +1494,7 @@ impl Worker {
         let (x0, x1) = (x0.saturating_sub(margin), x1.saturating_add(margin));
         let (z0, z1) = (z0.saturating_sub(margin), z1.saturating_add(margin));
         state.generation += 1;
-        state.chunks.retain(|&(cx, cz), _| {
-            cx * 16 > x1 || (cx + 1) * 16 < x0 || cz * 16 > z1 || (cz + 1) * 16 < z0
-        });
+        state.invalidate_chunks([x0, z0, x1, z1]);
         // A coarser level also stands in for chunk-wide cells whose finest
         // tile is on its way (`coarser_column`): those are sampled again too.
         let (min, max) = map.lowres.widths(level);
@@ -2082,6 +2152,229 @@ mod tests {
         );
         assert_eq!(right[16 + 8], Column::default());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn edge_map(name: &str) -> BlueMap {
+        let map = BlueMap::new(
+            "https://map.example.net",
+            "minecraft:overworld",
+            Vec::new(),
+            scratch(name),
+            256,
+            palette(),
+        );
+        map.inner.state.lock().unwrap().map = Some(Arc::new(MapInfo {
+            id: "edge".into(),
+            root: String::new(),
+            lowres: LOWRES,
+        }));
+        map
+    }
+
+    #[test]
+    fn a_jump_across_the_map_wants_only_the_near_tiles() {
+        let map = edge_map("edge-reach");
+        // Check each axis independently. A jump on both can hide a
+        // wrapped difference on the first one.
+        map.set_center(0, 0);
+        for (x, z) in [
+            (64, 0),
+            (64, -64),
+            (i32::MIN, -64),
+            (i32::MAX, -64),
+            (i32::MAX, i32::MIN),
+        ] {
+            map.set_center(x, z);
+            assert_eq!(map.inner.state.lock().unwrap().anchor, Some([x, z]));
+        }
+        let (lo, hi) = (i32::MIN / 32, i32::MAX / 32);
+        let far = (1, lo, hi);
+        let near = (1, hi, lo);
+        let end = (1, hi, hi);
+        map.set_center(i32::MIN, i32::MAX);
+        {
+            let mut s = map.inner.state.lock().unwrap();
+            for key in [far, near, end] {
+                s.tiles.insert(key, Slot::Unreached);
+            }
+            assert_eq!(s.near(&LOWRES, near, i32::MAX), None);
+            assert_eq!(LOWRES.span(0, 1, i32::MAX), (i32::MAX, i32::MAX));
+        }
+        map.set_center(i32::MIN + 63, i32::MAX - 63);
+        assert!(map.inner.state.lock().unwrap().queue.is_empty());
+        map.set_center(i32::MAX, i32::MIN);
+        {
+            let s = map.inner.state.lock().unwrap();
+            assert_eq!(s.anchor, Some([i32::MAX, i32::MIN]));
+            assert_eq!(s.queue.len(), 1);
+            assert!(s.queue.contains(&near));
+            assert_eq!(s.near(&LOWRES, near, 0), Some(0));
+        }
+        map.set_center(i32::MAX, i32::MAX);
+        let s = map.inner.state.lock().unwrap();
+        assert_eq!(s.queue.len(), 2);
+        assert!(s.queue.contains(&end));
+        assert_eq!(
+            s.near(&LOWRES, (1, hi - 2, hi - 3), 95),
+            Some(63 * 63 + 95 * 95)
+        );
+        assert_eq!(s.near(&LOWRES, (1, hi - 2, hi - 3), 94), None);
+    }
+
+    #[test]
+    fn cache_eviction_includes_the_ring_at_both_ends() {
+        let (lo, hi) = (i32::MIN >> 4, i32::MAX >> 4);
+        let axis = [lo, lo + 1, -2, -1, 0, 1, hi - 1, hi];
+        let cols = Arc::new(std::array::from_fn(|_| Column::default()));
+        let mut state = State::default();
+        for x in axis {
+            for z in axis {
+                state.chunks.insert((x, z), cols.clone());
+            }
+        }
+        for a in [i32::MIN, -33, -32, -31, -1, 0, 1, 15, 16, 17, i32::MAX - 16] {
+            let b = a.saturating_add(16);
+            for rect in [
+                [a, i32::MIN, b, i32::MAX],
+                [i32::MIN, a, i32::MAX, b],
+                [a, a, b, b],
+            ] {
+                let [x, z, u, v] = rect.map(i64::from);
+                let original = state.chunks.clone();
+                state.invalidate_chunks(rect);
+                for &(cx, cz) in original.keys() {
+                    let (left, top) = (16 * i64::from(cx), 16 * i64::from(cz));
+                    let hit = left <= u && top <= v && left + 16 >= x && top + 16 >= z;
+                    assert_eq!(
+                        state.chunks.contains_key(&(cx, cz)),
+                        !hit,
+                        "{rect:?} {cx} {cz}"
+                    );
+                }
+                state.chunks = original;
+            }
+        }
+    }
+
+    #[test]
+    fn a_ring_outside_the_map_cannot_lower_a_column() {
+        let map = edge_map("edge-depth");
+        let (lo, hi) = (i32::MIN, i32::MAX);
+        let tall = Pixel {
+            height: 90,
+            color: 0xff57_7133,
+            block_light: 0,
+        };
+        let expected = map.inner.palette.column(tall, 91);
+        for (x, z) in [
+            (lo, 8),
+            (hi, 8),
+            (8, lo),
+            (8, hi),
+            (lo, hi),
+            (hi, lo),
+            (lo, lo),
+            (hi, hi),
+        ] {
+            let (cx, cz) = (x >> 4, z >> 4);
+            let at = ((z & 15) * 16 + (x & 15)) as usize;
+            {
+                let mut state = map.inner.state.lock().unwrap();
+                state.chunks.clear();
+                state.tiles.clear();
+                for (level, width) in [(1, 32), (2, 160)] {
+                    let axis = [lo.div_euclid(width), -1, 0, hi.div_euclid(width)];
+                    for tx in axis {
+                        for tz in axis {
+                            let on = (tx, tz) == (x.div_euclid(width), z.div_euclid(width));
+                            let pixel = if on {
+                                tall
+                            } else {
+                                Pixel {
+                                    height: -12,
+                                    ..tall
+                                }
+                            };
+                            let tile = Tile {
+                                width: 32,
+                                pixels: vec![pixel; 32 * 32],
+                            };
+                            state
+                                .tiles
+                                .insert((level, tx, tz), Slot::Ready(Arc::new(tile)));
+                        }
+                    }
+                }
+            }
+            let Found::Ready(chunk) = map.chunk(cx, cz) else {
+                panic!("no chunk at {cx} {cz}");
+            };
+            assert_eq!(chunk[at], expected);
+            let Found::Ready(cached) = map.chunk(cx, cz) else {
+                panic!("lost chunk");
+            };
+            assert!(Arc::ptr_eq(&chunk, &cached));
+            assert_eq!(map.reduced_column(x, z, 1), Found::Ready(expected.clone()));
+            assert_eq!(map.coarser_column(x, z), Found::Ready(expected.clone()));
+        }
+        for invalid in [(lo >> 4) - 1, (hi >> 4) + 1] {
+            assert_eq!(map.chunk(invalid, 0), Found::Absent);
+            assert_eq!(map.chunk(0, invalid), Found::Absent);
+        }
+        for (x, z, w) in [
+            (hi, 8, 2),
+            (8, hi, 2),
+            (hi - 7, hi - 8, 16),
+            (lo, lo, 0),
+            (0, 0, -2),
+            (0, 0, lo),
+        ] {
+            assert_eq!(map.reduced_column(x, z, w), Found::Absent);
+        }
+    }
+
+    #[test]
+    fn replacing_a_map_retries_even_an_empty_chunk() {
+        let map = edge_map("edge-replacement");
+        let pixel = Pixel {
+            height: 67,
+            color: 0xff57_7133,
+            block_light: 0,
+        };
+        let original = {
+            let mut s = map.inner.state.lock().unwrap();
+            let tile = Arc::new(Tile {
+                width: 32,
+                pixels: vec![pixel; 1024],
+            });
+            for x in -1..=0 {
+                for z in -1..=0 {
+                    s.tiles.insert((1, x, z), Slot::Unreached);
+                    s.tiles.insert((2, x, z), Slot::Ready(tile.clone()));
+                }
+            }
+            s.map.clone().unwrap()
+        };
+        let Found::Ready(columns) = map.chunk_from(&original, 0, 0) else {
+            panic!("no fallback");
+        };
+        let expected = map.inner.palette.column(pixel, 68);
+        assert!(columns.iter().all(|c| c == &expected));
+        let finish = |r| map.finish_chunk(&original, 0, (0, 0), r);
+        map.inner.state.lock().unwrap().generation += 1;
+        assert_eq!(
+            finish(Found::Ready(columns.clone())),
+            Found::Ready(columns.clone())
+        );
+        assert!(map.inner.state.lock().unwrap().chunks.is_empty());
+        // The new server can have the very same settings.
+        map.inner.state.lock().unwrap().map = Some(Arc::new((*original).clone()));
+        assert_eq!(finish(Found::Ready(columns.clone())), Found::Waiting);
+        assert_eq!(finish(Found::Absent), Found::Waiting);
+        assert_eq!(map.chunk_from(&original, 0, 0), Found::Absent);
+        map.inner.state.lock().unwrap().map = None;
+        assert_eq!(finish(Found::Ready(columns)), Found::Absent);
+        assert!(map.inner.state.lock().unwrap().chunks.is_empty());
     }
 
     #[test]
