@@ -65,7 +65,6 @@ impl Failure {
 }
 
 pub struct Client {
-    writer: Stream,
     reader: BufReader<Stream>,
     private: bool,
     owner_closed: Option<Arc<AtomicBool>>,
@@ -103,14 +102,8 @@ impl Client {
         stream
             .set_read_timeout(timeout)
             .map_err(|e| Failure::unreachable(e.to_string()))?;
-        let reader = BufReader::new(
-            stream
-                .try_clone()
-                .map_err(|e| Failure::unreachable(e.to_string()))?,
-        );
         Ok(Self {
-            writer: stream,
-            reader,
+            reader: BufReader::new(stream),
             private,
             owner_closed: None,
             startup: None,
@@ -137,7 +130,10 @@ impl Client {
             if self.owner_closed.is_some() {
                 left = left.min(Duration::from_millis(200));
             }
-            self.writer
+            // Windows can keep separate timeouts on cloned socket handles.
+            // Set the deadline on the same handle that will do the read.
+            self.reader
+                .get_ref()
                 .set_read_timeout(Some(left))
                 .map_err(|e| Failure::unreachable(e.to_string()))?;
             let buf = match self.reader.fill_buf() {
@@ -172,7 +168,8 @@ impl Client {
                 "a command must be one line, without line breaks",
             ));
         }
-        writeln!(self.writer, "{line}").map_err(|e| Failure::unreachable(e.to_string()))?;
+        writeln!(self.reader.get_mut(), "{line}")
+            .map_err(|e| Failure::unreachable(e.to_string()))?;
         let reply = if self.private {
             self.private_reply()?
         } else {
@@ -1121,8 +1118,7 @@ mod tests {
         let (mut peer, _) = listener.accept().unwrap();
         let closed = Arc::new(AtomicBool::new(false));
         let mut client = Client {
-            reader: BufReader::new(stream.try_clone().unwrap()),
-            writer: stream,
+            reader: BufReader::new(stream),
             private: true,
             owner_closed: Some(closed.clone()),
             startup: Some(Instant::now()),
@@ -1131,11 +1127,17 @@ mod tests {
         assert_eq!(client.private_reply().unwrap_err().reply["kind"], "timeout");
         client.startup = None;
         peer.write_all(b"partial").unwrap();
+        let (done, wait) = std::sync::mpsc::channel();
         let signal = thread::spawn(move || {
             thread::sleep(Duration::from_millis(50));
             closed.store(true, std::sync::atomic::Ordering::Release);
+            // Bound a regression even if the socket never times out. A read
+            // woken by this EOF must fail the owner-disconnect assertion.
+            let _ = wait.recv_timeout(Duration::from_secs(2));
+            drop(peer);
         });
         let err = client.private_reply().unwrap_err();
+        let _ = done.send(());
         signal.join().unwrap();
         assert_eq!(err.reply["error"], "isolated MCP owner disconnected");
     }
