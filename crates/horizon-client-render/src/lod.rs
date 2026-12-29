@@ -2483,6 +2483,16 @@ impl Lod {
         if keys.is_empty() {
             return;
         }
+        // On a fresh view with many resident chunks, most tiles may
+        // have no work. Only sort the ones that can contribute a request.
+        if keys.len() >= DETAIL_REQUEST / 2
+            && self.full.len() > 3 * keys.len()
+            && self.detail_masks.is_empty()
+            && worth_grouping(&keys, &self.full, self.detail_masks.capacity())
+        {
+            let pending = group_complete(&mut keys, &self.full, &mut self.detail_masks);
+            keys.truncate(pending);
+        }
         // Most large requests fill before the distant tiles are visited.
         // Partition by the full ordering key so a distance tie cannot change
         // the selected tiles. Small or mostly loaded views often need all of
@@ -3350,6 +3360,89 @@ impl DetailPriority {
             level: (self.z_level & 3) as u8,
         }
     }
+}
+
+/// Count missing source chunks, including holes away from a tile's origin.
+fn missing_sources(key: TileKey, full: &FxHashSet<(i32, i32)>) -> usize {
+    fn gaps<const LEVEL: u8>(key: TileKey, full: &FxHashSet<(i32, i32)>) -> usize {
+        let mut missing = 0;
+        for z in 0..1 << LEVEL {
+            for x in 0..1 << LEVEL {
+                let chunk = ((key.x << LEVEL) + x, (key.z << LEVEL) + z);
+                missing += usize::from(!full.contains(&chunk));
+            }
+        }
+        missing
+    }
+    match key.level {
+        0 => gaps::<0>(key, full),
+        1 => gaps::<1>(key, full),
+        2 => gaps::<2>(key, full),
+        _ => unreachable!("only fine tiles request detail"),
+    }
+}
+
+/// Estimate whether another scan will pay off. Only the full count below
+/// can establish that every tile would be visited.
+fn worth_grouping(keys: &[DetailPriority], full: &FxHashSet<(i32, i32)>, capacity: usize) -> bool {
+    // After a replan ordinary insertion may reuse deleted positions that
+    // a bulk reservation would miss, doubling the backing table.
+    if capacity != 0 && capacity < keys.len() {
+        return false;
+    }
+    // Sparse gaps can be concentrated late in the list. Sample across
+    // the view and leave a quarter of the request as headroom for
+    // gaps between samples, including retiring tiles.
+    const STRIDE: usize = 32;
+    let mut holes = 0;
+    for group in keys.as_chunks::<STRIDE>().0 {
+        holes += missing_sources(group[STRIDE / 2].key(), full);
+        if holes * STRIDE >= 3 * DETAIL_REQUEST / 4 {
+            return false;
+        }
+    }
+    true
+}
+
+/// Partition pending tiles to the front. If the request could fill,
+/// keep the whole list for the usual distance sort, with no mask edits.
+fn group_complete(
+    keys: &mut [DetailPriority],
+    full: &FxHashSet<(i32, i32)>,
+    masks: &mut FxHashMap<TileKey, [u64; 4]>,
+) -> usize {
+    debug_assert!(masks.is_empty());
+    let mut pending = 0;
+    let mut marked = 0;
+    let mut upper = 0;
+    for slot in 0..keys.len() {
+        let key = keys[slot].key();
+        let missing = missing_sources(key, full);
+        marked += usize::from(missing < 1 << (2 * key.level));
+        if missing > 0 {
+            upper += missing;
+            // Count duplicates too. Even equality could leave a later
+            // complete tile unvisited when the request fills.
+            // Also give up early when gaps in the first eighth alone
+            // project to at least half a request over the full list.
+            if upper >= DETAIL_REQUEST || (slot < keys.len() / 8 && upper >= DETAIL_REQUEST / 16) {
+                return keys.len();
+            }
+            keys.swap(slot, pending);
+            pending += 1;
+        }
+    }
+    // Every tile will be visited. A zero capacity can also mean all
+    // the old slots were deleted. Request one first so the table can
+    // reuse them before reserving for the full and partial masks.
+    if marked != 0 && masks.capacity() == 0 {
+        masks.reserve(1);
+        masks.reserve(marked);
+    }
+    for order in &keys[pending..] {
+        *masks.entry(order.key()).or_default() = [u64::MAX; 4];
+    }
+    pending
 }
 
 /// Each 64-bit word holds four rows of the tile. At levels 0, 1 and 2 a
@@ -4686,6 +4779,117 @@ mod tests {
                     .map(distance)
                     .eq(expected[..DETAIL_REQUEST].iter().copied())
             );
+        }
+    }
+
+    #[test]
+    fn a_new_detail_view_reuses_mask_storage_after_the_old_plan_is_removed() {
+        for n in [256, 448, 896, 1792] {
+            let mut lod = Lod::scheduler_for_test();
+            let tile = |x| TileKey { x, z: 0, level: 1 };
+            lod.detail_masks.reserve(n);
+            let capacity = lod.detail_masks.capacity();
+            for x in 0..capacity as i32 {
+                lod.detail_masks.insert(
+                    TileKey {
+                        x: x + 2048,
+                        z: -80,
+                        level: 2,
+                    },
+                    [u64::MAX; 4],
+                );
+            }
+            lod.detail_masks.retain(|_, _| false);
+
+            // The usual distance order refills the deleted positions.
+            let mut expected = lod.detail_masks.clone();
+            for x in 0..n as i32 {
+                lod.active.insert(tile(x));
+                *expected.entry(tile(x)).or_default() = [u64::MAX; 4];
+            }
+            lod.full = (0..n as i32 * 2).flat_map(|x| [(x, 0), (x, 1)]).collect();
+            lod.covered = lod.full.clone();
+            lod.detail_request_at = std::time::Instant::now() - std::time::Duration::from_secs(1);
+            lod.request_detail([0, 0]);
+            assert!(!lod.detail_request_pending);
+            assert_eq!(lod.detail_masks, expected);
+            assert!(lod.detail_masks.capacity() <= capacity.max(expected.capacity()));
+        }
+    }
+
+    #[test]
+    fn a_full_detail_request_leaves_complete_tiles_beyond_the_cutoff_untouched() {
+        let n = 3 * DETAIL_REQUEST;
+        let tile = |i: usize| TileKey {
+            x: i as i32,
+            z: 0,
+            level: 1,
+        };
+        let chunk = |id: usize| ((id / 4 * 2 + id % 2) as i32, (id / 2 % 2) as i32);
+        for holes in [
+            0,
+            1,
+            31,
+            DETAIL_REQUEST - 1,
+            DETAIL_REQUEST,
+            DETAIL_REQUEST + 1,
+        ] {
+            let mut lod = Lod::scheduler_for_test();
+            lod.active = (0..n).map(tile).collect();
+            lod.full = (holes..n * 4).map(chunk).collect();
+            lod.covered = lod.full.clone();
+
+            // Bypass the cost estimate and scan complete tiles first.
+            // No mask can be committed before the final count is known.
+            let mut keys: Vec<_> = (0..n)
+                .rev()
+                .map(|i| DetailPriority::new(tile(i), [0, 0]))
+                .collect();
+            let mut masks = FxHashMap::default();
+            let kept = group_complete(&mut keys, &lod.full, &mut masks);
+            if holes < DETAIL_REQUEST {
+                assert_eq!(kept, holes.div_ceil(4));
+                assert_eq!(masks.len(), n - kept);
+                assert!(keys[..kept].iter().all(|k| (k.key().x as usize) < kept));
+                for i in kept..n {
+                    assert_eq!(masks[&tile(i)], [u64::MAX; 4]);
+                }
+            } else {
+                assert_eq!(kept, n);
+                assert!(masks.is_empty());
+            }
+
+            lod.detail_request_at = std::time::Instant::now() - std::time::Duration::from_secs(1);
+            lod.request_detail([0, 0]);
+            let mut jobs = lod.shared.jobs.lock().unwrap();
+            assert_eq!(lod.detail_request_pending, holes != 0);
+            if holes != 0 {
+                let Some(Job::RequestDetail { mut chunks, .. }) = jobs.pop_front() else {
+                    panic!("expected one detail job")
+                };
+                chunks.sort_unstable();
+                let mut expected: Vec<_> = (0..holes.min(DETAIL_REQUEST)).map(chunk).collect();
+                expected.sort_unstable();
+                assert_eq!(chunks, expected);
+            }
+            assert!(jobs.is_empty());
+            // All missing chunks are nearest. A full batch stops before
+            // reaching any resident chunks, even when exactly 512 are missing.
+            if holes >= DETAIL_REQUEST {
+                assert!(lod.detail_masks.is_empty());
+                continue;
+            }
+            for i in 0..n {
+                let mut mask = [0u64; 4];
+                for cell in 0..256 {
+                    let id = 4 * i + 2 * (cell / 128) + (cell % 16) / 8;
+                    if id >= holes {
+                        mask[cell / 64] |= 1 << (cell % 64);
+                    }
+                }
+                let expected = (mask != [0; 4]).then_some(&mask);
+                assert_eq!(lod.detail_masks.get(&tile(i)), expected);
+            }
         }
     }
 
