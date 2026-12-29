@@ -125,6 +125,16 @@ def game_env(base=None, **extra):
     return env
 
 
+def use_silent_mixer(env, client):
+    """Exercise the real mixer only on a benchmark build with a silent device sink."""
+    import mmap
+    with client.open("rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as exe:
+        if exe.find(b"HORIZON_TEST_SILENT_SINK") < 0:
+            raise RuntimeError("test output support missing from this binary")
+    env.pop("HORIZON_NO_AUDIO", None)
+    env["HORIZON_TEST_SILENT_SINK"] = "1"
+
+
 def link_dir(target, link):
     """Make `link` a link to the folder `target`: a symbolic link, or on Windows, where creating one needs
     Developer Mode or an administrator (WinError 1314), a directory junction, which needs neither.

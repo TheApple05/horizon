@@ -479,7 +479,7 @@ def run(args):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--client", type=Path, required=True)
-    p.add_argument("--resources", type=Path, default=Path(".local/horizon-client/26.4.1"))
+    p.add_argument("--resources", type=Path, default=load.lab.RESOURCES)
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("--scene", required=True, choices=("mobs", "physics", "fluids", "effects", "chunks",
                                                        "redstone", "farms", "mixed"))

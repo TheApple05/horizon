@@ -1082,13 +1082,7 @@ def session(args, report, world="Load"):
             env["HORIZON_TEST_TNT_TRACE"] = str(args.trace_from)
         report["mix"] = getattr(args, "mix", False)
         if report["mix"]:
-            # Never enable speakers on a regular binary. Only our instrumented
-            # test driver consumes this marker after running the full mixer.
-            with args.client.open("rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as exe:
-                if exe.find(b"HORIZON_TEST_SILENT_SINK") < 0:
-                    raise RuntimeError("test output support missing from this binary")
-            env.pop("HORIZON_NO_AUDIO", None)
-            env["HORIZON_TEST_SILENT_SINK"] = "1"
+            lab.use_silent_mixer(env, args.client)
             report["options"] = report["options"].replace("soundCategory_master:0.0", "soundCategory_master:1.0")
             if getattr(args, "showcase", False):
                 # Only the isolated capture instance. Keep normal game
@@ -1466,7 +1460,7 @@ def run(args):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--client", type=Path, required=True)
-    p.add_argument("--resources", type=Path, default=Path(".local/horizon-client/26.4.1"))
+    p.add_argument("--resources", type=Path, default=lab.RESOURCES)
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("--scene", choices=("chain", "live", "burst"), default="chain")
     p.add_argument("--side", type=int, default=10)
