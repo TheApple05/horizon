@@ -966,6 +966,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "daily"]
     fn isolated_quit_waits_for_exit_without_a_socket_reply() {
         const CHILD: &str = "HORIZON_CTL_QUIT_TEST_CHILD";
         if let Ok(code) = std::env::var(CHILD) {
