@@ -95,36 +95,42 @@ static THRESHOLDS: LazyLock<[f32; 25]> = LazyLock::new(|| {
     })
 });
 
-// Between 2 and 8 the top five mantissa bits divide each exponent into
-// bins at most 0.125 wide. A bin can straddle only one DECAY transition.
-const BASE: u32 = 2.0_f32.to_bits();
-const SHIFT: u32 = 18;
-type Edges = [(u32, u32); 64];
+// A draw below 1/32 reaches exactly 13 samples. For a larger draw,
+// 20 low mantissa bits span at most 1/16. The resulting change in
+// power is smaller than one decay. Resolve any bin that straddles
+// a cutoff once with the same rounded operations as the walk.
+const BASE: u32 = 0.03125_f32.to_bits();
+const SHIFT: u32 = 20;
+type Edges = [u32; 64];
 static EDGES: LazyLock<Edges> = LazyLock::new(|| {
+    let count = |bits| {
+        let power = 4.0 * (0.7 + f32::from_bits(bits) * 0.6);
+        THRESHOLDS.partition_point(|&t| t <= power) as u32
+    };
+    assert_eq!(count(0), count(BASE));
     std::array::from_fn(|i| {
-        let lo = BASE + ((i as u32) << SHIFT);
-        let n = THRESHOLDS.partition_point(|x| x.to_bits() < lo);
-        assert!(
-            THRESHOLDS
-                .get(n + 1)
-                .is_none_or(|x| x.to_bits() >= lo + (1 << SHIFT))
-        );
-        (
-            n as u32,
-            THRESHOLDS.get(n).map_or(u32::MAX, |x| x.to_bits()),
-        )
+        let mut lo = BASE + ((i as u32) << SHIFT);
+        let mut hi = lo + (1 << SHIFT);
+        let n = count(lo);
+        assert!(count(hi - 1) <= n + 1);
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            if count(mid) > n {
+                hi = mid;
+            } else {
+                lo = mid + 1;
+            }
+        }
+        ((n + 1) << 24).wrapping_sub(hi)
     })
 });
 
 #[inline]
-fn reach(power: f32, edges: &Edges) -> u32 {
-    let bits = power.to_bits();
-    let bin = bits.wrapping_sub(BASE) >> SHIFT;
-    if let Some(&(n, edge)) = edges.get(bin as usize) {
-        n + u32::from(bits >= edge)
-    } else {
-        THRESHOLDS.partition_point(|&p| p <= power) as u32
-    }
+fn reach(draw: f32, edges: &Edges) -> u32 {
+    debug_assert!((0.0..=1.0).contains(&draw));
+    let bits = draw.to_bits().max(BASE);
+    let bin = (bits.wrapping_sub(BASE) >> SHIFT) & 63;
+    bits.wrapping_add(edges[bin as usize]) >> 24
 }
 
 // Even the smallest power-four draw (2.8) reaches step 12 after
@@ -136,10 +142,11 @@ const PARTS: usize = 4;
 const WIDTH_PER_PART: i64 = UNIT / PARTS as i64;
 
 struct Interior {
-    cells: [u64; 64],
     // Bits to retain through LAST_CERTAIN. Later visits always survive
     // this filter and still obey the exact per-ray strength.
-    possible: Vec<u16>,
+    words: Vec<u64>,
+    base: [u8; 4096],
+    covers_eight: bool,
 }
 
 impl Interior {
@@ -198,7 +205,14 @@ impl Interior {
                 }
             }
         });
-        Self { cells, possible }
+        let covers_eight = possible.iter().all(|m| m & 255 == 0);
+        let words = group_words(|i| (possible[i] >> 8) | (!0 << (LAST_CERTAIN + 1 - 8)));
+        let base = unpack(cells);
+        Self {
+            covers_eight,
+            words,
+            base,
+        }
     }
 }
 
@@ -209,7 +223,6 @@ fn visit<const AIR: bool, C>(
     lo: [i32; 3],
     draw: impl Fn(&mut C) -> f32,
     cost: impl Fn(&mut C, [i32; 3]) -> f32,
-    interior: Option<&Interior>,
     mut visit: impl FnMut(usize),
 ) {
     let offset = std::array::from_fn(|k| center[k] - f64::from(lo[k]));
@@ -219,10 +232,12 @@ fn visit<const AIR: bool, C>(
     let mut costs = if AIR { Vec::new() } else { vec![-1.0f32; 4096] };
     let edges = &*EDGES;
     let neighbors = &*NEIGHBORS;
-    for (ray, ((&delta, &a), (&b, &c))) in DELTAS.iter().zip(x).zip(y.iter().zip(z)).enumerate() {
-        let mut power = 4.0 * (0.7 + draw(ctx) * 0.6);
+    let deltas = &*DELTAS;
+    for (ray, ((&delta, &a), (&b, &c))) in deltas.iter().zip(x).zip(y.iter().zip(z)).enumerate() {
+        let draw = draw(ctx);
+        let mut power = 4.0 * (0.7 + draw * 0.6);
         let mask = a | b | c;
-        let mut clear = (1u32 << reach(power, edges)) - 1;
+        let mut clear = (1u32 << reach(draw, edges)) - 1;
         let changed = (mask as u32) | 1;
         let [first, second] = neighbors[ray];
         // All rays start in the same cell. Bit 23 describes a possible
@@ -231,11 +246,6 @@ fn visit<const AIR: bool, C>(
         let same_a = (!((mask >> 23) as u32) | 1) & reaches[first as usize];
         let same_b = !((mask >> 46) as u32) & reaches[second as usize] & ((1 << 18) - 2);
         let mut live = changed & !(same_a | same_b) & clear;
-        if let Some(interior) = interior {
-            let upper = u32::MAX << (LAST_CERTAIN + 1);
-
-            live &= upper | u32::from(interior.possible[ray]);
-        }
         while live != 0 {
             let mut n = live.trailing_zeros();
             live &= live - 1;
@@ -286,21 +296,19 @@ fn visit<const AIR: bool, C>(
     }
 }
 
-pub(super) fn membership<C>(
+fn membership<C>(
     ctx: &mut C,
     center: [f64; 3],
     lo: [i32; 3],
     draw: impl Fn(&mut C) -> f32,
 ) -> [u64; 64] {
-    let interior = Interior::for_offset(std::array::from_fn(|i| center[i] - f64::from(lo[i])));
-    let mut bits = interior.cells;
+    let mut bits = [0u64; 64];
     visit::<true, _>(
         ctx,
         center,
         lo,
         draw,
         |_, _| 0.0,
-        Some(interior),
         |i| bits[i >> 6] |= 1u64 << (i & 63),
     );
     bits
@@ -317,7 +325,7 @@ pub(super) fn collect<const AIR: bool, C>(
     // At most 4096 unique cells plus a scratch slot for a repeated visit.
     let mut order = [0u16; 4097];
     let mut count = 0;
-    visit::<AIR, _>(ctx, center, lo, draw, cost, None, |i| {
+    visit::<AIR, _>(ctx, center, lo, draw, cost, |i| {
         order[count] = i as u16;
         count += usize::from(fresh[i]);
         fresh[i] = 0;
@@ -326,6 +334,167 @@ pub(super) fn collect<const AIR: bool, C>(
         .iter()
         .map(|&i| cell_key(lo, usize::from(i)))
         .collect()
+}
+
+// Each ray still consumes its original draw. Air membership is independent
+// of order. Put the four quadrants of a face in 16-bit fields in one word.
+// Within each quadrant, two neighbours are one column and one row back.
+const PACKETS: usize = 1_352 / 4;
+#[derive(Clone, Copy)]
+struct Packet {
+    rays: [u16; 4],
+    row: usize,
+}
+static PACK: LazyLock<Vec<Packet>> = LazyLock::new(|| {
+    let mut keys = [u16::MAX; 4096];
+    let mut n = 0u16;
+    for x in 0..16 {
+        for y in 0..16 {
+            for z in 0..16 {
+                if x == 0 || x == 15 || y == 0 || y == 15 || z == 0 || z == 15 {
+                    keys[x * 256 + y * 16 + z] = n;
+                    n += 1;
+                }
+            }
+        }
+    }
+    let mut groups = Vec::with_capacity(PACKETS);
+    let mut used = [false; 1_352];
+    for axis in 0..3 {
+        let width = if axis == 2 { 7 } else { 8 };
+        let height = if axis == 0 { 8 } else { 7 };
+        for side in [0, 15] {
+            for r in 0..height {
+                for c in 0..width {
+                    let rays = std::array::from_fn(|k| {
+                        let h = r + (k >> 1) * height + (8 - height);
+                        let w = c + (k & 1) * width + (8 - width);
+                        let [x, y, z] = match axis {
+                            0 => [side, h, w],
+                            1 => [h, side, w],
+                            _ => [h, w, side],
+                        };
+                        let id = keys[x * 256 + y * 16 + z];
+                        assert!(!used[id as usize]);
+                        used[id as usize] = true;
+                        id
+                    });
+                    groups.push(Packet { rays, row: width });
+                }
+            }
+        }
+    }
+    assert!(used.into_iter().all(|x| x));
+    groups
+});
+
+fn group_words(mut f: impl FnMut(usize) -> u16) -> Vec<u64> {
+    PACK.iter()
+        .map(|g| {
+            let [a, b, c, d] = g.rays.map(|i| u64::from(f(i as usize)));
+            a | (b << 16) | (c << 32) | (d << 48)
+        })
+        .collect()
+}
+
+// Each mask compares this component with the previous step, previous
+// packet or previous row, respectively. Uncertain floors always survive.
+// At the edge of a face the prior packet can belong to another face.
+// It is still an earlier witness if it reached this identical cell.
+fn faces(axis: usize, offset: f64) -> &'static [[u64; 3]] {
+    static MASKS: [[OnceLock<Vec<[u64; 3]>>; BINS]; 3] =
+        [const { [const { OnceLock::new() }; BINS] }; 3];
+    let bin = (((offset - 7.0) * BINS as f64) as usize).min(BINS - 1);
+    MASKS[axis][bin].get_or_init(|| {
+        let origin = 7 * UNIT + bin as i64 * WIDTH;
+        let mut prev = [[[-1_i8; 16]; 4]; 8];
+        PACK.iter()
+            .enumerate()
+            .map(|(g, p)| {
+                let mut word = [0u64; 3];
+                for (k, &j) in p.rays.iter().enumerate() {
+                    let delta = (RAY_STEPS[j as usize][axis] * UNIT as f64) as i64;
+                    let mut prior = -1_i8;
+                    for t in 0..16 {
+                        let n = t + 8;
+                        let at = origin + delta * n as i64;
+                        let lo = (at - BOUND) / UNIT;
+                        let hi = (at + WIDTH + BOUND) / UNIT;
+                        let cell = if lo == hi { lo as i8 } else { -1 };
+                        let flag = 1_u64 << (16 * k + t);
+                        if cell < 0 || cell != prior {
+                            word[0] |= flag;
+                        }
+                        if cell < 0 || cell != prev[(g + 7) & 7][k][t] {
+                            word[1] |= flag;
+                        }
+                        if cell < 0 || cell != prev[(g + 8 - p.row) & 7][k][t] {
+                            word[2] |= flag;
+                        }
+                        prior = cell;
+                        prev[g & 7][k][t] = cell;
+                    }
+                }
+                word
+            })
+            .collect()
+    })
+}
+
+fn unpack(words: [u64; 64]) -> [u8; 4096] {
+    std::array::from_fn(|i| ((words[i >> 6] >> (i & 63)) & 1) as u8)
+}
+pub(super) fn batch(center: [f64; 3], lo: [i32; 3], draws: &[f32]) -> [u8; 4096] {
+    let offset = std::array::from_fn(|k| center[k] - f64::from(lo[k]));
+    let interior = Interior::for_offset(offset);
+    assert_eq!(draws.len(), RAY_STEPS.len());
+    if !interior.covers_eight {
+        return unpack(membership(&mut draws.iter(), center, lo, |it| {
+            *it.next().unwrap()
+        }));
+    }
+    let mut bits = interior.base;
+    let start = super::packed(offset);
+    let [x, y, z] = std::array::from_fn(|k| {
+        let a: &[[u64; 3]; PACKETS] = faces(k, offset[k]).try_into().unwrap();
+        a
+    });
+    let ix: &[u64; PACKETS] = (&interior.words[..]).try_into().unwrap();
+    let delta = &*DELTAS;
+    let groups: &[Packet; PACKETS] = (&PACK[..]).try_into().unwrap();
+    let edges = &*EDGES;
+    let mut history = [0_u64; 8];
+    let mut lengths = [0u16; 1_352];
+    let high = |v| u16::MAX >> (24 - reach(v, edges));
+    {
+        for (m, &v) in lengths.iter_mut().zip(draws) {
+            *m = high(v);
+        }
+    }
+    for i in 0..PACKETS {
+        let p = groups[i];
+        let [a, b, c, d] = p.rays.map(|j| u64::from(lengths[j as usize]));
+        let full = a | (b << 16) | (c << 32) | (d << 48);
+        let mask = |k: usize| x[i][k] | y[i][k] | z[i][k];
+        let mut pending = mask(0)
+            & full
+            & ix[i]
+            & (mask(1) | !history[(i + 7) & 7])
+            & (mask(2) | !history[(i + 8 - p.row) & 7]);
+        // A previous ray is a witness even if its own visit was
+        // redundant. Compare its whole reach before the next packet.
+        history[i & 7] = full;
+        while pending != 0 {
+            let flag = pending.trailing_zeros();
+            pending &= pending - 1;
+            let ray = p.rays[(flag >> 4) as usize] as usize;
+            let n = 8 + (flag & 15);
+            let at = start.wrapping_add(delta[ray].wrapping_mul(u64::from(n)));
+            let cell = cell_index(center, lo, ray, n, at);
+            bits[cell] = 1;
+        }
+    }
+    bits
 }
 
 #[cfg(test)]
@@ -340,9 +509,15 @@ mod tests {
             });
             for center in [p, p.map(f64::next_down), p.map(f64::next_up)] {
                 let lo = center.map(|v| v.floor() as i32 - 7);
-                for draw in [0.0, 1.0_f32.next_down()] {
+                // Adjacent rays can stop at very different distances. A
+                // neighbour that ran out of power is never a witness.
+                let varied = std::array::from_fn(|i| {
+                    let bits = (i as u32 ^ k as u32).wrapping_mul(0x9e37_79b9);
+                    (bits >> 8) as f32 / 16_777_216.0
+                });
+                for draws in [[0.0; 1_352], [1.0_f32.next_down(); 1_352], varied] {
                     let mut expected = [0u64; 64];
-                    for step in RAY_STEPS.iter() {
+                    for (step, draw) in RAY_STEPS.iter().zip(draws) {
                         let mut at = center;
                         let mut power = 4. * (0.7 + draw * 0.6);
                         while power > 0. {
@@ -357,9 +532,10 @@ mod tests {
                         }
                     }
                     assert_eq!(
-                        membership(&mut (), center, lo, |_| draw),
-                        expected,
-                        "{center:?} {draw}"
+                        batch(center, lo, &draws),
+                        unpack(expected),
+                        "{center:?} draws begin with {:?}",
+                        &draws[..3]
                     );
                 }
             }
@@ -367,17 +543,50 @@ mod tests {
     }
 
     #[test]
-    fn exact_transitions_and_required_prefix() {
-        // Check both sides of every bucket boundary, including the
-        // transitions into and out of the lookup range.
-        for i in 0..=64 {
-            let lo = f32::from_bits(BASE + (i << SHIFT));
-            for power in [lo.next_down(), lo, lo.next_up()] {
-                let expected = THRESHOLDS.partition_point(|&p| p <= power);
-                assert_eq!(reach(power, &EDGES) as usize, expected);
+    fn last_sample_follows_rounded_subtraction_at_every_boundary() {
+        // Select the first 24-bit draw reaching each extra sample by
+        // replaying the rounded walk, independently of the edge table.
+        let float = |draw: u32| draw as f32 * (1.0 / 16_777_216.);
+        let count = |draw| {
+            let mut p = 4.0 * (0.7 + float(draw) * 0.6);
+            let mut n = 0;
+            while p > 0.0 {
+                n += 1;
+                p -= DECAY;
+            }
+            n
+        };
+        for change in 14..=24 {
+            let (mut lo, mut hi) = (0, (1 << 24) - 1);
+            while lo < hi {
+                let mid = (lo + hi) / 2;
+                if count(mid) < change {
+                    lo = mid + 1;
+                } else {
+                    hi = mid;
+                }
+            }
+            assert_eq!(count(lo - 1), change - 1);
+            assert_eq!(count(lo), change);
+            for draw in [lo - 1, lo, lo + 1] {
+                assert_eq!(reach(float(draw), &EDGES), count(draw));
             }
         }
-        // Include the two neighbours of every exact strength transition.
+    }
+
+    #[test]
+    fn exact_transitions_and_required_prefix() {
+        for i in 0..=40 {
+            let lo = f32::from_bits(BASE + (i << SHIFT));
+            for draw in [lo.next_down(), lo, lo.next_up()] {
+                if draw > 1.0 {
+                    continue;
+                }
+                let power = 4.0 * (0.7 + draw * 0.6);
+                let expected = THRESHOLDS.partition_point(|&p| p <= power);
+                assert_eq!(reach(draw, &EDGES) as usize, expected);
+            }
+        }
         for &edge in THRESHOLDS.iter().skip(1) {
             for power in [edge.next_down(), edge, edge.next_up()] {
                 let mut p = power;
@@ -386,11 +595,11 @@ mod tests {
                     p -= DECAY;
                     n += 1;
                 }
-                assert_eq!(reach(power, &EDGES), n);
+                assert_eq!(THRESHOLDS.partition_point(|&p| p <= power), n);
             }
         }
-        assert!(reach(4.0 * 0.7, &EDGES) > LAST_CERTAIN);
-        assert_eq!(reach(4.0 * (0.7 + 0.6), &EDGES), 24);
+        assert!(reach(0.0, &EDGES) > LAST_CERTAIN);
+        assert_eq!(reach(1.0, &EDGES), 24);
     }
 
     #[test]

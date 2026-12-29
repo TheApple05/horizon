@@ -47,7 +47,11 @@ fn cell_index(center: [f64; 3], lo: [i32; 3], ray: usize, n: u32, at: u64) -> us
     if ((at + MARGIN) ^ (at - MARGIN)) & CELL_BIT != 0 {
         return boundary_cell(center, lo, ray, n);
     }
-    (((at >> 17) & 15) | ((at >> 34) & 240) | ((at >> 51) & 3840)) as usize
+    // High cell nibbles begin at 17, 38 and 59. Shift them by
+    // 35, 18 and 1 into bits 52..63. All other products end before
+    // bit 43 (non-overlapping) or shift entirely out of the word.
+    let digits = at & (CELL_BIT * 15);
+    (digits.wrapping_mul((1 << 35) | (1 << 18) | 2) >> 52) as usize
 }
 
 #[inline]
@@ -72,15 +76,23 @@ pub(super) fn walk<const AIR: bool, C>(
     air::collect::<AIR, _>(ctx, center, lo, draw, cost)
 }
 
-/// Count the occupied bits without allocating keys. Keep the original
+/// Count the selected cells without allocating keys. Keep the original
 /// draws in the caller for observers that need first-visit order.
 pub(super) fn air_count(center: [f64; 3], lo: [i32; 3], draws: &[f32]) -> usize {
-    let mut stream = draws.iter();
-    let bits = air::membership(&mut stream, center, lo, |it| {
-        *it.next().expect("one power per ray")
-    });
-    debug_assert_eq!(stream.len(), 0);
-    bits.iter().map(|v| v.count_ones() as usize).sum()
+    let bits = air::batch(center, lo, draws);
+    bits.chunks_exact(1024)
+        .map(|part| {
+            // Each byte sums no more than 128 flags. First combine alternate
+            // bytes into 16-bit fields. Their combined sum is bounded by 1024.
+            let packed: u64 = part
+                .chunks_exact(8)
+                .map(|v| u64::from_ne_bytes(v.try_into().unwrap()))
+                .sum();
+            let mask = 0x00ff_00ff_00ff_00ff;
+            let pairs = (packed & mask) + ((packed >> 8) & mask);
+            (pairs.wrapping_mul(0x0001_0001_0001_0001) >> 48) as usize
+        })
+        .sum()
 }
 
 #[cfg(test)]
