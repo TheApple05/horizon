@@ -381,6 +381,34 @@ fn generated_batch_reopens_every_neighbor_and_preserves_a_saved_edit() {
 }
 
 #[test]
+fn repeated_generated_detail_shares_storage_but_an_edit_changes_only_its_address() {
+    let (_dir, world) = fixture();
+    let mut reader = worker(&world);
+    let keys = [(0, 0), KEY, (32, -1)];
+    let air = std::array::from_fn(|_| crate::lod::Column::default());
+    for (x, z) in keys {
+        reader.generated.put(x, z, &air);
+    }
+
+    reader.request_detail(&keys, [0, 0]);
+    write(&world, Some(saved(Some(73))));
+    let delivered = reader.drain_details();
+    assert_eq!(
+        delivered.iter().map(|item| item.0).collect::<Vec<_>>(),
+        keys
+    );
+    assert_eq!(delivered[1].1[0].surface.unwrap().height, 74);
+    assert_eq!(*delivered[0].1, air);
+    assert!(Arc::ptr_eq(&delivered[0].1, &delivered[2].1));
+    assert_eq!(Arc::weak_count(&delivered[0].1), 0);
+
+    reader.request_detail(&keys, [0, 0]);
+    let again = reader.drain_details();
+    assert_eq!(again, delivered);
+    assert!(!Arc::ptr_eq(&again[0].1, &delivered[0].1));
+}
+
+#[test]
 fn pending_edit_beats_a_detail_already_queued_for_delivery() {
     let (_dir, world) = fixture();
     write(&world, Some(saved(Some(65))));
@@ -2427,4 +2455,59 @@ fn prepared_registry_grid_matches_the_resident_chunk() {
     let biomes = Arc::new(Biomes::load(&root).expect("biomes"));
     let (dir, _) = fixture();
     compare_registry_grid(&dir.0, assets, &facts, biomes);
+}
+
+#[test]
+fn mixed_grid_skips_exactly_the_saved_cells_for_an_independent_generator() {
+    #[derive(Default)]
+    struct Counting(std::sync::Mutex<Vec<(i32, i32)>>);
+    impl ChunkGenerator for Counting {
+        type Worker = ();
+        fn worker(&self) {}
+        fn proto(&self, _: &mut (), _: i32, _: i32) -> Proto {
+            unreachable!()
+        }
+        fn finish(&self, _: Proto) -> Chunk {
+            unreachable!()
+        }
+        fn lod_surface(&self, _: &mut (), x: i32, z: i32) -> Option<Surface> {
+            self.0.lock().unwrap().push((x, z));
+            Seed.lod_surface(&mut (), x, z)
+        }
+    }
+    let (_dir, world) = fixture();
+    let source = Arc::new(Counting::default());
+    let mut reader = worker(&world);
+    reader.inner = source.clone().lod_sampler();
+    for height in [Some(69), None] {
+        write(&world, Some(saved(height)));
+        for stride in [1, 2, 4, 8, 16] {
+            let side = (16 / stride + 2) as usize;
+            for (left, top) in [(1, 1), (0, 0), (2, 0), (0, 2), (2, 2)] {
+                let x = KEY.0 * 16 - left * stride;
+                let z = KEY.1 * 16 - top * stride;
+                let oracle = worker(&world).grid(x, z, stride, side);
+                assert_eq!(oracle.len(), side * side);
+                let actual = reader.grid(x, z, stride, side);
+                assert_eq!(actual, oracle);
+                let expected: Vec<_> = (0..side * side)
+                    .map(|i| {
+                        (
+                            x + (i % side) as i32 * stride,
+                            z + (i / side) as i32 * stride,
+                        )
+                    })
+                    .filter(|(wx, wz)| (wx >> 4, wz >> 4) != KEY)
+                    .collect();
+                let mut calls = source.0.lock().unwrap();
+                assert_eq!(
+                    calls.len(),
+                    expected.len(),
+                    "stride {stride}, saved {height:?}"
+                );
+                assert_eq!(*calls, expected);
+                calls.clear();
+            }
+        }
+    }
 }

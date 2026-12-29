@@ -240,6 +240,33 @@ pub trait LodSampler: Send {
         }
         columns
     }
+    /// Complete an existing square grid without changing covered cells.
+    /// The slices carry one entry per position in row-major order. Return
+    /// false on failure so the caller retries the entire tile.
+    fn fill_grid_gaps(
+        &mut self,
+        x: i32,
+        z: i32,
+        stride: i32,
+        side: usize,
+        covered: &[bool],
+        columns: &mut [crate::lod::Column],
+    ) -> bool {
+        if side.checked_mul(side) != Some(columns.len()) || covered.len() != columns.len() {
+            return false;
+        }
+        // Whole-tile sources may need neighbors to determine the result.
+        let fallback = self.grid(x, z, stride, side);
+        if fallback.len() != columns.len() {
+            return false;
+        }
+        for (i, value) in fallback.into_iter().enumerate() {
+            if !covered[i] {
+                columns[i] = value;
+            }
+        }
+        true
+    }
 }
 pub trait LodSource: Send + Sync {
     fn sampler(self: Arc<Self>) -> Box<dyn LodSampler>;
@@ -256,6 +283,29 @@ struct GeneratorSampler<G: ChunkGenerator> {
 impl<G: ChunkGenerator> LodSampler for GeneratorSampler<G> {
     fn sample(&mut self, x: i32, z: i32) -> Option<crate::lod::Surface> {
         self.generator.lod_surface(&mut self.worker, x, z)
+    }
+    fn fill_grid_gaps(
+        &mut self,
+        x: i32,
+        z: i32,
+        stride: i32,
+        side: usize,
+        covered: &[bool],
+        columns: &mut [crate::lod::Column],
+    ) -> bool {
+        if side.checked_mul(side) != Some(columns.len()) || covered.len() != columns.len() {
+            return false;
+        }
+        for (i, (column, &skip)) in columns.iter_mut().zip(covered).enumerate() {
+            if !skip {
+                *column = self.reduced_column(
+                    x + (i % side) as i32 * stride,
+                    z + (i / side) as i32 * stride,
+                    stride,
+                );
+            }
+        }
+        true
     }
 }
 impl<G: ChunkGenerator> LodSource for G {
