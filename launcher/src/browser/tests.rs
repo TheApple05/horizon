@@ -416,12 +416,21 @@ fn downloads_refused_before_any_byte() {
     assert_eq!(download::refuse(&file), None);
 }
 
+#[test]
+fn modrinth_rejects_horizon_only_shaders_before_download() {
+    let result = modrinth::Modrinth.search(&Query::new("", Kind::Shader));
+    assert_eq!(result.err().as_deref(), Some(SHADERS_ON_HORIZON));
+}
+
 /// Against the real Modrinth: `cargo test --lib browser::tests::live -- --ignored`.
 #[test]
 #[ignore = "needs the network"]
 fn live_modrinth_search_pick_and_download() {
     let source = modrinth::Modrinth;
     for kind in Kind::ALL {
+        if kind == Kind::Shader {
+            continue; // Horizon registry only. Tested offline above.
+        }
         let found = source.search(&Query::new("", kind)).unwrap();
         assert!(!found.is_empty(), "{kind:?}");
         assert!(found
