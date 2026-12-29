@@ -61,6 +61,7 @@ pub(crate) struct Pace {
     displayed: Option<u64>,
     motion: Option<(Instant, Duration)>,
     held: bool,
+    level_stopped: bool,
 }
 
 impl Pace {
@@ -68,7 +69,17 @@ impl Pace {
         self.started = Some(now);
     }
 
-    pub(crate) fn finish(&mut self, now: Instant) {
+    /// A frozen integrated server still services connections every turn.
+    /// Those turns can finish before the owner has received the freeze
+    /// packet behind a long batch. They cannot advance client prediction.
+    pub(crate) fn finish_turn(&mut self, now: Instant, level_ran: bool) {
+        self.level_stopped = !level_ran;
+        if level_ran {
+            self.finish(now);
+        }
+    }
+
+    fn finish(&mut self, now: Instant) {
         if let Some(start) = self.started.take() {
             self.last_cost = now.saturating_duration_since(start);
             self.completed = self.completed.wrapping_add(1);
@@ -98,6 +109,10 @@ impl Pace {
     /// Only gate prediction when an actual level turn has exceeded its
     /// budget. A client timing wobble on a healthy host is not overload.
     pub(crate) fn step(&mut self, now: Instant, budget: Duration) -> bool {
+        if self.level_stopped {
+            self.held = true;
+            return false;
+        }
         let previous = self.displayed.replace(self.completed);
         let overdue = self
             .started
@@ -199,6 +214,31 @@ mod tests {
         clock.finish(at(488));
         assert!(clock.step(at(505), tick));
         assert_eq!(clock.fraction(at(519)), None);
+        assert!(!clock.held());
+    }
+
+    #[test]
+    fn connection_only_turns_do_not_age_fuses_before_freeze_delivery() {
+        let start = Instant::now();
+        let tick = Duration::from_millis(50);
+        let mut clock = Pace::default();
+        clock.begin(start);
+        assert!(clock.step(start + tick, tick));
+        clock.finish_turn(start + tick * 20, true);
+        assert!(clock.step(start + tick * 20, tick));
+        for i in 21..55 {
+            let now = start + tick * i;
+            clock.begin(now);
+            clock.finish_turn(now + tick / 2, false);
+            assert!(!clock.step(now + tick, tick));
+        }
+        assert_eq!(clock.completed, 1);
+        assert_eq!(clock.fraction(start + tick * 56), Some(1.0));
+        // Once the freeze reaches the owner, explicit controls take over.
+        clock.reset();
+        clock.begin(start + tick * 60);
+        clock.finish_turn(start + tick * 61, true);
+        assert!(clock.step(start + tick * 61, tick));
         assert!(!clock.held());
     }
 

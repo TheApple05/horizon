@@ -1392,7 +1392,7 @@ impl Game<'_> {
                     self.tick_server_measured(false)?;
                     let finished = Instant::now();
                     if let Ok(mut pace) = flags.pace.lock() {
-                        pace.finish(finished);
+                        pace.finish_turn(finished, self.clock.runs_normally());
                     }
                     // MinecraftServer.tickServer's tick times, for /tick query.
                     self.clock.record(finished.duration_since(started));
