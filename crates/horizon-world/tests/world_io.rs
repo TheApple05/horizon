@@ -1218,3 +1218,48 @@ fn dangling_region_link_is_not_a_missing_header() {
     ];
     assert_eq!(errors, [std::io::ErrorKind::InvalidData; 4]);
 }
+
+#[test]
+fn conditional_writes_recheck_the_body_even_if_the_header_repeats() {
+    for (stored, next) in [(73, 42), (91, 1 << 20), (1 << 20, 92), (1 << 20, 1 << 20)] {
+        let dir = Directory::new();
+        let path = dir.0.join("r.-1.0.mca");
+        let pos = ChunkPos::new(-2, 5);
+        let mut writer = RegionFile::open_writable(&path, true).unwrap();
+        let original = record(stored);
+        writer.write(pos, &original).unwrap();
+        let mut cached = RegionFile::open_writable(&path, false).unwrap();
+        let initial = fs::read(&path).unwrap();
+        let observed = cached.read(pos).unwrap().unwrap();
+        // Two replacements reuse the original sector and timestamp. The
+        // last one differs at the last byte of the compressed record.
+        writer.write(pos, &original).unwrap();
+        let mut changed = original.clone();
+        *changed.compressed.last_mut().unwrap() ^= 1;
+        writer.write(pos, &changed).unwrap();
+        let before = fs::read(&path).unwrap();
+        assert_eq!(initial[..8192], before[..8192]);
+        let update = record(next);
+        let mut wrong_time = changed.clone();
+        wrong_time.timestamp += 1;
+        let mut wrong_codec = changed.clone();
+        wrong_codec.compression = Compression::Zlib;
+        for expected in [Some(&observed), None, Some(&wrong_time), Some(&wrong_codec)] {
+            let result = cached.write_if_unchanged(pos, expected, &update);
+            assert!(
+                result.is_err(),
+                "a stale observation replaced {stored} bytes with {next}"
+            );
+            assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+            assert!(fs::read(&path).unwrap() == before);
+            assert!(cached.read(pos).unwrap().unwrap().compressed == changed.compressed);
+        }
+        cached
+            .write_if_unchanged(pos, Some(&changed), &update)
+            .unwrap();
+        assert!(writer.read(pos).unwrap().unwrap().compressed == update.compressed);
+        let empty = ChunkPos::new(-1, 5);
+        cached.write_if_unchanged(empty, None, &original).unwrap();
+        assert!(writer.read(empty).unwrap().unwrap().compressed == original.compressed);
+    }
+}
