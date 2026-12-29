@@ -85,9 +85,11 @@ impl<T> ReceiveLease<T> {
     /// through the last handler in the group. Mixed connections and control
     /// messages use individual refunds, including the control-slot shrink.
     pub fn refund_group(group: &mut Vec<Self>) {
-        if group.len() >= 2 && group.iter().all(|lease| {
-            !lease.charge.control && Arc::ptr_eq(&lease.shared, &group[0].shared)
-        }) {
+        if group.len() >= 2
+            && group
+                .iter()
+                .all(|lease| !lease.charge.control && Arc::ptr_eq(&lease.shared, &group[0].shared))
+        {
             let bytes: usize = group.iter().map(|lease| lease.charge.bytes).sum();
             let notify = {
                 let mut state = group[0].shared.lock();
@@ -780,7 +782,9 @@ mod tests {
         for id in 1..=3 {
             tx.try_send(id, 4).unwrap();
         }
-        let mut held: Vec<_> = rx.try_recv_prefix_owned(2).into_iter()
+        let mut held: Vec<_> = rx
+            .try_recv_prefix_owned(2)
+            .into_iter()
             .map(|item| item.into_parts().1)
             .collect();
         assert!(matches!(tx.reserve(4), Err(ReserveError::Full)));
