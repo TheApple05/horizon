@@ -94,27 +94,6 @@ impl FlightDrain {
 }
 
 impl Remote {
-    fn receive_credited_backlog(
-        &mut self,
-        events: &mut VecDeque<(Received, Instant)>,
-        limit: Option<usize>,
-    ) -> usize {
-        // Chunk packets start decoding now; the frame that reaches one in
-        // order inserts its column.
-        let now = Instant::now();
-        let turn = match limit {
-            Some(max) => self.session.poll_prefix(max),
-            None => self.session.poll(),
-        };
-        let count = turn.len();
-        events.reserve(count);
-        for receipt in turn {
-            let (event, credit) = receipt.into_parts();
-            events.push_back((self.received(event, credit), now));
-        }
-        count
-    }
-
     /// Turn one delivered event into backlog slots. A closed bundle becomes a
     /// single `Received::Bundle`: its chunks are queued on the decoder, and the
     /// whole group is released by the frame only when all of them can decode.
@@ -333,7 +312,34 @@ impl Game<'_> {
             r.flight_drain = Default::default();
             None
         };
-        let count = r.receive_credited_backlog(&mut events, limit);
+        let now = Instant::now();
+        let turn = match limit {
+            Some(max) => r.session.poll_prefix(max),
+            None => r.session.poll(),
+        };
+        let count = turn.len();
+        // Whole runs of entity updates need no decoder, chunk budget,
+        // export fence or bundle staging. Use the same packet handler
+        // and keep each credit alive through its own call. Never bypass
+        // a prior backlog, even if a chunk is still being decoded.
+        let mut direct = if flight
+            && events.is_empty()
+            && count >= 512
+            && turn.iter().all(|receipt| {
+                matches!(receipt.value(),Event::Packet(p) if matches!(p.as_ref(),
+                    C::MoveEntityPos(_) | C::MoveEntityPosRot(_) | C::MoveEntityRot(_)
+                    | C::SetEntityMotion(_) | C::SetEntityData(_)))
+            }) {
+            Some(turn.into_iter())
+        } else {
+            // Start decoding chunks before the first event is handled.
+            events.reserve(count);
+            for receipt in turn {
+                let (event, credit) = receipt.into_parts();
+                events.push_back((r.received(event, credit), now));
+            }
+            None
+        };
         let cutoff = match gate.map(|gate| prepare_export_ingress(&mut events, gate)) {
             Some(Ok(cutoff)) => cutoff,
             Some(Err(())) => {
@@ -351,7 +357,15 @@ impl Game<'_> {
         // C1..CN below belong to one closed bundle; while it is non-zero the
         // frame may not stop at a chunk budget or reorder its items.
         let mut group_left = 0usize;
-        while let Some((item, queued_at)) = events.pop_front() {
+        while let Some((item, queued_at)) = direct
+            .as_mut()
+            .and_then(Iterator::next)
+            .map(|receipt| {
+                let (event, credit) = receipt.into_parts();
+                (Received::Event(event, Some(credit)), now)
+            })
+            .or_else(|| events.pop_front())
+        {
             let item = match item {
                 Received::Bundle(parts, credit) => {
                     let chunk_count = parts
