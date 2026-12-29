@@ -369,7 +369,20 @@ fn a_large_send_preserves_packet_and_event_order() {
         level.synced.push((2, 1100));
     }
     let mut clients: [[Tracker; 2]; 3] = std::array::from_fn(|_| Default::default());
-    for step in 0..4 {
+    let empty = crate::fast_hash::FxHashSet::default();
+    for step in 0..5 {
+        // Give each protocol a late re-entry. On tick two a few entities
+        // also return for everyone, interleaved with the late pairings.
+        let absent = match step {
+            1 => Some(1),
+            3 => Some(0),
+            _ => None,
+        };
+        let returning = match step {
+            2 => Some(1),
+            4 => Some(0),
+            _ => None,
+        };
         if step > 0 {
             for e in &mut all[2..] {
                 e.position[0] += 0.125;
@@ -401,10 +414,10 @@ fn a_large_send_preserves_packet_and_event_order() {
                     sources: None,
                     spectator: false,
                     permission: 0,
-                    moved: step == 0,
+                    moved: step == 0 || absent == Some(i) || returning == Some(i),
                     position: all[i].position,
                     view_distance: 10,
-                    chunks: &chunks,
+                    chunks: if absent == Some(i) { &empty } else { &chunks },
                     tracker,
                     out,
                     gone: None,
@@ -425,10 +438,15 @@ fn a_large_send_preserves_packet_and_event_order() {
             // The first 4K introductions include a synced prefix and cross
             // several chunk boundaries. Compare real queue charges as well
             // as the bytes and tracker events for both protocols.
-            if step == 0 {
+            if let Some(i) = returning {
+                assert!(events[i].iter().filter(|(start, _)| *start).count() >= 8192);
+            }
+            if step == 0 || returning.is_some() {
                 let charged: usize = outs
                     .iter()
-                    .flatten()
+                    .enumerate()
+                    .filter(|(i, _)| returning.is_none_or(|who| who == *i))
+                    .flat_map(|(_, out)| out)
                     .map(|b| crate::lan::io_pool::charge(b.retained()))
                     .sum();
                 if writer == 0 {
@@ -438,7 +456,7 @@ fn a_large_send_preserves_packet_and_event_order() {
                 }
             }
             let packets = outs.each_ref().map(|out| Body::flatten(out));
-            assert!(packets[0].len() > 8192);
+            assert!(packets[usize::from(absent == Some(0))].len() > 8192);
             let actual = (events, packets);
             if let Some(expected) = &baseline {
                 assert!(

@@ -11,14 +11,29 @@ use std::sync::Arc;
 const SEND_BATCH: usize = 4096;
 type Recipient<'a, 'v> = (&'a mut Viewer<'v>, &'a [u8], Vec<Head>);
 
+type Span = [(RunMark, RunMark); 2];
+
+enum Pairing {
+    Bodies(Bodies),
+    /// All viewers are new. The pairing is already in the update stream.
+    First,
+    /// Other viewers already have the base. Index the separate introduction
+    /// stream only on such rows so ordinary ticks need no extra span storage.
+    Late(usize),
+}
+
+struct Batch {
+    updates: Chunks,
+    introductions: Chunks,
+    late: Vec<Span>,
+}
+
 /// One entity's part of the tick: its changes and its pairing, encoded.
 pub(super) struct Made<'s> {
     index: usize,
     state: &'s mut ServerEntity,
     changes: Bodies,
-    pairing: Option<Bodies>,
-    /// This span introduces the entity and also contains any initial changes.
-    first_in_span: bool,
+    pairing: Option<Pairing>,
     synced: bool,
     /// Any client tracks it / sees it this tick (from the flags): narrower than
     /// `active`, which also holds entities with a change to advance their state
@@ -30,7 +45,7 @@ pub(super) struct Made<'s> {
     head: Option<f32>,
     /// Its changes' packets in the run chunks (marks in the Horizon and vanilla
     /// builders), set when the chunks are built.
-    span: [(RunMark, RunMark); 2],
+    span: Span,
 }
 
 /// The tick's changes back to back, once for the clients of Horizon and once for the others,
@@ -45,11 +60,15 @@ struct Chunks {
 }
 
 impl Chunks {
+    fn finish(self) -> [Vec<Arc<RunBuf>>; 2] {
+        [self.horizon.finish(), self.vanilla.finish()]
+    }
+
     fn mark(&self) -> (RunMark, RunMark) {
         (self.horizon.mark(), self.vanilla.mark())
     }
 
-    fn since(&self, (horizon, vanilla): (RunMark, RunMark)) -> [(RunMark, RunMark); 2] {
+    fn since(&self, (horizon, vanilla): (RunMark, RunMark)) -> Span {
         [
             (horizon, self.horizon.mark()),
             (vanilla, self.vanilla.mark()),
@@ -57,7 +76,7 @@ impl Chunks {
     }
 
     /// Adds an entity's encoded changes; returns where they are.
-    fn push(&mut self, changes: &Bodies) -> [(RunMark, RunMark); 2] {
+    fn push(&mut self, changes: &Bodies) -> Span {
         let from = self.mark();
         if self.any_horizon {
             for b in &changes.all {
@@ -73,7 +92,7 @@ impl Chunks {
     }
 
     /// [`Self::push`] of `Bodies::encode(packets)`, without a body of its own for each packet.
-    fn encode(&mut self, packets: &[play::Clientbound]) -> [(RunMark, RunMark); 2] {
+    fn encode(&mut self, packets: &[play::Clientbound]) -> Span {
         let from = self.mark();
         for p in packets {
             p.encode_into(&mut self.packet);
@@ -170,7 +189,7 @@ impl Entities {
         };
         let (pairs, is_moved, synced_ranges) = (&*pairs, &*is_moved, &*synced_ranges);
         let (joined, deferred_first) = (&*joined, &*deferred_first);
-        let phase_one = |part: &mut [Made], mut direct: Option<&mut Chunks>| {
+        let phase_one = |part: &mut [Made], mut direct: Option<&mut Batch>| {
             let mut packets = Vec::new();
             let mut meta = Vec::new();
             let dense = part.len() >= 256;
@@ -211,21 +230,20 @@ impl Entities {
                     play::Clientbound::RotateHead(h) if h.id == e.id => Some(e.head_yaw),
                     _ => None,
                 });
-                // First sight of a dense group. If no viewer has its base
-                // yet, every recipient gets the same pairing and (only
-                // when synced) the same first changes. Encode them once
-                // into the existing bounded runs, including the identical
-                // vanilla metadata projection. Already tracked rows and
-                // modded types retain the separate pairing path.
-                if !m.tracked
-                    && m.sees
+                // A new viewer needs the base at last_sent, not this tick's
+                // relative updates. Keep each stream contiguous even on late
+                // joins, when other viewers still need the updates.
+                if m.sees
                     && pairs[m.index]
                     && !e.bare
                     && dense
                     && e.tnt_data.is_some()
                     && !s.general
-                    && let (Some(chunks), Some(kind)) = (direct.as_deref_mut(), s.kind)
+                    && let (Some(batch), Some(kind)) = (direct.as_deref_mut(), s.kind)
                 {
+                    if m.tracked {
+                        m.span = batch.updates.encode(&packets);
+                    }
                     if !m.synced {
                         packets.clear();
                     }
@@ -234,15 +252,21 @@ impl Entities {
                     let at = before.unwrap_or_else(|| s.last_sent());
                     s.pairing(pairing_state, at, kind, riding, &mut packets);
                     packets.rotate_left(changes);
-                    m.span = chunks.encode(&packets);
-                    m.first_in_span = true;
+                    m.pairing = Some(if m.tracked {
+                        let index = batch.late.len();
+                        batch.late.push(batch.introductions.encode(&packets));
+                        Pairing::Late(index)
+                    } else {
+                        m.span = batch.updates.encode(&packets);
+                        Pairing::First
+                    });
                     continue;
                 }
                 // The state advanced above whatever anybody is sent; the packets are
                 // encoded only for a client that gets them (tracking, or seeing a
                 // synced entity's first changes).
                 if m.tracked || (m.sees && m.synced) {
-                    match direct.as_deref_mut() {
+                    match direct.as_deref_mut().map(|b| &mut b.updates) {
                         // Only tracking clients read them, and they read the chunks.
                         Some(chunks) if !m.synced => m.span = chunks.encode(&packets),
                         direct => {
@@ -260,7 +284,9 @@ impl Entities {
                         joined.get(&e.id).unwrap_or(e)
                     };
                     let at = before.unwrap_or_else(|| s.last_sent());
-                    m.pairing = s.pairing_bodies(pairing_state, at, riding, &mut packets);
+                    m.pairing = s
+                        .pairing_bodies(pairing_state, at, riding, &mut packets)
+                        .map(Pairing::Bodies);
                 }
             }
         };
@@ -293,45 +319,53 @@ impl Entities {
             any_vanilla,
             packet: Vec::new(),
         };
-        let mut deliver = |made_ref: &[Made], chunks: Chunks| {
-            let buffers = (chunks.horizon.finish(), chunks.vanilla.finish());
+        let empty_batch = || Batch {
+            updates: empty_chunks(),
+            introductions: empty_chunks(),
+            late: Vec::new(),
+        };
+        let mut deliver = |made_ref: &[Made], batch: Batch| {
+            let updates = batch.updates.finish();
+            let introductions = batch.introductions.finish();
+            let append = |v: &mut Viewer, streams: &[Vec<Arc<RunBuf>>; 2], span: Span| {
+                let protocol = usize::from(!v.horizon);
+                let buffers = &streams[protocol];
+                let (from, to) = span[protocol];
+                for chunk in from.chunk..=to.chunk {
+                    let (lo, hi) = (
+                        if chunk == from.chunk { from.packet } else { 0 },
+                        if chunk == to.chunk {
+                            to.packet
+                        } else {
+                            buffers.get(chunk).map_or(0, |b| b.mark())
+                        },
+                    );
+                    if lo >= hi {
+                        continue;
+                    }
+                    let Some(buf) = buffers.get(chunk) else {
+                        continue;
+                    };
+                    let joined = match v.out.last_mut() {
+                        Some(Body::Run(last)) => last.extend(buf, lo, hi),
+                        _ => false,
+                    };
+                    if !joined {
+                        v.out.push(Run::new(buf, lo, hi).into_body());
+                    }
+                }
+            };
             let phase_two = |part: &mut [Recipient<'_, '_>]| {
                 for (v, flags, heads) in part {
                     let out_start = v.out.len();
                     for m in made_ref {
                         let f = flags[m.index];
-                        if f & TRACKS != 0 || (m.first_in_span && f & SEES != 0) {
+                        if f & TRACKS != 0 {
                             if runs && v.sources.is_none() {
-                                let buffers = if v.horizon { &buffers.0 } else { &buffers.1 };
-                                let (from, to) = if v.horizon { m.span[0] } else { m.span[1] };
-                                for chunk in from.chunk..=to.chunk {
-                                    let (lo, hi) = (
-                                        if chunk == from.chunk { from.packet } else { 0 },
-                                        if chunk == to.chunk {
-                                            to.packet
-                                        } else {
-                                            buffers.get(chunk).map_or(0, |b| b.mark())
-                                        },
-                                    );
-                                    if lo >= hi {
-                                        continue;
-                                    }
-                                    let Some(buf) = buffers.get(chunk) else {
-                                        continue;
-                                    };
-                                    let joined = match v.out.last_mut() {
-                                        Some(Body::Run(last)) => last.extend(buf, lo, hi),
-                                        _ => false,
-                                    };
-                                    if !joined {
-                                        v.out.push(Run::new(buf, lo, hi).into_body());
-                                    }
-                                }
+                                append(v, &updates, m.span);
                             } else {
                                 v.out.extend(m.changes.to(v).iter().cloned());
                             }
-                        }
-                        if f & TRACKS != 0 {
                             if v.head_sync
                                 && let Some(yaw) = m.head
                             {
@@ -341,13 +375,16 @@ impl Entities {
                                 });
                             }
                         } else if f & SEES != 0 {
-                            if let Some(pairing) = &m.pairing {
-                                v.out.extend(pairing.to(v).iter().cloned());
-                                if m.synced {
-                                    v.out.extend(m.changes.to(v).iter().cloned());
+                            match &m.pairing {
+                                Some(Pairing::First) => append(v, &updates, m.span),
+                                Some(Pairing::Late(i)) => append(v, &introductions, batch.late[*i]),
+                                Some(Pairing::Bodies(pairing)) => {
+                                    v.out.extend(pairing.to(v).iter().cloned());
+                                    if m.synced {
+                                        v.out.extend(m.changes.to(v).iter().cloned());
+                                    }
                                 }
-                            } else if !m.first_in_span {
-                                continue;
+                                None => continue,
                             }
                             let id = entities[m.index].id;
                             if v.head_sync {
@@ -399,7 +436,7 @@ impl Entities {
             if batch_lanes > 1 && made.len() > SEND_BATCH {
                 let mut batches: Vec<_> = made
                     .chunks_mut(SEND_BATCH)
-                    .map(|batch| (batch, empty_chunks()))
+                    .map(|batch| (batch, empty_batch()))
                     .collect();
                 crate::parallel::par_chunks_mut_on(&mut batches, 1, batch_lanes, |group| {
                     for (batch, chunks) in group {
@@ -411,7 +448,7 @@ impl Entities {
                     deliver(batch, chunks);
                 }
             } else {
-                let mut chunks = empty_chunks();
+                let mut chunks = empty_batch();
                 if parallel {
                     crate::parallel::par_chunks_mut_on(made, 64, lanes, |part| {
                         phase_one(part, None)
@@ -428,7 +465,7 @@ impl Entities {
                 // Where each entity's changes are in the chunks (a span's marks).
                 if runs && !direct {
                     for m in made.iter_mut() {
-                        m.span = chunks.push(&m.changes);
+                        m.span = chunks.updates.push(&m.changes);
                     }
                 }
                 deliver(made, chunks);
@@ -443,7 +480,6 @@ impl Entities {
                 state,
                 changes: Bodies::default(),
                 pairing: None,
-                first_in_span: false,
                 synced: false,
                 tracked: flag & TRACKS != 0,
                 sees: flag & SEES != 0,
