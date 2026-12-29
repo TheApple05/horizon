@@ -612,11 +612,70 @@ impl<K: JavaKey, V> JavaHashMap<K, V> {
     }
 }
 
+fn map_order<K: JavaKey + Copy>(keys: Vec<K>) -> Vec<K> {
+    let mut map = JavaHashMap::default();
+    for key in keys {
+        map.put(key, ());
+    }
+    map.entries().map(|(&key, _)| key).collect()
+}
+
+const COMPACT_BINS: usize = 2048;
+
+/// A power-four blast usually fits in 2048 buckets. Each key needs only
+/// the low 11 hash bits and each final position fits in a u16. Keep these
+/// short-lived arrays in their own frame, away from larger custom blasts.
+#[inline(never)]
+fn small_order<K: JavaKey + Copy>(keys: Vec<K>) -> Vec<K> {
+    const { assert!(TREEIFY_LEN.is_power_of_two()) };
+    debug_assert!(keys.len() <= threshold_for(COMPACT_BINS));
+    let mut hashes = [0u16; COMPACT_BINS * 3 / 4];
+    for (hash, key) in hashes.iter_mut().zip(&keys) {
+        *hash = spread(key.java_hash()) as u16;
+    }
+
+    let mut counts = [0u16; COMPACT_BINS];
+    let mut capacity = DEFAULT_CAPACITY;
+    loop {
+        let mut prior = 0u16;
+        let n = keys.len().min(threshold_for(capacity) + 1);
+        for &hash in &hashes[..n] {
+            let count = &mut counts[usize::from(hash) & (capacity - 1)];
+            prior |= *count;
+            *count += 1;
+        }
+        // The ninth key in any bin sees a prior count of eight. Until
+        // then the bitwise OR of all prior counts stays below eight.
+        if prior >= TREEIFY_LEN as u16 {
+            return map_order(keys);
+        }
+        if keys.len() <= threshold_for(capacity) {
+            break;
+        }
+        counts[..capacity].fill(0);
+        capacity *= 2;
+    }
+    let mut start = 0;
+    for count in &mut counts[..capacity] {
+        start += mem::replace(count, start);
+    }
+    let mut order = keys.clone();
+    for (key, hash) in keys.into_iter().zip(&hashes) {
+        let index = &mut counts[usize::from(*hash) & (capacity - 1)];
+        order[usize::from(*index)] = key;
+        *index += 1;
+    }
+    order
+}
+
 /// What `entries` of a new map yields after `put`ting `keys`, which must be distinct, in turn,
 /// worked out without building the map. Unless some bin would grow the table early or become a
 /// tree, that is the keys sorted stably by their bucket in the final table: doubling the table
 /// splits each bin into halves that keep their order.
 pub fn put_order<K: JavaKey + Copy>(keys: Vec<K>) -> Vec<K> {
+    if (64..=threshold_for(COMPACT_BINS)).contains(&keys.len()) {
+        return small_order(keys);
+    }
     let bucket =
         |key: &K, capacity: usize| spread(key.java_hash()) as u32 as usize & (capacity - 1);
     let mut capacity = DEFAULT_CAPACITY;
@@ -629,11 +688,7 @@ pub fn put_order<K: JavaKey + Copy>(keys: Vec<K>) -> Vec<K> {
             let count = &mut counts[bucket(key, capacity)];
             *count += 1;
             if *count > TREEIFY_LEN {
-                let mut map = JavaHashMap::default();
-                for key in keys {
-                    map.put(key, ());
-                }
-                return map.entries().map(|(&key, _)| key).collect();
+                return map_order(keys);
             }
         }
         if keys.len() <= threshold_for(capacity) {
@@ -954,7 +1009,9 @@ mod tests {
             state >> 8
         };
         for (range, stride) in [(1 << 20, 1), (4096, 1), (97, 1), (64, 64), (7, 16)] {
-            for len in [0, 1, 8, 9, 12, 13, 24, 25, 48, 49, 96, 97, 500, 1600] {
+            for len in [
+                0, 1, 8, 9, 12, 13, 24, 25, 48, 49, 63, 64, 96, 97, 500, 768, 769, 1536, 1537, 1600,
+            ] {
                 let keys: Vec<Key> = (0..len)
                     .map(|id| key(id, (random() % range) as i32 * stride))
                     .collect();
