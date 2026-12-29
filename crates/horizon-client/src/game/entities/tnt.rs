@@ -359,7 +359,16 @@ impl Game<'_> {
     /// `i` is its place in the list; the caller has checked it is ticking.
     /// `entities` are the boxes that stop its move (`Game::item_entity_collisions`).
     /// Return true only after the server completed this TNT's discard.
+    #[cfg(test)]
     pub(super) fn tick_one_tnt(&mut self, i: usize, entities: &[Aabb]) -> Result<bool> {
+        self.tick_one_tnt_on(i, entities, None)
+    }
+    pub(super) fn tick_one_tnt_on(
+        &mut self,
+        i: usize,
+        entities: &[Aabb],
+        floors: Option<&mut horizon_gameplay::tnt::FlatFloors>,
+    ) -> Result<bool> {
         let blocks = world_movement!(self);
         let t = &mut self.tnts[i];
         #[cfg(feature = "testing")]
@@ -378,6 +387,7 @@ impl Game<'_> {
             Some(self.border.geometry()),
             Some(blocks),
             entities,
+            floors,
         )?;
         #[cfg(feature = "testing")]
         if self.dim == super::Dim::Overworld
@@ -1036,7 +1046,7 @@ mod tests {
                     let r = t
                         .tick_with_contacts(
                             &world, &collision, &assets, &facts, &fluids, &context, None, None,
-                            others,
+                            others, None,
                         )
                         .unwrap();
                     if !others.is_empty() {
@@ -1074,6 +1084,92 @@ mod tests {
     }
 
     #[test]
+    fn flat_tnt_slides_match_full_collisions_across_changes() {
+        use horizon_core::geometry::{Aabb, border::BorderGeometry};
+        use horizon_world::native_load_context::LoopSide;
+        let Some((root, assets, render, facts)) = movement_blocks() else {
+            return;
+        };
+        let motion = horizon_client::motion::MotionResources::load(&root, &assets).unwrap();
+        let collision = horizon_client::collisions::load(&root, assets.registry).unwrap();
+        let mut world = horizon_client::world::World::test_scene(&assets, &render, 3).unwrap();
+        let state = |name| assets.registry.default_state(name).unwrap();
+        for x in -8..8 {
+            for z in -8..8 {
+                world.set(x, 219, z, state("minecraft:stone")).unwrap();
+            }
+        }
+        let border = BorderGeometry::new([0., 0.], 5., 29_999_984).unwrap();
+        let far = Aabb::new(Vec3::new(8., 11., 8.), Vec3::new(9., 12., 9.));
+        let bits = |v: Vec3| [v.x.to_bits(), v.y.to_bits(), v.z.to_bits()];
+        let mut floors = horizon_gameplay::tnt::FlatFloors::default();
+        for side in [LoopSide::Server, LoopSide::Client] {
+            let context = crate::game::test_server_load().loop_context(side, []);
+            for (y, block) in [
+                (219, "minecraft:stone"),
+                (219, "minecraft:air"),
+                (219, "minecraft:slime_block"),
+                (219, "minecraft:honey_block"),
+                (219, "minecraft:stone"),
+                (220, "minecraft:water"),
+                (220, "minecraft:cobweb"),
+                (220, "minecraft:powder_snow"),
+                (220, "minecraft:air"),
+            ] {
+                world.set(0, y, 0, state(block)).unwrap();
+                for x in [-2.25, -1., -1e-18, 0., 0.5, 1.000000000001, 2.49] {
+                    for speed in [-0.04, -0., 1e-8, 1e-7, 0.00031, 0.00032, 0.25] {
+                        let mut quick = PrimedTnt {
+                            velocity: Vec3::new(speed, 0., -speed * 0.25),
+                            on_ground: true,
+                            fall_distance: 2.375,
+                            in_water: speed < 0.,
+                            fuse: 3,
+                            ..primed_tnt(Vec3::new(x, 220., 0.5))
+                        };
+                        quick.support.horizontal_collision = true;
+                        let mut full = quick.clone();
+                        while quick.fuse > 0 {
+                            let mut step = |t: &mut PrimedTnt, fast: bool| {
+                                let r = t
+                                    .tick_with_contacts(
+                                        &world,
+                                        &collision,
+                                        &assets,
+                                        &facts,
+                                        &motion.fluids,
+                                        &context,
+                                        Some(&border),
+                                        Some(&motion.blocks),
+                                        if fast {
+                                            &[]
+                                        } else {
+                                            std::slice::from_ref(&far)
+                                        },
+                                        fast.then_some(&mut floors),
+                                    )
+                                    .unwrap();
+                                (r.tops, r.landed, r.swept_air)
+                            };
+                            assert_eq!(step(&mut quick, true), step(&mut full, false));
+                            assert_eq!(bits(quick.position), bits(full.position));
+                            assert_eq!(bits(quick.previous), bits(full.previous));
+                            assert_eq!(bits(quick.velocity), bits(full.velocity));
+                            assert_eq!(bits(quick.stuck), bits(full.stuck));
+                            assert_eq!(quick.support, full.support);
+                            assert_eq!(quick.fall_distance.to_bits(), full.fall_distance.to_bits());
+                            assert_eq!(
+                                (quick.ticks, quick.fuse, quick.in_water, quick.on_ground),
+                                (full.ticks, full.fuse, full.in_water, full.on_ground)
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn predicted_tnt_preserves_mixed_sweeps_and_expiry_order() {
         use horizon_client::join_seq::JoinList;
         use horizon_world::native_load_context::LoopSide;
@@ -1094,6 +1190,18 @@ mod tests {
         let context = crate::game::test_server_load().loop_context(LoopSide::Client, []);
         let border =
             horizon_core::geometry::border::BorderGeometry::new([0., 0.], 50., 29_999_984).unwrap();
+        for x in -8..8 {
+            for z in -8..8 {
+                world
+                    .set(
+                        x,
+                        219,
+                        z,
+                        assets.registry.default_state("minecraft:stone").unwrap(),
+                    )
+                    .unwrap();
+            }
+        }
         let mut batch = JoinList::default();
         for id in 1..=5377 {
             let mut t = primed_tnt(Vec3::new(-0.05, 214.25, 15.97));
@@ -1110,6 +1218,11 @@ mod tests {
                 3 => t.stuck = Vec3::new(0.25, 0.05, 0.25),
                 4 => t.velocity.y = 0.,
                 5 => t.velocity.x = 9.,
+                6 | 7 => {
+                    t.position = Vec3::new(0.5, 220., -1.0);
+                    t.on_ground = true;
+                    t.velocity.x = if id % 3 == 0 { -1.0e-8 } else { 0.19 };
+                }
                 _ => {}
             }
             batch.push(t);

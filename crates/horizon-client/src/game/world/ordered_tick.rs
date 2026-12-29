@@ -399,6 +399,7 @@ impl Game<'_> {
         // run and again after an explosion, which can move or remove them.
         let mut obstacles: Option<horizon_client::entities::ObstacleGrid> = None;
         let mut nearby = Vec::new();
+        let mut floors = (self.tnts.len() >= 4096).then(horizon_gameplay::tnt::FlatFloors::default);
         // Each list normally advances by one. Hints are checked by join
         // even after a hook, a merge or a blast moved the next resident.
         let (mut next_tnt, mut next_falling, mut next_orb) = (0, 0, 0);
@@ -452,7 +453,7 @@ impl Game<'_> {
                             })
                             .near(area.inflate(Vec3::new(1.0, 1.0, 1.0)), &mut nearby);
                         let count = self.tnts.len();
-                        let detonating = match self.tick_one_tnt(i, &nearby) {
+                        let detonating = match self.tick_one_tnt_on(i, &nearby, floors.as_mut()) {
                             Ok(done) => done,
                             Err(e) => {
                                 first_error.get_or_insert(e);
