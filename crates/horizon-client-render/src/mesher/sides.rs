@@ -1001,7 +1001,9 @@ fn sort_with_compact_limit(
         }
         if use_compact {
             let key = match BUCKETS[b] {
-                Bucket::Side(axis, _) => plane_bin | single_cell_morton2d(quad, axis).map_or(OUTSIDE_2D, u16::from),
+                Bucket::Side(axis, _) => {
+                    plane_bin | single_cell_morton2d(quad, axis).map_or(OUTSIDE_2D, u16::from)
+                }
                 Bucket::Other => single_cell_morton3d(quad).unwrap_or(OUTSIDE_3D),
             };
             morton_keys.push(key);

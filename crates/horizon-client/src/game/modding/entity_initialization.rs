@@ -289,23 +289,31 @@ impl Game<'_> {
         {
             self.entity_initialization.constructing_kind = None;
         }
-        // As in forget_entity_initialization, clear the hit even without
-        // construction listeners. A million unrelated IDs used to walk
-        // every mob a million times before detaching a single passenger.
-        for i in 0..self.mobs.len() {
-            let mob = &self.mobs[i];
-            if mob.accepted_hit.is_some() && removed(mob.id) {
-                self.mobs[i].accepted_hit = None;
+        // A short removal can stop as soon as it finds the mob. For large
+        // packets walk the resident list once, even without listeners.
+        let batch = ids.len() > 4;
+        if batch {
+            for i in 0..self.mobs.len() {
+                let mob = &self.mobs[i];
+                if mob.accepted_hit.is_some() && removed(mob.id) {
+                    self.mobs[i].accepted_hit = None;
+                }
+            }
+            if self.entity_initialization.initialized.is_empty() {
+                return;
             }
         }
-        let initialized = &mut self.entity_initialization.initialized;
-        if initialized.is_empty() {
-            return;
-        }
         for &id in ids {
-            initialized.remove(&Holder::Entity(id as u32));
+            let holder = Holder::Entity(id as u32);
+            if batch {
+                self.entity_initialization.initialized.remove(&holder);
+            } else {
+                self.forget_entity_initialization(holder);
+            }
             if let Some(uuid) = self.remote.as_ref().and_then(|r| r.level_players.get(&id)) {
-                initialized.remove(&Holder::Player(*uuid));
+                self.entity_initialization
+                    .initialized
+                    .remove(&Holder::Player(*uuid));
             }
         }
     }
