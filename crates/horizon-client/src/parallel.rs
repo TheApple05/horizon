@@ -402,6 +402,57 @@ fn release_helpers() {
 /// the lock orders a phase's start against a frame queueing its parts.
 static PHASES: Mutex<usize> = Mutex::new(0);
 
+struct Phase<'a>(&'a Mutex<usize>);
+
+impl Drop for Phase<'_> {
+    fn drop(&mut self) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) -= 1;
+    }
+}
+
+fn reserve_phase(phases: &Mutex<usize>) -> Option<Phase<'_>> {
+    let mut occupied = phases.lock().unwrap_or_else(PoisonError::into_inner);
+    if *occupied != 0 {
+        return None;
+    }
+    *occupied = 1;
+    Some(Phase(phases))
+}
+
+/// Overlap one independent calculation with work that must stay on the
+/// calling thread. A nested phase or a serial tick does both here.
+pub fn alongside<R: Send, O>(
+    helper: impl FnOnce() -> R + Send,
+    owner: impl FnOnce() -> O,
+) -> (R, O) {
+    let pool = if lanes() > 1 && !horizon_threads::serial_tick_all() {
+        try_pool()
+    } else {
+        None
+    };
+    alongside_on(pool, &PHASES, helper, owner)
+}
+
+fn alongside_on<R: Send, O>(
+    pool: Option<&rayon::ThreadPool>,
+    phases: &Mutex<usize>,
+    helper: impl FnOnce() -> R + Send,
+    owner: impl FnOnce() -> O,
+) -> (R, O) {
+    let Some(pool) = pool else {
+        return (helper(), owner());
+    };
+    let Some(_phase) = reserve_phase(phases) else {
+        return (helper(), owner());
+    };
+    let mut result = None;
+    let local = pool.in_place_scope(|scope| {
+        scope.spawn(|_| result = Some(helper()));
+        owner()
+    });
+    (result.expect("scope joined the calculation"), local)
+}
+
 /// A tick phase's `work` on this thread and `lanes - 1` helpers, each taking the phase's parts
 /// until none is left, or all on this thread while another tick phase owns the helpers.
 /// [`PHASES`] stays occupied from before the owner's parts are queued until all have run.
@@ -415,24 +466,12 @@ fn share_out_on(
     phases: &Mutex<usize>,
     work: &(dyn Fn() + Sync),
 ) {
-    /// Takes the phase off the count however it ends, a part's panic included.
-    struct Phase<'a>(&'a Mutex<usize>);
-    impl Drop for Phase<'_> {
-        fn drop(&mut self) {
-            *self.0.lock().unwrap_or_else(PoisonError::into_inner) -= 1;
-        }
-    }
     // Reserve the helpers before queueing work. A second phase could finish every part on its
     // own thread and still have to join empty helper jobs queued behind the first one.
-    let mut occupied = phases.lock().unwrap_or_else(PoisonError::into_inner);
-    if *occupied != 0 {
-        drop(occupied);
+    let Some(_phase) = reserve_phase(phases) else {
         work();
         return;
-    }
-    *occupied = 1;
-    drop(occupied);
-    let _phase = Phase(phases);
+    };
     pool.in_place_scope(|s| {
         for _ in 1..lanes {
             s.spawn(|_| work());
@@ -836,6 +875,27 @@ pub fn par_map_on<T: Sync, R: Send>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn alongside_preserves_owner_and_releases_helpers_after_nested_work() {
+        let caller = std::thread::current().id();
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(1)
+            .build()
+            .unwrap();
+        let phases = Mutex::new(0);
+        let local = std::rc::Rc::new(4);
+        let id = || std::thread::current().id();
+        let (worker, (nested, result)) = alongside_on(Some(&pool), &phases, id, || {
+            assert_eq!(id(), caller);
+            alongside_on(Some(&pool), &phases, id, || local.clone())
+        });
+        assert_ne!(caller, worker);
+        assert_eq!(nested, caller);
+        assert!(std::rc::Rc::ptr_eq(&local, &result));
+        assert_eq!(*phases.lock().unwrap(), 0);
+        assert_eq!(alongside_on(None, &phases, id, id), (caller, caller));
+    }
 
     /// `HORIZON_PARALLEL_TICK` forces a mode for `0`, `1` and `verify`, and asks for Auto for
     /// `auto` instead of forcing one, so the machine still decides; anything else, and no variable,

@@ -266,6 +266,76 @@ impl LegacyRandom {
         jumps
     };
 
+    /// Util.shuffle on a Java-sized list. The lane is held for this whole
+    /// operation and swapping never calls out. Use unsigned 31-bit samples
+    /// and the same final partial-bucket rejection as next_int_bound.
+    #[doc(hidden)]
+    pub fn shuffle_list<T>(&mut self, values: &mut [T]) {
+        if values.len() < 2 {
+            return;
+        }
+        if values.len() > i32::MAX as usize {
+            // Preserve the caller's fallback on an invalid Java bound.
+            for size in (2..=values.len()).rev() {
+                let j = self.next_int_bound(size as i32).unwrap_or(0);
+                values.swap(size - 1, j as usize);
+            }
+            return;
+        }
+        self.sync();
+        for bound in (2..=values.len() as u32).rev() {
+            let swap = if bound.is_power_of_two() {
+                (self.stepped(31) as u32) >> (31 - bound.trailing_zeros())
+            } else {
+                let limit = (1u32 << 31) - bound;
+                loop {
+                    let bits = self.stepped(31) as u32;
+                    let value = bits % bound;
+                    if bits - value <= limit {
+                        break value;
+                    }
+                }
+            };
+            values.swap(bound as usize - 1, swap as usize);
+        }
+    }
+
+    /// Reserve the exact draws for a permutation without moving any data.
+    /// The returned stream can replay it if the order is needed later.
+    /// Only the last partial bucket can require another draw. For powers
+    /// of two there is no partial bucket and the first draw always passes.
+    #[doc(hidden)]
+    pub fn defer_shuffle(&mut self, len: usize) -> Self {
+        assert!(len <= i32::MAX as usize);
+        if len < 2 {
+            return self.clone();
+        }
+        self.sync();
+        let original = self.clone();
+        for bound in (2..=len as u32).rev() {
+            let limit = (1u32 << 31) - bound;
+            let mut bits = self.stepped(31) as u32;
+            while bits > limit && bits - bits % bound > limit {
+                bits = self.stepped(31) as u32;
+            }
+        }
+        original
+    }
+
+    /// Contiguous draws for one owner's read-only work. No lane change
+    /// or other use of the generator can occur between these draws.
+    #[doc(hidden)]
+    pub fn next_floats(&mut self, count: usize) -> Vec<f32> {
+        if count == 0 {
+            return Vec::new();
+        }
+        self.sync();
+        (0..count)
+            .map(|_| self.stepped(24) as f32 * (1.0 / 16_777_216.0))
+            .collect()
+    }
+
+    #[inline]
     fn bits(&mut self, count: u32) -> i32 {
         self.sync();
         self.stepped(count)
@@ -347,6 +417,7 @@ impl RandomSource for LegacyRandom {
     fn next_boolean(&mut self) -> bool {
         self.bits(1) != 0
     }
+    #[inline]
     fn next_float(&mut self) -> f32 {
         self.bits(24) as f32 * (1.0 / 16_777_216.0)
     }
@@ -493,6 +564,49 @@ pub const fn mix_stafford13(mut value: u64) -> u64 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn shuffle_matches_declining_java_bounds_and_redraws() {
+        use super::{LegacyRandom, RandomSource};
+        for seed in [0, 41, -17, i64::MAX] {
+            let mut bulk = LegacyRandom::new(seed);
+            let mut scalar = bulk.clone();
+            for n in [0, 1, 2, 3, 63, 256, 1000, 4096, 100_003] {
+                let mut deferred = bulk.clone();
+                let mut copy = deferred.defer_shuffle(n);
+                let mut actual = (0..n).collect::<Vec<_>>();
+                let mut expected = actual.clone();
+                bulk.shuffle_list(&mut actual);
+                for size in (2..=n).rev() {
+                    let j = scalar.next_int_bound(size as i32).unwrap();
+                    expected.swap(size - 1, j as usize);
+                }
+                assert_eq!(actual, expected);
+                let mut replay = (0..n).collect::<Vec<_>>();
+                copy.shuffle_list(&mut replay);
+                assert_eq!(replay, expected);
+                let next = scalar.next_long();
+                assert_eq!(bulk.next_long(), next);
+                assert_eq!(deferred.next_long(), next);
+                assert_eq!(copy.next_long(), next);
+            }
+        }
+    }
+
+    #[test]
+    fn consecutive_floats_keep_the_following_draw() {
+        use super::{LegacyRandom, RandomSource};
+        let mut level = LegacyRandom::new(173);
+        let mut single = level.clone();
+        for n in [0, 1, 2, 1352, 1352] {
+            let row = level.next_floats(n);
+            assert_eq!(row.len(), n);
+            for value in row {
+                assert_eq!(value.to_bits(), single.next_float().to_bits());
+            }
+            assert_eq!(level.next_long(), single.next_long());
+        }
+    }
+
     #[test]
     fn skipped_draws_are_next_int_bound_draws() {
         use super::{LegacyRandom, RandomSource};

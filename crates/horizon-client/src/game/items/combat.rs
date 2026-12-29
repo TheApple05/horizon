@@ -87,6 +87,10 @@ pub(super) struct AirMemo {
     pub(super) cursor: Option<(u64, u64)>,
     /// The complete table was proven free of colliders by section palettes.
     pub(super) clear_box: bool,
+    /// Heights where a collider is possible. A cleared bit certifies that
+    /// entire layer even when the same section contains a floor.
+    pub(super) blocked_layers: u32,
+    pub(super) layers: super::explosion::Layers,
     /// `World::section_stamps` of the table's box when its columns were forgotten.
     pub(super) stamps: Vec<Option<(u64, u32)>>,
     pub(super) table: horizon_core::geometry::ColumnMask,

@@ -1,3 +1,4 @@
 horizon-client game::remote::tests::received_blast_animates_during_a_slow_turn_and_waits_under_tick_freeze lib daily resources
 horizon-client game::tnt_draw::tests::visible_tnt_matches_the_scalar_vertex_stream lib daily resources
+horizon-client game::explosion::cells::tests::mixed_cube_captures_all_eight_sections_before_edits lib daily resources
 horizon-client game::remote::tests::tnt_wire_updates_reach_hooks_and_the_replay_mirror_once lib daily resources

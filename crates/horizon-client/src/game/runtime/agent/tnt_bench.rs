@@ -194,7 +194,7 @@ impl Probe {
         id: u32,
         center: [f64; 3],
         hits: usize,
-        targets: &[[i32; 3]],
+        targets: impl FnOnce() -> Vec<[i32; 3]>,
         host: Option<&crate::game::lan::LanHost>,
     ) {
         self.exploded += 1;
@@ -203,7 +203,7 @@ impl Probe {
             a.exploded.insert(id);
             a.digest.write_u32(id.wrapping_sub(self.first_id));
             center.map(f64::to_bits).hash(&mut a.digest);
-            targets.hash(&mut a.digest);
+            targets().as_slice().hash(&mut a.digest);
             if self.ticks >= a.trace_from {
                 a.record(
                     self.ticks,

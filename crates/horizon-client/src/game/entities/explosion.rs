@@ -205,8 +205,90 @@ static RAY_STEPS: LazyLock<Vec<[f64; 3]>> = LazyLock::new(|| {
     steps
 });
 
+#[path = "explosion/cells.rs"]
+mod cells;
+#[path = "explosion/layers.rs"]
+mod layers;
 #[path = "explosion/power_four.rs"]
 mod power_four;
+pub(super) use layers::Layers;
+
+/// Draw the 1,352 independent powers before the first entity can change
+/// the random stream. The worker has no world or random generator.
+struct DrawnRays {
+    center: [f64; 3],
+    lo: [i32; 3],
+    draws: Vec<f32>,
+}
+
+impl DrawnRays {
+    fn collect(
+        self,
+        terrain: Option<(&cells::Snapshot, &horizon_client::blocks::BlockFacts)>,
+    ) -> BlockList {
+        if terrain.is_none() {
+            let count = power_four::air_count(self.center, self.lo, &self.draws);
+            return BlockList::Air { rays: self, count };
+        }
+        BlockList::FirstVisits(self.first_visits(terrain))
+    }
+
+    fn first_visits(
+        self,
+        terrain: Option<(&cells::Snapshot, &horizon_client::blocks::BlockFacts)>,
+    ) -> Vec<Key> {
+        let mut stream = self.draws.into_iter();
+        let draw = |it: &mut std::vec::IntoIter<f32>| it.next().expect("one power per ray");
+        let added = if let Some((snapshot, facts)) = terrain {
+            power_four::walk::<false, _>(&mut stream, self.center, self.lo, draw, |_, p| {
+                snapshot.cost(facts, p)
+            })
+        } else {
+            power_four::walk::<true, _>(&mut stream, self.center, self.lo, draw, |_, _| 0.0)
+        };
+        debug_assert_eq!(stream.len(), 0);
+        added
+    }
+}
+
+/// A listener can replace a list and its order. Without listeners the
+/// first visit to each position is enough to reproduce the Java set.
+enum BlockList {
+    Ordered(Vec<[i32; 3]>),
+    FirstVisits(Vec<Key>),
+    Air { rays: DrawnRays, count: usize },
+}
+
+impl BlockList {
+    fn ordered(self) -> Vec<[i32; 3]> {
+        let keys = match self {
+            Self::Ordered(list) => return list,
+            Self::FirstVisits(added) => added,
+            Self::Air { rays, count } => {
+                let keys = rays.first_visits(None);
+                debug_assert_eq!(keys.len(), count);
+                keys
+            }
+        };
+        java_hash_map::put_order(keys)
+            .into_iter()
+            .map(|k| k.0)
+            .collect()
+    }
+
+    fn len(&self) -> usize {
+        match self {
+            Self::Ordered(v) => v.len(),
+            Self::FirstVisits(v) => v.len(),
+            Self::Air { count, .. } => *count,
+        }
+    }
+}
+
+enum Targets {
+    Ready(Vec<[i32; 3]>),
+    Shared(DrawnRays, Option<cells::Snapshot>),
+}
 
 /// What a blast's rays learnt of the cells around its centre, which thousands of their steps
 /// share. A cell outside the grid (a blast far larger than TNT's) is asked and put each time.
@@ -349,12 +431,32 @@ pub(super) fn blast_spares_decorations(
 const RAY_SLACK: f64 = 1.0e-3;
 const AIR_MEMO_REACH: i32 = 12;
 
-/// In a certified empty cube the usual TNT exposure rays miss, even
-/// when the blast lies inside the TNT. A zero-length ray visits no cell
-/// (traverse_blocks_in_height returns Ok(None)). Leave room for the full
-/// 0.98 box, half a ray step, RAY_SLACK and rounding at the far edge.
+/// In empty space even a zero-length exposure ray misses. At the far
+/// end leave room for the full 0.98 box, the ray offset and RAY_SLACK.
+/// At very short distances blast_direction returns zero instead of
+/// dividing by the length, so keep that path for those.
 fn within_empty_tnt_cube(distance: f64) -> bool {
-    distance <= f64::from(AIR_MEMO_REACH - 3)
+    (1.0e-4..=f64::from(AIR_MEMO_REACH - 3)).contains(&distance)
+}
+
+/// A layer containing even one possible collider cannot be certified.
+/// Find the uninterrupted air between the closest such layers above and
+/// below the centre. X/Z are covered by within_empty_tnt_cube. Account
+/// for the whole TNT box and leave twice the usual ray padding at faces.
+fn clear_tnt_heights(memo: &super::combat::AirMemo) -> [f64; 2] {
+    let origin = f64::from(memo.lo[1]);
+    let mid = AIR_MEMO_REACH;
+    let below = memo.blocked_layers & ((1u32 << mid) - 1);
+    let above = memo.blocked_layers >> mid;
+    let low_y = origin + f64::from(32 - below.leading_zeros()) + RAY_SLACK * 2.0;
+    let high_y =
+        origin + f64::from(mid) + f64::from(above.trailing_zeros()).min(f64::from(mid + 1))
+            - RAY_SLACK * 2.0;
+    if (low_y..=high_y).contains(&memo.center[1]) {
+        [low_y, high_y - horizon_gameplay::tnt::PrimedTnt::SIZE]
+    } else {
+        [f64::INFINITY, f64::NEG_INFINITY]
+    }
 }
 /// The first and last cell of an axis that rays with ends from `a` to `b` can visit.
 fn ray_cells(a: f64, b: f64) -> (i32, i32) {
@@ -378,8 +480,11 @@ fn collider_memo_clear(
     }
     let a: [usize; 3] = std::array::from_fn(|k| (lo[k] - memo.lo[k]) as usize);
     let b: [usize; 3] = std::array::from_fn(|k| (hi[k] - memo.lo[k]) as usize + 1);
-    if memo.clear_box && (0..3).all(|k| b[k] <= memo.table.dims()[k]) {
-        return Some(true);
+    if (0..3).all(|k| b[k] <= memo.table.dims()[k]) {
+        let heights = (1u32 << b[1]) - (1u32 << a[1]);
+        if memo.clear_box || memo.blocked_layers & heights == 0 {
+            return Some(true);
+        }
     }
     let (at, height) = (memo.lo, memo.table.dims()[1] as i32);
     let held = memo.table.any(a, b, |x, z| {
@@ -420,7 +525,9 @@ fn collider_memo_marked(
         p.y.wrapping_sub(lo[1]) as u32 as usize,
         p.z.wrapping_sub(lo[2]) as u32 as usize,
     ];
-    if memo.clear_box && (0..3).all(|k| cell[k] < memo.table.dims()[k]) {
+    if (0..3).all(|k| cell[k] < memo.table.dims()[k])
+        && (memo.clear_box || memo.blocked_layers & (1 << cell[1]) == 0)
+    {
         return Some(false);
     }
     let height = memo.table.dims()[1] as i32;
@@ -485,6 +592,28 @@ struct Hit {
     dist: f64,
     exposure: f32,
     push: Vec3,
+}
+
+/// Unmodified primed TNT in a proven clear band. Its direction starts
+/// at the feet, resistance is zero and every exposure ray misses.
+/// Preserve the divisions before scaling, including the eye-height add.
+#[inline]
+fn open_tnt_hit(center: [f64; 3], diameter: f64, feet: Vec3) -> Option<Hit> {
+    let distance = blast_distance(center, [feet.x, feet.y, feet.z]);
+    let dist = distance / diameter;
+    if !(0.0..=1.0).contains(&dist) || !within_empty_tnt_cube(distance) {
+        return None;
+    }
+    let scale = 1.0 - dist;
+    Some(Hit {
+        dist,
+        exposure: 1.0,
+        push: Vec3::new(
+            (feet.x - center[0]) / distance * scale,
+            (feet.y + 0.0 - center[1]) / distance * scale,
+            (feet.z - center[2]) / distance * scale,
+        ),
+    })
 }
 
 /// Apply blast damage when the mob's team and wither immunity allow it.
@@ -863,6 +992,14 @@ impl Game<'_> {
         &self,
         center: [f64; 3],
     ) -> Option<std::cell::RefMut<'_, super::combat::AirMemo>> {
+        self.collider_memo_for(center, false)
+    }
+
+    fn collider_memo_for(
+        &self,
+        center: [f64; 3],
+        batch: bool,
+    ) -> Option<std::cell::RefMut<'_, super::combat::AirMemo>> {
         if !center.iter().all(|v| v.is_finite() && v.abs() < 3.0e7) {
             return None;
         }
@@ -871,7 +1008,13 @@ impl Game<'_> {
             memo.center = center;
             memo.asked = 0;
         }
-        memo.asked = memo.asked.saturating_add(1);
+        // A known run of neighbours can fill the table before its first
+        // contact. A new centre must still take the full validation path.
+        memo.asked = if batch && memo.asked < 3 {
+            3
+        } else {
+            memo.asked.saturating_add(1)
+        };
         if memo.asked < 3 {
             return None;
         }
@@ -904,9 +1047,17 @@ impl Game<'_> {
             memo.stamps = stamps;
             memo.lo = lo;
             memo.table.reset([side as usize; 3]);
-            memo.clear_box = !self
+            memo.blocked_layers = if !self
                 .world
-                .may_hold(lo, hi, |s| self.collision.may_collide(s));
+                .may_hold(lo, hi, |s| self.collision.may_collide(s))
+            {
+                0
+            } else if !self.collision.may_collide(self.world.air) {
+                memo.layers.occupied(&self.world, lo, hi, self.world.air)
+            } else {
+                u32::MAX
+            };
+            memo.clear_box = memo.blocked_layers == 0;
         }
         memo.cursor = Some(cursor);
         Some(memo)
@@ -1067,11 +1218,6 @@ impl Game<'_> {
         if rules.portal_proof && &*f.name == "minecraft:nether_portal" {
             return (None, true);
         }
-        let fluid = if f.fluid != Fluid::None {
-            100.0f32
-        } else {
-            0.0
-        };
         // A primed TNT minecart's rails and the blocks they
         // stand on: no resistance, and never blown up.
         let spared = rules.rail_proof
@@ -1079,10 +1225,10 @@ impl Game<'_> {
                 || self.rail(None, pos[0], pos[1] + 1, pos[2]).is_some());
         let resistance = match rules.resists {
             Some((at, resistance)) if at == pos => Some(resistance),
-            // Air, most of what a blast reads, is told by its id before any name compare.
-            _ if f.fluid != Fluid::None
-                || (state != self.res.facts().air && !self.res.facts().is_air(state)) =>
-            {
+            _ => {
+                let Some(fluid) = cells::fluid_floor(self.res.facts(), state, f.fluid) else {
+                    return (None, spared);
+                };
                 let immune = rules
                     .wither_immune
                     .as_ref()
@@ -1114,7 +1260,6 @@ impl Game<'_> {
                 };
                 Some(blast_resistance(base, rules.cap, kept))
             }
-            _ => None,
         };
         (resistance, spared)
     }
@@ -1157,7 +1302,7 @@ impl Game<'_> {
         resists: Option<([i32; 3], f32)>,
         portal_proof: bool,
         explosion: &ExplosionStart<'_>,
-    ) -> Vec<[i32; 3]> {
+    ) -> Targets {
         let (min_y, max_y) = self.with_level(|_, level, _| {
             use horizon_world::level::LevelAccess;
             (level.min_y(), level.max_y())
@@ -1177,7 +1322,7 @@ impl Game<'_> {
                     && (-30_000_000..30_000_000).contains(&pos[2])
                     && seen.insert(*pos)
             });
-            return given;
+            return Targets::Ready(given);
         }
         let rules = self.blast_rules(resists, portal_proof);
         // A cell's answer may serve later rays only if asking it again would run no mod
@@ -1212,8 +1357,32 @@ impl Game<'_> {
             {
                 // Each blast consults the current palettes. In mixed sections
                 // ask the original calculator once per cell, as RayGrid does.
-                let air = facts.get(facts.air).fluid == Fluid::None
-                    && !self.world.may_hold(lo, hi, |state| state != facts.air);
+                let occupied = if facts.get(facts.air).fluid == Fluid::None {
+                    self.blast_layers(lo, hi, facts.air)
+                } else {
+                    u32::MAX
+                };
+                let air = occupied == 0;
+                // Only detonate and knockback listeners inspect the block list
+                // during the entity pass. Preserve their synchronous path,
+                // including the complete modded game and test-hook overrides.
+                let ordinary = !cfg!(feature = "rng-trace")
+                    && self.tnts.len() >= 512
+                    && self.world.air == facts.air
+                    && facts.get(facts.air).fluid == Fluid::None
+                    && mod_api::__private::mods().is_empty()
+                    && !mod_api::__private::listened(mod_api::HookId::ExplosionResistance)
+                    && !mod_api::__private::listened(mod_api::HookId::ExplosionDetonate)
+                    && !mod_api::__private::listened(mod_api::HookId::ExplosionKnockback);
+                let snapshot = if ordinary && !air {
+                    cells::Snapshot::take(&self.world, lo, hi, occupied)
+                } else {
+                    None
+                };
+                if ordinary && (air || snapshot.is_some()) {
+                    let draws = self.world.random.next_floats(RAY_STEPS.len());
+                    return Targets::Shared(DrawnRays { center, lo, draws }, snapshot);
+                }
                 let added = if air {
                     power_four::walk::<true, _>(
                         &mut self.world.random,
@@ -1229,6 +1398,11 @@ impl Game<'_> {
                         lo,
                         |g| g.world.random.next_float(),
                         |g, pos| {
+                            // Even beside a stone floor most visited layers
+                            // can still be certified as the default air.
+                            if occupied & (1 << (pos[1] - lo[1])) == 0 {
+                                return 0.0;
+                            }
                             let (resistance, spared) =
                                 g.cell_explosion_resistance(pos, &rules, explosion, None);
                             debug_assert!(!spared);
@@ -1236,10 +1410,7 @@ impl Game<'_> {
                         },
                     )
                 };
-                return java_hash_map::put_order(added)
-                    .into_iter()
-                    .map(|k| k.0)
-                    .collect();
+                return Targets::Ready(BlockList::FirstVisits(added).ordered());
             }
         }
         let mut grid = RayGrid::new(center, radius);
@@ -1314,7 +1485,7 @@ impl Game<'_> {
         }
         // Java iterates its `HashSet`, whose order the shuffle then starts from.
         let order = java_hash_map::put_order(added);
-        order.into_iter().map(|k| k.0).collect()
+        Targets::Ready(order.into_iter().map(|k| k.0).collect())
     }
     /// `ServerExplosion.hurtEntities` for the player: damage scaled by
     /// distance and exposure, through a raised shield (`hurtServer` blocks
@@ -1536,7 +1707,6 @@ impl Game<'_> {
         diameter: f64,
         blast: &Blast,
         seen: bool,
-        vanilla_tnt_in_air: bool,
     ) -> Option<Hit> {
         if entity.ignores_explosion(blast) || !entity.pushed_by_explosion() {
             return None;
@@ -1547,9 +1717,7 @@ impl Game<'_> {
         if dist > 1.0 {
             return None;
         }
-        let exposure = if seen && vanilla_tnt_in_air && within_empty_tnt_cube(distance) {
-            1.0
-        } else {
+        let exposure = {
             let b = entity.explosion_box();
             let (lo, hi) = (b.min_position(), b.max_position());
             if seen {
@@ -1827,29 +1995,39 @@ impl Game<'_> {
                 && let Some(rest) = cursor.remaining_tnt(&self.tnts)
             {
                 let seen = hurts || knockback != 0.0;
-                let mut clear = false;
-                for (n, i) in std::iter::once(first).chain(rest).enumerate() {
-                    // The third query can establish the empty cube. This
-                    // loop edits only velocity, so no change to blocks or
-                    // chunks can invalidate it between these neighbours.
-                    if n == 2 && seen {
-                        clear = self.collider_memo(center).is_some_and(|m| m.clear_box);
-                    }
+                // No callbacks run in this batch. Removing a TNT is the
+                // only operation that can change these answers mid-blast.
+                let check_removed = !self.persist.removals.is_empty()
+                    || !self.persist.destroying_vehicles.is_empty()
+                    || !self.no_removal_pending();
+                // This loop edits only velocity. Terrain cannot change
+                // between neighbours, and the borrow ends before the loop.
+                let clearance = if seen && rest.len() >= 2 {
+                    self.collider_memo_for(center, true)
+                        .as_deref()
+                        .map(clear_tnt_heights)
+                } else {
+                    None
+                };
+                let [low, high] = clearance.unwrap_or([f64::INFINITY, f64::NEG_INFINITY]);
+                for i in std::iter::once(first).chain(rest) {
                     let t = &self.tnts[i];
                     if t.is_removed()
-                        || t.selector_target()
-                            .is_some_and(|target| self.target_removed(&target))
+                        || (check_removed
+                            && t.selector_target()
+                                .is_some_and(|target| self.target_removed(&target)))
                     {
                         continue;
                     }
-                    let Some(hit) = self.blast_hit(
-                        t,
-                        center,
-                        diameter,
-                        &blast,
-                        seen,
-                        clear && t.size_answer.is_none(),
-                    ) else {
+                    let hit =
+                        if t.position.y >= low && t.position.y <= high && t.size_answer.is_none() {
+                            open_tnt_hit(center, diameter, t.position)
+                        } else {
+                            None
+                        };
+                    let Some(hit) =
+                        hit.or_else(|| self.blast_hit(t, center, diameter, &blast, seen))
+                    else {
                         continue;
                     };
                     #[cfg(feature = "testing")]
@@ -1882,7 +2060,7 @@ impl Game<'_> {
             let visited = with_entity!(self, handle, e => self.combat.visits(e.id()));
             let hit = if visited {
                 let seen = hurts || knockback != 0.0;
-                with_entity!(self, handle, e => self.blast_hit(e, center, diameter, &blast, seen, false))
+                with_entity!(self, handle, e => self.blast_hit(e, center, diameter, &blast, seen))
             } else {
                 None
             };
@@ -2510,12 +2688,7 @@ impl Game<'_> {
             .tnt_probe
             .as_ref()
             .and_then(|probe| probe.timer());
-        let mut targets =
-            self.exploded_positions(center, radius, resists, source.portal_proof, &start);
-        // `shouldBlockExplode`: a calculator that explodes no blocks keeps none.
-        if !self.blast_explodes_blocks() {
-            targets.clear();
-        }
+        let blocks = self.exploded_positions(center, radius, resists, source.portal_proof, &start);
         // The walks that hurt entities follow the list a listening
         // `explosion_detonate` leaves: a blast set off inside one of them
         // (its own detonate, a nested `level_explode`) keeps its own list.
@@ -2525,22 +2698,76 @@ impl Game<'_> {
         }
         let outer = std::mem::take(&mut self.combat.blast_hit_list);
         let outer_ids = std::mem::take(&mut self.combat.blast_hit_ids);
-        self.explosion_detonate(center, radius, source.tnt_owner, &mut targets);
-        let pushed = self.explosion_hurt_entities(
-            center,
-            radius,
-            damage_type,
-            interaction,
-            &targets,
-            source.entity,
-        );
+        let (targets, pushed) = match blocks {
+            Targets::Ready(mut list) => {
+                if !self.blast_explodes_blocks() {
+                    list.clear();
+                }
+                self.explosion_detonate(center, radius, source.tnt_owner, &mut list);
+                let pushed = self.explosion_hurt_entities(
+                    center,
+                    radius,
+                    damage_type,
+                    interaction,
+                    &list,
+                    source.entity,
+                );
+                (BlockList::Ordered(list), pushed)
+            }
+            // There is no calculator and no hook can observe the list. Join
+            // before the shuffle, block checks, packet counts and probe.
+            Targets::Shared(rays, snapshot) => {
+                let read = self.res.clone();
+                let terrain = snapshot.as_ref().map(|s| (s, read.facts()));
+                horizon_client::parallel::alongside(
+                    || rays.collect(terrain),
+                    || {
+                        self.explosion_hurt_entities(
+                            center,
+                            radius,
+                            damage_type,
+                            interaction,
+                            &[],
+                            source.entity,
+                        )
+                    },
+                )
+            }
+        };
         self.combat.blast_hit_list = outer;
         self.combat.blast_hit_ids = outer_ids;
         #[cfg(feature = "testing")]
         if let (Some(p), Some(t)) = (&mut self.agent.tnt_probe, &mut timer) {
             p.lap(t, 2);
         }
-        let _hits = self.explosion_block_step(&mut targets, radius, interaction, fire, &start)?;
+        // Recheck the actual cells *after* all entity damage. When they
+        // are all air and there is no fire, only the count and the random
+        // stream escape this step. Keep the exact order available to an
+        // observer without constructing the Java table or moving blocks.
+        let block_count = targets.len();
+        let empty = interaction.affects_blocklike()
+            && !fire
+            && match &targets {
+                BlockList::Ordered(_) => false,
+                BlockList::FirstVisits(keys) => self.explosion_only_air(keys.iter().map(|k| k.0)),
+                BlockList::Air { rays, .. } => {
+                    // Damage and nested explosions can change the world. Check
+                    // the whole conservative box again, then replay the initial
+                    // air walk if even one potentially occupied cell remains.
+                    let facts = self.res.facts();
+                    self.world.air == facts.air
+                        && facts.is_air(facts.air)
+                        && self.blast_layers(rays.lo, rays.lo.map(|v| v + 14), facts.air) == 0
+                }
+            };
+        let (_targets, _shuffle, _hits) = if empty {
+            let draws = self.world.random.defer_shuffle(block_count);
+            (targets, Some(draws), 0)
+        } else {
+            let mut list = targets.ordered();
+            let hits = self.explosion_block_step(&mut list, radius, interaction, fire, &start)?;
+            (BlockList::Ordered(list), None, hits)
+        };
         #[cfg(feature = "testing")]
         if let (Some(p), Some(t)) = (&mut self.agent.tnt_probe, &mut timer) {
             p.lap(t, 3);
@@ -2552,7 +2779,6 @@ impl Game<'_> {
         }
         // ServerLevel.explode sends toBlow.size() whatever the interaction, and
         // `ServerExplosion.isSmall` also covers an explosion that keeps blocks.
-        let block_count = targets.len();
         let small = radius < 2.0 || interaction == BlockInteraction::Keep;
         let emitter = effects.emitter(small);
         // A server with no window never draws these (each client makes its own
@@ -2575,7 +2801,19 @@ impl Game<'_> {
             if let Some(t) = &mut timer {
                 probe.lap(t, 4);
             }
-            probe.blast(id, center, _hits, &targets, self.lan.as_ref());
+            probe.blast(
+                id,
+                center,
+                _hits,
+                || {
+                    let mut list = _targets.ordered();
+                    if let Some(mut draws) = _shuffle {
+                        draws.shuffle_list(&mut list);
+                    }
+                    list
+                },
+                self.lan.as_ref(),
+            );
         }
         Ok(())
     }
@@ -2625,15 +2863,12 @@ impl Game<'_> {
             self.explosion_trigger_blocks(targets)?;
         } else if interaction != BlockInteraction::Keep {
             // Util.shuffle(list, level.random)
-            for i in (2..=targets.len()).rev() {
-                let swap = self.world.random.next_int_bound(i as i32).unwrap_or(0) as usize;
-                targets.swap(i - 1, swap);
-            }
+            self.world.random.shuffle_list(targets);
             let mut drops = ExplosionDrops::default();
             // A mid-air blast still shuffles and reports the full list.
             // Test after hooks and entity damage. A single non-air cell
             // requires the ordered walk: one hit can change the next one.
-            if !self.explosion_only_air(targets) {
+            if !self.explosion_only_air(targets.iter().copied()) {
                 for &pos in targets.iter() {
                     if self.explosion_hit_block(pos, radius, interaction, start, &mut drops)? {
                         hit += 1;
@@ -2671,12 +2906,13 @@ impl Game<'_> {
         }
         Ok(hit)
     }
-    fn explosion_only_air(&self, targets: &[[i32; 3]]) -> bool {
+    fn explosion_only_air(&self, mut targets: impl ExactSizeIterator<Item = [i32; 3]>) -> bool {
         if targets.len() < 64 {
             return false;
         }
-        let (mut lo, mut hi) = (targets[0], targets[0]);
-        for p in &targets[1..] {
+        let mut lo = targets.next().expect("at least 64 cells");
+        let mut hi = lo;
+        for p in targets {
             for axis in 0..3 {
                 lo[axis] = lo[axis].min(p[axis]);
                 hi[axis] = hi[axis].max(p[axis]);
@@ -2685,7 +2921,21 @@ impl Game<'_> {
         let facts = self.res.facts();
         !horizon_client::block_contact::may_hold_near(&self.world, lo, hi, |state| {
             !facts.is_air(state)
-        })
+        }) || ((0..3).all(|k| i64::from(hi[k]) - i64::from(lo[k]) < 15)
+            && facts.is_air(facts.air)
+            && self.blast_layers(lo, hi, facts.air) == 0)
+    }
+
+    fn blast_layers(&self, lo: [i32; 3], hi: [i32; 3], air: BlockStateId) -> u32 {
+        if !self.world.may_hold(lo, hi, |s| s != air) {
+            return 0;
+        }
+        self.combat
+            .air_memo
+            .try_borrow_mut()
+            .map_or(u32::MAX, |mut m| {
+                m.layers.occupied(&self.world, lo, hi, air)
+            })
     }
 
     fn explosion_hit_block(
@@ -3202,6 +3452,71 @@ mod tests {
     }
 
     #[test]
+    fn open_tnt_matches_the_full_direction_on_the_radius_and_near_the_source() {
+        let center = [0.0, -0.0, 0.0];
+        for edge in [0.0_f64, 1.0e-4, 1.0, 8.0, 9.0] {
+            for x in [edge.next_down(), edge, edge.next_up()] {
+                for p in [[x, -0.0, -0.0], [0.0, x, 0.0], [x, -x, x]] {
+                    let distance = blast_distance(center, p);
+                    let Some(hit) = open_tnt_hit(center, 8.0, Vec3::new(p[0], p[1], p[2])) else {
+                        assert!(!(1.0e-4..=8.0).contains(&distance));
+                        continue;
+                    };
+                    let dir = blast_direction(center, [p[0], p[1] + 0.0, p[2]]);
+                    let expected = dir.map(|v| (v * (1.0 - distance / 8.0)).to_bits());
+                    assert_eq!(hit.exposure, 1.0);
+                    assert_eq!(hit.dist.to_bits(), (distance / 8.0).to_bits());
+                    assert_eq!(
+                        [hit.push.x, hit.push.y, hit.push.z].map(f64::to_bits),
+                        expected
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn pure_air_work_preserves_every_draw_and_ordered_target() {
+        for center in [
+            [0.0_f64, 199.0, 0.0],
+            [-1.0e-15, 83.357, -12.5],
+            [29_999_991.99, 253., -22.9],
+        ] {
+            let lo = center.map(|p| floor_i32_in_range(p) - 7);
+            let mut level = LegacyRandom::new(91);
+            let mut serial = level.clone();
+            let found = power_four::walk::<true, _>(
+                &mut serial,
+                center,
+                lo,
+                |r| r.next_float(),
+                |_, _| 0.0,
+            );
+            let expected: Vec<_> = java_hash_map::put_order(found)
+                .into_iter()
+                .map(|k| k.0)
+                .collect();
+            let rays = DrawnRays {
+                center,
+                lo,
+                draws: level.next_floats(RAY_STEPS.len()),
+            };
+            let (targets, next) =
+                horizon_client::parallel::alongside(|| rays.collect(None), || level.next_long());
+            assert_eq!(targets.len(), expected.len());
+            let mut replay = level.defer_shuffle(targets.len());
+            let mut targets = targets.ordered();
+            assert_eq!(targets, expected);
+            assert_eq!(next, serial.next_long());
+            let mut expected = expected;
+            serial.shuffle_list(&mut expected);
+            replay.shuffle_list(&mut targets);
+            assert_eq!(targets, expected);
+            assert_eq!(level.next_long(), serial.next_long());
+        }
+    }
+
+    #[test]
     #[ignore = "daily"]
     fn air_explosion_keeps_shuffle_and_rechecks_the_current_world() {
         use crate::game::native_entity_refs::tests::with_game;
@@ -3225,7 +3540,7 @@ mod tests {
             }
             let next = game.world.random.next_int();
             game.world.random.set_seed(92);
-            assert!(game.explosion_only_air(&positions));
+            assert!(game.explosion_only_air(positions.iter().copied()));
             assert_eq!(
                 game.explosion_block_step(&mut positions, 4.0, mode, false, &start)
                     .unwrap(),
@@ -3240,7 +3555,7 @@ mod tests {
                 .default_state("minecraft:dirt")
                 .unwrap();
             game.world.set(3, 64, 3, dirt).unwrap();
-            assert!(!game.explosion_only_air(&positions));
+            assert!(!game.explosion_only_air(positions.iter().copied()));
             assert_eq!(
                 game.explosion_block_step(&mut positions, 4.0, mode, false, &start)
                     .unwrap(),
@@ -3542,7 +3857,12 @@ mod tests {
                 source: None,
                 owner: None,
             });
-            let got = game.exploded_positions(center, radius, resists, portal_proof, &start);
+            let got = match game.exploded_positions(center, radius, resists, portal_proof, &start) {
+                Targets::Ready(list) => list,
+                Targets::Shared(rays, snapshot) => rays
+                    .collect(snapshot.as_ref().map(|s| (s, game.res.facts())))
+                    .ordered(),
+            };
             // Not the centres with no x or far past the level, which find next to nothing.
             if center[0].abs() < 1.0e9 {
                 assert!(expected.len() > 20, "{center:?}: {}", expected.len());
@@ -4250,7 +4570,7 @@ mod exposure_shortcut_tests {
         assert!(game.collider_memo(origin).is_some_and(|m| m.clear_box));
         let size = horizon_gameplay::tnt::PrimedTnt::SIZE;
         let half = size * 0.5;
-        for d in [0.0_f64, 0.25, 1.0, 2.25, 4.0, 8.0, 9.0] {
+        for d in [0.0_f64, 1.0e-4, 0.125, 0.5, 1.0, 2.25, 4.0, 8.0, 9.0] {
             for dir in [
                 [1.0, 0.0, 0.0],
                 [0.0, 1.0, 0.0],
@@ -4266,6 +4586,29 @@ mod exposure_shortcut_tests {
                     }
                 }
             }
+        }
+        // A floor and ceiling within the same sections leave a useful
+        // empty band. Check the last accepted heights against actual rays,
+        // and make sure a newly placed wall cancels it immediately.
+        for command in ["setblock 18 228 16 stone", "setblock 18 233 16 stone"] {
+            assert!(game.run_command(command));
+        }
+        let [lower, upper] = super::clear_tnt_heights(&game.collider_memo(origin).unwrap());
+        assert!(lower > 229.0 && upper + size < 233.0 && lower < upper);
+        for y in [lower, 231.0, upper] {
+            let lo = [20.5 - half, y, 16.5 - half];
+            let hi = [20.5 + half, y + size, 16.5 + half];
+            assert_eq!(game.seen_percent_rays(origin, lo, hi, None, false), 1.0);
+        }
+        assert!(game.run_command("setblock 18 231 16 stone"));
+        let [lower, upper] = super::clear_tnt_heights(&game.collider_memo(origin).unwrap());
+        assert!(lower > upper);
+        for command in [
+            "setblock 18 228 16 air",
+            "setblock 18 231 16 air",
+            "setblock 18 233 16 air",
+        ] {
+            assert!(game.run_command(command));
         }
         // Exercise the same table across a write in the blast's column
         // range, with a stationary centre and no entity motion.

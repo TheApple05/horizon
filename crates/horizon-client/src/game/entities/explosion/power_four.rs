@@ -59,7 +59,7 @@ fn cell_key(lo: [i32; 3], i: usize) -> Key {
     ])
 }
 
-/// Same draws, rounded power cutoffs and insertion order as the general
+/// Same draws, per-step subtractions and insertion order as the general
 /// walk. Only used inside the border with no calculator, overrides or
 /// resistance callbacks and ordinary (nonnegative) cell resistance.
 pub(super) fn walk<const AIR: bool, C>(
@@ -69,66 +69,18 @@ pub(super) fn walk<const AIR: bool, C>(
     draw: impl Fn(&mut C) -> f32,
     cost: impl Fn(&mut C, [i32; 3]) -> f32,
 ) -> Vec<Key> {
-    let offset = std::array::from_fn(|k| center[k] - f64::from(lo[k]));
-    let start = packed(offset);
-    if AIR && let Some(masks) = air::warm(offset) {
-        return air::gather(ctx, center, lo, draw, start, masks);
-    }
-    let mut fresh = [1u8; 4096];
-    let mut costs = if AIR { Vec::new() } else { vec![-1.0f32; 4096] };
-    let mut added = if AIR {
-        Vec::new()
-    } else {
-        Vec::with_capacity(1024)
-    };
-    // Open air walks the full length of every ray. Record each first
-    // visit as a compact index and expand the coordinates just once at
-    // the end. An extra slot accommodates repeats after a full table.
-    let mut order = [0u16; 4097];
-    let mut count = 0;
-    for (ray, &delta) in DELTAS.iter().enumerate() {
-        let mut power = 4.0 * (0.7 + draw(ctx) * 0.6);
-        let mut at = start;
-        let mut i = 0x777;
-        let mut n = 0;
-        loop {
-            if !AIR {
-                let take = &mut costs[i];
-                if *take < 0.0 {
-                    *take = cost(ctx, cell_key(lo, i).0);
-                    debug_assert!(*take >= 0.0);
-                }
-                power -= *take;
-                if power <= 0.0 {
-                    break;
-                }
-            }
-            if AIR {
-                order[count] = i as u16;
-                count += usize::from(fresh[i]);
-                fresh[i] = 0;
-            } else if fresh[i] != 0 {
-                fresh[i] = 0;
-                added.push(cell_key(lo, i));
-            }
-            power -= 0.225_000_01;
-            if power <= 0.0 {
-                break;
-            }
-            n += 1;
-            debug_assert!(n < 24);
-            at = at.wrapping_add(delta);
-            i = cell_index(center, lo, ray, n, at);
-        }
-    }
-    if AIR {
-        order[..count]
-            .iter()
-            .map(|&i| cell_key(lo, usize::from(i)))
-            .collect()
-    } else {
-        added
-    }
+    air::collect::<AIR, _>(ctx, center, lo, draw, cost)
+}
+
+/// Count the occupied bits without allocating keys. Keep the original
+/// draws in the caller for observers that need first-visit order.
+pub(super) fn air_count(center: [f64; 3], lo: [i32; 3], draws: &[f32]) -> usize {
+    let mut stream = draws.iter();
+    let bits = air::membership(&mut stream, center, lo, |it| {
+        *it.next().expect("one power per ray")
+    });
+    debug_assert_eq!(stream.len(), 0);
+    bits.iter().map(|v| v.count_ones() as usize).sum()
 }
 
 #[cfg(test)]
