@@ -1,0 +1,170 @@
+name: Check isolated shutdown on Apple Silicon
+on:
+  push:
+    branches: [agent-ci-headless-4a030670]
+    paths: [.github/workflows/agent-quit-apple.yml]
+permissions:
+  contents: read
+env:
+  PIN: 4dafa00744ee4ca543ec0dd3c6a2378177fc9762
+  TREE: 91ad801e4ce606bf024abe9f3078fa89187817bc
+  UPSTREAM: horizon-rust/horizon
+  HORIZON_TELEMETRY_URL: "off"
+  HORIZON_NO_AUDIO: "1"
+  HORIZON_LAUNCHER_NO_SELF_UPDATE: "1"
+jobs:
+  controller:
+    name: Controller on ${{ matrix.target }}
+    if: github.repository == 'TheApple05/horizon' && github.ref == 'refs/heads/agent-ci-headless-4a030670'
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_BUILD_JOBS: "2"
+      RUSTFLAGS: "-Zthreads=2"
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: macos-26, target: aarch64-apple-darwin}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 175
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 3
+          ref: 4dafa00744ee4ca543ec0dd3c6a2378177fc9762
+      - name: Check the integrated source tree
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = 4dafa00744ee4ca543ec0dd3c6a2378177fc9762
+          test "$(git rev-parse HEAD^{tree})" = 91ad801e4ce606bf024abe9f3078fa89187817bc
+          test "$(git rev-parse HEAD^^)" = fbf1ec3bd1fa6b7749fb4e9c66f58f94a2e6c5b6
+      - id: rust
+        run: echo "version=$(cat tools/ci/rust-version)" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
+        with:
+          toolchain: ${{ steps.rust.outputs.version }}-${{ matrix.target }}
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Confirm this is a native test
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          if [ "$RUNNER_OS" = Windows ] && [ -d '/c/Program Files/LLVM/bin' ]; then
+            echo 'C:\Program Files\LLVM\bin' >> "$GITHUB_PATH"
+          fi
+          rustc -vV | grep -Fx "host: $TARGET"
+          case "$TARGET" in
+            aarch64-*) test "$RUNNER_ARCH" = ARM64 ;;
+            x86_64-*) test "$RUNNER_ARCH" = X64 ;;
+            *) exit 1 ;;
+          esac
+          if [ "$RUNNER_OS" = macOS ]; then
+            case "$TARGET" in
+              aarch64-*) test "$(uname -m)" = arm64 ;;
+              x86_64-*) test "$(uname -m)" = x86_64 ;;
+            esac
+          fi
+      - name: Private folders and no display server
+        shell: python
+        run: |
+          from pathlib import Path
+          import os
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env:
+              for name in ("HORIZON_HOME", "HORIZON_LAUNCHER_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME"):
+                  folder = Path(os.environ["RUNNER_TEMP"]) / name
+                  folder.mkdir(exist_ok=True)
+                  print(f"{name}={folder}", file=env)
+      - name: Controller unit tests
+        run: cargo test --locked -p horizon-ctl --bin horizon-ctl
+      - name: Run the daily isolated quit regression explicitly
+        shell: python
+        run: |
+          import subprocess as sp
+          name = 'session::tests::isolated_quit_waits_for_exit_without_a_socket_reply'
+          result = sp.run(['cargo','test','--locked','-p','horizon-ctl','--bin','horizon-ctl',
+                           name,'--','--exact','--ignored'], stdout=sp.PIPE, stderr=sp.STDOUT, text=True)
+          print(result.stdout[-2200:])
+          result.check_returncode()
+          assert 'test ' + name + ' ... ok' in result.stdout and '1 passed; 0 failed' in result.stdout
+      - name: Test controller opt-out with a placeholder for the forbidden launch
+        run: |
+          cargo build --locked -p horizon-ctl
+          mkdir -p target/no-ai
+          echo '{}' > target/no-ai/horizon-resources.json
+          ctl=target/debug/horizon-ctl
+          if [ "$RUNNER_OS" = Windows ]; then ctl=$ctl.exe; fi
+          python tools/test_agent_session.py --scenario no-ai --bin-dir target/debug --resources target/no-ai --game "$ctl"
+      - name: Check owner disconnect during a stalled Launch API probe
+        timeout-minutes: 3
+        shell: python
+        run: |
+          import csv, io, json, os, subprocess, sys, tempfile, time
+          from pathlib import Path
+          sys.path.insert(0, str(Path("tools").resolve()))
+          from test_agent_session import Mcp
+          exe = ".exe" if os.name == "nt" else ""
+          with tempfile.TemporaryDirectory() as td:
+              game = Path(td) / ("probe" + exe)
+              marker = game.with_suffix(".pid")
+              code = r'''
+              fn main() {
+                  use std::{env, fs, path::PathBuf, thread, time::Duration};
+                  assert!(env::args().any(|a| a == "--launch-api"));
+                  for key in ["DISPLAY", "WAYLAND_DISPLAY", "HZ_PARENT_MARKER"] {
+                      assert!(env::var_os(key).is_none());
+                  }
+                  assert_eq!(env::var("HORIZON_NO_AUDIO").unwrap(), "1");
+                  if cfg!(windows) {
+                      let data = PathBuf::from(env::var_os("USERPROFILE").unwrap()).join("AppData");
+                      for (key, name) in [("LOCALAPPDATA", "Local"), ("APPDATA", "Roaming")] {
+                          let folder = PathBuf::from(env::var_os(key).unwrap());
+                          assert_eq!(folder, data.join(name));
+                          assert!(folder.is_dir());
+                      }
+                  }
+                  let exe = env::current_exe().unwrap();
+                  let tmp = exe.with_extension("tmp");
+                  fs::write(&tmp, std::process::id().to_string()).unwrap();
+                  fs::rename(tmp, exe.with_extension("pid")).unwrap();
+                  thread::sleep(Duration::from_secs(60));
+              }
+              '''
+              subprocess.run(["rustc", "-", "-o", game], input=code, text=True, check=True)
+              ctl = Path("target/debug") / ("horizon-ctl" + exe)
+              proc = subprocess.Popen([ctl, "mcp", "--isolated"], text=True, stdin=subprocess.PIPE,
+                  stdout=subprocess.PIPE, env=dict(os.environ, HZ_PARENT_MARKER="synthetic"))
+              try:
+                  mcp = Mcp(proc)
+                  args = dict(game=str(game), mode="logic", resources=str(Path("target/no-ai").resolve()))
+                  proc.stdin.write(json.dumps(dict(jsonrpc="2.0", id=12, method="tools/call",
+                      params=dict(name="launch", arguments=args))) + "\n")
+                  proc.stdin.flush()
+                  until = time.monotonic() + 12
+                  while not marker.exists() and time.monotonic() < until:
+                      time.sleep(.05)
+                  pid = int(marker.read_text())
+                  proc.stdin.close()
+                  assert proc.wait(timeout=6) == 0
+                  if os.name == "nt":
+                      table = subprocess.check_output(["tasklist", "/NH", "/FO", "CSV", "/FI", f"PID eq {pid}"],
+                          text=True, errors="replace")
+                      assert not any(len(row) >= 2 and row[1] == str(pid) for row in csv.reader(io.StringIO(table)))
+                  else:
+                      try:
+                          os.kill(pid, 0)
+                      except ProcessLookupError:
+                          pass
+                      else:
+                          raise AssertionError("blocked probe survived its owner")
+                  print("PASS: private probe environment and cleanup on owner EOF within six seconds")
+              finally:
+                  if proc.poll() is None:
+                      proc.kill()
+                      proc.wait()
