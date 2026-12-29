@@ -320,7 +320,66 @@ pub struct Package {
     /// None for a content-only mod (capability `registries`, no code).
     pub wasm: Option<Vec<u8>>,
 }
+
+// ZIP directory scans make many small reads. Keep small archives in memory
+// so seeks stay there too, and stream larger ones through a bounded buffer.
+enum Archive {
+    Small(std::io::Cursor<Vec<u8>>),
+    Buffered(std::io::BufReader<std::fs::File>),
+}
+impl Archive {
+    fn open(path: &Path) -> std::io::Result<Self> {
+        let mut file = std::fs::File::open(path)?;
+        if let Ok(meta) = file.metadata()
+            && meta.is_file()
+            && let Some(bytes) = Self::snapshot(&mut file, meta.len())?
+        {
+            return Ok(Self::Small(std::io::Cursor::new(bytes)));
+        }
+        Ok(Self::Buffered(std::io::BufReader::with_capacity(
+            1024, file,
+        )))
+    }
+
+    fn snapshot(
+        file: &mut (impl Read + std::io::Seek),
+        size: u64,
+    ) -> std::io::Result<Option<Vec<u8>>> {
+        if size > 4096 {
+            return Ok(None);
+        }
+        // A concurrent write can grow or shrink the file after metadata.
+        // Read at most one extra byte and rewind on a mismatch or read error.
+        let mut bytes = Vec::with_capacity(size as usize + 1);
+        let read = file.take(size + 1).read_to_end(&mut bytes);
+        if matches!(read, Ok(n) if n as u64 == size) {
+            return Ok(Some(bytes));
+        }
+        file.rewind()?;
+        Ok(None)
+    }
+}
+
 impl Package {
+    fn read_zip(file: impl Read + std::io::Seek) -> Result<(String, Option<Vec<u8>>), String> {
+        let mut zip = zip::ZipArchive::new(file).map_err(|e| e.to_string())?;
+        let mut entry = |name: &str| -> Result<Option<Vec<u8>>, String> {
+            let f = match zip.by_name(name) {
+                Ok(f) => f,
+                Err(zip::result::ZipError::FileNotFound) => return Ok(None),
+                Err(e) => return Err(format!("{name}: {e}")),
+            };
+            let mut out = Vec::new();
+            f.take(MAX_WASM + 1)
+                .read_to_end(&mut out)
+                .map_err(|e| e.to_string())?;
+            Ok(Some(out))
+        };
+        let toml = entry(MANIFEST)?.ok_or_else(|| format!("{MANIFEST}: missing"))?;
+        let toml = String::from_utf8(toml).map_err(|_| format!("{MANIFEST}: not UTF-8"))?;
+        Ok((toml, entry(WASM)?))
+    }
+
     /// A `.hmod` (a zip holding `horizon-mod.toml`, `mod.wasm` and, for
     /// content, `assets/` and `data/`) or a folder holding the same.
     pub fn read(path: &Path) -> Result<Self, String> {
@@ -333,23 +392,10 @@ impl Package {
             };
             (toml.map_err(|e| format!("{MANIFEST}: {e}"))?, wasm)
         } else {
-            let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
-            let mut zip = zip::ZipArchive::new(file).map_err(|e| e.to_string())?;
-            let mut entry = |name: &str| -> Result<Option<Vec<u8>>, String> {
-                let f = match zip.by_name(name) {
-                    Ok(f) => f,
-                    Err(zip::result::ZipError::FileNotFound) => return Ok(None),
-                    Err(e) => return Err(format!("{name}: {e}")),
-                };
-                let mut out = Vec::new();
-                f.take(MAX_WASM + 1)
-                    .read_to_end(&mut out)
-                    .map_err(|e| e.to_string())?;
-                Ok(Some(out))
-            };
-            let toml = entry(MANIFEST)?.ok_or_else(|| format!("{MANIFEST}: missing"))?;
-            let toml = String::from_utf8(toml).map_err(|_| format!("{MANIFEST}: not UTF-8"))?;
-            (toml, entry(WASM)?)
+            match Archive::open(path).map_err(|e| e.to_string())? {
+                Archive::Small(bytes) => Self::read_zip(bytes)?,
+                Archive::Buffered(file) => Self::read_zip(file)?,
+            }
         };
         if wasm.as_ref().is_some_and(|w| w.len() as u64 > MAX_WASM) {
             return Err(format!("{WASM} is over {} MiB", MAX_WASM >> 20));
@@ -368,10 +414,14 @@ impl Package {
         if path.is_dir() {
             return path.join(MANIFEST).is_file();
         }
-        std::fs::File::open(path)
-            .ok()
-            .and_then(|f| zip::ZipArchive::new(f).ok())
-            .is_some_and(|mut zip| zip.by_name(MANIFEST).is_ok())
+        fn check(src: impl Read + std::io::Seek) -> bool {
+            zip::ZipArchive::new(src).is_ok_and(|mut zip| zip.by_name(MANIFEST).is_ok())
+        }
+        match Archive::open(path) {
+            Ok(Archive::Small(bytes)) => check(bytes),
+            Ok(Archive::Buffered(file)) => check(file),
+            Err(_) => false,
+        }
     }
     /// The `.hmod` bytes for `manifest_text` and a component.
     pub fn write(manifest_text: &str, wasm: &[u8]) -> Result<Vec<u8>, String> {
@@ -510,6 +560,49 @@ capabilities = ["game-read", "hud"]
         assert!(with("\"\"").unwrap_err().contains("is not"));
         let code = format!("{EXAMPLE}namespaces = [\"kaisyn\"]\n");
         assert!(Manifest::parse(&code).unwrap_err().contains("registries"));
+    }
+
+    #[test]
+    fn a_small_archive_must_have_the_expected_length() {
+        use std::io::Cursor;
+
+        let mut file = Cursor::new([3; 4096]);
+        assert_eq!(
+            Archive::snapshot(&mut file, 4096).unwrap().unwrap(),
+            vec![3; 4096]
+        );
+        for (actual, expected) in [
+            (0, 1),
+            (1, 0),
+            (4095, 4096),
+            (4097, 4096),
+            (4097, 4097),
+            (10, u64::MAX),
+        ] {
+            let mut file = Cursor::new(vec![42; actual]);
+            assert!(Archive::snapshot(&mut file, expected).unwrap().is_none());
+            assert_eq!(file.position(), 0);
+        }
+    }
+
+    #[test]
+    fn package_reads_follow_replacements_in_both_size_ranges() {
+        let dir = std::env::temp_dir().join(format!("horizon-archives-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("changing.hmod");
+        let large: Vec<u8> = (0..8192u16).flat_map(u16::to_le_bytes).collect();
+        for code in [b"first".as_slice(), large.as_slice(), b"last"] {
+            let bytes = Package::write(EXAMPLE, code).unwrap();
+            std::fs::write(&path, &bytes).unwrap();
+            let buffered = matches!(Archive::open(&path).unwrap(), Archive::Buffered(_));
+            assert_eq!(buffered, code == large);
+            assert!(Package::has_manifest(&path));
+            assert_eq!(Package::read(&path).unwrap().wasm.as_deref(), Some(code));
+        }
+        std::fs::write(&path, b"broken").unwrap();
+        assert!(!Package::has_manifest(&path));
+        assert!(Package::read(&path).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
