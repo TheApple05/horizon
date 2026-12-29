@@ -1,4 +1,4 @@
-name: Native macOS session and installed SDK on the current merge
+name: Session and developer SDK on both macOS launcher smoke hosts
 on:
   push:
     branches: [agent-ci-headless-4a030670]
@@ -13,8 +13,21 @@ env:
 jobs:
   sdk:
     if: github.repository == 'TheApple05/horizon'
-    name: Controller, Metal and SDK on macOS 27 ARM64
-    runs-on: xcode-27
+    name: Controller, Metal and SDK on ${{ matrix.host }}
+    # Match the two native macOS environments in Horizon's launcher smoke test.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - host: macos-15
+            cpu: arm64
+            target: aarch64-apple-darwin
+          - host: macos-15-intel
+            cpu: x86_64
+            target: x86_64-apple-darwin
+    runs-on: ${{ matrix.host }}
+    env:
+      NATIVE_CPU: ${{ matrix.cpu }}
     timeout-minutes: 355
     defaults:
       run:
@@ -34,17 +47,17 @@ jobs:
         run: echo "version=$(cat tools/ci/rust-version)" >> "$GITHUB_OUTPUT"
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
         with:
-          toolchain: ${{ steps.rust.outputs.version }}-aarch64-apple-darwin
+          toolchain: ${{ steps.rust.outputs.version }}-${{ matrix.target }}
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
       - run: bash -n tools/ci/fn_replace_check.sh
       - name: Exact compiler host
         env:
-          TARGET: aarch64-apple-darwin
-          ARCH: arm64
+          TARGET: ${{ matrix.target }}
         run: |
-          test "$(uname -m)" = "$ARCH"
+          test "$(uname -m)" = "$NATIVE_CPU"
+          test "$(sw_vers -productVersion | cut -d. -f1)" = 15
           rustc -vV | grep -Fx "host: $TARGET"
       - name: Private folders and no display server
         shell: python
@@ -203,21 +216,24 @@ jobs:
         run: python tools/prebuilt_game.py exports prebuilt
       - name: Link two dependent starter mods against the SDK alone
         run: python tools/prebuilt_game.py smoke prebuilt
-      - name: Require native Apple Silicon clients and libraries for both smoke installs
+      - name: Require native clients and libraries for both smoke installs
         shell: python
         run: |
           from pathlib import Path
           import sys, subprocess
           sys.path.insert(0, str(Path("tools").resolve()))
           import prebuilt_game as sdk
+          import os
+          arch = os.environ["NATIVE_CPU"]
+          assert arch in ("x86_64", "arm64")
           lipo = subprocess.check_output(["xcrun","--find","lipo"],text=True).strip()
           for installation in (sdk.SMOKE, sdk.SMOKE_API):
               runtime = Path(installation)
               libraries = sorted(runtime.rglob("*.dylib"))
               assert libraries, "Expected dynamic libraries in the smoke install"
               for item in [runtime / sdk.EXECUTABLE, *libraries]:
-                  subprocess.run([lipo,item,"-verify_arch","arm64"],check=True)
-              print(installation, "verified arm64 executable and",len(libraries),"libraries")
+                  subprocess.run([lipo,item,"-verify_arch",arch],check=True)
+              print(installation, "verified",arch,"executable and",len(libraries),"libraries")
       - name: Check launch contract on the installed client
         timeout-minutes: 5
         shell: python
