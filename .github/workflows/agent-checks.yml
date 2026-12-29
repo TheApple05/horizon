@@ -1,18 +1,88 @@
-name: Windowless integration
-# Public-source checks on the fork only. Pin both PRs together with the upstream base.
+name: Mac SDK integration
 on:
   push:
     branches: [agent-ci-headless-4a030670]
-    paths:
-      - '.github/workflows/agent-checks.yml'
-      - '.github/workflows/agent-platform.yml'
-      - '.github/workflows/agent-sdk.yml'
+    paths: [.github/workflows/agent-checks.yml]
 permissions:
   contents: read
+env:
+  HORIZON_TELEMETRY_URL: "off"
+  HORIZON_NO_AUDIO: "1"
+  CARGO_BUILD_JOBS: "2"
+  CMAKE_BUILD_PARALLEL_LEVEL: "2"
 jobs:
-  platforms:
+  sdk:
     if: github.repository == 'TheApple05/horizon'
-    uses: ./.github/workflows/agent-platform.yml
-  developer:
-    if: github.repository == 'TheApple05/horizon'
-    uses: ./.github/workflows/agent-sdk.yml
+    name: Native SDK ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            arch: arm64
+          - os: macos-26-intel
+            target: x86_64-apple-darwin
+            arch: x86_64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 240
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: 7959667f2c22606a7e6a00fba0cc4148a73ab7bc
+      - name: Check the integrated source tree
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = 7959667f2c22606a7e6a00fba0cc4148a73ab7bc
+          test "$(git rev-parse HEAD^{tree})" = f0c1404228af3e2523f92ff41c0520080e59a3da
+          echo "Client ccb6e208 and tools 9bc173cb on main ec103f73"
+      - id: rust
+        run: echo "version=$(cat tools/ci/rust-version)" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
+        with:
+          toolchain: ${{ steps.rust.outputs.version }}-${{ matrix.target }}
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - run: bash -n tools/ci/fn_replace_check.sh
+      - name: Exact compiler host
+        env:
+          TARGET: ${{ matrix.target }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          test "$(uname -m)" = "$ARCH"
+          rustc -vV | grep -Fx "host: $TARGET"
+      - name: Build SDK from this revision
+        timeout-minutes: 185
+        run: python tools/prebuilt_game.py build prebuilt
+      - name: Check SDK exports
+        run: python tools/prebuilt_game.py exports prebuilt
+      - name: Link two dependent starter mods against the SDK alone
+        run: python tools/prebuilt_game.py smoke prebuilt
+      - name: Check launch contract on the installed client
+        timeout-minutes: 5
+        shell: python
+        run: |
+          import subprocess, json, os, pathlib, tempfile
+          import sys
+          sys.path.insert(0, str(pathlib.Path("tools").resolve()))
+          import prebuilt_game as sdk
+          for installation in (sdk.SMOKE, sdk.SMOKE_API):
+              path = pathlib.Path(installation, sdk.EXECUTABLE).resolve()
+              with tempfile.TemporaryDirectory() as home:
+                  env = dict(os.environ, HORIZON_HOME=home, HORIZON_LAUNCHER_HOME=home)
+                  raw = subprocess.check_output([path, "--launch-api"], env=env, cwd=home, timeout=60)
+                  api = json.loads(raw)
+                  assert api["launch_api"] == "0.1.3" and api["server_mod_http"] == 1
+                  flags = {v["name"] for v in api["options"]}
+                  assert {"--agent-session", "--agent-fps", "--control-socket"} <= flags
+                  print(installation, "supports agent sessions")
+      - name: Check installed runtime with and without native libraries using the missing-resources fixture
+        timeout-minutes: 10
+        run: python tools/prebuilt_game.py start prebuilt
+      - name: Verify runtime and API packaging on the native host
+        run: python tools/prebuilt_game.py pack prebuilt dist
