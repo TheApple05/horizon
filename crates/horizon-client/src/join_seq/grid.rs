@@ -573,6 +573,45 @@ mod tests {
     }
 
     #[test]
+    fn projected_rows_preserve_tangencies_and_partial_rows_near_world_limits() {
+        let mut v = points(&vec![0.; 64 * 32 * 32]);
+        for (i, t) in v.iter_mut().enumerate() {
+            // Include duplicate X values, uneven heights and exact
+            // faces with both signs of the world coordinates.
+            let x = i % 64;
+            t.at = [
+                -30_000_000. + (x & !1) as f64,
+                (i / 2048) as f64 + (i % 4) as f64 * 0.25,
+                29_999_990. - (i / 64 % 32) as f64,
+            ];
+        }
+        let start = 711;
+        let slabs = slabs::Slabs::build(&v, start).unwrap();
+        for first in [0, 63, 64, 65, 4095, 4096, 4097, 32_793, v.len() - 1] {
+            let tail = &v[first..];
+            let p = tail[0].at;
+            for c in [
+                p,
+                [p[0] + 8., p[1], p[2]],
+                [(p[0] - 8.).next_down(), p[1], p[2]],
+                [p[0], p[1] + 8., p[2]],
+                [p[0], p[1], p[2] - 8.],
+                [p[0] + 4., p[1] - 1., p[2] + 3.],
+            ] {
+                let skip = |[x, y, z]: [f64; 3]| {
+                    (x - c[0]).powi(2) + (y - c[1]).powi(2) + (z - c[2]).powi(2) > 64.
+                };
+                let expected: Vec<_> = tail
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, t)| (!skip(t.at)).then_some(i))
+                    .collect();
+                assert_eq!(slabs.query(start + first, c, skip), expected);
+            }
+        }
+    }
+
+    #[test]
     fn dense_hint_checks_the_actual_join_across_holes_and_at_the_ends() {
         let mut rows = points(&vec![0.0; HINTED_LEN + 20]);
         rows.remove(0);
