@@ -3,7 +3,7 @@
 //! chunk. Each budget measures requested bytes for its own fixture.
 use horizon_client_render::lod::{
     Column, Span, Surface,
-    cache::{DiskCache, WriteBatch},
+    cache::{DiskCache, ReadBatch, WriteBatch},
 };
 use horizon_threads::ALLOCATOR;
 use horizon_world::registry::BlockStateId;
@@ -198,4 +198,70 @@ fn sloped_floor_and_ceiling_do_not_allocate_an_event_per_leaf() {
     let bytes = COUNT.replace(None).unwrap();
     assert_eq!(bytes.requested, 0, "{bytes:?}");
     assert_eq!(bytes.live, 0);
+}
+
+#[test]
+fn dense_read_batches_keep_only_the_encoded_span_count() {
+    const N: i32 = 8;
+    fn read(cache: &DiskCache, depth: i16, share: bool) -> (Bytes, isize) {
+        let mut values = Vec::with_capacity(N as usize);
+        COUNT.set(Some(Bytes::default()));
+        let mut batch = ReadBatch::default();
+        for x in 0..N {
+            let columns = if share {
+                batch.get(cache, x, i32::from(depth))
+            } else {
+                cache.get(x, i32::from(depth))
+            };
+            values.push(columns.unwrap());
+        }
+        drop(batch);
+        let retained = COUNT.get().unwrap().live;
+        for columns in &values {
+            assert!(columns.iter().all(|c| c.spans.len() == depth as usize));
+        }
+        values.clear();
+        let measured = COUNT.take().unwrap();
+        assert_eq!(measured.live, 0);
+        (measured, retained)
+    }
+    let dir = std::env::temp_dir().join(format!(
+        "horizon-dense-read-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir(&dir).unwrap();
+    let cache = DiskCache::new(dir.clone(), 31);
+    for depth in [33i16, 34] {
+        let columns = std::array::from_fn(|_| {
+            let mut c = Column::default();
+            for y in 0..depth {
+                c.push(Span {
+                    min: y * 2,
+                    max: y * 2 + 1,
+                    state: BlockStateId(3),
+                    biome: 7,
+                    light: 240,
+                });
+            }
+            c
+        });
+        for x in 0..N {
+            cache.put(x, i32::from(depth), &columns);
+        }
+    }
+    let (single, base) = read(&cache, 33, false);
+    let (_, more) = read(&cache, 34, false);
+    let (shared, one) = read(&cache, 33, true);
+    drop(cache);
+    std::fs::remove_dir_all(dir).unwrap();
+    eprintln!("single {single:?} shared {shared:?} retained {base} {more} {one}");
+    assert!(base > 0 && one > 0);
+    // One more span per column costs exactly its payload across the eight chunks.
+    assert_eq!(more - base, N as isize * 256 * size_of::<Span>() as isize);
+    assert_eq!(base, N as isize * one);
+    assert!(shared.peak < single.peak && shared.requested < single.requested);
 }

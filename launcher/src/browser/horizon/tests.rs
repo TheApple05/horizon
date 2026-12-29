@@ -37,7 +37,7 @@ fn hud(index: &Index) -> Project {
 /// port.
 fn put(index: &Index, local: bool, home: &Path) -> Result<Vec<installed::Entry>, String> {
     let p = index.project("coords_hud").unwrap();
-    install_version(index, local, p, &p.versions[0], home, &|_, _| {}).map(|e| vec![e])
+    install_version(index, local, p, &p.versions[0], home, &|_, _| {}, None).map(|e| vec![e])
 }
 
 #[test]
@@ -146,7 +146,7 @@ fn installs_checked_turns_on_and_removes() {
     let index = sample();
     let home = scratch("install");
     let p = hud(&index);
-    let e = install_from(&index, true, None, &p, &home, &|_, _| {}).unwrap_err();
+    let e = install_from(&index, true, None, &p, &home, &|_, _| {}, None).unwrap_err();
     assert_eq!(e, format!("Coordinates HUD {NEEDS_PORT}."));
     let done = put(&index, true, &home).unwrap();
     assert_eq!(done[0].file, "horizon-mods/coords_hud.hmod");
@@ -263,12 +263,12 @@ fn a_disabled_native_mod_stays_disabled_through_a_format_and_version_update() {
     let source = home.join("source");
     let first = native_registry(&source, "hnmod", "0.3.0", false);
     let p = project_of(&first.projects[0]).unwrap();
-    install_from(&first, true, None, &p, &home, &|_, _| {}).unwrap();
+    install_from(&first, true, None, &p, &home, &|_, _| {}, None).unwrap();
     java::set_enabled(&home, "demo", false).unwrap();
     java::set_enabled(&home, "other", true).unwrap();
 
     let next = native_registry(&source, "hmod", "0.4.0", true);
-    install_from(&next, true, None, &p, &home, &|_, _| {}).unwrap();
+    install_from(&next, true, None, &p, &home, &|_, _| {}, None).unwrap();
     assert_eq!(
         fs::read_to_string(home.join("horizon-mods.txt")).unwrap(),
         "mod.other:true\n"
@@ -290,13 +290,13 @@ fn native_install_keeps_combined_bytes_and_migrates_the_legacy_extension() {
     let source = home.join("source");
     let legacy = native_registry(&source, "hnmod", "0.3.0", false);
     let p = project_of(&legacy.projects[0]).unwrap();
-    let first = install_from(&legacy, true, None, &p, &home, &|_, _| {}).unwrap();
+    let first = install_from(&legacy, true, None, &p, &home, &|_, _| {}, None).unwrap();
     assert_eq!(first[0].file, "horizon-native-mods/demo.hnmod");
     assert!(java::is_enabled(&home, "demo"));
 
     let combined = native_registry(&source, "hmod", "0.3.0", true);
     let bytes = fs::read(source.join("demo.hmod")).unwrap();
-    let done = install_from(&combined, true, None, &p, &home, &|_, _| {}).unwrap();
+    let done = install_from(&combined, true, None, &p, &home, &|_, _| {}, None).unwrap();
     assert_eq!(done[0].file, "horizon-native-mods/demo.hmod");
     assert_eq!(fs::read(home.join(&done[0].file)).unwrap(), bytes);
     assert!(!home.join(&first[0].file).exists());
@@ -319,7 +319,7 @@ fn native_install_keeps_combined_bytes_and_migrates_the_legacy_extension() {
 
     let next = native_registry(&source, "hmod", "0.4.0", true);
     fs::write(source.join("demo.hmod"), b"tampered").unwrap();
-    assert!(install_from(&next, true, None, &p, &home, &|_, _| {}).is_err());
+    assert!(install_from(&next, true, None, &p, &home, &|_, _| {}, None).is_err());
     assert_eq!(
         fs::read(&path).unwrap(),
         bytes,
@@ -339,7 +339,7 @@ fn native_install_refuses_an_untracked_copy_with_the_other_extension() {
     let other = home.join("horizon-native-mods/demo.hnmod");
     fs::write(&other, b"my existing mod").unwrap();
     let p = project_of(&index.projects[0]).unwrap();
-    assert!(install_from(&index, true, None, &p, &home, &|_, _| {}).is_err());
+    assert!(install_from(&index, true, None, &p, &home, &|_, _| {}, None).is_err());
     assert_eq!(fs::read(&other).unwrap(), b"my existing mod");
     assert!(!home.join("horizon-native-mods/demo.hmod").exists());
     fs::remove_dir_all(&home).unwrap();
@@ -351,7 +351,7 @@ fn installs_a_shader_pack_into_shaderpacks() {
     let home = scratch("shader");
     let p = project_of(index.project("glow").unwrap()).unwrap();
     assert_eq!(p.support(), super::super::Support::Works);
-    let done = install_from(&index, true, None, &p, &home, &|_, _| {}).unwrap();
+    let done = install_from(&index, true, None, &p, &home, &|_, _| {}, None).unwrap();
     assert_eq!(done[0].file, "shaderpacks/glow-1.0.0.hshader");
     assert_eq!(done[0].kind, Kind::Shader);
     assert!(home.join("shaderpacks/glow-1.0.0.hshader").is_file());
@@ -372,7 +372,7 @@ fn installs_a_shader_pack_into_shaderpacks() {
     assert!(!home.join("shaderpacks/glow-1.0.0.hshader").exists());
     // A file of the same name the registry didn't put there is left alone.
     fs::write(home.join("shaderpacks/glow-1.0.0.hshader"), b"mine").unwrap();
-    let e = install_from(&index, true, None, &p, &home, &|_, _| {}).unwrap_err();
+    let e = install_from(&index, true, None, &p, &home, &|_, _| {}, None).unwrap_err();
     assert_eq!(
         e,
         "shaderpacks/glow-1.0.0.hshader is already there: move it away first."

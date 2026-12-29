@@ -48,6 +48,84 @@ fn record(len: usize) -> ChunkRecord {
 }
 
 #[test]
+fn inline_batch_uses_live_slots_in_caller_order_including_duplicates() {
+    let dir = Directory::new();
+    let path = dir.region();
+    let a = ChunkPos::new(-32, 0);
+    let b = ChunkPos::new(-1, 31);
+    let c = ChunkPos::new(-18, 5);
+    let mut writer = RegionFile::open_writable(&path, true).unwrap();
+    let mut reader = RegionFile::open(&path).unwrap();
+    let chunks = [b, a, b, c];
+    assert!(reader.read_inline_batch(&[]).unwrap().is_empty());
+    let compare = |reader: &mut RegionFile| {
+        let batch = reader.read_inline_batch(&chunks).unwrap();
+        assert_eq!(batch.len(), chunks.len());
+        for (chunk, got) in chunks.into_iter().zip(batch) {
+            let expected = reader.read(chunk).unwrap();
+            let fields = |v: ChunkRecord| (v.timestamp, v.compression, v.compressed);
+            assert_eq!(got.map(fields), expected.map(fields));
+        }
+    };
+    compare(&mut reader);
+    writer.write(a, &record(7)).unwrap();
+    let mut different = record(23);
+    different.compression = Compression::Lz4;
+    different.timestamp = 17;
+    writer.write(b, &different).unwrap();
+    compare(&mut reader);
+    writer.clear(a, 13).unwrap();
+    different.compressed.fill(39);
+    writer.write(b, &different).unwrap();
+    compare(&mut reader);
+    let marker = path.with_extension("mca.horizon-pending");
+    fs::write(&marker, []).unwrap();
+    assert!(reader.read_inline_batch(&chunks).is_err());
+    fs::remove_file(marker).unwrap();
+    compare(&mut reader);
+    assert!(reader.read_inline_batch(&[a, ChunkPos::new(0, 0)]).is_err());
+}
+
+#[test]
+fn inline_batch_caps_work_before_large_or_external_reads() {
+    let dir = Directory::new();
+    let path = dir.region();
+    let a = ChunkPos::new(-32, 0);
+    let b = ChunkPos::new(-1, 31);
+    let mut region = RegionFile::open_writable(&path, true).unwrap();
+    let rejected = |region: &mut RegionFile, chunks: &[ChunkPos]| {
+        assert_eq!(
+            region.read_inline_batch(chunks).unwrap_err().kind(),
+            std::io::ErrorKind::InvalidInput
+        );
+    };
+    assert_eq!(region.read_inline_batch(&[b; 64]).unwrap().len(), 64);
+    rejected(&mut region, &[b; 65]);
+    region.write(a, &record(128 * 1024)).unwrap();
+    region.write(b, &record(1)).unwrap();
+    assert_eq!(region.read_inline_batch(&[a, a]).unwrap().len(), 2);
+    rejected(&mut region, &[a, b, a]);
+    region.write(a, &record(256 * 1024 + 1)).unwrap();
+    rejected(&mut region, &[a]);
+    assert_eq!(
+        region.read(a).unwrap().unwrap().compressed.len(),
+        256 * 1024 + 1
+    );
+    region.write(a, &record(256 * 4096)).unwrap();
+    assert_eq!(
+        region.read(a).unwrap().unwrap().compressed.len(),
+        256 * 4096
+    );
+    fs::remove_file(dir.0.join("c.-32.0.mcc")).unwrap();
+    // A missing external body would return NotFound if this path opened it.
+    rejected(&mut region, &[b, a]);
+    assert_eq!(
+        region.read(a).unwrap_err().kind(),
+        std::io::ErrorKind::NotFound
+    );
+}
+
+#[test]
 fn external_threshold_negative_coordinates_and_timestamps_roundtrip() {
     let dir = Directory::new();
     let a = ChunkPos::new(-32, 0);
@@ -1139,4 +1217,192 @@ fn dangling_region_link_is_not_a_missing_header() {
         RegionFile::chunk_mask(&path).unwrap_err().kind(),
     ];
     assert_eq!(errors, [std::io::ErrorKind::InvalidData; 4]);
+}
+
+#[test]
+fn conditional_writes_recheck_the_body_even_if_the_header_repeats() {
+    for (stored, next) in [(73, 42), (91, 1 << 20), (1 << 20, 92), (1 << 20, 1 << 20)] {
+        let dir = Directory::new();
+        let path = dir.0.join("r.-1.0.mca");
+        let pos = ChunkPos::new(-2, 5);
+        let mut writer = RegionFile::open_writable(&path, true).unwrap();
+        let original = record(stored);
+        writer.write(pos, &original).unwrap();
+        let mut cached = RegionFile::open_writable(&path, false).unwrap();
+        let initial = fs::read(&path).unwrap();
+        let observed = cached.read(pos).unwrap().unwrap();
+        // Two replacements reuse the original sector and timestamp. The
+        // last one differs at the last byte of the compressed record.
+        writer.write(pos, &original).unwrap();
+        let mut changed = original.clone();
+        *changed.compressed.last_mut().unwrap() ^= 1;
+        writer.write(pos, &changed).unwrap();
+        let before = fs::read(&path).unwrap();
+        assert_eq!(initial[..8192], before[..8192]);
+        let update = record(next);
+        let mut wrong_time = changed.clone();
+        wrong_time.timestamp += 1;
+        let mut wrong_codec = changed.clone();
+        wrong_codec.compression = Compression::Zlib;
+        for expected in [Some(&observed), None, Some(&wrong_time), Some(&wrong_codec)] {
+            let result = cached.write_if_unchanged(pos, expected, &update);
+            assert!(
+                result.is_err(),
+                "a stale observation replaced {stored} bytes with {next}"
+            );
+            assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+            assert!(fs::read(&path).unwrap() == before);
+            assert!(cached.read(pos).unwrap().unwrap().compressed == changed.compressed);
+        }
+        cached
+            .write_if_unchanged(pos, Some(&changed), &update)
+            .unwrap();
+        assert!(writer.read(pos).unwrap().unwrap().compressed == update.compressed);
+        let empty = ChunkPos::new(-1, 5);
+        cached.write_if_unchanged(empty, None, &original).unwrap();
+        assert!(writer.read(empty).unwrap().unwrap().compressed == original.compressed);
+    }
+}
+
+#[test]
+fn conditional_across_processes() {
+    use std::{
+        io::ErrorKind::WouldBlock,
+        process::{Command, Stdio},
+        time::{Duration, Instant},
+    };
+
+    const STEP: &str = "HORIZON_TEST_REGION_STEP";
+    let inline = ChunkPos::new(-32, 0);
+    let external = ChunkPos::new(-1, 31);
+    let neighbor = ChunkPos::new(-3, 7);
+    let targets = [(inline, 73), (external, 1 << 20)];
+    let changed = |len| {
+        let mut v = record(len);
+        *v.compressed.last_mut().unwrap() ^= 1;
+        v
+    };
+
+    if let Some(step) = std::env::var_os(STEP) {
+        let dir = std::env::current_dir().unwrap();
+        assert!(
+            dir.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("horizon-world-test-")
+        );
+        let path = dir.join("r.-1.0.mca");
+        if step == "exclusive" {
+            assert_eq!(
+                RegionFile::chunk_mask(&path).unwrap_err().kind(),
+                WouldBlock
+            );
+            assert_eq!(RegionFile::open(&path).err().unwrap().kind(), WouldBlock);
+            assert_eq!(
+                RegionFile::read_chunk(&path, external).unwrap_err().kind(),
+                WouldBlock
+            );
+        } else {
+            let mut peer = RegionFile::open_writable(&path, false).unwrap();
+            assert_eq!(peer.read(neighbor).unwrap(), Some(record(41)));
+            for (pos, len) in targets {
+                let old = record(len);
+                assert!(peer.read(pos).unwrap().as_ref() == Some(&old));
+                if step == "shared" {
+                    let err = peer
+                        .write_if_unchanged(pos, Some(&old), &changed(len))
+                        .unwrap_err();
+                    assert_eq!(err.kind(), WouldBlock);
+                } else {
+                    assert_eq!(step, "replace");
+                    // Reuse the old location and timestamp with a different body.
+                    peer.write(pos, &old).unwrap();
+                    peer.write(pos, &changed(len)).unwrap();
+                }
+            }
+        }
+        println!("region peer finished");
+        return;
+    }
+
+    let dir = Directory::new();
+    let path = dir.region();
+    let sidecar = dir.0.join("c.-1.31.mcc");
+    let mut retained = RegionFile::open_writable(&path, true).unwrap();
+    for (pos, len) in targets {
+        retained.write(pos, &record(len)).unwrap();
+    }
+    retained.write(neighbor, &record(41)).unwrap();
+    let run = |step| {
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "conditional_across_processes", "--nocapture"])
+            .current_dir(&dir.0)
+            .env(STEP, step)
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        // The parent holds the conflicting lock. A blocking implementation
+        // would otherwise wait forever for this same child to finish.
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while child.try_wait().unwrap().is_none() {
+            if Instant::now() >= deadline {
+                let _ = child.kill();
+                child.wait().unwrap();
+                panic!("region peer blocked in {step}");
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let result = child.wait_with_output().unwrap();
+        assert!(result.status.success(), "{step}: {result:?}");
+        assert!(String::from_utf8_lossy(&result.stdout).contains("region peer finished"));
+    };
+    let snapshot = || {
+        assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 2);
+        (fs::read(&path).unwrap(), fs::read(&sidecar).unwrap())
+    };
+    let before = snapshot();
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&path)
+        .unwrap();
+    fs4::FileExt::try_lock(&lock).unwrap();
+    run("exclusive");
+    fs4::FileExt::unlock(&lock).unwrap();
+    assert!(snapshot() == before);
+    fs4::FileExt::try_lock_shared(&lock).unwrap();
+    run("shared");
+    fs4::FileExt::unlock(&lock).unwrap();
+    assert!(snapshot() == before);
+
+    run("replace");
+    let after = snapshot();
+    assert_eq!(before.0[..8192], after.0[..8192]);
+    assert!(before.0 != after.0 && before.1 != after.1);
+    assert_eq!(
+        retained
+            .read_inline_batch(&[neighbor, inline, inline])
+            .unwrap(),
+        [Some(record(41)), Some(changed(73)), Some(changed(73))]
+    );
+    for (pos, len) in targets {
+        let current = changed(len);
+        assert!(retained.read(pos).unwrap().as_ref() == Some(&current));
+        assert!(RegionFile::read_chunk(&path, pos).unwrap().as_ref() == Some(&current));
+        let stale = retained.write_if_unchanged(pos, Some(&record(len)), &record(17));
+        assert_eq!(stale.unwrap_err().kind(), WouldBlock);
+        assert!(snapshot() == after);
+    }
+    for (pos, len) in targets {
+        retained
+            .write_if_unchanged(pos, Some(&changed(len)), &record(17))
+            .unwrap();
+        assert_eq!(
+            RegionFile::read_chunk(&path, pos).unwrap(),
+            Some(record(17))
+        );
+    }
+    assert_eq!(retained.read(neighbor).unwrap(), Some(record(41)));
+    assert!(!sidecar.exists());
+    assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 1);
 }

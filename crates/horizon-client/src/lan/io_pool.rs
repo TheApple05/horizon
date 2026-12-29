@@ -650,15 +650,18 @@ mod tests {
     }
     struct Probe {
         seen: Sender<Seen>,
-        /// The packet id answered with a kick.
-        kick_on: Option<i32>,
+        /// Pause the kick verdict until the test has queued its last body.
+        kick_on: Option<(i32, Receiver<()>)>,
         /// Sent at the first sweep.
         unprompted: Option<Vec<u8>>,
     }
     impl Session for Probe {
         fn packet(&mut self, id: i32, payload: Vec<u8>) -> Verdict {
             let _ = self.seen.send(Seen::Packet(id, payload));
-            if self.kick_on == Some(id) {
+            if let Some((trigger, resume)) = &self.kick_on
+                && *trigger == id
+            {
+                resume.recv_timeout(Duration::from_secs(10)).unwrap();
                 Verdict::Kick("kicked".into(), body(0x7f, 3))
             } else {
                 Verdict::Go
@@ -775,21 +778,25 @@ mod tests {
     fn a_kick_goes_after_what_was_queued_and_ends_the_packets() {
         let (a, b) = Pipe::pair();
         let mut client = Connection::local(a);
+        let (resume, queued) = channel();
         let probe = |seen| Probe {
             seen,
-            kick_on: Some(9),
+            kick_on: Some((9, queued)),
             unprompted: Some(body(0x21, 2)),
         };
         let served = serve(Connection::local(b), probe, Duration::from_secs(30));
-        served.send(vec![body(3, 10)], None);
-        assert_eq!(client.recv().unwrap(), packet(&body(3, 10)));
-        // What the session sends of its own accord.
+        // The first sweep can race a send after adoption. Receive it first.
         assert_eq!(client.recv().unwrap(), packet(&body(0x21, 2)));
         client.send(&body(9, 1)).unwrap();
+        assert_eq!(served.next(), Seen::Packet(9, body(9, 1)[1..].to_vec()));
+        // The network worker is inside packet(). Only kick() can drain
+        // this body before the disconnect, even with more input waiting.
+        served.send(vec![body(3, 10)], None);
         client.send(&body(10, 1)).unwrap();
+        resume.send(()).unwrap();
+        assert_eq!(client.recv().unwrap(), packet(&body(3, 10)));
         assert_eq!(client.recv().unwrap(), packet(&body(0x7f, 3)));
         assert!(client.recv().is_err());
-        assert_eq!(served.next(), Seen::Packet(9, body(9, 1)[1..].to_vec()));
         assert_eq!(served.next(), Seen::Left("kicked".into()));
         assert_eq!(served.next(), Seen::Closed);
         // Nothing after the kick, and nothing queued once closed.

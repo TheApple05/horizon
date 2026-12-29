@@ -32,12 +32,20 @@ const SECTOR: usize = 4096;
 const HEADER: usize = SECTOR * 2;
 const MAX_COMPRESSED: usize = 64 * 1024 * 1024;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ChunkRecord {
     pub compression: Compression,
     pub compressed: Vec<u8>,
     pub timestamp: u32,
 }
+
+/// A conditional update checks the slot again under its publication lock.
+/// A missing record and an unconditional update have different meanings.
+struct Observation<'a> {
+    chunk: ChunkPos,
+    record: Option<&'a ChunkRecord>,
+}
+
 impl ChunkRecord {
     pub fn from_nbt(
         root: &NamedTag,
@@ -189,17 +197,38 @@ fn remove_if_exists(path: &Path) -> io::Result<()> {
 // Queue by open file identity within this process, even for directory
 // aliases. The file lock itself coordinates with other processes.
 struct RegionGate {
-    key: (u64, u64),
+    key: RegionFileId,
     access: RwLock<()>,
 }
-type GateMap = HashMap<(u64, u64), Weak<RegionGate>>;
+type GateMap = HashMap<RegionFileId, Weak<RegionGate>>;
 static OPEN: LazyLock<Mutex<GateMap>> = LazyLock::new(Default::default);
 
-impl RegionGate {
-    // The lock follows a file ID, but the marker and .mcc bodies belong to
-    // one path. A linked header could see a different set of companions.
-    // Recheck retained handles under the same lock as the slot operation.
-    fn check_owner(&self, path: &Path) -> io::Result<()> {
+/// Identity of an open region or derived terrain file. Keep the handle
+/// alive while using the identity. Its lock follows the file, not its name.
+#[derive(Clone, Copy, Eq, Hash, PartialEq)]
+pub struct RegionFileId {
+    key: (u64, u64),
+}
+
+impl RegionFileId {
+    pub fn of(file: &File) -> io::Result<Self> {
+        #[cfg(unix)]
+        let key = {
+            use std::os::unix::fs::MetadataExt;
+            let info = file.metadata()?;
+            (info.dev(), info.ino())
+        };
+        #[cfg(windows)]
+        let key = {
+            let info = winapi_util::file::information(file)?;
+            (info.volume_serial_number(), info.file_index())
+        };
+        Ok(Self { key })
+    }
+
+    /// Require a unique regular file at this name. A displaced handle
+    /// cannot authorize reuse or mutation of a cached index.
+    pub fn check_owner(&self, path: &Path) -> io::Result<()> {
         // A name lost after open is a displaced handle. It cannot establish
         // a cacheable miss or allow the old file to accept another update.
         let displaced = |error: io::Error| {
@@ -240,19 +269,16 @@ impl RegionGate {
         }
         Ok(())
     }
+}
+
+impl RegionGate {
+    // The marker and .mcc bodies belong to the name under this lock.
+    fn check_owner(&self, path: &Path) -> io::Result<()> {
+        self.key.check_owner(path)
+    }
 
     fn for_file(file: &File) -> io::Result<Arc<Self>> {
-        #[cfg(unix)]
-        let key = {
-            use std::os::unix::fs::MetadataExt;
-            let info = file.metadata()?;
-            (info.dev(), info.ino())
-        };
-        #[cfg(windows)]
-        let key = {
-            let info = winapi_util::file::information(file)?;
-            (info.volume_serial_number(), info.file_index())
-        };
+        let key = RegionFileId::of(file)?;
         let mut open = OPEN.lock();
         if let Some(current) = open.get(&key).and_then(Weak::upgrade) {
             return Ok(current);
@@ -535,7 +561,23 @@ impl RegionFile {
     /// and only then are its old sectors freed. The other chunks stay where
     /// they are. A chunk's last sector is padded with zeros.
     pub fn write(&mut self, chunk: ChunkPos, record: &ChunkRecord) -> io::Result<()> {
-        self.with_inline(|region, group| region.write_one(chunk, record, group))
+        self.with_inline(|region, group| region.write_one(chunk, record, group, None))
+    }
+
+    /// Publish only if the slot still holds exactly the observed record.
+    /// Pass None to insert into an empty slot. A changed payload returns
+    /// WouldBlock. As with write, reopen and recheck after any conflict.
+    pub fn write_if_unchanged(
+        &mut self,
+        chunk: ChunkPos,
+        observed: Option<&ChunkRecord>,
+        record: &ChunkRecord,
+    ) -> io::Result<()> {
+        let check = Observation {
+            chunk,
+            record: observed,
+        };
+        self.with_inline(|region, group| region.write_one(chunk, record, group, Some(check)))
     }
 
     /// Apply entries in order, clearing a chunk at `timestamp` for `None`.
@@ -554,7 +596,7 @@ impl RegionFile {
             self.with_inline(|region, group| {
                 for (pos, record) in part {
                     if let Some(record) = record {
-                        region.write_one(*pos, record, group)?;
+                        region.write_one(*pos, record, group, None)?;
                         changed = true;
                     } else {
                         changed |= region.clear_one(*pos, timestamp, group)?;
@@ -602,6 +644,7 @@ impl RegionFile {
         chunk: ChunkPos,
         record: &ChunkRecord,
         inline: &mut Inline<'_>,
+        observed: Option<Observation<'_>>,
     ) -> io::Result<()> {
         let i = slot(self.position, chunk)?;
         self.require_writable()?;
@@ -639,7 +682,14 @@ impl RegionFile {
                 PendingUpdate::inline(inline, &self.path)?
             };
             let location = (start as u32) << 8 | sectors as u32;
-            self.commit_slot(i, location, record.timestamp, &data, &external_file, staged)
+            self.commit_slot(
+                i,
+                (location, record.timestamp),
+                &data,
+                &external_file,
+                staged,
+                observed,
+            )
         })();
         if result.is_err() {
             self.free(start, sectors);
@@ -682,7 +732,7 @@ impl RegionFile {
         let directory = self.path.parent().unwrap_or(Path::new("."));
         let external = external_path(directory, chunk);
         let staged = PendingUpdate::inline(inline, &self.path)?;
-        self.commit_slot(i, 0, timestamp, &[], &external, staged)?;
+        self.commit_slot(i, (0, timestamp), &[], &external, staged, None)?;
         Ok(true)
     }
 
@@ -697,11 +747,11 @@ impl RegionFile {
     fn commit_slot(
         &mut self,
         slot: usize,
-        location: u32,
-        timestamp: u32,
+        (location, timestamp): (u32, u32),
         sectors: &[u8],
         external: &Path,
         staged: &mut PendingUpdate,
+        observed: Option<Observation<'_>>,
     ) -> io::Result<()> {
         // A rejected write must preserve even the invalid locations that
         // vanilla would zero in the next successful full-header rewrite.
@@ -736,6 +786,34 @@ impl RegionFile {
                         .any(|(entry, &expected)| Self::location(entry, len) != expected)))
         {
             return Err(invalid("region changed since open, reopen before writing"));
+        }
+        // A second writer can reuse a sector and timestamp. Compare the
+        // old body while still holding the same lock that commits the new
+        // one. A failed insert need not read an occupied body at all.
+        if let Some(check) = observed {
+            let offset = self.offsets[slot];
+            let unchanged = match check.record {
+                None => offset == 0,
+                Some(record) => {
+                    self.timestamps[slot] == record.timestamp
+                        && Self::read_payload(
+                            file,
+                            &self.path,
+                            check.chunk,
+                            offset,
+                            self.timestamps[slot],
+                            None,
+                        )?
+                        .as_ref()
+                            == Some(record)
+                }
+            };
+            if !unchanged {
+                return Err(io::Error::new(
+                    io::ErrorKind::WouldBlock,
+                    "region slot changed before publication",
+                ));
+            }
         }
         let at = slot * 4;
         header[at..at + 4].copy_from_slice(&location.to_be_bytes());
@@ -877,15 +955,66 @@ impl RegionFile {
         ))
     }
 
-    /// Read the current committed slot, even on a retained handle.
-    pub fn read(&mut self, chunk: ChunkPos) -> io::Result<Option<ChunkRecord>> {
+    fn check_readable(&self) -> io::Result<()> {
         if matches!(self.access, Access::FailedRollback) {
             return Err(invalid(
                 "region rollback failed, inspect the region before reuse",
             ));
         }
+        Ok(())
+    }
+
+    /// Read the current committed slot, even on a retained handle.
+    pub fn read(&mut self, chunk: ChunkPos) -> io::Result<Option<ChunkRecord>> {
+        self.check_readable()?;
         let i = slot(self.position, chunk)?;
         Self::read_slot(&self.file, &self.gate, &self.path, i, chunk)
+    }
+
+    /// Read at most 64 slots in the given order under one shared lock.
+    /// The combined inline payload may be at most 256 KiB. An external
+    /// record or a larger request returns InvalidInput before reading its
+    /// body. Callers may fall back to individual reads. No partial batch
+    /// escapes on failure, and decoding happens after the lock is dropped.
+    pub fn read_inline_batch(
+        &mut self,
+        chunks: &[ChunkPos],
+    ) -> io::Result<Vec<Option<ChunkRecord>>> {
+        self.check_readable()?;
+        if chunks.len() > 64 {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let mut records = Vec::with_capacity(chunks.len());
+        if chunks.is_empty() {
+            return Ok(records);
+        }
+        let _lock = RegionLock::read(&self.file, &self.gate)?;
+        reject_pending(&self.path)?;
+        self.gate.check_owner(&self.path)?;
+        let mut header = [0; HEADER];
+        if let Err(e) = read_at(&self.file, 0, &mut header) {
+            if e.kind() != io::ErrorKind::UnexpectedEof {
+                return Err(e);
+            }
+            // A short header cannot have a payload sector after it.
+            header.fill(0);
+        }
+        let mut left = 256 * 1024;
+        for &chunk in chunks {
+            let i = slot(self.position, chunk)? * 4;
+            let offset = Self::location(&header[i..i + 4], u64::MAX);
+            let timestamp =
+                u32::from_be_bytes(header[SECTOR + i..SECTOR + i + 4].try_into().unwrap());
+            let record =
+                Self::read_payload(&self.file, &self.path, chunk, offset, timestamp, Some(left))?;
+            if let Some(r) = &record {
+                left -= r.compressed.len();
+            }
+            records.push(record);
+        }
+        reject_pending(&self.path)?;
+        self.gate.check_owner(&self.path)?;
+        Ok(records)
     }
 
     /// Read one committed chunk without building an index for the entire
@@ -909,6 +1038,17 @@ impl RegionFile {
         reject_pending(path)?;
         gate.check_owner(path)?;
         let (offset, timestamp) = Self::current_slot(file, i)?;
+        Self::read_payload(file, path, chunk, offset, timestamp, None)
+    }
+
+    fn read_payload(
+        file: &File,
+        path: &Path,
+        chunk: ChunkPos,
+        offset: u32,
+        timestamp: u32,
+        inline_budget: Option<usize>,
+    ) -> io::Result<Option<ChunkRecord>> {
         if offset == 0 {
             return Ok(None);
         }
@@ -927,7 +1067,11 @@ impl RegionFile {
             return Err(invalid("invalid chunk payload length"));
         }
         let compression = Compression::try_from(header[4] & 127)?;
-        let compressed = if header[4] & 128 != 0 {
+        let external = header[4] & 128 != 0;
+        if inline_budget.is_some_and(|bytes| external || len - 1 > bytes) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let compressed = if external {
             if len != 1 {
                 return Err(invalid("external chunk stub has inline data"));
             }
@@ -1318,7 +1462,7 @@ fn inline_publication_keeps_both_locks_until_the_marker_retires() -> io::Result<
     writer.with_inline(|region, group| {
         assert!(!region.clear_one(empty, 9, group)?);
         check_open()?;
-        region.write_one(chunk, &record, group)?;
+        region.write_one(chunk, &record, group, None)?;
         for _ in 0..2 {
             assert!(marker.is_file());
             assert!(gate.access.try_read().is_none());
