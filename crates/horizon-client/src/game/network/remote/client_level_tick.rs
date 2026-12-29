@@ -41,6 +41,28 @@ impl Game<'_> {
             && self.remote.as_ref().is_some_and(|r| r.loaded_sent)
     }
 
+    /// Keep look input, rendering and connection service at frame rate.
+    /// Only a remote Horizon spectator watching a stalled mass detonation
+    /// needs a slower travel clock. Never change movement or packet rules.
+    pub(in crate::game) fn spectator_frame_target(&self, normal: f32) -> f32 {
+        if self.integrated.is_none()
+            && let Some(r) = self.remote.as_ref()
+            && (!r.discarded.flashes().is_empty() || self.tnts.len() >= 16_384)
+            && !self.pause
+            && self.export.is_none()
+            && self.spectator()
+            && self.automatic_world_prediction()
+            && r.receives_level_timing()
+            && !r.session.is_recording()
+            && mod_api::__private::mods().is_empty()
+        {
+            return r
+                .level_pace
+                .spectator_target(std::time::Instant::now(), normal);
+        }
+        normal
+    }
+
     pub(in crate::game) fn tick_remote_level(&mut self) -> Result<()> {
         self.tick_remote_level_with(Self::tick_remote_level_body)
     }

@@ -11873,6 +11873,7 @@ impl Game<'_> {
                     // A queued world request also runs on a frame with no ticks.
                     if !exporting {
                         let target = self.tick_target_millis();
+                        let target = self.spectator_frame_target(target);
                         let steps = self.clock.advance(elapsed, target);
                         self.drain_native_world_request()?;
                         self.client_tick_steps(steps, Some(event_loop))?;

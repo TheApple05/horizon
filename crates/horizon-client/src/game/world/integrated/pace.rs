@@ -114,6 +114,21 @@ impl Pace {
         !self.held
     }
 
+    /// A remote spectator can otherwise travel several seconds before a
+    /// stalled host next handles movement. Stretch the ordinary player tick
+    /// gently, based on time observed here. No debt to replay on recovery.
+    /// Receiving a turn or a release immediately restores the regular clock.
+    pub(crate) fn spectator_target(&self, now: Instant, normal_ms: f32) -> f32 {
+        let Some(start) = self.started.filter(|_| self.held) else {
+            return normal_ms;
+        };
+        // receive already allowed one window of jitter. Leave another
+        // normal interval before gradually winding down to a quarter rate.
+        let elapsed_ms = now.saturating_duration_since(start).as_secs_f32() * 1000.0;
+        let late = (elapsed_ms - normal_ms).max(0.0);
+        normal_ms + (late * 0.5).min(normal_ms * 3.0)
+    }
+
     pub(crate) fn receiving(&self) -> bool {
         self.started.is_some()
     }
@@ -205,6 +220,29 @@ mod tests {
         assert!(clock.step(at(310), tick));
         assert!(clock.step(at(700), tick));
         assert_eq!(clock.fraction(at(700)), None);
+    }
+
+    #[test]
+    fn visitor_keeps_steering_through_a_stall_without_replaying_the_wait() {
+        let mut clock = Pace::default();
+        let start = Instant::now();
+        let tick = Duration::from_millis(50);
+        let at = |ms| start + Duration::from_millis(ms);
+        clock.receive(start, Duration::from_secs(10), tick);
+        assert!(clock.step(start, tick));
+        assert!(!clock.step(at(50), tick));
+        // A high reported cost cannot slow travel on its own.
+        assert_eq!(clock.spectator_target(at(100), 50.), 50.);
+        let mut ticks = 0.;
+        for frame in 1..=200 {
+            ticks += 10. / clock.spectator_target(at(frame * 10), 50.);
+        }
+        assert!((11.0..15.0).contains(&ticks));
+        clock.receive(at(2000), tick, tick);
+        assert_eq!(clock.spectator_target(at(2001), 50.), 50.);
+        assert!(clock.step(at(2001), tick));
+        clock.receive(at(2010), Duration::ZERO, tick);
+        assert_eq!(clock.spectator_target(at(5000), 50.), 50.);
     }
 
     #[test]
