@@ -274,7 +274,8 @@ def stage(args, ctl, report):
         ctl("command gamemode creative")
         ctl("look-at 0 200 0")
     status = ctl("status")
-    report.update(renderer=status["renderer"], distance=status["render_distance"], viewpoint=z)
+    report.update(renderer=status["renderer"], distance=status["render_distance"], viewpoint=z,
+                  view_height=status["player"]["position"][1])
     if args.floor:
         ctl(f"fill {lo} {200 + lo - 3} {lo} {hi} {200 + lo - 1} {hi} stone", timeout=45)
     if args.scene == "chain":
@@ -429,6 +430,17 @@ def maneuvers():
             (2, "turn 45 -10"), (2.6, "key a up"), (2.7, "turn -21 -9")]
 
 
+def exchange_moves(height):
+    # At the default Spectator speed both players move about 7.5
+    # blocks per second vertically. Keep the same turns and reversal,
+    # but let each reach the other player's starting height.
+    moves = [(t, key) for t, key in maneuvers() if not key.startswith("key space ")]
+    release = .1 + abs(height) / 7.5
+    moves.extend([(.1, "key space down"), (release, "key space up"),
+                  (max(3, release + .25), "look-at 0 200 0")])
+    return sorted(moves)
+
+
 def showcase_moves():
     # Keep the subject in the frame. Stress runs still use the sharp
     # reversals above and measure input delay separately.
@@ -477,7 +489,11 @@ def observe(args, ctl, report, proc, observer=None):
                         sample=len(samples)-1, tracked=samples[-1]["tracked"], tick=len(rows),
                         time=samples[-1]["t"])
                 turn_start = now - start
-                moves = showcase_moves() if report.get("showcase") else maneuvers()
+                if observer and not stop_after and args.flight == "spectator":
+                    height = report["observer"]["start"]["pose"]["position"][1]
+                    moves = exchange_moves(height - report["view_height"])
+                else:
+                    moves = showcase_moves() if report.get("showcase") else maneuvers()
                 actions = [(turn_start + t, key) for t, key in moves]
                 report["turn_start_tick"] = len(rows)
                 maneuver = False
@@ -595,8 +611,12 @@ def observe(args, ctl, report, proc, observer=None):
             views = [s["observer"] for s in samples]
             report["observer"]["motion"] = flight_stats(views)
             report["observer"]["turns"] = turn_observations(report.get("input", []), views)
-            report["overtook"] = any(s["pose"]["position"][1] >= s["observer"]["pose"]["position"][1]
-                                     for s in samples if s.get("pose") and s["observer"].get("pose"))
+            crossing = next((s for s in samples
+                             if s.get("pose") and s["observer"].get("pose")
+                             and s["pose"]["position"][1] >= s["observer"]["pose"]["position"][1]), None)
+            report["overtook"] = crossing is not None
+            if crossing:
+                report["crossing"] = {key: crossing[key] for key in ("t", "ticks", "blasts")}
     return rows
 
 
@@ -1233,8 +1253,8 @@ def main():
         p.error("take the live clip in a separate real-time run up to 1080p")
     if args.showcase and (not args.clip or not args.mix or args.lan or args.flight == "still"):
         p.error("--showcase requires --clip --mix and solo Creative or Spectator flight")
-    if args.fixed_spectator and (args.lan or args.flight != "still"):
-        p.error("--fixed-spectator needs a stationary solo camera")
+    if args.fixed_spectator and args.flight != "still":
+        p.error("--fixed-spectator needs a stationary camera")
     if args.flight != "still" and args.mode != "realtime":
         p.error("flight requires realtime mode")
     if args.flight_loaded and (args.stop_after is None or args.flight == "still" or args.lan):
