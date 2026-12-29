@@ -501,7 +501,11 @@ def observe(args, ctl, report, proc, observer=None):
     approach = 0 if stop_after else 6 if args.scene == "burst" else 64
     exchanging = getattr(args, "exchange", False)
     if exchanging and args.scene == "burst":
-        approach = 0 if args.side <= 16 else 3
+        # With up to 8,000 simultaneous charges the effect can finish
+        # before the guest completes a half crossing from turn three.
+        # Start both flyers at ignition. Keep the same destinations and
+        # require actual overlap with effects on the two views.
+        approach = 0 if args.side <= 20 else 3
     descending = False
     maneuver = args.flight != "still"
     next_pan = math.inf
