@@ -693,6 +693,24 @@ impl TileKey {
             level: self.level + 1,
         }
     }
+    /// Tiles and chunks share a 16-block grid. Compare the chunk's
+    /// containing tile directly. The exclusive end of the last tile
+    /// can be one block beyond i32::MAX.
+    pub(crate) fn covers_chunk(self, (x, z): (i32, i32)) -> bool {
+        x >> self.level == self.x && z >> self.level == self.z
+    }
+    /// For a small tile, asking about its own footprint can cost much
+    /// less than scanning all the near chunks for every mesh job.
+    fn overlaps_chunks(self, chunks: &FxHashSet<(i32, i32)>) -> bool {
+        // A hash lookup costs more than a step through the set. Limit
+        // this path to at most 1,024 lookups, even on a very large view.
+        if self.level <= 5 && chunks.len() >= 4 << (2 * self.level) {
+            let side = 1 << self.level;
+            let (x, z) = (self.x * side, self.z * side);
+            return (z..z + side).any(|cz| (x..x + side).any(|cx| chunks.contains(&(cx, cz))));
+        }
+        chunks.iter().any(|&column| self.covers_chunk(column))
+    }
     fn children(self) -> [Self; 4] {
         std::array::from_fn(|i| Self {
             x: self.x * 2 + (i & 1) as i32,
@@ -1479,14 +1497,7 @@ impl Lod {
                                     &input.finer,
                                 );
                                 mesh.sort_solid();
-                                let [ox, _, oz] = job.key.origin();
-                                let size = job.key.size();
-                                mesh.keep = keep_finer
-                                    || job.covered.iter().any(|&(cx, cz)| {
-                                        let x = cx * 16;
-                                        let z = cz * 16;
-                                        x < ox + size && x + 16 > ox && z < oz + size && z + 16 > oz
-                                    });
+                                mesh.keep = keep_finer || job.key.overlaps_chunks(&job.covered);
                                 if job.canceled.load(Ordering::Acquire) {
                                     if tx
                                         .send(Done::MeshCanceled {
@@ -4663,6 +4674,59 @@ mod tests {
         }
         assert_eq!(lod.progress(), (1, 1));
         Ok(())
+    }
+
+    #[test]
+    fn coverage_probes_find_the_final_chunk_at_the_scan_crossover() {
+        for level in 0..=6 {
+            let side = 1 << level;
+            let threshold = 4 << (2 * level);
+            for x in [-3, 0, i32::MAX / (16 * side)] {
+                let key = TileKey { x, z: -1, level };
+                let last = ((x + 1) * side - 1, -1);
+                for len in [threshold - 1, threshold, threshold + 1] {
+                    let mut chunks: FxHashSet<_> = (0..len).map(|z| (last.0, z)).collect();
+                    assert!(!key.overlaps_chunks(&chunks));
+                    chunks.remove(&(last.0, 0));
+                    chunks.insert(last);
+                    assert!(key.overlaps_chunks(&chunks));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn tile_coverage_matches_wide_block_intervals_on_both_sides_of_zero() {
+        for level in 0..=MAX_LEVEL {
+            let side = 16 << level;
+            let last = i32::MAX / side;
+            let first = i32::MIN / side;
+            for x in [first, -2, -1, 0, 1, last] {
+                for z in [first, -1, 0, last] {
+                    let key = TileKey { x, z, level };
+                    let edges = |t: i32| {
+                        let start = t * (side / 16);
+                        let end = start + side / 16;
+                        [start - 1, start, (start + end) / 2, end - 1, end]
+                    };
+                    let overlaps = |tile: i32, chunk: i32| {
+                        let left = i64::from(tile) * i64::from(side);
+                        let right = left + i64::from(side);
+                        let block = i64::from(chunk) * 16;
+                        left < block + 16 && block < right
+                    };
+                    for cx in edges(x) {
+                        for cz in edges(z) {
+                            assert_eq!(
+                                key.covers_chunk((cx, cz)),
+                                overlaps(x, cx) && overlaps(z, cz),
+                                "{key:?} vs {cx}, {cz}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]

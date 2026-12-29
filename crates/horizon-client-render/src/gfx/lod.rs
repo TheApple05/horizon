@@ -271,6 +271,26 @@ pub(super) struct Retirements {
     previous: Expiry,
 }
 
+impl TileKey {
+    /// Check four cutout columns at a time. The low `level` bits
+    /// choose a chunk within a tile. All higher bits must match.
+    fn covers_any(self, columns: &[(i32, i32)]) -> bool {
+        let (groups, tail) = columns.as_chunks::<4>();
+        let x = self.x << self.level;
+        let z = self.z << self.level;
+        for group in groups {
+            let mut found = false;
+            for &(cx, cz) in group {
+                found |= ((cx ^ x) | (cz ^ z)) >> self.level == 0;
+            }
+            if found {
+                return true;
+            }
+        }
+        tail.iter().any(|&column| self.covers_chunk(column))
+    }
+}
+
 impl Renderer {
     /// Meshes awaiting upload, transitioning tiles and near sections (each
     /// counted once), and whether a job still has to publish its handoff.
@@ -625,13 +645,7 @@ impl Renderer {
                 }
                 return;
             };
-            let [x, _, z] = key.origin();
-            let size = key.size();
-            let keep = mesh.keep
-                || around_new.contains(&key)
-                || taken.iter().any(|&(cx, cz)| {
-                    (x..x + size).contains(&(cx * 16)) && (z..z + size).contains(&(cz * 16))
-                });
+            let keep = mesh.keep || around_new.contains(&key) || key.covers_any(&taken);
             if !self.try_upload_lod(key, &mesh, keep) {
                 // Give other uploads a turn before this retry. Never publish
                 // the removals and cutout until all replacements are ready.
@@ -679,6 +693,29 @@ mod pressure;
 mod tests {
     use super::*;
     use crate::mesher::TerrainVertex;
+
+    #[test]
+    fn a_cutout_can_cover_any_position_or_only_miss_the_tile() {
+        for level in 0..=MAX_LEVEL {
+            let side = 1 << level;
+            for x in [i32::MIN / (16 * side), -1, 0, i32::MAX / (16 * side)] {
+                let key = TileKey { x, z: -1, level };
+                let last = (x + 1) * side - 1;
+                let miss = (last, 0);
+                let mut columns = [miss; 17];
+                for len in 0..=columns.len() {
+                    assert!(!key.covers_any(&columns[..len]));
+                    for index in 0..len {
+                        columns[index] = (last, -1);
+                        assert!(key.covers_any(&columns[..len]));
+                        columns[index] = (last + 1, -1);
+                        assert!(!key.covers_any(&columns[..len]));
+                        columns[index] = miss;
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn a_sweep_rearms_for_the_earliest_remaining_fade() {
