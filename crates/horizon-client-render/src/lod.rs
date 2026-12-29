@@ -1213,7 +1213,7 @@ struct MeshJob {
     version: u64,
     finer: Vec<TileKey>,
     covered: Arc<FxHashSet<(i32, i32)>>,
-    bounds: Option<[i32; 4]>,
+    bounds: Option<mesh::CoveredBounds>,
     canceled: Arc<AtomicBool>,
 }
 struct MeshQueued {
@@ -1367,7 +1367,7 @@ pub struct Lod {
     removed: Vec<TileKey>,
     /// The columns left out: `full` and `retiring`.
     covered: FxHashSet<(i32, i32)>,
-    covered_bounds: Option<[i32; 4]>,
+    covered_bounds: Option<mesh::CoveredBounds>,
     /// The full-detail columns `update` was last given.
     full: FxHashSet<(i32, i32)>,
     /// Columns that left the full-detail area, still left out (their
@@ -2908,17 +2908,7 @@ impl Lod {
             .copied()
             .collect();
         self.covered = covered;
-        self.covered_bounds = self.covered.iter().fold(None, |bounds, &(x, z)| {
-            Some(match bounds {
-                None => [x * 16, z * 16, (x + 1) * 16, (z + 1) * 16],
-                Some([x0, z0, x1, z1]) => [
-                    x0.min(x * 16),
-                    z0.min(z * 16),
-                    x1.max((x + 1) * 16),
-                    z1.max((z + 1) * 16),
-                ],
-            })
-        });
+        self.covered_bounds = mesh::CoveredBounds::new(&self.covered);
         self.invalidate_chunks(&changes);
         let mut standins = Vec::new();
         for &(x, z) in &added {
@@ -4427,7 +4417,7 @@ mod tests {
         // A chunk covers only one quarter of this parent's 32² cell. Both
         // opaque terrain and water must leave precisely that 16² footprint.
         lod.covered.insert((-1, -2));
-        lod.covered_bounds = Some([-16, -32, 0, -16]);
+        lod.covered_bounds = mesh::CoveredBounds::new(&lod.covered);
         // The mesh snapshot contains selected tiles only. The later worker
         // exercise starts from an empty selection and selects this tile anew.
         lod.active.insert(key);
