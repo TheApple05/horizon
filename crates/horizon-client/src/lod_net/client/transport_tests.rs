@@ -70,7 +70,7 @@ fn unsupported_grid_sizes_never_masquerade_as_terrain() {
     assert!(inbox.requests().is_empty());
 }
 
-struct Terrain(bool);
+pub(super) struct Terrain(pub(super) bool);
 impl LodSource for Terrain {
     fn sampler(self: Arc<Self>) -> Box<dyn LodSampler> {
         Box::new(Terrain(false))
@@ -90,7 +90,7 @@ impl LodSampler for Terrain {
     }
 }
 
-fn requests(inbox: &Inbox, count: usize) -> Vec<Vec<u8>> {
+pub(super) fn requests(inbox: &Inbox, count: usize) -> Vec<Vec<u8>> {
     let mut data = Vec::new();
     let deadline = Instant::now() + Duration::from_secs(10);
     while data.len() < count {

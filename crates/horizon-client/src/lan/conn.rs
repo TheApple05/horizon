@@ -1563,7 +1563,7 @@ pub(super) fn frame_body(
         Some(t) if body.len() >= t.max(SHARED_FRAME_MIN) => {
             writer.frame_into(&SharedFrames::get().contents(body, t)?, out);
         }
-        threshold => writer.frame_into(&horizon_protocol::frame::contents(body, threshold)?, out),
+        _ => writer.frame_body_into(body, out)?,
     }
     Ok(())
 }
