@@ -1,9 +1,10 @@
-//! Large diagonal steps can sweep thousands of cells. For an ordinary box
-//! among bounded static shapes only the strip crossed by each axis can
-//! clip that component. Keep the original swept box as the membership test.
+//! For a TNT box among bounded static shapes only the strip crossed
+//! by each axis can clip that component. Keep the full swept box as
+//! the membership test, from short landings to long diagonal flights.
 use super::PrimedTnt;
 use horizon_client::world::World;
 use horizon_core::geometry::{Axis, COLLISION_EPSILON, Vec3, VoxelShape, border::BorderGeometry};
+use horizon_core::position::BlockPos;
 use horizon_world::block_collision::BlockCollisionRegistry;
 use horizon_world::block_collision_scan::{FastOverlap, fast_box_overlap};
 
@@ -17,7 +18,7 @@ impl PrimedTnt {
     ) -> Option<Vec3> {
         // The caller already excluded entity obstacles, skipped moves and
         // colliding air. Leave unusual dimensions and extreme bounds alone.
-        if !(64.0..=16_384.0).contains(&wanted.length_squared())
+        if !(1.0e-14..=16_384.0).contains(&wanted.length_squared())
             || self.size_answer.is_some()
             || !self
                 .position
@@ -90,7 +91,6 @@ impl PrimedTnt {
         }
 
         let mut moved = Vec3::ZERO;
-        let cube = VoxelShape::block();
         for axis in wanted.step_order() {
             let mut amount = wanted.component(axis);
             if amount == 0.0 {
@@ -108,11 +108,16 @@ impl PrimedTnt {
                             continue;
                         }
                         let at = Vec3::new(f64::from(x), f64::from(y), f64::from(z));
-                        let shape = if collision.is_full_cube(state) {
+                        amount = if collision.is_full_cube(state) {
                             if !whole.intersects_corners(at, at.add_vector(Vec3::new(1., 1., 1.))) {
                                 continue;
                             }
-                            &cube
+                            VoxelShape::collide_block_at(
+                                BlockPos::new(x, y, z),
+                                axis,
+                                start,
+                                amount,
+                            )
                         } else if collision.has_context_rule(state) {
                             // The only admitted contextual states are empty liquids.
                             continue;
@@ -127,10 +132,9 @@ impl PrimedTnt {
                             match fast_box_overlap(shape, at, whole) {
                                 FastOverlap::Outside => continue,
                                 FastOverlap::Boundary => return None,
-                                FastOverlap::Inside => shape,
+                                FastOverlap::Inside => shape.moved(at).collide(axis, start, amount),
                             }
                         };
-                        amount = shape.moved(at).collide(axis, start, amount);
                         if amount.to_bits() == 0 {
                             break 'cells;
                         }

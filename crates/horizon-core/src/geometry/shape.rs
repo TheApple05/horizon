@@ -1015,6 +1015,20 @@ impl VoxelShape {
             ShapeRepr::Complex(inner) => inner.find_index(axis, value),
         }
     }
+
+    /// Collision against a full block translated to its world cell. Use the
+    /// same translated faces as `block().moved(offset).collide(...)` without
+    /// creating a shape for each cell. Moving the entity box into block
+    /// coordinates instead would round differently at contact boundaries.
+    #[inline]
+    pub fn collide_block_at(block: BlockPos, axis: Axis, aabb: Aabb, amount: f64) -> f64 {
+        let faces = [block.x, block.y, block.z].map(|v| {
+            let start = f64::from(v);
+            [start, start + 1.0]
+        });
+        collide_single_box(&faces, axis, aabb, amount)
+    }
+
     #[inline]
     pub fn collide(&self, axis: Axis, aabb: Aabb, amount: f64) -> f64 {
         match &self.repr {

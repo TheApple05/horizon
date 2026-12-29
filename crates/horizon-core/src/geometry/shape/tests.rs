@@ -239,6 +239,37 @@ fn inline_representation_bounds_struct_size_and_variants() {
 }
 
 #[test]
+fn translated_cube_keeps_world_space_rounding_at_contact() {
+    let block = VoxelShape::block();
+    for cell in [-30_000_000, -17, -1, 0, 15, 30_000_000] {
+        let at = BlockPos::new(cell, -cell, cell - 1);
+        let delta = Vec3::new(f64::from(at.x), f64::from(at.y), f64::from(at.z));
+        let moved = block.moved(delta);
+        for axis in Axis::ALL {
+            let face = delta.component(axis);
+            for error in [-1.0e-7, -1.0e-12, 0., 1.0e-12, 1.0e-7] {
+                for sign in [-1., 1.] {
+                    let low = if sign < 0. {
+                        face + 1.0 + error
+                    } else {
+                        face - 0.98 + error
+                    };
+                    let start = delta.with_component(axis, low);
+                    let body = Aabb::new(start, start.add_vector(Vec3::new(0.98, 0.98, 0.98)));
+                    for speed in [0., 1.0e-8, 1.0e-7, 0.04, 8., 74.91] {
+                        let amount = sign * speed;
+                        assert_eq!(
+                            VoxelShape::collide_block_at(at, axis, body, amount).to_bits(),
+                            moved.collide(axis, body, amount).to_bits(),
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn collide_fast_paths_match_general_reference_bit_for_bit() {
     let slab = VoxelShape::from_box(Aabb::new(Vec3::ZERO, Vec3::new(1.0, 0.5, 1.0))).unwrap();
     let top_slab = VoxelShape::from_box(Aabb::new(

@@ -1132,6 +1132,12 @@ mod tests {
                     Vec3::new(-11., 0.04, 12.),
                     Vec3::new(0., -19., 0.),
                     Vec3::new(-1e-12, -15., 11.),
+                    // Short steps and exact ties at the collision threshold.
+                    Vec3::new(0., 0., 0.),
+                    Vec3::new(0.04, -0.24, 0.15),
+                    Vec3::new(-0., -0.07, 0.02),
+                    Vec3::new(1e-7, 0.04, -1e-7),
+                    Vec3::new(1e-12, 0.04, -1e-12),
                     // Land over the middle of a cube, exactly on an edge,
                     // or close enough for squared distances to round alike.
                     Vec3::new(0.125, -3., 0.25),
