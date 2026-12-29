@@ -769,6 +769,7 @@ enum Split {
 
 #[derive(Default)]
 struct Plan {
+    range: i32,
     roots: Vec<TileKey>,
     nodes: Storage,
     /// `nodes` by level: children (level - 1) come before their parents when
@@ -792,6 +793,58 @@ struct Plan {
 const SEAM_CHUNKS: i32 = 3;
 const FIRST_CHUNKS: i32 = 4;
 impl Plan {
+    /// Would a missing neighbour now be pending rather than empty, or
+    /// vice versa? Selected neighbours are handled by selection changes.
+    fn edge_changed(&self, next: &Self, key: TileKey) -> bool {
+        if (self.surrounds(key) && next.surrounds(key)) || !next.nodes.contains(&key) {
+            return false;
+        }
+        let [x, _, z] = key.origin();
+        let size = key.size();
+        let faces = [
+            x.checked_sub(1),
+            x.checked_add(size),
+            z.checked_sub(1),
+            z.checked_add(size),
+        ];
+        for (side, face) in faces.into_iter().enumerate() {
+            let Some(across) = face else {
+                continue;
+            };
+            let mut offset = 0;
+            while offset < size {
+                let (u, v) = if side < 2 {
+                    (across, z + offset)
+                } else {
+                    (x + offset, across)
+                };
+                let (was, old_width) = self.nodes.planned_region(u, v);
+                let (now, new_width) = next.nodes.planned_region(u, v);
+                if was != now {
+                    return true;
+                }
+                // Either plan can change at the next aligned boundary,
+                // even partway through a coarse cell.
+                let width = old_width.min(new_width);
+                offset += width - (offset & (width - 1));
+            }
+        }
+        false
+    }
+    // If the whole tile and its one-block border fit inside the view
+    // circle, every representable edge sample is in a planned leaf.
+    // A split can only omit a child outside that circle.
+    fn surrounds(&self, key: TileKey) -> bool {
+        let size = i64::from(key.size());
+        let far = |tile: i32, eye: i32| {
+            let start = i64::from(tile) * size - i64::from(eye);
+            (start + size).max(1 - start)
+        };
+        let x = far(key.x, self.camera[0]);
+        let z = far(key.z, self.camera[1]);
+        let radius = i64::from(self.range);
+        x.max(z) <= radius && x * x + z * z <= radius * radius
+    }
     #[cfg(test)]
     fn new(camera: [i32; 2], detail: i32, distance: u32) -> Self {
         Self::with_previous(camera, detail, distance, &Self::default(), 0, false, None)
@@ -814,6 +867,7 @@ impl Plan {
         }
         let size = 16 << level;
         let mut result = Self {
+            range,
             elevation,
             camera,
             near: i64::from((detail + SEAM_CHUNKS) * 16).pow(2),
@@ -1839,10 +1893,34 @@ impl Lod {
     /// The tile's selection changed: its own mesh, every selected fallback
     /// ancestor that clips around its footprint, and its face neighbours.
     fn mark_selection_changed(&mut self, key: TileKey) {
+        // A disappearing fallback can be coarser than the new root
+        // grid. The current tree has no node from which to descend.
+        let limit = self.plan.roots.first().map_or(MAX_LEVEL, |root| root.level);
+        if limit < key.level {
+            let shift = key.level - limit;
+            for i in 0..self.plan.roots.len() {
+                let tile = self.plan.roots[i];
+                let inside_x = tile.x >> shift == key.x;
+                let inside_z = tile.z >> shift == key.z;
+                if inside_x && inside_z {
+                    self.mark_mesh(tile);
+                    self.mark_active_descendants(tile);
+                } else if inside_z && (tile.x + 1) >> shift == key.x {
+                    self.mark_neighbor_tree(tile, 0, key);
+                } else if inside_z && (tile.x - 1) >> shift == key.x {
+                    self.mark_neighbor_tree(tile, 1, key);
+                } else if inside_x && (tile.z + 1) >> shift == key.z {
+                    self.mark_neighbor_tree(tile, 2, key);
+                } else if inside_x && (tile.z - 1) >> shift == key.z {
+                    self.mark_neighbor_tree(tile, 3, key);
+                }
+            }
+            return;
+        }
         self.mark_mesh(key);
         // A fallback ancestor's mesh is clipped around this tile.
         let mut node = key;
-        while node.level < MAX_LEVEL {
+        while node.level < limit {
             node = node.parent();
             if self.active.contains(&node) {
                 self.mark_mesh(node);
@@ -2619,14 +2697,14 @@ impl Lod {
             self.reduced_detail,
             aim,
         );
-        // A tile that leaves the range before it was drawn stops being
-        // unknown to its neighbours (`Nodes::planned_region`): they remesh
-        // with walls against it, as against any terrain out of range.
-        let gone: Vec<_> = self
-            .plan
-            .nodes
+        // A wall may appear or disappear without a single tile changing
+        // selection. Check the old sides against the incoming view before
+        // dropping the old tree. Rebuilding handles newly selected tiles.
+        let edges: Vec<_> = self
+            .active
             .iter()
-            .filter(|key| !plan.nodes.contains(key) && !self.ready.contains_key(key))
+            .copied()
+            .filter(|&key| self.plan.edge_changed(&plan, key))
             .collect();
         self.plan = plan;
         self.epoch += 1;
@@ -2658,8 +2736,8 @@ impl Lod {
         }
         // A retiring column may only now have a fine tile to receive it.
         self.restore_retiring_detail();
-        for key in gone {
-            self.mark_side_neighbors_of(key);
+        for key in edges {
+            self.mark_mesh(key);
         }
     }
     /// Recomputes every active tile after a plan change, then marks only the

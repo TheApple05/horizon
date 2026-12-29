@@ -1130,3 +1130,76 @@ fn side_updates_match_wide_block_intervals_at_and_between_world_corners() {
         }
     }
 }
+
+#[test]
+fn a_surviving_mesh_tracks_pending_edges_after_growing_or_shrinking_the_view() {
+    for (key, from, start, to, end, east) in [
+        (tile(0, 0, 0), [-10, 0], 1, [-10, 0], 2, true),
+        (tile(0, 0, 0), [-10, 0], 2, [-10, 0], 1, false),
+        // The departing eastern leaf is coarser than the new root grid.
+        (tile(-1, 0, 0), [-256, 8], 32, [-19, 8], 1, false),
+    ] {
+        let mut lod = Lod::scheduler_for_test();
+        let take = |lod: &mut Lod, camera| {
+            lod.dispatch_meshes(camera);
+            let job = lod.shared.mesh_jobs.lock().unwrap().pop().unwrap().job;
+            assert_eq!(job.key, key);
+            job
+        };
+        let unknown = |job: &MeshJob, pending| {
+            let input = job.snapshot.mesh_input(key, Vec::new());
+            assert_eq!(input.neighbors[1].len(), 16);
+            assert!(
+                input.neighbors[1]
+                    .iter()
+                    .all(|edge| edge.unknown == pending)
+            );
+        };
+        lod.replan(from, 0, start, 0, None);
+        lod.finish_sample(key, vec![column(40); 256]);
+        let old = take(&mut lod, from);
+        unknown(&old, !east);
+        lod.replan(to, 0, end, 0, None);
+        assert!(lod.active.contains(&key));
+        assert!(lod.unmeshed.contains(&key));
+        assert!(lod.dirty.get(&key).is_some_and(|v| *v > old.version));
+        let fresh = take(&mut lod, to);
+        unknown(&old, !east);
+        unknown(&fresh, east);
+        let version = fresh.version;
+        let mut meshes = Vec::new();
+        for job in [fresh, old] {
+            lod.accept_mesh(key, job.version, SectionMesh::default(), false, &mut meshes);
+        }
+        assert_eq!(meshes.len(), 1);
+        assert_eq!(lod.shown_version[&key], version);
+        assert!(!lod.unmeshed.contains(&key));
+        lod.replan(to, 0, end, 0, None);
+        assert!(lod.dirty.is_empty());
+    }
+}
+
+#[test]
+fn losing_a_fallback_above_the_new_roots_remeshes_surviving_descendants() {
+    let mut lod = Lod::scheduler_for_test();
+    let coarse = tile(-1, 0, 10);
+    let fine = tile(-5, 8, 3);
+    lod.replan([480, -384], 2, 555, 0, None);
+    lod.finish_sample(coarse, vec![column(22); 256]);
+    lod.finish_sample(fine, vec![column(95); 256]);
+    assert!(lod.active.contains(&coarse) && lod.active.contains(&fine));
+    let before = lod.snapshot();
+    let version = lod.mesh_version[&fine];
+    lod.replan([463, 541], 2, 185, 32, None);
+    assert!(!lod.active.contains(&coarse));
+    assert!(lod.active.contains(&fine));
+    assert!(lod.dirty[&fine] > version);
+    let after = lod.snapshot();
+    for (view, pending) in [(&before, false), (&after, true)] {
+        let input = view.mesh_input(fine, Vec::new());
+        for side in input.neighbors {
+            assert!(!side.is_empty());
+            assert!(side.iter().all(|edge| edge.unknown == pending));
+        }
+    }
+}
