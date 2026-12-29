@@ -13,8 +13,8 @@ env:
 jobs:
   sdk:
     if: github.repository == 'TheApple05/horizon'
-    name: Controller, Metal and SDK on macOS 26 ARM64
-    runs-on: macos-26
+    name: Controller, Metal and SDK on macOS 27 ARM64
+    runs-on: xcode-27
     timeout-minutes: 355
     defaults:
       run:
