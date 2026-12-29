@@ -2,6 +2,38 @@
 //! which may not grow.
 use super::Game;
 
+/// Membership only. Each id still runs the ordered detach path, including
+/// duplicates. Nearby ids share a word, sparse ids keep the existing set.
+fn removal_filter(ids: &[i32]) -> impl Fn(u32) -> bool + '_ {
+    let mut packed = super::tnt_draw::EntityIds::default();
+    let singles = if ids.len() >= 1_024
+        && ids
+            .iter()
+            .all(|&id| id.abs_diff(ids[0]) as usize <= ids.len().saturating_mul(4))
+    {
+        for &id in ids {
+            packed.insert(id as u32);
+        }
+        None
+    } else if ids.len() > 1 {
+        Some(
+            ids.iter()
+                .map(|&id| id as u32)
+                .collect::<horizon_client::fast_hash::FxHashSet<_>>(),
+        )
+    } else {
+        None
+    };
+    move |id| match ids {
+        [] => false,
+        [only] => *only as u32 == id,
+        _ => match &singles {
+            Some(set) => set.contains(&id),
+            None => packed.contains(id),
+        },
+    }
+}
+
 impl Game<'_> {
     pub(super) fn remove_entity(&mut self, id: i32) {
         self.remove_entities(&[id]);
@@ -10,11 +42,10 @@ impl Game<'_> {
     /// `ClientboundRemoveEntitiesPacket`: a packet's ids go together, the big
     /// entity lists filtered once (#13007), each id's own cleanup in order.
     pub(super) fn remove_entities(&mut self, ids: &[i32]) {
-        let removed: horizon_client::fast_hash::FxHashSet<u32> =
-            ids.iter().map(|&id| id as u32).collect();
+        let removed = removal_filter(ids);
         let mut vehicles = horizon_client::fast_hash::FxHashSet::default();
         let mut include = |id| {
-            if removed.contains(&id) {
+            if removed(id) {
                 vehicles.insert(id);
             }
         };
@@ -57,13 +88,7 @@ impl Game<'_> {
                 .remote
                 .as_ref()
                 .is_some_and(|r| ids.len().saturating_mul(8) >= r.entities.capacity());
-        let keep = |id: u32| {
-            if ids.len() > 1 {
-                !removed.contains(&id)
-            } else {
-                ids.first().is_none_or(|&removed| id != removed as u32)
-            }
-        };
+        let keep = |id: u32| !removed(id);
         // Without seat, dragon or mod callbacks the independent lists have
         // no cross-id readers in this packet. Walk them once, even if a
         // million TNT retire next to a row of carts or a volley of arrows.
@@ -143,7 +168,7 @@ impl Game<'_> {
                 r.entity_uuids.retain(|_, id| keep(*id as u32));
                 r.retain_interpolation(|id| keep(id as u32));
             }
-            if r.camera.is_some_and(|id| removed.contains(&(id as u32))) {
+            if r.camera.is_some_and(|id| removed(id as u32)) {
                 r.camera = None;
                 camera_removed = true;
             }
@@ -158,6 +183,21 @@ impl Game<'_> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn removal_packets_keep_sparse_and_packed_membership_exact() {
+        let mut packed: Vec<i32> = (-4097..4099).rev().filter(|n| n % 5 != 2).collect();
+        packed.extend([63, -1, 64, 0, -64, -1]);
+        let mut sparse = packed.clone();
+        sparse.extend([i32::MIN, i32::MAX]);
+        for rows in [&[][..], &[i32::MIN], &packed[..], &sparse[..]] {
+            let want: std::collections::HashSet<_> = rows.iter().copied().collect();
+            let removed = super::removal_filter(rows);
+            for id in (-4102..4103).chain([i32::MAX, i32::MIN, i32::MAX - 1]) {
+                assert_eq!(removed(id as u32), want.contains(&id));
+            }
+        }
+    }
+
     #[test]
     #[ignore = "daily"]
     fn remove_entities_detaches_only_removed_vehicles() {
@@ -446,6 +486,33 @@ mod tests {
         assert_eq!(game.orbs.iter().map(|e| e.id).collect::<Vec<_>>(), [46]);
         assert_eq!(game.mobs.iter().map(|e| e.id).collect::<Vec<_>>(), [48]);
         assert_eq!(game.dropped.iter().map(|e| e.id).collect::<Vec<_>>(), [50]);
+
+        // Progress proves a TNT pairing only until that id is replaced or
+        // removed. Those paths also retire the last predicted pose.
+        let mut expired = game.tnts.iter().next().unwrap().clone();
+        expired.fuse = 0;
+        for id in [7000, 7001, 7002] {
+            game.spawn_entity(id, id as u128, "minecraft:tnt", [0., 64., 0.], [0.; 3]);
+            expired.id = id as u32;
+            let state = &mut game.remote.as_mut().unwrap().discarded;
+            state.completed.insert(expired.id);
+            state.discard(&expired, true);
+            state.discard(&expired, true);
+        }
+        assert_eq!(game.remote.as_ref().unwrap().discarded.flashes().len(), 3);
+        game.spawn_entity(7000, 17000, "minecraft:item", [0., 64., 0.], [0.; 3]);
+        let mut ids = (7001..9050).filter(|&id| id != 7002).collect::<Vec<_>>();
+        ids.push(7001);
+        game.handle_packet(C::RemoveEntities(play::RemoveEntities { ids }))
+            .unwrap();
+        let state = &game.remote.as_ref().unwrap().discarded;
+        for id in [7000, 7001, 7002] {
+            assert_eq!(state.completed.contains(id as u32), id == 7002);
+            assert_eq!(state.contains(&id), id == 7002);
+        }
+        assert_eq!(state.flashes().len(), 1);
+        game.remove_entity(7002);
+        assert!(game.remote.as_ref().unwrap().discarded.flashes().is_empty());
     }
 
     /// A packet that removes most of the map sweeps it once; it must leave what one

@@ -10,17 +10,21 @@ use horizon_client::mesher::Vertex;
 use horizon_core::geometry::Vec3;
 use horizon_core::position::BlockPos;
 
-/// Sparse words keep a million consecutive IDs small without reserving
-/// memory for a gap in a peer's entity numbering. Applies only to drawing.
-/// The live list and predicted departures still follow vanilla packets.
+/// Sparse words keep a million consecutive IDs small without allocating
+/// memory for gaps in a peer's entity numbering. Completion and client
+/// prediction use separate sets. Neither can remove a server pairing.
 #[derive(Default)]
-pub(super) struct Completed {
+pub(super) struct EntityIds {
     words: horizon_core::fast_hash::FxHashMap<u32, u64>,
 }
 
-impl Completed {
-    pub(super) fn insert(&mut self, id: u32) {
-        *self.words.entry(id >> 6).or_default() |= 1 << (id & 63);
+impl EntityIds {
+    pub(super) fn insert(&mut self, id: u32) -> bool {
+        let word = self.words.entry(id >> 6).or_default();
+        let mask = 1 << (id & 63);
+        let fresh = *word & mask == 0;
+        *word |= mask;
+        fresh
     }
 
     pub(super) fn contains(&self, id: u32) -> bool {
@@ -29,17 +33,23 @@ impl Completed {
             .is_some_and(|word| word & (1 << (id & 63)) != 0)
     }
 
-    fn forget(&mut self, id: u32) {
+    fn forget(&mut self, id: u32) -> bool {
         let key = id >> 6;
         if let Some(word) = self.words.get_mut(&key) {
-            *word &= !(1u64 << (id & 63));
+            let mask = 1u64 << (id & 63);
+            if *word & mask == 0 {
+                return false;
+            }
+            *word &= !mask;
             if *word == 0 {
                 self.words.remove(&key);
                 if self.words.is_empty() {
                     horizon_core::room::map(&mut self.words);
                 }
             }
+            return true;
         }
+        false
     }
 
     #[cfg(feature = "testing")]
@@ -54,8 +64,8 @@ impl Completed {
 /// of the actual entity or its mod attachments.
 #[derive(Default)]
 pub(super) struct Departures {
-    pub(super) completed: Completed,
-    ids: std::collections::HashSet<i32>,
+    pub(super) completed: EntityIds,
+    ids: EntityIds,
     flashes: Vec<Flash>,
 }
 
@@ -76,16 +86,16 @@ impl Joined for Flash {
 
 impl Departures {
     pub(super) fn contains(&self, id: &i32) -> bool {
-        self.ids.contains(id)
+        self.ids.contains(*id as u32)
     }
 
     #[cfg(feature = "testing")]
     pub(super) fn len(&self) -> usize {
-        self.ids.len()
+        self.ids.count()
     }
 
     pub(super) fn discard(&mut self, t: &PrimedTnt, present: bool) {
-        if self.ids.insert(t.id as i32) && present && t.fuse == 0 {
+        if self.ids.insert(t.id) && present && t.fuse == 0 {
             self.flashes.push(Flash {
                 id: t.id,
                 join: t.join,
@@ -111,17 +121,20 @@ impl Departures {
 
     pub(super) fn remove(&mut self, id: &i32) -> bool {
         self.completed.forget(*id as u32);
-        self.ids.remove(id)
+        self.ids.forget(*id as u32)
     }
 
     pub(super) fn compact(&mut self) {
-        self.flashes.retain(|f| self.ids.contains(&(f.id as i32)));
+        if self.ids.words.is_empty() {
+            self.flashes.clear();
+            horizon_core::room::vec(&mut self.flashes, 0);
+        } else {
+            self.flashes.retain(|f| self.ids.contains(f.id));
+        }
     }
 
     pub(super) fn clear(&mut self) {
-        self.completed = Completed::default();
-        self.ids.clear();
-        self.flashes.clear();
+        *self = Self::default();
     }
 }
 
@@ -933,7 +946,7 @@ impl Game<'_> {
         }
     }
 
-    pub(super) fn completed_tnt(&self) -> Option<&Completed> {
+    pub(super) fn completed_tnt(&self) -> Option<&EntityIds> {
         let r = self.remote.as_ref()?;
         let done = &r.discarded.completed;
         (!done.words.is_empty() && r.receives_tnt_progress()).then_some(done)

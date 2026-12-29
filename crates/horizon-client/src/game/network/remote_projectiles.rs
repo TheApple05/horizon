@@ -879,9 +879,11 @@ impl Game<'_> {
             blocks,
             |t| {
                 if let Some(r) = remote.as_mut()
-                    && r.entities
-                        .get(&(t.id as i32))
-                        .is_some_and(|tracked| tracked_kind(&tracked.kind) == TrackedKind::Tnt)
+                    // Completion is admitted only for tracked TNT. Removal and
+                    // AddEntity both invalidate it before reusing the id.
+                    && (r.discarded.completed.contains(t.id)
+                        || r.entities.get(&(t.id as i32))
+                            .is_some_and(|tracked| tracked_kind(&tracked.kind) == TrackedKind::Tnt))
                 {
                     r.discarded.discard(t, present);
                 }
