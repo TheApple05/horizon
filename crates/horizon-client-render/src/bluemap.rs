@@ -671,17 +671,9 @@ struct MapInfo {
     root: String,
     lowres: Lowres,
 }
-impl Slot {
-    fn found(&self) -> Found<Arc<Tile>> {
-        match self {
-            Slot::Ready(tile) => Found::Ready(tile.clone()),
-            Slot::Missing | Slot::Unreached => Found::Absent,
-            Slot::Waiting => Found::Waiting,
-        }
-    }
-}
-enum Slot {
-    Ready(Arc<Tile>),
+#[derive(Clone)]
+enum Slot<T = Arc<Tile>> {
+    Ready(T),
     Missing,
     Waiting,
     /// Not cached, and out of reach or the server down when looked up:
@@ -862,6 +854,8 @@ impl BlueMap {
         self.finish_chunk(&map, generation, (cx, cz), built)
     }
     /// Keep the same map for the finest pixels and every fallback.
+    // Keep the ring and column arrays off the cached return path.
+    #[inline(never)]
     fn chunk_from(&self, map: &MapInfo, ox: i32, oz: i32) -> Found<Columns> {
         // The chunk's pixels and a ring around (their tops bound its depth).
         let mut last = None;
@@ -886,13 +880,13 @@ impl BlueMap {
                 let slot = &mut ring[((dz + 1) * 18 + dx + 1) as usize];
                 let inside = (0..16).contains(&dx) && (0..16).contains(&dz);
                 match self.inner.pixel(map, &mut last, 1, x, z) {
-                    Found::Ready(pixel) if pixel.color >> 24 != 0 => {
+                    Slot::Ready(pixel) if pixel.color >> 24 != 0 => {
                         *slot = Some(pixel);
                         found |= inside;
                     }
                     // A neighbour on its way only bounds the depth when here.
-                    Found::Waiting if inside => return Found::Waiting,
-                    Found::Absent if inside && self.inner.unreached(map, 1, x, z) => {
+                    Slot::Waiting if inside => return Found::Waiting,
+                    Slot::Unreached if inside => {
                         unreached[count] = (dz * 16 + dx) as u8;
                         count += 1;
                     }
@@ -1003,7 +997,6 @@ impl BlueMap {
     }
     /// The pixel of `level` at block (x, z), its depth bound by the
     /// pixels `width` blocks each way.
-    #[inline(always)]
     fn column_at(
         &self,
         map: &MapInfo,
@@ -1014,9 +1007,9 @@ impl BlueMap {
         width: i32,
     ) -> Found<(Pixel, i32)> {
         let pixel = match self.inner.pixel(map, last, level, x, z) {
-            Found::Ready(pixel) => pixel,
-            Found::Waiting => return Found::Waiting,
-            Found::Absent => return Found::Absent,
+            Slot::Ready(pixel) => pixel,
+            Slot::Waiting => return Found::Waiting,
+            Slot::Missing | Slot::Unreached => return Found::Absent,
         };
         // The neighbouring cells' middles bound its depth.
         let low = [(-width, 0), (width, 0), (0, -width), (0, width)]
@@ -1026,7 +1019,7 @@ impl BlueMap {
                     .inner
                     .pixel(map, last, level, x.checked_add(dx)?, z.checked_add(dz)?)
                 {
-                    Found::Ready(p) if p.color >> 24 != 0 => Some(i32::from(p.height) + 1),
+                    Slot::Ready(p) if p.color >> 24 != 0 => Some(i32::from(p.height) + 1),
                     _ => None,
                 }
             })
@@ -1036,7 +1029,9 @@ impl BlueMap {
 }
 
 /// The tile a lookup used last (a chunk's 256 columns mostly share one).
-type Last = Option<(Key, Option<Arc<Tile>>)>;
+/// Keep the reason for a miss with its key. A change in reach while
+/// scanning a tile must not leave half its fallback columns empty.
+type Last = Option<(Key, Slot)>;
 
 impl State {
     fn announce(&mut self, change: Change) {
@@ -1161,35 +1156,41 @@ impl Inner {
             .join(level.to_string())
             .join(format!("{x}_{z}"))
     }
-    /// Whether block (x, z)'s tile of `level` is out of reach (`Slot::Unreached`).
-    fn unreached(&self, map: &MapInfo, level: u8, x: i32, z: i32) -> bool {
-        let (tx, _) = map.lowres.locate(0, level, x);
-        let (tz, _) = map.lowres.locate(1, level, z);
-        matches!(
-            self.state.lock().unwrap().tiles.get(&(level, tx, tz)),
-            Some(Slot::Unreached)
-        )
-    }
-    fn pixel(&self, map: &MapInfo, last: &mut Last, level: u8, x: i32, z: i32) -> Found<Pixel> {
+    // A full chunk reads the finest level at each point in its 18 by 18 ring.
+    #[inline(always)]
+    fn pixel(&self, map: &MapInfo, last: &mut Last, level: u8, x: i32, z: i32) -> Slot<Pixel> {
         let level = level.min(map.lowres.levels);
-        let (tx, px) = map.lowres.locate(0, level, x);
-        let (tz, pz) = map.lowres.locate(1, level, z);
+        let locate = |axis: usize, block: i32| {
+            if level == 1 {
+                let size = map.lowres.tile[axis];
+                (block.div_euclid(size), block.rem_euclid(size) as usize)
+            } else {
+                map.lowres.locate(axis, level, block)
+            }
+        };
+        let (tx, px) = locate(0, x);
+        let (tz, pz) = locate(1, z);
         let key = (level, tx, tz);
-        if last.as_ref().is_none_or(|(k, _)| *k != key) {
-            let tile = match self.tile(map, key) {
-                Found::Ready(tile) => Some(tile),
-                Found::Waiting => return Found::Waiting,
-                Found::Absent => None,
-            };
-            *last = Some((key, tile));
+        let slot = match last {
+            Some((k, tile)) if *k == key => tile,
+            _ => {
+                let tile = self.tile(map, key);
+                if matches!(tile, Slot::Waiting) {
+                    return Slot::Waiting;
+                }
+                &mut last.insert((key, tile)).1
+            }
+        };
+        match slot {
+            Slot::Ready(t) => Slot::Ready(t.pixel(px, pz)),
+            Slot::Missing => Slot::Missing,
+            Slot::Waiting => Slot::Waiting,
+            Slot::Unreached => Slot::Unreached,
         }
-        last.as_ref()
-            .and_then(|(_, tile)| tile.as_ref())
-            .map_or(Found::Absent, |t| Found::Ready(t.pixel(px, pz)))
     }
     /// A tile from memory, else the disk cache, else wanted from the server
     /// when it is in reach.
-    fn tile(&self, map: &MapInfo, key: Key) -> Found<Arc<Tile>> {
+    fn tile(&self, map: &MapInfo, key: Key) -> Slot {
         // Tiles are of the map in `state`: a lookup of an older one (new
         // settings came meanwhile) would read them with the wrong layout.
         let current = |state: &State| {
@@ -1201,20 +1202,20 @@ impl Inner {
         {
             let state = self.state.lock().unwrap();
             if !current(&state) {
-                return Found::Absent;
+                return Slot::Missing;
             }
             if let Some(slot) = state.tiles.get(&key) {
-                return slot.found();
+                return slot.clone();
             }
         }
         let cached = read_cached(&self.tile_file(map, key), &map.lowres);
         let mut state = self.state.lock().unwrap();
         if !current(&state) {
-            return Found::Absent;
+            return Slot::Missing;
         }
         // Another thread, or the download, put it in meanwhile: theirs.
         if let Some(slot) = state.tiles.get(&key) {
-            return slot.found();
+            return slot.clone();
         }
         let ready = state
             .tiles
@@ -1235,15 +1236,14 @@ impl Inner {
                 if !fresh && reachable && state.queue.len() < MAX_QUEUE && state.queue.insert(key) {
                     self.wake.notify_one();
                 }
-                let tile = tile.map(Arc::new);
-                let slot = tile.clone().map_or(Slot::Missing, Slot::Ready);
-                state.tiles.insert(key, slot);
-                tile.map_or(Found::Absent, Found::Ready)
+                let slot = tile.map_or(Slot::Missing, |t| Slot::Ready(Arc::new(t)));
+                state.tiles.insert(key, slot.clone());
+                slot
             }
-            None if reachable && state.want(key, &self.wake) => Found::Waiting,
+            None if reachable && state.want(key, &self.wake) => Slot::Waiting,
             None => {
                 state.tiles.insert(key, Slot::Unreached);
-                Found::Absent
+                Slot::Unreached
             }
         }
     }
@@ -2279,6 +2279,57 @@ mod tests {
             lowres: LOWRES,
         }));
         map
+    }
+
+    #[test]
+    fn adjacent_pixels_use_the_same_reason_for_a_missing_tile() {
+        let b = edge_map("reach-while-sampling");
+        let key = (1, -1, 0);
+        let map = {
+            let mut state = b.inner.state.lock().unwrap();
+            state.tiles.insert(key, Slot::Unreached);
+            state.tiles.insert((1, 0, 0), Slot::Missing);
+            state.map.clone().unwrap()
+        };
+        let pixel = |last: &mut Last, x| b.inner.pixel(&map, last, 1, x, 4);
+        let mut last = None;
+        assert!(matches!(pixel(&mut last, -22), Slot::Unreached));
+        // The player moved after this lookup took its copy of the tile.
+        b.set_center(-20, 4);
+        assert!(b.inner.state.lock().unwrap().queue.contains(&key));
+        assert!(matches!(pixel(&mut last, -21), Slot::Unreached));
+        assert!(matches!(pixel(&mut last, 0), Slot::Missing));
+        assert!(matches!(pixel(&mut last, 1), Slot::Missing));
+
+        // A fresh lookup must see the request. Waiting is never retained.
+        let mut next = None;
+        assert!(matches!(pixel(&mut next, -21), Slot::Waiting));
+        assert_eq!(b.chunk(-2, 0), Found::Waiting);
+        let p = Pixel {
+            height: 91,
+            color: 0xff57_7133,
+            block_light: 0,
+        };
+        let mut pixels = vec![Pixel { height: 53, ..p }; 32 * 32];
+        pixels[4 * 32 + 12] = p;
+        let tile = Tile { width: 32, pixels };
+        {
+            let mut state = b.inner.state.lock().unwrap();
+            state.queue.remove(&key);
+            state.tiles.insert(key, Slot::Ready(Arc::new(tile)));
+            state.tiles.insert((1, -1, 1), Slot::Missing);
+            state.tiles.insert((2, -1, 1), Slot::Unreached);
+        }
+        assert!(matches!(pixel(&mut next, -20), Slot::Ready(got) if got == p));
+        assert!(matches!(
+            b.inner.pixel(&map, &mut next, 1, -20, 36),
+            Slot::Missing
+        ));
+        assert!(matches!(
+            b.inner.pixel(&map, &mut next, 2, -20, 180),
+            Slot::Unreached
+        ));
+        assert!(matches!(pixel(&mut next, 0), Slot::Missing));
     }
 
     #[test]
