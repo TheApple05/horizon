@@ -51,6 +51,30 @@ jobs:
           TARGET: x86_64-pc-windows-gnu
         run: |
           rustc -vV | grep -Fx "host: $TARGET"
+      - name: Build Horizon's release list verifier
+        timeout-minutes: 12
+        env:
+          CARGO_PROFILE_DEV_DEBUG: "0"
+        run: cargo build --locked -p horizon-release-sign
+      - name: Require both published tags to pin the same SDK index
+        timeout-minutes: 2
+        shell: python
+        run: |
+          from pathlib import Path
+          import os, shutil, sys, tempfile
+          sys.path.insert(0, str(Path.cwd()))
+          from tools.ci import nightly_mod_list as gate
+          nightly = "nightly-2026-12-29-fbf1ec3"
+          commit = "fbf1ec3bd1fa6b7749fb4e9c66f58f94a2e6c5b6"
+          expected = "5b4ae2a9b2f5caf9a07c287a1ea6001dbbbd3d6abf640b9c0423b6d0afaf934b"
+          assert Path("target/debug/horizon-release-sign.exe").is_file()
+          with tempfile.TemporaryDirectory(dir=os.environ["RUNNER_TEMP"]) as tmp:
+              folder = Path(tmp)
+              for roles in gate.TRUST.glob("roles-*.json"):
+                  shutil.copyfile(roles, folder / roles.name)
+              if not gate.listed(folder, nightly, commit, expected):
+                  sys.exit("Horizon has not listed this exact Nightly and SDK together.")
+          print("Both entries verified against the Horizon root and the pinned SDK index.")
       - name: Build the launcher on its Windows MSVC host
         env:
           CARGO_PROFILE_DEV_DEBUG: "0"
