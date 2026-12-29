@@ -395,7 +395,22 @@ def flight_stats(views):
                 flying_samples=sum(p["flying"] for p in poses))
 
 
-def turn_observations(inputs, views):
+def active_flight(samples, turns):
+    """Bound controls by observed changes in this client's blast count."""
+    receipts = [i for i, s in enumerate(samples)
+                if s["explosion_sounds"] > (samples[i-1]["explosion_sounds"] if i else 0)]
+    if len(receipts) < 2:
+        return None
+    active = samples[receipts[0]:receipts[-1]+1]
+    start, end = active[0]["t"], active[-1]["t"]
+    observed = [t["observed_ms"] for t in turns if "observed_ms" in t and
+                t["sent"] >= start and t["sent"] + t["observed_ms"] / 1000 <= end]
+    return dict(first_s=start, last_s=end, changes=len(receipts),
+                motion=flight_stats(active), turn_ms=distribution(observed),
+                control_ms=distribution(s["reply_ms"] for s in active))
+
+
+def turn_observations(inputs, views, *, observer=False):
     """Bound time from a relative turn to the first sampled changed pose.
     Multiple overdue commands can land between samples. Keep those unmatched
     instead of treating their acknowledgements as proof of a rendered turn.
@@ -404,7 +419,7 @@ def turn_observations(inputs, views):
     for event in inputs:
         if not event["command"].startswith("turn "):
             continue
-        sent = event["sent"]
+        sent = event["observer_sent"] if observer else event["sent"]
         delta = float(event["command"].split()[1])
         i = next((i for i, sample in enumerate(views) if sample["t"] >= sent), None)
         observation = dict(sent=sent, degrees=delta)
@@ -534,6 +549,7 @@ def observe(args, ctl, report, proc, observer=None):
     # server ticks. A turn during that wait is not evidence of loaded flight.
     loaded = getattr(args, "flight_loaded", False)
     approach = 0 if stop_after else 6 if args.scene == "burst" else 64
+    during_blast = getattr(args, "during_blast", False)
     exchanging = getattr(args, "exchange", False)
     if exchanging and args.scene == "burst":
         # With up to 8,000 simultaneous charges the effect can finish
@@ -564,7 +580,15 @@ def observe(args, ctl, report, proc, observer=None):
                 report["clip"] = ctl("tnt-bench clip start")
                 report["clip"].update(tick=len(rows), started_s=now-start)
             ready = not loaded or (samples and rows and samples[-1]["tracked"] == report["count"])
-            if maneuver and ready and (len(rows) >= approach or seen):
+            # In a long turn all three maneuvers can finish before the first
+            # detonation. Wait for the client's own first blast receipt in
+            # this separate test. A finished server row alone cannot prove
+            # the camera moved while effects were still being received.
+            if during_blast and maneuver:
+                ready = samples and samples[-1]["explosion_sounds"] > 0
+                if not ready and seen and not rows[-1]["live"]:
+                    ready = True
+            if maneuver and ready and (during_blast or len(rows) >= approach or seen):
                 if loaded:
                     report["flight_loaded"] = dict(
                         sample=len(samples)-1, tracked=samples[-1]["tracked"], tick=len(rows),
@@ -590,15 +614,21 @@ def observe(args, ctl, report, proc, observer=None):
                 due, command = actions.pop(0)
                 before = time.perf_counter()
                 ctl(command, timeout=left)
+                replied = time.perf_counter()
+                event = dict(command=command, due=due, sent=before-start, host_reply_ms=(replied-before)*1e3)
                 if observer:
                     # In the exchange test let the descending player finish
                     # the same distance even if its flight clock slows down.
                     if exchanging and command == "key space down":
                         descending = True
                     if not exchanging or command != "key space up":
+                        guest_start = time.perf_counter()
                         observer(command, left)
-                report.setdefault("input", []).append(dict(command=command, due=due, sent=before-start,
-                                                          reply_ms=(time.perf_counter()-before)*1e3))
+                        replied = time.perf_counter()
+                        event.update(observer_sent=guest_start-start, observer_reply_ms=(replied-guest_start)*1e3)
+                # Preserve the round trip for both commands as a separate measure.
+                event["reply_ms"] = (replied-before)*1e3
+                report.setdefault("input", []).append(event)
             before = time.perf_counter()
             sample = ctl("tnt-bench read", timeout=left)
             sample.update(t=time.perf_counter()-start, reply_ms=(time.perf_counter()-before)*1e3)
@@ -704,10 +734,12 @@ def observe(args, ctl, report, proc, observer=None):
     if args.flight != "still":
         report["motion"] = flight_stats(samples)
         report["turns"] = turn_observations(report.get("input", []), samples)
+        if during_blast:
+            report["during_blast"] = active_flight(samples, report["turns"])
         if observer:
             views = [s["observer"] for s in samples]
             report["observer"]["motion"] = flight_stats(views)
-            report["observer"]["turns"] = turn_observations(report.get("input", []), views)
+            report["observer"]["turns"] = turn_observations(report.get("input", []), views, observer=True)
             crossing = next((s for s in samples
                              if s.get("pose") and s["observer"].get("pose")
                              and s["pose"]["position"][1] >= s["observer"]["pose"]["position"][1]), None)
@@ -727,6 +759,50 @@ def observe(args, ctl, report, proc, observer=None):
                                    for record in (crossing, final))
                     report["crossed_during_effects"] = 0 < first < last
     return rows
+
+
+def submitted_motion(views):
+    """Follow the same drawn TNT across samples from different frames, in world coordinates.
+
+    Restrict this to the loaded, moving interval. The last tick can be
+    presenting confirmed explosions even before its server record arrives.
+    A still interval means all shared probes were still. Skip reused frames and
+    never bridge missing views or an entirely different set of models.
+    """
+    previous = None
+    steps, gaps = [], []
+    longest, held = 0., {}
+    for view in views:
+        if view.get("progress_ids") or view.get("explosion_sounds"):
+            break
+        points = {p["id"]: p["center"] for p in view.get("prepared_sample", [])}
+        if not points or view.get("client_frozen"):
+            previous, held = None, {}
+            continue
+        if previous and previous[0] == view["frame"]:
+            continue
+        now = view["t"]
+        if previous:
+            _, then, old = previous
+            common = old.keys() & points.keys()
+            if common:
+                steps.append(max(math.dist(old[i], points[i]) for i in common))
+                gaps.append(1000 * (now - then))
+                # Camera-relative f32 origins introduce a few ulps of error.
+                # Compare to the start, not just the last tiny displacement.
+                held = {i: held.get(i, (then, old[i])) for i in common}
+                if any(math.dist(p, points[i]) > 4e-5 for i, (_, p) in held.items()):
+                    held.clear()
+                else:
+                    longest = max(longest, now - min(t for t, _ in held.values()))
+            else:
+                held.clear()
+        previous = view["frame"], now, points
+    if not steps:
+        return None
+    return dict(pairs=len(steps), moved_pairs=sum(d > 4e-5 for d in steps),
+                max_sampled_hold_ms=longest * 1000, gap_ms=distribution(gaps),
+                max_step_blocks=max(steps), median_step_blocks=statistics.median(steps))
 
 
 def fully_tracked(samples, raw, expected, other=False):
@@ -750,6 +826,7 @@ def fully_tracked(samples, raw, expected, other=False):
     left, right = start["recorded"], end["recorded"]
     frames = raw["frame_ms"][left:right]
     return dict(tracked=expected, samples=len(views), first_frame=left, end_frame=right,
+                submitted_motion=submitted_motion(views),
                 frame_ms=distribution(frames), fps=1000 / statistics.mean(frames) if frames else None,
                 observed_s=end["t"] - start["t"], redraws=end["frame"] - start["frame"],
                 held_samples=sum(bool(v.get("holding")) for v in views),
@@ -1400,6 +1477,8 @@ def main():
     p.add_argument("--fixed-spectator", action="store_true",
                    help="stationary reference without Creative knockback")
     p.add_argument("--view", choices=("close", "wide"), default="close")
+    p.add_argument("--during-blast", action="store_true",
+                   help="start solo maneuvers on the first blast receipt and measure overlap")
     p.add_argument("--flight-loaded", action="store_true",
                    help="delay motion-only flight until this client tracks all live charges")
     p.add_argument("--start-frozen", action="store_true", help="start before tick one and synchronize TNT replay seeds (state-digest feature)")
@@ -1438,6 +1517,9 @@ def main():
         p.error("take the live clip in a separate real-time run up to 1080p")
     if args.showcase and (not args.clip or not args.mix or args.lan or args.flight == "still"):
         p.error("--showcase requires --clip --mix and solo Creative or Spectator flight")
+    if args.during_blast and (args.lan or args.flight == "still" or not args.mix
+                              or args.stop_after or args.clip):
+        p.error("--during-blast needs solo realtime flight with --mix and no --clip or --stop-after")
     if args.exchange and (not args.lan or args.flight != "spectator" or args.stop_after):
         p.error("--exchange requires a complete LAN Spectator flight")
     if args.fixed_spectator and args.flight != "still":
