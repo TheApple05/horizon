@@ -391,7 +391,36 @@ def opposite(command):
     return command.replace("space", "shift")
 
 
-def meet(players, level, out):
+def converge(players, height, output):
+    """Use ordinary vertical flight to end at a shared viewing altitude."""
+    held = {}
+    deadline = time.perf_counter() + 15
+    try:
+        while time.perf_counter() < deadline:
+            views = [player("tnt-bench view")["pose"] for player in players]
+            if not all(views):
+                raise RuntimeError("lost a player over the crater")
+            output.write(json.dumps(views) + "\n")
+            if not held and all(abs(height - v["position"][1]) <= 1.5 for v in views):
+                return
+            for i, (view, player) in enumerate(zip(views, players)):
+                delta = height - view["position"][1]
+                key = None if abs(delta) <= 1 else "space" if delta > 0 else "shift"
+                if held.get(i) == key:
+                    continue
+                if i in held:
+                    player(f"key {held.pop(i)} up")
+                if key:
+                    held[i] = key
+                    player(f"key {key} down")
+            time.sleep(.06)
+    finally:
+        for i, key in held.items():
+            players[i](f"key {key} up")
+    raise RuntimeError("players did not reach the common viewing altitude")
+
+
+def meet(players, level, out, *, exchange=False):
     """Use player inputs to approach a common view once the timed interval
     and the final block checks have ended. Never move the players by teleport."""
     deadline = time.perf_counter() + 12
@@ -420,12 +449,17 @@ def meet(players, level, out):
         finally:
             for i in active:
                 players[i]("key w up")
+        if exchange and not active:
+            converge(players, level + 12, f)
     if active:
         raise RuntimeError("players did not meet at the crater")
     time.sleep(.35)
     for c in players:
         c(f"look-at 0 {level} 0")
-    return [c("tnt-bench view")["pose"] for c in players]
+    poses = [c("tnt-bench view")["pose"] for c in players]
+    if exchange and any(math.dist(pose["position"], (0, level + 12, 0)) > 6 for pose in poses):
+        raise RuntimeError("players drifted away from the common crater view")
+    return poses
 
 
 def maneuvers():
@@ -465,6 +499,10 @@ def observe(args, ctl, report, proc, observer=None):
     # server ticks. A turn during that wait is not evidence of loaded flight.
     loaded = getattr(args, "flight_loaded", False)
     approach = 0 if stop_after else 6 if args.scene == "burst" else 64
+    exchanging = getattr(args, "exchange", False)
+    if exchanging and args.scene == "burst":
+        approach = 0 if args.side <= 16 else 3
+    descending = False
     maneuver = args.flight != "still"
     next_pan = math.inf
     rows, samples = [], []
@@ -514,7 +552,12 @@ def observe(args, ctl, report, proc, observer=None):
                 before = time.perf_counter()
                 ctl(command, timeout=left)
                 if observer:
-                    observer(command, left)
+                    # In the exchange test let the descending player finish
+                    # the same distance even if its flight clock slows down.
+                    if exchanging and command == "key space down":
+                        descending = True
+                    if not exchanging or command != "key space up":
+                        observer(command, left)
                 report.setdefault("input", []).append(dict(command=command, due=due, sent=before-start,
                                                           reply_ms=(time.perf_counter()-before)*1e3))
             before = time.perf_counter()
@@ -531,6 +574,10 @@ def observe(args, ctl, report, proc, observer=None):
             if observer:
                 sample["observer"] = observer(None, left)
                 sample["observer"]["t"] = time.perf_counter() - start
+                if descending and sample["observer"]["pose"]["position"][1] <= report["view_height"] + .75:
+                    observer("key space up", left)
+                    descending = False
+                    report["released_descent_s"] = time.perf_counter() - start
             log.write(json.dumps(sample) + "\n")
             log.flush()
             if sample["overflow"]:
@@ -558,7 +605,8 @@ def observe(args, ctl, report, proc, observer=None):
                         if observer:
                             observer(f"key {key} up", left)
                 break
-            if args.mode == "realtime" and seen and len(rows) >= 20 and not actions and not maneuver:
+            if (args.mode == "realtime" and seen and len(rows) >= 20
+                    and not actions and not maneuver and not descending):
                 if all(not r["live"] and not r["blasts"] for r in rows[-20:]):
                     break
                 # Fuses outside entity-ticking chunks stop until a player
@@ -627,6 +675,18 @@ def observe(args, ctl, report, proc, observer=None):
             report["overtook"] = crossing is not None
             if crossing:
                 report["crossing"] = {key: crossing[key] for key in ("t", "ticks", "blasts")}
+            if exchanging:
+                final = samples[-1]
+                high = report["observer"]["start"]["pose"]["position"][1]
+                low = report["view_height"]
+                report["exchange_errors"] = [
+                    abs(final["pose"]["position"][1] - high),
+                    abs(final["observer"]["pose"]["position"][1] - low)]
+                report["crossed_during_effects"] = False
+                if crossing:
+                    first, last = (sum(x["explosion_sounds"] for x in (record, record["observer"]))
+                                   for record in (crossing, final))
+                    report["crossed_during_effects"] = 0 < first < last
     return rows
 
 
@@ -1234,7 +1294,8 @@ def run(args):
                 if info["after"] != report["after"] or not info["end"]["pose"]:
                     raise RuntimeError("observer disagrees with level")
                 if args.flight != "still":
-                    report["meeting"] = meet([ctl,guest], 200-args.side//2, args.out/"meeting.jsonl")
+                    report["meeting"] = meet([ctl, guest], 200-args.side//2, args.out/"meeting.jsonl",
+                                             exchange=args.exchange)
                 if args.shots:
                     guest(f"screenshot {args.out / 'observer/after.png'}")
             report["end_view"] = ctl("tnt-bench view", timeout=args.timeout)
@@ -1244,6 +1305,12 @@ def run(args):
             if expected is not None and (report["end_view"]["tracked"] != expected or report["end_view"]["expired_waiting"]):
                 raise RuntimeError("final client entity count differs")
             report["through_recovery_s"] = time.perf_counter() - wall_start
+            if getattr(args, "exchange", False):
+                # Keep terrain, effects and delivery evidence even on a failed crossing.
+                if not report.get("crossing") or max(report["exchange_errors"]) > 2:
+                    raise RuntimeError("players did not exchange flight heights")
+                if not report["crossed_during_effects"]:
+                    raise RuntimeError("players crossed outside the explosion effects")
             if report["client_after"] != report["after"]:
                 raise RuntimeError("displayed blocks do not match the level")
         if args.reload:
@@ -1300,6 +1367,8 @@ def main():
     p.add_argument("--showcase", action="store_true",
                    help="take a clean solo clip with gentle steering and game sound effects")
     p.add_argument("--lan", action="store_true", help="second real game, loopback only")
+    p.add_argument("--exchange", action="store_true",
+                   help="LAN Spectators swap heights with held controls, then meet over the crater")
     p.add_argument("--shots", action="store_true")
     p.add_argument("--mix", action="store_true", help="full mixer with silent device output in testing builds")
     p.add_argument("--timeout", type=int, default=120)
@@ -1321,6 +1390,8 @@ def main():
         p.error("take the live clip in a separate real-time run up to 1080p")
     if args.showcase and (not args.clip or not args.mix or args.lan or args.flight == "still"):
         p.error("--showcase requires --clip --mix and solo Creative or Spectator flight")
+    if args.exchange and (not args.lan or args.flight != "spectator" or args.stop_after):
+        p.error("--exchange requires a complete LAN Spectator flight")
     if args.fixed_spectator and args.flight != "still":
         p.error("--fixed-spectator needs a stationary camera")
     if args.flight != "still" and args.mode != "realtime":
