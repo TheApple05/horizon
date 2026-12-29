@@ -250,6 +250,45 @@ fn an_identical_footprint_is_normalized_without_copying_leaf_metadata() {
 }
 
 #[test]
+fn sloped_layers_keep_dark_ties_extreme_ids_and_both_light_channels() {
+    let mut rng = LegacyRandom::new(97);
+    for (other, biome) in [(u32::MAX - 1, u16::MAX), (u32::MAX, 7)] {
+        let mut leaves = std::array::from_fn(|_| Column::default());
+        for (index, col) in leaves.iter_mut().enumerate() {
+            let left = index % 2 == 0;
+            let step = (index % 5) as i16;
+            let high = (u32::MAX, u16::MAX);
+            let low = (other, biome);
+            let (id, b) = if left { high } else { low };
+            for s in [
+                span(-2028 - step, -2026, high.0, high.1, 0x0f0f),
+                span(-2025, -2022, low.0, low.1, 0),
+                span(-2022, -2019, id, b, 0),
+                span(
+                    -2019,
+                    -2016 + step,
+                    id,
+                    b,
+                    if left { 0xf02f } else { 0x1ff0 },
+                ),
+            ] {
+                col.spans.push(s);
+            }
+        }
+        for (x, z, width) in [(7, 2, 2), (9, 11, 4), (0, 5, 8), (0, 0, 16)] {
+            let want = expected(recurse(&leaves, x, z, width, &mut rng));
+            let got = Column::reduced(&leaves, x, z, width);
+            assert_eq!(got.surface, None);
+            assert_eq!(got.spans, want, "{x} {z} {width}");
+        }
+        // A late third material invalidates a nearly complete two-way tally.
+        leaves[255].spans.push(span(-2012, -2010, 1, 1, 0x7030));
+        let want = expected(recurse(&leaves, 0, 0, 16, &mut rng));
+        assert_eq!(Column::reduced(&leaves, 0, 0, 16).spans, want);
+    }
+}
+
+#[test]
 fn buried_votes_expire_before_a_material_returns_with_a_new_light() {
     let leaves = std::array::from_fn(|i| {
         let mut col = Column::default();
