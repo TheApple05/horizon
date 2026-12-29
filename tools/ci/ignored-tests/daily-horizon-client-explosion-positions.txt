@@ -1,2 +1,3 @@
 # The explosion_positions hook test boots a server Game with prepared resources.
 horizon-client game::explosion::tests::a_listener_supplies_the_explosion_positions lib daily resources
+horizon-client game::explosion::tests::air_explosion_keeps_shuffle_and_rechecks_the_current_world lib daily resources
