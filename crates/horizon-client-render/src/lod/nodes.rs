@@ -8,6 +8,17 @@ use std::sync::Arc;
 #[derive(Clone, Copy)]
 struct Node(u64);
 
+/// Snapshot lookups have no ordering requirement. Keep just the
+/// coordinates and level in each bucket and hash the packed word.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) struct Sample(u64);
+
+impl Sample {
+    pub(super) fn new(key: TileKey) -> Self {
+        Self(Node::new(key, false).0)
+    }
+}
+
 impl Node {
     fn fits(key: TileKey) -> bool {
         let chunk = |v: i32| (i32::MIN >> 4..=i32::MAX >> 4).contains(&v);
