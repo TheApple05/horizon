@@ -1265,6 +1265,28 @@ mod tests {
 
     #[test]
     fn predicted_tnt_preserves_mixed_sweeps_and_expiry_order() {
+        use horizon_client::par::{FramePool, set_frame_pool};
+        // Installing the pool is process-wide. Check both ways without
+        // changing scheduling for unrelated tests.
+        crate::game::in_own_process(
+            "game::tnt::tests::predicted_tnt_preserves_mixed_sweeps_and_expiry_order",
+            || {
+                compare_prediction();
+                set_frame_pool(FramePool {
+                    lanes: || 2,
+                    run: |parts, run| {
+                        std::thread::scope(|scope| {
+                            scope.spawn(|| (1..parts).step_by(2).for_each(run));
+                            (0..parts).step_by(2).for_each(run);
+                        });
+                    },
+                });
+                compare_prediction();
+            },
+        );
+    }
+
+    fn compare_prediction() {
         use horizon_client::join_seq::JoinList;
         use horizon_world::native_load_context::LoopSide;
         let Some((root, assets, render, facts)) = movement_blocks() else {
@@ -1312,6 +1334,15 @@ mod tests {
                 3 => t.stuck = Vec3::new(0.25, 0.05, 0.25),
                 4 => t.velocity.y = 0.,
                 5 => t.velocity.x = 9.,
+                8..=10 => {
+                    t.position = Vec3::new(-5.0, 197.0, -5.0);
+                    // Reuse the last empty region, then leave it through
+                    // the stone ceiling or the border on the next sweep.
+                    if id % 11 == 10 {
+                        t.velocity.y = if id % 2 == 0 { 28.0 } else { -1.0 };
+                        t.velocity.x = if id % 2 == 0 { 0.0 } else { -27.0 };
+                    }
+                }
                 6 | 7 => {
                     t.position = Vec3::new(0.5, 220., -1.0);
                     t.on_ground = true;

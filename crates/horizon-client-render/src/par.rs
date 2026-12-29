@@ -130,6 +130,12 @@ pub fn serial_frame() -> bool {
     *SERIAL.get_or_init(|| serial_frame_asked(std::env::var("HORIZON_SERIAL_FRAME").ok()))
 }
 
+/// A caller can skip dividing its writable input if the frame would
+/// run on this thread alone. The pool still decides at dispatch time.
+pub fn can_share_frame() -> bool {
+    frame_pool().is_some_and(|pool| !serial_frame() && (pool.lanes)() > 1)
+}
+
 /// Whether `HORIZON_SERIAL_FRAME`'s value asks for the serial path: `1`, `on` or `true`.
 fn serial_frame_asked(value: Option<String>) -> bool {
     value.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true"))

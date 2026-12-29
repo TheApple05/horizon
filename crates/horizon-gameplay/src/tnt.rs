@@ -5,6 +5,23 @@ mod flight;
 mod floor;
 pub use floor::FlatFloors;
 
+/// Last region certified entirely air on this client's immutable level.
+/// Only the interior is useful. Leave two cells inside each section edge
+/// for half-width, height and the original 1.01-cell contact margin.
+struct ClientAir {
+    low: [f64; 3],
+    high: [f64; 3],
+}
+
+impl ClientAir {
+    fn contains(&self, p: Vec3) -> bool {
+        self.low[0] <= p.x && p.x <= self.high[0]
+            && self.low[1] <= p.y && p.y <= self.high[1]
+            && self.low[2] <= p.z && p.z <= self.high[2]
+    }
+}
+
+
 use horizon_client::entity_rules::EntityRules;
 use horizon_client::{Result, collisions::SceneCollisions, mobs::Who};
 use horizon_core::{
@@ -255,32 +272,52 @@ impl PrimedTnt {
         world: &horizon_client::world::World,
         wanted: Vec3,
         border: Option<&horizon_core::geometry::border::BorderGeometry>,
+        cache: Option<&mut Option<ClientAir>>,
     ) -> bool {
-        self.size_answer.is_none()
-            && !self.on_ground
-            && wanted.length_squared() <= 16_384.0
-            && self.position.is_finite()
-            && {
-                let sweep = self.bounds().expand_towards(wanted);
-                // One extra cell on every face, plus rounding slack for
-                // both the collision scan and the inside-block sweep.
-                let (lo, hi) = horizon_client::block_contact::cells(sweep, -1.01);
-                lo.iter()
-                    .chain(&hi)
-                    .all(|&p| (-1_000_000_000..1_000_000_000).contains(&p))
-                    && !border.is_some_and(|b| {
-                        b.is_inside_close_to_border(self.position.x, self.position.z, sweep)
-                    })
-                    && !horizon_client::block_contact::may_hold_near(world, lo, hi, |state| {
-                        state != world.air
-                    })
-            }
+        if self.size_answer.is_some()
+            || self.on_ground
+            || !(0.0..=16_384.0).contains(&wanted.length_squared())
+            || !self.position.is_finite()
+        {
+            return false;
+        }
+        if let Some(Some(last)) = cache.as_deref()
+            && last.contains(self.position)
+            && last.contains(self.position.add_vector(wanted))
+            // The border check uses twice the greater swept width.
+            && border.is_none_or(|b| {
+                b.distance_to_border(self.position.x, self.position.z)
+                    >= 2.0 * (1.0 + wanted.x.abs().max(wanted.z.abs()))
+            })
+        {
+            return true;
+        }
+        let sweep = self.bounds().expand_towards(wanted);
+        let (lo, hi) = horizon_client::block_contact::cells(sweep, -1.01);
+        if !lo.iter().chain(&hi).all(|&p| (-1_000_000_000..1_000_000_000).contains(&p))
+            || border.is_some_and(|b| b.is_inside_close_to_border(self.position.x, self.position.z, sweep))
+            || horizon_client::block_contact::may_hold_near(world, lo, hi, |state| state != world.air)
+        {
+            return false;
+        }
+        // may_hold_near certifies *whole* palettes. Outside the level
+        // and in missing columns the same state fills a whole section
+        // only when the height endpoints lie on section boundaries.
+        if let Some(cache) = cache
+            && (world.layout().min_y() | world.layout().max_y()) & 15 == 0
+        {
+            *cache = Some(ClientAir {
+                low: lo.map(|v| f64::from(v & !15) + 2.01),
+                high: hi.map(|v| f64::from(v | 15) - 1.01),
+            });
+        }
+        true
     }
 
-    /// The window predicts each TNT against the same immutable level. Share just
-    /// the read-only palette and border checks across the frame pool. Apply the
-    /// results, any contacts, hooks and removals on the owner in original order.
-    /// No such independence holds for an authoritative tick with explosions.
+    /// Only client prediction can advance a set of TNT independently. Each
+    /// worker sees the same immutable world and edits its own entities. On the
+    /// server an explosion must affect every later move immediately. Keep
+    /// listener calls and all removals in list order on the owning thread.
     pub fn tick_client_list(
         tnts: &mut horizon_client::join_seq::JoinList<Self>,
         world: &horizon_client::world::World,
@@ -293,68 +330,88 @@ impl PrimedTnt {
         blocks: Option<&horizon_world::movement_properties::BoundMovementProperties>,
         mut expired: impl FnMut(&Self),
     ) {
-        let mut clear = Vec::new();
-        enum Sweep {
-            Air,
-            Floor,
-            General,
-        }
-        let mut speed = 1.0;
-        if tnts.len() >= 4096
-            && context.side() == horizon_world::native_load_context::LoopSide::Client
-            && !mod_api::__private::has_scoped_hook(mod_api::HookId::BlockSpeedFactor)
-            && !mod_api::__private::listened(mod_api::HookId::BlockSpeedFactor)
-            && !collision.may_collide(world.air)
-            && fluids.fluid(world.air).kind() == horizon_world::fluid::FluidKind::Empty
-            && let Some(blocks) = blocks
-        {
-            // Without listeners both lookups have the same air state, even for
-            // a resource generation whose bound speed factor differs from one.
-            speed = horizon_client::motion::air_speed_factor_at(world, blocks, context, Vec3::ZERO);
-            horizon_client::par::extend_frame(tnts, true, &mut clear, |part, out| {
-                let mut floors = FlatFloors::default();
-                out.extend(part.iter().map(|t| {
-                    let mut wanted = t.velocity;
-                    wanted.y -= t.get_gravity();
-                    if t.stuck.length_squared() <= 1.0e-7 {
-                        if t.support.supporting_block.is_none()
-                            && t.clear_sweep(world, wanted, border)
-                        {
-                            return Sweep::Air;
-                        }
-                        if floors.supports(t, world, collision, facts, wanted, border) {
-                            return Sweep::Floor;
-                        }
-                    }
-                    Sweep::General
-                }));
-            });
-        }
-        let mut clear = clear.into_iter();
-        tnts.retain_mut(|t| {
-            // MoveGate leaves the requested delta unchanged on the client.
-            match (clear.next(), blocks) {
-                (Some(Sweep::Air), _) => {
-                    t.begin_tick();
-                    t.advance_in_air(t.velocity, false, |_| Some(speed));
-                }
-                (Some(Sweep::Floor), Some(blocks)) => {
-                    t.begin_tick();
-                    t.slide(world, t.velocity, blocks, context);
-                }
-                _ => {
-                    // A failed fluid lookup leaves it where the move put it.
-                    let _ = t.tick(
-                        world, collision, assets, facts, fluids, context, border, blocks,
-                    );
-                }
-            }
+        let finish = |t: &Self| {
             if t.fuse <= 0 {
                 expired(t);
                 return false;
             }
             true
-        });
+        };
+        if tnts.len() >= 4096
+            && context.side() == horizon_world::native_load_context::LoopSide::Client
+            && [
+                mod_api::HookId::BlockSpeedFactor,
+                mod_api::HookId::PowderSnowWalkable,
+                mod_api::HookId::FluidFlow,
+            ]
+            .into_iter()
+            .all(|hook| {
+                !mod_api::__private::has_scoped_hook(hook)
+                    && !mod_api::__private::listened(hook)
+            })
+            && !collision.may_collide(world.air)
+            && fluids.fluid(world.air).kind() == horizon_world::fluid::FluidKind::Empty
+            && let Some(blocks) = blocks
+        {
+            // Air has one bound speed factor throughout this generation.
+            let speed = horizon_client::motion::air_speed_factor_at(world, blocks, context, Vec3::ZERO);
+            let advance = |t: &mut Self, air: &mut Option<ClientAir>, floors: &mut FlatFloors| {
+                let mut wanted = t.velocity;
+                wanted.y -= t.get_gravity();
+                if t.stuck.length_squared() <= 1.0e-7 {
+                    if t.support.supporting_block.is_none()
+                        && t.clear_sweep(world, wanted, border, Some(air))
+                    {
+                        t.begin_tick();
+                        t.advance_in_air(t.velocity, false, |_| Some(speed));
+                        return;
+                    }
+                    if floors.supports(t, world, collision, facts, wanted, border) {
+                        t.begin_tick();
+                        t.slide(world, t.velocity, blocks, context);
+                        return;
+                    }
+                }
+                let _ = t.tick(world, collision, assets, facts, fluids, context, border, Some(blocks));
+            };
+            if !horizon_client::par::can_share_frame() {
+                let mut finish = finish;
+                let mut air = None;
+                let mut floors = FlatFloors::default();
+                tnts.retain_mut(|t| {
+                    advance(t, &mut air, &mut floors);
+                    finish(t)
+                });
+                return;
+            }
+            let mut removals = Vec::new();
+            let chunks: Vec<_> = tnts.chunks_mut(1024).map(std::sync::Mutex::new).collect();
+            horizon_client::par::extend_frame(&chunks, true, &mut removals, |part, out| {
+                let mut air = None;
+                let mut floors = FlatFloors::default();
+                let mut any = false;
+                for chunk in part {
+                    let mut rows = chunk.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                    for t in rows.by_ref() {
+                        advance(t, &mut air, &mut floors);
+                        any |= t.fuse <= 0;
+                    }
+                }
+                out.push(any);
+            });
+            drop(chunks);
+            if removals.contains(&true) {
+                tnts.retain(finish);
+            }
+        } else {
+            let mut finish = finish;
+            tnts.retain_mut(|t| {
+                let _ = t.tick(
+                    world, collision, assets, facts, fluids, context, border, blocks,
+                );
+                finish(t)
+            });
+        }
     }
 
     fn begin_tick(&mut self) {
@@ -473,7 +530,7 @@ impl PrimedTnt {
             && entities.is_empty()
             && !collision.may_collide(world.air)
             && fluids.fluid(world.air).kind() == horizon_world::fluid::FluidKind::Empty;
-        if plain_sweep && self.clear_sweep(world, wanted, border) {
+        if plain_sweep && self.clear_sweep(world, wanted, border, None) {
             self.advance_in_air(
                 wanted,
                 context.side() == horizon_world::native_load_context::LoopSide::Server,

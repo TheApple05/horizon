@@ -1063,6 +1063,13 @@ impl<T: Joined> JoinList<T> {
         self.written();
         IterMut(self.0.iter_mut())
     }
+    /// Like iter_mut, split into disjoint runs for independent updates.
+    /// Each yielded row still passes through Joined::touch. Never expose a
+    /// writable slice that could reorder residents without updating the list.
+    pub fn chunks_mut(&mut self, size: usize) -> impl Iterator<Item = IterMut<'_, T>> {
+        self.written();
+        self.0.chunks_mut(size).map(|rows| IterMut(rows.iter_mut()))
+    }
     pub fn get_mut(&mut self, index: usize) -> Option<&mut T> {
         let join = self.0.get(index)?.join_seq();
         self.written_at(join, index);
