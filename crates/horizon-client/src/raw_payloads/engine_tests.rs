@@ -83,21 +83,36 @@ fn a_horizon_peer_gets_the_channel_and_a_vanilla_peer_gets_unsupported_peer() {
 
 #[test]
 fn level_step_is_optional_and_only_the_negotiated_client_receives_it_in_play() {
-    use horizon_protocol::level_step::{self, CHANNEL};
+    use horizon_protocol::level_step;
+    for (channel, data) in [
+        (
+            level_step::CHANNEL,
+            level_step::encode(Some(std::time::Duration::from_millis(140))),
+        ),
+        (
+            level_step::progress::CHANNEL,
+            level_step::progress::encode(&[2], |_| true).unwrap(),
+        ),
+    ] {
+        assert_optional_in_play(channel, data);
+    }
+}
+
+fn assert_optional_in_play(channel: &'static str, data: Vec<u8>) {
     let local = engine_only();
     let both = accepted(&local, Some(&local.manifest));
     let client = Transport::new(local.clone(), Side::Client);
     client.accept(&both).unwrap();
-    assert!(!receives(&client, CHANNEL));
+    assert!(!receives(&client, channel));
     client.finish_configuration().unwrap();
     let server = playing(&local, Side::Server, &both);
-    assert!(negotiated(&server, CHANNEL));
-    assert!(!receives(&server, CHANNEL));
-    assert!(receives(&client, CHANNEL));
-    assert!(!negotiated(&client, CHANNEL));
+    assert!(negotiated(&server, channel));
+    assert!(!receives(&server, channel));
+    assert!(receives(&client, channel));
+    assert!(!negotiated(&client, channel));
     let packet = || CustomPayload {
-        channel: CHANNEL.into(),
-        data: level_step::encode(Some(std::time::Duration::from_millis(140))),
+        channel: channel.into(),
+        data: data.clone(),
     };
     assert!(matches!(
         Incoming::classify(&client, Phase::Play, packet()),
@@ -107,11 +122,11 @@ fn level_step_is_optional_and_only_the_negotiated_client_receives_it_in_play() {
     let vanilla = accepted(&local, None);
     assert!(!negotiated(
         &playing(&local, Side::Server, &vanilla),
-        CHANNEL
+        channel
     ));
-    assert!(!receives(&playing(&local, Side::Client, &vanilla), CHANNEL));
+    assert!(!receives(&playing(&local, Side::Client, &vanilla), channel));
     client.close();
-    assert!(!receives(&client, CHANNEL));
+    assert!(!receives(&client, channel));
 }
 
 #[test]

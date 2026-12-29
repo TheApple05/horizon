@@ -284,6 +284,7 @@ impl Game<'_> {
         r.flat = spawn.flat;
         r.loaded_sent = false;
         r.level_pace = Default::default();
+        r.discarded.completed = Default::default();
         // A replacement LevelLoadingScreen starts its bar from nothing (the
         // first one carries on from the server's start).
         if self.player.is_some() {

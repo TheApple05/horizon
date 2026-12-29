@@ -468,6 +468,7 @@ impl Game<'_> {
                     "id":t.id, "fuse":t.fuse, "p":[t.position.x, t.position.y, t.position.z]
                 })
             });
+            let [prepared, retired, cached] = self.entity_draw.tnt.last_gather();
             let pose = self.player.as_ref().map(|p| {
                 json!({
                     "position":[p.position.x, p.position.y, p.position.z],
@@ -486,6 +487,8 @@ impl Game<'_> {
                     "client_frozen":self.clock.frozen(),
                     "expired_waiting":self.pending_tnt_discards(),
                     "terminal_poses":self.tnt_flashes().len(),
+                    "progress_ids":self.completed_tnt().map_or(0, |done| done.count()),
+                    "gathered_models":prepared, "gathered_finished":retired, "cached_poses":cached,
                     "explosion_sounds":self.audio.heard.get("minecraft:entity.generic.explode").copied().unwrap_or(0),
                     "frame":self.frames, "recorded":self.frame_stats.recorded_frames()}),
             );

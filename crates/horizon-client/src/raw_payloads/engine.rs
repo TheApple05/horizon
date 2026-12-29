@@ -26,7 +26,7 @@ pub(super) struct Declaration {
 }
 
 /// Every engine declaration a Horizon installation always offers. Attachment sync and head
-/// rotation sync and level timing apply in play, clientbound only. For exhaustion sync a server
+/// rotation sync, level timing and TNT progress apply in play, clientbound only. For exhaustion sync a server
 /// always offers it, and a client offers it only when a loaded mod asked for the value.
 pub(super) const DECLARATIONS: &[Declaration] = &[
     Declaration {
@@ -46,6 +46,12 @@ pub(super) const DECLARATIONS: &[Declaration] = &[
         id: horizon_protocol::level_step::CHANNEL,
         flow: Flow::ToClient,
         version: horizon_protocol::level_step::VERSION,
+    },
+    Declaration {
+        phase: Phase::Play,
+        id: horizon_protocol::level_step::progress::CHANNEL,
+        flow: Flow::ToClient,
+        version: horizon_protocol::level_step::progress::VERSION,
     },
     Declaration {
         phase: Phase::Play,

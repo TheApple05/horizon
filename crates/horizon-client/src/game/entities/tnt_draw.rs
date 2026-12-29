@@ -10,12 +10,51 @@ use horizon_client::mesher::Vertex;
 use horizon_core::geometry::Vec3;
 use horizon_core::position::BlockPos;
 
+/// Sparse words keep a million consecutive IDs small without reserving
+/// memory for a gap in a peer's entity numbering. Applies only to drawing.
+/// The live list and predicted departures still follow vanilla packets.
+#[derive(Default)]
+pub(super) struct Completed {
+    words: horizon_core::fast_hash::FxHashMap<u32, u64>,
+}
+
+impl Completed {
+    pub(super) fn insert(&mut self, id: u32) {
+        *self.words.entry(id >> 6).or_default() |= 1 << (id & 63);
+    }
+
+    pub(super) fn contains(&self, id: u32) -> bool {
+        self.words
+            .get(&(id >> 6))
+            .is_some_and(|word| word & (1 << (id & 63)) != 0)
+    }
+
+    fn forget(&mut self, id: u32) {
+        let key = id >> 6;
+        if let Some(word) = self.words.get_mut(&key) {
+            *word &= !(1u64 << (id & 63));
+            if *word == 0 {
+                self.words.remove(&key);
+                if self.words.is_empty() {
+                    horizon_core::room::map(&mut self.words);
+                }
+            }
+        }
+    }
+
+    #[cfg(feature = "testing")]
+    pub(super) fn count(&self) -> usize {
+        self.words.values().map(|n| n.count_ones() as usize).sum()
+    }
+}
+
 /// Prediction has discarded these ids. They must no longer move, emit smoke,
 /// accept hits or receive entity updates. For a Horizon clock, hang on to the
 /// final lit pose until the authoritative removal arrives. Never hold a copy
 /// of the actual entity or its mod attachments.
 #[derive(Default)]
 pub(super) struct Departures {
+    pub(super) completed: Completed,
     ids: std::collections::HashSet<i32>,
     flashes: Vec<Flash>,
 }
@@ -71,6 +110,7 @@ impl Departures {
     }
 
     pub(super) fn remove(&mut self, id: &i32) -> bool {
+        self.completed.forget(*id as u32);
         self.ids.remove(id)
     }
 
@@ -79,6 +119,7 @@ impl Departures {
     }
 
     pub(super) fn clear(&mut self) {
+        self.completed = Completed::default();
         self.ids.clear();
         self.flashes.clear();
     }
@@ -186,6 +227,8 @@ impl Joined for Visible {
 
 #[derive(Default)]
 struct Part {
+    #[cfg(feature = "testing")]
+    completed: usize,
     visible: Vec<Visible>,
     shadows: Vec<(u32, glam::DVec3)>,
 }
@@ -257,6 +300,10 @@ impl Batches {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             out.visible.clear();
             out.shadows.clear();
+            #[cfg(feature = "testing")]
+            {
+                out.completed = 0;
+            }
             horizon_core::room::vec(&mut out.visible, part.len());
             horizon_core::room::vec(&mut out.shadows, part.len());
             out.visible.reserve(part.len());
@@ -338,6 +385,24 @@ impl RenderRows {
 }
 
 impl Prepared {
+    /// Read the last completed gather, independent of the number of
+    /// incoming completions or whether the next frame has begun.
+    #[cfg(feature = "testing")]
+    pub(super) fn last_gather(&mut self) -> [usize; 3] {
+        let mut built = 0;
+        let mut retired = 0;
+        for batch in [&mut self.live, &mut self.flashes] {
+            for slot in &mut batch.parts[..batch.used] {
+                let part = slot
+                    .get_mut()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                built += part.visible.len();
+                retired += part.completed;
+            }
+        }
+        [built, retired, self.inputs.rows.len()]
+    }
+
     /// The packet changed just this row. Any other mutation since
     /// the previous snapshot still forces a fresh gather.
     pub(super) fn refresh_row(&mut self, before: ListStamp, tnts: &Sweep<PrimedTnt>, i: usize) {
@@ -427,6 +492,7 @@ impl Game<'_> {
         let hidden = self.remote_camera_id().filter(|_| !self.view.detached);
         let frustum = self.view_frustum.as_ref();
         let world: &horizon_client::world::World = &self.world;
+        let done = self.completed_tnt();
         visible.extend(rows, |part, out| {
             let mut light_at = world.lights_by_column();
             for row in part {
@@ -437,6 +503,13 @@ impl Game<'_> {
                     && let Some(at) = TntShadows::nearby(t.previous, t.position, camera, alpha)
                 {
                     out.shadows.push((t.id, at));
+                }
+                if done.is_some_and(|ids| ids.contains(t.id)) {
+                    #[cfg(feature = "testing")]
+                    {
+                        out.completed += 1;
+                    }
+                    continue;
                 }
                 if hidden == Some(t.id) {
                     continue;
@@ -569,7 +642,18 @@ impl Game<'_> {
         alpha: f64,
     ) -> impl FnMut(&PrimedTnt, &mut Vec<Vertex>) + '_ {
         let mut draw = self.draw_tnt_pose(camera, alpha, self.tnts.len());
-        move |t, out| draw(Pose::live(t), out)
+        let done = self.completed_tnt();
+        move |t, out| {
+            if !done.is_some_and(|ids| ids.contains(t.id)) {
+                draw(Pose::live(t), out);
+            }
+        }
+    }
+
+    pub(super) fn completed_tnt(&self) -> Option<&Completed> {
+        let r = self.remote.as_ref()?;
+        let done = &r.discarded.completed;
+        (!done.words.is_empty() && r.receives_tnt_progress()).then_some(done)
     }
 
     pub(super) fn tnt_flashes(&self) -> &[Flash] {
@@ -597,7 +681,12 @@ impl Game<'_> {
         count: usize,
     ) -> impl FnMut(&Flash, &mut Vec<Vertex>) + '_ {
         let mut draw = self.draw_tnt_pose(camera, 1.0, count);
-        move |t, out| draw(Pose::retired(t), out)
+        let done = self.completed_tnt();
+        move |t, out| {
+            if !done.is_some_and(|ids| ids.contains(t.id)) {
+                draw(Pose::retired(t), out);
+            }
+        }
     }
 
     fn draw_tnt_pose(
@@ -763,6 +852,24 @@ fn write_cube(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn visual_completion_is_idempotent_and_ends_with_the_pairing() {
+        let mut discarded = Departures::default();
+        for id in [0, 63, 64, u32::MAX, 63] {
+            discarded.completed.insert(id);
+            assert!(!discarded.contains(&(id as i32)));
+        }
+        assert_eq!(discarded.completed.words.len(), 3);
+        assert!(!discarded.completed.contains(62));
+        assert!(!discarded.remove(&63));
+        assert!(!discarded.completed.contains(63));
+        assert!(discarded.completed.contains(0));
+        assert!(discarded.completed.contains(64));
+        assert!(discarded.completed.contains(u32::MAX));
+        discarded.clear();
+        assert!(discarded.completed.words.is_empty());
+    }
 
     #[test]
     #[ignore = "daily"]

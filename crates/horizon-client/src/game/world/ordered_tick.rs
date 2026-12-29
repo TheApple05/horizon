@@ -25,6 +25,33 @@ pub(super) fn watching_slow_turn(guest: &horizon_client::lan::guest::Guest) -> b
             ))
 }
 
+/// Send only the identities this viewer already has in this level.
+/// The ordinary tracker still owns removals, callbacks and ID reuse.
+fn show_completed(g: &horizon_client::lan::guest::Guest, dimension: &str, finished: &[i32]) {
+    use horizon_protocol::{
+        level_step::progress,
+        packets::{configuration::CustomPayload, play::Clientbound},
+    };
+    if finished.is_empty()
+        || !g.placed_in(dimension)
+        || !watching_slow_turn(g)
+        || !horizon_client::raw_payloads::negotiated(
+            g.sender.payload_transport(),
+            progress::CHANNEL,
+        )
+    {
+        return;
+    }
+    for batch in finished.chunks(progress::LIMIT) {
+        if let Some(data) = progress::encode(batch, |id| g.tracker.is_tracking(id)) {
+            g.send(&Clientbound::CustomPayload(CustomPayload {
+                channel: progress::CHANNEL.into(),
+                data,
+            }));
+        }
+    }
+}
+
 /// Only the contiguous prefix ready for the same Hub::captured_sound call as
 /// lan_prepare_captured_sounds. A position at a block center might still be
 /// suppressed by a later break event (captured_block_break). An entity sound
@@ -376,6 +403,14 @@ impl Game<'_> {
         // even after a hook, a merge or a blast moved the next resident.
         let (mut next_tnt, mut next_falling, mut next_orb) = (0, 0, 0);
         let mut next_delivery = self.server_tick_deadline;
+        let mut finished = Vec::new();
+        let progress = next_delivery.is_some()
+            && !self.tnts.is_empty()
+            && self.lan.is_some()
+            && !self.clock.sprinting()
+            && !self.clock.frozen()
+            && !self.clock.still()
+            && mod_api::__private::mods().is_empty();
         for (key, kind, join) in pending.drain(..) {
             // The furthest join ticked: the late pass's earlier joins do not
             // move it back over an orb that ticked before them.
@@ -408,7 +443,6 @@ impl Game<'_> {
                             continue;
                         };
                         let t = &self.tnts[i];
-                        let detonating = t.fuse <= 1;
                         let area = t.bounds().expand_towards(t.velocity);
                         obstacles
                             .get_or_insert_with(|| {
@@ -418,8 +452,15 @@ impl Game<'_> {
                             })
                             .near(area.inflate(Vec3::new(1.0, 1.0, 1.0)), &mut nearby);
                         let count = self.tnts.len();
-                        if let Err(e) = self.tick_one_tnt(i, &nearby) {
-                            first_error.get_or_insert(e);
+                        let detonating = match self.tick_one_tnt(i, &nearby) {
+                            Ok(done) => done,
+                            Err(e) => {
+                                first_error.get_or_insert(e);
+                                false
+                            }
+                        };
+                        if detonating && progress {
+                            finished.push(id as i32);
                         }
                         if self.tnts.len() < count {
                             obstacles = None;
@@ -459,6 +500,12 @@ impl Game<'_> {
                                 for sound in sounds.drain(..ready) {
                                     host.hub.captured_sound(&sound, None);
                                 }
+                            }
+                            if !finished.is_empty() {
+                                for viewer in viewers.iter() {
+                                    show_completed(viewer, self.dim.id(), &finished);
+                                }
+                                finished.clear();
                             }
                             horizon_client::lan::flush_all(
                                 viewers

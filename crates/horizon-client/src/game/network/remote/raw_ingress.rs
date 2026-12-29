@@ -556,6 +556,7 @@ impl Game<'_> {
                     let ticks = self.ticks;
                     if let Some(r) = self.remote.as_mut() {
                         r.reconfiguring = Some(ticks);
+                        r.discarded.completed = Default::default();
                         r.chat_tree_received = false;
                         r.abilities = None;
                         r.last_input = 0;

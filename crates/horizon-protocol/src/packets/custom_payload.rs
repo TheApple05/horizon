@@ -83,6 +83,7 @@ fn uses_registered_payload_codec(channel: &str, play: bool, clientbound: bool) -
         | crate::exhaustion_sync::CHANNEL
         | crate::head_rotation_sync::CHANNEL
         | crate::level_step::CHANNEL
+        | crate::level_step::progress::CHANNEL
         | crate::map_custom_data::CHANNEL
         | crate::menu_data::CHANNEL
         | crate::mod_particle_data::CHANNEL
@@ -263,6 +264,7 @@ mod tests {
             ("horizon:exhaustion_sync", [false, false, false, true]),
             ("horizon:head_rotation_sync", [false, false, false, true]),
             ("horizon:level_step", [false, false, false, true]),
+            ("horizon:tnt_progress", [false, false, false, true]),
             ("horizon:general_entity", [false, false, false, true]),
             ("horizon:menu_extra", [true, true, true, true]),
             ("horizon:chunk_cache", [true, true, true, true]),

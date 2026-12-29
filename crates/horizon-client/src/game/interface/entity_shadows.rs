@@ -139,13 +139,20 @@ impl Game<'_> {
             object(c.id, params, position(c.previous, c.position));
         }
         let params = shadow_params("minecraft:tnt");
+        // The entity list and its cached shadow candidates can be unchanged
+        // while more blasts finish. Filter when visiting either source.
+        let done = self.completed_tnt();
         if let Some(rows) = nearby_tnt {
             for &(id, at) in rows {
-                object(id, params, at);
+                if !done.is_some_and(|ids| ids.contains(id)) {
+                    object(id, params, at);
+                }
             }
         } else {
             for t in &self.tnts {
-                object(t.id, params, position(t.previous, t.position));
+                if !done.is_some_and(|ids| ids.contains(t.id)) {
+                    object(t.id, params, position(t.previous, t.position));
+                }
             }
         }
         let params = shadow_params("minecraft:falling_block");

@@ -91,6 +91,23 @@ impl Game<'_> {
             C::CustomPayload(p) if p.channel == horizon_protocol::attachment_sync::CHANNEL => {
                 self.remote_attachment_sync(&p.data);
             }
+            // Complete the model and shadow together with the mid-turn
+            // effects. Never synthesize a removal or touch entity state.
+            C::CustomPayload(p) if p.channel == horizon_protocol::level_step::progress::CHANNEL => {
+                if let Some(r) = self.remote.as_mut()
+                    && r.receives_tnt_progress()
+                    && let Some(ids) = horizon_protocol::level_step::progress::decode(&p.data)
+                {
+                    for id in ids {
+                        if r.entities
+                            .get(&id)
+                            .is_some_and(|e| tracked_kind(&e.kind) == TrackedKind::Tnt)
+                        {
+                            r.discarded.completed.insert(id as u32);
+                        }
+                    }
+                }
+            }
             // Only an active Horizon peer may pace client-side world prediction.
             C::CustomPayload(p) if p.channel == horizon_protocol::level_step::CHANNEL => {
                 if let Some(remote) = self.remote.as_mut()

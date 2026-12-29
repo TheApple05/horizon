@@ -15,6 +15,17 @@ pub(in crate::game) fn advance_clock(clock: &mut play::ClockState, delta: i64) -
 }
 
 impl Remote {
+    pub(in crate::game) fn receives_tnt_progress(&self) -> bool {
+        self.loaded_sent
+            && self.reconfiguring.is_none()
+            && !self.session.is_recording()
+            && mod_api::__private::mods().is_empty()
+            && horizon_client::raw_payloads::receives(
+                self.session.payload_transport(),
+                horizon_protocol::level_step::progress::CHANNEL,
+            )
+    }
+
     pub(in crate::game) fn receives_level_timing(&self) -> bool {
         self.external_server
             && self.loaded_sent

@@ -309,6 +309,10 @@ def finish_clip(ctl, report, folder):
     clip = report["clip"]
     clip.update(ctl("tnt-bench clip finish", timeout=30))
     if report.get("showcase"):
+        # Keep the real mixer running past the last picture's complete
+        # 1/60 s slot, even if the final readback needed no wait. Trim
+        # with the recorded sample cursor, never fill with silent audio.
+        time.sleep(.1)
         take = ctl("audio record stop", timeout=30)
         if (not take["frames_written"] or take["failed"] or take["active"]
                 or take["finalizing"] or take["frames_written"] != take["frames_pushed"]):
@@ -604,7 +608,7 @@ def observe(args, ctl, report, proc, observer=None):
     busy_frames(samples, rows, raw, report)
     if args.scene in ("burst", "live"):
         report["fully_tracked"] = fully_tracked(samples, raw, report["count"])
-    if stop_after:
+    if args.mode == "realtime":
         report["saw_running"] = any(s.get("client_frozen") is False for s in samples)
         if observer:
             report["observer"]["saw_running"] = any(
@@ -696,6 +700,17 @@ def busy_frames(samples, rows, raw, report, other=False):
         (b["t"] - a["t"]) * 1e3 for a, b in zip(views, views[1:]))
     report["tracked_peak_busy"] = max((v["tracked"] for v in views), default=0)
     report["peak_terminal_poses"] = max((v.get("terminal_poses", 0) for v in views), default=0)
+    # Terminal poses are retained candidates. A negotiated completion
+    # can retire their drawing before the ordinary removal arrives. The
+    # last gather and latest receipt need not belong to the same frame.
+    if all_views and "progress_ids" in all_views[0]:
+        report["draw_progress"] = dict(
+            peak_confirmed=max(v["progress_ids"] for v in all_views),
+            peak_retired_in_gather=max(v["gathered_finished"] for v in all_views),
+            peak_prepared_models=max(v["gathered_models"] for v in all_views),
+            peak_cached_poses=max(v["cached_poses"] for v in all_views),
+            sampled_retirements=len({v["gathered_finished"] for v in all_views if v["gathered_finished"]}),
+        )
     report["peak_waiting_for_removal"] = max((v.get("expired_waiting", 0) for v in views), default=0)
     report["external_markers"] = max((v.get("external_markers", 0) for v in views), default=0)
     report["held_samples"] = sum(bool(v.get("holding")) for v in views)
@@ -1088,12 +1103,11 @@ def delivery(args, ctl, report, folder, *, viewer=None):
             if initial is None:
                 initial = view
             samples += 1
-            # At a motion checkpoint the count can already be correct
-            # while several complete turns still wait in the transport.
-            # Require the final freeze in FIFO order and no queued work.
-            # Old controls lack this probe. Never cite them as settled.
+            # Even a correct final count can precede several complete
+            # turns in the transport. Wait for the last real-time freeze
+            # and both local queues. Older probes cannot give a receipt.
             receipt = None
-            if report.get("motion_only") and "client_frozen" in view:
+            if args.mode == "realtime" and "client_frozen" in view:
                 owner = report if viewer is None else viewer
                 if not view["client_frozen"]:
                     owner["saw_running"] = True
@@ -1103,7 +1117,8 @@ def delivery(args, ctl, report, folder, *, viewer=None):
                 receipt = bool(owner.get("saw_running"))
             if expected is None or (view["tracked"] == expected and not view["expired_waiting"]):
                 return dict(expected=expected, initial=initial, end=view, sample_count=samples,
-                            motion_receipt=receipt)
+                            freeze_receipt=receipt,
+                            motion_receipt=receipt if report.get("motion_only") else None)
             time.sleep(.05)
 
 
@@ -1156,7 +1171,7 @@ def run(args):
                 if args.scene in ("burst", "live"):
                     info["fully_tracked"] = fully_tracked(samples, raw, report["count"], other=True)
             report["delivery"] = delivery(args, ctl, report, args.out)
-            if other and report.get("motion_only"):
+            if other and (args.mode == "realtime" or report["delivery"]["expected"] == 0):
                 info["delivery"] = delivery(args, guest, report, args.out / "observer", viewer=info)
             # Include any long frame finishing between the last server
             # sample and receipt of frame statistics. This is an upper
@@ -1184,8 +1199,10 @@ def run(args):
             if args.shots:
                 ctl(f"screenshot {args.out / 'after.png'}")
             if other:
-                if report.get("motion_only"):
-                    info["settled_view"] = guest("tnt-bench view", timeout=args.timeout)
+                if "delivery" in info:
+                    info["settled_view"] = info["delivery"]["end"]
+                    if report["delivery"]["expected"] == 0 and info["settled_view"].get("progress_ids"):
+                        raise RuntimeError("observer kept stale TNT completion records")
                 info["after"] = state(guest, boxes(args.side, args.floor), client=True)
                 if affected:
                     info["terrain"] = state(guest, affected, client=True)
@@ -1206,6 +1223,8 @@ def run(args):
                     guest(f"screenshot {args.out / 'observer/after.png'}")
             report["end_view"] = ctl("tnt-bench view", timeout=args.timeout)
             expected = report["delivery"]["expected"]
+            if expected == 0 and report["end_view"].get("progress_ids"):
+                raise RuntimeError("client kept stale TNT completion records")
             if expected is not None and (report["end_view"]["tracked"] != expected or report["end_view"]["expired_waiting"]):
                 raise RuntimeError("final client entity count differs")
             report["through_recovery_s"] = time.perf_counter() - wall_start

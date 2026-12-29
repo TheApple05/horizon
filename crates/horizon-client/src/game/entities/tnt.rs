@@ -358,7 +358,8 @@ impl Game<'_> {
     /// One primed TNT's `tick`: it moves, and explodes when its fuse is out.
     /// `i` is its place in the list; the caller has checked it is ticking.
     /// `entities` are the boxes that stop its move (`Game::item_entity_collisions`).
-    pub(super) fn tick_one_tnt(&mut self, i: usize, entities: &[Aabb]) -> Result<()> {
+    /// Return true only after the server completed this TNT's discard.
+    pub(super) fn tick_one_tnt(&mut self, i: usize, entities: &[Aabb]) -> Result<bool> {
         let blocks = world_movement!(self);
         let t = &mut self.tnts[i];
         #[cfg(feature = "testing")]
@@ -414,8 +415,9 @@ impl Game<'_> {
         }
         if self.tnts[i].fuse <= 0 {
             self.explode_primed_tnt_at(i, true)?;
+            return Ok(true);
         }
-        Ok(())
+        Ok(false)
     }
     /// `PrimedTnt.explode`: removes primed TNT `i` and explodes it where it stands, with its
     /// power, owner, silence and the TNT drop rule. Runs when its fuse ends, and for
