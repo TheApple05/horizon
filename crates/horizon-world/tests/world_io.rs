@@ -446,6 +446,75 @@ fn benchmark_saving_into_a_full_region() {
     println!("one chunk into a full region: rewrite {rewrite:?}, in place {in_place:?}");
 }
 
+#[test]
+fn chunk_field_points_to_the_last_direct_child_in_the_original_bytes() {
+    // Root "s" occurs twice. A nested "s" and a copy after the root
+    // must not replace the second one. The two direct payloads are equal
+    // but carry different types (Int and Float).
+    let first = [3, 0, 1, b's', 0, 0, 0, 7];
+    let last = [5, 0, 1, b's', 0, 0, 0, 7];
+    let mut data = vec![10, 0, 0];
+    data.extend(first);
+    let start = data.len();
+    data.extend(last);
+    data.extend([10, 0, 1, b't']);
+    data.extend(first);
+    data.extend([0, 0]);
+    let used = data.len();
+    data.extend(first);
+    let mut bytes = vec![0xff; 4096];
+    let limits = Limits::default();
+    for compression in [
+        Compression::None,
+        Compression::Gzip,
+        Compression::Zlib,
+        Compression::Lz4,
+    ] {
+        let record = |raw: &[u8]| ChunkRecord {
+            compression,
+            compressed: compression.encode(raw).unwrap(),
+            timestamp: 0,
+        };
+        let chunk = record(&data);
+        let (root, range) = chunk.nbt_into(limits, &mut bytes, Some("s")).unwrap();
+        assert_eq!(root.tag.get("s"), Some(&Tag::Float(7)));
+        let range = range.unwrap();
+        assert_eq!(range, start..start + last.len());
+        assert_eq!(&bytes[range], &last);
+        assert_eq!(root, chunk.nbt(limits).unwrap());
+        assert!(
+            chunk
+                .nbt_into(limits, &mut bytes, Some("missing"))
+                .unwrap()
+                .1
+                .is_none()
+        );
+        for end in [0, start + 1, used - 1] {
+            assert!(
+                record(&data[..end])
+                    .nbt_into(limits, &mut bytes, Some("s"))
+                    .is_err()
+            );
+        }
+        for limits in [
+            Limits {
+                max_depth: 1,
+                ..limits
+            },
+            Limits {
+                max_nodes: 3,
+                ..limits
+            },
+            Limits {
+                max_bytes: used - 1,
+                ..limits
+            },
+        ] {
+            assert!(chunk.nbt_into(limits, &mut bytes, Some("s")).is_err());
+        }
+    }
+}
+
 /// `RegionFileStorage.read` reads the root straight off the decompressing
 /// stream (#5064): bytes after it and a damaged stream past it are never read,
 /// so the chunk loads. A root cut short still fails.
@@ -499,6 +568,12 @@ fn a_chunk_loads_whatever_follows_its_root() {
         ),
     ] {
         assert_eq!(chunk.nbt(Limits::saved()).unwrap(), root, "{name}");
+        let mut scratch = Vec::new();
+        let (parsed, range) = chunk
+            .nbt_into(Limits::saved(), &mut scratch, Some("x"))
+            .unwrap();
+        assert_eq!(parsed, root, "{name}");
+        assert_eq!(&scratch[range.unwrap()], &bytes[3..bytes.len() - 1]);
     }
     let cut = Compression::Zlib.encode(&bytes[..bytes.len() - 2]).unwrap();
     assert!(record(Compression::Zlib, cut).nbt(Limits::saved()).is_err());
