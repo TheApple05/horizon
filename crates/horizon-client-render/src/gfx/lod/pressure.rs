@@ -33,7 +33,10 @@ fn check_tile(r: &mut Renderer, key: TileKey, slot: u32, expected: SectionMesh) 
     }
     let tile = &r.lods[&key];
     assert_eq!(tile.cull_slot, slot);
-    let gpu = tile.drawn();
+    check_buffers(r, tile.drawn(), expected);
+}
+
+fn check_buffers(r: &Renderer, gpu: &super::SectionGpu, expected: SectionMesh) {
     assert_eq!(gpu.solid as usize, expected.solid.len() / 4);
     assert_eq!(gpu.translucent as usize, expected.translucent.len() / 4);
     for (arena, (page, start), vertices) in [
@@ -180,7 +183,12 @@ fn allocation_failure_holds_the_handoff() {
             assert_eq!(r.lod_cutout, cut);
             // The cutout holds the old tile during the fade.
             assert_eq!(r.lods[&key].mesh.solid, 80);
+            let end = r.lods[&key].previous.as_ref().unwrap().since.unwrap() + super::FADE;
+            r.retire_lods(end - Duration::from_nanos(1));
             check_tile(&mut r, key, slot, mesh(7, 3, 9));
+            r.retire_lods(end);
+            assert!(r.lods[&key].previous.is_none());
+            check_tile(&mut r, key, slot, mesh(80, 80, 11));
             r.clear_lods();
             for arena in [&r.arena, &r.sorted_indices]
                 .into_iter()
@@ -245,11 +253,67 @@ fn allocation_failure_holds_the_handoff() {
         r.queue_lods(vec![], vec![key], None);
         r.upload_lods(Duration::MAX);
         assert!(!r.lod_backlog().2);
-        r.clear_lods();
+        let end = r.lods[&key].dying.unwrap() + super::FADE;
+        r.retire_lods(end - Duration::from_nanos(1));
+        check_tile(&mut r, key, slot, mesh(2, 2, 15));
+        assert!(!r.lod_cull_free.contains(&slot));
+        r.retire_lods(end);
+        assert!(!r.lods.contains_key(&key));
+        assert_eq!(r.lod_cull_free, [slot]);
         assert_eq!(r.arena.used(0), 0);
         assert_eq!(r.sorted_indices.used(0), 0);
         if let Some(a) = &r.translucent_arena {
             assert_eq!(a.used(0), 0);
+        }
+    }
+    // Near meshes have no fallible preflight. A failed assignment must
+    // release old, reused and freshly allocated slots alike.
+    let near = (0, 1, 0);
+    for split in [false, true] {
+        for deny in 0..3 {
+            if !split && deny == 1 {
+                continue;
+            }
+            r.arena = Arena::new(&r.device, stride, GRAIN, true);
+            r.translucent_arena = split.then(|| Arena::new(&r.device, stride, GRAIN, true));
+            r.sorted_indices = Arena::indices(&r.device, GRAIN, true);
+            r.upload(near, &mesh(3, 3, 17));
+            r.arena.block_growth = true;
+            r.sorted_indices.block_growth = true;
+            if let Some(a) = &mut r.translucent_arena {
+                a.block_growth = true;
+            }
+            r.upload(near, &mesh(7, 11, 18));
+            if let Some(cmd) = r.take_section_copies() {
+                r.queue.submit([cmd]);
+            }
+            let section = r.sections.find(near).unwrap();
+            assert_eq!(section.sorted_indices, Some((0, 0)));
+            check_buffers(&r, section, mesh(7, 11, 18));
+            let (solid, water) = [(65, 1), (1, 65), (1, 43)][deny];
+            r.upload(near, &mesh(solid, water, 19));
+            assert!(!r.has_section(near));
+            for arena in [&r.arena, &r.sorted_indices]
+                .into_iter()
+                .chain(&r.translucent_arena)
+            {
+                assert_eq!(arena.used(0), 0);
+            }
+            // Reuse the same pages and drop first one part, then all parts.
+            r.upload(near, &mesh(0, 4, 20));
+            assert!(r.has_section(near));
+            r.upload(near, &mesh(3, 0, 21));
+            assert_eq!(r.sorted_indices.used(0), 0);
+            if let Some(a) = &r.translucent_arena {
+                assert_eq!(a.used(0), 0);
+            }
+            if let Some(cmd) = r.take_section_copies() {
+                r.queue.submit([cmd]);
+            }
+            check_buffers(&r, r.sections.find(near).unwrap(), mesh(3, 0, 21));
+            r.upload(near, &SectionMesh::default());
+            assert!(!r.has_section(near));
+            assert_eq!(r.arena.used(0), 0);
         }
     }
     println!(
