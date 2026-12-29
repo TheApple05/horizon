@@ -1288,6 +1288,7 @@ impl Game<'_> {
             }
             if let Some(clock) = flags.export_ticks.active() {
                 was_lockstep = true;
+                delivery = pace::Delivery::default();
                 if !self.run_export_turn(flags, &clock) {
                     break;
                 }
@@ -1299,6 +1300,7 @@ impl Game<'_> {
                 was_paused = false;
             }
             if self.agent.hold_server {
+                delivery = pace::Delivery::default();
                 // Keep servicing control requests so the fixture can release the barrier.
                 // Unlike /tick freeze, no player's queued packets are applied here.
                 self.wait_for_next_server_tick(&mut next, true);
@@ -1306,7 +1308,12 @@ impl Game<'_> {
             }
             let export_clock = flags.export_clock.load(Ordering::Acquire);
             let paused = export_clock || flags.paused.load(Ordering::Relaxed);
-            let queued = if paused { 0 } else { self.solo_delivery_queue(flags) };
+            let queued = if paused {
+                0
+            } else {
+                self.solo_delivery_queue(flags)
+            };
+            let presenting_since = delivery.started();
             if delivery.defer(Instant::now(), queued) {
                 // No game object or queue lock crosses this wait. Recheck
                 // shutdown and service the owner's synchronous tasks above.
@@ -1342,7 +1349,10 @@ impl Game<'_> {
                     let cpu = horizon_client::spans::thread_cpu();
                     let started = Instant::now();
                     if let Ok(mut pace) = flags.pace.lock() {
-                        pace.begin(started);
+                        // Interpolate confirmed world motion over the observed
+                        // cadence. Player input and tick metrics use their
+                        // original clocks, excluding the delivery interval.
+                        pace.begin(presenting_since.unwrap_or(started));
                     }
                     self.tick_server_measured(false)?;
                     let finished = Instant::now();

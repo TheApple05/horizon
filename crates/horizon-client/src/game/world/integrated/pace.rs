@@ -8,10 +8,22 @@ use std::time::{Duration, Instant};
 /// large *individual* turns. Let it drain before producing the next one.
 #[derive(Default)]
 pub(super) struct Delivery {
-    waiting: Option<(usize, Instant)>,
+    waiting: Option<Drain>,
+}
+
+struct Drain {
+    bytes: usize,
+    first: Instant,
+    progress: Instant,
 }
 
 impl Delivery {
+    /// The actual cadence of completed turns includes time spent handing
+    /// the previous turn to the owner. The server's tick timer does not.
+    pub(super) fn started(&self) -> Option<Instant> {
+        self.waiting.as_ref().map(|w| w.first)
+    }
+
     pub(super) fn defer(&mut self, now: Instant, pending: usize) -> bool {
         // Use hysteresis so a single frame releasing a few packets does
         // not start another full turn. Count the sender's retained runs
@@ -24,12 +36,16 @@ impl Delivery {
         }
         // A closed connection or a client waiting on a tick must be able
         // to make progress. Never wait indefinitely for a receipt.
-        let (previous, changed) = self.waiting.get_or_insert((pending, now));
-        if pending < *previous {
-            *changed = now;
+        let drain = self.waiting.get_or_insert(Drain {
+            bytes: pending,
+            first: now,
+            progress: now,
+        });
+        if pending < drain.bytes {
+            drain.progress = now;
         }
-        *previous = pending;
-        if now.saturating_duration_since(*changed) >= Duration::from_secs(2) {
+        drain.bytes = pending;
+        if now.saturating_duration_since(drain.progress) >= Duration::from_secs(2) {
             self.waiting = None;
             return false;
         }
@@ -136,8 +152,11 @@ mod tests {
         assert!(flow.defer(at(5), 26 << 20));
         assert!(flow.defer(at(1500), 2 << 20));
         assert!(flow.defer(at(3000), 2 << 20));
+        assert_eq!(flow.started(), Some(at(5)));
         assert!(!flow.defer(at(3500), 2 << 20));
+        assert_eq!(flow.started(), None);
         assert!(flow.defer(at(3501), 4 << 20));
+        assert_eq!(flow.started(), Some(at(3501)));
         assert!(!flow.defer(at(3502), 0));
         assert!(!flow.defer(at(3503), 2 << 20));
     }
