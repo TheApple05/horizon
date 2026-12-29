@@ -67,6 +67,15 @@ fn custom_condition_is_evaluated_per_stack_at_branch_selection() {
     stack.count = 2;
     assert_eq!(chosen(&stack, &Env), "example:item/charged");
     assert_eq!(chosen(&stack, &NoEnv), "example:item/idle");
+
+    let charged = models.resolve(&stack, &context, &Env);
+    let idle = models.resolve_into(&stack, &context, &NoEnv, charged.layers);
+    assert_eq!(idle, models.resolve(&stack, &context, &NoEnv));
+    let air = StackView::new("minecraft:air", 1);
+    assert_eq!(
+        models.resolve_into(&air, &context, &Env, idle.layers),
+        ResolvedItem::default()
+    );
     stack.patch.insert("example:charged".into(), None);
     assert_eq!(chosen(&stack, &Env), "example:item/idle");
 }

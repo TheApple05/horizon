@@ -1655,11 +1655,14 @@ impl ItemRenderer {
             level,
             seed,
         };
-        let resolved = self.models.resolve(stack, &ctx, env);
+        // A nested item can resolve recursively. Take the buffer out so no
+        // thread-local borrow or previous layer survives into a model hook.
+        let scratch = NESTED_STACKS.with(|s| s.layers.take());
+        let mut resolved = self.models.resolve_into(stack, &ctx, env, scratch);
         let mut animated = false;
         let mut ok = true;
         layers.reserve(resolved.layers.len());
-        for layer in resolved.layers {
+        for layer in resolved.layers.drain(..) {
             let (geometry, baked, extents) = match layer.content {
                 LayerContent::Model { model } => {
                     if let Some((baked, extents)) =
@@ -1743,6 +1746,10 @@ impl ItemRenderer {
                 particle: sprite_name(&baked.particle.sprite).to_owned(),
                 extents,
             });
+        }
+        // Don't pin an unusually large resource pack's allocation on each worker.
+        if resolved.layers.capacity() <= 16 {
+            NESTED_STACKS.with(|s| s.layers.set(resolved.layers));
         }
         (
             ItemRenderState {
@@ -1832,6 +1839,7 @@ struct NestedStackState {
     depth: std::cell::Cell<usize>,
     expanded: std::cell::Cell<usize>,
     active: std::cell::RefCell<Vec<(StackView, DisplayContext)>>,
+    layers: std::cell::Cell<Vec<horizon_assets::item_model::Layer>>,
 }
 thread_local! {
     static NESTED_STACKS: NestedStackState = const {
@@ -1839,6 +1847,7 @@ thread_local! {
             depth: std::cell::Cell::new(0),
             expanded: std::cell::Cell::new(0),
             active: std::cell::RefCell::new(Vec::new()),
+            layers: std::cell::Cell::new(Vec::new()),
         }
     };
 }
