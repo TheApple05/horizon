@@ -1529,9 +1529,11 @@ impl EntityIdCursor {
         list: &horizon_client::join_seq::sweep::Sweep<PrimedTnt>,
         passed: impl Fn(Vec3) -> bool,
     ) {
-        let rows: Vec<_> = list.iter().enumerate().filter_map(|(i,t)| {
-            (!passed(t.position)).then_some(i)
-        }).collect();
+        let rows: Vec<_> = list
+            .iter()
+            .enumerate()
+            .filter_map(|(i, t)| (!passed(t.position)).then_some(i))
+            .collect();
         self.nearby_tnt = Some(TntCandidates {
             stamp: list.stamp(),
             rows: rows.into_iter(),

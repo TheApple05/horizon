@@ -356,15 +356,18 @@ struct PageBounds {
 
 impl Default for PageBounds {
     fn default() -> Self {
-        Self { lo: glam::DVec3::splat(f64::INFINITY), hi: glam::DVec3::splat(f64::NEG_INFINITY) }
+        Self {
+            lo: glam::DVec3::splat(f64::INFINITY),
+            hi: glam::DVec3::splat(f64::NEG_INFINITY),
+        }
     }
 }
 
 impl PageBounds {
     fn include(&mut self, t: &Pose) {
         use glam::DVec3;
-        let a = DVec3::new(t.previous.x,t.previous.y,t.previous.z);
-        let b = DVec3::new(t.position.x,t.position.y,t.position.z);
+        let a = DVec3::new(t.previous.x, t.previous.y, t.previous.z);
+        let b = DVec3::new(t.position.x, t.position.y, t.position.z);
         if !a.is_finite() || !b.is_finite() {
             self.lo = DVec3::splat(f64::NEG_INFINITY);
             self.hi = DVec3::splat(f64::INFINITY);
@@ -374,7 +377,13 @@ impl PageBounds {
         self.hi = self.hi.max(a).max(b);
     }
 
-    fn check(&self, camera: glam::DVec3, range: f64, shadows: bool, f: Option<&horizon_client::gfx::JoinedFrusta>) -> (bool,bool) {
+    fn check(
+        &self,
+        camera: glam::DVec3,
+        range: f64,
+        shadows: bool,
+        f: Option<&horizon_client::gfx::JoinedFrusta>,
+    ) -> (bool, bool) {
         use glam::DVec3;
         if self.lo.abs().max(self.hi.abs()).max_element() > 1.0e9 {
             return (true, shadows);
@@ -383,8 +392,8 @@ impl PageBounds {
         let v = (self.lo - camera).max(camera - self.hi).max(DVec3::ZERO);
         let closest = v.length_squared();
         let casts = shadows && closest <= 21.0 * 21.0;
-        let models = closest <= (range + 1.0) * (range + 1.0) &&
-            f.is_none_or(|frustum| {
+        let models = closest <= (range + 1.0) * (range + 1.0)
+            && f.is_none_or(|frustum| {
                 // Outer extent 0.98 plus 0.5 for the visibility box,
                 // strictly under two even at the world limits.
                 frustum.intersects(
@@ -423,7 +432,12 @@ impl RenderRows {
         }
         let ready = self.rows.len();
         if ready < n {
-            if self.rows.try_reserve_exact(n - ready).is_err() || self.pages.try_reserve_exact(n.div_ceil(PAGE) - self.pages.len()).is_err() {
+            if self.rows.try_reserve_exact(n - ready).is_err()
+                || self
+                    .pages
+                    .try_reserve_exact(n.div_ceil(PAGE) - self.pages.len())
+                    .is_err()
+            {
                 *self = Self::default();
                 return None;
             }
@@ -437,11 +451,13 @@ impl RenderRows {
             debug_assert!(ready.is_multiple_of(PAGE));
             for part in self.rows[ready..].chunks(PAGE) {
                 let mut bounds = PageBounds::default();
-                for row in part {bounds.include(&row.pose);}
+                for row in part {
+                    bounds.include(&row.pose);
+                }
                 self.pages.push(bounds);
             }
         }
-        (self.rows.len() == n).then_some((&self.rows,&self.pages))
+        (self.rows.len() == n).then_some((&self.rows, &self.pages))
     }
 }
 
@@ -522,12 +538,28 @@ impl Game<'_> {
         if live {
             let stamp = self.tnts.stamp();
             let collect = self.settings.entity_shadows && !shadows.current(stamp, camera, alpha);
-            if cache && let Some((rows,pages)) = out.inputs.current(&self.tnts) {
-                self.gather_tnt(rows, pages, |r| r.pose, camera, alpha, collect, &mut out.live);
+            if cache && let Some((rows, pages)) = out.inputs.current(&self.tnts) {
+                self.gather_tnt(
+                    rows,
+                    pages,
+                    |r| r.pose,
+                    camera,
+                    alpha,
+                    collect,
+                    &mut out.live,
+                );
             } else {
                 for slice in self.tnts.parts().slices() {
                     if !slice.is_empty() {
-                        self.gather_tnt(slice, &[], Pose::live, camera, alpha, collect, &mut out.live);
+                        self.gather_tnt(
+                            slice,
+                            &[],
+                            Pose::live,
+                            camera,
+                            alpha,
+                            collect,
+                            &mut out.live,
+                        );
                     }
                 }
             }
@@ -536,7 +568,15 @@ impl Game<'_> {
             }
         }
         if retired {
-            self.gather_tnt(flashes, &[], Pose::retired, camera, 1.0, false, &mut out.flashes);
+            self.gather_tnt(
+                flashes,
+                &[],
+                Pose::retired,
+                camera,
+                1.0,
+                false,
+                &mut out.flashes,
+            );
         }
         (live, retired)
     }
@@ -558,7 +598,15 @@ impl Game<'_> {
         let frustum = self.view_frustum.as_ref();
         let world: &horizon_client::world::World = &self.world;
         let done = self.completed_tnt();
-        let pages = if (0.0..=1.0).contains(&alpha) && camera.is_finite() && camera.abs().max_element() <= 1.0e9 && range.is_finite() { pages } else { &[] };
+        let pages = if (0.0..=1.0).contains(&alpha)
+            && camera.is_finite()
+            && camera.abs().max_element() <= 1.0e9
+            && range.is_finite()
+        {
+            pages
+        } else {
+            &[]
+        };
         visible.extend(rows, |start, part, out| {
             let mut light_at = world.lights_by_column();
             // A custom warp is free to bend a parent differently from
@@ -573,53 +621,65 @@ impl Game<'_> {
             } else {
                 let first = start / PAGE;
                 let local = &pages[first..first + part.len().div_ceil(PAGE)];
-                if local.len() >= 8 && (0..8).all(|i| {
-                    local[i * local.len() / 8].check(camera, range, false, planar).0
-                }) { &[] } else { local }
+                if local.len() >= 8
+                    && (0..8).all(|i| {
+                        local[i * local.len() / 8]
+                            .check(camera, range, false, planar)
+                            .0
+                    })
+                {
+                    &[]
+                } else {
+                    local
+                }
             };
-            let page_size = if pages.is_empty() {part.len().max(1)} else {PAGE};
+            let page_size = if pages.is_empty() {
+                part.len().max(1)
+            } else {
+                PAGE
+            };
             for (index, part) in part.chunks(page_size).enumerate() {
-                let (models, collect_shadows) = if pages.is_empty(){
-                    (true,collect_shadows)
-                }else{
-                    pages[index].check(camera,range,collect_shadows,planar)
+                let (models, collect_shadows) = if pages.is_empty() {
+                    (true, collect_shadows)
+                } else {
+                    pages[index].check(camera, range, collect_shadows, planar)
                 };
                 if !models && !collect_shadows {
                     continue;
                 }
-            for row in part {
-                let t = pose(row);
-                // A caster can cross the view without its model entering
-                // the frustum. Include even the hidden camera entity.
-                if collect_shadows
-                    && let Some(at) = TntShadows::nearby(t.previous, t.position, camera, alpha)
-                {
-                    out.shadows.push((t.id, at));
-                }
-                if done.is_some_and(|ids| ids.contains(t.id)) {
-                    #[cfg(feature = "testing")]
+                for row in part {
+                    let t = pose(row);
+                    // A caster can cross the view without its model entering
+                    // the frustum. Include even the hidden camera entity.
+                    if collect_shadows
+                        && let Some(at) = TntShadows::nearby(t.previous, t.position, camera, alpha)
                     {
-                        out.completed += 1;
+                        out.shadows.push((t.id, at));
                     }
-                    continue;
+                    if done.is_some_and(|ids| ids.contains(t.id)) {
+                        #[cfg(feature = "testing")]
+                        {
+                            out.completed += 1;
+                        }
+                        continue;
+                    }
+                    if !models || hidden == Some(t.id) {
+                        continue;
+                    }
+                    let position = at(t.position);
+                    let (lo, hi) = standing_box(at(t.previous), position, alpha, size, size, 0.0);
+                    let Some((lo, hi)) = relative_box(camera, position, range, lo, hi) else {
+                        continue;
+                    };
+                    if frustum.is_some_and(|v| !v.intersects(lo, hi)) {
+                        continue;
+                    }
+                    let (_, packed, feet) = t.place(&mut light_at, camera, alpha);
+                    out.visible.push(Visible {
+                        join: row.join_seq(),
+                        cube: t.cube(feet, alpha, packed),
+                    });
                 }
-                if !models || hidden == Some(t.id) {
-                    continue;
-                }
-                let position = at(t.position);
-                let (lo, hi) = standing_box(at(t.previous), position, alpha, size, size, 0.0);
-                let Some((lo, hi)) = relative_box(camera, position, range, lo, hi) else {
-                    continue;
-                };
-                if frustum.is_some_and(|v| !v.intersects(lo, hi)) {
-                    continue;
-                }
-                let (_, packed, feet) = t.place(&mut light_at, camera, alpha);
-                out.visible.push(Visible {
-                    join: row.join_seq(),
-                    cube: t.cube(feet, alpha, packed),
-                });
-            }
             }
         });
     }
@@ -1001,15 +1061,31 @@ mod tests {
                 // host exercises several reused runs and an incomplete tail.
                 let chunk: usize = if alpha < 0.5 { 2081 } else { 4181 };
                 let mut inputs = std::mem::take(&mut game.entity_draw.tnt.inputs);
-                if let Some((rows,pages)) = inputs.current(&game.tnts) {
+                if let Some((rows, pages)) = inputs.current(&game.tnts) {
                     let chunk = chunk.next_multiple_of(PAGE);
-                    for (i,part) in rows.chunks(chunk).enumerate() {
-                        game.gather_tnt(part, &pages[i*chunk/PAGE..], |row| row.pose, camera, alpha, true, &mut selected);
+                    for (i, part) in rows.chunks(chunk).enumerate() {
+                        game.gather_tnt(
+                            part,
+                            &pages[i * chunk / PAGE..],
+                            |row| row.pose,
+                            camera,
+                            alpha,
+                            true,
+                            &mut selected,
+                        );
                     }
                 } else {
                     for slice in game.tnts.parts().slices() {
                         for part in slice.chunks(chunk) {
-                            game.gather_tnt(part, &[], Pose::live, camera, alpha, true, &mut selected);
+                            game.gather_tnt(
+                                part,
+                                &[],
+                                Pose::live,
+                                camera,
+                                alpha,
+                                true,
+                                &mut selected,
+                            );
                         }
                     }
                 }
