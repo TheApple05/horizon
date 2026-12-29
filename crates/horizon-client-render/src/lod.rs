@@ -2054,24 +2054,41 @@ impl Lod {
         }
     }
     pub fn invalidate_chunk(&mut self, x: i32, z: i32) {
-        // The tiles touching the chunk: a few per level, not every active one.
-        for level in 0..=MAX_LEVEL {
-            let size = 16 << level;
-            for kz in (z * 16).div_euclid(size) - 1..=((z + 1) * 16).div_euclid(size) {
-                for kx in (x * 16).div_euclid(size) - 1..=((x + 1) * 16).div_euclid(size) {
-                    let key = TileKey {
-                        x: kx,
-                        z: kz,
-                        level,
-                    };
-                    let [ox, _, oz] = key.origin();
-                    if x * 16 <= ox + size
-                        && (x + 1) * 16 >= ox
-                        && z * 16 <= oz + size
-                        && (z + 1) * 16 >= oz
-                        && self.active.contains(&key)
-                    {
-                        self.mark_mesh(key);
+        self.invalidate_chunks(&[(x, z)]);
+    }
+    fn invalidate_chunks(&mut self, changes: &[(i32, i32)]) {
+        if self.active.is_empty() {
+            return;
+        }
+        // The selection is fixed for this batch. Only scan its hash table
+        // when the scan costs at most 64 slots per changed chunk, including
+        // spare capacity. Otherwise probe all levels as for a single edit.
+        const ALL: u32 = (2 << MAX_LEVEL) - 1;
+        let mut levels = ALL;
+        if self.active.capacity() <= changes.len().saturating_mul(64) {
+            levels = 0;
+            for key in &self.active {
+                levels |= 1 << key.level;
+                if levels == ALL {
+                    break;
+                }
+            }
+        }
+        for &(x, z) in changes {
+            let mut bits = levels;
+            while bits != 0 {
+                let level = bits.trailing_zeros() as u8;
+                bits &= bits - 1;
+                // Include tiles that share even a corner with this chunk.
+                // Project its immediate neighbours, avoiding the exclusive
+                // block coordinate one past the world's last column.
+                for kz in z.saturating_sub(1) >> level..=z.saturating_add(1) >> level {
+                    for kx in x.saturating_sub(1) >> level..=x.saturating_add(1) >> level {
+                        self.mark_mesh(TileKey {
+                            x: kx,
+                            z: kz,
+                            level,
+                        });
                     }
                 }
             }
@@ -2873,9 +2890,7 @@ impl Lod {
                 ],
             })
         });
-        for &(x, z) in &changes {
-            self.invalidate_chunk(x, z);
-        }
+        self.invalidate_chunks(&changes);
         let mut standins = Vec::new();
         for &(x, z) in &added {
             let key = TileKey { x, z, level: 0 };
@@ -4674,6 +4689,83 @@ mod tests {
         }
         assert_eq!(lod.progress(), (1, 1));
         Ok(())
+    }
+
+    #[test]
+    fn changed_chunks_dirty_edge_and_corner_neighbours_in_order() {
+        let low = i32::MIN / 16;
+        let high = i32::MAX / 16;
+        for (x, z) in [(low, high), (high, low), (-1, 0), (0, -1), (4, -5)] {
+            let mut lod = Lod::scheduler_for_test();
+            for level in [0, 1, 2, MAX_LEVEL] {
+                for dz in -2..=2 {
+                    for dx in -2..=2 {
+                        let key = TileKey {
+                            x: (x >> level) + dx,
+                            z: (z >> level) + dz,
+                            level,
+                        };
+                        let valid = |i: i32| (low >> level..=high >> level).contains(&i);
+                        if valid(key.x) && valid(key.z) {
+                            lod.active.insert(key);
+                            lod.cutout_accepted.insert(key);
+                        }
+                    }
+                }
+            }
+            let mut expected = FxHashMap::default();
+            let mut version = lod.next_version;
+            let edits = [
+                (x, z),
+                ((x + 1).min(high), (z - 1).max(low)),
+                (x, z),
+                ((x - 1).max(low), (z + 1).min(high)),
+            ];
+            for &(cx, cz) in &edits {
+                let mut touched: Vec<_> = lod
+                    .active
+                    .iter()
+                    .copied()
+                    .filter(|key| {
+                        let side = 16_i64 << key.level;
+                        let overlaps = |chunk: i32, tile: i32| {
+                            let origin = i64::from(tile) * side;
+                            let start = i64::from(chunk) * 16;
+                            origin <= start + 16 && origin + side >= start
+                        };
+                        overlaps(cx, key.x) && overlaps(cz, key.z)
+                    })
+                    .collect();
+                touched.sort_unstable_by_key(|key| (key.level, key.z, key.x));
+                for key in touched {
+                    expected.insert(key, version);
+                    version += 1;
+                }
+            }
+            lod.invalidate_chunks(&edits);
+            assert_eq!(lod.next_version, version);
+            assert_eq!(lod.dirty, expected);
+            assert_eq!(lod.mesh_version, expected);
+            assert_eq!(lod.cutout_waiting, expected.keys().copied().collect());
+            assert_eq!(lod.cutout_accepted.len() + expected.len(), lod.active.len());
+        }
+    }
+
+    #[test]
+    fn one_change_finds_the_last_chunk_even_in_a_sparse_view() {
+        let mut lod = Lod::scheduler_for_test();
+        lod.active.reserve(4096);
+        let edge = i32::MAX / 16;
+        let key = TileKey {
+            x: edge,
+            z: edge,
+            level: 0,
+        };
+        lod.invalidate_chunk(edge, edge);
+        assert!(lod.dirty.is_empty());
+        lod.active.insert(key);
+        lod.invalidate_chunk(edge, edge);
+        assert!(lod.dirty.contains_key(&key));
     }
 
     #[test]
