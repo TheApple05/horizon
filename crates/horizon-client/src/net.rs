@@ -130,6 +130,24 @@ type RecorderSlot = Arc<Mutex<Option<Box<dyn PacketRecorder>>>>;
 #[doc(hidden)]
 pub const EXPORT_FENCE: i32 = -1;
 
+/// Hot, decoded movement packets carried by the local queue without a second
+/// heap allocation. Keep the original types, including stepped interpolation.
+pub enum EntityMovement {
+    Relative(play::MoveEntityPos),
+    Velocity(play::SetEntityMotion),
+    Absolute(play::EntityPositionSync),
+}
+
+impl EntityMovement {
+    pub fn into_packet(self) -> play::Clientbound {
+        match self {
+            Self::Relative(p) => play::Clientbound::MoveEntityPos(p),
+            Self::Velocity(p) => play::Clientbound::SetEntityMotion(p),
+            Self::Absolute(p) => play::Clientbound::EntityPositionSync(p),
+        }
+    }
+}
+
 /// What the network thread reports to the game.
 pub enum Event {
     /// Progress text for the connecting screen.
@@ -153,6 +171,7 @@ pub enum Event {
         name: String,
     },
     Packet(Box<play::Clientbound>),
+    Movement(EntityMovement),
     /// A fully decoded, unbundled slot-8 integer on a memory connection.
     /// Its meaning still depends on the tracked entity at application time.
     EntityCounter {
@@ -236,6 +255,15 @@ impl Event {
                 value: *value,
             };
         }
+        if local_single {
+            use play::Clientbound as C;
+            match packet {
+                C::MoveEntityPos(p) => return Self::Movement(EntityMovement::Relative(p)),
+                C::SetEntityMotion(p) => return Self::Movement(EntityMovement::Velocity(p)),
+                C::EntityPositionSync(p) => return Self::Movement(EntityMovement::Absolute(p)),
+                _ => {}
+            }
+        }
         Self::Packet(Box::new(packet))
     }
 
@@ -270,6 +298,13 @@ impl Event {
                 name,
             } => dynamic(registries).saturating_add(name.capacity()),
             Self::Reconfigured(_, registries) => dynamic(registries),
+            // Inline space is charged with the event. A stepped path may
+            // still own a vector, including its unused capacity.
+            Self::Movement(packet) => match packet {
+                EntityMovement::Relative(p) => p.owned_heap_bytes(),
+                EntityMovement::Velocity(p) => p.owned_heap_bytes(),
+                EntityMovement::Absolute(p) => p.owned_heap_bytes(),
+            },
             // Also cover the one temporary entry needed to reconstruct
             // a packet for hooks or an unrelated entity type.
             Self::EntityCounter { .. } => {
@@ -5712,6 +5747,51 @@ mod tests {
     fn ping_charge() -> usize {
         Event::Packet(Box::new(ping(0))).ingress_charge()
             + horizon_mod_runtime::byte_channel::message_overhead::<Event>()
+    }
+
+    #[test]
+    fn local_movement_keeps_packet_bits_and_charges_stepped_paths() {
+        use play::Clientbound as C;
+        let mut steps = Vec::with_capacity(13);
+        steps.push(([0.5, -0.0, -3.125], 2));
+        steps.push(([-0.5, 120.0, 3.125], 3));
+        for packet in [
+            C::EntityPositionSync(play::EntityPositionSync {
+                id: 57,
+                path: play::PositionPath::Stepped(steps, true),
+                yaw: -180.5,
+                pitch: 89.0,
+                head_yaw: -0.0,
+                on_ground: true,
+            }),
+            C::MoveEntityPos(play::MoveEntityPos(play::MoveEntity {
+                id: 57,
+                delta: Some(play::VecDelta::Linear([i16::MIN, 0, i16::MAX])),
+                rotation: None,
+                on_ground: false,
+            })),
+            C::SetEntityMotion(play::SetEntityMotion {
+                id: 57,
+                velocity: [0.0, 0.25, -0.125],
+            }),
+        ] {
+            use horizon_protocol::retained::OwnedHeap;
+            let expected = packet.encode();
+            let bytes = packet.owned_heap_bytes();
+            assert!(matches!(
+                Event::play_packet(packet.clone(), false),
+                Event::Packet(_)
+            ));
+            let event = Event::play_packet(packet, true);
+            let base = Event::QuietCommands.ingress_charge();
+            assert_eq!(event.ingress_charge() - base, bytes);
+            let Event::Movement(movement) = event else {
+                panic!("expected a local movement")
+            };
+            let actual = movement.into_packet();
+            assert_eq!(actual.encode(), expected);
+            assert_eq!(actual.owned_heap_bytes(), bytes);
+        }
     }
 
     #[test]

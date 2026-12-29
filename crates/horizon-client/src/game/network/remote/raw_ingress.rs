@@ -326,13 +326,14 @@ impl Game<'_> {
             && events.is_empty()
             && count >= 512
             && turn.iter().all(|receipt| match receipt.value() {
-                Event::EntityCounter { .. } => true,
+                Event::EntityCounter { .. } | Event::Movement(_) => true,
                 Event::Packet(p) => matches!(
                     p.as_ref(),
                     C::MoveEntityPos(_)
                         | C::MoveEntityPosRot(_)
                         | C::MoveEntityRot(_)
                         | C::SetEntityMotion(_)
+                        | C::EntityPositionSync(_)
                         | C::SetEntityData(_)
                 ),
                 _ => false,
@@ -715,6 +716,11 @@ impl Game<'_> {
                             queued_at,
                         ));
                         break;
+                    }
+                }
+                Event::Movement(movement) => {
+                    if let Err(error) = self.handle_packet(movement.into_packet()) {
+                        return self.packet_error(&error.to_string());
                     }
                 }
                 Event::EntityCounter { id, value } => {
