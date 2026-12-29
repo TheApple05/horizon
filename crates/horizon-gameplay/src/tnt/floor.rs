@@ -125,11 +125,13 @@ impl PrimedTnt {
     /// the upper cell is always empty, nothing else can beat the lower one.
     /// Keep the ordered scan at x/z ties (including rounding), on custom
     /// bodies and whenever a powder snow query can invoke a listener.
-    pub(super) fn center_support(&self, world: &World, collision: &BlockCollisionRegistry<'_>) -> Option<BlockPos> {
+    pub(super) fn center_support(
+        &self,
+        world: &World,
+        collision: &BlockCollisionRegistry<'_>,
+    ) -> Option<BlockPos> {
         let p = self.position;
-        let inside = |v: f64| {
-            v.abs() <= 31_000_000. && (v - v.round()).abs() >= COLLISION_EPSILON
-        };
+        let inside = |v: f64| v.abs() <= 31_000_000. && (v - v.round()).abs() >= COLLISION_EPSILON;
         if self.size_answer.is_some()
             || !(p.y.abs() <= 1_000_000. && p.y == p.y.floor() && inside(p.x) && inside(p.z))
             || mod_api::__private::has_scoped_hook(mod_api::HookId::PowderSnowWalkable)
@@ -143,7 +145,7 @@ impl PrimedTnt {
         (collision.is_full_cube(below)
             && !collision.has_context_rule(below)
             && !collision.may_collide(chunk.block(x, y, z)))
-            .then_some(BlockPos::new(x, y - 1, z))
+        .then_some(BlockPos::new(x, y - 1, z))
     }
 
     /// Y is resolved first to zero. No horizontal face above it can
