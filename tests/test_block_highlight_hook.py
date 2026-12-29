@@ -41,14 +41,28 @@ struct BlockStateId(u32);
 struct World;
 impl World { fn block(&self, x: i32, y: i32, z: i32) -> BlockStateId { assert_eq!([x,y,z], [1,2,3]); BlockStateId(42) } }
 struct Ui { hide_gui: bool }
-struct Renderer;
-impl Renderer { fn native_pack_name(&self) -> Option<&str> { Some("selection") } }
+struct Renderer { active: bool, loading: bool }
+impl Renderer {
+    fn native_pack_name(&self) -> Option<&str> { self.active.then_some("selection") }
+    fn native_pack_loading(&self) -> bool { self.loading }
+}
+struct Shaders { picked: &'static str }
+mod shader_packs {
+    pub fn picked_pack(settings: &&'static str) -> &'static str { *settings }
+}
+mod mod_api {
+    pub mod __private {
+        thread_local! { pub static LOADED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+        pub fn mods() -> &'static [()] { if LOADED.get() { &[()] } else { &[] } }
+    }
+}
 type Selection = ([i32; 3], Option<u32>);
 #[derive(Default)]
 struct PackInputs { selected_block: Option<Selection> }
 struct Game {
     world: World, ui: Ui, hit: Option<Hit>, cancel: bool, calls: Cell<usize>,
     allowed: bool, spectator: bool, entity: bool, panorama: bool, renderer: Option<Renderer>, pack: (),
+    native_shaders: Shaders, shader_toggle_pending: bool, settings: &'static str, rays: Cell<usize>,
 }
 HUD_GATE
 impl Game {
@@ -60,7 +74,7 @@ impl Game {
     fn crosshair_state(&self, [x, y, z]: [i32; 3]) -> BlockStateId { self.world.block(x, y, z) }
     fn spectator(&self) -> bool { self.spectator }
     fn may_build(&self) -> bool { false }
-    fn entity_targeted(&self) -> bool { self.entity }
+    fn entity_targeted(&self) -> bool { self.rays.set(self.rays.get() + 1); self.entity }
     fn shows_panorama(&self) -> bool { self.panorama }
     fn block_outline_allowed(&self, _: &Hit) -> bool { self.allowed }
     fn block_particle_layer(_: &(), state: BlockStateId) -> Option<u32> {
@@ -85,8 +99,31 @@ fn game() -> Game {
     Game {
         world: World, ui: Ui { hide_gui: false }, hit: Some(HIT), cancel: false,
         calls: Cell::new(0), allowed: true, spectator: false, entity: false,
-        panorama: false, renderer: Some(Renderer), pack: (),
+        panorama: false, renderer: Some(Renderer { active: true, loading: false }), pack: (),
+        native_shaders: Shaders { picked: "" }, shader_toggle_pending: false, settings: "", rays: Cell::new(0),
     }
+}
+#[test]
+fn spectator_miss_only_skips_the_ray_when_nobody_can_use_the_selection() {
+    let plain = || Game { spectator: true, hit: None, renderer: None, ..game() };
+    let air = plain();
+    assert_eq!(air.filter(), (None, None));
+    assert_eq!(air.rays.get(), 0);
+    for observed in [
+        Game { native_shaders: Shaders { picked: "pack" }, ..plain() },
+        Game { shader_toggle_pending: true, ..plain() },
+        Game { settings: "pack", ..plain() },
+        Game { renderer: Some(Renderer { active: false, loading: true }), ..plain() },
+        Game { renderer: Some(Renderer { active: true, loading: false }), ..plain() },
+    ] {
+        assert_eq!(observed.filter(), (None, None));
+        assert_eq!(observed.rays.get(), 1);
+    }
+    mod_api::__private::LOADED.set(true);
+    let modded = plain();
+    assert_eq!(modded.filter(), (None, None));
+    mod_api::__private::LOADED.set(false);
+    assert_eq!(modded.rays.get(), 1);
 }
 #[test]
 fn only_allowed_visible_outlines_reach_the_mod() {

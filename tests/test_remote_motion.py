@@ -65,6 +65,9 @@ impl MobIndex {
 #[derive(Default)]
 struct IdIndex;
 impl IdIndex {
+    fn find_consecutive<T>(&mut self, items: &[T], id_of: impl Fn(&T) -> u32, id: u32) -> Option<usize> {
+        self.find(items, id_of, id)
+    }
     fn find<T>(&mut self, items: &[T], id_of: impl Fn(&T) -> u32, id: u32) -> Option<usize> {
         items.iter().position(|item| id_of(item) == id)
     }
@@ -72,8 +75,39 @@ impl IdIndex {
 #[derive(Clone, Copy, PartialEq)]
 enum TrackedKind { Item, FallingBlock, Tnt, ExperienceOrb, Other, #[allow(dead_code)] Discarded }
 #[derive(Default)]
+struct Charges { rows: Vec<Entity>, writes: usize }
+impl Charges {
+    fn stamp(&self) -> usize { self.writes }
+    fn compact(&self) -> &[Entity] { &self.rows }
+    fn iter(&self) -> std::slice::Iter<'_, Entity> { self.rows.iter() }
+    fn iter_mut(&mut self) -> std::slice::IterMut<'_, Entity> { self.rows.iter_mut() }
+    fn update(&mut self, i: usize, edit: impl FnOnce(&mut Entity)) {
+        self.writes += 1;
+        edit(&mut self.rows[i]);
+    }
+}
+#[derive(Default)]
+struct Picks(usize);
+impl Picks {
+    fn same_positions(&mut self, before: usize, after: usize) {
+        assert_eq!(self.0, before);
+        self.0 = after;
+    }
+}
+#[derive(Default)]
+struct Models(Option<(usize, u32, Vec3)>);
+impl Models {
+    fn refresh_row(&mut self, before: usize, tnts: &Charges, i: usize) {
+        assert_eq!(before + 1, tnts.stamp());
+        self.0 = Some((i, tnts.rows[i].id, tnts.rows[i].velocity));
+    }
+}
+#[derive(Default)]
+struct Draw { tnt: Models }
+#[derive(Default)]
 struct Game {
-    mobs: Vec<Entity>, mob_index: MobIndex, dropped: Vec<Entity>, falling: Vec<Entity>, tnts: Vec<Entity>, orbs: Vec<Entity>,
+    mobs: Vec<Entity>, mob_index: MobIndex, dropped: Vec<Entity>, falling: Vec<Entity>, tnts: Charges, orbs: Vec<Entity>,
+    tnt_picks: std::cell::RefCell<Picks>, entity_draw: Draw,
     dropped_index: IdIndex, falling_index: IdIndex, tnt_index: IdIndex, orb_index: IdIndex,
     creatures: Creatures, dragon_fireballs: Vec<Entity>, tridents: Vec<Entity>,
     rockets: Vec<Entity>, carts: Vec<Entity>, boats: Vec<Entity>, remote: Option<Remote>,
@@ -104,6 +138,13 @@ fn main() {
     }
     game.remote_motion(43, [0.1, 0.2, 0.3]);
     assert_eq!(game.dropped[0].velocity, Vec3::new(0.1, 0.2, 0.3));
+    game.tnts.rows.push(Entity { id: 49, ..Entity::default() });
+    game.tnts.rows.push(Entity { id: 50, ..Entity::default() });
+    game.remote_motion(50, [0.25, 0.75, -0.5]);
+    assert_eq!(game.tnts.rows[0].velocity, Vec3::default());
+    assert_eq!(game.tnts.rows[1].velocity, Vec3::new(0.25, 0.75, -0.5));
+    assert_eq!(game.entity_draw.tnt.0, Some((1, 50, game.tnts.rows[1].velocity)));
+    assert_eq!(game.tnt_picks.borrow().0, 1);
     game.carts.push(Entity { id: 44, ..Entity::default() });
     game.remote_motion(44, [-0.7, 0.25, 1.5]);
     assert_eq!(game.carts[0].velocity, Vec3::new(-0.7, 0.25, 1.5));
