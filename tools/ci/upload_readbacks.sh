@@ -19,10 +19,11 @@ if [[ -z "$lavapipe" ]]; then
     exit 1
 fi
 export VK_DRIVER_FILES="$lavapipe" VK_ICD_FILENAMES="$lavapipe"
-"$@" gfx::upload::tests:: -- --test-threads=1 --show-output | tee "$scratch/tests"
-for check in mips tiles growth overlap; do
-    if [[ $(grep -Fxc "upload readback $check Vulkan Cpu" "$scratch/tests") != 1 ]]; then
-        echo "Expected one completed $check readback on software Vulkan" >&2
+"$@" -- gfx::upload::tests:: gfx::arena::tests::page_boundary_ --test-threads=1 --show-output | tee "$scratch/tests"
+for check in 'upload readback mips' 'upload readback tiles' 'upload readback growth' \
+             'upload readback overlap' 'arena check ranges' 'arena check growth'; do
+    if [[ $(grep -Fxc "$check Vulkan Cpu" "$scratch/tests") != 1 ]]; then
+        echo "Expected one completed $check on software Vulkan" >&2
         exit 1
     fi
 done

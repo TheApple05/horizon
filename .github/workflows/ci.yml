@@ -122,7 +122,7 @@ jobs:
           # recompiling the workspace with a different dependency graph.
           cargo +stable test --workspace --lib --bins --tests mod_content::tests:: -- --ignored
           cargo +stable test --workspace --doc
-      # Install Mesa after the general suite. Only these four byte comparisons
+      # Install Mesa after the general suite. Only these upload and page boundary tests
       # require software Vulkan, even on machines without a physical GPU.
       - name: Verify buffer and texture readbacks on software Vulkan
         if: steps.rust.outputs.required != 'false'
