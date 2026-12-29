@@ -42,3 +42,31 @@ Every restart must have a new process session. Observe the following operations 
 Report exact action-to-playable intervals in `mods_recovery_ns`, `mods_update_ns` and `mods_undo_ns` on each cell. The failed attempt is charged separately from the successful update. A missing event, any extra action or a change to a protected state rejects the cell.
 
 Use separate cells for cold and warm batches of 1, 10 and 100 packages. Repeat on held-out instances. Review capture provenance, real input and display attribution, changes between samples, rollback durability, mod behavior and terrain regeneration separately. An exact replay of submitted values alone establishes none of those properties.
+
+## Stage the manifest once
+
+An update checks every entry against the approved selection before downloading.
+Installers share the staged list in memory. Each dependency can see earlier steps.
+The launcher verifies file ownership, pins and the final versions before writing
+one manifest with the optional undo generation. Preparation checks that generation
+against the transaction and current backup policy before replacing live files.
+Ordinary installs still save a checkpoint after each completed dependency.
+
+Run from the launcher directory in a disposable instance.
+
+```sh
+cargo test --locked --lib update_batches_keep -- --nocapture
+cargo test --locked --lib a_stale_staged_generation_never_publishes
+cargo test --locked --lib undo_generation_is_in_the_first_staged_write
+cargo test --locked --lib browser::
+```
+
+The [batch test](../../launcher/src/browser/installed/tests.rs) counts
+calls through the installed-list writer and the serialized bytes passed to it.
+The original 100-project fixture requested 102 writes totaling 4,902,222 bytes.
+The revised fixture requested one write of 48,061 bytes. The test checks that all
+100 files match and that the next check offers no updates. A separate
+[transaction test](../../launcher/src/browser/installed/transaction/tests.rs)
+measures a pack with undo enabled and restores it. Trace filesystem operations
+independently to include journals, package writes, retries, syncs and physical
+allocation. Keep end-to-end player time, peak memory and power-loss behavior open.

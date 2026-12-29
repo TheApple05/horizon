@@ -247,6 +247,14 @@ impl Spans {
     pub fn as_slice(&self) -> &[Span] {
         &self.0
     }
+    /// Backing storage beyond the inline slots already counted in a Column.
+    pub(crate) fn spill_bytes(&self) -> usize {
+        if self.0.spilled() {
+            self.0.capacity() * std::mem::size_of::<Span>()
+        } else {
+            0
+        }
+    }
 }
 impl std::ops::Deref for Spans {
     type Target = [Span];

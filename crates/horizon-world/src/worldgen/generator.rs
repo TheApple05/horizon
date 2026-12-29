@@ -2542,11 +2542,11 @@ trait SeededPipeline: Send + Sync {
     fn lod_grid(
         &self,
         worker: &mut WorkerState,
-        x: i32,
-        z: i32,
+        origin: [i32; 2],
         width: i32,
         side: usize,
         approximate: bool,
+        covered: &[bool],
     ) -> Result<Vec<LodColumn>, GeneratorError>;
     fn structure_starts(
         &self,
@@ -2976,13 +2976,18 @@ where
     fn lod_grid(
         &self,
         worker: &mut WorkerState,
-        x: i32,
-        z: i32,
+        origin: [i32; 2],
         width: i32,
         side: usize,
         approximate: bool,
+        covered: &[bool],
     ) -> Result<Vec<LodColumn>, GeneratorError> {
-        if width <= 0 || side == 0 || side > 64 {
+        let [x, z] = origin;
+        if width <= 0
+            || side == 0
+            || side > 64
+            || (!covered.is_empty() && covered.len() != side * side)
+        {
             return Err(resource("far sample dimensions"));
         }
         // A superflat world's columns are its layers: the surface sample, and its spans.
@@ -2991,6 +2996,10 @@ where
             for dz in 0..side {
                 for dx in 0..side {
                     let (wx, wz) = (x + dx as i32 * width, z + dz as i32 * width);
+                    if covered.get(columns.len()) == Some(&true) {
+                        columns.push((None, Vec::new()));
+                        continue;
+                    }
                     let mut spans = Vec::new();
                     let sample =
                         SeededPipeline::surface_sample(self, worker, wx, wz, Some(&mut spans));
@@ -3127,8 +3136,16 @@ where
                 0
             },
         };
+        // A shared biome cell takes the first answer in traversal order.
+        // A covered column can still decide the biome of a visible neighbor.
+        // Preserve the full band and density lattice in both modes.
+        let independent = biome_memo.cell == 0;
         for dz in 0..side {
             for dx in 0..side {
+                if independent && covered.get(geometry.len()) == Some(&true) {
+                    geometry.push((None, None, 0, Vec::new(), BiomeId(0)));
+                    continue;
+                }
                 let (wx, wz) = (x + dx as i32 * width, z + dz as i32 * width);
                 let mut top = None;
                 let mut water = None;
@@ -3830,8 +3847,22 @@ impl GeneratorWorker {
         side: usize,
         approximate: bool,
     ) -> Result<Vec<LodColumn>, GeneratorError> {
+        self.lod_grid_skipping(x, z, width, side, approximate, &[])
+    }
+    /// Like lod_grid, keeping the original lattice and positions. A true
+    /// entry indicates a column the caller will replace. Its output may be
+    /// omitted or still computed where the remaining columns depend on it.
+    pub fn lod_grid_skipping(
+        &mut self,
+        x: i32,
+        z: i32,
+        width: i32,
+        side: usize,
+        approximate: bool,
+        covered: &[bool],
+    ) -> Result<Vec<LodColumn>, GeneratorError> {
         self.pipeline
-            .lod_grid(&mut self.state, x, z, width, side, approximate)
+            .lod_grid(&mut self.state, [x, z], width, side, approximate, covered)
     }
     pub fn noise_biomes(&mut self, quarts: &[[i32; 3]]) -> Vec<Option<String>> {
         self.pipeline.noise_biomes(&mut self.state, quarts)
