@@ -141,6 +141,8 @@ address. The script then checks, from both sides, what a guest's game used to ge
 - predict:   with the host frozen, the oak door the guest opens opens on the guest's screen at once (its
              prediction) and creaks there at once, stays open once the server answers, and each side hears
              it once; an iron door stays shut (#869).
+- predict-cake: with the host frozen, a hungry guest predicts the cake slice, food and saturation
+             together. A second click while full leaves all three alone.
 - push:      a cow standing in the guest pushes it just clear of the cow (the guest's own client
              pushes it, as in vanilla), not ever faster across the ground.
 - eat:       holding right click with bread, the guest's own screen plays the eating (the item in use
@@ -396,7 +398,7 @@ GUEST_NAME = 'Guest'
 CHECKS = ['tab', 'self', 'armour', 'nametags', 'walls', 'placement', 'chest', 'menu-transfer', 'crafting', 'spawned', 'sign', 'damage', 'mobs', 'hazards', 'pvp', 'deaths',
           'flow-push', 'bubble-column', 'arrows', 'projectile-vehicles', 'flame-arrows', 'kills', 'looting', 'leave', 'hurt', 'looks', 'leads', 'entity-tags', 'respawn', 'containers', 'names', 'feedback', 'titles', 'chat', 'styles',
           'commands', 'recipes', 'machines', 'brewing', 'loom', 'stonecutter', 'grindstone', 'anvil', 'smithing',
-          'enchanting', 'beacon', 'crafter', 'lectern', 'cartography', 'trials', 'clicks', 'shift-double-click', 'recipe-shift', 'shift-drag', 'modifier-release', 'wheel', 'sleep', 'sleep-villager', 'bed-occupied', 'sleep-reload', 'predict', 'push',
+          'enchanting', 'beacon', 'crafter', 'lectern', 'cartography', 'trials', 'clicks', 'shift-double-click', 'recipe-shift', 'shift-drag', 'modifier-release', 'wheel', 'sleep', 'sleep-villager', 'bed-occupied', 'sleep-reload', 'predict', 'predict-cake', 'push',
           'piston-push', 'piston-entities', 'piston-slime', 'piston-slide', 'eat', 'eat-on-block', 'cauldron', 'eating', 'xp', 'objects', 'projectiles', 'thrown', 'sparks', 'hud', 'sidebar', 'border', 'particles',
           'worn', 'blast', 'blast-projectiles', 'barter', 'piglin_offspring', 'deflect', 'fireball', 'light', 'time', 'swings', 'cracks', 'plates', 'plate-projectiles', 'effects',
           'portals', 'distance', 'growth', 'doors', 'flight', 'ladder', 'boats', 'boat_ice_reboard', 'boat_shoved', 'minecarts', 'frames', 'hands',
@@ -2731,10 +2733,11 @@ def held(game):
     return (c.get('item'), c.get('count'))
 
 
-def container_of(game, n):
-    """The open container's (most) slots by container index, Horizon's slots 300 and up."""
+def container_of(game, n=None):
+    """Container stacks by slot, including empties, optionally limited to the first n slots."""
     return {s['slot'] - 300: (s.get('item'), s.get('count'))
-            for s in game('screen').get('slots', []) if 300 <= s.get('slot', 0) < 300 + n}
+            for s in game('screen').get('slots', [])
+            if s.get('slot', 0) >= 300 and (n is None or s['slot'] < 300 + n)}
 
 
 def grid_of(game, first, last):
@@ -4349,6 +4352,57 @@ def check_predict(host, guest, out):
     assert all('open=false' in s for s in seen['iron_after']), f'an iron door opened: {seen}'
     assert seen['guest_heard_frozen'] == 1 and seen['heard_after'] == {'guest': 1, 'host': 1}, \
         f'the door is not heard once on each side: {seen}'
+    return seen
+
+
+def check_predict_cake(host, guest, out):
+    """CakeBlock.eat updates the guest before SetHealth arrives (#30251)."""
+    guest('command', command='gamemode survival')
+    guest('command', command='clear @s')
+    guest('command', command='effect give @s minecraft:instant_health 1 10')
+    x, y, z = (int(v // 1) for v in pos_of(guest))
+    cake = (x, y, z + 2)
+    host('command', command=f'setblock {x} {y} {z + 2} minecraft:cake')
+    guest.wait(5)
+    # Start on a full bar even if another check left this guest hungry.
+    food = lambda: guest('state')['player']['food']
+    if food() < 20:
+        guest('command', command='effect give @s minecraft:saturation 1 19')
+        guest.until(food, lambda n: n == 20)
+    guest('command', command='effect give @s minecraft:hunger 60 63')
+    try:
+        guest.until(food, lambda n: n <= 18, ticks=360)
+    finally:
+        guest('command', command='effect clear @s minecraft:hunger')
+    guest.wait(5)
+
+    def snapshot():
+        player = guest('state')['player']
+        return guest.raw('block', *cake)['state'], player['food'], player['saturation']
+
+    seen = {'before': snapshot()}
+    assert seen['before'][1] == 18, f'expected room for one slice: {seen}'
+    host.raw('server-hold', 'on')
+    try:
+        held_at = host.raw('simulation')['game_time']
+        guest.raw('interact', *cake)
+        seen['first'] = snapshot()
+        guest.wait(5)
+        guest.raw('interact', *cake)
+        seen['second'] = snapshot()
+        assert host.raw('simulation')['game_time'] == held_at, 'server barrier advanced the world'
+    finally:
+        host.raw('server-hold', 'off')
+    guest.wait(20)
+    seen['after'] = snapshot()
+    seen['host'] = host.raw('block', *cake)['state']
+    guest.shot(out, 'predict-cake')
+    host('command', command=f'setblock {x} {y} {z + 2} minecraft:air')
+    block, level, saturation = seen['first']
+    assert 'bites=1' in block and level == 20 and math.isclose(saturation, 0.4, abs_tol=1e-6), \
+        f'the guest did not predict one complete bite: {seen}'
+    assert seen['second'] == seen['first'], f'a full guest predicted a second bite: {seen}'
+    assert seen['host'] == block and seen['after'] == seen['first'], f'the server disagreed: {seen}'
     return seen
 
 
@@ -6346,8 +6400,8 @@ def check_boat_shoved(host, guest, out):
 
 
 def check_minecarts(host, guest, out):
-    """#1222, #5812: the host and the guest each get into a minecart on rails with a right click, sneak out
-    beside it, and break it with their fists; also check opening a chest minecart's container."""
+    """#1222, #5812, #30250: ride and break a minecart, then take loot from both types of
+    container cart and reopen each one. The taken stack must stay gone."""
     result = {}
     spots = apart(host, guest)
     for label, player in (('host', host), ('guest', guest)):
@@ -6370,17 +6424,41 @@ def check_minecarts(host, guest, out):
             break_vehicle(player, cart['id'], 'minecart')
             result[label] = {'cart': cart['id'], 'out_at': [round(v, 2) for v in out_at], 'broken': True}
 
-            player('command', command=f'summon minecraft:chest_minecart {cx + 0.5} {y} {z + 0.5}')
-            player.wait(10)
-            player.raw('look-at', f'{cx + 0.5:.2f}', f'{y + 0.3:.2f}', f'{z + 0.5:.2f}')
-            player.raw('mouse', 'right', 'click')
-            player.raw('wait-for', 'screen', 'container', '--timeout', 10)
-            items, size = container_items(player)
-            assert size == 27, f'the {label} opened chest minecart with {size} slots, expected 27'
-            player.raw('key', 'esc', 'tap')
-            player.wait(10)
-            player('command', command=f'kill @e[type=minecraft:chest_minecart,x={cx},y={y},z={z},distance=..8]')
+            def open_cart():
+                player.raw('look-at', f'{cx + 0.5:.2f}', f'{y + 0.3:.2f}', f'{z + 0.5:.2f}')
+                player.raw('mouse', 'right', 'click')
+                player.raw('wait-for', 'screen', 'container', '--timeout', 10)
+                # The contents packet can trail OpenScreen by several ticks.
+                for _ in range(20):
+                    player.wait(2)
+                    slots = container_of(player)
+                    items = {slot: stack for slot, stack in slots.items() if stack[0]}
+                    if items:
+                        return items, len(slots)
+                raise AssertionError(f'{label}: no loot in the open cart')
+
+            player('command', command='clear @s')
+            for kind, expected in (('chest_minecart', 27), ('hopper_minecart', 5)):
+                player('command', command=f'kill @e[type=minecraft:item,x={cx},y={y},z={z},distance=..8]')
+                loot = '{LootTable:"minecraft:chests/spawn_bonus_chest",LootTableSeed:37L,Enabled:0b}'
+                player('command', command=f'summon minecraft:{kind} {cx + 0.5} {y} {z + 0.5} {loot}')
+                player.wait(10)
+                items, size = open_cart()
+                assert size == expected, f'{label} opened {kind} with {size} slots, expected {expected}'
+                slot = min(items)
+                taken = items.pop(slot)
+                player.raw('click-slot', 300 + slot, 'shift')
+                player.wait(5)
+                player.raw('key', 'esc', 'tap')
+                player.wait(10)
+                reopened, _ = open_cart()
+                assert reopened == items, f'{label} reopened {kind}: expected {items}, got {reopened}'
+                result[label][kind] = {'slots': size, 'taken': taken, 'left': len(reopened)}
+                player.raw('key', 'esc', 'tap')
+                player.wait(10)
+                player('command', command=f'kill @e[type=minecraft:{kind},x={cx},y={y},z={z},distance=..8]')
         finally:
+            player('command', command=f'kill @e[type=minecraft:hopper_minecart,x={cx},y={y},z={z},distance=..8]')
             player('command', command=f'kill @e[type=minecraft:chest_minecart,x={cx},y={y},z={z},distance=..8]')
             player('command', command=f'kill @e[type=minecraft:minecart,x={cx},y={y},z={z},distance=..8]')
             player('command', command=f'kill @e[type=minecraft:item,x={cx},y={y},z={z},distance=..8]')
@@ -7402,7 +7480,7 @@ CHECK_FNS = {'tab': check_tab, 'self': check_self, 'armour': check_armour,
              'flight': check_flight, 'fireball': check_fireball, 'deflect': check_deflect,
              'barter': check_barter, 'piglin_offspring': check_piglin_offspring,
              'worn': check_worn, 'kills': check_kills, 'looting': check_looting, 'leave': check_leave,
-             'arrows': check_arrows, 'projectile-vehicles': check_projectile_vehicles, 'flame-arrows': check_flame_arrows, 'predict': check_predict, 'ladder': check_ladder,
+             'arrows': check_arrows, 'projectile-vehicles': check_projectile_vehicles, 'flame-arrows': check_flame_arrows, 'predict': check_predict, 'predict-cake': check_predict_cake, 'ladder': check_ladder,
              'boats': check_boats, 'boat_ice_reboard': check_boat_ice_reboard, 'boat_shoved': check_boat_shoved, 'minecarts': check_minecarts, 'frames': check_frames, 'hands': check_hands,
              'lightning': check_lightning, 'riding': check_riding, 'occupied_horse': check_occupied_horse, 'mounts': check_mounts,
              'mount-chest-replace': check_mount_chest_replace,

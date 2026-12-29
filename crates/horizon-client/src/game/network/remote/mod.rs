@@ -11,7 +11,7 @@ use selector_metadata::hurt_sound_for;
 mod attack_target;
 mod break_prediction;
 mod fall_sound;
-mod general;
+pub(super) mod general;
 mod interaction_actions;
 mod interaction_prediction;
 mod level_format;
@@ -736,6 +736,8 @@ pub(super) struct Remote {
     /// sequence its block updates only replace the remembered state; then the block
     /// takes it.
     predictions: HashMap<[i32; 3], Prediction>,
+    /// Meals waiting on the same acknowledgement as the predicted cake blocks.
+    cake_prediction: Option<CakePrediction>,
     /// The entities the level held when its `LocalPlayer` was added
     /// (`ClientLevel.addEntity` on login or respawn): `ClientLevel.tickEntities`
     /// ticks in the order entities were added, so these tick before the
@@ -1115,7 +1117,7 @@ impl Game<'_> {
         self.hud_disconnected_body()
     }
     pub(super) fn send(&self, packet: S) {
-        self.send_body(packet)
+        self.send_body(packet);
     }
     pub(super) fn send_play(&self, packet: S) -> bool {
         self.send_play_body(packet)
@@ -1746,8 +1748,8 @@ impl Game<'_> {
     pub(super) fn remote_send_carried(&self) {
         self.remote_send_carried_body()
     }
-    fn remote_sweep_event(&mut self, target: &str, living: bool) {
-        self.remote_sweep_event_body(target, living)
+    fn remote_sweep_event(&mut self, target: &str, living: bool, sent: bool) {
+        self.remote_sweep_event_body(target, living, sent)
     }
     fn remote_attacked_object(&self, id: i32) -> Option<(String, bool)> {
         self.remote_attacked_object_body(id)
@@ -2875,6 +2877,13 @@ fn hold_server_fire(fire_ticks: i32, server_on_fire: bool) -> i32 {
     } else {
         fire_ticks
     }
+}
+
+/// The food before outstanding cake clicks and their expected states in click
+/// order at each position. The server may acknowledge several bites together.
+struct CakePrediction {
+    confirmed: horizon_world::food::FoodData,
+    bites: HashMap<[i32; 3], Vec<BlockStateId>>,
 }
 
 /// `BlockStatePredictionHandler.ServerVerifiedState`: the sequence of the action

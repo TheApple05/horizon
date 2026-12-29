@@ -85,7 +85,7 @@ pub(super) use hit::CartHit;
 pub(in crate::game) use horizon_gameplay::minecarts::*;
 impl Game<'_> {
     /// `getCurrentBlockPosOrRailBelow`.
-    fn rail_block(&self, p: Vec3) -> [i32; 3] {
+    pub(super) fn rail_block(&self, p: Vec3) -> [i32; 3] {
         let (x, y, z) = (p.x.floor() as i32, p.y.floor() as i32, p.z.floor() as i32);
         let below = if self.minecart_improvements() {
             (p.y - 0.1 - f64::from(1.0e-5_f32)).floor() as i32
@@ -930,6 +930,9 @@ impl Game<'_> {
         slot: usize,
         index: &mut CartIndex,
     ) -> bool {
+        // A player-driven cart reaches this from the rider's turn and skips the cart batch.
+        #[cfg(feature = "state-digest")]
+        self.trace_dispatch(c, false);
         #[cfg(not(test))]
         let cache_enabled = true;
         #[cfg(test)]
@@ -2066,6 +2069,14 @@ impl Game<'_> {
         });
         (Vec3::new(c.position.x, top, c.position.z), fit)
     }
+    /// A newly placed, dispensed or summoned cart carries its constructor
+    /// UUID before its first configuration, tracking pass or save.
+    pub(super) fn new_minecart(&mut self, kind: CartKind, at: Vec3) -> Minecart {
+        let (cart, uuid) = Minecart::new_with_uuid(self.take_entity_id(), kind, at);
+        self.persist.uuids.insert(cart.id, uuid);
+        cart
+    }
+
     /// The cart type `AbstractMinecart.createMinecart` makes from a minecart item: the one
     /// its entity data names (`TypedEntityData.getType`), None for no type or one that is
     /// no `AbstractMinecart`.
@@ -2090,13 +2101,12 @@ impl Game<'_> {
             f64::from(hit.pos[1]) + 0.0625 + offset,
             f64::from(hit.pos[2]) + 0.5,
         );
-        self.next_entity += 1;
-        let cart = Minecart::new(self.next_entity, kind, at);
+        let cart = self.new_minecart(kind, at);
+        let id = cart.id;
         self.world
             .modified
             .insert((hit.pos[0] >> 4, hit.pos[2] >> 4));
         self.carts.push(cart);
-        let id = self.next_entity;
         self.apply_item_stack_config(super::commands::Target::Cart(id), kind.id(), stack, true);
         if self.serving.is_some() || self.options.dedicated.is_some() {
             let cart = self.carts.last().unwrap();
@@ -2175,10 +2185,12 @@ impl Game<'_> {
             _ => Some(self.carts.update(i, |c| edit(&mut c.items))),
         }
     }
-    fn unpack_cart_loot(&mut self, i: usize) {
+    /// Pass the admitted opener and cart identity to the shared loot roll.
+    pub(super) fn unpack_cart_loot(&mut self, i: usize) {
+        let player = self.breaking_player();
         self.unpack_loot(
             super::container_loot::LootTarget::Cart(self.carts[i].id),
-            self.native_acting_player(),
+            player,
         );
     }
     /// `interact`: ride, open or fuel the cart under the crosshair, or the one
@@ -2252,35 +2264,10 @@ impl Game<'_> {
         self.swing_arm();
         true
     }
-    /// `AbstractMinecartContainer.interact`: the menu opens over the cart's
-    /// own slots, kept under a placeholder key until it closes
-    /// (`store_cart_items`/`close_cart_container`).
+    /// `AbstractMinecartContainer.interact`: ask before `createMenu` can
+    /// unpack the loot table or share the cart's slots with another viewer.
     pub(super) fn open_cart_container(&mut self, i: usize) {
-        self.unpack_cart_loot(i);
-        let c = self.carts[i].clone();
-        let key = (i32::MAX - 15, CART_KEY_Y, c.id as i32);
-        // `startOpen` shares one container, it does not reset it: a stand-in
-        // another player's menu is still editing over stays as it is.
-        if !self.world.block_entities.contains_key(&key) {
-            self.world
-                .block_entities
-                .insert(key, BlockEntity::Chest(c.items.clone()));
-        }
-        self.container = Some(key);
-        self.set_screen(super::Screen::Inventory);
-        self.capture(false);
-        self.right = false;
-        if c.kind == CartKind::Chest {
-            // `MinecartChest.interact` (which overrides
-            // `AbstractMinecartContainer.interact`): a successful open fires
-            // CONTAINER_OPEN with the player and angers the piglins that see
-            // it. `MinecartHopper` does not override it, so a hopper minecart
-            // fires neither. Vanilla plays no open sound for a chest minecart.
-            let at = [c.position.x, c.position.y, c.position.z];
-            let ctx = self.player_context(None);
-            self.post_game_event("minecraft:container_open", at, ctx);
-            self.anger_piglins(true);
-        }
+        self.open_vehicle_container(self.carts[i].id);
     }
     /// Closing the cart's container open under `key` copies the items back.
     pub(super) fn close_cart_container(&mut self, key: (i32, i32, i32)) {

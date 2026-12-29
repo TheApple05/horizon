@@ -27,6 +27,21 @@ macro_rules! world_items {
         }
     };
 }
+/// As `Game::native_tag_items`, with disjoint borrows for in-write level views.
+/// A client's gameplay items are not its server-published tag snapshot.
+macro_rules! world_tag_items {
+    ($s:ident) => {
+        if $s.options.execution_role.is_client() {
+            $s.remote.as_ref().and_then(|remote| remote.tags.as_ref())
+        } else if $s.session_lock.is_some() || $s.regions.worker {
+            // collect_region_games copies the server's published tables before
+            // marking a worker. Only the server's main game holds the lock.
+            Some(world_items!($s))
+        } else {
+            None
+        }
+    };
+}
 macro_rules! world_movement {
     ($s:ident) => {
         match (&$s.server_motion, &$s.world_tables) {
@@ -681,6 +696,8 @@ struct FallingBlock {
     pub(super) join: horizon_client::join_seq::JoinSeq,
     /// Its entity id: from the entity counter on the server, the server's on a client.
     id: u32,
+    /// `Entity.random`, already advanced past the two UUID longs.
+    random: horizon_core::random::EntityRandom,
     state: BlockStateId,
     /// `DATA_START_POS`: spawn position used to select weighted block models.
     start_pos: BlockPos,
@@ -1329,6 +1346,9 @@ struct Game<'a> {
     selected: usize,
     carried: Option<ItemStack>,
     craft_grid: Vec<Option<ItemStack>>,
+    /// What the local player's inventory menu holds in its 2x2 while an open crafting table has
+    /// `craft_grid`: `Player.inventoryMenu` keeps its own grid behind another menu.
+    parked_inventory_grid: [Option<ItemStack>; 4],
     craft_size: usize,
     /// The crafting table the 3x3 grid belongs to (`CraftingMenu.access`).
     craft_table: Option<[i32; 3]>,
@@ -1840,6 +1860,9 @@ struct Game<'a> {
     orb_grid: item_entities::OrbGrid,
     xp_delay: u32,
     ordered: ordered_tick::OrderedTicks,
+    /// The current server level's dispatches, including entities gone by the dump walk.
+    #[cfg(feature = "state-digest")]
+    state_dispatch: Option<RefCell<Vec<serde_json::Value>>>,
     level_up_sound: horizon_client::entities::LevelUpSound,
     /// The arm swing (`LivingEntity.SwingState`) and how many swings started.
     swing: horizon_client::first_person::SwingState,
@@ -2350,6 +2373,12 @@ struct Game<'a> {
     /// The open world is shared behind an invite code (game/network/friends.rs).
     #[cfg(feature = "friends")]
     friends: Option<friends::Sharing>,
+    /// What friends may do, as the screen has it before sharing.
+    #[cfg(feature = "friends")]
+    friends_setup: Option<friends::Setup>,
+    /// The Friends screen as last drawn, which a click is on.
+    #[cfg(feature = "friends")]
+    friends_drawn: Option<friends::View>,
     /// The Social Interactions screen and the players whose chat is hidden (game/network/social.rs).
     social: social::Social,
     world_options: Option<lan_screen::WorldOptions>,
@@ -3773,6 +3802,7 @@ impl Game<'_> {
                 facts: self.res.facts(),
                 behaviours: self.res.behaviours(),
                 items: world_items!(self),
+                tag_items: world_tag_items!(self),
                 motion: self.motion,
                 collision: self.collision,
                 suffocation: match &self.world_tables {
@@ -4132,6 +4162,11 @@ impl Game<'_> {
         self.world.moving_piston_fallback = fallback;
         self.world.moving_pistons = current;
     }
+    /// The food effect of one slice, shared by the server and the predicting client.
+    fn eat_cake_slice(food: &mut horizon_world::food::FoodData) {
+        food.eat(2, 0.1);
+    }
+
     /// Side effects reported by the behaviour library, in vanilla order.
     fn process_level_events(&mut self) -> Result<()> {
         // Blasts a level write queued go off first, as `LevelRef::explode` sets them off
@@ -4614,30 +4649,7 @@ impl Game<'_> {
                         f64::from(pos.y),
                         f64::from(pos.z) + 0.5,
                     );
-                    self.next_entity += 1;
-                    self.falling.push(Box::new(FallingBlock {
-                        attachment_lifetime: Default::default(),
-                        rotation: [0.0, 0.0],
-                        join: Default::default(),
-                        id: self.next_entity,
-                        state,
-                        start_pos: pos,
-                        position: p,
-                        previous: p,
-                        velocity: Vec3::ZERO,
-                        age: 0,
-                        no_gravity: false,
-                        portal: Default::default(),
-                        drop_item: true,
-                        fall_distance: 0.0,
-                        on_ground: false,
-                        support: Default::default(),
-                        stuck: Vec3::ZERO,
-                        touched_water: false,
-                        damage,
-                        saved: None,
-                        size_answer: None,
-                    }));
+                    self.add_falling_block(state, pos, p, Vec3::ZERO, damage, true);
                 }
                 LevelEvent::Player { pos, effect, .. } => match effect {
                     PlayerEffect::OpenMenu => self.open_block_effect_menu([pos.x, pos.y, pos.z]),
@@ -4654,12 +4666,9 @@ impl Game<'_> {
                     // Popped as the behaviour emits it (GameLevel::emit).
                     PlayerEffect::DropItem(_) => {}
                     PlayerEffect::EatCake => {
-                        // CakeBlock.eat
                         self.award_custom_stat("eat_cake_slice", 1);
-                        if let Some(p) = self.player.as_mut() {
-                            let food = &mut p.health.food;
-                            food.food = (food.food + 2).min(20);
-                            food.saturation = (food.saturation + 0.4).min(food.food as f32);
+                        if let Some(player) = self.player.as_mut() {
+                            Self::eat_cake_slice(&mut player.health.food);
                         }
                     }
                     PlayerEffect::RespawnAnchor => {
@@ -4668,6 +4677,26 @@ impl Game<'_> {
                     PlayerEffect::InteractLoot(_) => {}
                 },
                 LevelEvent::PrimeTnt { pos, rot } => self.prime_tnt_event(pos, rot),
+                LevelEvent::BlockEvent {
+                    pos,
+                    state,
+                    kind: "feature_block_entity",
+                } => {
+                    let key = (pos.x, pos.y, pos.z);
+                    // A later edit may have removed the entity before this event drained.
+                    if self.world.block_entities.contains_key(&key)
+                        && self
+                            .res
+                            .facts()
+                            .get(self.world.block(pos.x, pos.y, pos.z))
+                            .name
+                            == self.res.facts().get(state).name
+                    {
+                        self.update_spawner_display(key);
+                        self.block_entity_updated(key);
+                        self.container_changed(key);
+                    }
+                }
                 LevelEvent::BlockEvent {
                     pos,
                     state,
@@ -4918,8 +4947,7 @@ impl Game<'_> {
             return;
         }
         if &*name == "minecraft:crafting_table" {
-            self.craft_size = 3;
-            self.craft_table = Some(pos);
+            self.use_table_grid(pos);
         } else if &*name == "minecraft:ender_chest" {
             self.open_ender_chest(key);
             // EnderChestBlock.useWithoutItem
@@ -5924,6 +5952,41 @@ impl Game<'_> {
         }
     }
 
+    /// The crafting table at `pos` opens: its 3x3 takes `craft_grid`, and the local player's 2x2
+    /// waits in `parked_inventory_grid` until `close_container`.
+    fn use_table_grid(&mut self, pos: [i32; 3]) {
+        if self.craft_size == 2 && self.lan_acting.is_none() && self.remote.is_none() {
+            self.craft_grid[..4].swap_with_slice(&mut self.parked_inventory_grid);
+        }
+        self.craft_size = 3;
+        self.craft_table = Some(pos);
+    }
+
+    /// The cursor and the crafting grid go back to the acting player's inventory, or to the ground
+    /// when it is full (`AbstractContainerMenu.removed`, `clearContainer`).
+    fn return_menu_items(&mut self) {
+        let mut returned: Vec<ItemStack> = self.carried.take().into_iter().collect();
+        returned.extend(self.craft_grid.iter_mut().filter_map(Option::take));
+        for stack in returned {
+            if let Some(rest) = self.add_stack_to_inventory(stack)
+                && let Some(eye) = self.eye_position()
+            {
+                // AbstractContainerMenu.dropOrPlaceInInventory: `drop(stack, false)`.
+                self.throw_from_eyes(rest, eye, false, false);
+            }
+        }
+    }
+
+    /// `return_menu_items`; behind a crafting table, the local player's 2x2 comes back.
+    fn leave_grid(&mut self) {
+        self.return_menu_items();
+        if self.craft_size == 3 && self.lan_acting.is_none() {
+            self.craft_grid[..4].swap_with_slice(&mut self.parked_inventory_grid);
+        }
+        self.craft_size = 2;
+        self.craft_table = None;
+    }
+
     pub(super) fn close_container(&mut self) {
         // `Gui.setScreen` clears the old screen's focus before it goes: the
         // key that closed the container (Tab bound to the inventory) has
@@ -5937,18 +6000,7 @@ impl Game<'_> {
         if self.remote.is_some() {
             return self.remote_close_container();
         }
-        let mut returned: Vec<ItemStack> = self.carried.take().into_iter().collect();
-        returned.extend(self.craft_grid.iter_mut().filter_map(Option::take));
-        for stack in returned {
-            if let Some(rest) = self.add_stack_to_inventory(stack)
-                && let Some(eye) = self.eye_position()
-            {
-                // AbstractContainerMenu.dropOrPlaceInInventory: `drop(stack, false)`.
-                self.throw_from_eyes(rest, eye, false, false);
-            }
-        }
-        self.craft_size = 2;
-        self.craft_table = None;
+        self.leave_grid();
         self.open_container_slots = None;
         if let Some(key) = self.container.take() {
             // A cart's or chest boat's items go back to it.
@@ -6123,7 +6175,6 @@ impl Game<'_> {
         // What crates draw around players: first person, see-through (game/player_hooks.rs).
         self.players_after_geometry(camera, alpha, &mut out);
         self.block_item_display_geometry(camera, alpha, &mut out);
-        self.general_entity_geometry(camera, alpha, &mut out);
         self.bolt_render_hooks(camera, alpha as f32, &mut out);
         laps.lap("eg_entities");
         let mut see_through = std::mem::take(&mut self.see_through_vertices);
@@ -6152,9 +6203,9 @@ impl Game<'_> {
                 .view_frustum
                 .as_ref()
                 .filter(|_| self.pack_ids.is_none() && self.native_shaders.picked.is_empty());
-            for (pos, radius, strength) in casters {
+            for caster in casters {
                 if let Some(view) = shadow_view
-                    && !horizon_client::shadows::in_view(view, camera, pos, radius, strength)
+                    && !horizon_client::shadows::in_view(view, camera, &caster)
                 {
                     continue;
                 }
@@ -6172,9 +6223,7 @@ impl Game<'_> {
                     },
                     sprite,
                     camera,
-                    pos,
-                    radius,
-                    strength,
+                    &caster,
                     ambient,
                     darken,
                     &mut out,
@@ -12452,6 +12501,7 @@ impl<'a> Game<'a> {
             selected: 0,
             carried: None,
             craft_grid: vec![None; 9],
+            parked_inventory_grid: Default::default(),
             craft_size: 2,
             craft_table: None,
             inv_drag: None,
@@ -12709,6 +12759,8 @@ impl<'a> Game<'a> {
             orb_grid: Default::default(),
             xp_delay: 0,
             ordered: Default::default(),
+            #[cfg(feature = "state-digest")]
+            state_dispatch: None,
             level_up_sound: Default::default(),
             swing: Default::default(),
             swings_started: 0,
@@ -12985,6 +13037,10 @@ impl<'a> Game<'a> {
             game_tests: game_tests::GameTests::default(),
             #[cfg(feature = "friends")]
             friends: None,
+            #[cfg(feature = "friends")]
+            friends_setup: None,
+            #[cfg(feature = "friends")]
+            friends_drawn: None,
             social: Default::default(),
             debug_keys: Default::default(),
             debug_charts: Default::default(),

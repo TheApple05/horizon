@@ -450,6 +450,16 @@ fn naming_either_dynamic_light_field_declares_both() {
 }
 
 #[test]
+fn held_light_does_not_require_item_ids_or_dynamic_lights() {
+    let manifest = post_manifest("hands", "Hands");
+    let post = "fn post(i: PostInput) -> vec4f { return vec4f(vec2f(frame.held_light), 0., 1.); }";
+    let composed = compose_post(&manifest, post);
+    assert!(composed.contains("held_light: vec2<u32>"));
+    assert!(!composed.contains("held_item: vec2<u32>"));
+    assert!(!composed.contains("dynamic_light_count: u32"));
+}
+
+#[test]
 fn naming_held_item_exposes_the_field() {
     let manifest = post_manifest("held_item", "Held item");
     let post = "fn post(input: PostInput) -> vec4<f32> { return input.color * vec4<f32>(vec2<f32>(frame.held_item), 0.0, 1.0); }";
@@ -1640,6 +1650,18 @@ fn a_ray_from_a_vertex_shader_is_refused() {
     let plain = "fn vertex(input: VertexInput) -> vec3<f32> { return input.position; }\n";
     let keys = format!("{keys}[displacement]\n");
     traced_material(&both, &keys, &[("vertex.wgsl", plain)]).unwrap();
+}
+
+#[test]
+fn vertex_pass_is_available_with_and_without_shaded_tint() {
+    let keys = "[vertex]\nfile = \"vertex.wgsl\"\n";
+    for tint in ["tint", "shaded_tint"] {
+        let vertex = format!(
+            "fn vertex(i: VertexInput) -> vec3f {{\n\
+             return i.position + select(vec3f(0.), i.{tint}.rgb, i.translucent);\n}}\n"
+        );
+        traced_material(MATERIAL, keys, &[("vertex.wgsl", &vertex)]).unwrap();
+    }
 }
 
 /// A post pass that reads the entity layer: what of an entity the sun's ray meets first.

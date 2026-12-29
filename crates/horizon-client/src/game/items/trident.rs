@@ -430,7 +430,7 @@ impl Game<'_> {
             age: 0,
             owner: 0,
             guest: self.lan_acting,
-            random: horizon_client::projectiles::unique_random(start),
+            random: projectile.random.0,
             deflected_by: None,
             first_tick: true,
             canceled_impact_inside: false,
@@ -459,7 +459,12 @@ impl Game<'_> {
     ) {
         // Only a whole stack takes its ID along: two stacks never share one.
         let one = Self::one_of(stack);
-        let mut t = ThrownTrident::remote(self.take_entity_id(), at, 0.0, 0.0);
+        let id = self.take_entity_id();
+        let mut shot = horizon_client::projectiles::Projectile::new(
+            horizon_client::projectiles::ProjectileKind::Trident { critical: false },
+            at,
+            None,
+        );
         // `AbstractArrow`'s positioned constructor, before ThrownTrident's own:
         // the trident is its own `firedFromWeapon`, so its Piercing
         // (`EnchantmentHelper.getPiercingCount`, `Math.max(0, count.intValue())`)
@@ -477,16 +482,18 @@ impl Game<'_> {
             0.0,
         );
         let pierce = (pierce as i32).max(0);
-        if pierce > 0 {
-            t.pierce_level = pierce as i8;
-        }
         // The constructor's `getLoyaltyFromItem` draws from the level's random.
-        t.loyalty = loyalty_from_item(
+        let loyalty = loyalty_from_item(
             &world_stations!(self).enchantments,
             &one,
             Some([at.x, at.y, at.z]),
             &mut self.world.random,
         );
+        shot.shoot_own(dir, power, uncertainty);
+        let mut t = ThrownTrident::with_random(id, at, shot.yaw, shot.pitch, shot.random.0);
+        t.velocity = shot.velocity;
+        t.pierce_level = pierce as i8;
+        t.loyalty = loyalty;
         // ThrownTrident's AbstractArrow constructor: the stack's CAN_BREAK
         // component becomes the break predicate.
         t.can_break = one
@@ -502,16 +509,6 @@ impl Game<'_> {
         } else {
             Pickup::Allowed
         };
-        let mut shot = horizon_client::projectiles::Projectile::new(
-            horizon_client::projectiles::ProjectileKind::Trident { critical: false },
-            at,
-            None,
-        );
-        shot.shoot_own(dir, power, uncertainty);
-        t.velocity = shot.velocity;
-        t.yaw = shot.yaw;
-        t.pitch = shot.pitch;
-        t.random = shot.random.0;
         if let Some(uuid) = shot.uuid {
             self.persist.uuids.insert(t.id, uuid);
         }
@@ -984,6 +981,8 @@ impl Game<'_> {
             {
                 continue;
             }
+            #[cfg(feature = "state-digest")]
+            self.trace_dispatch(&self.tridents[i], false);
             let mut t = self.tridents.remove(i);
             t.previous = t.position;
             t.age += 1;
@@ -1750,6 +1749,7 @@ impl Game<'_> {
             // Frame generation and temporal upscaling follow its own flight and spin.
             self.mark_entity(out.len(), "minecraft:trident");
             self.mark_motion(out.len(), Self::MOTION_OBJECT | u64::from(t.id));
+            let outline = self.drawn_outline(t.id, false, || "minecraft:trident");
             if !self.mod_entity_pre(camera, out, || {
                 super::native_thing_draw::Thing::new(
                     t.id,
@@ -1764,10 +1764,11 @@ impl Game<'_> {
                     self.trident_light(t),
                 ))
                 .seen(sight.camera)
+                .outlined(outline)
             }) {
                 return;
             }
-            draw(t, at, sight.camera, out);
+            draw(t, at, sight.camera, outline, out);
         }
     }
 
@@ -1789,7 +1790,8 @@ impl Game<'_> {
         for (trident, at, seen) in taken {
             self.mark_entity(out.len(), "minecraft:trident");
             self.mark_motion(out.len(), Self::MOTION_OBJECT | u64::from(trident.id));
-            draw(trident, at, seen, out);
+            let outline = self.drawn_outline(trident.id, false, || "minecraft:trident");
+            draw(trident, at, seen, outline, out);
         }
         self.mark_motion(out.len(), 0);
     }
@@ -1802,10 +1804,12 @@ impl Game<'_> {
         )
     }
 
-    fn draw_tridents(
+    /// Draws a trident at `at`, `seen` by the camera or by the ray scene alone, with the
+    /// `outline` its caller resolved.
+    pub(in crate::game) fn draw_tridents(
         &self,
         camera: glam::DVec3,
-    ) -> impl Fn(&ThrownTrident, [f64; 3], bool, &mut Vec<Vertex>) + '_ {
+    ) -> impl Fn(&ThrownTrident, [f64; 3], bool, Option<u32>, &mut Vec<Vertex>) + '_ {
         let uv = self
             .gui
             .atlas
@@ -1822,7 +1826,7 @@ impl Game<'_> {
             .overlay("entity/trident/trident")
             .and_then(|e| self.gui.atlas.sprites.get(e))
             .map(|r| [r.u0, r.v0, r.u1, r.v1]);
-        move |t, at, seen, out| {
+        move |t, at, seen, outline, out| {
             let (Some(model), Some(uv)) = (&self.trident_model, uv) else {
                 return;
             };
@@ -1877,6 +1881,10 @@ impl Game<'_> {
                     0,
                     out,
                 );
+            }
+            // From the model on: the flames before it have no outline.
+            if seen && let Some(rgb) = outline {
+                self.mark_outline(&out[start..], rgb);
             }
             if seen {
                 self.lit_entity(start..out.len());

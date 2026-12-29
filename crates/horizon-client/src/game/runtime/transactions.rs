@@ -31,7 +31,9 @@ use horizon_client::block_entity_anim::EndGateway;
 use horizon_client::fast_hash::FxHashMap;
 use horizon_client::{items::ItemStack, world::BlockEntityExtras};
 use horizon_client_render::block_entities::TickerRegistration;
+use horizon_core::{position::BlockPos, ticks::TickPriority};
 use horizon_mod_runtime::attachments::{Attachments, Holder};
+use horizon_world::{fluid::FluidKind, level::states::BlockId};
 use mod_api::{Transaction, TransactionLifecycle, TransactionSeal};
 use std::collections::HashMap;
 
@@ -311,6 +313,9 @@ pub(super) enum After {
     BreakProgress(i32, [i32; 3], i32),
     /// The block's new state, set with its updates (`Level.setBlock`).
     Block(Pos, i32),
+    /// `Level.scheduleTick` in the level that received the request.
+    BlockTick(BlockPos, BlockId, i32),
+    FluidTick(BlockPos, FluidKind, i32),
     /// Save, remesh and resend a changed biome column.
     Biome((i32, i32)),
     /// Deferred interaction effects, replayed in the same root-commit order.
@@ -480,6 +485,11 @@ impl Game<'_> {
     /// Refused when `seal` names no open transaction: only whoever opened one ends it, never a
     /// handler lent its `Transaction` (a hopper's move lends the game's own).
     pub(in crate::game) fn transaction_close(&mut self, seal: &TransactionSeal, commit: bool) {
+        self.try_transaction_close(seal, commit);
+    }
+    /// [`Self::transaction_close`], saying whether the changes stand: a listener can still refuse
+    /// the outermost commit (`validate_menu_changes`).
+    fn try_transaction_close(&mut self, seal: &TransactionSeal, commit: bool) -> bool {
         let (token, close) = mod_api::__private::seal_tokens(seal);
         let Some(at) = self
             .transactions
@@ -487,7 +497,7 @@ impl Game<'_> {
             .position(|level| level.token == token && level.close_token == close)
         else {
             log::warn!("Horizon: refused to close a transaction the seal does not end");
-            return;
+            return false;
         };
         if self.transactions.len() > at + 1 {
             log::warn!("Horizon: aborted a transaction left open inside the one being closed");
@@ -501,6 +511,32 @@ impl Game<'_> {
         if commit && at == 0 {
             self.notice_entity_menu_commit();
         }
+        commit
+    }
+    /// Runs `f` in a transaction that commits on `Some`. None when `f` gave it or the commit was
+    /// refused, with everything `f` changed in the transaction put back.
+    pub(in crate::game) fn commit_or_undo<T>(
+        &mut self,
+        f: impl FnOnce(&mut Self) -> Option<T>,
+    ) -> Option<T> {
+        /// Aborts when `f` unwinds.
+        struct Open<'a, 'g> {
+            game: &'a mut Game<'g>,
+            seal: Option<TransactionSeal>,
+        }
+        impl Drop for Open<'_, '_> {
+            fn drop(&mut self) {
+                if let Some(seal) = self.seal.take() {
+                    self.game.transaction_close(&seal, false);
+                }
+            }
+        }
+        let seal = Some(self.transaction_open());
+        let mut open = Open { game: self, seal };
+        let result = f(open.game);
+        let seal = open.seal.take()?;
+        let committed = open.game.try_transaction_close(&seal, result.is_some());
+        result.filter(|_| committed)
     }
     /// Whether `tx` names an open transaction: a write given any other changes nothing, so none
     /// happens outside the journal.
@@ -746,6 +782,8 @@ impl Game<'_> {
                     for after in level.after {
                         match after {
                             bound @ (After::Block(..)
+                            | After::BlockTick(..)
+                            | After::FluidTick(..)
                             | After::Changed(_)
                             | After::CauldronData(_)
                             | After::Capabilities(_)
@@ -1340,6 +1378,19 @@ impl Game<'_> {
             }
             After::BreakProgress(breaker, pos, progress) => {
                 self.server_destroy_block_progress(breaker, pos, progress);
+            }
+            After::BlockTick(at, block, delay) => {
+                self.block_ticks.schedule_block(
+                    self.world.game_time,
+                    at,
+                    block,
+                    delay,
+                    TickPriority::Normal,
+                );
+            }
+            After::FluidTick(at, fluid, delay) => {
+                self.block_ticks
+                    .schedule_fluid(self.world.game_time, at, fluid, delay);
             }
             After::Biome(key) => {
                 self.commit_biome_columns(&std::collections::HashSet::from([key]), &[key]);

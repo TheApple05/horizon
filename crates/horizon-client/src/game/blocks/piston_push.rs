@@ -207,6 +207,7 @@ impl Game<'_> {
                 self.advance_piston_collision(push.0, &index);
             }
             self.hurt_cactus_pricked_vehicles(pricked);
+            self.process_level_events()?;
         }
         self.sync_moving_pistons();
         Ok(())
@@ -413,8 +414,10 @@ impl Game<'_> {
     /// (`entityInside`). So a plate a push carried an entity onto powers its
     /// neighbours before the piston pushes the next entity; the tick's
     /// entity-inside pass would only see it after the pistons. A push moves
-    /// along one axis, so its two boxes cover the blocks it crossed.
-    fn piston_block_triggers(&mut self, start: Aabb, end: Aabb) {
+    /// along one axis, so its two boxes cover the blocks it crossed. A falling
+    /// block breaks the frogspawn there.
+    fn piston_block_triggers(&mut self, target: MoveWho, start: Aabb, end: Aabb) {
+        let falling = matches!(target, MoveWho::Entity(EntityHandle::Falling(_)));
         let eps = 1.0e-5;
         let (a, b) = (start.min_position(), end.min_position());
         let lo = Vec3::new(a.x.min(b.x), a.y.min(b.y), a.z.min(b.z));
@@ -422,23 +425,32 @@ impl Game<'_> {
         let hi = Vec3::new(a.x.max(b.x), a.y.max(b.y), a.z.max(b.z));
         let behaviours = self.res.behaviours();
         let mut sensing = Vec::new();
+        let mut broken = Vec::new();
         for x in (lo.x + eps).floor() as i32..=(hi.x - eps).floor() as i32 {
             for y in (lo.y + eps).floor() as i32..=(hi.y - eps).floor() as i32 {
                 for z in (lo.z + eps).floor() as i32..=(hi.z - eps).floor() as i32 {
-                    if behaviours.senses_entities(self.world.block(x, y, z)) {
+                    let state = self.world.block(x, y, z);
+                    if behaviours.senses_entities(state) {
                         sensing.push(BlockPos::new(x, y, z));
+                    } else if falling && behaviours.breaks_for_falling_block(state) {
+                        broken.push(BlockPos::new(x, y, z));
                     }
                 }
             }
         }
-        if sensing.is_empty() {
-            return;
+        if !sensing.is_empty() {
+            self.with_level(|b, level, ticks| {
+                for pos in sensing {
+                    b.entity_inside(level, ticks, pos);
+                }
+            });
         }
-        self.with_level(|b, level, ticks| {
-            for pos in sensing {
-                b.entity_inside(level, ticks, pos);
-            }
-        });
+        if let MoveWho::Entity(EntityHandle::Falling(i)) = target
+            && !broken.is_empty()
+        {
+            let f = self.falling[i].clone();
+            self.falling_block_breaks(&f, broken);
+        }
     }
 
     /// `Entity.collide`'s `getEntityCollisions` for a body a piston or a
@@ -868,7 +880,7 @@ impl Game<'_> {
                 }
                 _ => {}
             }
-            self.apply_push(&mut gate, target, movement);
+            self.apply_push(&mut gate, target, movement, None);
             return;
         }
         let entities = self.pushed_entity_colliders(target);
@@ -892,7 +904,7 @@ impl Game<'_> {
             return;
         };
         if moved.length_squared() > 0.0 {
-            self.apply_push(&mut gate, target, moved);
+            self.apply_push(&mut gate, target, moved, None);
         }
         self.set_pushed_on_ground(target, movement, moved);
         if let MoveWho::Entity(EntityHandle::Mob(i)) = target
@@ -1131,7 +1143,12 @@ impl Game<'_> {
             let dy = added.collide(Axis::Y, body.bounds.move_by(Vec3::new(0.0, 1.0, 0.0)), -1.0);
             // `teleportRelative`, a position assignment the design excludes
             // from `entity_move` (arismoko/horizon#2414): a pending gate, never armed.
-            self.apply_push(&mut MoveGate::new(), target, Vec3::new(0.0, 1.0 + dy, 0.0));
+            self.apply_push(
+                &mut MoveGate::new(),
+                target,
+                Vec3::new(0.0, 1.0 + dy, 0.0),
+                None,
+            );
         }
     }
 
@@ -1281,10 +1298,10 @@ impl Game<'_> {
             mob.vertical_collision = false;
             mob.vertical_collision_below = false;
             if movement != Vec3::ZERO {
-                self.apply_push(&mut gate, target, movement);
+                self.apply_push(&mut gate, target, movement, Some(piston_direction));
             }
             let after = before.move_by(movement);
-            self.piston_block_triggers(before, after);
+            self.piston_block_triggers(target, before, after);
             self.piston_cactus_contact(target, before, after, pricked);
             return;
         }
@@ -1303,9 +1320,9 @@ impl Game<'_> {
                 let at = self.creatures.projectiles[i].position;
                 self.projectile_piston_block_effects(i, at);
             }
-            self.piston_block_triggers(before, before);
+            self.piston_block_triggers(target, before, before);
             self.piston_cactus_contact(target, before, before, pricked);
-            self.release_after_block_move(target);
+            self.release_after_block_move(target, Some(piston_direction));
             return;
         }
         // `Entity.move`: a projectile a cobweb or powder snow holds stops dead
@@ -1387,10 +1404,10 @@ impl Game<'_> {
         let moved = resolved.length_squared() > 1.0e-7
             || limited.length_squared() - resolved.length_squared() < 1.0e-7;
         if moved {
-            self.apply_push(&mut gate, target, resolved);
+            self.apply_push(&mut gate, target, resolved, Some(piston_direction));
         } else {
             // A move the collisions cut to nothing still ends in the check.
-            self.release_after_block_move(target);
+            self.release_after_block_move(target, Some(piston_direction));
         }
         with_piston_noclip(piston_direction, || {
             self.set_pushed_on_ground(target, limited, resolved);
@@ -1415,7 +1432,7 @@ impl Game<'_> {
         } else {
             before
         };
-        self.piston_block_triggers(before, after);
+        self.piston_block_triggers(target, before, after);
         self.piston_cactus_contact(target, before, after, pricked);
     }
 
@@ -1684,7 +1701,13 @@ impl Game<'_> {
         limit(deltas.moves.entry(body).or_default())
     }
 
-    fn apply_push(&mut self, gate: &mut MoveGate, target: MoveWho, movement: Vec3) {
+    fn apply_push(
+        &mut self,
+        gate: &mut MoveGate,
+        target: MoveWho,
+        movement: Vec3,
+        piston_direction: Option<Direction>,
+    ) {
         if gate.skipped() {
             return;
         }
@@ -1713,7 +1736,7 @@ impl Game<'_> {
                     entity.move_entity(gate, movement);
                     entity.id()
                 });
-                self.release_after_block_move(target);
+                self.release_after_block_move(target, piston_direction);
                 Some(id)
             }
         };
@@ -1729,7 +1752,7 @@ impl Game<'_> {
     /// anywhere, a stuck arrow or trident with nothing to collide with within
     /// 0.06 starts falling (`shouldFall`, `startFalling`). Its own tick only
     /// checks once the block at its position changes, a tick later.
-    fn release_after_block_move(&mut self, target: MoveWho) {
+    fn release_after_block_move(&mut self, target: MoveWho, piston_direction: Option<Direction>) {
         let MoveWho::Entity(handle) = target else {
             return;
         };
@@ -1743,7 +1766,13 @@ impl Game<'_> {
                 binding: self.collision,
                 subject: None,
             };
-            no_collision_empty(&mut scene, bounds)
+            // AbstractArrow.move calls shouldFall before moveEntityByPiston
+            // clears NOCLIP, even when the push was limited to zero.
+            let mut clear = || no_collision_empty(&mut scene, bounds);
+            match piston_direction {
+                Some(direction) => with_piston_noclip(direction, clear),
+                None => clear(),
+            }
         };
         with_entity_mut!(self, handle, entity => {
             entity.release_after_piston(no_block_collision)
@@ -2736,6 +2765,37 @@ mod h255_mob_piston_ground_tests {
             assert_eq!(stand.velocity, Vec3::ZERO, "and stopped the stand");
         });
     }
+
+    #[test]
+    #[ignore = "daily"]
+    fn a_spectral_arrow_under_two_moving_glass_blocks_falls_on_the_first_push() {
+        with_game(|game| {
+            let tick = |game: &mut Game<'_>| {
+                game.world.game_time += 1;
+                game.update_chunk_tickets();
+                game.tick_blocks().unwrap();
+                game.tick_creature_entities().unwrap();
+                game.tick_moving_pistons().unwrap();
+            };
+            assert!(game.run_command("setblock 3 210 4 piston[facing=east]"));
+            assert!(game.run_command("fill 4 210 4 5 210 4 white_stained_glass"));
+            assert!(game.run_command("summon spectral_arrow 4.99 208.7 4.5 {Motion:[0d,1.5d,0d]}"));
+            tick(game);
+            tick(game);
+            let arrow = &game.creatures.projectiles[0];
+            assert!(arrow.arrow.as_ref().unwrap().in_ground);
+
+            // In 26.4.1 the near glass pushes the arrow right under the far
+            // glass. Neither block holds it there during the same push.
+            assert!(game.run_command("setblock 2 210 4 redstone_block"));
+            tick(game);
+            let arrow = &game.creatures.projectiles[0];
+            assert!((arrow.position.x - 5.5).abs() < 1.0e-9);
+            assert!(!arrow.arrow.as_ref().unwrap().in_ground);
+            assert!(!arrow.stuck);
+        });
+    }
+
     /// `AbstractArrow.move` after a push the collisions cut to nothing: a stuck
     /// arrow with nothing within 0.06 of it starts falling all the same.
     #[test]
@@ -2814,6 +2874,41 @@ mod h255_mob_piston_ground_tests {
             };
             assert_eq!(pushed(false), Vec3::new(0.0, -0.12740000247955321, 0.0));
             assert_eq!(pushed(true), Vec3::new(0.0, -0.5, 0.0));
+        });
+    }
+    /// `moveEntityByPiston` applies the block effects itself: frogspawn breaks in the push of a
+    /// falling block that takes it out of the cell, before its own tick, and not in a push of TNT.
+    #[test]
+    #[ignore = "daily"]
+    fn a_piston_pushes_a_falling_block_through_frogspawn() {
+        with_game(|game| {
+            let mut spawn_is_left = |entity: &str| {
+                assert!(game.run_command("setblock 5 202 4 minecraft:frogspawn"));
+                assert!(game.run_command(&format!("summon minecraft:{entity}")));
+                let handle = game
+                    .entity_handles()
+                    .into_iter()
+                    .find(|h| matches!(h, EntityHandle::Falling(_) | EntityHandle::Tnt(_)))
+                    .expect("the pushed entity");
+                let (bounds, at) = with_entity!(game, handle, e => (e.bounds(), e.position()));
+                game.move_pushed(
+                    MoveWho::Entity(handle),
+                    bounds,
+                    [at.x, at.z],
+                    0.0,
+                    false,
+                    Vec3::new(0.51, 0.0, 0.0),
+                    Direction::East,
+                    &mut Vec::new(),
+                );
+                let left = game.world.block(5, 202, 4);
+                game.falling.clear();
+                game.tnts.clear();
+                &*game.res.facts().get(left).name == "minecraft:frogspawn"
+            };
+            let sand = "falling_block 6.4 202 4.5 {BlockState:\"minecraft:sand\",Time:1}";
+            assert!(!spawn_is_left(sand));
+            assert!(spawn_is_left("tnt 6.4 202 4.5"));
         });
     }
     #[test]

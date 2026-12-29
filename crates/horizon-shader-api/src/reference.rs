@@ -59,6 +59,7 @@ fn input_table(s: &Struct, shaded: bool) -> String {
         .chain(crate::inputs::light_source(s))
         .chain(lit)
         .chain(shaded)
+        .chain((s.name == "VertexInput").then_some(&crate::inputs::VERTEX_TRANSLUCENT))
     {
         out += &format!("| `{}` | `{}` | {} |\n", f.name, f.ty, one_line(f.doc));
     }
@@ -618,8 +619,10 @@ fn blocks() -> String {
         "### Blocks around the camera\n\n\
          With `blocks = true` at the manifest root (it needs a `[[post]]` or `[[before_world]]` pass), the post, compute\n\
          and `[[before_world]]` stages whose files name one of the names below get them all; the others, and a pack\n\
-         without the key, have none of them, and pay nothing for the grid. They read a grid of {BLOCK_GRID}³ blocks around the\n\
-         player's camera, one cell a block, moved in steps of 16 blocks so the camera stays near its middle. The game\n\
+         without the key, have none of them, and pay nothing for the grid. The default is {BLOCK_GRID}³ blocks.\n\
+         At the root, `block_grid_size = [192, 96, 192]` sets width, height and depth. Each must be a multiple of\n\
+         32 from 32 to 256, with at most 4,194,304 cells in all. Use `textureDimensions(block_ids)` for the size.\n\
+         Each cell holds one block. The grid moves in steps of 16 blocks with the camera near its middle. The game\n\
          builds it off the render thread when the camera moves on to another step and, at most every 100 ms, when blocks\n\
          change or chunks load, and uploads the 16-block slices that changed; the grid can lag a frame or two behind an\n\
          edit.\n\n\
@@ -811,7 +814,7 @@ pub fn markdown() -> String {
         }
         if kind == StageKind::Post {
             out += "A `[[post]]` entry with `output = \"<name>\"` writes a target of the pack's own, at its `scale` of the\n\
-                    world's size (1, 0.5 or 0.25), instead of the next pass's `previous`; the prelude of every pass declares\n\
+                    world's size (1 through 1/128 in powers of two), instead of the next pass's `previous`; the prelude of every pass declares\n\
                     `var <name>: texture_2d<f32>` (group 3 from binding 32), which holds last frame's until written again (a\n\
                     pass reads a blank one in place of the target it writes).\n\n";
             out += "With `post_opaque = true` at the manifest root, raster and compute `[[post]]` passes may also read:\n\n";
@@ -875,7 +878,7 @@ pub fn markdown() -> String {
          ## Limits\n\n\
          - {MAX_POST_PASSES} post passes, {MAX_OPTIONS} options, `budget.gpu_ms` up to {MAX_GPU_MS}.\n\
          - Post targets: {MAX_POST_TARGETS} `output`s, and {POST_TARGET_BUDGET} render-size `rgba16float` textures of memory with the\n  \
-         R-relative kept textures: an `output` takes its `scale`² (1, 0.25 or 0.0625), an R-relative kept texture its two\n  \
+         R-relative kept textures: an `output` takes its `scale`², an R-relative kept texture its two\n  \
          versions at their size, `2 × scale² × bytes a texel / 8` (`rgba16float` at scale 0.5 takes 0.5, `r32uint` at\n  \
          scale 1 takes 1, `rgba32float` at scale 1 takes 4).\n\
          - The device: each pass binds the earlier `output`s beside the frame's textures, so a device's sampled textures a\n  \
