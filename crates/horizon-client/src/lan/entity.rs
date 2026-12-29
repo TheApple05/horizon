@@ -1214,7 +1214,23 @@ impl ServerEntity {
         out: &mut Vec<play::Clientbound>,
         changed: &mut Vec<(u8, i32, Value)>,
     ) {
-        if dirty {
+        if dirty
+            && let Some(fuse) = e.tnt_data.map(|data| data.fuse)
+            && e.forced_meta == [0; 4]
+            && matches!(
+                self.meta.as_ref(),
+                [] | [(8, serializer::INT, Value::Int(_))]
+            )
+        {
+            // Only slot 8 changed. Sending 80 explicitly resets a previous
+            // non-default fuse while its metadata snapshot becomes empty.
+            changed.clear();
+            out.push(play::Clientbound::SetEntityData(SetEntityData {
+                id: e.id,
+                values: vec![(8, serializer::INT, Value::Int(i32::from(fuse)))],
+            }));
+            self.meta = Cow::Borrowed(if fuse == 80 { &[] } else { counter_slice(fuse) });
+        } else if dirty {
             changed.clear();
             let current = e.metadata();
             changed.extend(
