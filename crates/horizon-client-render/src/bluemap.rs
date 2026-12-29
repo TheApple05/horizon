@@ -837,7 +837,10 @@ impl BlueMap {
         let mut ring = [None; 18 * 18];
         // Columns whose finest tile is out of reach (not one the server has
         // none of): the coarser levels, which reach farther, stand in.
-        let mut unreached = [false; 256];
+        let mut found = false;
+        // Each of the 256 positions can enter this list only once.
+        let mut unreached = [0u8; 256];
+        let mut count = 0;
         // A chunk origin is aligned to 16. Only its one-block ring can
         // fall beyond the coordinate range. Leave that part empty.
         let offsets = |base: i32| {
@@ -852,52 +855,52 @@ impl BlueMap {
                 let slot = &mut ring[((dz + 1) * 18 + dx + 1) as usize];
                 let inside = (0..16).contains(&dx) && (0..16).contains(&dz);
                 match self.inner.pixel(map, &mut last, 1, x, z) {
-                    Found::Ready(pixel) => *slot = Some(pixel).filter(|p| p.color >> 24 != 0),
+                    Found::Ready(pixel) if pixel.color >> 24 != 0 => {
+                        *slot = Some(pixel);
+                        found |= inside;
+                    }
                     // A neighbour on its way only bounds the depth when here.
                     Found::Waiting if inside => return Found::Waiting,
-                    Found::Absent if inside => {
-                        unreached[(dz * 16 + dx) as usize] = self.inner.unreached(map, 1, x, z)
+                    Found::Absent if inside && self.inner.unreached(map, 1, x, z) => {
+                        unreached[count] = (dz * 16 + dx) as u8;
+                        count += 1;
                     }
                     _ => {}
                 }
             }
         }
-        if !unreached.contains(&true)
-            && !ring.iter().enumerate().any(|(i, p)| {
-                p.is_some() && (1..17).contains(&(i % 18)) && (1..17).contains(&(i / 18))
-            })
-        {
-            return Found::Absent;
-        }
+
         let top = |i: usize| ring[i].map(|p| i32::from(p.height) + 1);
-        let pixels: [_; 256] = std::array::from_fn(|i| {
-            let at = (i / 16 + 1) * 18 + i % 16 + 1;
-            let pixel = ring[at]?;
-            let low = [at - 1, at + 1, at - 18, at + 18]
-                .into_iter()
-                .filter_map(top)
-                .fold(i32::from(pixel.height) + 1, i32::min);
-            Some((pixel, low))
-        });
-        let mut columns = self.inner.palette.columns(pixels);
-        let mut found = pixels.iter().any(Option::is_some);
-        for (i, column) in columns.iter_mut().enumerate() {
-            if unreached[i] {
-                let (x, z) = (ox + (i % 16) as i32, oz + (i / 16) as i32);
-                match self.coarser_in(map, &mut last, x, z) {
-                    Found::Ready(coarse) => {
-                        *column = coarse;
-                        found = true;
-                    }
-                    Found::Waiting => return Found::Waiting,
-                    Found::Absent => {}
+        let mut pixels: [_; 256] = if found {
+            std::array::from_fn(|i| {
+                let at = (i / 16 + 1) * 18 + i % 16 + 1;
+                let pixel = ring[at]?;
+                let low = [at - 1, at + 1, at - 18, at + 18]
+                    .into_iter()
+                    .filter_map(top)
+                    .fold(i32::from(pixel.height) + 1, i32::min);
+                Some((pixel, low))
+            })
+        } else {
+            [None; 256]
+        };
+        for &slot in &unreached[..count] {
+            let (x, z) = (ox + i32::from(slot % 16), oz + i32::from(slot / 16));
+            match self.coarser_in(map, &mut last, x, z) {
+                Found::Ready(coarse) => {
+                    pixels[usize::from(slot)] = Some(coarse);
+                    found = true;
                 }
+                Found::Waiting => return Found::Waiting,
+                Found::Absent => {}
             }
         }
         if !found {
             return Found::Absent;
         }
-        Found::Ready(Arc::new(columns))
+        // Defer matching until every fallback is known. A waiting chunk
+        // needs no matches and a complete one locks the palette just once.
+        Found::Ready(Arc::new(self.inner.palette.columns(pixels)))
     }
     fn finish_chunk(
         &self,
@@ -937,7 +940,7 @@ impl BlueMap {
             return Found::Absent;
         };
         let level = map.lowres.level_for(width);
-        self.column_at(&map, &mut None, level, x, z, width)
+        self.color(self.column_at(&map, &mut None, level, x, z, width))
     }
     /// Block (x, z)'s column from the finest of the coarser levels (2 and
     /// up) that has it: drawn while level 1 is on its way or out of reach
@@ -946,21 +949,30 @@ impl BlueMap {
         let Some(map) = self.inner.state.lock().unwrap().map.clone() else {
             return Found::Absent;
         };
-        self.coarser_in(&map, &mut None, x, z)
+        self.color(self.coarser_in(&map, &mut None, x, z))
     }
-    fn coarser_in(&self, map: &MapInfo, last: &mut Last, x: i32, z: i32) -> Found<Column> {
+    fn color(&self, sample: Found<(Pixel, i32)>) -> Found<Column> {
+        match sample {
+            Found::Ready((pixel, low)) => Found::Ready(self.inner.palette.column(pixel, low)),
+            Found::Waiting => Found::Waiting,
+            Found::Absent => Found::Absent,
+        }
+    }
+    #[inline(always)]
+    fn coarser_in(&self, map: &MapInfo, last: &mut Last, x: i32, z: i32) -> Found<(Pixel, i32)> {
         let mut found = Found::Absent;
         for level in 2..=map.lowres.levels {
             match self.column_at(map, last, level, x, z, map.lowres.scale(level)) {
-                Found::Ready(column) => return Found::Ready(column),
+                Found::Ready(sample) => return Found::Ready(sample),
                 Found::Waiting => found = Found::Waiting,
                 Found::Absent => {}
             }
         }
         found
     }
-    /// The column of `level`'s pixel at block (x, z), its depth bound by the
+    /// The pixel of `level` at block (x, z), its depth bound by the
     /// pixels `width` blocks each way.
+    #[inline(always)]
     fn column_at(
         &self,
         map: &MapInfo,
@@ -969,7 +981,7 @@ impl BlueMap {
         x: i32,
         z: i32,
         width: i32,
-    ) -> Found<Column> {
+    ) -> Found<(Pixel, i32)> {
         let pixel = match self.inner.pixel(map, last, level, x, z) {
             Found::Ready(pixel) => pixel,
             Found::Waiting => return Found::Waiting,
@@ -988,7 +1000,7 @@ impl BlueMap {
                 }
             })
             .fold(i32::from(pixel.height) + 1, i32::min);
-        Found::Ready(self.inner.palette.column(pixel, low))
+        Found::Ready((pixel, low))
     }
 }
 
@@ -2169,6 +2181,88 @@ mod tests {
             lowres: LOWRES,
         }));
         map
+    }
+
+    #[test]
+    fn a_waiting_fallback_does_no_palette_work() {
+        let map = edge_map("batch");
+        let fine = Pixel {
+            height: 64,
+            color: 0xff57_7133,
+            block_light: 2,
+        };
+        let coarse = Pixel {
+            height: 83,
+            color: 0xffca_b991,
+            block_light: 9,
+        };
+        let tile = |pixels| Slot::Ready(Arc::new(Tile { width: 9, pixels }));
+        {
+            let mut s = map.inner.state.lock().unwrap();
+            Arc::get_mut(s.map.as_mut().unwrap()).unwrap().lowres = Lowres {
+                tile: [9, 9],
+                factor: 3,
+                levels: 2,
+            };
+            for x in -1..=2 {
+                for z in -1..=2 {
+                    s.tiles.insert((1, x, z), Slot::Missing);
+                    s.tiles.insert((2, x, z), Slot::Missing);
+                }
+            }
+            let mut pixels = vec![fine; 81];
+            pixels[0] = Pixel {
+                height: 1,
+                color: 0,
+                ..fine
+            };
+            s.tiles.insert((1, 0, 0), tile(pixels));
+            s.tiles.insert((1, 1, 0), Slot::Unreached);
+            s.tiles
+                .insert((1, 1, 1), tile(vec![Pixel { color: 0, ..fine }; 81]));
+            s.tiles.insert((2, 0, 0), Slot::Waiting);
+        }
+        assert_eq!(map.chunk(0, 0), Found::Waiting);
+        assert!(map.inner.palette.matches.lock().unwrap().is_empty());
+        let mut pixels = vec![coarse; 81];
+        for (z, row) in pixels.chunks_mut(9).enumerate() {
+            if z == 1 {
+                for p in &mut *row {
+                    p.height = 75;
+                }
+            }
+            row[2].height = 52;
+        }
+        map.inner
+            .state
+            .lock()
+            .unwrap()
+            .tiles
+            .insert((2, 0, 0), tile(pixels));
+        let Found::Ready(columns) = map.chunk(0, 0) else {
+            panic!("expected the mixed chunk")
+        };
+        let p = &map.inner.palette;
+        assert_eq!(p.matches.lock().unwrap().len(), 2);
+        for (i, c) in columns.iter().enumerate() {
+            let expected = match (i % 16, i / 16) {
+                // Missing and transparent tiles do not get the fallback.
+                (0, 0) | (_, 9..) => Column::default(),
+                (0..9, _) => p.column(fine, 65),
+                (x, z) => {
+                    let pixel = if (3..6).contains(&z) {
+                        Pixel {
+                            height: 75,
+                            ..coarse
+                        }
+                    } else {
+                        coarse
+                    };
+                    p.column(pixel, if x < 12 { 53 } else { 76 })
+                }
+            };
+            assert_eq!(*c, expected, "column {i}");
+        }
     }
 
     #[test]
