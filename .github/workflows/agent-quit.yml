@@ -6,8 +6,8 @@ on:
 permissions:
   contents: read
 env:
-  PIN: e87c4db2afec6879347b5909e5916467683fe380
-  TREE: e0afe70c5daca921b14b6902754bba88f0fe70dc
+  PIN: 4dafa00744ee4ca543ec0dd3c6a2378177fc9762
+  TREE: 91ad801e4ce606bf024abe9f3078fa89187817bc
   UPSTREAM: horizon-rust/horizon
   HORIZON_TELEMETRY_URL: "off"
   HORIZON_NO_AUDIO: "1"
@@ -162,14 +162,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 2
-          ref: e87c4db2afec6879347b5909e5916467683fe380
+          fetch-depth: 3
+          ref: 4dafa00744ee4ca543ec0dd3c6a2378177fc9762
       - name: Check the integrated source tree
         shell: bash
         run: |
-          test "$(git rev-parse HEAD)" = e87c4db2afec6879347b5909e5916467683fe380
-          test "$(git rev-parse HEAD^{tree})" = e0afe70c5daca921b14b6902754bba88f0fe70dc
-          test "$(git rev-parse HEAD^)" = fbf1ec3bd1fa6b7749fb4e9c66f58f94a2e6c5b6
+          test "$(git rev-parse HEAD)" = 4dafa00744ee4ca543ec0dd3c6a2378177fc9762
+          test "$(git rev-parse HEAD^{tree})" = 91ad801e4ce606bf024abe9f3078fa89187817bc
+          test "$(git rev-parse HEAD^^)" = fbf1ec3bd1fa6b7749fb4e9c66f58f94a2e6c5b6
       - id: rust
         run: echo "version=$(cat tools/ci/rust-version)" >> "$GITHUB_OUTPUT"
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
@@ -224,9 +224,9 @@ jobs:
           name = 'session::tests::isolated_quit_waits_for_exit_without_a_socket_reply'
           try:
               for file in files:
-                  file.write_bytes(sp.check_output(['git', 'show', 'HEAD^:' + file.as_posix()]))
+                  file.write_bytes(sp.check_output(['git', 'show', 'HEAD^^:' + file.as_posix()]))
               result = sp.run(['cargo','test','--locked','-p','horizon-ctl','--bin','horizon-ctl',
-                               name,'--','--exact'], stdout=sp.PIPE, stderr=sp.STDOUT, text=True)
+                               name,'--','--exact','--ignored'], stdout=sp.PIPE, stderr=sp.STDOUT, text=True)
               print(result.stdout[-2000:])
               assert result.returncode != 0 and 'test ' + name + ' ... FAILED' in result.stdout
               assert 'cannot connect to' in result.stdout and '0 passed; 1 failed' in result.stdout
@@ -236,6 +236,16 @@ jobs:
           sp.run(['git','diff','--exit-code','--',path],check=True)
       - name: Controller unit tests
         run: cargo test --locked -p horizon-ctl --bin horizon-ctl
+      - name: Run the daily isolated quit regression explicitly
+        shell: python
+        run: |
+          import subprocess as sp
+          name = 'session::tests::isolated_quit_waits_for_exit_without_a_socket_reply'
+          result = sp.run(['cargo','test','--locked','-p','horizon-ctl','--bin','horizon-ctl',
+                           name,'--','--exact','--ignored'], stdout=sp.PIPE, stderr=sp.STDOUT, text=True)
+          print(result.stdout[-2200:])
+          result.check_returncode()
+          assert 'test ' + name + ' ... ok' in result.stdout and '1 passed; 0 failed' in result.stdout
       - name: Test controller opt-out with a placeholder for the forbidden launch
         run: |
           cargo build --locked -p horizon-ctl
