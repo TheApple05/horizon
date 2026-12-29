@@ -903,6 +903,11 @@ pub(in crate::game) fn standing_feet(
 ) {
     let epsilon = f64::from(1.0e-5_f32);
     let y = (at[1] + epsilon).floor_i32();
+    // Every cell in this layer has the same answer. Nothing else reads
+    // the standing list, even if earlier contacts change the blocks.
+    if !horizon_world::level::feet_can_tilt_big_dripleaf(on_ground, at[1], y) {
+        return;
+    }
     for x in (at[0] - w + epsilon).floor_i32()..=(at[0] + w - epsilon).floor_i32() {
         for z in (at[2] - w + epsilon).floor_i32()..=(at[2] + w - epsilon).floor_i32() {
             out.push((BlockPos::new(x, y, z), on_ground, at[1], entity));
