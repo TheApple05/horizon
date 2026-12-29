@@ -96,3 +96,42 @@ or DEFLATE level 6 or 9, with optional equal-length neighbor XOR before
 compression. The selected stream must reopen byte for byte. This comparison
 covers HLP2 logical region files only. Allocation, other codecs, latency,
 scratch, update and recovery costs remain separate. Q4 stays open.
+
+## What a smaller file costs per lookup
+
+Run `python3 -B -m tools.lod_lookup_frontier` on the built-in fixture.
+Pass a closed region path and `--page-bytes 262144` to price its live
+chunks in directory order. Keep the input private. Record the source
+digest and zlib runtime with the report. A cap below the largest decoded
+chunk is an error.
+
+Each row pairs the length of an entire HLP2 file with the largest
+decoded page reachable by one uncached chunk request. The model keeps
+the directory resident and decodes the requested page in full. It charges
+the header, directory and CRC once per file. For each page of width
+`w` and decoded size `s`, add `w × s` to `lookup_total`. This prices
+one separate cold lookup per live chunk. The largest stored payload is
+also reported. None of these sizes measures elapsed time or resident
+memory.
+
+A prefix plan can be discarded when another prefix at the same position
+has no larger peak and no higher cost. Any suffix adds the same bytes to
+both and takes the maximum of its own peak and the prefix peak. The
+independent reverse search first minimizes bytes and then breaks ties
+by smaller peak. After each optimum it lowers the cap to one byte below
+the attained peak. No intermediate cap can admit a smaller file. A
+feasible one-chunk page at every position keeps the search defined down
+to the largest chunk.
+
+The two searches must agree on every undominated pair. Both passes
+rebuild each proposed file, check the directory and CRCs and compare
+every reopened chunk with the sorted input. Reusing compressed output
+requires the same codec and the complete tuple of chunk bytes with
+boundaries preserved. Offsets and checksums are rebuilt. Tests enumerate
+tiny partitions independently and remove an interior result to make sure
+the checker rejects a plausible but incomplete list.
+
+This bounds one fixed format, legal page set, encoder version and lookup
+model. Challenge it with actual cold reads and updates, other layouts,
+different orders and budgets, and a held-out source. Keep the measured
+storage and recovery obligations above.
