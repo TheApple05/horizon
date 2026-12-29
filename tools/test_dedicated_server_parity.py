@@ -60,6 +60,7 @@ exactly:
 
 Online mode needs Mojang's session servers and is not tested.
 """
+import errno
 import json
 import os
 from pathlib import Path
@@ -185,7 +186,18 @@ class Server:
     def stop(self, timeout=120):
         if self.process.poll() is None:
             try:
-                self.console('stop')
+                try:
+                    self.console('stop')
+                except OSError as error:
+                    # Windows can close the child's pipe before poll sees
+                    # the exit. CPython reports EINVAL on the final flush.
+                    if os.name != 'nt' or error.errno != errno.EINVAL or not self.eof:
+                        raise
+                    try:
+                        self.process.stdin.close()
+                    except OSError as close_error:
+                        if close_error.errno != errno.EINVAL:
+                            raise
                 self.process.wait(timeout=timeout)
             except (BrokenPipeError, subprocess.TimeoutExpired):
                 self.process.kill()
