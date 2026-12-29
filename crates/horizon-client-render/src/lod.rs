@@ -13,7 +13,7 @@ mod handoff_tests;
 mod index;
 mod mesh;
 mod nodes;
-use nodes::Nodes;
+use nodes::{Nodes, Storage};
 mod reduction;
 #[cfg(test)]
 mod reduction_tests;
@@ -770,7 +770,7 @@ enum Split {
 #[derive(Default)]
 struct Plan {
     roots: Vec<TileKey>,
-    nodes: Nodes,
+    nodes: Storage,
     /// `nodes` by level: children (level - 1) come before their parents when
     /// selection is rebuilt, without sorting the whole set.
     by_level: [Vec<TileKey>; MAX_LEVEL as usize + 1],
@@ -825,20 +825,22 @@ impl Plan {
         let roots = |at: i32| {
             at.saturating_sub(range).div_euclid(size)..=at.saturating_add(range).div_euclid(size)
         };
+        let mut nodes = Nodes::default();
         for z in roots(camera[1]) {
             for x in roots(camera[0]) {
                 let key = TileKey { x, z, level };
                 result.roots.push(key);
-                result.visit(key, camera, detail, range, previous, reduced);
+                result.visit(key, &mut nodes, detail, range, previous, reduced);
             }
         }
-        result.nodes.set_grid(&result.roots);
+        nodes.set_grid(&result.roots);
+        result.nodes = Storage::Local(nodes);
         result
     }
     fn visit(
         &mut self,
         key: TileKey,
-        camera: [i32; 2],
+        nodes: &mut Nodes,
         detail: i32,
         range: i32,
         previous: &Self,
@@ -846,19 +848,19 @@ impl Plan {
     ) {
         // The range is a circle, as the renderer's: a tile leaves it, and
         // fades out (gfx/lod.rs), as the player moves.
-        let [x, z] = key.gaps(camera);
+        let [x, z] = key.gaps(self.camera);
         let distance = x.max(z);
         // Only square gaps within range (at most 2^26 blocks).
         if distance > i64::from(range) || x * x + z * z > i64::from(range) * i64::from(range) {
             return;
         }
         let split = key.level > 0 && self.should_split(key, distance, detail, reduced, previous);
-        if self.nodes.add(key, split) {
+        if nodes.add(key, split) {
             self.by_level[key.level as usize].push(key);
         }
         if split {
             for child in key.children() {
-                self.visit(child, camera, detail, range, previous, reduced);
+                self.visit(child, nodes, detail, range, previous, reduced);
             }
         }
     }
@@ -1059,7 +1061,7 @@ struct Snapshot {
     reduced: Reduced,
     /// The plan's tiles, to tell terrain not drawn yet from terrain out of
     /// range (`Snapshot::planned_leaf`).
-    nodes: Nodes,
+    nodes: Arc<Nodes>,
 }
 /// One column of a mesh input, by reference into the snapshot. Mesh jobs used
 /// to clone all 256 columns of a tile (each with its own span allocation);
@@ -2675,6 +2677,7 @@ impl Lod {
         elevation: i32,
         aim: Option<ZoomAim>,
     ) {
+        self.plan.nodes.reclaim();
         let plan = Plan::with_previous(
             camera,
             detail,
@@ -3077,16 +3080,7 @@ impl Lod {
         if keys.is_empty() {
             return;
         }
-        let snapshot = Arc::new(Snapshot {
-            samples: self
-                .active
-                .iter()
-                .filter_map(|key| self.ready.get(key).map(|columns| (*key, columns.clone())))
-                .collect(),
-            saved: self.saved.clone(),
-            reduced: self.reduced.clone(),
-            nodes: self.plan.nodes.clone(),
-        });
+        let snapshot = Arc::new(self.snapshot());
         let covered = Arc::new(self.covered.clone());
         let mut queued = self.shared.mesh_jobs.lock().unwrap();
         let count = keys.len();
@@ -3223,8 +3217,7 @@ impl Lod {
         );
     }
 
-    #[cfg(test)]
-    fn snapshot(&self) -> Snapshot {
+    fn snapshot(&mut self) -> Snapshot {
         Snapshot {
             samples: self
                 .active
@@ -3233,11 +3226,11 @@ impl Lod {
                 .collect(),
             saved: self.saved.clone(),
             reduced: self.reduced.clone(),
-            nodes: self.plan.nodes.clone(),
+            nodes: self.plan.nodes.share(),
         }
     }
     #[cfg(test)]
-    fn mesh(&self, key: TileKey) -> SectionMesh {
+    fn mesh(&mut self, key: TileKey) -> SectionMesh {
         let finer = self.finer_of(key);
         let input = self.snapshot().mesh_input(key, finer);
         let columns = input.columns();
@@ -4016,7 +4009,7 @@ mod tests {
                 (ZoomAim::new(90.0, 20.0, 3.0), 1),
             ] {
                 for held in [false, true] {
-                    previous.nodes = Nodes::default();
+                    previous.nodes = Storage::default();
                     if held {
                         previous.nodes.set_split(key, true);
                     }
@@ -5570,6 +5563,38 @@ mod tests {
         assert_eq!(meshes.len(), 2, "a tile that left the view is dropped");
     }
 
+    #[test]
+    fn a_worker_keeps_its_own_view_until_its_last_read() {
+        let mut lod = Lod::scheduler_for_test();
+        lod.plan = Plan::new([-128, 0], 2, 8);
+        let first = lod.snapshot();
+        let second = lod.snapshot();
+        let old = Arc::downgrade(&first.nodes);
+        assert!(std::ptr::eq(&*lod.plan.nodes, &*first.nodes));
+        assert!(Arc::ptr_eq(&first.nodes, &second.nodes));
+        drop(second);
+        lod.plan = Plan::new([4096, -4096], 2, 8);
+        let new = lod.snapshot();
+        assert!(!Arc::ptr_eq(&first.nodes, &new.nodes));
+        assert!(new.planned_leaf(4096, -4096));
+        assert!(!new.planned_leaf(-128, 0));
+        assert!(old.upgrade().is_some());
+        std::thread::scope(|s| {
+            s.spawn(move || {
+                assert!(first.planned_leaf(-128, 0));
+                assert!(!first.planned_leaf(4096, -4096));
+            });
+        });
+        assert!(old.upgrade().is_none());
+        lod.plan.nodes.reclaim();
+        assert!(matches!(lod.plan.nodes, Storage::Shared(_)));
+        assert!(std::ptr::eq(&*lod.plan.nodes, &*new.nodes));
+        drop(new);
+        lod.plan.nodes.reclaim();
+        assert!(matches!(lod.plan.nodes, Storage::Local(_)));
+        assert!(lod.plan.nodes.planned_leaf(4096, -4096));
+    }
+
     /// A neighbour inside the plan that is not drawn yet is unknown, not
     /// empty, and its arrival remeshes the tile that faced it. One past the
     /// planned range is still empty.
@@ -5591,7 +5616,7 @@ mod tests {
         lod.plan.nodes.extend([a, b]);
         lod.finish_sample(a, vec![Column::default(); CELLS * CELLS]);
         assert!(lod.active.contains(&a));
-        let sides = |lod: &Lod| {
+        let sides = |lod: &mut Lod| {
             let input = lod.snapshot().mesh_input(a, Vec::new());
             [0, 1].map(|side| {
                 input.neighbors[side]
@@ -5600,7 +5625,7 @@ mod tests {
                     .collect::<Vec<_>>()
             })
         };
-        let [west, east] = sides(&lod);
+        let [west, east] = sides(&mut lod);
         assert!(west.iter().all(|&edge| edge == (false, false)), "range end");
         assert!(east.iter().all(|&edge| edge == (true, false)), "planned");
 
@@ -5608,7 +5633,7 @@ mod tests {
         lod.dirty.clear();
         lod.finish_sample(b, vec![Column::default(); CELLS * CELLS]);
         assert!(lod.dirty.contains_key(&a), "the tile facing it is remeshed");
-        let [_, east] = sides(&lod);
+        let [_, east] = sides(&mut lod);
         assert!(east.iter().all(|&edge| edge == (false, true)), "drawn");
 
         // Past a split tile's out-of-range child there is nothing to wait for.
@@ -5667,10 +5692,12 @@ mod tests {
         lod.set_near_loading(true);
         lod.dispatch_meshes([0, 0]);
         assert!(lod.shared.mesh_jobs.lock().unwrap().is_empty());
+        assert!(matches!(lod.plan.nodes, Storage::Local(_)));
 
         lod.set_near_loading(false);
         lod.dispatch_meshes([0, 0]);
         assert_eq!(lod.shared.mesh_jobs.lock().unwrap().len(), 1);
+        assert!(matches!(lod.plan.nodes, Storage::Shared(_)));
     }
 
     #[test]
@@ -6304,7 +6331,7 @@ mod tests {
         }
         /// The chunks of `chunks` the active tiles don't draw as observed:
         /// the visited column or the tile's sample there, at the chunk's middle.
-        fn missing(&self, chunks: impl Iterator<Item = (i32, i32)>) -> Vec<(i32, i32)> {
+        fn missing(&mut self, chunks: impl Iterator<Item = (i32, i32)>) -> Vec<(i32, i32)> {
             chunks
                 .filter(|&chunk| {
                     self.drawn(chunk)
@@ -6313,8 +6340,8 @@ mod tests {
                 .collect()
         }
         /// The column the active tiles draw at a chunk's middle.
-        fn drawn(&self, (cx, cz): (i32, i32)) -> Option<Column> {
-            let lod = &self.lod;
+        fn drawn(&mut self, (cx, cz): (i32, i32)) -> Option<Column> {
+            let lod = &mut self.lod;
             let snapshot = lod.snapshot();
             let drawn = |x: i32, z: i32| {
                 let key = lod.active.iter().copied().find(|key| {
