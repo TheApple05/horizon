@@ -771,6 +771,7 @@ impl PrimedTnt {
     }
 }
 impl horizon_client::join_seq::Joined for PrimedTnt {
+    #[inline]
     fn join_seq(&self) -> horizon_client::join_seq::JoinSeq {
         self.join
     }
@@ -778,6 +779,7 @@ impl horizon_client::join_seq::Joined for PrimedTnt {
         self.join = seq;
     }
     /// Primed TNT is found by box through its list's cell grid (`join_seq/grid.rs`).
+    #[inline]
     fn grid_point(&self) -> Option<[f64; 3]> {
         Some([self.position.x, self.position.y, self.position.z])
     }
