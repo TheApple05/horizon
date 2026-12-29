@@ -17,6 +17,8 @@ pub(super) struct Made<'s> {
     state: &'s mut ServerEntity,
     changes: Bodies,
     pairing: Option<Bodies>,
+    /// This span introduces the entity and also contains any initial changes.
+    first_in_span: bool,
     synced: bool,
     /// Any client tracks it / sees it this tick (from the flags): narrower than
     /// `active`, which also holds entities with a change to advance their state
@@ -171,6 +173,7 @@ impl Entities {
         let phase_one = |part: &mut [Made], mut direct: Option<&mut Chunks>| {
             let mut packets = Vec::new();
             let mut meta = Vec::new();
+            let dense = part.len() >= 256;
             for m in part {
                 let (s, e) = (&mut *m.state, entities[m.index]);
                 // Changes have already been encoded for all viewers. A
@@ -208,6 +211,33 @@ impl Entities {
                     play::Clientbound::RotateHead(h) if h.id == e.id => Some(e.head_yaw),
                     _ => None,
                 });
+                // First sight of a dense group. If no viewer has its base
+                // yet, every recipient gets the same pairing and (only
+                // when synced) the same first changes. Encode them once
+                // into the existing bounded runs, including the identical
+                // vanilla metadata projection. Already tracked rows and
+                // modded types retain the separate pairing path.
+                if !m.tracked
+                    && m.sees
+                    && pairs[m.index]
+                    && !e.bare
+                    && dense
+                    && e.tnt_data.is_some()
+                    && !s.general
+                    && let (Some(chunks), Some(kind)) = (direct.as_deref_mut(), s.kind)
+                {
+                    if !m.synced {
+                        packets.clear();
+                    }
+                    let changes = packets.len();
+                    let pairing_state = joined.get(&e.id).unwrap_or(e);
+                    let at = before.unwrap_or_else(|| s.last_sent());
+                    s.pairing(pairing_state, at, kind, riding, &mut packets);
+                    packets.rotate_left(changes);
+                    m.span = chunks.encode(&packets);
+                    m.first_in_span = true;
+                    continue;
+                }
                 // The state advanced above whatever anybody is sent; the packets are
                 // encoded only for a client that gets them (tracking, or seeing a
                 // synced entity's first changes).
@@ -270,7 +300,7 @@ impl Entities {
                     let out_start = v.out.len();
                     for m in made_ref {
                         let f = flags[m.index];
-                        if f & TRACKS != 0 {
+                        if f & TRACKS != 0 || (m.first_in_span && f & SEES != 0) {
                             if runs && v.sources.is_none() {
                                 let buffers = if v.horizon { &buffers.0 } else { &buffers.1 };
                                 let (from, to) = if v.horizon { m.span[0] } else { m.span[1] };
@@ -300,6 +330,8 @@ impl Entities {
                             } else {
                                 v.out.extend(m.changes.to(v).iter().cloned());
                             }
+                        }
+                        if f & TRACKS != 0 {
                             if v.head_sync
                                 && let Some(yaw) = m.head
                             {
@@ -308,12 +340,14 @@ impl Entities {
                                     yaw,
                                 });
                             }
-                        } else if f & SEES != 0
-                            && let Some(pairing) = &m.pairing
-                        {
-                            v.out.extend(pairing.to(v).iter().cloned());
-                            if m.synced {
-                                v.out.extend(m.changes.to(v).iter().cloned());
+                        } else if f & SEES != 0 {
+                            if let Some(pairing) = &m.pairing {
+                                v.out.extend(pairing.to(v).iter().cloned());
+                                if m.synced {
+                                    v.out.extend(m.changes.to(v).iter().cloned());
+                                }
+                            } else if !m.first_in_span {
+                                continue;
                             }
                             let id = entities[m.index].id;
                             if v.head_sync {
@@ -409,6 +443,7 @@ impl Entities {
                 state,
                 changes: Bodies::default(),
                 pairing: None,
+                first_in_span: false,
                 synced: false,
                 tracked: flag & TRACKS != 0,
                 sees: flag & SEES != 0,

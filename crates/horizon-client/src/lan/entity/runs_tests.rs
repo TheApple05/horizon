@@ -343,12 +343,21 @@ fn a_large_send_preserves_packet_and_event_order() {
         .map(|id| {
             let kind = if id < 3 {
                 "minecraft:player"
-            } else if id % 3 == 0 {
+            } else if id <= 4200 || id % 3 == 0 {
                 "minecraft:tnt"
             } else {
                 "minecraft:cow"
             };
-            entity(id, kind, [f64::from(id % 16) / 4.0, 0.0])
+            let mut row = entity(id, kind, [f64::from(id % 16) / 4.0, 0.0]);
+            if kind == "minecraft:tnt" {
+                row.tnt_data = Some(TntData {
+                    block: 127,
+                    fuse: (73 + id % 24) as u8,
+                });
+                row.velocity[1] = 0.2;
+                row.needs_sync = true;
+            }
+            row
         })
         .collect();
     // Compare the direct and parallel run builders with the original
@@ -357,6 +366,7 @@ fn a_large_send_preserves_packet_and_event_order() {
     for (i, level) in levels.iter_mut().enumerate() {
         level.runs_off = i == 0;
         level.send_apart_always = Some(i == 2);
+        level.synced.push((2, 1100));
     }
     let mut clients: [[Tracker; 2]; 3] = std::array::from_fn(|_| Default::default());
     for step in 0..4 {
@@ -376,7 +386,8 @@ fn a_large_send_preserves_packet_and_event_order() {
         }
         let refs: Vec<_> = all.iter().collect();
         let mut baseline = None;
-        for (level, trackers) in levels.iter_mut().zip(&mut clients) {
+        let mut individual = 0;
+        for (writer, (level, trackers)) in levels.iter_mut().zip(&mut clients).enumerate() {
             let mut outs: [Vec<Body>; 2] = Default::default();
             let mut viewers: Vec<_> = trackers
                 .iter_mut()
@@ -411,6 +422,21 @@ fn a_large_send_preserves_packet_and_event_order() {
                         .collect::<Vec<_>>()
                 })
                 .collect();
+            // The first 4K introductions include a synced prefix and cross
+            // several chunk boundaries. Compare real queue charges as well
+            // as the bytes and tracker events for both protocols.
+            if step == 0 {
+                let charged: usize = outs
+                    .iter()
+                    .flatten()
+                    .map(|b| crate::lan::io_pool::charge(b.retained()))
+                    .sum();
+                if writer == 0 {
+                    individual = charged;
+                } else if writer == 1 {
+                    assert!(charged < individual * 3 / 4, "{charged} vs {individual}");
+                }
+            }
             let packets = outs.each_ref().map(|out| Body::flatten(out));
             assert!(packets[0].len() > 8192);
             let actual = (events, packets);
