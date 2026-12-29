@@ -365,6 +365,11 @@ impl Game<'_> {
         // C1..CN below belong to one closed bundle; while it is non-zero the
         // frame may not stop at a chunk budget or reorder its items.
         let mut group_left = 0usize;
+        // The direct path has one ordered source, no bundles, no chunk
+        // waits and no deferred events. Return its receipt credits after
+        // each bounded set of handlers. Early exits still drop every lease.
+        const REFUND: usize = 512;
+        let mut handled = Vec::new();
         while let Some((item, queued_at)) = direct
             .as_mut()
             .and_then(Iterator::next)
@@ -737,10 +742,19 @@ impl Game<'_> {
                     unreachable!("bundles are not transported inside bundles")
                 }
             }
+            if direct.is_some()
+                && let Some(credit) = _credit
+            {
+                handled.push(credit);
+                if handled.len() == REFUND {
+                    horizon_client::net::ingress::ReceiveLease::refund_group(&mut handled);
+                }
+            }
             if self.remote.is_none() {
                 break;
             }
         }
+        horizon_client::net::ingress::ReceiveLease::refund_group(&mut handled);
         if self.remote.is_some() && !forgotten.is_empty() {
             horizon_client::spans::time("pr_forget", || {
                 self.forget_remote_columns(&mut forgotten, true)

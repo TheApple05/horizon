@@ -80,8 +80,39 @@ pub struct ReceiveLease<T> {
     shared: Arc<Shared<T>>,
     charge: Charge,
 }
+impl<T> ReceiveLease<T> {
+    /// Release already handled values together. Every byte stays charged
+    /// through the last handler in the group. Mixed connections and control
+    /// messages use individual refunds, including the control-slot shrink.
+    pub fn refund_group(group: &mut Vec<Self>) {
+        if group.len() >= 2 && group.iter().all(|lease| {
+            !lease.charge.control && Arc::ptr_eq(&lease.shared, &group[0].shared)
+        }) {
+            let bytes: usize = group.iter().map(|lease| lease.charge.bytes).sum();
+            let notify = {
+                let mut state = group[0].shared.lock();
+                state.held_bytes -= bytes;
+                state.stats.reserved_bytes -= bytes;
+                state.reserved_items -= group.len();
+                state.room_waiters > 0
+            };
+            if notify {
+                group[0].shared.room.notify_all();
+            }
+            for lease in &mut *group {
+                lease.charge.bytes = 0;
+            }
+        }
+        group.clear();
+    }
+}
 impl<T> Drop for ReceiveLease<T> {
     fn drop(&mut self) {
+        // Even an empty value has a positive slot charge. Zero means
+        // refund_group has already returned this lease's bytes and slot.
+        if self.charge.bytes == 0 {
+            return;
+        }
         let notify = {
             let mut state = self.shared.lock();
             state.held_bytes -= self.charge.bytes;
@@ -738,6 +769,40 @@ mod tests {
         assert_eq!(rest, [vec![4], vec![5, 6], vec![7]]);
         assert_eq!(tx.stats().reserved_bytes, reserved / 3);
         drop(credit);
+        assert_eq!(tx.stats().reserved_bytes, 0);
+    }
+
+    #[test]
+    fn a_group_returns_only_its_own_credits_and_keeps_control_room() {
+        let charge = message_overhead::<u32>() + 4;
+        let (tx, rx) = channel::<u32>(3 * charge).unwrap();
+        let (other, second) = channel::<u32>(charge).unwrap();
+        for id in 1..=3 {
+            tx.try_send(id, 4).unwrap();
+        }
+        let mut held: Vec<_> = rx.try_recv_prefix_owned(2).into_iter()
+            .map(|item| item.into_parts().1)
+            .collect();
+        assert!(matches!(tx.reserve(4), Err(ReserveError::Full)));
+        ReceiveLease::refund_group(&mut held);
+        assert!(held.is_empty());
+        assert_eq!(tx.stats().reserved_bytes, charge);
+        tx.try_send(4, 4).unwrap();
+        tx.try_send(5, 4).unwrap();
+        tx.reserve_over_budget(4).unwrap().publish(6).unwrap();
+        for expected in 3..=6 {
+            let (value, lease) = rx.try_recv_owned().unwrap().into_parts();
+            assert_eq!(value, expected);
+            held.push(lease);
+        }
+        other.try_send(7, 4).unwrap();
+        held.push(second.try_recv_owned().unwrap().into_parts().1);
+        drop(second);
+        ReceiveLease::refund_group(&mut held);
+        assert_eq!(tx.stats().reserved_bytes, 0);
+        assert_eq!(other.stats().reserved_bytes, 0);
+        let control = tx.reserve_over_budget(4).unwrap();
+        drop(control);
         assert_eq!(tx.stats().reserved_bytes, 0);
     }
 
