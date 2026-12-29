@@ -1,6 +1,11 @@
 name: Agent platform and mod checks
 on:
   workflow_call:
+    inputs:
+      additional:
+        description: Run tests on additional native desktop hosts
+        type: boolean
+        default: false
 permissions:
   contents: read
 env:
@@ -19,10 +24,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: ubuntu-24.04
-            target: x86_64-unknown-linux-gnu
-            backend: Vulkan
+        include: >-
+          ${{ fromJSON(inputs.additional && '[{"os":"windows-11-vs2026-arm","target":"aarch64-pc-windows-msvc","backend":"Dx12"},
+          {"os":"ubuntu-24.04-arm","target":"aarch64-unknown-linux-gnu","backend":"Vulkan"},
+          {"os":"macos-26-intel","target":"x86_64-apple-darwin","backend":"Metal"},
+          {"os":"windows-2025","target":"x86_64-pc-windows-msvc","backend":"Dx12"}]' ||
+          '[{"os":"ubuntu-24.04","target":"x86_64-unknown-linux-gnu","backend":"Vulkan"}]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 175
     defaults:
@@ -51,7 +58,15 @@ jobs:
         env:
           TARGET: ${{ matrix.target }}
         run: |
+          if [ "$RUNNER_OS" = Windows ] && [ -d '/c/Program Files/LLVM/bin' ]; then
+            echo 'C:\Program Files\LLVM\bin' >> "$GITHUB_PATH"
+          fi
           rustc -vV | grep -Fx "host: $TARGET"
+          case "$TARGET" in
+            aarch64-*) test "$RUNNER_ARCH" = ARM64 ;;
+            x86_64-*) test "$RUNNER_ARCH" = X64 ;;
+            *) exit 1 ;;
+          esac
           if [ "$RUNNER_OS" = macOS ]; then
             case "$TARGET" in
               aarch64-*) test "$(uname -m)" = arm64 ;;
@@ -162,14 +177,17 @@ jobs:
           export WGPU_BACKEND=$(printf '%s' "$BACKEND" | tr '[:upper:]' '[:lower:]')
           cargo test --locked -p horizon-client-render --lib windowless_frame_round_trip -- --nocapture 2>&1 | tee readback.log
           grep -F "windowless readback: $BACKEND " readback.log
+      - name: Check a held key at the end of movement
+        if: inputs.additional
+        run: cargo test --locked -p horizon-client-input --lib ending_a_move
       - name: Check the client, game and fixture together
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && !inputs.additional
         run: |
           cargo test --locked -p horizon-client --lib agent
           cargo test --locked -p horizon-client-input --lib ending_a_move
           cargo check --locked -p horizon-game -p horizon-agent-session-game
   selection:
-    if: github.repository == 'TheApple05/horizon'
+    if: github.repository == 'TheApple05/horizon' && !inputs.additional
     name: Parity selection and runner tests only
     runs-on: ubuntu-24.04
     timeout-minutes: 25
