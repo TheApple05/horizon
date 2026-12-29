@@ -274,23 +274,39 @@ impl Game<'_> {
             .then_some(kind.as_str())
     }
 
-    pub(super) fn forget_remote_entity_construction(&mut self, id: i32) {
+    /// Forget the lifetimes in one RemoveEntities packet. All holders
+    /// are still available here, before level_players loses its UUIDs.
+    pub(super) fn forget_remote_entity_constructions(
+        &mut self,
+        ids: &[i32],
+        removed: impl Fn(u32) -> bool,
+    ) {
         if self
             .entity_initialization
             .constructing_kind
             .as_ref()
-            .is_some_and(|(pending, _)| *pending == id as u32)
+            .is_some_and(|(pending, _)| removed(*pending))
         {
             self.entity_initialization.constructing_kind = None;
         }
-        self.forget_entity_initialization(Holder::Entity(id as u32));
-        if let Some(uuid) = self
-            .remote
-            .as_ref()
-            .and_then(|r| r.level_players.get(&id))
-            .copied()
-        {
-            self.forget_entity_initialization(Holder::Player(uuid));
+        // As in forget_entity_initialization, clear the hit even without
+        // construction listeners. A million unrelated IDs used to walk
+        // every mob a million times before detaching a single passenger.
+        for i in 0..self.mobs.len() {
+            let mob = &self.mobs[i];
+            if mob.accepted_hit.is_some() && removed(mob.id) {
+                self.mobs[i].accepted_hit = None;
+            }
+        }
+        let initialized = &mut self.entity_initialization.initialized;
+        if initialized.is_empty() {
+            return;
+        }
+        for &id in ids {
+            initialized.remove(&Holder::Entity(id as u32));
+            if let Some(uuid) = self.remote.as_ref().and_then(|r| r.level_players.get(&id)) {
+                initialized.remove(&Holder::Player(*uuid));
+            }
         }
     }
 }

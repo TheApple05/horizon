@@ -4,7 +4,7 @@ use super::Game;
 
 /// Membership only. Each id still runs the ordered detach path, including
 /// duplicates. Nearby ids share a word, sparse ids keep the existing set.
-fn removal_filter(ids: &[i32]) -> impl Fn(u32) -> bool + '_ {
+pub(super) fn removal_filter(ids: &[i32]) -> impl Fn(u32) -> bool + '_ {
     let mut packed = super::tnt_draw::EntityIds::default();
     let singles = if ids.len() >= 1_024
         && ids
@@ -36,13 +36,13 @@ fn removal_filter(ids: &[i32]) -> impl Fn(u32) -> bool + '_ {
 
 impl Game<'_> {
     pub(super) fn remove_entity(&mut self, id: i32) {
-        self.remove_entities(&[id]);
+        let ids = [id];
+        self.remove_entities(&ids, removal_filter(&ids));
     }
 
     /// `ClientboundRemoveEntitiesPacket`: a packet's ids go together, the big
     /// entity lists filtered once (#13007), each id's own cleanup in order.
-    pub(super) fn remove_entities(&mut self, ids: &[i32]) {
-        let removed = removal_filter(ids);
+    pub(super) fn remove_entities(&mut self, ids: &[i32], removed: impl Fn(u32) -> bool) {
         let mut vehicles = horizon_client::fast_hash::FxHashSet::default();
         let mut include = |id| {
             if removed(id) {
@@ -469,6 +469,20 @@ mod tests {
             ));
             game.end.add_remote_eye(id + 2, [2.0, 64.0, 0.0], [0.0; 3]);
         }
+        use horizon_client::health::{AcceptedHit, Attack, HurtSource};
+        let hit = std::sync::Arc::new(AcceptedHit::capture(
+            HurtSource {
+                damage_type: "minecraft:arrow",
+                causing: 41,
+                direct: 73,
+                position: None,
+            },
+            &Attack::default(),
+            None,
+        ));
+        for mob in &mut game.mobs {
+            mob.accepted_hit = Some(hit.clone());
+        }
         game.handle_packet(C::RemoveEntities(play::RemoveEntities {
             ids: vec![40, 42, 43, 45, 47, 49, 51, 53, 51, i32::MIN],
         }))
@@ -485,6 +499,7 @@ mod tests {
         assert_eq!(game.tnts.iter().map(|e| e.id).collect::<Vec<_>>(), [44]);
         assert_eq!(game.orbs.iter().map(|e| e.id).collect::<Vec<_>>(), [46]);
         assert_eq!(game.mobs.iter().map(|e| e.id).collect::<Vec<_>>(), [48]);
+        assert_eq!(game.mobs[0].accepted_hit, Some(hit));
         assert_eq!(game.dropped.iter().map(|e| e.id).collect::<Vec<_>>(), [50]);
 
         // Progress proves a TNT pairing only until that id is replaced or

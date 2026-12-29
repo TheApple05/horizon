@@ -782,10 +782,11 @@ impl Game<'_> {
             }
             C::RemoveEntities(p) => {
                 let _removal = horizon_client::spans::guard("client_removal");
+                let removed = crate::game::remote_removal::removal_filter(&p.ids);
+                self.forget_remote_entity_constructions(&p.ids, &removed);
                 for &id in &p.ids {
                     // ClientLevel.removeEntity: ClientDebugSubscriber.dropEntity.
                     self.debug_subscriber.drop_entity(id);
-                    self.forget_remote_entity_construction(id);
                     if let Some(r) = self.remote.as_mut() {
                         if let Some(uuid) = r.level_players.remove(&id) {
                             r.attachments.remove(&Holder::Player(uuid));
@@ -796,7 +797,7 @@ impl Game<'_> {
                         r.general_entities.remove(id);
                     }
                 }
-                self.remove_entities(&p.ids);
+                self.remove_entities(&p.ids, removed);
             }
             C::MoveEntityPos(play::MoveEntityPos(m))
             | C::MoveEntityPosRot(play::MoveEntityPosRot(m))
