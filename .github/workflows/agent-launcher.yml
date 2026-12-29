@@ -1,0 +1,128 @@
+name: Windows launcher isolation
+on:
+  push:
+    branches: [agent-ci-headless-4a030670]
+    paths: [.github/workflows/agent-launcher.yml]
+permissions:
+  contents: read
+jobs:
+  launcher:
+    name: Check Windows launcher isolation
+    if: github.repository == 'TheApple05/horizon'
+    runs-on: windows-2025
+    timeout-minutes: 100
+    env:
+      SOURCE: b0e91e0ba78b38aecf4e9db126fa5f7ef1a93b7f
+      HORIZON_TELEMETRY_URL: "off"
+      HORIZON_NO_AUDIO: "1"
+      HORIZON_LAUNCHER_NO_SELF_UPDATE: "1"
+      RUSTFLAGS: "-C target-feature=+crt-static"
+      CARGO_INCREMENTAL: "0"
+      CARGO_BUILD_JOBS: "2"
+      CMAKE_BUILD_PARALLEL_LEVEL: "2"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: b0e91e0ba78b38aecf4e9db126fa5f7ef1a93b7f
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
+        with:
+          toolchain: 1.99.1-x86_64-pc-windows-msvc
+      - name: Build native launcher from the combined commit
+        shell: python
+        run: |
+          import os, subprocess as sp
+          from pathlib import Path
+          assert sp.check_output(['git','rev-parse','HEAD'],text=True).strip() == os.environ['SOURCE']
+          assert sp.check_output(['git','rev-parse','HEAD^{tree}'],text=True).strip() == 'fe31d889649cab601e36665dbfb878b6c3cce6c0'
+          assert Path('tools/ci/rust-version').read_text().strip() == '1.99.1'
+          sp.run(['cargo','build','--locked','--bin','horizon-launcher'], cwd='launcher',check=True)
+      - name: Request isolation without an installation and reject fallback to ordinary Play
+        timeout-minutes: 2
+        shell: python
+        run: |
+          import json, os, shutil, subprocess as sp, tempfile
+          from pathlib import Path
+          launcher = Path("launcher/target/debug/horizon-launcher.exe").resolve(strict=True)
+          with tempfile.TemporaryDirectory() as tmp:
+              work = Path(tmp)
+              env = dict(os.environ)
+              for key in ("HORIZON_LAUNCHER_HOME","HORIZON_HOME","HORIZON_LAUNCHER_TRASH",
+                          "HORIZON_LAUNCHER_CLIPBOARD","HORIZON_LAUNCHER_DESKTOP","XDG_DATA_HOME","XDG_CONFIG_HOME"):
+                  folder = work / key
+                  folder.mkdir()
+                  env[key] = str(folder)
+              canary = work / "unused.json"
+              env["HORIZON_CONTROL"] = str(canary)
+              requests = [
+                  ("initialize", dict(protocolVersion="2025-06-18", capabilities={}, clientInfo=dict(name="qa",version="1"))),
+                  ("tools/list", {}),
+                  ("tools/call", dict(name="play_isolated", arguments=dict(instance="unavailable",mode="logic"))),
+                  ("tools/call", dict(name="game_state", arguments={})),
+              ]
+              data = "".join(json.dumps(dict(jsonrpc="2.0",id=i,method=method,params=params))+"\n"
+                             for i,(method,params) in enumerate(requests,1))
+              result = sp.run([launcher,"mcp"],cwd=work,env=env,input=data,stdout=sp.PIPE,stderr=sp.PIPE,
+                              text=True,encoding="utf8",timeout=45,check=True,creationflags=sp.CREATE_NO_WINDOW)
+              replies = {x["id"]:x for x in map(json.loads,result.stdout.splitlines()) if "id" in x}
+              assert replies[1]["result"]["serverInfo"]["name"] == "horizon-launcher"
+              assert "play_isolated" in {v["name"] for v in replies[2]["result"]["tools"]}
+              assert replies[3]["result"].get("isError")
+              assert replies[4]["error"]["code"] == -32602
+              assert "No isolated game is running." in replies[4]["error"]["message"]
+              assert not canary.exists()
+              print("PASS: refusal stays pinned to the isolated launcher session")
+          out = Path(os.environ["RUNNER_TEMP"]) / "qualification"
+          out.mkdir()
+          shutil.copyfile(launcher,out / launcher.name)
+      - name: Encrypt only the launcher for the Windows fixture
+        shell: python
+        run: |
+          import pathlib, os, subprocess, zipfile, json, hashlib
+          tmp = pathlib.Path(os.environ['RUNNER_TEMP'])
+          folder = tmp / 'qualification'
+          cert = tmp / 'recipient.crt'
+          cert.write_text("""-----BEGIN CERTIFICATE-----
+          MIIEFTCCAn2gAwIBAgIUDDuM2LkdPABabUHdV67ruGmOr4IwDQYJKoZIhvcNAQEL
+          BQAwGjEYMBYGA1UEAwwPd2luZG93bGVzcy10ZXN0MB4XDTI2MTIyNzE5NDQzN1oX
+          DTI2MTIzMDE5NDQzN1owGjEYMBYGA1UEAwwPd2luZG93bGVzcy10ZXN0MIIBojAN
+          BgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAw8/oTkyJz/gpCiQlM52tiZmIaeA9
+          f4iijWrrELVDO4hc4zRtfwt9wZkIqe9CWPywJ0ergmePnM+eGKLy8hJ1DRKf7mPw
+          fHHQr67DNP77zhOsT2GfTe65plBpX7mMkT+tInalJ8xvN8+zpQ5bkiFNwz9PYpzN
+          Bjya2EwsIO9wsdAckGoXRF4nUAlUbxkVxy6HEFxM2Ium7pEY/vKZd+NEIJLLOkST
+          apLs8OcIA46KW2b9fPsDB97GpbkN/WPgyBaXgCGcjr/QbK1gcaFGi+AS/+FK3E6J
+          k5I9EfDUuR5NWQVyrub2R2Gd+l2efBMnzgpdEIRXMl8e50O1eESlSDoTmq3shxjk
+          +TrFsyaRfLmkhIZrXgYO8zocwIaf+k1QtaWYfmQfv3I/APz6dhHMmpTPUXGAs5da
+          Kgk0U8lnoXS7xExJjK9G7BYWWhd6qP5kd1D+19M62Y+4kV/WaDQ0ZU68P0J2hcbO
+          N3NTTsSD6OrA26L5aBFetkX47p5lDLoy9XnHAgMBAAGjUzBRMB0GA1UdDgQWBBS+
+          rJO6foSFyvnSAlhlk9aDk9g+KzAfBgNVHSMEGDAWgBS+rJO6foSFyvnSAlhlk9aD
+          k9g+KzAPBgNVHRMBAf8EBTADAQH/MA0GCSqGSIb3DQEBCwUAA4IBgQCUmhy36JSM
+          H/X5iREJRxNVF7j1x6GHrXB3r1CGJh+ngWhNzaw5SgJu/+1WKoJ857HwlIuoEBVh
+          /3fYriBdiK3R8dJbGb+5jOONAS69HmMgw3kjtsAphHVDYoSWswHHHK/cGHp9kT2v
+          AhZRunovBAUrtQ/IE+QjdY934szF1KGMaYOrIhxDY+A9LrnvG56Z4M8luiyZC5HT
+          6kUINz3QA40B0jXZlJ9I412UNr1c0M3iotbWMWJkl33YpRPrKOOpmWmDb3VRMf1o
+          IsG/+1wgMxNnVBV+JAEjnY1LFBK5wWx5JYNx9IQ9XRNSfSCv6sDZlkQCgWwVlmeu
+          jmgZpzdyvOA+QMUhT//QRY3c81jzAVGq7xQ74Su8hFrpAL9I/8SbkommZkBIcl7e
+          +2fd7xD/6x61wsmzt4XT22H/HDfVtsx2GGxFgcvkN1fQU5+rAoXSqWYdsPgtVSxm
+          4r7NrkL9DbC/3ve8+R2xrFSdNiwS3P9IxCuEFbeI6riYTKSQCYLWT0E=
+          -----END CERTIFICATE-----""",encoding='ascii')
+          checks = {}
+          with zipfile.ZipFile(tmp/'tests.zip','w',compression=zipfile.ZIP_DEFLATED,compresslevel=4) as bundle:
+              for f in sorted(folder.glob('*.exe')):
+                  with f.open('rb') as stream:
+                      checks[f.name] = hashlib.file_digest(stream,'sha256').hexdigest()
+                  bundle.write(f,f.name)
+              bundle.writestr('manifest.json',json.dumps(dict(revision=os.environ['SOURCE'],files=checks)))
+          subprocess.run([r'C:\Program Files\Git\usr\bin\openssl.exe','cms','-encrypt','-binary','-aes-256-gcm',
+                          '-outform','DER','-in',tmp/'tests.zip','-out',tmp/'qualification.cms',cert],check=True)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: sealed-windows-launcher
+          path: ${{ runner.temp }}/qualification.cms
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
