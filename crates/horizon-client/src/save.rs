@@ -54,6 +54,8 @@ use std::{
 pub const VERSION_NAME: &str = horizon_core::VANILLA_VERSION;
 
 mod gateway;
+mod lod_sections;
+use lod_sections::GridSections;
 #[cfg(test)]
 mod lod_tests;
 #[cfg(test)]
@@ -4976,13 +4978,18 @@ struct SavedLodSampler<G: ChunkGenerator> {
     waiting: bool,
 }
 impl<G: ChunkGenerator> SavedLodSampler<G> {
-    fn read_columns(&self, key: (i32, i32)) -> Option<LodObservation> {
+    fn read_columns(
+        &self,
+        key: (i32, i32),
+        sections: Option<&mut GridSections>,
+    ) -> Option<LodObservation> {
         let save = &self.generator.save;
         let observation = save.lod_surfaces_shared(
             key.0,
             key.1,
             &self.generator.registry,
             &self.generator.biomes,
+            sections,
         );
         // A failed read carries the time of the attempt as its expiry.
         // Recheck after I/O so the earlier grid time cannot make it
@@ -5006,7 +5013,7 @@ impl<G: ChunkGenerator> SavedLodSampler<G> {
             self.cache.touch(slot);
         }
         if slot == END || !self.cache.slots[slot as usize].data.current(revision, now) {
-            let observation = self.read_columns(key)?;
+            let observation = self.read_columns(key, None)?;
             if slot == END {
                 slot = self.cache.insert(key, observation);
             } else {
@@ -5146,6 +5153,7 @@ impl<G: ChunkGenerator> crate::streaming::LodSampler for SavedLodSampler<G> {
             (side + ((origin & 15) / stride) as usize).div_ceil((16 / stride) as usize)
         };
         let mut revisions = Vec::with_capacity(chunks(x) * chunks(z));
+        let mut sections = GridSections::default();
         let start = Instant::now();
         let mut deadline = start + LOD_REGION_TTL.max(LOD_DECODED_TTL);
         let mut dz = 0;
@@ -5162,7 +5170,7 @@ impl<G: ChunkGenerator> crate::streaming::LodSampler for SavedLodSampler<G> {
                 let direct;
                 let observation =
                     if stride == 16 && len > WORKER_LIMIT && self.cache.find(key) == END {
-                        let Some(answer) = self.read_columns(key) else {
+                        let Some(answer) = self.read_columns(key, Some(&mut sections)) else {
                             return Vec::new();
                         };
                         direct = answer;
@@ -5213,6 +5221,8 @@ impl<G: ChunkGenerator> crate::streaming::LodSampler for SavedLodSampler<G> {
             }
             dz = bottom;
         }
+        // Release the keys and scratch before the generator allocates its own grid.
+        drop(sections);
         // A saved air column is also authoritative. Only the observation
         // above decides what may be skipped, never the contents of a cell.
         if missing {
@@ -5625,6 +5635,7 @@ impl SaveDir {
         z: i32,
         assets: &crate::assets::Assets,
         biomes: &Biomes,
+        sections: Option<&mut GridSections>,
     ) -> LodObservation {
         let revision = self.lod_revision((x, z)).load(Ordering::Acquire);
         let now = Instant::now();
@@ -5647,11 +5658,12 @@ impl SaveDir {
             // A positive header cannot tell us that the body is missing.
             // Retry failed reads immediately. A decoded but unfinished
             // chunk can still use the original membership deadline.
-            let (columns, expires) = match self.decode_saved_lod(input, x, z, assets, biomes) {
-                Ok(Some(columns)) => (Some(columns), now + LOD_DECODED_TTL),
-                Ok(None) => (None, miss_expires),
-                Err(_) => (None, now),
-            };
+            let (columns, expires) =
+                match self.decode_saved_lod(input, x, z, assets, biomes, sections) {
+                    Ok(Some(columns)) => (Some(columns), now + LOD_DECODED_TTL),
+                    Ok(None) => (None, miss_expires),
+                    Err(_) => (None, now),
+                };
             LodObservation {
                 revision,
                 expires,
@@ -5762,7 +5774,9 @@ impl SaveDir {
         z: i32,
         assets: &crate::assets::Assets,
         biomes: &Biomes,
+        mut sections: Option<&mut GridSections>,
     ) -> Result<Option<LodSurfaces>> {
+        let mut field = None;
         let pending;
         let from_disk;
         let root = if let LodInput::Pending(record) = input {
@@ -5770,12 +5784,19 @@ impl SaveDir {
             pending.as_ref()
         } else {
             // Far-only reads must not populate the gameplay region cache across the whole view.
-            let mut root = RegionFile::read_chunk(
+            let record = RegionFile::read_chunk(
                 self.region_path("region", x >> 5, z >> 5),
                 ChunkPos::new(x, z),
             )?
-            .ok_or("saved chunk disappeared")?
-            .nbt(Limits::default())?;
+            .ok_or("saved chunk disappeared")?;
+            let mut root = if let Some(cache) = sections.as_deref_mut() {
+                let (root, range) = cache.read(&record)?;
+                field = range;
+                root
+            } else {
+                record.nbt(Limits::default())?
+            };
+            drop(record);
             self.upgrade_record(Folder::Region, &mut root)?;
             from_disk = root;
             &from_disk
@@ -5787,14 +5808,22 @@ impl SaveDir {
         {
             return Ok(None);
         }
-        decode_lod_surfaces(
-            root,
-            assets,
-            biomes,
-            self.shape.column(),
-            self.shape.sky_light,
-            self.lod_materials.as_ref(),
-        )
+        // The decoder reads only sections. Every record still passes its
+        // own address, status and revision checks, even on a byte match.
+        let fresh = || {
+            decode_lod_surfaces(
+                root,
+                assets,
+                biomes,
+                self.shape.column(),
+                self.shape.sky_light,
+                self.lod_materials.as_ref(),
+            )
+        };
+        match (sections, field) {
+            (Some(cache), Some(range)) => cache.decode(range, fresh),
+            _ => fresh(),
+        }
         .map(Some)
         .ok_or_else(|| "invalid saved terrain".into())
     }
@@ -6603,7 +6632,7 @@ mod tests {
             .unwrap();
         let reopened = SaveDir::new(dir.clone(), LevelShape::OVERWORLD);
         let surfaces = reopened
-            .lod_surfaces_shared(-2, 3, &assets, &biomes)
+            .lod_surfaces_shared(-2, 3, &assets, &biomes, None)
             .columns
             .expect("saved summary");
         assert_eq!(surfaces[0].surface.unwrap().height, 110);
@@ -6683,14 +6712,14 @@ mod tests {
             .unwrap();
         assert!(
             reopened
-                .lod_surfaces_shared(-3, 3, &assets, &biomes)
+                .lod_surfaces_shared(-3, 3, &assets, &biomes, None)
                 .columns
                 .is_none(),
             "unfinished proto saves must not suppress complete decoration"
         );
         let nether = SaveDir::new(dir.clone(), LevelShape::NETHER);
         let dark = nether
-            .lod_surfaces_shared(-2, 3, &assets, &biomes)
+            .lod_surfaces_shared(-2, 3, &assets, &biomes, None)
             .columns
             .unwrap();
         assert!(
@@ -9102,7 +9131,7 @@ mod far_census {
                 let all_saved = width <= SAVED_LOD_STRIDE
                     && (x.div_euclid(16)..=(x + 18 * width - 1).div_euclid(16)).all(|cx| {
                         (z.div_euclid(16)..=(z + 18 * width - 1).div_euclid(16)).all(|cz| {
-                            save.lod_surfaces_shared(cx, cz, &assets, &biomes)
+                            save.lod_surfaces_shared(cx, cz, &assets, &biomes, None)
                                 .columns
                                 .is_some()
                         })
