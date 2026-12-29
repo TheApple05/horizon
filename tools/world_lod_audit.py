@@ -42,32 +42,54 @@ _MEMBER_BYTES = 4096
 STAGES = set("empty structure_starts structure_references biomes terrain features initialize_light light spawn full".split())
 
 
+def _linked(info):
+    # Windows name-surrogate tags include both symbolic links and junctions.
+    # is_symlink() alone misses junctions, including on Python 3.11.
+    return stat.S_ISLNK(info.st_mode) or bool(getattr(info, "st_reparse_tag", 0) & 0x20000000)
+
+
+def _directory(folder):
+    try:
+        info = folder.lstat()
+    except FileNotFoundError:
+        return False
+    if _linked(info):
+        raise ValueError(f"linked directory: {folder}")
+    if not stat.S_ISDIR(info.st_mode):
+        raise ValueError(f"invalid directory: {folder}")
+    return True
+
+
 def catalog(db, root):
     # On-disk primary-key order avoids holding all paths or chunk IDs in RAM.
     db.execute("PRAGMA cache_size=-1024")
-    db.execute("CREATE TABLE files(dim, rx, rz, path, PRIMARY KEY(dim,rx,rz)) WITHOUT ROWID")
+    db.execute("CREATE TABLE files(dim, rx, rz, path, identity TEXT UNIQUE, "
+               "PRIMARY KEY(dim,rx,rz)) WITHOUT ROWID")
 
     def register(file, dim):
         match = re.fullmatch(r"r\.(-?[0-9]+)\.(-?[0-9]+)\.mca", file.name)
-        if not match or not file.is_file(follow_symlinks=False):
-            raise ValueError(f"invalid region: {file.path}")
         # DirEntry.stat can return zero for the link count on Windows.
-        if Path(file.path).lstat().st_nlink != 1:
+        info = Path(file.path).lstat()
+        if not match or _linked(info) or not stat.S_ISREG(info.st_mode):
+            raise ValueError(f"invalid region: {file.path}")
+        if info.st_nlink != 1:
             raise ValueError(f"region has multiple links: {file.path}")
+        # Bind mounts do not add a link. File IDs can exceed SQLite's i64.
+        if not info.st_ino:
+            raise ValueError(f"missing region file identity: {file.path}")
+        identity = f"{info.st_dev}:{info.st_ino}"
         x, z = map(int, match.groups())
         if file.name != f"r.{x}.{z}.mca":
             raise ValueError(f"invalid region name: {file.name}")
         if not all(-(2**26) <= n < 2**26 for n in (x, z)):
             raise ValueError(f"chunk coordinate overflow: {file.name}")
         try:
-            db.execute("INSERT INTO files VALUES(?,?,?,?)", (dim, x, z, file.path))
+            db.execute("INSERT INTO files VALUES(?,?,?,?,?)", (dim, x, z, file.path, identity))
         except sqlite3.IntegrityError:
             raise ValueError(f"duplicate region {dim} ({x}, {z})") from None
 
     def visit(folder, dim=None, parts=None):
-        if folder.is_symlink():
-            raise ValueError(f"linked directory: {folder}")
-        if not folder.exists():
+        if not _directory(folder):
             return
         with os.scandir(folder) as entries:
             for entry in entries:
@@ -76,9 +98,9 @@ def catalog(db, root):
                 if dim is not None and entry.name.casefold().endswith(".mca"):
                     register(entry, dim)
                 elif parts is not None:
-                    if entry.is_symlink():
+                    if entry.is_symlink() or (os.name == "nt" and _linked(entry.stat(follow_symlinks=False))):
                         raise ValueError(f"linked dimension entry: {entry.path}")
-                    if entry.is_dir():
+                    if entry.is_dir(follow_symlinks=False):
                         # A region folder can also be part of another ID, e.g.
                         # lab:hill and lab:hill/region/cave. Visit its children.
                         owner = None
@@ -90,8 +112,8 @@ def catalog(db, root):
 
     legacy = {}
     for name, dim in (("", "overworld"), ("DIM-1", "the_nether"), ("DIM1", "the_end")):
-        if (root / name).is_symlink():
-            raise ValueError(f"linked dimension: {name}")
+        if not _directory(root / name):
+            continue
         before = db.total_changes
         visit(root / name / "region", "minecraft:" + dim)
         legacy[dim] = db.total_changes - before
@@ -483,7 +505,7 @@ def inspect_record(f, size, row, totals, validated=None):
             info = path.lstat()
         except FileNotFoundError:
             raise ValueError("missing_external") from None
-        if not stat.S_ISREG(info.st_mode):
+        if _linked(info) or not stat.S_ISREG(info.st_mode):
             raise ValueError("invalid_external")
         n = info.st_size
         totals["external_bytes"] += n
@@ -544,7 +566,7 @@ def audit(root, manifest=None, bounds=None, *, observe=None):
         if shadowed:
             errors["shadowed_legacy_regions"] = shadowed
         emit(format="horizon-anvil-inventory-v2")
-        for dim, rx, rz, path in db.execute("SELECT * FROM files ORDER BY dim,rx,rz"):
+        for dim, rx, rz, path in db.execute("SELECT dim,rx,rz,path FROM files ORDER BY dim,rx,rz"):
             rectangle = rectangles.get(dim)
             if rectangle:
                 x0, z0, x1, z1 = rectangle
@@ -619,8 +641,9 @@ def main(argv=None):
                         help="require a rectangle of chunks, repeat for different dimensions")
     args = parser.parse_args(argv)
     try:
-        root = args.world.resolve(strict=True)
-        if args.manifest and args.manifest.resolve().is_relative_to(root):
+        root = args.world
+        resolved = root.resolve(strict=True)
+        if args.manifest and args.manifest.resolve().is_relative_to(resolved):
             raise ValueError("write the manifest outside the world")
         bounds = [(dim, *map(int, coordinates)) for dim, *coordinates in args.bounds or []]
         _rectangles(bounds)  # Validate every argument before creating a manifest.

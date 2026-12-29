@@ -56,6 +56,14 @@ directory. Inspect unresolved markers in the original snapshot first.
 Advisory locking does not protect against writers that ignore it or establish
 crash durability.
 
+The inventory rejects directory symlinks and Windows junctions at the world
+root and along each dimension path. A junction to the overworld could supply
+all of a missing dimension's chunks. The scanner also requires a nonzero
+file ID for each region header and rejects repeated device and file ID pairs
+across paths, even when a bind mount leaves the link count at one. These
+checks finish before the first manifest row. Use independent files on a
+filesystem that reports stable identities for the frozen snapshot.
+
 ```sh
 python3 tools/world_lod_audit.py "$WORLD" --manifest "$REPORT/world.jsonl" \
   --bounds minecraft:overworld -32 0 32 1
