@@ -2517,11 +2517,16 @@ impl Lod {
         }
         drop(keys);
         let mut chunks: Vec<_> = chunks.into_iter().collect();
-        chunks.sort_unstable_by_key(|&(x, z)| {
-            let dx = i64::from(x * 16 + 8 - camera[0]);
-            let dz = i64::from(z * 16 + 8 - camera[1]);
-            dx * dx + dz * dz
-        });
+        // Retiring columns can be across the world from the new camera.
+        // Even i64 can overflow when squaring the whole block distance.
+        // (16*x + 8 - eye)² = 32*x*(8*x + 8 - eye) + (8 - eye)².
+        // Drop the shared scale and offset. Chunk coordinates fit in 28
+        // signed bits, so both contributions and their sum fit in i64.
+        let axis = |chunk: i32, eye: i32| {
+            let x = i64::from(chunk);
+            x * (8 * x + 8 - i64::from(eye))
+        };
+        chunks.sort_unstable_by_key(|&(x, z)| axis(x, camera[0]) + axis(z, camera[1]));
         chunks.truncate(DETAIL_REQUEST);
         if !chunks.is_empty() {
             self.detail_request_pending = true;
@@ -4623,6 +4628,65 @@ mod tests {
                 .collect::<Vec<_>>(),
             keys
         );
+    }
+
+    #[test]
+    fn detail_chunks_keep_the_nearest_centers_across_a_large_camera_move() {
+        for camera in [
+            [i32::MIN, i32::MAX],
+            [i32::MAX, i32::MIN],
+            [i32::MIN, i32::MIN],
+            [i32::MAX, i32::MAX],
+            [0, -1],
+            [-17, 8],
+        ] {
+            let mut lod = Lod::scheduler_for_test();
+            // One fine column followed by complete level-two tiles. The
+            // last tile overshoots the request limit by one chunk.
+            let [x, z] = camera.map(|v| v.div_euclid(16));
+            lod.retiring.insert((x, z));
+            lod.plan.nodes.insert(TileKey { x, z, level: 0 });
+            let mut source = FxHashSet::from_iter([(x, z)]);
+            let [left, top] = camera.map(|v| {
+                if v < 0 {
+                    i32::MAX / 64 - 7
+                } else {
+                    i32::MIN / 64
+                }
+            });
+            for n in 0..(DETAIL_REQUEST / 16) as i32 {
+                let x = left + n % 8;
+                let z = top + n / 8;
+                lod.active.insert(TileKey { x, z, level: 2 });
+                for i in 0..16 {
+                    source.insert((x * 4 + i % 4, z * 4 + i / 4));
+                }
+            }
+            assert_eq!(source.len(), DETAIL_REQUEST + 1);
+            lod.detail_request_at = std::time::Instant::now() - std::time::Duration::from_secs(1);
+            lod.request_detail(camera);
+            let Some(Job::RequestDetail { chunks, center, .. }) =
+                lod.shared.jobs.lock().unwrap().pop_front()
+            else {
+                panic!("missing detail request");
+            };
+            assert_eq!(center, camera);
+            let distance = |&(x, z): &(i32, i32)| {
+                let dx = i128::from(x) * 16 + 8 - i128::from(camera[0]);
+                let dz = i128::from(z) * 16 + 8 - i128::from(camera[1]);
+                dx * dx + dz * dz
+            };
+            let mut expected: Vec<_> = source.iter().map(distance).collect();
+            expected.sort_unstable();
+            assert_eq!(chunks.len(), DETAIL_REQUEST);
+            assert!(chunks.iter().all(|p| source.remove(p)));
+            assert!(
+                chunks
+                    .iter()
+                    .map(distance)
+                    .eq(expected[..DETAIL_REQUEST].iter().copied())
+            );
+        }
     }
 
     #[test]
