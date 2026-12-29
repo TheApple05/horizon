@@ -24,6 +24,13 @@ impl<T> Run<T> {
     pub fn with_capacity(capacity: usize) -> Self {
         Self(VecDeque::with_capacity(capacity))
     }
+    /// Reserve space for an imminent batch. The deque is already contiguous.
+    pub fn try_reserve(
+        &mut self,
+        additional: usize,
+    ) -> Result<(), std::collections::TryReserveError> {
+        self.0.try_reserve(additional)
+    }
     /// One piece again after a step that may have wrapped the storage round. A wrap moves every element once, so
     /// room is left for the pushes to come: a list near its capacity would wrap at every push.
     fn settle(&mut self) {

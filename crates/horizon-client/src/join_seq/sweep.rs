@@ -83,6 +83,11 @@ impl<T> Index<usize> for Parts<'_, T> {
 }
 
 impl<T> Sweep<T> {
+    /// A new arrival goes to the suffix. Keep the pass boundary and every index.
+    pub fn reserve_rows(&mut self, total: usize) {
+        let _ = self.rest.0.try_reserve(total.saturating_sub(self.len()));
+    }
+
     pub fn parts(&self) -> Parts<'_, T> {
         Parts(self.prefix.as_ref().map_or(&[], |p| &p[..]), &self.rest)
     }

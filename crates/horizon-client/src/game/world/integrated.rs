@@ -110,6 +110,8 @@ pub(in crate::game) struct Flags {
     pace: Mutex<pace::Pace>,
     /// True only while the owner window is budgeting flight receipts.
     owner_draining: AtomicBool,
+    /// Advisory storage only. The client still creates each row from its packet.
+    owner_tnt_capacity: AtomicU32,
     /// `options.renderDistance` and `options.simulationDistance`, which the
     /// server follows while it runs (IntegratedServer.tickServer).
     render_distance: AtomicI32,
@@ -424,6 +426,10 @@ impl Integrated {
     }
     pub(in crate::game) fn set_owner_draining(&self, active: bool) {
         self.flags.owner_draining.store(active, Ordering::Relaxed);
+    }
+
+    pub(in crate::game) fn take_tnt_capacity(&self) -> usize {
+        self.flags.owner_tnt_capacity.swap(0, Ordering::Relaxed) as usize
     }
 
     pub(in crate::game) fn advance_presentation(&self, budget: Option<Duration>) -> bool {
@@ -1251,6 +1257,27 @@ impl Game<'_> {
             .is_some_and(|serving| serving.flags.stop.load(Ordering::Acquire))
     }
 
+    fn owner_tnt_capacity(&self) -> u32 {
+        // Restrict speculative room to a large pairing already tracked by
+        // this game's memory connection in the active dimension. A remote
+        // peer cannot ask the client to reserve an arbitrary number of rows.
+        if self.tnts.len() < 65_536 {
+            return 0;
+        }
+        let (Some(host), Some(server)) = (&self.lan, &self.serving) else {
+            return 0;
+        };
+        let Some(owner) = host.hub.guests.iter().find(|g| {
+            g.loaded
+                && g.uuid == server.owner
+                && g.address == horizon_client::lan::conn::MEMORY_ADDRESS
+                && g.dimension == self.dim.id()
+        }) else {
+            return 0;
+        };
+        owner.tracker.len().min(self.tnts.len()).min(1 << 20) as u32
+    }
+
     fn solo_delivery_queue(&self, flags: &Flags) -> usize {
         if !flags.owner_draining.load(Ordering::Relaxed)
             || flags.published.load(Ordering::Relaxed) != 0
@@ -1372,6 +1399,9 @@ impl Game<'_> {
                         self.debug_charts.smoothed_tick_ms.to_bits(),
                         Ordering::Relaxed,
                     );
+                    flags
+                        .owner_tnt_capacity
+                        .store(self.owner_tnt_capacity(), Ordering::Relaxed);
                     self.publish_terrain(flags);
                 }
                 Ok(())

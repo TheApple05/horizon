@@ -47,6 +47,13 @@ pub struct EntityMirror {
 }
 
 impl EntityMirror {
+    /// Preallocate storage only. Replay order and the data cursor stay intact.
+    pub fn reserve_rows(&mut self, total: usize) {
+        let _ = self
+            .entities
+            .try_reserve_exact(total.saturating_sub(self.entities.len()));
+    }
+
     /// Movement, velocity and data can follow each other for a row, then
     /// move on in pairing order. Confirm the actual key
     /// before using its dense slot, including after a swap or fresh level.

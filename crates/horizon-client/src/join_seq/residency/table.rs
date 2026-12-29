@@ -101,6 +101,11 @@ macro_rules! forget_row {
     }};
 }
 impl EntityTable {
+    /// Preallocate space without draining the journal or admitting any entity.
+    pub fn reserve_rows(&mut self, total: usize) {
+        let _ = self.rows.try_reserve(total.saturating_sub(self.rows.len()));
+    }
+
     /// Observe this game's existing structural-event sink.
     pub fn new(journal: Journal) -> Self {
         Self {

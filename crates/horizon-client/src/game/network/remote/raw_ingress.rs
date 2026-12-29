@@ -295,8 +295,30 @@ impl Game<'_> {
             return Ok(());
         };
         let is_local = r.session.address == "local";
-        let mut events = std::mem::take(&mut r.backlog);
         let started = flight.then(Instant::now);
+        if flight
+            && is_local
+            && self.tnts.len() >= 4096
+            && let Some(server) = &self.integrated
+        {
+            let target = server.take_tnt_capacity();
+            // Grow while the existing tables are still small. Rehashing
+            // nearly a million entries at once can stall several frames.
+            // A failed hint leaves ordinary incremental growth in place.
+            if target >= 65_536 && target > self.tnts.len().saturating_mul(2) {
+                let rows = (target + 4096).next_multiple_of(4096).min(1 << 20);
+                let _ = r
+                    .entities
+                    .try_reserve(rows.saturating_sub(r.entities.len()));
+                let _ = r
+                    .entity_uuids
+                    .try_reserve(rows.saturating_sub(r.entity_uuids.len()));
+                r.entity_mirror.reserve_rows(rows);
+                self.resident_entities.table.get_mut().reserve_rows(rows);
+                self.tnts.reserve_rows(rows);
+            }
+        }
+        let mut events = std::mem::take(&mut r.backlog);
         let limit = if let Some(now) = started {
             Some(r.flight_drain.allowance(
                 self.frames,
