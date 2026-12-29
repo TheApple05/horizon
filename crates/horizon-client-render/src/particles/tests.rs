@@ -14,6 +14,49 @@ fn empty_engine() -> ParticleEngine {
 }
 
 #[test]
+fn removing_tracking_entities_preserves_surviving_and_final_bodies() {
+    let mut engine = empty_engine();
+    let stale = TrackingBody {
+        feet: [1., 2., 3.],
+        width: 0.5,
+        height: 1.,
+    };
+    let last = TrackingBody {
+        feet: [7., 8., 9.],
+        width: 1.,
+        height: 2.,
+    };
+    for target in [
+        TrackingTarget::Entity(-1),
+        TrackingTarget::LocalPlayer,
+        TrackingTarget::Entity(7),
+        TrackingTarget::Entity(-1),
+        TrackingTarget::Entity(8),
+    ] {
+        engine.tracking_emitter(ParticleOptions::simple(ParticleType::Crit), target, stale);
+    }
+    engine.detach_tracking_entities(
+        |id| id == u32::MAX || id == 8,
+        |id| (id == -1).then_some(last),
+    );
+    // A new owner with the old id must not take back its emitters.
+    engine.detach_tracking_target(TrackingTarget::Entity(-1), || Some(stale));
+    let rows = &engine.emitters;
+    assert_eq!(rows.len(), 5);
+    for i in [0, 3] {
+        assert!(rows[i].target.is_none());
+        assert_eq!(rows[i].body.feet, last.feet);
+        assert_eq!(rows[i].body.height, last.height);
+        assert_eq!(rows[i].body.width, last.width);
+    }
+    assert!(rows[1].target == Some(TrackingTarget::LocalPlayer));
+    assert!(rows[2].target == Some(TrackingTarget::Entity(7)));
+    assert!(rows[4].target.is_none());
+    assert_eq!(rows[4].body.feet, stale.feet);
+    assert!(rows.iter().all(|row| row.remaining == 2));
+}
+
+#[test]
 fn special_particles_wait_for_admission_without_ticking_or_counting() {
     with_empty_particle_level(|level| {
         let mut engine = empty_engine();

@@ -99,11 +99,24 @@ impl Game<'_> {
         if batch {
             self.audio.remove_sound_entities(|id| !keep(id));
         }
+        let batch_emitters = batch && ids.len() >= 8;
+        if batch_emitters {
+            // Mob bodies remain intact until the end of this packet.
+            let mobs = &self.mobs;
+            let index = &mut self.mob_index;
+            self.particles.detach_tracking_entities(&removed, |id| {
+                index
+                    .get(mobs, id as u32)
+                    .map(super::render_tick::mob_tracking_body)
+            });
+        }
         let mut discarded_removed = false;
         // Snapshot before removing passenger keys: a removed passenger can
         // precede its vehicle, whose other seat state still needs clearing.
         for &id in ids {
-            self.detach_remote_tracking_entity(id);
+            if !batch_emitters {
+                self.detach_remote_tracking_entity(id);
+            }
             if !batch {
                 self.audio.remove_sound_entity(id as u32);
             }

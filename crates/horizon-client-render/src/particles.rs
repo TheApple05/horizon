@@ -1893,6 +1893,24 @@ impl ParticleEngine {
             }
         }
     }
+
+    /// All removed entities still have their final bodies. A batched
+    /// packet can detach their emitters in one pass without reordering
+    /// emission or touching the local player.
+    pub fn detach_tracking_entities(
+        &mut self,
+        removed: impl Fn(u32) -> bool,
+        mut last_body: impl FnMut(i32) -> Option<TrackingBody>,
+    ) {
+        for emitter in &mut self.emitters {
+            if let Some(TrackingTarget::Entity(id)) = emitter.target
+                && removed(id as u32)
+            {
+                emitter.body = last_body(id).unwrap_or(emitter.body);
+                emitter.target = None;
+            }
+        }
+    }
     /// `TrackingEmitter.tick`: the spawn attempts use the tracked entity's
     /// current feet and dimensions.
     fn emit(&mut self, options: &ParticleOptions, body: TrackingBody) {
