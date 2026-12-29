@@ -33,6 +33,19 @@ impl EntityIds {
             .is_some_and(|word| word & (1 << (id & 63)) != 0)
     }
 
+    // A page contains at most 16 consecutive IDs, in up to two words.
+    fn page(&self, first: u32, len: usize) -> u64 {
+        debug_assert!(len <= PAGE);
+        let bit = first & 63;
+        let mut key = first >> 6;
+        let mut hits = self.words.get(&key).copied().unwrap_or(0) >> bit;
+        if bit as usize + len > 64 {
+            key = first.wrapping_add(64) >> 6;
+            hits |= self.words.get(&key).copied().unwrap_or(0) << (64 - bit);
+        }
+        hits & ((1 << len) - 1)
+    }
+
     fn forget(&mut self, id: u32) -> bool {
         let key = id >> 6;
         if let Some(word) = self.words.get_mut(&key) {
@@ -387,6 +400,8 @@ enum Coverage {
 
 #[derive(Clone, Copy)]
 struct PageBounds {
+    // Present only while every row has exactly the next ID in join order.
+    first_id: Option<u32>,
     lo: glam::DVec3,
     hi: glam::DVec3,
 }
@@ -394,6 +409,7 @@ struct PageBounds {
 impl Default for PageBounds {
     fn default() -> Self {
         Self {
+            first_id: None,
             lo: glam::DVec3::splat(f64::INFINITY),
             hi: glam::DVec3::splat(f64::NEG_INFINITY),
         }
@@ -501,8 +517,15 @@ impl RenderRows {
             // Copy in whole pages, except for the final, short page.
             debug_assert!(ready.is_multiple_of(PAGE));
             for part in self.rows[ready..].chunks(PAGE) {
-                let mut bounds = PageBounds::default();
-                for row in part {
+                let first = part[0].pose.id;
+                let mut bounds = PageBounds {
+                    first_id: Some(first),
+                    ..Default::default()
+                };
+                for (i, row) in part.iter().enumerate() {
+                    if row.pose.id != first.wrapping_add(i as u32) {
+                        bounds.first_id = None;
+                    }
                     bounds.include(&row.pose);
                 }
                 self.pages.push(bounds);
@@ -557,6 +580,9 @@ impl Prepared {
         let cache = &mut self.inputs;
         if cache.stamp == Some(before) && cache.count == tnts.len() {
             if let Some(row) = cache.rows.get_mut(i) {
+                if row.pose.id != tnts[i].id {
+                    cache.pages[i / PAGE].first_id = None;
+                }
                 *row = RenderRow::copy_from(&tnts[i]);
                 // Only widen a cached page. Rebuilding the snapshot
                 // makes it tight again without rescanning on each packet.
@@ -732,6 +758,24 @@ impl Game<'_> {
                 if models == Coverage::Outside && !collect_shadows {
                     continue;
                 }
+                // Already confirmed TNT cannot be drawn. Re-evaluate the
+                // current bits on every frame, including after an ID reuse.
+                // Nearby shadow candidates still need the original rows.
+                let mut check = done;
+                if let Some(ids) = done
+                    && let Some(first) = pages.get(index).and_then(|p| p.first_id)
+                {
+                    let bits = ids.page(first, part.len());
+                    if bits == 0 {
+                        check = None;
+                    } else if !collect_shadows && bits == (1 << part.len()) - 1 {
+                        #[cfg(feature = "testing")]
+                        {
+                            out.completed += part.len();
+                        }
+                        continue;
+                    }
+                }
                 for row in part {
                     let t = pose(row);
                     // A caster can cross the view without its model entering
@@ -741,7 +785,7 @@ impl Game<'_> {
                     {
                         out.shadows.push((t.id, at));
                     }
-                    if done.is_some_and(|ids| ids.contains(t.id)) {
+                    if check.is_some_and(|ids| ids.contains(t.id)) {
                         #[cfg(feature = "testing")]
                         {
                             out.completed += 1;
@@ -1158,9 +1202,22 @@ mod tests {
             assert!(!discarded.contains(&(id as i32)));
         }
         assert_eq!(discarded.completed.words.len(), 3);
+        for first in [0, 48, 49, 62, 63, 64, u32::MAX - 4] {
+            for len in 1..=PAGE {
+                let bits = discarded.completed.page(first, len);
+                let mut expected = 0;
+                for i in 0..len {
+                    if discarded.completed.contains(first.wrapping_add(i as u32)) {
+                        expected |= 1 << i;
+                    }
+                }
+                assert_eq!(bits, expected);
+            }
+        }
         assert!(!discarded.completed.contains(62));
         assert!(!discarded.remove(&63));
         assert!(!discarded.completed.contains(63));
+        assert_eq!(discarded.completed.page(63, 2), 2);
         assert!(discarded.completed.contains(0));
         assert!(discarded.completed.contains(64));
         assert!(discarded.completed.contains(u32::MAX));
@@ -1344,7 +1401,21 @@ mod tests {
                 if alpha == 0.375 {
                     assert_eq!(game.entity_draw.tnt.inputs.rows.len(), game.tnts.len());
                     let before = game.tnts.stamp();
+                    let page = 71 / PAGE;
+                    assert_eq!(
+                        game.entity_draw.tnt.inputs.pages[page].first_id,
+                        Some(game.tnts[page * PAGE].id)
+                    );
                     game.tnts[71].position.x += 15.5;
+                    game.entity_draw.tnt.refresh_row(before, &game.tnts, 71);
+                    let before = game.tnts.stamp();
+                    // Reuse a slot with an unrelated entity number.
+                    let original = game.tnts[71].id;
+                    game.tnts[71].id = original.wrapping_add(90_000);
+                    game.entity_draw.tnt.refresh_row(before, &game.tnts, 71);
+                    assert_eq!(game.entity_draw.tnt.inputs.pages[page].first_id, None);
+                    let before = game.tnts.stamp();
+                    game.tnts[71].id = original;
                     game.entity_draw.tnt.refresh_row(before, &game.tnts, 71);
                     let before = game.tnts.stamp();
                     game.tnts[71].velocity.x += 1.25;
