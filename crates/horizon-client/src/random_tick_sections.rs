@@ -165,28 +165,6 @@ fn mask_slot(
     }
     &mut masks[index]
 }
-/// Set the bits of `bits` for the 16-block groups `first..=last` (`last < 256`),
-/// a whole word at a time.
-fn set_groups(bits: &mut [u64; 4], first: usize, last: usize) {
-    debug_assert!(first <= last && last < 256);
-    let (fw, lw) = (first >> 6, last >> 6);
-    let lo = u64::MAX << (first & 63);
-    let hi = if last & 63 == 63 {
-        u64::MAX
-    } else {
-        (1u64 << ((last & 63) + 1)) - 1
-    };
-    if fw == lw {
-        bits[fw] |= lo & hi;
-        return;
-    }
-    bits[fw] |= lo;
-    for w in fw + 1..lw {
-        bits[w] = u64::MAX;
-    }
-    bits[lw] |= hi;
-}
-
 /// Vanilla keeps a count of randomly ticking blocks and fluids per section,
 /// updated by every `setBlockState`, and ticks the sections where it is above
 /// zero. Here a section's answer is read from its blocks after any edit:
@@ -430,37 +408,45 @@ impl RandomTickSections {
                 [0; 4]
             });
         }
-        let mut ids = [0u16; 4096];
-        if let Some(palette) = blocks.unpack_ids(&mut ids) {
-            // ServerLevel.tickChunk's per-state eligibility is constant
-            // across a section: resolve it once per palette entry, not
-            // once per block when an edited section rebuilds its mask.
-            let mut candidates = [false; 256];
-            for (i, &state) in palette.iter().enumerate() {
-                candidates[i] = candidate(state);
-            }
-            let mut bits = [0u64; 4];
-            // A run of one palette id fills its groups at once, which is
-            // how terrain sections are stored; a run of one block is the
-            // per-block loop below it was replaced by.
-            let mut i = 0;
-            while i < 4096 {
-                let id = ids[i];
-                let mut j = i + 1;
-                while j < 4096 && ids[j] == id {
-                    j += 1;
-                }
-                if candidates[id as usize] {
-                    set_groups(&mut bits, i >> 4, (j - 1) >> 4);
-                }
-                i = j;
-            }
-            RandomTickMask(bits)
-        } else {
+        let Some(palette) = blocks.palette() else {
             let mut states = [0u32; 4096];
             blocks.unpack(&mut states);
-            RandomTickMask::of(&states, candidate)
+            return RandomTickMask::of(&states, candidate);
+        };
+
+        // Resolve eligibility once per palette entry. Only IDs in the
+        // stored cells can set a bit, even if the palette has stale states.
+        let mut bits = [0u64; 4];
+        if blocks.bits() == 4 {
+            // A packed word is exactly one row. Map its nibbles to 0/1
+            // using the engine's SIMD dispatch or its scalar fallback.
+            let mut remap = [0u8; 16];
+            for (i, &state) in palette.iter().enumerate() {
+                remap[i] = u8::from(candidate(state));
+            }
+            let mut rows = [0u64; 256];
+            horizon_simd::pack::remap_u4_words(&blocks.words_cow(), &remap, &mut rows);
+            for (word, group) in bits.iter_mut().zip(rows.chunks_exact(64)) {
+                for (i, &row) in group.iter().enumerate() {
+                    *word |= u64::from(row != 0) << i;
+                }
+            }
+        } else {
+            // Wider IDs can straddle row boundaries. Decode eligibility
+            // directly and compare each complete row with zero.
+            let mut map = [0u16; 256];
+            for (i, &state) in palette.iter().enumerate() {
+                map[i] = u16::from(candidate(state));
+            }
+            let mut cells = [0u16; 4096];
+            blocks.unpack_ids_mapped_u16(&mut cells, &map);
+            for (word, group) in bits.iter_mut().zip(cells.chunks_exact(1024)) {
+                for (i, row) in group.chunks_exact(16).enumerate() {
+                    *word |= u64::from(row != [0u16; 16]) << i;
+                }
+            }
         }
+        RandomTickMask(bits)
     }
 }
 
@@ -606,6 +592,25 @@ mod tests {
             }
             assert_eq!(actual, oracle);
             assert_eq!(after.random_tick_value as u32, value);
+        }
+    }
+
+    #[test]
+    fn sparse_candidates_at_row_ends_survive_each_local_palette_width() {
+        for n in [16, 17, 33, 65, 129, 256] {
+            let mut states = std::array::from_fn::<_, 4096, _>(|i| i as u32 % (n - 1));
+            for row in [0, 1, 62, 63, 65, 128, 190, 255] {
+                states[row * 16 + (row & 1) * 15] = n - 1;
+            }
+            let section = Section {
+                blocks: Section::from_blocks(&states),
+                ..Default::default()
+            };
+            let eligible = |id| id == n - 1;
+            assert_eq!(
+                RandomTickSections::candidate_mask(&section, eligible),
+                RandomTickMask::of(&states, eligible),
+            );
         }
     }
 
