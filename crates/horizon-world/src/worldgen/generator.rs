@@ -2223,6 +2223,28 @@ enum Biomes<'a, 'b> {
         &'a mut BiomeMemo,
     ),
 }
+// Multi-noise search keeps the previous leaf on a climate tie. Mappers
+// can wrap that search. Shared cells also use the first answer encountered.
+// In those cases keep both the geometry and the material queries in order.
+fn lod_skip_mask<'a>(
+    source: &ResolvedBiomeSource,
+    biome_cell: i32,
+    covered: &'a [bool],
+) -> &'a [bool] {
+    if biome_cell == 0
+        && matches!(
+            source,
+            ResolvedBiomeSource::Fixed(_)
+                | ResolvedBiomeSource::Checkerboard(_)
+                | ResolvedBiomeSource::End(_)
+        )
+    {
+        covered
+    } else {
+        &[]
+    }
+}
+
 /// Resolved biomes by quart (`Biomes::Memo`).
 struct BiomeMemo {
     biomes: HashMap<[i32; 3], BiomeId>,
@@ -3136,13 +3158,10 @@ where
                 0
             },
         };
-        // A shared biome cell takes the first answer in traversal order.
-        // A covered column can still decide the biome of a visible neighbor.
-        // Preserve the full band and density lattice in both modes.
-        let independent = biome_memo.cell == 0;
+        let covered = lod_skip_mask(&self.source, biome_memo.cell, covered);
         for dz in 0..side {
             for dx in 0..side {
-                if independent && covered.get(geometry.len()) == Some(&true) {
+                if covered.get(geometry.len()) == Some(&true) {
                     geometry.push((None, None, 0, Vec::new(), BiomeId(0)));
                     continue;
                 }
@@ -4264,6 +4283,96 @@ mod tests {
             }
         }
         assert!(successes > 0 && failures > 0);
+    }
+
+    #[test]
+    fn saved_lod_columns_still_break_climate_ties_for_the_next_column() {
+        use crate::worldgen::biome::MultiNoiseBiomeSource;
+        use horizon_core::{
+            density::{ConstantSampler, GradientSampler, TilingMode},
+            geometry::Axis,
+        };
+
+        let source = ResolvedBiomeSource::MultiNoise(
+            MultiNoiseBiomeSource::from_quantized_json(
+                r#"[
+                    {"coordinates":[[-10,-10],[0,0],[0,0],[0,0],[0,0],[0,0]],"offset":0,"biome":"cold"},
+                    {"coordinates":[[10,10],[0,0],[0,0],[0,0],[0,0],[0,0]],"offset":0,"biome":"warm"}
+                ]"#,
+            )
+            .unwrap(),
+        );
+        let climate = ClimateSampler::new(std::array::from_fn(|i| -> Arc<dyn DensitySampler> {
+            if i == 0 {
+                Arc::new(GradientSampler::new(
+                    Axis::X,
+                    TilingMode::ClampToEdge,
+                    -4,
+                    4,
+                    0.001,
+                    -0.001,
+                ))
+            } else {
+                Arc::new(ConstantSampler(0.))
+            }
+        }));
+        let erosion = ConstantSampler(0.);
+        let next = |skip: &[bool]| {
+            let mut resolver = source.resolver(&climate, &erosion);
+            let mut context = SamplerContext::cached();
+            if skip.first() != Some(&true) {
+                assert_eq!(
+                    resolver.sample(&mut context, [-1, 0, 0]).unwrap(),
+                    "minecraft:warm"
+                );
+            }
+            resolver.sample(&mut context, [0, 0, 0]).unwrap()
+        };
+        let saved = [true, false];
+        assert_eq!(next(&[]), "minecraft:warm");
+        assert_eq!(next(&saved), "minecraft:cold");
+        assert_eq!(next(lod_skip_mask(&source, 0, &saved)), next(&[]));
+    }
+
+    #[test]
+    fn only_independent_lod_columns_can_skip_saved_biome_queries() {
+        use crate::worldgen::biome_source::{
+            BiomeMapper, BiomeSourceDefinition, CheckerboardBiomeSource, FixedBiomeSource,
+        };
+
+        #[derive(Debug)]
+        struct Identity;
+
+        impl BiomeMapper for Identity {
+            fn additional_biomes(&self) -> &[String] {
+                &[]
+            }
+            fn map<'a>(
+                &'a self,
+                parent: &'a str,
+                _: [i32; 3],
+            ) -> Result<&'a str, horizon_core::density::SampleError> {
+                Ok(parent)
+            }
+        }
+
+        let saved = [false, true, true, false];
+        for source in [
+            ResolvedBiomeSource::Fixed(FixedBiomeSource {
+                biome: "minecraft:plains".into(),
+            }),
+            ResolvedBiomeSource::Checkerboard(
+                CheckerboardBiomeSource::new(vec!["minecraft:plains".into()], 1).unwrap(),
+            ),
+            BiomeSourceDefinition::End
+                .resolve(&Default::default())
+                .unwrap(),
+        ] {
+            assert_eq!(lod_skip_mask(&source, 0, &saved), &saved);
+            assert!(lod_skip_mask(&source, 4, &saved).is_empty());
+            let mapped = source.with_mapper(Arc::new(Identity)).unwrap();
+            assert!(lod_skip_mask(&mapped, 0, &saved).is_empty());
+        }
     }
 
     /// Reduced far detail paints only the top two blocks of a wide column
