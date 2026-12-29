@@ -126,7 +126,29 @@ impl Service {
     }
     /// Forget the players for whom `keep` is false (they left).
     pub fn retain(&mut self, keep: impl Fn(u32) -> bool) {
+        let before = self.players.len();
         self.players.retain(|&conn, _| keep(conn));
+        if self.players.len() < before {
+            self.prune();
+        }
+    }
+    /// Cancel a departing player's work before their connection number can be reused.
+    pub fn disconnect(&mut self, conn: u32) {
+        if self.players.remove(&conn).is_some() {
+            self.prune();
+        }
+    }
+    fn prune(&mut self) {
+        let live = |conn: &u32| self.players.contains_key(conn);
+        self.ready.retain(|(conn, _)| live(conn));
+        if let Some(worker) = &self.worker {
+            // One lock covers taking a job, cancelling it and posting its
+            // reply. Neither sampling nor sending runs under this lock.
+            let mut queue = lock(&worker.shared.queue);
+            queue.players.retain(|(conn, _)| live(conn));
+            queue.done.retain(|(conn, _)| live(conn));
+            queue.active = queue.active.filter(live);
+        }
     }
     pub fn players(&self) -> usize {
         self.players.len()
@@ -148,20 +170,29 @@ impl Service {
     /// is too busy for waits; one taken frees its player's slot.
     pub fn deliver(&mut self, mut send: impl FnMut(u32, &mut Vec<u8>) -> Delivery) {
         if let Some(worker) = &self.worker {
-            self.ready.extend(lock(&worker.shared.done).drain(..));
+            self.ready.extend(lock(&worker.shared.queue).done.drain(..));
         }
         let players = &mut self.players;
-        self.ready
-            .retain_mut(|(conn, data)| match send(*conn, data) {
+        let before = players.len();
+        self.ready.retain_mut(|(conn, data)| {
+            let Some(player) = players.get_mut(conn) else {
+                return false;
+            };
+            match send(*conn, data) {
                 Delivery::Sent => {
-                    if let Some(p) = players.get_mut(conn) {
-                        p.in_flight = p.in_flight.saturating_sub(1);
-                    }
+                    player.in_flight = player.in_flight.saturating_sub(1);
                     false
                 }
                 Delivery::Busy => true,
-                Delivery::Gone => false,
-            });
+                Delivery::Gone => {
+                    players.remove(conn);
+                    false
+                }
+            }
+        });
+        if players.len() < before {
+            self.prune();
+        }
     }
 }
 
@@ -176,13 +207,15 @@ struct Worker {
 struct WorkerShared {
     queue: Mutex<Queue>,
     wake: Condvar,
-    /// Replies sampled, for [`Service::deliver`].
-    done: Mutex<Vec<(u32, Vec<u8>)>>,
 }
 #[derive(Default)]
 struct Queue {
     /// Each player's tiles, players in turn.
     players: VecDeque<(u32, VecDeque<Job>)>,
+    /// Only one sampling thread. Cleared if its player leaves while
+    /// sampling, even if the next player has the same connection number.
+    active: Option<u32>,
+    done: Vec<(u32, Vec<u8>)>,
     stop: bool,
 }
 impl Worker {
@@ -190,7 +223,6 @@ impl Worker {
         let shared = Arc::new(WorkerShared {
             queue: Mutex::default(),
             wake: Condvar::new(),
-            done: Mutex::default(),
         });
         let worker = shared.clone();
         let thread = thread::Builder::new()
@@ -225,7 +257,10 @@ impl Worker {
                         samplers.remove(&job.level);
                         refusal(r.id)
                     });
-                    lock(&worker.done).push((job.conn, reply));
+                    let mut queue = lock(&worker.queue);
+                    if queue.active.take() == Some(job.conn) {
+                        queue.done.push((job.conn, reply));
+                    }
                 }
             })
             .expect("far terrain server thread");
@@ -249,6 +284,7 @@ impl WorkerShared {
                     queue.players.push_back((conn, jobs));
                 }
                 if job.is_some() {
+                    queue.active = Some(conn);
                     return job;
                 }
                 continue;
@@ -397,5 +433,136 @@ mod tests {
             [true, false]
         );
         assert_eq!(service.players[&1].in_flight, 0);
+    }
+
+    #[test]
+    fn departed_players_leave_no_queued_samples_or_replies_for_the_next_connection() {
+        for departure in [
+            Departure::Left,
+            Departure::Gone,
+            Departure::Retain,
+            Departure::Undrained,
+        ] {
+            check_departure(departure);
+        }
+    }
+
+    enum Departure {
+        Left,
+        Gone,
+        Retain,
+        Undrained,
+    }
+
+    fn check_departure(departure: Departure) {
+        use crate::lod_net::reply_id;
+        use std::sync::mpsc;
+
+        struct Gate {
+            calls: Mutex<Vec<i32>>,
+            entered: mpsc::Sender<()>,
+            resume: Mutex<mpsc::Receiver<()>>,
+        }
+        struct Sampler(Arc<Gate>);
+        impl LodSource for Gate {
+            fn sampler(self: Arc<Self>) -> Box<dyn LodSampler> {
+                Box::new(Sampler(self))
+            }
+        }
+        impl LodSampler for Sampler {
+            fn sample(&mut self, x: i32, z: i32) -> Option<crate::lod::Surface> {
+                if x % 16 == 0 && z == 0 {
+                    lock(&self.0.calls).push(x / 16);
+                    if x == 32 {
+                        self.0.entered.send(()).unwrap();
+                        lock(&self.0.resume)
+                            .recv_timeout(Duration::from_secs(10))
+                            .unwrap();
+                    }
+                }
+                None
+            }
+        }
+
+        let (entered, active) = mpsc::channel();
+        let (release, resume) = mpsc::channel();
+        let source = Arc::new(Gate {
+            calls: Mutex::default(),
+            entered,
+            resume: Mutex::new(resume),
+        });
+        let mut service = Service::new(64, Vec::new());
+        let start = Instant::now();
+        let queue = |service: &mut Service, conn, id| {
+            let packet = request(id, id as i32 * 16);
+            let Verdict::Serve(request) = service.request(conn, &packet, [0.; 3], true, start)
+            else {
+                panic!("request {id} should be admitted");
+            };
+            service.push(Job {
+                conn,
+                level: "fixture".into(),
+                source: source.clone(),
+                request,
+            });
+        };
+        // A finished reply is waiting on a slow connection. The second
+        // job is in the sampler while six more have yet to be sampled.
+        queue(&mut service, 7, 1);
+        let mut ready = false;
+        while !ready && !matches!(departure, Departure::Undrained) {
+            service.deliver(|conn, data| {
+                assert_eq!((conn, reply_id(data)), (7, Some(1)));
+                ready = true;
+                Delivery::Busy
+            });
+            assert!(start.elapsed() < Duration::from_secs(10));
+            thread::yield_now();
+        }
+        for id in 2..=8 {
+            queue(&mut service, 7, id);
+        }
+        active.recv_timeout(Duration::from_secs(10)).unwrap();
+        queue(&mut service, 8, 9);
+        match departure {
+            Departure::Retain => service.retain(|conn| conn != 7),
+            Departure::Left | Departure::Undrained => service.disconnect(7),
+            Departure::Gone => service.deliver(|conn, _| {
+                assert_eq!(conn, 7);
+                Delivery::Gone
+            }),
+        }
+        assert_eq!(service.players(), 1);
+        queue(&mut service, 7, 10);
+        release.send(()).unwrap();
+
+        let mut received = Vec::new();
+        let mut busy = false;
+        while !busy || !received.contains(&(8, 9)) {
+            service.deliver(|conn, data| {
+                let id = reply_id(data).unwrap();
+                if id == 10 {
+                    busy = true;
+                    return Delivery::Busy;
+                }
+                received.push((conn, id));
+                Delivery::Sent
+            });
+            assert!(start.elapsed() < Duration::from_secs(10));
+            thread::yield_now();
+        }
+        let reserved = service.players[&7].in_flight;
+        service.deliver(|conn, data| {
+            received.push((conn, reply_id(data).unwrap()));
+            Delivery::Sent
+        });
+        let mut calls = lock(&source.calls).clone();
+        calls.sort_unstable();
+        assert_eq!(
+            (calls, received, reserved),
+            (vec![1, 2, 9, 10], vec![(8, 9), (7, 10)], 1)
+        );
+        assert_eq!(service.players[&7].in_flight, 0);
+        assert_eq!(service.players[&8].in_flight, 0);
     }
 }

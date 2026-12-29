@@ -2,7 +2,7 @@
 //! zlib compression above a threshold (CompressionEncoder / CompressionDecoder).
 use crate::{
     Error, Result,
-    buf::{Reader, write_varint},
+    buf::{Reader, varint_size, write_varint},
 };
 use flate2::{Compression, Decompress, FlushDecompress, Status, write::ZlibEncoder};
 use std::io::Write;
@@ -16,7 +16,40 @@ pub const MAX_UNCOMPRESSED: usize = 8_388_608;
 /// length prefix, and with compression enabled the uncompressed-length
 /// field (0 when below the threshold).
 pub fn encode(body: &[u8], threshold: Option<usize>) -> Result<Vec<u8>> {
-    Ok(prefixed(&contents(body, threshold)?))
+    let mut out = Vec::new();
+    append_body(body, threshold, &mut out)?;
+    Ok(out)
+}
+
+/// Frame a packet directly in the caller's batch. The zero marker below
+/// the negotiated threshold counts towards the 21-bit limit too.
+pub(crate) fn append_body(body: &[u8], threshold: Option<usize>, out: &mut Vec<u8>) -> Result<()> {
+    if threshold.is_some_and(|t| body.len() >= t) {
+        append(&contents(body, threshold)?, false, out);
+    } else {
+        let marker = threshold.is_some();
+        check_len(body.len() + usize::from(marker))?;
+        append(body, marker, out);
+    }
+    Ok(())
+}
+
+fn check_len(len: usize) -> Result<()> {
+    if len > MAX_FRAME {
+        return Err(Error::new(format!("packet too large: {len} bytes")));
+    }
+    Ok(())
+}
+
+/// Append already validated contents, with the optional uncompressed marker.
+pub(crate) fn append(contents: &[u8], marker: bool, out: &mut Vec<u8>) {
+    let len = contents.len() + usize::from(marker);
+    out.reserve(len + varint_size(len as i32));
+    write_varint(out, len as i32);
+    if marker {
+        out.push(0);
+    }
+    out.extend_from_slice(contents);
 }
 
 /// What [`encode`] puts after the length prefix: the same for every
@@ -38,20 +71,14 @@ pub fn contents(body: &[u8], threshold: Option<usize>) -> Result<Vec<u8>> {
             z.finish()?
         }
     };
-    if inner.len() > MAX_FRAME {
-        return Err(Error::new(format!(
-            "packet too large: {} bytes",
-            inner.len()
-        )));
-    }
+    check_len(inner.len())?;
     Ok(inner)
 }
 
 /// A frame: the length prefix, then the [`contents`].
 pub fn prefixed(contents: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(contents.len() + 3);
-    write_varint(&mut out, contents.len() as i32);
-    out.extend_from_slice(contents);
+    let mut out = Vec::new();
+    append(contents, false, &mut out);
     out
 }
 
