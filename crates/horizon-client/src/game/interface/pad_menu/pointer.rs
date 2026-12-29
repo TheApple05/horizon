@@ -30,7 +30,11 @@ impl Game<'_> {
     }
 
     /// Send the window a pointer move to `at` (GUI pixels), as the mouse would.
-    pub(in crate::game) fn pad_pointer_to(&mut self, event_loop: &dyn EventLoopCtl, at: (f32, f32)) {
+    pub(in crate::game) fn pad_pointer_to(
+        &mut self,
+        event_loop: &dyn EventLoopCtl,
+        at: (f32, f32),
+    ) {
         let (Some(id), Some(batch)) = (self.virtual_window_id(), self.pointer_metrics()) else {
             return;
         };
