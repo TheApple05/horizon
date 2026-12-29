@@ -4,6 +4,7 @@
 use super::Game;
 use super::entity_shadows::TntShadows;
 use super::tnt::PrimedTnt;
+use horizon_client::gfx::{BlockInstances, PreparedModelDraw};
 use horizon_client::join_seq::{JoinSeq, Joined};
 use horizon_client::mesher::Vertex;
 use horizon_core::geometry::Vec3;
@@ -263,6 +264,13 @@ impl Batches {
     }
 }
 
+/// A contiguous TNT run can't interleave with another family. Return both
+/// buffers before the merge invokes any other drawer or mod callback.
+pub(super) struct InstanceRun<'a> {
+    blocks: std::cell::RefMut<'a, BlockInstances>,
+    draws: std::cell::RefMut<'a, Vec<PreparedModelDraw>>,
+}
+
 #[derive(Default)]
 pub(super) struct Prepared {
     pub live: Batches,
@@ -361,12 +369,21 @@ impl Game<'_> {
         });
     }
 
-    pub(super) fn visible_tnt_drawer(&self) -> impl FnMut(&Visible, &mut Vec<Vertex>) + '_ {
-        let mut submit = self.cube_drawer();
-        move |t, out| submit(t.cube, true, out)
+    pub(super) fn tnt_run(&self) -> InstanceRun<'_> {
+        InstanceRun {
+            blocks: self.block_instances.borrow_mut(),
+            draws: self.prepared_model_draws.borrow_mut(),
+        }
     }
 
-    fn cube_drawer(&self) -> impl FnMut(Cube, bool, &mut Vec<Vertex>) + '_ {
+    pub(super) fn visible_tnt_drawer(
+        &self,
+    ) -> impl FnMut(&Visible, &mut Vec<Vertex>, &mut InstanceRun<'_>) + '_ {
+        let mut submit = self.cube_drawer();
+        move |t, out, run| submit(t.cube, Some(run), out)
+    }
+
+    fn cube_drawer(&self) -> impl FnMut(Cube, Option<&mut InstanceRun<'_>>, &mut Vec<Vertex>) + '_ {
         let mut fallback = None;
         let load_sprites = || {
             let state = self.pack.assets.registry.default_state("minecraft:tnt")?;
@@ -397,7 +414,8 @@ impl Game<'_> {
             }
             Some(sprites)
         };
-        let mut last = None;
+        // Spread fuses mix flashing and unlit blocks even before any swelling.
+        let mut last = [None; 2];
         move |Cube {
                   id,
                   o,
@@ -405,34 +423,29 @@ impl Game<'_> {
                   scale,
                   lit,
               },
-              instance: bool,
+              run: Option<&mut InstanceRun<'_>>,
               out: &mut Vec<Vertex>| {
             let start = out.len();
-            let Some(sprites) = *fallback.get_or_insert_with(load_sprites) else {
-                return;
-            };
-            if instance {
-                let mut blocks = self.block_instances.borrow_mut();
-                let mut get_mesh = || {
-                    blocks.tnt_mesh(scale, lit, || {
-                        let mut cube = Vec::with_capacity(24);
-                        write_cube(glam::Vec3::ZERO, scale, lit, sprites, packed, &mut cube);
-                        cube
-                    })
-                };
-                let mesh = match last {
-                    Some((bits, overlay, value)) if bits == scale.to_bits() && overlay == lit => {
-                        value
-                    }
+            if let Some(run) = run {
+                let slot = &mut last[lit as usize];
+                let mesh = match *slot {
+                    Some((bits, mesh)) if bits == scale.to_bits() => mesh,
                     _ => {
-                        let mesh = get_mesh();
-                        last = Some((scale.to_bits(), lit, mesh));
+                        let Some(sprites) = *fallback.get_or_insert_with(load_sprites) else {
+                            return;
+                        };
+                        let mesh = run.blocks.tnt_mesh(scale, lit, || {
+                            let mut cube = Vec::with_capacity(24);
+                            write_cube(glam::Vec3::ZERO, scale, lit, sprites, packed, &mut cube);
+                            cube
+                        });
+                        *slot = Some((scale.to_bits(), mesh));
                         mesh
                     }
                 };
                 if let Some(mesh) = mesh {
-                    blocks.push_uniform(
-                        &mut self.prepared_model_draws.borrow_mut(),
+                    run.blocks.push_uniform(
+                        &mut run.draws,
                         start as u32,
                         mesh,
                         o.to_array(),
@@ -442,7 +455,9 @@ impl Game<'_> {
                 }
                 self.mark_motion(start, Self::MOTION_OBJECT | u64::from(id));
             }
-            write_cube(o, scale, lit, sprites, packed, out);
+            if let Some(sprites) = *fallback.get_or_insert_with(load_sprites) {
+                write_cube(o, scale, lit, sprites, packed, out);
+            }
         }
     }
 
@@ -588,7 +603,8 @@ impl Game<'_> {
                     return;
                 }
             }
-            submit(t.cube(feet, alpha, packed), instance, out);
+            let mut run = instance.then(|| self.tnt_run());
+            submit(t.cube(feet, alpha, packed), run.as_mut(), out);
             if !sight.camera {
                 self.ray_only(out, start);
             }
@@ -716,7 +732,7 @@ mod tests {
                 let mut submit = game.cube_drawer();
                 let mut actual = Vec::new();
                 for cube in &rows {
-                    submit(cube.cube, false, &mut actual);
+                    submit(cube.cube, None, &mut actual);
                 }
                 assert_eq!(rows.len() * 24, scalar.len());
                 assert!(
