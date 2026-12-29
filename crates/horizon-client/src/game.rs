@@ -5873,7 +5873,7 @@ impl Game<'_> {
             probe.finish(
                 began,
                 after_lan.duration_since(before_lan),
-                self.world.game_time,
+                &self.world,
                 self.tnts.len(),
                 self.dropped.len(),
                 self.lan.as_ref(),

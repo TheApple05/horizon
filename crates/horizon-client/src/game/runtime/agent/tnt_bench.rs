@@ -308,7 +308,7 @@ impl Probe {
         &mut self,
         began: Instant,
         network: std::time::Duration,
-        time: i64,
+        world: &horizon_client::world::World,
         live: usize,
         drops: usize,
         host: Option<&crate::game::lan::LanHost>,
@@ -332,18 +332,33 @@ impl Probe {
             value
         });
         let mut row = json!({
-            "stage_ms":self.stages, "index":self.ticks, "game_time":time, "world_ms":elapsed,
+            "stage_ms":self.stages, "index":self.ticks, "game_time":world.game_time, "world_ms":elapsed,
             "network_ms":network.as_secs_f64() * 1e3,
             "end_ms":self.origin.elapsed().as_secs_f64() * 1e3,
             "primed":self.primed, "moved":self.moved, "blasts":self.exploded,
             "block_hits":self.hits, "live":live, "drops":drops, "audit":audit,
         });
+        if self.audit.is_some() {
+            // Two wall-clock flights can submit the same input at different
+            // server ticks. Record the authority's state separately from the
+            // TNT digest, without advancing either random stream.
+            row["level_random"] = json!({
+                "state": world.random.state(),
+                "cached_gaussian_bits": world.random.cached_gaussian().map(f64::to_bits),
+            });
+        }
         if (self.audit.is_some() || self.stages.is_some())
             && let Some(host) = host
         {
             let mut pending = [0usize; 2];
             for g in &host.hub.guests {
                 let remote = g.address != horizon_client::lan::conn::MEMORY_ADDRESS;
+                if !remote && self.audit.is_some() {
+                    row["owner_pose"] = json!({
+                        "position": g.position, "creative": g.creative(),
+                        "spectator": g.spectator(), "flying": g.abilities.flying,
+                    });
+                }
                 let bytes = &mut pending[usize::from(remote)];
                 *bytes = (*bytes).max(g.sender.delivery_bytes());
             }
