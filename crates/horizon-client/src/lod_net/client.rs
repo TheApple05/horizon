@@ -20,6 +20,8 @@ use std::{
 /// How long a client waits for a tile before asking again.
 const TIMEOUT: Duration = Duration::from_secs(30);
 #[cfg(test)]
+mod socket_tests;
+#[cfg(test)]
 mod transport_tests;
 
 /// A connection's far terrain requests: their replies come in on the network

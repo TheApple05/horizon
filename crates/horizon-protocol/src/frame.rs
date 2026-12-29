@@ -2,10 +2,10 @@
 //! zlib compression above a threshold (CompressionEncoder / CompressionDecoder).
 use crate::{
     Error, Result,
-    buf::{Reader, write_varint},
+    buf::{Reader, varint_size, write_varint},
 };
 use flate2::{Compression, Decompress, FlushDecompress, Status, write::ZlibEncoder};
-use std::io::Write;
+use std::{io::Write, mem, sync::Mutex};
 
 /// Frames are at most three VarInt bytes long (21 bits).
 pub const MAX_FRAME: usize = (1 << 21) - 1;
@@ -16,7 +16,61 @@ pub const MAX_UNCOMPRESSED: usize = 8_388_608;
 /// length prefix, and with compression enabled the uncompressed-length
 /// field (0 when below the threshold).
 pub fn encode(body: &[u8], threshold: Option<usize>) -> Result<Vec<u8>> {
-    Ok(prefixed(&contents(body, threshold)?))
+    let mut out = Vec::new();
+    append_body(body, threshold, &mut out)?;
+    Ok(out)
+}
+
+/// Frame a packet directly in the caller's batch. The zero marker below
+/// the negotiated threshold counts towards the 21-bit limit too.
+pub(crate) fn append_body(body: &[u8], threshold: Option<usize>, out: &mut Vec<u8>) -> Result<()> {
+    if threshold.is_some_and(|t| body.len() >= t) {
+        let start = out.len();
+        let capacity = out.capacity();
+        if let Err(error) = compress(body, out) {
+            out.truncate(start);
+            out.shrink_to(capacity);
+            return Err(error);
+        }
+        // Only now is the width of the length field known. Move the
+        // prefix to the front without touching earlier packets.
+        let len = (out.len() - start) as i32;
+        let width = varint_size(len);
+        reserve_packet(out, width);
+        write_varint(out, len);
+        out[start..].rotate_right(width);
+    } else {
+        let marker = threshold.is_some();
+        check_len(body.len() + usize::from(marker))?;
+        append(body, marker, out);
+    }
+    Ok(())
+}
+
+fn check_len(len: usize) -> Result<()> {
+    if len > MAX_FRAME {
+        return Err(Error::new(format!("packet too large: {len} bytes")));
+    }
+    Ok(())
+}
+
+/// Append already validated contents, with the optional uncompressed marker.
+#[inline]
+pub(crate) fn append(contents: &[u8], marker: bool, out: &mut Vec<u8>) {
+    let len = contents.len() + usize::from(marker);
+    let needed = len + varint_size(len as i32);
+    if out.capacity() - out.len() < needed {
+        if out.len() < 64 * 1024 {
+            out.reserve(needed);
+        } else {
+            reserve_packet(out, needed);
+        }
+    }
+    write_varint(out, len as i32);
+    if marker {
+        out.push(0);
+    }
+    out.extend_from_slice(contents);
 }
 
 /// What [`encode`] puts after the length prefix: the same for every
@@ -31,27 +85,103 @@ pub fn contents(body: &[u8], threshold: Option<usize>) -> Result<Vec<u8>> {
             v
         }
         Some(_) => {
-            let mut v = Vec::with_capacity(body.len() / 2 + 8);
-            write_varint(&mut v, body.len() as i32);
-            let mut z = ZlibEncoder::new(v, Compression::default());
-            z.write_all(body)?;
-            z.finish()?
+            let mut v = Vec::new();
+            compress(body, &mut v)?;
+            return Ok(v);
         }
     };
-    if inner.len() > MAX_FRAME {
-        return Err(Error::new(format!(
-            "packet too large: {} bytes",
-            inner.len()
-        )));
-    }
+    check_len(inner.len())?;
     Ok(inner)
+}
+
+// Grow with small packet trains. Once the batch exceeds a full frame,
+// increase headroom proportionally to avoid repeated large reallocations.
+// Limit the extra capacity retained until the next flush.
+fn reserve_packet(out: &mut Vec<u8>, additional: usize) {
+    if out.capacity() - out.len() < additional {
+        let batch = out.len().saturating_sub(MAX_FRAME + 1) / 4;
+        let growth = out
+            .len()
+            .clamp(128, 64 * 1024)
+            .max(batch.min(4 * 1024 * 1024));
+        out.reserve_exact(additional.max(growth));
+    }
+}
+
+// Track the full size for the error message but stop growing the batch as
+// soon as a frame cannot fit. Only the new frame counts against MAX_FRAME.
+#[derive(Default)]
+struct Compressed {
+    bytes: Vec<u8>,
+    len: usize,
+}
+impl Write for Compressed {
+    fn write(&mut self, src: &[u8]) -> std::io::Result<usize> {
+        let len = self.len + src.len();
+        if len <= MAX_FRAME {
+            if self.bytes.capacity() - self.bytes.len() < src.len() {
+                // Grow with this packet and allow a three-byte length prefix.
+                let extra = (src.len() + 3).max(self.len).min(MAX_FRAME + 3 - self.len);
+                reserve_packet(&mut self.bytes, extra);
+            }
+            self.bytes.extend_from_slice(src);
+        }
+        self.len = len;
+        Ok(src.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+// Reuse only reset encoders, with no connection or output attached.
+// ZlibEncoder keeps the same stream boundaries regardless of batch capacity.
+type Encoder = ZlibEncoder<Compressed>;
+static ENCODERS: [Mutex<Option<Encoder>>; 4] = [const { Mutex::new(None) }; 4];
+
+fn compress(body: &[u8], out: &mut Vec<u8>) -> Result<()> {
+    // A writer that finds every slot busy can still encode independently.
+    let mut slot = ENCODERS.iter().find_map(|s| s.try_lock().ok());
+    let mut z = slot
+        .as_deref_mut()
+        .and_then(Option::take)
+        .unwrap_or_else(|| Encoder::new(Compressed::default(), Compression::default()));
+    let start = out.len();
+    reserve_packet(out, varint_size(body.len() as i32));
+    write_varint(out, body.len() as i32);
+    *z.get_mut() = Compressed {
+        len: out.len() - start,
+        bytes: mem::take(out),
+    };
+    let packet = z.write_all(body).and_then(|()| {
+        if slot.is_some() {
+            z.reset(Compressed::default())
+        } else {
+            // No worker will reuse this fallback encoder.
+            z.try_finish()?;
+            Ok(mem::take(z.get_mut()))
+        }
+    });
+    match packet {
+        Ok(packet) => {
+            if let Some(mut slot) = slot {
+                *slot = Some(z);
+            }
+            *out = packet.bytes;
+            check_len(packet.len)
+        }
+        Err(e) => {
+            *out = mem::take(&mut z.get_mut().bytes);
+            Err(e.into())
+        }
+    }
 }
 
 /// A frame: the length prefix, then the [`contents`].
 pub fn prefixed(contents: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(contents.len() + 3);
-    write_varint(&mut out, contents.len() as i32);
-    out.extend_from_slice(contents);
+    let mut out = Vec::new();
+    append(contents, false, &mut out);
     out
 }
 
@@ -139,6 +269,26 @@ pub fn body(frame: &[u8], threshold: Option<usize>, inflater: &mut Inflater) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compressed_writes_finish_while_all_slots_are_held() {
+        let body = vec![0x99; 4369];
+        let expected = encode(&body, Some(256)).unwrap();
+        let held = ENCODERS.each_ref().map(|s| s.lock().unwrap());
+        let clear = held.iter().all(|slot| {
+            slot.as_ref()
+                .is_none_or(|z| z.get_ref().len == 0 && z.get_ref().bytes.capacity() == 0)
+        });
+        let (send, receive) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            send.send(encode(&body, Some(256))).unwrap();
+        });
+        let result = receive.recv_timeout(std::time::Duration::from_secs(10));
+        drop(held);
+        worker.join().unwrap();
+        assert!(clear);
+        assert_eq!(result.unwrap().unwrap(), expected);
+    }
 
     /// Split one complete frame off the front of `buffer`, if available.
     fn split(buffer: &mut Vec<u8>) -> Result<Option<Vec<u8>>> {

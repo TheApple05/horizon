@@ -78,6 +78,13 @@ jobs:
           rustup toolchain install stable --profile minimal --component rustfmt --component clippy
           rustup default stable
           echo "WGPU_BACKEND=dx12" >> "$GITHUB_ENV"
+      - name: Verify the 1:1+ contract and replay registered evidence
+        env:
+          PROOF_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          # Manual runs compare against main. A missing revision must fail.
+          base="${PROOF_BASE:-$(git rev-parse --verify refs/remotes/origin/main)}"
+          python -B -m tools.horizon_proof.contract "$base"
       - name: Test offline research tooling
         run: python -m unittest discover -s tests -v
       - name: Install Rust toolchain and the ALSA and udev headers the client links against
@@ -115,6 +122,17 @@ jobs:
           # recompiling the workspace with a different dependency graph.
           cargo +stable test --workspace --lib --bins --tests mod_content::tests:: -- --ignored
           cargo +stable test --workspace --doc
+      # Install Mesa after the general suite. Only these upload and page boundary tests
+      # require software Vulkan, even on machines without a physical GPU.
+      - name: Verify uploads and LOD handoffs on software Vulkan
+        if: steps.rust.outputs.required != 'false'
+        env:
+          HOSTED: ${{ runner.environment == 'github-hosted' }}
+        run: |
+          if [ "$HOSTED" = true ]; then
+            sudo apt-get install -y --no-install-recommends libvulkan1 mesa-vulkan-drivers xvfb xauth libxkbcommon-x11-0
+          fi
+          bash tools/ci/upload_readbacks.sh cargo +stable test --locked --workspace --lib --bins --tests
   # The launcher is its own workspace (launcher/Cargo.toml), so verify's cargo runs never build it. A pull request that
   # changes it or a crate it builds is checked here, and so is every push to main: two pull requests can each pass
   # alone and break it together (#2059 and the registry ratings did, 2026-10-26).

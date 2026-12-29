@@ -12,6 +12,7 @@ pub mod cache;
 mod handoff_tests;
 mod index;
 mod mesh;
+mod reduction;
 #[cfg(test)]
 mod reduction_tests;
 use horizon_world::registry::BlockStateId;
@@ -246,6 +247,14 @@ impl Spans {
     pub fn as_slice(&self) -> &[Span] {
         &self.0
     }
+    /// Backing storage beyond the inline slots already counted in a Column.
+    pub(crate) fn spill_bytes(&self) -> usize {
+        if self.0.spilled() {
+            self.0.capacity() * std::mem::size_of::<Span>()
+        } else {
+            0
+        }
+    }
 }
 impl std::ops::Deref for Spans {
     type Target = [Span];
@@ -315,57 +324,36 @@ impl Column {
         if width == 1 {
             return columns[z * 16 + x].clone();
         }
-        let mut events = Vec::new();
+        // Air casts no vote. If every nonempty column has the same runs,
+        // there is only one material and one light pair at each height.
+        let mut common: &[Span] = &[];
         for dz in z..z + width {
             for dx in x..x + width {
-                for span in &columns[dz * 16 + dx].spans {
-                    let material = (span.state, span.biome, span.light);
-                    events.push((span.min, material, 1));
-                    events.push((span.max, material, -1));
+                let runs = columns[dz * 16 + dx].spans.as_slice();
+                if !runs.is_empty() {
+                    if common.is_empty() {
+                        common = runs;
+                    } else if runs != common {
+                        return reduction::reduce_mixed(columns, x, z, width);
+                    }
                 }
             }
         }
-        events.sort_unstable_by_key(|event| event.0);
+        // The public Spans type can contain arbitrary intervals. Overlap
+        // and out-of-order inputs still need the general sweep.
+        if common.iter().any(|s| s.min >= s.max)
+            || common.windows(2).any(|pair| pair[0].max > pair[1].min)
+        {
+            return reduction::reduce_mixed(columns, x, z, width);
+        }
         let mut result = Self::default();
-        let mut votes = Vec::<((BlockStateId, u16), i32)>::new();
-        let mut sky = [0i32; 16];
-        let mut block = [0i32; 16];
-        let mut occupied = 0;
-        // Custom dimensions can extend below the Overworld's floor. Start
-        // the sweep at the first actual boundary, including buried spans.
-        let mut bottom = events.first().map_or(0, |event| event.0);
-        for (y, material, change) in events {
-            if bottom < y {
-                if occupied > 0
-                    && let Some(&((state, biome), _)) =
-                        votes.iter().max_by_key(|&(material, count)| {
-                            (*count, std::cmp::Reverse((material.0.0, material.1)))
-                        })
-                {
-                    // Lighting must not split votes for the same material.
-                    // Reduction can expose buried faces; retain the brightest
-                    // actual light in this occupied footprint, per channel.
-                    let light = (sky.iter().rposition(|&n| n > 0).unwrap_or(0) << 4)
-                        | (block.iter().rposition(|&n| n > 0).unwrap_or(0) << 12);
-                    result.push(Span {
-                        min: bottom,
-                        max: y,
-                        state,
-                        biome,
-                        light: light as u16,
-                    });
-                }
-                bottom = y;
-            }
-            occupied += change;
-            sky[usize::from((material.2 >> 4) & 15)] += change;
-            block[usize::from((material.2 >> 12) & 15)] += change;
-            let material = (material.0, material.1);
-            if let Some(vote) = votes.iter_mut().find(|vote| vote.0 == material) {
-                vote.1 += change;
-            } else {
-                votes.push((material, change));
-            }
+        for &span in common {
+            // Normalize unused light bits and merge adjacent equal runs,
+            // just as the sweep does. A reduced cell has no leaf surface.
+            result.push(Span {
+                light: span.light & 0xf0f0,
+                ..span
+            });
         }
         result
     }
@@ -451,24 +439,22 @@ impl Column {
             let step = if uniform { 16 } else { 1 };
             for offset in (0..16).step_by(step) {
                 let y = min + offset;
-                let mut state = BlockStateId(chunk.get(x, y, z));
-                let mut kind = kind(state);
-                if kind & KEPT == 0 {
+                let Some(material) =
+                    project_material(kinds, water, BlockStateId(chunk.get(x, y, z)))
+                else {
                     continue;
-                }
-                if kind & WATERY != 0
-                    && let Some(water) = water
-                {
-                    state = water;
-                    kind = kinds[water.0 as usize];
+                };
+                if !material.kept {
+                    continue;
                 }
                 let light = face_light(y);
                 column.push(Span {
                     min: y as i16,
                     max: (y + step as i32) as i16,
-                    state,
+                    state: material.state,
                     biome: chunk.biome(x, y, z),
-                    light: u16::from(light & 0xf0) | (u16::from((light & 15).max(kind >> 4)) << 12),
+                    light: u16::from(light & 0xf0)
+                        | (u16::from((light & 15).max(material.emission)) << 12),
                 });
             }
         }
@@ -501,6 +487,54 @@ impl Column {
         column
     }
 }
+/// A compact rendering decision for one resolved palette entry. Saved
+/// sections use the same state table as the resident chunk path.
+#[derive(Clone, Copy)]
+pub struct LodMaterial {
+    pub state: BlockStateId,
+    pub fluid: bool,
+    pub kept: bool,
+    pub emission: u8,
+}
+
+/// One byte per state. Resolve the fallback fluid once per table.
+pub struct LodMaterials {
+    kinds: Vec<u8>,
+    water: Option<BlockStateId>,
+}
+impl LodMaterials {
+    pub fn new(facts: &BlockFacts) -> Self {
+        let kinds = state_kinds(facts);
+        let water = water_source(&kinds);
+        Self { kinds, water }
+    }
+
+    /// An unrecognized ID must stay distinct from a known, omitted block.
+    pub fn get(&self, state: BlockStateId) -> Option<LodMaterial> {
+        project_material(&self.kinds, self.water, state)
+    }
+}
+
+fn project_material(
+    kinds: &[u8],
+    water: Option<BlockStateId>,
+    mut state: BlockStateId,
+) -> Option<LodMaterial> {
+    let mut kind = *kinds.get(state.0 as usize)?;
+    if kind & WATERY != 0
+        && let Some(source) = water
+    {
+        state = source;
+        kind = kinds[source.0 as usize];
+    }
+    Some(LodMaterial {
+        state,
+        fluid: kind & FLUID != 0,
+        kept: kind & KEPT != 0,
+        emission: kind >> 4,
+    })
+}
+
 /// A chunk's 256 columns (`Column::from_chunk`), on the far-terrain worker.
 pub(crate) fn summarize(chunk: &Chunk, kinds: &[u8]) -> Arc<[Column; 256]> {
     let water = water_source(kinds);
@@ -508,6 +542,12 @@ pub(crate) fn summarize(chunk: &Chunk, kinds: &[u8]) -> Arc<[Column; 256]> {
         Column::from_chunk(chunk, kinds, water, (i & 15) as i32, (i >> 4) as i32)
     }))
 }
+/// Compare other readers against the resident chunk path in integration tests.
+#[cfg(feature = "test-support")]
+pub fn summarize_with_facts(chunk: &Chunk, facts: &BlockFacts) -> Arc<[Column; 256]> {
+    summarize(chunk, &state_kinds(facts))
+}
+
 /// The water source state: the first plain kept fluid without light
 /// (`minecraft:water` comes before lava, and its level 0 first).
 fn water_source(kinds: &[u8]) -> Option<BlockStateId> {

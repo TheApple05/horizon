@@ -209,7 +209,7 @@ pub fn install(
         }
     }
     let folder = |kind| target.folder(kind).expect("plan checks every kind");
-    installed::put(source, steps, home, &folder, progress)
+    installed::put(source, steps, home, &folder, progress, None)
 }
 
 /// Only called inside an update's private stage. Disabled siblings here are
@@ -220,11 +220,16 @@ pub(super) fn stage_install(
     project: &Project,
     home: &Path,
     progress: &dyn Fn(&str, f32),
+    staged: &mut Installed,
 ) -> Result<Vec<Entry>, String> {
     let steps = plan(source, target, project)?;
     let folder = |kind| target.folder(kind).expect("plan checks every kind");
-    let was = Installed::load(home).entries;
-    let done = installed::put(source, steps, home, &folder, progress)?;
+    let was: Vec<_> = steps
+        .iter()
+        .filter_map(|step| staged.find(step.project.source, &step.project.id))
+        .cloned()
+        .collect();
+    let done = installed::put(source, steps, home, &folder, progress, Some(staged))?;
     // A mod the player turned off stays off through an update, and its old file goes.
     for e in &done {
         let Some(old) = was

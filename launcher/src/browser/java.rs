@@ -221,6 +221,17 @@ pub fn install(
     home: &Path,
     progress: &dyn Fn(&str, f32),
 ) -> Result<Vec<Entry>, String> {
+    install_into(source, project, everything, home, progress, None)
+}
+
+pub(super) fn install_into(
+    source: &dyn Source,
+    project: &Project,
+    everything: bool,
+    home: &Path,
+    progress: &dyn Fn(&str, f32),
+    staged: Option<&mut super::installed::Installed>,
+) -> Result<Vec<Entry>, String> {
     let job = Job {
         source,
         everything,
@@ -228,7 +239,7 @@ pub fn install(
         progress,
     };
     let mut done = Vec::new();
-    job.add(project, false, 0, &mut done)?;
+    job.add(project, false, 0, &mut done, staged)?;
     Ok(done)
 }
 
@@ -247,6 +258,7 @@ impl Job<'_> {
         dependency: bool,
         depth: usize,
         done: &mut Vec<Entry>,
+        mut staged: Option<&mut super::installed::Installed>,
     ) -> Result<(), String> {
         let Job {
             source,
@@ -274,7 +286,7 @@ impl Job<'_> {
             if needed.kind != Kind::Mod || depth >= MAX_DEPTH {
                 continue;
             }
-            match self.add(&needed, true, depth + 1, done) {
+            match self.add(&needed, true, depth + 1, done, staged.as_deref_mut()) {
                 Ok(()) => {}
                 Err(_) if dependency => {}
                 Err(why) => skipped.push(format!("needs {}: {why}", needed.title)),
@@ -285,7 +297,8 @@ impl Job<'_> {
             .expect("checked above")
             .join("carry");
         let relative = format!("{MODS_DIR}/{}", check.mod_id);
-        let mut installed = super::installed::Installed::load(home);
+        let mut manifest = super::installed::InstallList::open(home, staged);
+        let installed = manifest.current();
         let ours = |e: &Entry| e.source == project.source && e.project == project.id;
         if let Some(other) = installed.entries.iter().find(|e| {
             e.kind == Kind::Mod
@@ -342,9 +355,7 @@ impl Job<'_> {
             skipped,
             namespaces: check.namespaces.clone(),
         };
-        installed.entries.retain(|e| !ours(e));
-        installed.entries.push(entry.clone());
-        installed.save(home)?;
+        manifest.record(home, &entry)?;
         done.push(entry);
         Ok(())
     }

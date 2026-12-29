@@ -60,12 +60,31 @@ The checker recomputes the frame count, worst gap including guards and minimum c
 
 ### The required verify check
 
-The existing unconditional Python test discovery in the required GitHub Actions
-`verify` job runs the proof checker against boundary cases, mutated traces and the
-live claim register. It validates the 57 task IDs, prerequisites, coverage of all
-nine targets and evidence packets referenced by the register. A missing packet
-or an unsupported completion claim fails the check. An empty set of measured
-claims leaves every target open. The templates deliberately lack measurements.
+The required GitHub Actions `verify` job runs the
+[contract comparison](../../tools/horizon_proof/contract.py) before Python
+test discovery. It reads the pull request base, the previous revision on a
+push to main, or the remote main revision on a manual run. A missing base
+fails the job. Editing both copies of an acceptance test no longer lets a
+candidate rewrite the test it must pass.
+
+Run the same check locally from the repository root after fetching main.
+
+```sh
+python3 -B -m tools.horizon_proof.contract "$(git rev-parse --verify refs/remotes/origin/main)"
+```
+
+Keep the nine target definitions and the 57 task obligations intact. The
+check compares titles, deliverables, acceptance tests, targets and
+prerequisites. Progress records and source links can change. It checks the
+numeric limits even before the first measurement. The registry then replays
+every registered packet. Test discovery also exercises boundary cases and
+mutated traces. A missing packet or unsupported completion claim fails the
+job. An empty register leaves every target open.
+
+Review changes to the workflow and verifier separately from performance
+claims. This in-repository check depends on the integrity of the workflow
+that invokes it. It cannot grant a ceiling verdict or enforce repository
+permissions.
 
 When citing a specific result in the implementation table, link the source
 file, a plain Markdown heading such as `#file-scans`, or a source line range
