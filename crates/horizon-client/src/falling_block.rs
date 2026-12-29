@@ -248,6 +248,45 @@ pub fn apply_effects_from_blocks_of(
     );
     effects
 }
+/// Accepted contacts across all steps of one move. Each inline word
+/// covers a 4x4x4 tile. Keep exact coordinates for the tile and use a
+/// separate set only for cells outside the first eight tiles.
+#[derive(Default)]
+struct Seen {
+    tiles: [(BlockPos, u64); 8],
+    len: usize,
+    set: Option<std::collections::HashSet<BlockPos>>,
+}
+
+impl Seen {
+    // Only accepted cells count. A later crossing can still enter a
+    // shape whose first intersection was empty.
+    #[inline]
+    fn visit(&mut self, p: BlockPos, enter: impl FnOnce() -> bool) {
+        let key = BlockPos::new(p.x >> 2, p.y >> 2, p.z >> 2);
+        let bit = 1u64 << ((p.x & 3) | ((p.z & 3) << 2) | ((p.y & 3) << 4));
+        for (base, word) in &mut self.tiles[..self.len] {
+            if *base == key {
+                if *word & bit == 0 && enter() {
+                    *word |= bit;
+                }
+                return;
+            }
+        }
+        if self.len < self.tiles.len() {
+            if enter() {
+                self.tiles[self.len] = (key, bit);
+                self.len += 1;
+            }
+        } else {
+            let rest = self.set.get_or_insert_with(Default::default);
+            if !rest.contains(&p) && enter() {
+                rest.insert(p);
+            }
+        }
+    }
+}
+
 /// Each block `checkInsideBlocks` reaches, in order, with whether its
 /// `entityInside` counts the block as intersected (every block of a movement a
 /// block or longer, else only those the box ends in) and the step reaching it.
@@ -255,44 +294,6 @@ pub fn apply_effects_from_blocks_of(
 /// iterations, then the end alone. `visit` says whether the box was inside the
 /// block's `getEntityInsideCollisionShape`; only a block it was inside is not
 /// visited again.
-/// The blocks a move was inside (`checkInsideBlocks`'s set): a short list on the stack, a set past it. An
-/// entity's box reaches a handful of blocks a tick, and a hashed set made for each cost more than the walk.
-struct Seen {
-    short: [BlockPos; Seen::SHORT],
-    len: usize,
-    set: Option<std::collections::HashSet<BlockPos>>,
-}
-impl Default for Seen {
-    fn default() -> Self {
-        Self {
-            short: [BlockPos::new(0, 0, 0); Seen::SHORT],
-            len: 0,
-            set: None,
-        }
-    }
-}
-impl Seen {
-    const SHORT: usize = 16;
-    fn contains(&self, p: BlockPos) -> bool {
-        match &self.set {
-            Some(set) => set.contains(&p),
-            None => self.short[..self.len].contains(&p),
-        }
-    }
-    fn insert(&mut self, p: BlockPos) {
-        if let Some(set) = &mut self.set {
-            set.insert(p);
-        } else if self.contains(p) {
-        } else if self.len < Self::SHORT {
-            self.short[self.len] = p;
-            self.len += 1;
-        } else {
-            let mut set: std::collections::HashSet<BlockPos> = self.short.iter().copied().collect();
-            set.insert(p);
-            self.set = Some(set);
-        }
-    }
-}
 pub(crate) fn inside_blocks(
     bounds: impl Fn(Vec3) -> Aabb,
     from: Vec3,
@@ -313,14 +314,12 @@ pub(crate) fn inside_blocks(
                 return false;
             }
             iterations = iteration;
-            if !seen.contains(p) {
+            seen.visit(p, || {
                 let corner = Vec3::new(f64::from(p.x), f64::from(p.y), f64::from(p.z));
                 let inside =
                     target.intersects_corners(corner, corner.add_vector(Vec3::new(1.0, 1.0, 1.0)));
-                if visit(p, long || inside, from, to) {
-                    seen.insert(p);
-                }
-            }
+                visit(p, long || inside, from, to)
+            });
             true
         });
         iterations + 1
@@ -396,24 +395,39 @@ pub fn hurt_mobs_with_kind<'a>(
 
 #[cfg(test)]
 mod tests {
-    /// The short list answers "was inside before?" as a set does, also past its spill.
+    /// Declining a visit must not hide the next crossing. Test full
+    /// coordinates, even when the packed representations would coincide.
     #[test]
     fn the_seen_list_answers_as_a_set() {
         let mut seen = super::Seen::default();
         let mut set = std::collections::HashSet::new();
-        for k in 0..200i32 {
-            let p = super::BlockPos::new(k % 37, (k * 7) % 5, k % 11);
-            assert_eq!(seen.contains(p), set.contains(&p), "cell {k}");
-            if k % 3 != 0 {
-                seen.insert(p);
+        let mut check = |p, accept| {
+            let mut called = false;
+            seen.visit(p, || {
+                called = true;
+                accept
+            });
+            assert_eq!(called, !set.contains(&p), "cell {p:?}");
+            if accept {
                 set.insert(p);
             }
+        };
+        for base in [i32::MIN, -4, 0, 4, i32::MAX - 3] {
+            for i in 0..64 {
+                let p = BlockPos::new(base + (i & 3), -4 + (i >> 4), (i >> 2) & 3);
+                check(p, false);
+                check(p, true);
+                check(p, true);
+                check(p.offset(0, 4096, 0), true);
+            }
         }
-        for k in 0..200i32 {
-            let p = super::BlockPos::new(k % 37, (k * 7) % 5, k % 11);
-            assert_eq!(seen.contains(p), set.contains(&p), "cell {k} after build");
+        for pass in [false, true] {
+            for k in 0..200i32 {
+                let p = BlockPos::new(k % 37, (k * 7) % 5, k % 11);
+                check(p, !pass && k % 3 != 0);
+            }
         }
-        assert!(seen.set.is_some(), "spilled past the short list");
+        assert!(seen.set.is_some(), "visited more than the inline tiles");
     }
     use super::*;
     /// `FallingBlockEntity.readAdditionalSaveData` reads `HurtEntities` and
