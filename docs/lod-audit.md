@@ -137,6 +137,18 @@ unrepresentable heights, damaged light arrays and unresolved block IDs in use
 leave the sample unavailable. A malformed record must never stand in for
 confirmed air.
 
+Gameplay loading checks both full and partially generated terrain before
+a worker can publish or resume it. Section addresses must fit a signed
+byte. A missing registry entry may remain in a palette if no cell references
+it. A live reference, a bad block or biome index, or a malformed light
+layer fails the load. The original file stays in place. A later request can
+use a repaired file. A separate call to `load_light` for an existing chunk
+still applies the usual defaults for missing layers.
+
+Run `cargo test --locked -p horizon-client-lib --lib save::lod_tests::gameplay_`
+to send each malformed record through the region writer at both stages.
+The repaired control must load without starting the terrain generator.
+
 For an Overworld chunk the old decoder allocated 98,304 light bytes even
 when every section was uniform. A flat layer needs just one nibble.
 Nonuniform layers borrow their packed data, and a missing sky layer inherits
@@ -178,6 +190,53 @@ chunk with the resident path. It checks expected material, water and
 emission separately. Test real
 registries, waterlogged combinations, visible seams and the full mapping
 clock in addition to these fixtures.
+
+### Replay every registered state
+
+Run the small public case with
+`cargo test --locked -p horizon-client-lib --lib compact_registry_grid`.
+For the full sweep point `HORIZON_TEST_RESOURCES` at the private prepared
+26.3 directory and run the following in a disposable test environment.
+
+```sh
+cargo test --locked -p horizon-client-lib --lib prepared_registry_grid -- --ignored --nocapture
+```
+
+Both tests pack up to 256 distinct states in each saved chunk and reuse
+the same negative-X coordinate. The first pass places them at Y = −1
+and the second at the build ceiling, Y = 319. Check the gameplay decoder
+against the input IDs before comparing the complete saved grid with the
+resident columns at widths 1, 2, 4, 8 and 16. A missing or pending grid
+fails the test. The separate floating-cell census uses the same material
+table and requires complete 18×18 grids.
+
+This comparison shares the reduction code. It can detect a difference
+between the two inputs but cannot establish that their shared reduction
+matches a reference image. Keep mixed vertical stacks, adjacent fluids,
+dimension changes and moving cameras in the independent replay.
+
+### Delivering a complete saved tile
+
+A local sampler reduces each covered chunk directly into the tile. The
+first unsaved chunk requests the original procedural grid once. Preserve
+earlier saved rows and partial rows when that happens. A saved air column
+is still authoritative. Fully saved tiles need no preview, even when the
+generator cannot answer. Reduced detail retains its four-block cutoff.
+
+At a spacing of 16 blocks, a 16×16 tile visits 256 chunks once each.
+Keep existing hits in the 128-entry worker cache. Pass new chunks through
+the shared reader without admitting them to that worker. Recheck one
+revision per touched chunk and the earliest deadline before delivery.
+A busy read, changed revision, expired observation or procedural answer
+of the wrong length leaves the tile pending.
+
+Run the focused tests with
+`cargo test --locked -p horizon-client-lib --lib saved_grid`. The tests
+cover negative coordinates, an empty save, a 256-chunk tile crossing a
+region boundary, a locked last region, and an edit during a preview. In
+a mixed tile the two grids can briefly coexist. Count both, the revision
+list and the worker caches in any whole-client memory comparison. Stress
+edits during an actual flight and compare the last presented replacement.
 
 ## Lossless storage experiment
 
@@ -247,6 +306,22 @@ as elapsed time. An existing but contended file can still displace a
 region when the shard is full, because a free handle is needed before
 opening the replacement. Do not infer network filesystem consistency
 or whole-world throughput from local tests.
+
+### Replacing a cache file with an open reader
+
+The lock stays with the file when its name moves. Each lookup verifies
+that the cache name still identifies that regular file and has no other
+hard links. A replacement forces a fresh index. This check also runs at
+the write boundary, so an old index cannot suppress a new record or send
+the append to a renamed backup. A new cache uses exclusive creation.
+A dangling link cannot direct creation to a different name.
+
+Run `cargo test --locked -p horizon-client-render --lib lod::cache::tests::region_name`.
+The tests replace a file with the same build key, remove it, introduce a
+hard link, and on Unix check both dangling and existing symbolic links.
+Measure the extra metadata queries on warm hits, duplicate puts and empty
+slots. Checks at operation boundaries cannot exclude a simultaneous rename
+between the final query and a write by a process ignoring the lock.
 
 ### Index memory and writer limits
 
