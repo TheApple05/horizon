@@ -314,41 +314,53 @@ impl Game<'_> {
             None
         };
         let now = Instant::now();
-        let turn = match limit {
+        let mut turn = match limit {
             Some(max) => r.session.poll_prefix(max),
             None => r.session.poll(),
         };
         let count = turn.len();
-        // Whole runs of entity updates need no decoder, chunk budget,
-        // export fence or bundle staging. Use the same packet handler
-        // and keep each credit alive through its own call. Never bypass
-        // a prior backlog, even if a chunk is still being decoded.
-        let mut direct = if flight
-            && events.is_empty()
+        // A leading run of updates needs neither a second staging buffer
+        // nor a chunk decoder. Keep every receipt until its own handler.
+        // Ordinary local turns still admit the entire frozen poll result.
+        let prefix = if events.is_empty()
             && count >= 512
-            && turn.iter().all(|receipt| match receipt.value() {
-                Event::EntityCounter { .. } | Event::Movement(_) => true,
-                Event::Packet(p) => matches!(
-                    p.as_ref(),
-                    C::MoveEntityPos(_)
-                        | C::MoveEntityPosRot(_)
-                        | C::MoveEntityRot(_)
-                        | C::SetEntityMotion(_)
-                        | C::EntityPositionSync(_)
-                        | C::SetEntityData(_)
-                ),
-                _ => false,
-            }) {
-            Some(turn.into_iter())
+            && (flight
+                || (is_local
+                    && gate.is_none()
+                    && self.export.is_none()
+                    && !self.replay.playing()
+                    && !r.session.is_recording()
+                    && mod_api::__private::mods().is_empty()))
+        {
+            turn.iter()
+                .take_while(|receipt| match receipt.value() {
+                    Event::EntityCounter { .. } | Event::Movement(_) => true,
+                    Event::Packet(p) => matches!(
+                        p.as_ref(),
+                        C::MoveEntityPos(_)
+                            | C::MoveEntityPosRot(_)
+                            | C::MoveEntityRot(_)
+                            | C::SetEntityMotion(_)
+                            | C::EntityPositionSync(_)
+                            | C::SetEntityData(_)
+                    ),
+                    _ => false,
+                })
+                .count()
         } else {
-            // Start decoding chunks before the first event is handled.
-            events.reserve(count);
-            for receipt in turn {
+            0
+        };
+        let prefix = if prefix >= 512 { prefix } else { 0 };
+        // Submit the suffix to the decoder before applying anything,
+        // retaining the same timing for chunks and closed bundles.
+        if prefix < count {
+            events.reserve(count - prefix);
+            for receipt in turn.drain(prefix..) {
                 let (event, credit) = receipt.into_parts();
                 events.push_back((r.received(event, credit), now));
             }
-            None
-        };
+        }
+        let mut direct = (prefix != 0).then(|| turn.into_iter());
         let cutoff = match gate.map(|gate| prepare_export_ingress(&mut events, gate)) {
             Some(Ok(cutoff)) => cutoff,
             Some(Err(())) => {
@@ -366,9 +378,9 @@ impl Game<'_> {
         // C1..CN below belong to one closed bundle; while it is non-zero the
         // frame may not stop at a chunk budget or reorder its items.
         let mut group_left = 0usize;
-        // The direct path has one ordered source, no bundles, no chunk
-        // waits and no deferred events. Return its receipt credits after
-        // each bounded set of handlers. Early exits still drop every lease.
+        // Only a flight turn made entirely of updates groups its refunds.
+        // Mixed and ordinary turns still return credit per handler.
+        let group_refunds = flight && prefix > 0 && prefix == count;
         const REFUND: usize = 512;
         let mut handled = Vec::new();
         while let Some((item, queued_at)) = direct
@@ -743,9 +755,7 @@ impl Game<'_> {
                     unreachable!("bundles are not transported inside bundles")
                 }
             }
-            if direct.is_some()
-                && let Some(credit) = _credit
-            {
+            if group_refunds && let Some(credit) = _credit {
                 handled.push(credit);
                 if handled.len() == REFUND {
                     horizon_client::net::ingress::ReceiveLease::refund_group(&mut handled);

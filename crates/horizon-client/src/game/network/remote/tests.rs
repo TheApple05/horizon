@@ -4135,6 +4135,57 @@ fn client_epochs_follow_level_replacement_and_logout() {
 
 #[test]
 #[ignore = "daily"]
+fn motion_updates_do_not_cross_a_closed_bundle_or_an_older_backlog() {
+    use horizon_client::net::{EntityMovement, Event};
+    with_client_game(|game| {
+        // A threadless transport publishes the whole turn before polling.
+        game.init_remote_for_replay().unwrap();
+        game.player = Some(PlayerMotion::new(game.motion, Vec3::new(0.5, 64.0, 0.5)).unwrap());
+        let r = game.remote.as_mut().unwrap();
+        r.session.address = "local".into();
+        let id = 7;
+        r.entity_id = id;
+        r.logged_in = true;
+        let send = r.session.ingress_for_test();
+        let set = |y| {
+            Event::Movement(EntityMovement::Velocity(play::SetEntityMotion {
+                id,
+                velocity: [0.0, y, 0.0],
+            }))
+        };
+        let add = || {
+            Event::Packet(Box::new(C::AddEntityMotion(play::AddEntityMotion {
+                id,
+                impulse: [0.0, 0.25, 0.0],
+            })))
+        };
+        for i in 0..513 {
+            send.send(set(f64::from(i) / 512.0)).unwrap();
+        }
+        send.send(Event::Bundle(Box::new([add(), add()]))).unwrap();
+        send.send(add()).unwrap();
+        game.poll_remote().unwrap();
+        assert_eq!(game.player.as_ref().unwrap().velocity.y, 1.75);
+        assert_eq!(send.stats().reserved_bytes, 0);
+
+        let r = game.remote.as_mut().unwrap();
+        send.send(add()).unwrap();
+        let (event, credit) = r.session.poll().pop().unwrap().into_parts();
+        r.backlog.push_back((
+            super::Received::Event(event, Some(credit)),
+            std::time::Instant::now(),
+        ));
+        for _ in 0..512 {
+            send.send(set(-0.5)).unwrap();
+        }
+        game.poll_remote().unwrap();
+        assert_eq!(game.player.as_ref().unwrap().velocity.y, -0.5);
+        assert_eq!(send.stats().reserved_bytes, 0);
+    });
+}
+
+#[test]
+#[ignore = "daily"]
 fn tnt_wire_updates_reach_hooks_and_the_replay_mirror_once() {
     use std::sync::Mutex;
     struct Heard(Arc<Mutex<Vec<Vec<u8>>>>);
