@@ -1016,7 +1016,10 @@ def session(args, report, world="Load"):
 
             def ctl(line, timeout=30):
                 if proc.poll() is not None:
-                    raise RuntimeError(f"game exited {proc.returncode} during {line}")
+                    # The loader retries transient socket and command errors.
+                    # A dead process cannot answer even if the port reopens.
+                    reason = exit_failure({**report, "exit": proc.returncode})
+                    raise subprocess.SubprocessError(reason or f"game exited during {line}")
                 return control(line, timeout=timeout)
             try:
                 ctl.control = control
