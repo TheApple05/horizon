@@ -321,6 +321,48 @@ region when the shard is full, because a free handle is needed before
 opening the replacement. Do not infer network filesystem consistency
 or whole-world throughput from local tests.
 
+### Replacing a cache file with an open reader
+
+The lock stays with the file when its name moves. Each lookup verifies
+that the cache name still identifies that regular file and has no other
+hard links. A replacement forces a fresh index. This check also runs at
+the write boundary, so an old index cannot suppress a new record or send
+the append to a renamed backup. A new cache uses exclusive creation.
+A dangling link cannot direct creation to a different name.
+
+Run `cargo test --locked -p horizon-client-render --lib lod::cache::tests::region_name`.
+The tests replace a file with the same build key, remove it, introduce a
+hard link, and on Unix check both dangling and existing symbolic links.
+Measure the extra metadata queries on warm hits, duplicate puts and empty
+slots. Checks at operation boundaries cannot exclude a simultaneous rename
+between the final query and a write by a process ignoring the lock.
+
+### Reusing decoded detail within a request
+
+A saved sampler looks for saved columns first. For an explicit request
+of two or more chunks, its generated fallback shares a DEFLATE decoder
+and a raw buffer until the last lookup. It drops raw capacity above
+128 KiB after each decode, including on error. Larger valid chunks can
+still be read. The 32 MiB raw limit applies to one chunk. Every read
+reserves only the recorded span count beyond the four inline spans.
+
+Each hit still checks file ownership, reads the addressed payload and
+checks its CRC against the key, coordinates and length. Up to sixteen
+distinct payloads of at most 4 KiB each can match by exact bytes. A
+weak reference can reuse an immutable answer already in the delivery.
+It can keep the inline allocation alive after the last owner drops,
+while any spilled spans are freed. Count both costs. No payload history
+survives the request. A later revision still replaces queued columns
+independently for each address.
+
+Run the renderer's `lod_batch_allocations` integration test and
+`lod::cache::tests::read_batch` unit tests. In `horizon-client-lib`,
+`repeated_generated_detail_shares_storage_but_an_edit_changes_only_its_address`
+edits one of three identical chunks before delivery. Compare mixed
+depths and unique payloads as well as repeated chunks. Requested bytes
+are allocator traffic. The live result size excludes game state, GPU
+resources, allocator overhead and other threads.
+
 ### Index memory and writer limits
 
 Only after verifying both signed region coordinates, map a chunk to the
