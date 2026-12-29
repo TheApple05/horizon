@@ -143,7 +143,10 @@ impl Game<'_> {
             let distance = ray_box(eye, direction, reach, bounds)?;
             (distance < reach && !in_chain(tnt.id)).then_some((tnt, distance))
         };
-        if self.tnts.len() < 32_768 {
+        // Keep reusing nearby rows while a large chain drains. A frame
+        // makes several picks even when there are too few rows to split
+        // the scan over the worker pool.
+        if self.tnts.len() < 1_024 {
             return (0..self.tnts.len())
                 .filter_map(hit)
                 .min_by(|a, b| a.1.total_cmp(&b.1));
