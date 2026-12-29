@@ -95,11 +95,13 @@ impl Picks {
     }
 }
 #[derive(Default)]
-struct Models(Option<(usize, u32, Vec3)>);
+struct Models(usize);
 impl Models {
-    fn refresh_row(&mut self, before: usize, tnts: &Charges, i: usize) {
-        assert_eq!(before + 1, tnts.stamp());
-        self.0 = Some((i, tnts.rows[i].id, tnts.rows[i].velocity));
+    fn same_positions(&mut self, before: usize, after: usize, fuse: Option<(usize, i32)>) {
+        assert_eq!(self.0, before);
+        assert_eq!(before + 1, after);
+        assert_eq!(fuse, None);
+        self.0 = after;
     }
 }
 #[derive(Default)]
@@ -143,7 +145,7 @@ fn main() {
     game.remote_motion(50, [0.25, 0.75, -0.5]);
     assert_eq!(game.tnts.rows[0].velocity, Vec3::default());
     assert_eq!(game.tnts.rows[1].velocity, Vec3::new(0.25, 0.75, -0.5));
-    assert_eq!(game.entity_draw.tnt.0, Some((1, 50, game.tnts.rows[1].velocity)));
+    assert_eq!(game.entity_draw.tnt.0, game.tnts.stamp());
     assert_eq!(game.tnt_picks.borrow().0, 1);
     game.carts.push(Entity { id: 44, ..Entity::default() });
     game.remote_motion(44, [-0.7, 0.25, 1.5]);

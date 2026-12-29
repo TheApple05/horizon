@@ -10,7 +10,7 @@ impl super::Game<'_> {
     /// tracker and its actual projectile row to agree before bypassing
     /// the searches of unrelated families.
     pub(super) fn apply_tnt_fuse(&mut self, id: i32, values: &[(u8, i32, Value)]) -> bool {
-        let [(8, serializer::INT, value @ Value::Int(_))] = values else {
+        let [(8, serializer::INT, value @ Value::Int(fuse))] = values else {
             return false;
         };
         if self.tracked_entity_kind(id) != super::remote::TrackedKind::Tnt
@@ -29,7 +29,9 @@ impl super::Game<'_> {
         self.tnt_picks
             .get_mut()
             .same_positions(before, self.tnts.stamp());
-        self.entity_draw.tnt.refresh_row(before, &self.tnts, i);
+        self.entity_draw
+            .tnt
+            .same_positions(before, self.tnts.stamp(), Some((i, *fuse)));
         true
     }
 }

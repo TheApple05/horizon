@@ -510,6 +510,26 @@ impl Prepared {
         [built, retired, self.inputs.rows.len()]
     }
 
+    /// A velocity update does not affect model placement. A fuse update
+    /// changes only the flash and scale, never the page's swept bounds.
+    /// Keep only a cache that already represented the pre-packet list.
+    pub(super) fn same_positions(
+        &mut self,
+        before: ListStamp,
+        after: ListStamp,
+        fuse: Option<(usize, i32)>,
+    ) {
+        let cache = &mut self.inputs;
+        if cache.stamp == Some(before) {
+            if let Some((i, value)) = fuse
+                && let Some(row) = cache.rows.get_mut(i)
+            {
+                row.pose.fuse = value;
+            }
+            cache.stamp = Some(after);
+        }
+    }
+
     /// The packet changed just this row. Any other mutation since
     /// the previous snapshot still forces a fresh gather.
     pub(super) fn refresh_row(&mut self, before: ListStamp, tnts: &Sweep<PrimedTnt>, i: usize) {
@@ -1281,8 +1301,17 @@ mod tests {
                     assert_eq!(game.entity_draw.tnt.inputs.rows.len(), game.tnts.len());
                     let before = game.tnts.stamp();
                     game.tnts[71].position.x += 15.5;
-                    game.tnts[71].fuse = 1;
                     game.entity_draw.tnt.refresh_row(before, &game.tnts, 71);
+                    let before = game.tnts.stamp();
+                    game.tnts[71].velocity.x += 1.25;
+                    game.entity_draw
+                        .tnt
+                        .same_positions(before, game.tnts.stamp(), None);
+                    let before = game.tnts.stamp();
+                    game.tnts[71].fuse = 1;
+                    game.entity_draw
+                        .tnt
+                        .same_positions(before, game.tnts.stamp(), Some((71, 1)));
                     assert_eq!(game.entity_draw.tnt.inputs.stamp, Some(game.tnts.stamp()));
                 } else if alpha == 0.99999 {
                     // A write outside the packet path must invalidate all
@@ -1290,7 +1319,9 @@ mod tests {
                     game.tnts[73].position.z += 2000.0;
                     let before = game.tnts.stamp();
                     game.tnts[71].fuse = 77;
-                    game.entity_draw.tnt.refresh_row(before, &game.tnts, 71);
+                    game.entity_draw
+                        .tnt
+                        .same_positions(before, game.tnts.stamp(), Some((71, 77)));
                     assert_ne!(game.entity_draw.tnt.inputs.stamp, Some(game.tnts.stamp()));
                 }
             }
