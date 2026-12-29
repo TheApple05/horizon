@@ -1107,6 +1107,11 @@ impl<'a> ParticleLevel<'a> {
 )]
 enum PendingParticle {
     Ordinary(Particle),
+    TntSmoke {
+        offers: Vec<([f64; 3], i64)>,
+        set: Option<u32>,
+        sprite: Sprite,
+    },
     Starter(Starter),
     ElderGuardian,
 }
@@ -1730,16 +1735,24 @@ impl ParticleEngine {
         override_limiter: bool,
         always_show: bool,
     ) {
-        let c = self.camera;
-        let d2 = (p[0] - c[0]).powi(2) + (p[1] - c[1]).powi(2) + (p[2] - c[2]).powi(2);
         if let Some(requested) = &mut self.requested {
             requested.push((options.clone(), p, v));
             return;
         }
-        let minimal = self.calculate_particle_level(always_show) == 2;
-        if override_limiter || options.ty.override_limiter() || (d2 <= 1024.0 && !minimal) {
+        if self.visible_particle(
+            p,
+            override_limiter || options.ty.override_limiter(),
+            always_show,
+        ) {
             self.create(options, p, v);
         }
+    }
+
+    fn visible_particle(&mut self, p: [f64; 3], override_limiter: bool, always_show: bool) -> bool {
+        let c = self.camera;
+        let d2 = (p[0] - c[0]).powi(2) + (p[1] - c[1]).powi(2) + (p[2] - c[2]).powi(2);
+        let minimal = self.calculate_particle_level(always_show) == 2;
+        override_limiter || (d2 <= 1024.0 && !minimal)
     }
     /// `NoxiousGasCloudParticle.spawnNoxiousGasParticle`: the gas, as an
     /// always visible particle (`ClientLevel.addAlwaysVisibleParticle`).
@@ -2018,7 +2031,6 @@ impl ParticleEngine {
     fn set_of(&self, ty: ParticleType) -> Option<u32> {
         self.sets.get(&ty).copied()
     }
-    #[allow(dead_code)]
     fn first(&self, ty: ParticleType) -> Sprite {
         self.set_of(ty).map_or(Sprite::Index(u32::MAX), |s| {
             Sprite::Index(self.set_sprites[s as usize][0])
@@ -2028,7 +2040,6 @@ impl ParticleEngine {
     fn sprite_from_age(&self, p: &mut Particle) {
         sprite_from_age_in(&self.set_sprites, p);
     }
-    #[allow(clippy::too_many_lines)]
     /// `ParticleProvider.createParticle`: provider draws use the engine's
     /// random, constructor and tick draws the particle's own (seeded `seed`).
     fn make(
@@ -2119,7 +2130,20 @@ impl ParticleEngine {
             self.pending.push(PendingParticle::ElderGuardian);
             return None;
         }
-        let set = self.set_of(ty);
+        self.make_standard(o, p, v, seed, self.set_of(ty))
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn make_standard(
+        &mut self,
+        o: &ParticleOptions,
+        p: [f64; 3],
+        v: [f64; 3],
+        seed: i64,
+        set: Option<u32>,
+    ) -> Option<Particle> {
+        use ParticleType as T;
+        let ty = o.ty;
         let mut local = LegacyRandom::new(seed);
         let r = &mut local;
         let mut particle = match ty {
@@ -3854,6 +3878,13 @@ impl ParticleEngine {
                             self.elder_guardians.push(ELDER_GUARDIAN_LIFETIME);
                         }
                     }
+                    PendingParticle::TntSmoke {
+                        offers,
+                        set,
+                        sprite,
+                    } => {
+                        self.admit_tnt_smoke(offers, set, sprite);
+                    }
                     PendingParticle::Ordinary(mut p) => {
                         if !self.polytone_joins(&p, level) {
                             continue;
@@ -3882,10 +3913,9 @@ impl ParticleEngine {
             pending.append(&mut self.pending);
             self.pending = pending;
         }
-        // A dense cloud requests smoke again next tick. Avoid freeing and
-        // regrowing the same buffer each time. Return spare room on the
-        // first quiet tick, even when there is nothing to drain. Only the
-        // retained capacity estimate is bounded, never particle admission.
+        // A burst of ordinary particles can repeat next tick. Keep some
+        // spare room, then return it on a quiet tick even when there is
+        // nothing to drain. Never limit particle admission here.
         if self.pending.capacity() > 4096 {
             let demand = requests.min(MAX_PARTICLES * 2).max(self.pending.len());
             horizon_core::room::vec(&mut self.pending, demand.max(512));

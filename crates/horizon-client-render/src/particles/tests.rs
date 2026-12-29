@@ -92,6 +92,92 @@ fn a_sustained_burst_reuses_pending_room_then_returns_it_after_a_quiet_tick() {
 }
 
 #[test]
+fn crowded_tnt_smoke_preserves_requests_queue_order_and_rng() {
+    with_empty_particle_level(|level| {
+        let smoke = ParticleOptions::simple(ParticleType::Smoke);
+        let positions = |offset: f64| {
+            (0..12_288).map(move |i| match i % 8 {
+                0 => [32.0, 0.0, 0.0],
+                1 => [32.0001, 0.0, 0.0],
+                _ => [offset, 1.5, f64::from(i) / 1024.0],
+            })
+        };
+        for (quality, limit) in [(0, None), (1, None), (2, None), (0, Some(13_000))] {
+            let mut scalar = empty_engine();
+            let mut batched = empty_engine();
+            for engine in [&mut scalar, &mut batched] {
+                engine.seed_particle_randoms(127);
+                engine.seed_randoms(23, -4, 81);
+                engine.live_limit = limit;
+                engine.particle_level = quality;
+                engine.sets.insert(ParticleType::Smoke, 0);
+                engine.set_sprites = vec![vec![4, 5]];
+                engine.elder_guardians = vec![30; 12_832];
+            }
+            for x in [-3.0, 3.0] {
+                for p in positions(x) {
+                    scalar.add(&smoke, p, [0.0; 3]);
+                }
+                batched.add_tnt_smoke(positions(x));
+                for engine in [&mut scalar, &mut batched] {
+                    engine.elder_guardian();
+                    engine.create(
+                        &ParticleOptions::simple(ParticleType::Flame),
+                        [x; 3],
+                        [0.0; 3],
+                    );
+                }
+            }
+            assert_eq!(batched.made(), scalar.made());
+            assert_eq!(batched.seeds.next_long(), scalar.seeds.next_long());
+            // Reload the sprite set between request and admission.
+            for engine in [&mut scalar, &mut batched] {
+                engine.set_sprites[0] = vec![8, 9];
+            }
+            for _ in 0..2 {
+                scalar.tick(level);
+                batched.tick(level);
+                assert_eq!(batched.group_count(), scalar.group_count());
+                assert_eq!(batched.len(), scalar.len());
+                assert_eq!(batched.elder_guardians, scalar.elder_guardians);
+                assert_eq!(batched.next_randoms(), scalar.next_randoms());
+                for (a, b) in batched.live().zip(scalar.live()) {
+                    assert_eq!(a.ty, b.ty);
+                    assert_eq!(a.position.map(f64::to_bits), b.position.map(f64::to_bits));
+                    assert_eq!(a.previous.map(f64::to_bits), b.previous.map(f64::to_bits));
+                    assert_eq!(a.velocity.map(f64::to_bits), b.velocity.map(f64::to_bits));
+                    assert_eq!(a.rgba.map(f32::to_bits), b.rgba.map(f32::to_bits));
+                    assert_eq!(a.size.to_bits(), b.size.to_bits());
+                    assert_eq!((a.set, a.age, a.lifetime), (b.set, b.age, b.lifetime));
+                    assert!(
+                        matches!((&a.sprite, &b.sprite), (Sprite::Index(x), Sprite::Index(y)) if x == y)
+                    );
+                }
+            }
+        }
+    });
+}
+
+#[test]
+fn tnt_smoke_respects_particle_capture_and_pack_overrides() {
+    let mut engine = empty_engine();
+    engine.requested = Some(Vec::new());
+    engine.add_tnt_smoke(std::iter::repeat_n([48.0; 3], 4096));
+    assert_eq!(engine.requested.take().unwrap().len(), 4096);
+    engine.created_requests = Some(Vec::new());
+    engine.add_tnt_smoke(std::iter::repeat_n([0.0; 3], 4096));
+    assert_eq!(engine.created_requests.take().unwrap().len(), 4096);
+    assert!(engine.pending.is_empty());
+    assert!(engine.made().is_empty());
+    engine
+        .polytone_overrides
+        .insert(ParticleType::Smoke, "example:smoke".into());
+    engine.add_tnt_smoke(std::iter::repeat_n([0.0; 3], 4096));
+    assert_eq!(engine.pending.len(), 4096);
+    assert!(engine.pending.iter().all(|p| p.ordinary().is_some()));
+}
+
+#[test]
 fn cross_group_admission_preserves_fifo_reservoir_draws() {
     with_empty_particle_level(|level| {
         // Seed 0 draws 0.73096776, 0.831441, 0.24053639. A group at
