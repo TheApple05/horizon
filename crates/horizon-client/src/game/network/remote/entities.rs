@@ -341,6 +341,7 @@ impl Game<'_> {
                                 t.set_ground_with_support(&mut scene, on_ground);
                             });
                             self.tnt_picks.get_mut().changed_row(before, &self.tnts, i);
+                            self.entity_draw.tnt.refresh_row(before, &self.tnts, i);
                             return;
                         }
                     }

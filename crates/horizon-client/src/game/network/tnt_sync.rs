@@ -29,6 +29,7 @@ impl super::Game<'_> {
         self.tnt_picks
             .get_mut()
             .same_positions(before, self.tnts.stamp());
+        self.entity_draw.tnt.refresh_row(before, &self.tnts, i);
         true
     }
 }

@@ -5,7 +5,7 @@ use super::Game;
 use super::entity_shadows::TntShadows;
 use super::tnt::PrimedTnt;
 use horizon_client::gfx::{BlockInstances, PreparedModelDraw};
-use horizon_client::join_seq::{JoinSeq, Joined};
+use horizon_client::join_seq::{JoinSeq, Joined, ListStamp, sweep::Sweep};
 use horizon_client::mesher::Vertex;
 use horizon_core::geometry::Vec3;
 use horizon_core::position::BlockPos;
@@ -84,6 +84,7 @@ impl Departures {
     }
 }
 
+#[derive(Clone, Copy)]
 struct Pose {
     id: u32,
     previous: Vec3,
@@ -271,8 +272,87 @@ pub(super) struct InstanceRun<'a> {
     draws: std::cell::RefMut<'a, Vec<PreparedModelDraw>>,
 }
 
+// The instanced path only reads the pose and join order. Keep them
+// together without pulling in the much larger simulation state on each
+// frame. View culling, interpolation and lighting still run every time.
+struct RenderRow {
+    join: JoinSeq,
+    pose: Pose,
+}
+
+impl RenderRow {
+    fn copy_from(t: &PrimedTnt) -> Self {
+        Self {
+            join: t.join_seq(),
+            pose: Pose::live(t),
+        }
+    }
+}
+
+impl Joined for RenderRow {
+    fn join_seq(&self) -> JoinSeq {
+        self.join
+    }
+    fn set_join_seq(&mut self, seq: JoinSeq) {
+        self.join = seq;
+    }
+}
+
+#[derive(Default)]
+struct RenderRows {
+    rows: Vec<RenderRow>,
+    stamp: Option<ListStamp>,
+    count: usize,
+}
+
+impl RenderRows {
+    /// Build only after the same generation is drawn twice. Never copy
+    /// an entire crowded list on one frame. While the snapshot fills or
+    /// changes, the caller continues to gather from all live entities.
+    fn current(&mut self, tnts: &Sweep<PrimedTnt>) -> Option<&[RenderRow]> {
+        const PER_FRAME: usize = 32_768;
+        let n = tnts.len();
+        let stamp = tnts.stamp();
+        if self.stamp != Some(stamp) || self.count != n {
+            self.count = n;
+            self.stamp = Some(stamp);
+            self.rows.clear();
+            horizon_core::room::vec(&mut self.rows, n);
+            return None;
+        }
+        let ready = self.rows.len();
+        if ready < n {
+            if self.rows.try_reserve_exact(n - ready).is_err() {
+                *self = Self::default();
+                return None;
+            }
+            self.rows.extend(
+                tnts.iter()
+                    .skip(ready)
+                    .take(PER_FRAME)
+                    .map(RenderRow::copy_from),
+            );
+        }
+        (self.rows.len() == n).then_some(&self.rows)
+    }
+}
+
+impl Prepared {
+    /// The packet changed just this row. Any other mutation since
+    /// the previous snapshot still forces a fresh gather.
+    pub(super) fn refresh_row(&mut self, before: ListStamp, tnts: &Sweep<PrimedTnt>, i: usize) {
+        let cache = &mut self.inputs;
+        if cache.stamp == Some(before) && cache.count == tnts.len() {
+            if let Some(row) = cache.rows.get_mut(i) {
+                *row = RenderRow::copy_from(&tnts[i]);
+            }
+            cache.stamp = Some(tnts.stamp());
+        }
+    }
+}
 #[derive(Default)]
 pub(super) struct Prepared {
+    inputs: RenderRows,
     pub live: Batches,
     pub flashes: Batches,
 }
@@ -303,14 +383,23 @@ impl Game<'_> {
             || super::native_entity_renderers::tnt_renderer().is_some()
             || horizon_client::parallel::frame_lanes() <= 1
         {
+            out.inputs = RenderRows::default();
             return (false, false);
+        }
+        let cache = (65_536..=1_048_576).contains(&self.tnts.len());
+        if !cache {
+            out.inputs = RenderRows::default();
         }
         if live {
             let stamp = self.tnts.stamp();
             let collect = self.settings.entity_shadows && !shadows.current(stamp, camera, alpha);
-            for slice in self.tnts.parts().slices() {
-                if !slice.is_empty() {
-                    self.gather_tnt(slice, Pose::live, camera, alpha, collect, &mut out.live);
+            if cache && let Some(rows) = out.inputs.current(&self.tnts) {
+                self.gather_tnt(rows, |r| r.pose, camera, alpha, collect, &mut out.live);
+            } else {
+                for slice in self.tnts.parts().slices() {
+                    if !slice.is_empty() {
+                        self.gather_tnt(slice, Pose::live, camera, alpha, collect, &mut out.live);
+                    }
                 }
             }
             if collect {
@@ -711,11 +800,19 @@ mod tests {
                 // Change run boundaries on every frame. Even a scalar test
                 // host exercises several reused runs and an incomplete tail.
                 let chunk = if alpha < 0.5 { 2081 } else { 4181 };
-                for slice in game.tnts.parts().slices() {
-                    for part in slice.chunks(chunk) {
-                        game.gather_tnt(part, Pose::live, camera, alpha, true, &mut selected);
+                let mut inputs = std::mem::take(&mut game.entity_draw.tnt.inputs);
+                if let Some(rows) = inputs.current(&game.tnts) {
+                    for part in rows.chunks(chunk) {
+                        game.gather_tnt(part, |row| row.pose, camera, alpha, true, &mut selected);
+                    }
+                } else {
+                    for slice in game.tnts.parts().slices() {
+                        for part in slice.chunks(chunk) {
+                            game.gather_tnt(part, Pose::live, camera, alpha, true, &mut selected);
+                        }
                     }
                 }
+                game.entity_draw.tnt.inputs = inputs;
                 let mut separate = TntShadows::default();
                 separate.prepare(&game.tnts, camera, alpha);
                 let mut fused = TntShadows::default();
@@ -729,10 +826,12 @@ mod tests {
                 assert!(!rows.is_empty());
                 assert!(rows.len() < game.tnts.len());
                 assert!(rows.windows(2).all(|p| p[0].join < p[1].join));
-                let mut submit = game.cube_drawer();
                 let mut actual = Vec::new();
-                for cube in &rows {
-                    submit(cube.cube, None, &mut actual);
+                {
+                    let mut submit = game.cube_drawer();
+                    for cube in &rows {
+                        submit(cube.cube, None, &mut actual);
+                    }
                 }
                 assert_eq!(rows.len() * 24, scalar.len());
                 assert!(
@@ -740,6 +839,22 @@ mod tests {
                         == bytemuck::cast_slice::<Vertex, u8>(&actual),
                     "changed TNT ordering, projection, light or flash at {alpha}"
                 );
+                if alpha == 0.375 {
+                    assert_eq!(game.entity_draw.tnt.inputs.rows.len(), game.tnts.len());
+                    let before = game.tnts.stamp();
+                    game.tnts[71].position.x += 15.5;
+                    game.tnts[71].fuse = 1;
+                    game.entity_draw.tnt.refresh_row(before, &game.tnts, 71);
+                    assert_eq!(game.entity_draw.tnt.inputs.stamp, Some(game.tnts.stamp()));
+                } else if alpha == 0.99999 {
+                    // A write outside the packet path must invalidate all
+                    // cached draws, even with another known edit after it.
+                    game.tnts[73].position.z += 2000.0;
+                    let before = game.tnts.stamp();
+                    game.tnts[71].fuse = 77;
+                    game.entity_draw.tnt.refresh_row(before, &game.tnts, 71);
+                    assert_ne!(game.entity_draw.tnt.inputs.stamp, Some(game.tnts.stamp()));
+                }
             }
         });
     }

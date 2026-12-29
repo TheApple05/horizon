@@ -12,7 +12,7 @@ pub(super) struct Scratch {
     cushion: String,
     layers: Vec<horizon_client::item_render::LayerRender>,
     frames: frames::FrameScratch,
-    tnt: super::tnt_draw::Prepared,
+    pub(super) tnt: super::tnt_draw::Prepared,
     pub(super) tnt_shadows: super::entity_shadows::TntShadows,
 }
 
