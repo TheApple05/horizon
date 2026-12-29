@@ -15,9 +15,9 @@ jobs:
       matrix:
         include:
           - side: candidate
-            source: 7959667f2c22606a7e6a00fba0cc4148a73ab7bc
+            source: b0e91e0ba78b38aecf4e9db126fa5f7ef1a93b7f
           - side: baseline
-            source: ec103f73863e7c82b0de8d8499a990bf75b0d7a1
+            source: 42ff4a523094b537a94fd24d7ad9fbe9fc6c2422
     name: Build and check Windows ${{ matrix.side }}
     env:
       SIDE: ${{ matrix.side }}
@@ -51,6 +51,8 @@ jobs:
           assert sp.check_output(['git','rev-parse','HEAD'],text=True).strip() == os.environ['SOURCE']
           assert Path('tools/ci/rust-version').read_text().strip() == '1.99.1'
           candidate = os.environ['SIDE'] == 'candidate'
+          tree = "fe31d889649cab601e36665dbfb878b6c3cce6c0" if candidate else "6831eabb1bda6061bf703cd063d55bc4712538b0"
+          assert sp.check_output(["git","rev-parse","HEAD^{tree}"],text=True).strip()==tree
           out = Path(os.environ['RUNNER_TEMP']) / 'qualification'
           out.mkdir()
           cfg = [word for name in ['horizon-client','horizon-client-lib','horizon-client-render']
@@ -87,7 +89,18 @@ jobs:
               listing=sp.check_output([tests,'--list','--ignored','control_input_tests::'],text=True)
               assert 'isolated_control_disconnect_abandons_queued_input: test' in listing
               assert listing.count(': test') == 6
+              listed=sp.check_output([tests,'--list','--ignored','control_input_tests::','game::agent::','datapack_failure_tests::','a_touch_jump_reaches_one_movement_tick_even_if_the_finger_lifted'],text=True)
+              print(listed,flush=True)
+              assert listed.count(': test') == 12
+              assert 'a_touch_jump_reaches_one_movement_tick_even_if_the_finger_lifted: test' in listed
+              assert 'a_world_with_a_broken_pack_opens_in_safe_mode_and_recovers: test' in listed
               stage(tests,'control_tests.exe')
+              with tempfile.TemporaryDirectory() as home:
+                  env = dict(os.environ)
+                  for name in ['HORIZON_HOME','HORIZON_LAUNCHER_HOME','XDG_CONFIG_HOME','XDG_DATA_HOME']:
+                      env[name] = home
+                  sp.run([tests.resolve(),'--test-threads=1','agent','existing_save_tests::'],cwd=home,env=env,timeout=150,check=True)
+              cargo('test','--profile','dev','-p','horizon-ctl','--bin','horizon-ctl')
           print('Prepared',len(list(out.iterdir())),'test executables')
       - name: Encrypt only the test executables to the local test recipient
         shell: python
