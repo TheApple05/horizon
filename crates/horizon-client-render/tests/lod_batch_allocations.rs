@@ -1,8 +1,8 @@
-//! Count requests to the game's allocator on the writing thread only.
-//! Each run writes and reopens the same 64 distinct chunks. The budget is
-//! specific to this fixture and counts requested bytes, not process RSS.
+//! Count requests to the game's allocator on the calling thread only.
+//! Check a 64-chunk generation batch and all 85 reductions of another
+//! chunk. Each budget measures requested bytes for its own fixture.
 use horizon_client_render::lod::{
-    Column, Surface,
+    Column, Span, Surface,
     cache::{DiskCache, WriteBatch},
 };
 use horizon_threads::ALLOCATOR;
@@ -125,4 +125,77 @@ fn a_generation_batch_keeps_each_frame_and_releases_its_compressor() {
     assert!(batch.requested <= single.requested / 4);
     assert!(batch.peak > 0 && batch.peak < 1024 * 1024);
     assert_eq!(batch.live, 0);
+}
+
+#[test]
+fn repeated_columns_and_shared_layers_stay_inline_at_every_level() {
+    // Varying block and sky light between leaves rules out copying the
+    // first column. All leaves share the bounds and material of each run.
+    let columns = std::array::from_fn(|i| {
+        let mut column = Column::default();
+        for j in 0..4 {
+            column.push(Span {
+                min: -96 + j * 16,
+                max: -80 + j * 16,
+                state: BlockStateId(1 + j as u32 % 2),
+                biome: 17,
+                light: ((i % 16) as u16) << 12 | ((i / 16) as u16) << 4,
+            });
+        }
+        column
+    });
+    COUNT.set(Some(Bytes::default()));
+    let mut checked = 0;
+    for width in [2, 4, 8, 16] {
+        for z in (0..16).step_by(width) {
+            for x in (0..16).step_by(width) {
+                let got = Column::reduced(std::hint::black_box(&columns), x, z, width);
+                assert_eq!(got.surface, None);
+                assert_eq!(got.spans.len(), 4);
+                let light = (((x + width - 1) as u16) << 12) | (((z + width - 1) as u16) << 4);
+                for (actual, original) in got.spans.iter().zip(&columns[0].spans) {
+                    assert_eq!(*actual, Span { light, ..*original });
+                }
+                checked += 1;
+            }
+        }
+    }
+    let bytes = COUNT.replace(None).unwrap();
+    assert_eq!(checked, 85);
+    assert_eq!(bytes.requested, 0, "{bytes:?}");
+    assert_eq!(bytes.live, 0);
+}
+
+#[test]
+fn sloped_floor_and_ceiling_do_not_allocate_an_event_per_leaf() {
+    let columns = std::array::from_fn(|i| {
+        let mut column = Column::default();
+        for (min, max, id) in [
+            (-96 + (i % 16) as i16, -80, 3),
+            (-79, -78 + (i / 16) as i16, 8),
+        ] {
+            column.push(Span {
+                min,
+                max,
+                state: BlockStateId(id),
+                biome: 9,
+                light: 0,
+            });
+        }
+        column
+    });
+    COUNT.set(Some(Bytes::default()));
+    for width in [2, 4, 8, 16] {
+        for z in (0..16).step_by(width) {
+            for x in (0..16).step_by(width) {
+                let got = Column::reduced(std::hint::black_box(&columns), x, z, width);
+                assert_eq!(got.spans.len(), 2);
+                assert_eq!(got.spans[0], columns[z * 16 + x].spans[0]);
+                assert_eq!(got.spans[1], columns[(z + width - 1) * 16 + x].spans[1]);
+            }
+        }
+    }
+    let bytes = COUNT.replace(None).unwrap();
+    assert_eq!(bytes.requested, 0, "{bytes:?}");
+    assert_eq!(bytes.live, 0);
 }

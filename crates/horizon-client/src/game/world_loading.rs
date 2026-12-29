@@ -664,9 +664,10 @@ pub(super) fn make_streaming(
     seed: i64,
     enabled_features: &[String],
 ) -> Result<(Streaming, Arc<SaveDir>, Option<Arc<VanillaTerrain>>)> {
-    let save = Arc::new(SaveDir::new(
+    let save = Arc::new(SaveDir::with_lod_facts(
         horizon_client::save::dimension_dir(world_root, dim.id()),
         shape,
+        res.facts(),
     ));
     // Migrate before any chunk reader can cache the old block entities. A side file it
     // can't read stays where it is and costs only its old exits: the End still opens.

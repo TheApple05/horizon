@@ -128,6 +128,92 @@ processes at each revision. Compare the exact inventory and lock bytes
 before using the elapsed time. Change a single array byte and confirm the
 old lock fails. Report process CPU and peak residency separately.
 
+### Decoding saved columns and face light
+
+The saved sampler expands each packed block index once and resolves the 64
+biome cells before building the columns. The non-straddling final word can
+contain padding. Only actual cells participate. Duplicate section addresses,
+unrepresentable heights, damaged light arrays and unresolved block IDs in use
+leave the sample unavailable. A malformed record must never stand in for
+confirmed air.
+
+Gameplay loading checks both full and partially generated terrain before
+a worker can publish or resume it. Section addresses must fit a signed
+byte. A missing registry entry may remain in a palette if no cell references
+it. A live reference, a bad block or biome index, or a malformed light
+layer fails the load. The original file stays in place. A later request can
+use a repaired file. A separate call to `load_light` for an existing chunk
+still applies the usual defaults for missing layers.
+
+Run `cargo test --locked -p horizon-client-lib --lib save::lod_tests::gameplay_`
+to send each malformed record through the region writer at both stages.
+The repaired control must load without starting the terrain generator.
+
+For an Overworld chunk the old decoder allocated 98,304 light bytes even
+when every section was uniform. A flat layer needs just one nibble.
+Nonuniform layers borrow their packed data, and a missing sky layer inherits
+the bottom slice above it. A varying section uses a 4,096-byte face buffer
+plus a 4,608-byte working area with one boundary slice on either side. These
+are stack buffers. Account for the separate 8,192 bytes of block indices
+and concurrent workers when measuring memory.
+
+Run the following checks with the same Rust toolchain as CI.
+
+```sh
+cargo test --locked -p horizon-client-lib --lib save::lod_tests::saved_
+cargo test --locked -p horizon-client-lib --lib saved_far_surface_rejects_invalid_packed_palettes
+```
+
+The lighting test reads a regular chunk through `load_light` and enumerates
+the neighbors independently. It exercises dark and sky dimensions, shuffled
+sections, a gap, unequal high and low nibbles, and edge cells. Roof tests
+also cover the shortest columns at both height limits and the full height
+range. The resident chunk supplies full sky above the build interval,
+including in a dark dimension. Only the uppermost face sees that neighbor.
+
+A fluid column over the void uses air at the dimension floor for the
+surface record and keeps all the space below the fluid empty. Both loaders
+resolve omitted properties from their defaults and preserve supplied
+values.
+
+When a local game opens a dimension, `SaveDir::with_lod_facts` binds a
+material table built from the same block facts as the resident renderer.
+It uses one byte per state plus the water source ID. Resolve each saved
+palette entry before traversing the cells. Known thin blocks can disappear
+from the summary, while a missing ID in use withholds the sample. A kept
+block supplies at least its emitted light even in a dark section. Tools
+that only have assets and call `SaveDir::new` retain heightmap-based rules.
+
+The material test writes twelve synthetic block types through the region
+writer and compares the spans and surfaces of all 256 columns in each
+chunk with the resident path. It checks expected material, water and
+emission separately. Test real
+registries, waterlogged combinations, visible seams and the full mapping
+clock in addition to these fixtures.
+
+### Delivering a complete saved tile
+
+A local sampler reduces each covered chunk directly into the tile. The
+first unsaved chunk requests the original procedural grid once. Preserve
+earlier saved rows and partial rows when that happens. A saved air column
+is still authoritative. Fully saved tiles need no preview, even when the
+generator cannot answer. Reduced detail retains its four-block cutoff.
+
+At a spacing of 16 blocks, a 16×16 tile visits 256 chunks once each.
+Keep existing hits in the 128-entry worker cache. Pass new chunks through
+the shared reader without admitting them to that worker. Recheck one
+revision per touched chunk and the earliest deadline before delivery.
+A busy read, changed revision, expired observation or procedural answer
+of the wrong length leaves the tile pending.
+
+Run the focused tests with
+`cargo test --locked -p horizon-client-lib --lib saved_grid`. The tests
+cover negative coordinates, an empty save, a 256-chunk tile crossing a
+region boundary, a locked last region, and an edit during a preview. In
+a mixed tile the two grids can briefly coexist. Count both, the revision
+list and the worker caches in any whole-client memory comparison. Stress
+edits during an actual flight and compare the last presented replacement.
+
 ## Lossless storage experiment
 
 ```sh
