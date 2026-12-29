@@ -20,6 +20,7 @@ use std::{
     collections::HashMap,
     fs::{self, File, OpenOptions},
     io::{self, Read, Seek, SeekFrom, Write},
+    ops::Range,
     path::{Path, PathBuf},
     sync::{
         Arc, LazyLock, Weak,
@@ -63,12 +64,26 @@ impl ChunkRecord {
     /// `RegionFileStorage.read`: the root read straight off the decompressing
     /// stream, so bytes after it, and a damaged stream past it, are never read.
     pub fn nbt(&self, limits: Limits) -> io::Result<NamedTag> {
-        let mut bytes = Vec::new();
+        self.nbt_into(limits, &mut Vec::new(), None)
+            .map(|(root, _)| root)
+    }
+
+    /// As [`Self::nbt`], reusing the caller's decompression buffer. If
+    /// requested, return the byte range of the named root child, including
+    /// its type, name and payload. It describes the original on-disk data,
+    /// before any version upgrade or mutation.
+    pub fn nbt_into(
+        &self,
+        limits: Limits,
+        bytes: &mut Vec<u8>,
+        field: Option<&str>,
+    ) -> io::Result<(NamedTag, Option<Range<usize>>)> {
+        bytes.clear();
         let decoded = self
             .compression
-            .decode_into(&self.compressed, limits.max_bytes, &mut bytes);
-        match nbt::read_named(&bytes, limits) {
-            Ok((root, _)) => Ok(root),
+            .decode_into(&self.compressed, limits.max_bytes, bytes);
+        match nbt::read_named_with_field(bytes, limits, field) {
+            Ok((root, _, range)) => Ok((root, range)),
             Err(e) => Err(decoded.err().unwrap_or_else(|| invalid(e.to_string()))),
         }
     }
