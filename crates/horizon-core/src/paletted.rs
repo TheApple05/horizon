@@ -730,16 +730,16 @@ impl PalettedContainer {
     pub fn get_many<const N: usize>(&self, cells: [usize; N]) -> [u32; N] {
         match &self.palette {
             Palette::Single(value) => [*value; N],
-            Palette::List(list) if (4..=8).contains(&self.bits) => self.with_words(|words| {
-                match self.bits {
+            Palette::List(list) if (4..=8).contains(&self.bits) => {
+                self.with_words(|words| match self.bits {
                     4 => cells.map(|i| list[read_fixed::<4, 16>(words, i)]),
                     5 => cells.map(|i| list[read_fixed::<5, 12>(words, i)]),
                     6 => cells.map(|i| list[read_fixed::<6, 10>(words, i)]),
                     7 => cells.map(|i| list[read_fixed::<7, 9>(words, i)]),
                     8 => cells.map(|i| list[read_fixed::<8, 8>(words, i)]),
                     _ => unreachable!(),
-                }
-            }),
+                })
+            }
             _ => cells.map(|i| self.get(i)),
         }
     }
