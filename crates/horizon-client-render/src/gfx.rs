@@ -428,6 +428,15 @@ struct MirrorTarget {
     color: wgpu::TextureView,
     depth: wgpu::TextureView,
 }
+/// Arena ownership between detaching a mesh and uploading its replacement.
+/// Each live range stores its page, start and unrounded element count.
+#[derive(Default)]
+struct MeshRanges {
+    main: Option<(u32, u64, u64)>,
+    translucent: Option<(u32, u64, u64)>,
+    indices: Option<(u32, u64, u64)>,
+}
+
 struct SectionGpu {
     /// Arena page and first vertex of its solid quads, and after them its
     /// translucent quads unless those have an arena of their own; (0, 0),
@@ -5244,9 +5253,13 @@ impl Renderer {
             self.section_uploaded.insert(key, now);
             self.newest_upload = Some(now);
         }
-        self.release_section(key);
+        let ranges = self
+            .sections
+            .remove(key)
+            .map(|s| self.detach_mesh(s))
+            .unwrap_or_default();
         let section = self
-            .upload_mesh(mesh)
+            .upload_mesh(mesh, ranges)
             .map(|section| SectionGpu { fading, ..section });
         self.set_detail(
             key,
@@ -5321,10 +5334,11 @@ impl Renderer {
             )
     }
 
-    fn upload_mesh(&mut self, mesh: &SectionMesh) -> Option<SectionGpu> {
+    fn upload_mesh(&mut self, mesh: &SectionMesh, mut ranges: MeshRanges) -> Option<SectionGpu> {
         let solid = (mesh.solid.len() / 4) as u32;
         let translucent = (mesh.translucent.len() / 4) as u32;
         if solid + translucent == 0 {
+            self.release_ranges(ranges);
             return None;
         }
         let max = solid.max(translucent);
@@ -5344,44 +5358,35 @@ impl Renderer {
         // an arena of their own. With video and system memory both full, the
         // section is not drawn. The solid ones in the compact layout where the
         // mesher made it and the passes read it (`packed_quads`).
-        let (page, start) = if main > 0 {
-            self.arena.alloc(&self.device, encoder, main)?
-        } else {
-            (0, 0)
-        };
-        let release_main = |arena: &mut arena::Arena| {
-            if main > 0 {
-                arena.release(page, start, main);
-            }
-        };
         let translucent_vertices = mesh.translucent.len() as u64;
-        let translucent_at = match &mut self.translucent_arena {
-            Some(arena) if translucent > 0 => {
-                match arena.alloc(&self.device, encoder, translucent_vertices) {
-                    Some(at) => at,
-                    None => {
-                        release_main(&mut self.arena);
-                        return None;
-                    }
-                }
-            }
-            _ => (page, start + solid_slots),
-        };
-        let sorted_indices = if translucent > 0 {
-            let indices =
-                self.sorted_indices
-                    .alloc(&self.device, encoder, u64::from(translucent) * 6);
-            if indices.is_none() {
-                release_main(&mut self.arena);
-                if let Some(arena) = &mut self.translucent_arena {
-                    arena.release(translucent_at.0, translucent_at.1, translucent_vertices);
-                }
-                return None;
-            }
-            indices
-        } else {
-            None
-        };
+        if !self
+            .arena
+            .assign(&self.device, encoder, &mut ranges.main, main)
+            || self.translucent_arena.as_mut().is_some_and(|arena| {
+                !arena.assign(
+                    &self.device,
+                    encoder,
+                    &mut ranges.translucent,
+                    translucent_vertices,
+                )
+            })
+            || !self.sorted_indices.assign(
+                &self.device,
+                encoder,
+                &mut ranges.indices,
+                u64::from(translucent) * 6,
+            )
+        {
+            // Earlier slots may be new, later slots can still be old.
+            self.release_ranges(ranges);
+            return None;
+        }
+        let (page, start, _) = ranges.main.unwrap_or_default();
+        let translucent_at = ranges
+            .translucent
+            .map(|(page, start, _)| (page, start))
+            .unwrap_or((page, start + solid_slots));
+        let sorted_indices = ranges.indices.map(|(page, start, _)| (page, start));
         // Flat draws name the blocks of its ranges by its id: its range in `arena` and,
         // split, its translucent quads' in `translucent_arena` (`flat::TRANSLUCENT_KEYS`).
         let translucent_key = (split && translucent > 0)
@@ -5556,24 +5561,37 @@ impl Renderer {
         }
     }
     fn release_mesh(&mut self, s: SectionGpu) {
+        let ranges = self.detach_mesh(s);
+        self.release_ranges(ranges);
+    }
+    fn detach_mesh(&mut self, s: SectionGpu) -> MeshRanges {
         if let (Some(flat), Some(id)) = (&mut self.flat, s.flat_id) {
             flat.remove(id);
         }
         if let (Some(gpu), Some(id)) = (&mut self.gpu_culling, s.gpu_id) {
             gpu.records.remove(id);
         }
-        if let Some((page, start)) = s.sorted_indices {
-            self.sorted_indices
-                .release(page, start, u64::from(s.translucent) * 6);
-        }
         let (main, translucent) = s.vertex_ranges(self.translucent_arena.is_some());
-        if let Some((page, start, vertices)) = main {
+        MeshRanges {
+            main,
+            translucent,
+            indices: s
+                .sorted_indices
+                .map(|(page, start)| (page, start, u64::from(s.translucent) * 6)),
+        }
+    }
+    fn release_ranges(&mut self, ranges: MeshRanges) {
+        if let Some((page, start, count)) = ranges.indices {
+            self.sorted_indices.release(page, start, count);
+        }
+        if let Some((page, start, vertices)) = ranges.main {
             self.arena.release(page, start, vertices);
         }
-        if let (Some(arena), Some((page, start, vertices))) =
-            (&mut self.translucent_arena, translucent)
-        {
-            arena.release(page, start, vertices);
+        if let Some((page, start, vertices)) = ranges.translucent {
+            self.translucent_arena
+                .as_mut()
+                .expect("split mesh")
+                .release(page, start, vertices);
         }
     }
     /// Video memory the arena keeps because fragmentation holds its pages
