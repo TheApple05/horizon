@@ -256,7 +256,7 @@ impl Batches {
 
     fn begin(&mut self, count: usize) {
         // Release idle storage after a blast. Keep capacity during
-        // transient fallback frames, for example a busy helper pool.
+        // transient fallback frames, such as a glowing outline.
         if count < 8192 {
             self.parts.clear();
         } else if self.used != 0 {
@@ -288,14 +288,11 @@ impl Batches {
         if rows.is_empty() {
             return;
         }
-        // Match par::extend_frame's split. Each worker owns one run,
-        // independent of when it finishes or how many rows pass the clip.
-        let lanes = horizon_client::parallel::frame_lanes();
-        let parts = if lanes > 1 && !horizon_client::par::serial_frame() {
-            lanes * 4
-        } else {
-            1
-        };
+        // Size runs for the configured pool even when the tick needs all
+        // its helpers. frame_pool then gathers them on this thread without
+        // throwing away the cached poses or reallocating one enormous run.
+        let helpers = horizon_threads::sizing::for_pool(horizon_threads::sizing::Pool::TickHelper);
+        let parts = (helpers + 1) * 4;
         let chunk = rows.len().div_ceil(parts).next_multiple_of(PAGE);
         let count = rows.len().div_ceil(chunk);
         let first = self.used;
@@ -559,7 +556,6 @@ impl Game<'_> {
             || self.renderer.as_ref().is_some_and(|r| r.names_entity_runs())
             || horizon_client_render::render_slots::needs().entity_spans
             || super::native_entity_renderers::tnt_renderer().is_some()
-            || horizon_client::parallel::frame_lanes() <= 1
         {
             out.inputs = RenderRows::default();
             return (false, false);
