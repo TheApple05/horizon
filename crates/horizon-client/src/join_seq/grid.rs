@@ -9,7 +9,8 @@
 //!
 //! Each filed join keeps the index it was last found at. A list changes mostly at its ends, so the entity is
 //! at that index or a few places before it: [`locate_near`] looks there first, and the list's own search
-//! (`JoinList::locate`) answers whenever it does not find it. The hint never decides anything by itself.
+//! (`JoinList::locate`) answers whenever it does not find it. Spheres can use these slots directly
+//! while the grid can prove that only a prefix has left since it was built.
 use super::{JoinSeq, Joined};
 use horizon_core::fast_hash::{FxHashMap, FxHashSet};
 
@@ -121,10 +122,66 @@ struct PointHint {
     point: [f64; 3],
 }
 
+/// A busy blast returns many verified rows in cell order. Bucket them
+/// by list index and walk only nonempty words in ascending order. The
+/// comparison sort remains faster on short or very sparse queries.
+#[derive(Debug, Default)]
+struct RowOrder {
+    bits: Vec<u64>,
+    occupied: Vec<u64>,
+}
+impl RowOrder {
+    fn sort(&mut self, found: &mut [usize], len: usize) {
+        if found.len() < 256 || len > 1 << 20 || len / 2048 > found.len() {
+            return found.sort_unstable();
+        }
+        let n = len.div_ceil(64);
+        let k = n.div_ceil(64);
+        if self.bits.len() < n {
+            self.bits.resize(n, 0);
+            self.occupied.resize(k, 0);
+        }
+        for &i in found.iter() {
+            let w = i >> 6;
+            let flag = 1 << (i & 63);
+            if self.bits[w] & flag != 0 {
+                // Preserve duplicates even if a malformed join list
+                // violates the one-row-per-join guarantee.
+                self.bits[..n].fill(0);
+                self.occupied[..k].fill(0);
+                return found.sort_unstable();
+            }
+            self.bits[w] |= flag;
+            self.occupied[w >> 6] |= 1 << (w & 63);
+        }
+        let mut at = 0;
+        for (high, word) in self.occupied[..k].iter_mut().enumerate() {
+            let mut active = std::mem::take(word);
+            while active != 0 {
+                let w = high * 64 + active.trailing_zeros() as usize;
+                active &= active - 1;
+                let mut positions = std::mem::take(&mut self.bits[w]);
+                while positions != 0 {
+                    found[at] = w * 64 + positions.trailing_zeros() as usize;
+                    positions &= positions - 1;
+                    at += 1;
+                }
+            }
+        }
+        debug_assert_eq!(at, found.len());
+    }
+}
+
 #[derive(Debug, Default)]
 pub(super) struct JoinGrid {
+    order: RowOrder,
     cells: FxHashMap<[i32; 3], Vec<PointHint>>,
     front: usize,
+    // While the only structural writes are front removals, every
+    // surviving slot shifts by the same amount. The rebuild length
+    // plus that offset check detects any insert. A nonfront removal
+    // must disable this proof even if an insertion replaces the row.
+    original_len: Option<usize>,
     /// Which cell and which entry in that cell contain this join.
     at: FxHashMap<JoinSeq, ([i32; 3], usize)>,
     /// Entities lent out or pushed since the grid was last brought up to date, with their index then.
@@ -172,6 +229,8 @@ impl JoinGrid {
         }
         if index == 0 {
             self.front = self.front.wrapping_add(1);
+        } else {
+            self.original_len = None;
         }
         self.unfile(join);
         if !self.dirty.is_empty() {
@@ -181,6 +240,7 @@ impl JoinGrid {
     fn rebuild<T: Joined>(&mut self, items: &[T]) {
         self.cells.clear();
         self.front = 0;
+        self.original_len = Some(items.len());
         self.at.clear();
         self.dirty.clear();
         self.gone.clear();
@@ -196,7 +256,9 @@ impl JoinGrid {
     }
     fn file(&mut self, join: JoinSeq, cell: [i32; 3], index: usize, point: [f64; 3]) {
         let entries = self.cells.entry(cell).or_default();
-        self.at.insert(join, (cell, entries.len()));
+        if self.at.insert(join, (cell, entries.len())).is_some() {
+            self.original_len = None;
+        }
         entries.push(PointHint {
             join,
             slot: index.wrapping_add(self.front),
@@ -298,6 +360,10 @@ impl JoinGrid {
         // Keep the last checked list slot next to each cell's join.
         // A front removal shifts the origin for every cell at once,
         // including mixed lists with gaps between join numbers.
+        let fronts_only = matches!(region, Region::Sphere(_))
+            && self
+                .original_len
+                .is_some_and(|n| n.checked_sub(self.front) == Some(items.len()));
         let mut found = Vec::new();
         let mut dead = Vec::new();
         for x in from[0]..=to[0] {
@@ -318,6 +384,11 @@ impl JoinGrid {
                         }
                         let hint = entry.slot.wrapping_sub(self.front);
                         let join = entry.join;
+                        if fronts_only && hint < items.len() {
+                            debug_assert_eq!(items[hint].join_seq(), join);
+                            found.push(hint);
+                            continue;
+                        }
                         let index = if items.get(hint).is_some_and(|e| e.join_seq() == join) {
                             hint
                         } else if let Some(index) =
@@ -338,7 +409,11 @@ impl JoinGrid {
             self.unfile(join);
         }
         // Each join stands in one cell only: no duplicates to drop, only the list order to restore.
-        found.sort_unstable();
+        if matches!(region, Region::Sphere(_)) {
+            self.order.sort(&mut found, items.len());
+        } else {
+            found.sort_unstable();
+        }
         Some(found)
     }
 }
@@ -485,6 +560,63 @@ mod tests {
                 assert_eq!(grid.hinted(&items, p.join), Some(i));
             }
         }
+    }
+
+    #[test]
+    fn crowded_spheres_preserve_list_order_through_departures_and_rejoins() {
+        let mut grid = JoinGrid::unbuilt();
+        let mut rows = points(&vec![0.; 8201]);
+        for (i, row) in rows.iter_mut().enumerate() {
+            row.join = JoinSeq(row.join.get() * 7);
+            row.at[0] = (i * 13 % 31) as f64 - 15.0;
+        }
+        let check = |g: &mut JoinGrid, v: &[Point]| {
+            for x in [-5., 4., 0.] {
+                let near = |p: [f64; 3]| (p[0] - x).abs() <= 8.;
+                let actual = g
+                    .indices(
+                        v,
+                        |j| v.iter().position(|r| r.join == j),
+                        Region::Sphere([x, 0., 0.]),
+                        8.,
+                        |p| !near(p),
+                    )
+                    .unwrap();
+                let expected: Vec<_> = v
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, p)| near(p.at).then_some(i))
+                    .collect();
+                assert_eq!(actual, expected);
+            }
+        };
+        check(&mut grid, &rows);
+        for i in 0..72 {
+            grid.removed(rows.remove(0).join, 0);
+            let k = i * 83;
+            rows[k].at[0] = if i % 2 == 0 { 4. } else { -20. };
+            grid.note(rows[k].join, k, rows.len());
+        }
+        check(&mut grid, &rows);
+        // Restore the old length minus the prefix. An earlier index can
+        // still be wrong even though the length and front count match.
+        let mut back = rows.remove(321);
+        grid.removed(back.join, 321);
+        back.at[0] = 1.;
+        rows.push(back);
+        grid.note(rows.last().unwrap().join, rows.len() - 1, rows.len());
+        check(&mut grid, &rows);
+        grid.all_dirty = true;
+        check(&mut grid, &rows);
+        rows.insert(
+            7,
+            Point {
+                join: JoinSeq(1),
+                at: [3., 0., 0.],
+            },
+        );
+        grid.note(rows[7].join, 7, rows.len());
+        check(&mut grid, &rows);
     }
 
     #[test]
