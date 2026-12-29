@@ -217,11 +217,20 @@ dimension changes and moving cameras in the independent replay.
 
 ### Delivering a complete saved tile
 
-A local sampler reduces each covered chunk directly into the tile. The
-first unsaved chunk requests the original procedural grid once. Preserve
-earlier saved rows and partial rows when that happens. A saved air column
-is still authoritative. Fully saved tiles need no preview, even when the
-generator cannot answer. Reduced detail retains its four-block cutoff.
+A local sampler reduces each saved chunk directly into the tile. Saved
+air counts as covered. Fully saved tiles need no preview. An empty save
+still requests one ordinary grid. In a mixed tile, mark the covered cells
+in traversal order and fill the remaining positions in place. An
+independent sampler can skip every covered position. Whole-grid sources
+can still request a full preview and copy just the missing entries.
+Reduced detail retains its four-block cutoff.
+
+The vanilla worker keeps the original density lattice and height band.
+When wide reduced cells share the first biome answer in traversal order,
+it also keeps those geometry and material queries, including covered
+positions. Other paths can skip the covered geometry. Cached decoration
+can satisfy every gap directly. A cache miss after a prefix requires
+replacing that prefix or retrying the tile.
 
 At a spacing of 16 blocks, a 16×16 tile visits 256 chunks once each.
 Keep existing hits in the 128-entry worker cache. Pass new chunks through
@@ -233,10 +242,15 @@ of the wrong length leaves the tile pending.
 Run the focused tests with
 `cargo test --locked -p horizon-client-lib --lib saved_grid`. The tests
 cover negative coordinates, an empty save, a 256-chunk tile crossing a
-region boundary, a locked last region, and an edit during a preview. In
-a mixed tile the two grids can briefly coexist. Count both, the revision
-list and the worker caches in any whole-client memory comparison. Stress
-edits during an actual flight and compare the last presented replacement.
+region boundary, a locked last region, and an edit during a preview.
+Run the same command with `mixed` to check the exact call coordinates
+for solid and empty saves at five strides and five positions. With a
+private prepared 26.3 bundle in `HORIZON_TEST_RESOURCES`, compare against
+a second vanilla worker in all three dimensions with
+`cargo test --locked -p horizon-client-lib --lib mixed_vanilla_grid_matches_independent_dense_worker -- --ignored --nocapture`.
+Count the destination, mask, revision list, any full preview, worker
+scratch and caches together. Stress edits during an actual flight and
+compare the last presented replacement.
 
 ## Lossless storage experiment
 
