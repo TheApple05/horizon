@@ -381,6 +381,34 @@ fn generated_batch_reopens_every_neighbor_and_preserves_a_saved_edit() {
 }
 
 #[test]
+fn repeated_generated_detail_shares_storage_but_an_edit_changes_only_its_address() {
+    let (_dir, world) = fixture();
+    let mut reader = worker(&world);
+    let keys = [(0, 0), KEY, (32, -1)];
+    let air = std::array::from_fn(|_| crate::lod::Column::default());
+    for (x, z) in keys {
+        reader.generated.put(x, z, &air);
+    }
+
+    reader.request_detail(&keys, [0, 0]);
+    write(&world, Some(saved(Some(73))));
+    let delivered = reader.drain_details();
+    assert_eq!(
+        delivered.iter().map(|item| item.0).collect::<Vec<_>>(),
+        keys
+    );
+    assert_eq!(delivered[1].1[0].surface.unwrap().height, 74);
+    assert_eq!(*delivered[0].1, air);
+    assert!(Arc::ptr_eq(&delivered[0].1, &delivered[2].1));
+    assert_eq!(Arc::weak_count(&delivered[0].1), 0);
+
+    reader.request_detail(&keys, [0, 0]);
+    let again = reader.drain_details();
+    assert_eq!(again, delivered);
+    assert!(!Arc::ptr_eq(&again[0].1, &delivered[0].1));
+}
+
+#[test]
 fn pending_edit_beats_a_detail_already_queued_for_delivery() {
     let (_dir, world) = fixture();
     write(&world, Some(saved(Some(65))));
