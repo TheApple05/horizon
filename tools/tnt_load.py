@@ -967,6 +967,13 @@ def session(args, report, world="Load"):
                 report["shutdown_peak_mb"] = max(closing) / 2**20 if closing else None
                 report["through_exit_peak_mb"] = sampler.summary([]).get("rss_peak_mb")
                 report["exit"] = proc.returncode
+                if report.get("lan") and report.get("flight") != "still":
+                    # A server correction can be followed by a successful
+                    # reunion and a matching crater. Check it independently.
+                    with (args.out / "client.log").open(encoding="utf-8", errors="replace") as lines:
+                        report["movement_corrections"] = sum(
+                            "Observer moved too quickly!" in line for line in lines
+                        )
                 failure = exit_failure(report)
                 if failure:
                     report["completed"] = False
@@ -985,6 +992,8 @@ def exit_failure(report):
         return "client did not exit cleanly before the shutdown deadline"
     if report["exit"] != 0:
         return f'client exited with status {report["exit"]}'
+    if report.get("movement_corrections"):
+        return f'observer movement corrections during flight: {report["movement_corrections"]}'
     return None
 
 
@@ -1218,7 +1227,7 @@ def main():
     p.add_argument("--trace-from", type=int, help="log up to 4096 audit events from this tick to client.log")
     p.add_argument("--flight", choices=("still", "creative", "spectator"), default="still")
     p.add_argument("--fixed-spectator", action="store_true",
-                   help="stationary singleplayer reference without Creative knockback")
+                   help="stationary reference without Creative knockback")
     p.add_argument("--view", choices=("close", "wide"), default="close")
     p.add_argument("--flight-loaded", action="store_true",
                    help="delay motion-only flight until this client tracks all live charges")
