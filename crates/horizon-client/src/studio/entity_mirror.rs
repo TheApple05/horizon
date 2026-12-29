@@ -28,6 +28,13 @@ struct Entity {
     base: [f64; 3],
     /// Its synched data by entry index.
     data: Cow<'static, [(u8, i32, Value)]>,
+    /// These arrive independently of movement and metadata. TNT, arrows and
+    /// dropped items generally need none of them.
+    details: Option<Box<Details>>,
+}
+
+#[derive(Clone, Debug, Default)]
+struct Details {
     /// Its worn and held items by `EquipmentSlot` ordinal.
     equipment: Vec<(u8, Option<Stack>)>,
     /// Its attributes by registry id. Not part of [`EntityMirror::packets`].
@@ -114,10 +121,7 @@ impl EntityMirror {
                         add: p.clone(),
                         base: p.position,
                         data: Cow::default(),
-                        equipment: Vec::new(),
-                        attributes: Vec::new(),
-                        leash_holder: None,
-                        passengers: Vec::new(),
+                        details: None,
                     },
                 );
             }
@@ -146,23 +150,29 @@ impl EntityMirror {
             }
             C::SetEntityData(SetEntityData { id, values }) => self.apply_data(*id, values),
             C::SetEquipment(SetEquipment { id, slots }) => {
-                if let Some(entity) = self.entities.get_mut(id) {
+                if !slots.is_empty()
+                    && let Some(entity) = self.entities.get_mut(id)
+                {
+                    let equipment = &mut entity.details.get_or_insert_default().equipment;
                     for slot in slots {
-                        match entity.equipment.iter_mut().find(|(s, _)| *s == slot.0) {
+                        match equipment.iter_mut().find(|(s, _)| *s == slot.0) {
                             Some(held) if *held == *slot => {}
                             Some(held) => *held = slot.clone(),
-                            None => entity.equipment.push(slot.clone()),
+                            None => equipment.push(slot.clone()),
                         }
                     }
                 }
             }
             C::UpdateAttributes(UpdateAttributes { id, values }) => {
-                if let Some(entity) = self.entities.get_mut(id) {
+                if !values.is_empty()
+                    && let Some(entity) = self.entities.get_mut(id)
+                {
+                    let attributes = &mut entity.details.get_or_insert_default().attributes;
                     for value in values {
-                        let mut held = entity.attributes.iter_mut();
+                        let mut held = attributes.iter_mut();
                         match held.find(|held| held.attribute == value.attribute) {
                             Some(held) => held.clone_from(value),
-                            None => entity.attributes.push(value.clone()),
+                            None => attributes.push(value.clone()),
                         }
                     }
                 }
@@ -254,13 +264,22 @@ impl EntityMirror {
                 vehicle,
                 passengers,
             }) => {
-                if let Some(entity) = self.entities.get_mut(vehicle) {
-                    entity.passengers.clone_from(passengers);
+                if let Some(entity) = self.entities.get_mut(vehicle)
+                    && (entity.details.is_some() || !passengers.is_empty())
+                {
+                    entity
+                        .details
+                        .get_or_insert_default()
+                        .passengers
+                        .clone_from(passengers);
                 }
             }
             C::SetEntityLink(SetEntityLink { source, dest }) => {
-                if let Some(entity) = self.entities.get_mut(source) {
-                    entity.leash_holder = (*dest != 0).then_some(*dest);
+                if let Some(entity) = self.entities.get_mut(source)
+                    && (entity.details.is_some() || *dest != 0)
+                {
+                    entity.details.get_or_insert_default().leash_holder =
+                        (*dest != 0).then_some(*dest);
                 }
             }
             _ => {}
@@ -283,7 +302,7 @@ impl EntityMirror {
     /// The attributes the server sent for `id`, `None` until some arrived. The server leaves out
     /// one the entity never had an instance of.
     pub fn attributes(&self, id: i32) -> Option<&[AttributeSnapshot]> {
-        let attributes = &self.entities.get(&id)?.attributes;
+        let attributes = &self.entities.get(&id)?.details.as_ref()?.attributes;
         (!attributes.is_empty()).then_some(attributes)
     }
 
@@ -291,7 +310,8 @@ impl EntityMirror {
     pub fn equipment_sent(&self, id: i32) -> bool {
         self.entities
             .get(&id)
-            .is_some_and(|entity| !entity.equipment.is_empty())
+            .and_then(|entity| entity.details.as_deref())
+            .is_some_and(|details| !details.equipment.is_empty())
     }
 
     /// How many entities it holds.
@@ -342,22 +362,26 @@ impl EntityMirror {
                     values: entity.data.to_vec(),
                 }));
             }
-            if !entity.equipment.is_empty() {
+            if let Some(details) = &entity.details
+                && !details.equipment.is_empty()
+            {
                 out.push(C::SetEquipment(SetEquipment {
                     id: *id,
-                    slots: entity.equipment.clone(),
+                    slots: details.equipment.clone(),
                 }));
             }
         }
         for id in &ids {
-            let entity = &self.entities[id];
-            if let Some(dest) = entity.leash_holder {
+            let Some(details) = &self.entities[id].details else {
+                continue;
+            };
+            if let Some(dest) = details.leash_holder {
                 out.push(C::SetEntityLink(SetEntityLink { source: *id, dest }));
             }
-            if !entity.passengers.is_empty() {
+            if !details.passengers.is_empty() {
                 out.push(C::SetPassengers(SetPassengers {
                     vehicle: *id,
-                    passengers: entity.passengers.clone(),
+                    passengers: details.passengers.clone(),
                 }));
             }
         }
@@ -459,6 +483,67 @@ mod tests {
             }
         }
         assert_eq!(all.packets(), single.packets());
+    }
+
+    #[test]
+    fn reusing_a_recording_id_drops_attributes_gear_riders_and_lead() {
+        let mut mirror = EntityMirror::default();
+        let id = 10;
+        mirror.apply(&add(id, [0.0; 3]));
+        let attribute = |base| AttributeSnapshot {
+            attribute: 2,
+            base,
+            modifiers: Vec::new(),
+        };
+        for base in [1.5, 2.75] {
+            mirror.apply(&C::UpdateAttributes(UpdateAttributes {
+                id,
+                values: vec![attribute(base)],
+            }));
+        }
+        mirror.apply(&C::SetEquipment(SetEquipment {
+            id,
+            slots: vec![(0, Some(Stack::new(100, 1)))],
+        }));
+        mirror.apply(&C::SetPassengers(SetPassengers {
+            vehicle: id,
+            passengers: vec![5],
+        }));
+        mirror.apply(&C::SetEntityLink(SetEntityLink {
+            source: id,
+            dest: 7,
+        }));
+        let saved = mirror.clone();
+        assert!(mirror.equipment_sent(id));
+        assert_eq!(mirror.attributes(id).unwrap(), &[attribute(2.75)]);
+        // Clearing a rider or lead must preserve the other fields.
+        mirror.apply(&C::SetPassengers(SetPassengers {
+            vehicle: id,
+            passengers: Vec::new(),
+        }));
+        mirror.apply(&C::SetEntityLink(SetEntityLink {
+            source: id,
+            dest: 0,
+        }));
+        assert!(matches!(
+            mirror.packets().as_slice(),
+            [C::AddEntity(_), C::SetEquipment(_)]
+        ));
+        assert_eq!(mirror.attributes(id).unwrap(), &[attribute(2.75)]);
+        let replacement = add(id, [1.0; 3]);
+        mirror.apply(&replacement);
+        assert!(!mirror.equipment_sent(id));
+        assert!(mirror.attributes(id).is_none());
+        assert_eq!(mirror.packets(), [replacement]);
+        assert!(matches!(
+            saved.packets().as_slice(),
+            [
+                C::AddEntity(_),
+                C::SetEquipment(_),
+                C::SetEntityLink(_),
+                C::SetPassengers(_)
+            ]
+        ));
     }
 
     #[test]
