@@ -1,36 +1,18 @@
-name: Mac SDK integration
+name: Windows controller read timeout
 on:
   push:
     branches: [agent-ci-headless-4a030670]
     paths: [.github/workflows/agent-checks.yml]
 permissions:
   contents: read
-env:
-  HORIZON_TELEMETRY_URL: "off"
-  HORIZON_NO_AUDIO: "1"
-  CARGO_BUILD_JOBS: "2"
-  CMAKE_BUILD_PARALLEL_LEVEL: "2"
 jobs:
-  sdk:
+  socket:
     if: github.repository == 'TheApple05/horizon'
-    name: Native SDK ${{ matrix.target }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: macos-latest
-            target: aarch64-apple-darwin
-            arch: arm64
-          - os: macos-26-intel
-            target: x86_64-apple-darwin
-            arch: x86_64
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 240
-    defaults:
-      run:
-        shell: bash
+    name: Check private reply timeouts on Windows
+    runs-on: windows-2025
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
           ref: 7959667f2c22606a7e6a00fba0cc4148a73ab7bc
@@ -40,49 +22,47 @@ jobs:
           test "$(git rev-parse HEAD)" = 7959667f2c22606a7e6a00fba0cc4148a73ab7bc
           test "$(git rev-parse HEAD^{tree})" = f0c1404228af3e2523f92ff41c0520080e59a3da
           echo "Client ccb6e208 and tools 9bc173cb on main ec103f73"
-      - id: rust
-        run: echo "version=$(cat tools/ci/rust-version)" >> "$GITHUB_OUTPUT"
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
         with:
-          toolchain: ${{ steps.rust.outputs.version }}-${{ matrix.target }}
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: '3.12'
-      - run: bash -n tools/ci/fn_replace_check.sh
-      - name: Exact compiler host
-        env:
-          TARGET: ${{ matrix.target }}
-          ARCH: ${{ matrix.arch }}
-        run: |
-          test "$(uname -m)" = "$ARCH"
-          rustc -vV | grep -Fx "host: $TARGET"
-      - name: Build SDK from this revision
-        timeout-minutes: 185
-        run: python tools/prebuilt_game.py build prebuilt
-      - name: Check SDK exports
-        run: python tools/prebuilt_game.py exports prebuilt
-      - name: Link two dependent starter mods against the SDK alone
-        run: python tools/prebuilt_game.py smoke prebuilt
-      - name: Check launch contract on the installed client
-        timeout-minutes: 5
+          toolchain: 1.99.1-x86_64-pc-windows-gnu
+      - name: Compare the timeout on the original socket with the reading handle
         shell: python
         run: |
-          import subprocess, json, os, pathlib, tempfile
-          import sys
-          sys.path.insert(0, str(pathlib.Path("tools").resolve()))
-          import prebuilt_game as sdk
-          for installation in (sdk.SMOKE, sdk.SMOKE_API):
-              path = pathlib.Path(installation, sdk.EXECUTABLE).resolve()
-              with tempfile.TemporaryDirectory() as home:
-                  env = dict(os.environ, HORIZON_HOME=home, HORIZON_LAUNCHER_HOME=home)
-                  raw = subprocess.check_output([path, "--launch-api"], env=env, cwd=home, timeout=60)
-                  api = json.loads(raw)
-                  assert api["launch_api"] == "0.1.3" and api["server_mod_http"] == 1
-                  flags = {v["name"] for v in api["options"]}
-                  assert {"--agent-session", "--agent-fps", "--control-socket"} <= flags
-                  print(installation, "supports agent sessions")
-      - name: Check installed runtime with and without native libraries using the missing-resources fixture
-        timeout-minutes: 10
-        run: python tools/prebuilt_game.py start prebuilt
-      - name: Verify runtime and API packaging on the native host
-        run: python tools/prebuilt_game.py pack prebuilt dist
+          from pathlib import Path
+          import subprocess, tempfile
+          code = r'''
+          use std::io::{BufRead, BufReader, Write, ErrorKind};
+          use std::net::{TcpListener, TcpStream};
+          use std::time::{Duration, Instant};
+          fn main() {
+              let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+              let stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+              let (mut peer, _) = listener.accept().unwrap();
+              let mut reader = BufReader::new(stream.try_clone().unwrap());
+              peer.write_all(b"partial").unwrap();
+              let socket = if std::env::args().nth(1).as_deref() == Some("reading") {
+                  reader.get_ref()
+              } else { &stream };
+              socket.set_read_timeout(Some(Duration::from_millis(200))).unwrap();
+              println!("original {:?}, reader {:?}", stream.read_timeout(), reader.get_ref().read_timeout());
+              let n = reader.fill_buf().unwrap().len();
+              assert_eq!(n,7);
+              reader.consume(n);
+              let start = Instant::now();
+              let err = reader.fill_buf().unwrap_err();
+              println!("read returned {:?} after {:?}", err.kind(), start.elapsed());
+              assert!(matches!(err.kind(),ErrorKind::WouldBlock|ErrorKind::TimedOut));
+              assert!(start.elapsed() < Duration::from_secs(4));
+          }
+          '''
+          with tempfile.TemporaryDirectory() as td:
+              exe = Path(td) / "read-timeout.exe"
+              subprocess.run(["rustc", "-", "-o", exe], input=code, text=True, check=True)
+              failed = []
+              for mode in ("reading", "original"):
+                  print("Timeout applied to", mode, flush=True)
+                  try:
+                      subprocess.run([exe,mode], timeout=8, check=True)
+                  except (subprocess.TimeoutExpired, subprocess.CalledProcessError):
+                      failed.append(mode)
+              assert not failed, failed
