@@ -29,18 +29,24 @@ fn watching_slow_turn(guest: &horizon_client::lan::guest::Guest) -> bool {
 /// lan_prepare_captured_sounds. A position at a block center might still be
 /// suppressed by a later break event (captured_block_break). An entity sound
 /// might need a pairing. Neither can be passed by a later sound.
+/// A positional footstep, for example, goes out before the first blast in
+/// the batch. Leaving it behind would stall the whole turn's audio.
 fn ready_blast_sounds(sounds: &[horizon_client::audio::CapturedSound]) -> usize {
-    sounds
-        .iter()
-        .take_while(|s| {
-            s.event == "minecraft:entity.generic.explode"
-                && s.entity.is_none()
-                && s.except_entity.is_none()
-                && s.position
-                    .iter()
-                    .any(|&v| (v.floor() + 0.5 - v).abs() >= 1e-6)
-        })
-        .count()
+    let mut through = 0;
+    for (i, s) in sounds.iter().enumerate() {
+        let positional = s.entity.is_none()
+            && s.except_entity.is_none()
+            && s.position
+                .iter()
+                .any(|&v| (v.floor() + 0.5 - v).abs() >= 1e-6);
+        if !positional {
+            break;
+        }
+        if s.event == "minecraft:entity.generic.explode" {
+            through = i + 1;
+        }
+    }
+    through
 }
 
 /// What this tick has ticked of the three kinds.
@@ -811,7 +817,13 @@ mod tests {
         sounds[1].entity = None;
         sounds[1].except_entity = Some(8);
         assert_eq!(super::ready_blast_sounds(&sounds), 1);
-        sounds[0].event = "minecraft:block.stone.break".into();
+        sounds[0].event = "minecraft:entity.sheep.step".into();
+        assert_eq!(super::ready_blast_sounds(&sounds), 0);
+        sounds[1].except_entity = None;
+        assert_eq!(super::ready_blast_sounds(&sounds), 3);
+        sounds[2] = sounds[0].clone();
+        assert_eq!(super::ready_blast_sounds(&sounds), 2);
+        sounds[0].position = [-153.5, 65.5, -149.5];
         assert_eq!(super::ready_blast_sounds(&sounds), 0);
     }
 
