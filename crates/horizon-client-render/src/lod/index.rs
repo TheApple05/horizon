@@ -1,6 +1,6 @@
 //! Spatial addresses for one declared source extent. Camera distance limits
 //! what is rendered, never which blocks the index must account for.
-use super::{MAX_LEVEL, Plan, TileKey};
+use super::{MAX_LEVEL, Plan, Split, TileKey};
 
 /// A signed x in the upper 32 bits, a biased z in the next 24 and the
 /// level in the last byte. Integer sorting preserves TileKey's (x, z,
@@ -72,7 +72,11 @@ impl WorldIndex {
         }
         // Retain splits held by the view's hysteresis. Beyond it, apply
         // the same detail, elevation and zoom tests with no distance cutoff.
-        if plan.split.contains(&key) || plan.should_split(key, detail, reduced, false) {
+        if key.level > 0
+            && (plan.split_band(key, i64::from(key.distance(plan.camera)), detail, reduced)
+                == Split::Enter
+                || plan.split.contains(&key))
+        {
             for child in key.children() {
                 self.visit(child, plan, detail, reduced);
             }
@@ -221,6 +225,40 @@ mod tests {
                 assert_eq!(audit(BOUNDS, map.tiles().map(|(_, r)| r)), (0, 0));
                 assert_eq!(map.area(), (2 * EDGE as u64).pow(2));
                 assert!(map.owner([-x, -z]).is_some());
+            }
+        }
+    }
+
+    #[test]
+    fn an_index_keeps_a_split_that_only_the_previous_view_requested() {
+        let bounds = [0, 0, 64, 64];
+        let tile = TileKey {
+            x: 0,
+            z: 0,
+            level: 2,
+        };
+        // This tile splits inside eight widths. The camera just moved
+        // beyond that threshold but is still short of ten widths.
+        let old = Plan::new([-500, 32], 2, 128);
+        let moved = Plan::with_previous([-540, 32], 2, 128, &old, 0, false, None);
+        let fresh = Plan::new([-540, 32], 2, 128);
+        assert!(old.split.contains(&tile) && moved.split.contains(&tile));
+        assert!(!fresh.split.contains(&tile));
+        let map = WorldIndex::new(&moved, 2, false, bounds).unwrap();
+        let cold = WorldIndex::new(&fresh, 2, false, bounds).unwrap();
+        let near = Plan::new([31, 31], 2, 128);
+        let fine = WorldIndex::new(&near, 2, false, bounds).unwrap();
+        assert_eq!((map.len(), cold.len(), fine.len()), (4, 1, 16));
+        for x in [0, 31, 32, 63] {
+            for z in [0, 31, 32, 63] {
+                let child = TileKey {
+                    x: x / 32,
+                    z: z / 32,
+                    level: 1,
+                };
+                assert_eq!(map.owner([x, z]), Some(child));
+                assert_eq!(cold.owner([x, z]), Some(tile));
+                assert_eq!(fine.owner([x, z]).unwrap().level, 0);
             }
         }
     }

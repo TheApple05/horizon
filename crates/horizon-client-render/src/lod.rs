@@ -718,11 +718,20 @@ impl TileKey {
             level: self.level - 1,
         })
     }
-    /// The squared horizontal distance from `camera` to the tile's nearest point.
+    // A retained key can be across the world from the new camera.
+    // The gap fits i64, even if the tile's far edge is just beyond i32.
+    fn gaps(self, camera: [i32; 2]) -> [i64; 2] {
+        let size = i64::from(self.size());
+        let gap = |tile: i32, eye: i32| {
+            let delta = i64::from(tile) * size - i64::from(eye);
+            delta.max(-delta - size).max(0)
+        };
+        [gap(self.x, camera[0]), gap(self.z, camera[1])]
+    }
+    /// Squared distance to the nearest point, saturated beyond all view radii.
     fn reach(self, camera: [i32; 2]) -> i64 {
-        let [x, _, z] = self.origin();
-        let gap = |c: i32, lo: i32| i64::from((lo - c).max(c - lo - self.size()).max(0));
-        gap(camera[0], x).pow(2) + gap(camera[1], z).pow(2)
+        let [x, z] = self.gaps(camera);
+        x.saturating_mul(x).saturating_add(z.saturating_mul(z))
     }
     /// Whether the tile covers any of the blocks `[x0, z0, x1, z1)`.
     fn overlaps(self, [x0, z0, x1, z1]: [i32; 4]) -> bool {
@@ -743,18 +752,19 @@ impl TileKey {
         [x0 - m, z0 - m, x1 + m, z1 + m]
     }
     fn distance(self, camera: [i32; 2]) -> i32 {
-        // Even the side facing away from the camera is evaluated. Its
-        // signed difference can overflow before max discards it.
-        let size = i64::from(self.size());
-        let gap = |tile: i32, eye: i32| {
-            let delta = i64::from(tile) * size - i64::from(eye);
-            delta.max(-delta - size)
-        };
-        gap(self.x, camera[0])
-            .max(gap(self.z, camera[1]))
-            .clamp(0, i64::from(i32::MAX)) as i32
+        let [x, z] = self.gaps(camera);
+        x.max(z).min(i64::from(i32::MAX)) as i32
     }
 }
+/// A view enters the finer level, consults its previous split, or
+/// leaves the finer level. The world index also retains current splits.
+#[derive(PartialEq, Eq)]
+enum Split {
+    Enter,
+    Hold,
+    Leave,
+}
+
 #[derive(Default)]
 struct Plan {
     roots: Vec<TileKey>,
@@ -810,8 +820,12 @@ impl Plan {
             aim,
             ..Self::default()
         };
-        for z in (camera[1] - range).div_euclid(size)..=(camera[1] + range).div_euclid(size) {
-            for x in (camera[0] - range).div_euclid(size)..=(camera[0] + range).div_euclid(size) {
+        // Clip to representable blocks before finding the inclusive root range.
+        let roots = |at: i32| {
+            at.saturating_sub(range).div_euclid(size)..=at.saturating_add(range).div_euclid(size)
+        };
+        for z in roots(camera[1]) {
+            for x in roots(camera[0]) {
                 let key = TileKey { x, z, level };
                 result.roots.push(key);
                 result.visit(key, camera, detail, range, previous, reduced);
@@ -830,61 +844,84 @@ impl Plan {
     ) {
         // The range is a circle, as the renderer's: a tile leaves it, and
         // fades out (gfx/lod.rs), as the player moves.
-        if key.reach(camera) > i64::from(range) * i64::from(range) {
+        let [x, z] = key.gaps(camera);
+        let distance = x.max(z);
+        // Only square gaps within range (at most 2^26 blocks).
+        if distance > i64::from(range) || x * x + z * z > i64::from(range) * i64::from(range) {
             return;
         }
         if self.nodes.insert(key) {
             self.by_level[key.level as usize].push(key);
         }
-        if self.should_split(key, detail, reduced, previous.split.contains(&key)) {
+        if key.level > 0 && self.should_split(key, distance, detail, reduced, previous) {
             self.split.insert(key);
             for child in key.children() {
                 self.visit(child, camera, detail, range, previous, reduced);
             }
         }
     }
-    fn should_split(&self, key: TileKey, detail: i32, reduced: bool, held: bool) -> bool {
-        let camera = self.camera;
-        // Keep distant cells small on screen; finest tiles retain individual
-        // blocks. Reduced keeps them twice as large (a quarter of the cells).
-        let split = if held { 10 } else { 8 };
-        // Beyond the old 1024-chunk limit the cells are as large as `reduced`'s:
-        // the whole world is 22 levels, not all of them worth full cells.
-        let world = key.distance(camera) >= WORLD_START;
-        // A zoomed view magnifies the tiles its cone covers, so those split
-        // further; every other tile keeps the plan it would have had
-        // ([`ZoomAim`]). The world-wide threshold is boosted too: the horizon is
-        // where a spyglass shows the coarsest cells of all.
-        let boost = match self.aim {
-            Some(aim) if aim.covers(key, camera) => i64::from(aim.boost),
-            _ => 1,
-        };
-        let threshold = i64::from(key.size())
-            * i64::from(if world {
-                WORLD_SPLIT
+    fn should_split(
+        &self,
+        key: TileKey,
+        distance: i64,
+        detail: i32,
+        reduced: bool,
+        previous: &Self,
+    ) -> bool {
+        match self.split_band(key, distance, detail, reduced) {
+            Split::Enter => true,
+            Split::Hold => previous.split.contains(&key),
+            Split::Leave => false,
+        }
+    }
+    // Both the view and the world index visit every candidate. Inlining
+    // lets each caller use only the outcomes it needs.
+    #[inline(always)]
+    fn split_band(&self, key: TileKey, distance: i64, detail: i32, reduced: bool) -> Split {
+        // A split survives to ten tile widths instead of eight. Reduced
+        // detail halves both. Beyond 1024 chunks, and at the near ring,
+        // use the smaller return band to avoid toggling on a one-block move.
+        let near = i64::from(detail) * 16 + 16;
+        if distance < near {
+            return Split::Enter;
+        }
+        let world = distance >= i64::from(WORLD_START);
+        let width = i64::from(key.size());
+        let far = distance.max(i64::from(self.elevation));
+        let hold = |bound: i64| bound * RETURN.0 / RETURN.1;
+        let enter = width
+            * if world {
+                i64::from(WORLD_SPLIT)
             } else if reduced {
-                split / 2
+                4
             } else {
-                split
-            })
-            * boost;
-        // The 8 to 10 band above is wide already. The ring of full detail
-        // around the camera and the world-wide threshold have none: a tile
-        // split last plan stays split until it is 5% past them, or it
-        // flickered between two levels as the camera moved a block to and
-        // fro across the line.
-        let hold = |bound: i64| {
-            if held {
-                bound * RETURN.0 / RETURN.1
+                8
+            };
+        if far < enter {
+            return Split::Enter;
+        }
+        let leave = |boost: i64| {
+            if world {
+                hold(enter * boost)
             } else {
-                bound
+                width * boost * if reduced { 5 } else { 10 }
             }
         };
-        let distance = i64::from(key.distance(camera));
-        key.level > 0
-            && (distance < hold(i64::from(detail) * 16 + 16)
-                || distance.max(i64::from(self.elevation))
-                    < if world { hold(threshold) } else { threshold })
+        // Only ask about the zoom cone when it could change the
+        // decision. Only the return band depends on the previous view.
+        let mut keep = distance < hold(near) || far < leave(1);
+        if let Some(aim) = self.aim {
+            let boost = i64::from(aim.boost);
+            if (far < enter * boost || (!keep && far < leave(boost)))
+                && aim.covers(key, self.camera)
+            {
+                if far < enter * boost {
+                    return Split::Enter;
+                }
+                keep = true;
+            }
+        }
+        if keep { Split::Hold } else { Split::Leave }
     }
     #[cfg(test)]
     fn select(
@@ -3953,6 +3990,96 @@ mod tests {
         );
     }
     #[test]
+    fn plan_roots_stop_at_the_first_and_last_representable_blocks() {
+        for chunks in [1u32, 63, 1024, MAX_CHUNKS] {
+            let level = chunks.next_power_of_two().trailing_zeros() as u8;
+            let width = 16_i64 << level;
+            let radius = i64::from(chunks) * 16;
+            for camera in [
+                [i32::MIN, 0],
+                [0, i32::MAX],
+                [i32::MIN, i32::MAX],
+                [i32::MAX, i32::MIN],
+                [i32::MAX - 15, i32::MAX - 1024],
+            ] {
+                let plan = Plan::new(camera, 2, chunks);
+                // Each root is at least as wide as the radius. Check the
+                // containing root and its neighbours with wide intervals.
+                let candidates = |eye: i32| {
+                    let at = i64::from(eye);
+                    let center = at.div_euclid(width);
+                    (center - 1..=center + 1).filter(move |&tile| {
+                        let lo = tile * width;
+                        let hi = lo + width - 1;
+                        lo >= i64::from(i32::MIN)
+                            && hi <= i64::from(i32::MAX)
+                            && lo <= at + radius
+                            && hi >= at - radius
+                    })
+                };
+                let mut expected = Vec::new();
+                for z in candidates(camera[1]) {
+                    for x in candidates(camera[0]) {
+                        expected.push(TileKey {
+                            x: x as i32,
+                            z: z as i32,
+                            level,
+                        });
+                    }
+                }
+                assert_eq!(plan.roots, expected);
+                assert!(plan.nodes.contains(&TileKey {
+                    x: camera[0] >> 4,
+                    z: camera[1] >> 4,
+                    level: 0
+                }));
+            }
+        }
+    }
+
+    #[test]
+    fn split_bands_keep_the_same_open_edges_with_and_without_zoom() {
+        let mut previous = Plan::default();
+        // Boost before rounding the return threshold to a full block.
+        for (level, reduced, enter, numerator, denominator) in [
+            (2, false, 512, 5, 4),
+            (2, true, 256, 5, 4),
+            (10, false, 49_152, 20, 19),
+        ] {
+            let key = TileKey { x: 0, z: 0, level };
+            for (aim, boost) in [
+                (None, 1),
+                (ZoomAim::new(-90.0, 20.0, 3.0), 3),
+                (ZoomAim::new(90.0, 20.0, 3.0), 1),
+            ] {
+                for held in [false, true] {
+                    previous.split.clear();
+                    if held {
+                        previous.split.insert(key);
+                    }
+                    let threshold = if held {
+                        enter * boost * numerator / denominator
+                    } else {
+                        enter * boost
+                    };
+                    for gap in [threshold - 1, threshold, threshold + 1] {
+                        let p = Plan {
+                            camera: [-gap, key.size() / 2],
+                            aim,
+                            ..Plan::default()
+                        };
+                        assert_eq!(key.distance(p.camera), gap);
+                        assert_eq!(
+                            p.should_split(key, i64::from(gap), 2, reduced, &previous),
+                            gap < threshold
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn world_wide_plans_stay_small_and_cover_every_level() {
         // About 10 000 nodes at a corner of the world, 9 000 at its centre.
         const WORLD_PLAN_NODES: usize = 16_384;
@@ -4932,7 +5059,11 @@ mod tests {
                     };
                     for cx in [i32::MIN, -30_000_000, -1, 0, 30_000_000, i32::MAX] {
                         for cz in [i32::MAX, 0, -1, i32::MIN] {
-                            let expected = gap(cx, ox).max(gap(cz, oz));
+                            let dx = gap(cx, ox);
+                            let dz = gap(cz, oz);
+                            let exact = i128::from(dx).pow(2) + i128::from(dz).pow(2);
+                            assert_eq!(key.reach([cx, cz]), exact.min(i128::from(i64::MAX)) as i64);
+                            let expected = dx.max(dz);
                             assert_eq!(
                                 key.distance([cx, cz]),
                                 i32::try_from(expected).unwrap_or(i32::MAX)
