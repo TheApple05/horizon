@@ -552,16 +552,47 @@ impl Palette {
         }
         let index = *matches.entry(key).or_insert_with(|| {
             let want = rgb(key);
+            match self.candidates.len() {
+                0 => return usize::MAX,
+                1 => return 0,
+                _ => {}
+            }
             let distance = |c: &Candidate| {
                 // Weighted towards green, as the eye is (a "redmean"-ish norm).
                 let d = [0, 1, 2].map(|i| c.rgb[i] - want[i]);
                 2.0 * d[0] * d[0] + 4.0 * d[1] * d[1] + 3.0 * d[2] * d[2]
             };
-            (0..self.candidates.len())
-                .min_by(|&a, &b| {
-                    distance(&self.candidates[a]).total_cmp(&distance(&self.candidates[b]))
-                })
-                .unwrap_or(usize::MAX)
+            // Compare independent groups of four so each distance is computed
+            // once. The palette contains only finite RGB components.
+            let (groups, tail) = self.candidates.as_chunks::<4>();
+            let mut scores = [f32::INFINITY; 4];
+            let mut indices = [usize::MAX; 4];
+            for (group, candidates) in groups.iter().enumerate() {
+                for (lane, candidate) in candidates.iter().enumerate() {
+                    let score = distance(candidate);
+                    if score < scores[lane] {
+                        scores[lane] = score;
+                        indices[lane] = group * 4 + lane;
+                    }
+                }
+            }
+            // The first registered candidate wins a tie, even across lanes.
+            let mut best = f32::INFINITY;
+            let mut chosen = usize::MAX;
+            for (score, index) in scores.into_iter().zip(indices) {
+                if score < best || (score == best && index < chosen) {
+                    best = score;
+                    chosen = index;
+                }
+            }
+            for (i, candidate) in tail.iter().enumerate() {
+                let score = distance(candidate);
+                if score < best {
+                    best = score;
+                    chosen = groups.len() * 4 + i;
+                }
+            }
+            chosen
         });
         self.candidates.get(index).copied()
     }
@@ -1838,6 +1869,73 @@ mod tests {
             ],
             0,
         )
+    }
+
+    #[test]
+    fn colour_ties_follow_palette_order_across_groups_and_tails() {
+        let mut p = palette();
+        let block = p.candidates[0];
+        let mut matches = FxHashMap::default();
+        for len in 0..=21 {
+            p.candidates = (0..len)
+                .map(|i| Candidate {
+                    rgb: match i {
+                        0 => [128.0, 129.0, 128.0],
+                        1 => [128.0, 128.0, 129.0],
+                        3 => [127.0, 128.0, 128.0],
+                        4 | 7 => [129.0, 128.0, 128.0],
+                        // These tints would tie if rounded to whole channels.
+                        8 => [0.7, 0.0, 0.0],
+                        9 => [0.6, 0.0, 0.0],
+                        _ => rgb((u32::from(i) * 71_919_991) & 0xff_ffff).map(|x| x * 0.7),
+                    },
+                    biome: i,
+                    ..block
+                })
+                .collect();
+            matches.clear();
+            for color in [0x808080, 0, 0xff_ffff, 0x89_30_be, 0x93_32_17, 0x00_fe_5a]
+                .into_iter()
+                .chain(p.candidates.iter().map(|c| {
+                    let [r, g, b] = c.rgb.map(|v| v.round() as u32);
+                    (r << 16) | (g << 8) | b
+                }))
+            {
+                let [r, g, b] = rgb(color);
+                let expected = p
+                    .candidates
+                    .iter()
+                    .min_by_key(|c| {
+                        let x = c.rgb[0] - r;
+                        let y = c.rgb[1] - g;
+                        let z = c.rgb[2] - b;
+                        (2.0 * x * x + 4.0 * y * y + 3.0 * z * z).to_bits()
+                    })
+                    .map(|c| c.biome);
+                assert_eq!(
+                    p.nearest(&mut matches, color).map(|c| c.biome),
+                    expected,
+                    "{len} entries, {color:x}"
+                );
+                assert_eq!(matches[&color], expected.map_or(usize::MAX, usize::from));
+            }
+            if len >= 5 {
+                let before = matches.len();
+                assert_eq!(p.nearest(&mut matches, 0xff80_8080).unwrap().biome, 3);
+                assert_eq!(matches.len(), before);
+            }
+        }
+    }
+
+    #[test]
+    fn colour_cache_clears_after_the_limit_even_on_a_repeat() {
+        let p = palette();
+        let mut matches: FxHashMap<u32, usize> = (0..65536).map(|i| (i, 0)).collect();
+        let block = p.nearest(&mut matches, 0x12_3456).unwrap();
+        assert_eq!(matches.len(), 65537);
+        assert_eq!(p.nearest(&mut matches, 0xff12_3456).unwrap().top, block.top);
+        assert_eq!(matches.len(), 1);
+        assert!(matches.contains_key(&0x12_3456));
     }
 
     #[test]
