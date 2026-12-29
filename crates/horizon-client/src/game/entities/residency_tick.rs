@@ -11,6 +11,7 @@ impl Game<'_> {
         // Always drain and expire pass markers, preserving the original panic
         // when interrupted actor work and completion both fail.
         let finished = catch_unwind(AssertUnwindSafe(|| {
+            let _end = horizon_client::spans::guard("finish_residency");
             self.resident_entities.table.get_mut().end_tick()
         }));
         match result {

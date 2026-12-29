@@ -781,6 +781,7 @@ impl Game<'_> {
                 self.entity_initialization.constructing_kind = previous_kind;
             }
             C::RemoveEntities(p) => {
+                let _removal = horizon_client::spans::guard("client_removal");
                 for &id in &p.ids {
                     // ClientLevel.removeEntity: ClientDebugSubscriber.dropEntity.
                     self.debug_subscriber.drop_entity(id);

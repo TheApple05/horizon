@@ -571,6 +571,7 @@ impl Game<'_> {
         out: &mut Prepared,
         shadows: &mut TntShadows,
     ) -> (bool, bool) {
+        let _gather = horizon_client::spans::guard("gather_tnt");
         let live = self.tnts.len() >= 8192;
         let retired = flashes.len() >= 8192;
         out.live.begin(self.tnts.len());

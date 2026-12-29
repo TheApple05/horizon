@@ -214,6 +214,7 @@ impl Game<'_> {
     /// receiving turn so releasing credit or waiting for a decode cannot
     /// extend this batch with new arrivals.
     pub(super) fn poll_remote_events(&mut self, phase: Ingress) -> Result<()> {
+        let _client_ingress = horizon_client::spans::guard("client_ingress");
         // The chunk budget stops a poll mid-batch and the frame limiter
         // waits between polls; that wait is not batch time (see
         // ChunkBatchSizeCalculator), so the polls bracket the work here.

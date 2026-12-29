@@ -115,7 +115,7 @@ impl Game<'_> {
         self.tick_remote_level()?;
         // Its rockets tick after the player (even waiting for chunks), then ParticleEngine.tick.
         self.tick_own_rockets();
-        self.tick_remote_particle_engine();
+        horizon_client::spans::time("client_particles", || self.tick_remote_particle_engine());
         self.tick_book_snapshot_retry();
         // Far tiles the samplers asked for (`lod_net`).
         if let Some(r) = &self.remote {

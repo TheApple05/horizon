@@ -866,6 +866,7 @@ impl Game<'_> {
         );
         let mut remote = self.remote.as_mut();
         let start = remote.as_ref().map_or(0, |r| r.discarded.flashes().len());
+        let mut tnt = horizon_client::spans::laps();
         horizon_gameplay::tnt::PrimedTnt::tick_client_list(
             self.tnts.compact(),
             world,
@@ -889,6 +890,7 @@ impl Game<'_> {
         if let Some(r) = remote {
             r.discarded.finish_run(start);
         }
+        tnt.lap("predict_tnt");
         // PrimedTnt.tick: while the fuse is still lit, a client adds one SMOKE
         // particle at (x, y + 0.5, z). The server's Level.addParticle never
         // reaches this window.
@@ -897,6 +899,7 @@ impl Game<'_> {
             let p = t.position;
             self.particles.add(&smoke, [p.x, p.y + 0.5, p.z], [0.0; 3]);
         }
+        tnt.lap("tnt_smoke");
         // FallingBlockEntity.tick runs on a client too: the block falls by
         // itself between the server's updates (every 20 ticks), then waits
         // where it lands for the server to place it and remove it.
