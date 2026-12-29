@@ -206,7 +206,7 @@ def inspect_loot(ctl, area, side=None):
     return stacks(rows)
 
 
-def saved_loot(world, area):
+def saved_loot(world, area, *, census=None):
     """Read actual records on disk after disconnect, before gravity resumes."""
     if __package__:
         from . import anvil_dump as nbt
@@ -224,23 +224,28 @@ def saved_loot(world, area):
         rx, rz = map(int, file.stem.split(".")[1:])
         for (cx,cz), payload in nbt.region_payloads(file):
             x, z = cx+32*rx, cz+32*rz
-            if not (area[0]//16 <= x <= area[3]//16 and area[2]//16 <= z <= area[5]//16):
+            if census is None and not (area[0]//16 <= x <= area[3]//16 and area[2]//16 <= z <= area[5]//16):
                 continue
             chunk = nbt.plain(nbt.read_named(payload), full=True)
             for e in chunk["Entities"]:
                 if e["id"] not in ("minecraft:item", "minecraft:experience_orb"):
                     continue
-                if not all(lo <= v < hi+1 for v,lo,hi in zip(e["Pos"], area[:3], area[3:])):
-                    continue
                 uid = tuple(e["UUID"])
                 if uid in ids:
-                    raise RuntimeError("duplicate saved drop UUID in blast volume")
+                    raise RuntimeError("duplicate saved drop UUID")
                 ids.add(uid)
                 if e["id"] == "minecraft:item":
                     item = e["Item"]
-                    rows.append([e["Pos"], item["id"], item.get("count", 1)])
+                    stack = [e["Pos"], item["id"], item.get("count", 1)]
                 else:
-                    rows.append([e["Pos"], "xp", e["Value"] * e.get("Count", 1)])
+                    stack = [e["Pos"], "xp", e["Value"] * e.get("Count", 1)]
+                # After a long recovery, even valid survivors can have fallen
+                # below the blast volume. Include ambient drops in a separate
+                # record so a difference can be located without guessing.
+                if census is not None:
+                    census.append([*stack, e.get("Motion"), e.get("Age")])
+                if all(lo <= v < hi+1 for v, lo, hi in zip(e["Pos"], area[:3], area[3:])):
+                    rows.append(stack)
     return stacks(rows)
 
 
@@ -1355,7 +1360,10 @@ def run(args):
             ctl("save-all", timeout=90)
             report["save_s"] = time.perf_counter() - then
             ctl("disconnect")
-            report["saved_loot"] = saved_loot(ctl.world, report["loot_area"])
+            census = []
+            report["saved_loot"] = saved_loot(ctl.world, report["loot_area"], census=census)
+            write_json(args.out / "saved-overworld-stacks.json", stacks(census))
+            report["saved_overworld_stacks"] = len(census)
             if report["saved_loot"] != report["loot"]:
                 raise RuntimeError("saved stacks, positions or XP differ from final level")
             ctl("open Load")
