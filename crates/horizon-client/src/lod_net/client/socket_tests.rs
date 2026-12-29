@@ -241,3 +241,5 @@ fn framed_tiles_recover_from_a_disconnect_in_both_compression_modes() {
     assert_eq!(compressed.0, plain.0 + 4);
     assert!(compressed.1 < plain.1);
 }
+
+mod updates;
