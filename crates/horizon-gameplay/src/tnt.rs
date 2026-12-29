@@ -1,6 +1,7 @@
 //! Primed TNT (`PrimedTnt`): 80-tick fuse, gravity and drag, and the move and
 //! effect rules of one tick. The `Game` side (priming, explosion, rendering)
 //! stays in `horizon-client`.
+mod flight;
 mod floor;
 pub use floor::FlatFloors;
 
@@ -257,7 +258,7 @@ impl PrimedTnt {
     ) -> bool {
         self.size_answer.is_none()
             && !self.on_ground
-            && wanted.length_squared() <= 64.0
+            && wanted.length_squared() <= 16_384.0
             && self.position.is_finite()
             && {
                 let sweep = self.bounds().expand_towards(wanted);
@@ -512,6 +513,11 @@ impl PrimedTnt {
                 swept_air: false,
             });
         }
+        let clipped = if plain_sweep {
+            self.cube_move(world, collision, wanted, border)
+        } else {
+            None
+        };
         let scene = SceneCollisions {
             world,
             binding: collision,
@@ -525,16 +531,18 @@ impl PrimedTnt {
             entities,
             border,
         };
-        let moved = horizon_client::move_gate::entities_resolve_with_context(
-            &mut gate,
-            &mut collisions,
-            self.bounds(),
-            wanted,
-            0.0,
-            self.on_ground,
-            self.collision_context(),
-        )
-        .unwrap_or(Vec3::ZERO);
+        let moved = clipped.unwrap_or_else(|| {
+            horizon_client::move_gate::entities_resolve_with_context(
+                &mut gate,
+                &mut collisions,
+                self.bounds(),
+                wanted,
+                0.0,
+                self.on_ground,
+                self.collision_context(),
+            )
+            .unwrap_or(Vec3::ZERO)
+        });
         let from = self.position;
         let recorded = !gate.skipped() && horizon_client::entities::move_applies(wanted, moved);
         if recorded {

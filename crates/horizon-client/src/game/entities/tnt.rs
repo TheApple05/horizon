@@ -1084,6 +1084,100 @@ mod tests {
     }
 
     #[test]
+    fn blast_speed_collisions_match_the_full_scan() {
+        use horizon_core::geometry::{Aabb, border::BorderGeometry};
+        use horizon_world::native_load_context::LoopSide;
+        let Some((root, assets, render, facts)) = movement_blocks() else {
+            return;
+        };
+        let motion = horizon_client::motion::MotionResources::load(&root, &assets).unwrap();
+        let collision = horizon_client::collisions::load(&root, assets.registry).unwrap();
+        let mut world = horizon_client::world::World::test_scene(&assets, &render, 3).unwrap();
+        let stone = assets.registry.default_state("minecraft:stone").unwrap();
+        for x in -8..=8 {
+            for z in -8..=8 {
+                if (x + z) % 7 != 2 {
+                    world.set(x, 219, z, stone).unwrap();
+                }
+            }
+            for y in 220..=224 {
+                world.set(-7, y, x, stone).unwrap();
+                world.set(x, y, 5, stone).unwrap();
+            }
+        }
+        let border = BorderGeometry::new([0., 0.], 16., 29_999_984).unwrap();
+        // Adding one remote obstacle forces the full scan on the same sweep.
+        let far = Aabb::new(Vec3::new(500., 0., 500.), Vec3::new(501., 1., 501.));
+        for side in [LoopSide::Server, LoopSide::Client] {
+            let context = crate::game::test_server_load().loop_context(side, []);
+            for (border, block) in [
+                (None, "minecraft:stone"),
+                (Some(&border), "minecraft:stone"),
+                (None, "minecraft:slime_block"),
+                (None, "minecraft:oak_slab"),
+                (None, "minecraft:water"),
+            ] {
+                let state = assets.registry.default_state(block).unwrap();
+                world.set(0, 219, 0, state).unwrap();
+                for velocity in [
+                    Vec3::new(-36.441743963276615, 2.7993291499119266, -37.01043771938538),
+                    Vec3::new(-23.386062430284984, -15.089047225534834, -35.2735587947119),
+                    Vec3::new(-12., -10., 12.),
+                    Vec3::new(-11., 0.04, 12.),
+                    Vec3::new(0., -19., 0.),
+                    Vec3::new(-1e-12, -15., 11.),
+                ] {
+                    for gap in [0.0, 1e-12, 1e-7, 0.001, 2.0] {
+                        let mut quick = PrimedTnt {
+                            velocity,
+                            in_water: true,
+                            fall_distance: 17.5,
+                            fuse: 3,
+                            ..primed_tnt(Vec3::new(0.5, 220. + gap, 0.5))
+                        };
+                        let mut full = quick.clone();
+                        let step = |t: &mut PrimedTnt, entities: &[Aabb]| {
+                            let r = t
+                                .tick_with_contacts(
+                                    &world,
+                                    &collision,
+                                    &assets,
+                                    &facts,
+                                    &motion.fluids,
+                                    &context,
+                                    border,
+                                    Some(&motion.blocks),
+                                    entities,
+                                    None,
+                                )
+                                .unwrap();
+                            (r.tops, r.landed)
+                        };
+                        assert_eq!(step(&mut quick, &[]), step(&mut full, &[far]));
+                        for (a, b) in [
+                            (quick.position, full.position),
+                            (quick.velocity, full.velocity),
+                            (quick.previous, full.previous),
+                            (quick.stuck, full.stuck),
+                        ] {
+                            assert_eq!(
+                                a.components().map(f64::to_bits),
+                                b.components().map(f64::to_bits)
+                            );
+                        }
+                        assert_eq!(quick.support, full.support);
+                        assert_eq!(quick.fall_distance.to_bits(), full.fall_distance.to_bits());
+                        assert_eq!(
+                            (quick.ticks, quick.fuse, quick.in_water, quick.on_ground),
+                            (full.ticks, full.fuse, full.in_water, full.on_ground)
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn flat_tnt_slides_match_full_collisions_across_changes() {
         use horizon_core::geometry::{Aabb, border::BorderGeometry};
         use horizon_world::native_load_context::LoopSide;
