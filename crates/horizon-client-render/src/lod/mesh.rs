@@ -12,6 +12,30 @@ use std::collections::BTreeMap;
 
 const CELLS: usize = 16;
 
+/// Inclusive chunk coordinates. The last valid chunk can extend one
+/// block past i32::MAX, so only widen to block bounds in the mesher.
+#[derive(Clone, Copy)]
+pub(super) struct CoveredBounds([i32; 4]);
+impl CoveredBounds {
+    pub(super) fn new(covered: &FxHashSet<(i32, i32)>) -> Option<Self> {
+        let mut chunks = covered.iter();
+        let &(x, z) = chunks.next()?;
+        let mut edges = [x, z, x, z];
+        for &(x, z) in chunks {
+            edges[0] = edges[0].min(x);
+            edges[1] = edges[1].min(z);
+            edges[2] = edges[2].max(x);
+            edges[3] = edges[3].max(z);
+        }
+        Some(Self(edges))
+    }
+    /// Convert to half-open block bounds before testing cell overlap.
+    fn blocks(self) -> [i64; 4] {
+        let [x0, z0, x1, z1] = self.0.map(i64::from);
+        [x0 * 16, z0 * 16, (x1 + 1) * 16, (z1 + 1) * 16]
+    }
+}
+
 pub(super) struct EdgeColumn<'a> {
     pub start: i32,
     pub end: i32,
@@ -65,7 +89,7 @@ impl Mesher {
         key: TileKey,
         columns: &[&Column],
         covered: &FxHashSet<(i32, i32)>,
-        covered_bounds: Option<[i32; 4]>,
+        covered_bounds: Option<CoveredBounds>,
         context: &WorkerContext,
         neighbors: &[Vec<EdgeColumn<'_>>; 4],
         finer: &[TileKey],
@@ -74,7 +98,7 @@ impl Mesher {
             key,
             columns,
             covered,
-            covered_bounds,
+            covered_bounds.map(CoveredBounds::blocks),
             neighbors,
             finer,
             |span, direction, at| self.material(span, direction, at, context),
@@ -380,7 +404,7 @@ fn mesh_columns_with_neighbors(
         key,
         &columns,
         covered,
-        covered_bounds,
+        covered_bounds.map(|b| b.map(i64::from)),
         &edges,
         &[],
         material,
@@ -424,7 +448,7 @@ fn mesh_columns_with_edges(
     key: TileKey,
     columns: &[&Column],
     covered: &FxHashSet<(i32, i32)>,
-    covered_bounds: Option<[i32; 4]>,
+    covered_bounds: Option<[i64; 4]>,
     neighbors: &[Vec<EdgeColumn<'_>>; 4],
     finer: &[TileKey],
     mut material: impl FnMut(&Span, Direction, [i32; 2]) -> Material,
@@ -474,15 +498,20 @@ fn mesh_columns_with_edges(
     let [ox, _, oz] = key.origin();
     // A cell meets full-detail or finer terrain: it is meshed in smaller steps.
     let cell_step = |x: usize, z: usize| {
-        let (wx, wz) = (ox + x as i32 * stride, oz + z as i32 * stride);
-        let overlaps = covered_bounds.is_some_and(|[x0, z0, x1, z1]| {
-            wx < x1 && wx + stride > x0 && wz < z1 && wz + stride > z0
-        });
+        let (wx, wz) = (
+            i64::from(ox + x as i32 * stride),
+            i64::from(oz + z as i32 * stride),
+        );
+        let end_x = wx + i64::from(stride);
+        let end_z = wz + i64::from(stride);
+        let overlaps = covered_bounds
+            .is_some_and(|[x0, z0, x1, z1]| wx < x1 && end_x > x0 && wz < z1 && end_z > z0);
         let mut step = if overlaps { stride.min(16) } else { stride };
         for other in finer {
             let [x, _, z] = other.origin();
-            if wx < x + other.size() && x < wx + stride && wz < z + other.size() && z < wz + stride
-            {
+            let (x, z) = (i64::from(x), i64::from(z));
+            let size = i64::from(other.size());
+            if wx < x + size && x < end_x && wz < z + size && z < end_z {
                 step = step.min(other.size());
             }
         }
@@ -564,13 +593,14 @@ fn mesh_columns_with_edges(
     let mut finer_levels: Vec<_> = finer.iter().map(|key| key.level).collect();
     finer_levels.sort_unstable();
     finer_levels.dedup();
+    // The adjacent block can be just outside i32. Its chunk still fits.
+    let chunk = |block: i64| (block >> 4) as i32;
     let is_covered = |x: i32, z: i32| {
-        covered.contains(&(x.div_euclid(16), z.div_euclid(16)))
+        covered.contains(&(x, z))
             || finer_levels.iter().any(|&level| {
-                let size = 16 << level;
                 finer_keys.contains(&TileKey {
-                    x: x.div_euclid(size),
-                    z: z.div_euclid(size),
+                    x: x >> level,
+                    z: z >> level,
                     level,
                 })
             })
@@ -583,7 +613,9 @@ fn mesh_columns_with_edges(
             let own_sky = column.last().map_or(0, |top| top.span.light & 0xff);
             for dz in (0..stride).step_by(step as usize) {
                 for dx in (0..stride).step_by(step as usize) {
-                    if is_covered(wx + dx, wz + dz) {
+                    let (px, pz) = (i64::from(wx + dx), i64::from(wz + dz));
+                    let (cx, cz) = (chunk(px), chunk(pz));
+                    if is_covered(cx, cz) {
                         continue;
                     }
                     let (x0, z0) = (
@@ -632,7 +664,7 @@ fn mesh_columns_with_edges(
                                 x as i32 - 1,
                                 z as i32,
                                 dx == 0,
-                                [wx + dx - 1, wz + dz],
+                                [chunk(px - 1), cz],
                                 x0,
                                 z0,
                                 z1,
@@ -642,7 +674,7 @@ fn mesh_columns_with_edges(
                                 x as i32 + 1,
                                 z as i32,
                                 dx + step == stride,
-                                [wx + dx + step, wz + dz],
+                                [chunk(px + i64::from(step)), cz],
                                 x1,
                                 z0,
                                 z1,
@@ -652,7 +684,7 @@ fn mesh_columns_with_edges(
                                 x as i32,
                                 z as i32 - 1,
                                 dz == 0,
-                                [wx + dx, wz + dz - 1],
+                                [cx, chunk(pz - 1)],
                                 z0,
                                 x0,
                                 x1,
@@ -662,7 +694,7 @@ fn mesh_columns_with_edges(
                                 x as i32,
                                 z as i32 + 1,
                                 dz + step == stride,
-                                [wx + dx, wz + dz + step],
+                                [cx, chunk(pz + i64::from(step))],
                                 z1,
                                 x0,
                                 x1,
@@ -1436,6 +1468,97 @@ mod tests {
             opaque: !water,
         }
     }
+    fn flat_mesh(key: TileKey, covered: &FxHashSet<(i32, i32)>, finer: &[TileKey]) -> SectionMesh {
+        let mut column = Column::default();
+        column.spans.push(span(0, 8, 1));
+        let edges = std::array::from_fn(|_| {
+            vec![EdgeColumn {
+                start: 0,
+                end: key.size(),
+                column: &column,
+                unknown: false,
+            }]
+        });
+        mesh_columns_with_edges(
+            key,
+            &[&column; CELLS * CELLS],
+            covered,
+            CoveredBounds::new(covered).map(CoveredBounds::blocks),
+            &edges,
+            finer,
+            material,
+        )
+    }
+
+    #[test]
+    fn last_chunk_cuts_out_one_square_of_the_last_coarse_cell() {
+        let last = i32::MAX / 16;
+        let key = TileKey {
+            x: last >> 5,
+            z: last >> 5,
+            level: 5,
+        };
+        let full = [(last, last)].into_iter().collect();
+        let fine = TileKey {
+            x: last,
+            z: last,
+            level: 0,
+        };
+        for mesh in [
+            flat_mesh(key, &full, &[]),
+            flat_mesh(key, &FxHashSet::default(), &[fine]),
+        ] {
+            let mut area = 0.0;
+            for q in mesh.solid.as_chunks::<4>().0 {
+                if q.iter().all(|v| v.pos[1] == 8.0) {
+                    area += normal(q).y;
+                    let limit = (key.size() - 16) as f32;
+                    assert!(
+                        q.iter().all(|v| v.pos[0] <= limit) || q.iter().all(|v| v.pos[2] <= limit)
+                    );
+                }
+            }
+            assert_eq!(area, (key.size() * key.size() - 256) as f32);
+        }
+    }
+
+    #[test]
+    fn an_outer_wall_cannot_seal_against_the_opposite_world_edge() {
+        let first = i32::MIN / 16;
+        let last = i32::MAX / 16;
+        let empty = FxHashSet::default();
+        let original = flat_mesh(
+            TileKey {
+                x: 0,
+                z: 0,
+                level: 1,
+            },
+            &empty,
+            &[],
+        );
+        assert!(!original.solid.is_empty());
+        for (at, far) in [(first, last), (last, first)] {
+            for (x, z, cx, cz) in [(at >> 1, 0, far, 0), (0, at >> 1, 0, far)] {
+                let key = TileKey { x, z, level: 1 };
+                let covered = [(cx, cz)].into_iter().collect();
+                let other = TileKey {
+                    x: cx,
+                    z: cz,
+                    level: 0,
+                };
+                for mesh in [
+                    flat_mesh(key, &covered, &[]),
+                    flat_mesh(key, &empty, &[other]),
+                ] {
+                    assert_eq!(
+                        bytemuck::cast_slice::<_, u8>(&mesh.solid),
+                        bytemuck::cast_slice::<_, u8>(&original.solid)
+                    );
+                }
+            }
+        }
+    }
+
     fn mesh(columns: &[Column]) -> SectionMesh {
         mesh_columns(
             TileKey {
