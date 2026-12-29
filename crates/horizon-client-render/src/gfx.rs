@@ -5273,28 +5273,8 @@ impl Renderer {
                 .insert_marked(key, section, mesh.bounds, marked);
         }
     }
-    fn upload_mesh(&mut self, mesh: &SectionMesh) -> Option<SectionGpu> {
-        let solid = (mesh.solid.len() / 4) as u32;
-        let translucent = (mesh.translucent.len() / 4) as u32;
-        if solid + translucent == 0 {
-            return None;
-        }
-        let max = solid.max(translucent);
-        if max > self.index_quads {
-            self.index_quads = max.next_power_of_two();
-            self.indices = Self::quad_indices(&self.device, self.index_quads);
-        }
-        let encoder = self.section_copies.get_or_insert_with(|| {
-            self.device
-                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                    label: Some("Section uploads"),
-                })
-        });
-        // The solid quads, and the translucent ones after them unless they have
-        // an arena of their own. With video and system memory both full, the
-        // section is not drawn. The solid ones in the compact layout where the
-        // mesher made it and the passes read it (`packed_quads`).
-        let packed = self.packed_quads && !mesh.packed.is_empty() && solid > 0;
+    fn mesh_slots(&self, mesh: &SectionMesh) -> (bool, u64, u64) {
+        let packed = self.packed_quads && !mesh.packed.is_empty() && mesh.solid.len() >= 4;
         let solid_slots = if packed {
             mesh.packed.len() as u64
         } else {
@@ -5306,6 +5286,62 @@ impl Renderer {
         } else {
             solid_slots + mesh.translucent.len() as u64
         };
+        (packed, solid_slots, main)
+    }
+
+    // The three requests use distinct arenas. Run the fallible parts
+    // with all of the old ranges still live. Returning those ranges can
+    // only increase the space available to the next allocation.
+    fn prepare_replacement(&mut self, old: &SectionGpu, mesh: &SectionMesh) -> bool {
+        let (_, _, main) = self.mesh_slots(mesh);
+        let (solid, water) = old.vertex_ranges(self.translucent_arena.is_some());
+        let translucent = mesh.translucent.len() as u64;
+        let indices = old
+            .sorted_indices
+            .map(|(p, i)| (p, i, u64::from(old.translucent) * 6));
+        let encoder = self.section_copies.get_or_insert_with(|| {
+            self.device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("Section uploads"),
+                })
+        });
+        self.arena
+            .prepare_replacement(&self.device, encoder, main, solid)
+            && self
+                .translucent_arena
+                .as_mut()
+                .is_none_or(|a| a.prepare_replacement(&self.device, encoder, translucent, water))
+            && self.sorted_indices.prepare_replacement(
+                &self.device,
+                encoder,
+                (translucent / 4) * 6,
+                indices,
+            )
+    }
+
+    fn upload_mesh(&mut self, mesh: &SectionMesh) -> Option<SectionGpu> {
+        let solid = (mesh.solid.len() / 4) as u32;
+        let translucent = (mesh.translucent.len() / 4) as u32;
+        if solid + translucent == 0 {
+            return None;
+        }
+        let max = solid.max(translucent);
+        if max > self.index_quads {
+            self.index_quads = max.next_power_of_two();
+            self.indices = Self::quad_indices(&self.device, self.index_quads);
+        }
+        let (packed, solid_slots, main) = self.mesh_slots(mesh);
+        let split = self.translucent_arena.is_some();
+        let encoder = self.section_copies.get_or_insert_with(|| {
+            self.device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("Section uploads"),
+                })
+        });
+        // The solid quads, and the translucent ones after them unless they have
+        // an arena of their own. With video and system memory both full, the
+        // section is not drawn. The solid ones in the compact layout where the
+        // mesher made it and the passes read it (`packed_quads`).
         let (page, start) = if main > 0 {
             self.arena.alloc(&self.device, encoder, main)?
         } else {
