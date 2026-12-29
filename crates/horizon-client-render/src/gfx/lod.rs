@@ -279,12 +279,39 @@ impl Renderer {
     /// one meshed around near chunks or finer tiles that are new (`keep`):
     /// its old mesh stands in while they fade in. A new one waits for the rest of its job
     /// (`upload_lods`), then fades in.
+    /// Failed allocations leave the previous tile in place. Queued jobs retry.
     pub fn upload_lod(&mut self, key: TileKey, mesh: &SectionMesh, keep: bool) {
-        if let Some(copies) = &mut self.capture_copies {
-            copies.tile(key, mesh);
+        self.try_upload_lod(key, mesh, keep);
+    }
+
+    // An empty tile or one without bounds intentionally clears its
+    // geometry. A failed allocation leaves the old tile drawable instead.
+    fn try_upload_lod(&mut self, key: TileKey, mesh: &SectionMesh, keep: bool) -> bool {
+        let bounds =
+            Bounds::mesh(mesh).filter(|_| mesh.solid.len() >= 4 || mesh.translucent.len() >= 4);
+        let old = self.lods.remove(&key);
+        let mut uploaded = None;
+        if bounds.is_some() {
+            let ready = match &old {
+                // This tile's current mesh will be released below. Prepare
+                // its replacement before returning any of its ranges.
+                Some(tile) if !keep || tile.previous.is_some() || tile.dying.is_some() => {
+                    self.prepare_replacement(&tile.mesh, mesh)
+                }
+                _ => {
+                    uploaded = self.upload_mesh(mesh);
+                    uploaded.is_some()
+                }
+            };
+            if !ready {
+                if let Some(tile) = old {
+                    self.lods.insert(key, tile);
+                }
+                return false;
+            }
         }
-        let old_slot = self.lods.get(&key).map(|tile| tile.cull_slot);
-        let (shown, previous) = match self.lods.remove(&key) {
+        let old_slot = old.as_ref().map(|tile| tile.cull_slot);
+        let (shown, previous) = match old {
             Some(old) if old.dying.is_none() => match old.previous {
                 Some(previous) => {
                     self.release_mesh(old.mesh);
@@ -309,12 +336,13 @@ impl Renderer {
             }
             None => (None, None),
         };
-        // A tile without bounds cannot own an arena range. Uploading it
-        // before this check loses the range without ever releasing it.
-        let uploaded =
-            Bounds::mesh(mesh).and_then(|bounds| self.upload_mesh(mesh).map(|gpu| (bounds, gpu)));
-        match uploaded {
-            Some((bounds, mesh)) => {
+        if let Some(copies) = &mut self.capture_copies {
+            copies.tile(key, mesh);
+        }
+        match bounds {
+            Some(bounds) => {
+                let mesh = uploaded
+                    .unwrap_or_else(|| self.upload_mesh(mesh).expect("prepared replacement"));
                 let cull_slot = old_slot.unwrap_or_else(|| {
                     self.lod_cull_free.pop().unwrap_or_else(|| {
                         self.lod_cull_next += 1;
@@ -341,6 +369,7 @@ impl Renderer {
                 self.lod_cull_free.extend(old_slot);
             }
         }
+        true
     }
 
     fn release_tile(&mut self, tile: Tile) {
@@ -551,7 +580,14 @@ impl Renderer {
                 || taken.iter().any(|&(cx, cz)| {
                     (x..x + size).contains(&(cx * 16)) && (z..z + size).contains(&(cz * 16))
                 });
-            self.upload_lod(key, &mesh, keep);
+            if !self.try_upload_lod(key, &mesh, keep) {
+                // Give other uploads a turn before this retry. Never publish
+                // the removals and cutout until all replacements are ready.
+                let pending = self.lod_pending.as_mut().expect("pending tiles");
+                pending.meshes.insert(key, mesh);
+                pending.order.push_back(key);
+                return;
+            }
             if start.elapsed() >= budget {
                 return;
             }
@@ -583,6 +619,9 @@ impl Renderer {
         }
     }
 }
+
+#[cfg(all(test, target_os = "linux"))]
+mod pressure;
 
 #[cfg(test)]
 mod tests {

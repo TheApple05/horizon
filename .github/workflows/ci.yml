@@ -122,15 +122,15 @@ jobs:
           # recompiling the workspace with a different dependency graph.
           cargo +stable test --workspace --lib --bins --tests mod_content::tests:: -- --ignored
           cargo +stable test --workspace --doc
-      # Install Mesa after the general suite. Only these four byte comparisons
+      # Install Mesa after the general suite. Only these upload and page boundary tests
       # require software Vulkan, even on machines without a physical GPU.
-      - name: Verify buffer and texture readbacks on software Vulkan
+      - name: Verify uploads and LOD handoffs on software Vulkan
         if: steps.rust.outputs.required != 'false'
         env:
           HOSTED: ${{ runner.environment == 'github-hosted' }}
         run: |
           if [ "$HOSTED" = true ]; then
-            sudo apt-get install -y --no-install-recommends libvulkan1 mesa-vulkan-drivers
+            sudo apt-get install -y --no-install-recommends libvulkan1 mesa-vulkan-drivers xvfb xauth libxkbcommon-x11-0
           fi
           bash tools/ci/upload_readbacks.sh cargo +stable test --locked --workspace --lib --bins --tests
   # The launcher is its own workspace (launcher/Cargo.toml), so verify's cargo runs never build it. A pull request that
