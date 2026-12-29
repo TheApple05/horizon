@@ -38,6 +38,8 @@ pub(super) struct FlightDrain {
 }
 
 impl FlightDrain {
+    const BURST: usize = 16_384;
+
     pub(super) fn active(&self) -> bool {
         self.frame.is_some()
     }
@@ -45,15 +47,15 @@ impl FlightDrain {
     fn burst(&self, queued: usize) -> bool {
         // Enter above the initial 12,000-event turn, leave below half
         // of it so an ordinary poll can finish the tail without stalling.
-        queued >= if self.active() { 4096 } else { 16_384 }
+        queued >= if self.active() { 4096 } else { Self::BURST }
     }
-    fn allowance(&mut self, frame: u64, tick: Duration, now: Instant, queued: usize) -> usize {
+    fn allowance(&mut self, frame: u64, tick: Duration, now: Instant, pressure: bool) -> usize {
         if self.frame != Some(frame) {
             self.frame = Some(frame);
             let base = (tick / 4).clamp(Duration::from_millis(2), Duration::from_millis(12));
             self.allowance = base;
             if let Some(start) = self.frame_start.replace(now)
-                && queued >= 65536
+                && pressure
             {
                 // On a frame which took 60 ms outside of ingress, 12 ms
                 // can leave several whole turns stacked up. Spend at most
@@ -300,7 +302,10 @@ impl Game<'_> {
                 self.frames,
                 self.clock.tick_duration(),
                 now,
-                r.session.queued_events(),
+                // The transport is bounded in bytes. On 64-bit builds a
+                // full queue of movement events can contain fewer than
+                // 65,536 items, and metadata entries can be larger still.
+                r.session.ingress_pressure(FlightDrain::BURST),
             ))
         } else {
             r.flight_drain = Default::default();
@@ -709,21 +714,21 @@ mod tests {
         let tick = Duration::from_millis(50);
         assert!(!drain.burst(9000));
         assert!(drain.burst(20_000));
-        let first = drain.allowance(12, tick, now, 0);
+        let first = drain.allowance(12, tick, now, false);
         assert!(drain.burst(9000));
         assert!(!drain.burst(800));
         drain.spent(Duration::from_millis(24), first);
-        let catch_up = drain.allowance(12, tick, now, 0);
+        let catch_up = drain.allowance(12, tick, now, false);
         assert!(catch_up > 0 && catch_up < first);
-        let slower = drain.allowance(13, tick, now, 0);
+        let slower = drain.allowance(13, tick, now, false);
         assert!(slower > catch_up && slower < first);
         drain.spent(Duration::from_millis(2), slower);
-        assert!(drain.allowance(14, tick, now, 0) > slower);
+        assert!(drain.allowance(14, tick, now, false) > slower);
         // A huge indivisible bundle consumes this frame, not all future ones.
-        let before = drain.allowance(14, tick, now, 0);
+        let before = drain.allowance(14, tick, now, false);
         drain.spent(Duration::from_secs(3), 1);
-        assert!(drain.allowance(14, tick, now, 0) < before);
-        assert_eq!(drain.allowance(15, tick, now, 0), before);
+        assert!(drain.allowance(14, tick, now, false) < before);
+        assert_eq!(drain.allowance(15, tick, now, false), before);
     }
 
     #[test]
@@ -732,17 +737,14 @@ mod tests {
         let elapsed = std::time::Duration::from_millis;
         let mut drain = super::FlightDrain::default();
         let tick = elapsed(50);
-        let first = drain.allowance(0, tick, start, 1_000_000);
+        let first = drain.allowance(0, tick, start, true);
         drain.spent(elapsed(12), first);
-        let next = drain.allowance(1, tick, start + elapsed(62), 1_000_000);
+        let next = drain.allowance(1, tick, start + elapsed(62), true);
         assert!(next > first && next <= first * 3);
         drain.spent(elapsed(25), next);
-        assert!(drain.allowance(1, tick, start + elapsed(87), 1_000_000) < first);
-        assert_eq!(
-            drain.allowance(2, tick, start + elapsed(220), 1_000_000),
-            first
-        );
-        assert_eq!(drain.allowance(3, tick, start + elapsed(280), 32), first);
+        assert!(drain.allowance(1, tick, start + elapsed(87), true) < first);
+        assert_eq!(drain.allowance(2, tick, start + elapsed(220), true), first);
+        assert_eq!(drain.allowance(3, tick, start + elapsed(280), false), first);
     }
 
     #[test]

@@ -719,6 +719,14 @@ impl Session {
     pub fn queued_events(&self) -> usize {
         self.events.stats().queued_items
     }
+    /// A sustained turn of published events near the channel's byte cap.
+    /// A single chunk, uncommitted bundle or backlog of owned receipts
+    /// can retain credit too, but cannot by itself supply a turn of work.
+    pub fn ingress_pressure(&self, min_events: usize) -> bool {
+        let stats = self.events.stats();
+        let budget = self.payload_events.capacity();
+        stats.queued_items >= min_events && stats.reserved_bytes >= budget - budget / 4
+    }
     /// Starts recording into `recorder`. `initialize` runs first, while the network thread
     /// can't record, so what it writes (a snapshot of the world) comes before any live packet.
     pub fn start_recording<R: PacketRecorder + 'static>(
@@ -5674,6 +5682,39 @@ mod tests {
     fn ping_charge() -> usize {
         Event::Packet(Box::new(ping(0))).ingress_charge()
             + horizon_mod_runtime::byte_channel::message_overhead::<Event>()
+    }
+
+    #[test]
+    fn a_flight_recognizes_pressure_at_the_actual_ingress_capacity() {
+        let mut session = Session::replay("pilot");
+        (session.payload_events, session.events) = event_channel_with_capacity(12 * ping_charge());
+        let publish = |id| {
+            assert!(
+                session
+                    .payload_events
+                    .send(Event::Packet(Box::new(ping(id))))
+                    .is_ok()
+            );
+        };
+        for id in 0..8 {
+            publish(id);
+        }
+        assert!(!session.ingress_pressure(4));
+        publish(8);
+        assert!(session.ingress_pressure(4));
+        // Received values still hold their credit. There must also be a
+        // published backlog before the client spends more time draining.
+        let turn = session.poll_prefix(6);
+        assert_eq!(session.queued_events(), 3);
+        assert!(!session.ingress_pressure(4));
+        publish(9);
+        assert!(session.ingress_pressure(4));
+        drop(turn);
+        assert!(!session.ingress_pressure(4));
+        for (id, e) in session.poll().into_iter().enumerate() {
+            let (event, _credit) = e.into_parts();
+            assert!(matches!(event, Event::Packet(p) if *p == ping(6 + id as i32)));
+        }
     }
 
     /// #18380: a game that stalls (a shader pack compiling) while a world's first view

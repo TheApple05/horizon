@@ -457,6 +457,7 @@ impl Game<'_> {
                     "holding":self.integrated.as_ref().is_some_and(|s| s.holding_presentation())
                         || self.remote.as_ref().is_some_and(|r| r.level_pace.held()),
                     "queued_events":self.remote.as_ref().map_or(0, |r| r.session.queued_events()),
+                    "ingress_pressure":self.remote.as_ref().is_some_and(|r| r.session.ingress_pressure(16_384)),
                     "client_backlog":self.remote_backlog(),
                     "client_frozen":self.clock.frozen(),
                     "expired_waiting":self.pending_tnt_discards(),
