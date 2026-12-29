@@ -2,34 +2,52 @@
 //! which may not grow.
 use super::Game;
 
-/// Membership only. Each id still runs the ordered detach path, including
-/// duplicates. Nearby ids share a word, sparse ids keep the existing set.
+/// Membership only. Detach every id in packet order, including duplicates.
+/// Bound the temporary bitmap by the packet length, even for signed or
+/// widely separated ids supplied by a remote server.
 pub(super) fn removal_filter(ids: &[i32]) -> impl Fn(u32) -> bool + '_ {
-    let mut packed = super::tnt_draw::EntityIds::default();
-    let singles = if ids.len() >= 1_024
-        && ids
-            .iter()
-            .all(|&id| id.abs_diff(ids[0]) as usize <= ids.len().saturating_mul(4))
+    let mut base = 0;
+    let mut complete_span = None;
+    let mut words = Vec::<u64>::new();
+    if ids.len() >= 1_024
+        && let (Some(&lo), Some(&hi)) = (ids.iter().min(), ids.iter().max())
+        && (hi.abs_diff(lo) as usize) < ids.len().saturating_mul(8)
     {
+        base = lo as u32;
+        words.resize((hi.abs_diff(lo) >> 6) as usize + 1, 0);
+        let mut filled = 0;
         for &id in ids {
-            packed.insert(id as u32);
+            let i = id.abs_diff(lo);
+            let word = &mut words[(i >> 6) as usize];
+            let bit = 1 << (i & 63);
+            filled += usize::from(*word & bit == 0);
+            *word |= bit;
         }
-        None
-    } else if ids.len() > 1 {
-        Some(
-            ids.iter()
-                .map(|&id| id as u32)
-                .collect::<horizon_client::fast_hash::FxHashSet<_>>(),
-        )
-    } else {
-        None
-    };
+        if filled == hi.abs_diff(lo) as usize + 1 {
+            complete_span = Some(hi.abs_diff(lo));
+        }
+    }
+    let singles = (ids.len() > 1 && words.is_empty()).then(|| {
+        ids.iter()
+            .map(|&id| id as u32)
+            .collect::<horizon_client::fast_hash::FxHashSet<_>>()
+    });
     move |id| match ids {
         [] => false,
         [only] => *only as u32 == id,
         _ => match &singles {
             Some(set) => set.contains(&id),
-            None => packed.contains(id),
+            None => {
+                let i = id.wrapping_sub(base);
+                // An entire run needs no random bitmap loads when retaining
+                // tracked entities and their UUIDs.
+                if let Some(span) = complete_span {
+                    return i <= span;
+                }
+                words
+                    .get((i >> 6) as usize)
+                    .is_some_and(|word| word & (1 << (i & 63)) != 0)
+            }
         },
     }
 }
@@ -202,7 +220,18 @@ mod tests {
         packed.extend([63, -1, 64, 0, -64, -1]);
         let mut sparse = packed.clone();
         sparse.extend([i32::MIN, i32::MAX]);
-        for rows in [&[][..], &[i32::MIN], &packed[..], &sparse[..]] {
+        let mut full: Vec<i32> = (-512..512).rev().collect();
+        full.extend([511, 510, 510, 1, 0, -1]);
+        let mut hole = full.clone();
+        hole[235] = 255;
+        for rows in [
+            &[][..],
+            &[i32::MIN],
+            &packed[..],
+            &sparse[..],
+            &full[..],
+            &hole[..],
+        ] {
             let want: std::collections::HashSet<_> = rows.iter().copied().collect();
             let removed = super::removal_filter(rows);
             for id in (-4102..4103).chain([i32::MAX, i32::MIN, i32::MAX - 1]) {
