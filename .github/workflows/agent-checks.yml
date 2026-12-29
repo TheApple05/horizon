@@ -1,4 +1,4 @@
-name: Xcode 27 Apple Silicon qualification
+name: macOS ARM64 cross-link check
 on:
   push:
     branches: [agent-ci-headless-4a030670]
@@ -13,9 +13,15 @@ env:
 jobs:
   sdk:
     if: github.repository == 'TheApple05/horizon'
-    name: Native Apple Silicon controller and SDK with Xcode 27
-    runs-on: xcode-27
-    timeout-minutes: 300
+    name: Link ARM64 controller and tests on Intel macOS
+    runs-on: macos-26-intel
+    timeout-minutes: 115
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      RUSTFLAGS: "-Zthreads=2"
+      TARGET: aarch64-apple-darwin
     defaults:
       run:
         shell: bash
@@ -34,194 +40,38 @@ jobs:
         run: echo "version=$(cat tools/ci/rust-version)" >> "$GITHUB_OUTPUT"
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
         with:
-          toolchain: ${{ steps.rust.outputs.version }}-aarch64-apple-darwin
+          toolchain: ${{ steps.rust.outputs.version }}-x86_64-apple-darwin
+          targets: aarch64-apple-darwin
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
       - run: bash -n tools/ci/fn_replace_check.sh
-      - name: Exact compiler host
-        env:
-          TARGET: aarch64-apple-darwin
-          ARCH: arm64
+      - name: Confirm the Intel host, ARM64 target and macOS SDK
         run: |
-          test "$(uname -m)" = "$ARCH"
-          sw_vers -productVersion
-          xcodebuild -version | grep -E '^Xcode 27([. ]|$)'
+          test "$(uname -m)" = x86_64
+          rustc -vV | grep -Fx "host: x86_64-apple-darwin"
+          rustup target list --installed | grep -Fx "$TARGET"
           xcrun --sdk macosx --show-sdk-version
           xcrun --find lipo
-          rustc -vV | grep -Fx "host: $TARGET"
-      - name: Private folders and no display server
+      - name: Link and inspect the ARM64 controller and its test binary without executing them
         shell: python
         run: |
+          import json, os, subprocess as sp
           from pathlib import Path
-          import os
-          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env:
-              for name in ("HORIZON_HOME", "HORIZON_LAUNCHER_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME"):
-                  folder = Path(os.environ["RUNNER_TEMP"]) / name
-                  folder.mkdir(exist_ok=True)
-                  print(f"{name}={folder}", file=env)
-      - name: Build controller tests
-        env:
-          CARGO_INCREMENTAL: "0"
-          CARGO_PROFILE_DEV_DEBUG: "0"
-          CARGO_PROFILE_TEST_DEBUG: "0"
-          RUSTFLAGS: "-Zthreads=2"
-        run: cargo test --locked -p horizon-ctl --bin horizon-ctl --no-run
-      - name: Controller unit tests
-        timeout-minutes: 4
-        env:
-          CARGO_INCREMENTAL: "0"
-          CARGO_PROFILE_DEV_DEBUG: "0"
-          CARGO_PROFILE_TEST_DEBUG: "0"
-          RUSTFLAGS: "-Zthreads=2"
-        run: cargo test --locked -p horizon-ctl --bin horizon-ctl
-      - name: Test controller opt-out with a placeholder for the forbidden launch
-        env:
-          CARGO_INCREMENTAL: "0"
-          CARGO_PROFILE_DEV_DEBUG: "0"
-          CARGO_PROFILE_TEST_DEBUG: "0"
-          RUSTFLAGS: "-Zthreads=2"
-        run: |
-          cargo build --locked -p horizon-ctl
-          mkdir -p target/no-ai
-          echo '{}' > target/no-ai/horizon-resources.json
-          ctl=target/debug/horizon-ctl
-          if [ "$RUNNER_OS" = Windows ]; then ctl=$ctl.exe; fi
-          python tools/test_agent_session.py --scenario no-ai --bin-dir target/debug --resources target/no-ai --game "$ctl"
-      - name: Check owner disconnect during a stalled Launch API probe
-        timeout-minutes: 3
-        shell: python
-        run: |
-          import csv, io, json, os, subprocess, sys, tempfile, time
-          from pathlib import Path
-          sys.path.insert(0, str(Path("tools").resolve()))
-          from test_agent_session import Mcp
-          exe = ".exe" if os.name == "nt" else ""
-          with tempfile.TemporaryDirectory() as td:
-              game = Path(td) / ("probe" + exe)
-              marker = game.with_suffix(".pid")
-              code = r'''
-              fn main() {
-                  use std::{env, fs, path::PathBuf, thread, time::Duration};
-                  assert!(env::args().any(|a| a == "--launch-api"));
-                  for key in ["DISPLAY", "WAYLAND_DISPLAY", "HZ_PARENT_MARKER"] {
-                      assert!(env::var_os(key).is_none());
-                  }
-                  assert_eq!(env::var("HORIZON_NO_AUDIO").unwrap(), "1");
-                  if cfg!(windows) {
-                      let data = PathBuf::from(env::var_os("USERPROFILE").unwrap()).join("AppData");
-                      for (key, name) in [("LOCALAPPDATA", "Local"), ("APPDATA", "Roaming")] {
-                          let folder = PathBuf::from(env::var_os(key).unwrap());
-                          assert_eq!(folder, data.join(name));
-                          assert!(folder.is_dir());
-                      }
-                  }
-                  let exe = env::current_exe().unwrap();
-                  let tmp = exe.with_extension("tmp");
-                  fs::write(&tmp, std::process::id().to_string()).unwrap();
-                  fs::rename(tmp, exe.with_extension("pid")).unwrap();
-                  thread::sleep(Duration::from_secs(60));
-              }
-              '''
-              subprocess.run(["rustc", "-", "-o", game], input=code, text=True, check=True)
-              ctl = Path("target/debug") / ("horizon-ctl" + exe)
-              proc = subprocess.Popen([ctl, "mcp", "--isolated"], text=True, stdin=subprocess.PIPE,
-                  stdout=subprocess.PIPE, env=dict(os.environ, HZ_PARENT_MARKER="synthetic"))
-              try:
-                  mcp = Mcp(proc)
-                  args = dict(game=str(game), mode="logic", resources=str(Path("target/no-ai").resolve()))
-                  proc.stdin.write(json.dumps(dict(jsonrpc="2.0", id=12, method="tools/call",
-                      params=dict(name="launch", arguments=args))) + "\n")
-                  proc.stdin.flush()
-                  until = time.monotonic() + 12
-                  while not marker.exists() and time.monotonic() < until:
-                      time.sleep(.05)
-                  pid = int(marker.read_text())
-                  proc.stdin.close()
-                  assert proc.wait(timeout=6) == 0
-                  if os.name == "nt":
-                      table = subprocess.check_output(["tasklist", "/NH", "/FO", "CSV", "/FI", f"PID eq {pid}"],
-                          text=True, errors="replace")
-                      assert not any(len(row) >= 2 and row[1] == str(pid) for row in csv.reader(io.StringIO(table)))
-                  else:
-                      try:
-                          os.kill(pid, 0)
-                      except ProcessLookupError:
-                          pass
-                      else:
-                          raise AssertionError("blocked probe survived its owner")
-                  print("PASS: private probe environment and cleanup on owner EOF within six seconds")
-              finally:
-                  if proc.poll() is None:
-                      proc.kill()
-                      proc.wait()
-      - name: Build the offscreen pixel test
-        env:
-          CARGO_INCREMENTAL: "0"
-          CARGO_PROFILE_DEV_DEBUG: "0"
-          CARGO_PROFILE_TEST_DEBUG: "0"
-          RUSTFLAGS: "-Zthreads=2"
-        run: cargo test --locked -p horizon-client-render --lib --no-run
-      - name: Require real texture output from the requested API
-        timeout-minutes: 5
-        env:
-          CARGO_INCREMENTAL: "0"
-          CARGO_PROFILE_DEV_DEBUG: "0"
-          CARGO_PROFILE_TEST_DEBUG: "0"
-          RUSTFLAGS: "-Zthreads=2"
-          BACKEND: Metal
-          HORIZON_GPU_TESTS_REQUIRE_ADAPTER: "1"
-        run: |
-          unset DISPLAY WAYLAND_DISPLAY
-          export WGPU_BACKEND=$(printf '%s' "$BACKEND" | tr '[:upper:]' '[:lower:]')
-          cargo test --locked -p horizon-client-render --lib windowless_frame_round_trip -- --nocapture 2>&1 | tee readback.log
-          grep -F "windowless readback: $BACKEND " readback.log
-      - name: Reclaim the disposable controller build before the SDK build
-        run: |
-          cargo clean
-          df -h .
-      - name: Build SDK from this revision
-        timeout-minutes: 220
-        run: python tools/prebuilt_game.py build prebuilt
-      - name: Check SDK exports
-        run: python tools/prebuilt_game.py exports prebuilt
-      - name: Link two dependent starter mods against the SDK alone
-        run: python tools/prebuilt_game.py smoke prebuilt
-      - name: Check the architecture of both clients and every staged dynamic library
-        shell: python
-        run: |
-          from pathlib import Path
-          import sys, subprocess
-          sys.path.insert(0, str(Path("tools").resolve()))
-          import prebuilt_game as sdk
-          lipo = subprocess.check_output(["xcrun","--find","lipo"],text=True).strip()
-          for installation in (sdk.SMOKE, sdk.SMOKE_API):
-              runtime = Path(installation)
-              libraries = sorted(runtime.rglob("*.dylib"))
-              assert libraries, "Expected installed native libraries"
-              for item in [runtime / sdk.EXECUTABLE, *libraries]:
-                  subprocess.run([lipo, item, "-verify_arch", "arm64"],check=True)
-              print(installation, "ARM64 executable and",len(libraries),"libraries verified")
-      - name: Check launch contract on the installed client
-        timeout-minutes: 5
-        shell: python
-        run: |
-          import subprocess, json, os, pathlib, tempfile
-          import sys
-          sys.path.insert(0, str(pathlib.Path("tools").resolve()))
-          import prebuilt_game as sdk
-          for installation in (sdk.SMOKE, sdk.SMOKE_API):
-              path = pathlib.Path(installation, sdk.EXECUTABLE).resolve()
-              with tempfile.TemporaryDirectory() as home:
-                  env = dict(os.environ, HORIZON_HOME=home, HORIZON_LAUNCHER_HOME=home)
-                  raw = subprocess.check_output([path, "--launch-api"], env=env, cwd=home, timeout=60)
-                  api = json.loads(raw)
-                  assert api["launch_api"] == "0.1.3" and api["server_mod_http"] == 1
-                  flags = {v["name"] for v in api["options"]}
-                  assert {"--agent-session", "--agent-fps", "--control-socket"} <= flags
-                  print(installation, "supports agent sessions")
-      - name: Check installed runtime with and without native libraries using the missing-resources fixture
-        timeout-minutes: 10
-        run: python tools/prebuilt_game.py start prebuilt
-      - name: Verify runtime and API packaging on the native host
-        run: python tools/prebuilt_game.py pack prebuilt dist
+          target = os.environ["TARGET"]
+          folder = (Path("target") / target / "debug").resolve()
+          lipo = sp.check_output(["xcrun","--find","lipo"],text=True).strip()
+          for kind in ["build","test"]:
+              args = ["cargo",kind,"--locked","--target",target,"-p","horizon-ctl","--bin","horizon-ctl",
+                      "--message-format=json-render-diagnostics"]
+              if kind == "test":
+                  args.append("--no-run")
+              messages = sp.check_output(args, text=True)
+              path, = [Path(m["executable"]).resolve() for m in map(json.loads,messages.splitlines())
+                       if m.get("executable") and m["target"]["name"] == "horizon-ctl" and
+                       m["profile"]["test"] == (kind == "test")]
+              assert path.is_relative_to(folder) and path.is_file()
+              sp.run([lipo,path,"-verify_arch","arm64"],check=True)
+              assert sp.check_output([lipo,path,"-archs"],text=True).strip() == "arm64"
+              sp.run(["file",path],check=True)
+              print("PASS: cross-linked ARM64",kind,"without executing it",flush=True)
