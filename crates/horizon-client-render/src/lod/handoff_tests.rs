@@ -1049,3 +1049,84 @@ fn aiming_across_a_coarse_cell_uses_the_build_and_the_air_beside_it() {
         assert_eq!(lod.ground(-17, -1), Some((40, BlockStateId(1))));
     }
 }
+
+#[test]
+fn side_updates_match_wide_block_intervals_at_and_between_world_corners() {
+    fn bounds(key: TileKey) -> [i64; 4] {
+        let size = 16i64 << key.level;
+        let x = i64::from(key.x) * size;
+        let z = i64::from(key.z) * size;
+        [x, z, x + size, z + size]
+    }
+    for level in 0..=MAX_LEVEL {
+        let low = i32::MIN >> (4 + level);
+        let high = i32::MAX >> (4 + level);
+        for (x, dx) in [(low, 1), (high, -1), (-3, 1), (0, -1), (2, -1)] {
+            for (z, dz) in [(low, 1), (high, -1), (-2, 1), (-1, 1), (3, -1)] {
+                let changed = tile(x, z, level);
+                let mut lod = Lod::scheduler_for_test();
+                // Include a diagonal, fallback parents, finer side tiles
+                // and decoys beyond the near face and across the world.
+                let mut add = |mut node: TileKey| {
+                    lod.active.insert(node);
+                    lod.plan.nodes.insert(node);
+                    while node.level < MAX_LEVEL {
+                        node = node.parent();
+                        lod.plan.nodes.set_split(node, true);
+                    }
+                };
+                for key in [
+                    tile(x + dx, z, level),
+                    tile(x, z + dz, level),
+                    tile(x + dx, z + dz, level),
+                    tile(x + 2 * dx, z, level),
+                    tile(x, z + 2 * dz, level),
+                    tile(!x, z, level),
+                    tile(x, !z, level),
+                ] {
+                    add(key);
+                    if level > 0 {
+                        for child in key.children() {
+                            add(child);
+                        }
+                    }
+                }
+                let [x, z, end_x, end_z] = bounds(changed);
+                let mut visits = Vec::new();
+                for &key in &lod.active {
+                    let [u, v, end_u, end_v] = bounds(key);
+                    let (side, boundary, along) = if z < end_v && v < end_z && x == end_u {
+                        (0, x, v)
+                    } else if z < end_v && v < end_z && u == end_x {
+                        (1, u, v)
+                    } else if x < end_u && u < end_x && z == end_v {
+                        (2, z, u)
+                    } else if x < end_u && u < end_x && v == end_z {
+                        (3, v, u)
+                    } else {
+                        continue;
+                    };
+                    // Each aligned ancestor issues another version, in
+                    // face order with parents before their children.
+                    for ancestor in level..=MAX_LEVEL {
+                        if boundary % (16i64 << ancestor) == 0 {
+                            visits.push((ancestor, side, along, std::cmp::Reverse(key.level), key));
+                        }
+                    }
+                }
+                visits.sort_unstable();
+                let mut expected = FxHashMap::default();
+                let mut version = lod.next_version;
+                for (_, _, _, _, key) in visits {
+                    expected.insert(key, version);
+                    version += 1;
+                }
+                lod.mark_side_neighbors_of(changed);
+                assert_eq!(lod.next_version, version, "{changed:?}");
+                assert_eq!(lod.dirty, expected, "{changed:?}");
+                assert_eq!(lod.unmeshed.len(), expected.len());
+                assert!(expected.keys().all(|key| lod.unmeshed.contains(key)));
+            }
+        }
+    }
+}
