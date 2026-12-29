@@ -246,9 +246,18 @@ can still request a full preview and copy just the missing entries.
 Reduced detail retains its four-block cutoff.
 
 The vanilla worker keeps the original density lattice and height band.
-When wide reduced cells share the first biome answer in traversal order,
-it also keeps those geometry and material queries, including covered
-positions. Other paths can skip the covered geometry. Cached decoration
+A saved column can decide the next visible biome. Multi-noise searches
+keep the previous leaf on a climate tie, and a mapper can wrap that
+search. A shared cell also takes its first biome in traversal order.
+Keep geometry and material queries in order for all three cases.
+Fixed, checkerboard and End sources can skip covered geometry when
+each quart has its own entry. Superflat layers remain independent.
+
+One regression case uses Overworld seed 1234, origin (1024, −2048),
+an 18×18 grid and a spacing of 16 blocks. With alternating saved
+chunks, check that covering position 154 preserves the biome, height,
+surface block and spans at position 155. The regular generator tests
+exercise a two-biome tie without the resource bundle. Cached decoration
 can satisfy every gap directly. A cache miss after a prefix requires
 replacing that prefix or retrying the tile.
 
