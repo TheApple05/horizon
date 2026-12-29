@@ -15,9 +15,9 @@ jobs:
       matrix:
         include:
           - side: candidate
-            source: b0e91e0ba78b38aecf4e9db126fa5f7ef1a93b7f
+            source: e2185315660a7fbe913688d522a32b98cc05e626
           - side: baseline
-            source: 42ff4a523094b537a94fd24d7ad9fbe9fc6c2422
+            source: d46e9fd29e1ee8e2739beabab7a3b86544baaaa2
     name: Build and check Windows ${{ matrix.side }}
     env:
       SIDE: ${{ matrix.side }}
@@ -51,7 +51,7 @@ jobs:
           assert sp.check_output(['git','rev-parse','HEAD'],text=True).strip() == os.environ['SOURCE']
           assert Path('tools/ci/rust-version').read_text().strip() == '1.99.1'
           candidate = os.environ['SIDE'] == 'candidate'
-          tree = "fe31d889649cab601e36665dbfb878b6c3cce6c0" if candidate else "6831eabb1bda6061bf703cd063d55bc4712538b0"
+          tree = "512f6157f2da5a516e880521646c6de8ce64313c" if candidate else "98902755392089c5762e5da00c38d8b22885140a"
           assert sp.check_output(["git","rev-parse","HEAD^{tree}"],text=True).strip()==tree
           out = Path(os.environ['RUNNER_TEMP']) / 'qualification'
           out.mkdir()

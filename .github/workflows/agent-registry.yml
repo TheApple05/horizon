@@ -29,13 +29,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          ref: b0e91e0ba78b38aecf4e9db126fa5f7ef1a93b7f
+          ref: e2185315660a7fbe913688d522a32b98cc05e626
       - name: Check the integrated source tree
         shell: bash
         run: |
-          test "$(git rev-parse HEAD)" = b0e91e0ba78b38aecf4e9db126fa5f7ef1a93b7f
-          test "$(git rev-parse HEAD^{tree})" = fe31d889649cab601e36665dbfb878b6c3cce6c0
-          echo "Client bcf791b4 and tools 6423f89b on main 42ff4a52"
+          test "$(git rev-parse HEAD)" = e2185315660a7fbe913688d522a32b98cc05e626
+          test "$(git rev-parse HEAD^{tree})" = 512f6157f2da5a516e880521646c6de8ce64313c
+          echo "Client 554a0ef0 and tools 7b02db2f on main d46e9fd2"
       - id: rust
         run: echo "version=$(cat tools/ci/rust-version)" >> "$GITHUB_OUTPUT"
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
@@ -106,7 +106,7 @@ jobs:
           import hashlib, json, os, re, shutil, subprocess, sys, tempfile
           sys.path.insert(0, str(Path.cwd()))
           from tools import lab, prebuilt_game as sdk, test_native_render_registry as registry
-          revision = "b0e91e0ba78b38aecf4e9db126fa5f7ef1a93b7f"
+          revision = "e2185315660a7fbe913688d522a32b98cc05e626"
           assert revision == sdk.head()
           work = Path(tempfile.mkdtemp(prefix="hz", dir=os.environ["RUNNER_TEMP"]))
           env = dict(os.environ, HORIZON_LAUNCHER_NO_SELF_UPDATE="1",
@@ -237,7 +237,7 @@ jobs:
                   with f.open('rb') as stream:
                       checks[relative] = hashlib.file_digest(stream,'sha256').hexdigest()
                   bundle.write(f,relative)
-              bundle.writestr('manifest.json',json.dumps(dict(revision="b0e91e0ba78b38aecf4e9db126fa5f7ef1a93b7f",files=checks)))
+              bundle.writestr('manifest.json',json.dumps(dict(revision="e2185315660a7fbe913688d522a32b98cc05e626",files=checks)))
           subprocess.run([r'C:\Program Files\Git\usr\bin\openssl.exe','cms','-encrypt','-binary','-aes-256-gcm',
                           '-outform','DER','-in',tmp/'tests.zip','-out',tmp/'qualification.cms',cert],check=True)
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9

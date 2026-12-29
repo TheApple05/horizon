@@ -226,8 +226,9 @@ pub const MAX_POST_PASSES: usize = 40;
 /// Options a pack may declare: a port of a full Iris ray-traced pack (camera and lens presets,
 /// colour grading, cloud styles) offers about 810; the pages still bound what one screen lists.
 pub const MAX_OPTIONS: usize = 1024;
-/// Settings pages a pack may declare, and the items one page may hold.
-pub const MAX_PAGES: usize = 32;
+/// Large packs group their options into over 160 small settings pages.
+pub const MAX_PAGES: usize = 256;
+/// Items one settings page may hold, including links and empty slots.
 pub const MAX_PAGE_ITEMS: usize = 64;
 /// The most GPU time a pack may declare for itself, in milliseconds.
 pub const MAX_GPU_MS: f32 = 16.0;
@@ -449,6 +450,9 @@ pub struct Shadow {
     /// the terrain is drawn, and entities keep vanilla's round shadows as without a map.
     #[serde(default)]
     pub entities_option: Option<String>,
+    /// Also retain the untinted translucent terrain sample for post passes.
+    #[serde(default)]
+    pub sprite: bool,
 }
 
 impl Default for Shadow {
@@ -462,6 +466,7 @@ impl Default for Shadow {
             resolution_option: None,
             distance_option: None,
             entities_option: None,
+            sprite: false,
         }
     }
 }
@@ -823,7 +828,7 @@ pub struct Stage {
     #[serde(default)]
     pub dispatch: Option<crate::kept::Dispatch>,
     /// 0.2, a compute pass only: its workgroup's size.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::kept::dimensions")]
     pub workgroup: Option<[u32; 3]>,
     /// 0.2: the `[[resource]]` names the pass reads, `x` this frame's, `x_previous` last frame's.
     #[serde(default)]
