@@ -667,6 +667,27 @@ fn connection_lost(e: horizon_protocol::Error, lang: &Language) -> String {
     }
 }
 
+/// A transfer can be refused as soon as the server reads the intention.
+/// Queue both login frames in one write so an immediate refusal on a
+/// local connection cannot close the pipe between them.
+pub(crate) fn start_login(
+    c: &mut Connection,
+    intention: handshake::Intention,
+    hello: login::ServerHello,
+) -> horizon_protocol::Result<()> {
+    let first = handshake::Serverbound::Intention(intention).encode();
+    let second = login::Serverbound::Hello(hello).encode();
+    if c.writer.server_version() != horizon_protocol::adapter::ServerVersion::Current {
+        // Older versions translate packets and advance their state on send.
+        c.send(&first)?;
+        return c.send(&second);
+    }
+    let mut frames = Vec::with_capacity(first.len() + second.len() + 10);
+    c.writer.frame_body_into(&first, &mut frames)?;
+    c.writer.frame_body_into(&second, &mut frames)?;
+    c.writer.write_raw(&frames)
+}
+
 /// `ClientHandshakePacketListenerImpl.handleHello`: the whole connection.
 /// Ok: why it ended for good (the server's reason, or
 /// a refusal no retry fixes); Err: the connection failed.
@@ -720,8 +741,11 @@ fn run(
     };
     *shared_counters.lock().unwrap() = Some(c.reader.counters.clone());
     let e = |e: horizon_protocol::Error| Reason::plain(connection_lost(e, lang));
-    c.send(
-        &handshake::Serverbound::Intention(handshake::Intention {
+    // Vanilla's login sends the account's profile id, or the offline one.
+    let uuid = auth.map_or_else(|| offline_uuid(name), |a| a.uuid);
+    start_login(
+        &mut c,
+        handshake::Intention {
             protocol: PROTOCOL_VERSION,
             host: host.clone(),
             port,
@@ -730,18 +754,11 @@ fn run(
             } else {
                 handshake::LOGIN
             },
-        })
-        .encode(),
-    )
-    .map_err(e)?;
-    // Vanilla's login sends the account's profile id, or the offline one.
-    let uuid = auth.map_or_else(|| offline_uuid(name), |a| a.uuid);
-    c.send(
-        &login::Serverbound::Hello(login::ServerHello {
+        },
+        login::ServerHello {
             name: name.to_owned(),
             uuid,
-        })
-        .encode(),
+        },
     )
     .map_err(e)?;
     let profile = loop {
@@ -1317,6 +1334,103 @@ fn continues_after_failed_join(lan: bool, signed_in: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn login_packets() -> (handshake::Intention, login::ServerHello) {
+        (
+            handshake::Intention {
+                protocol: PROTOCOL_VERSION,
+                host: "127.0.0.1".into(),
+                port: 25565,
+                intent: handshake::TRANSFER,
+            },
+            login::ServerHello {
+                name: "Alex".into(),
+                uuid: offline_uuid("Alex"),
+            },
+        )
+    }
+
+    #[test]
+    fn an_immediate_transfer_refusal_reaches_the_reader() {
+        use horizon_protocol::connection::Pipe;
+        let (local, peer) = Pipe::pair();
+        let server = Arc::new(Mutex::new(None::<Connection>));
+        let callback = server.clone();
+        // The peer reads the intention, refuses and closes synchronously
+        // before the first write can return. Closing also notifies.
+        peer.on_ready(move || {
+            let Some(mut peer) = callback.lock().unwrap().take() else {
+                return;
+            };
+            let (id, body) = peer.recv().unwrap();
+            let handshake::Serverbound::Intention(packet) =
+                handshake::Serverbound::decode(id, &body).unwrap()
+            else {
+                panic!("expected transfer")
+            };
+            assert_eq!(packet.intent, handshake::TRANSFER);
+            peer.send(
+                &login::Clientbound::Disconnect(login::Disconnect {
+                    reason_json: r#""refused""#.into(),
+                })
+                .encode(),
+            )
+            .unwrap();
+        });
+        *server.lock().unwrap() = Some(Connection::local(peer));
+        let mut c = Connection::local(local);
+        let (first, second) = login_packets();
+        start_login(&mut c, first, second).unwrap();
+        assert!(server.lock().unwrap().is_none());
+        let (id, body) = c.recv().unwrap();
+        assert!(matches!(login::Clientbound::decode(id, &body).unwrap(),
+            login::Clientbound::Disconnect(reason) if reason.reason_json == r#""refused""#));
+    }
+
+    #[test]
+    fn login_keeps_two_frames_and_the_version_adapter() {
+        use horizon_protocol::{adapter::ServerVersion, connection::Pipe};
+        for version in ServerVersion::ALL {
+            for intent in [handshake::LOGIN, handshake::TRANSFER] {
+                let exchange = |batched: bool| {
+                    let (local, peer) = Pipe::pair();
+                    let notices = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+                    let notify = notices.clone();
+                    peer.on_ready(move || {
+                        notify.fetch_add(1, Ordering::Relaxed);
+                    });
+                    let mut c = Connection::local(local);
+                    c.adapt(version);
+                    let (mut first, second) = login_packets();
+                    first.intent = intent;
+                    if batched {
+                        start_login(&mut c, first, second).unwrap();
+                    } else {
+                        c.send(&handshake::Serverbound::Intention(first).encode())
+                            .unwrap();
+                        c.send(&login::Serverbound::Hello(second).encode()).unwrap();
+                    }
+                    let stats = &c.reader.counters;
+                    assert_eq!(stats.sent.load(Ordering::Relaxed), 2);
+                    let writes = if batched && version == ServerVersion::Current {
+                        1
+                    } else {
+                        2
+                    };
+                    assert_eq!(notices.load(Ordering::Relaxed), writes);
+                    let bytes = stats.bytes_out.load(Ordering::Relaxed);
+                    drop(c);
+                    let mut receiver = Connection::local(peer);
+                    (bytes, receiver.recv().unwrap(), receiver.recv().unwrap())
+                };
+                assert_eq!(
+                    exchange(true),
+                    exchange(false),
+                    "{version:?} intention {intent}"
+                );
+            }
+        }
+    }
 
     /// Launchers find the last server joined in `latest.log` by vanilla's line.
     #[test]

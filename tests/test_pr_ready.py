@@ -342,6 +342,34 @@ class PrReadyTests(unittest.TestCase):
         pr_ready.mark_old_rust(steps, warning)
         self.assertNotIn("Rust", [step.name for step in steps])
 
+    def test_unittest_summary_preserves_incomplete_and_nonstandard_outcomes(self):
+        for ending in ("OK (skipped=1)", "OK (skipped=9, expected failures=2)",
+                       "FAILED (unexpected successes=1)", "FAILED (failures=1, errors=2, skipped=3)"):
+            with self.subTest(ending=ending):
+                # A skipped subtest counts as a skip without adding a test to the run.
+                output = f"Ran 3 tests in 1.5s\r\n\r\n{ending}\r\n"
+                self.assertEqual(pr_ready.unittest_passed(output), f"3 run, {ending}")
+        self.assertEqual(pr_ready.unittest_passed("Ran 1 test in 0.1s\n"), "1 run")
+        self.assertEqual(pr_ready.unittest_passed("OK\n"), "")
+        self.assertEqual(pr_ready.unittest_passed("FAILED (errors=1)\n"), "? run, FAILED (errors=1)")
+
+    def test_unittest_summary_uses_the_outer_runner(self):
+        embedded = "Ran 17 tests in 0.4s\n\nFAILED (errors=3)\n"
+        self.assertEqual(pr_ready.unittest_passed(embedded + "Ran 1 test in 1s\n\nOK\n"), "1 passed")
+        outer = "Ran 917 tests in 197.612s\n\nOK (skipped=1)\n"
+        self.assertEqual(pr_ready.unittest_passed(embedded + outer), "917 run, OK (skipped=1)")
+
+    def test_cargo_summary_accounts_for_omitted_tests_across_programs(self):
+        output = ("test result: ok. 1495 passed; 0 failed; 44 ignored; 0 measured; 0 filtered out\n"
+                  "test result: ok. 15 passed; 0 failed; 5 ignored; 0 measured; 0 filtered out\n")
+        self.assertEqual(pr_ready.tests_passed(output), "1510 passed, 49 ignored")
+        extra = "test result: FAILED. 0 passed; 2 failed; 1 ignored; 3 measured; 40 filtered out\n"
+        self.assertEqual(pr_ready.tests_passed(output + extra),
+                         "1510 passed, 2 failed, 50 ignored, 3 measured, 40 filtered out")
+        self.assertEqual(pr_ready.tests_passed("no test output"), "")
+        fixture = "diagnostic: test result: ok. 900 passed; 0 failed; 0 ignored;\n"
+        self.assertEqual(pr_ready.tests_passed(fixture + output), "1510 passed, 49 ignored")
+
     def test_summaries_of_check_output(self):
         output = "test result: ok. 3 passed; 0 failed;\ntest result: FAILED. 4 passed; 1 failed;\n"
         self.assertEqual(pr_ready.tests_passed(output), "7 passed, 1 failed")

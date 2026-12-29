@@ -1,6 +1,6 @@
 //! Far meshes share the terrain arenas and passes, with their actual bounds
 //! rather than the 16³ boxes used by the near-section residency walk.
-use super::{Frustum, Renderer, SectionGpu};
+use super::{Frustum, MeshRanges, Renderer, SectionGpu};
 use crate::{
     fast_hash::{FxHashMap, FxHashSet},
     lod::{MAX_LEVEL, TileKey},
@@ -238,6 +238,39 @@ impl Tile {
     }
 }
 
+/// Oldest scheduled fade. Replacing an individual tile can leave an
+/// earlier date here, causing one extra sweep, never a late release.
+#[derive(Default)]
+struct Expiry(Option<Instant>);
+
+impl Expiry {
+    fn watch(&mut self, since: Instant) {
+        if self.0.is_none_or(|first| since < first) {
+            self.0 = Some(since);
+        }
+    }
+
+    fn due(&mut self, now: Instant) -> bool {
+        self.0
+            .take_if(|first| now.saturating_duration_since(*first) >= FADE)
+            .is_some()
+    }
+
+    fn expired(&mut self, now: Instant, since: Instant) -> bool {
+        if now.saturating_duration_since(since) >= FADE {
+            return true;
+        }
+        self.watch(since);
+        false
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Retirements {
+    tiles: Expiry,
+    previous: Expiry,
+}
+
 impl Renderer {
     /// Meshes awaiting upload, transitioning tiles and near sections (each
     /// counted once), and whether a job still has to publish its handoff.
@@ -279,15 +312,43 @@ impl Renderer {
     /// one meshed around near chunks or finer tiles that are new (`keep`):
     /// its old mesh stands in while they fade in. A new one waits for the rest of its job
     /// (`upload_lods`), then fades in.
+    /// Failed allocations leave the previous tile in place. Queued jobs retry.
     pub fn upload_lod(&mut self, key: TileKey, mesh: &SectionMesh, keep: bool) {
-        if let Some(copies) = &mut self.capture_copies {
-            copies.tile(key, mesh);
+        self.try_upload_lod(key, mesh, keep);
+    }
+
+    // An empty tile or one without bounds intentionally clears its
+    // geometry. A failed allocation leaves the old tile drawable instead.
+    fn try_upload_lod(&mut self, key: TileKey, mesh: &SectionMesh, keep: bool) -> bool {
+        let bounds =
+            Bounds::mesh(mesh).filter(|_| mesh.solid.len() >= 4 || mesh.translucent.len() >= 4);
+        let old = self.lods.remove(&key);
+        let mut uploaded = None;
+        if bounds.is_some() {
+            let ready = match &old {
+                // This tile's current mesh will be released below. Prepare
+                // its replacement before returning any of its ranges.
+                Some(tile) if !keep || tile.previous.is_some() || tile.dying.is_some() => {
+                    self.prepare_replacement(&tile.mesh, mesh)
+                }
+                _ => {
+                    uploaded = self.upload_mesh(mesh, MeshRanges::default());
+                    uploaded.is_some()
+                }
+            };
+            if !ready {
+                if let Some(tile) = old {
+                    self.lods.insert(key, tile);
+                }
+                return false;
+            }
         }
-        let old_slot = self.lods.get(&key).map(|tile| tile.cull_slot);
-        let (shown, previous) = match self.lods.remove(&key) {
+        let old_slot = old.as_ref().map(|tile| tile.cull_slot);
+        let mut ranges = MeshRanges::default();
+        let (shown, previous) = match old {
             Some(old) if old.dying.is_none() => match old.previous {
                 Some(previous) => {
-                    self.release_mesh(old.mesh);
+                    ranges = self.detach_mesh(old.mesh);
                     (old.shown, Some(previous))
                 }
                 None if keep => (
@@ -299,7 +360,7 @@ impl Renderer {
                     }),
                 ),
                 None => {
-                    self.release_mesh(old.mesh);
+                    ranges = self.detach_mesh(old.mesh);
                     (old.shown, None)
                 }
             },
@@ -309,12 +370,15 @@ impl Renderer {
             }
             None => (None, None),
         };
-        // A tile without bounds cannot own an arena range. Uploading it
-        // before this check loses the range without ever releasing it.
-        let uploaded =
-            Bounds::mesh(mesh).and_then(|bounds| self.upload_mesh(mesh).map(|gpu| (bounds, gpu)));
-        match uploaded {
-            Some((bounds, mesh)) => {
+        if let Some(copies) = &mut self.capture_copies {
+            copies.tile(key, mesh);
+        }
+        match bounds {
+            Some(bounds) => {
+                let mesh = uploaded.unwrap_or_else(|| {
+                    self.upload_mesh(mesh, ranges)
+                        .expect("prepared replacement")
+                });
                 let cull_slot = old_slot.unwrap_or_else(|| {
                     self.lod_cull_free.pop().unwrap_or_else(|| {
                         self.lod_cull_next += 1;
@@ -335,12 +399,14 @@ impl Renderer {
                 );
             }
             None => {
+                self.release_ranges(ranges);
                 if let Some(previous) = previous {
                     self.release_mesh(previous.mesh);
                 }
                 self.lod_cull_free.extend(old_slot);
             }
         }
+        true
     }
 
     fn release_tile(&mut self, tile: Tile) {
@@ -365,6 +431,7 @@ impl Renderer {
             copies.clear_tiles();
         }
         self.lod_pending = None;
+        self.lod_retirements = Default::default();
         // No far terrain left to fade out over.
         for (key, since) in std::mem::take(&mut self.lod_leaving) {
             if self
@@ -400,6 +467,38 @@ impl Renderer {
             .add(meshes, removed, cutout);
     }
 
+    fn retire_lods(&mut self, now: Instant) {
+        if self.lod_retirements.tiles.due(now) {
+            let faded: Vec<_> = self
+                .lods
+                .iter()
+                .filter(|(_, tile)| {
+                    tile.dying
+                        .is_some_and(|d| self.lod_retirements.tiles.expired(now, d))
+                })
+                .map(|(&key, _)| key)
+                .collect();
+            for key in faded {
+                self.remove_lod(key);
+            }
+        }
+        if self.lod_retirements.previous.due(now) {
+            let stood_in: Vec<_> = self
+                .lods
+                .values_mut()
+                .filter_map(|tile| match tile.previous {
+                    Some(StandIn {
+                        since: Some(since), ..
+                    }) if self.lod_retirements.previous.expired(now, since) => tile.previous.take(),
+                    _ => None,
+                })
+                .collect();
+            for previous in stood_in {
+                self.release_mesh(previous.mesh);
+            }
+        }
+    }
+
     /// Uploads queued tile meshes for about `budget` (at least one), then,
     /// once all are in, fades them in over the tiles they replace.
     pub fn upload_lods(&mut self, budget: Duration) {
@@ -409,28 +508,7 @@ impl Renderer {
             self.shrink_gate.wait(start, super::SHRINK_SETTLE);
         }
         self.release_left(start);
-        let faded: Vec<_> = self
-            .lods
-            .iter()
-            .filter(|(_, tile)| tile.dying.is_some_and(|d| start - d >= FADE))
-            .map(|(&key, _)| key)
-            .collect();
-        for key in faded {
-            self.remove_lod(key);
-        }
-        let stood_in: Vec<_> = self
-            .lods
-            .values_mut()
-            .filter_map(|tile| match tile.previous {
-                Some(StandIn {
-                    since: Some(since), ..
-                }) if start - since >= FADE => tile.previous.take(),
-                _ => None,
-            })
-            .collect();
-        for previous in stood_in {
-            self.release_mesh(previous.mesh);
-        }
+        self.retire_lods(start);
         if self.lod_pending.is_none() {
             return;
         }
@@ -527,7 +605,9 @@ impl Renderer {
                         tile.shown = Some(if over_replaced(key) { start } else { whole });
                     }
                     if let Some(previous) = &mut tile.previous {
-                        previous.since.get_or_insert(start);
+                        self.lod_retirements
+                            .previous
+                            .watch(*previous.since.get_or_insert(start));
                     }
                 }
                 for key in pending.removed.into_keys() {
@@ -536,6 +616,7 @@ impl Renderer {
                         && tile.dying.is_none()
                     {
                         tile.dying = Some(start);
+                        self.lod_retirements.tiles.watch(start);
                         tile.alone = alone;
                     }
                 }
@@ -551,7 +632,14 @@ impl Renderer {
                 || taken.iter().any(|&(cx, cz)| {
                     (x..x + size).contains(&(cx * 16)) && (z..z + size).contains(&(cz * 16))
                 });
-            self.upload_lod(key, &mesh, keep);
+            if !self.try_upload_lod(key, &mesh, keep) {
+                // Give other uploads a turn before this retry. Never publish
+                // the removals and cutout until all replacements are ready.
+                let pending = self.lod_pending.as_mut().expect("pending tiles");
+                pending.meshes.insert(key, mesh);
+                pending.order.push_back(key);
+                return;
+            }
             if start.elapsed() >= budget {
                 return;
             }
@@ -584,10 +672,37 @@ impl Renderer {
     }
 }
 
+#[cfg(all(test, target_os = "linux"))]
+mod pressure;
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::mesher::TerrainVertex;
+
+    #[test]
+    fn a_sweep_rearms_for_the_earliest_remaining_fade() {
+        let start = Instant::now();
+        let tick = Duration::from_nanos(1);
+        let end = start + FADE;
+        let mut expiry = Expiry::default();
+        assert!(!expiry.due(end));
+        expiry.watch(start + 2 * tick);
+        expiry.watch(start);
+        expiry.watch(start + tick);
+        assert!(!expiry.due(end - tick));
+        assert!(expiry.due(end));
+        assert!(!expiry.expired(end, start + 2 * tick));
+        assert!(expiry.expired(end, start));
+        assert!(!expiry.expired(end, start + tick));
+        assert!(!expiry.due(end));
+        assert!(expiry.due(end + tick));
+        assert!(expiry.expired(end + tick, start + tick));
+        assert!(!expiry.expired(end + tick, start + 2 * tick));
+        assert!(expiry.due(end + 2 * tick));
+        assert!(expiry.expired(end + 2 * tick, start + 2 * tick));
+        assert!(!expiry.due(end + FADE));
+    }
 
     #[test]
     fn both_generations_occupy_memory_until_the_stand_in_is_released() {
