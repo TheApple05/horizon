@@ -61,8 +61,10 @@ pub struct EntityTable {
     rows: FxHashMap<NonZeroU32, ResidentRow>,
     extracted: FxHashMap<NonZeroU32, Location>,
     lifted: FxHashMap<Owner, usize>,
-    /// Every row's `(join, id)` in join order: what was admitted after a given join, without a walk of the lists.
-    by_join: BTreeSet<(JoinSeq, NonZeroU32)>,
+    /// Only ordered join notifications need this index. Unmodded clients
+    /// and servers still keep every admission and its exact order
+    /// in rows. Once queried, maintain the tree across arbitrary edits.
+    by_join: Option<BTreeSet<(JoinSeq, NonZeroU32)>>,
     /// The ids whose row was retired since the log was last taken (`take_removed`), per dimension: what may
     /// have left that level. A level has a log from its `clear_removed` on: before it has looked at everything
     /// it has nothing to trust, and a level that never asks keeps no log.
@@ -87,7 +89,9 @@ macro_rules! forget_row {
         {
             $table.uuids.retire(id, row);
             $table.rows.remove(&id);
-            $table.by_join.remove(&(row.location.join, id));
+            if let Some(index) = &mut $table.by_join {
+                index.remove(&(row.location.join, id));
+            }
             // Only a dimension that cleared its log (and so looks at it) keeps one.
             if let Some(log) = $table.removed.get_mut(&row.location.owner.dimension) {
                 if log.ids.len() >= REMOVED_LOG_CAP {
@@ -116,7 +120,7 @@ impl EntityTable {
             rows: FxHashMap::default(),
             extracted: FxHashMap::default(),
             lifted: FxHashMap::default(),
-            by_join: BTreeSet::new(),
+            by_join: (!mod_api::__private::mods().is_empty()).then(BTreeSet::new),
             removed: FxHashMap::default(),
         }
     }
@@ -221,7 +225,9 @@ impl EntityTable {
                             .map_or_else(JoinSeq::next, |row| row.admission),
                     };
                     if let Some(old) = self.rows.insert(identity.id, row) {
-                        self.by_join.remove(&(old.location.join, identity.id));
+                        if let Some(index) = &mut self.by_join {
+                            index.remove(&(old.location.join, identity.id));
+                        }
                         debug_assert_eq!(old.location, location, "duplicate loaded entity id");
                         debug_assert_eq!(
                             old.details, identity.details,
@@ -230,7 +236,9 @@ impl EntityTable {
                     } else {
                         self.uuids.admit(identity.id, row);
                     }
-                    self.by_join.insert((location.join, identity.id));
+                    if let Some(index) = &mut self.by_join {
+                        index.insert((location.join, identity.id));
+                    }
                     self.extracted.remove(&identity.id);
                 }
                 Change::Remove(identity) => {
@@ -352,7 +360,7 @@ impl EntityTable {
         self.saved_uuid_updates.clear();
         self.uuids = UuidIndex::default();
         self.rows.clear();
-        self.by_join.clear();
+        self.by_join = (!mod_api::__private::mods().is_empty()).then(BTreeSet::new);
         self.removed.clear();
         self.extracted.clear();
         self.lifted.clear();
@@ -386,7 +394,13 @@ impl EntityTable {
         self.drain();
         let upper = through.map_or(Bound::Unbounded, |t| Bound::Included((t, NonZeroU32::MAX)));
         let lower = Bound::Excluded((after, NonZeroU32::MAX));
-        for &(join, id) in self.by_join.range((lower, upper)) {
+        let index = self.by_join.get_or_insert_with(|| {
+            self.rows
+                .iter()
+                .map(|(&id, row)| (row.location.join, id))
+                .collect()
+        });
+        for &(join, id) in index.range((lower, upper)) {
             let Some(row) = self.rows.get(&id) else {
                 continue;
             };
@@ -460,6 +474,50 @@ mod tests {
                 self.source.get(&location).copied()
             })
         }
+    }
+
+    #[test]
+    fn first_join_query_includes_old_rows_and_tracks_replacements_and_siblings() {
+        let mut f = Fixture::new();
+        let old = f.admit(5, HOME);
+        let kept = f.admit(90, HOME);
+        f.table.drain();
+        f.emit(old, Change::Remove(Identity::new(5, old.join).unwrap()));
+        let revived = f.admit(5, HOME);
+        let last = f.admit(31, HOME);
+        let next = |table: &mut EntityTable, after, through| {
+            table
+                .first_joined_after(after, through, |id, _| Some(id))
+                .map(|(join, id, _)| (join, id))
+        };
+        assert_eq!(
+            next(&mut f.table, JoinSeq::UNJOINED, None),
+            Some((kept.join, 90))
+        );
+        assert_eq!(next(&mut f.table, kept.join, Some(kept.join)), None);
+        assert_eq!(
+            next(&mut f.table, kept.join, Some(revived.join)),
+            Some((revived.join, 5))
+        );
+
+        // A delayed removal from the old lifetime cannot hide its replacement.
+        f.emit(old, Change::Remove(Identity::new(5, old.join).unwrap()));
+        f.emit(last, Change::Install(Identity::new(29, last.join).unwrap()));
+        f.emit(kept, Change::Remove(Identity::new(90, kept.join).unwrap()));
+        assert_eq!(
+            next(&mut f.table, JoinSeq::UNJOINED, None),
+            Some((revived.join, 5))
+        );
+        assert_eq!(
+            next(&mut f.table, revived.join, None),
+            Some((last.join, 29))
+        );
+        let accepted = f
+            .table
+            .first_joined_after(revived.join, None, |id, _| (id != 29).then_some(id));
+        assert_eq!(accepted, Some((last.join, 31, 31)));
+        f.table.reset();
+        assert_eq!(next(&mut f.table, JoinSeq::UNJOINED, None), None);
     }
 
     #[test]
