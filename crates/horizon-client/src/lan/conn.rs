@@ -1622,22 +1622,18 @@ mod tests {
 
     /// A login by transfer: `Ok` once the profile is told, the reason's JSON when it is turned away.
     fn transfer_login(mut c: Connection, name: &str) -> Result<(), String> {
-        c.send(
-            &handshake::Serverbound::Intention(handshake::Intention {
+        crate::net::start_login(
+            &mut c,
+            handshake::Intention {
                 protocol: horizon_protocol::PROTOCOL_VERSION,
                 host: "127.0.0.1".into(),
                 port: 0,
                 intent: handshake::TRANSFER,
-            })
-            .encode(),
-        )
-        .unwrap();
-        c.send(
-            &login::Serverbound::Hello(login::ServerHello {
+            },
+            login::ServerHello {
                 name: name.into(),
                 uuid: offline_uuid(name),
-            })
-            .encode(),
+            },
         )
         .unwrap();
         loop {

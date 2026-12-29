@@ -255,15 +255,27 @@ class Step:
 
 
 def tests_passed(output):
-    results = re.findall(r"test result: \w+\. (\d+) passed; (\d+) failed", output)
-    passed, failed = (sum(int(result[i]) for result in results) for i in (0, 1))
-    return f"{passed} passed" + (f", {failed} failed" if failed else "") if results else ""
+    results = re.findall(r"^test result: (?:ok|FAILED)\. (\d+) passed; (\d+) failed(?:; (\d+) ignored)?"
+                         r"(?:; (\d+) measured)?(?:; (\d+) filtered out)?", output, re.M)
+    labels = ("passed", "failed", "ignored", "measured", "filtered out")
+    totals = (sum(int(n or 0) for n in counts) for counts in zip(*results))
+    return ", ".join(f"{n} {label}" for n, label in zip(totals, labels) if n or label == "passed")
 
 
 def unittest_passed(output):
-    failed = re.search(r"^(FAILED \(.*\))$", output, re.M)
-    ran = re.search(r"^Ran (\d+) tests?", output, re.M)
-    return f"{ran.group(1) if ran else '?'} run, {failed.group(1)}" if failed else f"{ran.group(1)} passed" if ran else ""
+    # Tests can print an inner runner's summary. Use the outer runner's final count.
+    runs = list(re.finditer(r"^Ran (\d+) tests?\b", output, re.M))
+    tail = output[runs[-1].end():] if runs else output
+    result = re.search(r"^((?:OK|FAILED)(?: \([^\r\n]*\))?)\r?$", tail, re.M)
+    verdict = result.group(1) if result else ""
+    if not runs:
+        return f"? run, {verdict}" if verdict.startswith("FAILED") else ""
+    n = runs[-1].group(1)
+    # Skips and expected failures can include subtests. Subtracting them
+    # from the test count would give a misleading number of passes.
+    if verdict == "OK":
+        return f"{n} passed"
+    return f"{n} run, {verdict}" if verdict else f"{n} run"
 
 
 def parity_summary(output):

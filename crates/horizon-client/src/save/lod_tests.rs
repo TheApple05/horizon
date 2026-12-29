@@ -810,7 +810,7 @@ fn simultaneous_cold_readers_share_one_saved_chunk() {
                 start.wait();
                 world
                     .save
-                    .lod_surfaces_shared(KEY.0, KEY.1, &world.registry, &world.biomes)
+                    .lod_surfaces_shared(KEY.0, KEY.1, &world.registry, &world.biomes, None)
             }));
         }
         workers
@@ -854,7 +854,7 @@ fn changed_revision_can_finish_before_an_older_decode() {
         });
         ready.recv().unwrap();
         write(&world, Some(saved(Some(93))));
-        let current = save.lod_surfaces_shared(KEY.0, KEY.1, &world.registry, &world.biomes);
+        let current = save.lod_surfaces_shared(KEY.0, KEY.1, &world.registry, &world.biomes, None);
         assert_eq!(
             current.columns.as_ref().unwrap()[0].surface.unwrap().height,
             94
@@ -875,7 +875,7 @@ fn changed_revision_can_finish_before_an_older_decode() {
 fn refused_empty_and_overflow_reads_leave_no_new_requests() {
     let (_dir, world) = fixture();
     let save = &world.save;
-    let read = || save.lod_surfaces_shared(KEY.0, KEY.1, &world.registry, &world.biomes);
+    let read = || save.lod_surfaces_shared(KEY.0, KEY.1, &world.registry, &world.biomes, None);
     assert!(read().columns.is_none());
     assert_eq!(save.lod_decoded.lock().unwrap().loading.capacity(), 0);
     let mut bad = saved(Some(69));
@@ -1115,7 +1115,7 @@ fn contended_region_reads_retry_after_publication() {
     let first = read_region_record(&save.root, &save.regions, "region", x, z);
     let busy = reader.saved_columns(KEY, Instant::now());
     assert!(busy.is_none());
-    let retry = save.lod_surfaces_shared(x, z, &world.registry, &world.biomes);
+    let retry = save.lod_surfaces_shared(x, z, &world.registry, &world.biomes, None);
     assert!(retry.columns.is_none());
     assert!(retry.expires <= Instant::now());
     fs4::FileExt::unlock(&publishing).unwrap();
@@ -1881,7 +1881,7 @@ fn saved_materials_match_resident_spans_and_surfaces() {
         save.write_records("region", vec![(KEY, Some(root))], true)
             .unwrap();
         let saved = save
-            .lod_surfaces_shared(KEY.0, KEY.1, &assets, &world.biomes)
+            .lod_surfaces_shared(KEY.0, KEY.1, &assets, &world.biomes, None)
             .columns
             .unwrap();
         if let Some(i) = (0..256).find(|&i| saved[i] != resident[i]) {
@@ -2334,6 +2334,114 @@ fn saved_tile(side: i32) -> Vec<((i32, i32), Option<NamedTag>)> {
             (key, Some(record))
         })
         .collect()
+}
+
+#[test]
+fn mixed_grid_releases_section_keys_before_generating_missing_columns() {
+    struct Probe(Arc<Persistent<Seed>>, GridSource);
+    impl LodSampler for Probe {
+        fn sample(&mut self, _: i32, _: i32) -> Option<Surface> {
+            unreachable!()
+        }
+        fn grid(&mut self, x: i32, z: i32, stride: i32, side: usize) -> Vec<crate::lod::Column> {
+            {
+                let cache = self.0.save.lod_decoded.lock().unwrap();
+                // This fixture repeats every 34 records. Its second and third
+                // copies must share columns, with no weak grid key left.
+                let at = |n| {
+                    cache.chunks[&(KEY.0 + n, KEY.1 + n)]
+                        .columns
+                        .as_ref()
+                        .unwrap()
+                };
+                assert!(Arc::ptr_eq(at(2), at(4)));
+                assert_eq!(Arc::weak_count(at(2)), 0);
+            }
+            self.1.grid(x, z, stride, side)
+        }
+    }
+    let (_dir, world) = fixture();
+    let mut records = saved_tile(16);
+    records.pop();
+    world.save.write_records("region", records, true).unwrap();
+    let mut reader = worker(&world);
+    let source = GridSource {
+        calls: Arc::new(AtomicU64::new(0)),
+        length: None,
+    };
+    reader.inner = Box::new(Probe(world.clone(), source));
+    let grid = reader.grid(KEY.0 * 16, KEY.1 * 16, 16, 16);
+    assert_eq!(grid.len(), 256);
+    assert_eq!(grid[255].surface.unwrap().height, 355);
+}
+
+#[test]
+fn equal_disk_sections_share_columns_but_never_skip_a_grid_edit_or_record_check() {
+    let (_dir, world) = fixture();
+    let key = |i: i32| (KEY.0 + i % 16, KEY.1 + i / 16);
+    let at = |i, y| {
+        let mut root = saved(Some(y));
+        put(&mut root.tag, "xPos", Tag::Int(key(i).0));
+        put(&mut root.tag, "zPos", Tag::Int(key(i).1));
+        root
+    };
+    let save = &world.save;
+    let records = (0..256).map(|i| (key(i), Some(at(i, 55)))).collect();
+    save.write_records("region", records, true).unwrap();
+    let mut reader = worker(&world);
+    reader.inner = Box::new(GridSource {
+        calls: Arc::new(AtomicU64::new(0)),
+        length: Some(0),
+    });
+    let mut grid = || reader.grid(KEY.0 * 16, KEY.1 * 16, 16, 16);
+    let initial = grid();
+    assert_eq!(initial.len(), 256);
+    assert!(initial.iter().all(|c| c.spans[0].max == 56));
+    let columns = |i| {
+        save.lod_decoded.lock().unwrap().chunks[&key(i)]
+            .columns
+            .clone()
+            .unwrap()
+    };
+    let shared = columns(1);
+    assert!(!Arc::ptr_eq(&shared, &columns(0)));
+    assert!(Arc::ptr_eq(&shared, &columns(255)));
+
+    let replace = |record, wait| {
+        save.write_records("region", vec![(key(255), Some(record))], wait)
+            .unwrap()
+    };
+    replace(at(254, 55), true);
+    assert!(grid().is_empty(), "wrong chunk address");
+    let mut proto = at(255, 55);
+    put(&mut proto.tag, "Status", string("minecraft:carvers"));
+    replace(proto, true);
+    assert!(grid().is_empty(), "unfinished terrain");
+    let mut malformed = at(255, 55);
+    let Tag::List(list) = malformed.tag.get_mut("sections").unwrap() else {
+        unreachable!()
+    };
+    put(&mut list[0], "SkyLight", Tag::ByteArray(vec![0; 2047]));
+    replace(malformed, true);
+    assert!(grid().is_empty(), "bad light length");
+
+    // Keep the replacement pending until the reader has seen it.
+    let disk = save.regions.lock().unwrap();
+    replace(at(255, 90), false);
+    assert_eq!(save.pending_writes(), 1);
+    let changed = grid();
+    assert_eq!(changed.len(), 256);
+    assert_eq!(&initial[..255], &changed[..255]);
+    assert_eq!(changed[255].spans[0].max, 91);
+    assert!(!Arc::ptr_eq(&shared, &columns(255)));
+    drop(disk);
+    save.flush().unwrap();
+    replace(at(255, 55), true);
+    assert_eq!(grid(), initial);
+    assert!(
+        !Arc::ptr_eq(&shared, &columns(255)),
+        "key leaked to a later grid"
+    );
 }
 
 #[test]
