@@ -12,7 +12,7 @@ jobs:
     runs-on: windows-2025
     timeout-minutes: 100
     env:
-      SOURCE: e2185315660a7fbe913688d522a32b98cc05e626
+      SOURCE: bce7b67e5d6b8b2a1215763b9e8b47d355b7afdb
       HORIZON_TELEMETRY_URL: "off"
       HORIZON_NO_AUDIO: "1"
       HORIZON_LAUNCHER_NO_SELF_UPDATE: "1"
@@ -24,7 +24,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: e2185315660a7fbe913688d522a32b98cc05e626
+          repository: horizon-rust/horizon
+          ref: bce7b67e5d6b8b2a1215763b9e8b47d355b7afdb
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
@@ -38,7 +39,7 @@ jobs:
           import os, subprocess as sp
           from pathlib import Path
           assert sp.check_output(['git','rev-parse','HEAD'],text=True).strip() == os.environ['SOURCE']
-          assert sp.check_output(['git','rev-parse','HEAD^{tree}'],text=True).strip() == '512f6157f2da5a516e880521646c6de8ce64313c'
+          assert sp.check_output(['git','rev-parse','HEAD^{tree}'],text=True).strip() == '6f8906991dd60102b3322869a643f47f269b12a5'
           assert Path('tools/ci/rust-version').read_text().strip() == '1.99.1'
           sp.run(['cargo','build','--locked','--bin','horizon-launcher'], cwd='launcher',check=True)
       - name: Request isolation without an installation and reject fallback to ordinary Play

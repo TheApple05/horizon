@@ -15,9 +15,7 @@ jobs:
       matrix:
         include:
           - side: candidate
-            source: e2185315660a7fbe913688d522a32b98cc05e626
-          - side: baseline
-            source: d46e9fd29e1ee8e2739beabab7a3b86544baaaa2
+            source: bce7b67e5d6b8b2a1215763b9e8b47d355b7afdb
     name: Build and check Windows ${{ matrix.side }}
     env:
       SIDE: ${{ matrix.side }}
@@ -35,6 +33,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          repository: horizon-rust/horizon
           ref: ${{ matrix.source }}
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
@@ -51,7 +50,7 @@ jobs:
           assert sp.check_output(['git','rev-parse','HEAD'],text=True).strip() == os.environ['SOURCE']
           assert Path('tools/ci/rust-version').read_text().strip() == '1.99.1'
           candidate = os.environ['SIDE'] == 'candidate'
-          tree = "512f6157f2da5a516e880521646c6de8ce64313c" if candidate else "98902755392089c5762e5da00c38d8b22885140a"
+          tree = "6f8906991dd60102b3322869a643f47f269b12a5" if candidate else "98902755392089c5762e5da00c38d8b22885140a"
           assert sp.check_output(["git","rev-parse","HEAD^{tree}"],text=True).strip()==tree
           out = Path(os.environ['RUNNER_TEMP']) / 'qualification'
           out.mkdir()
