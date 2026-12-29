@@ -78,6 +78,13 @@ jobs:
           rustup toolchain install stable --profile minimal --component rustfmt --component clippy
           rustup default stable
           echo "WGPU_BACKEND=dx12" >> "$GITHUB_ENV"
+      - name: Verify the 1:1+ contract and replay registered evidence
+        env:
+          PROOF_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          # Manual runs compare against main. A missing revision must fail.
+          base="${PROOF_BASE:-$(git rev-parse --verify refs/remotes/origin/main)}"
+          python -B -m tools.horizon_proof.contract "$base"
       - name: Test offline research tooling
         run: python -m unittest discover -s tests -v
       - name: Install Rust toolchain and the ALSA and udev headers the client links against

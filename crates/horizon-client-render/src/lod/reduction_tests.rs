@@ -196,3 +196,119 @@ fn edits_match_full_counted_rebuilds_under_random_merge_orders() {
         }
     }
 }
+
+#[test]
+fn repeated_layers_use_vote_weights_and_end_their_lights_together() {
+    let mut leaves = std::array::from_fn(|_| Column::default());
+    // First nonempty column is offset. Two matching runs must outvote
+    // state 1. The losing material supplies the brightest emitted light.
+    for (i, s, light) in [(1, 9, 0x1020), (16, 9, 0x80f0), (17, 1, 0xe030)] {
+        leaves[i].spans.push(span(-4, -1, s, 3, light));
+    }
+    leaves[1].spans.push(span(-1, 2, 2, 4, 0x2010));
+    leaves[16].spans.push(span(-1, 3, 2, 4, 0xf020));
+    leaves[17].spans.push(span(-1, 2, 2, 4, 0x1040));
+    let want = [
+        span(-4, -1, 9, 3, 0xe0f0),
+        span(-1, 2, 2, 4, 0xf040),
+        span(2, 3, 2, 4, 0xf020),
+    ];
+    for width in [2, 4, 8, 16] {
+        let got = Column::reduced(&leaves, 0, 0, width);
+        assert_eq!(got.surface, None);
+        assert_eq!(got.spans, want);
+    }
+}
+
+#[test]
+fn an_identical_footprint_is_normalized_without_copying_leaf_metadata() {
+    let mut leaves = std::array::from_fn(|_| Column::default());
+    for i in [0, 1, 16] {
+        leaves[i].surface = Some(Surface {
+            height: 7,
+            state: BlockStateId(9),
+            biome: 2,
+            water: None,
+        });
+        leaves[i].spans.push(span(-2, 0, 9, 2, 0x3122));
+        leaves[i].spans.push(span(0, 1, 9, 2, 0x3f2f));
+        leaves[i].spans.push(span(6, 7, 9, 2, 0x3020));
+    }
+    let got = Column::reduced(&leaves, 0, 0, 2);
+    assert_eq!(got.surface, None);
+    assert_eq!(
+        got.spans,
+        [span(-2, 1, 9, 2, 0x3020), span(6, 7, 9, 2, 0x3020)]
+    );
+    assert_eq!(Column::reduced(&leaves, 0, 0, 1), leaves[0]);
+
+    // The same runs in reverse order still require a sorted sweep.
+    for i in [0, 1, 16] {
+        leaves[i].spans.reverse();
+    }
+    assert_eq!(Column::reduced(&leaves, 0, 0, 2), got);
+}
+
+#[test]
+fn sloped_layers_keep_dark_ties_extreme_ids_and_both_light_channels() {
+    let mut rng = LegacyRandom::new(97);
+    for (other, biome) in [(u32::MAX - 1, u16::MAX), (u32::MAX, 7)] {
+        let mut leaves = std::array::from_fn(|_| Column::default());
+        for (index, col) in leaves.iter_mut().enumerate() {
+            let left = index % 2 == 0;
+            let step = (index % 5) as i16;
+            let high = (u32::MAX, u16::MAX);
+            let low = (other, biome);
+            let (id, b) = if left { high } else { low };
+            for s in [
+                span(-2028 - step, -2026, high.0, high.1, 0x0f0f),
+                span(-2025, -2022, low.0, low.1, 0),
+                span(-2022, -2019, id, b, 0),
+                span(
+                    -2019,
+                    -2016 + step,
+                    id,
+                    b,
+                    if left { 0xf02f } else { 0x1ff0 },
+                ),
+            ] {
+                col.spans.push(s);
+            }
+        }
+        for (x, z, width) in [(7, 2, 2), (9, 11, 4), (0, 5, 8), (0, 0, 16)] {
+            let want = expected(recurse(&leaves, x, z, width, &mut rng));
+            let got = Column::reduced(&leaves, x, z, width);
+            assert_eq!(got.surface, None);
+            assert_eq!(got.spans, want, "{x} {z} {width}");
+        }
+        // A late third material invalidates a nearly complete two-way tally.
+        leaves[255].spans.push(span(-2012, -2010, 1, 1, 0x7030));
+        let want = expected(recurse(&leaves, 0, 0, 16, &mut rng));
+        assert_eq!(Column::reduced(&leaves, 0, 0, 16).spans, want);
+    }
+}
+
+#[test]
+fn buried_votes_expire_before_a_material_returns_with_a_new_light() {
+    let leaves = std::array::from_fn(|i| {
+        let mut col = Column::default();
+        for j in 0..12 {
+            let y = -120 + j * 3;
+            let id = if j == 11 {
+                i % 3
+            } else {
+                i % 17 + j as usize * 17
+            };
+            let light = if j == 11 { 0x1030 } else { 0x80f0 };
+            col.spans
+                .push(span(y, y + 2, id as u32 + 1, (i % 5) as u16, light));
+        }
+        col
+    });
+    let mut rng = LegacyRandom::new(67);
+    for width in [2, 4, 8, 16] {
+        let x = 16 - width;
+        let want = expected(recurse(&leaves, x, 0, width, &mut rng));
+        assert_eq!(Column::reduced(&leaves, x, 0, width).spans, want);
+    }
+}
