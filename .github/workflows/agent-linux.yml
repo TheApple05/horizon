@@ -1,0 +1,168 @@
+name: Linux windowless runtime for private tests
+on:
+  push:
+    branches: [agent-ci-headless-4a030670]
+    paths: [.github/workflows/agent-linux.yml]
+permissions:
+  contents: read
+jobs:
+  bundle:
+    if: github.repository == 'TheApple05/horizon' && github.ref == 'refs/heads/agent-ci-headless-4a030670'
+    name: Check and seal the Linux controller and native fixture
+    runs-on: ubuntu-24.04
+    timeout-minutes: 195
+    env:
+      SOURCE: b0e91e0ba78b38aecf4e9db126fa5f7ef1a93b7f
+      HORIZON_TELEMETRY_URL: "off"
+      HORIZON_NO_AUDIO: "1"
+      HORIZON_LAUNCHER_NO_SELF_UPDATE: "1"
+      RUSTFLAGS: "-Zthreads=2 -Cdebuginfo=0"
+      CARGO_INCREMENTAL: "0"
+      CARGO_BUILD_JOBS: "2"
+      CMAKE_BUILD_PARALLEL_LEVEL: "2"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_DEV_OPT_LEVEL: "1"
+      CARGO_PROFILE_DEV_CODEGEN_UNITS: "48"
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: b0e91e0ba78b38aecf4e9db126fa5f7ef1a93b7f
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
+        with:
+          toolchain: 1.99.1-x86_64-unknown-linux-gnu
+      - name: Verify the combined code, Rust target and system libraries
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+          test "$(git rev-parse HEAD^{tree})" = fe31d889649cab601e36665dbfb878b6c3cce6c0
+          test "$(cat tools/ci/rust-version)" = 1.99.1
+          rustc -vV | grep -Fx 'host: x86_64-unknown-linux-gnu'
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libasound2-dev libudev-dev libxkbcommon-x11-dev libwayland-dev libfontconfig-dev libx11-xcb-dev libvulkan-dev mesa-vulkan-drivers python3-apt
+      - name: Link the native Linux clients on the hosted runner
+        run: |
+          cargo build --locked -p horizon-game -p horizon-ctl -p horizon-agent-session-game \
+            --config profile.dev.package.horizon-client.opt-level=0 \
+            --config profile.dev.package.horizon-client-lib.opt-level=0 \
+            --config profile.dev.package.horizon-client-render.opt-level=0 \
+            --config profile.dev.package.horizon-client.codegen-units=128 \
+            --config profile.dev.package.horizon-client-lib.codegen-units=128 \
+            --config profile.dev.package.horizon-client-render.codegen-units=128
+          df -h .
+      - name: Verify launches and library resolution without a display
+        shell: python
+        run: |
+          from pathlib import Path
+          import json, tempfile, subprocess as sp, os, shutil
+          src = Path('target/debug').resolve()
+          out = Path(os.environ['RUNNER_TEMP']) / 'qualification'
+          out.mkdir()
+          with tempfile.TemporaryDirectory() as home:
+              env = dict(PATH='/usr/bin:/bin', HORIZON_HOME=home, HORIZON_LAUNCHER_HOME=home, HOME=home,
+                         HORIZON_NO_AUDIO='1', HORIZON_TELEMETRY_URL='off', XDG_CONFIG_HOME=home, XDG_DATA_HOME=home)
+              for name in ('horizon-client', 'horizon-agent-session-game','horizon-ctl'):
+                  f = src / name
+                  assert f.is_file() and not f.is_symlink() and f.resolve().parent == src
+                  linkage = sp.check_output(['ldd',f],text=True,env=env,timeout=30)
+                  assert 'not found' not in linkage and str(src) not in linkage
+                  print(name, 'system runtime libraries:', ', '.join(row.split()[0] for row in linkage.splitlines() if '=>' in row))
+                  shutil.copy2(f,out/name)
+                  if name == 'horizon-ctl':
+                      assert '--mode' in sp.check_output([out/name,'help','session'],cwd=home,env=env,timeout=30,text=True)
+                  else:
+                      api = json.loads(sp.check_output([out/name,'--launch-api'],cwd=home,env=env,timeout=45))
+                      assert api['launch_api']=='0.1.3' and api['server_mod_http']==1
+                      assert {'--agent-session','--agent-fps','--control-socket'}<={o['name'] for o in api['options']}
+              print('Both clients support private sessions and the matching controller advertises modes')
+      - name: Record public package hashes for a networkless Ubuntu 24.04 smoke test
+        run: |
+          # Resolve, without installing, only the runtime dependencies of the app, software renderer and driver.
+          # No system library or Ubuntu image is included in the test artifact.
+          /usr/bin/python3 - <<'PY'
+          from pathlib import Path
+          import apt, json, os, re, subprocess as sp
+          cache = apt.Cache()
+          wanted = set("mesa-vulkan-drivers libvulkan1 libasound2t64 libudev1 libfontconfig1 libxkbcommon-x11-0 libx11-xcb1 libwayland-client0 python3-pil".split())
+          for exe in Path(os.environ['RUNNER_TEMP'], 'qualification').glob('horizon-*'):
+              for line in sp.check_output(['ldd',exe],text=True).splitlines():
+                  if ' => /' not in line:
+                      continue
+                  path = Path(line.split(' => ',1)[1].split()[0])
+                  keys = list(dict.fromkeys([str(path.resolve()),str(path),str(path.resolve()).removeprefix('/usr')]))
+                  for key in keys:
+                      proc=sp.run(['dpkg-query','-S',key],capture_output=True,text=True)
+                      if proc.returncode==0:
+                          wanted.add(proc.stdout.split(':',1)[0])
+                          break
+                  else:
+                      raise RuntimeError(f'No package for {path}')
+          status=Path(os.environ['RUNNER_TEMP'])/'empty-status'
+          status.touch()
+          plan=sp.check_output(['apt-get','--simulate','-o',f'Dir::State::status={status}',
+                                '--no-install-recommends','install',*sorted(wanted)],text=True)
+          selected=sorted({line.split()[1].split(':')[0] for line in plan.splitlines() if line.startswith('Inst ')})
+          assert wanted.issubset(selected) and len(selected)<350, wanted-set(selected)
+          for name in selected:
+              ver=cache[name].candidate
+              path=ver.filename
+              digest=ver.record['SHA256']
+              assert path.startswith('pool/') and path.endswith('.deb') and '..' not in path
+              assert re.fullmatch('[0-9a-f]{64}',digest)
+              print('NOBLE-DEB',json.dumps([name,path,ver.size,digest]))
+          print('NOBLE-COUNT',len(selected))
+          PY
+      - name: Encrypt only the Linux fixture and controller to the local test recipient
+        shell: python
+        run: |
+          import pathlib, os, subprocess, zipfile, json, hashlib
+          tmp = pathlib.Path(os.environ['RUNNER_TEMP'])
+          folder = tmp / 'qualification'
+          cert = tmp / 'recipient.crt'
+          cert.write_text("""-----BEGIN CERTIFICATE-----
+          MIIEFTCCAn2gAwIBAgIUDDuM2LkdPABabUHdV67ruGmOr4IwDQYJKoZIhvcNAQEL
+          BQAwGjEYMBYGA1UEAwwPd2luZG93bGVzcy10ZXN0MB4XDTI2MTIyNzE5NDQzN1oX
+          DTI2MTIzMDE5NDQzN1owGjEYMBYGA1UEAwwPd2luZG93bGVzcy10ZXN0MIIBojAN
+          BgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAw8/oTkyJz/gpCiQlM52tiZmIaeA9
+          f4iijWrrELVDO4hc4zRtfwt9wZkIqe9CWPywJ0ergmePnM+eGKLy8hJ1DRKf7mPw
+          fHHQr67DNP77zhOsT2GfTe65plBpX7mMkT+tInalJ8xvN8+zpQ5bkiFNwz9PYpzN
+          Bjya2EwsIO9wsdAckGoXRF4nUAlUbxkVxy6HEFxM2Ium7pEY/vKZd+NEIJLLOkST
+          apLs8OcIA46KW2b9fPsDB97GpbkN/WPgyBaXgCGcjr/QbK1gcaFGi+AS/+FK3E6J
+          k5I9EfDUuR5NWQVyrub2R2Gd+l2efBMnzgpdEIRXMl8e50O1eESlSDoTmq3shxjk
+          +TrFsyaRfLmkhIZrXgYO8zocwIaf+k1QtaWYfmQfv3I/APz6dhHMmpTPUXGAs5da
+          Kgk0U8lnoXS7xExJjK9G7BYWWhd6qP5kd1D+19M62Y+4kV/WaDQ0ZU68P0J2hcbO
+          N3NTTsSD6OrA26L5aBFetkX47p5lDLoy9XnHAgMBAAGjUzBRMB0GA1UdDgQWBBS+
+          rJO6foSFyvnSAlhlk9aDk9g+KzAfBgNVHSMEGDAWgBS+rJO6foSFyvnSAlhlk9aD
+          k9g+KzAPBgNVHRMBAf8EBTADAQH/MA0GCSqGSIb3DQEBCwUAA4IBgQCUmhy36JSM
+          H/X5iREJRxNVF7j1x6GHrXB3r1CGJh+ngWhNzaw5SgJu/+1WKoJ857HwlIuoEBVh
+          /3fYriBdiK3R8dJbGb+5jOONAS69HmMgw3kjtsAphHVDYoSWswHHHK/cGHp9kT2v
+          AhZRunovBAUrtQ/IE+QjdY934szF1KGMaYOrIhxDY+A9LrnvG56Z4M8luiyZC5HT
+          6kUINz3QA40B0jXZlJ9I412UNr1c0M3iotbWMWJkl33YpRPrKOOpmWmDb3VRMf1o
+          IsG/+1wgMxNnVBV+JAEjnY1LFBK5wWx5JYNx9IQ9XRNSfSCv6sDZlkQCgWwVlmeu
+          jmgZpzdyvOA+QMUhT//QRY3c81jzAVGq7xQ74Su8hFrpAL9I/8SbkommZkBIcl7e
+          +2fd7xD/6x61wsmzt4XT22H/HDfVtsx2GGxFgcvkN1fQU5+rAoXSqWYdsPgtVSxm
+          4r7NrkL9DbC/3ve8+R2xrFSdNiwS3P9IxCuEFbeI6riYTKSQCYLWT0E=
+          -----END CERTIFICATE-----""",encoding='ascii')
+          checks = {}
+          with zipfile.ZipFile(tmp/'tests.zip','w',compression=zipfile.ZIP_DEFLATED,compresslevel=4) as bundle:
+              for name in ['horizon-ctl','horizon-client','horizon-agent-session-game']:
+                  f = folder / name
+                  assert f.is_file() and not f.is_symlink()
+                  with f.open('rb') as stream:
+                      checks[f.name] = hashlib.file_digest(stream,'sha256').hexdigest()
+                  bundle.write(f,f.name)
+              bundle.writestr('manifest.json',json.dumps(dict(revision=os.environ['SOURCE'],files=checks)))
+          subprocess.run(['openssl','cms','-encrypt','-binary','-aes-256-gcm',
+                          '-outform','DER','-in',tmp/'tests.zip','-out',tmp/'qualification.cms',cert],check=True)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: sealed-linux-fixture
+          path: ${{ runner.temp }}/qualification.cms
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
