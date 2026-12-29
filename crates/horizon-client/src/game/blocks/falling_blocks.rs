@@ -274,12 +274,12 @@ impl Game<'_> {
         let Some(Some(mesh)) = mesh else {
             return false;
         };
-        blocks.push(
+        blocks.push_uniform(
             &mut self.prepared_model_draws.borrow_mut(),
             out.len() as u32,
             mesh,
             origin.to_array(),
-            [light as u16; 6],
+            light as u16,
         );
         true
     }

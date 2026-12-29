@@ -1,7 +1,6 @@
-//! Falling blocks, just-landed blocks and TNT drawn as instances: each model's vertices once, and 28
-//! bytes a block,
-//! instead of its vertices rebuilt and uploaded every frame. A run of blocks is staged among the
-//! prepared draws, so it is drawn where its vertices would have been in the entity stream.
+//! Falling blocks, just-landed blocks and TNT share model vertices. A block
+//! with one light value needs 16 bytes. Moving blocks can still carry six
+//! separate lights in 28 bytes. Each run stays in entity submission order.
 
 use super::{
     EntityPipelineOptions, PreparedModelDraw, PreparedModelInstance, entity_pipeline_factory,
@@ -37,6 +36,14 @@ struct Instance {
     lights: [u16; 6],
 }
 
+/// Offsets here count 32-bit words. Runs in one buffer can have different strides.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Run {
+    first: u32,
+    count: u32,
+    uniform: bool,
+}
+
 /// The frame's blocks to draw as instances. The game fills it and the renderer takes it; both
 /// keep their room from frame to frame.
 #[derive(Default)]
@@ -44,9 +51,8 @@ pub struct BlockInstances {
     meshes: Vec<Corner>,
     /// Each model asked for this frame, by the caller's key; None when it can't be one.
     keys: crate::fast_hash::FxHashMap<Model, Option<u32>>,
-    instances: Vec<Instance>,
-    /// First instance and count.
-    runs: Vec<(u32, u32)>,
+    instances: Vec<u32>,
+    runs: Vec<Run>,
 }
 
 impl BlockInstances {
@@ -121,19 +127,58 @@ impl BlockInstances {
         origin: [f32; 3],
         lights: [u16; 6],
     ) {
-        let at = self.instances.len() as u32;
-        self.instances.push(Instance {
+        let instance = Instance {
             origin,
             mesh,
             lights,
-        });
+        };
+        self.append(
+            draws,
+            cpu_vertices,
+            bytemuck::cast_slice(std::slice::from_ref(&instance)),
+            false,
+        );
+    }
+
+    /// TNT and falling blocks use one light for all six faces. Keep the
+    /// actual 16 bits including any sub-level values, and all position bits.
+    #[inline]
+    pub fn push_uniform(
+        &mut self,
+        draws: &mut Vec<PreparedModelDraw>,
+        cpu_vertices: u32,
+        mesh: u32,
+        origin: [f32; 3],
+        light: u16,
+    ) {
+        debug_assert!(mesh < MESHES as u32);
+        let [x, y, z] = origin.map(f32::to_bits);
+        self.append(
+            draws,
+            cpu_vertices,
+            &[x, y, z, mesh | (u32::from(light) << 16)],
+            true,
+        );
+    }
+
+    #[inline]
+    fn append(
+        &mut self,
+        draws: &mut Vec<PreparedModelDraw>,
+        cpu_vertices: u32,
+        words: &[u32],
+        uniform: bool,
+    ) {
+        let first = self.instances.len() as u32;
+        self.instances.extend_from_slice(words);
         if let Some(draw) = draws.last()
             && draw.generation == RUN
             && draw.cpu_vertices == cpu_vertices
             && let Some(run) = self.runs.get_mut(draw.slot as usize)
-            && run.0 + run.1 == at
+            && run.uniform == uniform
+            && run.first + run.count * words.len() as u32 == first
         {
-            run.1 += 1;
+            run.count += 1;
             return;
         }
         draws.push(PreparedModelDraw {
@@ -142,7 +187,11 @@ impl BlockInstances {
             slot: self.runs.len() as u32,
             instance: PreparedModelInstance::zeroed(),
         });
-        self.runs.push((at, 1));
+        self.runs.push(Run {
+            first,
+            count: 1,
+            uniform,
+        });
     }
 
     pub fn is_empty(&self) -> bool {
@@ -150,15 +199,20 @@ impl BlockInstances {
     }
 }
 
-/// The pipelines and buffers of [`BlockInstances`], made when a frame first has some.
-pub(super) struct BlockDraws {
+struct Pipelines {
     pipeline: wgpu::RenderPipeline,
     /// The same through `fs_entity_clipped`, for a world view with a clip plane.
     clipped: wgpu::RenderPipeline,
+}
+
+/// The pipelines and buffers of [`BlockInstances`], made when a frame first has some.
+pub(super) struct BlockDraws {
+    faces: Pipelines,
+    uniform: Pipelines,
     meshes: wgpu::Buffer,
     group: wgpu::BindGroup,
     instances: wgpu::Buffer,
-    runs: Vec<(u32, u32)>,
+    runs: Vec<Run>,
 }
 
 impl BlockDraws {
@@ -207,40 +261,53 @@ impl BlockDraws {
             bind_group_layouts: &[Some(bindings), Some(&mesh_bindings)],
             immediate_size: 0,
         });
-        let attributes = wgpu::vertex_attr_array![0 => Float32x3, 1 => Uint32, 2 => Uint32x3];
-        let buffers = [Some(wgpu::VertexBufferLayout {
-            array_stride: std::mem::size_of::<Instance>() as u64,
-            step_mode: wgpu::VertexStepMode::Instance,
-            attributes: &attributes,
-        })];
         let kept = reuse.on(device);
-        let factory =
-            entity_pipeline_factory(&kept, &layout, &layout, &shader, &buffers, format, linear);
-        // gfx.rs's `entity_pipeline`, and the world views' clipped one.
-        let make = |label, constant, fragment| {
-            factory(EntityPipelineOptions {
-                label,
-                cull_mode: None,
-                depth_write: true,
-                compare: wgpu::CompareFunction::GreaterEqual,
-                bias: wgpu::DepthBiasState {
-                    constant,
-                    slope_scale: 0.0,
-                    clamp: 0.0,
-                },
-                blend: wgpu::BlendState::ALPHA_BLENDING,
-                clouds: false,
-                vertex: "vs_block_instance",
-                fragment,
-                write_mask: wgpu::ColorWrites::ALL,
-            })
+        let pair = |vertex: &str, array_stride: u64, attributes: &[wgpu::VertexAttribute]| {
+            let buffers = [Some(wgpu::VertexBufferLayout {
+                array_stride,
+                step_mode: wgpu::VertexStepMode::Instance,
+                attributes,
+            })];
+            let factory =
+                entity_pipeline_factory(&kept, &layout, &layout, &shader, &buffers, format, linear);
+            // gfx.rs's `entity_pipeline`, and the world views' clipped one.
+            let make = |label, constant, fragment| {
+                factory(EntityPipelineOptions {
+                    label,
+                    cull_mode: None,
+                    depth_write: true,
+                    compare: wgpu::CompareFunction::GreaterEqual,
+                    bias: wgpu::DepthBiasState {
+                        constant,
+                        slope_scale: 0.0,
+                        clamp: 0.0,
+                    },
+                    blend: wgpu::BlendState::ALPHA_BLENDING,
+                    clouds: false,
+                    vertex,
+                    fragment,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })
+            };
+            Pipelines {
+                pipeline: make("Block instances", 128, "fs_entity"),
+                clipped: make(
+                    "Block instances (clipped world view)",
+                    0,
+                    "fs_entity_clipped",
+                ),
+            }
         };
         Self {
-            pipeline: make("Block instances", 128, "fs_entity"),
-            clipped: make(
-                "Block instances (clipped world view)",
-                0,
-                "fs_entity_clipped",
+            faces: pair(
+                "vs_block_instance",
+                std::mem::size_of::<Instance>() as u64,
+                &wgpu::vertex_attr_array![0 => Float32x3, 1 => Uint32, 2 => Uint32x3],
+            ),
+            uniform: pair(
+                "vs_uniform_block",
+                std::mem::size_of::<[u32; 4]>() as u64,
+                &wgpu::vertex_attr_array![0 => Float32x3, 1 => Uint32],
             ),
             meshes,
             group,
@@ -296,16 +363,22 @@ impl BlockDraws {
         if draw.generation != RUN {
             return false;
         }
-        if let Some(&(first, count)) = self.runs.get(draw.slot as usize) {
+        if let Some(&Run {
+            first,
+            count,
+            uniform,
+        }) = self.runs.get(draw.slot as usize)
+        {
+            let pair = if uniform { &self.uniform } else { &self.faces };
             pass.set_pipeline(if clipped {
-                &self.clipped
+                &pair.clipped
             } else {
-                &self.pipeline
+                &pair.pipeline
             });
             pass.set_bind_group(0, entities, &[]);
             pass.set_bind_group(1, &self.group, &[]);
             // Bound at the run's first: OpenGL has no base instance.
-            let offset = u64::from(first) * std::mem::size_of::<Instance>() as u64;
+            let offset = u64::from(first) * 4;
             pass.set_vertex_buffer(0, self.instances.slice(offset..));
             pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
             pass.draw_indexed(0..(VERTICES / 4 * 6) as u32, 0, 0..count);
@@ -314,10 +387,10 @@ impl BlockDraws {
     }
 }
 
-fn instance_buffer(device: &wgpu::Device, count: usize) -> wgpu::Buffer {
+fn instance_buffer(device: &wgpu::Device, words: usize) -> wgpu::Buffer {
     device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("Block instances"),
-        size: (count * std::mem::size_of::<Instance>()) as u64,
+        size: (words * 4) as u64,
         usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
     })
@@ -358,6 +431,50 @@ mod tests {
         assert_eq!(blocks.tnt_mesh(1.0, false, Vec::new), None);
     }
 
+    #[test]
+    fn uniform_blocks_preserve_bits_and_split_at_face_lights() {
+        let mut blocks = BlockInstances::default();
+        let mut draws = Vec::new();
+        let xyz: [f32; 3] = [0.125, -0.0, -191.125];
+        let faces = [1, 0x3f02, 0x1000, 0x000f, 0xabcd, 0xffff];
+        for light in 0..=u16::MAX {
+            blocks.push_uniform(&mut draws, 0, 63, xyz, light);
+        }
+        blocks.push(&mut draws, 0, 0, xyz, faces);
+        blocks.push_uniform(&mut draws, 0, 1, xyz, 0x0ff0);
+        const END: usize = 65536 * 4;
+        assert_eq!(
+            blocks.runs,
+            [
+                Run {
+                    first: 0,
+                    count: 65536,
+                    uniform: true
+                },
+                Run {
+                    first: END as u32,
+                    count: 1,
+                    uniform: false
+                },
+                Run {
+                    first: END as u32 + 7,
+                    count: 1,
+                    uniform: true
+                },
+            ]
+        );
+        assert_eq!(draws.len(), 3);
+        for (light, row) in blocks.instances[..END].chunks_exact(4).enumerate() {
+            assert_eq!(row[..3], xyz.map(f32::to_bits));
+            assert_eq!(row[3] & 0xffff, 63);
+            assert_eq!(row[3] >> 16, light as u32);
+        }
+        let wide: &Instance =
+            bytemuck::from_bytes(bytemuck::cast_slice(&blocks.instances[END..END + 7]));
+        assert_eq!(wide.lights, faces);
+        assert_eq!(blocks.instances[END + 10], 0x0ff00001);
+    }
+
     /// Blocks join one run until vertices of the entity stream come between them, which keeps
     /// the stream's draw order; only a six-faced model becomes a mesh.
     #[test]
@@ -372,7 +489,21 @@ mod tests {
         for cpu in [0, 0, 4, 4, 4] {
             blocks.push(&mut draws, cpu, 0, [0.0; 3], [0; 6]);
         }
-        assert_eq!(blocks.runs, [(0, 2), (2, 3)]);
+        assert_eq!(
+            blocks.runs,
+            [
+                Run {
+                    first: 0,
+                    count: 2,
+                    uniform: false
+                },
+                Run {
+                    first: 14,
+                    count: 3,
+                    uniform: false
+                },
+            ]
+        );
         assert_eq!(
             draws.iter().map(|d| d.cpu_vertices).collect::<Vec<_>>(),
             [0, 4]

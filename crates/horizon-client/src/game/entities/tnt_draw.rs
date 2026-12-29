@@ -431,12 +431,12 @@ impl Game<'_> {
                     }
                 };
                 if let Some(mesh) = mesh {
-                    blocks.push(
+                    blocks.push_uniform(
                         &mut self.prepared_model_draws.borrow_mut(),
                         start as u32,
                         mesh,
                         o.to_array(),
-                        [packed as u16; 6],
+                        packed as u16,
                     );
                     return;
                 }
