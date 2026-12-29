@@ -573,8 +573,8 @@ fn convert_old_users(props: &ServerProperties, world_dir: &Path) -> bool {
 static SETUP: OnceLock<Mutex<Option<Setup>>> = OnceLock::new();
 
 /// The world the dedicated server is about to open, for the data preload beside the resource
-/// load: `None` for a new world, whose packs and generator are not written yet, and in safe
-/// mode, which reads none of the world's packs.
+/// load: `None` in safe mode, which reads none of the world's packs, and for a new world with data
+/// packs waiting in its folder, whose selection is only made when it is created.
 pub(in crate::game) fn setup_world_dir() -> Option<PathBuf> {
     let setup = SETUP.get()?.lock().ok()?;
     let setup = setup.as_ref().filter(|setup| !setup.safe_mode)?;
@@ -582,9 +582,28 @@ pub(in crate::game) fn setup_world_dir() -> Option<PathBuf> {
         .ok()?
         .join(&setup.universe)
         .join(&setup.level_name);
-    horizon_client::save::level_dat_path(&dir)
-        .is_file()
-        .then_some(dir)
+    preloadable_world(&dir).then_some(dir)
+}
+
+/// Whether the data `dir`'s world opens with is known before the world is opened or made.
+fn preloadable_world(dir: &Path) -> bool {
+    horizon_client::save::level_dat_path(dir).is_file()
+        || std::fs::read_dir(dir.join("datapacks")).map_or(true, |mut packs| packs.next().is_none())
+}
+
+/// The preset a new world of this server is made with (`level-type`), before its generator
+/// settings are written.
+pub(in crate::game) fn setup_level_type() -> Option<String> {
+    let setup = SETUP.get()?.lock().ok()?;
+    let level_type = setup.as_ref()?.props.level_type.as_str();
+    // The two old names `resolve_world_preset` takes too.
+    let level_type = match level_type {
+        "default" => "normal",
+        "largebiomes" => "large_biomes",
+        other => other,
+    };
+    let id = horizon_core::identifier::Identifier::parse(level_type).ok()?;
+    Some(id.to_string())
 }
 /// usercache.json (Services.nameToIdCache): used by the server thread only.
 static USER_CACHE: Mutex<Option<UserCache>> = Mutex::new(None);
@@ -3547,7 +3566,12 @@ impl Game<'_> {
     /// and the starts of every chunk players had visited since the start stayed otherwise.
     /// While players are on or a `/pregen` task is left, the threads give back what their heaps
     /// hold free every [`RELEASE_WHILE_BUSY`].
-    fn give_memory_back_when_empty(&self, state: &mut ServerState, players: usize, now: Instant) {
+    fn give_memory_back_when_empty(
+        &mut self,
+        state: &mut ServerState,
+        players: usize,
+        now: Instant,
+    ) {
         let busy = players > 0 || self.pregen_level().is_some();
         if !empty_pass_due(&mut state.empty_since, &mut state.given_back, busy, now) {
             if busy && now.duration_since(state.released_at) >= RELEASE_WHILE_BUSY {
@@ -3562,6 +3586,16 @@ impl Game<'_> {
             host.hub.encoder.forget_cache();
         }
         if state.given_back == GIVE_BACK_AFTER.len() {
+            // Unloading can still write regions after the first pass. Their open files
+            // keep the headers in memory even after the last column goes.
+            for save in self.level_saves() {
+                save.close_idle_regions();
+            }
+            // The tracker reuses each entity's metadata and equipment from tick to tick.
+            // After the last guest leaves, even a small crowd can leave megabytes behind.
+            if let Some(host) = &mut self.lan {
+                host.states.shrink_to_fit();
+            }
             self.streaming.forget_kept_starts();
             for streaming in self.levels.parked_streamings() {
                 streaming.forget_kept_starts();
@@ -4714,6 +4748,22 @@ mod tests {
     };
     use horizon_server_files::duration::now_millis;
     use std::time::{Duration, Instant};
+
+    /// A new world's data is read early, unless packs wait in its folder for the world's making to
+    /// choose from.
+    #[test]
+    fn a_new_worlds_waiting_packs_are_not_read_early() {
+        let world = std::env::temp_dir().join(format!("horizon-new-world-{}", std::process::id()));
+        let packs = world.join("datapacks");
+        assert!(super::preloadable_world(&world));
+        std::fs::create_dir_all(&packs).unwrap();
+        assert!(super::preloadable_world(&world));
+        std::fs::write(packs.join("pack.zip"), b"").unwrap();
+        assert!(!super::preloadable_world(&world));
+        std::fs::write(world.join("level.dat"), b"").unwrap();
+        assert!(super::preloadable_world(&world), "the world's own choice");
+        std::fs::remove_dir_all(&world).unwrap();
+    }
 
     /// A cache-miss legacy owner name on an offline-mode dedicated server:
     /// vanilla's `lookupGameProfile` asks the profile service in both modes,
