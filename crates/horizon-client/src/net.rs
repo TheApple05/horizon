@@ -5775,7 +5775,6 @@ mod tests {
                 velocity: [0.0, 0.25, -0.125],
             }),
         ] {
-            use horizon_protocol::retained::OwnedHeap;
             let expected = packet.encode();
             let bytes = packet.owned_heap_bytes();
             assert!(matches!(
