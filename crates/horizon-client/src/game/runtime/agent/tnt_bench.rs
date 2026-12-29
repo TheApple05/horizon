@@ -508,6 +508,18 @@ impl Game<'_> {
                 })
             });
             let [prepared, retired, cached] = self.entity_draw.tnt.last_gather();
+            // A moving camera, an advancing tick clock and an interpolated
+            // TNT model are three different observations. Keep the sample
+            // bounded and follow the same joins while the list is stable.
+            let mut models = Vec::new();
+            if prepared != 0 && self.tnts.len() >= 8192 {
+                for k in [2, 3, 5, 7, 9] {
+                    let t = &self.tnts[k * self.tnts.len() / 11];
+                    if let Some((center, scale, lit)) = self.entity_draw.tnt.live.last_visible(t) {
+                        models.push(json!({"id":t.id, "center":center, "lit":lit, "scale":scale}));
+                    }
+                }
+            }
             let pose = self.player.as_ref().map(|p| {
                 json!({
                     "position":[p.position.x, p.position.y, p.position.z],
@@ -528,6 +540,7 @@ impl Game<'_> {
                     "terminal_poses":self.tnt_flashes().len(),
                     "progress_ids":self.completed_tnt().map_or(0, |done| done.count()),
                     "gathered_models":prepared, "gathered_finished":retired, "cached_poses":cached,
+                    "prepared_sample":models,
                     "explosion_sounds":self.audio.heard.get("minecraft:entity.generic.explode").copied().unwrap_or(0),
                     "frame":self.frames, "recorded":self.frame_stats.recorded_frames()}),
             );

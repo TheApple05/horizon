@@ -227,11 +227,33 @@ struct Part {
 /// allocating and copying another frame's worth of visible TNT every draw.
 #[derive(Default)]
 pub(super) struct Batches {
+    #[cfg(feature = "testing")]
+    camera: glam::DVec3,
     parts: Vec<std::sync::Mutex<Part>>,
     used: usize,
 }
 
 impl Batches {
+    /// Read a model from the most recent gather. Use the origin of that
+    /// frame, since the player may have kept flying during a long turn.
+    #[cfg(feature = "testing")]
+    pub(super) fn last_visible(&mut self, t: &PrimedTnt) -> Option<([f64; 3], f32, bool)> {
+        for slot in &mut self.parts[..self.used] {
+            let rows = &slot
+                .get_mut()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .visible;
+            if let Ok(i) = rows.binary_search_by_key(&t.join, |r| r.join) {
+                let cube = rows[i].cube;
+                if cube.id == t.id {
+                    let center = self.camera + cube.o.as_dvec3();
+                    return Some((center.to_array(), cube.scale, cube.lit));
+                }
+            }
+        }
+        None
+    }
+
     fn begin(&mut self, count: usize) {
         // Release idle storage after a blast. Keep capacity during
         // transient fallback frames, for example a busy helper pool.
@@ -603,6 +625,10 @@ impl Game<'_> {
         visible: &mut Batches,
     ) {
         use super::entity_culling::{at, default_range, relative_box, standing_box};
+        #[cfg(feature = "testing")]
+        {
+            visible.camera = camera;
+        }
         let size = PrimedTnt::SIZE;
         let range = default_range(glam::DVec3::splat(size), self.view_scale());
         let hidden = self.remote_camera_id().filter(|_| !self.view.detached);
@@ -1226,6 +1252,15 @@ mod tests {
                 assert!(fused.current(game.tnts.stamp(), camera, alpha));
                 if alpha == 0.375 {
                     assert_eq!(fused.rows[0].0, game.tnts[0].id);
+                }
+                #[cfg(feature = "testing")]
+                {
+                    let join = selected.iter().next().unwrap().join;
+                    let t = game.tnts.iter().find(|t| t.join == join).unwrap();
+                    let (center, _, _) = selected.last_visible(t).unwrap();
+                    let y = t.previous.y + (t.position.y - t.previous.y) * alpha + 0.5;
+                    assert!((center[1] - y).abs() < 1.0e-5);
+                    assert!(selected.last_visible(&game.tnts[7]).is_none());
                 }
                 let rows: Vec<_> = selected.iter().collect();
                 assert!(!rows.is_empty());
