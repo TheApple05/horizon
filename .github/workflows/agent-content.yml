@@ -22,7 +22,7 @@ jobs:
     timeout-minutes: 165
     name: Prepare the ${{ matrix.side }} mod content tests
     env:
-      SOURCE: b0e91e0ba78b38aecf4e9db126fa5f7ef1a93b7f
+      SOURCE: e2185315660a7fbe913688d522a32b98cc05e626
       HORIZON_TELEMETRY_URL: "off"
       HORIZON_NO_AUDIO: "1"
       HORIZON_LAUNCHER_NO_SELF_UPDATE: "1"
@@ -36,7 +36,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: b0e91e0ba78b38aecf4e9db126fa5f7ef1a93b7f
+          ref: e2185315660a7fbe913688d522a32b98cc05e626
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
@@ -56,7 +56,7 @@ jobs:
           from pathlib import Path
           assert sp.check_output(['git','rev-parse','HEAD'],text=True).strip() == os.environ['SOURCE']
           assert Path('tools/ci/rust-version').read_text().strip() == '1.99.1'
-          assert sp.check_output(['git','rev-parse','HEAD^{tree}'],text=True).strip() == 'fe31d889649cab601e36665dbfb878b6c3cce6c0'
+          assert sp.check_output(['git','rev-parse','HEAD^{tree}'],text=True).strip() == '512f6157f2da5a516e880521646c6de8ce64313c'
           assert 'HORIZON_SKIP_DAILY_TESTS' not in os.environ
           out = Path(os.environ['RUNNER_TEMP']) / 'qualification'
           out.mkdir()
