@@ -272,7 +272,7 @@ impl Batches {
         })
     }
 
-    fn extend<T: Sync>(&mut self, rows: &[T], gather: impl Fn(&[T], &mut Part) + Sync) {
+    fn extend<T: Sync>(&mut self, rows: &[T], gather: impl Fn(usize, &[T], &mut Part) + Sync) {
         if rows.is_empty() {
             return;
         }
@@ -284,7 +284,7 @@ impl Batches {
         } else {
             1
         };
-        let chunk = rows.len().div_ceil(parts);
+        let chunk = rows.len().div_ceil(parts).next_multiple_of(PAGE);
         let count = rows.len().div_ceil(chunk);
         let first = self.used;
         self.used += count;
@@ -307,7 +307,7 @@ impl Batches {
             horizon_core::room::vec(&mut out.visible, part.len());
             horizon_core::room::vec(&mut out.shadows, part.len());
             out.visible.reserve(part.len());
-            gather(part, &mut out);
+            gather(lo, part, &mut out);
         });
     }
 }
@@ -345,9 +345,61 @@ impl Joined for RenderRow {
     }
 }
 
+// Each page encloses both interpolation endpoints. A camera-facing
+// block may need its shadow even when the whole page is off screen.
+const PAGE: usize = 16;
+#[derive(Clone, Copy)]
+struct PageBounds {
+    lo: glam::DVec3,
+    hi: glam::DVec3,
+}
+
+impl Default for PageBounds {
+    fn default() -> Self {
+        Self { lo: glam::DVec3::splat(f64::INFINITY), hi: glam::DVec3::splat(f64::NEG_INFINITY) }
+    }
+}
+
+impl PageBounds {
+    fn include(&mut self, t: &Pose) {
+        use glam::DVec3;
+        let a = DVec3::new(t.previous.x,t.previous.y,t.previous.z);
+        let b = DVec3::new(t.position.x,t.position.y,t.position.z);
+        if !a.is_finite() || !b.is_finite() {
+            self.lo = DVec3::splat(f64::NEG_INFINITY);
+            self.hi = DVec3::splat(f64::INFINITY);
+            return;
+        }
+        self.lo = self.lo.min(a).min(b);
+        self.hi = self.hi.max(a).max(b);
+    }
+
+    fn check(&self, camera: glam::DVec3, range: f64, shadows: bool, f: Option<&horizon_client::gfx::JoinedFrusta>) -> (bool,bool) {
+        use glam::DVec3;
+        if self.lo.abs().max(self.hi.abs()).max_element() > 1.0e9 {
+            return (true, shadows);
+        }
+        // The extra metre covers rounding of both interpolation forms.
+        let v = (self.lo - camera).max(camera - self.hi).max(DVec3::ZERO);
+        let closest = v.length_squared();
+        let casts = shadows && closest <= 21.0 * 21.0;
+        let models = closest <= (range + 1.0) * (range + 1.0) &&
+            f.is_none_or(|frustum| {
+                // Outer extent 0.98 plus 0.5 for the visibility box,
+                // strictly under two even at the world limits.
+                frustum.intersects(
+                    (self.lo - camera - DVec3::splat(2.0)).as_vec3(),
+                    (self.hi - camera + DVec3::splat(2.0)).as_vec3(),
+                )
+            });
+        (models, casts)
+    }
+}
+
 #[derive(Default)]
 struct RenderRows {
     rows: Vec<RenderRow>,
+    pages: Vec<PageBounds>,
     stamp: Option<ListStamp>,
     count: usize,
 }
@@ -356,7 +408,7 @@ impl RenderRows {
     /// Build only after the same generation is drawn twice. Never copy
     /// an entire crowded list on one frame. While the snapshot fills or
     /// changes, the caller continues to gather from all live entities.
-    fn current(&mut self, tnts: &Sweep<PrimedTnt>) -> Option<&[RenderRow]> {
+    fn current(&mut self, tnts: &Sweep<PrimedTnt>) -> Option<(&[RenderRow], &[PageBounds])> {
         const PER_FRAME: usize = 32_768;
         let n = tnts.len();
         let stamp = tnts.stamp();
@@ -364,12 +416,14 @@ impl RenderRows {
             self.count = n;
             self.stamp = Some(stamp);
             self.rows.clear();
+            self.pages.clear();
             horizon_core::room::vec(&mut self.rows, n);
+            horizon_core::room::vec(&mut self.pages, n.div_ceil(PAGE));
             return None;
         }
         let ready = self.rows.len();
         if ready < n {
-            if self.rows.try_reserve_exact(n - ready).is_err() {
+            if self.rows.try_reserve_exact(n - ready).is_err() || self.pages.try_reserve_exact(n.div_ceil(PAGE) - self.pages.len()).is_err() {
                 *self = Self::default();
                 return None;
             }
@@ -379,8 +433,15 @@ impl RenderRows {
                     .take(PER_FRAME)
                     .map(RenderRow::copy_from),
             );
+            // Copy in whole pages, except for the final, short page.
+            debug_assert!(ready.is_multiple_of(PAGE));
+            for part in self.rows[ready..].chunks(PAGE) {
+                let mut bounds = PageBounds::default();
+                for row in part {bounds.include(&row.pose);}
+                self.pages.push(bounds);
+            }
         }
-        (self.rows.len() == n).then_some(&self.rows)
+        (self.rows.len() == n).then_some((&self.rows,&self.pages))
     }
 }
 
@@ -410,6 +471,9 @@ impl Prepared {
         if cache.stamp == Some(before) && cache.count == tnts.len() {
             if let Some(row) = cache.rows.get_mut(i) {
                 *row = RenderRow::copy_from(&tnts[i]);
+                // Only widen a cached page. Rebuilding the snapshot
+                // makes it tight again without rescanning on each packet.
+                cache.pages[i / PAGE].include(&row.pose);
             }
             cache.stamp = Some(tnts.stamp());
         }
@@ -458,12 +522,12 @@ impl Game<'_> {
         if live {
             let stamp = self.tnts.stamp();
             let collect = self.settings.entity_shadows && !shadows.current(stamp, camera, alpha);
-            if cache && let Some(rows) = out.inputs.current(&self.tnts) {
-                self.gather_tnt(rows, |r| r.pose, camera, alpha, collect, &mut out.live);
+            if cache && let Some((rows,pages)) = out.inputs.current(&self.tnts) {
+                self.gather_tnt(rows, pages, |r| r.pose, camera, alpha, collect, &mut out.live);
             } else {
                 for slice in self.tnts.parts().slices() {
                     if !slice.is_empty() {
-                        self.gather_tnt(slice, Pose::live, camera, alpha, collect, &mut out.live);
+                        self.gather_tnt(slice, &[], Pose::live, camera, alpha, collect, &mut out.live);
                     }
                 }
             }
@@ -472,7 +536,7 @@ impl Game<'_> {
             }
         }
         if retired {
-            self.gather_tnt(flashes, Pose::retired, camera, 1.0, false, &mut out.flashes);
+            self.gather_tnt(flashes, &[], Pose::retired, camera, 1.0, false, &mut out.flashes);
         }
         (live, retired)
     }
@@ -480,6 +544,7 @@ impl Game<'_> {
     fn gather_tnt<T: Joined + Sync>(
         &self,
         rows: &[T],
+        pages: &[PageBounds],
         pose: impl Fn(&T) -> Pose + Sync,
         camera: glam::DVec3,
         alpha: f64,
@@ -493,8 +558,35 @@ impl Game<'_> {
         let frustum = self.view_frustum.as_ref();
         let world: &horizon_client::world::World = &self.world;
         let done = self.completed_tnt();
-        visible.extend(rows, |part, out| {
+        let pages = if (0.0..=1.0).contains(&alpha) && camera.is_finite() && camera.abs().max_element() <= 1.0e9 && range.is_finite() { pages } else { &[] };
+        visible.extend(rows, |start, part, out| {
             let mut light_at = world.lights_by_column();
+            // A custom warp is free to bend a parent differently from
+            // its children. Only prune planes for ordinary frusta.
+            let planar = frustum.filter(|f| f.is_unwarped());
+            // When a blast scatters the rows, even a small batch can
+            // span most of the scene. Skip broad-phase work if none
+            // of eight evenly spaced boxes can reject a single model run.
+            // This only chooses between two exact paths.
+            let pages = if pages.is_empty() {
+                pages
+            } else {
+                let first = start / PAGE;
+                let local = &pages[first..first + part.len().div_ceil(PAGE)];
+                if local.len() >= 8 && (0..8).all(|i| {
+                    local[i * local.len() / 8].check(camera, range, false, planar).0
+                }) { &[] } else { local }
+            };
+            let page_size = if pages.is_empty() {part.len().max(1)} else {PAGE};
+            for (index, part) in part.chunks(page_size).enumerate() {
+                let (models, collect_shadows) = if pages.is_empty(){
+                    (true,collect_shadows)
+                }else{
+                    pages[index].check(camera,range,collect_shadows,planar)
+                };
+                if !models && !collect_shadows {
+                    continue;
+                }
             for row in part {
                 let t = pose(row);
                 // A caster can cross the view without its model entering
@@ -511,7 +603,7 @@ impl Game<'_> {
                     }
                     continue;
                 }
-                if hidden == Some(t.id) {
+                if !models || hidden == Some(t.id) {
                     continue;
                 }
                 let position = at(t.position);
@@ -527,6 +619,7 @@ impl Game<'_> {
                     join: row.join_seq(),
                     cube: t.cube(feet, alpha, packed),
                 });
+            }
             }
         });
     }
@@ -906,16 +999,17 @@ mod tests {
                 selected.begin(game.tnts.len());
                 // Change run boundaries on every frame. Even a scalar test
                 // host exercises several reused runs and an incomplete tail.
-                let chunk = if alpha < 0.5 { 2081 } else { 4181 };
+                let chunk: usize = if alpha < 0.5 { 2081 } else { 4181 };
                 let mut inputs = std::mem::take(&mut game.entity_draw.tnt.inputs);
-                if let Some(rows) = inputs.current(&game.tnts) {
-                    for part in rows.chunks(chunk) {
-                        game.gather_tnt(part, |row| row.pose, camera, alpha, true, &mut selected);
+                if let Some((rows,pages)) = inputs.current(&game.tnts) {
+                    let chunk = chunk.next_multiple_of(PAGE);
+                    for (i,part) in rows.chunks(chunk).enumerate() {
+                        game.gather_tnt(part, &pages[i*chunk/PAGE..], |row| row.pose, camera, alpha, true, &mut selected);
                     }
                 } else {
                     for slice in game.tnts.parts().slices() {
                         for part in slice.chunks(chunk) {
-                            game.gather_tnt(part, Pose::live, camera, alpha, true, &mut selected);
+                            game.gather_tnt(part, &[], Pose::live, camera, alpha, true, &mut selected);
                         }
                     }
                 }
