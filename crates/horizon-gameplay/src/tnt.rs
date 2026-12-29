@@ -646,15 +646,23 @@ impl PrimedTnt {
                 || context.side() == horizon_world::native_load_context::LoopSide::Server)
         {
             self.on_ground = wanted.y < 0.0 && moved.y != wanted.y;
-            horizon_client::entities::check_body_support(
-                &mut collisions.blocks,
-                self.position,
-                self.bounds(),
-                self.on_ground,
-                Some(moved),
-                Some(self.collision_context()),
-                &mut self.support,
-            );
+            if self.on_ground
+                && plain_sweep
+                && let Some(pos) = self.center_support(world, collision)
+            {
+                self.support.supporting_block = Some(pos);
+                self.support.on_ground_no_blocks = false;
+            } else {
+                horizon_client::entities::check_body_support(
+                    &mut collisions.blocks,
+                    self.position,
+                    self.bounds(),
+                    self.on_ground,
+                    Some(moved),
+                    Some(self.collision_context()),
+                    &mut self.support,
+                );
+            }
         }
         let landed = if gate.skipped() {
             None

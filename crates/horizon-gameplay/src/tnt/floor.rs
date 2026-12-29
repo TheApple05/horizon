@@ -1,5 +1,5 @@
 //! A short slide with a vanilla-size body resting on a plane of full cubes.
-//! Every other move still uses the complete entity and block collision scan.
+//! Support after a landing is checked separately from the movement sweep.
 use super::PrimedTnt;
 use horizon_client::{blocks::BlockFacts, world::World};
 use horizon_core::{
@@ -120,6 +120,32 @@ fn plane(world: &World, origin: BlockPos) -> Option<BlockStateId> {
 }
 
 impl PrimedTnt {
+    /// At integer feet height the two nearest block centers are just above
+    /// and below the feet. A full cube below intersects the footprint. If
+    /// the upper cell is always empty, nothing else can beat the lower one.
+    /// Keep the ordered scan at x/z ties (including rounding), on custom
+    /// bodies and whenever a powder snow query can invoke a listener.
+    pub(super) fn center_support(&self, world: &World, collision: &BlockCollisionRegistry<'_>) -> Option<BlockPos> {
+        let p = self.position;
+        let inside = |v: f64| {
+            v.abs() <= 31_000_000. && (v - v.round()).abs() >= COLLISION_EPSILON
+        };
+        if self.size_answer.is_some()
+            || !(p.y.abs() <= 1_000_000. && p.y == p.y.floor() && inside(p.x) && inside(p.z))
+            || mod_api::__private::has_scoped_hook(mod_api::HookId::PowderSnowWalkable)
+            || mod_api::__private::listened(mod_api::HookId::PowderSnowWalkable)
+        {
+            return None;
+        }
+        let (x, y, z) = (p.x.floor() as i32, p.y as i32, p.z.floor() as i32);
+        let chunk = world.chunks.get(&(x >> 4, z >> 4))?;
+        let below = chunk.block(x, y - 1, z);
+        (collision.is_full_cube(below)
+            && !collision.has_context_rule(below)
+            && !collision.may_collide(chunk.block(x, y, z)))
+            .then_some(BlockPos::new(x, y - 1, z))
+    }
+
     /// Y is resolved first to zero. No horizontal face above it can
     /// clip a move. A nonempty collider list still zeroes sub-epsilon
     /// components, even when none of its shapes can clip that axis.

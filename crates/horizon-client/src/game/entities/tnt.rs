@@ -1132,6 +1132,11 @@ mod tests {
                     Vec3::new(-11., 0.04, 12.),
                     Vec3::new(0., -19., 0.),
                     Vec3::new(-1e-12, -15., 11.),
+                    // Land over the middle of a cube, exactly on an edge,
+                    // or close enough for squared distances to round alike.
+                    Vec3::new(0.125, -3., 0.25),
+                    Vec3::new(-0.5, -3., -0.5),
+                    Vec3::new(-0.5000000000000001, -3., -0.5),
                 ] {
                     for gap in [0.0, 1e-12, 1e-7, 0.001, 2.0] {
                         let mut quick = PrimedTnt {
