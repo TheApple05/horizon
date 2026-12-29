@@ -143,6 +143,12 @@ impl Game<'_> {
                     && remote.receives_level_timing()
                     && let Some(cost) = horizon_protocol::level_step::decode(&p.data)
                 {
+                    if !cost.is_zero()
+                        && let Some(player) = &self.player
+                    {
+                        let p = player.position;
+                        remote.level_pace.note_view([p.x, p.y, p.z]);
+                    }
                     remote.level_pace.receive(
                         std::time::Instant::now(),
                         cost,

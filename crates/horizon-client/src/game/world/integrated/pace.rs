@@ -62,6 +62,9 @@ pub(crate) struct Pace {
     motion: Option<(Instant, Duration)>,
     held: bool,
     level_stopped: bool,
+    // Local samples at the last three remote turn markers. A marker
+    // reports completed work, not an acknowledgement of our latest move.
+    views: [Option<[f64; 3]>; 3],
 }
 
 impl Pace {
@@ -129,11 +132,16 @@ impl Pace {
         !self.held
     }
 
+    pub(crate) fn note_view(&mut self, position: [f64; 3]) {
+        self.views.rotate_right(1);
+        self.views[0] = Some(position);
+    }
+
     /// A remote spectator can otherwise travel several seconds before a
     /// stalled host next handles movement. Stretch the ordinary player tick
     /// gently, based on time observed here. No debt to replay on recovery.
     /// Receiving a turn or a release immediately restores the regular clock.
-    pub(crate) fn spectator_target(&self, now: Instant, normal_ms: f32) -> f32 {
+    pub(crate) fn spectator_target(&self, now: Instant, normal_ms: f32, at: [f64; 3]) -> f32 {
         let Some(start) = self.started.filter(|_| self.held) else {
             return normal_ms;
         };
@@ -141,7 +149,27 @@ impl Pace {
         // normal interval before gradually winding down to a quarter rate.
         let elapsed_ms = now.saturating_duration_since(start).as_secs_f32() * 1000.0;
         let late = (elapsed_ms - normal_ms).max(0.0);
-        normal_ms + (late * 0.5).min(normal_ms * 3.0)
+        let base = normal_ms + (late * 0.5).min(normal_ms * 3.0);
+        if late <= normal_ms * 2.0 {
+            return base;
+        }
+        // The hub can receive a long run of moves in one turn. A fixed
+        // quarter rate still let a visitor cross ten blocks in that run.
+        // Ease off as the unconfirmed distance grows. Measure displacement
+        // in all axes so a reversal restores control. Position samples
+        // come from this client, never from a peer's proposed speed.
+        let mut farthest = 0.0_f64;
+        for &[x, y, z] in self.views.iter().flatten() {
+            let [dx, dy, dz] = [at[0] - x, at[1] - y, at[2] - z];
+            farthest = farthest.max(dx * dx + dy * dy + dz * dz);
+        }
+        if farthest <= 16.0 {
+            return base;
+        }
+        // Bound the extra delay even on a silent connection. The window
+        // still interpolates the existing motion and turns on every frame.
+        let fraction = ((8.0 - farthest.sqrt() as f32) * 0.25).clamp(0.4, 1.0);
+        (base / (fraction * fraction)).min(base.max(1250.0))
     }
 
     pub(crate) fn receiving(&self) -> bool {
@@ -272,17 +300,51 @@ mod tests {
         assert!(clock.step(start, tick));
         assert!(!clock.step(at(50), tick));
         // A high reported cost cannot slow travel on its own.
-        assert_eq!(clock.spectator_target(at(100), 50.), 50.);
+        assert_eq!(clock.spectator_target(at(100), 50., [0.; 3]), 50.);
         let mut ticks = 0.;
         for frame in 1..=200 {
-            ticks += 10. / clock.spectator_target(at(frame * 10), 50.);
+            ticks += 10. / clock.spectator_target(at(frame * 10), 50., [0.; 3]);
         }
         assert!((11.0..15.0).contains(&ticks));
         clock.receive(at(2000), tick, tick);
-        assert_eq!(clock.spectator_target(at(2001), 50.), 50.);
+        assert_eq!(clock.spectator_target(at(2001), 50., [0.; 3]), 50.);
         assert!(clock.step(at(2001), tick));
         clock.receive(at(2010), Duration::ZERO, tick);
-        assert_eq!(clock.spectator_target(at(5000), 50.), 50.);
+        assert_eq!(clock.spectator_target(at(5000), 50., [0.; 3]), 50.);
+    }
+
+    #[test]
+    fn diagonal_flight_during_a_long_burst_eases_before_a_server_pullback() {
+        let mut clock = Pace::default();
+        let start = Instant::now();
+        let tick = Duration::from_millis(50);
+        let at = |ms| start + Duration::from_millis(ms);
+        for i in 0..3 {
+            clock.receive(start, tick, tick);
+            clock.note_view([0.5 * f64::from(i), -f64::from(i), 0.0]);
+        }
+        assert!(clock.step(start, tick));
+        assert!(!clock.step(at(150), tick));
+        // The observer was two blocks into the descent at the last
+        // marker, then held descent and strafe for the seven-second turn.
+        let mut pos = [1.0_f64, -2.0, 0.0];
+        let mut phase = 0.5;
+        for frame in 16..=710 {
+            phase += 10. / clock.spectator_target(at(frame * 10), 50., pos);
+            if phase >= 1. {
+                pos[0] += 0.25;
+                pos[1] -= 0.375;
+                phase -= 1.;
+            }
+        }
+        let distance = pos[0].hypot(pos[1]);
+        assert!((6.0..9.5).contains(&distance), "{distance}");
+        assert!(clock.spectator_target(at(7110), 50., pos) > 200.);
+        assert_eq!(clock.spectator_target(at(7110), 50., [0.; 3]), 200.);
+        clock.receive(at(7120), tick, tick);
+        assert_eq!(clock.spectator_target(at(7120), 50., pos), 50.);
+        clock.receive(at(7130), Duration::ZERO, tick);
+        assert_eq!(clock.views, [None; 3]);
     }
 
     #[test]

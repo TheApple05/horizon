@@ -62,14 +62,18 @@ impl Game<'_> {
             && !self.pause
             && self.export.is_none()
             && self.spectator()
+            && self.screen == Screen::Playing
+            && self.riding.is_none()
             && self.automatic_world_prediction()
             && r.receives_level_timing()
             && !r.session.is_recording()
             && mod_api::__private::mods().is_empty()
         {
-            return r
-                .level_pace
-                .spectator_target(std::time::Instant::now(), normal);
+            return r.level_pace.spectator_target(
+                std::time::Instant::now(),
+                normal,
+                self.player_position(),
+            );
         }
         normal
     }
