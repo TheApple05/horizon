@@ -14,8 +14,8 @@ pub(super) struct Delivery {
 impl Delivery {
     pub(super) fn defer(&mut self, now: Instant, pending: usize) -> bool {
         // Use hysteresis so a single frame releasing a few packets does
-        // not start another full turn. Bytes are the sender's retained
-        // bytes including shared runs, not the entity count.
+        // not start another full turn. Count the sender's retained runs
+        // and the framed bytes still waiting for space in the local pipe.
         const ENTER: usize = 4 << 20;
         const LEAVE: usize = 1 << 20;
         if pending < if self.waiting.is_some() { LEAVE } else { ENTER } {

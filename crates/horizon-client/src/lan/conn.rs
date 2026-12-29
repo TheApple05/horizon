@@ -1006,6 +1006,14 @@ impl PlayerSender {
             self.pending.load(Ordering::Relaxed),
         )
     }
+    /// Approximate bytes left to hand to the integrated client. Framing
+    /// frees queue charges before those bytes fit in the in-memory pipe.
+    pub fn delivery_bytes(&self) -> usize {
+        match &self.to {
+            To::Pool(outbox, _) => outbox.pending.delivery_bytes(),
+            _ => self.pending.load(Ordering::Relaxed),
+        }
+    }
     /// The bodies held by this sender during a test tick, before the channel path flattens them.
     #[cfg(test)]
     pub(crate) fn held_bodies(&self) -> Vec<Body> {

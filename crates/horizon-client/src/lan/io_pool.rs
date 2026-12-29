@@ -134,12 +134,28 @@ pub(super) fn reserve(counter: &AtomicUsize, cost: usize) -> bool {
 pub(super) struct Pending {
     /// All unframed bytes, including prepared payloads, for the hub's chunk throttling.
     total: Arc<AtomicUsize>,
+    /// The local pipe can still be full after the worker has released
+    /// every unframed charge. Only used to pace the integrated owner and
+    /// for diagnostics. Never rely on this estimate to admit a packet.
+    framed: AtomicUsize,
     /// A local player's first view can exceed MAX_PENDING. Bound prepared mod traffic
     /// separately there so that burst cannot starve attachment sync (#28432).
     memory_payloads: Option<AtomicUsize>,
 }
 
 impl Pending {
+    pub(super) fn delivery_bytes(&self) -> usize {
+        self.total
+            .load(Ordering::Relaxed)
+            .saturating_add(self.framed.load(Ordering::Relaxed))
+    }
+
+    fn note_framed(&self, bytes: usize) {
+        if self.memory_payloads.is_some() || cfg!(any(test, feature = "test-payload-probe")) {
+            self.framed.store(bytes, Ordering::Relaxed);
+        }
+    }
+
     fn over_limit(&self) -> bool {
         self.memory_payloads.is_none() && self.total.load(Ordering::Relaxed) > MAX_PENDING
     }
@@ -186,10 +202,10 @@ impl Drop for Queued {
 pub(super) struct Outbox {
     #[cfg(any(test, feature = "test-payload-probe"))]
     // write attempts, nonzero write successes, bytes written, WouldBlock,
-    // nonempty buffers fully drained, remaining output bytes,
+    // nonempty buffers fully drained,
     // successful body-framing calls since drain, lifetime body-framing calls.
     // Body-framing calls are frames for raw payloads, not necessarily adapters.
-    probe: [AtomicUsize; 8],
+    probe: [AtomicUsize; 7],
     queue: Mutex<Queue>,
     pub(super) pending: Arc<Pending>,
     worker: Arc<Worker>,
@@ -216,9 +232,9 @@ impl Outbox {
                 self.probe[2].load(Ordering::Relaxed),
                 self.probe[3].load(Ordering::Relaxed),
                 self.probe[4].load(Ordering::Relaxed),
+                self.pending.framed.load(Ordering::Relaxed),
                 self.probe[5].load(Ordering::Relaxed),
-                self.probe[6].load(Ordering::Relaxed),
-                self.probe[7].load(Ordering::Relaxed)
+                self.probe[6].load(Ordering::Relaxed)
             ),
             Err(_) => "outbox busy/poisoned".into(),
         }
@@ -236,6 +252,7 @@ impl Outbox {
             queue: Mutex::default(),
             pending: Arc::new(Pending {
                 total: pending,
+                framed: AtomicUsize::default(),
                 memory_payloads: (!capped).then(AtomicUsize::default),
             }),
             worker: worker.clone(),
@@ -415,6 +432,7 @@ impl Outbox {
     fn closed(&self) {
         let mut q = self.queue();
         q.at = At::Closed;
+        self.pending.note_framed(0);
         q.bodies = Vec::new();
         q.end = None;
         drop(q);
@@ -988,11 +1006,15 @@ impl Conn {
                 self.end(now, e.to_string());
                 return false;
             }
+            // Publish the remaining output before dropping this body's
+            // pending charge, including when it was the last large run.
+            self.outbox
+                .pending
+                .note_framed(self.out.len() - self.written);
             #[cfg(any(test, feature = "test-payload-probe"))]
             {
+                self.outbox.probe[5].fetch_add(_framed, Ordering::Relaxed);
                 self.outbox.probe[6].fetch_add(_framed, Ordering::Relaxed);
-                self.outbox.probe[7].fetch_add(_framed, Ordering::Relaxed);
-                self.outbox.probe[5].store(self.out.len() - self.written, Ordering::Relaxed);
             }
         }
         self.writer.count_frames(tally.0, tally.1);
@@ -1088,12 +1110,13 @@ impl Conn {
                 }
                 Ok(n) => {
                     self.written += n;
+                    self.outbox
+                        .pending
+                        .note_framed(self.out.len() - self.written);
                     #[cfg(any(test, feature = "test-payload-probe"))]
                     {
                         self.outbox.probe[1].fetch_add(1, Ordering::Relaxed);
                         self.outbox.probe[2].fetch_add(n, Ordering::Relaxed);
-                        self.outbox.probe[5]
-                            .store(self.out.len() - self.written, Ordering::Relaxed);
                     }
                     self.stalled = None;
                 }
@@ -1115,7 +1138,7 @@ impl Conn {
             if had_output {
                 self.outbox.probe[4].fetch_add(1, Ordering::Relaxed);
             }
-            self.outbox.probe[6].store(0, Ordering::Relaxed);
+            self.outbox.probe[5].store(0, Ordering::Relaxed);
         }
         self.out.clear();
         self.written = 0;

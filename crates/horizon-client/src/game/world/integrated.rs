@@ -1270,7 +1270,7 @@ impl Game<'_> {
             && owner.uuid == server.owner
             && owner.address == horizon_client::lan::conn::MEMORY_ADDRESS
         {
-            owner.sender.queued().1
+            owner.sender.delivery_bytes()
         } else {
             0
         }
