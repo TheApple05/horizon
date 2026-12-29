@@ -3,7 +3,7 @@
 //! under the lock protecting these timestamps.
 use std::time::{Duration, Instant};
 
-/// A solo owner can take longer to apply a large turn than the server
+/// A local owner can take longer to apply a large turn than the server
 /// takes to generate it. The local outbox intentionally accepts arbitrarily
 /// large *individual* turns. Let it drain before producing the next one.
 #[derive(Default)]

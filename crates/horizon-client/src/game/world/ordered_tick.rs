@@ -15,7 +15,7 @@ use horizon_client::random_source;
 use horizon_core::geometry::Vec3;
 use horizon_core::random::RandomSource as _;
 
-fn watching_slow_turn(guest: &horizon_client::lan::guest::Guest) -> bool {
+pub(super) fn watching_slow_turn(guest: &horizon_client::lan::guest::Guest) -> bool {
     guest.loaded
         && (guest.spectator() || (guest.creative() && guest.abilities.flying))
         && (guest.address == horizon_client::lan::conn::MEMORY_ADDRESS

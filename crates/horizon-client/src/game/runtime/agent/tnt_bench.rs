@@ -233,6 +233,7 @@ impl Probe {
         time: i64,
         live: usize,
         drops: usize,
+        host: Option<&crate::game::lan::LanHost>,
     ) {
         let elapsed = began.elapsed().as_secs_f64() * 1e3;
         self.ticks += 1;
@@ -259,6 +260,17 @@ impl Probe {
             "primed":self.primed, "moved":self.moved, "blasts":self.exploded,
             "block_hits":self.hits, "live":live, "drops":drops, "audit":audit,
         });
+        if (self.audit.is_some() || self.stages.is_some())
+            && let Some(host) = host
+        {
+            let mut pending = [0usize; 2];
+            for g in &host.hub.guests {
+                let remote = g.address != horizon_client::lan::conn::MEMORY_ADDRESS;
+                let bytes = &mut pending[usize::from(remote)];
+                *bytes = (*bytes).max(g.sender.delivery_bytes());
+            }
+            row["outbox_bytes"] = json!({"local":pending[0], "remote":pending[1]});
+        }
         if let Some(ms) = &mut self.stages {
             row["tracking"] = json!({"states":self.tracking[0],"uuid_lookups":self.tracking[1]});
             ms.fill(0.0);

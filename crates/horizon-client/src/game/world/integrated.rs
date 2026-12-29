@@ -1278,9 +1278,8 @@ impl Game<'_> {
         owner.tracker.len().min(self.tnts.len()).min(1 << 20) as u32
     }
 
-    fn solo_delivery_queue(&self, flags: &Flags) -> usize {
+    fn owner_delivery_queue(&self, flags: &Flags) -> usize {
         if !flags.owner_draining.load(Ordering::Relaxed)
-            || flags.published.load(Ordering::Relaxed) != 0
             || self.clock.sprinting()
             || self.clock.frozen()
             || self.clock.still()
@@ -1290,17 +1289,26 @@ impl Game<'_> {
         let (Some(host), Some(server)) = (&self.lan, &self.serving) else {
             return 0;
         };
-        let [owner] = host.hub.guests.as_slice() else {
-            return 0;
-        };
-        if owner.loaded
-            && owner.uuid == server.owner
-            && owner.address == horizon_client::lan::conn::MEMORY_ADDRESS
+        let guests = &host.hub.guests;
+        let shared = guests.len() != 1 || flags.published.load(Ordering::Relaxed) != 0;
+        if shared
+            && (self.tnts.len() < 16_384
+                || !guests.iter().all(super::ordered_tick::watching_slow_turn))
         {
-            owner.sender.delivery_bytes()
-        } else {
-            0
+            return 0;
         }
+        // Opening a world to other Horizon flyers need not unbound the
+        // host's memory pipe. Only the actual local owner's queue can
+        // pace a turn. A slow or stopped network peer cannot hold up
+        // the world and keeps its ordinary connection limit.
+        guests
+            .iter()
+            .find(|g| {
+                g.loaded
+                    && g.uuid == server.owner
+                    && g.address == horizon_client::lan::conn::MEMORY_ADDRESS
+            })
+            .map_or(0, |owner| owner.sender.delivery_bytes())
     }
 
     fn integrated_tick_loop(&mut self, flags: &Flags) -> Result<()> {
@@ -1338,7 +1346,7 @@ impl Game<'_> {
             let queued = if paused {
                 0
             } else {
-                self.solo_delivery_queue(flags)
+                self.owner_delivery_queue(flags)
             };
             let presenting_since = delivery.started();
             if delivery.defer(Instant::now(), queued) {

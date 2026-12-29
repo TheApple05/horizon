@@ -5876,6 +5876,7 @@ impl Game<'_> {
                 self.world.game_time,
                 self.tnts.len(),
                 self.dropped.len(),
+                self.lan.as_ref(),
             );
         }
         Ok(())
