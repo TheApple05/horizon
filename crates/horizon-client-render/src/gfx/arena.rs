@@ -17,36 +17,87 @@ pub const PAGE_BYTES: u64 = 256 << 20;
 /// wgpu-core adds to vertex buffers; the device's own limit still applies.
 pub const LARGE_PAGE_BYTES: u64 = (1 << 31) - (1 << 20);
 
-/// Free vertex ranges: start -> length, never adjacent.
-#[derive(Debug, PartialEq)]
-struct FreeList(BTreeMap<u64, u64>);
+/// Free vertex ranges, indexed by start and never adjacent.
+#[derive(Debug, Default, PartialEq)]
+struct FreeList {
+    ranges: BTreeMap<u64, u64>,
+    // Every range starting before this boundary is at most `largest` long.
+    // Taking space only shrinks such ranges. Releases can grow them.
+    boundary: u64,
+    largest: u64,
+}
 
 impl FreeList {
     fn new(capacity: u64) -> Self {
-        Self(BTreeMap::from([(0, capacity)]))
+        Self {
+            ranges: BTreeMap::from([(0, capacity)]),
+            ..Self::default()
+        }
     }
-    /// First fit.
+
+    /// Remove the lowest range large enough, including its unused tail.
+    fn remove_fit(&mut self, len: u64) -> Option<(u64, u64)> {
+        // A short scan costs less than maintaining and seeking a boundary.
+        let track = self.ranges.len() > 16;
+        let resume = track && self.boundary != 0 && len > self.largest;
+        let mut largest = if resume {
+            self.largest
+        } else {
+            let first = self.ranges.first_entry()?;
+            if *first.get() >= len {
+                return Some(first.remove_entry());
+            }
+            *first.get()
+        };
+        let mut fits = |(_, size): &(&u64, &u64)| {
+            if **size >= len {
+                return true;
+            }
+            if track {
+                largest = largest.max(**size);
+            }
+            false
+        };
+        let found = if resume {
+            self.ranges.range(self.boundary..).find(&mut fits)
+        } else {
+            self.ranges.iter().skip(1).find(&mut fits)
+        };
+        if track {
+            // A split leaves the tail at start + len. A miss bounds the
+            // entire page until a release or page growth creates a fit.
+            self.boundary = found.map_or(u64::MAX, |(&start, _)| start + len);
+            self.largest = largest;
+        }
+        let (&start, &free) = found?;
+        self.ranges.remove(&start);
+        Some((start, free))
+    }
+
     fn take(&mut self, len: u64) -> Option<u64> {
-        let (&start, &free) = self.0.iter().find(|(_, l)| **l >= len)?;
-        self.0.remove(&start);
+        let (start, free) = self.remove_fit(len)?;
         if free > len {
-            self.0.insert(start + len, free - len);
+            self.ranges.insert(start + len, free - len);
         }
         Some(start)
     }
     fn give(&mut self, start: u64, len: u64) {
         let (mut start, mut len) = (start, len);
-        if let Some((&prev, &prev_len)) = self.0.range(..start).next_back()
+        if let Some((&prev, &prev_len)) = self.ranges.range(..start).next_back()
             && prev + prev_len == start
         {
-            self.0.remove(&prev);
+            self.ranges.remove(&prev);
             start = prev;
             len += prev_len;
         }
-        if let Some(next_len) = self.0.remove(&(start + len)) {
+        if let Some(next_len) = self.ranges.remove(&(start + len)) {
             len += next_len;
         }
-        self.0.insert(start, len);
+        // Use the merged span, including a possible earlier neighbor.
+        if start < self.boundary && len > self.largest {
+            self.boundary = start;
+        }
+        self.ranges.insert(start, len);
     }
     /// `give` for many ranges: one merge of the sorted ranges into the list,
     /// where giving them one by one costs a few tree lookups each.
@@ -58,7 +109,7 @@ impl FreeList {
             return;
         }
         ranges.sort_unstable();
-        let mut free = std::mem::take(&mut self.0).into_iter().peekable();
+        let mut free = std::mem::take(&mut self.ranges).into_iter().peekable();
         let mut given = ranges.into_iter().peekable();
         let mut merged: Vec<(u64, u64)> = Vec::new();
         loop {
@@ -75,7 +126,9 @@ impl FreeList {
             }
         }
         // Sorted: the tree is built in one pass.
-        self.0 = merged.into_iter().collect();
+        self.ranges = merged.into_iter().collect();
+        self.boundary = 0;
+        self.largest = 0;
     }
 }
 
@@ -93,7 +146,7 @@ struct Page {
 impl Page {
     /// End of the last occupied range. Only a free suffix joins a page extension.
     fn used_end(&self) -> u64 {
-        match self.free.0.last_key_value() {
+        match self.free.ranges.last_key_value() {
             Some((&start, &len)) if start + len == self.capacity => start,
             _ => self.capacity,
         }
@@ -101,7 +154,7 @@ impl Page {
 
     /// Vertices in the page's free ranges.
     fn free_vertices(&self) -> u64 {
-        self.free.0.values().sum()
+        self.free.ranges.values().sum()
     }
 }
 
@@ -284,7 +337,7 @@ impl Arena {
         let mut largest = 0;
         for page in self.pages.iter().flatten() {
             pages += 1;
-            for &range in page.free.0.values() {
+            for &range in page.free.ranges.values() {
                 free += range;
                 largest = largest.max(range);
             }
@@ -408,7 +461,7 @@ impl Arena {
             if vertices <= span {
                 return true;
             }
-            let free = &self.pages[page as usize].as_ref().unwrap().free.0;
+            let free = &self.pages[page as usize].as_ref().unwrap().free.ranges;
             let before = free
                 .range(..start)
                 .next_back()
@@ -634,10 +687,9 @@ impl Arena {
     pub fn trim(&mut self) -> Vec<wgpu::Buffer> {
         let mut released = Vec::new();
         for page in &mut self.pages {
-            if page
-                .as_ref()
-                .is_some_and(|p| p.free.0.len() == 1 && p.free.0.get(&0) == Some(&p.capacity))
-                && let Some(p) = page.take()
+            if page.as_ref().is_some_and(|p| {
+                p.free.ranges.len() == 1 && p.free.ranges.get(&0) == Some(&p.capacity)
+            }) && let Some(p) = page.take()
             {
                 released.push(p.buffer);
             }
@@ -944,7 +996,7 @@ mod tests {
             .collect();
         arena.release_all(released);
         let free = |page: u32| -> Vec<(u64, u64)> {
-            let free = &arena.pages[page as usize].as_ref().unwrap().free.0;
+            let free = &arena.pages[page as usize].as_ref().unwrap().free.ranges;
             free.iter().map(|(&start, &len)| (start, len)).collect()
         };
         assert_eq!(free(first), vec![(0, 4 * GRAIN)]);
@@ -1597,7 +1649,10 @@ mod tests {
         // `oversized` looks at the counts only: a small buffer stands in.
         let buffer = try_create(&device, "Stand-in page", 4, wgpu::BufferUsages::VERTEX).unwrap();
         let mut shrinks = |capacity: u64, used: u64, host: bool| {
-            let free = FreeList(BTreeMap::from([(used, capacity - used)]));
+            let free = FreeList {
+                ranges: BTreeMap::from([(used, capacity - used)]),
+                ..FreeList::default()
+            };
             let buffer = buffer.clone();
             arena.pages = vec![Some(Page {
                 buffer,
@@ -1700,6 +1755,86 @@ mod tests {
             .collect();
         at_once.give_all(rest);
         assert_eq!(at_once, FreeList::new(1 << 30));
+    }
+
+    #[test]
+    fn fragmented_first_fit_rechecks_merged_holes_and_page_growth() {
+        // Hold every odd unit. A search beyond the first hole must still
+        // allow an exact fit at zero and any newly coalesced earlier range.
+        let fragmented = || {
+            let mut free = FreeList::new(256);
+            assert_eq!(free.take(256), Some(0));
+            for i in (0..256).step_by(2) {
+                free.give(i, 1);
+            }
+            assert_eq!(free.take(2), None);
+            free
+        };
+        let mut free = fragmented();
+        assert_eq!(free.take(1), Some(0));
+        free.give(256, 32);
+        assert_eq!(free.take(4), Some(256));
+        assert_eq!(free.take(2), Some(260));
+        free.give(5, 1);
+        assert_eq!(free.take(2), Some(4));
+        free.give(7, 1);
+        assert_eq!(free.take(3), Some(6));
+        assert_eq!(free.take(1), Some(2));
+
+        for count in [63, 64, 65] {
+            let mut free = fragmented();
+            free.give_all((0..count).rev().map(|i| (2 * i + 1, 1)).collect());
+            assert_eq!(free.take(2 * count + 1), Some(0));
+            assert_eq!(free.take(2), None);
+        }
+    }
+
+    #[test]
+    fn fragmented_allocations_match_first_fit_over_individual_units() {
+        let mut random = 0x8af3_c16b_u32;
+        let mut next = || {
+            random ^= random << 13;
+            random ^= random >> 17;
+            random ^= random << 5;
+            random as usize
+        };
+        let mut vacant = [true; 1024];
+        let mut free = FreeList::new(vacant.len() as u64);
+        let mut live = Vec::<(usize, usize)>::new();
+        for step in 0..8192 {
+            if !live.is_empty() && next() % 5 < 2 {
+                let (start, len) = live.swap_remove(next() % live.len());
+                vacant[start..start + len].fill(true);
+                free.give(start as u64, len as u64);
+            } else {
+                let len = 1 + next() % [5, 13, 64, 129][step % 4];
+                let mut run = 0;
+                let expected = vacant
+                    .iter()
+                    .position(|&v| {
+                        run = if v { run + 1 } else { 0 };
+                        run == len
+                    })
+                    .map(|end| end + 1 - len);
+                assert_eq!(free.take(len as u64), expected.map(|i| i as u64));
+                if let Some(start) = expected {
+                    vacant[start..start + len].fill(false);
+                    live.push((start, len));
+                }
+            }
+            assert!(
+                free.ranges
+                    .range(..free.boundary)
+                    .all(|(_, &len)| len <= free.largest)
+            );
+        }
+        free.give_all(
+            live.into_iter()
+                .map(|(i, n)| (i as u64, n as u64))
+                .collect(),
+        );
+        assert_eq!(free.take(vacant.len() as u64), Some(0));
+        assert_eq!(free.take(1), None);
     }
 
     #[test]
