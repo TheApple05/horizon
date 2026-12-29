@@ -244,6 +244,34 @@ def saved_loot(world, area):
     return stacks(rows)
 
 
+def wait_ticks(ctl, rows, goal, deadline, steps=False):
+    while len(rows) < goal:
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise TimeoutError(f"no completion after {len(rows)} ticks")
+        sample = ctl("tnt-bench read", timeout=left)
+        if sample["overflow"]:
+            raise RuntimeError("incomplete level trace")
+        rows.extend(sample["rows"])
+        if len(rows) < goal:
+            time.sleep(.01 if steps else .1)
+    if len(rows) != goal:
+        raise RuntimeError("unexpected extra simulation ticks")
+
+
+def warmup(ctl, args, report):
+    # Explicitly advance an empty level to a known turn before staging a
+    # fixture. Keep all warmup rows separate from the workload's clock.
+    ctl("tnt-bench start track 1")
+    ctl(f"command tick sprint {args.warmup}")
+    rows = []
+    wait_ticks(ctl, rows, args.warmup, time.monotonic() + args.timeout)
+    if any(row["game_time"] != i + 1 for i, row in enumerate(rows)):
+        raise RuntimeError("the warmup did not start at game time zero")
+    report["warmup_ticks"] = len(rows)
+    write_json(args.out / "warmup.json", rows)
+
+
 def stage(args, ctl, report):
     side = args.side
     lo = -(side // 2)
@@ -251,6 +279,8 @@ def stage(args, ctl, report):
     z = max(28, hi + 18) if args.view == "close" else 96
     chunks = bench.view_chunks(12)
     bench.wait_loaded(ctl, lambda p: True, 180, chunks)
+    if getattr(args, "warmup", 0):
+        warmup(ctl, args, report)
     effects(ctl, report, "start")
     ctl(f"setblock 0 198 {z} obsidian")
     ctl(f"tp 0.5 199 {z + .5}")
@@ -1365,6 +1395,7 @@ def main():
     p.add_argument("--flight-loaded", action="store_true",
                    help="delay motion-only flight until this client tracks all live charges")
     p.add_argument("--start-frozen", action="store_true", help="start before tick one and synchronize TNT replay seeds (state-digest feature)")
+    p.add_argument("--warmup", type=int, default=0, help="run this many empty ticks before placing TNT")
     copy = p.add_mutually_exclusive_group()
     copy.add_argument("--save-base", action="store_true", help="save a frozen world under OUT/base and exit")
     copy.add_argument("--base-world", type=Path, help="replay from a private copy of a prepared world")
@@ -1389,6 +1420,8 @@ def main():
     args = p.parse_args()
     if (args.save_base or args.base_world) and not args.start_frozen:
         p.error("world preparation and replay require --start-frozen")
+    if not 0 <= args.warmup <= 8192 or args.warmup and (not args.start_frozen or args.save_base):
+        p.error("--warmup requires a frozen test run and at most 8192 empty ticks")
     if not 1 <= args.side <= 100:
         p.error("side must be in 1..100")
     if min(args.width, args.height, args.timeout) < 1 or args.ticks is not None and not 1 <= args.ticks <= 8192:

@@ -266,35 +266,6 @@ def collection(ctl, args, report):
         raise RuntimeError("pickup balance changed or unfinished")
 
 
-def wait_ticks(ctl, rows, goal, deadline, steps=False):
-    while len(rows) < goal:
-        left = deadline - time.monotonic()
-        if left <= 0:
-            raise TimeoutError(f"no completion after {len(rows)} ticks")
-        sample = ctl("tnt-bench read", timeout=left)
-        if sample["overflow"]:
-            raise RuntimeError("incomplete level trace")
-        rows.extend(sample["rows"])
-        if len(rows) < goal:
-            time.sleep(.01 if steps else .1)
-    if len(rows) != goal:
-        raise RuntimeError("unexpected extra simulation ticks")
-
-
-def warmup(ctl, args, report):
-    # A command-created test world can start at tick zero, whereas the
-    # comparison server is already running when it accepts its first freeze.
-    # Advance the empty level only. Never skip a tick of the actual machine.
-    ctl("tnt-bench start track 1")
-    ctl(f"command tick sprint {args.warmup}")
-    rows = []
-    wait_ticks(ctl, rows, args.warmup, time.monotonic() + args.timeout)
-    if any(row["game_time"] != i + 1 for i, row in enumerate(rows)):
-        raise RuntimeError("the warmup did not start at game time zero")
-    report["warmup_ticks"] = len(rows)
-    load.write_json(args.out / "warmup.json", rows)
-
-
 def watch(args, ctl, area, report):
     """Lightweight trace in sprints. Sample full machine states only between steps in audits."""
     rows = []
@@ -304,7 +275,7 @@ def watch(args, ctl, area, report):
     with (args.out / "steps.jsonl").open("w", encoding="utf-8") as log:
         for goal in range(1, args.ticks + 1) if steps else [args.ticks]:
             ctl("command tick step 1" if steps else f"command tick sprint {goal}", timeout=args.timeout)
-            wait_ticks(ctl, rows, goal, deadline, steps)
+            load.wait_ticks(ctl, rows, goal, deadline, steps)
             if steps:
                 state = inspect(ctl, area)
                 item = compact(state)
@@ -470,7 +441,7 @@ def run(args):
             flight(ctl, args, report, sampler)
         else:
             if args.warmup:
-                warmup(ctl, args, report)
+                load.warmup(ctl, args, report)
             area = setup(ctl, args, report)
             ctl("stats reset")
             ctl.work_started = time.perf_counter()
