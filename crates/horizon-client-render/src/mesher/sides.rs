@@ -401,6 +401,8 @@ struct SortScratch {
     /// computed in `sort_with`'s first loop where `bucket` already loaded the
     /// positions, so the scatter loop reuses it instead of recomputing bounds.
     /// `256` (axis) / `4096` (`Other`) marks a quad crossing a cell boundary.
+    /// For axis faces only, the upper bits hold the already computed
+    /// integer plane bin. A later fractional face can still disable bins.
     morton_keys: Vec<u16>,
     order: Vec<u32>,
     keys: Vec<u64>,
@@ -482,8 +484,12 @@ fn axis_bounds(quad: &[TerrainVertex; 4], axis: usize) -> Option<(f32, f32)> {
     if !((a + b) + (c + d)).is_finite() {
         return None;
     }
-    let lo = a.min(b).min(c.min(d));
-    let hi = a.max(b).max(c.max(d));
+    // The sum above excludes every non-finite input. Only the cell
+    // and overlap comparisons use these bounds, so either zero is fine.
+    let min = |u, v| if u < v { u } else { v };
+    let max = |u, v| if u > v { u } else { v };
+    let lo = min(min(a, b), min(c, d));
+    let hi = max(max(a, b), max(c, d));
     Some((lo, hi))
 }
 
@@ -560,6 +566,8 @@ fn axis_span(quad: &[TerrainVertex; 4], axis: usize) -> AxisSpan {
     }
 }
 
+const PLANE_SHIFT: u32 = 9;
+const MORTON_2D_MASK: u16 = (1 << PLANE_SHIFT) - 1;
 const OUTSIDE_2D: u16 = 256;
 const OUTSIDE_3D: u16 = 4096;
 /// Maximum quad count whose zero-based indices (`0..=(1 << 24) - 1`) fit in the
@@ -971,13 +979,7 @@ fn sort_with_compact_limit(
         let is_cutout = cutout(quad);
         let part = position(b, is_cutout);
         slots.push(part as u8);
-        if use_compact {
-            let key = match BUCKETS[b] {
-                Bucket::Side(axis, _) => single_cell_morton2d(quad, axis).map_or(256, u16::from),
-                Bucket::Other => single_cell_morton3d(quad).unwrap_or(4096),
-            };
-            morton_keys.push(key);
-        }
+        let mut plane_bin = 0;
         slot_counts[part] += 1;
         if let Bucket::Side(axis, positive) = BUCKETS[b] {
             let p = canonical_plane(quad[0].pos[axis]);
@@ -991,10 +993,18 @@ fn sort_with_compact_limit(
                     Some(plane_idx) => {
                         let bin = if positive { 16 - plane_idx } else { plane_idx };
                         bin_counts[part][bin] += 1;
+                        plane_bin = (bin as u16) << PLANE_SHIFT;
                     }
                     None => int_planes[part] = false,
                 }
             }
+        }
+        if use_compact {
+            let key = match BUCKETS[b] {
+                Bucket::Side(axis, _) => plane_bin | single_cell_morton2d(quad, axis).map_or(OUTSIDE_2D, u16::from),
+                Bucket::Other => single_cell_morton3d(quad).unwrap_or(OUTSIDE_3D),
+            };
+            morton_keys.push(key);
         }
         counts[b] += 1;
     }
@@ -1059,13 +1069,9 @@ fn sort_with_compact_limit(
             let p = usize::from(part);
             let b = slot(grouped, p).0;
             if use_int_bins[p] {
-                let Bucket::Side(axis, positive) = BUCKETS[b] else {
-                    unreachable!();
-                };
-                let plane_idx = canonical_plane(quad[0].pos[axis]) as usize;
-                let bin = if positive { 16 - plane_idx } else { plane_idx };
-                let stored = morton_keys[i];
-                let m2 = if stored == 256 {
+                let bin = usize::from(morton_keys[i] >> PLANE_SHIFT);
+                let stored = morton_keys[i] & MORTON_2D_MASK;
+                let m2 = if stored == OUTSIDE_2D {
                     bin_has_crosser[p] |= 1u32 << bin;
                     0
                 } else {
@@ -1082,8 +1088,8 @@ fn sort_with_compact_limit(
                     Bucket::Side(axis, positive) => {
                         let plane = total_order_key(canonical_plane(quad[0].pos[axis]));
                         let plane = if positive { !plane } else { plane };
-                        let stored = morton_keys[i];
-                        let m2 = if stored == 256 {
+                        let stored = morton_keys[i] & MORTON_2D_MASK;
+                        let m2 = if stored == OUTSIDE_2D {
                             part_has_crosser[p] = true;
                             0
                         } else {
@@ -1093,7 +1099,7 @@ fn sort_with_compact_limit(
                     }
                     Bucket::Other => {
                         let stored = morton_keys[i];
-                        let m3 = if stored == 4096 {
+                        let m3 = if stored == OUTSIDE_3D {
                             part_has_crosser[p] = true;
                             0
                         } else {
