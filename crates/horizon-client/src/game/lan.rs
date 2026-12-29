@@ -1973,6 +1973,9 @@ impl Game<'_> {
                     }
                 }
                 HostEvent::Left(mut guest) => {
+                    if let Some(far) = &mut host.far {
+                        far.disconnect(guest.conn);
+                    }
                     // The menu they had open closes, in the level they were in
                     // (`ServerPlayer.disconnect` -> `doCloseContainer`).
                     if guest.placed {
