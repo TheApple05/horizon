@@ -137,6 +137,18 @@ unrepresentable heights, damaged light arrays and unresolved block IDs in use
 leave the sample unavailable. A malformed record must never stand in for
 confirmed air.
 
+Gameplay loading checks both full and partially generated terrain before
+a worker can publish or resume it. Section addresses must fit a signed
+byte. A missing registry entry may remain in a palette if no cell references
+it. A live reference, a bad block or biome index, or a malformed light
+layer fails the load. The original file stays in place. A later request can
+use a repaired file. A separate call to `load_light` for an existing chunk
+still applies the usual defaults for missing layers.
+
+Run `cargo test --locked -p horizon-client-lib --lib save::lod_tests::gameplay_`
+to send each malformed record through the region writer at both stages.
+The repaired control must load without starting the terrain generator.
+
 For an Overworld chunk the old decoder allocated 98,304 light bytes even
 when every section was uniform. A flat layer needs just one nibble.
 Nonuniform layers borrow their packed data, and a missing sky layer inherits

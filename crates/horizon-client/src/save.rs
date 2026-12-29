@@ -1669,6 +1669,71 @@ fn saved_state_id(registry: &BlockRegistry, state: &BlockState) -> Option<BlockS
     })
 }
 
+// A saved section uses a signed byte. Converting a larger integer to i32
+// first can make a different section appear to be the requested one.
+fn section_base(value: &Tag) -> Option<i32> {
+    if matches!(value, Tag::Float(_) | Tag::Double(_)) {
+        return None;
+    }
+    Some(i32::from(i8::try_from(number(Some(value))?).ok()?) * 16)
+}
+
+fn sections_by_index(tag: &Tag, layout: ColumnLayout) -> Option<Vec<Option<&Tag>>> {
+    let Tag::List(sections) = tag.get("sections")? else {
+        return None;
+    };
+    let mut by_index = vec![None; layout.sections()];
+    for section in sections {
+        let y = section_base(section.get("Y")?)?;
+        if let Some(i) = layout.section_index(y)
+            && by_index[i].replace(section).is_some()
+        {
+            return None;
+        }
+    }
+    Some(by_index)
+}
+
+fn saved_layer<'a>(section: Option<&'a Tag>, name: &str) -> Option<Option<&'a [u8]>> {
+    match section.and_then(|s| s.get(name)) {
+        None => Some(None),
+        Some(Tag::ByteArray(a)) if a.len() == 2048 => Some(Some(a)),
+        Some(_) => None,
+    }
+}
+
+fn saved_palette(container: &Tag, limit: usize) -> Option<&[Tag]> {
+    let Tag::List(entries) = container.get("palette")? else {
+        return None;
+    };
+    (!entries.is_empty() && entries.len() <= limit).then_some(entries)
+}
+
+fn saved_container(
+    tag: &Tag,
+    strategy: horizon_core::paletted::Strategy,
+    palette: Vec<u32>,
+) -> Option<PalettedContainer> {
+    let words = match tag.get("data") {
+        _ if palette.len() == 1 => None,
+        Some(Tag::LongArray(a)) if a.len() <= strategy.entries() => {
+            Some(a.iter().map(|&n| n as u64).collect::<Vec<_>>())
+        }
+        _ => return None,
+    };
+    PalettedContainer::from_packed(strategy, palette, words.as_deref()).ok()
+}
+
+#[cold]
+fn check_unused_states(states: &Tag, length: usize, missing: &[u16]) -> Option<()> {
+    let mut used = [0u16; 4096];
+    lod_indices(states, length, 4, &mut used)?;
+    if used.iter().any(|i| missing.binary_search(i).is_ok()) {
+        return None;
+    }
+    Some(())
+}
+
 /// `decode_with` whatever the chunk's status, into a chunk of `layout`
 /// (sections outside it are left out).
 fn decode_column(
@@ -1701,68 +1766,44 @@ fn decode_column(
     }
     let air = registry.default_state("minecraft:air")?.0;
     let mut cache = BTreeMap::new();
-    let Some(Tag::List(sections)) = tag.get("sections") else {
-        return Some(chunk);
-    };
-    for section in sections {
-        let Some(y) = number(section.get("Y")) else {
-            continue;
-        };
-        let Some(si) = layout.section_index(y as i32 * 16) else {
-            continue;
-        };
-        if let Some(states) = section.get("block_states")
-            && let Some(Tag::List(palette)) = states.get("palette")
-        {
-            let palette: Vec<u32> = palette
-                .iter()
-                .map(|p| {
-                    let Ok(state) = BlockState::from_nbt(p) else {
-                        return air;
-                    };
-                    *cache.entry(state).or_insert_with_key(|state| {
-                        saved_state_id(registry, state).map_or(air, |id| id.0)
-                    })
-                })
-                .collect();
-            let target = Arc::make_mut(&mut chunk.sections[si]);
-            let data = match states.get("data") {
-                Some(Tag::LongArray(data)) => {
-                    Some(data.iter().map(|&w| w as u64).collect::<Vec<_>>())
+    for (si, section) in sections_by_index(tag, layout)?.into_iter().enumerate() {
+        let Some(section) = section else { continue };
+        saved_layer(Some(section), "BlockLight")?;
+        saved_layer(Some(section), "SkyLight")?;
+        if let Some(states) = section.get("block_states") {
+            let entries = saved_palette(states, 4096)?;
+            let mut palette = Vec::with_capacity(entries.len());
+            let mut missing = Vec::new();
+            for (i, entry) in entries.iter().enumerate() {
+                let state = BlockState::from_nbt(entry).ok()?;
+                let resolved = cache
+                    .entry(state)
+                    .or_insert_with_key(|s| saved_state_id(registry, s));
+                if let Some(id) = resolved {
+                    palette.push(id.0);
+                } else {
+                    missing.push(i as u16);
+                    palette.push(air);
                 }
-                _ => None,
-            };
-            if let Ok(blocks) =
-                PalettedContainer::from_packed(block_strategy(), palette, data.as_deref())
-            {
-                target.blocks = blocks;
             }
+            // A registry may lose an unused entry. Never map a live block
+            // from a disabled mod to air and then save over the original.
+            if !missing.is_empty() {
+                check_unused_states(states, palette.len(), &missing)?;
+            }
+            Arc::make_mut(&mut chunk.sections[si]).blocks =
+                saved_container(states, block_strategy(), palette)?;
         }
-        if let Some(b) = section.get("biomes")
-            && let Some(Tag::List(palette)) = b.get("palette")
-        {
-            let ids: Vec<u16> = palette
+        if let Some(container) = section.get("biomes") {
+            let palette = saved_palette(container, 64)?
                 .iter()
                 .map(|p| match p {
-                    Tag::String(s) => biomes.id(&s.to_string_lossy()),
-                    _ => 0,
+                    Tag::String(name) => Some(u32::from(biomes.id(&name.to_string_lossy()))),
+                    _ => None,
                 })
-                .collect();
-            let data = match b.get("data") {
-                Some(Tag::LongArray(data)) => {
-                    Some(data.iter().map(|&w| w as u64).collect::<Vec<_>>())
-                }
-                _ => None,
-            };
-            let palette: Vec<u32> = ids.iter().map(|&id| u32::from(id)).collect();
-            let target = Arc::make_mut(&mut chunk.sections[si]);
-            if let Ok(container) =
-                PalettedContainer::from_packed(BIOME_STRATEGY, palette.clone(), data.as_deref())
-            {
-                target.biomes = container;
-            } else if let Some(&first) = palette.first() {
-                target.biomes = PalettedContainer::new(BIOME_STRATEGY, first);
-            }
+                .collect::<Option<Vec<_>>>()?;
+            Arc::make_mut(&mut chunk.sections[si]).biomes =
+                saved_container(container, BIOME_STRATEGY, palette)?;
         }
     }
     let mut extras = ChunkExtras {
@@ -1869,7 +1910,10 @@ pub fn decode_proto(
     }
     let mut column = decode_column(root, registry, biomes, tables, layout)?;
     column.block_entities.clear();
-    let base = number(root.tag.get("yPos")).map_or(column.min_y(), |y| y as i32 * 16);
+    let base = match root.tag.get("yPos") {
+        Some(y) => section_base(y)?,
+        None => column.min_y(),
+    };
     if let Some(Tag::List(sections)) = root.tag.get("PostProcessing") {
         for (si, marks) in sections.iter().enumerate() {
             let Tag::List(marks) = marks else {
@@ -1879,9 +1923,10 @@ pub fn decode_proto(
                 if let Tag::Short(p) = mark {
                     let p = i32::from(*p);
                     column.postprocess.push([
-                        column.x * 16 + (p & 15),
-                        base + si as i32 * 16 + ((p >> 4) & 15),
-                        column.z * 16 + ((p >> 8) & 15),
+                        column.x.checked_mul(16)?.checked_add(p & 15)?,
+                        base.checked_add(i32::try_from(si).ok()?.checked_mul(16)?)?
+                            .checked_add((p >> 4) & 15)?,
+                        column.z.checked_mul(16)?.checked_add((p >> 8) & 15)?,
                     ]);
                 }
             }
@@ -1913,10 +1958,10 @@ pub fn load_light(tag: &Tag, chunk: &mut Chunk, sky_light: bool) {
     };
     let mut layers: Vec<(Option<&[u8]>, Option<&[u8]>)> = vec![(None, None); chunk.sections.len()];
     for section in sections {
-        let Some(y) = number(section.get("Y")) else {
+        let Some(y) = section.get("Y").and_then(section_base) else {
             continue;
         };
-        let Some(si) = chunk.section_index(y as i32 * 16) else {
+        let Some(si) = chunk.section_index(y) else {
             continue;
         };
         let layer = |name: &str| match section.get(name) {
@@ -5209,13 +5254,7 @@ fn lod_light_layers<'a>(
     let mut layers = Vec::with_capacity(sections.len());
     let mut above = Nibbles::Flat(if sky_light { 15 } else { 0 });
     for &section in sections.iter().rev() {
-        let layer = |name: &str| match section.and_then(|s| s.get(name)) {
-            Some(Tag::ByteArray(data)) if data.len() == 2048 => {
-                Some(Some(Nibbles::from_data(data)))
-            }
-            Some(_) => None,
-            None => Some(None),
-        };
+        let layer = |name: &str| Some(saved_layer(section, name)?.map(Nibbles::from_data));
         let block = layer("BlockLight")?.unwrap_or(Nibbles::Flat(0));
         let mut sky = above;
         if let Some(actual) = layer("SkyLight")?
@@ -5302,25 +5341,8 @@ fn decode_lod_surfaces(
     sky_light: bool,
     materials: Option<&crate::lod::LodMaterials>,
 ) -> Option<LodSurfaces> {
-    let Tag::List(sections) = root.tag.get("sections")? else {
-        return None;
-    };
+    let ordered = sections_by_index(&root.tag, layout)?;
     let water_state = assets.registry.default_state("minecraft:water");
-    let mut ordered = vec![None; layout.sections()];
-    for section in sections {
-        // Java section addresses are signed bytes. Do not wrap a large
-        // integer into another section, or interpret NaN as section zero.
-        let raw = section.get("Y")?;
-        if matches!(raw, Tag::Float(_) | Tag::Double(_)) {
-            return None;
-        }
-        let y = i32::from(i8::try_from(number(Some(raw))?).ok()?);
-        if let Some(si) = layout.section_index(y * 16)
-            && ordered[si].replace(section).is_some()
-        {
-            return None;
-        }
-    }
     // Fill the one shared result in place. A separate boxed copy costs
     // another entire column array until it can be moved into an Arc.
     let mut result: LodSurfaces = Arc::new(std::array::from_fn(|_| crate::lod::Column::default()));
@@ -5334,12 +5356,7 @@ fn decode_lod_surfaces(
         };
         let section_y = (layout.min_y() >> 4) + si as i32;
         if let Some(blocks) = section.get("block_states") {
-            let Tag::List(palette) = blocks.get("palette")? else {
-                return None;
-            };
-            if palette.is_empty() || palette.len() > 4096 {
-                return None;
-            }
+            let palette = saved_palette(blocks, 4096)?;
             // Resolve each state once per palette, rather than parsing NBT for every block.
             let palette: Vec<_> = palette
                 .iter()
@@ -5386,9 +5403,7 @@ fn decode_lod_surfaces(
             lod_indices(blocks, palette.len(), 4, &mut blocks_by_cell)?;
             let mut biomes_by_cell = [0u16; 64];
             if let Some(container) = section.get("biomes") {
-                let Tag::List(names) = container.get("palette")? else {
-                    return None;
-                };
+                let names = saved_palette(container, 64)?;
                 lod_indices(container, names.len(), 1, &mut biomes_by_cell)?;
                 let mut ids = [0u16; 64];
                 for (out, entry) in ids.iter_mut().zip(names) {

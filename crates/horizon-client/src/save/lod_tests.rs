@@ -1955,3 +1955,206 @@ fn saved_partial_properties_preserve_a_nondefault_value() {
         assert_eq!(col.spans[0].state.0, live.get(1, 1, 1));
     }
 }
+#[test]
+fn gameplay_rejects_aliased_and_broken_sections_then_recovers() {
+    let (_dir, world) = fixture();
+    let game = gameplay(&world);
+    let mut bad = Vec::new();
+    let mut push = |label, edit: &dyn Fn(&mut Tag)| {
+        let mut root = saved(Some(73));
+        let Tag::List(parts) = root.tag.get_mut("sections").unwrap() else {
+            unreachable!()
+        };
+        edit(&mut parts[0]);
+        bad.push((label, root));
+    };
+    push("wrapped Y", &|s| put(s, "Y", Tag::Long((1i64 << 32) + 4)));
+    push("fractional Y", &|s| {
+        put(s, "Y", Tag::Float(4.5f32.to_bits()))
+    });
+    push("wrong Y type", &|s| put(s, "Y", string("4")));
+    push("wrong light length", &|s| {
+        put(s, "BlockLight", Tag::ByteArray(vec![0; 2047]))
+    });
+    push("bad block tag", &|s| put(s, "block_states", Tag::Int(0)));
+    push("missing palette", &|s| {
+        put(
+            s,
+            "block_states",
+            Tag::compound([("data", Tag::LongArray(vec![0; 256]))]),
+        )
+    });
+    push("truncated", &|s| {
+        put(
+            s.get_mut("block_states").unwrap(),
+            "data",
+            Tag::LongArray(vec![0; 255]),
+        )
+    });
+    push("late index", &|s| {
+        let mut words = vec![0; 256];
+        words[255] = 3i64 << 60;
+        put(
+            s.get_mut("block_states").unwrap(),
+            "data",
+            Tag::LongArray(words),
+        )
+    });
+    push("bad state", &|s| {
+        put(
+            s,
+            "block_states",
+            Tag::compound([("palette", Tag::List(vec![Tag::Int(8)]))]),
+        )
+    });
+    push("unknown state", &|s| {
+        put(
+            s,
+            "block_states",
+            Tag::compound([(
+                "palette",
+                Tag::List(vec![Tag::compound([("id", string("missing:block"))])]),
+            )]),
+        )
+    });
+    push("biome index", &|s| {
+        put(
+            s,
+            "biomes",
+            Tag::compound([
+                (
+                    "palette",
+                    Tag::List(vec![string("a"), string("b"), string("c")]),
+                ),
+                ("data", Tag::LongArray(vec![0, 3i64 << 62])),
+            ]),
+        )
+    });
+    push("invalid biome", &|s| {
+        put(
+            s,
+            "biomes",
+            Tag::compound([("palette", Tag::List(vec![Tag::Int(2)]))]),
+        )
+    });
+    let mut root = saved(Some(73));
+    let Tag::List(parts) = root.tag.get_mut("sections").unwrap() else {
+        unreachable!()
+    };
+    parts.push(parts[0].clone());
+    bad.push(("duplicate", root));
+    let mut wrong = saved(None);
+    put(&mut wrong.tag, "sections", Tag::Int(0));
+    bad.push(("wrong list", wrong));
+    let (x, z) = KEY;
+    let mut calls = 0;
+    let mut accepted = Vec::new();
+    for (label, root) in bad {
+        for stage in ["minecraft:full", "minecraft:features"] {
+            let mut broken = root.clone();
+            put(&mut broken.tag, "Status", string(stage));
+            write(&world, Some(broken));
+            if !matches!(game.start_chunk(&mut calls, x, z), ChunkStart::Failed) {
+                accepted.push((label, stage));
+            }
+        }
+    }
+    write(&world, Some(saved(Some(73))));
+    assert!(matches!(
+        game.start_chunk(&mut calls, x, z),
+        ChunkStart::Saved(_)
+    ));
+    assert!(accepted.is_empty(), "published {accepted:?}");
+    assert_eq!(calls, 0);
+}
+
+#[test]
+fn gameplay_section_and_proto_coordinates_do_not_overflow() {
+    let (_dir, world) = fixture();
+    let mut root = saved(Some(73));
+    let Tag::List(parts) = root.tag.get_mut("sections").unwrap() else {
+        unreachable!()
+    };
+    put(&mut parts[0], "Y", Tag::Int(i32::MAX));
+    assert!(
+        decode_with(
+            &root,
+            world.registry.registry,
+            &world.biomes,
+            None,
+            ColumnLayout::VANILLA
+        )
+        .is_none()
+    );
+    let mut root = saved(Some(73));
+    put(&mut root.tag, "Status", string("minecraft:features"));
+    put(
+        &mut root.tag,
+        "PostProcessing",
+        Tag::List(vec![Tag::List(vec![Tag::Short(1)])]),
+    );
+    for y in [
+        Tag::Int(i32::MIN),
+        Tag::Long(1i64 << 32),
+        Tag::Double(f64::NAN.to_bits()),
+    ] {
+        put(&mut root.tag, "yPos", y);
+        assert!(
+            decode_proto(
+                &root,
+                world.registry.registry,
+                &world.biomes,
+                None,
+                ColumnLayout::VANILLA
+            )
+            .is_none()
+        );
+    }
+}
+
+#[test]
+fn gameplay_accepts_unused_entries_and_exterior_light_sections() {
+    let (_dir, world) = fixture();
+    let game = gameplay(&world);
+    let mut root = saved(Some(73));
+    let Tag::List(sections) = root.tag.get_mut("sections").unwrap() else {
+        unreachable!()
+    };
+    let block = sections[0].get_mut("block_states").unwrap();
+    let Tag::List(entries) = block.get_mut("palette").unwrap() else {
+        unreachable!()
+    };
+    entries.push(Tag::compound([("id", string("removed:unused"))]));
+    for y in [-5, 20] {
+        sections.push(Tag::compound([
+            ("Y", Tag::Byte(y)),
+            ("SkyLight", Tag::ByteArray(vec![255; 2048])),
+        ]));
+    }
+    write(&world, Some(root));
+    let mut calls = 0;
+    let ChunkStart::Saved(column) = game.start_chunk(&mut calls, KEY.0, KEY.1) else {
+        panic!("valid sparse chunk")
+    };
+    assert_eq!(
+        column.block(0, 73, 0),
+        world.registry.registry.default_state("test:dirt").unwrap()
+    );
+    assert_eq!(calls, 0);
+}
+
+#[test]
+fn light_import_cannot_wrap_a_large_coordinate_onto_a_valid_section() {
+    let mut chunk = Chunk::empty(0, 0);
+    let section = Tag::compound([
+        ("Y", Tag::Long((1i64 << 32) + 4)),
+        ("BlockLight", Tag::ByteArray(vec![0xff; 2048])),
+    ]);
+    let tag = Tag::compound([
+        ("isLightOn", Tag::Byte(1)),
+        ("sections", Tag::List(vec![section])),
+    ]);
+    load_light(&tag, &mut chunk, false);
+    assert!(chunk.light_loaded);
+    assert_eq!(chunk.sections[8].light(0), 0);
+}
