@@ -123,7 +123,21 @@ impl<T> Producer<T> {
         }
     }
     pub fn send(&self, value: T) -> Result<(), Refused<T>> {
-        self.prepare(value)?.publish()
+        let charge = (self.charge)(&value);
+        Self::sent(self.sender.try_send(value, charge))
+    }
+    fn sent(sent: Result<(), byte_channel::TrySendError<T>>) -> Result<(), Refused<T>> {
+        match sent {
+            Ok(()) => Ok(()),
+            Err(byte_channel::TrySendError::Full(value)) => Err(Refused {
+                reason: Refusal::Pressure,
+                value,
+            }),
+            Err(byte_channel::TrySendError::Disconnected(value)) => Err(Refused {
+                reason: Refusal::Closed,
+                value,
+            }),
+        }
     }
     /// Waits for room instead of refusing for pressure, so a network reader stops
     /// reading and the transport's own flow control holds the peer back. Here
@@ -131,7 +145,7 @@ impl<T> Producer<T> {
     /// Never call it from the consumer's thread, or while holding a lock it needs.
     pub fn send_waiting(&self, value: T) -> Result<(), Refused<T>> {
         let charge = (self.charge)(&value);
-        Self::prepared(self.sender.reserve_waiting(charge), value)?.publish()
+        Self::sent(self.sender.send_waiting(value, charge))
     }
     /// Publishes a small control value in order even when the queue is full, still
     /// charging it. [`Refusal::Pressure`] means its charge exceeds the whole budget.
