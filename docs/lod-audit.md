@@ -102,6 +102,26 @@ checks the same bytes. Record the Python and optional package versions
 alongside timings. The comparison tests use `xxhash` 3.6.0 and also run
 without the package.
 
+### Keeping a server update during an import
+
+A local Bobby import can take longer than a server update. Immediately
+before publishing, compare the observed slot under the region write lock.
+A missing record authorizes only an empty slot. Replacing an ignored older
+format requires identical compression, timestamp and every compressed
+byte. A reused sector and timestamp alone cannot establish that. On a
+conflict, reopen the current region and use a valid server summary or
+leave the request pending. Ordinary server updates still write directly.
+
+Exercise `conditional_` in both
+`cargo test --locked -p horizon-world --test world_io conditional_` and
+`cargo test --locked -p horizon-client-render --lib conditional_`.
+The first switches between inline and external records, reusing sector
+locations and timestamps. The second creates the destination region in
+the gap between a missing read and a writable open. Check the immediate
+answer, restart, cached answer and the exact bytes the server published.
+This covers cooperating region writers. It cannot serialize writes by
+other software that ignores the region lock.
+
 ### Reusing NBT validation during a scan
 
 The scanner hashes every stored payload and serializes every manifest row.
