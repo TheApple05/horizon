@@ -337,34 +337,6 @@ impl LightTables {
         cells
     }
 }
-// Bit-packed BFS coordinates and 6-bit direction mask for `light_chunk`:
-// dirs in bits 26..32, y in bits 12..26 (up to 16384), z in bits 6..12, x in bits 0..6.
-// Avoids non-power-of-two divisions/modulos (/ 2304, % 2304, / 48, % 48) in `spread`,
-// and skips reverse/already-lit directions without extra queue memory.
-const Y_SHIFT: u32 = 12;
-const Z_SHIFT: u32 = 6;
-const DIR_SHIFT: u32 = 26;
-const POS_MASK: u32 = (1 << DIR_SHIFT) - 1;
-const Y_MASK: u32 = (1 << (DIR_SHIFT - Y_SHIFT)) - 1;
-const Y_STEP: u32 = 1 << Y_SHIFT;
-const Z_STEP: u32 = 1 << Z_SHIFT;
-const X_STEP: u32 = 1;
-
-const DIR_DOWN: u32 = 1 << 0;
-const DIR_UP: u32 = 1 << 1;
-const DIR_NORTH: u32 = 1 << 2;
-const DIR_SOUTH: u32 = 1 << 3;
-const DIR_WEST: u32 = 1 << 4;
-const DIR_EAST: u32 = 1 << 5;
-const ALL_DIRS: u32 = 0x3F;
-
-const DIR_DOWN_BIT: u32 = DIR_DOWN << DIR_SHIFT;
-const DIR_UP_BIT: u32 = DIR_UP << DIR_SHIFT;
-const DIR_NORTH_BIT: u32 = DIR_NORTH << DIR_SHIFT;
-const DIR_SOUTH_BIT: u32 = DIR_SOUTH << DIR_SHIFT;
-const DIR_WEST_BIT: u32 = DIR_WEST << DIR_SHIFT;
-const DIR_EAST_BIT: u32 = DIR_EAST << DIR_SHIFT;
-
 /// Packed `relight_layer` increase-queue flags: bits 0..6 are propagation
 /// directions (`1 << d`), and bit 6 (`FROM_SHAPED`) marks cells that may have
 /// a non-empty occlusion shape (`packed >= 16`) so `from_p` is lazily decoded
@@ -373,16 +345,6 @@ const ALL_DIRS_U8: u8 = 0x3F;
 const DIR_DOWN_U8: u8 = 1 << 0;
 const DIR_UP_U8: u8 = 1 << 1;
 const FROM_SHAPED: u8 = 1 << 6;
-
-#[inline(always)]
-const fn pack_pos(x: usize, y: usize, z: usize) -> u32 {
-    pack_pos_dir(x, y, z, ALL_DIRS)
-}
-
-#[inline(always)]
-const fn pack_pos_dir(x: usize, y: usize, z: usize, dirs: u32) -> u32 {
-    (dirs << DIR_SHIFT) | ((y as u32) << Y_SHIFT) | ((z as u32) << Z_SHIFT) | (x as u32)
-}
 
 /// [`steps_to_inner`] of a column whose chunk is missing: more than any light level.
 const NO_COLUMN: u8 = u8::MAX;
@@ -402,8 +364,8 @@ pub(crate) struct LightScratch {
     states: Vec<u16>,
     // Same nibbles as the finished column: sky above block.
     light: Vec<u8>,
-    /// 14 descending level buckets (index `level - 2` for `level` in `2..=15`), reused across
-    /// the independent block-light and sky-light passes.
+    /// Linear cell indices in 14 descending level buckets (`level - 2` for
+    /// levels 2 through 15). Shared by the separate block and sky floods.
     buckets: [Vec<u32>; 14],
     /// Per column of the region, its [`steps_to_inner`].
     away: Vec<u8>,
@@ -764,9 +726,7 @@ fn states_of(
             (info > 0xFFFF && info & DYNAMIC == 0).then_some(((info >> 16) & 15) as u8);
         for ly in 0..16 {
             let mut p = at.row(ly << 4);
-            let y = at.y + ly;
             for lz in 0..16 {
-                let z = at.z + lz;
                 states[p..p + 16].fill(low16);
                 if let Some(em) = uniform_emission {
                     light[p..p + 16].fill(em);
@@ -775,7 +735,7 @@ fn states_of(
                         // raise none: a row away from its faces seeds just its two ends.
                         let inner = (1..15).contains(&ly) && (1..15).contains(&lz);
                         for x in (0..16).step_by(if inner { 15 } else { 1 }) {
-                            buckets[(em - 2) as usize].push(pack_pos(at.x + x, y, z));
+                            buckets[(em - 2) as usize].push((p + x) as u32);
                         }
                     }
                 } else if info > 0xFFFF {
@@ -783,7 +743,7 @@ fn states_of(
                         let em = at.emission(info, ly << 8 | lz << 4 | x).min(15);
                         light[p + x] = em;
                         if em > 1 {
-                            buckets[(em - 2) as usize].push(pack_pos(at.x + x, y, z));
+                            buckets[(em - 2) as usize].push((p + x) as u32);
                         }
                     }
                 }
@@ -857,11 +817,7 @@ fn states_of(
                 if m == 0 {
                     continue;
                 }
-                let ly = row_idx >> 4;
-                let lz = row_idx & 15;
                 let p = at.row(row_idx);
-                let y = at.y + ly;
-                let z = at.z + lz;
                 let base_i = row_idx << 4;
                 while m != 0 {
                     let x = m.trailing_zeros() as usize;
@@ -869,7 +825,7 @@ fn states_of(
                     let em = at.emission(cell_info, base_i + x).min(15);
                     light[p + x] = em;
                     if em > 1 && !is_buried_source(&scratch.stage32, base_i + x, em) {
-                        buckets[(em - 2) as usize].push(pack_pos(at.x + x, y, z));
+                        buckets[(em - 2) as usize].push((p + x) as u32);
                     }
                     m &= m - 1;
                 }
@@ -943,7 +899,6 @@ pub(crate) fn light_chunks_with_scratch<const N: usize, const CHUNKS: usize>(
     isa: horizon_simd::Isa,
 ) -> [Vec<Light>; CHUNKS] {
     const {
-        // Positions are packed with six bits along x and z.
         assert!(N >= 3 && N * 16 <= 64 && (N - 2) * (N - 2) == CHUNKS);
     }
     let w = N * 16;
@@ -973,7 +928,7 @@ pub(crate) fn light_chunks_with_scratch<const N: usize, const CHUNKS: usize>(
     // up to 14 blocks into it (sky light there is always 15).
     let h = ((top_section + 1) * 16).min(sections * 16);
     let total = w * w * h;
-    debug_assert!(h <= (1 << (DIR_SHIFT - Y_SHIFT)));
+    debug_assert!(u32::try_from(total).is_ok(), "light queue indices must fit");
 
     // Heights vary by whole sections. Growing geometrically for one taller
     // neighbour can leave nearly twice the region in every pooled scratch.
@@ -1108,7 +1063,6 @@ pub(crate) fn light_chunks_with_scratch<const N: usize, const CHUNKS: usize>(
         away: &[u8],
         block_masks: &[u8],
         types: usize,
-        h: usize,
     ) {
         let w = N * 16;
         for b in (0..14).rev() {
@@ -1116,29 +1070,23 @@ pub(crate) fn light_chunks_with_scratch<const N: usize, const CHUNKS: usize>(
             let min_threshold = level - 1;
             let (lower, rest) = buckets.split_at_mut(b);
             for &entry in &rest[0] {
-                let x = (entry & 63) as usize;
-                let z = ((entry >> Z_SHIFT) & 63) as usize;
-                let y = ((entry >> Y_SHIFT) & Y_MASK) as usize;
-                let col = z * w + x;
+                let p = entry as usize;
+                let col = (entry % (w * w) as u32) as usize;
                 let own_away = away[col];
                 if level <= own_away {
                     continue;
                 }
-                let p = y * (w * w) + col;
                 if light[p] >> SHIFT != level {
                     continue;
                 }
                 let from = states[p];
                 let from_row = (from >> 4) as usize * types;
 
-                // Neighbours by linear offset; `away` only depends on the
-                // column, and the axis bounds rule out wrapping. A neighbour
-                // gets `min_threshold` at most, and a missing chunk's columns
-                // are further away than any level. Each pushed
-                // neighbour clears the reverse direction `d ^ 1` since `p`
-                // already holds `level > new_level` and can never be raised.
+                // A reverse step cannot raise the brighter cell that queued
+                // this one. The same level check rejects neighbours already
+                // open to the sky, so the queue needs only the cell index.
                 macro_rules! step_neighbour {
-                    ($d:expr, $q:expr, $away:expr, $next_pos:expr) => {{
+                    ($d:expr, $q:expr, $away:expr) => {{
                         let next_away = $away;
                         let q = $q;
                         if min_threshold > next_away && light[q] >> SHIFT < min_threshold {
@@ -1156,33 +1104,25 @@ pub(crate) fn light_chunks_with_scratch<const N: usize, const CHUNKS: usize>(
                                         (light[q] & 0x0F) | (new_level << 4)
                                     };
                                     if new_level > next_away.max(1) {
-                                        const NEXT_DIRS: u32 =
-                                            (ALL_DIRS & !(1u32 << ($d ^ 1))) << DIR_SHIFT;
-                                        lower[(new_level - 2) as usize].push(NEXT_DIRS | $next_pos);
+                                        lower[(new_level - 2) as usize].push(q as u32);
                                     }
                                 }
                             }
                         }
                     }};
                 }
-                if entry & DIR_DOWN_BIT != 0 && y > 0 {
-                    step_neighbour!(0, p - w * w, own_away, (entry & POS_MASK) - Y_STEP);
+                if p >= w * w {
+                    step_neighbour!(0, p - w * w, own_away);
                 }
-                if entry & DIR_UP_BIT != 0 && y + 1 < h {
-                    step_neighbour!(1, p + w * w, own_away, (entry & POS_MASK) + Y_STEP);
+                if p + w * w < light.len() {
+                    step_neighbour!(1, p + w * w, own_away);
                 }
-                if entry & DIR_NORTH_BIT != 0 && z > 0 {
-                    step_neighbour!(2, p - w, away[col - w], (entry & POS_MASK) - Z_STEP);
-                }
-                if entry & DIR_SOUTH_BIT != 0 && z + 1 < w {
-                    step_neighbour!(3, p + w, away[col + w], (entry & POS_MASK) + Z_STEP);
-                }
-                if entry & DIR_WEST_BIT != 0 && x > 0 {
-                    step_neighbour!(4, p - 1, away[col - 1], (entry & POS_MASK) - X_STEP);
-                }
-                if entry & DIR_EAST_BIT != 0 && x + 1 < w {
-                    step_neighbour!(5, p + 1, away[col + 1], (entry & POS_MASK) + X_STEP);
-                }
+                // The rim is 16 steps from the inner chunks. We passed
+                // own_away < level <= 15, so all four neighbours exist.
+                step_neighbour!(2, p - w, away[col - w]);
+                step_neighbour!(3, p + w, away[col + w]);
+                step_neighbour!(4, p - 1, away[col - 1]);
+                step_neighbour!(5, p + 1, away[col + 1]);
             }
             rest[0].clear();
         }
@@ -1191,7 +1131,7 @@ pub(crate) fn light_chunks_with_scratch<const N: usize, const CHUNKS: usize>(
     // Flood block light while the high nibble is zero. Sky light then
     // reuses the same buckets and preserves the completed low nibble.
     if buckets.iter().any(|b| !b.is_empty()) {
-        spread_pass::<0, N>(light, buckets, states, away, block_masks, types, h);
+        spread_pass::<0, N>(light, buckets, states, away, block_masks, types);
     }
 
     if sky_light && h > 0 {
@@ -1273,51 +1213,15 @@ pub(crate) fn light_chunks_with_scratch<const N: usize, const CHUNKS: usize>(
                         let own = lowest[col] as usize;
                         // Missing chunks have `lowest == 0`, so absent neighbours never
                         // exceed `own` and need no `away` check here.
-                        let low_w = if x > 0 { lowest[col - 1] as usize } else { 0 };
-                        let low_e = if x + 1 < w {
-                            lowest[col + 1] as usize
-                        } else {
-                            0
-                        };
-                        let low_n = if z > 0 { lowest[col - w] as usize } else { 0 };
-                        let low_s = if z + 1 < w {
-                            lowest[col + w] as usize
-                        } else {
-                            0
-                        };
-                        let deepest = own.max(low_w).max(low_e).max(low_n).max(low_s);
-                        // Seed propagation from source cells that border darker cells,
-                        // encoding only directions that can actually raise a neighbour:
-                        // `Up` is already 15, `Down` only applies at `y == own > 0`
-                        // when the block below accepts light, and horizontal directions
-                        // only apply where `y < lowest[neigh]`.
+                        // The rim was excluded by the same reach test as
+                        // the flood. Seed the span beside a darker column.
+                        let deepest = lowest[col - 1]
+                            .max(lowest[col + 1])
+                            .max(lowest[col - w])
+                            .max(lowest[col + w]) as usize;
                         if deepest > own {
-                            let end = deepest.min(h);
-                            let mut down_bit =
-                                if own > 0 && (states[own * (w * w) + col - (w * w)] & 0xF) < 15 {
-                                    DIR_DOWN_BIT
-                                } else {
-                                    0
-                                };
-                            let mut pos =
-                                ((own as u32) << Y_SHIFT) | ((z as u32) << Z_SHIFT) | (x as u32);
-                            for y in own..end {
-                                let mut entry = pos | down_bit;
-                                down_bit = 0;
-                                if y < low_n {
-                                    entry |= DIR_NORTH_BIT;
-                                }
-                                if y < low_s {
-                                    entry |= DIR_SOUTH_BIT;
-                                }
-                                if y < low_w {
-                                    entry |= DIR_WEST_BIT;
-                                }
-                                if y < low_e {
-                                    entry |= DIR_EAST_BIT;
-                                }
-                                sky_top.push(entry);
-                                pos += Y_STEP;
+                            for y in own..deepest.min(h) {
+                                sky_top.push((y * w * w + col) as u32);
                             }
                         } else if own > 0 {
                             // Flat column: can only propagate straight down if the block below
@@ -1329,7 +1233,7 @@ pub(crate) fn light_chunks_with_scratch<const N: usize, const CHUNKS: usize>(
                                 if (from | below) < 16
                                     || !tables.packed_blocked(from, below, Direction::Down as usize)
                                 {
-                                    sky_top.push(pack_pos_dir(x, own, z, DIR_DOWN));
+                                    sky_top.push(p as u32);
                                 }
                             }
                         }
@@ -1337,7 +1241,7 @@ pub(crate) fn light_chunks_with_scratch<const N: usize, const CHUNKS: usize>(
                 }
             }
             if !buckets[13].is_empty() {
-                spread_pass::<4, N>(light, buckets, states, away, block_masks, types, h);
+                spread_pass::<4, N>(light, buckets, states, away, block_masks, types);
             }
         }
     }
@@ -4350,11 +4254,11 @@ pub(crate) mod tests {
                             .into_iter()
                             .any(|v| v == 0 || v == 15);
                         if em > 1 && on_face {
-                            want_buckets[(em - 2) as usize].push(pack_pos(
-                                at.x + (i & 15),
-                                at.y + (i >> 8),
-                                at.z + ((i >> 4) & 15),
-                            ));
+                            let x = at.x + (i & 15);
+                            let y = at.y + (i >> 8);
+                            let z = at.z + ((i >> 4) & 15);
+                            want_buckets[(em - 2) as usize]
+                                .push(((y * at.w + z) * at.w + x) as u32);
                         }
                     }
                 }
