@@ -3291,22 +3291,19 @@ impl Snapshot {
         }
     }
     fn neighbor_source(&self, wx: i32, wz: i32) -> Option<(ColumnSource, i32)> {
+        // Tile widths are powers of two. Arithmetic shifts keep negative
+        // coordinates in the same tile as Euclidean division.
+        let (mut x, mut z) = (wx >> 4, wz >> 4);
         for level in 0..=MAX_LEVEL {
-            let size = 16 << level;
-            let key = TileKey {
-                x: wx.div_euclid(size),
-                z: wz.div_euclid(size),
-                level,
-            };
-            // `samples` holds exactly the active tiles.
+            let key = TileKey { x, z, level };
             let Some(columns) = self.samples.get(&key) else {
+                x >>= 1;
+                z >>= 1;
                 continue;
             };
             let stride = 1 << level;
-            let [ox, _, oz] = key.origin();
-            let x = (wx - ox) / stride;
-            let z = (wz - oz) / stride;
-            let (sx, sz) = (ox + x * stride, oz + z * stride);
+            let (x, z) = ((wx >> level) & 15, (wz >> level) & 15);
+            let (sx, sz) = (wx & -stride, wz & -stride);
             if let Some(column) = self.visited_source(sx, sz, stride) {
                 return Some((column, stride));
             }
@@ -3332,20 +3329,44 @@ impl Snapshot {
             .get(&key)
             .cloned()
             .unwrap_or_else(|| Arc::new(vec![Column::default(); CELLS * CELLS]));
-        let overrides = std::array::from_fn(|index| {
-            let x = index % CELLS;
-            let z = index / CELLS;
-            self.visited_source(ox + x as i32 * stride, oz + z as i32 * stride, stride)
-        });
+        let overrides = if stride > 16
+            || (stride == 1 && self.saved.is_empty())
+            || (stride > 1 && self.reduced.is_empty())
+        {
+            [const { None }; CELLS * CELLS]
+        } else {
+            std::array::from_fn(|index| {
+                let x = index % CELLS;
+                let z = index / CELLS;
+                self.visited_source(ox + x as i32 * stride, oz + z as i32 * stride, stride)
+            })
+        };
         let neighbors = std::array::from_fn(|direction| {
+            // A block beyond a world edge is empty. Wrapping could
+            // pick up a planned tile on the opposite side of the world.
+            let across = match direction {
+                0 => ox.checked_sub(1),
+                1 => ox.checked_add(key.size()),
+                2 => oz.checked_sub(1),
+                _ => oz.checked_add(key.size()),
+            };
+            let Some(across) = across else {
+                return (0..CELLS as i32)
+                    .map(|cell| EdgeSource {
+                        start: cell * stride,
+                        end: (cell + 1) * stride,
+                        column: ColumnSource::Empty,
+                        unknown: false,
+                    })
+                    .collect();
+            };
             let mut edge = Vec::new();
             let mut offset = 0;
             while offset < key.size() {
-                let (wx, wz) = match direction {
-                    0 => (ox - 1, oz + offset),
-                    1 => (ox + key.size(), oz + offset),
-                    2 => (ox + offset, oz - 1),
-                    _ => (ox + offset, oz + key.size()),
+                let (wx, wz) = if direction < 2 {
+                    (across, oz + offset)
+                } else {
+                    (ox + offset, across)
                 };
                 // Nothing drawn across the edge: still to come when planned,
                 // so no wall is drawn against it; empty past the plan.
@@ -3354,8 +3375,14 @@ impl Snapshot {
                     None => (ColumnSource::Empty, stride, self.planned_leaf(wx, wz)),
                 };
                 let coordinate = if direction < 2 { wz } else { wx };
-                let width = (neighbor_stride - coordinate.rem_euclid(neighbor_stride))
+                let width = (neighbor_stride - (coordinate & (neighbor_stride - 1)))
                     .min(key.size() - offset);
+                if offset == 0 {
+                    // Estimate from the first segment. Later segments can have
+                    // different strides, so bound the initial reservation.
+                    let cells = (key.size() / neighbor_stride).clamp(1, CELLS as i32);
+                    edge.reserve_exact(cells as usize);
+                }
                 edge.push(EdgeSource {
                     start: offset,
                     end: offset + width,
@@ -5688,6 +5715,46 @@ mod tests {
         lod.plan.nodes.reclaim();
         assert!(matches!(lod.plan.nodes, Storage::Local(_)));
         assert!(lod.plan.nodes.planned_leaf(4096, -4096));
+    }
+
+    #[test]
+    fn world_edges_ignore_both_pending_and_drawn_tiles_across_the_wrap() {
+        for level in 0..=MAX_LEVEL {
+            let stride = 1 << level;
+            let lo = i32::MIN >> (4 + level);
+            let hi = i32::MAX >> (4 + level);
+            for (x, west_or_east) in [(lo, 0), (hi, 1)] {
+                for (z, north_or_south) in [(lo, 2), (hi, 3)] {
+                    let key = TileKey { x, z, level };
+                    let opposite = [TileKey { x: !x, ..key }, TileKey { z: !z, ..key }];
+                    let mut lod = Lod::scheduler_for_test();
+                    lod.plan = Plan::default();
+                    lod.plan.nodes.extend([key, opposite[0], opposite[1]]);
+                    let columns = Arc::new(vec![Column::default(); CELLS * CELLS]);
+                    lod.ready.insert(key, columns.clone());
+                    lod.active.insert(key);
+                    for drawn in [false, true] {
+                        if drawn {
+                            for other in opposite {
+                                lod.ready.insert(other, columns.clone());
+                                lod.active.insert(other);
+                            }
+                        }
+                        let input = lod.snapshot().mesh_input(key, Vec::new());
+                        for side in [west_or_east, north_or_south] {
+                            let edge = &input.neighbors[side];
+                            assert_eq!(edge.len(), CELLS);
+                            for (i, entry) in edge.iter().enumerate() {
+                                assert_eq!(entry.start, i as i32 * stride);
+                                assert_eq!(entry.end, (i as i32 + 1) * stride);
+                                assert!(matches!(entry.column, ColumnSource::Empty));
+                                assert!(!entry.unknown, "{key:?} side {side}, drawn {drawn}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /// A neighbour inside the plan that is not drawn yet is unknown, not
