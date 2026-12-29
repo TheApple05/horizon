@@ -122,6 +122,17 @@ jobs:
           # recompiling the workspace with a different dependency graph.
           cargo +stable test --workspace --lib --bins --tests mod_content::tests:: -- --ignored
           cargo +stable test --workspace --doc
+      # Install Mesa after the general suite. Only these four byte comparisons
+      # require software Vulkan, even on machines without a physical GPU.
+      - name: Verify buffer and texture readbacks on software Vulkan
+        if: steps.rust.outputs.required != 'false'
+        env:
+          HOSTED: ${{ runner.environment == 'github-hosted' }}
+        run: |
+          if [ "$HOSTED" = true ]; then
+            sudo apt-get install -y --no-install-recommends libvulkan1 mesa-vulkan-drivers
+          fi
+          bash tools/ci/upload_readbacks.sh cargo +stable test --locked --workspace --lib --bins --tests
   # The launcher is its own workspace (launcher/Cargo.toml), so verify's cargo runs never build it. A pull request that
   # changes it or a crate it builds is checked here, and so is every push to main: two pull requests can each pass
   # alone and break it together (#2059 and the registry ratings did, 2026-10-26).
