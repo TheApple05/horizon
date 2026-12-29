@@ -216,7 +216,8 @@ impl<T> Sender<T> {
     }
 
     /// Wait for ordinary room and publish in the same critical section.
-    /// Like reserve_waiting, a charge above capacity fails immediately.
+    /// Returns `Full` with the value on an oversized charge or an overflow of
+    /// the total reserved bytes, as in [`Self::reserve_waiting`].
     pub fn send_waiting(&self, value: T, owned_bytes: usize) -> Result<(), TrySendError<T>> {
         self.enqueue(value, self.wait_for_room(owned_bytes))
     }
@@ -270,7 +271,8 @@ impl<T> Sender<T> {
     }
     /// Like [`Self::reserve`], but waits until released charges make room. Waits
     /// without a deadline, so the consumer must keep receiving and dropping leases.
-    /// `Full` here means the charge exceeds the whole capacity and could never fit;
+    /// `Full` means the charge exceeds the whole capacity or adding it to the
+    /// total, including control bytes, would overflow.
     /// `Disconnected` means the receiver closed, before or while waiting.
     pub fn reserve_waiting(&self, owned_bytes: usize) -> Result<Permit<T>, ReserveError> {
         let (mut state, charge) = self.wait_for_room(owned_bytes)?;
@@ -920,6 +922,20 @@ mod tests {
         assert_eq!(tx.stats().reserved_bytes, 0);
     }
 
+    // Keep the result bounded even if a missed wake leaves the writer asleep.
+    fn waiting_send(
+        tx: &Sender<u32>,
+        bytes: usize,
+        value: u32,
+    ) -> std::sync::mpsc::Receiver<Result<(), TrySendError<u32>>> {
+        let (done, result) = std::sync::mpsc::channel();
+        let tx = tx.clone();
+        std::thread::spawn(move || {
+            let _ = done.send(tx.send_waiting(value, bytes));
+        });
+        result
+    }
+
     #[test]
     fn direct_sends_respect_held_bytes_and_preserve_refused_values() {
         let budget = message_overhead::<u32>() + 4;
@@ -929,27 +945,28 @@ mod tests {
         let held = rx.recv_timeout_owned(timeout).unwrap();
         assert_eq!(tx.try_send(2, 4), Err(TrySendError::Full(2)));
         assert_eq!(tx.send_waiting(3, 5), Err(TrySendError::Full(3)));
-        std::thread::scope(|scope| {
-            let until_waiting = || {
-                let start = std::time::Instant::now();
-                while tx.0.lock().room_waiters == 0 {
-                    assert!(start.elapsed() < timeout);
-                    std::thread::yield_now();
-                }
-            };
-            let sender = scope.spawn(|| tx.send_waiting(4, 4));
-            until_waiting();
-            drop(held);
-            assert_eq!(rx.recv_timeout(timeout), Ok(4));
-            assert_eq!(sender.join().unwrap(), Ok(()));
-            assert_eq!(tx.stats().reserved_bytes, 0);
-            tx.try_send(5, 4).unwrap();
-            let sender = scope.spawn(|| tx.send_waiting(6, 4));
-            until_waiting();
-            drop(rx);
-            assert_eq!(sender.join().unwrap(), Err(TrySendError::Disconnected(6)));
-            assert_eq!(tx.stats().reserved_bytes, 0);
-        });
+        let until_waiting = || {
+            let start = std::time::Instant::now();
+            while tx.0.lock().room_waiters == 0 {
+                assert!(start.elapsed() < timeout);
+                std::thread::yield_now();
+            }
+        };
+        let sent = waiting_send(&tx, 4, 4);
+        until_waiting();
+        drop(held);
+        assert_eq!(rx.recv_timeout(timeout), Ok(4));
+        assert_eq!(sent.recv_timeout(timeout), Ok(Ok(())));
+        assert_eq!(tx.stats().reserved_bytes, 0);
+        tx.try_send(5, 4).unwrap();
+        let refused = waiting_send(&tx, 4, 6);
+        until_waiting();
+        drop(rx);
+        assert_eq!(
+            refused.recv_timeout(timeout),
+            Ok(Err(TrySendError::Disconnected(6)))
+        );
+        assert_eq!(tx.stats().reserved_bytes, 0);
     }
 
     #[test]
@@ -1035,6 +1052,15 @@ mod tests {
         drop(held);
         assert_eq!(control(&tx, most, 7).recv_timeout(woken), Ok(Ok(true)));
         assert!(matches!(tx.reserve(most), Err(ReserveError::Full)));
+        assert_eq!(
+            waiting(&tx, 0, 8).recv_timeout(woken),
+            Ok(Err(ReserveError::Full))
+        );
+        assert_eq!(
+            waiting_send(&tx, 0, 9).recv_timeout(woken),
+            Ok(Err(TrySendError::Full(9)))
+        );
+        assert_eq!(tx.stats().reserved_bytes, usize::MAX);
         assert_eq!(rx.recv_timeout(woken), Ok(7));
         assert_eq!(tx.stats().reserved_bytes, 0);
     }

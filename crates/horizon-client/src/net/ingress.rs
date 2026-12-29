@@ -114,7 +114,8 @@ impl<T> Producer<T> {
     }
     /// Waits until `bytes` of the budget are free, without keeping them: room
     /// for what is staged outside the queue. [`Refusal::Pressure`] means they
-    /// exceed the whole budget. The same caller rules as [`Self::send_waiting`].
+    /// exceed the whole budget or the total reserved bytes would overflow.
+    /// The same caller rules as [`Self::send_waiting`].
     pub fn wait_for_bytes(&self, bytes: usize) -> Result<(), Refusal> {
         match self.sender.reserve_waiting(bytes) {
             Ok(_) => Ok(()),
@@ -141,14 +142,16 @@ impl<T> Producer<T> {
     }
     /// Waits for room instead of refusing for pressure, so a network reader stops
     /// reading and the transport's own flow control holds the peer back. Here
-    /// [`Refusal::Pressure`] means the value's charge exceeds the whole budget.
+    /// [`Refusal::Pressure`] means the charge exceeds the whole budget
+    /// or the total reserved bytes would overflow.
     /// Never call it from the consumer's thread, or while holding a lock it needs.
     pub fn send_waiting(&self, value: T) -> Result<(), Refused<T>> {
         let charge = (self.charge)(&value);
         Self::sent(self.sender.send_waiting(value, charge))
     }
     /// Publishes a small control value in order even when the queue is full, still
-    /// charging it. [`Refusal::Pressure`] means its charge exceeds the whole budget.
+    /// charging it. [`Refusal::Pressure`] means its charge exceeds the whole
+    /// budget or the total reserved bytes would overflow.
     pub fn send_over_budget(&self, value: T) -> Result<(), Refused<T>> {
         let charge = (self.charge)(&value);
         Self::prepared(self.sender.reserve_over_budget(charge), value)?.publish()
