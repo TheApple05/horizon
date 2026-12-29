@@ -49,6 +49,7 @@ pub mod light;
 pub mod nibble;
 pub mod pack;
 pub mod prefetch;
+pub mod ray_grid;
 pub mod swar;
 pub mod unpack;
 

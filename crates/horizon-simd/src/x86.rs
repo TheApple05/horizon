@@ -18,6 +18,8 @@ use core::arch::x86_64::*;
 pub(crate) mod light;
 #[cfg(target_endian = "little")]
 pub(crate) mod nibble;
+#[cfg(target_arch = "x86_64")]
+pub(crate) mod ray_grid;
 
 use crate::{Isa, Simd, WithSimd, private};
 

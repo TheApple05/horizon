@@ -463,6 +463,23 @@ pub(super) fn batch(center: [f64; 3], lo: [i32; 3], draws: &[f32]) -> [u8; 4096]
     let delta = &*DELTAS;
     let groups: &[Packet; PACKETS] = (&PACK[..]).try_into().unwrap();
     let edges = &*EDGES;
+    use horizon_client::ray_grid::{Packets, Walk};
+    static PACKED: LazyLock<Option<Packets>> = LazyLock::new(|| {
+        Packets::try_new(&DELTAS, PACK.iter().map(|group| (group.rays, group.row)))
+    });
+    if let Some(packets) = &*PACKED {
+        let walk = Walk {
+            start,
+            draws,
+            edges,
+            possible: ix,
+            crossings: [x, y, z],
+        };
+        packets.mark(walk, &mut bits, |ray, n| {
+            super::boundary_cell(center, lo, ray, n)
+        });
+        return bits;
+    }
     let mut history = [0_u64; 8];
     let mut lengths = [0u16; 1_352];
     let high = |v| u16::MAX >> (24 - reach(v, edges));
