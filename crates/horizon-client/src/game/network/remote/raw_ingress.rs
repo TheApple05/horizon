@@ -656,7 +656,7 @@ impl Game<'_> {
                         r.transfer = Some(transfer_address(&host, port));
                     }
                 }
-                Event::PackPush(p) => self.handle_pack_push(p),
+                Event::PackPush(p) => self.handle_pack_push(*p),
                 Event::PackPop(id) => self.handle_pack_pop(id),
                 Event::ServerLinks(links) => {
                     if let Some(r) = self.remote.as_mut() {

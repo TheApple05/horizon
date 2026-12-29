@@ -190,7 +190,8 @@ pub enum Event {
     /// The server sent us back to configuration and finished it again.
     Reconfigured(u64, Arc<Dynamic>),
     /// ClientboundResourcePackPushPacket, in configuration or in play.
-    PackPush(cfg::ResourcePackPush),
+    /// Keep the rare prompt out of every position update and its receipt.
+    PackPush(Box<cfg::ResourcePackPush>),
     /// ClientboundResourcePackPopPacket: one pack, or every pack.
     PackPop(Option<u128>),
     /// `show_dialog` in configuration: the dialog itself.
@@ -315,7 +316,8 @@ impl Event {
             }
             Self::RawPayload(incoming) => size_of::<crate::raw_payloads::Incoming>()
                 .saturating_add(incoming.owned_heap_bytes()),
-            Self::PackPush(packet) => packet.owned_heap_bytes(),
+            Self::PackPush(packet) => size_of::<cfg::ResourcePackPush>()
+                .saturating_add(packet.as_ref().owned_heap_bytes()),
             Self::ShowDialog(tag) => tag.owned_heap_bytes(),
             Self::Transfer { host, port: _ } => host.capacity(),
             Self::ServerLinks(links) => links.owned_heap_bytes(),
@@ -2501,7 +2503,7 @@ fn receive_play(
                 }
             }
             play::Clientbound::ResourcePackPush(p) => {
-                let _ = emit(send, &mut batch, Event::PackPush(p));
+                let _ = emit(send, &mut batch, Event::PackPush(Box::new(p)));
             }
             play::Clientbound::ResourcePackPop(p) => {
                 let _ = emit(send, &mut batch, Event::PackPop(p.id));
@@ -3077,7 +3079,7 @@ fn configure(
             }
             // The game answers: it may prompt the player first.
             cfg::Clientbound::ResourcePackPush(p) => {
-                let _ = send.send(Event::PackPush(p));
+                let _ = send.send(Event::PackPush(Box::new(p)));
             }
             cfg::Clientbound::ResourcePackPop(p) => {
                 let _ = send.send(Event::PackPop(p.id));
@@ -5747,6 +5749,30 @@ mod tests {
     fn ping_charge() -> usize {
         Event::Packet(Box::new(ping(0))).ingress_charge()
             + horizon_mod_runtime::byte_channel::message_overhead::<Event>()
+    }
+
+    #[test]
+    fn resource_pack_prompt_keeps_its_allocation_charged_until_handled() {
+        let mut url = String::with_capacity(512);
+        url.push_str("https://example.invalid/test.zip");
+        let push = cfg::ResourcePackPush {
+            id: 58,
+            url,
+            hash: String::with_capacity(40),
+            required: false,
+            prompt: None,
+        };
+        let bytes = std::mem::size_of_val(&push) + push.url.capacity() + push.hash.capacity();
+        let event = Event::PackPush(Box::new(push));
+        let base = Event::QuietCommands.ingress_charge();
+        assert_eq!(event.ingress_charge() - base, bytes);
+        let (send, events) = event_channel();
+        send.send(event).unwrap();
+        let (event, credit) = events.try_recv_owned().unwrap().into_parts();
+        assert!(events.stats().reserved_bytes >= base + bytes);
+        assert!(matches!(event, Event::PackPush(p) if p.id == 58));
+        drop(credit);
+        assert_eq!(events.stats().reserved_bytes, 0);
     }
 
     #[test]
