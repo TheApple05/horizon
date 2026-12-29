@@ -1,4 +1,4 @@
-name: macOS ARM64 cross-link check
+name: Intel Mac developer SDK integration
 on:
   push:
     branches: [agent-ci-headless-4a030670]
@@ -13,15 +13,9 @@ env:
 jobs:
   sdk:
     if: github.repository == 'TheApple05/horizon'
-    name: Link ARM64 controller and tests on Intel macOS
-    runs-on: macos-26-intel
-    timeout-minutes: 115
-    env:
-      CARGO_INCREMENTAL: "0"
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      CARGO_PROFILE_TEST_DEBUG: "0"
-      RUSTFLAGS: "-Zthreads=2"
-      TARGET: aarch64-apple-darwin
+    name: Build and test the native Intel Mac SDK
+    runs-on: macos-15-intel
+    timeout-minutes: 355
     defaults:
       run:
         shell: bash
@@ -41,37 +35,69 @@ jobs:
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
         with:
           toolchain: ${{ steps.rust.outputs.version }}-x86_64-apple-darwin
-          targets: aarch64-apple-darwin
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
       - run: bash -n tools/ci/fn_replace_check.sh
-      - name: Confirm the Intel host, ARM64 target and macOS SDK
+      - name: Exact compiler host
+        env:
+          TARGET: x86_64-apple-darwin
+          ARCH: x86_64
         run: |
-          test "$(uname -m)" = x86_64
-          rustc -vV | grep -Fx "host: x86_64-apple-darwin"
-          rustup target list --installed | grep -Fx "$TARGET"
+          test "$(uname -m)" = "$ARCH"
+          rustc -vV | grep -Fx "host: $TARGET"
+      - name: Build SDK from this revision
+        timeout-minutes: 321
+        env:
+          # The client SDK builder already forces this for its game and libraries.
+          # Apply the same setting to the one-off stage tool to avoid a thin LTO pass.
+          CARGO_PROFILE_RELEASE_LTO: "false"
+          HORIZON_SDK_TIMINGS: "1"
+        run: |
+          sw_vers -productVersion
           xcrun --sdk macosx --show-sdk-version
-          xcrun --find lipo
-      - name: Link and inspect the ARM64 controller and its test binary without executing them
+          df -h .
+          python tools/prebuilt_game.py build prebuilt
+          df -h .
+      - name: Check SDK exports
+        run: python tools/prebuilt_game.py exports prebuilt
+      - name: Link two dependent starter mods against the SDK alone
+        run: python tools/prebuilt_game.py smoke prebuilt
+      - name: Require native Intel clients and libraries for both smoke installs
         shell: python
         run: |
-          import json, os, subprocess as sp
           from pathlib import Path
-          target = os.environ["TARGET"]
-          folder = (Path("target") / target / "debug").resolve()
-          lipo = sp.check_output(["xcrun","--find","lipo"],text=True).strip()
-          for kind in ["build","test"]:
-              args = ["cargo",kind,"--locked","--target",target,"-p","horizon-ctl","--bin","horizon-ctl",
-                      "--message-format=json-render-diagnostics"]
-              if kind == "test":
-                  args.append("--no-run")
-              messages = sp.check_output(args, text=True)
-              path, = [Path(m["executable"]).resolve() for m in map(json.loads,messages.splitlines())
-                       if m.get("executable") and m["target"]["name"] == "horizon-ctl" and
-                       m["profile"]["test"] == (kind == "test")]
-              assert path.is_relative_to(folder) and path.is_file()
-              sp.run([lipo,path,"-verify_arch","arm64"],check=True)
-              assert sp.check_output([lipo,path,"-archs"],text=True).strip() == "arm64"
-              sp.run(["file",path],check=True)
-              print("PASS: cross-linked ARM64",kind,"without executing it",flush=True)
+          import sys, subprocess
+          sys.path.insert(0, str(Path("tools").resolve()))
+          import prebuilt_game as sdk
+          lipo = subprocess.check_output(["xcrun","--find","lipo"],text=True).strip()
+          for installation in (sdk.SMOKE, sdk.SMOKE_API):
+              runtime = Path(installation)
+              libraries = sorted(runtime.rglob("*.dylib"))
+              assert libraries, "Expected dynamic libraries in the smoke install"
+              for item in [runtime / sdk.EXECUTABLE, *libraries]:
+                  subprocess.run([lipo,item,"-verify_arch","x86_64"],check=True)
+              print(installation, "verified x86_64 executable and",len(libraries),"libraries")
+      - name: Check launch contract on the installed client
+        timeout-minutes: 5
+        shell: python
+        run: |
+          import subprocess, json, os, pathlib, tempfile
+          import sys
+          sys.path.insert(0, str(pathlib.Path("tools").resolve()))
+          import prebuilt_game as sdk
+          for installation in (sdk.SMOKE, sdk.SMOKE_API):
+              path = pathlib.Path(installation, sdk.EXECUTABLE).resolve()
+              with tempfile.TemporaryDirectory() as home:
+                  env = dict(os.environ, HORIZON_HOME=home, HORIZON_LAUNCHER_HOME=home)
+                  raw = subprocess.check_output([path, "--launch-api"], env=env, cwd=home, timeout=60)
+                  api = json.loads(raw)
+                  assert api["launch_api"] == "0.1.3" and api["server_mod_http"] == 1
+                  flags = {v["name"] for v in api["options"]}
+                  assert {"--agent-session", "--agent-fps", "--control-socket"} <= flags
+                  print(installation, "supports agent sessions")
+      - name: Check installed runtime with and without native libraries using the missing-resources fixture
+        timeout-minutes: 10
+        run: python tools/prebuilt_game.py start prebuilt
+      - name: Verify runtime and API packaging on the native host
+        run: python tools/prebuilt_game.py pack prebuilt dist
