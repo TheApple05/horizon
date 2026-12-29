@@ -26,7 +26,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {os: macos-26, target: aarch64-apple-darwin}
+          - {os: xcode-27, target: aarch64-apple-darwin}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 175
     defaults:
