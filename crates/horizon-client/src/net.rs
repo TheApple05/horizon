@@ -155,7 +155,10 @@ pub enum Event {
     Packet(Box<play::Clientbound>),
     /// A fully decoded, unbundled slot-8 integer on a memory connection.
     /// Its meaning still depends on the tracked entity at application time.
-    EntityCounter { id: i32, value: i32 },
+    EntityCounter {
+        id: i32,
+        value: i32,
+    },
     /// Registered application bytes, owned until the receiving root transaction ends.
     RawPayload(Box<crate::raw_payloads::Incoming>),
     /// A packet that failed to decode (skipped, like vanilla's skippable packets).
@@ -223,12 +226,15 @@ fn event_channel_with_capacity(
 }
 impl Event {
     fn play_packet(packet: play::Clientbound, local_single: bool) -> Self {
-        use horizon_protocol::entity_data::{serializer, Value};
+        use horizon_protocol::entity_data::{Value, serializer};
         if local_single
             && let play::Clientbound::SetEntityData(p) = &packet
             && let [(8, serializer::INT, Value::Int(value))] = p.values.as_slice()
         {
-            return Self::EntityCounter { id: p.id, value: *value };
+            return Self::EntityCounter {
+                id: p.id,
+                value: *value,
+            };
         }
         Self::Packet(Box::new(packet))
     }
@@ -266,8 +272,9 @@ impl Event {
             Self::Reconfigured(_, registries) => dynamic(registries),
             // Also cover the one temporary entry needed to reconstruct
             // a packet for hooks or an unrelated entity type.
-            Self::EntityCounter { .. } =>
-                size_of::<(u8, i32, horizon_protocol::entity_data::Value)>(),
+            Self::EntityCounter { .. } => {
+                size_of::<(u8, i32, horizon_protocol::entity_data::Value)>()
+            }
             Self::Packet(packet) => {
                 size_of::<play::Clientbound>().saturating_add(packet.as_ref().owned_heap_bytes())
             }
@@ -5709,29 +5716,33 @@ mod tests {
 
     #[test]
     fn local_counters_keep_credits_order_and_complete_metadata_packets() {
-        use horizon_protocol::entity_data::{serializer,Value};
+        use horizon_protocol::entity_data::{Value, serializer};
         let mut run = PlayLoop::start("local-counters", INGRESS_BUDGET);
-        let row = |v| (8,serializer::INT,Value::Int(v));
-        let packet = |values| play::Clientbound::SetEntityData(play::SetEntityData { id: 7, values });
-        let multi = packet(vec![row(29),(4,serializer::BOOLEAN,Value::Bool(true))]);
+        let row = |v| (8, serializer::INT, Value::Int(v));
+        let packet =
+            |values| play::Clientbound::SetEntityData(play::SetEntityData { id: 7, values });
+        let multi = packet(vec![row(29), (4, serializer::BOOLEAN, Value::Bool(true))]);
         run.send(packet(vec![row(30)]));
         run.send(multi.clone());
         run.send(packet(vec![row(-1)]));
         run.send(keepalive(9));
-        assert_eq!(run.reply(), play::Serverbound::KeepAlive(cfg::KeepAlive {id:9}));
+        assert_eq!(
+            run.reply(),
+            play::Serverbound::KeepAlive(cfg::KeepAlive { id: 9 })
+        );
         let mut credits = Vec::new();
         for expected in [Some(30), None, Some(-1)] {
-            let (event,credit) = run.events.recv_timeout_owned(WAIT).unwrap().into_parts();
-            match (expected,event) {
-                (Some(n), Event::EntityCounter {id:7, value}) => assert_eq!(value,n),
-                (None, Event::Packet(p)) => assert_eq!(*p,multi),
+            let (event, credit) = run.events.recv_timeout_owned(WAIT).unwrap().into_parts();
+            match (expected, event) {
+                (Some(n), Event::EntityCounter { id: 7, value }) => assert_eq!(value, n),
+                (None, Event::Packet(p)) => assert_eq!(*p, multi),
                 _ => panic!("metadata out of order or wrong representation"),
             }
             credits.push(credit);
         }
-        assert_ne!(run.events.stats().reserved_bytes,0);
+        assert_ne!(run.events.stats().reserved_bytes, 0);
         drop(credits);
-        assert_eq!(run.events.stats().reserved_bytes,0);
+        assert_eq!(run.events.stats().reserved_bytes, 0);
         assert!(run.shut().is_err());
     }
 

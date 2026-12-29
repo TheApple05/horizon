@@ -34,9 +34,14 @@ impl Game<'_> {
     /// The receiving thread has already decoded this as a SetEntityData.
     /// If anyone wants the packet, take its usual path before applying it.
     pub(super) fn apply_wire_counter(&mut self, id: i32, value: i32) -> Result<()> {
-        use horizon_protocol::entity_data::{serializer, Value};
+        use horizon_protocol::entity_data::{Value, serializer};
         let entry = (8, serializer::INT, Value::Int(value));
-        let packet = |entry| C::SetEntityData(play::SetEntityData { id, values: vec![entry] });
+        let packet = |entry| {
+            C::SetEntityData(play::SetEntityData {
+                id,
+                values: vec![entry],
+            })
+        };
         if mod_api::__private::listened(mod_api::HookId::ClientPacket)
             || mod_api::__private::listened(mod_api::HookId::ClientPacketBody)
         {
