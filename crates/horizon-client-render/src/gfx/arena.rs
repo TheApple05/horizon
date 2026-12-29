@@ -441,6 +441,48 @@ impl Arena {
         self.pages[index] = Some(page);
         Some((index as u32, start))
     }
+    /// Replace the range in `slot`. On return the slot owns exactly
+    /// what the caller must release, even if another allocation fails.
+    #[inline]
+    pub(super) fn assign(
+        &mut self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        slot: &mut Option<(u32, u64, u64)>,
+        vertices: u64,
+    ) -> bool {
+        if vertices == 0 {
+            if let Some((page, start, count)) = slot.take() {
+                self.release(page, start, count);
+            }
+            return true;
+        }
+        if let Some((page, start, count)) = slot.take() {
+            // On the first page, if all holes are later, releasing this
+            // range and taking the same span would return it unchanged.
+            // Even a tiny hole on the left could merge and move the fit.
+            if page == 0
+                && self.closing != Some(page)
+                && vertices.div_ceil(GRAIN) == count.div_ceil(GRAIN)
+                && self.pages[0]
+                    .as_ref()
+                    .expect("live arena page")
+                    .free
+                    .ranges
+                    .first_key_value()
+                    .is_none_or(|(&first, _)| first >= start)
+            {
+                *slot = Some((page, start, vertices));
+                return true;
+            }
+            self.release(page, start, count);
+        }
+        *slot = self
+            .alloc(device, encoder, vertices)
+            .map(|(page, start)| (page, start, vertices));
+        slot.is_some()
+    }
+
     /// Ensure a range will fit once `old` is returned. Keep its data and
     /// ownership intact until the other arenas have room too. No allocations
     /// or compaction may intervene between this check and the replacement.
@@ -894,6 +936,79 @@ mod tests {
         let info = device.adapter_info();
         println!(
             "arena check ranges {:?} {:?}",
+            info.backend, info.device_type
+        );
+    }
+
+    #[test]
+    fn page_boundary_replacement_keeps_first_fit_and_releases_failed_slots() {
+        let Some((device, queue)) = device() else {
+            return;
+        };
+        for stride in [4, 24] {
+            let mut arena = if stride == 4 {
+                Arena::indices(&device, 3 * GRAIN, true)
+            } else {
+                Arena::new(&device, stride, 3 * GRAIN, false)
+            };
+            arena.page_limit = 3 * GRAIN;
+            let mut encoder = device.create_command_encoder(&Default::default());
+            let mut first = None;
+            let mut middle = None;
+            let mut last = None;
+            for slot in [&mut first, &mut middle, &mut last] {
+                assert!(arena.assign(&device, &mut encoder, slot, 1));
+            }
+            assert_eq!(middle, Some((0, GRAIN, 1)));
+            // A miss on a full page bounds every free span by zero. Taking
+            // the same space need not disturb that search state.
+            arena.pages[0].as_mut().unwrap().free.boundary = u64::MAX;
+            assert!(arena.assign(&device, &mut encoder, &mut middle, GRAIN));
+            assert_eq!(middle, Some((0, GRAIN, GRAIN)));
+            assert_eq!(arena.pages[0].as_ref().unwrap().free.boundary, u64::MAX);
+
+            // No earlier holes, but a larger replacement would overlap the
+            // next live slot if it simply kept the old start.
+            arena.block_growth = true;
+            assert!(!arena.assign(&device, &mut encoder, &mut middle, GRAIN + 1));
+            assert!(middle.is_none());
+            assert_eq!(arena.used(0), 2 * GRAIN);
+            assert!(arena.assign(&device, &mut encoder, &mut middle, GRAIN));
+            assert_eq!(middle, Some((0, GRAIN, GRAIN)));
+
+            // Only moving the middle allocation to the front leaves two
+            // contiguous units for the next mesh.
+            for slot in [&mut first, &mut last] {
+                assert!(arena.assign(&device, &mut encoder, slot, 0));
+                assert!(slot.is_none());
+            }
+            assert!(arena.assign(&device, &mut encoder, &mut middle, 12));
+            assert_eq!(middle, Some((0, 0, 12)));
+            assert!(arena.assign(&device, &mut encoder, &mut last, GRAIN + 1));
+            assert_eq!(last, Some((0, GRAIN, GRAIN + 1)));
+            // A shorter left neighbor still changes the first fit.
+            assert!(arena.assign(&device, &mut encoder, &mut middle, 0));
+            assert!(arena.assign(&device, &mut encoder, &mut last, 2 * GRAIN));
+            assert_eq!(last, Some((0, 0, 2 * GRAIN)));
+
+            arena.block_growth = false;
+            assert!(arena.assign(&device, &mut encoder, &mut first, 2 * GRAIN));
+            assert_eq!(first, Some((1, 0, 2 * GRAIN)));
+            assert!(arena.assign(&device, &mut encoder, &mut last, 0));
+            assert!(arena.assign(&device, &mut encoder, &mut first, GRAIN + 1));
+            assert_eq!(first, Some((0, 0, GRAIN + 1)));
+            arena.close(0);
+            arena.block_growth = true;
+            assert!(arena.assign(&device, &mut encoder, &mut first, 2 * GRAIN));
+            assert_eq!(first, Some((1, 0, 2 * GRAIN)));
+            assert!(!arena.assign(&device, &mut encoder, &mut first, u64::MAX));
+            assert!(first.is_none());
+            assert_eq!((arena.used(0), arena.used(1)), (0, 0));
+            queue.submit([encoder.finish()]);
+        }
+        let info = device.adapter_info();
+        println!(
+            "arena check replacement {:?} {:?}",
             info.backend, info.device_type
         );
     }

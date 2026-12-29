@@ -1,6 +1,6 @@
 //! Far meshes share the terrain arenas and passes, with their actual bounds
 //! rather than the 16³ boxes used by the near-section residency walk.
-use super::{Frustum, Renderer, SectionGpu};
+use super::{Frustum, MeshRanges, Renderer, SectionGpu};
 use crate::{
     fast_hash::{FxHashMap, FxHashSet},
     lod::{MAX_LEVEL, TileKey},
@@ -299,7 +299,7 @@ impl Renderer {
                     self.prepare_replacement(&tile.mesh, mesh)
                 }
                 _ => {
-                    uploaded = self.upload_mesh(mesh);
+                    uploaded = self.upload_mesh(mesh, MeshRanges::default());
                     uploaded.is_some()
                 }
             };
@@ -311,10 +311,11 @@ impl Renderer {
             }
         }
         let old_slot = old.as_ref().map(|tile| tile.cull_slot);
+        let mut ranges = MeshRanges::default();
         let (shown, previous) = match old {
             Some(old) if old.dying.is_none() => match old.previous {
                 Some(previous) => {
-                    self.release_mesh(old.mesh);
+                    ranges = self.detach_mesh(old.mesh);
                     (old.shown, Some(previous))
                 }
                 None if keep => (
@@ -326,7 +327,7 @@ impl Renderer {
                     }),
                 ),
                 None => {
-                    self.release_mesh(old.mesh);
+                    ranges = self.detach_mesh(old.mesh);
                     (old.shown, None)
                 }
             },
@@ -341,8 +342,10 @@ impl Renderer {
         }
         match bounds {
             Some(bounds) => {
-                let mesh = uploaded
-                    .unwrap_or_else(|| self.upload_mesh(mesh).expect("prepared replacement"));
+                let mesh = uploaded.unwrap_or_else(|| {
+                    self.upload_mesh(mesh, ranges)
+                        .expect("prepared replacement")
+                });
                 let cull_slot = old_slot.unwrap_or_else(|| {
                     self.lod_cull_free.pop().unwrap_or_else(|| {
                         self.lod_cull_next += 1;
@@ -363,6 +366,7 @@ impl Renderer {
                 );
             }
             None => {
+                self.release_ranges(ranges);
                 if let Some(previous) = previous {
                     self.release_mesh(previous.mesh);
                 }
