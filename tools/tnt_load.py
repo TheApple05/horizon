@@ -1177,6 +1177,22 @@ def run(args):
             # sample and receipt of frame statistics. This is an upper
             # bound with observation overhead, never a pure server time.
             report["until_delivery_s"] = time.perf_counter() - wall_start
+            if (getattr(args, "stop_after", None) and "start_id" in report["start"] and len(rows) < 80
+                    and rows and all(row["moved"] == report["count"] for row in rows)):
+                # A client can have made one ordinary prediction after
+                # authoritative data. Show it separately from exact matches.
+                command = f'tnt-bench fuses {report["start"]["start_id"]} {report["count"]} {len(rows)}'
+                report["fuses"] = ctl(command, timeout=args.timeout)
+                if other:
+                    info["fuses"] = guest(command, args.timeout)
+                for view in (report, info) if other else (report,):
+                    fuses = view["fuses"]
+                    if (report["view"] == "close" and args.scene == "live"
+                            and fuses["tracked"] != report["count"]):
+                        raise RuntimeError(f"incomplete close-range fuse census {fuses}")
+                    if (fuses["duplicate"] or fuses["unexpected"] or fuses["expired_waiting"]
+                            or fuses["tracked"] != view["delivery"]["end"]["tracked"]):
+                        raise RuntimeError(f"settled fuse state diverged {fuses}")
             report["after"] = state(ctl, boxes(args.side, args.floor))
             report["loot_area"] = loot_area(args.side)
             sample_side = args.side if report["start"].get("loot_census") else None

@@ -366,6 +366,45 @@ impl Game<'_> {
     }
 
     pub(in crate::game) fn tnt_bench(&mut self, args: &[&str]) -> Result<Value> {
+        // One census after delivery, outside the measured window. The live
+        // fixture allocates sequential ids with a repeating 20-tick offset.
+        if let ["fuses", base, count, ticks] = args {
+            let base: u32 = base.parse()?;
+            let count: usize = count.parse()?;
+            let ticks: i32 = ticks.parse()?;
+            if !(1..=1_000_000).contains(&count) || !(1..80).contains(&ticks) {
+                return Err("expected 1 to 1000000 rows and 1 to 79 turns".into());
+            }
+            let mut seen = vec![0u64; count.div_ceil(64)];
+            let (mut same, mut predicted, mut unexpected, mut duplicate) = (0, 0, 0, 0);
+            let mut first = None;
+            for t in &self.tnts {
+                let i = t.id.wrapping_sub(base) as usize;
+                if i >= count {
+                    unexpected += 1;
+                    continue;
+                }
+                let bit = 1u64 << (i % 64);
+                if seen[i / 64] & bit != 0 {
+                    duplicate += 1;
+                }
+                seen[i / 64] |= bit;
+                let expected = 80 + (i % 20) as i32 - ticks;
+                match expected.checked_sub(t.fuse) {
+                    Some(0) => same += 1,
+                    Some(1) => predicted += 1,
+                    _ => {
+                        unexpected += 1;
+                        first.get_or_insert((t.id, t.fuse, expected));
+                    }
+                }
+            }
+            return Ok(
+                json!({"tracked":self.tnts.len(), "matches":same, "one_ahead":predicted,
+                "unexpected":unexpected, "duplicate":duplicate, "first_mismatch":first,
+                "expired_waiting":self.pending_tnt_discards()}),
+            );
+        }
         // A single actor turn for the entire loot census. This never walks
         // terrain. Ordinary block inspections retain their normal volume cap.
         if let ["loot", side] = args {
@@ -518,7 +557,7 @@ impl Game<'_> {
             .integrated
             .as_ref()
             .ok_or("requires an integrated test world")?;
-        let (count, flight) = server
+        let (count, flight, start_id) = server
             .call(move |game| {
                 game.in_owner_level(move |g| {
                     let flight = g.lan.as_ref().and_then(|host| {
@@ -550,6 +589,7 @@ impl Game<'_> {
                     {
                         return Err("load the entire test area first".into());
                     }
+                    let start_id = g.next_entity.wrapping_add(1);
                     g.agent.tnt_probe = Some(Probe {
                         origin: Instant::now(),
                         first_id: g.next_entity,
@@ -594,13 +634,13 @@ impl Game<'_> {
                             }
                         }
                     }
-                    Ok::<_, String>((g.tnts.len(), flight))
+                    Ok::<_, String>((g.tnts.len(), flight, start_id))
                 })
             })
             .ok_or(NO_ANSWER)??;
         self.agent.tnt_feed = Some(feed);
         Ok(
-            json!({"initial_live":count,"audit":audit,"loot_census":true,
+            json!({"initial_live":count,"audit":audit,"loot_census":true,"start_id":start_id,
             "owner_flight":flight.map(|(creative,spectator,flying)|json!({
                 "creative":creative, "spectator":spectator, "flying":flying
             })),
