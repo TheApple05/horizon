@@ -183,7 +183,12 @@ fn allocation_failure_holds_the_handoff() {
             assert_eq!(r.lod_cutout, cut);
             // The cutout holds the old tile during the fade.
             assert_eq!(r.lods[&key].mesh.solid, 80);
+            let end = r.lods[&key].previous.as_ref().unwrap().since.unwrap() + super::FADE;
+            r.retire_lods(end - Duration::from_nanos(1));
             check_tile(&mut r, key, slot, mesh(7, 3, 9));
+            r.retire_lods(end);
+            assert!(r.lods[&key].previous.is_none());
+            check_tile(&mut r, key, slot, mesh(80, 80, 11));
             r.clear_lods();
             for arena in [&r.arena, &r.sorted_indices]
                 .into_iter()
@@ -248,7 +253,13 @@ fn allocation_failure_holds_the_handoff() {
         r.queue_lods(vec![], vec![key], None);
         r.upload_lods(Duration::MAX);
         assert!(!r.lod_backlog().2);
-        r.clear_lods();
+        let end = r.lods[&key].dying.unwrap() + super::FADE;
+        r.retire_lods(end - Duration::from_nanos(1));
+        check_tile(&mut r, key, slot, mesh(2, 2, 15));
+        assert!(!r.lod_cull_free.contains(&slot));
+        r.retire_lods(end);
+        assert!(!r.lods.contains_key(&key));
+        assert_eq!(r.lod_cull_free, [slot]);
         assert_eq!(r.arena.used(0), 0);
         assert_eq!(r.sorted_indices.used(0), 0);
         if let Some(a) = &r.translucent_arena {
