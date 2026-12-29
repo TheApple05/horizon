@@ -144,16 +144,14 @@ pub(in crate::browser) fn apply_from<'a>(
     let tx = Transaction::begin(home)?;
     let stage = &tx.stage;
     let manifest = read_optional(&home.join(MANIFEST))?.ok_or(MANIFEST)?;
-    let was: Installed = serde_json::from_slice(&manifest).map_err(|e| e.to_string())?;
-    let decoded: serde_json::Value =
-        serde_json::from_slice(&manifest).map_err(|e| e.to_string())?;
-    // Installed::load tolerates unreadable entries for browsing. Never drop one on write.
-    if decoded["entries"].as_array().map(Vec::len) != Some(entries.len()) || was.entries != entries
-    {
+    // Browsing tolerates unreadable entries. Here all entries must
+    // decode and still match the exact selection before any download.
+    let mut now = Installed {
+        entries: super::transaction::strict_entries(&manifest).map_err(|e| e.to_string())?,
+    };
+    if now.entries != entries {
         return Err(MANIFEST.into());
     }
-    validate_owners(entries)?;
-    was.save(stage)?;
     let flags = read_optional(&home.join(java::MODS_LIST))?;
     if let Some(bytes) = &flags {
         fs::write(stage.join(java::MODS_LIST), bytes).map_err(|e| e.to_string())?;
@@ -201,8 +199,8 @@ pub(in crate::browser) fn apply_from<'a>(
         // The installer's latest choice can change during a download. Pin the actual
         // returned records below, including when a later project updated a dependency.
         match java {
-            Some(target) => java_instance::stage_install(src, target, &p, stage, &step),
-            None => super::stage_install(src, &p, true, stage, &step),
+            Some(target) => java_instance::stage_install(src, target, &p, stage, &step, &mut now),
+            None => super::stage_install(src, &p, true, stage, &step, Some(&mut now)),
         }
         .map_err(|err| format!("{} {}: {err}", e.title, v.number))?;
         done.push(e);
@@ -210,14 +208,14 @@ pub(in crate::browser) fn apply_from<'a>(
     if done.len() != selected.len() {
         return Err(MANIFEST.into());
     }
-    let mut now = Installed::load(stage);
     validate_owners(&now.entries)?;
     // Installers also traverse dependencies. Reject any addition, removal or change
     // outside the approved set, even if the new dependency verified successfully.
     let mut pack_ids = None;
     for next in &mut now.entries {
-        let prior = was
-            .find(next.source, &next.project)
+        let prior = entries
+            .iter()
+            .find(|e| e.source == next.source && e.project == next.project)
             .ok_or_else(|| next.title.clone())?;
         next.dependency = prior.dependency;
         if !selected.contains_key(&(next.source, next.project.clone())) && next != prior {
@@ -298,7 +296,7 @@ pub(in crate::browser) fn apply_from<'a>(
         changes.push((e.source, e.project.clone(), previous != e.file));
         result.push(next.clone());
     }
-    now.save(stage)?;
+    tx.stage_manifest(&now)?;
     if read_optional(&home.join(MANIFEST))?.as_ref() != Some(&manifest)
         || read_optional(&home.join(java::MODS_LIST))? != flags
     {

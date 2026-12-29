@@ -515,11 +515,20 @@ impl ServerTerrain {
         let record = ChunkRecord::from_nbt(&root, Compression::Zlib, now(), Limits::default())?;
         let mut state = self.state.lock().unwrap();
         let key = (x >> 5, z >> 5);
-        if source == Source::Bobby
-            && let Some(found) = read(&mut state.regions, &self.dir, x, z, true)?
-            && let Some(newer) = checked_summary(&found, x, z)?
-        {
-            return Ok(newer);
+        let prior = if source == Source::Bobby {
+            let prior = read(&mut state.regions, &self.dir, x, z, true)?;
+            if let Some(found) = &prior
+                && let Some(newer) = checked_summary(found, x, z)?
+            {
+                return Ok(newer);
+            }
+            prior
+        } else {
+            None
+        };
+        #[cfg(test)]
+        if let Some(publish) = BEFORE_PUBLISH.take() {
+            publish();
         }
         if !state.regions.contains_key(&key) {
             std::fs::create_dir_all(&self.dir)?;
@@ -527,10 +536,22 @@ impl ServerTerrain {
             retain(&mut state.regions, key, file);
         }
         let region = state.regions.get_mut(&key).expect("region just opened");
-        if let Err(error) = region.write(ChunkPos::new(x, z), &record) {
+        let pos = ChunkPos::new(x, z);
+        let result = match source {
+            Source::Server => region.write(pos, &record),
+            Source::Bobby => region.write_if_unchanged(pos, prior.as_ref(), &record),
+        };
+        if let Err(error) = result {
             // A sibling slot can also invalidate the writer's allocation
             // map. Open a fresh index on the next attempt.
             state.regions.remove(&key);
+            if source == Source::Bobby
+                && error.kind() == io::ErrorKind::WouldBlock
+                && let Some(found) = read(&mut state.regions, &self.dir, x, z, true)?
+                && let Some(newer) = checked_summary(&found, x, z)?
+            {
+                return Ok(newer);
+            }
             return Err(error);
         }
         remember(&mut state, (x, z), record, columns);
@@ -544,6 +565,7 @@ fn region_path(dir: &Path, (rx, rz): (i32, i32)) -> PathBuf {
 
 #[cfg(test)]
 thread_local! {
+    static BEFORE_PUBLISH: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
     static PROBES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 fn presence(dir: &Path, key: (i32, i32)) -> io::Result<[u64; 16]> {
@@ -1520,6 +1542,47 @@ mod tests {
         if existing {
             assert!(fresh.chunk(-1, 5) == kept);
         }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn conditional_import_cannot_replace_a_just_created_server_region() {
+        let dir = scratch("server-created-between-read-and-open");
+        let (own, theirs) = (dir.join("own"), dir.join("bobby"));
+        let writer = ServerTerrain::new(own.clone(), None);
+        bobby_region(&theirs, &[(-2, 5)], DATA_VERSION);
+        let bobby = Bobby {
+            dir: theirs,
+            decode: Box::new(stone),
+            kinds: vec![4, 1],
+        };
+        let terrain = ServerTerrain::with_bobby(own.clone(), None, Some(bobby));
+        let path = region_path(&own, (-1, 0));
+        let published = Arc::new(std::sync::OnceLock::new());
+        let result = published.clone();
+        let file = path.clone();
+        BEFORE_PUBLISH.set(Some(Box::new(move || {
+            assert!(!file.exists());
+            writer.store((-2, 5), &columns()).unwrap();
+            result.set(std::fs::read(&file).unwrap()).unwrap();
+        })));
+        let immediate = terrain.try_chunk(-2, 5);
+        let after = std::fs::read(&path).unwrap();
+        assert!(
+            published.get() == Some(&after),
+            "import overwrote a region created after the final read"
+        );
+        let expected = columns();
+        let fresh = ServerTerrain::new(own, None);
+        assert!(
+            fresh.chunk(-2, 5).as_ref() == Some(&expected),
+            "wrong summary after restart"
+        );
+        assert!(
+            immediate.unwrap().as_ref() == Some(&expected),
+            "returned stale import"
+        );
+        assert!(terrain.chunk(-2, 5).as_ref() == Some(&expected));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

@@ -32,12 +32,20 @@ const SECTOR: usize = 4096;
 const HEADER: usize = SECTOR * 2;
 const MAX_COMPRESSED: usize = 64 * 1024 * 1024;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ChunkRecord {
     pub compression: Compression,
     pub compressed: Vec<u8>,
     pub timestamp: u32,
 }
+
+/// A conditional update checks the slot again under its publication lock.
+/// A missing record and an unconditional update have different meanings.
+struct Observation<'a> {
+    chunk: ChunkPos,
+    record: Option<&'a ChunkRecord>,
+}
+
 impl ChunkRecord {
     pub fn from_nbt(
         root: &NamedTag,
@@ -553,7 +561,23 @@ impl RegionFile {
     /// and only then are its old sectors freed. The other chunks stay where
     /// they are. A chunk's last sector is padded with zeros.
     pub fn write(&mut self, chunk: ChunkPos, record: &ChunkRecord) -> io::Result<()> {
-        self.with_inline(|region, group| region.write_one(chunk, record, group))
+        self.with_inline(|region, group| region.write_one(chunk, record, group, None))
+    }
+
+    /// Publish only if the slot still holds exactly the observed record.
+    /// Pass None to insert into an empty slot. A changed payload returns
+    /// WouldBlock. As with write, reopen and recheck after any conflict.
+    pub fn write_if_unchanged(
+        &mut self,
+        chunk: ChunkPos,
+        observed: Option<&ChunkRecord>,
+        record: &ChunkRecord,
+    ) -> io::Result<()> {
+        let check = Observation {
+            chunk,
+            record: observed,
+        };
+        self.with_inline(|region, group| region.write_one(chunk, record, group, Some(check)))
     }
 
     /// Apply entries in order, clearing a chunk at `timestamp` for `None`.
@@ -572,7 +596,7 @@ impl RegionFile {
             self.with_inline(|region, group| {
                 for (pos, record) in part {
                     if let Some(record) = record {
-                        region.write_one(*pos, record, group)?;
+                        region.write_one(*pos, record, group, None)?;
                         changed = true;
                     } else {
                         changed |= region.clear_one(*pos, timestamp, group)?;
@@ -620,6 +644,7 @@ impl RegionFile {
         chunk: ChunkPos,
         record: &ChunkRecord,
         inline: &mut Inline<'_>,
+        observed: Option<Observation<'_>>,
     ) -> io::Result<()> {
         let i = slot(self.position, chunk)?;
         self.require_writable()?;
@@ -657,7 +682,14 @@ impl RegionFile {
                 PendingUpdate::inline(inline, &self.path)?
             };
             let location = (start as u32) << 8 | sectors as u32;
-            self.commit_slot(i, location, record.timestamp, &data, &external_file, staged)
+            self.commit_slot(
+                i,
+                (location, record.timestamp),
+                &data,
+                &external_file,
+                staged,
+                observed,
+            )
         })();
         if result.is_err() {
             self.free(start, sectors);
@@ -700,7 +732,7 @@ impl RegionFile {
         let directory = self.path.parent().unwrap_or(Path::new("."));
         let external = external_path(directory, chunk);
         let staged = PendingUpdate::inline(inline, &self.path)?;
-        self.commit_slot(i, 0, timestamp, &[], &external, staged)?;
+        self.commit_slot(i, (0, timestamp), &[], &external, staged, None)?;
         Ok(true)
     }
 
@@ -715,11 +747,11 @@ impl RegionFile {
     fn commit_slot(
         &mut self,
         slot: usize,
-        location: u32,
-        timestamp: u32,
+        (location, timestamp): (u32, u32),
         sectors: &[u8],
         external: &Path,
         staged: &mut PendingUpdate,
+        observed: Option<Observation<'_>>,
     ) -> io::Result<()> {
         // A rejected write must preserve even the invalid locations that
         // vanilla would zero in the next successful full-header rewrite.
@@ -754,6 +786,34 @@ impl RegionFile {
                         .any(|(entry, &expected)| Self::location(entry, len) != expected)))
         {
             return Err(invalid("region changed since open, reopen before writing"));
+        }
+        // A second writer can reuse a sector and timestamp. Compare the
+        // old body while still holding the same lock that commits the new
+        // one. A failed insert need not read an occupied body at all.
+        if let Some(check) = observed {
+            let offset = self.offsets[slot];
+            let unchanged = match check.record {
+                None => offset == 0,
+                Some(record) => {
+                    self.timestamps[slot] == record.timestamp
+                        && Self::read_payload(
+                            file,
+                            &self.path,
+                            check.chunk,
+                            offset,
+                            self.timestamps[slot],
+                            None,
+                        )?
+                        .as_ref()
+                            == Some(record)
+                }
+            };
+            if !unchanged {
+                return Err(io::Error::new(
+                    io::ErrorKind::WouldBlock,
+                    "region slot changed before publication",
+                ));
+            }
         }
         let at = slot * 4;
         header[at..at + 4].copy_from_slice(&location.to_be_bytes());
@@ -1402,7 +1462,7 @@ fn inline_publication_keeps_both_locks_until_the_marker_retires() -> io::Result<
     writer.with_inline(|region, group| {
         assert!(!region.clear_one(empty, 9, group)?);
         check_open()?;
-        region.write_one(chunk, &record, group)?;
+        region.write_one(chunk, &record, group, None)?;
         for _ in 0..2 {
             assert!(marker.is_file());
             assert!(gate.access.try_read().is_none());
