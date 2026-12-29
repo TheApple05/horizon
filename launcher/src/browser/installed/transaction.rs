@@ -1,7 +1,7 @@
 //! Only a sealed, fully staged publication is visible at UPDATE. Its presence means undo,
 //! even if the process died after the last rename. Moving that directory out of the way
 //! commits a verified generation before any original can be discarded.
-use super::{updates, Entry, MANIFEST};
+use super::{updates, Entry, Installed, MANIFEST};
 use crate::browser::{java, SourceId};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -150,6 +150,19 @@ impl<'a> Transaction<'a> {
         Ok(tx)
     }
 
+    fn backup(&self) -> io::Result<(u64, Option<String>)> {
+        let limit = undo::limit(self.home)?;
+        Ok((
+            limit,
+            (limit > 0).then(|| digest(self.root.as_os_str().as_encoded_bytes())),
+        ))
+    }
+
+    pub fn stage_manifest(&self, next: &Installed) -> Result<(), String> {
+        let (_, generation) = self.backup().map_err(|e| e.to_string())?;
+        next.save_generation(&self.stage, generation.as_deref())
+    }
+
     fn prepare(
         &self,
         selected: Vec<Selection>,
@@ -157,18 +170,11 @@ impl<'a> Transaction<'a> {
         flags: Option<&[u8]>,
     ) -> io::Result<()> {
         let path = self.stage.join(MANIFEST);
-        let mut next = read(&path)?;
-        let entries = strict_entries(&next)?;
-        let limit = undo::limit(self.home)?;
-        let backup = (limit > 0).then(|| digest(self.root.as_os_str().as_encoded_bytes()));
-        if let Some(id) = &backup {
-            // Later saves through Installed discard the marker. Returning to the
-            // same versions after opting out must never revive an older offer.
-            let mut active: serde_json::Value = serde_json::from_slice(&next)?;
-            active["undo_generation"] = id.as_str().into();
-            next = serde_json::to_vec_pretty(&active)?;
-            fs::write(&path, &next)?;
-        }
+        let next = read(&path)?;
+        let staged = strict_manifest(&next)?;
+        let (limit, backup) = self.backup()?;
+        require(staged.undo_generation == backup)?;
+        let entries = staged.entries;
         let journal = Journal {
             schema: 1,
             instance: instance(self.home)?,
@@ -226,14 +232,20 @@ impl<'a> Transaction<'a> {
 }
 
 // Deserialize all entries strictly. Browsing tolerates unknown entries, recovery must not.
-fn strict_entries(bytes: &[u8]) -> io::Result<Vec<Entry>> {
-    #[derive(Deserialize)]
-    struct Manifest {
-        entries: Vec<Entry>,
-    }
-    let entries = serde_json::from_slice::<Manifest>(bytes)?.entries;
-    updates::validate_owners(&entries).map_err(io::Error::other)?;
-    Ok(entries)
+#[derive(Deserialize)]
+struct Manifest {
+    entries: Vec<Entry>,
+    undo_generation: Option<String>,
+}
+
+fn strict_manifest(bytes: &[u8]) -> io::Result<Manifest> {
+    let list: Manifest = serde_json::from_slice(bytes)?;
+    updates::validate_owners(&list.entries).map_err(io::Error::other)?;
+    Ok(list)
+}
+
+pub(super) fn strict_entries(bytes: &[u8]) -> io::Result<Vec<Entry>> {
+    Ok(strict_manifest(bytes)?.entries)
 }
 
 fn find<'a>(entries: &'a [Entry], source: SourceId, id: &str) -> io::Result<&'a Entry> {

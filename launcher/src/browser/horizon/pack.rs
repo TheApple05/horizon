@@ -171,7 +171,7 @@ fn install_version_in(
                 p.name, m.id, m.version
             ));
         };
-        install_version(index, local, mp, mv, &home, progress)?;
+        install_version(index, local, mp, mv, &home, progress, None)?;
         if existing
             .find(crate::browser::SourceId::Horizon, &m.id)
             .is_none()

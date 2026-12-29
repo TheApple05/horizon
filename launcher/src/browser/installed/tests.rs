@@ -602,6 +602,7 @@ fn update_all_isolates_failed_downloads_and_catalog_drift() {
 
 #[test]
 fn update_batches_keep_every_offered_file_at_one_ten_and_a_hundred_projects() {
+    let mut writes = Vec::new();
     for count in [1, 10, 100] {
         let home = home(&format!("batch-{count}"));
         let mut fake = Fake::default();
@@ -616,7 +617,13 @@ fn update_batches_keep_every_offered_file_at_one_ten_and_a_hundred_projects() {
         let sources: Vec<Box<dyn Source>> = vec![Box::new(fake)];
         let selected = updates::check_with(&sources, &entries, None).unwrap();
         assert_eq!(selected.len(), count);
+        MANIFEST_WRITES.set((0, 0));
+        let start = std::time::Instant::now();
         updates::apply_with(&sources, &home, &entries, None, &selected, NONE).unwrap();
+        let elapsed = start.elapsed();
+        let (n, bytes) = MANIFEST_WRITES.get();
+        eprintln!("manifest-count,{count},{n},{bytes},{}", elapsed.as_nanos());
+        writes.push(n);
         assert!(
             updates::check_with(&sources, &Installed::load(&home).entries, None)
                 .unwrap()
@@ -631,6 +638,7 @@ fn update_batches_keep_every_offered_file_at_one_ten_and_a_hundred_projects() {
         }
         fs::remove_dir_all(home).unwrap();
     }
+    assert_eq!(writes, [1, 1, 1], "one final staged manifest per update");
 }
 
 #[test]

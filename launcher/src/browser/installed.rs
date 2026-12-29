@@ -69,6 +69,11 @@ fn readable_entries<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Entry>
         .collect())
 }
 
+#[cfg(test)]
+thread_local! {
+    static MANIFEST_WRITES: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
+}
+
 impl Installed {
     pub fn load(home: &Path) -> Self {
         fs::read_to_string(home.join(MANIFEST))
@@ -78,9 +83,27 @@ impl Installed {
     }
 
     pub fn save(&self, home: &Path) -> Result<(), String> {
+        self.save_generation(home, None)
+    }
+
+    fn save_generation(&self, home: &Path, generation: Option<&str>) -> Result<(), String> {
         let path = home.join(MANIFEST);
         let part = home.join(format!(".{MANIFEST}.part"));
-        let text = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
+        let text = if let Some(id) = generation {
+            // Only the transaction can issue a new undo generation. A
+            // later ordinary save drops it even if the versions repeat.
+            let mut active = serde_json::to_value(self).map_err(|e| e.to_string())?;
+            active["undo_generation"] = id.into();
+            serde_json::to_string_pretty(&active)
+        } else {
+            serde_json::to_string_pretty(self)
+        }
+        .map_err(|e| e.to_string())?;
+        #[cfg(test)]
+        {
+            let (n, bytes) = MANIFEST_WRITES.get();
+            MANIFEST_WRITES.set((n + 1, bytes + text.len()));
+        }
         fs::create_dir_all(home).map_err(|e| format!("{}: {e}", home.display()))?;
         fs::write(&part, text).map_err(|e| format!("{}: {e}", part.display()))?;
         fs::rename(&part, &path).map_err(|e| format!("{}: {e}", path.display()))
@@ -97,6 +120,44 @@ impl Installed {
         self.entries
             .iter()
             .find(|e| e.project == name || e.slug == name)
+    }
+}
+
+/// Direct installs checkpoint each completed dependency. An update
+/// already owns a disposable stage, so all its installers share one
+/// manifest until the entire selection has passed validation.
+pub(super) enum InstallList<'a> {
+    Direct(Installed),
+    Staged(&'a mut Installed),
+}
+
+impl<'a> InstallList<'a> {
+    pub(super) fn open(home: &Path, staged: Option<&'a mut Installed>) -> Self {
+        match staged {
+            Some(list) => Self::Staged(list),
+            None => Self::Direct(Installed::load(home)),
+        }
+    }
+
+    pub(super) fn current(&self) -> &Installed {
+        match self {
+            Self::Direct(list) => list,
+            Self::Staged(list) => list,
+        }
+    }
+
+    pub(super) fn record(&mut self, home: &Path, entry: &Entry) -> Result<(), String> {
+        let list = match self {
+            Self::Direct(list) => list,
+            Self::Staged(list) => &mut **list,
+        };
+        list.entries
+            .retain(|e| e.source != entry.source || e.project != entry.project);
+        list.entries.push(entry.clone());
+        match self {
+            Self::Direct(list) => list.save(home),
+            Self::Staged(_) => Ok(()),
+        }
     }
 }
 
@@ -220,7 +281,7 @@ pub fn install(
             );
         }
     }
-    stage_install(source, project, everything, home, progress)
+    stage_install(source, project, everything, home, progress, None)
 }
 
 fn stage_install(
@@ -229,12 +290,13 @@ fn stage_install(
     everything: bool,
     home: &Path,
     progress: &dyn Fn(&str, f32),
+    staged: Option<&mut Installed>,
 ) -> Result<Vec<Entry>, String> {
     if project.source == SourceId::Horizon {
-        return super::horizon::install(project, home, progress);
+        return super::horizon::install_into(project, home, progress, staged);
     }
     if project.kind == Kind::Mod {
-        return super::java::install(source, project, everything, home, progress);
+        return super::java::install_into(source, project, everything, home, progress, staged);
     }
     let steps = plan(source, project, everything)?;
     put(
@@ -243,6 +305,7 @@ fn stage_install(
         home,
         &|kind| kind.folder().expect("plan keeps folder kinds"),
         progress,
+        staged,
     )
 }
 
@@ -254,10 +317,12 @@ pub(super) fn put(
     home: &Path,
     folder: &dyn Fn(Kind) -> &'static str,
     progress: &dyn Fn(&str, f32),
+    staged: Option<&mut Installed>,
 ) -> Result<Vec<Entry>, String> {
-    let mut installed = Installed::load(home);
+    let mut list = InstallList::open(home, staged);
     let mut done = Vec::new();
     for step in steps {
+        let installed = list.current();
         let p = &step.project;
         let old = installed.find(p.source, &p.id).cloned();
         if old.as_ref().is_some_and(|o| o.version == step.version.id) {
@@ -313,11 +378,7 @@ pub(super) fn put(
             namespaces: Vec::new(),
         };
         debug_assert!(path.ends_with(name));
-        installed
-            .entries
-            .retain(|e| !(e.source == p.source && e.project == p.id));
-        installed.entries.push(entry.clone());
-        installed.save(home)?;
+        list.record(home, &entry)?;
         done.push(entry);
     }
     Ok(done)

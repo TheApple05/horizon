@@ -414,7 +414,7 @@ fn pack_update(home: &Path, version: &str) -> Result<(), String> {
         serde_json::from_slice(&populate(&tx.stage, version)).unwrap();
     next["entries"][1] =
         serde_json::from_slice::<serde_json::Value>(&current).unwrap()["entries"][1].clone();
-    fs::write(tx.stage.join(MANIFEST), serde_json::to_vec(&next).unwrap()).unwrap();
+    tx.stage_manifest(&serde_json::from_value(next).unwrap())?;
     tx.publish(vec![selection().remove(0)], &current, Some(FLAGS))
 }
 
@@ -487,6 +487,7 @@ fn backup_limit_counts_all_retained_bytes_and_refuses_executable_batches() {
     undo::set_undo_limit(home, 1).unwrap();
     let tx = Transaction::begin(home).unwrap();
     populate(&tx.stage, "new");
+    tx.stage_manifest(&Installed::load(&tx.stage)).unwrap();
     let old = fs::read(home.join(MANIFEST)).unwrap();
     assert!(tx.publish(selection(), &old, Some(FLAGS)).is_err());
     assert_generation(home, "old", &old);
@@ -624,6 +625,44 @@ fn legacy_pack_identity_change_cannot_undo_across_a_selection() {
         assert_eq!(fs::read_to_string(&options).unwrap(), lines);
     }
     fs::write(&options, "resourcePacks:[\"file/other.zip\"]").unwrap();
+    undo::undo_current(home).unwrap();
+    check_pack(home, "old");
+}
+
+#[test]
+fn a_stale_staged_generation_never_publishes() {
+    for reserve in [0, 1] {
+        let fixture = Home::new();
+        let home = &fixture.0;
+        undo::set_undo_limit(home, reserve).unwrap();
+        let tx = Transaction::begin(home).unwrap();
+        let old = fs::read(home.join(MANIFEST)).unwrap();
+        let mut next: serde_json::Value =
+            serde_json::from_slice(&populate(&tx.stage, "new")).unwrap();
+        next["entries"][1] =
+            serde_json::from_slice::<serde_json::Value>(&old).unwrap()["entries"][1].clone();
+        next["undo_generation"] = "stale".into();
+        fs::write(tx.stage.join(MANIFEST), serde_json::to_vec(&next).unwrap()).unwrap();
+        let result = tx.publish(vec![selection().remove(0)], &old, Some(FLAGS));
+        assert!(
+            result.is_err(),
+            "a stale marker was accepted with quota {reserve}"
+        );
+        assert_generation(home, "old", &old);
+        assert!(undo::undo_offer(home).is_none());
+    }
+}
+
+#[test]
+fn undo_generation_is_in_the_first_staged_write() {
+    let fixture = Home::new();
+    let home = &fixture.0;
+    undo::set_undo_limit(home, 1).unwrap();
+    super::super::MANIFEST_WRITES.set((0, 0));
+    pack_update(home, "new").unwrap();
+    let active = fs::read(home.join(MANIFEST)).unwrap();
+    assert_eq!(super::super::MANIFEST_WRITES.get(), (1, active.len()));
+    assert!(strict_manifest(&active).unwrap().undo_generation.is_some());
     undo::undo_current(home).unwrap();
     check_pack(home, "old");
 }

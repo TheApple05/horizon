@@ -727,8 +727,22 @@ pub fn install(
     home: &Path,
     progress: &dyn Fn(&str, f32),
 ) -> Result<Vec<installed::Entry>, String> {
+    install_into(project, home, progress, None)
+}
+
+pub(super) fn install_into(
+    project: &Project,
+    home: &Path,
+    progress: &dyn Fn(&str, f32),
+    staged: Option<&mut installed::Installed>,
+) -> Result<Vec<installed::Entry>, String> {
     let level = crate::backend::game_mod_api_level();
-    install_from(&*index()?, local(), level, project, home, progress)
+    let current = if staged.is_some() {
+        update_index()?
+    } else {
+        index()?
+    };
+    install_from(&current, local(), level, project, home, progress, staged)
 }
 
 /// [`install`] from `index`, for a game serving mod API `level`.
@@ -739,6 +753,7 @@ fn install_from(
     project: &Project,
     home: &Path,
     progress: &dyn Fn(&str, f32),
+    staged: Option<&mut installed::Installed>,
 ) -> Result<Vec<installed::Entry>, String> {
     let p = index
         .project(&project.id)
@@ -747,7 +762,7 @@ fn install_from(
     if needs_port(v) {
         return Err(format!("{} {NEEDS_PORT}.", p.name));
     }
-    install_version(index, local, p, v, home, progress).map(|e| vec![e])
+    install_version(index, local, p, v, home, progress, staged).map(|e| vec![e])
 }
 
 /// A project's newest version for this game that wasn't taken down and that a game serving mod
@@ -801,6 +816,7 @@ fn install_version(
     v: &index::Version,
     home: &Path,
     progress: &dyn Fn(&str, f32),
+    staged: Option<&mut installed::Installed>,
 ) -> Result<installed::Entry, String> {
     let project = project_of(p).ok_or_else(|| format!("{} can't be installed here.", p.name))?;
     if let Some(r) = index.revoked(&p.id, &v.file.sha256) {
@@ -818,7 +834,8 @@ fn install_version(
         }
         false => relative(project.kind, &p.id, &v.file.name)?,
     };
-    let mut list = installed::Installed::load(home);
+    let mut manifest = installed::InstallList::open(home, staged);
+    let list = manifest.current();
     let ours = |e: &installed::Entry| e.source == SourceId::Horizon && e.project == p.id;
     let old = list.entries.iter().find(|e| ours(e)).cloned();
     if old
@@ -914,9 +931,7 @@ fn install_version(
         },
         namespaces: Vec::new(),
     };
-    list.entries.retain(|e| !ours(e));
-    list.entries.push(entry.clone());
-    list.save(home)?;
+    manifest.record(home, &entry)?;
     Ok(entry)
 }
 
