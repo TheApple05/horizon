@@ -105,6 +105,36 @@ fn allocation_failure_holds_the_handoff() {
     .unwrap();
     assert_eq!(r.info.backend, wgpu::Backend::Vulkan);
     assert_eq!(r.info.device_type, wgpu::DeviceType::Cpu);
+    // A cutout in the last representable column still needs the old
+    // mesh until publication. One column outside the tile does not.
+    let last = i32::MAX / 16;
+    let edge = TileKey {
+        x: last / 2,
+        z: -1,
+        level: 1,
+    };
+    for (column, stand_in) in [((last, -1), true), ((last, 0), false)] {
+        r.clear_lods();
+        r.queue_lods(vec![(edge, mesh(2, 2, 3))], vec![], None);
+        r.upload_lods(Duration::MAX);
+        let slot = r.lods[&edge].cull_slot;
+        r.queue_lods(
+            vec![(edge, mesh(3, 1, 4))],
+            vec![],
+            Some([column].into_iter().collect()),
+        );
+        r.upload_lods(Duration::MAX);
+        assert!(!r.lod_backlog().2);
+        let tile = &r.lods[&edge];
+        assert_eq!(tile.previous.is_some(), stand_in);
+        if let Some(old) = &tile.previous {
+            let end = old.since.unwrap() + super::FADE;
+            check_tile(&mut r, edge, slot, mesh(2, 2, 3));
+            r.retire_lods(end);
+        }
+        check_tile(&mut r, edge, slot, mesh(3, 1, 4));
+    }
+    r.clear_lods();
     let key = TileKey {
         x: -1,
         z: 2,
