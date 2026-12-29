@@ -559,9 +559,21 @@ impl PrimedTnt {
                         if t.support.supporting_block.is_none() {
                             // MOVEMENT_SUPPORT_OFFSET reaches only 0.500001 below
                             // the feet. The swept volume includes 1.01 blocks.
-                            horizon_client::motion::air_speed_factor_at(
-                                world, blocks, context, t.position,
-                            )
+                            if !mod_api::__private::has_scoped_hook(
+                                mod_api::HookId::BlockSpeedFactor,
+                            ) && !mod_api::__private::listened(mod_api::HookId::BlockSpeedFactor)
+                            {
+                                // The supporting cell and the cell below it are both air.
+                                // With no overrides they return the same speed, even if air
+                                // has a custom movement coefficient.
+                                blocks
+                                    .get(world.air)
+                                    .map_or(1.0, |s| s.coefficients.speed_factor)
+                            } else {
+                                horizon_client::motion::air_speed_factor_at(
+                                    world, blocks, context, t.position,
+                                )
+                            }
                         } else {
                             horizon_client::motion::block_speed_factor_at(
                                 world,
@@ -591,7 +603,7 @@ impl PrimedTnt {
             });
         }
         let clipped = if plain_sweep {
-            self.cube_move(world, collision, wanted, border)
+            self.strip_move(world, collision, wanted, border)
         } else {
             None
         };

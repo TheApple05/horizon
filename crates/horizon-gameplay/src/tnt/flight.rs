@@ -1,13 +1,14 @@
 //! Large diagonal steps can sweep thousands of cells. For an ordinary box
-//! among static unit cubes only the narrow strip crossed by each axis can
+//! among bounded static shapes only the strip crossed by each axis can
 //! clip that component. Keep the original swept box as the membership test.
 use super::PrimedTnt;
 use horizon_client::world::World;
-use horizon_core::geometry::{COLLISION_EPSILON, Vec3, VoxelShape, border::BorderGeometry};
+use horizon_core::geometry::{Axis, COLLISION_EPSILON, Vec3, VoxelShape, border::BorderGeometry};
 use horizon_world::block_collision::BlockCollisionRegistry;
+use horizon_world::block_collision_scan::{FastOverlap, fast_box_overlap};
 
 impl PrimedTnt {
-    pub(super) fn cube_move(
+    pub(super) fn strip_move(
         &self,
         world: &World,
         collision: &BlockCollisionRegistry<'_>,
@@ -33,13 +34,56 @@ impl PrimedTnt {
         let bounds = self.bounds();
         let whole = bounds.expand_towards(wanted);
         let (lo, hi) = horizon_client::block_contact::cells(whole, -1.01);
+        let mut below = 0;
         if border
             .is_some_and(|b| b.is_inside_close_to_border(self.position.x, self.position.z, whole))
             || horizon_client::block_contact::may_hold_near(world, lo, hi, |state| {
-                state != world.air
-                    && (collision.has_context_rule(state)
-                        || collision.reaches_out(state)
-                        || (collision.may_collide(state) && !collision.is_full_cube(state)))
+                if state == world.air {
+                    return false;
+                }
+                if collision.has_context_rule(state) {
+                    // LiquidCollision::shape returns empty for nonliving TNT.
+                    // A resource pack may replace that answer for this context.
+                    return collision.has_block_entity_shapes(state)
+                        || !collision.registry().state(state).is_some_and(|s| {
+                            matches!(s.name.as_str(), "minecraft:water" | "minecraft:lava")
+                        })
+                        || collision
+                            .cached_shapes()
+                            .context_collision_shape(
+                                state,
+                                horizon_world::collision_context::EntityContextKind::Other,
+                            )
+                            .is_some();
+                }
+                if !collision.may_collide(state) || collision.is_full_cube(state) {
+                    return false;
+                }
+                let Ok(Some(shape)) = collision.cached_shapes().cached_shape(state) else {
+                    return true;
+                };
+                // Keep joins far below the grid budget even if a partial shape
+                // outside the strip touches the swept box on a boundary.
+                if shape.sizes().into_iter().any(|d| d > 16) {
+                    return true;
+                }
+                if collision.reaches_out(state) {
+                    // A fence or wall can enter the strip from one block below.
+                    // Leave moving pistons and other overhangs to the full scan.
+                    let Ok(block) = collision.collision_block(state) else {
+                        return true;
+                    };
+                    if block.moving_piston
+                        || Axis::ALL.into_iter().any(|axis| {
+                            shape.min(axis) < 0.0
+                                || shape.max(axis) > if axis == Axis::Y { 2.0 } else { 1.0 }
+                        })
+                    {
+                        return true;
+                    }
+                    below = 1;
+                }
+                false
             })
         {
             return None;
@@ -57,17 +101,36 @@ impl PrimedTnt {
             let (a, b) = horizon_client::block_contact::cells(strip, -1.0e-6);
             // Same Z/Y/X order and shape translation as BlockCollisionScan.
             'cells: for z in a[2]..=b[2] {
-                for y in a[1]..=b[1] {
+                for y in (a[1] - below)..=b[1] {
                     for x in a[0]..=b[0] {
                         let state = world.block(x, y, z);
                         if state == world.air || !collision.may_collide(state) {
                             continue;
                         }
                         let at = Vec3::new(f64::from(x), f64::from(y), f64::from(z));
-                        if !whole.intersects_corners(at, at.add_vector(Vec3::new(1., 1., 1.))) {
+                        let shape = if collision.is_full_cube(state) {
+                            if !whole.intersects_corners(at, at.add_vector(Vec3::new(1., 1., 1.))) {
+                                continue;
+                            }
+                            &cube
+                        } else if collision.has_context_rule(state) {
+                            // The only admitted contextual states are empty liquids.
                             continue;
-                        }
-                        amount = cube.moved(at).collide(axis, start, amount);
+                        } else {
+                            let shape = collision.cached_shapes().cached_shape(state).ok()??;
+                            if !shape
+                                .bounds()
+                                .is_some_and(|b| b.move_by(at).intersects(whole))
+                            {
+                                continue;
+                            }
+                            match fast_box_overlap(shape, at, whole) {
+                                FastOverlap::Outside => continue,
+                                FastOverlap::Boundary => return None,
+                                FastOverlap::Inside => shape,
+                            }
+                        };
+                        amount = shape.moved(at).collide(axis, start, amount);
                         if amount.to_bits() == 0 {
                             break 'cells;
                         }

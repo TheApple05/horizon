@@ -1116,6 +1116,12 @@ mod tests {
                 (None, "minecraft:slime_block"),
                 (None, "minecraft:oak_slab"),
                 (None, "minecraft:water"),
+                (None, "minecraft:lava"),
+                (None, "minecraft:oak_stairs"),
+                (None, "minecraft:oak_fence"),
+                (None, "minecraft:cobblestone_wall"),
+                (None, "minecraft:honey_block"),
+                (None, "minecraft:powder_snow"),
             ] {
                 let state = assets.registry.default_state(block).unwrap();
                 world.set(0, 219, 0, state).unwrap();

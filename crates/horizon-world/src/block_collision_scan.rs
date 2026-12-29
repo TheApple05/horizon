@@ -295,8 +295,9 @@ fn with_moved_shape<R>(
     with_moved_shape_entry(p, offset, shape, |moved, _| visit(moved))
 }
 
+/// Classification of an axis-aligned box against a translated collision shape.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum FastOverlap {
+pub enum FastOverlap {
     Inside,
     Outside,
     Boundary,
@@ -308,7 +309,7 @@ enum FastOverlap {
 /// (or `bounds` is degenerate), and `Boundary` in the microscopic `[-2e-7, +2e-7]` band so the caller
 /// falls back to the exact `VoxelShape::join_is_not_empty` path.
 #[inline]
-fn fast_box_overlap(shape: &VoxelShape, offset: Vec3, bounds: Aabb) -> FastOverlap {
+pub fn fast_box_overlap(shape: &VoxelShape, offset: Vec3, bounds: Aabb) -> FastOverlap {
     const EPS: f64 = 2.0 * COLLISION_EPSILON;
     let bmin = bounds.min_position();
     let bmax = bounds.max_position();
