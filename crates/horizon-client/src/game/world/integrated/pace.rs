@@ -57,6 +57,7 @@ impl Delivery {
 pub(crate) struct Pace {
     started: Option<Instant>,
     last_cost: Duration,
+    owner_wait: Option<Instant>,
     completed: u64,
     displayed: Option<u64>,
     motion: Option<(Instant, Duration)>,
@@ -68,8 +69,16 @@ pub(crate) struct Pace {
 }
 
 impl Pace {
+    /// The integrated server's large local outbox has started draining.
+    /// The owner may still be receiving a frozen world's initial entities.
+    pub(super) fn wait_for_owner(&mut self, since: Option<Instant>) {
+        self.owner_wait = since;
+    }
+
     pub(crate) fn begin(&mut self, now: Instant) {
-        self.started = Some(now);
+        // The server includes its delivery wait. If presentation started
+        // during that wait, count only its remaining part on the next turn.
+        self.started = Some(self.owner_wait.take().map_or(now, |at| at.max(now)));
     }
 
     /// A frozen integrated server still services connections every turn.
@@ -117,6 +126,21 @@ impl Pace {
             return false;
         }
         let previous = self.displayed.replace(self.completed);
+        if previous.is_none()
+            && self.last_cost > budget
+            && let Some(since) = self.owner_wait
+        {
+            // The first ordinary tick can reach the client halfway through
+            // a large pairing. Leaving the interpolation at 1 would snap
+            // straight to the end of that tick for the rest of the wait.
+            // Use only time we have actually observed, and never run any
+            // extra prediction to make up for time spent frozen.
+            let waited = now.saturating_duration_since(since);
+            self.held = false;
+            self.motion = Some((now, self.last_cost.saturating_add(waited)));
+            self.owner_wait = Some(now);
+            return true;
+        }
         let overdue = self
             .started
             .is_some_and(|start| now.saturating_duration_since(start) > budget);
@@ -243,6 +267,36 @@ mod tests {
         assert!(clock.step(at(505), tick));
         assert_eq!(clock.fraction(at(519)), None);
         assert!(!clock.held());
+    }
+
+    #[test]
+    fn large_frozen_pairing_animates_on_resume_without_counting_the_wait_twice() {
+        let mut p = Pace::default();
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let tick = Duration::from_millis(50);
+        p.begin(start);
+        p.finish_turn(at(2100), true);
+        p.wait_for_owner(Some(at(2100)));
+        p.reset(); // The local client has not received its unfreeze yet.
+        assert!(p.step(at(5700), tick));
+        assert!(!p.step(at(5750), tick));
+        assert_eq!(p.fraction(at(8550)), Some(0.5));
+        // begin uses the time the server started waiting.
+        p.begin(at(2100));
+        assert!(!p.step(at(10350), tick));
+        p.finish_turn(at(10700), true);
+        assert!(p.step(at(10700), tick));
+        assert_eq!(p.fraction(at(13200)), Some(0.5));
+        assert_eq!(p.fraction(at(16600)), Some(1.0));
+        assert_eq!(p.completed, 2);
+        p.wait_for_owner(Some(at(16650)));
+        p.reset();
+        assert_eq!(p.fraction(at(16700)), None);
+        // Server-side pause cancelled delivery. No stale interval on resume.
+        p.wait_for_owner(None);
+        assert!(p.step(at(98000), tick));
+        assert_eq!(p.fraction(at(98000)), None);
     }
 
     #[test]

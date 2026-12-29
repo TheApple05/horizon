@@ -1313,6 +1313,14 @@ impl Game<'_> {
 
     fn integrated_tick_loop(&mut self, flags: &Flags) -> Result<()> {
         let mut delivery = pace::Delivery::default();
+        let cancel_delivery = |delivery: &mut pace::Delivery| {
+            if delivery.started().is_some() {
+                if let Ok(mut pace) = flags.pace.lock() {
+                    pace.wait_for_owner(None);
+                }
+                *delivery = pace::Delivery::default();
+            }
+        };
         let mut next = Instant::now();
         let mut was_paused = false;
         let mut was_lockstep = false;
@@ -1323,7 +1331,7 @@ impl Game<'_> {
             }
             if let Some(clock) = flags.export_ticks.active() {
                 was_lockstep = true;
-                delivery = pace::Delivery::default();
+                cancel_delivery(&mut delivery);
                 if !self.run_export_turn(flags, &clock) {
                     break;
                 }
@@ -1335,7 +1343,7 @@ impl Game<'_> {
                 was_paused = false;
             }
             if self.agent.hold_server {
-                delivery = pace::Delivery::default();
+                cancel_delivery(&mut delivery);
                 // Keep servicing control requests so the fixture can release the barrier.
                 // Unlike /tick freeze, no player's queued packets are applied here.
                 self.wait_for_next_server_tick(&mut next, true);
@@ -1344,12 +1352,19 @@ impl Game<'_> {
             let export_clock = flags.export_clock.load(Ordering::Acquire);
             let paused = export_clock || flags.paused.load(Ordering::Relaxed);
             let queued = if paused {
+                cancel_delivery(&mut delivery);
                 0
             } else {
                 self.owner_delivery_queue(flags)
             };
             let presenting_since = delivery.started();
-            if delivery.defer(Instant::now(), queued) {
+            let observed = Instant::now();
+            if delivery.defer(observed, queued) {
+                if presenting_since.is_none()
+                    && let Ok(mut pace) = flags.pace.lock()
+                {
+                    pace.wait_for_owner(Some(observed));
+                }
                 // No game object or queue lock crosses this wait. Recheck
                 // shutdown and service the owner's synchronous tasks above.
                 // Start with fresh wall time instead of accumulating debt.
