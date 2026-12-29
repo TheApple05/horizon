@@ -164,3 +164,43 @@ reviewed lock and arithmetic. It needs a trusted capture of the lock digest
 from the private scan. Independently verify the registry, source bytes,
 unsupported storage formats and oracle. A fabricated lock cannot attest to
 the contents of files the reviewer has never seen.
+
+## Audit a measured worker pool
+
+Use [worker timeline replay](../../tools/horizon_proof/worker_timeline.py) for
+one pool of interchangeable workers processing uninterrupted jobs. The
+[worker sweep](../../tools/horizon_proof/worker_sweep.py) separately models
+alternative schedules. Keep both alongside the full mapping trace.
+
+Freeze a job inventory for the stage before collection. Each job has a unique
+ID, a positive unit count and an eligibility time on the pool's relative
+nanosecond clock. Use zero only when the job is ready from the beginning.
+For a measured arrival trace, lock that input independently.
+
+```json
+{"schema":"worker-plan-1","stage":"read","workers":2,"jobs":[{"id":"a","ready_ns":0,"units":4},{"id":"b","ready_ns":1,"units":3}]}
+```
+
+Record the exact plan file SHA-256, time when the pool drained, and independent
+completed-unit counters indexed by worker, including idle workers. Replace the
+digest placeholder with the hash over the original bytes. Intervals include the
+start and exclude the end. Log order can differ from finish order.
+
+```json
+{"schema":"worker-trace-1","plan_sha256":"<digest>","drain_ns":13,"units_by_worker":[4,3],"events":[{"id":"b","worker":1,"begin_ns":9,"end_ns":12},{"id":"a","worker":0,"begin_ns":0,"end_ns":10}]}
+```
+
+```sh
+python3 -B -m tools.horizon_proof.worker_timeline plan.json trace.json
+python3 -B -m unittest discover -s tests -p 'test_horizon_worker_timeline.py'
+```
+
+The example's longest job is a at 10 ns. Job b finishes last at 12 ns, with
+1 ns left to drain. During 8 ns a ready job could be paired with a free slot.
+The checker integrates the smaller of the waiting and free counts between
+clock changes. This sum has units of worker-nanoseconds and can exceed wall
+time. Occupancy includes any stalls inside a job. Check thread creation,
+affinity, reservations, priority, CPU time and conflicting locks before
+attributing a delay. A clean report certifies neither starvation freedom nor
+the ten-second target. Account for discovery, durability, handoff and fresh
+queries in the full mapping trace.
