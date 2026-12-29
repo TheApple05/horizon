@@ -1,131 +1,234 @@
-name: World entry integration
+name: Apple Silicon integration on macOS 26
 on:
   push:
     branches: [agent-ci-headless-4a030670]
     paths: [.github/workflows/agent-checks.yml]
 permissions:
   contents: read
+env:
+  HORIZON_TELEMETRY_URL: "off"
+  HORIZON_NO_AUDIO: "1"
+  CARGO_BUILD_JOBS: "2"
+  CMAKE_BUILD_PARALLEL_LEVEL: "2"
 jobs:
-  world:
-    name: Verify world entry on Windows
+  sdk:
     if: github.repository == 'TheApple05/horizon'
-    runs-on: windows-2025
-    timeout-minutes: 100
-    env:
-      SOURCE: 900f6dfc45e8692a0f38f636ebb2416464f7da0e
-      HORIZON_TELEMETRY_URL: "off"
-      HORIZON_NO_AUDIO: "1"
-      HORIZON_LAUNCHER_NO_SELF_UPDATE: "1"
-      RUSTFLAGS: "-Zthreads=2 -Cdebuginfo=0"
-      CARGO_INCREMENTAL: "0"
-      CARGO_BUILD_JOBS: "2"
-      CMAKE_BUILD_PARALLEL_LEVEL: "2"
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      CARGO_PROFILE_DEV_OPT_LEVEL: "1"
-      CARGO_PROFILE_DEV_CODEGEN_UNITS: "48"
+    name: Controller, Metal and SDK on macOS 26 ARM64
+    runs-on: macos-26
+    timeout-minutes: 355
+    defaults:
+      run:
+        shell: bash
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: 900f6dfc45e8692a0f38f636ebb2416464f7da0e
           persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
-        with:
-          python-version: "3.12"
+          ref: 900f6dfc45e8692a0f38f636ebb2416464f7da0e
+      - name: Check the integrated source tree
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = 900f6dfc45e8692a0f38f636ebb2416464f7da0e
+          test "$(git rev-parse HEAD^{tree})" = 33fee26c955450c24b7131ca4cf185d9ed0c6ba7
+          echo "Client ccb6e208 and tools 6423f89b on main 3b8fba52"
+      - id: rust
+        run: echo "version=$(cat tools/ci/rust-version)" >> "$GITHUB_OUTPUT"
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
         with:
-          toolchain: 1.99.1-x86_64-pc-windows-msvc
-      - name: Verify the combined source and compiler revision
-        shell: python
-        run: |
-          import os, subprocess as sp
-          from pathlib import Path
-          assert sp.check_output(['git','rev-parse','HEAD'],text=True).strip() == os.environ['SOURCE']
-          assert sp.check_output(['git','rev-parse','HEAD^{tree}'],text=True).strip() == '33fee26c955450c24b7131ca4cf185d9ed0c6ba7'
-          assert Path('tools/ci/rust-version').read_text().strip() == '1.99.1'
-          print("Client ccb6e208 and tools 6423f89b on Horizon 3b8fba52")
-      - name: Build client tests with no game data and require the Safe Mode cases
-        shell: python
-        run: |
-          import os, shutil, subprocess as sp, json
-          from pathlib import Path
-          out = Path(os.environ['RUNNER_TEMP']) / 'qualification'
-          out.mkdir()
-          cfg = [word for name in ['horizon-client','horizon-client-lib','horizon-client-render']
-                 for option in ['opt-level=0','codegen-units=128']
-                 for word in ['--config',f'profile.dev.package.{name}.{option}']]
-          messages = sp.check_output(['cargo','test','--no-run','--profile','dev','-p','horizon-client',
-                                      '--lib','--message-format=json-render-diagnostics','--locked',*cfg])
-          tests, = [Path(row['executable']).resolve() for row in map(json.loads,messages.splitlines())
-                    if row.get('executable') and row['profile']['test']]
-          assert tests.is_file() and tests.is_relative_to(Path('target/debug').resolve())
-          listing=sp.check_output([tests,'--list','--ignored','datapack_failure_tests::','control_input_tests::'],text=True)
-          assert 'isolated_control_disconnect_abandons_queued_input: test' in listing
-          assert 'a_world_with_a_broken_pack_opens_in_safe_mode_and_recovers: test' in listing
-          assert 'a_new_world_whose_packs_cannot_be_copied_is_not_created: test' in listing
-          assert listing.count(': test') == 8
-          print("Eight data-backed tests present for separate execution.")
-          shutil.copyfile(tests, out / 'world_tests.exe')
-      - name: Test ordinary save selection and agent controls
-        timeout-minutes: 6
-        shell: python
-        run: |
-          import os, subprocess as sp, tempfile
-          from pathlib import Path
-          exe=Path(os.environ['RUNNER_TEMP']) / 'qualification/world_tests.exe'
-          with tempfile.TemporaryDirectory() as root:
-              env=dict(os.environ)
-              for key in ('HORIZON_HOME','HORIZON_LAUNCHER_HOME','XDG_DATA_HOME','XDG_CONFIG_HOME'):
-                  folder=Path(root)/key
-                  folder.mkdir()
-                  env[key]=str(folder)
-              for selection in ('existing_save_tests::','agent'):
-                  result=sp.check_output([exe,selection,'--test-threads=1'],text=True,cwd=root,env=env,timeout=140)
-                  assert ' ... ok' in result
-                  print(selection,result.split('test result:')[-1].strip())
-      - name: Encrypt only the world test executable
-        shell: python
-        run: |
-          import pathlib, os, subprocess, zipfile, json, hashlib
-          tmp = pathlib.Path(os.environ['RUNNER_TEMP'])
-          folder = tmp / 'qualification'
-          cert = tmp / 'recipient.crt'
-          cert.write_text("""-----BEGIN CERTIFICATE-----
-          MIIEFTCCAn2gAwIBAgIUDDuM2LkdPABabUHdV67ruGmOr4IwDQYJKoZIhvcNAQEL
-          BQAwGjEYMBYGA1UEAwwPd2luZG93bGVzcy10ZXN0MB4XDTI2MTIyNzE5NDQzN1oX
-          DTI2MTIzMDE5NDQzN1owGjEYMBYGA1UEAwwPd2luZG93bGVzcy10ZXN0MIIBojAN
-          BgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAw8/oTkyJz/gpCiQlM52tiZmIaeA9
-          f4iijWrrELVDO4hc4zRtfwt9wZkIqe9CWPywJ0ergmePnM+eGKLy8hJ1DRKf7mPw
-          fHHQr67DNP77zhOsT2GfTe65plBpX7mMkT+tInalJ8xvN8+zpQ5bkiFNwz9PYpzN
-          Bjya2EwsIO9wsdAckGoXRF4nUAlUbxkVxy6HEFxM2Ium7pEY/vKZd+NEIJLLOkST
-          apLs8OcIA46KW2b9fPsDB97GpbkN/WPgyBaXgCGcjr/QbK1gcaFGi+AS/+FK3E6J
-          k5I9EfDUuR5NWQVyrub2R2Gd+l2efBMnzgpdEIRXMl8e50O1eESlSDoTmq3shxjk
-          +TrFsyaRfLmkhIZrXgYO8zocwIaf+k1QtaWYfmQfv3I/APz6dhHMmpTPUXGAs5da
-          Kgk0U8lnoXS7xExJjK9G7BYWWhd6qP5kd1D+19M62Y+4kV/WaDQ0ZU68P0J2hcbO
-          N3NTTsSD6OrA26L5aBFetkX47p5lDLoy9XnHAgMBAAGjUzBRMB0GA1UdDgQWBBS+
-          rJO6foSFyvnSAlhlk9aDk9g+KzAfBgNVHSMEGDAWgBS+rJO6foSFyvnSAlhlk9aD
-          k9g+KzAPBgNVHRMBAf8EBTADAQH/MA0GCSqGSIb3DQEBCwUAA4IBgQCUmhy36JSM
-          H/X5iREJRxNVF7j1x6GHrXB3r1CGJh+ngWhNzaw5SgJu/+1WKoJ857HwlIuoEBVh
-          /3fYriBdiK3R8dJbGb+5jOONAS69HmMgw3kjtsAphHVDYoSWswHHHK/cGHp9kT2v
-          AhZRunovBAUrtQ/IE+QjdY934szF1KGMaYOrIhxDY+A9LrnvG56Z4M8luiyZC5HT
-          6kUINz3QA40B0jXZlJ9I412UNr1c0M3iotbWMWJkl33YpRPrKOOpmWmDb3VRMf1o
-          IsG/+1wgMxNnVBV+JAEjnY1LFBK5wWx5JYNx9IQ9XRNSfSCv6sDZlkQCgWwVlmeu
-          jmgZpzdyvOA+QMUhT//QRY3c81jzAVGq7xQ74Su8hFrpAL9I/8SbkommZkBIcl7e
-          +2fd7xD/6x61wsmzt4XT22H/HDfVtsx2GGxFgcvkN1fQU5+rAoXSqWYdsPgtVSxm
-          4r7NrkL9DbC/3ve8+R2xrFSdNiwS3P9IxCuEFbeI6riYTKSQCYLWT0E=
-          -----END CERTIFICATE-----""",encoding='ascii')
-          checks = {}
-          with zipfile.ZipFile(tmp/'tests.zip','w',compression=zipfile.ZIP_DEFLATED,compresslevel=4) as bundle:
-              for f in sorted(folder.glob('*.exe')):
-                  with f.open('rb') as stream:
-                      checks[f.name] = hashlib.file_digest(stream,'sha256').hexdigest()
-                  bundle.write(f,f.name)
-              bundle.writestr('manifest.json',json.dumps(dict(revision=os.environ['SOURCE'],files=checks)))
-          subprocess.run([r'C:\Program Files\Git\usr\bin\openssl.exe','cms','-encrypt','-binary','-aes-256-gcm',
-                          '-outform','DER','-in',tmp/'tests.zip','-out',tmp/'qualification.cms',cert],check=True)
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+          toolchain: ${{ steps.rust.outputs.version }}-aarch64-apple-darwin
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          name: sealed-windows-world
-          path: ${{ runner.temp }}/qualification.cms
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 1
+          python-version: '3.12'
+      - run: bash -n tools/ci/fn_replace_check.sh
+      - name: Exact compiler host
+        env:
+          TARGET: aarch64-apple-darwin
+          ARCH: arm64
+        run: |
+          test "$(uname -m)" = "$ARCH"
+          rustc -vV | grep -Fx "host: $TARGET"
+      - name: Private folders and no display server
+        shell: python
+        run: |
+          from pathlib import Path
+          import os
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env:
+              for name in ("HORIZON_HOME", "HORIZON_LAUNCHER_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME"):
+                  folder = Path(os.environ["RUNNER_TEMP"]) / name
+                  folder.mkdir(exist_ok=True)
+                  print(f"{name}={folder}", file=env)
+      - name: Build controller tests
+        env:
+          CARGO_INCREMENTAL: "0"
+          CARGO_PROFILE_DEV_DEBUG: "0"
+          CARGO_PROFILE_TEST_DEBUG: "0"
+          RUSTFLAGS: "-Zthreads=2"
+        run: cargo test --locked -p horizon-ctl --bin horizon-ctl --no-run
+      - name: Controller unit tests
+        timeout-minutes: 4
+        env:
+          CARGO_INCREMENTAL: "0"
+          CARGO_PROFILE_DEV_DEBUG: "0"
+          CARGO_PROFILE_TEST_DEBUG: "0"
+          RUSTFLAGS: "-Zthreads=2"
+        run: cargo test --locked -p horizon-ctl --bin horizon-ctl
+      - name: Test controller opt-out with a placeholder for the forbidden launch
+        env:
+          CARGO_INCREMENTAL: "0"
+          CARGO_PROFILE_DEV_DEBUG: "0"
+          CARGO_PROFILE_TEST_DEBUG: "0"
+          RUSTFLAGS: "-Zthreads=2"
+        run: |
+          cargo build --locked -p horizon-ctl
+          mkdir -p target/no-ai
+          echo '{}' > target/no-ai/horizon-resources.json
+          ctl=target/debug/horizon-ctl
+          if [ "$RUNNER_OS" = Windows ]; then ctl=$ctl.exe; fi
+          python tools/test_agent_session.py --scenario no-ai --bin-dir target/debug --resources target/no-ai --game "$ctl"
+      - name: Check owner disconnect during a stalled Launch API probe
+        timeout-minutes: 3
+        shell: python
+        run: |
+          import csv, io, json, os, subprocess, sys, tempfile, time
+          from pathlib import Path
+          sys.path.insert(0, str(Path("tools").resolve()))
+          from test_agent_session import Mcp
+          exe = ".exe" if os.name == "nt" else ""
+          with tempfile.TemporaryDirectory() as td:
+              game = Path(td) / ("probe" + exe)
+              marker = game.with_suffix(".pid")
+              code = r'''
+              fn main() {
+                  use std::{env, fs, path::PathBuf, thread, time::Duration};
+                  assert!(env::args().any(|a| a == "--launch-api"));
+                  for key in ["DISPLAY", "WAYLAND_DISPLAY", "HZ_PARENT_MARKER"] {
+                      assert!(env::var_os(key).is_none());
+                  }
+                  assert_eq!(env::var("HORIZON_NO_AUDIO").unwrap(), "1");
+                  if cfg!(windows) {
+                      let data = PathBuf::from(env::var_os("USERPROFILE").unwrap()).join("AppData");
+                      for (key, name) in [("LOCALAPPDATA", "Local"), ("APPDATA", "Roaming")] {
+                          let folder = PathBuf::from(env::var_os(key).unwrap());
+                          assert_eq!(folder, data.join(name));
+                          assert!(folder.is_dir());
+                      }
+                  }
+                  let exe = env::current_exe().unwrap();
+                  let tmp = exe.with_extension("tmp");
+                  fs::write(&tmp, std::process::id().to_string()).unwrap();
+                  fs::rename(tmp, exe.with_extension("pid")).unwrap();
+                  thread::sleep(Duration::from_secs(60));
+              }
+              '''
+              subprocess.run(["rustc", "-", "-o", game], input=code, text=True, check=True)
+              ctl = Path("target/debug") / ("horizon-ctl" + exe)
+              proc = subprocess.Popen([ctl, "mcp", "--isolated"], text=True, stdin=subprocess.PIPE,
+                  stdout=subprocess.PIPE, env=dict(os.environ, HZ_PARENT_MARKER="synthetic"))
+              try:
+                  mcp = Mcp(proc)
+                  args = dict(game=str(game), mode="logic", resources=str(Path("target/no-ai").resolve()))
+                  proc.stdin.write(json.dumps(dict(jsonrpc="2.0", id=12, method="tools/call",
+                      params=dict(name="launch", arguments=args))) + "\n")
+                  proc.stdin.flush()
+                  until = time.monotonic() + 12
+                  while not marker.exists() and time.monotonic() < until:
+                      time.sleep(.05)
+                  pid = int(marker.read_text())
+                  proc.stdin.close()
+                  assert proc.wait(timeout=6) == 0
+                  if os.name == "nt":
+                      table = subprocess.check_output(["tasklist", "/NH", "/FO", "CSV", "/FI", f"PID eq {pid}"],
+                          text=True, errors="replace")
+                      assert not any(len(row) >= 2 and row[1] == str(pid) for row in csv.reader(io.StringIO(table)))
+                  else:
+                      try:
+                          os.kill(pid, 0)
+                      except ProcessLookupError:
+                          pass
+                      else:
+                          raise AssertionError("blocked probe survived its owner")
+                  print("PASS: private probe environment and cleanup on owner EOF within six seconds")
+              finally:
+                  if proc.poll() is None:
+                      proc.kill()
+                      proc.wait()
+      - name: Build the offscreen pixel test
+        env:
+          CARGO_INCREMENTAL: "0"
+          CARGO_PROFILE_DEV_DEBUG: "0"
+          CARGO_PROFILE_TEST_DEBUG: "0"
+          RUSTFLAGS: "-Zthreads=2"
+        run: cargo test --locked -p horizon-client-render --lib --no-run
+      - name: Require real texture output from the requested API
+        timeout-minutes: 5
+        env:
+          CARGO_INCREMENTAL: "0"
+          CARGO_PROFILE_DEV_DEBUG: "0"
+          CARGO_PROFILE_TEST_DEBUG: "0"
+          RUSTFLAGS: "-Zthreads=2"
+          BACKEND: Metal
+          HORIZON_GPU_TESTS_REQUIRE_ADAPTER: "1"
+        run: |
+          unset DISPLAY WAYLAND_DISPLAY
+          export WGPU_BACKEND=$(printf '%s' "$BACKEND" | tr '[:upper:]' '[:lower:]')
+          cargo test --locked -p horizon-client-render --lib windowless_frame_round_trip -- --nocapture 2>&1 | tee readback.log
+          grep -F "windowless readback: $BACKEND " readback.log
+          cargo test --locked -p horizon-client-render --lib inter_stage_tests:: -- --include-ignored
+      - name: Reclaim the disposable controller build before the SDK build
+        run: |
+          cargo clean
+          df -h .
+      - name: Build SDK from this revision
+        timeout-minutes: 292
+        env:
+          # The client SDK builder already forces this for its game and libraries.
+          # Apply the same setting to the one-off stage tool to avoid a thin LTO pass.
+          CARGO_PROFILE_RELEASE_LTO: "false"
+          HORIZON_SDK_TIMINGS: "1"
+        run: |
+          sw_vers -productVersion
+          xcrun --sdk macosx --show-sdk-version
+          df -h .
+          python tools/prebuilt_game.py build prebuilt
+          df -h .
+      - name: Check SDK exports
+        run: python tools/prebuilt_game.py exports prebuilt
+      - name: Link two dependent starter mods against the SDK alone
+        run: python tools/prebuilt_game.py smoke prebuilt
+      - name: Require native Apple Silicon clients and libraries for both smoke installs
+        shell: python
+        run: |
+          from pathlib import Path
+          import sys, subprocess
+          sys.path.insert(0, str(Path("tools").resolve()))
+          import prebuilt_game as sdk
+          lipo = subprocess.check_output(["xcrun","--find","lipo"],text=True).strip()
+          for installation in (sdk.SMOKE, sdk.SMOKE_API):
+              runtime = Path(installation)
+              libraries = sorted(runtime.rglob("*.dylib"))
+              assert libraries, "Expected dynamic libraries in the smoke install"
+              for item in [runtime / sdk.EXECUTABLE, *libraries]:
+                  subprocess.run([lipo,item,"-verify_arch","arm64"],check=True)
+              print(installation, "verified arm64 executable and",len(libraries),"libraries")
+      - name: Check launch contract on the installed client
+        timeout-minutes: 5
+        shell: python
+        run: |
+          import subprocess, json, os, pathlib, tempfile
+          import sys
+          sys.path.insert(0, str(pathlib.Path("tools").resolve()))
+          import prebuilt_game as sdk
+          for installation in (sdk.SMOKE, sdk.SMOKE_API):
+              path = pathlib.Path(installation, sdk.EXECUTABLE).resolve()
+              with tempfile.TemporaryDirectory() as home:
+                  env = dict(os.environ, HORIZON_HOME=home, HORIZON_LAUNCHER_HOME=home)
+                  raw = subprocess.check_output([path, "--launch-api"], env=env, cwd=home, timeout=60)
+                  api = json.loads(raw)
+                  assert api["launch_api"] == "0.1.3" and api["server_mod_http"] == 1
+                  flags = {v["name"] for v in api["options"]}
+                  assert {"--agent-session", "--agent-fps", "--control-socket"} <= flags
+                  print(installation, "supports agent sessions")
+      - name: Check installed runtime with and without native libraries using the missing-resources fixture
+        timeout-minutes: 10
+        run: python tools/prebuilt_game.py start prebuilt
+      - name: Verify runtime and API packaging on the native host
+        run: python tools/prebuilt_game.py pack prebuilt dist
