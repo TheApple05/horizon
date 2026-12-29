@@ -276,7 +276,38 @@ struct Rect {
     u1: f32,
     v1: f32,
 }
-type Faces = BTreeMap<FaceKey, Vec<Rect>>;
+// Keep isolated fragments in the map, where they need neither a
+// separate allocation nor a sort.
+enum Rects {
+    One(Rect),
+    Many(Vec<Rect>),
+}
+
+impl Rects {
+    fn add(&mut self, rect: Rect, join_row: bool) {
+        if join_row
+            && let Some(previous) = match self {
+                Self::One(r) => Some(r),
+                Self::Many(rs) => rs.last_mut(),
+            }
+            && previous.v0 == rect.v0
+            && previous.v1 == rect.v1
+            && previous.u1 == rect.u0
+        {
+            previous.u1 = rect.u1;
+            return;
+        }
+        match self {
+            Self::One(first) => {
+                let mut group = Vec::with_capacity(4);
+                group.extend([*first, rect]);
+                *self = Self::Many(group);
+            }
+            Self::Many(rs) => rs.push(rect),
+        }
+    }
+}
+type Faces = BTreeMap<FaceKey, Rects>;
 fn add_face(
     faces: &mut Faces,
     direction: Direction,
@@ -294,7 +325,7 @@ fn add_face(
         } else {
             paint.color
         };
-        let rects = faces
+        faces
             .entry(FaceKey {
                 direction,
                 plane: plane.to_bits(),
@@ -304,17 +335,8 @@ fn add_face(
                 color,
                 translucent: paint.translucent,
             })
-            .or_default();
-        if join_row
-            && let Some(previous) = rects.last_mut()
-            && previous.v0 == rect.v0
-            && previous.v1 == rect.v1
-            && previous.u1 == rect.u0
-        {
-            previous.u1 = rect.u1;
-        } else {
-            rects.push(rect);
-        }
+            .and_modify(|group| group.add(rect, join_row))
+            .or_insert(Rects::One(rect));
     }
 }
 
@@ -745,10 +767,15 @@ fn mesh_columns_with_edges(
     drop(segments);
     drop(offsets);
     let mut mesh = SectionMesh::default();
-    for (key, mut rects) in faces {
-        merge(&mut rects);
-        for rect in rects {
-            emit(&mut mesh, key, rect)
+    for (key, rects) in faces {
+        match rects {
+            Rects::One(rect) => emit(&mut mesh, key, rect),
+            Rects::Many(mut rs) => {
+                merge(&mut rs);
+                for rect in rs {
+                    emit(&mut mesh, key, rect);
+                }
+            }
         }
     }
     mesh.finish_sprite_layers();
@@ -1281,6 +1308,48 @@ fn emit_quad(mesh: &mut SectionMesh, key: FaceKey, rect: Rect, uv_scale: f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_joined_run_stays_inline_until_a_distinct_rectangle_arrives() {
+        let strip = |u0: f32, u1: f32, v0: f32| Rect {
+            u0,
+            u1,
+            v0,
+            v1: v0 + 1.0,
+        };
+        let mut group = Rects::One(strip(0.0, 1.0, 0.0));
+        for x in 1..16 {
+            group.add(strip(x as f32, (x + 1) as f32, 0.0), true);
+        }
+        let Rects::One(row) = &group else {
+            panic!("allocated for one run")
+        };
+        assert_eq!(*row, strip(0.0, 16.0, 0.0));
+
+        // A split boundary disables joining, even for adjacent strips.
+        group.add(strip(16.0, 17.0, 0.0), false);
+        let Rects::Many(rows) = &group else {
+            panic!("joined across a cut")
+        };
+        let capacity = rows.capacity();
+        group.add(strip(17.0, 18.0, 0.0), true);
+        group.add(strip(18.0, 19.0, 1.0), true);
+        group.add(strip(23.0, 24.0, 1.0), true);
+        let Rects::Many(rows) = group else {
+            panic!("lost distinct rectangles")
+        };
+        assert_eq!(rows.capacity(), capacity);
+        assert_eq!(
+            rows,
+            [
+                strip(0.0, 16.0, 0.0),
+                strip(16.0, 18.0, 0.0),
+                strip(18.0, 19.0, 1.0),
+                strip(23.0, 24.0, 1.0)
+            ]
+        );
+    }
+
     fn span(min: i16, max: i16, state: u32) -> Span {
         Span {
             min,
