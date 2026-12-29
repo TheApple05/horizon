@@ -235,11 +235,23 @@ impl Mesher {
 
 struct Segment<'a> {
     span: &'a Span,
-    min: f32,
-    max: f32,
     material: Material,
     top: bool,
     bottom: bool,
+}
+impl Segment<'_> {
+    fn min(&self) -> f32 {
+        f32::from(self.span.min)
+    }
+
+    fn max(&self) -> f32 {
+        f32::from(self.span.max)
+            - if self.material.fluid != 0 && self.top {
+                1.0 / 9.0
+            } else {
+                0.0
+            }
+    }
 }
 fn hides(neighbor: &Span, material: Material, current: &Span, current_material: Material) -> bool {
     material.opaque
@@ -264,8 +276,46 @@ struct Rect {
     u1: f32,
     v1: f32,
 }
-type Faces = BTreeMap<FaceKey, Vec<Rect>>;
-fn add_face(faces: &mut Faces, direction: Direction, plane: f32, rect: Rect, material: Material) {
+// Keep isolated fragments in the map, where they need neither a
+// separate allocation nor a sort.
+enum Rects {
+    One(Rect),
+    Many(Vec<Rect>),
+}
+
+impl Rects {
+    fn add(&mut self, rect: Rect, join_row: bool) {
+        if join_row
+            && let Some(previous) = match self {
+                Self::One(r) => Some(r),
+                Self::Many(rs) => rs.last_mut(),
+            }
+            && previous.v0 == rect.v0
+            && previous.v1 == rect.v1
+            && previous.u1 == rect.u0
+        {
+            previous.u1 = rect.u1;
+            return;
+        }
+        match self {
+            Self::One(first) => {
+                let mut group = Vec::with_capacity(4);
+                group.extend([*first, rect]);
+                *self = Self::Many(group);
+            }
+            Self::Many(rs) => rs.push(rect),
+        }
+    }
+}
+type Faces = BTreeMap<FaceKey, Rects>;
+fn add_face(
+    faces: &mut Faces,
+    direction: Direction,
+    plane: f32,
+    rect: Rect,
+    material: Material,
+    join_row: bool,
+) {
     for (overlay, paint) in material.faces.into_iter().enumerate() {
         let Some(paint) = paint else { continue };
         // The same fluid flags the section mesher sets, so the material stage's water
@@ -285,8 +335,8 @@ fn add_face(faces: &mut Faces, direction: Direction, plane: f32, rect: Rect, mat
                 color,
                 translucent: paint.translucent,
             })
-            .or_default()
-            .push(rect);
+            .and_modify(|group| group.add(rect, join_row))
+            .or_insert(Rects::One(rect));
     }
 }
 
@@ -448,6 +498,7 @@ fn mesh_columns_with_edges(
         |x, z| cell_step(x, z) == stride,
         |span| material(span, Direction::Up, [ox, oz]).fluid != 0,
     );
+    let filled = filled_columns(columns, &filled);
     // A cell's faces take the colours at its centre. The tile's neighbours'
     // columns only hide faces, so their colours never show.
     let centre = |i: usize| {
@@ -461,15 +512,20 @@ fn mesh_columns_with_edges(
         }
     };
     let mut materials = Vec::new();
-    let prepared: Vec<Vec<Segment<'_>>> = filled
+    // Group segments by column in one tile buffer. Adjacent offsets also
+    // represent empty columns and spans skipped during preparation.
+    let inputs = filled
         .iter()
-        .map(|column| column.as_ref())
-        .chain(neighbors.iter().flatten().map(|edge| edge.column))
-        .enumerate()
-        .map(|(index, column)| {
-            let at = centre(index);
-            materials.clear();
-            materials.extend(column.spans.iter().map(|s| material(s, Direction::Up, at)));
+        .copied()
+        .chain(neighbors.iter().flatten().map(|edge| edge.column));
+    let mut segments = Vec::with_capacity(inputs.clone().map(|c| c.spans.len()).sum());
+    let mut offsets = Vec::with_capacity(count + 1);
+    offsets.push(0);
+    for (index, column) in inputs.enumerate() {
+        let at = centre(index);
+        materials.clear();
+        materials.extend(column.spans.iter().map(|s| material(s, Direction::Up, at)));
+        segments.extend(
             column
                 .spans
                 .iter()
@@ -485,21 +541,24 @@ fn mesh_columns_with_edges(
                             && hides(&column.spans[i - 1], materials[i - 1], span, current));
                     Segment {
                         span,
-                        min: f32::from(span.min),
-                        max: f32::from(span.max)
-                            - if current.fluid != 0 && top {
-                                1.0 / 9.0
-                            } else {
-                                0.0
-                            },
                         material: current,
                         top,
                         bottom,
                     }
-                })
-                .collect()
-        })
-        .collect();
+                }),
+        );
+        offsets.push(segments.len());
+    }
+    let prepared = |i: usize| &segments[offsets[i]..offsets[i + 1]];
+    // Within a horizontal plane, disjoint spans give each grid square
+    // at most one face per direction and overlay. Adjacent pieces of a row
+    // can then be joined before sorting. Preserve the full sort for mixed
+    // or overlapping input, and for sides split by neighbouring tiles.
+    let join_rows = filled.iter().all(|c| {
+        c.spans
+            .windows(2)
+            .all(|pair| pair[0].min <= pair[0].max && pair[0].max <= pair[1].min)
+    });
     let mut faces = Faces::new();
     let finer_keys: FxHashSet<_> = finer.iter().copied().collect();
     let mut finer_levels: Vec<_> = finer.iter().map(|key| key.level).collect();
@@ -520,7 +579,7 @@ fn mesh_columns_with_edges(
         for x in 0..CELLS {
             let (wx, wz) = (ox + x as i32 * stride, oz + z as i32 * stride);
             let step = cell_step(x, z);
-            let column = &prepared[z * CELLS + x];
+            let column = prepared(z * CELLS + x);
             let own_sky = column.last().map_or(0, |top| top.span.light & 0xff);
             for dz in (0..stride).step_by(step as usize) {
                 for dx in (0..stride).step_by(step as usize) {
@@ -537,7 +596,7 @@ fn mesh_columns_with_edges(
                             add_face(
                                 &mut faces,
                                 Direction::Up,
-                                segment.max,
+                                segment.max(),
                                 Rect {
                                     u0: x0,
                                     v0: z0,
@@ -545,13 +604,14 @@ fn mesh_columns_with_edges(
                                     v1: z1,
                                 },
                                 segment.material,
+                                join_rows,
                             );
                         }
                         if segment.bottom {
                             add_face(
                                 &mut faces,
                                 Direction::Down,
-                                segment.min,
+                                segment.min(),
                                 Rect {
                                     u0: x0,
                                     v0: z0,
@@ -559,6 +619,7 @@ fn mesh_columns_with_edges(
                                     v1: z1,
                                 },
                                 material(segment.span, Direction::Down, centre(z * CELLS + x)),
+                                join_rows,
                             );
                         }
                         for (direction, nx, nz, edge, nw, plane, u0, u1) in [
@@ -643,7 +704,7 @@ fn mesh_columns_with_edges(
                                     u0,
                                     u1,
                                     segment,
-                                    &prepared[nz as usize * CELLS + nx as usize],
+                                    prepared(nz as usize * CELLS + nx as usize),
                                     || material(segment.span, direction, centre(z * CELLS + x)),
                                     own_sky,
                                 );
@@ -684,7 +745,7 @@ fn mesh_columns_with_edges(
                                             start,
                                             end,
                                             segment,
-                                            &prepared[edge_offsets[edge_side] + i],
+                                            prepared(edge_offsets[edge_side] + i),
                                             || {
                                                 material(
                                                     segment.span,
@@ -703,11 +764,18 @@ fn mesh_columns_with_edges(
             }
         }
     }
+    drop(segments);
+    drop(offsets);
     let mut mesh = SectionMesh::default();
-    for (key, mut rects) in faces {
-        merge(&mut rects);
-        for rect in rects {
-            emit(&mut mesh, key, rect)
+    for (key, rects) in faces {
+        match rects {
+            Rects::One(rect) => emit(&mut mesh, key, rect),
+            Rects::Many(mut rs) => {
+                merge(&mut rs);
+                for rect in rs {
+                    emit(&mut mesh, key, rect);
+                }
+            }
         }
     }
     mesh.finish_sprite_layers();
@@ -865,7 +933,19 @@ mod refinement_tests {
     }
 }
 
-/// The tile's columns with the gaps no open air reaches filled with the
+// Borrow untouched columns and substitute just the columns the flood changed.
+fn filled_columns<'a>(
+    columns: &[&'a Column],
+    changes: &'a [(usize, Column)],
+) -> [&'a Column; CELLS * CELLS] {
+    let mut filled: [&Column; CELLS * CELLS] = columns.try_into().unwrap();
+    for (i, column) in changes {
+        filled[*i] = column;
+    }
+    filled
+}
+
+/// Fill gaps no open air reaches with the
 /// material below them, or the fluid above them (kelp and seagrass leave gaps
 /// in water): a cave seen from nowhere adds no faces. A gap is open when a
 /// neighbouring column's top lies below the gap's top, so that column's open
@@ -874,14 +954,13 @@ mod refinement_tests {
 /// the sky through any clearing, where filling it raised pillars of the floor
 /// block. Unknown neighbours, and cells that `whole` rejects (they meet
 /// full-detail or finer terrain), count as open; those cells keep their gaps.
-fn fill_buried_gaps<'a>(
-    columns: &'a [&'a Column],
-    neighbors: &'a [Vec<EdgeColumn<'a>>; 4],
+fn fill_buried_gaps(
+    columns: &[&Column],
+    neighbors: &[Vec<EdgeColumn<'_>>; 4],
     stride: i32,
     whole: impl Fn(usize, usize) -> bool,
     mut fluid: impl FnMut(&Span) -> bool,
-) -> Vec<std::borrow::Cow<'a, Column>> {
-    use std::borrow::Cow;
+) -> Vec<(usize, Column)> {
     let top = |column: &Column| {
         column
             .spans
@@ -890,34 +969,40 @@ fn fill_buried_gaps<'a>(
             .find(|span| span.min < span.max)
             .map_or(i16::MIN, |span| span.max)
     };
-    // Each column's gaps: the index of the span above, the gap's bottom and top.
-    let gaps_of = |column: &Column| -> Vec<(usize, i16, i16)> {
+    struct Gap {
+        lo: i16,
+        hi: i16,
+        open: bool,
+    }
+    fn gaps_of(column: &Column) -> impl Iterator<Item = (i16, i16)> + '_ {
         column
             .spans
             .windows(2)
-            .enumerate()
-            .filter(|(_, pair)| pair[0].max < pair[1].min)
-            .map(|(k, pair)| (k + 1, pair[0].max, pair[1].min))
-            .collect()
-    };
+            .filter(|pair| pair[0].max < pair[1].min)
+            .map(|pair| (pair[0].max, pair[1].min))
+    }
     let meets =
         |(lo, hi): (i16, i16), (other_lo, other_hi): (i16, i16)| lo < other_hi && other_lo < hi;
-    let tops: [i16; CELLS * CELLS] = std::array::from_fn(|i| {
+    // Keep the flood state for all columns in one allocation. The same
+    // offsets locate each column during seeding, propagation and filling.
+    let mut offsets = [0; CELLS * CELLS + 1];
+    let mut tops = [i16::MIN; CELLS * CELLS];
+    let mut gaps = Vec::new();
+    for (i, &column) in columns.iter().enumerate() {
         if whole(i % CELLS, i / CELLS) {
-            top(columns[i])
-        } else {
-            i16::MIN
+            tops[i] = top(column);
+            gaps.extend(gaps_of(column).map(|(lo, hi)| Gap {
+                lo,
+                hi,
+                open: false,
+            }));
         }
-    });
-    let gaps: Vec<Vec<(usize, i16, i16)>> = (0..CELLS * CELLS)
-        .map(|i| {
-            if whole(i % CELLS, i / CELLS) {
-                gaps_of(columns[i])
-            } else {
-                Vec::new()
-            }
-        })
-        .collect();
+        offsets[i + 1] = gaps.len();
+    }
+    if gaps.is_empty() {
+        return Vec::new();
+    }
+    let range = |i: usize| offsets[i]..offsets[i + 1];
     let touching = |side: usize, cell: usize| {
         let (start, end) = (cell as i32 * stride, (cell as i32 + 1) * stride);
         neighbors[side]
@@ -933,11 +1018,7 @@ fn fill_buried_gaps<'a>(
     // A gap of the tile's neighbour may be open through tiles this one can't
     // see: it counts as open.
     let edge_gap = |side: usize, cell: usize, gap: (i16, i16)| {
-        touching(side, cell).any(|edge| {
-            gaps_of(edge.column)
-                .iter()
-                .any(|&(_, lo, hi)| meets((lo, hi), gap))
-        })
+        touching(side, cell).any(|edge| gaps_of(edge.column).any(|other| meets(other, gap)))
     };
     let around = |i: usize| {
         let (x, z) = (i % CELLS, i / CELLS);
@@ -950,9 +1031,11 @@ fn fill_buried_gaps<'a>(
         .into_iter()
         .flatten()
     };
-    let mut open: Vec<Vec<bool>> = gaps.iter().map(|g| vec![false; g.len()]).collect();
     let mut reached = Vec::new();
     for i in 0..CELLS * CELLS {
+        if range(i).is_empty() {
+            continue;
+        }
         let (x, z) = (i % CELLS, i / CELLS);
         let lowest = [
             if x > 0 { tops[i - 1] } else { edge(0, z) },
@@ -971,7 +1054,8 @@ fn fill_buried_gaps<'a>(
         .into_iter()
         .min()
         .unwrap_or(i16::MIN);
-        for (g, &(_, lo, hi)) in gaps[i].iter().enumerate() {
+        for g in range(i) {
+            let Gap { lo, hi, .. } = gaps[g];
             let gap = (lo, hi);
             if hi > lowest
                 || (x == 0 && edge_gap(0, z, gap))
@@ -979,17 +1063,18 @@ fn fill_buried_gaps<'a>(
                 || (z == 0 && edge_gap(2, x, gap))
                 || (z + 1 == CELLS && edge_gap(3, x, gap))
             {
-                open[i][g] = true;
+                gaps[g].open = true;
                 reached.push((i, g));
             }
         }
     }
     while let Some((i, g)) = reached.pop() {
-        let (_, lo, hi) = gaps[i][g];
+        let Gap { lo, hi, .. } = gaps[g];
         for j in around(i) {
-            for (h, &(_, other_lo, other_hi)) in gaps[j].iter().enumerate() {
-                if !open[j][h] && meets((lo, hi), (other_lo, other_hi)) {
-                    open[j][h] = true;
+            for h in range(j) {
+                let other = &mut gaps[h];
+                if !other.open && meets((lo, hi), (other.lo, other.hi)) {
+                    other.open = true;
                     reached.push((j, h));
                 }
             }
@@ -998,21 +1083,22 @@ fn fill_buried_gaps<'a>(
     columns
         .iter()
         .enumerate()
-        .map(|(i, column)| {
+        .filter_map(|(i, column)| {
             let column = *column;
-            if open[i].iter().all(|&open| open) {
-                return Cow::Borrowed(column);
+            if gaps[range(i)].iter().all(|g| g.open) {
+                return None;
             }
             let mut filled = Column {
                 surface: column.surface,
                 spans: Spans::with_capacity(column.spans.len()),
             };
+            // Replay this column's gaps in order, even when two
+            // neighbouring filled spans coalesce in the result.
+            let mut state = gaps[range(i)].iter();
             for (k, &span) in column.spans.iter().enumerate() {
                 let mut span = span;
-                let buried = gaps[i]
-                    .iter()
-                    .zip(&open[i])
-                    .any(|(&(above, _, _), &open)| above == k && !open);
+                let buried =
+                    k > 0 && column.spans[k - 1].max < span.min && !state.next().unwrap().open;
                 if buried && let Some(below) = filled.spans.last_mut() {
                     if fluid(&span) {
                         span.min = below.max;
@@ -1022,7 +1108,7 @@ fn fill_buried_gaps<'a>(
                 }
                 filled.push(span);
             }
-            Cow::Owned(filled)
+            Some((i, filled))
         })
         .collect()
 }
@@ -1063,28 +1149,35 @@ fn add_side(
         let split = open.clamp(v0, v1);
         for (v0, v1, material) in [(v0, split, side), (split, v1, lit)] {
             if v0 < v1 {
-                add_face(faces, direction, plane, Rect { u0, v0, u1, v1 }, material);
+                add_face(
+                    faces,
+                    direction,
+                    plane,
+                    Rect { u0, v0, u1, v1 },
+                    material,
+                    false,
+                );
             }
         }
     };
-    let mut floor = segment.min;
+    let mut floor = segment.min();
     for next in neighbor {
-        if next.max <= floor
-            || next.min >= segment.max
+        if next.max() <= floor
+            || next.min() >= segment.max()
             || !hides(next.span, next.material, segment.span, segment.material)
         {
             continue;
         }
-        if floor < next.min {
-            add(floor, next.min.min(segment.max));
+        if floor < next.min() {
+            add(floor, next.min().min(segment.max()));
         }
-        floor = floor.max(next.max);
-        if floor >= segment.max {
+        floor = floor.max(next.max());
+        if floor >= segment.max() {
             break;
         }
     }
-    if floor < segment.max {
-        add(floor, segment.max);
+    if floor < segment.max() {
+        add(floor, segment.max());
     }
 }
 
@@ -1215,6 +1308,48 @@ fn emit_quad(mesh: &mut SectionMesh, key: FaceKey, rect: Rect, uv_scale: f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_joined_run_stays_inline_until_a_distinct_rectangle_arrives() {
+        let strip = |u0: f32, u1: f32, v0: f32| Rect {
+            u0,
+            u1,
+            v0,
+            v1: v0 + 1.0,
+        };
+        let mut group = Rects::One(strip(0.0, 1.0, 0.0));
+        for x in 1..16 {
+            group.add(strip(x as f32, (x + 1) as f32, 0.0), true);
+        }
+        let Rects::One(row) = &group else {
+            panic!("allocated for one run")
+        };
+        assert_eq!(*row, strip(0.0, 16.0, 0.0));
+
+        // A split boundary disables joining, even for adjacent strips.
+        group.add(strip(16.0, 17.0, 0.0), false);
+        let Rects::Many(rows) = &group else {
+            panic!("joined across a cut")
+        };
+        let capacity = rows.capacity();
+        group.add(strip(17.0, 18.0, 0.0), true);
+        group.add(strip(18.0, 19.0, 1.0), true);
+        group.add(strip(23.0, 24.0, 1.0), true);
+        let Rects::Many(rows) = group else {
+            panic!("lost distinct rectangles")
+        };
+        assert_eq!(rows.capacity(), capacity);
+        assert_eq!(
+            rows,
+            [
+                strip(0.0, 16.0, 0.0),
+                strip(16.0, 18.0, 0.0),
+                strip(18.0, 19.0, 1.0),
+                strip(23.0, 24.0, 1.0)
+            ]
+        );
+    }
+
     fn span(min: i16, max: i16, state: u32) -> Span {
         Span {
             min,
@@ -1403,6 +1538,154 @@ mod tests {
         (p(1) - p(0)).cross(p(2) - p(0))
     }
     #[test]
+    fn repeated_sides_at_a_split_edge_keep_the_sorted_intervals() {
+        let mut columns = columns();
+        columns[0].spans = vec![span(0, 4, 1), span(0, 4, 1)].into();
+        let air = Column::default();
+        let mut neighbors = std::array::from_fn(|_| Vec::new());
+        neighbors[2] = (0..2)
+            .map(|start| EdgeColumn {
+                start,
+                end: start + 1,
+                column: &air,
+                unknown: false,
+            })
+            .collect();
+        let columns: Vec<_> = columns.iter().collect();
+        let mesh = mesh_columns_with_edges(
+            TileKey {
+                x: -1,
+                z: 0,
+                level: 1,
+            },
+            &columns,
+            &FxHashSet::default(),
+            None,
+            &neighbors,
+            &[],
+            material,
+        );
+        let intervals: Vec<_> = mesh
+            .solid
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|q| normal(q).z < 0.0)
+            .map(|q| {
+                let xs = q.map(|v| v.pos[0] as i32);
+                (*xs.iter().min().unwrap(), *xs.iter().max().unwrap())
+            })
+            .collect();
+        // Each span contributes one copy of each half. Sorted by start,
+        // only the middle pair touches, leaving an extra half on each end.
+        assert_eq!(intervals, [(0, 1), (0, 2), (1, 2)]);
+    }
+
+    #[test]
+    fn merged_faces_match_the_air_reachable_from_outside_the_tile() {
+        use std::collections::BTreeSet;
+        let mut random = 0xdcd3_6371u32;
+        for case in 0..12 {
+            let mut columns = columns();
+            let mut solid = FxHashSet::default();
+            for (i, column) in columns.iter_mut().enumerate() {
+                let x = (i % CELLS) as i32;
+                let z = (i / CELLS) as i32;
+                random ^= random << 13;
+                random ^= random >> 17;
+                random ^= random << 5;
+                let mask = match case {
+                    // A cavity and the same cavity with an exit in the north wall.
+                    0 | 1 if (1..15).contains(&x) && (1 - case..15).contains(&z) => 0x81,
+                    0 | 1 => 0xff,
+                    2 if (x + z) % 2 == 0 => 0,
+                    2 => 0xff,
+                    _ => random as u8 | 1,
+                };
+                for y in 0..8 {
+                    if mask & (1 << y) != 0 {
+                        solid.insert([x, y, z]);
+                        column.push(span(y as i16, y as i16 + 1, 1));
+                    }
+                }
+            }
+            // Flood one voxel at a time from outside. Each air-to-solid
+            // crossing expects one unit face with its normal towards air.
+            let mut expected = BTreeSet::new();
+            let mut seen = FxHashSet::default();
+            let mut air = vec![[-1, -1, -1]];
+            while let Some(p) = air.pop() {
+                if !seen.insert(p) {
+                    continue;
+                }
+                for axis in 0..3 {
+                    for step in [-1, 1] {
+                        let mut next = p;
+                        next[axis] += step;
+                        if solid.contains(&next) {
+                            expected.insert((next, axis, -step));
+                        } else if (-1..=[16, 8, 16][axis]).contains(&next[axis]) {
+                            air.push(next);
+                        }
+                    }
+                }
+            }
+            let output = mesh(&columns);
+            assert_eq!(output.sprite_layers, [1]);
+            assert!(output.translucent.is_empty());
+            let (faces, tail) = output.solid.as_chunks::<4>();
+            assert!(tail.is_empty());
+            for q in faces {
+                let normal = normal(q);
+                let axis = (0..3).find(|&a| normal[a] != 0.0).unwrap();
+                let sign = normal[axis].signum() as i32;
+                let mut low = [i32::MAX; 3];
+                let mut high = [i32::MIN; 3];
+                for vertex in q {
+                    assert_eq!(
+                        (vertex.layer, vertex.light, vertex.color),
+                        (1, 240, u32::MAX)
+                    );
+                    for a in 0..3 {
+                        let value = vertex.pos[a];
+                        assert_eq!(value.fract(), 0.);
+                        low[a] = low[a].min(value as i32);
+                        high[a] = high[a].max(value as i32);
+                    }
+                }
+                let (u, v) = [(2, 1), (0, 2), (0, 1)][axis];
+                assert_eq!(low[axis], high[axis]);
+                assert_eq!(
+                    normal[axis].abs(),
+                    ((high[u] - low[u]) * (high[v] - low[v])) as f32
+                );
+                for vertex in q {
+                    assert_eq!(
+                        tiled_uv(vertex),
+                        [
+                            vertex.pos[u] - low[u] as f32,
+                            high[v] as f32 - vertex.pos[v]
+                        ]
+                    );
+                }
+                low[axis] -= i32::from(sign > 0);
+                high[axis] = low[axis] + 1;
+                for x in low[0]..high[0] {
+                    for y in low[1]..high[1] {
+                        for z in low[2]..high[2] {
+                            assert!(
+                                expected.remove(&([x, y, z], axis, sign)),
+                                "unexpected or duplicate face in case {case} at {x}, {y}, {z}"
+                            );
+                        }
+                    }
+                }
+            }
+            assert!(expected.is_empty(), "missing faces in case {case}");
+        }
+    }
+
+    #[test]
     fn flat_solid_cube_merges_to_six_faces_with_block_scaled_uvs() {
         let mut columns = columns();
         for column in &mut columns {
@@ -1541,7 +1824,8 @@ mod tests {
         let neighbors = [vec![hill()], vec![hill()], vec![hill()], vec![hill()]];
         let fill = |columns: &[Column]| -> Vec<Vec<Span>> {
             let columns: Vec<&Column> = columns.iter().collect();
-            fill_buried_gaps(&columns, &neighbors, 1, |_, _| true, |_| false)
+            let changes = fill_buried_gaps(&columns, &neighbors, 1, |_, _| true, |_| false);
+            filled_columns(&columns, &changes)
                 .iter()
                 .map(|filled| filled.spans.as_slice().to_vec())
                 .collect()
