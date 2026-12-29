@@ -108,14 +108,34 @@ static MINIMUM: LazyLock<[f32; 24]> = LazyLock::new(|| {
     })
 });
 
-fn steps(power: f32, threshold: &[f32; 24]) -> u32 {
-    // Use the nearest whole step only as an index. The exact thresholds
-    // decide which side of the transition to take.
-    let n = (power * (1.0 / DECAY) + 0.5) as usize;
-    if n > 0 && n < 24 && threshold[n - 1] <= power && (n == 23 || power < threshold[n + 1]) {
-        return n as u32 + u32::from(power >= threshold[n]);
+// A normal air ray starts at 2.8..=5.2. In [2, 8), five
+// mantissa bits give buckets at most 1/8 wide. Each crosses at
+// most one power threshold. Only the final comparison is numeric,
+// with the same exact f32 transition as the full walk.
+const BASE: u32 = 2.0f32.to_bits();
+const SHIFT: u32 = 18;
+type Cutoffs = [(u32, f32); 64];
+static CUTOFFS: LazyLock<Cutoffs> = LazyLock::new(|| {
+    std::array::from_fn(|i| {
+        let lo = BASE + ((i as u32) << SHIFT);
+        let n = MINIMUM.partition_point(|&v| v.to_bits() < lo);
+        assert!(
+            MINIMUM
+                .get(n + 1)
+                .is_none_or(|v| v.to_bits() >= lo + (1 << SHIFT))
+        );
+        (n as u32, MINIMUM.get(n).copied().unwrap_or(f32::INFINITY))
+    })
+});
+
+#[inline]
+fn steps(power: f32, cutoff: &Cutoffs) -> u32 {
+    let key = power.to_bits().wrapping_sub(BASE) >> SHIFT;
+    if let Some(&(n, edge)) = cutoff.get(key as usize) {
+        n + u32::from(power >= edge)
+    } else {
+        MINIMUM.partition_point(|&p| p <= power) as u32
     }
-    threshold.partition_point(|&p| p <= power) as u32
 }
 
 pub(super) fn gather<C>(
@@ -132,7 +152,7 @@ pub(super) fn gather<C>(
     fresh[START] = 0;
     order[0] = START as u16;
     let mut count = 1;
-    let cutoff = &*MINIMUM;
+    let cutoff = &*CUTOFFS;
     for (ray, (&delta, &mask)) in DELTAS.iter().zip(masks).enumerate() {
         let power = 4.0 * (0.7 + draw(ctx) * 0.6);
         let mut live = ((1u32 << steps(power, cutoff)) - 1) & mask;
@@ -158,6 +178,15 @@ mod tests {
 
     #[test]
     fn exact_transitions_and_required_prefix() {
+        // Check both sides of every bucket boundary, including the
+        // transitions into and out of the lookup range.
+        for i in 0..=64 {
+            let lo = f32::from_bits(BASE + (i << SHIFT));
+            for power in [lo.next_down(), lo, lo.next_up()] {
+                let expected = MINIMUM.partition_point(|&p| p <= power);
+                assert_eq!(steps(power, &CUTOFFS) as usize, expected);
+            }
+        }
         // Include the two neighbours of every exact strength transition.
         for &edge in MINIMUM.iter().skip(1) {
             for power in [edge.next_down(), edge, edge.next_up()] {
@@ -167,11 +196,11 @@ mod tests {
                     p -= DECAY;
                     n += 1;
                 }
-                assert_eq!(steps(power, &MINIMUM), n);
+                assert_eq!(steps(power, &CUTOFFS), n);
             }
         }
-        assert!(steps(4.0 * 0.7, &MINIMUM) as usize > LAST_CERTAIN);
-        assert_eq!(steps(4.0 * (0.7 + 0.6), &MINIMUM), 24);
+        assert!(steps(4.0 * 0.7, &CUTOFFS) as usize > LAST_CERTAIN);
+        assert_eq!(steps(4.0 * (0.7 + 0.6), &CUTOFFS), 24);
     }
 
     #[test]
