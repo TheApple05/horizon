@@ -127,6 +127,10 @@ pub struct Arena {
     /// Tests: GPU-local pages fail as if video memory were full.
     #[cfg(test)]
     video_memory_full: bool,
+    // Tests can reject both local and host allocations while keeping
+    // existing ranges writable.
+    #[cfg(test)]
+    pub(super) block_growth: bool,
 }
 
 impl Arena {
@@ -210,6 +214,8 @@ impl Arena {
             spilled: false,
             #[cfg(test)]
             video_memory_full: false,
+            #[cfg(test)]
+            block_growth: false,
         }
     }
     /// A buffer of `capacity` vertices in video memory or, when that is full,
@@ -222,6 +228,10 @@ impl Arena {
         capacity: u64,
         spill: bool,
     ) -> Option<(wgpu::Buffer, bool)> {
+        #[cfg(test)]
+        if self.block_growth {
+            return None;
+        }
         let usage = self.usage | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC;
         let (label, bytes) = ("Section buffer arena", capacity * self.stride);
         #[cfg(test)]
@@ -377,6 +387,45 @@ impl Arena {
             });
         self.pages[index] = Some(page);
         Some((index as u32, start))
+    }
+    /// Ensure a range will fit once `old` is returned. Keep its data and
+    /// ownership intact until the other arenas have room too. No allocations
+    /// or compaction may intervene between this check and the replacement.
+    pub(super) fn prepare_replacement(
+        &mut self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        vertices: u64,
+        old: Option<(u32, u64, u64)>,
+    ) -> bool {
+        if vertices == 0 {
+            return true;
+        }
+        if let Some((page, start, count)) = old
+            && self.closing != Some(page)
+        {
+            let span = Self::span(count);
+            if vertices <= span {
+                return true;
+            }
+            let free = &self.pages[page as usize].as_ref().unwrap().free.0;
+            let before = free
+                .range(..start)
+                .next_back()
+                .filter(|&(&at, &len)| at + len == start)
+                .map_or(0, |(_, &len)| len);
+            let after = free.get(&(start + span)).copied().unwrap_or(0);
+            if vertices <= before + span + after {
+                return true;
+            }
+        }
+        // Also allow an independent hole, page growth or a new page.
+        // A successful allocation leaves at least this much room afterwards.
+        let Some((page, start)) = self.alloc(device, encoder, vertices) else {
+            return false;
+        };
+        self.release(page, start, vertices);
+        true
     }
     /// A range of `vertices` in a page that exists already and is not being
     /// emptied: never grows the arena.

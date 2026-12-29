@@ -27,3 +27,17 @@ for check in 'upload readback mips' 'upload readback tiles' 'upload readback gro
         exit 1
     fi
 done
+
+# The full renderer needs a private display even when drawing offscreen.
+export HORIZON_HOME="$scratch/game" HORIZON_LAUNCHER_HOME="$scratch/launcher"
+export XDG_DATA_HOME="$scratch/data" XDG_CONFIG_HOME="$scratch/config" XDG_CACHE_HOME="$scratch/cache"
+export HORIZON_LAUNCHER_NO_SELF_UPDATE=1 HORIZON_NO_AUDIO=1 HORIZON_TELEMETRY_URL=off
+export HORIZON_LAUNCHER_TRASH="$scratch/trash" HORIZON_LAUNCHER_CLIPBOARD="$scratch/clip"
+export HORIZON_LAUNCHER_DESKTOP="$scratch/desktop"
+xvfb-run -a -s "-screen 0 640x480x24 -nolisten tcp" "$@" \
+    gfx::lod::pressure::allocation_failure_holds_the_handoff -- \
+    --ignored --show-output --test-threads=1 | tee "$scratch/handoff"
+if [[ $(grep -Fxc "handoff check allocation Vulkan Cpu" "$scratch/handoff") != 1 ]]; then
+    echo "Expected one completed LOD handoff on software Vulkan" >&2
+    exit 1
+fi
