@@ -15,12 +15,14 @@ struct ClientAir {
 
 impl ClientAir {
     fn contains(&self, p: Vec3) -> bool {
-        self.low[0] <= p.x && p.x <= self.high[0]
-            && self.low[1] <= p.y && p.y <= self.high[1]
-            && self.low[2] <= p.z && p.z <= self.high[2]
+        self.low[0] <= p.x
+            && p.x <= self.high[0]
+            && self.low[1] <= p.y
+            && p.y <= self.high[1]
+            && self.low[2] <= p.z
+            && p.z <= self.high[2]
     }
 }
-
 
 use horizon_client::entity_rules::EntityRules;
 use horizon_client::{Result, collisions::SceneCollisions, mobs::Who};
@@ -294,9 +296,16 @@ impl PrimedTnt {
         }
         let sweep = self.bounds().expand_towards(wanted);
         let (lo, hi) = horizon_client::block_contact::cells(sweep, -1.01);
-        if !lo.iter().chain(&hi).all(|&p| (-1_000_000_000..1_000_000_000).contains(&p))
-            || border.is_some_and(|b| b.is_inside_close_to_border(self.position.x, self.position.z, sweep))
-            || horizon_client::block_contact::may_hold_near(world, lo, hi, |state| state != world.air)
+        if !lo
+            .iter()
+            .chain(&hi)
+            .all(|&p| (-1_000_000_000..1_000_000_000).contains(&p))
+            || border.is_some_and(|b| {
+                b.is_inside_close_to_border(self.position.x, self.position.z, sweep)
+            })
+            || horizon_client::block_contact::may_hold_near(world, lo, hi, |state| {
+                state != world.air
+            })
         {
             return false;
         }
@@ -346,15 +355,15 @@ impl PrimedTnt {
             ]
             .into_iter()
             .all(|hook| {
-                !mod_api::__private::has_scoped_hook(hook)
-                    && !mod_api::__private::listened(hook)
+                !mod_api::__private::has_scoped_hook(hook) && !mod_api::__private::listened(hook)
             })
             && !collision.may_collide(world.air)
             && fluids.fluid(world.air).kind() == horizon_world::fluid::FluidKind::Empty
             && let Some(blocks) = blocks
         {
             // Air has one bound speed factor throughout this generation.
-            let speed = horizon_client::motion::air_speed_factor_at(world, blocks, context, Vec3::ZERO);
+            let speed =
+                horizon_client::motion::air_speed_factor_at(world, blocks, context, Vec3::ZERO);
             let advance = |t: &mut Self, air: &mut Option<ClientAir>, floors: &mut FlatFloors| {
                 let mut wanted = t.velocity;
                 wanted.y -= t.get_gravity();
@@ -372,7 +381,16 @@ impl PrimedTnt {
                         return;
                     }
                 }
-                let _ = t.tick(world, collision, assets, facts, fluids, context, border, Some(blocks));
+                let _ = t.tick(
+                    world,
+                    collision,
+                    assets,
+                    facts,
+                    fluids,
+                    context,
+                    border,
+                    Some(blocks),
+                );
             };
             if !horizon_client::par::can_share_frame() {
                 let mut finish = finish;
@@ -391,7 +409,9 @@ impl PrimedTnt {
                 let mut floors = FlatFloors::default();
                 let mut any = false;
                 for chunk in part {
-                    let mut rows = chunk.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let mut rows = chunk
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
                     for t in rows.by_ref() {
                         advance(t, &mut air, &mut floors);
                         any |= t.fuse <= 0;
