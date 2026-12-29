@@ -177,7 +177,7 @@ def check_entry(previous, slot, size):
     check(0 < size <= 8 * MAX_RECORD, "invalid chunk size")
 
 
-def frame(key, rows, plan):
+def frame(key, rows, plan, *, encode_page=encode):
     check(1 <= len(plan) <= len(rows) <= 1024, "invalid partition size")
     check(sum(len(raw) for _, _, raw in rows) <= MAX_INPUT, "region over cap")
     rx, rz = rows[0][0] >> 5, rows[0][1] >> 5
@@ -189,7 +189,7 @@ def frame(key, rows, plan):
     for width, codec in plan:
         check(width in WIDTHS and codec in CODECS and at + width <= len(rows), "bad page")
         part = rows[at:at + width]
-        data = encode(part, codec)
+        data = encode_page(part, codec)
         crc = zlib.crc32(b"".join(r[2] for r in part))
         directory.extend(PAGE.pack(CODECS.index(codec), width, start + len(payload), len(data), crc))
         for x, z, raw in part:
