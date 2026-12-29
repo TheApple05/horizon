@@ -1,6 +1,7 @@
 //! Planned tiles in one table. A node has exactly one split decision.
 use super::{FxHashSet, MAX_LEVEL, TileKey};
 use std::hash::{Hash, Hasher};
+use std::sync::Arc;
 
 /// Each coordinate is a signed chunk index or coarser. The high 56 bits
 /// hold x then z. The low byte holds the level and one split bit.
@@ -51,12 +52,72 @@ impl Hash for Node {
     }
 }
 
-#[derive(Clone, Default)]
+/// A plan can be replaced before it ever sends a mesh job. Allocate
+/// the shared owner only when the first batch needs one.
+pub(super) enum Storage {
+    Local(Nodes),
+    Shared(Arc<Nodes>),
+}
+
+impl Default for Storage {
+    fn default() -> Self {
+        Self::Local(Nodes::default())
+    }
+}
+
+impl std::ops::Deref for Storage {
+    type Target = Nodes;
+
+    fn deref(&self) -> &Nodes {
+        match self {
+            Self::Local(nodes) => nodes,
+            Self::Shared(nodes) => nodes,
+        }
+    }
+}
+
+impl Storage {
+    // Drop the allocation before building the next view when no jobs
+    // still read this one. Its nodes remain available for split history.
+    pub(super) fn reclaim(&mut self) {
+        if let Self::Shared(owner) = self
+            && let Some(nodes) = Arc::get_mut(owner)
+        {
+            *self = Self::Local(std::mem::take(nodes));
+        }
+    }
+
+    pub(super) fn share(&mut self) -> Arc<Nodes> {
+        match self {
+            Self::Shared(owner) => owner.clone(),
+            Self::Local(nodes) => {
+                let owner = Arc::new(std::mem::take(nodes));
+                *self = Self::Shared(owner.clone());
+                owner
+            }
+        }
+    }
+}
+
+// Tests can edit a synthetic plan after dispatch. The renderer always
+// builds a new plan when its view changes.
+#[cfg(test)]
+impl std::ops::DerefMut for Storage {
+    fn deref_mut(&mut self) -> &mut Nodes {
+        match self {
+            Self::Local(nodes) => nodes,
+            Self::Shared(nodes) => Arc::make_mut(nodes),
+        }
+    }
+}
+
+#[derive(Default)]
+#[cfg_attr(test, derive(Clone))]
 pub(super) struct Nodes {
     entries: FxHashSet<Node>,
-    // Inclusive block bounds, so even the last block fits. Synthetic
-    // plans without a root grid can still search every level.
-    grid: Option<([i32; 4], u8)>,
+    // First block, inclusive offsets of the last block and root level.
+    // Synthetic plans without a root grid can still search every level.
+    grid: Option<([i32; 2], [u32; 2], u8)>,
 }
 
 impl Nodes {
@@ -66,7 +127,11 @@ impl Nodes {
             let [x, _, z] = first.origin();
             let [u, _, w] = last.origin();
             let end = last.size() - 1;
-            self.grid = Some(([x, z, u + end, w + end], first.level));
+            self.grid = Some((
+                [x, z],
+                [x.abs_diff(u + end), z.abs_diff(w + end)],
+                first.level,
+            ));
         }
     }
 
@@ -100,24 +165,26 @@ impl Nodes {
     /// The finest planned tile here must be a leaf. Missing children
     /// outside the view do not turn a split parent into a leaf.
     pub(super) fn planned_leaf(&self, wx: i32, wz: i32) -> bool {
-        let top = if let Some(([x, z, u, w], level)) = self.grid {
-            if wx < x || wx > u || wz < z || wz > w {
+        let top = if let Some(([x, z], [dx, dz], level)) = self.grid {
+            // A negative offset wraps beyond the view. Both the offset
+            // and the inclusive limit fit even across the signed extremes.
+            if (wx.wrapping_sub(x) as u32 > dx) | (wz.wrapping_sub(z) as u32 > dz) {
                 return false;
             }
             level
         } else {
             MAX_LEVEL
         };
-        (0..=top)
-            .find_map(|level| {
-                let key = TileKey {
-                    x: wx >> (level + 4),
-                    z: wz >> (level + 4),
-                    level,
-                };
-                self.entries.get(&Node::new(key, false))
-            })
-            .is_some_and(|n| !n.split())
+        let (mut x, mut z) = (wx >> 4, wz >> 4);
+        for level in 0..=top {
+            let key = TileKey { x, z, level };
+            if let Some(node) = self.entries.get(&Node::new(key, false)) {
+                return !node.split();
+            }
+            x >>= 1;
+            z >>= 1;
+        }
+        false
     }
 }
 
@@ -168,6 +235,29 @@ mod tests {
             assert!(nodes.planned_leaf(wx, wz));
             assert!(!nodes.planned_leaf(wx ^ (root.size() / 2), wz));
             assert!(!nodes.planned_leaf(wx, wz ^ (root.size() / 2)));
+        }
+    }
+
+    #[test]
+    fn a_leaf_and_its_wrapped_counterpart_stay_in_different_views() {
+        for level in 0..=MAX_LEVEL {
+            for (x, other) in [(i32::MAX, i32::MIN), (i32::MIN, i32::MAX)] {
+                let at = |wx: i32| TileKey {
+                    x: wx >> (level + 4),
+                    z: 0,
+                    level,
+                };
+                let mut nodes = Nodes::default();
+                nodes.set_grid(&[at(x)]);
+                nodes.insert(at(x));
+                assert!(nodes.planned_leaf(x, 0));
+                assert!(!nodes.planned_leaf(other, 0));
+                // A grid spanning the two extremes needs an unsigned offset.
+                nodes.set_grid(&[at(i32::MIN), at(i32::MAX)]);
+                nodes.insert(at(other));
+                assert!(nodes.planned_leaf(other, 0));
+                assert!(nodes.planned_leaf(x, 0));
+            }
         }
     }
 
