@@ -1,103 +1,131 @@
-name: Intel Mac developer SDK integration
+name: World entry integration
 on:
   push:
     branches: [agent-ci-headless-4a030670]
     paths: [.github/workflows/agent-checks.yml]
 permissions:
   contents: read
-env:
-  HORIZON_TELEMETRY_URL: "off"
-  HORIZON_NO_AUDIO: "1"
-  CARGO_BUILD_JOBS: "2"
-  CMAKE_BUILD_PARALLEL_LEVEL: "2"
 jobs:
-  sdk:
+  world:
+    name: Verify world entry on Windows
     if: github.repository == 'TheApple05/horizon'
-    name: Build and test the native Intel Mac SDK on macOS 26
-    runs-on: macos-26-intel
-    timeout-minutes: 355
-    defaults:
-      run:
-        shell: bash
+    runs-on: windows-2025
+    timeout-minutes: 100
+    env:
+      SOURCE: 900f6dfc45e8692a0f38f636ebb2416464f7da0e
+      HORIZON_TELEMETRY_URL: "off"
+      HORIZON_NO_AUDIO: "1"
+      HORIZON_LAUNCHER_NO_SELF_UPDATE: "1"
+      RUSTFLAGS: "-Zthreads=2 -Cdebuginfo=0"
+      CARGO_INCREMENTAL: "0"
+      CARGO_BUILD_JOBS: "2"
+      CMAKE_BUILD_PARALLEL_LEVEL: "2"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_DEV_OPT_LEVEL: "1"
+      CARGO_PROFILE_DEV_CODEGEN_UNITS: "48"
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          ref: 900f6dfc45e8692a0f38f636ebb2416464f7da0e
           persist-credentials: false
-          ref: 2009126781b77a624ac4b4d23974381f76156331
-      - name: Check the integrated source tree
-        shell: bash
-        run: |
-          test "$(git rev-parse HEAD)" = 2009126781b77a624ac4b4d23974381f76156331
-          test "$(git rev-parse HEAD^{tree})" = 30003f4947065642e53f404e501ca40c7b2b6e02
-          echo "Client ccb6e208 and tools 6423f89b on main ec103f73"
-      - id: rust
-        run: echo "version=$(cat tools/ci/rust-version)" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: "3.12"
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
         with:
-          toolchain: ${{ steps.rust.outputs.version }}-x86_64-apple-darwin
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: '3.12'
-      - run: bash -n tools/ci/fn_replace_check.sh
-      - name: Exact compiler host
-        env:
-          TARGET: x86_64-apple-darwin
-          ARCH: x86_64
-        run: |
-          test "$(uname -m)" = "$ARCH"
-          rustc -vV | grep -Fx "host: $TARGET"
-      - name: Build SDK from this revision
-        timeout-minutes: 321
-        env:
-          # The client SDK builder already forces this for its game and libraries.
-          # Apply the same setting to the one-off stage tool to avoid a thin LTO pass.
-          CARGO_PROFILE_RELEASE_LTO: "false"
-          HORIZON_SDK_TIMINGS: "1"
-        run: |
-          sw_vers -productVersion
-          xcrun --sdk macosx --show-sdk-version
-          df -h .
-          python tools/prebuilt_game.py build prebuilt
-          df -h .
-      - name: Check SDK exports
-        run: python tools/prebuilt_game.py exports prebuilt
-      - name: Link two dependent starter mods against the SDK alone
-        run: python tools/prebuilt_game.py smoke prebuilt
-      - name: Require native Intel clients and libraries for both smoke installs
+          toolchain: 1.99.1-x86_64-pc-windows-msvc
+      - name: Verify the combined source and compiler revision
         shell: python
         run: |
+          import os, subprocess as sp
           from pathlib import Path
-          import sys, subprocess
-          sys.path.insert(0, str(Path("tools").resolve()))
-          import prebuilt_game as sdk
-          lipo = subprocess.check_output(["xcrun","--find","lipo"],text=True).strip()
-          for installation in (sdk.SMOKE, sdk.SMOKE_API):
-              runtime = Path(installation)
-              libraries = sorted(runtime.rglob("*.dylib"))
-              assert libraries, "Expected dynamic libraries in the smoke install"
-              for item in [runtime / sdk.EXECUTABLE, *libraries]:
-                  subprocess.run([lipo,item,"-verify_arch","x86_64"],check=True)
-              print(installation, "verified x86_64 executable and",len(libraries),"libraries")
-      - name: Check launch contract on the installed client
-        timeout-minutes: 5
+          assert sp.check_output(['git','rev-parse','HEAD'],text=True).strip() == os.environ['SOURCE']
+          assert sp.check_output(['git','rev-parse','HEAD^{tree}'],text=True).strip() == '33fee26c955450c24b7131ca4cf185d9ed0c6ba7'
+          assert Path('tools/ci/rust-version').read_text().strip() == '1.99.1'
+          print("Client ccb6e208 and tools 6423f89b on Horizon 3b8fba52")
+      - name: Build client tests with no game data and require the Safe Mode cases
         shell: python
         run: |
-          import subprocess, json, os, pathlib, tempfile
-          import sys
-          sys.path.insert(0, str(pathlib.Path("tools").resolve()))
-          import prebuilt_game as sdk
-          for installation in (sdk.SMOKE, sdk.SMOKE_API):
-              path = pathlib.Path(installation, sdk.EXECUTABLE).resolve()
-              with tempfile.TemporaryDirectory() as home:
-                  env = dict(os.environ, HORIZON_HOME=home, HORIZON_LAUNCHER_HOME=home)
-                  raw = subprocess.check_output([path, "--launch-api"], env=env, cwd=home, timeout=60)
-                  api = json.loads(raw)
-                  assert api["launch_api"] == "0.1.3" and api["server_mod_http"] == 1
-                  flags = {v["name"] for v in api["options"]}
-                  assert {"--agent-session", "--agent-fps", "--control-socket"} <= flags
-                  print(installation, "supports agent sessions")
-      - name: Check installed runtime with and without native libraries using the missing-resources fixture
-        timeout-minutes: 10
-        run: python tools/prebuilt_game.py start prebuilt
-      - name: Verify runtime and API packaging on the native host
-        run: python tools/prebuilt_game.py pack prebuilt dist
+          import os, shutil, subprocess as sp, json
+          from pathlib import Path
+          out = Path(os.environ['RUNNER_TEMP']) / 'qualification'
+          out.mkdir()
+          cfg = [word for name in ['horizon-client','horizon-client-lib','horizon-client-render']
+                 for option in ['opt-level=0','codegen-units=128']
+                 for word in ['--config',f'profile.dev.package.{name}.{option}']]
+          messages = sp.check_output(['cargo','test','--no-run','--profile','dev','-p','horizon-client',
+                                      '--lib','--message-format=json-render-diagnostics','--locked',*cfg])
+          tests, = [Path(row['executable']).resolve() for row in map(json.loads,messages.splitlines())
+                    if row.get('executable') and row['profile']['test']]
+          assert tests.is_file() and tests.is_relative_to(Path('target/debug').resolve())
+          listing=sp.check_output([tests,'--list','--ignored','datapack_failure_tests::','control_input_tests::'],text=True)
+          assert 'isolated_control_disconnect_abandons_queued_input: test' in listing
+          assert 'a_world_with_a_broken_pack_opens_in_safe_mode_and_recovers: test' in listing
+          assert 'a_new_world_whose_packs_cannot_be_copied_is_not_created: test' in listing
+          assert listing.count(': test') == 8
+          print("Eight data-backed tests present for separate execution.")
+          shutil.copyfile(tests, out / 'world_tests.exe')
+      - name: Test ordinary save selection and agent controls
+        timeout-minutes: 6
+        shell: python
+        run: |
+          import os, subprocess as sp, tempfile
+          from pathlib import Path
+          exe=Path(os.environ['RUNNER_TEMP']) / 'qualification/world_tests.exe'
+          with tempfile.TemporaryDirectory() as root:
+              env=dict(os.environ)
+              for key in ('HORIZON_HOME','HORIZON_LAUNCHER_HOME','XDG_DATA_HOME','XDG_CONFIG_HOME'):
+                  folder=Path(root)/key
+                  folder.mkdir()
+                  env[key]=str(folder)
+              for selection in ('existing_save_tests::','agent'):
+                  result=sp.check_output([exe,selection,'--test-threads=1'],text=True,cwd=root,env=env,timeout=140)
+                  assert ' ... ok' in result
+                  print(selection,result.split('test result:')[-1].strip())
+      - name: Encrypt only the world test executable
+        shell: python
+        run: |
+          import pathlib, os, subprocess, zipfile, json, hashlib
+          tmp = pathlib.Path(os.environ['RUNNER_TEMP'])
+          folder = tmp / 'qualification'
+          cert = tmp / 'recipient.crt'
+          cert.write_text("""-----BEGIN CERTIFICATE-----
+          MIIEFTCCAn2gAwIBAgIUDDuM2LkdPABabUHdV67ruGmOr4IwDQYJKoZIhvcNAQEL
+          BQAwGjEYMBYGA1UEAwwPd2luZG93bGVzcy10ZXN0MB4XDTI2MTIyNzE5NDQzN1oX
+          DTI2MTIzMDE5NDQzN1owGjEYMBYGA1UEAwwPd2luZG93bGVzcy10ZXN0MIIBojAN
+          BgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAw8/oTkyJz/gpCiQlM52tiZmIaeA9
+          f4iijWrrELVDO4hc4zRtfwt9wZkIqe9CWPywJ0ergmePnM+eGKLy8hJ1DRKf7mPw
+          fHHQr67DNP77zhOsT2GfTe65plBpX7mMkT+tInalJ8xvN8+zpQ5bkiFNwz9PYpzN
+          Bjya2EwsIO9wsdAckGoXRF4nUAlUbxkVxy6HEFxM2Ium7pEY/vKZd+NEIJLLOkST
+          apLs8OcIA46KW2b9fPsDB97GpbkN/WPgyBaXgCGcjr/QbK1gcaFGi+AS/+FK3E6J
+          k5I9EfDUuR5NWQVyrub2R2Gd+l2efBMnzgpdEIRXMl8e50O1eESlSDoTmq3shxjk
+          +TrFsyaRfLmkhIZrXgYO8zocwIaf+k1QtaWYfmQfv3I/APz6dhHMmpTPUXGAs5da
+          Kgk0U8lnoXS7xExJjK9G7BYWWhd6qP5kd1D+19M62Y+4kV/WaDQ0ZU68P0J2hcbO
+          N3NTTsSD6OrA26L5aBFetkX47p5lDLoy9XnHAgMBAAGjUzBRMB0GA1UdDgQWBBS+
+          rJO6foSFyvnSAlhlk9aDk9g+KzAfBgNVHSMEGDAWgBS+rJO6foSFyvnSAlhlk9aD
+          k9g+KzAPBgNVHRMBAf8EBTADAQH/MA0GCSqGSIb3DQEBCwUAA4IBgQCUmhy36JSM
+          H/X5iREJRxNVF7j1x6GHrXB3r1CGJh+ngWhNzaw5SgJu/+1WKoJ857HwlIuoEBVh
+          /3fYriBdiK3R8dJbGb+5jOONAS69HmMgw3kjtsAphHVDYoSWswHHHK/cGHp9kT2v
+          AhZRunovBAUrtQ/IE+QjdY934szF1KGMaYOrIhxDY+A9LrnvG56Z4M8luiyZC5HT
+          6kUINz3QA40B0jXZlJ9I412UNr1c0M3iotbWMWJkl33YpRPrKOOpmWmDb3VRMf1o
+          IsG/+1wgMxNnVBV+JAEjnY1LFBK5wWx5JYNx9IQ9XRNSfSCv6sDZlkQCgWwVlmeu
+          jmgZpzdyvOA+QMUhT//QRY3c81jzAVGq7xQ74Su8hFrpAL9I/8SbkommZkBIcl7e
+          +2fd7xD/6x61wsmzt4XT22H/HDfVtsx2GGxFgcvkN1fQU5+rAoXSqWYdsPgtVSxm
+          4r7NrkL9DbC/3ve8+R2xrFSdNiwS3P9IxCuEFbeI6riYTKSQCYLWT0E=
+          -----END CERTIFICATE-----""",encoding='ascii')
+          checks = {}
+          with zipfile.ZipFile(tmp/'tests.zip','w',compression=zipfile.ZIP_DEFLATED,compresslevel=4) as bundle:
+              for f in sorted(folder.glob('*.exe')):
+                  with f.open('rb') as stream:
+                      checks[f.name] = hashlib.file_digest(stream,'sha256').hexdigest()
+                  bundle.write(f,f.name)
+              bundle.writestr('manifest.json',json.dumps(dict(revision=os.environ['SOURCE'],files=checks)))
+          subprocess.run([r'C:\Program Files\Git\usr\bin\openssl.exe','cms','-encrypt','-binary','-aes-256-gcm',
+                          '-outform','DER','-in',tmp/'tests.zip','-out',tmp/'qualification.cms',cert],check=True)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: sealed-windows-world
+          path: ${{ runner.temp }}/qualification.cms
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
