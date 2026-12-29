@@ -1,5 +1,5 @@
 //! Java Edition NBT with lossless UTF-16 strings and 26.3 mixed-list wrappers.
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, ops::Range};
 
 /// Java strings can contain unpaired surrogates, which Rust UTF-8 strings cannot.
 #[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -175,6 +175,7 @@ struct Reader<'a, 's> {
     /// Lists with this key in the root compound or in a compound directly
     /// under it are streamed to the visitor instead of kept.
     stream: Option<(&'s str, Visit<'s>)>,
+    field: Option<(&'s str, Option<Range<usize>>)>,
 }
 impl<'a> Reader<'a, '_> {
     fn error(&self, reason: &'static str) -> Error {
@@ -286,6 +287,7 @@ impl<'a> Reader<'a, '_> {
             10 => {
                 let mut map = Compound::new();
                 loop {
+                    let begin = self.offset;
                     let id = self.byte()?;
                     if id == 0 {
                         break;
@@ -296,6 +298,12 @@ impl<'a> Reader<'a, '_> {
                     } else {
                         self.payload(id, depth + 1)?
                     };
+                    if depth == 0
+                        && let Some((key, bytes)) = &mut self.field
+                        && name.0.iter().copied().eq(key.encode_utf16())
+                    {
+                        *bytes = Some(begin..self.offset);
+                    }
                     map.insert(name, value); // Java maps retain the last duplicate key.
                 }
                 Tag::Compound(map)
@@ -431,12 +439,24 @@ fn modified_utf8(bytes: &[u8]) -> Option<JavaString> {
 
 /// Read a file root (type, modified-UTF name, payload), returning bytes consumed.
 pub fn read_named(bytes: &[u8], limits: Limits) -> Result<(NamedTag, usize), Error> {
+    let (tag, used, _) = read_named_with_field(bytes, limits, None)?;
+    Ok((tag, used))
+}
+
+/// Capture only the last occurrence, just like the map. Include the type
+/// and name so identical payloads with different types cannot alias.
+pub(crate) fn read_named_with_field(
+    bytes: &[u8],
+    limits: Limits,
+    key: Option<&str>,
+) -> Result<(NamedTag, usize, Option<Range<usize>>), Error> {
     let mut reader = Reader {
         bytes,
         offset: 0,
         limits,
         nodes: 0,
         stream: None,
+        field: key.map(|k| (k, None)),
     };
     let id = reader.byte()?;
     let name = if id == 0 {
@@ -445,7 +465,11 @@ pub fn read_named(bytes: &[u8], limits: Limits) -> Result<(NamedTag, usize), Err
         reader.root_name()?
     };
     let tag = reader.payload(id, 0)?;
-    Ok((NamedTag { name, tag }, reader.offset))
+    Ok((
+        NamedTag { name, tag },
+        reader.offset,
+        reader.field.and_then(|(_, raw)| raw),
+    ))
 }
 
 /// [`read_named`], except that lists keyed `key` in the root compound or in
@@ -465,6 +489,7 @@ pub fn read_named_streaming(
         limits,
         nodes: 0,
         stream: Some((key, visit)),
+        field: None,
     };
     let id = reader.byte()?;
     let name = if id == 0 {
@@ -484,6 +509,7 @@ pub fn read_network(bytes: &[u8], limits: Limits) -> Result<(Tag, usize), Error>
         limits,
         nodes: 0,
         stream: None,
+        field: None,
     };
     let id = reader.byte()?;
     let tag = reader.payload(id, 0)?;
