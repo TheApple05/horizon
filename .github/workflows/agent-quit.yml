@@ -1,0 +1,364 @@
+name: Check isolated shutdown on the owner pipe
+on:
+  push:
+    branches: [agent-ci-headless-4a030670]
+    paths: [.github/workflows/agent-quit.yml]
+permissions:
+  contents: read
+env:
+  PIN: e87c4db2afec6879347b5909e5916467683fe380
+  TREE: e0afe70c5daca921b14b6902754bba88f0fe70dc
+  UPSTREAM: horizon-rust/horizon
+  HORIZON_TELEMETRY_URL: "off"
+  HORIZON_NO_AUDIO: "1"
+  HORIZON_LAUNCHER_NO_SELF_UPDATE: "1"
+jobs:
+  plan:
+    if: github.repository == 'TheApple05/horizon' && github.ref == 'refs/heads/agent-ci-headless-4a030670'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      parts: ${{ steps.parts.outputs.parts }}
+      base: ${{ steps.parts.outputs.base }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.PIN }}
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+      # Every job checks against this one commit, however far the main repository moves meanwhile.
+      - name: Which parts does this branch need?
+        id: parts
+        run: |
+          git fetch --no-tags --filter=blob:none "https://github.com/$UPSTREAM.git" fbf1ec3bd1fa6b7749fb4e9c66f58f94a2e6c5b6
+          base=$(git rev-parse FETCH_HEAD)
+          test "$base" = fbf1ec3bd1fa6b7749fb4e9c66f58f94a2e6c5b6
+          test "$(git rev-parse HEAD^{tree})" = "$TREE"
+          git merge-base --is-ancestor "$base" HEAD
+          parts=$(python3 tools/pr_ready.py --base "$base" --list-parts)
+          printf 'base=%s\nparts=%s\n' "$base" "$parts" | tee -a "$GITHUB_OUTPUT"
+  part:
+    name: ${{ matrix.part }}
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      max-parallel: 4
+      fail-fast: false
+      matrix:
+        part: ${{ fromJSON(needs.plan.outputs.parts) }}
+    env:
+      WGPU_BACKEND: dx12
+      BASE: ${{ needs.plan.outputs.base }}
+      PART: ${{ matrix.part }}
+      # Nothing is built twice here, so incremental state and debug info only cost time, memory and disk.
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_NET_RETRY: "5"
+      # The launcher's tests read cargo's own output.
+      CARGO_TERM_COLOR: never
+      HORIZON_NO_AUDIO: "1"
+      HORIZON_LAUNCHER_NO_SELF_UPDATE: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.PIN }}
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Install Rust and the headers the game and the launcher link against
+        env:
+          HOSTED: "true"
+          HORIZON_NO_SCCACHE: "1"
+        run: |
+          case "$PART" in
+            rules | python) tools/ci/install_rust.sh ;;
+            *) tools/ci/install_rust.sh libasound2-dev libudev-dev libxkbcommon-x11-dev libwayland-dev \
+                 libx11-xcb-dev libfontconfig-dev libvulkan-dev ;;
+          esac
+          rustup default stable
+      # The third-party crates only: Horizon's own are compiled every time. The test parts build the same ones with the
+      # same features, so they share one entry, saved by the part that builds nearly all of them.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: ${{ !contains(fromJSON('["rules", "python", "mod-tools", "parity"]'), matrix.part) }}
+        with:
+          shared-key: self-check-${{ (endsWith(matrix.part, '-tests') && matrix.part != 'launcher-tests') && 'tests' || matrix.part }}
+          save-if: ${{ !endsWith(matrix.part, '-tests') || matrix.part == 'other-tests' || matrix.part == 'launcher-tests' }}
+          workspaces: ${{ startsWith(matrix.part, 'launcher-') && 'launcher -> target' || '. -> target' }}
+      # Optimizing the mod API generator holds up every crate after it for about two minutes; in these builds it runs
+      # for seconds. Here and not in Cargo.toml, whose level suits the jobs that run it on the whole game.
+      - name: Build the generator with light optimization
+        run: printf '[profile.dev.package.horizon-mod-api-gen]\nopt-level = 1\n' >> "${CARGO_HOME:-$HOME/.cargo}/config.toml"
+      # Compiling the client's unit tests comes close to these runners' 16 GB: swap instead of a killed job.
+      - name: Add swap
+        run: |
+          sudo fallocate -l 12G /mnt/self-check.swap
+          sudo chmod 600 /mnt/self-check.swap
+          sudo mkswap /mnt/self-check.swap > /dev/null
+          sudo swapon /mnt/self-check.swap
+      - name: Run this part
+        run: |
+          git fetch --no-tags --filter=blob:none "https://github.com/$UPSTREAM.git" "$BASE"
+          env -u GITHUB_REPOSITORY python3 tools/pr_ready.py --base "$BASE" --part "$PART" --results "$RUNNER_TEMP/results"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: self-check-${{ env.PIN }}-${{ matrix.part }}
+          path: ${{ runner.temp }}/results
+          retention-days: 1
+  result:
+    needs: [plan, part]
+    if: ${{ !cancelled() && needs.plan.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      BASE: ${{ needs.plan.outputs.base }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.PIN }}
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          merge-multiple: true
+          pattern: self-check-${{ env.PIN }}-*
+          path: ${{ runner.temp }}/results
+      - name: The block for the pull request
+        shell: bash # with pipefail: a failed check fails this job through tee
+        run: |
+          git fetch --no-tags --filter=blob:none "https://github.com/$UPSTREAM.git" "$BASE"
+          python3 tools/pr_ready.py --base "$BASE" --merge "$RUNNER_TEMP/results" | tee -a "$GITHUB_STEP_SUMMARY"
+  controller:
+    name: Controller on ${{ matrix.target }}
+    if: github.repository == 'TheApple05/horizon' && github.ref == 'refs/heads/agent-ci-headless-4a030670'
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_BUILD_JOBS: "2"
+      RUSTFLAGS: "-Zthreads=2"
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: windows-2025, target: x86_64-pc-windows-msvc}
+          - {os: windows-11-vs2026-arm, target: aarch64-pc-windows-msvc}
+          - {os: ubuntu-24.04, target: x86_64-unknown-linux-gnu}
+          - {os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu}
+          - {os: macos-26-intel, target: x86_64-apple-darwin}
+          - {os: macos-15, target: aarch64-apple-darwin}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 175
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+          ref: e87c4db2afec6879347b5909e5916467683fe380
+      - name: Check the integrated source tree
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = e87c4db2afec6879347b5909e5916467683fe380
+          test "$(git rev-parse HEAD^{tree})" = e0afe70c5daca921b14b6902754bba88f0fe70dc
+          test "$(git rev-parse HEAD^)" = fbf1ec3bd1fa6b7749fb4e9c66f58f94a2e6c5b6
+      - id: rust
+        run: echo "version=$(cat tools/ci/rust-version)" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
+        with:
+          toolchain: ${{ steps.rust.outputs.version }}-${{ matrix.target }}
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Confirm this is a native test
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          if [ "$RUNNER_OS" = Windows ] && [ -d '/c/Program Files/LLVM/bin' ]; then
+            echo 'C:\Program Files\LLVM\bin' >> "$GITHUB_PATH"
+          fi
+          rustc -vV | grep -Fx "host: $TARGET"
+          case "$TARGET" in
+            aarch64-*) test "$RUNNER_ARCH" = ARM64 ;;
+            x86_64-*) test "$RUNNER_ARCH" = X64 ;;
+            *) exit 1 ;;
+          esac
+          if [ "$RUNNER_OS" = macOS ]; then
+            case "$TARGET" in
+              aarch64-*) test "$(uname -m)" = arm64 ;;
+              x86_64-*) test "$(uname -m)" = x86_64 ;;
+            esac
+          fi
+      - name: Linux sound headers and software Vulkan
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libasound2-dev libudev-dev libxkbcommon-x11-dev libwayland-dev libfontconfig-dev libx11-xcb-dev mesa-vulkan-drivers libvulkan1
+      - name: Private folders and no display server
+        shell: python
+        run: |
+          from pathlib import Path
+          import os
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env:
+              for name in ("HORIZON_HOME", "HORIZON_LAUNCHER_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME"):
+                  folder = Path(os.environ["RUNNER_TEMP"]) / name
+                  folder.mkdir(exist_ok=True)
+                  print(f"{name}={folder}", file=env)
+      - name: Confirm the old controller fails the regression with a missing socket
+        if: matrix.os == 'windows-2025' || matrix.os == 'ubuntu-24.04'
+        shell: python
+        run: |
+          import subprocess as sp
+          from pathlib import Path
+          path = Path("crates/horizon-ctl/src")
+          files = [path/"main.rs", path/"mcp.rs"]
+          saved = {file: file.read_bytes() for file in files}
+          name = 'session::tests::isolated_quit_waits_for_exit_without_a_socket_reply'
+          try:
+              for file in files:
+                  file.write_bytes(sp.check_output(['git', 'show', 'HEAD^:' + file.as_posix()]))
+              result = sp.run(['cargo','test','--locked','-p','horizon-ctl','--bin','horizon-ctl',
+                               name,'--','--exact'], stdout=sp.PIPE, stderr=sp.STDOUT, text=True)
+              print(result.stdout[-2000:])
+              assert result.returncode != 0 and 'test ' + name + ' ... FAILED' in result.stdout
+              assert 'cannot connect to' in result.stdout and '0 passed; 1 failed' in result.stdout
+          finally:
+              for file, data in saved.items():
+                  file.write_bytes(data)
+          sp.run(['git','diff','--exit-code','--',path],check=True)
+      - name: Controller unit tests
+        run: cargo test --locked -p horizon-ctl --bin horizon-ctl
+      - name: Test controller opt-out with a placeholder for the forbidden launch
+        run: |
+          cargo build --locked -p horizon-ctl
+          mkdir -p target/no-ai
+          echo '{}' > target/no-ai/horizon-resources.json
+          ctl=target/debug/horizon-ctl
+          if [ "$RUNNER_OS" = Windows ]; then ctl=$ctl.exe; fi
+          python tools/test_agent_session.py --scenario no-ai --bin-dir target/debug --resources target/no-ai --game "$ctl"
+      - name: Check owner disconnect during a stalled Launch API probe
+        timeout-minutes: 3
+        shell: python
+        run: |
+          import csv, io, json, os, subprocess, sys, tempfile, time
+          from pathlib import Path
+          sys.path.insert(0, str(Path("tools").resolve()))
+          from test_agent_session import Mcp
+          exe = ".exe" if os.name == "nt" else ""
+          with tempfile.TemporaryDirectory() as td:
+              game = Path(td) / ("probe" + exe)
+              marker = game.with_suffix(".pid")
+              code = r'''
+              fn main() {
+                  use std::{env, fs, path::PathBuf, thread, time::Duration};
+                  assert!(env::args().any(|a| a == "--launch-api"));
+                  for key in ["DISPLAY", "WAYLAND_DISPLAY", "HZ_PARENT_MARKER"] {
+                      assert!(env::var_os(key).is_none());
+                  }
+                  assert_eq!(env::var("HORIZON_NO_AUDIO").unwrap(), "1");
+                  if cfg!(windows) {
+                      let data = PathBuf::from(env::var_os("USERPROFILE").unwrap()).join("AppData");
+                      for (key, name) in [("LOCALAPPDATA", "Local"), ("APPDATA", "Roaming")] {
+                          let folder = PathBuf::from(env::var_os(key).unwrap());
+                          assert_eq!(folder, data.join(name));
+                          assert!(folder.is_dir());
+                      }
+                  }
+                  let exe = env::current_exe().unwrap();
+                  let tmp = exe.with_extension("tmp");
+                  fs::write(&tmp, std::process::id().to_string()).unwrap();
+                  fs::rename(tmp, exe.with_extension("pid")).unwrap();
+                  thread::sleep(Duration::from_secs(60));
+              }
+              '''
+              subprocess.run(["rustc", "-", "-o", game], input=code, text=True, check=True)
+              ctl = Path("target/debug") / ("horizon-ctl" + exe)
+              proc = subprocess.Popen([ctl, "mcp", "--isolated"], text=True, stdin=subprocess.PIPE,
+                  stdout=subprocess.PIPE, env=dict(os.environ, HZ_PARENT_MARKER="synthetic"))
+              try:
+                  mcp = Mcp(proc)
+                  args = dict(game=str(game), mode="logic", resources=str(Path("target/no-ai").resolve()))
+                  proc.stdin.write(json.dumps(dict(jsonrpc="2.0", id=12, method="tools/call",
+                      params=dict(name="launch", arguments=args))) + "\n")
+                  proc.stdin.flush()
+                  until = time.monotonic() + 12
+                  while not marker.exists() and time.monotonic() < until:
+                      time.sleep(.05)
+                  pid = int(marker.read_text())
+                  proc.stdin.close()
+                  assert proc.wait(timeout=6) == 0
+                  if os.name == "nt":
+                      table = subprocess.check_output(["tasklist", "/NH", "/FO", "CSV", "/FI", f"PID eq {pid}"],
+                          text=True, errors="replace")
+                      assert not any(len(row) >= 2 and row[1] == str(pid) for row in csv.reader(io.StringIO(table)))
+                  else:
+                      try:
+                          os.kill(pid, 0)
+                      except ProcessLookupError:
+                          pass
+                      else:
+                          raise AssertionError("blocked probe survived its owner")
+                  print("PASS: private probe environment and cleanup on owner EOF within six seconds")
+              finally:
+                  if proc.poll() is None:
+                      proc.kill()
+                      proc.wait()
+      - name: Seal only the tested controller for offline use
+        if: matrix.os == 'windows-2025' || matrix.os == 'ubuntu-24.04'
+        shell: python
+        run: |
+          import pathlib, os, subprocess, zipfile, json, hashlib
+          tmp = pathlib.Path(os.environ['RUNNER_TEMP'])
+          ctl = pathlib.Path("target/debug") / ("horizon-ctl.exe" if os.name == "nt" else "horizon-ctl")
+          assert ctl.is_file()
+          openssl = r'C:\Program Files\Git\usr\bin\openssl.exe' if os.name == 'nt' else 'openssl'
+          cert = tmp / 'recipient.crt'
+          cert.write_text("""-----BEGIN CERTIFICATE-----
+          MIIEFTCCAn2gAwIBAgIUDDuM2LkdPABabUHdV67ruGmOr4IwDQYJKoZIhvcNAQEL
+          BQAwGjEYMBYGA1UEAwwPd2luZG93bGVzcy10ZXN0MB4XDTI2MTIyNzE5NDQzN1oX
+          DTI2MTIzMDE5NDQzN1owGjEYMBYGA1UEAwwPd2luZG93bGVzcy10ZXN0MIIBojAN
+          BgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAw8/oTkyJz/gpCiQlM52tiZmIaeA9
+          f4iijWrrELVDO4hc4zRtfwt9wZkIqe9CWPywJ0ergmePnM+eGKLy8hJ1DRKf7mPw
+          fHHQr67DNP77zhOsT2GfTe65plBpX7mMkT+tInalJ8xvN8+zpQ5bkiFNwz9PYpzN
+          Bjya2EwsIO9wsdAckGoXRF4nUAlUbxkVxy6HEFxM2Ium7pEY/vKZd+NEIJLLOkST
+          apLs8OcIA46KW2b9fPsDB97GpbkN/WPgyBaXgCGcjr/QbK1gcaFGi+AS/+FK3E6J
+          k5I9EfDUuR5NWQVyrub2R2Gd+l2efBMnzgpdEIRXMl8e50O1eESlSDoTmq3shxjk
+          +TrFsyaRfLmkhIZrXgYO8zocwIaf+k1QtaWYfmQfv3I/APz6dhHMmpTPUXGAs5da
+          Kgk0U8lnoXS7xExJjK9G7BYWWhd6qP5kd1D+19M62Y+4kV/WaDQ0ZU68P0J2hcbO
+          N3NTTsSD6OrA26L5aBFetkX47p5lDLoy9XnHAgMBAAGjUzBRMB0GA1UdDgQWBBS+
+          rJO6foSFyvnSAlhlk9aDk9g+KzAfBgNVHSMEGDAWgBS+rJO6foSFyvnSAlhlk9aD
+          k9g+KzAPBgNVHRMBAf8EBTADAQH/MA0GCSqGSIb3DQEBCwUAA4IBgQCUmhy36JSM
+          H/X5iREJRxNVF7j1x6GHrXB3r1CGJh+ngWhNzaw5SgJu/+1WKoJ857HwlIuoEBVh
+          /3fYriBdiK3R8dJbGb+5jOONAS69HmMgw3kjtsAphHVDYoSWswHHHK/cGHp9kT2v
+          AhZRunovBAUrtQ/IE+QjdY934szF1KGMaYOrIhxDY+A9LrnvG56Z4M8luiyZC5HT
+          6kUINz3QA40B0jXZlJ9I412UNr1c0M3iotbWMWJkl33YpRPrKOOpmWmDb3VRMf1o
+          IsG/+1wgMxNnVBV+JAEjnY1LFBK5wWx5JYNx9IQ9XRNSfSCv6sDZlkQCgWwVlmeu
+          jmgZpzdyvOA+QMUhT//QRY3c81jzAVGq7xQ74Su8hFrpAL9I/8SbkommZkBIcl7e
+          +2fd7xD/6x61wsmzt4XT22H/HDfVtsx2GGxFgcvkN1fQU5+rAoXSqWYdsPgtVSxm
+          4r7NrkL9DbC/3ve8+R2xrFSdNiwS3P9IxCuEFbeI6riYTKSQCYLWT0E=
+          -----END CERTIFICATE-----""",encoding='ascii')
+          checks = {}
+          with zipfile.ZipFile(tmp/'tests.zip','w',compression=zipfile.ZIP_DEFLATED,compresslevel=4) as bundle:
+              for f in [ctl]:
+                  with f.open('rb') as stream:
+                      checks[f.name] = hashlib.file_digest(stream,'sha256').hexdigest()
+                  bundle.write(f,f.name)
+              bundle.writestr('manifest.json',json.dumps(dict(revision=os.environ['PIN'],files=checks)))
+          subprocess.run([openssl,'cms','-encrypt','-binary','-aes-256-gcm',
+                          '-outform','DER','-in',tmp/'tests.zip','-out',tmp/'qualification.cms',cert],check=True)
+      - if: matrix.os == 'windows-2025' || matrix.os == 'ubuntu-24.04'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: sealed-owner-${{ matrix.target }}
+          path: ${{ runner.temp }}/qualification.cms
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
