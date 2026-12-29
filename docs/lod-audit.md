@@ -56,10 +56,26 @@ directory. Inspect unresolved markers in the original snapshot first.
 Advisory locking does not protect against writers that ignore it or establish
 crash durability.
 
+The inventory rejects directory symlinks and Windows junctions at the world
+root and along each dimension path. A junction to the overworld could supply
+all of a missing dimension's chunks. The scanner also requires a nonzero
+file ID for each region header and rejects repeated device and file ID pairs
+across paths, even when a bind mount leaves the link count at one. These
+checks finish before the first manifest row. Use independent files on a
+filesystem that reports stable identities for the frozen snapshot.
+
 ```sh
 python3 tools/world_lod_audit.py "$WORLD" --manifest "$REPORT/world.jsonl" \
   --bounds minecraft:overworld -32 0 32 1
 ```
+
+Repeat `--bounds` once per requested dimension in the same command. For
+example, append `--bounds minecraft:the_nether 0 0 32 32` to require
+1,024 Nether chunks as well. The report adds per-dimension counts under
+`coverage` and sums every rectangle in `required`, `covered` and `gaps`.
+Even a dimension with no region files contributes its entire requested
+area. A second rectangle for the same dimension is an error. The manifest
+always covers the same saved records regardless of the requested bounds.
 
 Omit the bounds to inventory only allocated records across all dimensions.
 The manifest is deterministic in dimension, region and slot order. Check the
@@ -111,6 +127,130 @@ For a new timing comparison, freeze the same snapshot twice in separate
 processes at each revision. Compare the exact inventory and lock bytes
 before using the elapsed time. Change a single array byte and confirm the
 old lock fails. Report process CPU and peak residency separately.
+
+### Decoding saved columns and face light
+
+The saved sampler expands each packed block index once and resolves the 64
+biome cells before building the columns. The non-straddling final word can
+contain padding. Only actual cells participate. Duplicate section addresses,
+unrepresentable heights, damaged light arrays and unresolved block IDs in use
+leave the sample unavailable. A malformed record must never stand in for
+confirmed air.
+
+Gameplay loading checks both full and partially generated terrain before
+a worker can publish or resume it. Section addresses must fit a signed
+byte. A missing registry entry may remain in a palette if no cell references
+it. A live reference, a bad block or biome index, or a malformed light
+layer fails the load. The original file stays in place. A later request can
+use a repaired file. A separate call to `load_light` for an existing chunk
+still applies the usual defaults for missing layers.
+
+Run `cargo test --locked -p horizon-client-lib --lib save::lod_tests::gameplay_`
+to send each malformed record through the region writer at both stages.
+The repaired control must load without starting the terrain generator.
+
+For an Overworld chunk the old decoder allocated 98,304 light bytes even
+when every section was uniform. A flat layer needs just one nibble.
+Nonuniform layers borrow their packed data, and a missing sky layer inherits
+the bottom slice above it. A varying section uses a 4,096-byte face buffer
+plus a 4,608-byte working area with one boundary slice on either side. These
+are stack buffers. Account for the separate 8,192 bytes of block indices
+and concurrent workers when measuring memory.
+
+Run the following checks with the same Rust toolchain as CI.
+
+```sh
+cargo test --locked -p horizon-client-lib --lib save::lod_tests::saved_
+cargo test --locked -p horizon-client-lib --lib saved_far_surface_rejects_invalid_packed_palettes
+```
+
+The lighting test reads a regular chunk through `load_light` and enumerates
+the neighbors independently. It exercises dark and sky dimensions, shuffled
+sections, a gap, unequal high and low nibbles, and edge cells. Roof tests
+also cover the shortest columns at both height limits and the full height
+range. The resident chunk supplies full sky above the build interval,
+including in a dark dimension. Only the uppermost face sees that neighbor.
+
+A fluid column over the void uses air at the dimension floor for the
+surface record and keeps all the space below the fluid empty. Both loaders
+resolve omitted properties from their defaults and preserve supplied
+values.
+
+When a local game opens a dimension, `SaveDir::with_lod_facts` binds a
+material table built from the same block facts as the resident renderer.
+It uses one byte per state plus the water source ID. Resolve each saved
+palette entry before traversing the cells. Known thin blocks can disappear
+from the summary, while a missing ID in use withholds the sample. A kept
+block supplies at least its emitted light even in a dark section. Tools
+that only have assets and call `SaveDir::new` retain heightmap-based rules.
+
+The material test writes twelve synthetic block types through the region
+writer and compares the spans and surfaces of all 256 columns in each
+chunk with the resident path. It checks expected material, water and
+emission separately. Test real
+registries, waterlogged combinations, visible seams and the full mapping
+clock in addition to these fixtures.
+
+### Replay every registered state
+
+Run the small public case with
+`cargo test --locked -p horizon-client-lib --lib compact_registry_grid`.
+For the full sweep point `HORIZON_TEST_RESOURCES` at the private prepared
+26.3 directory and run the following in a disposable test environment.
+
+```sh
+cargo test --locked -p horizon-client-lib --lib prepared_registry_grid -- --ignored --nocapture
+```
+
+Both tests pack up to 256 distinct states in each saved chunk and reuse
+the same negative-X coordinate. The first pass places them at Y = −1
+and the second at the build ceiling, Y = 319. Check the gameplay decoder
+against the input IDs before comparing the complete saved grid with the
+resident columns at widths 1, 2, 4, 8 and 16. A missing or pending grid
+fails the test. The separate floating-cell census uses the same material
+table and requires complete 18×18 grids.
+
+This comparison shares the reduction code. It can detect a difference
+between the two inputs but cannot establish that their shared reduction
+matches a reference image. Keep mixed vertical stacks, adjacent fluids,
+dimension changes and moving cameras in the independent replay.
+
+### Delivering a complete saved tile
+
+A local sampler reduces each saved chunk directly into the tile. Saved
+air counts as covered. Fully saved tiles need no preview. An empty save
+still requests one ordinary grid. In a mixed tile, mark the covered cells
+in traversal order and fill the remaining positions in place. An
+independent sampler can skip every covered position. Whole-grid sources
+can still request a full preview and copy just the missing entries.
+Reduced detail retains its four-block cutoff.
+
+The vanilla worker keeps the original density lattice and height band.
+When wide reduced cells share the first biome answer in traversal order,
+it also keeps those geometry and material queries, including covered
+positions. Other paths can skip the covered geometry. Cached decoration
+can satisfy every gap directly. A cache miss after a prefix requires
+replacing that prefix or retrying the tile.
+
+At a spacing of 16 blocks, a 16×16 tile visits 256 chunks once each.
+Keep existing hits in the 128-entry worker cache. Pass new chunks through
+the shared reader without admitting them to that worker. Recheck one
+revision per touched chunk and the earliest deadline before delivery.
+A busy read, changed revision, expired observation or procedural answer
+of the wrong length leaves the tile pending.
+
+Run the focused tests with
+`cargo test --locked -p horizon-client-lib --lib saved_grid`. The tests
+cover negative coordinates, an empty save, a 256-chunk tile crossing a
+region boundary, a locked last region, and an edit during a preview.
+Run the same command with `mixed` to check the exact call coordinates
+for solid and empty saves at five strides and five positions. With a
+private prepared 26.3 bundle in `HORIZON_TEST_RESOURCES`, compare against
+a second vanilla worker in all three dimensions with
+`cargo test --locked -p horizon-client-lib --lib mixed_vanilla_grid_matches_independent_dense_worker -- --ignored --nocapture`.
+Count the destination, mask, revision list, any full preview, worker
+scratch and caches together. Stress edits during an actual flight and
+compare the last presented replacement.
 
 ## Lossless storage experiment
 
@@ -180,6 +320,48 @@ as elapsed time. An existing but contended file can still displace a
 region when the shard is full, because a free handle is needed before
 opening the replacement. Do not infer network filesystem consistency
 or whole-world throughput from local tests.
+
+### Replacing a cache file with an open reader
+
+The lock stays with the file when its name moves. Each lookup verifies
+that the cache name still identifies that regular file and has no other
+hard links. A replacement forces a fresh index. This check also runs at
+the write boundary, so an old index cannot suppress a new record or send
+the append to a renamed backup. A new cache uses exclusive creation.
+A dangling link cannot direct creation to a different name.
+
+Run `cargo test --locked -p horizon-client-render --lib lod::cache::tests::region_name`.
+The tests replace a file with the same build key, remove it, introduce a
+hard link, and on Unix check both dangling and existing symbolic links.
+Measure the extra metadata queries on warm hits, duplicate puts and empty
+slots. Checks at operation boundaries cannot exclude a simultaneous rename
+between the final query and a write by a process ignoring the lock.
+
+### Reusing decoded detail within a request
+
+A saved sampler looks for saved columns first. For an explicit request
+of two or more chunks, its generated fallback shares a DEFLATE decoder
+and a raw buffer until the last lookup. It drops raw capacity above
+128 KiB after each decode, including on error. Larger valid chunks can
+still be read. The 32 MiB raw limit applies to one chunk. Every read
+reserves only the recorded span count beyond the four inline spans.
+
+Each hit still checks file ownership, reads the addressed payload and
+checks its CRC against the key, coordinates and length. Up to sixteen
+distinct payloads of at most 4 KiB each can match by exact bytes. A
+weak reference can reuse an immutable answer already in the delivery.
+It can keep the inline allocation alive after the last owner drops,
+while any spilled spans are freed. Count both costs. No payload history
+survives the request. A later revision still replaces queued columns
+independently for each address.
+
+Run the renderer's `lod_batch_allocations` integration test and
+`lod::cache::tests::read_batch` unit tests. In `horizon-client-lib`,
+`repeated_generated_detail_shares_storage_but_an_edit_changes_only_its_address`
+edits one of three identical chunks before delivery. Compare mixed
+depths and unique payloads as well as repeated chunks. Requested bytes
+are allocator traffic. The live result size excludes game state, GPU
+resources, allocator overhead and other threads.
 
 ### Index memory and writer limits
 

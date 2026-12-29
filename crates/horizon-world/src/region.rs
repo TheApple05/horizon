@@ -189,17 +189,38 @@ fn remove_if_exists(path: &Path) -> io::Result<()> {
 // Queue by open file identity within this process, even for directory
 // aliases. The file lock itself coordinates with other processes.
 struct RegionGate {
-    key: (u64, u64),
+    key: RegionFileId,
     access: RwLock<()>,
 }
-type GateMap = HashMap<(u64, u64), Weak<RegionGate>>;
+type GateMap = HashMap<RegionFileId, Weak<RegionGate>>;
 static OPEN: LazyLock<Mutex<GateMap>> = LazyLock::new(Default::default);
 
-impl RegionGate {
-    // The lock follows a file ID, but the marker and .mcc bodies belong to
-    // one path. A linked header could see a different set of companions.
-    // Recheck retained handles under the same lock as the slot operation.
-    fn check_owner(&self, path: &Path) -> io::Result<()> {
+/// Identity of an open region or derived terrain file. Keep the handle
+/// alive while using the identity. Its lock follows the file, not its name.
+#[derive(Clone, Copy, Eq, Hash, PartialEq)]
+pub struct RegionFileId {
+    key: (u64, u64),
+}
+
+impl RegionFileId {
+    pub fn of(file: &File) -> io::Result<Self> {
+        #[cfg(unix)]
+        let key = {
+            use std::os::unix::fs::MetadataExt;
+            let info = file.metadata()?;
+            (info.dev(), info.ino())
+        };
+        #[cfg(windows)]
+        let key = {
+            let info = winapi_util::file::information(file)?;
+            (info.volume_serial_number(), info.file_index())
+        };
+        Ok(Self { key })
+    }
+
+    /// Require a unique regular file at this name. A displaced handle
+    /// cannot authorize reuse or mutation of a cached index.
+    pub fn check_owner(&self, path: &Path) -> io::Result<()> {
         // A name lost after open is a displaced handle. It cannot establish
         // a cacheable miss or allow the old file to accept another update.
         let displaced = |error: io::Error| {
@@ -240,19 +261,16 @@ impl RegionGate {
         }
         Ok(())
     }
+}
+
+impl RegionGate {
+    // The marker and .mcc bodies belong to the name under this lock.
+    fn check_owner(&self, path: &Path) -> io::Result<()> {
+        self.key.check_owner(path)
+    }
 
     fn for_file(file: &File) -> io::Result<Arc<Self>> {
-        #[cfg(unix)]
-        let key = {
-            use std::os::unix::fs::MetadataExt;
-            let info = file.metadata()?;
-            (info.dev(), info.ino())
-        };
-        #[cfg(windows)]
-        let key = {
-            let info = winapi_util::file::information(file)?;
-            (info.volume_serial_number(), info.file_index())
-        };
+        let key = RegionFileId::of(file)?;
         let mut open = OPEN.lock();
         if let Some(current) = open.get(&key).and_then(Weak::upgrade) {
             return Ok(current);
