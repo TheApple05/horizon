@@ -1,4 +1,4 @@
-name: Windows mod content test preparation
+name: Native mod content test preparation
 on:
   push:
     branches: [agent-ci-headless-4a030670]
@@ -8,9 +8,19 @@ permissions:
 jobs:
   binaries:
     if: github.repository == 'TheApple05/horizon' && github.ref == 'refs/heads/agent-ci-headless-4a030670'
-    runs-on: windows-2025
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2025
+            host: x86_64-pc-windows-msvc
+            side: windows
+          - os: ubuntu-24.04
+            host: x86_64-unknown-linux-gnu
+            side: linux
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 165
-    name: Prepare the Windows mod content tests
+    name: Prepare the ${{ matrix.side }} mod content tests
     env:
       SOURCE: b0e91e0ba78b38aecf4e9db126fa5f7ef1a93b7f
       HORIZON_TELEMETRY_URL: "off"
@@ -33,11 +43,16 @@ jobs:
           python-version: "3.12"
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
         with:
-          toolchain: 1.99.1-x86_64-pc-windows-msvc
+          toolchain: 1.99.1-${{ matrix.host }}
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libasound2-dev libudev-dev libxkbcommon-x11-dev libwayland-dev libfontconfig-dev libx11-xcb-dev libvulkan-dev
       - name: Compile the mod content tests and check their names without loading game resources
         shell: python
         run: |
-          import os, subprocess as sp, json, tempfile, shutil
+          import os, subprocess as sp, json, re, shutil
           from pathlib import Path
           assert sp.check_output(['git','rev-parse','HEAD'],text=True).strip() == os.environ['SOURCE']
           assert Path('tools/ci/rust-version').read_text().strip() == '1.99.1'
@@ -54,9 +69,19 @@ jobs:
                     if row.get('executable') and row['profile']['test']]
           listing = sp.check_output([tests,'--list','--ignored','mod_content::tests::'],text=True,timeout=120)
           selected = [n for n in listing.splitlines() if n.endswith(': test')]
-          assert len(selected)==len(set(selected))==48 and all(n.startswith('mod_content::tests::') for n in selected)
+          folder = Path('crates/horizon-client/src')
+          sources = '\n'.join(f.read_text(encoding='utf8') for f in folder.glob('mod_content*test*.rs'))
+          tests_re = r'#\[ignore = "daily"\]\s+fn (\w+)\('
+          all_names = set(re.findall(tests_re,sources))
+          unix_only = set(re.findall(r'#\[cfg\(unix\)\]\s+#\[test\]\s+'+tests_re,sources))
+          assert len(all_names)==48 and unix_only=={'independent_reloads_read_changed_behaviour_json_and_report_invalid_files'}
+          expected = all_names - unix_only if os.name=='nt' else all_names
+          actual = {n.removesuffix(': test').split('::')[-1] for n in selected}
+          print('Selected',len(selected),'expected',len(expected),'missing',sorted(expected-actual),'extra',sorted(actual-expected))
+          assert all(n.startswith('mod_content::tests::') for n in selected)
+          assert len(selected)==len(expected) and actual==expected
           print('Listed',len(selected),'mod content cases. Private resources are required to exercise them.')
-          shutil.copyfile(tests,out/'content_tests.exe')
+          shutil.copyfile(tests,out/('content_tests.exe' if os.name=='nt' else 'content_tests'))
       - name: Encrypt only the test executables to the local test recipient
         shell: python
         run: |
@@ -88,19 +113,21 @@ jobs:
           +2fd7xD/6x61wsmzt4XT22H/HDfVtsx2GGxFgcvkN1fQU5+rAoXSqWYdsPgtVSxm
           4r7NrkL9DbC/3ve8+R2xrFSdNiwS3P9IxCuEFbeI6riYTKSQCYLWT0E=
           -----END CERTIFICATE-----""",encoding='ascii')
-          assert {f.name for f in folder.iterdir()} == {'content_tests.exe'}
+          binary = 'content_tests.exe' if os.name=='nt' else 'content_tests'
+          assert {f.name for f in folder.iterdir()} == {binary}
           checks = {}
           with zipfile.ZipFile(tmp/'tests.zip','w',compression=zipfile.ZIP_DEFLATED,compresslevel=4) as bundle:
-              for f in sorted(folder.glob('*.exe')):
+              for f in [folder/binary]:
                   with f.open('rb') as stream:
                       checks[f.name] = hashlib.file_digest(stream,'sha256').hexdigest()
                   bundle.write(f,f.name)
               bundle.writestr('manifest.json',json.dumps(dict(revision=os.environ['SOURCE'],files=checks)))
-          subprocess.run([r'C:\Program Files\Git\usr\bin\openssl.exe','cms','-encrypt','-binary','-aes-256-gcm',
+          openssl = r'C:\Program Files\Git\usr\bin\openssl.exe' if os.name=='nt' else 'openssl'
+          subprocess.run([openssl,'cms','-encrypt','-binary','-aes-256-gcm',
                           '-outform','DER','-in',tmp/'tests.zip','-out',tmp/'qualification.cms',cert],check=True)
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: sealed-windows-content
+          name: sealed-${{ matrix.side }}-content
           path: ${{ runner.temp }}/qualification.cms
           if-no-files-found: error
           compression-level: 0
