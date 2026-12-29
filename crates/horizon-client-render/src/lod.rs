@@ -725,12 +725,16 @@ impl TileKey {
         [x0 - m, z0 - m, x1 + m, z1 + m]
     }
     fn distance(self, camera: [i32; 2]) -> i32 {
-        let [x, _, z] = self.origin();
-        (x - camera[0])
-            .max(camera[0] - x - self.size())
-            .max(z - camera[1])
-            .max(camera[1] - z - self.size())
-            .max(0)
+        // Even the side facing away from the camera is evaluated. Its
+        // signed difference can overflow before max discards it.
+        let size = i64::from(self.size());
+        let gap = |tile: i32, eye: i32| {
+            let delta = i64::from(tile) * size - i64::from(eye);
+            delta.max(-delta - size)
+        };
+        gap(self.x, camera[0])
+            .max(gap(self.z, camera[1]))
+            .clamp(0, i64::from(i32::MAX)) as i32
     }
 }
 #[derive(Default)]
@@ -2455,6 +2459,10 @@ impl Lod {
             return;
         }
         self.detail_request_at = std::time::Instant::now();
+        if self.active.is_empty() && self.retiring.is_empty() {
+            return;
+        }
+        let priority = |key| DetailPriority::new(key, camera);
         let mut keys: Vec<_> = self
             .active
             .iter()
@@ -2462,41 +2470,52 @@ impl Lod {
                 self.wants_detail(key) && self.detail_masks.get(key) != Some(&[u64::MAX; 4])
             })
             .copied()
+            .map(priority)
             .collect();
         // Retiring fine columns are empty stand-ins, excluded from `active`
         // while their normal meshes still cover the gap. Request their detail
         // explicitly: neither the active-tile requests nor sampling an already
         // ready stand-in can fill it, so its GPU sections would never retire.
-        keys.extend(retiring_detail(
-            &self.plan,
-            &self.retiring,
-            &self.saved,
-            &self.detail_masks,
-        ));
-        keys.sort_unstable_by_key(|key| (key.distance(camera), *key));
+        keys.extend(
+            retiring_detail(&self.plan, &self.retiring, &self.saved, &self.detail_masks)
+                .map(priority),
+        );
+        if keys.is_empty() {
+            return;
+        }
+        // Most large requests fill before the distant tiles are visited.
+        // Partition by the full ordering key so a distance tie cannot change
+        // the selected tiles. Small or mostly loaded views often need all of
+        // them and gain little from partitioning.
+        let split = if keys.len() > DETAIL_REQUEST + DETAIL_REQUEST / 2
+            && self.full.len() <= 3 * keys.len()
+        {
+            keys.select_nth_unstable(DETAIL_REQUEST);
+            DETAIL_REQUEST
+        } else {
+            keys.len()
+        };
         let mut chunks = FxHashSet::default();
-        for key in keys {
-            let [ox, _, oz] = key.origin();
-            let stride = key.size() / 16;
-            let mask = self.detail_masks.get(&key).copied().unwrap_or_default();
-            for index in 0..256 {
-                if mask[index / 64] & (1 << (index % 64)) == 0 {
-                    let chunk = (
-                        (ox + (index as i32 % 16) * stride).div_euclid(16),
-                        (oz + (index as i32 / 16) * stride).div_euclid(16),
-                    );
-                    // A retiring column's tile is drawn soon: it needs its detail.
-                    if self.full.contains(&chunk) {
-                        self.detail_masks.entry(key).or_default()[index / 64] |= 1 << (index % 64);
-                    } else {
-                        chunks.insert(chunk);
-                    }
+        const {
+            assert!(DETAIL_LEVEL == 2);
+        }
+        let (near, rest) = keys.split_at_mut(split);
+        'request: for batch in [near, rest] {
+            batch.sort_unstable();
+            for order in batch.iter() {
+                let key = order.key();
+                match key.level {
+                    0 => request_mask::<0>(key, &mut self.detail_masks, &self.full, &mut chunks),
+                    1 => request_mask::<1>(key, &mut self.detail_masks, &self.full, &mut chunks),
+                    2 => request_mask::<2>(key, &mut self.detail_masks, &self.full, &mut chunks),
+                    _ => unreachable!("only fine tiles request detail"),
+                }
+                if chunks.len() >= DETAIL_REQUEST {
+                    break 'request;
                 }
             }
-            if chunks.len() >= DETAIL_REQUEST {
-                break;
-            }
         }
+        drop(keys);
         let mut chunks: Vec<_> = chunks.into_iter().collect();
         chunks.sort_unstable_by_key(|&(x, z)| {
             let dx = i64::from(x * 16 + 8 - camera[0]);
@@ -3298,6 +3317,98 @@ impl Drop for Lod {
         }
     }
 }
+/// Cache the comparison key in the same space as a TileKey. Sorting by
+/// distance breaks ties by x, then z, then level, in that order.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct DetailPriority {
+    distance: i32,
+    x: i32,
+    z_level: i32,
+}
+
+impl DetailPriority {
+    fn new(key: TileKey, camera: [i32; 2]) -> Self {
+        debug_assert!(key.level <= DETAIL_LEVEL);
+        // A tile origin is z * (16 << level) in signed block coordinates,
+        // so there is room for two low bits even at the world boundary.
+        Self {
+            distance: key.distance(camera),
+            x: key.x,
+            z_level: key.z * 4 + i32::from(key.level),
+        }
+    }
+
+    fn key(self) -> TileKey {
+        TileKey {
+            x: self.x,
+            z: self.z_level >> 2,
+            level: (self.z_level & 3) as u8,
+        }
+    }
+}
+
+/// Each 64-bit word holds four rows of the tile. At levels 0, 1 and 2 a
+/// source chunk spans 4, 2 and 1 whole words vertically, respectively.
+fn request_mask<const LEVEL: u8>(
+    key: TileKey,
+    masks: &mut FxHashMap<TileKey, [u64; 4]>,
+    full: &FxHashSet<(i32, i32)>,
+    chunks: &mut FxHashSet<(i32, i32)>,
+) {
+    const {
+        assert!(LEVEL <= 2);
+    }
+    debug_assert_eq!(key.level, LEVEL);
+    let mut mask = masks.get(&key).copied().unwrap_or_default();
+    // Reserve the slot at the first full chunk. Waiting until the last
+    // chunk could overlap two table expansions and raise the peak.
+    let mut pending = Some(masks);
+    let mut slot = None;
+    let words = 4 >> LEVEL;
+    let shift = 4 - LEVEL;
+    let stripe = 0x0001_0001_0001_0001 * ((1u64 << (16 >> LEVEL)) - 1);
+    for (z, band) in mask.chunks_exact_mut(words).enumerate() {
+        let mut visited = 0;
+        let mut requested = 0;
+        for row in 0..words {
+            // Walk chunks in first missing cell order. A later row's
+            // leftmost hole can follow a rightmost hole in the first row.
+            let mut missing = !(band[row] | visited);
+            while missing != 0 {
+                let x = (missing.trailing_zeros() & 15) >> shift;
+                let chunk = ((key.x << LEVEL) + x as i32, (key.z << LEVEL) + z as i32);
+                let bits = stripe << (x << shift);
+                if full.contains(&chunk) {
+                    // Retiring chunks still supply the detail for this tile.
+                    if let Some(table) = pending.take() {
+                        slot = Some(table.entry(key).or_default());
+                    }
+                    for word in band.iter_mut() {
+                        *word |= bits;
+                    }
+                } else {
+                    chunks.insert(chunk);
+                    requested |= bits;
+                    // A duplicate at capacity can resize the set and change
+                    // the order of equal-distance requests. The next duplicate
+                    // can belong to any earlier chunk of this band.
+                    if chunks.len() == chunks.capacity() {
+                        let rest = (!band[row] & requested) >> missing.trailing_zeros();
+                        if rest > 1 || band[row + 1..].iter().any(|word| !word & requested != 0) {
+                            chunks.insert(chunk);
+                        }
+                    }
+                }
+                visited |= bits;
+                missing &= !bits;
+            }
+        }
+    }
+    if let Some(target) = slot {
+        *target = mask;
+    }
+}
+
 /// The columns of a tile's `detail_masks` entry that have their detail.
 fn detail_count(mask: &[u64; 4]) -> usize {
     mask.iter().map(|bits| bits.count_ones() as usize).sum()
@@ -3336,6 +3447,147 @@ fn retiring_detail<'a>(
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn requests_keep_the_first_missing_cell_order_and_only_mark_full_chunks() {
+        fn check<const LEVEL: u8>(
+            key: TileKey,
+            mask: [u64; 4],
+            full: &FxHashSet<(i32, i32)>,
+            want: &mut FxHashSet<(i32, i32)>,
+            got: &mut FxHashSet<(i32, i32)>,
+        ) {
+            let mut actual = FxHashMap::default();
+            if mask != [0; 4] {
+                actual.insert(key, mask);
+            }
+            request_mask::<LEVEL>(key, &mut actual, full, got);
+            let mut reference = mask;
+            // Independently map each world cell, including negative boundaries.
+            let [ox, _, oz] = key.origin();
+            let stride = key.size() / 16;
+            for i in 0..256 {
+                let bit = 1u64 << (i % 64);
+                if mask[i / 64] & bit == 0 {
+                    let chunk = (
+                        (ox + (i as i32 % 16) * stride).div_euclid(16),
+                        (oz + (i as i32 / 16) * stride).div_euclid(16),
+                    );
+                    if full.contains(&chunk) {
+                        reference[i / 64] |= bit;
+                    } else {
+                        want.insert(chunk);
+                    }
+                }
+            }
+            assert_eq!(
+                actual.remove(&key),
+                (reference != [0; 4]).then_some(reference)
+            );
+            assert!(actual.is_empty());
+            assert_eq!(got.capacity(), want.capacity());
+            assert!(got.iter().eq(want.iter()), "request order at {key:?}");
+        }
+        fn sweep<const LEVEL: u8>() {
+            let (mut want, mut got) = (FxHashSet::default(), FxHashSet::default());
+            let mut full = FxHashSet::default();
+            // Exercise one, two and many missing cells as each table fills.
+            for low in [1, 3, u64::MAX] {
+                let (mut a, mut b) = (FxHashSet::default(), FxHashSet::default());
+                for x in -33..1 {
+                    let key = TileKey {
+                        x,
+                        z: 7,
+                        level: LEVEL,
+                    };
+                    let mask = [!low, u64::MAX, u64::MAX, u64::MAX];
+                    check::<LEVEL>(key, mask, &full, &mut a, &mut b);
+                }
+            }
+            // Irregular holes and crowded buckets expose changes in visit order.
+            let mut state = 0x2d10_e6af_84e1_7309u64;
+            for x in -37..37 {
+                let key = TileKey {
+                    x,
+                    z: x % 5,
+                    level: LEVEL,
+                };
+                let mask = std::array::from_fn(|_| {
+                    state ^= state << 13;
+                    state ^= state >> 7;
+                    state ^= state << 17;
+                    state | 0xdffa_ff5f_3fff_ffefu64
+                });
+                check::<LEVEL>(key, mask, &full, &mut want, &mut got);
+            }
+            let key = TileKey {
+                x: -1,
+                z: -2,
+                level: LEVEL,
+            };
+            for z in -8..-1 {
+                for x in -4..0 {
+                    if (x + z) & 1 == 0 {
+                        full.insert((x, z));
+                    }
+                }
+            }
+            // Test sources with both complete and missing detail, even
+            // when a fine tile covers just one chunk.
+            for pass in 0..2 {
+                if pass == 1 {
+                    full.insert((-1, -2));
+                }
+                for i in 0..256 {
+                    for fill in [0, u64::MAX, 0x8000_0040_1100_ffff] {
+                        let mut mask = [fill; 4];
+                        mask[i / 64] ^= 1u64 << (i % 64);
+                        check::<LEVEL>(
+                            key,
+                            mask,
+                            &full,
+                            &mut FxHashSet::default(),
+                            &mut FxHashSet::default(),
+                        );
+                    }
+                }
+            }
+        }
+        // At level one, the first row requests A then B. The second
+        // row repeats only A, after B has filled the table.
+        let mut first = FxHashSet::from_iter([(9, 9)]);
+        let mut second = first.clone();
+        check::<1>(
+            TileKey {
+                x: 0,
+                z: 0,
+                level: 1,
+            },
+            [!(1 | (1 << 8) | (1 << 16)), !0, !0, !0],
+            &FxHashSet::default(),
+            &mut first,
+            &mut second,
+        );
+        // Completing a four-row word must not hide a later hole.
+        for (a, b) in [(1u64, 1u64), (0, 3), (0, 1)] {
+            let mut first = FxHashSet::from_iter([(9, 9), (8, 9)]);
+            let mut second = first.clone();
+            check::<0>(
+                TileKey {
+                    x: 0,
+                    z: 0,
+                    level: 0,
+                },
+                [!a, !b, !0, !0],
+                &FxHashSet::default(),
+                &mut first,
+                &mut second,
+            );
+        }
+        sweep::<0>();
+        sweep::<1>();
+        sweep::<2>();
+    }
+
     /// A spyglass or the zoom mod magnifies only what the narrowed view
     /// covers, so `ZoomAim` asks for finer tiles there and nowhere else. Without
     /// that cone the same request would reach the whole circle, which at the
@@ -4313,6 +4565,114 @@ mod tests {
         }
         assert_eq!(lod.progress(), (1, 1));
         Ok(())
+    }
+
+    #[test]
+    fn distance_handles_both_ends_of_a_tile_without_wrapping() {
+        for level in 0..=22 {
+            let side = 16 << level;
+            let positions = [i32::MIN / side, -1, 0, 1, i32::MAX / side];
+            for x in positions {
+                for z in positions {
+                    let key = TileKey { x, z, level };
+                    let [ox, _, oz] = key.origin();
+                    let gap = |eye: i32, start: i32| {
+                        let low = i64::from(start);
+                        let eye = i64::from(eye);
+                        (eye - eye.clamp(low, low + i64::from(side))).abs()
+                    };
+                    for cx in [i32::MIN, -30_000_000, -1, 0, 30_000_000, i32::MAX] {
+                        for cz in [i32::MAX, 0, -1, i32::MIN] {
+                            let expected = gap(cx, ox).max(gap(cz, oz));
+                            assert_eq!(
+                                key.distance([cx, cz]),
+                                i32::try_from(expected).unwrap_or(i32::MAX)
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn detail_priorities_keep_tile_order_and_size_at_signed_boundaries() {
+        assert_eq!(size_of::<DetailPriority>(), size_of::<TileKey>());
+        let mut keys = Vec::new();
+        for level in 0..=DETAIL_LEVEL {
+            let size = 16 << level;
+            let coords = [i32::MIN / size, -9, -2, -1, 0, 1, 5, i32::MAX / size];
+            for x in coords {
+                for z in coords {
+                    keys.push(TileKey { x, z, level });
+                }
+            }
+        }
+        let camera = [-1, -1];
+        let mut ranked: Vec<_> = keys
+            .iter()
+            .rev()
+            .map(|&key| DetailPriority::new(key, camera))
+            .collect();
+        ranked.sort_unstable();
+        keys.sort_unstable_by_key(|key| (key.distance(camera), *key));
+        assert_eq!(
+            ranked
+                .into_iter()
+                .map(DetailPriority::key)
+                .collect::<Vec<_>>(),
+            keys
+        );
+    }
+
+    #[test]
+    fn a_detail_batch_splits_ties_by_tile_and_continues_past_full_chunks() {
+        fn request(lod: &mut Lod) -> Vec<(i32, i32)> {
+            lod.detail_request_at = std::time::Instant::now() - std::time::Duration::from_secs(1);
+            lod.request_detail([0, 0]);
+            let Some(Job::RequestDetail { chunks, .. }) =
+                lod.shared.jobs.lock().unwrap().pop_front()
+            else {
+                panic!("missing detail batch")
+            };
+            chunks
+        }
+
+        // Every tile has the same distance. Tile order selects the negative half.
+        let n = DETAIL_REQUEST as i32;
+        let mut ties = Lod::scheduler_for_test();
+        ties.active = (-n..n)
+            .map(|x| TileKey {
+                x,
+                z: n * 2,
+                level: 0,
+            })
+            .collect();
+        let mut batch = request(&mut ties);
+        batch.sort_unstable();
+        assert_eq!(batch, (-n..0).map(|x| (x, n * 2)).collect::<Vec<_>>());
+
+        // Each tile covers four source chunks. All of the nearest n tiles are
+        // full, so the job must come from the beginning of the sorted suffix.
+        let mut lod = Lod::scheduler_for_test();
+        lod.active = (0..2 * n).map(|x| TileKey { x, z: 0, level: 1 }).collect();
+        lod.full = (0..2 * n).flat_map(|x| [(x, 0), (x, 1)]).collect();
+        lod.covered = lod.full.clone();
+        let mut batch = request(&mut lod);
+        batch.sort_unstable();
+        assert_eq!(
+            batch,
+            (2 * n..2 * n + n / 2)
+                .flat_map(|x| [(x, 0), (x, 1)])
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(lod.detail_masks.len(), DETAIL_REQUEST);
+        for x in 0..n {
+            assert_eq!(
+                lod.detail_masks[&TileKey { x, z: 0, level: 1 }],
+                [u64::MAX; 4]
+            );
+        }
     }
 
     #[test]
