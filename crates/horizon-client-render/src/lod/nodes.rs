@@ -173,14 +173,15 @@ impl Nodes {
         self.entries.iter().filter(|n| !n.split()).map(|n| n.key())
     }
 
-    /// The finest planned tile here must be a leaf. Missing children
-    /// outside the view do not turn a split parent into a leaf.
-    pub(super) fn planned_leaf(&self, wx: i32, wz: i32) -> bool {
+    /// A waiting leaf owns its full footprint. Inside a split node
+    /// with no finer entry, the containing child is outside the plan.
+    /// The second result is the width of the aligned region.
+    pub(super) fn planned_region(&self, wx: i32, wz: i32) -> (bool, i32) {
         let top = if let Some(([x, z], [dx, dz], level)) = self.grid {
             // A negative offset wraps beyond the view. Both the offset
             // and the inclusive limit fit even across the signed extremes.
             if (wx.wrapping_sub(x) as u32 > dx) | (wz.wrapping_sub(z) as u32 > dz) {
-                return false;
+                return (false, 16 << level);
             }
             level
         } else {
@@ -190,12 +191,16 @@ impl Nodes {
         for level in 0..=top {
             let key = TileKey { x, z, level };
             if let Some(node) = self.entries.get(&Node::new(key, false)) {
-                return !node.split();
+                return if node.split() {
+                    (false, 8 << level)
+                } else {
+                    (true, 16 << level)
+                };
             }
             x >>= 1;
             z >>= 1;
         }
-        false
+        (false, 16 << top)
     }
 }
 
@@ -239,13 +244,19 @@ mod tests {
             let root = at(MAX_LEVEL);
             nodes.set_grid(&[root]);
             nodes.insert(root);
-            assert!(nodes.planned_leaf(wx, wz));
+            assert_eq!(nodes.planned_region(wx, wz), (true, root.size()));
             nodes.set_split(root, true);
-            assert!(!nodes.planned_leaf(wx, wz));
+            assert_eq!(nodes.planned_region(wx, wz), (false, root.size() / 2));
             nodes.insert(at(MAX_LEVEL - 1));
-            assert!(nodes.planned_leaf(wx, wz));
-            assert!(!nodes.planned_leaf(wx ^ (root.size() / 2), wz));
-            assert!(!nodes.planned_leaf(wx, wz ^ (root.size() / 2)));
+            assert_eq!(nodes.planned_region(wx, wz), (true, root.size() / 2));
+            assert_eq!(
+                nodes.planned_region(wx ^ (root.size() / 2), wz),
+                (false, root.size() / 2)
+            );
+            assert_eq!(
+                nodes.planned_region(wx, wz ^ (root.size() / 2)),
+                (false, root.size() / 2)
+            );
         }
     }
 
@@ -261,13 +272,13 @@ mod tests {
                 let mut nodes = Nodes::default();
                 nodes.set_grid(&[at(x)]);
                 nodes.insert(at(x));
-                assert!(nodes.planned_leaf(x, 0));
-                assert!(!nodes.planned_leaf(other, 0));
+                assert_eq!(nodes.planned_region(x, 0), (true, at(x).size()));
+                assert_eq!(nodes.planned_region(other, 0), (false, at(x).size()));
                 // A grid spanning the two extremes needs an unsigned offset.
                 nodes.set_grid(&[at(i32::MIN), at(i32::MAX)]);
                 nodes.insert(at(other));
-                assert!(nodes.planned_leaf(other, 0));
-                assert!(nodes.planned_leaf(x, 0));
+                assert_eq!(nodes.planned_region(other, 0), (true, at(other).size()));
+                assert_eq!(nodes.planned_region(x, 0), (true, at(x).size()));
             }
         }
     }

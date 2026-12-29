@@ -162,6 +162,107 @@ fn mesh_input_borrows_captured_columns_across_tile_boundaries_and_edits() {
     assert_eq!(edge[16].column, &column(30));
 }
 
+/// A moved camera leaves two fallback meshes beside each other. The
+/// next ready leaf starts halfway through one 32-block fallback cell.
+#[test]
+fn a_ready_leaf_inside_a_coarse_cell_replaces_only_its_own_edge() {
+    let mut lod = Lod::scheduler_for_test();
+    let west = tile(-1, 0, 5);
+    let east = tile(0, 0, 5);
+    let detail = tile(0, 1, 0);
+    lod.replan([0, -4300], 2, 512, 0, None);
+    for key in [west, east] {
+        assert_eq!(lod.plan.nodes.state(&key), Some(false));
+        lod.finish_sample(key, vec![column(20); 256]);
+    }
+    lod.replan([0, -112], 2, 512, 0, None);
+    assert!(lod.plan.nodes.split(&east));
+    let earlier = lod.snapshot();
+    lod.finish_sample(detail, (0..256).map(|i| column(50 + i / 16)).collect());
+    assert!(
+        [west, east, detail]
+            .iter()
+            .all(|key| lod.active.contains(key))
+    );
+    let later = lod.snapshot();
+    let before = earlier.mesh_input(west, vec![]);
+    let after = later.mesh_input(west, vec![]);
+    assert_eq!(before.neighbors[1].len(), 16);
+    let edge = &after.neighbors[1];
+    assert_eq!(edge.len(), 32);
+    assert_eq!((edge[0].start, edge[0].end), (0, 16));
+    assert_eq!(edge[0].column, &column(20));
+    for z in 16..32 {
+        let part = &edge[z as usize - 15];
+        assert_eq!((part.start, part.end, part.unknown), (z, z + 1, false));
+        assert_eq!(part.column, &column(50 + z - 16));
+    }
+    assert_eq!((edge[17].start, edge[17].end), (32, 64));
+    assert_eq!(edge[17].column, &column(20));
+}
+
+/// With no drawn neighbour, the plan can still alternate between
+/// pending terrain and empty space inside one very wide source cell.
+#[test]
+fn a_single_pending_chunk_cuts_one_hole_in_a_world_scale_edge() {
+    let mut lod = Lod::scheduler_for_test();
+    let key = tile(-1, -1, MAX_LEVEL);
+    let pending = tile(-2, 0, 0);
+    let mut node = pending;
+    lod.plan.nodes.insert(key);
+    lod.plan.nodes.insert(pending);
+    while node.level < MAX_LEVEL {
+        node = node.parent();
+        lod.plan.nodes.set_split(node, true);
+    }
+    lod.plan.roots = vec![key, node];
+    lod.ready.insert(key, Arc::new(vec![column(30); 256]));
+    lod.rebuild_selection();
+    assert!(lod.active.contains(&key));
+    let snapshot = lod.snapshot();
+    let input = snapshot.mesh_input(key, vec![]);
+    let edge = &input.neighbors[3];
+    assert_eq!(edge.len(), 18);
+    let end = key.size();
+    assert_eq!((edge[15].end, edge[15].unknown), (end - 32, false));
+    assert_eq!(
+        (edge[16].start, edge[16].end, edge[16].unknown),
+        (end - 32, end - 16, true)
+    );
+    assert_eq!(
+        (edge[17].start, edge[17].end, edge[17].unknown),
+        (end - 16, end, false)
+    );
+}
+
+#[test]
+fn shared_samples_do_not_join_two_different_resolutions() {
+    let mut lod = Lod::scheduler_for_test();
+    let west = tile(-1, 0, 5);
+    let east = tile(0, 0, 5);
+    let detail = tile(0, 30, 0);
+    lod.plan = Plan::new([0, 608], 2, 512);
+    let samples = Arc::new(vec![column(20); 256]);
+    for key in [west, east, detail] {
+        lod.ready.insert(key, samples.clone());
+    }
+    lod.rebuild_selection();
+    assert!(
+        [west, east, detail]
+            .iter()
+            .all(|key| lod.active.contains(key))
+    );
+    let snapshot = lod.snapshot();
+    let input = snapshot.mesh_input(west, vec![]);
+    let edge = &input.neighbors[1];
+    // Both slots are the last row of the same array, one block
+    // across for the fine sample and 32 for the fallback.
+    assert_eq!(edge.len(), 32);
+    assert!(std::ptr::eq(edge[30].column, edge[31].column));
+    assert_eq!((edge[30].start, edge[30].end), (495, 496));
+    assert_eq!((edge[31].start, edge[31].end), (496, 512));
+}
+
 fn contents(
     snapshot: &Snapshot,
     key: TileKey,
