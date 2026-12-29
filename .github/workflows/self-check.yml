@@ -1,28 +1,23 @@
-name: self-check
-# tools/pr_ready.py on a fork's free GitHub runners, one runner per part (pr_ready's PARTS), for contributors whose
-# machine is small or busy: `gh workflow run self-check.yml --repo <you>/horizon --ref <branch>`. The result job prints
-# the block to paste into the pull request, as one local run would. Started by hand and in forks only: this
-# repository's own branches have `checks`. A branch's first run compiles everything; later ones find their third-party
-# crates in the fork's Actions cache (docs/ci-runners.md#forks).
+name: Small metadata qualification
+# Fork-only run of the standard gates. All jobs check out unmodified source
+# revisions. This dispatch change stays off the pull request.
 on:
-  workflow_dispatch:
-    inputs:
-      upstream:
-        description: The repository the pull request goes to
-        default: horizon-rust/horizon
+  push:
+    branches: [agent-ci-meta-01a2be06]
+    paths: [.github/workflows/self-check.yml]
 permissions:
   contents: read
 concurrency:
   group: self-check-${{ github.ref }}
   cancel-in-progress: true
 env:
-  UPSTREAM: ${{ inputs.upstream || 'horizon-rust/horizon' }}
+  UPSTREAM: horizon-rust/horizon
   HORIZON_TELEMETRY_URL: "off"
   # A backend Linux lacks: GPU tests return early, as in `checks`. The result job's block says so.
   WGPU_BACKEND: dx12
 jobs:
   plan:
-    if: github.repository != 'horizon-rust/horizon'
+    if: github.repository == 'TheApple05/horizon' && github.ref == 'refs/heads/agent-ci-meta-01a2be06'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:
@@ -31,6 +26,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: 0b4a56ccfa213e8a38517edfc3a27a5f83b26e4c
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
@@ -38,7 +34,7 @@ jobs:
       - name: Which parts does this branch need?
         id: parts
         run: |
-          git fetch --no-tags --filter=blob:none "https://github.com/$UPSTREAM.git" main
+          git fetch --no-tags --filter=blob:none "https://github.com/$UPSTREAM.git" f00f390c09a159a848e7ce5c29cbb86f2563acc0
           base=$(git rev-parse FETCH_HEAD)
           parts=$(python3 tools/pr_ready.py --base "$base" --list-parts)
           printf 'base=%s\nparts=%s\n' "$base" "$parts" | tee -a "$GITHUB_OUTPUT"
@@ -65,6 +61,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: 0b4a56ccfa213e8a38517edfc3a27a5f83b26e4c
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
@@ -121,6 +118,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: 0b4a56ccfa213e8a38517edfc3a27a5f83b26e4c
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
