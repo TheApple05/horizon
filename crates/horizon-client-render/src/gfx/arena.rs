@@ -91,6 +91,14 @@ struct Page {
 }
 
 impl Page {
+    /// End of the last occupied range. Only a free suffix joins a page extension.
+    fn used_end(&self) -> u64 {
+        match self.free.0.last_key_value() {
+            Some((&start, &len)) if start + len == self.capacity => start,
+            _ => self.capacity,
+        }
+    }
+
     /// Vertices in the page's free ranges.
     fn free_vertices(&self) -> u64 {
         self.free.0.values().sum()
@@ -119,6 +127,10 @@ pub struct Arena {
     /// Tests: GPU-local pages fail as if video memory were full.
     #[cfg(test)]
     video_memory_full: bool,
+    // Tests can reject both local and host allocations while keeping
+    // existing ranges writable.
+    #[cfg(test)]
+    pub(super) block_growth: bool,
 }
 
 impl Arena {
@@ -191,7 +203,7 @@ impl Arena {
             bytes = bytes.min(limits.max_storage_buffer_binding_size);
         }
         let page_limit = (bytes / stride) / GRAIN * GRAIN;
-        let capacity = capacity.next_multiple_of(GRAIN).min(page_limit);
+        let capacity = capacity.min(page_limit).next_multiple_of(GRAIN);
         Self {
             pages: Vec::new(),
             stride,
@@ -202,6 +214,8 @@ impl Arena {
             spilled: false,
             #[cfg(test)]
             video_memory_full: false,
+            #[cfg(test)]
+            block_growth: false,
         }
     }
     /// A buffer of `capacity` vertices in video memory or, when that is full,
@@ -214,6 +228,10 @@ impl Arena {
         capacity: u64,
         spill: bool,
     ) -> Option<(wgpu::Buffer, bool)> {
+        #[cfg(test)]
+        if self.block_growth {
+            return None;
+        }
         let usage = self.usage | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC;
         let (label, bytes) = ("Section buffer arena", capacity * self.stride);
         #[cfg(test)]
@@ -247,6 +265,13 @@ impl Arena {
     pub fn span(vertices: u64) -> u64 {
         vertices.max(1).next_multiple_of(GRAIN)
     }
+    // The caller copies the entire mesh. A shorter allocation would overwrite
+    // another range or run off the end of the buffer. Check before rounding,
+    // since the device limit is already a whole number of grains.
+    fn fitting_span(&self, vertices: u64) -> Option<u64> {
+        (vertices.max(1) <= self.page_limit).then(|| Self::span(vertices))
+    }
+
     /// Bytes of every page's buffer.
     pub fn bytes(&self) -> u64 {
         self.pages.iter().flatten().map(|p| p.capacity).sum::<u64>() * self.stride
@@ -275,10 +300,7 @@ impl Arena {
     /// submitted, most of a page just made or grown.
     pub fn binding(&self, page: u32) -> wgpu::BufferSlice<'_> {
         let p = self.pages[page as usize].as_ref().expect("live arena page");
-        let end = match p.free.0.last_key_value() {
-            Some((&start, &len)) if start + len == p.capacity => start,
-            _ => p.capacity,
-        };
+        let end = p.used_end();
         // A page a draw names holds a range; wgpu refuses an empty slice.
         p.buffer.slice(..end.max(GRAIN) * self.stride)
     }
@@ -307,8 +329,8 @@ impl Arena {
     }
     /// A range of `vertices`: (page, first vertex). Grows the newest page
     /// (copying its contents on the GPU, in `encoder`) or starts a new one
-    /// when nothing free is large enough; `None` when no memory is left for
-    /// it. Writes to the arena belong in `encoder` too, so that those
+    /// when nothing free is large enough. Returns `None` if the range exceeds
+    /// a page or memory runs out. Writes belong in `encoder` too, so those
     /// recorded before a grow reach the grown page.
     pub fn alloc(
         &mut self,
@@ -316,7 +338,7 @@ impl Arena {
         encoder: &mut wgpu::CommandEncoder,
         vertices: u64,
     ) -> Option<(u32, u64)> {
-        let len = Self::span(vertices).min(self.page_limit);
+        let len = self.fitting_span(vertices)?;
         if let Some(found) = self.alloc_existing(len) {
             return Some(found);
         }
@@ -327,7 +349,7 @@ impl Arena {
         {
             let current = page.capacity;
             let grown = self.grown(current, len);
-            if (grown - current >= len || grown == self.page_limit)
+            if (grown - current >= len || grown - page.used_end() >= len)
                 && self.grow(device, encoder, last, grown)
                 && let Some(start) = self.pages[last].as_mut().unwrap().free.take(len)
             {
@@ -366,10 +388,49 @@ impl Arena {
         self.pages[index] = Some(page);
         Some((index as u32, start))
     }
+    /// Ensure a range will fit once `old` is returned. Keep its data and
+    /// ownership intact until the other arenas have room too. No allocations
+    /// or compaction may intervene between this check and the replacement.
+    pub(super) fn prepare_replacement(
+        &mut self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        vertices: u64,
+        old: Option<(u32, u64, u64)>,
+    ) -> bool {
+        if vertices == 0 {
+            return true;
+        }
+        if let Some((page, start, count)) = old
+            && self.closing != Some(page)
+        {
+            let span = Self::span(count);
+            if vertices <= span {
+                return true;
+            }
+            let free = &self.pages[page as usize].as_ref().unwrap().free.0;
+            let before = free
+                .range(..start)
+                .next_back()
+                .filter(|&(&at, &len)| at + len == start)
+                .map_or(0, |(_, &len)| len);
+            let after = free.get(&(start + span)).copied().unwrap_or(0);
+            if vertices <= before + span + after {
+                return true;
+            }
+        }
+        // Also allow an independent hole, page growth or a new page.
+        // A successful allocation leaves at least this much room afterwards.
+        let Some((page, start)) = self.alloc(device, encoder, vertices) else {
+            return false;
+        };
+        self.release(page, start, vertices);
+        true
+    }
     /// A range of `vertices` in a page that exists already and is not being
     /// emptied: never grows the arena.
     pub fn alloc_existing(&mut self, vertices: u64) -> Option<(u32, u64)> {
-        let len = Self::span(vertices).min(self.page_limit);
+        let len = self.fitting_span(vertices)?;
         let closing = self.closing;
         self.pages
             .iter_mut()
@@ -380,7 +441,7 @@ impl Arena {
     /// `alloc_existing` for a mesh moved off the closing page: only pages in
     /// video memory, so compaction never pushes terrain into system memory.
     pub fn alloc_moved(&mut self, vertices: u64) -> Option<(u32, u64)> {
-        let len = Self::span(vertices).min(self.page_limit);
+        let len = self.fitting_span(vertices)?;
         let closing = self.closing;
         self.pages
             .iter_mut()
@@ -460,6 +521,9 @@ impl Arena {
     /// nothing changes, when video memory has no room for it: in system memory it
     /// would slow every frame that draws it.
     pub fn open_page(&mut self, device: &wgpu::Device, capacity: u64) -> bool {
+        if capacity == 0 || capacity > self.page_limit || !capacity.is_multiple_of(GRAIN) {
+            return false;
+        }
         let Some((buffer, host)) = self.create(device, capacity, false) else {
             return false;
         };
@@ -735,6 +799,94 @@ mod tests {
         let range = arena.alloc(device, &mut encoder, vertices);
         queue.submit([encoder.finish()]);
         range
+    }
+
+    #[test]
+    fn page_boundary_rejects_partial_ranges() {
+        let Some((device, queue)) = device() else {
+            return;
+        };
+        let limit = 4 * GRAIN;
+        for stride in [4, 24] {
+            let mut arena = Arena::new(&device, stride, u64::MAX, false);
+            assert_eq!(arena.initial_capacity, arena.page_limit);
+            arena.page_limit = limit;
+            for size in [limit + 1, u64::MAX] {
+                assert_eq!(alloc(&mut arena, &device, &queue, size), None);
+                assert_eq!(arena.bytes(), 0);
+            }
+            for invalid in [0, GRAIN + 1, limit + GRAIN, u64::MAX] {
+                assert!(!arena.open_page(&device, invalid));
+                assert_eq!(arena.bytes(), 0);
+            }
+            let front = alloc(&mut arena, &device, &queue, limit).unwrap();
+            assert_eq!(front, (0, 0));
+            arena.release(front.0, front.1, limit);
+            let empty = arena.space();
+            for size in [limit + 1, u64::MAX] {
+                assert_eq!(arena.alloc_existing(size), None);
+                assert_eq!(arena.alloc_moved(size), None);
+                assert_eq!(arena.space(), empty);
+            }
+            assert_eq!(arena.alloc_existing(limit - 1), Some(front));
+            assert_eq!(arena.used(0), limit);
+            arena.release(0, 0, limit - 1);
+            assert_eq!(arena.space(), empty);
+            assert_eq!(arena.alloc_moved(0), Some(front));
+            assert_eq!(arena.used(0), GRAIN);
+            arena.release(0, 0, 0);
+            arena.page_limit = 0;
+            assert_eq!(alloc(&mut arena, &device, &queue, 0), None);
+            assert_eq!(arena.space(), empty);
+        }
+        let info = device.adapter_info();
+        println!(
+            "arena check ranges {:?} {:?}",
+            info.backend, info.device_type
+        );
+    }
+
+    #[test]
+    fn page_boundary_only_grows_into_a_usable_tail() {
+        let Some((device, queue)) = device() else {
+            return;
+        };
+        for stride in [4, 24] {
+            for tail in [false, true] {
+                let mut arena = Arena::new(&device, stride, 3 * GRAIN, false);
+                arena.page_limit = 4 * GRAIN;
+                let prefix = alloc(&mut arena, &device, &queue, GRAIN).unwrap();
+                let last = alloc(&mut arena, &device, &queue, 2 * GRAIN).unwrap();
+                assert_eq!((prefix, last), ((0, 0), (0, GRAIN)));
+                let live = if tail {
+                    arena.release(0, GRAIN, 2 * GRAIN);
+                    assert_eq!(arena.alloc_existing(GRAIN), Some(last));
+                    0..2 * GRAIN
+                } else {
+                    arena.release(0, 0, GRAIN);
+                    GRAIN..3 * GRAIN
+                };
+                let start = live.start * stride;
+                let end = live.end * stride - 4;
+                queue.write_buffer(arena.buffer(0), start, &123u32.to_le_bytes());
+                queue.write_buffer(arena.buffer(0), end, &456u32.to_le_bytes());
+                let pos = alloc(&mut arena, &device, &queue, 2 * GRAIN).unwrap();
+                if tail {
+                    assert_eq!(pos, (0, 2 * GRAIN));
+                } else {
+                    assert_eq!(pos, (1, 0));
+                }
+                let length = if tail { 4 * GRAIN } else { 3 * GRAIN };
+                assert_eq!(arena.buffer(0).size(), length * stride);
+                assert_eq!(read(&device, &queue, arena.buffer(0), start), 123);
+                assert_eq!(read(&device, &queue, arena.buffer(0), end), 456);
+            }
+        }
+        let info = device.adapter_info();
+        println!(
+            "arena check growth {:?} {:?}",
+            info.backend, info.device_type
+        );
     }
 
     #[test]
