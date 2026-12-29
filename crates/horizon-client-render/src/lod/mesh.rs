@@ -276,7 +276,38 @@ struct Rect {
     u1: f32,
     v1: f32,
 }
-type Faces = BTreeMap<FaceKey, Vec<Rect>>;
+// Keep isolated fragments in the map, where they need neither a
+// separate allocation nor a sort.
+enum Rects {
+    One(Rect),
+    Many(Vec<Rect>),
+}
+
+impl Rects {
+    fn add(&mut self, rect: Rect, join_row: bool) {
+        if join_row
+            && let Some(previous) = match self {
+                Self::One(r) => Some(r),
+                Self::Many(rs) => rs.last_mut(),
+            }
+            && previous.v0 == rect.v0
+            && previous.v1 == rect.v1
+            && previous.u1 == rect.u0
+        {
+            previous.u1 = rect.u1;
+            return;
+        }
+        match self {
+            Self::One(first) => {
+                let mut group = Vec::with_capacity(4);
+                group.extend([*first, rect]);
+                *self = Self::Many(group);
+            }
+            Self::Many(rs) => rs.push(rect),
+        }
+    }
+}
+type Faces = BTreeMap<FaceKey, Rects>;
 fn add_face(
     faces: &mut Faces,
     direction: Direction,
@@ -294,7 +325,7 @@ fn add_face(
         } else {
             paint.color
         };
-        let rects = faces
+        faces
             .entry(FaceKey {
                 direction,
                 plane: plane.to_bits(),
@@ -304,17 +335,8 @@ fn add_face(
                 color,
                 translucent: paint.translucent,
             })
-            .or_default();
-        if join_row
-            && let Some(previous) = rects.last_mut()
-            && previous.v0 == rect.v0
-            && previous.v1 == rect.v1
-            && previous.u1 == rect.u0
-        {
-            previous.u1 = rect.u1;
-        } else {
-            rects.push(rect);
-        }
+            .and_modify(|group| group.add(rect, join_row))
+            .or_insert(Rects::One(rect));
     }
 }
 
@@ -569,7 +591,11 @@ fn mesh_columns_with_edges(
                         (z as i32 * stride + dz) as f32,
                     );
                     let (x1, z1) = (x0 + step as f32, z0 + step as f32);
-                    for segment in column {
+                    // Each direction faces one fixed interior column for this
+                    // square. Only advance through it when both columns pass
+                    // the disjoint, ascending check used for row joins.
+                    let mut next = [0; 4];
+                    for (slot, segment) in column.iter().enumerate() {
                         if segment.top {
                             add_face(
                                 &mut faces,
@@ -600,7 +626,7 @@ fn mesh_columns_with_edges(
                                 join_rows,
                             );
                         }
-                        for (direction, nx, nz, edge, nw, plane, u0, u1) in [
+                        for (side, (direction, nx, nz, edge, nw, plane, u0, u1)) in [
                             (
                                 Direction::West,
                                 x as i32 - 1,
@@ -641,7 +667,10 @@ fn mesh_columns_with_edges(
                                 x0,
                                 x1,
                             ),
-                        ] {
+                        ]
+                        .into_iter()
+                        .enumerate()
+                        {
                             // Near meshes may have culled against the real neighbor.
                             // Keep a finite seal where their full-detail area begins:
                             // opaque only, as the near water carries on into the far
@@ -656,11 +685,17 @@ fn mesh_columns_with_edges(
                                         u1,
                                         segment,
                                         &[],
+                                        false,
                                         || material(segment.span, direction, centre(z * CELLS + x)),
                                         own_sky,
                                     );
                                 }
                             } else if !edge {
+                                // Inside a subdivided cell this span faces itself. No
+                                // other span can overlap it in a disjoint column.
+                                if join_rows {
+                                    continue;
+                                }
                                 add_side(
                                     &mut faces,
                                     direction,
@@ -669,12 +704,43 @@ fn mesh_columns_with_edges(
                                     u1,
                                     segment,
                                     column,
+                                    false,
                                     || material(segment.span, direction, centre(z * CELLS + x)),
                                     own_sky,
                                 );
                             } else if (0..CELLS as i32).contains(&nx)
                                 && (0..CELLS as i32).contains(&nz)
                             {
+                                let neighbor = prepared(nz as usize * CELLS + nx as usize);
+                                // Equal layers are common. Compare the rendered
+                                // tops too, since a fluid surface can be lower.
+                                if join_rows
+                                    && neighbor.get(slot).is_some_and(|other| {
+                                        other.span.min <= segment.span.min
+                                            && other.max() >= segment.max()
+                                            && hides(
+                                                other.span,
+                                                other.material,
+                                                segment.span,
+                                                segment.material,
+                                            )
+                                    })
+                                {
+                                    continue;
+                                }
+                                let neighbor = if join_rows && neighbor.len() >= 8 {
+                                    // Keep the last segment even above the column.
+                                    // It supplies the sky light for the exposed wall.
+                                    let start = &mut next[side];
+                                    while *start + 1 < neighbor.len()
+                                        && neighbor[*start].span.max <= segment.span.min
+                                    {
+                                        *start += 1;
+                                    }
+                                    &neighbor[*start..]
+                                } else {
+                                    neighbor
+                                };
                                 add_side(
                                     &mut faces,
                                     direction,
@@ -682,7 +748,8 @@ fn mesh_columns_with_edges(
                                     u0,
                                     u1,
                                     segment,
-                                    prepared(nz as usize * CELLS + nx as usize),
+                                    neighbor,
+                                    join_rows,
                                     || material(segment.span, direction, centre(z * CELLS + x)),
                                     own_sky,
                                 );
@@ -703,6 +770,7 @@ fn mesh_columns_with_edges(
                                         u1,
                                         segment,
                                         &[],
+                                        false,
                                         || material(segment.span, direction, centre(z * CELLS + x)),
                                         own_sky,
                                     );
@@ -724,6 +792,7 @@ fn mesh_columns_with_edges(
                                             end,
                                             segment,
                                             prepared(edge_offsets[edge_side] + i),
+                                            false,
                                             || {
                                                 material(
                                                     segment.span,
@@ -745,10 +814,15 @@ fn mesh_columns_with_edges(
     drop(segments);
     drop(offsets);
     let mut mesh = SectionMesh::default();
-    for (key, mut rects) in faces {
-        merge(&mut rects);
-        for rect in rects {
-            emit(&mut mesh, key, rect)
+    for (key, rects) in faces {
+        match rects {
+            Rects::One(rect) => emit(&mut mesh, key, rect),
+            Rects::Many(mut rs) => {
+                merge(&mut rs);
+                for rect in rs {
+                    emit(&mut mesh, key, rect);
+                }
+            }
         }
     }
     mesh.finish_sprite_layers();
@@ -1099,6 +1173,7 @@ fn add_side(
     u1: f32,
     segment: &Segment<'_>,
     neighbor: &[Segment<'_>],
+    ordered: bool,
     mut side: impl FnMut() -> Material,
     own_sky: u16,
 ) {
@@ -1135,10 +1210,15 @@ fn add_side(
     };
     let mut floor = segment.min();
     for next in neighbor {
-        if next.max() <= floor
-            || next.min() >= segment.max()
-            || !hides(next.span, next.material, segment.span, segment.material)
-        {
+        // External edges and overlapping columns keep the full scan.
+        // Only ordered spans can rule out the entire remaining suffix.
+        if next.min() >= segment.max() {
+            if ordered {
+                break;
+            }
+            continue;
+        }
+        if next.max() <= floor || !hides(next.span, next.material, segment.span, segment.material) {
             continue;
         }
         if floor < next.min() {
@@ -1281,6 +1361,48 @@ fn emit_quad(mesh: &mut SectionMesh, key: FaceKey, rect: Rect, uv_scale: f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_joined_run_stays_inline_until_a_distinct_rectangle_arrives() {
+        let strip = |u0: f32, u1: f32, v0: f32| Rect {
+            u0,
+            u1,
+            v0,
+            v1: v0 + 1.0,
+        };
+        let mut group = Rects::One(strip(0.0, 1.0, 0.0));
+        for x in 1..16 {
+            group.add(strip(x as f32, (x + 1) as f32, 0.0), true);
+        }
+        let Rects::One(row) = &group else {
+            panic!("allocated for one run")
+        };
+        assert_eq!(*row, strip(0.0, 16.0, 0.0));
+
+        // A split boundary disables joining, even for adjacent strips.
+        group.add(strip(16.0, 17.0, 0.0), false);
+        let Rects::Many(rows) = &group else {
+            panic!("joined across a cut")
+        };
+        let capacity = rows.capacity();
+        group.add(strip(17.0, 18.0, 0.0), true);
+        group.add(strip(18.0, 19.0, 1.0), true);
+        group.add(strip(23.0, 24.0, 1.0), true);
+        let Rects::Many(rows) = group else {
+            panic!("lost distinct rectangles")
+        };
+        assert_eq!(rows.capacity(), capacity);
+        assert_eq!(
+            rows,
+            [
+                strip(0.0, 16.0, 0.0),
+                strip(16.0, 18.0, 0.0),
+                strip(18.0, 19.0, 1.0),
+                strip(23.0, 24.0, 1.0)
+            ]
+        );
+    }
+
     fn span(min: i16, max: i16, state: u32) -> Span {
         Span {
             min,
@@ -1468,6 +1590,120 @@ mod tests {
         let p = |i: usize| glam::Vec3::from(q[i].pos);
         (p(1) - p(0)).cross(p(2) - p(0))
     }
+    #[test]
+    fn tall_sides_preserve_each_gap_and_the_light_over_the_last_layer() {
+        let mut columns = columns();
+        for i in 0..16 {
+            let y = 4 * i;
+            columns[0].spans.push(Span {
+                light: 0,
+                ..span(y, y + 3, 1)
+            });
+            columns[1].spans.push(span(y + 1, y + 2, 1));
+        }
+        // One fully exposed face beyond the top exercises an exhausted cursor.
+        columns[0].spans.push(Span {
+            light: 0,
+            ..span(64, 67, 1)
+        });
+        let mesh = mesh(&columns);
+        let mut seen = [None; 67];
+        for q in mesh.solid.as_chunks::<4>().0 {
+            if normal(q).x <= 0.0 || !q.iter().all(|v| v.pos[0] == 1.0) {
+                continue;
+            }
+            let lo = q.iter().map(|v| v.pos[1] as usize).min().unwrap();
+            let hi = q.iter().map(|v| v.pos[1] as usize).max().unwrap();
+            assert!(
+                q.iter()
+                    .all(|v| v.light == q[0].light && v.pos[1].fract() == 0.0)
+            );
+            for row in &mut seen[lo..hi] {
+                assert!(row.replace(q[0].light).is_none());
+            }
+        }
+        for (y, lit) in seen.into_iter().enumerate() {
+            let visible = y >= 64 || y % 4 == 0 || y % 4 == 2;
+            assert_eq!(
+                lit,
+                visible.then_some(if y >= 62 { 240 } else { 0 }),
+                "row {y}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_matching_fluid_layer_can_end_below_the_same_integer_top() {
+        let mut columns = columns();
+        // A submerged liquid reaches its integer top. A surface in the
+        // neighboring column with the same stored height is lower.
+        columns[0].spans = vec![span(0, 3, 2), span(3, 4, 1)].into();
+        columns[1].spans.push(span(0, 3, 2));
+        let mesh = mesh(&columns);
+        let walls: Vec<_> = mesh
+            .translucent
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|q| normal(q).x > 0.0 && q.iter().all(|v| v.pos[0] == 1.0))
+            .collect();
+        assert_eq!(walls.len(), 1);
+        let ys = walls[0].map(|v| v.pos[1]);
+        assert_eq!(ys.iter().filter(|&&y| y == 3.0).count(), 2);
+        assert_eq!(
+            ys.iter()
+                .filter(|&&y| (y - (3.0 - 1.0 / 9.0)).abs() < 0.0001)
+                .count(),
+            2
+        );
+    }
+
+    #[test]
+    fn a_tall_external_edge_can_arrive_out_of_order() {
+        let mut columns = columns();
+        columns[0].spans.push(span(0, 4, 1));
+        let mut outside = Column::default();
+        for i in 0..15 {
+            outside.spans.push(span(10 + 2 * i, 11 + 2 * i, 1));
+        }
+        outside.spans.push(span(0, 4, 1));
+        let mut edges = std::array::from_fn(|_| Vec::new());
+        edges[0].push(EdgeColumn {
+            start: 0,
+            end: 1,
+            column: &outside,
+            unknown: false,
+        });
+        let mesh = mesh_columns_with_edges(
+            TileKey {
+                x: 0,
+                z: 0,
+                level: 0,
+            },
+            &columns.iter().collect::<Vec<_>>(),
+            &FxHashSet::default(),
+            None,
+            &edges,
+            &[],
+            material,
+        );
+        assert!(
+            !mesh
+                .solid
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .any(|q| normal(q).x < 0.0)
+        );
+        assert!(
+            mesh.solid
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .any(|q| normal(q).x > 0.0)
+        );
+    }
+
     #[test]
     fn repeated_sides_at_a_split_edge_keep_the_sorted_intervals() {
         let mut columns = columns();
