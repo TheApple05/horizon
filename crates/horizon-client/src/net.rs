@@ -773,10 +773,10 @@ impl Session {
     pub fn poll(&self) -> Vec<ingress::OwnedReceipt<Event>> {
         self.events.take_turn()
     }
-    /// A shorter transport turn when a slow level is being presented.
+    /// Append a shorter transport turn when a slow level is being presented.
     /// A closed bundle is one publication, never a partial delivery.
-    pub fn poll_prefix(&self, limit: usize) -> Vec<ingress::OwnedReceipt<Event>> {
-        self.events.take_prefix(limit)
+    pub fn poll_prefix_into(&self, limit: usize, turn: &mut Vec<ingress::OwnedReceipt<Event>>) {
+        self.events.take_prefix_into(limit, turn);
     }
     pub fn queued_events(&self) -> usize {
         self.events.stats().queued_items
@@ -5871,17 +5871,30 @@ mod tests {
         assert!(session.ingress_pressure(4));
         // Received values still hold their credit. There must also be a
         // published backlog before the client spends more time draining.
-        let turn = session.poll_prefix(6);
+        let mut turn = Vec::new();
+        session.poll_prefix_into(6, &mut turn);
         assert_eq!(session.queued_events(), 3);
         assert!(!session.ingress_pressure(4));
         publish(9);
         assert!(session.ingress_pressure(4));
-        drop(turn);
+        let space = turn.capacity();
+        turn.clear();
         assert!(!session.ingress_pressure(4));
-        for (id, e) in session.poll().into_iter().enumerate() {
+        session.poll_prefix_into(2, &mut turn);
+        publish(10);
+        session.poll_prefix_into(2, &mut turn);
+        assert_eq!(turn.capacity(), space);
+        assert_eq!(session.queued_events(), 1);
+        for (id, e) in turn.drain(..).enumerate() {
             let (event, _credit) = e.into_parts();
             assert!(matches!(event, Event::Packet(p) if *p == ping(6 + id as i32)));
         }
+        session.poll_prefix_into(4, &mut turn);
+        assert_eq!(turn.len(), 1);
+        assert!(matches!(turn[0].value(), Event::Packet(p) if **p == ping(10)));
+        assert_eq!(session.payload_events.stats().reserved_bytes, ping_charge());
+        drop(turn);
+        assert_eq!(session.payload_events.stats().reserved_bytes, 0);
     }
 
     /// #18380: a game that stalls (a shader pack compiling) while a world's first view

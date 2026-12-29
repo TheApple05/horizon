@@ -521,13 +521,35 @@ impl<T> Receiver<T> {
         let mut state = self.0.lock();
         let count = state.queue.len().min(limit);
         let mut taken = Vec::with_capacity(count);
+        self.take_receipts(&mut state, count, &mut taken);
+        taken
+    }
+
+    /// Append one frozen prefix to an actor's reusable buffer. An empty
+    /// vector can grow without copying stale bytes from a previous turn.
+    /// Outstanding receipts keep their original credits and order.
+    pub fn try_recv_prefix_into(&self, limit: usize, taken: &mut Vec<OwnedReceipt<T>>) {
+        let mut state = self.0.lock();
+        let count = state.queue.len().min(limit);
+        if taken.is_empty() && taken.capacity() < count {
+            *taken = Vec::new();
+            let room = count.checked_next_power_of_two().unwrap_or(count);
+            if taken.try_reserve_exact(room).is_err() {
+                taken.reserve_exact(count);
+            }
+        } else {
+            taken.reserve_exact(count);
+        }
+        self.take_receipts(&mut state, count, taken);
+    }
+
+    fn take_receipts(&self, state: &mut State<T>, count: usize, taken: &mut Vec<OwnedReceipt<T>>) {
         for _ in 0..count {
             taken.push(
-                self.pop_owned(&mut state)
+                self.pop_owned(state)
                     .expect("fixed queue length under lock"),
             );
         }
-        taken
     }
     /// Blocking owned receive. Last-sender drop still permits draining published values;
     /// held receipts remain charged independently of producer/receiver lifetime.
@@ -772,6 +794,37 @@ mod tests {
         assert_eq!(tx.stats().reserved_bytes, reserved / 3);
         drop(credit);
         assert_eq!(tx.stats().reserved_bytes, 0);
+    }
+
+    #[test]
+    fn reused_turn_preserves_control_credit_and_unread_tail_through_closure() {
+        let cost = message_overhead::<u32>();
+        let (send, recv) = channel(3 * cost).unwrap();
+        for id in 0u32..3 {
+            send.try_send(id, 0).unwrap();
+        }
+        send.reserve_over_budget(0).unwrap().publish(3).unwrap();
+        let mut turn = Vec::with_capacity(1);
+        recv.try_recv_prefix_into(2, &mut turn);
+        recv.try_recv_prefix_into(0, &mut turn);
+        assert_eq!(recv.stats().queued_items, 2);
+        recv.try_recv_prefix_into(2, &mut turn);
+        assert_eq!(send.stats().reserved_bytes, 4 * cost);
+        assert_eq!(send.try_send(5, 0), Err(TrySendError::Full(5)));
+        let waiting = control(&send, 0, 4);
+        assert_waits(&waiting);
+        let (id, held) = turn.drain(..).next().unwrap().into_parts();
+        assert_eq!(id, 0);
+        assert_eq!(waiting.recv_timeout(Duration::from_secs(5)), Ok(Ok(true)));
+        assert_eq!(send.stats().reserved_bytes, 2 * cost);
+        recv.try_recv_prefix_into(1, &mut turn);
+        assert_eq!(*turn[0].value(), 4);
+        drop(recv);
+        assert_eq!(send.stats().reserved_bytes, 2 * cost);
+        turn.clear();
+        assert_eq!(send.stats().reserved_bytes, cost);
+        drop(held);
+        assert_eq!(send.stats().reserved_bytes, 0);
     }
 
     #[test]

@@ -35,10 +35,14 @@ pub(super) struct FlightDrain {
     allowance: Duration,
     spent: Duration,
     per_event: Duration,
+    // Empty between polls. The next ordinary turn drops the allocation
+    // with the rest of the flight timing state.
+    receipts: Vec<horizon_client::net::ingress::OwnedReceipt<Event>>,
 }
 
 impl FlightDrain {
     const BURST: usize = 16_384;
+    const MAX_RECEIPTS: usize = 65_536;
 
     pub(super) fn active(&self) -> bool {
         self.frame.is_some()
@@ -74,7 +78,7 @@ impl FlightDrain {
         } else {
             self.per_event.as_nanos()
         };
-        (left.as_nanos() / nanos).clamp(256, 65536) as usize
+        (left.as_nanos() / nanos).clamp(256, Self::MAX_RECEIPTS as u128) as usize
     }
 
     fn spent(&mut self, elapsed: Duration, count: usize) {
@@ -315,7 +319,11 @@ impl Game<'_> {
         };
         let now = Instant::now();
         let mut turn = match limit {
-            Some(max) => r.session.poll_prefix(max),
+            Some(max) => {
+                let mut turn = std::mem::take(&mut r.flight_drain.receipts);
+                r.session.poll_prefix_into(max, &mut turn);
+                turn
+            }
             None => r.session.poll(),
         };
         let count = turn.len();
@@ -360,7 +368,11 @@ impl Game<'_> {
                 events.push_back((r.received(event, credit), now));
             }
         }
-        let mut direct = (prefix != 0).then(|| turn.into_iter());
+        if !flight && prefix == 0 {
+            // Preserve the ordinary turn's early release after staging.
+            turn = Vec::new();
+        }
+        let mut direct = turn.drain(..);
         let cutoff = match gate.map(|gate| prepare_export_ingress(&mut events, gate)) {
             Some(Ok(cutoff)) => cutoff,
             Some(Err(())) => {
@@ -384,8 +396,7 @@ impl Game<'_> {
         const REFUND: usize = 512;
         let mut handled = Vec::new();
         while let Some((item, queued_at)) = direct
-            .as_mut()
-            .and_then(Iterator::next)
+            .next()
             .map(|receipt| {
                 let (event, credit) = receipt.into_parts();
                 (Received::Event(event, Some(credit)), now)
@@ -765,6 +776,7 @@ impl Game<'_> {
                 break;
             }
         }
+        drop(direct);
         horizon_client::net::ingress::ReceiveLease::refund_group(&mut handled);
         if self.remote.is_some() && !forgotten.is_empty() {
             horizon_client::spans::time("pr_forget", || {
@@ -774,6 +786,9 @@ impl Game<'_> {
         if let Some(r) = self.remote.as_mut() {
             r.backlog_since = backlog_head_since(&events);
             if let Some(start) = started {
+                if turn.capacity() <= FlightDrain::MAX_RECEIPTS {
+                    r.flight_drain.receipts = turn;
+                }
                 r.flight_drain
                     .spent(start.elapsed(), if events.is_empty() { count } else { 0 });
             }

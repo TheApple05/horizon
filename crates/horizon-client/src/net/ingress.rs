@@ -181,7 +181,7 @@ impl<T> Consumer<T> {
     pub fn take_turn(&self) -> Vec<OwnedReceipt<T>> {
         self.receiver.try_recv_queued_owned()
     }
-    pub(super) fn take_prefix(&self, limit: usize) -> Vec<OwnedReceipt<T>> {
-        self.receiver.try_recv_prefix_owned(limit)
+    pub(super) fn take_prefix_into(&self, limit: usize, turn: &mut Vec<OwnedReceipt<T>>) {
+        self.receiver.try_recv_prefix_into(limit, turn);
     }
 }
