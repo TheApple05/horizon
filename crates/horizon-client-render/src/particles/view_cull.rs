@@ -103,6 +103,123 @@ fn world_section(position: [f64; 3]) -> Option<[i32; 3]> {
     Some([block[0] >> 4, block[1] >> 4, block[2] >> 4])
 }
 
+// Test the exact same current positions as in_view. Near the limit a tick can
+// span many frames. Reuse world-space bounds, never a past camera decision.
+// Keep the ordinary single-frame case free of a second walk or allocation.
+const BATCH: usize = 128;
+
+#[derive(Default)]
+pub(super) struct ParticleBounds {
+    viewed: bool,
+    boxes: Vec<[DVec3; 2]>,
+}
+
+impl ParticleBounds {
+    pub(super) fn reset(&mut self) {
+        self.viewed = false;
+        self.boxes.clear();
+    }
+
+    fn batch_bounds(
+        &mut self,
+        particles: &[Particle],
+        view: &crate::gfx::JoinedFrusta,
+        camera: DVec3,
+    ) -> &[[DVec3; 2]] {
+        if !self.viewed {
+            self.viewed = true;
+            return &[];
+        }
+        // Randomly interleaved positions can make every box straddle
+        // the view. In that case avoid building the rest until the camera
+        // moves far enough for some boxes to answer the test.
+        const PROBE: usize = 4;
+        if self.boxes.is_empty() {
+            self.boxes
+                .extend(particles.chunks(BATCH).take(PROBE).map(batch_box));
+        }
+        if self.boxes.len() == PROBE {
+            if self
+                .boxes
+                .iter()
+                .all(|&b| classify(b, view, camera) == SectionFrustumResult::Intersects)
+            {
+                return &[];
+            }
+            self.boxes
+                .extend(particles.chunks(BATCH).skip(PROBE).map(batch_box));
+        }
+        &self.boxes
+    }
+}
+
+fn batch_box(group: &[Particle]) -> [DVec3; 2] {
+    let mut min = DVec3::splat(f64::INFINITY);
+    let mut max = DVec3::splat(f64::NEG_INFINITY);
+    for p in group {
+        let pos = DVec3::from_array(p.position);
+        if !pos.is_finite() {
+            return [DVec3::NAN; 2];
+        }
+        min = min.min(pos);
+        max = max.max(pos);
+    }
+    [min, max]
+}
+
+fn classify(
+    [min, max]: [DVec3; 2],
+    view: &crate::gfx::JoinedFrusta,
+    camera: DVec3,
+) -> SectionFrustumResult {
+    let min = (min - camera).as_vec3();
+    let max = (max - camera).as_vec3();
+    if min.is_finite() && max.is_finite() {
+        if !view.intersects(min, max) {
+            return SectionFrustumResult::Outside;
+        }
+        if view.contains(min, max) {
+            return SectionFrustumResult::Inside;
+        }
+    }
+    SectionFrustumResult::Intersects
+}
+
+/// Preserve particle order. An entirely inside batch skips only the point
+/// test. Per-particle geometry, occlusion, custom behavior and lighting still
+/// run. Warped views and uncertain bounds use the original point test.
+pub(super) fn view_batches<'p, 'v>(
+    particles: &'p [Particle],
+    view: Option<&'v crate::gfx::JoinedFrusta>,
+    camera: DVec3,
+    bounds: Option<&mut ParticleBounds>,
+) -> impl Iterator<Item = (&'p [Particle], Option<&'v crate::gfx::JoinedFrusta>)> {
+    let boxes: &[[DVec3; 2]] = match (view, bounds) {
+        (Some(view), Some(cache)) if particles.len() >= 1024 && view.is_unwarped() => {
+            cache.batch_bounds(particles, view, camera)
+        }
+        _ => &[],
+    };
+    let stride = if boxes.is_empty() {
+        particles.len().max(1)
+    } else {
+        BATCH
+    };
+    particles
+        .chunks(stride)
+        .enumerate()
+        .filter_map(move |(i, group)| {
+            if let (Some(view), Some(&b)) = (view, boxes.get(i)) {
+                match classify(b, view, camera) {
+                    SectionFrustumResult::Outside => return None,
+                    SectionFrustumResult::Inside => return Some((group, None)),
+                    SectionFrustumResult::Intersects => {}
+                }
+            }
+            Some((group, view))
+        })
+}
+
 /// Whether `QuadParticleGroup`'s test keeps `particle`: its position this tick (camera-relative, not
 /// interpolated) is on or inside `view`, the camera's frustum pulled back [`PARTICLE_FRUSTUM_OFFSET`] blocks.
 /// A position that is not finite as a float is dropped: `FrustumIntersection.testPoint`'s

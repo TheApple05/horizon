@@ -1181,8 +1181,8 @@ pub struct ParticleEngine {
     additive: Mutex<Vec<Vertex>>,
     /// Fast flag tracking whether `additive` holds unconsumed vertices so vanilla frames skip locking.
     has_additive: AtomicBool,
-    /// Lazily-allocated 512-entry generation-stamped block-light cache reused across dense frames.
-    dense_light_cache: Mutex<Option<DenseLightCache>>,
+    /// Reused between dense renders. Access is exclusive during a draw.
+    dense_cache: Mutex<Option<DenseParticleCache>>,
     emitters: Vec<TrackingEmitter>,
     /// Camera position for the 32-block spawn limiter.
     pub camera: [f64; 3],
@@ -1274,6 +1274,11 @@ impl LightCacheSlot {
         generation: 0,
         packed: 0,
     };
+}
+
+struct DenseParticleCache {
+    light: DenseLightCache,
+    bounds: view_cull::ParticleBounds,
 }
 
 /// Reusable 512-entry direct-mapped block-light cache cleared in O(1) via a
@@ -1408,7 +1413,7 @@ impl ParticleEngine {
             polytone_ticks: 0,
             additive: Mutex::default(),
             has_additive: AtomicBool::new(false),
-            dense_light_cache: Mutex::new(None),
+            dense_cache: Mutex::new(None),
             emitters: Vec::new(),
             starters: Vec::new(),
             elder_guardians: Vec::new(),
@@ -1423,6 +1428,14 @@ impl ParticleEngine {
         engine.reload(root, atlas, translucent);
         engine
     }
+    // All changes to the live built-in group happen during a tick, a
+    // resource reload or a clear. Queuing a spawn leaves it unchanged.
+    fn reset_particle_bounds(&mut self) {
+        if let Some(cache) = self.dense_cache.get_mut().unwrap_or_else(|e| e.into_inner()) {
+            cache.bounds.reset();
+        }
+    }
+
     /// `onResourceManagerReload`: sprite rects and sets come from the
     /// reloaded atlas and pack; a live particle keeps drawing its sprite by
     /// name or index.
@@ -1434,6 +1447,7 @@ impl ParticleEngine {
     ) {
         // Controllers' numeric sprite-set handles belong to this resource
         // generation. Discard them rather than selecting another set after reload.
+        self.reset_particle_bounds();
         self.particles.retain(|p| p.controller.is_none());
         for group in &mut self.groups {
             group.particles.retain(|p| p.controller.is_none());
@@ -1617,6 +1631,7 @@ impl ParticleEngine {
     }
     pub fn clear(&mut self) {
         self.emitters.clear();
+        self.reset_particle_bounds();
         self.particles.clear();
         for group in &mut self.groups {
             group.particles.clear();
@@ -3822,6 +3837,7 @@ impl ParticleEngine {
         level: &ParticleLevel,
         mut tracking_body: impl FnMut(TrackingTarget) -> Option<TrackingBody>,
     ) {
+        self.reset_particle_bounds();
         if !self.elder_guardians.is_empty() {
             self.elder_guardians.retain_mut(|left| {
                 *left -= 1;
@@ -5229,16 +5245,19 @@ impl ParticleEngine {
         if live_count > 0 {
             let mut small_light = [LightCacheSlot::EMPTY; SMALL_LIGHT_CACHE_SIZE];
             let mut dense_guard = (live_count > DENSE_LIGHT_CACHE_THRESHOLD).then(|| {
-                self.dense_light_cache
+                self.dense_cache
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
             });
-            let mut light_cache = if let Some(guard) = dense_guard.as_mut() {
-                let cache = guard.get_or_insert_with(DenseLightCache::new);
-                let (entries, generation) = cache.begin_frame();
-                FrameLightCache::new(entries, generation)
+            let (mut light_cache, bounds) = if let Some(guard) = dense_guard.as_mut() {
+                let cache = guard.get_or_insert_with(|| DenseParticleCache {
+                    light: DenseLightCache::new(),
+                    bounds: view_cull::ParticleBounds::default(),
+                });
+                let (entries, generation) = cache.light.begin_frame();
+                (FrameLightCache::new(entries, generation), Some(&mut cache.bounds))
             } else {
-                FrameLightCache::new(&mut small_light, 1)
+                (FrameLightCache::new(&mut small_light, 1), None)
             };
             // For single-group particle counts (up to MAX_PARTICLES), testing the
             // sphere directly against the frustum planes in registers is faster
@@ -5248,9 +5267,9 @@ impl ParticleEngine {
             let view = frustum.map(|f| f.pulled_back(PARTICLE_FRUSTUM_OFFSET));
             let basis = BillboardBasis::new(base);
             let has_focal = pixel_focal_length.is_finite() && pixel_focal_length > 0.0;
-            if !self.particles.is_empty() {
+            for (particles, point_view) in view_cull::view_batches(&self.particles, view.as_ref(), camera, bounds) {
                 self.render_slice::<CULL>(
-                    &self.particles,
+                    particles,
                     None,
                     camera,
                     basis,
@@ -5258,7 +5277,7 @@ impl ParticleEngine {
                     pixel_focal_length,
                     has_focal,
                     frustum,
-                    view.as_ref(),
+                    point_view,
                     &mut section_cache,
                     occluded,
                     &mut light_cache,
