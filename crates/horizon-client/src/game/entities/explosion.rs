@@ -2089,16 +2089,8 @@ impl Game<'_> {
                 };
                 let [low, high] = clearance.unwrap_or([f64::INFINITY, f64::NEG_INFINITY]);
                 let mut simple_floor = None;
-                for i in std::iter::once(first).chain(rest) {
-                    let t = &self.tnts[i];
-                    if t.is_removed()
-                        || (check_removed
-                            && t.selector_target()
-                                .is_some_and(|target| self.target_removed(&target)))
-                    {
-                        continue;
-                    }
-                    let hit = if t.size_answer.is_none()
+                let mut open = |t: &horizon_gameplay::tnt::PrimedTnt| {
+                    if t.size_answer.is_none()
                         && t.position.y <= high
                         && (t.position.y >= low
                             || on_flat_tnt_floor(
@@ -2108,28 +2100,70 @@ impl Game<'_> {
                                 low,
                                 t.position,
                                 &mut simple_floor,
-                            )) {
+                            ))
+                    {
                         open_tnt_hit(center, diameter, t.position)
                     } else {
                         None
-                    };
-                    let Some(hit) =
-                        hit.or_else(|| self.blast_hit(t, center, diameter, &blast, seen))
-                    else {
-                        continue;
-                    };
-                    #[cfg(feature = "testing")]
-                    if let Some(probe) = &mut self.agent.tnt_probe {
-                        probe.contact(
-                            t.id(),
-                            hit.exposure,
-                            damage(hit.dist, hit.exposure),
-                            [hit.push.x, hit.push.y, hit.push.z],
-                        );
                     }
-                    let k = f64::from(knockback);
-                    let push = Vec3::new(hit.push.x * k, hit.push.y * k, hit.push.z * k);
-                    self.tnts.update(i, |t| t.push_from_explosion(push));
+                };
+                let mut batch = !check_removed && clearance.is_some();
+                let mut tail = rest.as_slice();
+                let mut i = first;
+                loop {
+                    // The first target and each exception may need the whole
+                    // game for a removal, shape or exposure query.
+                    let t = &self.tnts[i];
+                    let hit = if t.is_removed()
+                        || (check_removed
+                            && t.selector_target()
+                                .is_some_and(|target| self.target_removed(&target)))
+                    {
+                        None
+                    } else {
+                        open(t).or_else(|| self.blast_hit(t, center, diameter, &blast, seen))
+                    };
+
+                    // Acquire the probe only after the shared game borrow ends.
+                    #[cfg_attr(not(feature = "testing"), allow(unused_mut))]
+                    let mut impulse = |_t: &horizon_gameplay::tnt::PrimedTnt, hit: Hit| {
+                        #[cfg(feature = "testing")]
+                        if let Some(probe) = &mut self.agent.tnt_probe {
+                            probe.contact(
+                                _t.id(),
+                                hit.exposure,
+                                damage(hit.dist, hit.exposure),
+                                [hit.push.x, hit.push.y, hit.push.z],
+                            );
+                        }
+                        let k = f64::from(knockback);
+                        Vec3::new(hit.push.x * k, hit.push.y * k, hit.push.z * k)
+                    };
+                    if let Some(hit) = hit {
+                        let push = impulse(t, hit);
+                        self.tnts.update(i, |t| t.push_from_explosion(push));
+                    }
+                    if batch && tail.len() >= 16 {
+                        let done = self.tnts.update_prefix(
+                            tail,
+                            |t| {
+                                if t.is_removed() {
+                                    return None;
+                                }
+                                Some(impulse(t, open(t)?))
+                            },
+                            |t, push| t.push_from_explosion(push),
+                        );
+                        tail = &tail[done..];
+                        // Repeated short runs mean mixed cover. Finish
+                        // individually without probing each exception twice.
+                        batch = done >= 8;
+                    }
+                    let Some((&next, remaining)) = tail.split_first() else {
+                        break;
+                    };
+                    i = next;
+                    tail = remaining;
                 }
                 continue;
             }

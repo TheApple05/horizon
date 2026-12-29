@@ -241,6 +241,62 @@ impl<T: Joined> Sweep<T> {
         let (list, index) = self.at_mut(i);
         list.update(index, edit)
     }
+    /// Edit the leading rows selected by an immutable walk. Stop at
+    /// the first row that needs a query outside this list. The caller
+    /// can process that row normally and resume with the suffix.
+    ///
+    /// Like update(), edits may not replace an entity. File one
+    /// invalidation for the whole batch if any position changed. A
+    /// panic leaves order untrusted and the grid dirty, as for update().
+    #[inline]
+    pub fn update_prefix<P>(
+        &mut self,
+        indices: &[usize],
+        mut select: impl FnMut(&T) -> Option<P>,
+        mut edit: impl FnMut(&mut T, P),
+    ) -> usize {
+        if self.prefix.as_ref().is_some_and(|p| !p.is_empty()) {
+            for (n, &i) in indices.iter().enumerate() {
+                let Some(value) = select(&self[i]) else {
+                    return n;
+                };
+                self.update(i, |t| edit(t, value));
+            }
+            return indices.len();
+        }
+        let list = &mut self.rest;
+        let ordered = std::mem::take(&mut list.6);
+        let mut grid = list
+            .5
+            .get_mut()
+            .ok()
+            .and_then(Option::as_mut)
+            .filter(|grid| !grid.all_dirty);
+        if let Some(g) = &mut grid {
+            g.all_dirty = true;
+        }
+        let rows: &mut [T] = &mut list.0;
+        let mut unchanged = true;
+        let mut stable = true;
+        let mut n = 0;
+        for &i in indices {
+            let row = &mut rows[i];
+            let Some(value) = select(row) else { break };
+            let join = row.join_seq();
+            let point = row.grid_point();
+            list.2.writes += 1;
+            row.touch();
+            edit(row, value);
+            stable &= row.join_seq() == join;
+            unchanged &= point == row.grid_point();
+            n += 1;
+        }
+        list.6 = ordered && stable;
+        if let Some(grid) = grid {
+            grid.all_dirty = !(stable && unchanged);
+        }
+        n
+    }
     pub fn iter_mut(&mut self) -> super::IterMut<'_, T> {
         self.compact().iter_mut()
     }
@@ -370,6 +426,65 @@ mod tests {
                 f64::from(id / 1024),
             ],
         }
+    }
+
+    #[test]
+    fn contact_edits_stop_before_the_first_exception_and_keep_the_grid_current() {
+        let mut list = Sweep::default();
+        list.extend((1..=5120).map(row));
+        let original = list[34].at;
+        let moved = [141., -93., 26.];
+        assert!(
+            list.grid_indices(original, original, 4.)
+                .unwrap()
+                .contains(&34)
+        );
+        let stamp = list.stamp();
+        let mut order = Vec::new();
+        let n = list.update_prefix(
+            &[0, 34, 53, 61],
+            |v| (v.id != 54).then_some(v.id),
+            |v, id| {
+                order.push(id);
+                v.at = moved;
+            },
+        );
+        assert_eq!(n, 2);
+        assert_eq!(order, [1, 35]);
+        assert_ne!(list.stamp(), stamp);
+        assert_eq!(list[53].at, row(54).at);
+        assert_eq!(list[61].at, row(62).at);
+        assert!(
+            !list
+                .grid_indices(original, original, 4.)
+                .unwrap()
+                .contains(&34)
+        );
+        assert_eq!(list.grid_indices(moved, moved, 4.).unwrap(), [0, 34]);
+
+        // Crossing a full list's worth of cumulative shifts creates
+        // the two pieces used during staggered detonations.
+        for i in [1540, 1560, 1580, 1600] {
+            list.remove_in_order(i);
+        }
+        assert!(list.prefix.is_some());
+        let last = list[3100].id;
+        let stop = list[3101].id;
+        order.clear();
+        let n = list.update_prefix(
+            &[6, 3100, 3101, 3150],
+            |v| (v.id != stop).then_some(v.id),
+            |v, id| {
+                order.push(id);
+                v.at = moved;
+            },
+        );
+        assert_eq!(n, 2);
+        assert_eq!(order, [7, last]);
+        assert_eq!(
+            list.grid_indices(moved, moved, 4.).unwrap(),
+            [0, 6, 34, 3100]
+        );
     }
 
     #[test]
