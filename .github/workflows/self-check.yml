@@ -1,28 +1,23 @@
-name: self-check
-# tools/pr_ready.py on a fork's free GitHub runners, one runner per part (pr_ready's PARTS), for contributors whose
-# machine is small or busy: `gh workflow run self-check.yml --repo <you>/horizon --ref <branch>`. The result job prints
-# the block to paste into the pull request, as one local run would. Started by hand and in forks only: this
-# repository's own branches have `checks`. A branch's first run compiles everything; later ones find their third-party
-# crates in the fork's Actions cache (docs/ci-runners.md#forks).
+name: Deferred air target qualification
+# Fork-only run of the standard gates. All jobs check out unmodified source
+# revisions. This dispatch change stays off the pull request.
 on:
-  workflow_dispatch:
-    inputs:
-      upstream:
-        description: The repository the pull request goes to
-        default: horizon-rust/horizon
+  push:
+    branches: [agent-ci-lazy-01a2be06]
+    paths: [.github/workflows/self-check.yml]
 permissions:
   contents: read
 concurrency:
   group: self-check-${{ github.ref }}
   cancel-in-progress: true
 env:
-  UPSTREAM: ${{ inputs.upstream || 'horizon-rust/horizon' }}
+  UPSTREAM: horizon-rust/horizon
   HORIZON_TELEMETRY_URL: "off"
   # A backend Linux lacks: GPU tests return early, as in `checks`. The result job's block says so.
   WGPU_BACKEND: dx12
 jobs:
   plan:
-    if: github.repository != 'horizon-rust/horizon'
+    if: github.repository == 'TheApple05/horizon' && github.ref == 'refs/heads/agent-ci-lazy-01a2be06'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:
@@ -31,6 +26,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ea3f41bfe021be3da53680ef8da6e854c6260f38
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
@@ -38,7 +34,7 @@ jobs:
       - name: Which parts does this branch need?
         id: parts
         run: |
-          git fetch --no-tags --filter=blob:none "https://github.com/$UPSTREAM.git" main
+          git fetch --no-tags --filter=blob:none "https://github.com/$UPSTREAM.git" 1265dc3693f07e26ec9c02eb52389f705fb4ae71
           base=$(git rev-parse FETCH_HEAD)
           parts=$(python3 tools/pr_ready.py --base "$base" --list-parts)
           printf 'base=%s\nparts=%s\n' "$base" "$parts" | tee -a "$GITHUB_OUTPUT"
@@ -65,6 +61,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ea3f41bfe021be3da53680ef8da6e854c6260f38
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
@@ -121,6 +118,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ea3f41bfe021be3da53680ef8da6e854c6260f38
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
@@ -133,3 +131,59 @@ jobs:
         run: |
           git fetch --no-tags --filter=blob:none "https://github.com/$UPSTREAM.git" "$BASE"
           python3 tools/pr_ready.py --base "$BASE" --merge "$RUNNER_TEMP/results" | tee -a "$GITHUB_STEP_SUMMARY"
+  windows:
+    name: Windows 2025 game ${{ matrix.side }}
+    if: github.repository == 'TheApple05/horizon' && github.ref == 'refs/heads/agent-ci-lazy-01a2be06'
+    runs-on: windows-2025
+    timeout-minutes: 165
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - side: reference
+            source: 1265dc3693f07e26ec9c02eb52389f705fb4ae71
+          - side: candidate
+            source: ea3f41bfe021be3da53680ef8da6e854c6260f38
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_BUILD_JOBS: "2"
+      CMAKE_BUILD_PARALLEL_LEVEL: "2"
+      RUSTFLAGS: "-Zthreads=2"
+      CARGO_NET_RETRY: "5"
+      HORIZON_NO_AUDIO: "1"
+      HORIZON_LAUNCHER_NO_SELF_UPDATE: "1"
+      SOURCE: ${{ matrix.source }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ matrix.source }}
+          persist-credentials: false
+      - id: rust
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+          echo "version=$(cat tools/ci/rust-version)" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
+        with:
+          toolchain: ${{ steps.rust.outputs.version }}
+      - name: Build the Windows game and local command tool
+        run: |
+          cargo build --locked --profile fast -p horizon-game --bin horizon-client --features testing,horizon-client/state-digest
+          cargo build --locked --profile fast -p horizon-ctl
+          mkdir package
+          cp target/fast/horizon-{client,ctl}.exe package/
+          python tools/check_pe_arch.py x64 package/horizon-{client,ctl}.exe
+          package/horizon-client.exe --help | grep -q -- '--resources'
+          cd package
+          printf '%s\n' "$SOURCE" > revision.txt
+          sha256sum *.exe | tee sha256.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: lazy-windows-${{ matrix.side }}
+          path: package
+          if-no-files-found: error
+          retention-days: 2
