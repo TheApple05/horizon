@@ -219,13 +219,7 @@ impl LegacyRandom {
         while draws < max {
             #[cfg(not(feature = "rng-trace"))]
             if low != 0 && max - draws >= 4 {
-                let state = self.state;
-                let next: [u64; 4] = std::array::from_fn(|i| {
-                    state
-                        .wrapping_mul(Self::JUMPS[i].0)
-                        .wrapping_add(Self::JUMPS[i].1)
-                        & Self::MASK
-                });
+                let next = self.four_states();
                 if next
                     .iter()
                     .fold(true, |miss, &s| miss & (s & low != 0) & (s < ceiling))
@@ -265,6 +259,19 @@ impl LegacyRandom {
         }
         jumps
     };
+
+    /// Four consecutive local draws. Advancing across an ordered lane or
+    /// postponing a rejection is not allowed. Callers check both first.
+    #[inline]
+    #[cfg(not(feature = "rng-trace"))]
+    fn four_states(&self) -> [u64; 4] {
+        std::array::from_fn(|i| {
+            self.state
+                .wrapping_mul(Self::JUMPS[i].0)
+                .wrapping_add(Self::JUMPS[i].1)
+                & Self::MASK
+        })
+    }
 
     /// Util.shuffle on a Java-sized list. The lane is held for this whole
     /// operation and swapping never calls out. Use unsigned 31-bit samples
@@ -312,12 +319,29 @@ impl LegacyRandom {
         }
         self.sync();
         let original = self.clone();
-        for bound in (2..=len as u32).rev() {
+        let mut bound = len as u32;
+        while bound > 1 {
             let limit = (1u32 << 31) - bound;
+            // If all four fit the largest bound's complete buckets,
+            // none of the three *smaller* bounds can require a redraw.
+            // Otherwise take one step exactly as the scalar path does.
+            #[cfg(not(feature = "rng-trace"))]
+            if bound >= 5 {
+                let next = self.four_states();
+                if next
+                    .iter()
+                    .fold(true, |ok, &s| ok & ((s >> 17) as u32 <= limit))
+                {
+                    self.state = next[3];
+                    bound -= 4;
+                    continue;
+                }
+            }
             let mut bits = self.stepped(31) as u32;
             while bits > limit && bits - bits % bound > limit {
                 bits = self.stepped(31) as u32;
             }
+            bound -= 1;
         }
         original
     }
@@ -330,9 +354,16 @@ impl LegacyRandom {
             return Vec::new();
         }
         self.sync();
-        (0..count)
-            .map(|_| self.stepped(24) as f32 * (1.0 / 16_777_216.0))
-            .collect()
+        let mut out = Vec::with_capacity(count);
+        const UNIT: f32 = 1.0 / 16_777_216.0;
+        #[cfg(not(feature = "rng-trace"))]
+        for _ in 0..count / 4 {
+            let next = self.four_states();
+            self.state = next[3];
+            out.extend(next.map(|s| (s >> 24) as u32 as f32 * UNIT));
+        }
+        out.extend((out.len()..count).map(|_| self.stepped(24) as f32 * UNIT));
+        out
     }
 
     #[inline]

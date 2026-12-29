@@ -458,6 +458,58 @@ fn clear_tnt_heights(memo: &super::combat::AirMemo) -> [f64; 2] {
         [f64::INFINITY, f64::NEG_INFINITY]
     }
 }
+// A box resting on a flat layer has one row of exposure samples at
+// integer Y. The backwards nudge in traverse_blocks can enter that
+// layer. Keep the full walk near a horizontal cell edge.
+fn tnt_floor_samples_inside(coordinate: f64) -> bool {
+    if coordinate.abs() >= 31_000_000.0 || !coordinate.is_finite() {
+        return false;
+    }
+    let half = horizon_gameplay::tnt::PrimedTnt::SIZE * 0.5;
+    let min = coordinate - half;
+    let size = (coordinate + half) - min;
+    let step = 1.0 / (size * 2.0 + 1.0);
+    debug_assert_eq!((1.0 / step).floor(), 2.0);
+    let offset = (1.0 - 2.0 * step) * 0.5;
+    [0.0, step, step + step].into_iter().all(|at| {
+        let sample = min + size * at + offset;
+        let frac = sample - f64::from(floor_i32_in_range(sample));
+        (RAY_SLACK..=1.0 - RAY_SLACK).contains(&frac)
+    })
+}
+
+/// Valid only for the ordinary TNT box in a single terrain-stable run,
+/// inside the clearance band except that the feet touch its lower face.
+fn on_flat_tnt_floor(
+    world: &World,
+    collision: &BlockCollisionRegistry,
+    center: [f64; 3],
+    low: f64,
+    feet: Vec3,
+    simple: &mut Option<bool>,
+) -> bool {
+    if feet.y != low.floor() || !low.is_finite() {
+        return false;
+    }
+    // clear_tnt_heights leaves 0.002 above this integer floor. The
+    // only exposure samples that can reach the floor are the lowest
+    // three by three. For distances accepted by open_tnt_hit the DDA
+    // backs up by <0.000002 per axis. It must leave the starting floor
+    // cell vertically before crossing any horizontal face if the start
+    // has 0.001 margin. A ray going up from inside the top face of a
+    // unit cube misses it. Keep the full walk for edges or other shapes.
+    *simple.get_or_insert_with(|| {
+        let [x, _, z] = center.map(floor_i32_in_range);
+        let y = feet.y as i32 - 1;
+        !world.may_hold(
+            [x - AIR_MEMO_REACH, y, z - AIR_MEMO_REACH],
+            [x + AIR_MEMO_REACH, y, z + AIR_MEMO_REACH],
+            |s| collision.may_collide(s) && !collision.is_full_cube(s),
+        )
+    }) && tnt_floor_samples_inside(feet.x)
+        && tnt_floor_samples_inside(feet.z)
+}
+
 /// The first and last cell of an axis that rays with ends from `a` to `b` can visit.
 fn ray_cells(a: f64, b: f64) -> (i32, i32) {
     (
@@ -2010,6 +2062,7 @@ impl Game<'_> {
                     None
                 };
                 let [low, high] = clearance.unwrap_or([f64::INFINITY, f64::NEG_INFINITY]);
+                let mut simple_floor = None;
                 for i in std::iter::once(first).chain(rest) {
                     let t = &self.tnts[i];
                     if t.is_removed()
@@ -2019,12 +2072,21 @@ impl Game<'_> {
                     {
                         continue;
                     }
-                    let hit =
-                        if t.position.y >= low && t.position.y <= high && t.size_answer.is_none() {
-                            open_tnt_hit(center, diameter, t.position)
-                        } else {
-                            None
-                        };
+                    let hit = if t.size_answer.is_none()
+                        && t.position.y <= high
+                        && (t.position.y >= low
+                            || on_flat_tnt_floor(
+                                &self.world,
+                                self.collision,
+                                center,
+                                low,
+                                t.position,
+                                &mut simple_floor,
+                            )) {
+                        open_tnt_hit(center, diameter, t.position)
+                    } else {
+                        None
+                    };
                     let Some(hit) =
                         hit.or_else(|| self.blast_hit(t, center, diameter, &blast, seen))
                     else {
@@ -4650,6 +4712,54 @@ mod exposure_shortcut_tests {
             partial > 50 && open > 50 && hidden > 50,
             "the case must have open, hidden and half-hidden boxes: {open} {hidden} {partial}"
         );
+        // A TNT resting on a full block can still lose a ray when the
+        // backwards traversal nudge crosses its edge. Keep this example
+        // at its original coordinates to preserve floating point ties.
+        for (x, z) in [(-1, -1), (-1, 0), (0, -1)] {
+            game.world.chunks.insert(
+                (x, z),
+                std::sync::Arc::new(horizon_client::chunk::Chunk::empty(x, z)),
+            );
+            let _ = game
+                .block_ticks
+                .add_empty_chunk(horizon_core::position::ChunkPos::new(x, z));
+        }
+        assert!(game.run_command("fill -16 183 -16 15 183 15 stone"));
+        let center = [-5.475805306666414, 184.002000002, 3.350561396549935];
+        let [low, high] = super::clear_tnt_heights(&game.collider_memo_for(center, true).unwrap());
+        assert_eq!(low.floor(), 184.0);
+        let mut simple = None;
+        let mut grazing = false;
+        let edges = (-64..=64).map(|i| {
+            (
+                -0.33432432349533514 + f64::from(i) * 1e-12,
+                -1.9617079894803342,
+                false,
+            )
+        });
+        for (x, z, safe) in edges.chain([(-0.5, -1.5, true)]) {
+            let feet = horizon_core::geometry::Vec3::new(x, 184.0, z);
+            let lo = [x - half, feet.y, z - half];
+            let hi = [x + half, feet.y + size, z + half];
+            let rays = game.seen_percent_rays(center, lo, hi, None, false);
+            let fast = feet.y <= high
+                && super::on_flat_tnt_floor(
+                    &game.world,
+                    game.collision,
+                    center,
+                    low,
+                    feet,
+                    &mut simple,
+                );
+            assert_eq!(fast, safe);
+            if fast {
+                assert_eq!(rays, 1.0);
+            } else {
+                assert_eq!(game.seen_percent(center, lo, hi), rays);
+                grazing |= rays < 1.0;
+            }
+        }
+        assert!(grazing);
     }
 }
 
