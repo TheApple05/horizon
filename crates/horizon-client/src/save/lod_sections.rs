@@ -57,25 +57,34 @@ impl GridSections {
         // A recurring hash admits a key. Only the complete byte comparison
         // below can establish that the decoded columns are identical.
         let hint = xxhash_rust::xxh3::xxh3_64(raw);
-        if !self.recent.contains(&hint) {
+        let seen = self.recent.contains(&hint);
+        if !seen {
             if self.recent.len() == MAX_KEYS {
                 self.recent.pop_front();
             }
             self.recent.push_back(hint);
-            // On distinct terrain free a large input before allocating
-            // the columns. Keep small buffers for the next record.
+        }
+        // A key can outlast its hint after a run of unrelated misses.
+        // A late hit still advances the admission history like any miss.
+        let entry = self.entries.iter().position(|e| e.hint == hint);
+        let hit = entry.and_then(|i| {
+            let old = &self.entries[i];
+            if old.sections.as_ref() == raw {
+                old.columns.upgrade()
+            } else {
+                None
+            }
+        });
+        if !seen {
             if self.scratch.capacity() > 8192 {
                 self.scratch = Vec::new();
             }
-            return fresh();
+            return hit.or_else(fresh);
         }
-        if let Some(i) = self.entries.iter().position(|e| e.hint == hint) {
-            let old = &self.entries[i];
-            if old.sections.as_ref() == raw
-                && let Some(answer) = old.columns.upgrade()
-            {
-                return Some(answer);
-            }
+        if hit.is_some() {
+            return hit;
+        }
+        if let Some(i) = entry {
             self.bytes -= self.entries.remove(i).unwrap().sections.len();
         }
         let answer = fresh()?;
@@ -99,6 +108,82 @@ mod tests {
 
     fn fresh() -> Option<LodSurfaces> {
         Some(Arc::new(std::array::from_fn(|_| Default::default())))
+    }
+
+    #[test]
+    fn a_late_hit_keeps_the_admission_order() {
+        let mut grid = GridSections::default();
+        grid.scratch.resize(128, 0);
+        let mut owners = Vec::new();
+        for id in 0..MAX_KEYS as u8 {
+            grid.scratch[0] = id;
+            grid.decode(0..128, fresh).unwrap();
+            owners.push(grid.decode(0..128, fresh).unwrap());
+        }
+        for id in MAX_KEYS as u8..(2 * MAX_KEYS) as u8 {
+            grid.scratch[0] = id;
+            grid.decode(0..128, fresh).unwrap();
+        }
+        // Reading 0 again pushes the oldest hint out. The next visit
+        // to that key is a first sighting and must not evict owner 0.
+        for id in [0, MAX_KEYS as u8, 0] {
+            grid.scratch[0] = id;
+            let answer = grid.decode(0..128, fresh).unwrap();
+            if id == 0 {
+                assert!(Arc::ptr_eq(&answer, &owners[0]), "lost the oldest owner");
+            }
+        }
+    }
+
+    #[test]
+    fn a_late_hit_still_releases_a_large_input() {
+        let mut grid = GridSections {
+            scratch: vec![0; 8193],
+            ..Default::default()
+        };
+        grid.decode(0..8193, fresh).unwrap();
+        grid.scratch = vec![0; 8193];
+        let owner = grid.decode(0..8193, fresh).unwrap();
+        for id in 1..=MAX_KEYS as u8 {
+            grid.scratch = vec![id; 128];
+            grid.decode(0..128, fresh).unwrap();
+        }
+        grid.scratch = vec![0; 8193];
+        let hit = grid.decode(0..8193, fresh).unwrap();
+        assert!(Arc::ptr_eq(&owner, &hit));
+        assert_eq!(grid.scratch.capacity(), 0, "retained large input");
+    }
+
+    #[test]
+    fn an_admitted_section_survives_unrelated_first_visits() {
+        let mut grid = GridSections::default();
+        grid.scratch.resize(128, 0);
+        let once = grid.decode(0..128, fresh).unwrap();
+        let owner = grid.decode(0..128, fresh).unwrap();
+        assert!(!Arc::ptr_eq(&once, &owner));
+        for index in 1..=MAX_KEYS {
+            grid.scratch[127] = index as u8;
+            let _ = grid.decode(0..128, fresh).unwrap();
+        }
+        assert_eq!(grid.entries.len(), 1);
+        grid.scratch[127] = 0;
+        let hit = grid
+            .decode(0..128, || panic!("decoded a live section twice"))
+            .unwrap();
+        assert!(Arc::ptr_eq(&owner, &hit));
+        drop((owner, hit));
+        let mut decoded = false;
+        let next = grid
+            .decode(0..128, || {
+                decoded = true;
+                fresh()
+            })
+            .unwrap();
+        assert!(decoded);
+        let hit = grid
+            .decode(0..128, || panic!("missed the new owner"))
+            .unwrap();
+        assert!(Arc::ptr_eq(&next, &hit));
     }
 
     #[test]
