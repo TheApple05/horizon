@@ -9593,11 +9593,12 @@ impl Game<'_> {
             || !self.native_shaders.picked.is_empty()
             || self.shader_toggle_pending
             || !shader_packs::picked_pack(&self.settings).is_empty()
-            || self.renderer.as_ref().is_some_and(|r| {
-                r.native_pack_name().is_some() || r.native_pack_loading()
-            })
+            || self
+                .renderer
+                .as_ref()
+                .is_some_and(|r| r.native_pack_name().is_some() || r.native_pack_loading())
             || !mod_api::__private::mods().is_empty())
-            .then(|| self.entity_targeted());
+        .then(|| self.entity_targeted());
         let draw_outline = may_outline && entity_targeted == Some(false);
         let block_hit = if draw_outline {
             spectator_hit.or_else(|| self.pick())
