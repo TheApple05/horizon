@@ -183,6 +183,29 @@ emission separately. Test real
 registries, waterlogged combinations, visible seams and the full mapping
 clock in addition to these fixtures.
 
+### Delivering a complete saved tile
+
+A local sampler reduces each covered chunk directly into the tile. The
+first unsaved chunk requests the original procedural grid once. Preserve
+earlier saved rows and partial rows when that happens. A saved air column
+is still authoritative. Fully saved tiles need no preview, even when the
+generator cannot answer. Reduced detail retains its four-block cutoff.
+
+At a spacing of 16 blocks, a 16×16 tile visits 256 chunks once each.
+Keep existing hits in the 128-entry worker cache. Pass new chunks through
+the shared reader without admitting them to that worker. Recheck one
+revision per touched chunk and the earliest deadline before delivery.
+A busy read, changed revision, expired observation or procedural answer
+of the wrong length leaves the tile pending.
+
+Run the focused tests with
+`cargo test --locked -p horizon-client-lib --lib saved_grid`. The tests
+cover negative coordinates, an empty save, a 256-chunk tile crossing a
+region boundary, a locked last region, and an edit during a preview. In
+a mixed tile the two grids can briefly coexist. Count both, the revision
+list and the worker caches in any whole-client memory comparison. Stress
+edits during an actual flight and compare the last presented replacement.
+
 ## Lossless storage experiment
 
 ```sh

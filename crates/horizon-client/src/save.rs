@@ -4976,6 +4976,26 @@ struct SavedLodSampler<G: ChunkGenerator> {
     waiting: bool,
 }
 impl<G: ChunkGenerator> SavedLodSampler<G> {
+    fn read_columns(&self, key: (i32, i32)) -> Option<LodObservation> {
+        let save = &self.generator.save;
+        let observation = save.lod_surfaces_shared(
+            key.0,
+            key.1,
+            &self.generator.registry,
+            &self.generator.biomes,
+        );
+        // A failed read carries the time of the attempt as its expiry.
+        // Recheck after I/O so the earlier grid time cannot make it
+        // look current, or a concurrent edit pass as the same save.
+        if !observation.current(
+            save.lod_revision(key).load(Ordering::Acquire),
+            Instant::now(),
+        ) {
+            return None;
+        }
+        Some(observation)
+    }
+
     // None means retry. Only a current observation without saved columns
     // authorizes procedural terrain or the generated disk cache.
     fn saved_columns(&mut self, key: (i32, i32), now: Instant) -> Option<&LodObservation> {
@@ -4986,21 +5006,7 @@ impl<G: ChunkGenerator> SavedLodSampler<G> {
             self.cache.touch(slot);
         }
         if slot == END || !self.cache.slots[slot as usize].data.current(revision, now) {
-            let observation = save.lod_surfaces_shared(
-                key.0,
-                key.1,
-                &self.generator.registry,
-                &self.generator.biomes,
-            );
-            // A failed read carries the time of the attempt as its expiry.
-            // Recheck after I/O so the earlier grid time cannot make it
-            // look current, or a concurrent edit pass as the same save.
-            if !observation.current(
-                save.lod_revision(key).load(Ordering::Acquire),
-                Instant::now(),
-            ) {
-                return None;
-            }
+            let observation = self.read_columns(key)?;
             if slot == END {
                 slot = self.cache.insert(key, observation);
             } else {
@@ -5102,7 +5108,6 @@ impl<G: ChunkGenerator> crate::streaming::LodSampler for SavedLodSampler<G> {
         details
     }
     fn grid(&mut self, x: i32, z: i32, stride: i32, side: usize) -> Vec<crate::lod::Column> {
-        let mut columns = self.inner.grid(x, z, stride, side);
         // Saved chunks show in tiles up to 16 blocks a column. With Reduced far
         // detail only up to 4 (within about a kilometre): coarser tiles keep
         // the generator's terrain, which saved chunks were made from, since
@@ -5114,27 +5119,97 @@ impl<G: ChunkGenerator> crate::streaming::LodSampler for SavedLodSampler<G> {
         } else {
             SAVED_LOD_STRIDE
         };
-        if stride <= limit {
-            let now = Instant::now();
-            for (index, column) in columns.iter_mut().enumerate() {
-                let (wx, wz) = (
-                    x + (index % side) as i32 * stride,
-                    z + (index / side) as i32 * stride,
-                );
-                let Some(observation) = self.saved_columns((wx >> 4, wz >> 4), now) else {
-                    // Fail the whole sample. The renderer keeps the old tile
-                    // and retries instead of promoting an incomplete grid.
-                    return Vec::new();
-                };
+        if stride > limit {
+            return self.inner.grid(x, z, stride, side);
+        }
+        // Tiles subdivide each chunk into aligned square footprints.
+        // A partial footprint would read cells outside its source chunk.
+        if stride <= 0 || 16 % stride != 0 || x % stride != 0 || z % stride != 0 {
+            return Vec::new();
+        }
+        let Some(len) = side.checked_mul(side) else {
+            return Vec::new();
+        };
+        let mut columns = Vec::new();
+        let mut generated = false;
+        let chunks = |origin: i32| {
+            (side + ((origin & 15) / stride) as usize).div_ceil((16 / stride) as usize)
+        };
+        let mut revisions = Vec::with_capacity(chunks(x) * chunks(z));
+        let start = Instant::now();
+        let mut deadline = start + LOD_REGION_TTL.max(LOD_DECODED_TTL);
+        let mut dz = 0;
+        while dz < side {
+            let wz = z + dz as i32 * stride;
+            let bottom = side.min(dz + ((16 - (wz & 15)) / stride) as usize);
+            let mut dx = 0;
+            while dx < side {
+                let wx = x + dx as i32 * stride;
+                let key = (wx >> 4, wz >> 4);
+                let right = side.min(dx + ((16 - (wx & 15)) / stride) as usize);
+                // In a single pass over more unique chunks than this
+                // worker can keep, promoting every miss can evict every hit.
+                let direct;
+                let observation =
+                    if stride == 16 && len > WORKER_LIMIT && self.cache.find(key) == END {
+                        let Some(answer) = self.read_columns(key) else {
+                            return Vec::new();
+                        };
+                        direct = answer;
+                        &direct
+                    } else if let Some(cached) = self.saved_columns(key, start) {
+                        cached
+                    } else {
+                        return Vec::new();
+                    };
+                revisions.push((key, observation.revision));
+                deadline = deadline.min(observation.expires);
                 if let Some(saved) = &observation.columns {
-                    *column = crate::lod::Column::reduced(
-                        saved,
-                        (wx & 15) as usize,
-                        (wz & 15) as usize,
-                        stride as usize,
-                    );
+                    if columns.is_empty() {
+                        columns.resize_with(len, crate::lod::Column::default);
+                    }
+                    for j in dz..bottom {
+                        let local_z = ((z + j as i32 * stride) & 15) as usize;
+                        for i in dx..right {
+                            columns[j * side + i] = crate::lod::Column::reduced(
+                                saved,
+                                ((x + i as i32 * stride) & 15) as usize,
+                                local_z,
+                                stride as usize,
+                            );
+                        }
+                    }
+                } else if !generated {
+                    let mut fallback = self.inner.grid(x, z, stride, side);
+                    if fallback.len() != len {
+                        return Vec::new();
+                    }
+                    if !columns.is_empty() {
+                        // Everything before this chunk was saved, including
+                        // complete rows and the left end of this row group.
+                        let top = dz * side;
+                        columns[..top].swap_with_slice(&mut fallback[..top]);
+                        for j in dz..bottom {
+                            let prior = j * side..j * side + dx;
+                            columns[prior.clone()].swap_with_slice(&mut fallback[prior]);
+                        }
+                    }
+                    columns = fallback;
+                    generated = true;
                 }
+                dx = right;
             }
+            dz = bottom;
+        }
+        // Disk reads or the fallback may have outlived the first observation.
+        // Keep the previous tile until every row is from a current revision.
+        let save = &self.generator.save;
+        if Instant::now() >= deadline
+            || revisions
+                .into_iter()
+                .any(|(key, revision)| save.lod_revision(key).load(Ordering::Acquire) != revision)
+        {
+            return Vec::new();
         }
         columns
     }
