@@ -48,6 +48,84 @@ fn record(len: usize) -> ChunkRecord {
 }
 
 #[test]
+fn inline_batch_uses_live_slots_in_caller_order_including_duplicates() {
+    let dir = Directory::new();
+    let path = dir.region();
+    let a = ChunkPos::new(-32, 0);
+    let b = ChunkPos::new(-1, 31);
+    let c = ChunkPos::new(-18, 5);
+    let mut writer = RegionFile::open_writable(&path, true).unwrap();
+    let mut reader = RegionFile::open(&path).unwrap();
+    let chunks = [b, a, b, c];
+    assert!(reader.read_inline_batch(&[]).unwrap().is_empty());
+    let compare = |reader: &mut RegionFile| {
+        let batch = reader.read_inline_batch(&chunks).unwrap();
+        assert_eq!(batch.len(), chunks.len());
+        for (chunk, got) in chunks.into_iter().zip(batch) {
+            let expected = reader.read(chunk).unwrap();
+            let fields = |v: ChunkRecord| (v.timestamp, v.compression, v.compressed);
+            assert_eq!(got.map(fields), expected.map(fields));
+        }
+    };
+    compare(&mut reader);
+    writer.write(a, &record(7)).unwrap();
+    let mut different = record(23);
+    different.compression = Compression::Lz4;
+    different.timestamp = 17;
+    writer.write(b, &different).unwrap();
+    compare(&mut reader);
+    writer.clear(a, 13).unwrap();
+    different.compressed.fill(39);
+    writer.write(b, &different).unwrap();
+    compare(&mut reader);
+    let marker = path.with_extension("mca.horizon-pending");
+    fs::write(&marker, []).unwrap();
+    assert!(reader.read_inline_batch(&chunks).is_err());
+    fs::remove_file(marker).unwrap();
+    compare(&mut reader);
+    assert!(reader.read_inline_batch(&[a, ChunkPos::new(0, 0)]).is_err());
+}
+
+#[test]
+fn inline_batch_caps_work_before_large_or_external_reads() {
+    let dir = Directory::new();
+    let path = dir.region();
+    let a = ChunkPos::new(-32, 0);
+    let b = ChunkPos::new(-1, 31);
+    let mut region = RegionFile::open_writable(&path, true).unwrap();
+    let rejected = |region: &mut RegionFile, chunks: &[ChunkPos]| {
+        assert_eq!(
+            region.read_inline_batch(chunks).unwrap_err().kind(),
+            std::io::ErrorKind::InvalidInput
+        );
+    };
+    assert_eq!(region.read_inline_batch(&[b; 64]).unwrap().len(), 64);
+    rejected(&mut region, &[b; 65]);
+    region.write(a, &record(128 * 1024)).unwrap();
+    region.write(b, &record(1)).unwrap();
+    assert_eq!(region.read_inline_batch(&[a, a]).unwrap().len(), 2);
+    rejected(&mut region, &[a, b, a]);
+    region.write(a, &record(256 * 1024 + 1)).unwrap();
+    rejected(&mut region, &[a]);
+    assert_eq!(
+        region.read(a).unwrap().unwrap().compressed.len(),
+        256 * 1024 + 1
+    );
+    region.write(a, &record(256 * 4096)).unwrap();
+    assert_eq!(
+        region.read(a).unwrap().unwrap().compressed.len(),
+        256 * 4096
+    );
+    fs::remove_file(dir.0.join("c.-32.0.mcc")).unwrap();
+    // A missing external body would return NotFound if this path opened it.
+    rejected(&mut region, &[b, a]);
+    assert_eq!(
+        region.read(a).unwrap_err().kind(),
+        std::io::ErrorKind::NotFound
+    );
+}
+
+#[test]
 fn external_threshold_negative_coordinates_and_timestamps_roundtrip() {
     let dir = Directory::new();
     let a = ChunkPos::new(-32, 0);
