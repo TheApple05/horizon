@@ -508,26 +508,30 @@ impl RenderRows {
                 *self = Self::default();
                 return None;
             }
-            self.rows.extend(
-                tnts.iter()
-                    .skip(ready)
-                    .take(PER_FRAME)
-                    .map(RenderRow::copy_from),
-            );
-            // Copy in whole pages, except for the final, short page.
+            // Only the final page may be short. Track bounds and ID order
+            // while the row is still in hand, before advancing the sweep.
             debug_assert!(ready.is_multiple_of(PAGE));
-            for part in self.rows[ready..].chunks(PAGE) {
-                let first = part[0].pose.id;
-                let mut bounds = PageBounds {
-                    first_id: Some(first),
-                    ..Default::default()
-                };
-                for (i, row) in part.iter().enumerate() {
-                    if row.pose.id != first.wrapping_add(i as u32) {
-                        bounds.first_id = None;
-                    }
-                    bounds.include(&row.pose);
+            let mut first = 0;
+            let mut bounds = PageBounds::default();
+            for (i, t) in tnts.iter().skip(ready).take(PER_FRAME).enumerate() {
+                let row = RenderRow::copy_from(t);
+                let local = i % PAGE;
+                if local == 0 {
+                    first = row.pose.id;
+                    bounds = PageBounds {
+                        first_id: Some(first),
+                        ..Default::default()
+                    };
+                } else if row.pose.id != first.wrapping_add(local as u32) {
+                    bounds.first_id = None;
                 }
+                bounds.include(&row.pose);
+                self.rows.push(row);
+                if local == PAGE - 1 {
+                    self.pages.push(bounds);
+                }
+            }
+            if !self.rows.len().is_multiple_of(PAGE) {
                 self.pages.push(bounds);
             }
         }
