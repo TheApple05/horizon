@@ -21,6 +21,12 @@ mod packed;
 mod warm;
 pub use warm::{WarmStats, stats as warm_stats};
 
+#[inline(always)]
+fn read_fixed<const BITS: u32, const PER: usize>(words: &[u64], i: usize) -> usize {
+    let word = i / PER;
+    ((words[word] >> ((i - word * PER) as u32 * BITS)) & ((1u64 << BITS) - 1)) as usize
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     /// `Strategy.createForBlockStates`: 4096 entries, linear palettes up to 4
@@ -690,11 +696,6 @@ impl PalettedContainer {
     /// [`Self::word`], which decodes cold.
     #[inline(never)]
     fn raw_other(&self, i: usize) -> usize {
-        #[inline(always)]
-        fn read_fixed<const BITS: u32, const PER: usize>(words: &[u64], i: usize) -> usize {
-            let word = i / PER;
-            ((words[word] >> ((i - word * PER) as u32 * BITS)) & ((1u64 << BITS) - 1)) as usize
-        }
         if self.packed.is_some() {
             let (word, shift) = locate(self.bits, i);
             return ((self.word(word) >> shift) & mask(self.bits)) as usize;
@@ -723,6 +724,26 @@ impl PalettedContainer {
             Palette::Global => self.raw(i) as u32,
         }
     }
+    /// Read several nonconsecutive cells of the same section in order.
+    /// Resolve the palette width once and unpack warm words only once.
+    #[inline]
+    pub fn get_many<const N: usize>(&self, cells: [usize; N]) -> [u32; N] {
+        match &self.palette {
+            Palette::Single(value) => [*value; N],
+            Palette::List(list) if (4..=8).contains(&self.bits) => self.with_words(|words| {
+                match self.bits {
+                    4 => cells.map(|i| list[read_fixed::<4, 16>(words, i)]),
+                    5 => cells.map(|i| list[read_fixed::<5, 12>(words, i)]),
+                    6 => cells.map(|i| list[read_fixed::<6, 10>(words, i)]),
+                    7 => cells.map(|i| list[read_fixed::<7, 9>(words, i)]),
+                    8 => cells.map(|i| list[read_fixed::<8, 8>(words, i)]),
+                    _ => unreachable!(),
+                }
+            }),
+            _ => cells.map(|i| self.get(i)),
+        }
+    }
+
     /// `get` of the entries `start..start + out.len()`, the palette matched once.
     #[inline]
     pub fn get_run(&self, start: usize, out: &mut [u32]) {

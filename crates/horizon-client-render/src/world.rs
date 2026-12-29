@@ -1210,14 +1210,17 @@ impl World {
                     }
                     Some(section) => {
                         let base = (ly << 8 | lz << 4 | lx) as usize;
-                        [
-                            BlockStateId(section.get(base - 256)),
-                            BlockStateId(section.get(base + 256)),
-                            BlockStateId(section.get(base - 16)),
-                            BlockStateId(section.get(base + 16)),
-                            BlockStateId(section.get(base - 1)),
-                            BlockStateId(section.get(base + 1)),
-                        ]
+                        section
+                            .blocks
+                            .get_many([
+                                base - 256,
+                                base + 256,
+                                base - 16,
+                                base + 16,
+                                base - 1,
+                                base + 1,
+                            ])
+                            .map(BlockStateId)
                     }
                     None => [BlockStateId(0); 6],
                 };

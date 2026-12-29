@@ -1675,6 +1675,13 @@ fn packed_words_read_back_every_value_through_every_reader() {
             for (i, &v) in values.iter().enumerate() {
                 assert_eq!(warm.get(i), v, "seed {seed} entry {i}");
             }
+            // Out-of-order entries straddling word boundaries, repeats
+            // and both ends of the block section.
+            for cells in [[4095, 0, 12, 15, 16, 15], [10, 9, 7, 8, 11, 12]] {
+                let expected = cells.map(|i| values[i]);
+                assert_eq!(plain.get_many(cells), expected);
+                assert_eq!(warm.get_many(cells), expected);
+            }
             for (start, len) in [(0, 16), (16, 16), (31, 2), (4094, 2), (100, 37)] {
                 let mut run = vec![0; len];
                 warm.get_run(start, &mut run);
