@@ -1,0 +1,198 @@
+name: Windows signed SDK and native rendering fixture
+on:
+  push:
+    branches: [agent-ci-headless-4a030670]
+    paths: [.github/workflows/agent-registered-release.yml]
+permissions:
+  contents: read
+env:
+  HORIZON_TELEMETRY_URL: "off"
+  HORIZON_NO_AUDIO: "1"
+  PYTHONUTF8: "1"
+  CARGO_BUILD_JOBS: "2"
+  CMAKE_BUILD_PARALLEL_LEVEL: "2"
+jobs:
+  sdk:
+    if: github.repository == 'TheApple05/horizon'
+    name: Check Windows published client SDK
+    runs-on: windows-2025
+    timeout-minutes: 110
+    env:
+      CARGO_INCREMENTAL: "0"
+      HORIZON_LAUNCHER_NO_SELF_UPDATE: "1"
+      CFLAGS_x86_64_pc_windows_gnu: -DSDL_USE_BUILTIN_OPENGL_DEFINITIONS=1
+      CXXFLAGS_x86_64_pc_windows_gnu: -DSDL_USE_BUILTIN_OPENGL_DEFINITIONS=1
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          repository: horizon-rust/horizon
+          ref: fbf1ec3bd1fa6b7749fb4e9c66f58f94a2e6c5b6
+      - name: Check the integrated source tree
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = fbf1ec3bd1fa6b7749fb4e9c66f58f94a2e6c5b6
+          test "$(git rev-parse HEAD^{tree})" = c76f2d45d51dd296afc6d93d419b4f36d8c7763e
+          test -z "$(git status --porcelain)"
+      - id: rust
+        run: echo "version=$(cat tools/ci/rust-version)" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
+        with:
+          toolchain: ${{ steps.rust.outputs.version }}-x86_64-pc-windows-gnu
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - run: bash -n tools/ci/fn_replace_check.sh
+      - name: Exact compiler host
+        env:
+          TARGET: x86_64-pc-windows-gnu
+        run: |
+          rustc -vV | grep -Fx "host: $TARGET"
+      - name: Build the launcher on its Windows MSVC host
+        env:
+          CARGO_PROFILE_DEV_DEBUG: "0"
+          RUSTFLAGS: -C target-feature=+crt-static
+        run: |
+          set -euo pipefail
+          df -h .
+          rustup toolchain install 1.99.1-x86_64-pc-windows-msvc --profile minimal
+          cd launcher
+          cargo +1.99.1-x86_64-pc-windows-msvc build --locked --bin horizon-launcher
+          df -h .
+      - name: Read the matching public Windows SDK and its signature
+        timeout-minutes: 12
+        shell: python
+        run: |
+          import hashlib, os, pathlib, subprocess
+          assets = {"SHA256SUMS": [2274, "b813113a539fb17137a8e6153293836a0401b8ba47d09ca15172ef7d9b3b8a62"], "SHA256SUMS.sig": [89, "940aabefc29504cd268d26d378d707b9962a1f24919794f04c0b8e83209c025b"], "api-source.tar.xz": [2418404, "1014da63beb519b006ba6f281a6e52c4dfdf0aed65be24f1635f2de6a607169a"], "api-x86_64-pc-windows-gnu.tar.xz": [30433304, "0f3b9de424828093131440d6c264122b09a089475761803d4ef435d7c9d82ffe"], "build-data.tar.xz": [2836260, "24ed87d2e6fe9c792fb3626532373edb2420d987ac6ce422287f440425b34479"], "calls.json": [1270006, "fe1e00264ee8561647e32b99168ced2af6d80a5c871e007ce1dd9bd0426862e6"], "engine-x86_64-pc-windows-gnu.tar.xz": [213473736, "09eb0cb17f482c379a5f0500f0d422f222adfba41ce12525dd7beb416f7c7aba"], "runtime-x86_64-pc-windows-gnu.tar.xz": [78174544, "d4c0798c4cc5f48a68c5e38a96acb8034b6a03906f019637bdf5ed93b432132b"], "sdk.json": [31259, "5b4ae2a9b2f5caf9a07c287a1ea6001dbbbd3d6abf640b9c0423b6d0afaf934b"], "surface.json": [10058789, "549f5a3b1c2a92aada5c7c6b16cb7c171e49ec3435ff26401bec9d2275707288"]}
+          root = pathlib.Path(os.environ["RUNNER_TEMP"]) / "release"
+          tag = "sdk-fbf1ec3bd1fa6b7749fb4e9c66f58f94a2e6c5b6"
+          output = root / tag
+          output.mkdir(parents=True)
+          for name, (size, digest) in assets.items():
+              assert pathlib.Path(name).name == name
+              url = f"https://github.com/horizon-rust/horizon/releases/download/{tag}/{name}"
+              path = output / name
+              subprocess.run(["curl.exe", "--fail", "--silent", "--show-error", "--location", "--proto", "=https",
+                              "--retry", "2", "--max-time", "300", "--max-filesize", str(size),
+                              "--output", path, url], check=True)
+              assert path.stat().st_size == size
+              with path.open("rb") as stream:
+                  assert hashlib.file_digest(stream, "sha256").hexdigest() == digest
+          print("Fetched the pinned client release, manifest, checksums and signature.")
+      - name: Install the three hooks through the release trust path
+        shell: python
+        run: |
+          from pathlib import Path
+          import hashlib, json, os, re, shutil, subprocess, sys
+          sys.path.insert(0, str(Path.cwd()))
+          from tools import prebuilt_game as sdk, test_native_render_registry as registry
+          revision = "fbf1ec3bd1fa6b7749fb4e9c66f58f94a2e6c5b6"
+          assert revision == sdk.head()
+          assert all(key not in os.environ for key in ("HORIZON_LAUNCHER_DEVELOPER_SDK", "HORIZON_SDK_TRUSTED_KEY", "HORIZON_SDK_BASE"))
+          root = Path(os.environ["RUNNER_TEMP"])
+          work = root / "runtime-smoke"
+          work.mkdir()
+          source = root / "mods"
+          build = root / "fnr"
+          launcher = Path("launcher/target/debug/horizon-launcher.exe").resolve(strict=True)
+          registry.stage_mod(source)
+          env = dict(os.environ, FNR_SIDE="client", FNR_MODS="render_registry", FNR_ROUTE="prebuilt",
+                     FNR_MOD_ROOT=source.as_posix(), FNR_TARGET="x86_64-pc-windows-gnu")
+          bash = Path(r"C:\Program Files\Git\bin\bash.exe").resolve(strict=True)
+          subprocess.run([bash, "tools/ci/fn_replace_check.sh", launcher.as_posix(), (root / "release").as_posix(),
+                          build.as_posix()], env=env, check=True, timeout=3000)
+          engine = build / "engine"
+          registry.check_install(engine)
+          mods = build / "mods" / "fnr"
+          record = engine / "native-mods.json"
+          host = engine / "horizon_mod_host.dll"
+          def digest(p):
+              with p.open("rb") as f:
+                  return hashlib.file_digest(f,"sha256").hexdigest()
+          assert host.is_file()
+          print("Verified the signed client SDK route with the in-tree render registry fixture.")
+          # Only the runtime and this in-tree fixture. Never pack homes, tools, logs or resource directories.
+          runtime = Path(os.environ["RUNNER_TEMP"]) / "runtime"
+          runtime.mkdir()
+          meta = json.loads(record.read_text())
+          assert meta["horizon"] == revision and not meta.get("left_out")
+          names = {sdk.EXECUTABLE, record.name}
+          for item in meta["libraries"]:
+              assert item["kind"] in ("mod", "patch")
+              assert re.fullmatch(r"[a-zA-Z0-9_.-]+\.dll", item["file"], flags=re.I)
+              assert item["sha256"] == digest(engine / item["file"])
+              names.add(item["file"])
+          names.update(path.name for path in engine.glob("*.dll"))
+          assert host.name in names
+          for name in names:
+              assert Path(name).name == name and (name in (sdk.EXECUTABLE, record.name) or name.lower().endswith(".dll"))
+              shutil.copyfile(engine / name, runtime / name)
+          bundle = Path("horizon-native-mods") / registry.MOD
+          components = ["horizon-mod.toml", "Cargo.toml", "src/lib.rs"]
+          components += [f"src/mixins/{writer}.rs" for writer, _ in registry.WRITERS]
+          for name in components:
+              item = bundle / name
+              assert digest(engine / item) == digest(mods / registry.MOD / name)
+              (runtime / item).parent.mkdir(parents=True, exist_ok=True)
+              shutil.copyfile(engine / item, runtime / item)
+          registry.check_install(runtime)
+          env["PATH"] = os.pathsep.join(p for p in env["PATH"].split(os.pathsep)
+                                     if p and not any((Path(p) / dll).is_file() for dll in sdk.MINGW_RUNTIME))
+          raw = subprocess.check_output([runtime / sdk.EXECUTABLE, "--launch-api"], cwd=work, env=env, timeout=60)
+          assert "--agent-session" in {o["name"] for o in json.loads(raw)["options"]}
+          print("Verified the copied runtime without MinGW DLL folders on PATH.")
+      - name: Seal only the verified fixture runtime for the private test
+        shell: python
+        run: |
+          import pathlib, os, subprocess, zipfile, json, hashlib
+          tmp = pathlib.Path(os.environ['RUNNER_TEMP'])
+          folder = tmp / 'runtime'
+          cert = tmp / 'recipient.crt'
+          cert.write_text("""-----BEGIN CERTIFICATE-----
+          MIIEFTCCAn2gAwIBAgIUDDuM2LkdPABabUHdV67ruGmOr4IwDQYJKoZIhvcNAQEL
+          BQAwGjEYMBYGA1UEAwwPd2luZG93bGVzcy10ZXN0MB4XDTI2MTIyNzE5NDQzN1oX
+          DTI2MTIzMDE5NDQzN1owGjEYMBYGA1UEAwwPd2luZG93bGVzcy10ZXN0MIIBojAN
+          BgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAw8/oTkyJz/gpCiQlM52tiZmIaeA9
+          f4iijWrrELVDO4hc4zRtfwt9wZkIqe9CWPywJ0ergmePnM+eGKLy8hJ1DRKf7mPw
+          fHHQr67DNP77zhOsT2GfTe65plBpX7mMkT+tInalJ8xvN8+zpQ5bkiFNwz9PYpzN
+          Bjya2EwsIO9wsdAckGoXRF4nUAlUbxkVxy6HEFxM2Ium7pEY/vKZd+NEIJLLOkST
+          apLs8OcIA46KW2b9fPsDB97GpbkN/WPgyBaXgCGcjr/QbK1gcaFGi+AS/+FK3E6J
+          k5I9EfDUuR5NWQVyrub2R2Gd+l2efBMnzgpdEIRXMl8e50O1eESlSDoTmq3shxjk
+          +TrFsyaRfLmkhIZrXgYO8zocwIaf+k1QtaWYfmQfv3I/APz6dhHMmpTPUXGAs5da
+          Kgk0U8lnoXS7xExJjK9G7BYWWhd6qP5kd1D+19M62Y+4kV/WaDQ0ZU68P0J2hcbO
+          N3NTTsSD6OrA26L5aBFetkX47p5lDLoy9XnHAgMBAAGjUzBRMB0GA1UdDgQWBBS+
+          rJO6foSFyvnSAlhlk9aDk9g+KzAfBgNVHSMEGDAWgBS+rJO6foSFyvnSAlhlk9aD
+          k9g+KzAPBgNVHRMBAf8EBTADAQH/MA0GCSqGSIb3DQEBCwUAA4IBgQCUmhy36JSM
+          H/X5iREJRxNVF7j1x6GHrXB3r1CGJh+ngWhNzaw5SgJu/+1WKoJ857HwlIuoEBVh
+          /3fYriBdiK3R8dJbGb+5jOONAS69HmMgw3kjtsAphHVDYoSWswHHHK/cGHp9kT2v
+          AhZRunovBAUrtQ/IE+QjdY934szF1KGMaYOrIhxDY+A9LrnvG56Z4M8luiyZC5HT
+          6kUINz3QA40B0jXZlJ9I412UNr1c0M3iotbWMWJkl33YpRPrKOOpmWmDb3VRMf1o
+          IsG/+1wgMxNnVBV+JAEjnY1LFBK5wWx5JYNx9IQ9XRNSfSCv6sDZlkQCgWwVlmeu
+          jmgZpzdyvOA+QMUhT//QRY3c81jzAVGq7xQ74Su8hFrpAL9I/8SbkommZkBIcl7e
+          +2fd7xD/6x61wsmzt4XT22H/HDfVtsx2GGxFgcvkN1fQU5+rAoXSqWYdsPgtVSxm
+          4r7NrkL9DbC/3ve8+R2xrFSdNiwS3P9IxCuEFbeI6riYTKSQCYLWT0E=
+          -----END CERTIFICATE-----""",encoding='ascii')
+          checks = {}
+          with zipfile.ZipFile(tmp/'tests.zip','w',compression=zipfile.ZIP_DEFLATED,compresslevel=4) as bundle:
+              for f in sorted(folder.rglob("*")):
+                  if f.is_dir():
+                      continue
+                  assert not f.is_symlink() and f.resolve().is_relative_to(folder.resolve())
+                  relative = f.relative_to(folder).as_posix()
+                  with f.open('rb') as stream:
+                      checks[relative] = hashlib.file_digest(stream,'sha256').hexdigest()
+                  bundle.write(f,relative)
+              bundle.writestr('manifest.json',json.dumps(dict(revision="fbf1ec3bd1fa6b7749fb4e9c66f58f94a2e6c5b6",files=checks)))
+          subprocess.run([r'C:\Program Files\Git\usr\bin\openssl.exe','cms','-encrypt','-binary','-aes-256-gcm',
+                          '-outform','DER','-in',tmp/'tests.zip','-out',tmp/'qualification.cms',cert],check=True)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: sealed-published-registry-windows
+          path: ${{ runner.temp }}/qualification.cms
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
