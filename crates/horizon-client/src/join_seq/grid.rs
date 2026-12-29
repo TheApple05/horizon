@@ -11,6 +11,8 @@
 //! at that index or a few places before it: [`locate_near`] looks there first, and the list's own search
 //! (`JoinList::locate`) answers whenever it does not find it. Spheres can use these slots directly
 //! while the grid can prove that only a prefix has left since it was built.
+#[path = "slabs.rs"]
+mod slabs;
 use super::{JoinSeq, Joined};
 use horizon_core::fast_hash::{FxHashMap, FxHashSet};
 
@@ -175,6 +177,11 @@ impl RowOrder {
 #[derive(Debug, Default)]
 pub(super) struct JoinGrid {
     order: RowOrder,
+    // A front-only removal run can share projections of all surviving
+    // positions. Drop them on edits and try at most once per rebuild.
+    slabs: Option<Box<slabs::Slabs>>,
+    tried_slabs: bool,
+    last_change: usize,
     cells: FxHashMap<[i32; 3], Vec<PointHint>>,
     front: usize,
     // Front removals and tail appends keep every surviving slot at the
@@ -225,6 +232,10 @@ impl JoinGrid {
     /// A completed push never changes any previous slot. Retain the
     /// direct lookup only when the earlier length still proves that.
     pub(super) fn appended(&mut self, previous_len: usize) {
+        // The order proof survives a push. The projections do not contain
+        // the new point even if it landed in an already occupied bin.
+        self.slabs = None;
+        self.last_change = self.front;
         self.original_len = self
             .original_len
             .filter(|n| n.checked_sub(self.front) == Some(previous_len))
@@ -240,6 +251,7 @@ impl JoinGrid {
             self.front = self.front.wrapping_add(1);
         } else {
             self.original_len = None;
+            self.slabs = None;
         }
         self.unfile(join);
         if !self.dirty.is_empty() {
@@ -249,6 +261,9 @@ impl JoinGrid {
     fn rebuild<T: Joined>(&mut self, items: &[T]) {
         self.cells.clear();
         self.front = 0;
+        self.slabs = None;
+        self.tried_slabs = false;
+        self.last_change = 0;
         self.original_len = Some(items.len());
         self.at.clear();
         self.dirty.clear();
@@ -299,6 +314,10 @@ impl JoinGrid {
             if self.gone.contains(&join) {
                 continue;
             }
+            // Even a write within a cell can change which side of a
+            // sphere a point occupies. Drop the optional projection.
+            self.slabs = None;
+            self.last_change = self.front;
             let index = locate_near(items, join, hint).or_else(|| locate(join));
             let point = index.and_then(|i| Some((i, items[i].grid_point()?)));
             let Some((index, point)) = point else {
@@ -373,6 +392,24 @@ impl JoinGrid {
             && self
                 .original_len
                 .is_some_and(|n| n.checked_sub(self.front) == Some(items.len()));
+        if shifted
+            && let Region::Sphere(center) = region
+            && (8.0..=8.00001).contains(&reach)
+            && center.into_iter().all(|n| n.abs() < 31_000_000.)
+        {
+            // Building the three projections costs a full scan. Wait
+            // for a sustained front-only run before doing that work.
+            if !self.tried_slabs
+                && items.len() >= 4096
+                && self.front.saturating_sub(self.last_change) >= items.len().div_ceil(20)
+            {
+                self.tried_slabs = true;
+                self.slabs = slabs::Slabs::build(items, self.front);
+            }
+            if let Some(slabs) = &self.slabs {
+                return Some(slabs.query(self.front, center, skip));
+            }
+        }
         let mut found = Vec::new();
         let mut dead = Vec::new();
         for x in from[0]..=to[0] {
@@ -455,6 +492,84 @@ mod tests {
                 at: [x, 0.0, 0.0],
             })
             .collect()
+    }
+
+    #[test]
+    fn projected_candidates_follow_the_live_prefix_and_invalidate_on_edits() {
+        for (width, scale) in [(32, 1.0), (109, 1.0), (79, 0.125)] {
+            let mut v = points(&vec![0.; 12_321]);
+            for (i, t) in v.iter_mut().enumerate() {
+                t.join = JoinSeq(t.join.0 * 11 + 5);
+                t.at = [
+                    (i % width) as f64 * scale - 12.0,
+                    (i / width / width) as f64 - 4.0,
+                    (i / width % width) as f64 - 15.0,
+                ];
+            }
+            let mut g = JoinGrid::unbuilt();
+            let check = |g: &mut JoinGrid, rows: &[Point], c: [f64; 3], radius: f64| {
+                let locate = |id| rows.iter().position(|p| p.join == id);
+                let skip = |[x, y, z]: [f64; 3]| {
+                    (x - c[0]).powi(2) + (y - c[1]).powi(2) + (z - c[2]).powi(2) > radius * radius
+                };
+                let actual = g
+                    .indices(rows, locate, Region::Sphere(c), radius + 1.0e-5, skip)
+                    .unwrap();
+                let expected = rows
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, r)| (!skip(r.at)).then_some(i))
+                    .collect::<Vec<_>>();
+                assert_eq!(actual, expected);
+            };
+            let mut start = 0;
+            for stop in [
+                0, 63, 64, 65, 127, 128, 129, 586, 587, 588, 4095, 4096, 4103, 4159, 4160, 4161,
+                6145,
+            ] {
+                for e in &v[start..stop] {
+                    g.removed(e.join, 0);
+                }
+                start = stop;
+                let rows = &v[start..];
+                let c = rows[0].at;
+                check(&mut g, rows, c, 8.);
+                check(&mut g, rows, [c[0] - 8.0, c[1], c[2]], 8.);
+                check(&mut g, rows, [c[0] + 8.0, c[1], c[2]], 8.);
+                check(&mut g, rows, [1e18, 0., 0.], 8.);
+                check(&mut g, rows, c, 10.);
+                assert_eq!(g.slabs.is_some(), stop >= 587);
+            }
+            // A tail push keeps direct slot offsets valid, but its point
+            // must be included even when a projection already exists.
+            let c = v[start].at;
+            g.appended(v.len() - start);
+            let join = JoinSeq(v.last().unwrap().join.0 + 1);
+            v.push(Point { join, at: c });
+            g.note(join, v.len() - start - 1, v.len() - start);
+            check(&mut g, &v[start..], c, 8.);
+            assert!(g.slabs.is_none());
+            let v = &mut v[start..];
+            let c = [0.; 3];
+            v[79].at = [8.001, 0., 0.];
+            g.note(v[79].join, 79, v.len());
+            check(&mut g, v, c, 8.);
+            assert!(g.slabs.is_none());
+            v[79].at = [8., 0., 0.];
+            g.note(v[79].join, 79, v.len());
+            check(&mut g, v, c, 8.);
+            g.all_dirty = true;
+            check(&mut g, v, c, 8.);
+            assert_eq!(g.front, 0);
+            for t in &v[..350] {
+                g.removed(t.join, 0);
+            }
+            check(&mut g, &v[350..], c, 8.);
+            assert!(g.slabs.is_some());
+            // A live middle departure breaks the constant index shift.
+            g.removed(v[351].join, 1);
+            assert!(g.slabs.is_none());
+        }
     }
 
     #[test]
