@@ -604,6 +604,12 @@ def observe(args, ctl, report, proc, observer=None):
     busy_frames(samples, rows, raw, report)
     if args.scene in ("burst", "live"):
         report["fully_tracked"] = fully_tracked(samples, raw, report["count"])
+    if stop_after:
+        report["saw_running"] = any(s.get("client_frozen") is False for s in samples)
+        if observer:
+            report["observer"]["saw_running"] = any(
+                s["observer"].get("client_frozen") is False for s in samples
+            )
     if args.flight != "still":
         report["motion"] = flight_stats(samples)
         report["turns"] = turn_observations(report.get("input", []), samples)
@@ -1054,7 +1060,7 @@ def other_player(args, host, report):
     host("lan close")
 
 
-def delivery(args, ctl, report, folder):
+def delivery(args, ctl, report, folder, *, viewer=None):
     """Record the trailing time separately from the server observation window.
 
     A view taken at the last server tick can still be behind by entire packet
@@ -1082,8 +1088,22 @@ def delivery(args, ctl, report, folder):
             if initial is None:
                 initial = view
             samples += 1
+            # At a motion checkpoint the count can already be correct
+            # while several complete turns still wait in the transport.
+            # Require the final freeze in FIFO order and no queued work.
+            # Old controls lack this probe. Never cite them as settled.
+            receipt = None
+            if report.get("motion_only") and "client_frozen" in view:
+                owner = report if viewer is None else viewer
+                if not view["client_frozen"]:
+                    owner["saw_running"] = True
+                if (not view["client_frozen"] or view["queued_events"] or view["client_backlog"]):
+                    time.sleep(.05)
+                    continue
+                receipt = bool(owner.get("saw_running"))
             if expected is None or (view["tracked"] == expected and not view["expired_waiting"]):
-                return dict(expected=expected, initial=initial, end=view, sample_count=samples)
+                return dict(expected=expected, initial=initial, end=view, sample_count=samples,
+                            motion_receipt=receipt)
             time.sleep(.05)
 
 
@@ -1136,6 +1156,8 @@ def run(args):
                 if args.scene in ("burst", "live"):
                     info["fully_tracked"] = fully_tracked(samples, raw, report["count"], other=True)
             report["delivery"] = delivery(args, ctl, report, args.out)
+            if other and report.get("motion_only"):
+                info["delivery"] = delivery(args, guest, report, args.out / "observer", viewer=info)
             # Include any long frame finishing between the last server
             # sample and receipt of frame statistics. This is an upper
             # bound with observation overhead, never a pure server time.
@@ -1162,6 +1184,8 @@ def run(args):
             if args.shots:
                 ctl(f"screenshot {args.out / 'after.png'}")
             if other:
+                if report.get("motion_only"):
+                    info["settled_view"] = guest("tnt-bench view", timeout=args.timeout)
                 info["after"] = state(guest, boxes(args.side, args.floor), client=True)
                 if affected:
                     info["terrain"] = state(guest, affected, client=True)
