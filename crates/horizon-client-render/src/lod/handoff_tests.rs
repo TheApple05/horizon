@@ -25,7 +25,7 @@ fn plan(keys: &[TileKey]) -> Lod {
         while node.level < level {
             node = node.parent();
             lod.plan.nodes.insert(node);
-            lod.plan.split.insert(node);
+            lod.plan.nodes.set_split(node, true);
         }
         if !lod.plan.roots.contains(&node) {
             lod.plan.roots.push(node);
@@ -339,13 +339,13 @@ fn a_parent_still_clipped_around_the_child_cannot_release_it() {
     let parent = fine.parent();
     let mut lod = plan(&[parent]);
     lod.plan.nodes.extend(parent.children());
-    lod.plan.split.insert(parent);
+    lod.plan.nodes.set_split(parent, true);
     lod.finish_sample(fine, vec![column(44); 256]);
     lod.rebuild_selection();
     assert!(lod.active.contains(&fine) && lod.active.contains(&parent));
     let clipped = lod.mesh_version[&parent];
-    lod.plan.split.remove(&parent);
-    lod.plan.nodes.retain(|key| *key == parent);
+    lod.plan.nodes.set_split(parent, false);
+    lod.plan.nodes.retain(|key| key == parent);
     lod.rebuild_selection();
     let uncut = lod.mesh_version[&parent];
     assert!(uncut > clipped);
@@ -613,7 +613,7 @@ fn a_drawn_parent_entering_the_seam_waits_for_all_four_fine_meshes() {
     // Now 64 blocks away. No fresh coarse fallback may be selected
     // this close, but the one already displayed still covers the seam.
     lod.replan([0, 0], 2, 32, 0, None);
-    assert!(lod.plan.split.contains(&parent));
+    assert!(lod.plan.nodes.split(&parent));
     assert!(!lod.active.contains(&parent));
     assert!(!lod.complete[&parent]);
     for child in parent.children() {
