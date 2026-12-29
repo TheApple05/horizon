@@ -1353,16 +1353,27 @@ impl<T: Joined, const DIRECT: bool> JoinList<T, DIRECT> {
             self.6 = false;
         }
     }
+    /// Append an already numbered entity, including a survivor transferred
+    /// to the prefix of a sweep. Residency belongs to the caller.
+    fn push_row(&mut self, entity: T) {
+        let index = self.0.len();
+        let join = entity.join_seq();
+        self.0.push(entity);
+        self.2.writes += 1;
+        if let Ok(Some(grid)) = self.5.get_mut() {
+            grid.note(join, index, index);
+            grid.appended(index);
+        }
+    }
     pub fn push(&mut self, mut entity: T) {
         entity.touch();
         Self::number(&mut entity);
-        self.written_at(entity.join_seq(), self.0.len());
         if let Some(last) = self.0.last()
             && last.join_seq() > entity.join_seq()
         {
             self.6 = false;
         }
-        self.0.push(entity);
+        self.push_row(entity);
         if let Some(binding) = &self.1 {
             binding.entity(self.0.last().unwrap(), residency::Change::Install);
         }

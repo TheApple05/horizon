@@ -227,8 +227,7 @@ impl<T: Joined> Sweep<T> {
             let row = self.rest.0.remove(0);
             let join = row.join_seq();
             self.rest.written_removal(join, 0);
-            prefix.written_at(join, prefix.len());
-            prefix.0.push(row);
+            prefix.push_row(row);
         }
         self.rest.remove(0)
     }

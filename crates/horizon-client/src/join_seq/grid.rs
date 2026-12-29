@@ -177,10 +177,10 @@ pub(super) struct JoinGrid {
     order: RowOrder,
     cells: FxHashMap<[i32; 3], Vec<PointHint>>,
     front: usize,
-    // While the only structural writes are front removals, every
-    // surviving slot shifts by the same amount. The rebuild length
-    // plus that offset check detects any insert. A nonfront removal
-    // must disable this proof even if an insertion replaces the row.
+    // Front removals and tail appends keep every surviving slot at the
+    // same offset. The rebuild length plus those appends detects other
+    // inserts. A nonfront removal disables this proof even if a later
+    // insertion replaces the row.
     original_len: Option<usize>,
     /// Which cell and which entry in that cell contain this join.
     at: FxHashMap<JoinSeq, ([i32; 3], usize)>,
@@ -222,6 +222,15 @@ impl JoinGrid {
             self.dirty.push((join, index));
         }
     }
+    /// A completed push never changes any previous slot. Retain the
+    /// direct lookup only when the earlier length still proves that.
+    pub(super) fn appended(&mut self, previous_len: usize) {
+        self.original_len = self
+            .original_len
+            .filter(|n| n.checked_sub(self.front) == Some(previous_len))
+            .and_then(|n| n.checked_add(1));
+    }
+
     /// `join` left the list: it leaves its cell now, and a note of it is not looked up again.
     pub(super) fn removed(&mut self, join: JoinSeq, index: usize) {
         if self.all_dirty {
@@ -360,7 +369,7 @@ impl JoinGrid {
         // Keep the last checked list slot next to each cell's join.
         // A front removal shifts the origin for every cell at once,
         // including mixed lists with gaps between join numbers.
-        let fronts_only = matches!(region, Region::Sphere(_))
+        let shifted = matches!(region, Region::Sphere(_))
             && self
                 .original_len
                 .is_some_and(|n| n.checked_sub(self.front) == Some(items.len()));
@@ -384,7 +393,7 @@ impl JoinGrid {
                         }
                         let hint = entry.slot.wrapping_sub(self.front);
                         let join = entry.join;
-                        if fronts_only && hint < items.len() {
+                        if shifted && hint < items.len() {
                             debug_assert_eq!(items[hint].join_seq(), join);
                             found.push(hint);
                             continue;
@@ -598,6 +607,18 @@ mod tests {
             grid.note(rows[k].join, k, rows.len());
         }
         check(&mut grid, &rows);
+        // Grow the prefix of surviving rows, then move its front again.
+        for i in 0..32 {
+            let join = JoinSeq(1_000_000 + i);
+            grid.note(join, rows.len(), rows.len());
+            rows.push(Point {
+                join,
+                at: [1., 0., 0.],
+            });
+            grid.appended(rows.len() - 1);
+            grid.removed(rows.remove(0).join, 0);
+        }
+        check(&mut grid, &rows);
         // Restore the old length minus the prefix. An earlier index can
         // still be wrong even though the length and front count match.
         let mut back = rows.remove(321);
@@ -605,6 +626,7 @@ mod tests {
         back.at[0] = 1.;
         rows.push(back);
         grid.note(rows.last().unwrap().join, rows.len() - 1, rows.len());
+        grid.appended(rows.len() - 1);
         check(&mut grid, &rows);
         grid.all_dirty = true;
         check(&mut grid, &rows);
