@@ -1431,7 +1431,11 @@ impl ParticleEngine {
     // All changes to the live built-in group happen during a tick, a
     // resource reload or a clear. Queuing a spawn leaves it unchanged.
     fn reset_particle_bounds(&mut self) {
-        if let Some(cache) = self.dense_cache.get_mut().unwrap_or_else(|e| e.into_inner()) {
+        if let Some(cache) = self
+            .dense_cache
+            .get_mut()
+            .unwrap_or_else(|e| e.into_inner())
+        {
             cache.bounds.reset();
         }
     }
@@ -5244,18 +5248,18 @@ impl ParticleEngine {
 
         if live_count > 0 {
             let mut small_light = [LightCacheSlot::EMPTY; SMALL_LIGHT_CACHE_SIZE];
-            let mut dense_guard = (live_count > DENSE_LIGHT_CACHE_THRESHOLD).then(|| {
-                self.dense_cache
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-            });
+            let mut dense_guard = (live_count > DENSE_LIGHT_CACHE_THRESHOLD)
+                .then(|| self.dense_cache.lock().unwrap_or_else(|e| e.into_inner()));
             let (mut light_cache, bounds) = if let Some(guard) = dense_guard.as_mut() {
                 let cache = guard.get_or_insert_with(|| DenseParticleCache {
                     light: DenseLightCache::new(),
                     bounds: view_cull::ParticleBounds::default(),
                 });
                 let (entries, generation) = cache.light.begin_frame();
-                (FrameLightCache::new(entries, generation), Some(&mut cache.bounds))
+                (
+                    FrameLightCache::new(entries, generation),
+                    Some(&mut cache.bounds),
+                )
             } else {
                 (FrameLightCache::new(&mut small_light, 1), None)
             };
@@ -5267,7 +5271,9 @@ impl ParticleEngine {
             let view = frustum.map(|f| f.pulled_back(PARTICLE_FRUSTUM_OFFSET));
             let basis = BillboardBasis::new(base);
             let has_focal = pixel_focal_length.is_finite() && pixel_focal_length > 0.0;
-            for (particles, point_view) in view_cull::view_batches(&self.particles, view.as_ref(), camera, bounds) {
+            for (particles, point_view) in
+                view_cull::view_batches(&self.particles, view.as_ref(), camera, bounds)
+            {
                 self.render_slice::<CULL>(
                     particles,
                     None,

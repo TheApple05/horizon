@@ -648,6 +648,14 @@ fn dense_point_tests_preserve_order_across_views_and_ticks() {
     with_empty_particle_level(|level| engine.tick(level));
     assert_eq!(quad_vertices(&engine, Some(&view)), 0);
     assert!(quad_vertices(&engine, None) > 0);
+
+    // A single invalid entry must not turn the whole group into an accepted
+    // or rejected box. Match the first frame after the cache is populated.
+    positions[777][0] = f64::NAN;
+    positions[778][0] = f64::MAX;
+    let mixed = smoke_at(&positions);
+    let expected = quad_vertices(&mixed, Some(&view));
+    assert_eq!(quad_vertices(&mixed, Some(&view)), expected);
 }
 
 #[test]
