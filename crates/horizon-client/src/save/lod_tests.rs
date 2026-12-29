@@ -147,6 +147,7 @@ fn saved_section_errors_do_not_turn_into_empty_columns() {
             &world.biomes,
             ColumnLayout::VANILLA,
             true,
+            None,
         )
     };
     let mut root = saved(Some(73));
@@ -229,6 +230,7 @@ fn saved_face_light_matches_the_resident_chunk_across_gaps_and_edges() {
             &world.biomes,
             ColumnLayout::VANILLA,
             sky,
+            None,
         )
         .unwrap();
         for (cell, column) in columns.iter().enumerate() {
@@ -1697,7 +1699,7 @@ fn saved_roof_sees_the_same_outside_light_as_a_resident_chunk() {
                 let live =
                     decode_lit(&root, world.registry.registry, &world.biomes, layout, sky).unwrap();
                 let columns =
-                    decode_lod_surfaces(&root, &world.registry, &world.biomes, layout, sky)
+                    decode_lod_surfaces(&root, &world.registry, &world.biomes, layout, sky, None)
                         .unwrap();
                 for (cell, col) in columns.iter().enumerate() {
                     let (x, z) = ((cell % 16) as i32, (cell / 16) as i32);
@@ -1729,6 +1731,136 @@ fn saved_roof_sees_the_same_outside_light_as_a_resident_chunk() {
             }
         }
     }
+}
+
+const FACT_NAMES: [&str; 12] = [
+    "minecraft:air",
+    "minecraft:water",
+    "test:lamp",
+    "minecraft:powder_snow",
+    "minecraft:kelp",
+    "test:thin",
+    "minecraft:lava",
+    "minecraft:chorus_plant",
+    "test:oak_leaves",
+    "test:stone_stairs",
+    "test:solid",
+    "test:collision",
+];
+
+fn lod_fact_fixture(dir: &Path) -> (Assets, crate::blocks::BlockFacts) {
+    let registry = {
+        static REGISTRY: OnceLock<BlockRegistry> = OnceLock::new();
+        REGISTRY.get_or_init(|| {
+            BlockRegistry::from_nbt(&Tag::compound([
+                ("DataVersion", Tag::Int(DATA_VERSION)),
+                ("states", Tag::List(FACT_NAMES.map(string).into())),
+                (
+                    "defaults",
+                    Tag::compound(
+                        FACT_NAMES
+                            .into_iter()
+                            .enumerate()
+                            .map(|(id, name)| (name, Tag::Int(id as i32))),
+                    ),
+                ),
+            ]))
+            .unwrap()
+        })
+    };
+    let mut properties = [(false, false, false, false); FACT_NAMES.len()];
+    properties[0].0 = true;
+    for i in [1, 4, 6] {
+        properties[i].1 = true;
+    }
+    // A heightmap blocker can still be too thin to keep in a far column.
+    for i in [2, 5, 10, 11] {
+        properties[i].2 = true;
+    }
+    let assets = Assets {
+        registry,
+        properties: Properties::for_tests(&properties),
+        material_states: [BlockStateId(10); 6],
+        blocks_fluid_flow: Default::default(),
+    };
+    let states = (0..FACT_NAMES.len())
+        .map(|id| {
+            serde_json::json!({
+                "id":id, "solid_render":matches!(id,2|10), "full_collision":id==11,
+                "emission":match id {2=>13,6=>15,_=>0}
+            })
+        })
+        .collect::<Vec<_>>();
+    fs::write(
+        dir.join("gameplay-facts.json"),
+        serde_json::json!({"states":states}).to_string(),
+    )
+    .unwrap();
+    let behaviours = serde_json::json!({
+        "states":vec![[0,0];FACT_NAMES.len()],
+        "blocks":FACT_NAMES.iter().map(|name|serde_json::json!({"name":name,"class":["Block"]})).collect::<Vec<_>>()
+    });
+    let facts =
+        crate::blocks::BlockFacts::load_with_behaviour_json(dir, registry, &behaviours).unwrap();
+    (assets, facts)
+}
+
+#[test]
+fn saved_materials_match_resident_spans_and_surfaces() {
+    let (dir, world) = fixture();
+    let (assets, facts) = lod_fact_fixture(&dir.0);
+    let save = SaveDir::with_lod_facts(dir.0.clone(), LevelShape::OVERWORLD, &facts);
+    let mut disagreement = Vec::new();
+    for (id, name) in FACT_NAMES.into_iter().enumerate() {
+        let root = uniform_save(-1, string(name));
+        let live = decode_lit(
+            &root,
+            assets.registry,
+            &world.biomes,
+            ColumnLayout::VANILLA,
+            true,
+        )
+        .unwrap();
+        let resident = crate::lod::summarize_with_facts(&live, &facts);
+        // Independently pin the classification. Empty, fluid-only and lit
+        // columns must all survive the actual region write/read boundary.
+        let expected_state = match id {
+            0 | 5 => None,
+            4 => Some(1),
+            _ => Some(id as u32),
+        };
+        let expected_emission = match id {
+            2 => 13,
+            6 => 15,
+            _ => 0,
+        };
+        for col in resident.iter() {
+            assert_eq!(
+                col.spans.first().map(|s| s.state.0),
+                expected_state,
+                "{name}"
+            );
+            assert!(
+                col.spans.iter().all(|s| s.light >> 12 == expected_emission),
+                "{name}"
+            );
+            assert_eq!(
+                col.surface.and_then(|s| s.water).is_some(),
+                matches!(id, 1 | 4 | 6),
+                "{name}"
+            );
+        }
+        save.write_records("region", vec![(KEY, Some(root))], true)
+            .unwrap();
+        let saved = save
+            .lod_surfaces_shared(KEY.0, KEY.1, &assets, &world.biomes)
+            .columns
+            .unwrap();
+        if let Some(i) = (0..256).find(|&i| saved[i] != resident[i]) {
+            disagreement.push((name, i, saved[i].clone(), resident[i].clone()));
+        }
+    }
+    assert!(disagreement.is_empty(), "{disagreement:?}");
 }
 
 fn fluid_and_properties() -> Assets {
@@ -1785,7 +1917,7 @@ fn saved_fluid_without_a_floor_keeps_its_surface() {
     let root = uniform_save(-1, string("minecraft:water"));
     let layout = ColumnLayout::VANILLA;
     let live = decode_lit(&root, assets.registry, &world.biomes, layout, true).unwrap();
-    let columns = decode_lod_surfaces(&root, &assets, &world.biomes, layout, true).unwrap();
+    let columns = decode_lod_surfaces(&root, &assets, &world.biomes, layout, true, None).unwrap();
     for (i, col) in columns.iter().enumerate() {
         let x = (i % 16) as i32;
         let z = (i / 16) as i32;
@@ -1817,7 +1949,7 @@ fn saved_partial_properties_preserve_a_nondefault_value() {
     );
     let live = decode_lit(&root, assets.registry, &world.biomes, layout, true).unwrap();
     assert_eq!(live.get(1, 1, 1), 3);
-    let columns = decode_lod_surfaces(&root, &assets, &world.biomes, layout, true).unwrap();
+    let columns = decode_lod_surfaces(&root, &assets, &world.biomes, layout, true, None).unwrap();
     for col in columns.iter() {
         assert_eq!(col.surface.unwrap().state.0, live.get(1, 1, 1));
         assert_eq!(col.spans[0].state.0, live.get(1, 1, 1));

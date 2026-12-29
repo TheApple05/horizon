@@ -431,24 +431,22 @@ impl Column {
             let step = if uniform { 16 } else { 1 };
             for offset in (0..16).step_by(step) {
                 let y = min + offset;
-                let mut state = BlockStateId(chunk.get(x, y, z));
-                let mut kind = kind(state);
-                if kind & KEPT == 0 {
+                let Some(material) =
+                    project_material(kinds, water, BlockStateId(chunk.get(x, y, z)))
+                else {
                     continue;
-                }
-                if kind & WATERY != 0
-                    && let Some(water) = water
-                {
-                    state = water;
-                    kind = kinds[water.0 as usize];
+                };
+                if !material.kept {
+                    continue;
                 }
                 let light = face_light(y);
                 column.push(Span {
                     min: y as i16,
                     max: (y + step as i32) as i16,
-                    state,
+                    state: material.state,
                     biome: chunk.biome(x, y, z),
-                    light: u16::from(light & 0xf0) | (u16::from((light & 15).max(kind >> 4)) << 12),
+                    light: u16::from(light & 0xf0)
+                        | (u16::from((light & 15).max(material.emission)) << 12),
                 });
             }
         }
@@ -481,6 +479,54 @@ impl Column {
         column
     }
 }
+/// A compact rendering decision for one resolved palette entry. Saved
+/// sections use the same state table as the resident chunk path.
+#[derive(Clone, Copy)]
+pub struct LodMaterial {
+    pub state: BlockStateId,
+    pub fluid: bool,
+    pub kept: bool,
+    pub emission: u8,
+}
+
+/// One byte per state. Resolve the fallback fluid once per table.
+pub struct LodMaterials {
+    kinds: Vec<u8>,
+    water: Option<BlockStateId>,
+}
+impl LodMaterials {
+    pub fn new(facts: &BlockFacts) -> Self {
+        let kinds = state_kinds(facts);
+        let water = water_source(&kinds);
+        Self { kinds, water }
+    }
+
+    /// An unrecognized ID must stay distinct from a known, omitted block.
+    pub fn get(&self, state: BlockStateId) -> Option<LodMaterial> {
+        project_material(&self.kinds, self.water, state)
+    }
+}
+
+fn project_material(
+    kinds: &[u8],
+    water: Option<BlockStateId>,
+    mut state: BlockStateId,
+) -> Option<LodMaterial> {
+    let mut kind = *kinds.get(state.0 as usize)?;
+    if kind & WATERY != 0
+        && let Some(source) = water
+    {
+        state = source;
+        kind = kinds[source.0 as usize];
+    }
+    Some(LodMaterial {
+        state,
+        fluid: kind & FLUID != 0,
+        kept: kind & KEPT != 0,
+        emission: kind >> 4,
+    })
+}
+
 /// A chunk's 256 columns (`Column::from_chunk`), on the far-terrain worker.
 pub(crate) fn summarize(chunk: &Chunk, kinds: &[u8]) -> Arc<[Column; 256]> {
     let water = water_source(kinds);
@@ -488,6 +534,12 @@ pub(crate) fn summarize(chunk: &Chunk, kinds: &[u8]) -> Arc<[Column; 256]> {
         Column::from_chunk(chunk, kinds, water, (i & 15) as i32, (i >> 4) as i32)
     }))
 }
+/// Compare other readers against the resident chunk path in integration tests.
+#[cfg(feature = "test-support")]
+pub fn summarize_with_facts(chunk: &Chunk, facts: &BlockFacts) -> Arc<[Column; 256]> {
+    summarize(chunk, &state_kinds(facts))
+}
+
 /// The water source state: the first plain kept fluid without light
 /// (`minecraft:water` comes before lava, and its level 0 first).
 fn water_source(kinds: &[u8]) -> Option<BlockStateId> {
