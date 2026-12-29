@@ -215,16 +215,41 @@ impl<T> Sender<T> {
     /// Never waits for capacity. Overflowing charges are refused as full.
     /// `owned_bytes` must cover all heap storage retained by `value`.
     pub fn try_send(&self, value: T, owned_bytes: usize) -> Result<(), TrySendError<T>> {
-        match self.reserve(owned_bytes) {
-            Ok(permit) => permit.publish(value).map_err(TrySendError::Disconnected),
-            Err(ReserveError::Full) => Err(TrySendError::Full(value)),
-            Err(ReserveError::Disconnected) => Err(TrySendError::Disconnected(value)),
+        let notify = {
+            let mut state = self.0.lock();
+            let bytes = match self.immediate_charge(&state, owned_bytes) {
+                Ok(bytes) => bytes,
+                Err(ReserveError::Full) => return Err(TrySendError::Full(value)),
+                Err(ReserveError::Disconnected) => return Err(TrySendError::Disconnected(value)),
+            };
+            // The value already exists. Keep its charge and publication
+            // under one lock, without an intermediate permit or Arc.
+            let Ok(charge) = self.charge(&mut state, bytes, false) else {
+                return Err(TrySendError::Full(value));
+            };
+            state.push((value, charge), self.0.capacity);
+            state.stats.queued_items += 1;
+            state.ready_waiters > 0
+        };
+        if notify {
+            self.0.ready.notify_one();
         }
+        Ok(())
     }
+
     /// Charges owned heap bytes plus inline value and queue overhead immediately.
     /// Never waits for capacity. The future value must fit this declared charge.
     pub fn reserve(&self, owned_bytes: usize) -> Result<Permit<T>, ReserveError> {
         let mut state = self.0.lock();
+        let charge = self.immediate_charge(&state, owned_bytes)?;
+        self.take(&mut state, charge, false)
+    }
+
+    fn immediate_charge(
+        &self,
+        state: &State<T>,
+        owned_bytes: usize,
+    ) -> Result<usize, ReserveError> {
         if !state.receiver_alive {
             return Err(ReserveError::Disconnected);
         }
@@ -234,7 +259,7 @@ impl<T> Sender<T> {
         if charge > state.room(self.0.capacity) {
             return Err(ReserveError::Full);
         }
-        self.take(&mut state, charge, false)
+        Ok(charge)
     }
     /// Whether a value owning `owned_bytes` could ever be reserved: its charge is within the
     /// whole capacity, so refusing it is only pressure that releases can end.
@@ -295,6 +320,24 @@ impl<T> Sender<T> {
         bytes: usize,
         control: bool,
     ) -> Result<Permit<T>, ReserveError> {
+        let charge = self.charge(state, bytes, control)?;
+        state.pending_bytes += bytes;
+        state.pending_items += 1;
+        if control {
+            state.control_pending += bytes;
+        }
+        Ok(Permit {
+            shared: self.0.clone(),
+            charge,
+        })
+    }
+
+    fn charge(
+        &self,
+        state: &mut State<T>,
+        bytes: usize,
+        control: bool,
+    ) -> Result<Charge, ReserveError> {
         // Checked before any counter moves: the control allowance can take the total
         // past the capacity.
         let reserved = state
@@ -303,20 +346,14 @@ impl<T> Sender<T> {
             .checked_add(bytes)
             .ok_or(ReserveError::Full)?;
         state.stats.reserved_bytes = reserved;
-        state.pending_bytes += bytes;
-        state.pending_items += 1;
         state.reserved_items += 1;
         if control {
             state.control_bytes += bytes;
-            state.control_pending += bytes;
         } else {
             state.shrink_queue(self.0.capacity);
         }
         state.stats.peak_reserved_bytes = state.stats.peak_reserved_bytes.max(reserved);
-        Ok(Permit {
-            shared: self.0.clone(),
-            charge: Charge { bytes, control },
-        })
+        Ok(Charge { bytes, control })
     }
     pub fn stats(&self) -> Stats {
         self.0.lock().stats

@@ -123,7 +123,20 @@ impl<T> Producer<T> {
         }
     }
     pub fn send(&self, value: T) -> Result<(), Refused<T>> {
-        self.prepare(value)?.publish()
+        let charge = (self.charge)(&value);
+        self.sender.try_send(value, charge).map_err(|error| {
+            use byte_channel::TrySendError;
+            match error {
+                TrySendError::Full(value) => Refused {
+                    reason: Refusal::Pressure,
+                    value,
+                },
+                TrySendError::Disconnected(value) => Refused {
+                    reason: Refusal::Closed,
+                    value,
+                },
+            }
+        })
     }
     /// Waits for room instead of refusing for pressure, so a network reader stops
     /// reading and the transport's own flow control holds the peer back. Here
