@@ -38,6 +38,8 @@ struct Held {
 pub(super) struct Prediction {
     held: Option<Held>,
     rows: Vec<Value>,
+    slow_polls: Vec<Value>,
+    polls_missed: usize,
     missed: usize,
 }
 
@@ -48,6 +50,44 @@ pub(in crate::game) struct Step {
 }
 
 impl Game<'_> {
+    pub(in crate::game) fn tnt_poll_timer(&self) -> Option<Instant> {
+        self.agent.tnt_prediction.as_ref().map(|_| Instant::now())
+    }
+
+    /// Snapshot only expensive turns and only in an instrumented flight.
+    /// Packet counts exclude bundles already pending at the start of this turn.
+    pub(in crate::game) fn finish_tnt_poll(
+        &mut self,
+        started: Instant,
+        before_tick: bool,
+        admission_ms: f64,
+        limit: Option<usize>,
+        count: usize,
+        direct: usize,
+    ) {
+        let ms = started.elapsed().as_secs_f64() * 1000.0;
+        if ms < 25.0 {
+            return;
+        }
+        let waiting = self.pending_tnt_discards();
+        let Some(probe) = self.agent.tnt_prediction.as_mut() else {
+            return;
+        };
+        if probe.slow_polls.len() >= 64 {
+            probe.polls_missed += 1;
+            return;
+        }
+        let remaining = self
+            .remote
+            .as_ref()
+            .map_or(0, |r| r.session.queued_events());
+        probe.slow_polls.push(json!({
+            "frame":self.frames,"poll_ms":ms,"admission_ms":admission_ms,
+            "before_tick":before_tick,"limit":limit,"turn":count,"direct":direct,
+            "remaining":remaining,"live":self.tnts.len(),"expired":waiting
+        }));
+    }
+
     pub(in crate::game) fn note_tnt_hold(&mut self, held: bool) {
         let Some(probe) = self.agent.tnt_prediction.as_mut() else {
             return;
@@ -641,6 +681,8 @@ impl Game<'_> {
                 result["prediction"] = json!({
                     "steps": std::mem::take(&mut probe.rows),
                     "missed": std::mem::take(&mut probe.missed),
+                    "slow_polls":std::mem::take(&mut probe.slow_polls),
+                    "polls_missed":std::mem::take(&mut probe.polls_missed),
                 });
             }
             return Ok(result);

@@ -233,6 +233,8 @@ impl Game<'_> {
     }
 
     fn poll_remote_events_body(&mut self, phase: Ingress) -> Result<()> {
+        #[cfg(feature = "testing")]
+        let probe = self.tnt_poll_timer();
         let gate = self.export_ingress();
         // Only the overloaded, negotiated flight path changes admission.
         // Keep tick controls, mods, recordings and vanilla peers on poll().
@@ -372,6 +374,8 @@ impl Game<'_> {
             // Preserve the ordinary turn's early release after staging.
             turn = Vec::new();
         }
+        #[cfg(feature = "testing")]
+        let admission_ms = probe.map_or(0.0, |start| start.elapsed().as_secs_f64() * 1000.0);
         let mut direct = turn.drain(..);
         let cutoff = match gate.map(|gate| prepare_export_ingress(&mut events, gate)) {
             Some(Ok(cutoff)) => cutoff,
@@ -795,6 +799,17 @@ impl Game<'_> {
             r.backlog = events;
         }
         self.send_suggestion_request();
+        #[cfg(feature = "testing")]
+        if let Some(start) = probe {
+            self.finish_tnt_poll(
+                start,
+                phase == Ingress::Tick,
+                admission_ms,
+                limit,
+                count,
+                prefix,
+            );
+        }
         Ok(())
     }
 }
