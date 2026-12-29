@@ -207,6 +207,8 @@ static RAY_STEPS: LazyLock<Vec<[f64; 3]>> = LazyLock::new(|| {
 
 #[path = "explosion/cells.rs"]
 mod cells;
+#[path = "explosion/exposure_rows.rs"]
+mod exposure_rows;
 #[path = "explosion/layers.rs"]
 mod layers;
 #[path = "explosion/power_four.rs"]
@@ -1199,11 +1201,35 @@ impl Game<'_> {
             });
             matches!(stopped, Ok(None))
         };
+        // The nine rays of one height often pass through the same opening.
+        // Only skip a row when the entire fan misses every possible shape.
+        let clear_rows = if fast && let Some(m) = memo.as_deref_mut() {
+            exposure_rows::empty_rows(
+                center,
+                min,
+                max,
+                [xs, ys, zs],
+                m.lo[1],
+                m.blocked_layers,
+                |a, b| collider_memo_clear(m, world, binding, a, b) == Some(true),
+            )
+        } else {
+            [false; 3]
+        };
         let (mut hits, mut count) = (0, 0);
         let mut xx = 0.0;
         while xx <= 1.0 {
             let mut yy = 0.0;
+            let mut row = 0;
             while yy <= 1.0 {
+                let open = clear_rows.get(row).copied().unwrap_or(false);
+                row += 1;
+                if open {
+                    hits += 3;
+                    count += 3;
+                    yy += ys;
+                    continue;
+                }
                 let mut zz = 0.0;
                 while zz <= 1.0 {
                     let x = min[0] + (max[0] - min[0]) * xx;
@@ -2811,7 +2837,25 @@ impl Game<'_> {
             && !fire
             && match &targets {
                 BlockList::Ordered(_) => false,
-                BlockList::FirstVisits(keys) => self.explosion_only_air(keys.iter().map(|k| k.0)),
+                BlockList::FirstVisits(keys) => {
+                    // Mixed power-four snapshots can border solid sections
+                    // without a surviving ray ever selecting one of their
+                    // solids. Recheck the live layers after entity callbacks.
+                    // Only the selected cells in occupied layers need reads.
+                    let facts = self.res.facts();
+                    let lo = center.map(|v| floor_i32_in_range(v) - 7);
+                    let occupied = if self.world.air == facts.air && facts.is_air(facts.air) {
+                        self.blast_layers(lo, lo.map(|v| v + 14), facts.air)
+                    } else {
+                        u32::MAX
+                    };
+                    occupied == 0
+                        || keys.iter().all(|k| {
+                            let [x, y, z] = k.0;
+                            occupied & (1 << (y - lo[1])) == 0
+                                || facts.is_air(self.world.block(x, y, z))
+                        })
+                }
                 BlockList::Air { rays, .. } => {
                     // Damage and nested explosions can change the world. Check
                     // the whole conservative box again, then replay the initial
