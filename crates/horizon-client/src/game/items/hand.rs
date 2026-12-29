@@ -969,16 +969,26 @@ impl Game<'_> {
         }
         // An entity out of entity reach but in front of the block hides it too
         // (`GameRenderer.pick`'s ray runs to the block hit at the larger range).
-        let far = self
-            .block_interaction_range()
-            .max(self.entity_interaction_range());
+        let reach = self.entity_interaction_range();
+        let far = self.block_interaction_range().max(reach);
+        // Creative normally picks the same five blocks twice. Only share
+        // this query within this call. A tick's cached click can predate a
+        // removal or a view change and must not answer the longer ray.
+        let full = std::cell::LazyCell::new(|| self.mob_hit_within(far));
+        let nearby = || {
+            if self.tick_mob.is_none() && reach == far {
+                *full
+            } else {
+                self.mob_hit()
+            }
+        };
         let before = |d: Option<f64>| d.is_some_and(|d| self.before_block(d));
-        self.crosshair_entity(true).is_some()
+        self.crosshair_entity_with_mob(true, nearby).is_some()
             // The local world's dragon (`dragon_hit`) is not among the server's entities.
             || before(self.dragon_hit().map(|h| h.1))
             || before(self.primed_tnt_hit(far).map(|(_, d)| d))
             || before(self.falling_block_hit(far).map(|(_, d)| d))
-            || before(self.mob_hit_within(far).map(|h| h.1))
+            || before((*full).map(|h| h.1))
     }
     /// `LocalPlayer.isHandsBusy`: paddling a boat this player controls
     /// (`getControlledVehicle`: its first passenger, on a server's client).

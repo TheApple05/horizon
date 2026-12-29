@@ -6687,11 +6687,10 @@ impl Game<'_> {
     /// (`ProjectileUtil.getHitResultOnViewVector` with another range).
     pub(super) fn mob_hit_within(&self, reach: f64) -> Option<(usize, f64, [f64; 3])> {
         let (eye, dir) = self.aim()?;
-        // ProjectileUtil.getEntityHitResult also skips whatever shares the
-        // camera entity's root vehicle chain: resolve that root and the
-        // passenger links once for the whole pick.
+        // A miss needs no passenger table. Share it across candidates
+        // only when the ray actually reaches a mob.
         let camera_root = self.camera_root_vehicle();
-        let parents = self.vehicle_parents(camera_root);
+        let parents = std::cell::OnceCell::new();
         pick_entity::pick_mob_within(
             &self.mobs,
             eye,
@@ -6699,7 +6698,12 @@ impl Game<'_> {
             reach,
             [self.riding, self.remote_camera_id()],
             camera_root,
-            &|id| parents.get(&id).copied(),
+            &|id| {
+                parents
+                    .get_or_init(|| self.vehicle_parents(camera_root))
+                    .get(&id)
+                    .copied()
+            },
         )
     }
     /// `Player.isSweepAttack` with the player's speed as it is, then
