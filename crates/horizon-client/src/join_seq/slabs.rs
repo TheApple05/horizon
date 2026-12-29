@@ -1,6 +1,6 @@
-//! For a run of front removals, project slots or rows onto axis intervals.
-//! Intersecting the masks visits possible hits in join order. The caller
-//! checks each candidate against the exact sphere.
+//! During a run of front removals, index rows or individual slots.
+//! Both layouts return possible hits in join order. The caller still
+//! checks each position against the exact sphere.
 use super::Joined;
 
 #[derive(Debug)]
@@ -63,10 +63,9 @@ impl Slabs {
             }
             positions.push(p);
         }
-        // For long runs advancing along X, a pair of Y and Z masks over
-        // whole rows can replace all three masks over individual slots.
-        // Short lists and tight stacks benefit less from rejecting rows.
-        let layout = if positions.len() >= 49_152
+        // For long runs along X a YZ lookup gives ordered row ranges.
+        // For short lists and tight stacks keep the per-slot masks.
+        let layout = if positions.len() >= 16_384
             && max[1] - min[1] >= 16.
             && max[2] - min[2] >= 16.
             && let Some(rows) = Rows::build(&positions, min, max)
@@ -231,100 +230,134 @@ impl Slots {
     }
 }
 
-/// Bounds over a consecutive range of slots. X is stored as x minus the
-/// original slot, so the bounds give a conservative interval of slots for
-/// any X range. There is no assumption of equal spacing or sorted points.
+/// For consecutive slots, bound the block coordinates of Y, Z and
+/// (X - slot). A small amount of drift across cell boundaries is fine.
+/// The original positions remain available for the exact distance test.
 #[derive(Debug)]
 struct Row {
-    first: usize,
-    end: usize,
-    low: [f64; 3],
-    high: [f64; 3],
+    low: [i32; 3],
+    high: [i32; 3],
+    start: i32,
+    end: i32,
+}
+
+impl Row {
+    fn shape(&self) -> usize {
+        ((self.high[1] - self.low[1]) * 2 + (self.high[2] - self.low[2])) as usize
+    }
 }
 
 #[derive(Debug)]
 struct Rows {
     rows: Vec<Row>,
-    masks: Vec<u64>,
-    pitch: usize,
     origins: [i32; 2],
-    counts: [usize; 2],
+    dims: [usize; 2],
+    offsets: Vec<u32>,
+    nearby: Vec<u32>,
 }
 
 impl Rows {
     fn build(points: &[[f64; 3]], min: [f64; 3], max: [f64; 3]) -> Option<Self> {
-        // Bound both the failed attempt on irregular data and retained
-        // memory. At most one row per 24 slots and 8 MiB of masks.
-        let limit = points.len() / 24;
-        let mut rows = Vec::new();
+        // Rows must cover a useful share of the available X range. A
+        // fragmented or very wide list keeps the ordinary slot masks.
+        let width = (max[0].floor() - min[0].floor()) as usize + 1;
+        let limit = (points.len() / 16)
+            .min(16_384)
+            .min(points.len() * 2 / width);
+        let mut rows: Vec<Row> = Vec::new();
         rows.try_reserve_exact(limit).ok()?;
-        let mut first = 0;
-        while first < points.len() {
-            if rows.len() == limit {
-                return None;
-            }
-            let mut low = points[first];
-            low[0] -= first as f64;
-            let mut high = low;
-            let mut end = first + 1;
-            while let Some(&at) = points.get(end) {
-                let value = [at[0] - end as f64, at[1], at[2]];
-                if (0..3).any(|k| value[k] - low[k] > 1. || high[k] - value[k] > 1.) {
-                    break;
+        for (i, p) in points.iter().enumerate() {
+            let mut cell = p.map(|v| v.floor() as i32);
+            cell[0] -= i as i32;
+            if let Some(row) = rows.last_mut()
+                && (0..3).all(|k| cell[k] - row.low[k] <= 1 && row.high[k] - cell[k] <= 1)
+            {
+                for (k, &v) in cell.iter().enumerate() {
+                    row.low[k] = row.low[k].min(v);
+                    row.high[k] = row.high[k].max(v);
                 }
-                for k in 0..3 {
-                    low[k] = low[k].min(value[k]);
-                    high[k] = high[k].max(value[k]);
+                row.end += 1;
+            } else {
+                if rows.len() == limit {
+                    return None;
                 }
-                end += 1;
+                rows.push(Row {
+                    low: cell,
+                    high: cell,
+                    start: i as i32,
+                    end: i as i32 + 1,
+                });
             }
-            rows.push(Row {
-                first,
-                end,
-                low,
-                high,
-            });
-            first = end;
         }
-        let origins = [1, 2].map(|k| (min[k] - RANGE).floor() as i32);
-        let counts =
-            [1, 2].map(|k| ((max[k] + RANGE).floor() as i32 - origins[k - 1] + 1) as usize);
-        let pitch = rows.len().div_ceil(64);
-        let cells = pitch.checked_mul(counts[0] + counts[1])?;
-        if cells > (1 << 20) {
+        let origins = [1, 2].map(|k| min[k].floor() as i32 - 9);
+        let dims = [1, 2].map(|k| (max[k].floor() as i32 + 10 - origins[k - 1]) as usize);
+        let cells = dims[0].checked_mul(dims[1])?;
+        if cells > 128 * 1024 {
             return None;
         }
-        let mut masks = Vec::new();
-        masks.try_reserve_exact(cells).ok()?;
-        masks.resize(cells, 0u64);
-        for (index, row) in rows.iter().enumerate() {
-            for k in [1, 2] {
-                let offset = if k == 1 { 0 } else { counts[0] };
-                let bin = |x: f64| offset + (x.floor() as i32 - origins[k - 1]) as usize;
-                for j in bin(row.low[k] - RANGE)..=bin(row.high[k] + RANGE) {
-                    masks[j * pitch + index / 64] |= 1u64 << (index & 63);
+        // Each row occupies one or two cells on each transverse axis.
+        // A separation of d cells guarantees a gap of at least d-1.
+        // Even the padded reach squared is below 65, so an integer
+        // lower bound above 64 rules out the whole interval.
+        let mut patterns: [Vec<(usize, u32)>; 4] = std::array::from_fn(|_| Vec::new());
+        for (shape, pattern) in patterns.iter_mut().enumerate() {
+            pattern.try_reserve_exact(400).ok()?;
+            let y_extent = (shape >> 1) as i32;
+            let z_extent = (shape & 1) as i32;
+            let gap = |delta: i32, extent: i32| (-delta - 1).max(delta - extent - 1).max(0);
+            for y in -9..=9 + y_extent {
+                for z in -9..=9 + z_extent {
+                    let left = 64 - gap(y, y_extent).pow(2) - gap(z, z_extent).pow(2);
+                    if left >= 0 {
+                        let key = (y + 9) as usize * dims[1] + (z + 9) as usize;
+                        pattern.push((key, (left as u32).isqrt() + 1));
+                    }
                 }
             }
         }
+        let origin = |row: &Row| {
+            (row.low[1] - origins[0] - 9) as usize * dims[1]
+                + (row.low[2] - origins[1] - 9) as usize
+        };
+        let mut offsets = Vec::new();
+        offsets.try_reserve_exact(cells + 1).ok()?;
+        offsets.resize(cells + 1, 0u32);
+        for row in &rows {
+            let start = origin(row);
+            for &(j, _) in &patterns[row.shape()] {
+                offsets[start + j] += 1;
+            }
+        }
+        let mut total = 0;
+        for n in &mut offsets {
+            total += std::mem::replace(n, total);
+        }
+        // At most 20 MiB plus 512 KiB each for rows and offsets.
+        if total > 5 * 1024 * 1024 {
+            return None;
+        }
+        let mut nearby = Vec::new();
+        nearby.try_reserve_exact(total as usize).ok()?;
+        nearby.resize(total as usize, 0u32);
+        // Append in slot order. The four low bits hold X reach in cells.
+        for (i, row) in rows.iter().enumerate() {
+            let start = origin(row);
+            for &(j, half) in &patterns[row.shape()] {
+                let cursor = &mut offsets[start + j];
+                nearby[*cursor as usize] = ((i as u32) << 4) | half;
+                *cursor += 1;
+            }
+        }
+        offsets.rotate_right(1);
+        offsets[0] = 0;
         Some(Self {
             rows,
-            masks,
-            pitch,
             origins,
-            counts,
+            dims,
+            offsets,
+            nearby,
         })
     }
-
-    fn bucket(&self, axis: usize, x: f64) -> Option<&[u64]> {
-        let j = (x.floor() as i32 - self.origins[axis]) as usize;
-        if j >= self.counts[axis] {
-            return None;
-        }
-        let at = if axis == 0 { 0 } else { self.counts[0] };
-        let lo = (at + j) * self.pitch;
-        Some(&self.masks[lo..lo + self.pitch])
-    }
-
     fn query(
         &self,
         points: &[[f64; 3]],
@@ -332,50 +365,35 @@ impl Rows {
         c: [f64; 3],
         skip: impl Fn([f64; 3]) -> bool,
     ) -> Vec<usize> {
+        let [x, y, z] = c.map(|v| v.floor() as i32);
+        let (y, z) = (
+            (y - self.origins[0]) as usize,
+            (z - self.origins[1]) as usize,
+        );
         let mut hits = Vec::new();
-        let Some(y) = self.bucket(0, c[1]) else {
+        if y >= self.dims[0] || z >= self.dims[1] {
             return hits;
-        };
-        let Some(z) = self.bucket(1, c[2]) else {
-            return hits;
-        };
-        let start = self.rows.partition_point(|row| row.end <= front);
+        }
+        let key = y * self.dims[1] + z;
+        let span = &self.nearby[self.offsets[key] as usize..self.offsets[key + 1] as usize];
+        let first =
+            span.partition_point(|&entry| self.rows[(entry >> 4) as usize].end as usize <= front);
         let mut n = 0;
-        for w in start / 64..self.pitch {
-            let mut mask = y[w] & z[w];
-            if w == start / 64 {
-                mask &= u64::MAX << (start & 63);
+        for &entry in &span[first..] {
+            let row = &self.rows[(entry >> 4) as usize];
+            let dx = (entry & 15) as i32;
+            let lo = (x - dx - row.high[0]).max(row.start).max(front as i32);
+            let hi = (x + dx + 1 - row.low[0]).min(row.end);
+            if hi <= lo {
+                continue;
             }
-            while mask != 0 {
-                let i = w * 64 + mask.trailing_zeros() as usize;
-                mask &= mask - 1;
-                let row = &self.rows[i];
-                // The closest YZ point of this row bounds how far X can
-                // reach. RANGE includes the same outward margin used to
-                // populate the masks. Keep the original exact predicate.
-                let gap = |k: usize| c[k].clamp(row.low[k], row.high[k]) - c[k];
-                let dx2 = RANGE * RANGE - (gap(1).powi(2) + gap(2).powi(2));
-                if dx2 < 0. {
-                    continue;
-                }
-                let dx = dx2.sqrt();
-                let lo = row
-                    .first
-                    .max(front)
-                    .max((c[0] - dx - row.high[0]).ceil() as usize);
-                let end = row.end.min((c[0] + dx - row.low[0] + 1.) as usize);
-                if lo >= end {
-                    continue;
-                }
-                // The residual X width is at most one block, so a sphere
-                // overlaps at most 18 slots of a row.
-                if hits.len() - n < end - lo {
-                    hits.resize(hits.len() * 2 + 128, 0);
-                }
-                for (k, &p) in points[lo..end].iter().enumerate() {
-                    hits[n] = lo - front + k;
-                    n += usize::from(!skip(p));
-                }
+            let (lo, hi) = (lo as usize, hi as usize);
+            if hits.len() - n < hi - lo {
+                hits.resize(hits.len() * 2 + 128, 0);
+            }
+            for (j, &p) in points[lo..hi].iter().enumerate() {
+                hits[n] = lo - front + j;
+                n += usize::from(!skip(p));
             }
         }
         hits.truncate(n);

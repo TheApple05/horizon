@@ -576,13 +576,13 @@ mod tests {
     fn projected_rows_preserve_tangencies_and_partial_rows_near_world_limits() {
         let mut v = points(&vec![0.; 64 * 32 * 32]);
         for (i, t) in v.iter_mut().enumerate() {
-            // Include duplicate X values, uneven heights and exact
+            // Include duplicate X values, adjacent Y and Z cells and exact
             // faces with both signs of the world coordinates.
             let x = i % 64;
             t.at = [
                 -30_000_000. + (x & !1) as f64,
-                (i / 2048) as f64 + (i % 4) as f64 * 0.25,
-                29_999_990. - (i / 64 % 32) as f64,
+                (i / 2048) as f64 + (i % 4) as f64 * 0.5,
+                29_999_990. - (i / 64 % 32) as f64 + (i % 2) as f64,
             ];
         }
         let start = 711;
