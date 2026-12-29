@@ -2158,3 +2158,194 @@ fn light_import_cannot_wrap_a_large_coordinate_onto_a_valid_section() {
     assert!(chunk.light_loaded);
     assert_eq!(chunk.sections[8].light(0), 0);
 }
+
+struct GridSource {
+    calls: Arc<AtomicU64>,
+    length: Option<usize>,
+}
+impl LodSampler for GridSource {
+    fn sample(&mut self, _: i32, _: i32) -> Option<Surface> {
+        panic!("a mixed tile needs the generator's whole grid")
+    }
+    fn grid(&mut self, _: i32, _: i32, _: i32, side: usize) -> Vec<crate::lod::Column> {
+        self.calls.fetch_add(1, Ordering::Relaxed);
+        (0..self.length.unwrap_or(side * side))
+            .map(|i| {
+                crate::lod::Column::from_surface(Some(Surface {
+                    height: 100 + i as i32,
+                    state: BlockStateId(1),
+                    biome: 0,
+                    water: None,
+                }))
+            })
+            .collect()
+    }
+}
+
+#[test]
+fn complete_saved_grid_survives_an_unavailable_generator() {
+    let (_dir, world) = fixture();
+    let calls = Arc::new(AtomicU64::new(0));
+    let mut reader = worker(&world);
+    reader.inner = Box::new(GridSource {
+        calls: calls.clone(),
+        length: Some(0),
+    });
+    for y in [Some(69), None, Some(72)] {
+        write(&world, Some(saved(y)));
+        check(&mut reader, y.map(|h| h as i16));
+    }
+    assert_eq!(calls.load(Ordering::Relaxed), 0);
+}
+
+#[test]
+fn mixed_saved_grid_rejects_incomplete_or_extra_procedural_rows() {
+    let (_dir, world) = fixture();
+    write(&world, Some(saved(Some(69))));
+    let mut reader = worker(&world);
+    let calls = Arc::new(AtomicU64::new(0));
+    for length in [Some(0), Some(3), Some(5), None] {
+        reader.inner = Box::new(GridSource {
+            calls: calls.clone(),
+            length,
+        });
+        let grid = reader.grid(KEY.0 * 16, KEY.1 * 16, 16, 2);
+        if length.is_some() {
+            assert!(
+                grid.is_empty(),
+                "invalid length {length:?} became {} columns",
+                grid.len()
+            );
+        } else {
+            let heights: Vec<_> = grid.iter().map(|c| c.spans.last().unwrap().max).collect();
+            assert_eq!(heights, [70, 101, 102, 103]);
+        }
+    }
+    assert_eq!(calls.load(Ordering::Relaxed), 4);
+}
+
+#[test]
+fn mixed_saved_grid_cannot_deliver_a_prefix_edited_during_the_preview() {
+    struct Editing(Option<Arc<Persistent<Seed>>>);
+    impl LodSampler for Editing {
+        fn sample(&mut self, _: i32, _: i32) -> Option<Surface> {
+            unreachable!()
+        }
+        fn grid(&mut self, _: i32, _: i32, _: i32, side: usize) -> Vec<crate::lod::Column> {
+            if let Some(world) = self.0.take() {
+                write(&world, Some(saved(Some(91))));
+            }
+            vec![crate::lod::Column::default(); side * side]
+        }
+    }
+    let (_dir, world) = fixture();
+    write(&world, Some(saved(Some(58))));
+    let mut reader = worker(&world);
+    reader.inner = Box::new(Editing(Some(world.clone())));
+    let grid = reader.grid(KEY.0 * 16, KEY.1 * 16, 16, 2);
+    if !grid.is_empty() {
+        assert_eq!(grid[0].spans[0].max, 92);
+    }
+    let fresh = reader.grid(KEY.0 * 16, KEY.1 * 16, 16, 2);
+    assert_eq!(fresh.len(), 4);
+    assert_eq!(fresh[0].spans[0].max, 92);
+}
+
+#[test]
+fn saved_grid_runs_end_at_chunk_boundaries_in_negative_space() {
+    let (_dir, world) = fixture();
+    write(&world, Some(saved(Some(68))));
+    let calls = Arc::new(AtomicU64::new(0));
+    let mut reader = worker(&world);
+    reader.inner = Box::new(GridSource {
+        calls: calls.clone(),
+        length: None,
+    });
+    for stride in [1, 2, 4, 8, 16] {
+        let side = 16 / stride as usize + 2;
+        let grid = reader.grid(KEY.0 * 16 - stride, KEY.1 * 16 - stride, stride, side);
+        assert_eq!(grid.len(), side * side);
+        for (i, column) in grid.iter().enumerate() {
+            let (dx, dz) = (i % side, i / side);
+            if dx == 0 || dz == 0 || dx == side - 1 || dz == side - 1 {
+                assert_eq!(column.surface.unwrap().height, 100 + i as i32);
+            } else {
+                let (x, z) = ((dx - 1) * stride as usize, (dz - 1) * stride as usize);
+                let occupied = (x < 4 && z < 4)
+                    || stride >= 4
+                    || ((x + stride as usize) % 4 == 0 && (z + stride as usize) % 4 == 0);
+                assert_eq!(
+                    column.spans.is_empty(),
+                    !occupied,
+                    "at {dx} {dz} stride {stride}"
+                );
+                if occupied {
+                    assert_eq!(column.spans[0].max, 69);
+                }
+            }
+        }
+    }
+    reader.set_approximate(true);
+    assert_eq!(
+        reader.grid(KEY.0 * 16, KEY.1 * 16, 16, 1)[0]
+            .surface
+            .unwrap()
+            .height,
+        100
+    );
+    assert_eq!(calls.load(Ordering::Relaxed), 6);
+}
+
+fn saved_tile(side: i32) -> Vec<((i32, i32), Option<NamedTag>)> {
+    (0..side * side)
+        .map(|i| {
+            let key = (KEY.0 + i % side, KEY.1 + i / side);
+            let mut record = saved(Some(55 + i % 34));
+            put(&mut record.tag, "xPos", Tag::Int(key.0));
+            put(&mut record.tag, "zPos", Tag::Int(key.1));
+            (key, Some(record))
+        })
+        .collect()
+}
+
+#[test]
+fn large_saved_grid_tracks_edits_across_region_and_worker_cache_boundaries() {
+    let (_dir, world) = fixture();
+    world
+        .save
+        .write_records("region", saved_tile(16), true)
+        .unwrap();
+    let calls = Arc::new(AtomicU64::new(0));
+    let mut reader = worker(&world);
+    reader.inner = Box::new(GridSource {
+        calls: calls.clone(),
+        length: Some(0),
+    });
+    // Mix a prior observation with the rest of the tile on disk.
+    assert_eq!(reader.sample(KEY.0 * 16, KEY.1 * 16).unwrap().height, 56);
+    for first in [56, 92] {
+        if first == 92 {
+            write(&world, Some(saved(Some(91))));
+        }
+        let grid = reader.grid(KEY.0 * 16, KEY.1 * 16, 16, 16);
+        assert_eq!(grid.len(), 256);
+        for (i, cell) in grid.iter().enumerate() {
+            let height = if i == 0 { first } else { 56 + (i % 34) as i16 };
+            assert_eq!(cell.spans[0].max, height, "at {i}");
+        }
+    }
+    assert_eq!(calls.load(Ordering::Relaxed), 0);
+}
+
+#[test]
+fn large_saved_grid_retries_an_unreadable_last_region() {
+    let (_dir, world) = fixture();
+    let file = hold_publication(&world, true);
+    let mut reader = worker(&world);
+    let (x, z) = ((KEY.0 - 15) * 16, (KEY.1 - 15) * 16);
+    assert!(reader.grid(x, z, 16, 16).is_empty());
+    fs4::FileExt::unlock(&file).unwrap();
+    let recovered = reader.grid(x, z, 16, 16);
+    assert_eq!(recovered.len(), 256);
+    assert_eq!(recovered[255].spans[0].max, 74);
+}
