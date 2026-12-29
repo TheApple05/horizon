@@ -9017,9 +9017,11 @@ mod far_census {
             crate::vanillagen::VanillaTerrain::new(&root.join("worldgen"), registry, &biomes, seed)
                 .expect("terrain"),
         );
-        let save = Arc::new(SaveDir::new(
+        let facts = crate::blocks::BlockFacts::load(&root, registry).expect("facts");
+        let save = Arc::new(SaveDir::with_lod_facts(
             world.join("dimensions/minecraft/overworld"),
             LevelShape::OVERWORLD,
+            &facts,
         ));
         let generator = Arc::new(Persistent {
             inner: terrain,
@@ -9035,8 +9037,12 @@ mod far_census {
         };
         let limit: usize = std::env::var("HORIZON_FAR_TILES")
             .ok()
-            .and_then(|n| n.parse().ok())
+            .map(|n| {
+                n.parse()
+                    .expect("HORIZON_FAR_TILES must be a positive number")
+            })
             .unwrap_or(48);
+        assert!(limit > 0, "HORIZON_FAR_TILES must be positive");
         for level in 1..=6u8 {
             let size = 16 << level;
             let width = size / 16;
@@ -9060,6 +9066,12 @@ mod far_census {
             for &(tx, tz) in tiles.iter().step_by(step) {
                 let (x, z) = (tx * size - width, tz * size - width);
                 let columns = sampler.grid(x, z, width, 18);
+                assert!(!sampler.waited(), "pending grid at {x}, {z} width {width}");
+                assert_eq!(
+                    columns.len(),
+                    18 * 18,
+                    "partial grid at {x}, {z} width {width}"
+                );
                 let all_saved = width <= SAVED_LOD_STRIDE
                     && (x.div_euclid(16)..=(x + 18 * width - 1).div_euclid(16)).all(|cx| {
                         (z.div_euclid(16)..=(z + 18 * width - 1).div_euclid(16)).all(|cz| {

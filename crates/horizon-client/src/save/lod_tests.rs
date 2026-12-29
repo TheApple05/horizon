@@ -2349,3 +2349,82 @@ fn large_saved_grid_retries_an_unreadable_last_region() {
     assert_eq!(recovered.len(), 256);
     assert_eq!(recovered[255].spans[0].max, 74);
 }
+
+fn compare_registry_grid(
+    dir: &Path,
+    assets: Assets,
+    facts: &crate::blocks::BlockFacts,
+    biomes: Arc<Biomes>,
+) {
+    let registry = assets.registry;
+    assert!(!registry.is_empty());
+    let save = SaveDir::with_lod_facts(dir.join("sweep"), LevelShape::OVERWORLD, facts);
+    let world = Arc::new(Persistent {
+        inner: Arc::new(Seed),
+        save: Arc::new(save),
+        registry: Arc::new(assets),
+        biomes,
+    });
+    let mut reader = worker(&world);
+    let mut checked = 0;
+    // Reuse the coordinate between writes. An old sampler answer must fail.
+    for y in [-1, 319] {
+        for base in (0..registry.len()).step_by(256) {
+            let count = (registry.len() - base).min(256);
+            let mut source = Chunk::empty(KEY.0, KEY.1);
+            source.lit = true;
+            for i in 0..count {
+                source.set((i % 16) as i32, y, (i / 16) as i32, (base + i) as u32);
+            }
+            write(&world, Some(encode(&source, registry, &world.biomes)));
+            let root = world.save.raw_chunk(KEY.0, KEY.1).unwrap();
+            let live =
+                decode_lit(&root, registry, &world.biomes, ColumnLayout::VANILLA, true).unwrap();
+            for i in 0..count {
+                assert_eq!(
+                    live.get((i % 16) as i32, y, (i / 16) as i32),
+                    (base + i) as u32
+                );
+            }
+            let resident = crate::lod::summarize_with_facts(&live, facts);
+            for width in [1, 2, 4, 8, 16] {
+                let side = 16 / width;
+                let grid = reader.grid(KEY.0 * 16, KEY.1 * 16, width as i32, side);
+                assert!(!reader.waited());
+                assert_eq!(grid.len(), side * side);
+                for (i, actual) in grid.iter().enumerate() {
+                    let (x, z) = ((i % side) * width, (i / side) * width);
+                    let expected = crate::lod::Column::reduced(&resident, x, z, width);
+                    assert_eq!(
+                        actual, &expected,
+                        "base {base}, y {y}, x {x}, z {z}, width {width}"
+                    );
+                }
+            }
+            checked += count;
+        }
+    }
+    assert_eq!(checked, registry.len() * 2);
+    eprintln!(
+        "Compared {} states at two heights across five saved grid levels",
+        registry.len()
+    );
+}
+
+#[test]
+fn compact_registry_grid_matches_the_resident_chunk() {
+    let (dir, world) = fixture();
+    let (assets, facts) = lod_fact_fixture(&dir.0);
+    compare_registry_grid(&dir.0, assets, &facts, world.biomes.clone());
+}
+
+#[test]
+#[ignore = "requires prepared 26.3 resources in HORIZON_TEST_RESOURCES"]
+fn prepared_registry_grid_matches_the_resident_chunk() {
+    let root = PathBuf::from(std::env::var_os("HORIZON_TEST_RESOURCES").expect("resources"));
+    let assets = Assets::load(&root).expect("assets");
+    let facts = crate::blocks::BlockFacts::load(&root, assets.registry).expect("facts");
+    let biomes = Arc::new(Biomes::load(&root).expect("biomes"));
+    let (dir, _) = fixture();
+    compare_registry_grid(&dir.0, assets, &facts, biomes);
+}
