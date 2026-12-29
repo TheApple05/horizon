@@ -737,14 +737,14 @@ impl ConnWriter {
     pub fn send(&mut self, body: &[u8]) -> Result<()> {
         if let Some(a) = self.adapter.clone() {
             if let Some(body) = a.serverbound(body)? {
-                self.send_contents(&frame::contents(&body, self.threshold)?)?;
+                self.send_body(&body)?;
             }
             for body in a.take_outgoing() {
-                self.send_contents(&frame::contents(&body, self.threshold)?)?;
+                self.send_body(&body)?;
             }
             return Ok(());
         }
-        self.send_contents(&frame::contents(body, self.threshold)?)
+        self.send_body(body)
     }
     /// Send with a trusted local translation outcome, without draining reader packets.
     pub fn send_checked(&mut self, body: &[u8]) -> Result<crate::adapter::SendDisposition> {
@@ -752,15 +752,29 @@ impl ConnWriter {
         if let Some(adapter) = self.adapter.clone() {
             let (body, outcome) = adapter.serverbound_checked(body)?;
             if let Some(body) = body {
-                self.send_contents(&frame::contents(&body, self.threshold)?)?;
+                self.send_body(&body)?;
             }
             for body in adapter.take_outgoing() {
-                self.send_contents(&frame::contents(&body, self.threshold)?)?;
+                self.send_body(&body)?;
             }
             return Ok(outcome);
         }
-        self.send_contents(&frame::contents(body, self.threshold)?)?;
+        self.send_body(body)?;
         Ok(D::Sent)
+    }
+    fn send_body(&mut self, body: &[u8]) -> Result<()> {
+        let mut framed = Vec::new();
+        self.frame_body_into(body, &mut framed)?;
+        self.stream.write_all(&framed)?;
+        Ok(())
+    }
+    /// Append one packet body after applying this connection's compression
+    /// threshold. A size error leaves the batch and counters untouched.
+    pub fn frame_body_into(&mut self, body: &[u8], out: &mut Vec<u8>) -> Result<()> {
+        let at = out.len();
+        frame::append_body(body, self.threshold, out)?;
+        self.finish_frame(&mut out[at..]);
+        Ok(())
     }
     /// Send a frame whose contents [`frame::contents`] made with this
     /// writer's threshold.
@@ -775,15 +789,17 @@ impl ConnWriter {
     /// runs on).
     pub fn frame_into(&mut self, contents: &[u8], out: &mut Vec<u8>) {
         let at = out.len();
-        crate::buf::write_varint(out, contents.len() as i32);
-        out.extend_from_slice(contents);
+        frame::append(contents, false, out);
+        self.finish_frame(&mut out[at..]);
+    }
+    fn finish_frame(&mut self, frame: &mut [u8]) {
         if let Some(c) = &mut self.encrypt {
-            c.encrypt(&mut out[at..]);
+            c.encrypt(frame);
         }
         self.counters.sent.fetch_add(1, Ordering::Relaxed);
         self.counters
             .bytes_out
-            .fetch_add((out.len() - at) as i64, Ordering::Relaxed);
+            .fetch_add(frame.len() as i64, Ordering::Relaxed);
     }
     pub fn shutdown(&self) {
         self.stream.shutdown();
