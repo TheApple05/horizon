@@ -1495,7 +1495,7 @@ entity_lists!(define_entity_handles,);
 horizon_client::impl_joined!(FallingBlock);
 
 /// A blast takes this snapshot with its cursor, before any hurt callbacks.
-/// The grid returns storage indices in order. It only rules entities out:
+/// Both searches return storage indices in order. They only rule entities out:
 /// the walk's exact distance predicate still decides every candidate.
 struct TntCandidates {
     stamp: ListStamp,
@@ -1522,6 +1522,22 @@ impl TntCandidates {
 }
 
 impl EntityIdCursor {
+    /// A short list fits in the cache. Match the grid's storage order
+    /// and invalidation rules without building buckets for a single scan.
+    pub(super) fn scan_tnt(
+        &mut self,
+        list: &horizon_client::join_seq::sweep::Sweep<PrimedTnt>,
+        passed: impl Fn(Vec3) -> bool,
+    ) {
+        let rows: Vec<_> = list.iter().enumerate().filter_map(|(i,t)| {
+            (!passed(t.position)).then_some(i)
+        }).collect();
+        self.nearby_tnt = Some(TntCandidates {
+            stamp: list.stamp(),
+            rows: rows.into_iter(),
+        });
+    }
+
     pub(super) fn narrow_tnt(
         &mut self,
         list: &horizon_client::join_seq::sweep::Sweep<PrimedTnt>,

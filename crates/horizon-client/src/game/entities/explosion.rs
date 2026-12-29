@@ -1655,10 +1655,17 @@ impl Game<'_> {
         let mut cursor = self.entity_id_cursor();
         let reach = squared_reach(diameter);
         let outside = |p: Vec3| squared_distance(center, [p.x, p.y, p.z]) > reach;
-        // A short contiguous list costs less to scan than to index. A
-        // listener-supplied hit list always drives its own order.
-        if self.tnts.len() >= 12_288 && self.combat.blast_hit_list.is_none() {
-            cursor.narrow_tnt(&self.tnts, center, diameter, outside);
+        // Use an ordered candidate list even as the wave thins. Below
+        // the grid crossover, one linear pass still avoids resolving a
+        // fresh entity handle for every hit. Hooks keep the direct walk.
+        if self.combat.blast_hit_list.is_none() {
+            if self.tnts.len() >= 4_096 {
+                cursor.narrow_tnt(&self.tnts, center, diameter, outside);
+            } else if self.tnts.len() >= 64
+                && !mod_api::__private::listened(mod_api::HookId::ExplosionKnockback)
+            {
+                cursor.scan_tnt(&self.tnts, outside);
+            }
         }
         let own = if self
             .lan_acting_entity
