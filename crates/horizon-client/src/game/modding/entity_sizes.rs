@@ -795,7 +795,7 @@ impl Game<'_> {
         let vanilla = self.client_non_mob_vanilla_dims(id, &tracked.kind, tracked.pose)?;
         let [w, h, _] = tracked.size_answer?.holds(tracked.pose, vanilla)?;
         // Hanging entities derive their box from the attachment and facing, not feet.
-        let position = match tracked.kind.as_str() {
+        let position = match tracked.kind.as_ref() {
             "minecraft:painting" | "minecraft:item_frame" | "minecraft:glow_item_frame" => {
                 return None;
             }

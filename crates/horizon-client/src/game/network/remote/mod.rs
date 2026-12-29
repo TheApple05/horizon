@@ -219,7 +219,7 @@ impl ChunkGenerator for NoTerrain {
 
 /// A server entity the client tracks (position as last sent).
 pub(super) struct Tracked {
-    pub(in crate::game) kind: String,
+    pub(in crate::game) kind: std::borrow::Cow<'static, str>,
     /// The entity's UUID (`ClientboundAddEntityPacket`), as `Level.getEntity(UUID)`
     /// resolves it for waypoint and camera identity.
     pub(super) uuid: u128,
@@ -1372,7 +1372,7 @@ impl Game<'_> {
             .as_ref()
             .and_then(|r| r.entities.get(&id))
             .is_some_and(|t| {
-                t.kind != "minecraft:player" && !self.res.mob_types().contains_key(&t.kind)
+                t.kind != "minecraft:player" && !self.res.mob_types().contains_key(&*t.kind)
             });
         if mobless {
             return None;
@@ -2574,7 +2574,7 @@ impl Remote {
     pub(super) fn tracked_entity(&self, id: i32) -> Option<(&str, [f64; 3])> {
         self.entities
             .get(&id)
-            .map(|t| (t.kind.as_str(), t.position))
+            .map(|t| (t.kind.as_ref(), t.position))
     }
     /// Owner id from `Projectile.recreateFromPacket`. Only call for a projectile:
     /// other entity classes give the packet's data field different meanings.

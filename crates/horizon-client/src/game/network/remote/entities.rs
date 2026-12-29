@@ -110,7 +110,15 @@ impl Game<'_> {
             r.entities.insert(
                 id,
                 Tracked {
-                    kind: kind.to_owned(),
+                    // Share common names without interning arbitrary server strings.
+                    kind: match kind {
+                        "minecraft:tnt" => "minecraft:tnt".into(),
+                        "minecraft:falling_block" => "minecraft:falling_block".into(),
+                        "minecraft:item" => "minecraft:item".into(),
+                        "minecraft:experience_orb" => "minecraft:experience_orb".into(),
+                        "minecraft:arrow" => "minecraft:arrow".into(),
+                        other => other.to_owned().into(),
+                    },
                     uuid,
                     position,
                     codec_base: position,

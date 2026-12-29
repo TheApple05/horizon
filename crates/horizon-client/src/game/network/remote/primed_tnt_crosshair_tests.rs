@@ -569,7 +569,7 @@ fn track_test_entity(game: &mut Game<'_>, id: u32, kind: &str, position: [f64; 3
         r.entities.insert(
             id as i32,
             crate::game::remote::Tracked {
-                kind: kind.to_owned(),
+                kind: kind.to_owned().into(),
                 uuid: u128::from(id),
                 position,
                 codec_base: position,

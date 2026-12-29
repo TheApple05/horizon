@@ -369,7 +369,7 @@ impl Game<'_> {
             "game_mode": r.game_mode,
             "chunks": self.world.chunks.len(),
             "entities": r.entities.values().fold(std::collections::BTreeMap::<&str, u32>::new(), |mut m, t| {
-                *m.entry(t.kind.as_str()).or_default() += 1;
+                *m.entry(t.kind.as_ref()).or_default() += 1;
                 m
             }),
             "players": r.players.values().collect::<Vec<_>>(),

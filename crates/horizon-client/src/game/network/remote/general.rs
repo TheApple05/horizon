@@ -216,7 +216,7 @@ impl Game<'_> {
                 r.entities.insert(
                     id,
                     Tracked {
-                        kind,
+                        kind: kind.into(),
                         uuid,
                         position,
                         codec_base: position,
