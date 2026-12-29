@@ -47,6 +47,7 @@ struct Run {
 /// The frame's blocks to draw as instances. The game fills it and the renderer takes it; both
 /// keep their room from frame to frame.
 #[derive(Default)]
+#[cfg_attr(feature = "test-support", derive(PartialEq, Eq))]
 pub struct BlockInstances {
     meshes: Vec<Corner>,
     /// Each model asked for this frame, by the caller's key; None when it can't be one.

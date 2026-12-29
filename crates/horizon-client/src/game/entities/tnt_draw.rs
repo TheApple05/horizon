@@ -716,6 +716,7 @@ impl Game<'_> {
         let mut rows = batches.iter().peekable();
         let mut submit = self.cube_drawer();
         let mut last = [None; 2];
+        let mut last_scale = 1.0;
         move |until, out| {
             let Some(until) = until else {
                 return rows.peek().map_or(JoinSeq::MAX, |e| e.join);
@@ -727,9 +728,13 @@ impl Game<'_> {
                 }
                 submit(e.cube, Some(&mut run), out, &mut last);
                 rows.next();
-                // The first model establishes the exact mesh in stream order.
-                // During swelling or a CPU fallback keep using the scalar path.
-                if e.cube.scale != 1.0 || !matches!(last[e.cube.lit as usize], Some((_, Some(_)))) {
+                // A shared fuse can swell an entire run at once. Try batching
+                // after two matching scales, starting with the ordinary cube.
+                // Every appended row still has to match the exact cached mesh.
+                let previous = std::mem::replace(&mut last_scale, e.cube.scale);
+                if e.cube.scale != previous
+                    || !matches!(last[e.cube.lit as usize], Some((_, Some(_))))
+                {
                     continue;
                 }
                 run.blocks.extend_uniform(
@@ -1090,6 +1095,61 @@ mod tests {
         assert!(discarded.completed.words.is_empty());
     }
 
+    // Compare the actual prepared stream with ordered single submissions.
+    // CPU vertices between prefixes stand in for an interleaved family.
+    fn compare_runs(game: &Game<'_>, selected: &mut Batches, separator: &[Vertex]) {
+        let joins = selected.iter().map(|e| e.join).collect::<Vec<_>>();
+        assert!(joins.len() > 250);
+        game.block_instances.borrow_mut().clear();
+        game.prepared_model_draws.borrow_mut().clear();
+        let mut expected = Vec::new();
+        {
+            let mut submit = game.cube_drawer();
+            let mut cache = [None; 2];
+            for (n, e) in selected.iter().enumerate() {
+                if n.is_multiple_of(113) {
+                    expected.extend_from_slice(separator);
+                }
+                submit(e.cube, Some(&mut game.tnt_run()), &mut expected, &mut cache);
+            }
+        }
+        let blocks = game.block_instances.take();
+        let draws = game.prepared_model_draws.take();
+        assert!(!blocks.is_empty());
+        let mut actual = Vec::new();
+        {
+            let mut emit = game.visible_tnt_family(selected);
+            assert_eq!(emit(None, &mut actual), joins[0]);
+            for (i, part) in joins.chunks(113).enumerate() {
+                actual.extend_from_slice(separator);
+                let next = joins.get((i + 1) * 113).copied().unwrap_or(JoinSeq::MAX);
+                let until = *part.last().unwrap();
+                assert_eq!(emit(Some(until), &mut actual), next);
+                assert_eq!(emit(Some(until), &mut actual), next);
+            }
+        }
+        assert!(
+            blocks == game.block_instances.take(),
+            "mesh, light, position or run changed"
+        );
+        assert!(
+            bytemuck::cast_slice::<Vertex, u8>(&expected)
+                == bytemuck::cast_slice::<Vertex, u8>(&actual)
+        );
+        let batched = game.prepared_model_draws.take();
+        assert_eq!(draws.len(), batched.len());
+        for (a, b) in draws.iter().zip(&batched) {
+            assert_eq!(
+                (a.cpu_vertices, a.generation, a.slot),
+                (b.cpu_vertices, b.generation, b.slot)
+            );
+            assert_eq!(
+                bytemuck::bytes_of(&a.instance),
+                bytemuck::bytes_of(&b.instance)
+            );
+        }
+    }
+
     #[test]
     #[ignore = "daily"]
     fn visible_tnt_matches_the_scalar_vertex_stream() {
@@ -1103,7 +1163,9 @@ mod tests {
                     62 + n % 19,
                     if n == 0 { 9 } else { n % 23 - 11 },
                 );
-                game.add_primed_tnt(pos, 0.0, n % 81, None, None);
+                // Include a long run of identical, already swollen charges.
+                let fuse = if (1664..3072).contains(&n) { 3 } else { n % 81 };
+                game.add_primed_tnt(pos, 0.0, fuse, None, None);
                 let t = game.tnts.last_mut().unwrap();
                 t.previous.x -= 0.3125;
                 if n == 0 {
@@ -1183,6 +1245,7 @@ mod tests {
                         == bytemuck::cast_slice::<Vertex, u8>(&actual),
                     "changed TNT ordering, projection, light or flash at {alpha}"
                 );
+                compare_runs(game, &mut selected, &scalar[..24]);
                 if alpha == 0.375 {
                     assert_eq!(game.entity_draw.tnt.inputs.rows.len(), game.tnts.len());
                     let before = game.tnts.stamp();
