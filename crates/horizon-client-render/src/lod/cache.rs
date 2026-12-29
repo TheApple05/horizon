@@ -6,11 +6,12 @@ use super::{Column, Span, Surface};
 use crate::fast_hash::FxBuild;
 use horizon_world::{region::RegionFileId, registry::BlockStateId};
 use std::{
+    collections::VecDeque,
     fs::{File, OpenOptions},
     hash::BuildHasher,
     io::{Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, Weak},
 };
 
 const MAGIC: &[u8; 4] = b"HLOD";
@@ -125,13 +126,22 @@ impl DiskCache {
     }
 
     pub fn get(&self, x: i32, z: i32) -> Option<Columns> {
+        self.get_with(x, z, |bytes| decode(&bytes).map(Arc::new))
+    }
+
+    fn get_with(
+        &self,
+        x: i32,
+        z: i32,
+        materialize: impl FnOnce(Vec<u8>) -> Option<Columns>,
+    ) -> Option<Columns> {
         let mut regions = self.shard(x, z).lock().ok()?;
         let region = self.region(&mut regions, x, z, false)?;
         let entry = region.index.get((x, z))?;
         let bytes = region.read(entry)?;
         drop(regions);
         let result = if record_crc(self.key, (x, z), &bytes) == entry.checksum {
-            decode(&bytes).map(Arc::new)
+            materialize(bytes)
         } else {
             None
         };
@@ -407,6 +417,68 @@ fn raw_size<'a>(columns: impl IntoIterator<Item = &'a Column>) -> Option<usize> 
     Some(bytes)
 }
 
+struct ReadPayload {
+    bytes: Box<[u8]>,
+    columns: Weak<[Column; 256]>,
+}
+
+/// Scratch for one explicit request for generated detail. A matching
+/// payload can share columns that are still alive in this delivery. Always
+/// read and check the addressed record first, including on a repeat.
+#[derive(Default)]
+pub struct ReadBatch {
+    recent: VecDeque<ReadPayload>,
+    decoder: Option<flate2::Decompress>,
+    raw: Vec<u8>,
+}
+impl ReadBatch {
+    const FRAMES: usize = 16;
+    const PAYLOAD: usize = 4096;
+    const SCRATCH: usize = 128 * 1024;
+
+    pub fn get(&mut self, cache: &DiskCache, x: i32, z: i32) -> Option<Columns> {
+        cache.get_with(x, z, |bytes| self.read(bytes))
+    }
+
+    fn read(&mut self, bytes: Vec<u8>) -> Option<Columns> {
+        if bytes.len() <= Self::PAYLOAD
+            && let Some(i) = self
+                .recent
+                .iter()
+                .position(|prior| prior.bytes.as_ref() == bytes)
+        {
+            if let Some(ready) = self.recent[i].columns.upgrade() {
+                return Some(ready);
+            }
+            self.recent.remove(i);
+        }
+        let decoder = match self.decoder.as_mut() {
+            Some(decoder) => {
+                decoder.reset(false);
+                decoder
+            }
+            None => self.decoder.insert(flate2::Decompress::new(false)),
+        };
+        self.raw.clear();
+        self.raw.reserve_exact(8192);
+        let result = decode_with(&bytes, decoder, &mut self.raw);
+        if self.raw.capacity() > Self::SCRATCH {
+            self.raw = Vec::new();
+        }
+        let columns = Arc::new(result?);
+        if bytes.len() <= Self::PAYLOAD {
+            if self.recent.len() == Self::FRAMES {
+                self.recent.pop_front();
+            }
+            self.recent.push_back(ReadPayload {
+                bytes: bytes.into_boxed_slice(),
+                columns: Arc::downgrade(&columns),
+            });
+        }
+        Some(columns)
+    }
+}
+
 /// Temporary buffers for one delivery of generated chunks. Dropping the batch
 /// frees the compressor, including when the sampler stays idle. Every put
 /// checks and appends independently, with the same locking as DiskCache::put.
@@ -515,16 +587,26 @@ fn serialize(columns: &[Column; 256], out: &mut Vec<u8>) -> Option<()> {
 }
 
 fn decode(bytes: &[u8]) -> Option<[Column; 256]> {
+    decode_with(
+        bytes,
+        &mut flate2::Decompress::new(false),
+        &mut Vec::with_capacity(8192),
+    )
+}
+
+fn decode_with(
+    bytes: &[u8],
+    decoder: &mut flate2::Decompress,
+    raw: &mut Vec<u8>,
+) -> Option<[Column; 256]> {
     // Require a complete stream consuming exactly the advertised payload.
     // A short read can otherwise still contain 256 decodable columns.
-    let mut decoder = flate2::Decompress::new(false);
-    let mut raw = Vec::with_capacity(8192);
     loop {
         let before = (decoder.total_in(), decoder.total_out());
         let status = decoder
             .decompress_vec(
                 &bytes[before.0 as usize..],
-                &mut raw,
+                raw,
                 flate2::FlushDecompress::None,
             )
             .ok()?;
@@ -579,7 +661,9 @@ fn decode(bytes: &[u8]) -> Option<[Column; 256]> {
         let count = u16_(take(2)?);
         // Reject a truncated length before reserving space for missing spans.
         let spans = take(usize::from(count) * 12)?;
-        column.spans.reserve(count.into());
+        // The complete span count is known. Avoid rounding each deep
+        // column up to a power of two. Short columns still fit inline.
+        column.spans = super::Spans::with_capacity(count.into());
         for data in spans.as_chunks::<12>().0 {
             let span = Span {
                 min: i16_(&data[..2]),
@@ -641,6 +725,140 @@ mod tests {
         ));
         std::fs::create_dir(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn read_batch_shares_equal_bodies_without_merging_the_addresses() {
+        let dir = owner_fixture("batch-share");
+        let cache = DiskCache::new(dir.clone(), 23);
+        let mut batch = ReadBatch::default();
+        let original = columns(0);
+        assert!(encode(&original).len() <= 4096);
+        let mut changed = original.clone();
+        changed[255].spans.last_mut().unwrap().light ^= 1;
+        for (x, y) in [(-1, &original), (-2, &changed), (0, &original)] {
+            cache.put(x, -33, y);
+        }
+        let first = batch.get(&cache, -1, -33).unwrap();
+        let other = batch.get(&cache, -2, -33).unwrap();
+        let last = batch.get(&cache, 0, -33).unwrap();
+        assert_eq!(*first, original);
+        assert_eq!(*other, changed);
+        assert_eq!(*last, original);
+        assert!(batch.get(&cache, 1, -33).is_none());
+        drop(cache);
+        std::fs::remove_dir_all(dir).unwrap();
+        assert!(!Arc::ptr_eq(&first, &other));
+        assert!(Arc::ptr_eq(&first, &last), "allocated a second copy");
+    }
+
+    #[test]
+    fn read_batch_checks_each_address_even_if_the_payload_is_identical() {
+        let dir = owner_fixture("batch-crc");
+        let file = dir.join("r.0.0.hlod");
+        let cache = DiskCache::new(dir.clone(), 23);
+        let value = columns(0);
+        cache.put(0, 0, &value);
+        drop(cache);
+        let mut frame = std::fs::read(&file).unwrap().split_off(HEADER as usize);
+        // Change the slot without rebinding its checksum.
+        frame[0] = 1;
+        OpenOptions::new()
+            .append(true)
+            .open(&file)
+            .unwrap()
+            .write_all(&frame)
+            .unwrap();
+        let cache = DiskCache::new(dir.clone(), 23);
+        let mut batch = ReadBatch::default();
+        let good = batch.get(&cache, 0, 0).unwrap();
+        assert!(batch.get(&cache, 1, 0).is_none());
+        cache.put(1, 0, &value);
+        let repaired = batch.get(&cache, 1, 0).unwrap();
+        assert_eq!(*repaired, value);
+        drop(cache);
+        std::fs::remove_dir_all(dir).unwrap();
+        assert!(
+            Arc::ptr_eq(&good, &repaired),
+            "repair allocated a second copy"
+        );
+    }
+
+    #[test]
+    fn read_batch_resets_after_bad_streams_and_drops_large_buffers() {
+        let mut batch = ReadBatch::default();
+        let mut large = columns(0);
+        let mut n = 1u32;
+        for column in &mut large {
+            for j in 0..48 {
+                n = n.wrapping_mul(1664525).wrapping_add(1013904223);
+                column.spans.push(Span {
+                    min: j,
+                    max: j + 1,
+                    state: BlockStateId(n),
+                    biome: n as u16,
+                    light: (n >> 16) as u16,
+                });
+            }
+        }
+        let bytes = encode(&large);
+        assert!(bytes.len() > ReadBatch::PAYLOAD);
+        assert_eq!(*batch.read(bytes.clone()).unwrap(), large);
+        assert!(batch.raw.capacity() <= ReadBatch::SCRATCH);
+        assert!(batch.recent.is_empty());
+        let mut trailing = bytes.clone();
+        trailing.push(1);
+        let mut truncated = bytes;
+        truncated.truncate(truncated.len() / 2);
+        for (i, invalid) in [trailing, truncated, vec![255], Vec::new()]
+            .into_iter()
+            .enumerate()
+        {
+            assert!(batch.read(invalid).is_none());
+            assert!(batch.raw.capacity() <= ReadBatch::SCRATCH);
+            let valid = columns(i as u32 + 10);
+            assert_eq!(*batch.read(encode(&valid)).unwrap(), valid);
+        }
+    }
+
+    #[test]
+    fn read_batch_does_not_keep_dead_results_or_reuse_a_mutated_answer() {
+        let mut batch = ReadBatch::default();
+        let source = columns(0);
+        let bytes = encode(&source);
+        let mut first = batch.read(bytes.clone()).unwrap();
+        assert_eq!(Arc::strong_count(&first), 1);
+        let weak = Arc::downgrade(&first);
+        Arc::make_mut(&mut first)[255].spans[0].light ^= 1;
+        assert!(weak.upgrade().is_none());
+        let clean = batch.read(bytes.clone()).unwrap();
+        assert_eq!(*clean, source);
+        assert_ne!(first, clean);
+        for i in 1..=ReadBatch::FRAMES {
+            let payload = encode(&columns(i as u32));
+            assert!(payload.len() <= ReadBatch::PAYLOAD);
+            batch.read(payload).unwrap();
+        }
+        assert_eq!(batch.recent.len(), ReadBatch::FRAMES);
+        assert!(!Arc::ptr_eq(&clean, &batch.read(bytes).unwrap()));
+    }
+
+    #[test]
+    fn read_batch_reopens_a_displaced_file_before_matching_bytes() {
+        let dir = owner_fixture("batch-rename");
+        let path = dir.join("r.-1.0.hlod");
+        let cache = DiskCache::new(dir.clone(), 77);
+        let mut batch = ReadBatch::default();
+        cache.put(-7, 19, &columns(2));
+        let old = batch.get(&cache, -7, 19).unwrap();
+        std::fs::rename(&path, dir.join("old")).unwrap();
+        assert!(batch.get(&cache, -7, 19).is_none());
+        DiskCache::new(dir.clone(), 77).put(-7, 19, &columns(3));
+        let fresh = batch.get(&cache, -7, 19).unwrap();
+        assert_eq!(*old, columns(2));
+        assert_eq!(*fresh, columns(3));
+        drop(cache);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

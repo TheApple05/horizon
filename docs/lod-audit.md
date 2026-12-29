@@ -102,6 +102,26 @@ checks the same bytes. Record the Python and optional package versions
 alongside timings. The comparison tests use `xxhash` 3.6.0 and also run
 without the package.
 
+### Keeping a server update during an import
+
+A local Bobby import can take longer than a server update. Immediately
+before publishing, compare the observed slot under the region write lock.
+A missing record authorizes only an empty slot. Replacing an ignored older
+format requires identical compression, timestamp and every compressed
+byte. A reused sector and timestamp alone cannot establish that. On a
+conflict, reopen the current region and use a valid server summary or
+leave the request pending. Ordinary server updates still write directly.
+
+Exercise `conditional_` in both
+`cargo test --locked -p horizon-world --test world_io conditional_` and
+`cargo test --locked -p horizon-client-render --lib conditional_`.
+The first switches between inline and external records, reusing sector
+locations and timestamps. The second creates the destination region in
+the gap between a missing read and a writable open. Check the immediate
+answer, restart, cached answer and the exact bytes the server published.
+This covers cooperating region writers. It cannot serialize writes by
+other software that ignores the region lock.
+
 ### Reusing NBT validation during a scan
 
 The scanner hashes every stored payload and serializes every manifest row.
@@ -217,11 +237,20 @@ dimension changes and moving cameras in the independent replay.
 
 ### Delivering a complete saved tile
 
-A local sampler reduces each covered chunk directly into the tile. The
-first unsaved chunk requests the original procedural grid once. Preserve
-earlier saved rows and partial rows when that happens. A saved air column
-is still authoritative. Fully saved tiles need no preview, even when the
-generator cannot answer. Reduced detail retains its four-block cutoff.
+A local sampler reduces each saved chunk directly into the tile. Saved
+air counts as covered. Fully saved tiles need no preview. An empty save
+still requests one ordinary grid. In a mixed tile, mark the covered cells
+in traversal order and fill the remaining positions in place. An
+independent sampler can skip every covered position. Whole-grid sources
+can still request a full preview and copy just the missing entries.
+Reduced detail retains its four-block cutoff.
+
+The vanilla worker keeps the original density lattice and height band.
+When wide reduced cells share the first biome answer in traversal order,
+it also keeps those geometry and material queries, including covered
+positions. Other paths can skip the covered geometry. Cached decoration
+can satisfy every gap directly. A cache miss after a prefix requires
+replacing that prefix or retrying the tile.
 
 At a spacing of 16 blocks, a 16×16 tile visits 256 chunks once each.
 Keep existing hits in the 128-entry worker cache. Pass new chunks through
@@ -233,10 +262,15 @@ of the wrong length leaves the tile pending.
 Run the focused tests with
 `cargo test --locked -p horizon-client-lib --lib saved_grid`. The tests
 cover negative coordinates, an empty save, a 256-chunk tile crossing a
-region boundary, a locked last region, and an edit during a preview. In
-a mixed tile the two grids can briefly coexist. Count both, the revision
-list and the worker caches in any whole-client memory comparison. Stress
-edits during an actual flight and compare the last presented replacement.
+region boundary, a locked last region, and an edit during a preview.
+Run the same command with `mixed` to check the exact call coordinates
+for solid and empty saves at five strides and five positions. With a
+private prepared 26.3 bundle in `HORIZON_TEST_RESOURCES`, compare against
+a second vanilla worker in all three dimensions with
+`cargo test --locked -p horizon-client-lib --lib mixed_vanilla_grid_matches_independent_dense_worker -- --ignored --nocapture`.
+Count the destination, mask, revision list, any full preview, worker
+scratch and caches together. Stress edits during an actual flight and
+compare the last presented replacement.
 
 ## Lossless storage experiment
 
@@ -322,6 +356,32 @@ hard link, and on Unix check both dangling and existing symbolic links.
 Measure the extra metadata queries on warm hits, duplicate puts and empty
 slots. Checks at operation boundaries cannot exclude a simultaneous rename
 between the final query and a write by a process ignoring the lock.
+
+### Reusing decoded detail within a request
+
+A saved sampler looks for saved columns first. For an explicit request
+of two or more chunks, its generated fallback shares a DEFLATE decoder
+and a raw buffer until the last lookup. It drops raw capacity above
+128 KiB after each decode, including on error. Larger valid chunks can
+still be read. The 32 MiB raw limit applies to one chunk. Every read
+reserves only the recorded span count beyond the four inline spans.
+
+Each hit still checks file ownership, reads the addressed payload and
+checks its CRC against the key, coordinates and length. Up to sixteen
+distinct payloads of at most 4 KiB each can match by exact bytes. A
+weak reference can reuse an immutable answer already in the delivery.
+It can keep the inline allocation alive after the last owner drops,
+while any spilled spans are freed. Count both costs. No payload history
+survives the request. A later revision still replaces queued columns
+independently for each address.
+
+Run the renderer's `lod_batch_allocations` integration test and
+`lod::cache::tests::read_batch` unit tests. In `horizon-client-lib`,
+`repeated_generated_detail_shares_storage_but_an_edit_changes_only_its_address`
+edits one of three identical chunks before delivery. Compare mixed
+depths and unique payloads as well as repeated chunks. Requested bytes
+are allocator traffic. The live result size excludes game state, GPU
+resources, allocator overhead and other threads.
 
 ### Index memory and writer limits
 

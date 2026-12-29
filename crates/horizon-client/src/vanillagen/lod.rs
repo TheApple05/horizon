@@ -421,33 +421,43 @@ fn fill_under_surface(column: &mut Column, fluid: impl Fn(BlockStateId) -> bool)
     *column = filled;
 }
 
-/// A whole tile inside visited chunks needs no density work at all. This
-/// used to evaluate the lattice first and throw all of it away in the per-cell
-/// cache check below.
-fn cached_grid(
+/// All uncovered cells inside visited chunks can skip density work. A
+/// miss can leave a prefix in the destination. The caller replaces it
+/// when generating the preview or discards the entire tile on failure.
+fn fill_cached_grid(
     cache: &FxHashMap<(i32, i32), Arc<[Column; 256]>>,
     x: i32,
     z: i32,
     width: i32,
     side: usize,
-) -> Option<Vec<Column>> {
+    covered: &[bool],
+    mut store: impl FnMut(usize, Column),
+) -> bool {
     if width > 16 || cache.is_empty() {
-        return None;
+        return false;
     }
-    let mut columns = Vec::with_capacity(side * side);
     for dz in 0..side {
         for dx in 0..side {
+            let index = dz * side + dx;
+            if covered.get(index) == Some(&true) {
+                continue;
+            }
             let (wx, wz) = (x + dx as i32 * width, z + dz as i32 * width);
-            let cached = cache.get(&(wx >> 4, wz >> 4))?;
-            columns.push(Column::reduced(
-                cached,
-                (wx & 15) as usize,
-                (wz & 15) as usize,
-                width as usize,
-            ));
+            let Some(cached) = cache.get(&(wx >> 4, wz >> 4)) else {
+                return false;
+            };
+            store(
+                index,
+                Column::reduced(
+                    cached,
+                    (wx & 15) as usize,
+                    (wz & 15) as usize,
+                    width as usize,
+                ),
+            );
         }
     }
-    Some(columns)
+    true
 }
 
 pub(super) struct VanillaLodSampler {
@@ -568,40 +578,78 @@ impl LodSampler for VanillaLodSampler {
         self.grid(x, z, width, 1).pop().unwrap_or_default()
     }
     fn grid(&mut self, x: i32, z: i32, width: i32, side: usize) -> Vec<Column> {
-        if let Some(columns) = cached_grid(&self.cache, x, z, width, side) {
-            return columns;
+        let mut columns = Vec::with_capacity(side.min(64).pow(2));
+        if !fill_cached_grid(&self.cache, x, z, width, side, &[], |_, c| columns.push(c)) {
+            columns.clear();
+            self.preview_grid(x, z, width, side, &[], |_, c| columns.push(c));
         }
-        let samples = grid_or_retry(self.worker.lod_grid(
+        columns
+    }
+    fn fill_grid_gaps(
+        &mut self,
+        x: i32,
+        z: i32,
+        width: i32,
+        side: usize,
+        covered: &[bool],
+        columns: &mut [Column],
+    ) -> bool {
+        if side.checked_mul(side) != Some(columns.len()) || covered.len() != columns.len() {
+            return false;
+        }
+        if fill_cached_grid(&self.cache, x, z, width, side, covered, |i, c| {
+            columns[i] = c
+        }) {
+            return true;
+        }
+        self.preview_grid(x, z, width, side, covered, |i, c| columns[i] = c)
+    }
+}
+impl VanillaLodSampler {
+    fn preview_grid(
+        &mut self,
+        x: i32,
+        z: i32,
+        width: i32,
+        side: usize,
+        covered: &[bool],
+        mut store: impl FnMut(usize, Column),
+    ) -> bool {
+        let samples = grid_or_retry(self.worker.lod_grid_skipping(
             x + width / 2,
             z + width / 2,
             width,
             side,
             self.approximate,
+            covered,
         ));
-        samples
-            .into_iter()
-            .enumerate()
-            .map(|(index, (surface, spans))| {
-                let (wx, wz) = (
-                    x + (index % side) as i32 * width,
-                    z + (index / side) as i32 * width,
-                );
-                if width <= 16
-                    && let Some(columns) = self.cache.get(&(wx >> 4, wz >> 4))
-                {
-                    return Column::reduced(
-                        columns,
-                        (wx & 15) as usize,
-                        (wz & 15) as usize,
-                        width as usize,
-                    );
-                }
+        if samples.is_empty() || side.checked_mul(side) != Some(samples.len()) {
+            return false;
+        }
+        for (index, (surface, spans)) in samples.into_iter().enumerate() {
+            if covered.get(index) == Some(&true) {
+                continue;
+            }
+            let (wx, wz) = (
+                x + (index % side) as i32 * width,
+                z + (index / side) as i32 * width,
+            );
+            let value = if width <= 16
+                && let Some(columns) = self.cache.get(&(wx >> 4, wz >> 4))
+            {
+                Column::reduced(
+                    columns,
+                    (wx & 15) as usize,
+                    (wz & 15) as usize,
+                    width as usize,
+                )
+            } else {
                 self.preview_column(wx + width / 2, wz + width / 2, width, surface, spans)
-            })
-            .collect()
+            };
+            store(index, value);
+        }
+        true
     }
-}
-impl VanillaLodSampler {
     fn preview_column(
         &mut self,
         x: i32,
@@ -681,8 +729,16 @@ mod tests {
         }));
         cache.insert((0, 0), columns.clone());
         cache.insert((-1, -1), columns.clone());
+        let cached_grid = |x, z, width, side: usize, covered: &[bool]| {
+            let mut cells = vec![Column::default(); side * side];
+            fill_cached_grid(&cache, x, z, width, side, covered, |i, c| {
+                assert_ne!(covered.get(i), Some(&true));
+                cells[i] = c;
+            })
+            .then_some(cells)
+        };
         for (x, z) in [(0, 0), (4, 4), (8, 8), (-8, -8), (-16, -16)] {
-            let fast = cached_grid(&cache, x, z, 4, 2)
+            let fast = cached_grid(x, z, 4, 2, &[])
                 .unwrap_or_else(|| panic!("inside cached chunks at {x},{z}"));
             for dz in 0..2 {
                 for dx in 0..2 {
@@ -695,11 +751,91 @@ mod tests {
             }
         }
         // One missing chunk falls back to the generator path.
-        assert!(cached_grid(&cache, 12, 0, 4, 2).is_none());
-        assert!(cached_grid(&cache, 0, 0, 32, 2).is_none());
+        assert!(cached_grid(12, 0, 4, 2, &[]).is_none());
+        let covered = [false, true, false, true];
+        let joined = cached_grid(12, 0, 4, 2, &covered).unwrap();
+        for (i, value) in joined.iter().enumerate() {
+            if covered[i] {
+                assert_eq!(*value, Column::default());
+            } else {
+                assert_eq!(*value, Column::reduced(&columns, 12, i / 2 * 4, 4));
+            }
+        }
+        assert!(cached_grid(12, 0, 4, 2, &[false, true, false, false]).is_none());
+        assert!(cached_grid(0, 0, 32, 2, &[]).is_none());
     }
 
     use super::*;
+    #[test]
+    #[ignore = "requires prepared worldgen data in HORIZON_TEST_RESOURCES"]
+    fn mixed_vanilla_grid_matches_independent_dense_worker() -> crate::Result<()> {
+        let root = std::path::PathBuf::from(
+            std::env::var_os("HORIZON_TEST_RESOURCES").expect("resources"),
+        );
+        let assets = crate::assets::Assets::load(&root)?;
+        let biomes = crate::biome::Biomes::load(&root)?;
+        for dimension in [
+            "minecraft:overworld",
+            "minecraft:the_nether",
+            "minecraft:the_end",
+        ] {
+            let terrain = Arc::new(VanillaTerrain::for_dimension(
+                &root.join("worldgen"),
+                assets.registry,
+                &biomes,
+                1234,
+                dimension,
+            )?);
+            let mut dense = VanillaLodSampler::new(terrain);
+            let mut masked = dense.fork().expect("independent worker");
+            assert!(
+                dense
+                    .worker
+                    .lod_grid_skipping(0, 0, 4, 2, false, &[true])
+                    .is_err()
+            );
+            for reduced in [false, true] {
+                dense.set_approximate(reduced);
+                masked.set_approximate(reduced);
+                for width in [1, 2, 4, 8, 16] {
+                    for (x, z) in [(-32 - width, 16 - width), (1024, -2048)] {
+                        let side = 18;
+                        let covered: Vec<_> = (0..side * side)
+                            .map(|i| {
+                                let wx = x + (i % side) as i32 * width;
+                                let wz = z + (i / side) as i32 * width;
+                                ((wx >> 4) ^ (wz >> 4)) & 1 == 0
+                            })
+                            .collect();
+                        let marker = Column::from_surface(Some(Surface {
+                            height: 70,
+                            state: BlockStateId(1),
+                            water: None,
+                            biome: 0,
+                        }));
+                        let mut expected = dense.grid(x, z, width, side);
+                        assert_eq!(expected.len(), side * side);
+                        for (cell, &skip) in expected.iter_mut().zip(&covered) {
+                            if skip {
+                                *cell = marker.clone();
+                            }
+                        }
+                        let mut actual = vec![marker; side * side];
+                        assert!(masked.fill_grid_gaps(x, z, width, side, &covered, &mut actual));
+                        assert_eq!(actual.len(), expected.len());
+                        for (i, (a, b)) in actual.iter().zip(&expected).enumerate() {
+                            assert_eq!(
+                                a, b,
+                                "{dimension} reduced={reduced} width={width} ({x},{z}) cell {i}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     #[test]
     #[ignore = "requires prepared worldgen data in HORIZON_TEST_RESOURCES"]
     fn decorated_lod_refines_real_seed_canopies_and_all_dimensions() -> crate::Result<()> {
