@@ -191,6 +191,30 @@ emission separately. Test real
 registries, waterlogged combinations, visible seams and the full mapping
 clock in addition to these fixtures.
 
+### Replay every registered state
+
+Run the small public case with
+`cargo test --locked -p horizon-client-lib --lib compact_registry_grid`.
+For the full sweep point `HORIZON_TEST_RESOURCES` at the private prepared
+26.3 directory and run the following in a disposable test environment.
+
+```sh
+cargo test --locked -p horizon-client-lib --lib prepared_registry_grid -- --ignored --nocapture
+```
+
+Both tests pack up to 256 distinct states in each saved chunk and reuse
+the same negative-X coordinate. The first pass places them at Y = −1
+and the second at the build ceiling, Y = 319. Check the gameplay decoder
+against the input IDs before comparing the complete saved grid with the
+resident columns at widths 1, 2, 4, 8 and 16. A missing or pending grid
+fails the test. The separate floating-cell census uses the same material
+table and requires complete 18×18 grids.
+
+This comparison shares the reduction code. It can detect a difference
+between the two inputs but cannot establish that their shared reduction
+matches a reference image. Keep mixed vertical stacks, adjacent fluids,
+dimension changes and moving cameras in the independent replay.
+
 ### Delivering a complete saved tile
 
 A local sampler reduces each covered chunk directly into the tile. The
