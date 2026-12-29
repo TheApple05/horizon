@@ -335,10 +335,12 @@ impl Game<'_> {
                             |t| t.id,
                             id as u32,
                         ) {
+                            let before = self.tnts.stamp();
                             self.tnts.update(i, |t| {
                                 t.position = at;
                                 t.set_ground_with_support(&mut scene, on_ground);
                             });
+                            self.tnt_picks.get_mut().changed_row(before, &self.tnts, i);
                             return;
                         }
                     }

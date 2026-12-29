@@ -39,6 +39,35 @@ impl PickRows {
         }
     }
 
+    /// One indexed movement or tail append cannot disturb the other
+    /// candidates. If the new box falls outside the cached reach we can
+    /// keep even a stale index, since every ray rechecks the current box.
+    /// Never insert in the middle of a dense list one packet at a time.
+    pub(super) fn changed_row(
+        &mut self,
+        before: horizon_client::join_seq::ListStamp,
+        list: &horizon_client::join_seq::sweep::Sweep<PrimedTnt>,
+        i: usize,
+    ) {
+        let Some((stamp, center, far, size)) = self.at else {
+            return;
+        };
+        if stamp != before {
+            return;
+        }
+        if possible(&list[i], center, far + 2.0, size) {
+            if self.rows.last().is_none_or(|&last| i > last) {
+                self.rows.push(i);
+            } else if self.rows.binary_search(&i).is_err() {
+                // A new, earlier candidate could win an equal-distance
+                // tie. Rebuild in list order on the next real pick.
+                self.at = None;
+                return;
+            }
+        }
+        self.at = Some((list.stamp(), center, far, size));
+    }
+
     fn candidates(
         &mut self,
         list: &horizon_client::join_seq::sweep::Sweep<PrimedTnt>,
@@ -730,6 +759,54 @@ mod tests {
             block_state: None,
             size_answer: None,
         }
+    }
+
+    #[test]
+    fn tnt_picks_follow_indexed_moves_without_losing_ties_or_shifted_rows() {
+        use horizon_client::join_seq::{JoinSeq, sweep::Sweep};
+        let charge = |id, x| {
+            let mut t = primed_tnt(Vec3::new(x, 0., 0.));
+            t.id = id;
+            t.join = JoinSeq::next();
+            t
+        };
+        let mut list = Sweep::default();
+        list.extend([charge(1, 40.), charge(2, 1.), charge(3, 90.)]);
+        let mut picks = PickRows::default();
+        let ids = |picks: &mut PickRows, list: &Sweep<PrimedTnt>| {
+            picks
+                .candidates(list, [0.; 3], 4., 0.98)
+                .iter()
+                .map(|&i| &list[i])
+                .filter(|t| possible(t, [0.; 3], 4., 0.98))
+                .map(|t| t.id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids(&mut picks, &list), [2]);
+        let before = list.stamp();
+        list.push(charge(4, 1.));
+        picks.changed_row(before, &list, 3);
+        let before = list.stamp();
+        list.update(2, |t| t.position.x = 50.);
+        picks.changed_row(before, &list, 2);
+        assert!(picks.at.is_some_and(|(stamp, ..)| stamp == list.stamp()));
+        assert_eq!(ids(&mut picks, &list), [2, 4]);
+        // A previously distant row enters before the two tied hits.
+        for x in [1., 2.] {
+            let before = list.stamp();
+            list.update(0, |t| t.position.x = x);
+            picks.changed_row(before, &list, 0);
+            assert_eq!(ids(&mut picks, &list), [1, 2, 4]);
+        }
+        let before = list.stamp();
+        list.update(1, |t| t.position.x = 100.);
+        picks.changed_row(before, &list, 1);
+        assert_eq!(ids(&mut picks, &list), [1, 4]);
+        list.remove(0);
+        let before = list.stamp();
+        list.update(1, |t| t.position.z = 10.);
+        picks.changed_row(before, &list, 1);
+        assert_eq!(ids(&mut picks, &list), [4]);
     }
 
     #[test]

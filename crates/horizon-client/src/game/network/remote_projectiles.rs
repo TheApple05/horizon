@@ -429,30 +429,35 @@ impl Game<'_> {
         let (yaw, pitch) = rotation;
         match kind {
             "minecraft:evoker_fangs" => self.insert_fangs(id, position, yaw, 0, 0),
-            "minecraft:tnt" => self.tnts.push(super::tnt::PrimedTnt {
-                ticks: 0,
-                attachment_lifetime: Default::default(),
-                rotation: [0.0, 0.0],
-                join: Default::default(),
-                no_gravity: false,
-                id,
-                position: at,
-                previous: at,
-                velocity,
-                fuse: 80,
-                on_ground: false,
-                support: Default::default(),
-                fall_distance: 0.0,
-                stuck: Vec3::ZERO,
-                in_water: false,
-                owner: None,
-                guest: None,
-                primer: None,
-                power: 4.0,
-                used_portal: false,
-                block_state: None,
-                size_answer: None,
-            }),
+            "minecraft:tnt" => {
+                let before = self.tnts.stamp();
+                let i = self.tnts.len();
+                self.tnts.push(super::tnt::PrimedTnt {
+                    ticks: 0,
+                    attachment_lifetime: Default::default(),
+                    rotation: [0.0, 0.0],
+                    join: Default::default(),
+                    no_gravity: false,
+                    id,
+                    position: at,
+                    previous: at,
+                    velocity,
+                    fuse: 80,
+                    on_ground: false,
+                    support: Default::default(),
+                    fall_distance: 0.0,
+                    stuck: Vec3::ZERO,
+                    in_water: false,
+                    owner: None,
+                    guest: None,
+                    primer: None,
+                    power: 4.0,
+                    used_portal: false,
+                    block_state: None,
+                    size_answer: None,
+                });
+                self.tnt_picks.get_mut().changed_row(before, &self.tnts, i);
+            }
             // FallingBlockEntity.recreateFromPacket: the block state is the data.
             "minecraft:falling_block" => self.falling.push(Box::new(FallingBlock {
                 attachment_lifetime: Default::default(),
