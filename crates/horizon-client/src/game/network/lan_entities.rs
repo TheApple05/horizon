@@ -5,7 +5,7 @@
 //! synched data that differs from the defaults), and who rides what.
 use super::Game;
 use horizon_client::lan::{
-    entity::{EntityState, Riding, States},
+    entity::{EntityState, Riding, States, TrackingTnt},
     playerdata::ints_uuid,
 };
 use horizon_protocol::entity_data::{Value, encode_optional_unsigned_int, serializer};
@@ -949,20 +949,19 @@ impl Game<'_> {
                 return;
             }
             let default_tnt_state = self.pack.assets.registry.default_state("minecraft:tnt");
-            for t in arrivals {
-                let e = out.add_tracking_tnt(
-                    t.id as i32,
-                    super::lan::entity_uuid(t.id),
-                    t.join,
-                    t.fuse,
-                    t.block_state,
-                    default_tnt_state,
-                );
-                e.position = at(t.position);
-                e.on_ground = t.on_ground;
-                e.velocity = at(t.velocity);
-                e.precise = t.on_ground;
-            }
+            out.track_tnt(
+                default_tnt_state,
+                arrivals.map(|t| TrackingTnt {
+                    id: t.id as i32,
+                    uuid: super::lan::entity_uuid(t.id),
+                    join: t.join,
+                    fuse: t.fuse,
+                    block: t.block_state,
+                    position: at(t.position),
+                    on_ground: t.on_ground,
+                    velocity: at(t.velocity),
+                }),
+            );
         });
         for f in self.falling.iter().filter(|f| f.id > after) {
             let e = add_state(

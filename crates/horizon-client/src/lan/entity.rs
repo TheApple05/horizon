@@ -66,6 +66,37 @@ pub struct TntData {
     fuse: u8,
 }
 
+/// Fields the game writes for every tracked TNT. A row created this
+/// way stays private to States until the complete slice is borrowed.
+pub struct TrackingTnt {
+    pub id: i32,
+    pub uuid: u128,
+    pub join: JoinSeq,
+    pub fuse: i32,
+    pub block: Option<horizon_world::registry::BlockStateId>,
+    pub position: [f64; 3],
+    pub velocity: [f64; 3],
+    pub on_ground: bool,
+}
+
+impl TntData {
+    fn ordinary(
+        fuse: i32,
+        block: Option<horizon_world::registry::BlockStateId>,
+        default: Option<horizon_world::registry::BlockStateId>,
+    ) -> Option<Self> {
+        let default = default?;
+        if (0..128).contains(&fuse) && block.is_none_or(|b| b == default) {
+            Some(Self {
+                block: default.0 as i32,
+                fuse: fuse as u8,
+            })
+        } else {
+            None
+        }
+    }
+}
+
 /// What the game says about one entity this tick.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct EntityState {
@@ -280,6 +311,9 @@ pub struct States {
     /// the same, so the same slot's next state need not ask for it again.
     resolved: Vec<Resolved>,
     tnt_run: (usize, usize),
+    // Only a previous complete pass can certify a slot at the write cursor.
+    previous_tnt: std::ops::Range<usize>,
+    written_tnt: std::ops::Range<usize>,
     drops: drop_stacks::Sources,
     slack: Slack,
 }
@@ -287,6 +321,7 @@ pub struct States {
 impl States {
     /// Start a new tick's states.
     pub fn clear(&mut self) {
+        self.previous_tnt = std::mem::take(&mut self.written_tnt);
         self.drops.next_tick();
         if self.slack.due(self.len, self.list.len()) {
             self.shrink_to_fit();
@@ -349,19 +384,47 @@ impl States {
         block_state: Option<horizon_world::registry::BlockStateId>,
         default_block_state: Option<horizon_world::registry::BlockStateId>,
     ) -> &mut EntityState {
-        if let Some(default) = default_block_state
-            && block_state.is_none_or(|state| state == default)
-            && (0..128).contains(&fuse)
-        {
+        if let Some(data) = TntData::ordinary(fuse, block_state, default_block_state) {
             let e = self.slot(join);
             e.reset(id, uuid, "minecraft:tnt");
-            e.tnt_data = Some(TntData {
-                block: default.0 as i32,
-                fuse: fuse as u8,
-            });
+            e.tnt_data = Some(data);
             return e;
         }
         self.add_tnt(id, uuid, join, fuse, block_state, default_block_state)
+    }
+
+    /// Append a contiguous run without exporting mutable rows. When the previous pass
+    /// filled a slot with ordinary TNT, only the fields below and the UUID
+    /// resolution could have changed. Overwrite all of them, even after an id shift.
+    pub fn track_tnt(
+        &mut self,
+        default: Option<horizon_world::registry::BlockStateId>,
+        rows: impl IntoIterator<Item = TrackingTnt>,
+    ) {
+        let mut old = std::mem::take(&mut self.previous_tnt);
+        old.end = old.end.min(self.list.len());
+        let start = self.len;
+        for t in rows {
+            let e = if let Some(data) = TntData::ordinary(t.fuse, t.block, default) {
+                let clean = old.contains(&self.len);
+                let e = self.slot(t.join);
+                if clean && e.tnt_data.is_some() {
+                    e.id = t.id;
+                    e.uuid = t.uuid;
+                } else {
+                    e.reset(t.id, t.uuid, "minecraft:tnt");
+                }
+                e.tnt_data = Some(data);
+                e
+            } else {
+                self.add_tnt(t.id, t.uuid, t.join, t.fuse, t.block, default)
+            };
+            e.position = t.position;
+            e.velocity = t.velocity;
+            e.on_ground = t.on_ground;
+            e.precise = t.on_ground;
+        }
+        self.written_tnt = start..self.len;
     }
 
     /// `PrimedTnt` with its synched fuse (8) and block state (9), including
@@ -461,6 +524,8 @@ impl States {
     }
     pub fn as_mut_slice(&mut self) -> &mut [EntityState] {
         // A caller may replace the stack in any exported drop's metadata.
+        // The caller may also change any of the ordinary TNT fields.
+        self.written_tnt = 0..0;
         self.drops.forget_exported();
         &mut self.list[..self.len]
     }
@@ -930,7 +995,7 @@ impl ServerEntity {
         &mut self,
         e: &EntityState,
         riding: &Riding,
-        out: &mut Vec<play::Clientbound>,
+        out: &mut impl Changes,
         meta: &mut Vec<(u8, i32, Value)>,
     ) {
         if let Some(steps) = &e.minecart_steps {
@@ -1140,7 +1205,7 @@ impl ServerEntity {
     }
 
     /// Leashable.setLeashedTo / dropLeash: sendToTrackingPlayers at once.
-    fn send_leash(&mut self, e: &EntityState, out: &mut Vec<play::Clientbound>) {
+    fn send_leash(&mut self, e: &EntityState, out: &mut impl Changes) {
         if e.leash != self.leash {
             out.push(play::Clientbound::SetEntityLink(SetEntityLink {
                 source: e.id,
@@ -1158,7 +1223,7 @@ impl ServerEntity {
         e: &EntityState,
         rotation: (i8, i8),
         rotate: bool,
-        out: &mut Vec<play::Clientbound>,
+        out: &mut impl Changes,
     ) {
         if self
             .minecart_steps
@@ -1211,7 +1276,7 @@ impl ServerEntity {
         &mut self,
         e: &EntityState,
         dirty: bool,
-        out: &mut Vec<play::Clientbound>,
+        out: &mut impl Changes,
         changed: &mut Vec<(u8, i32, Value)>,
     ) {
         if dirty
@@ -1306,7 +1371,7 @@ impl ServerEntity {
         }
     }
 
-    fn send_head(&mut self, e: &EntityState, out: &mut Vec<play::Clientbound>) {
+    fn send_head(&mut self, e: &EntityState, out: &mut impl Changes) {
         let head = pack_degrees(e.head_yaw);
         if (i32::from(head) - i32::from(self.head)).abs() >= 1 {
             out.push(play::Clientbound::RotateHead(RotateHead {
@@ -1318,7 +1383,7 @@ impl ServerEntity {
     }
 
     /// LivingEntity.detectEquipmentUpdates: changed slots every tick.
-    fn send_equipment(&mut self, e: &EntityState, out: &mut Vec<play::Clientbound>) {
+    fn send_equipment(&mut self, e: &EntityState, out: &mut impl Changes) {
         if e.equipment != self.equipment {
             // Cleared slots are sent as empty stacks.
             let mut slots: Vec<(u8, Option<Stack>)> = e
@@ -1340,6 +1405,17 @@ impl ServerEntity {
             }
             self.equipment.clone_from(&e.equipment);
         }
+    }
+}
+
+/// A tracker may keep a tick's packets, or encode them into a shared run
+/// as they arrive when no viewer needs to pair with a previous state.
+trait Changes: Extend<play::Clientbound> {
+    fn push(&mut self, p: play::Clientbound);
+}
+impl Changes for Vec<play::Clientbound> {
+    fn push(&mut self, p: play::Clientbound) {
+        Vec::push(self, p)
     }
 }
 
@@ -3726,6 +3802,61 @@ mod tests {
             vec![(16, serializer::BOOLEAN, Value::Bool(false))]
         );
         assert!(changes(&mut s, &e).is_empty());
+    }
+
+    #[test]
+    fn reused_tracking_run_matches_fresh_rows_through_shifts_and_exports() {
+        use horizon_world::registry::BlockStateId;
+        let mut states = States::default();
+        let default = Some(BlockStateId(19));
+        let joins = [JoinSeq::next(), JoinSeq::next(), JoinSeq::next()];
+        for tick in 0..10 {
+            states.clear();
+            let prefix = usize::from(matches!(tick, 1 | 2 | 5));
+            if prefix != 0 {
+                states.add(100, 3, "minecraft:cow");
+            }
+            if tick == 7 {
+                states.shrink_to_fit();
+            }
+            states.reserve_tnt(3);
+            let mut fresh = States::default();
+            let mut input = Vec::new();
+            for (k, &join) in joins.iter().enumerate() {
+                let id = k as i32 + 10 + tick;
+                let ground = id % 2 == 0;
+                let fuse = if k == 0 && tick == 1 { 200 } else { 80 - tick };
+                let block = (tick == 5 && k == 1).then_some(BlockStateId(13));
+                let position = [f64::from(id), -7.5, 21.];
+                let velocity = [0., -0., f64::from(tick)];
+                input.push(TrackingTnt {
+                    id,
+                    uuid: 1,
+                    join,
+                    fuse,
+                    block,
+                    position,
+                    velocity,
+                    on_ground: ground,
+                });
+                let e = fresh.add_tracking_tnt(id, 1, join, fuse, block, default);
+                e.position = position;
+                e.velocity = velocity;
+                e.on_ground = ground;
+                e.precise = ground;
+            }
+            states.track_tnt(default, input);
+            assert_eq!(&states.as_slice()[prefix..], fresh.as_slice());
+            states.resolve_uuids(|id| u128::from(id) + 151);
+            fresh.resolve_uuids(|id| u128::from(id) + 151);
+            assert_eq!(&states.as_slice()[prefix..], fresh.as_slice());
+            if tick == 3 {
+                let e = &mut states.as_mut_slice()[1];
+                e.kind = "minecraft:boat".into();
+                e.forced_meta[0] = 1 << 8;
+                e.needs_sync = true;
+            }
+        }
     }
 
     #[test]

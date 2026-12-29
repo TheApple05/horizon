@@ -140,6 +140,22 @@ impl RunBuilder {
             packet: self.cur.mark(),
         }
     }
+    /// Encode one unframed packet directly into the current chunk. A packet
+    /// which crossed a boundary starts the next chunk, just as in push().
+    #[inline]
+    pub(super) fn write_packet(&mut self, write: impl FnOnce(&mut Vec<u8>)) {
+        let start = self.cur.bytes.len();
+        write(&mut self.cur.bytes);
+        if self.cur.bytes.len() > RUN_MAX_BYTES && !self.cur.is_empty() {
+            let last = self.cur.bytes.split_off(start);
+            self.flush();
+            self.cur.bytes = last;
+        }
+        self.cur.ends.push(self.cur.bytes.len() as u32);
+        if self.cur.bytes.len() > RUN_MAX_BYTES {
+            self.flush();
+        }
+    }
     fn flush(&mut self) {
         if !self.cur.is_empty() {
             let mut done = std::mem::take(&mut self.cur);

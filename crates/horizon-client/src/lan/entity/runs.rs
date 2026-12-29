@@ -59,7 +59,80 @@ struct Chunks {
     packet: Vec<u8>,
 }
 
+struct WriteChanges<'a> {
+    chunks: &'a mut Chunks,
+    entity: i32,
+    head: bool,
+    reuse: Option<Vec<(u8, i32, Value)>>,
+}
+impl Extend<play::Clientbound> for WriteChanges<'_> {
+    fn extend<I: IntoIterator<Item = play::Clientbound>>(&mut self, it: I) {
+        for p in it {
+            self.push(p);
+        }
+    }
+}
+impl Changes for WriteChanges<'_> {
+    #[inline]
+    fn push(&mut self, p: play::Clientbound) {
+        self.chunks.changes(std::slice::from_ref(&p));
+        match p {
+            play::Clientbound::SetEntityData(d) => self.reuse = Some(d.values),
+            play::Clientbound::RotateHead(h) if h.id == self.entity => self.head = true,
+            _ => {}
+        }
+    }
+}
+
 impl Chunks {
+    /// A single-protocol pass with no pairings. Movement and counters
+    /// carry neither NBT nor mod-specific data. Write those packets with
+    /// their regular codecs straight into the current run.
+    #[inline]
+    fn changes(&mut self, packets: &[play::Clientbound]) {
+        use horizon_protocol::buf::{Codec, Writer};
+        let runs = if self.any_horizon {
+            &mut self.horizon
+        } else {
+            &mut self.vanilla
+        };
+        let mut w = Writer::new();
+        for p in packets {
+            macro_rules! write {
+                ($t:ty,$body:expr) => {
+                    runs.write_packet(|data| {
+                        std::mem::swap(data, &mut w.data);
+                        w.varint(p.id());
+                        <$t as Codec<$t>>::write($body, &mut w);
+                        std::mem::swap(data, &mut w.data);
+                    })
+                };
+            }
+            match p {
+                play::Clientbound::MoveEntityPos(m) => write!(MoveEntityPos, m),
+                play::Clientbound::SetEntityMotion(m) => write!(SetEntityMotion, m),
+                play::Clientbound::SetEntityData(d)
+                    if matches!(&d.values[..], [(8, serializer::INT, Value::Int(_))]) =>
+                {
+                    write!(SetEntityData, d)
+                }
+                _ => {
+                    if self.any_vanilla
+                        && let play::Clientbound::SetEntityData(d) = p
+                        && names_horizon_data(d)
+                    {
+                        if let Some(body) = vanilla_metadata(d) {
+                            runs.push(&body);
+                        }
+                    } else {
+                        p.encode_into(&mut self.packet);
+                        runs.push(&self.packet);
+                    }
+                }
+            }
+        }
+    }
+
     fn finish(self) -> [Vec<Arc<RunBuf>>; 2] {
         [self.horizon.finish(), self.vanilla.finish()]
     }
@@ -189,47 +262,162 @@ impl Entities {
         };
         let (pairs, is_moved, synced_ranges) = (&*pairs, &*is_moved, &*synced_ranges);
         let (joined, deferred_first) = (&*joined, &*deferred_first);
+        let advance = |index: usize,
+                       s: &mut ServerEntity,
+                       e: &EntityState,
+                       packets: &mut Vec<play::Clientbound>,
+                       meta: &mut Vec<(u8, i32, Value)>| {
+            // Changes have already been encoded for all viewers. A
+            // changing fuse ends with SetEntityData on every tick.
+            // Recycle that buffer within this lane, never across frames.
+            if let Some(play::Clientbound::SetEntityData(data)) = packets.last_mut() {
+                *meta = std::mem::take(&mut data.values);
+            }
+            packets.clear();
+            // As in `send_in_order`: paired as it joined, its first changes go out with
+            // the pairing; an idle one sends only its leash.
+            let synced = s.added
+                && e.kind != "minecraft:player"
+                && !s.arrow
+                && !Self::deferred_first(s, e)
+                && synced_ranges
+                    .iter()
+                    .any(|&(after, through)| e.id > after && e.id <= through);
+            let before = synced.then(|| s.last_sent());
+            if !s.added || synced {
+                if e.idle && !is_moved[index] && !e.needs_sync {
+                    s.send_leash(e, packets);
+                } else {
+                    s.send_changes(
+                        deferred_first.get(&e.id).unwrap_or(e),
+                        riding,
+                        packets,
+                        meta,
+                    );
+                }
+            }
+            s.added = false;
+            // The exact head yaw the byte-sized updates carry this tick.
+            let head = packets.iter().find_map(|p| match p {
+                play::Clientbound::RotateHead(h) if h.id == e.id => Some(e.head_yaw),
+                _ => None,
+            });
+            (synced, before, head)
+        };
+        let batch_lanes = if direct && active.len() >= SEND_BATCH * 2 {
+            crate::parallel::helper_lanes().min(4)
+        } else {
+            1
+        };
+        let window = SEND_BATCH * batch_lanes;
+
+        // A viewer with no new pairs receives every packet we encode: there
+        // are no gaps in these chunks. Avoid a body list and two protocol
+        // spans for each entity. Keep the same batch and chunk boundaries.
+        if direct
+            && active.len() >= 512
+            && let [only] = viewers
+            && active
+                .iter()
+                .all(|&i| requests[i] & SEES == 0 || requests[i] & TRACKS != 0)
+        {
+            let horizon = only.horizon;
+            let head_sync = only.head_sync;
+            let mut heads = Vec::<Head>::new();
+            let mut pending: Vec<(usize, &mut ServerEntity)> =
+                Vec::with_capacity(active.len().min(window));
+            let mut flush = |pending: &mut Vec<(usize, &mut ServerEntity)>| {
+                let mut batches: Vec<_> = pending
+                    .chunks_mut(SEND_BATCH)
+                    .map(|rows| {
+                        (
+                            rows,
+                            Chunks {
+                                horizon: RunBuilder::default(),
+                                vanilla: RunBuilder::default(),
+                                any_horizon: horizon,
+                                any_vanilla: !horizon,
+                                packet: Vec::new(),
+                            },
+                            Vec::<Head>::new(),
+                        )
+                    })
+                    .collect();
+                crate::parallel::par_chunks_mut_on(&mut batches, 1, batch_lanes, |group| {
+                    for (rows, chunks, yaws) in group {
+                        let mut packets = Vec::new();
+                        let mut meta = Vec::new();
+                        for (index, state) in rows.iter_mut() {
+                            let i = *index;
+                            let e = entities[i];
+                            if requests[i] & TRACKS != 0 && !state.added && !e.idle {
+                                let mut write = WriteChanges {
+                                    chunks,
+                                    entity: e.id,
+                                    head: false,
+                                    reuse: None,
+                                };
+                                state.send_changes(
+                                    deferred_first.get(&e.id).unwrap_or(e),
+                                    riding,
+                                    &mut write,
+                                    &mut meta,
+                                );
+                                if let Some(reuse) = write.reuse {
+                                    meta = reuse;
+                                }
+                                if head_sync && write.head {
+                                    yaws.push(Head {
+                                        id: e.id,
+                                        yaw: e.head_yaw,
+                                    });
+                                }
+                            } else {
+                                let (_, _, head) = advance(i, state, e, &mut packets, &mut meta);
+                                if requests[i] & TRACKS != 0 {
+                                    chunks.changes(&packets);
+                                    if head_sync && let Some(yaw) = head {
+                                        yaws.push(Head { id: e.id, yaw });
+                                    }
+                                }
+                            }
+                        }
+                    }
+                });
+                for (_, chunks, yaws) in batches {
+                    let [h, v] = chunks.finish();
+                    for buf in if horizon { h } else { v } {
+                        only.out.push(Run::new(&buf, 0, buf.mark()).into_body());
+                    }
+                    heads.extend(yaws);
+                }
+                pending.clear();
+            };
+            states.for_indices_mut(active, |index, state| {
+                pending.push((index, state));
+                if pending.len() == window {
+                    flush(&mut pending);
+                }
+            });
+            if !pending.is_empty() {
+                flush(&mut pending);
+            }
+            for chunk in heads.chunks(horizon_protocol::head_rotation_sync::MAX_HEADS) {
+                only.out.extend(head_sync_body(chunk.to_vec()));
+            }
+            self.wanted_scratch = wanted;
+            self.made_scratch = recycle(made);
+            return;
+        }
         let phase_one = |part: &mut [Made], mut direct: Option<&mut Batch>| {
             let mut packets = Vec::new();
             let mut meta = Vec::new();
             let dense = part.len() >= 256;
             for m in part {
                 let (s, e) = (&mut *m.state, entities[m.index]);
-                // Changes have already been encoded for all viewers. A
-                // changing fuse ends with SetEntityData on every tick.
-                // Recycle that buffer within this lane, never across frames.
-                if let Some(play::Clientbound::SetEntityData(data)) = packets.last_mut() {
-                    meta = std::mem::take(&mut data.values);
-                }
-                packets.clear();
-                // As in `send_in_order`: paired as it joined, its first changes go out with
-                // the pairing; an idle one sends only its leash.
-                m.synced = s.added
-                    && e.kind != "minecraft:player"
-                    && !s.arrow
-                    && !Self::deferred_first(s, e)
-                    && synced_ranges
-                        .iter()
-                        .any(|&(after, through)| e.id > after && e.id <= through);
-                let before = m.synced.then(|| s.last_sent());
-                if !s.added || m.synced {
-                    if e.idle && !is_moved[m.index] && !e.needs_sync {
-                        s.send_leash(e, &mut packets);
-                    } else {
-                        s.send_changes(
-                            deferred_first.get(&e.id).unwrap_or(e),
-                            riding,
-                            &mut packets,
-                            &mut meta,
-                        );
-                    }
-                }
-                s.added = false;
-                // The exact head yaw the byte-sized updates carry this tick.
-                m.head = packets.iter().find_map(|p| match p {
-                    play::Clientbound::RotateHead(h) if h.id == e.id => Some(e.head_yaw),
-                    _ => None,
-                });
+                let (synced, before, head) = advance(m.index, s, e, &mut packets, &mut meta);
+                m.synced = synced;
+                m.head = head;
                 // A new viewer needs the base at last_sent, not this tick's
                 // relative updates. Keep each stream contiguous even on late
                 // joins, when other viewers still need the updates.
@@ -306,12 +494,6 @@ impl Entities {
         // state and its own batch. Build several independent batches on the same
         // helper pool as the many-viewer sender. Cap scratch even on big servers.
         // Deliver each batch in active order, with one writer per viewer.
-        let batch_lanes = if direct && active.len() >= SEND_BATCH * 2 {
-            crate::parallel::helper_lanes().min(4)
-        } else {
-            1
-        };
-        let window = SEND_BATCH * batch_lanes;
         let empty_chunks = || Chunks {
             horizon: RunBuilder::default(),
             vanilla: RunBuilder::default(),
