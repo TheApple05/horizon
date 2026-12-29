@@ -855,6 +855,8 @@ impl Game<'_> {
                     .remote
                     .as_ref()
                     .is_some_and(|r| r.receives_level_timing()));
+        #[cfg(feature = "testing")]
+        let prediction = self.start_tnt_step();
         let (world, collision, assets, facts, fluids, border, blocks) = (
             &self.world,
             self.collision,
@@ -893,6 +895,10 @@ impl Game<'_> {
             r.discarded.finish_run(start);
         }
         tnt.lap("predict_tnt");
+        #[cfg(feature = "testing")]
+        if let Some(step) = prediction {
+            self.finish_tnt_step(step);
+        }
         // PrimedTnt.tick: while the fuse is still lit, a client adds one SMOKE
         // particle at (x, y + 0.5, z). The server's Level.addParticle never
         // reaches this window.

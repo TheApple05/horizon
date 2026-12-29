@@ -365,6 +365,8 @@ pub(super) struct Agent {
     pub(in crate::game) tnt_probe: Option<tnt_bench::Probe>,
     #[cfg(feature = "testing")]
     tnt_feed: Option<tnt_bench::Reader>,
+    #[cfg(feature = "testing")]
+    tnt_prediction: Option<tnt_bench::Prediction>,
     task: Option<Task>,
     glide: Option<Glide>,
     drop: Option<agent_deferred::PendingDrop>,

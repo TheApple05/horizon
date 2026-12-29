@@ -23,6 +23,84 @@ pub(in crate::game) struct Feed {
 
 pub(in crate::game) type Reader = Arc<Mutex<Feed>>;
 
+// Report client prediction separately from the level thread. A common
+// generation during a hold is evidence about when work could start, not
+// permission to reuse collisions, callbacks or a world-border decision.
+type Generation = (horizon_client::join_seq::ListStamp, (u64, u64));
+
+struct Held {
+    generation: Generation,
+    frame: u64,
+    since: Instant,
+}
+
+#[derive(Default)]
+pub(super) struct Prediction {
+    held: Option<Held>,
+    rows: Vec<Value>,
+    missed: usize,
+}
+
+pub(in crate::game) struct Step {
+    start: Instant,
+    before: usize,
+    held: Option<Held>,
+}
+
+impl Game<'_> {
+    pub(in crate::game) fn note_tnt_hold(&mut self, held: bool) {
+        let Some(probe) = self.agent.tnt_prediction.as_mut() else {
+            return;
+        };
+        let generation = (self.tnts.stamp(), self.world.chunks.touch_cursor());
+        if !held || self.tnts.is_empty() {
+            probe.held = None;
+        } else if probe
+            .held
+            .as_ref()
+            .is_none_or(|h| h.generation != generation)
+        {
+            probe.held = Some(Held {
+                generation,
+                frame: self.frames,
+                since: Instant::now(),
+            });
+        }
+    }
+
+    pub(in crate::game) fn start_tnt_step(&mut self) -> Option<Step> {
+        let held = self.agent.tnt_prediction.as_mut()?.held.take();
+        (!self.tnts.is_empty()).then(|| Step {
+            start: Instant::now(),
+            before: self.tnts.len(),
+            held: held
+                .filter(|h| h.generation == (self.tnts.stamp(), self.world.chunks.touch_cursor())),
+        })
+    }
+
+    pub(in crate::game) fn finish_tnt_step(&mut self, step: Step) {
+        let elapsed = step.start.elapsed();
+        let Some(probe) = self.agent.tnt_prediction.as_mut() else {
+            return;
+        };
+        // Bound output independently of the control client's poll rate.
+        if probe.rows.len() == 64 {
+            probe.missed += 1;
+            return;
+        }
+        let (frames, ms) = step.held.map_or((0, 0.0), |h| {
+            (
+                self.frames.saturating_sub(h.frame),
+                step.start.duration_since(h.since).as_secs_f64() * 1000.0,
+            )
+        });
+        probe.rows.push(json!({
+            "frame": self.frames, "before": step.before, "after": self.tnts.len(),
+            "predict_ms": elapsed.as_secs_f64() * 1000.0, "stable_frames": frames, "stable_ms": ms
+        }));
+    }
+}
+
 #[derive(Default)]
 struct Audit {
     moved: FxHashSet<u32>,
@@ -526,8 +604,7 @@ impl Game<'_> {
                     "yaw":self.yaw,"pitch":self.pitch,"flying":p.flying,"health":p.health.health()
                 })
             });
-            return Ok(
-                json!({"rows":rows, "overflow":overflow, "tracked":self.tnts.len(), "first":first, "pose":pose,
+            let mut result = json!({"rows":rows, "overflow":overflow, "tracked":self.tnts.len(), "first":first, "pose":pose,
                     "level_fraction":self.frame_world_partial_tick(),
                     "external_markers":self.remote.as_ref().map_or(0, |r| r.level_pace.completed()),
                     "holding":self.integrated.as_ref().is_some_and(|s| s.holding_presentation())
@@ -542,8 +619,16 @@ impl Game<'_> {
                     "gathered_models":prepared, "gathered_finished":retired, "cached_poses":cached,
                     "prepared_sample":models,
                     "explosion_sounds":self.audio.heard.get("minecraft:entity.generic.explode").copied().unwrap_or(0),
-                    "frame":self.frames, "recorded":self.frame_stats.recorded_frames()}),
-            );
+                    "frame":self.frames, "recorded":self.frame_stats.recorded_frames()});
+            if args == ["read"]
+                && let Some(probe) = self.agent.tnt_prediction.as_mut()
+            {
+                result["prediction"] = json!({
+                    "steps": std::mem::take(&mut probe.rows),
+                    "missed": std::mem::take(&mut probe.missed),
+                });
+            }
+            return Ok(result);
         }
         let ["start", kind, side, rest @ ..] = args else {
             return Err(
@@ -652,6 +737,8 @@ impl Game<'_> {
             })
             .ok_or(NO_ANSWER)??;
         self.agent.tnt_feed = Some(feed);
+        self.agent.tnt_prediction =
+            std::env::var_os("HORIZON_PROFILE").map(|_| Prediction::default());
         Ok(
             json!({"initial_live":count,"audit":audit,"loot_census":true,"start_id":start_id,
             "owner_flight":flight.map(|(creative,spectator,flying)|json!({

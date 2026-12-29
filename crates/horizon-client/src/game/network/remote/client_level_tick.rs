@@ -151,6 +151,10 @@ impl Game<'_> {
         } else {
             true
         };
+        #[cfg(feature = "testing")]
+        if !advance || !automatic {
+            self.note_tnt_hold(automatic && !advance);
+        }
         let running = running && advance;
         self.boss_overlay.tick_darken(running);
         // Under `HORIZON_STILL` the frame's countdowns (this one, the hotbar's pop, the HUD's
