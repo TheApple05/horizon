@@ -2,52 +2,43 @@
 use super::{Aabb, TraversalError, Vec3, clamp, floor_i32};
 use crate::{fast_hash::FxHashSet, position::BlockPos};
 
-const INLINE_VISITED_CAP: usize = 24;
+const INLINE_VISITED_CAP: usize = 12;
 
-/// Inline stack set for the common short-movement case (typically 2-12 blocks per
-/// entity tick), spilling to a heap `FxHashSet` only on long sweeps.
-enum VisitedSet {
-    Inline {
-        items: [i64; INLINE_VISITED_CAP],
-        len: usize,
-    },
-    Hashed(FxHashSet<i64>),
+/// One word per 4x4x4 tile. A short sweep usually stays inside a few tiles.
+/// Spill only new tiles to the set, preserving the packed key for every cell.
+#[derive(Default)]
+struct VisitedSet {
+    tiles: [(i64, u64); INLINE_VISITED_CAP],
+    len: usize,
+    rest: FxHashSet<i64>,
 }
 
 impl VisitedSet {
     #[inline]
     fn new() -> Self {
-        Self::Inline {
-            items: [0; INLINE_VISITED_CAP],
-            len: 0,
-        }
+        Self::default()
     }
 
     #[inline]
     fn insert(&mut self, value: i64) -> bool {
-        match self {
-            Self::Inline { items, len } => {
-                for &existing in &items[..*len] {
-                    if existing == value {
-                        return false;
-                    }
-                }
-                if *len < INLINE_VISITED_CAP {
-                    items[*len] = value;
-                    *len += 1;
-                    return true;
-                }
-                let mut set =
-                    FxHashSet::with_capacity_and_hasher(INLINE_VISITED_CAP * 2, Default::default());
-                for &existing in &items[..*len] {
-                    set.insert(existing);
-                }
-                set.insert(value);
-                *self = Self::Hashed(set);
-                true
+        // BlockPos packs X/Z/Y in 26/26/12 bits. Move each pair of low
+        // bits into a distinct lane in the six-bit offset within a tile.
+        const LOW: i64 = (3 << 38) | (3 << 12) | 3;
+        let key = value & !LOW;
+        let bit = 1u64 << (((value >> 34) & 48) | ((value >> 10) & 12) | (value & 3));
+        for (base, word) in self.tiles[..self.len].iter_mut().rev() {
+            if *base == key {
+                let fresh = *word & bit == 0;
+                *word |= bit;
+                return fresh;
             }
-            Self::Hashed(set) => set.insert(value),
         }
+        if self.len < self.tiles.len() {
+            self.tiles[self.len] = (key, bit);
+            self.len += 1;
+            return true;
+        }
+        self.rest.insert(value)
     }
 }
 
@@ -271,6 +262,24 @@ mod tests {
     }
 
     #[test]
+    fn tile_words_and_spilled_cells_match_packed_membership() {
+        let mut visited = VisitedSet::new();
+        let mut expected = FxHashSet::default();
+        for pass in [0, 1, 0] {
+            for tile in -8..=8 {
+                for i in 0..64 {
+                    let x = tile * 4 + (i & 3);
+                    let y = -4 + ((i >> 2) & 3);
+                    let z = i >> 4;
+                    let key = BlockPos::new(x, y + pass * 4096, z).pack();
+                    assert_eq!(visited.insert(key), expected.insert(key));
+                }
+            }
+        }
+        assert!(!visited.rest.is_empty());
+    }
+
+    #[test]
     fn inline_visited_set_matches_hash_set_across_spill_boundary() {
         let box_short = Aabb::new(Vec3::new(0.2, 0.0, 0.2), Vec3::new(0.8, 1.8, 0.8));
         let mut short_visits = Vec::new();
@@ -294,7 +303,7 @@ mod tests {
         }
         assert!(!short_visits.is_empty());
 
-        // Long diagonal move that spills well past INLINE_VISITED_CAP (24)
+        // Cross many tiles along a diagonal
         let mut long_visits = Vec::new();
         assert_eq!(
             sweep_intersected_blocks(

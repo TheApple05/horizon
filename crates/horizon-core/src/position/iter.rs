@@ -18,13 +18,13 @@ impl std::error::Error for BlockIterationTooLarge {}
 /// overflowed counts. A caller can lazily limit a supported box with `take`.
 #[derive(Clone, Debug)]
 pub struct BlockBoxIter {
+    point: [i32; 3],
     start: [i32; 3],
+    end: [i32; 3],
     steps: [i32; 3],
-    sizes: [usize; 3],
     // Innermost axis first.
     axes: [Axis; 3],
-    index: usize,
-    count: usize,
+    remaining: usize,
 }
 impl BlockBoxIter {
     fn new(
@@ -60,36 +60,42 @@ impl BlockBoxIter {
         } else {
             [Axis::X, Axis::Y, Axis::Z]
         };
+        let end = std::array::from_fn(|i| if steps[i] > 0 { max[i] } else { min[i] });
         Ok(Self {
+            point: start,
             start,
+            end,
             steps,
-            sizes: sizes.map(|v| v as usize),
             axes,
-            index: 0,
-            count: count as usize,
+            remaining: count as usize,
         })
     }
 }
 impl Iterator for BlockBoxIter {
     type Item = BlockPos;
+    #[inline]
     fn next(&mut self) -> Option<Self::Item> {
-        if self.index == self.count {
+        if self.remaining == 0 {
             return None;
         }
-        let mut index = self.index;
-        let mut point = self.start;
-        for axis in self.axes {
-            let i = axis as usize;
-            let offset = index % self.sizes[i];
-            index /= self.sizes[i];
-            point[i] = point[i].wrapping_add(self.steps[i].wrapping_mul(offset as i32));
+        let [x, y, z] = self.point;
+        self.remaining -= 1;
+        // Carry to the next axis only at the end of this row or plane.
+        // The final cell never needs to step beyond its endpoint.
+        if self.remaining != 0 {
+            for axis in self.axes {
+                let i = axis as usize;
+                if self.point[i] != self.end[i] {
+                    self.point[i] = self.point[i].wrapping_add(self.steps[i]);
+                    break;
+                }
+                self.point[i] = self.start[i];
+            }
         }
-        self.index += 1;
-        Some(BlockPos::new(point[0], point[1], point[2]))
+        Some(BlockPos::new(x, y, z))
     }
     fn size_hint(&self) -> (usize, Option<usize>) {
-        let remaining = self.count - self.index;
-        (remaining, Some(remaining))
+        (self.remaining, Some(self.remaining))
     }
 }
 impl ExactSizeIterator for BlockBoxIter {}
@@ -131,6 +137,37 @@ impl BlockPos {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn carries_in_movement_order_at_integer_edges() {
+        let a = BlockPos::new(i32::MAX, -1, i32::MIN);
+        let b = BlockPos::new(i32::MAX - 1, 1, i32::MIN + 3);
+        for x in [-3.0, 0.0, 2.0] {
+            for y in [-1.0, 0.0, 1.0] {
+                for z in [-2.0, 0.0, 3.0] {
+                    let d = Vec3::new(x, y, z);
+                    let mut cells = BlockPos::between_corners_in_direction(a, b, d).unwrap();
+                    let [outer, middle, inner] = d.step_order();
+                    let mut expected: Vec<_> = BlockPos::between_closed(a, b).unwrap().collect();
+                    let coordinate = |p: &BlockPos, axis: Axis| {
+                        let v = [p.x, p.y, p.z][axis as usize];
+                        if d.component(axis) < 0.0 { !v } else { v }
+                    };
+                    expected
+                        .sort_by_key(|p| [outer, middle, inner].map(|axis| coordinate(p, axis)));
+                    assert_eq!(expected.len(), 24);
+                    for (i, p) in expected.into_iter().enumerate() {
+                        assert_eq!(cells.len(), 24 - i);
+                        assert_eq!(cells.clone().next(), Some(p));
+                        assert_eq!(cells.next(), Some(p));
+                    }
+                    assert_eq!(cells.len(), 0);
+                    assert_eq!(cells.next(), None);
+                    assert_eq!(cells.next(), None);
+                }
+            }
+        }
+    }
+
     #[test]
     fn ordering_inclusive_faces_and_value_independence() {
         let a = BlockPos::new(-1, 0, 0);
