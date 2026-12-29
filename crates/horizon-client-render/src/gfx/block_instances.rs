@@ -151,14 +151,48 @@ impl BlockInstances {
         origin: [f32; 3],
         light: u16,
     ) {
-        debug_assert!(mesh < MESHES as u32);
-        let [x, y, z] = origin.map(f32::to_bits);
         self.append(
             draws,
             cpu_vertices,
-            &[x, y, z, mesh | (u32::from(light) << 16)],
+            &Self::uniform_words(mesh, origin, light),
             true,
         );
+    }
+
+    #[inline]
+    fn uniform_words(mesh: u32, origin: [f32; 3], light: u16) -> [u32; 4] {
+        debug_assert!(mesh < MESHES as u32);
+        let [x, y, z] = origin.map(f32::to_bits);
+        [x, y, z, mesh | (u32::from(light) << 16)]
+    }
+
+    /// Append consecutive uniform blocks at one point in the entity stream.
+    /// An empty iterator must leave the preceding draw alone.
+    #[inline]
+    pub fn extend_uniform(
+        &mut self,
+        draws: &mut Vec<PreparedModelDraw>,
+        cpu_vertices: u32,
+        blocks: impl Iterator<Item = (u32, [f32; 3], u16)>,
+    ) {
+        let first = self.instances.len();
+        for (mesh, origin, light) in blocks {
+            self.instances
+                .extend_from_slice(&Self::uniform_words(mesh, origin, light));
+        }
+        let count = (self.instances.len() - first) / 4;
+        if count != 0 {
+            self.finish_run(
+                draws,
+                cpu_vertices,
+                Run {
+                    first: first as u32,
+                    count: count as u32,
+                    uniform: true,
+                },
+                4,
+            );
+        }
     }
 
     #[inline]
@@ -171,14 +205,34 @@ impl BlockInstances {
     ) {
         let first = self.instances.len() as u32;
         self.instances.extend_from_slice(words);
+        self.finish_run(
+            draws,
+            cpu_vertices,
+            Run {
+                first,
+                count: 1,
+                uniform,
+            },
+            words.len() as u32,
+        );
+    }
+
+    #[inline]
+    fn finish_run(
+        &mut self,
+        draws: &mut Vec<PreparedModelDraw>,
+        cpu_vertices: u32,
+        next: Run,
+        width: u32,
+    ) {
         if let Some(draw) = draws.last()
             && draw.generation == RUN
             && draw.cpu_vertices == cpu_vertices
             && let Some(run) = self.runs.get_mut(draw.slot as usize)
-            && run.uniform == uniform
-            && run.first + run.count * words.len() as u32 == first
+            && run.uniform == next.uniform
+            && run.first + run.count * width == next.first
         {
-            run.count += 1;
+            run.count += next.count;
             return;
         }
         draws.push(PreparedModelDraw {
@@ -187,11 +241,7 @@ impl BlockInstances {
             slot: self.runs.len() as u32,
             instance: PreparedModelInstance::zeroed(),
         });
-        self.runs.push(Run {
-            first,
-            count: 1,
-            uniform,
-        });
+        self.runs.push(next);
     }
 
     pub fn is_empty(&self) -> bool {
@@ -473,6 +523,29 @@ mod tests {
             bytemuck::from_bytes(bytemuck::cast_slice(&blocks.instances[END..END + 7]));
         assert_eq!(wide.lights, faces);
         assert_eq!(blocks.instances[END + 10], 0x0ff00001);
+
+        let mut batched = BlockInstances::default();
+        let mut joined = Vec::new();
+        batched.push_uniform(&mut joined, 0, 63, xyz, 0);
+        batched.extend_uniform(&mut joined, 24, std::iter::empty());
+        batched.extend_uniform(&mut joined, 0, (1..=u16::MAX).map(|l| (63, xyz, l)));
+        batched.push(&mut joined, 0, 0, xyz, faces);
+        batched.extend_uniform(&mut joined, 0, std::iter::once((1, xyz, 0x0ff0)));
+        assert_eq!(batched.instances, blocks.instances);
+        assert_eq!(batched.runs, blocks.runs);
+        assert_eq!(joined.len(), draws.len());
+        batched.extend_uniform(&mut joined, 24, [(3, xyz, 0), (2, xyz, 1)].into_iter());
+        assert_eq!(joined.len(), 4);
+        assert_eq!(joined[3].cpu_vertices, 24);
+        assert_eq!(joined[3].slot, 3);
+        assert_eq!(
+            batched.runs[3],
+            Run {
+                first: END as u32 + 11,
+                count: 2,
+                uniform: true
+            }
+        );
     }
 
     /// Blocks join one run until vertices of the entity stream come between them, which keeps

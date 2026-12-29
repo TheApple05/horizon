@@ -130,8 +130,6 @@ struct Pose {
     id: u32,
     previous: Vec3,
     position: Vec3,
-    rotation: [f32; 2],
-    ticks: u32,
     fuse: i32,
 }
 
@@ -141,8 +139,6 @@ impl Pose {
             id: t.id,
             previous: t.previous,
             position: t.position,
-            rotation: t.rotation,
-            ticks: t.ticks,
             fuse: t.fuse,
         }
     }
@@ -152,8 +148,6 @@ impl Pose {
             id: t.id,
             previous: t.position,
             position: t.position,
-            rotation: [0.0; 2],
-            ticks: 0,
             fuse: 1,
         }
     }
@@ -194,7 +188,8 @@ impl Pose {
         Cube {
             id: self.id,
             o,
-            packed,
+            // Two packed light components, each in one byte.
+            packed: packed as u16,
             scale,
             lit,
         }
@@ -205,25 +200,20 @@ impl Pose {
 struct Cube {
     id: u32,
     o: glam::Vec3,
-    packed: u32,
+    packed: u16,
     scale: f32,
     lit: bool,
 }
 
 /// Immutable result of the frame's visibility, light and animation calculations.
-pub(super) struct Visible {
+struct Visible {
     join: JoinSeq,
     cube: Cube,
 }
 
-impl Joined for Visible {
-    fn join_seq(&self) -> JoinSeq {
-        self.join
-    }
-    fn set_join_seq(&mut self, join: JoinSeq) {
-        self.join = join;
-    }
-}
+// Spread fuses mix flashing and unlit blocks before either one swells.
+// Remember the exact scale bits and optional mesh of each variant.
+type MeshCache = [Option<(u32, Option<u32>)>; 2];
 
 #[derive(Default)]
 struct Part {
@@ -253,7 +243,7 @@ impl Batches {
         self.used = 0;
     }
 
-    pub(super) fn iter(&mut self) -> impl Iterator<Item = &Visible> {
+    fn iter(&mut self) -> impl Iterator<Item = &Visible> {
         self.parts[..self.used].iter_mut().flat_map(|slot| {
             slot.get_mut()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -314,7 +304,7 @@ impl Batches {
 
 /// A contiguous TNT run can't interleave with another family. Return both
 /// buffers before the merge invokes any other drawer or mod callback.
-pub(super) struct InstanceRun<'a> {
+struct InstanceRun<'a> {
     blocks: std::cell::RefMut<'a, BlockInstances>,
     draws: std::cell::RefMut<'a, Vec<PreparedModelDraw>>,
 }
@@ -348,6 +338,13 @@ impl Joined for RenderRow {
 // Each page encloses both interpolation endpoints. A camera-facing
 // block may need its shadow even when the whole page is off screen.
 const PAGE: usize = 16;
+#[derive(PartialEq, Eq)]
+enum Coverage {
+    Outside,
+    Partial,
+    Inside,
+}
+
 #[derive(Clone, Copy)]
 struct PageBounds {
     lo: glam::DVec3,
@@ -383,24 +380,38 @@ impl PageBounds {
         range: f64,
         shadows: bool,
         f: Option<&horizon_client::gfx::JoinedFrusta>,
-    ) -> (bool, bool) {
+    ) -> (Coverage, bool) {
         use glam::DVec3;
         if self.lo.abs().max(self.hi.abs()).max_element() > 1.0e9 {
-            return (true, shadows);
+            return (Coverage::Partial, shadows);
         }
         // The extra metre covers rounding of both interpolation forms.
-        let v = (self.lo - camera).max(camera - self.hi).max(DVec3::ZERO);
-        let closest = v.length_squared();
+        let a = self.lo - camera;
+        let b = self.hi - camera;
+        let closest = a.max(-b).max(DVec3::ZERO).length_squared();
         let casts = shadows && closest <= 21.0 * 21.0;
-        let models = closest <= (range + 1.0) * (range + 1.0)
-            && f.is_none_or(|frustum| {
-                // Outer extent 0.98 plus 0.5 for the visibility box,
-                // strictly under two even at the world limits.
-                frustum.intersects(
-                    (self.lo - camera - DVec3::splat(2.0)).as_vec3(),
-                    (self.hi - camera + DVec3::splat(2.0)).as_vec3(),
-                )
-            });
+        if closest > (range + 1.0) * (range + 1.0) {
+            return (Coverage::Outside, casts);
+        }
+        let Some(view) = f else {
+            // Includes warped cameras. Always ask about each model.
+            return (Coverage::Partial, casts);
+        };
+        // Outer extent 0.98 plus 0.5 for the visibility box, strictly
+        // under two even at the world limits. Full coverage also requires
+        // the farthest possible current position to pass the range test.
+        let lo = (a - DVec3::splat(2.0)).as_vec3();
+        let hi = (b + DVec3::splat(2.0)).as_vec3();
+        let models = if !view.intersects(lo, hi) {
+            Coverage::Outside
+        } else if range > 1.0
+            && a.abs().max(b.abs()).length_squared() < (range - 1.0) * (range - 1.0)
+            && view.contains(lo, hi)
+        {
+            Coverage::Inside
+        } else {
+            Coverage::Partial
+        };
         (models, casts)
     }
 }
@@ -614,7 +625,7 @@ impl Game<'_> {
             let planar = frustum.filter(|f| f.is_unwarped());
             // When a blast scatters the rows, even a small batch can
             // span most of the scene. Skip broad-phase work if none
-            // of eight evenly spaced boxes can reject a single model run.
+            // of eight evenly spaced boxes can classify a whole run.
             // This only chooses between two exact paths.
             let pages = if pages.is_empty() {
                 pages
@@ -626,6 +637,7 @@ impl Game<'_> {
                         local[i * local.len() / 8]
                             .check(camera, range, false, planar)
                             .0
+                            == Coverage::Partial
                     })
                 {
                     &[]
@@ -640,11 +652,11 @@ impl Game<'_> {
             };
             for (index, part) in part.chunks(page_size).enumerate() {
                 let (models, collect_shadows) = if pages.is_empty() {
-                    (true, collect_shadows)
+                    (Coverage::Partial, collect_shadows)
                 } else {
                     pages[index].check(camera, range, collect_shadows, planar)
                 };
-                if !models && !collect_shadows {
+                if models == Coverage::Outside && !collect_shadows {
                     continue;
                 }
                 for row in part {
@@ -663,16 +675,19 @@ impl Game<'_> {
                         }
                         continue;
                     }
-                    if !models || hidden == Some(t.id) {
+                    if models == Coverage::Outside || hidden == Some(t.id) {
                         continue;
                     }
-                    let position = at(t.position);
-                    let (lo, hi) = standing_box(at(t.previous), position, alpha, size, size, 0.0);
-                    let Some((lo, hi)) = relative_box(camera, position, range, lo, hi) else {
-                        continue;
-                    };
-                    if frustum.is_some_and(|v| !v.intersects(lo, hi)) {
-                        continue;
+                    if models != Coverage::Inside {
+                        let position = at(t.position);
+                        let (lo, hi) =
+                            standing_box(at(t.previous), position, alpha, size, size, 0.0);
+                        let Some((lo, hi)) = relative_box(camera, position, range, lo, hi) else {
+                            continue;
+                        };
+                        if frustum.is_some_and(|v| !v.intersects(lo, hi)) {
+                            continue;
+                        }
                     }
                     let (_, packed, feet) = t.place(&mut light_at, camera, alpha);
                     out.visible.push(Visible {
@@ -684,21 +699,65 @@ impl Game<'_> {
         });
     }
 
-    pub(super) fn tnt_run(&self) -> InstanceRun<'_> {
+    fn tnt_run(&self) -> InstanceRun<'_> {
         InstanceRun {
             blocks: self.block_instances.borrow_mut(),
             draws: self.prepared_model_draws.borrow_mut(),
         }
     }
 
-    pub(super) fn visible_tnt_drawer(
-        &self,
-    ) -> impl FnMut(&Visible, &mut Vec<Vertex>, &mut InstanceRun<'_>) + '_ {
+    // Follow the merge contract in entity_draw::family. The prepared path
+    // has no per-entity mod callback. Only borrow both instance buffers
+    // during our turn, so another family can use them between prefixes.
+    pub(super) fn visible_tnt_family<'a>(
+        &'a self,
+        batches: &'a mut Batches,
+    ) -> impl FnMut(Option<JoinSeq>, &mut Vec<Vertex>) -> JoinSeq + 'a {
+        let mut rows = batches.iter().peekable();
         let mut submit = self.cube_drawer();
-        move |t, out, run| submit(t.cube, Some(run), out)
+        let mut last = [None; 2];
+        move |until, out| {
+            let Some(until) = until else {
+                return rows.peek().map_or(JoinSeq::MAX, |e| e.join);
+            };
+            let mut run = self.tnt_run();
+            while let Some(&e) = rows.peek() {
+                if e.join > until {
+                    return e.join;
+                }
+                submit(e.cube, Some(&mut run), out, &mut last);
+                rows.next();
+                // The first model establishes the exact mesh in stream order.
+                // During swelling or a CPU fallback keep using the scalar path.
+                if e.cube.scale != 1.0 || !matches!(last[e.cube.lit as usize], Some((_, Some(_)))) {
+                    continue;
+                }
+                run.blocks.extend_uniform(
+                    &mut run.draws,
+                    out.len() as u32,
+                    std::iter::from_fn(|| {
+                        let row = rows.peek()?;
+                        if row.join > until {
+                            return None;
+                        }
+                        let c = row.cube;
+                        let (bits, mesh) = last[c.lit as usize]?;
+                        if c.scale.to_bits() != bits {
+                            return None;
+                        }
+                        let index = mesh?;
+                        rows.next();
+                        Some((index, c.o.to_array(), c.packed))
+                    }),
+                );
+            }
+            JoinSeq::MAX
+        }
     }
 
-    fn cube_drawer(&self) -> impl FnMut(Cube, Option<&mut InstanceRun<'_>>, &mut Vec<Vertex>) + '_ {
+    fn cube_drawer(
+        &self,
+    ) -> impl FnMut(Cube, Option<&mut InstanceRun<'_>>, &mut Vec<Vertex>, &mut MeshCache) + '_ {
         let mut fallback = None;
         let load_sprites = || {
             let state = self.pack.assets.registry.default_state("minecraft:tnt")?;
@@ -729,8 +788,6 @@ impl Game<'_> {
             }
             Some(sprites)
         };
-        // Spread fuses mix flashing and unlit blocks even before any swelling.
-        let mut last = [None; 2];
         move |Cube {
                   id,
                   o,
@@ -739,7 +796,8 @@ impl Game<'_> {
                   lit,
               },
               run: Option<&mut InstanceRun<'_>>,
-              out: &mut Vec<Vertex>| {
+              out: &mut Vec<Vertex>,
+              last: &mut MeshCache| {
             let start = out.len();
             if let Some(run) = run {
                 let slot = &mut last[lit as usize];
@@ -751,7 +809,14 @@ impl Game<'_> {
                         };
                         let mesh = run.blocks.tnt_mesh(scale, lit, || {
                             let mut cube = Vec::with_capacity(24);
-                            write_cube(glam::Vec3::ZERO, scale, lit, sprites, packed, &mut cube);
+                            write_cube(
+                                glam::Vec3::ZERO,
+                                scale,
+                                lit,
+                                sprites,
+                                u32::from(packed),
+                                &mut cube,
+                            );
                             cube
                         });
                         *slot = Some((scale.to_bits(), mesh));
@@ -764,14 +829,14 @@ impl Game<'_> {
                         start as u32,
                         mesh,
                         o.to_array(),
-                        packed as u16,
+                        packed,
                     );
                     return;
                 }
                 self.mark_motion(start, Self::MOTION_OBJECT | u64::from(id));
             }
             if let Some(sprites) = *fallback.get_or_insert_with(load_sprites) {
-                write_cube(o, scale, lit, sprites, packed, out);
+                write_cube(o, scale, lit, sprites, u32::from(packed), out);
             }
         }
     }
@@ -798,7 +863,7 @@ impl Game<'_> {
         let done = self.completed_tnt();
         move |t, out| {
             if !done.is_some_and(|ids| ids.contains(t.id)) {
-                draw(Pose::live(t), out);
+                draw(Pose::live(t), t.rotation, t.ticks, out);
             }
         }
     }
@@ -837,7 +902,7 @@ impl Game<'_> {
         let done = self.completed_tnt();
         move |t, out| {
             if !done.is_some_and(|ids| ids.contains(t.id)) {
-                draw(Pose::retired(t), out);
+                draw(Pose::retired(t), [0.0; 2], 0, out);
             }
         }
     }
@@ -847,8 +912,9 @@ impl Game<'_> {
         camera: glam::DVec3,
         alpha: f64,
         count: usize,
-    ) -> impl FnMut(Pose, &mut Vec<Vertex>) + '_ {
+    ) -> impl FnMut(Pose, [f32; 2], u32, &mut Vec<Vertex>) + '_ {
         let mut submit = self.cube_drawer();
+        let mut last = [None; 2];
         let mut light_at = self.world.lights_by_column();
         let mod_renderer = super::native_entity_renderers::tnt_renderer();
         let instanced = count >= 32 && mod_renderer.is_none() && self.instances_entity_blocks();
@@ -856,7 +922,7 @@ impl Game<'_> {
             glam::DVec3::splat(PrimedTnt::SIZE),
             self.view_scale(),
         );
-        move |t, out| {
+        move |t, rotation, ticks, out| {
             // LevelExtractor: the camera entity is not drawn from its own eyes.
             if self.hides_as_camera(t.id) {
                 return;
@@ -888,8 +954,8 @@ impl Game<'_> {
                     super::entity_culling::at(t.previous),
                     super::entity_culling::at(t.position),
                 )
-                .turned(None, t.rotation)
-                .aged(t.ticks as f32)
+                .turned(None, rotation)
+                .aged(ticks as f32)
                 .lit(packed)
                 .seen(sight.camera)
                 .in_run()
@@ -902,9 +968,9 @@ impl Game<'_> {
                     mod_api::__private::built::EntityRenderState {
                         id: t.id,
                         partial,
-                        age: t.ticks as f32 + partial,
-                        yaw: t.rotation[0],
-                        pitch: t.rotation[1],
+                        age: ticks as f32 + partial,
+                        yaw: rotation[0],
+                        pitch: rotation[1],
                         living: None,
                         item: None,
                         values: Default::default(),
@@ -922,7 +988,7 @@ impl Game<'_> {
                 let transform = mod_api::EntityTransform::new(
                     [t.position.x, t.position.y, t.position.z],
                     [t.previous.x, t.previous.y, t.previous.z],
-                    t.rotation,
+                    rotation,
                     None,
                 );
                 if self.mod_entity_renderer_geometry(
@@ -935,7 +1001,7 @@ impl Game<'_> {
                 }
             }
             let mut run = instance.then(|| self.tnt_run());
-            submit(t.cube(feet, alpha, packed), run.as_mut(), out);
+            submit(t.cube(feet, alpha, packed), run.as_mut(), out, &mut last);
             if !sight.camera {
                 self.ray_only(out, start);
             }
@@ -1106,8 +1172,9 @@ mod tests {
                 let mut actual = Vec::new();
                 {
                     let mut submit = game.cube_drawer();
+                    let mut last = [None; 2];
                     for cube in &rows {
-                        submit(cube.cube, None, &mut actual);
+                        submit(cube.cube, None, &mut actual, &mut last);
                     }
                 }
                 assert_eq!(rows.len() * 24, scalar.len());
