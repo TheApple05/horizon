@@ -398,12 +398,23 @@ impl Game<'_> {
         }
         if args == ["clip", "start"] {
             let renderer = self.renderer.as_mut().ok_or("no renderer")?;
-            return Ok(json!({"size": renderer.begin_live_sample()?}));
+            let size = renderer.begin_live_sample()?;
+            // The game mixer writes the WAV in output frames. Take its
+            // cursor beside the live sampler's origin, after GPU setup.
+            let audio = self.audio.capture_snapshot();
+            return Ok(json!({
+                "size": size,
+                "audio_frame": audio.active.then_some(audio.frames_pushed),
+            }));
         }
         if args == ["clip", "finish"] {
             let renderer = self.renderer.as_mut().ok_or("no renderer")?;
+            let audio = self.audio.capture_snapshot();
             let (frames, micros) = renderer.finish_live_sample()?;
-            return Ok(json!({"frames":frames,"elapsed_us":micros}));
+            return Ok(json!({
+                "frames": frames, "elapsed_us": micros,
+                "audio_end_frame": audio.active.then_some(audio.frames_pushed),
+            }));
         }
         if args == ["effects"] {
             return Ok(json!({

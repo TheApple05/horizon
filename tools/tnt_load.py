@@ -307,6 +307,14 @@ def stage(args, ctl, report):
 def finish_clip(ctl, report, folder):
     clip = report["clip"]
     clip.update(ctl("tnt-bench clip finish", timeout=30))
+    if report.get("showcase"):
+        take = ctl("audio record stop", timeout=30)
+        if (not take["frames_written"] or take["failed"] or take["active"]
+                or take["finalizing"] or take["frames_written"] != take["frames_pushed"]):
+            raise RuntimeError("incomplete game mix")
+        if not 0 <= clip["audio_frame"] < clip["audio_end_frame"] <= take["frames_written"]:
+            raise RuntimeError("invalid sample range")
+        clip["audio"] = take
     width, height = clip["size"]
     size = width * height * 3 + 4
     path = folder / "live.rgb"
@@ -421,6 +429,14 @@ def maneuvers():
             (2, "turn 45 -10"), (2.6, "key a up"), (2.7, "turn -21 -9")]
 
 
+def showcase_moves():
+    # Keep the subject in the frame. Stress runs still use the sharp
+    # reversals above and measure input delay separately.
+    return [(0, "key d down"), (.46, "key d up"), (.7, "key space down"),
+            (1, "key space up"), (1.27, "key a down"), (2.21, "key a up"),
+            (3.15, "key d down"), (3.62, "key d up")]
+
+
 def observe(args, ctl, report, proc, observer=None):
     actions = []
     # Begin at the same approach to ignition on both builds, including
@@ -450,6 +466,8 @@ def observe(args, ctl, report, proc, observer=None):
             if proc.poll() is not None:
                 raise RuntimeError(f"game exited with {proc.returncode}")
             if args.clip and "clip" not in report and (len(rows) >= approach or seen):
+                if report.get("showcase"):
+                    ctl(f"audio record start {args.out / 'game.wav'}")
                 report["clip"] = ctl("tnt-bench clip start")
                 report["clip"].update(tick=len(rows), started_s=now-start)
             ready = not loaded or (samples and rows and samples[-1]["tracked"] == report["count"])
@@ -459,10 +477,12 @@ def observe(args, ctl, report, proc, observer=None):
                         sample=len(samples)-1, tracked=samples[-1]["tracked"], tick=len(rows),
                         time=samples[-1]["t"])
                 turn_start = now - start
-                actions = [(turn_start + t, key) for t, key in maneuvers()]
+                moves = showcase_moves() if report.get("showcase") else maneuvers()
+                actions = [(turn_start + t, key) for t, key in moves]
                 report["turn_start_tick"] = len(rows)
                 maneuver = False
-                next_pan = turn_start + 3.25
+                if not report.get("showcase"):
+                    next_pan = turn_start + 3.25
             if not actions and now - start >= next_pan and rows and (rows[-1]["live"] or not seen):
                 # Continue steering during long turns. Issue no burst of overdue
                 # commands if the previous frame stalled.
@@ -853,6 +873,10 @@ def session(args, report, world="Load"):
             env.pop("HORIZON_NO_AUDIO", None)
             env["HORIZON_TEST_SILENT_SINK"] = "1"
             report["options"] = report["options"].replace("soundCategory_master:0.0", "soundCategory_master:1.0")
+            if getattr(args, "showcase", False):
+                # Only the isolated capture instance. Keep normal game
+                # effects and the live mix, excluding background music.
+                report["options"] += "\nsoundCategory_music:0.0\nsoundCategory_record:0.0\n"
             (root / "options.txt").write_text(report["options"])
         report["start_frozen"] = bool(world and getattr(args, "start_frozen", False))
         if report["start_frozen"]:
@@ -1049,6 +1073,15 @@ def run(args):
             return
         with other_player(args, ctl, report) as other:
             stage(args, ctl, report)
+            if args.showcase:
+                muted = ("soundCategory_music", "soundCategory_record")
+                levels = ctl("options-get " + " ".join(muted))["options"]
+                if any(float(levels[k]["value"]) != 0.0 for k in muted):
+                    raise RuntimeError("showcase requires music and jukebox levels at zero")
+                report["showcase"] = True
+                ctl("key f1 tap")
+                aim = 200 if args.scene == "chain" else 200 - args.side // 2
+                ctl(f"look-at 0 {aim} 0")
             handler = None
             if other:
                 guest, guest_memory = other
@@ -1176,6 +1209,8 @@ def main():
     p.add_argument("--floor", action="store_true")
     p.add_argument("--reload", action="store_true")
     p.add_argument("--clip", action="store_true", help="sample up to 15 s of the live host view at 60 Hz")
+    p.add_argument("--showcase", action="store_true",
+                   help="take a clean solo clip with gentle steering and game sound effects")
     p.add_argument("--lan", action="store_true", help="second real game, loopback only")
     p.add_argument("--shots", action="store_true")
     p.add_argument("--mix", action="store_true", help="full mixer with silent device output in testing builds")
@@ -1196,6 +1231,8 @@ def main():
         p.error("invalid size, time limit or ticks")
     if args.clip and (args.shots or args.mode != "realtime" or args.width * args.height > 1920 * 1080):
         p.error("take the live clip in a separate real-time run up to 1080p")
+    if args.showcase and (not args.clip or not args.mix or args.lan or args.flight == "still"):
+        p.error("--showcase requires --clip --mix and solo Creative or Spectator flight")
     if args.fixed_spectator and (args.lan or args.flight != "still"):
         p.error("--fixed-spectator needs a stationary solo camera")
     if args.flight != "still" and args.mode != "realtime":
