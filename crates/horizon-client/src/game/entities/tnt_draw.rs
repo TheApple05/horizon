@@ -231,6 +231,7 @@ pub(super) struct Batches {
     camera: glam::DVec3,
     parts: Vec<std::sync::Mutex<Part>>,
     used: usize,
+    input_len: usize,
 }
 
 impl Batches {
@@ -262,6 +263,7 @@ impl Batches {
         } else if self.used != 0 {
             self.parts.truncate(self.used);
         }
+        self.input_len = count;
         self.used = 0;
     }
 
@@ -293,7 +295,13 @@ impl Batches {
         // throwing away the cached poses or reallocating one enormous run.
         let helpers = horizon_threads::sizing::for_pool(horizon_threads::sizing::Pool::TickHelper);
         let parts = (helpers + 1) * 4;
-        let chunk = rows.len().div_ceil(parts).next_multiple_of(PAGE);
+        // The cached prefix and the live remainder use the same run size.
+        // Moving their boundary should not resize every worker's output.
+        let chunk = self
+            .input_len
+            .max(rows.len())
+            .div_ceil(parts)
+            .next_multiple_of(PAGE);
         let count = rows.len().div_ceil(chunk);
         let first = self.used;
         self.used += count;
@@ -445,10 +453,10 @@ struct RenderRows {
 
 impl RenderRows {
     /// Build only after the same generation is drawn twice. Never copy
-    /// an entire crowded list on one frame. While the snapshot fills or
-    /// changes, the caller continues to gather from all live entities.
+    /// an entire crowded list on one frame. As it fills, use each complete
+    /// page immediately. A new generation starts with the full live list.
     fn current(&mut self, tnts: &Sweep<PrimedTnt>) -> Option<(&[RenderRow], &[PageBounds])> {
-        const PER_FRAME: usize = 32_768;
+        const PER_FRAME: usize = 131_072;
         let n = tnts.len();
         let stamp = tnts.stamp();
         if self.stamp != Some(stamp) || self.count != n {
@@ -487,7 +495,7 @@ impl RenderRows {
                 self.pages.push(bounds);
             }
         }
-        (self.rows.len() == n).then_some((&self.rows, &self.pages))
+        Some((&self.rows, &self.pages))
     }
 }
 
@@ -587,31 +595,12 @@ impl Game<'_> {
         if live {
             let stamp = self.tnts.stamp();
             let collect = self.settings.entity_shadows && !shadows.current(stamp, camera, alpha);
-            if cache && let Some((rows, pages)) = out.inputs.current(&self.tnts) {
-                self.gather_tnt(
-                    rows,
-                    pages,
-                    |r| r.pose,
-                    camera,
-                    alpha,
-                    collect,
-                    &mut out.live,
-                );
+            let ready = if cache {
+                out.inputs.current(&self.tnts)
             } else {
-                for slice in self.tnts.parts().slices() {
-                    if !slice.is_empty() {
-                        self.gather_tnt(
-                            slice,
-                            &[],
-                            Pose::live,
-                            camera,
-                            alpha,
-                            collect,
-                            &mut out.live,
-                        );
-                    }
-                }
-            }
+                None
+            };
+            self.gather_live_tnt(ready, camera, alpha, collect, &mut out.live);
             if collect {
                 shadows.gathered(stamp, camera, alpha, out.live.shadows());
             }
@@ -628,6 +617,34 @@ impl Game<'_> {
             );
         }
         (live, retired)
+    }
+
+    fn gather_live_tnt(
+        &self,
+        ready: Option<(&[RenderRow], &[PageBounds])>,
+        camera: glam::DVec3,
+        alpha: f64,
+        collect: bool,
+        out: &mut Batches,
+    ) {
+        // RenderRows copies Sweep::iter() in join order, which can span
+        // both slices. Skip precisely those rows on the live walk.
+        let mut skip = 0;
+        if let Some((rows, pages)) = ready {
+            self.gather_tnt(rows, pages, |r| r.pose, camera, alpha, collect, out);
+            skip = rows.len();
+            if skip == self.tnts.len() {
+                return;
+            }
+        }
+        for slice in self.tnts.parts().slices() {
+            if skip >= slice.len() {
+                skip -= slice.len();
+                continue;
+            }
+            self.gather_tnt(&slice[skip..], &[], Pose::live, camera, alpha, collect, out);
+            skip = 0;
+        }
     }
 
     fn gather_tnt<T: Joined + Sync>(
@@ -1231,7 +1248,20 @@ mod tests {
                 // host exercises several reused runs and an incomplete tail.
                 let chunk: usize = if alpha < 0.5 { 2081 } else { 4181 };
                 let mut inputs = std::mem::take(&mut game.entity_draw.tnt.inputs);
-                if let Some((rows, pages)) = inputs.current(&game.tnts) {
+                let ready = inputs.current(&game.tnts);
+                if alpha == 0.375 {
+                    // A partial snapshot ends on a page boundary inside
+                    // the live list, including a run of swollen charges.
+                    let (rows, pages) = ready.unwrap();
+                    let prefix = PAGE * 128;
+                    game.gather_live_tnt(
+                        Some((&rows[..prefix], &pages[..prefix / PAGE])),
+                        camera,
+                        alpha,
+                        true,
+                        &mut selected,
+                    );
+                } else if let Some((rows, pages)) = ready {
                     let chunk = chunk.next_multiple_of(PAGE);
                     for (i, part) in rows.chunks(chunk).enumerate() {
                         game.gather_tnt(
