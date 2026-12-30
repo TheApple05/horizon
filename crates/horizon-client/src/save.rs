@@ -5790,9 +5790,13 @@ impl SaveDir {
             )?
             .ok_or("saved chunk disappeared")?;
             let mut root = if let Some(cache) = sections.as_deref_mut() {
-                let (root, range) = cache.read(&record)?;
-                field = range;
-                root
+                match cache.read_at(&record, x, z)? {
+                    lod_sections::Observed::Cached(columns) => return Ok(Some(columns)),
+                    lod_sections::Observed::Parsed(root, range) => {
+                        field = range;
+                        root
+                    }
+                }
             } else {
                 record.nbt(Limits::default())?
             };
@@ -5803,9 +5807,7 @@ impl SaveDir {
         };
         check_chunk_address(root, x, z)?;
         // Proto saves may still be missing decoration from their neighbors.
-        if text(root.tag.get("Status"))
-            .is_some_and(|status| status != "minecraft:full" && status != "full")
-        {
+        if !lod_status_ready(root) {
             return Ok(None);
         }
         // The decoder reads only sections. Every record still passes its
@@ -5827,6 +5829,17 @@ impl SaveDir {
         .map(Some)
         .ok_or_else(|| "invalid saved terrain".into())
     }
+}
+
+fn lod_status_ready(root: &NamedTag) -> bool {
+    text(root.tag.get("Status")).is_none_or(|s| s == "minecraft:full" || s == "full")
+}
+
+fn valid_lod_header(root: &NamedTag, x: i32, z: i32) -> bool {
+    // The abbreviated tree must never reach the data fixer or a column decoder.
+    root.tag.get("DataVersion") == Some(&Tag::Int(DATA_VERSION))
+        && check_chunk_address(root, x, z).is_ok()
+        && lod_status_ready(root)
 }
 
 fn check_chunk_address(root: &NamedTag, x: i32, z: i32) -> Result<()> {

@@ -313,6 +313,39 @@ snapshots and measure random reads, temporary bytes, recovery, physical
 allocation and frame effects before selecting any shipped format. HLP2 is
 an experiment only.
 
+## Reusing verified section lists
+
+In a wide saved grid the same terrain can appear under different timestamps,
+coordinates and extension tags. The reader still fetches and decompresses each
+record. For disk input it can avoid building a second tree for a repeated list
+while the decoded columns are live. Pending edits take their usual path.
+
+A candidate starts at the previous offset or at a list label found in the first
+4 KiB. Two short comparisons suggest one length. A recent hash is a filter.
+Every byte from the type through the end of the field must match the previously
+parsed field. At most 4 KiB outside the field can take this path.
+
+The normal NBT parser reads the surrounding bytes with one empty list in that
+position. The parser must identify exactly this replacement as the **last**
+direct `sections` field of the root. This rejects lookalikes inside arrays,
+nested tags and shadowed fields. The original record must fit the byte limit.
+The unchanged list already passed the same depth checks at that position.
+Reserve one node per original field byte, an upper bound even for byte lists.
+The new root must have the current integer data version, the requested address
+and a status accepted by the ordinary reader. Any uncertainty returns to a
+full parse. Only complete records can reach an upgrade or terrain decode.
+Run `cargo test --locked -p horizon-client-lib --lib save::lod_sections::`
+and the same command with `save::lod_tests::` for grid delivery and edits.
+
+A generated file replay held the writer, parents and fresh reader fixed. At
+49,152 chunks with 16 recurring layouts per region, the sum of process CPU
+times fell 18.5% over eight pairs. Elapsed time improved in seven pairs.
+The separate reader's peak RSS rose 10.2% in aggregate. At 3,072 unique chunks
+the CPU change was unresolved (+0.01%, paired bootstrap interval −7.5% to
++7.6%, 12 pairs). These runs used memory-backed files and a separate mapping
+driver. Repeat on diverse saves with live revisions and profile the frame
+thread before attributing a gameplay gain.
+
 ## Runtime HLOD v2
 
 Horizon stores a regenerable cache. It treats v1 or a mismatched key as a

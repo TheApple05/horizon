@@ -21,28 +21,51 @@ struct Entry {
 #[derive(Default)]
 pub(super) struct GridSections {
     scratch: Vec<u8>,
+    metadata: Vec<u8>,
+    position: usize,
     entries: VecDeque<Entry>,
     bytes: usize,
     recent: VecDeque<u64>,
 }
 
 impl GridSections {
-    pub(super) fn read(
+    pub(super) fn read_at(
         &mut self,
         record: &ChunkRecord,
-    ) -> std::io::Result<(NamedTag, Option<Range<usize>>)> {
-        let result = record.nbt_into(Limits::default(), &mut self.scratch, Some("sections"));
+        x: i32,
+        z: i32,
+    ) -> std::io::Result<Observed> {
+        let limits = Limits::default();
+        self.scratch.clear();
+        let loaded =
+            record
+                .compression
+                .decode_into(&record.compressed, limits.max_bytes, &mut self.scratch);
+        if loaded.is_ok()
+            && let Some(columns) = self.probe(x, z)
+        {
+            return Ok(Observed::Cached(columns));
+        }
+        // Preserve the streaming rule. A complete root can precede a damaged tail.
+        let result =
+            horizon_world::nbt::read_named_with_field(&self.scratch, limits, Some("sections"))
+                .map(|(tag, _, field)| (tag, field))
+                .map_err(|e| {
+                    loaded.err().unwrap_or_else(|| {
+                        std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string())
+                    })
+                });
         // A single large or corrupt record must not pin its buffer for the grid.
         if self.scratch.capacity() > KEY_BYTES {
             self.scratch = Vec::new();
-            return result.map(|(root, _)| (root, None));
+            return result.map(|(root, _)| Observed::Parsed(root, None));
         }
         let (root, mut span) = result?;
         // Older records may be rewritten using information outside sections.
         if number(root.tag.get("DataVersion")) != Some(i64::from(DATA_VERSION)) {
             span = None;
         }
-        Ok((root, span))
+        Ok(Observed::Parsed(root, span))
     }
 
     pub(super) fn decode(
@@ -50,6 +73,7 @@ impl GridSections {
         span: Range<usize>,
         fresh: impl FnOnce() -> Option<LodSurfaces>,
     ) -> Option<LodSurfaces> {
+        self.position = span.start;
         let raw = &self.scratch[span];
         if raw.len() > KEY_BYTES / 2 {
             return fresh();
@@ -101,6 +125,88 @@ impl GridSections {
     }
 }
 
+pub(super) enum Observed {
+    Cached(LodSurfaces),
+    Parsed(NamedTag, Option<Range<usize>>),
+}
+
+impl GridSections {
+    fn probe(&mut self, x: i32, z: i32) -> Option<LodSurfaces> {
+        const LABEL: &[u8] = b"\x09\x00\x08sections";
+        const EMPTY: &[u8] = b"\x09\x00\x08sections\x00\x00\x00\x00\x00";
+        const EXTRA: usize = 4096;
+        if self.entries.is_empty() || self.scratch.capacity() > KEY_BYTES {
+            return None;
+        }
+        let bytes = &self.scratch;
+        let at = self.position;
+        // A candidate can start inside a string or byte array. Only the parser
+        // below can tell us if this was the last root field of this name.
+        let start = if bytes.get(at..).is_some_and(|q| q.starts_with(LABEL)) {
+            at
+        } else {
+            if self
+                .entries
+                .iter()
+                .all(|e| e.sections.len() + EXTRA < bytes.len())
+            {
+                return None;
+            }
+            bytes
+                .iter()
+                .take(EXTRA)
+                .enumerate()
+                .find_map(|(i, b)| (*b == 9 && bytes[i..].starts_with(LABEL)).then_some(i))?
+        };
+        let size = bytes.len() - start;
+        let possible = |n: usize| n <= size && n >= EMPTY.len() && bytes.len() - n <= EXTRA;
+        let cached = |n: usize| {
+            let raw = &bytes[start..start + n];
+            let hint = xxhash_rust::xxh3::xxh3_64(raw);
+            if !self.recent.contains(&hint) {
+                return None;
+            }
+            self.entries
+                .iter()
+                .find(|e| e.hint == hint && e.sections.as_ref() == raw)
+        };
+        // Bound work on long shared prefixes. Guess one length using two
+        // short comparisons, then require a full byte match and a live owner.
+        let guess = self.entries.iter().find_map(|e| {
+            let n = e.sections.len();
+            if !possible(n) {
+                return None;
+            }
+            let head = n.min(64);
+            (e.sections[..head] == bytes[start..start + head]
+                && e.sections[n - 8..] == bytes[start + n - 8..start + n])
+                .then_some(n)
+        })?;
+        let found = cached(guess)?;
+        let result = found.columns.upgrade()?;
+        let n = found.sections.len();
+        // This exact field was valid at the same depth with the same limits.
+        // Each node uses at least one byte. Reserve even the name and length
+        // bytes as nodes and fall back on any budget or structural ambiguity.
+        let mut limits = Limits::default();
+        if bytes.len() > limits.max_bytes {
+            return None;
+        }
+        limits.max_nodes = limits.max_nodes.checked_sub(n)?;
+        self.metadata.clear();
+        self.metadata.extend_from_slice(&bytes[..start]);
+        self.metadata.extend_from_slice(EMPTY);
+        self.metadata.extend_from_slice(&bytes[start + n..]);
+        let (root, _, marker) =
+            horizon_world::nbt::read_named_with_field(&self.metadata, limits, Some("sections"))
+                .ok()?;
+        if marker? != (start..start + EMPTY.len()) || !super::valid_lod_header(&root, x, z) {
+            return None;
+        }
+        Some(result)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -108,6 +214,134 @@ mod tests {
 
     fn fresh() -> Option<LodSurfaces> {
         Some(Arc::new(std::array::from_fn(|_| Default::default())))
+    }
+
+    fn repeated(x: i32, z: i32) -> ChunkRecord {
+        let section = Tag::compound([("BlockLight", Tag::ByteArray(vec![63; 2048]))]);
+        let root = NamedTag {
+            name: "".into(),
+            tag: Tag::compound([
+                ("DataVersion", Tag::Int(DATA_VERSION)),
+                ("xPos", Tag::Int(x)),
+                ("zPos", Tag::Int(z)),
+                ("LastUpdate", Tag::Long(i64::from(x))),
+                ("sections", Tag::List(vec![section])),
+                (
+                    "zExtra",
+                    Tag::ByteArray(vec![42; x.unsigned_abs() as usize % 61]),
+                ),
+            ]),
+        };
+        ChunkRecord::from_nbt(&root, Compression::None, 0, Limits::default()).unwrap()
+    }
+
+    fn loaded() -> (GridSections, LodSurfaces) {
+        let mut grid = GridSections::default();
+        let mut last = None;
+        for x in [-7, 1] {
+            let Observed::Parsed(_, Some(span)) = grid.read_at(&repeated(x, 3), x, 3).unwrap()
+            else {
+                panic!("cold key")
+            };
+            last = grid.decode(span, fresh);
+        }
+        (grid, last.unwrap())
+    }
+
+    #[test]
+    fn a_field_hit_requires_fresh_metadata_and_a_live_owner() {
+        let (mut grid, owner) = loaded();
+        let rec = repeated(-65, 8);
+        let Observed::Cached(hit) = grid.read_at(&rec, -65, 8).unwrap() else {
+            panic!("missed a repeated list")
+        };
+        assert!(Arc::ptr_eq(&owner, &hit));
+        drop(hit);
+        for (x, z) in [(-65, 9), (-64, 8)] {
+            assert!(matches!(
+                grid.read_at(&rec, x, z).unwrap(),
+                Observed::Parsed(_, Some(_))
+            ));
+        }
+        let mut changed = rec.clone();
+        let tag = changed
+            .compressed
+            .windows(10)
+            .position(|s| s == b"BlockLight")
+            .unwrap();
+        changed.compressed[tag + 128] ^= 1;
+        let Observed::Parsed(_, Some(range)) = grid.read_at(&changed, -65, 8).unwrap() else {
+            panic!("changed light")
+        };
+        assert!(!Arc::ptr_eq(&grid.decode(range, fresh).unwrap(), &owner));
+        let mut damaged = rec.clone();
+        damaged.compressed.pop();
+        assert!(grid.read_at(&damaged, -65, 8).is_err());
+        assert!(matches!(
+            grid.read_at(&rec, -65, 8).unwrap(),
+            Observed::Cached(_)
+        ));
+        drop(owner);
+        assert!(matches!(
+            grid.read_at(&rec, -65, 8).unwrap(),
+            Observed::Parsed(_, Some(_))
+        ));
+    }
+
+    #[test]
+    fn the_last_root_field_must_authorize_a_shortcut() {
+        let (mut grid, _owner) = loaded();
+        let rec = repeated(5, 7);
+        let mut raw = Vec::new();
+        let (_, span) = rec
+            .nbt_into(Limits::default(), &mut raw, Some("sections"))
+            .unwrap();
+        let span = span.unwrap();
+        let list = &raw[span.clone()];
+        let mut nested = b"\x0a\0\x04nest".to_vec();
+        nested.extend_from_slice(list);
+        nested.push(0);
+        let mut array = b"\x07\0\x03raw".to_vec();
+        array.extend_from_slice(&(list.len() as i32).to_be_bytes());
+        array.extend_from_slice(list);
+        let mut duplicate = list.to_vec();
+        duplicate.extend_from_slice(b"\x09\0\x08sections\0\0\0\0\0");
+        let mut other_version = list.to_vec();
+        other_version.extend_from_slice(b"\x03\0\x0bDataVersion");
+        other_version.extend_from_slice(&(DATA_VERSION - 1).to_be_bytes());
+        let mut proto = list.to_vec();
+        proto.extend_from_slice(b"\x08\0\x06Status\0\x07carvers");
+        for body in [nested, array, duplicate, other_version, proto] {
+            let mut altered = rec.clone();
+            altered.compressed.splice(span.clone(), body);
+            let full = altered.nbt(Limits::default()).unwrap();
+            let Observed::Parsed(actual, _) = grid.read_at(&altered, 5, 7).unwrap() else {
+                panic!("invalid shortcut")
+            };
+            assert_eq!(actual, full);
+        }
+        assert!(matches!(
+            grid.read_at(&rec, 5, 7).unwrap(),
+            Observed::Cached(_)
+        ));
+    }
+
+    #[test]
+    fn large_metadata_does_not_disable_the_following_record() {
+        let (mut grid, _owner) = loaded();
+        let rec = repeated(5, 7);
+        let mut large = rec.clone();
+        let mut extra = b"\x07\0\x03raw\0\0\x10\0".to_vec();
+        extra.resize(extra.len() + 4096, 1);
+        large.compressed.splice(3..3, extra);
+        let Observed::Parsed(_, Some(span)) = grid.read_at(&large, 5, 7).unwrap() else {
+            panic!("large metadata")
+        };
+        grid.decode(span, || panic!("lost the live owner")).unwrap();
+        assert!(matches!(
+            grid.read_at(&rec, 5, 7).unwrap(),
+            Observed::Cached(_)
+        ));
     }
 
     #[test]
@@ -258,7 +492,9 @@ mod tests {
             };
             let record =
                 ChunkRecord::from_nbt(&root, Compression::None, 0, Limits::default()).unwrap();
-            let (got, range) = grid.read(&record).unwrap();
+            let Observed::Parsed(got, range) = grid.read_at(&record, 0, 0).unwrap() else {
+                panic!("no usable key")
+            };
             assert_eq!(got, root);
             assert_eq!(range.is_some(), version == DATA_VERSION && size == 1);
             assert!(grid.scratch.capacity() <= KEY_BYTES);

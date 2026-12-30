@@ -445,7 +445,9 @@ pub fn read_named(bytes: &[u8], limits: Limits) -> Result<(NamedTag, usize), Err
 
 /// Capture only the last occurrence, just like the map. Include the type
 /// and name so identical payloads with different types cannot alias.
-pub(crate) fn read_named_with_field(
+/// Only direct fields in the root compound qualify. The returned range
+/// indexes the original input including the tag type, name and payload.
+pub fn read_named_with_field(
     bytes: &[u8],
     limits: Limits,
     key: Option<&str>,
