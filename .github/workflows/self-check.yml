@@ -1,28 +1,23 @@
-name: self-check
-# tools/pr_ready.py on a fork's free GitHub runners, one runner per part (pr_ready's PARTS), for contributors whose
-# machine is small or busy: `gh workflow run self-check.yml --repo <you>/horizon --ref <branch>`. The result job prints
-# the block to paste into the pull request, as one local run would. Started by hand and in forks only: this
-# repository's own branches have `checks`. A branch's first run compiles everything; later ones find their third-party
-# crates in the fork's Actions cache (docs/ci-runners.md#forks).
+name: Receive lease qualification
+# Fork-only run of the standard gates. All jobs check out unmodified source
+# revisions. This dispatch change stays off the pull request.
 on:
-  workflow_dispatch:
-    inputs:
-      upstream:
-        description: The repository the pull request goes to
-        default: horizon-rust/horizon
+  push:
+    branches: [agent-ci-lease-01a2be06]
+    paths: [.github/workflows/self-check.yml]
 permissions:
   contents: read
 concurrency:
   group: self-check-${{ github.ref }}
   cancel-in-progress: true
 env:
-  UPSTREAM: ${{ inputs.upstream || 'horizon-rust/horizon' }}
+  UPSTREAM: horizon-rust/horizon
   HORIZON_TELEMETRY_URL: "off"
   # A backend Linux lacks: GPU tests return early, as in `checks`. The result job's block says so.
   WGPU_BACKEND: dx12
 jobs:
   plan:
-    if: github.repository != 'horizon-rust/horizon'
+    if: github.repository == 'TheApple05/horizon' && github.ref == 'refs/heads/agent-ci-lease-01a2be06'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:
@@ -31,6 +26,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: 18a5b8efd6d163dc3140bd7fc9d702b11e2bb420
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
@@ -38,7 +34,7 @@ jobs:
       - name: Which parts does this branch need?
         id: parts
         run: |
-          git fetch --no-tags --filter=blob:none "https://github.com/$UPSTREAM.git" main
+          git fetch --no-tags --filter=blob:none "https://github.com/$UPSTREAM.git" 02d89ac248db5a6711d14b6dcb336e08a52f7cc0
           base=$(git rev-parse FETCH_HEAD)
           parts=$(python3 tools/pr_ready.py --base "$base" --list-parts)
           printf 'base=%s\nparts=%s\n' "$base" "$parts" | tee -a "$GITHUB_OUTPUT"
@@ -65,6 +61,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: 18a5b8efd6d163dc3140bd7fc9d702b11e2bb420
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
@@ -121,6 +118,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: 18a5b8efd6d163dc3140bd7fc9d702b11e2bb420
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
@@ -133,3 +131,176 @@ jobs:
         run: |
           git fetch --no-tags --filter=blob:none "https://github.com/$UPSTREAM.git" "$BASE"
           python3 tools/pr_ready.py --base "$BASE" --merge "$RUNNER_TEMP/results" | tee -a "$GITHUB_STEP_SUMMARY"
+  windows:
+    name: Windows 2025 game ${{ matrix.side }}
+    if: github.repository == 'TheApple05/horizon' && github.ref == 'refs/heads/agent-ci-lease-01a2be06'
+    runs-on: windows-2025
+    timeout-minutes: 165
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - side: reference
+            source: 02d89ac248db5a6711d14b6dcb336e08a52f7cc0
+          - side: candidate
+            source: 18a5b8efd6d163dc3140bd7fc9d702b11e2bb420
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_BUILD_JOBS: "2"
+      CMAKE_BUILD_PARALLEL_LEVEL: "2"
+      RUSTFLAGS: "-Zthreads=2"
+      CARGO_NET_RETRY: "5"
+      HORIZON_NO_AUDIO: "1"
+      HORIZON_LAUNCHER_NO_SELF_UPDATE: "1"
+      SOURCE: ${{ matrix.source }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ matrix.source }}
+          persist-credentials: false
+      - id: rust
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+          echo "version=$(cat tools/ci/rust-version)" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
+        with:
+          toolchain: ${{ steps.rust.outputs.version }}
+      - name: Build the Windows game and local command tool
+        run: |
+          cargo build --locked --profile fast -p horizon-game --bin horizon-client --features testing,horizon-client/state-digest
+          cargo build --locked --profile fast -p horizon-ctl
+          mkdir package
+          cp target/fast/horizon-{client,ctl}.exe package/
+          python tools/check_pe_arch.py x64 package/horizon-{client,ctl}.exe
+          package/horizon-client.exe --help | grep -q -- '--resources'
+          cd package
+          printf '%s\n' "$SOURCE" > revision.txt
+          sha256sum *.exe | tee sha256.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: lease-windows-${{ matrix.side }}
+          path: package
+          if-no-files-found: error
+          retention-days: 2
+  lease-model:
+    name: Receive lease interleavings
+    if: github.repository == 'TheApple05/horizon' && github.ref == 'refs/heads/agent-ci-lease-01a2be06'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: 18a5b8efd6d163dc3140bd7fc9d702b11e2bb420
+          persist-credentials: false
+          sparse-checkout: crates/horizon-mod-runtime/src
+      - name: Drive the real channel with Loom primitives
+        run: |
+          set -eu
+          dir="$RUNNER_TEMP/lease-model"
+          mkdir -p "$dir/src"
+          cp crates/horizon-mod-runtime/src/byte_channel.rs "$dir/src/byte_channel.rs"
+          cd "$dir"
+          cat > Cargo.toml <<'END_TOML'
+          [package]
+          name = "lease_model"
+          version = "0.1.0"
+          edition = "2024"
+          [dependencies]
+          loom = "=0.7.3"
+          END_TOML
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("src/byte_channel.rs")
+          s = p.read_text().split("#[cfg(test)]\nmod tests {", 1)[0]
+          assert "mod tests {" not in s
+          for marker in ("{Arc,", "atomic::{AtomicU64,"):
+              original = "use std::sync::" + marker
+              assert s.count(original) == 1, marker
+              s = s.replace(original, "use loom::sync::" + marker)
+          p.write_text(s)
+          PY
+          cat > src/main.rs <<'END_RS'
+          #![allow(dead_code)]
+          mod byte_channel;
+          use byte_channel::{message_overhead,channel,ReserveError};
+          use loom::thread;
+          use std::sync::atomic::{AtomicUsize,Ordering};
+          static TRIALS: AtomicUsize = AtomicUsize::new(0);
+          fn main(){
+              let slot=message_overhead::<usize>();
+              for case in 0..5 {
+                  let mut model=loom::model::Builder::new();
+                  if case>=2 {model.preemption_bound=Some(2)}
+                  model.check(move||{
+                      let (sender,rx)=channel(slot*2).unwrap();
+                      sender.try_send(11usize,0).unwrap();
+                      sender.try_send(22usize,0).unwrap();
+                      let mut receipts=rx.try_recv_queued_owned();
+                      let b=receipts.pop().unwrap().into_parts().1;
+                      let a=receipts.pop().unwrap().into_parts().1;
+                      match case {
+                          0=> {
+                              let t=thread::spawn(move||{
+                                  let g=sender.reserve_waiting(slot).unwrap();
+                                  assert_eq!(sender.stats().reserved_bytes,slot*2);
+                                  g.publish(33).unwrap();
+                              });
+                              drop(b);drop(a);
+                              t.join().unwrap();
+                              assert_eq!(rx.try_recv().unwrap(),33);
+                              assert_eq!(rx.stats().reserved_bytes,0);
+                          },
+                          1=>{
+                              let t=thread::spawn(move||{
+                                  match sender.reserve_waiting(slot){
+                                      Err(ReserveError::Disconnected)=>(),
+                                      _=>panic!("accepted a full channel"),
+                                  }
+                              });
+                              drop(b);drop(rx);drop(a);t.join().unwrap();
+                          },
+                          2=>{
+                              let writer=sender.clone();
+                              let u=thread::spawn(move||writer.reserve_waiting(0).unwrap().publish(44).unwrap());
+                              let v=thread::spawn(move||sender.reserve_waiting(0).unwrap().publish(55).unwrap());
+                              drop(a);drop(b);
+                              u.join().unwrap();v.join().unwrap();
+                              assert_eq!(rx.stats().reserved_bytes,slot*2);
+                              let mut out=[rx.try_recv().unwrap(),rx.try_recv().unwrap()];
+                              out.sort();assert_eq!(out,[44,55]);
+                              assert_eq!(rx.stats().reserved_bytes,0);
+                          },
+                          3=>{
+                              sender.reserve_over_budget(1).unwrap().publish(33usize).unwrap();
+                              let control=rx.try_recv_owned().unwrap();
+                              let writer=sender.clone();
+                              let u=thread::spawn(move||writer.reserve_waiting(slot).unwrap().publish(44).unwrap());
+                              let v=thread::spawn(move||sender.reserve_over_budget(0).unwrap().publish(55).unwrap());
+                              drop(b);drop(control);drop(a);
+                              u.join().unwrap();v.join().unwrap();
+                              assert_eq!(rx.stats().reserved_bytes,slot*3);
+                              let mut out=[rx.try_recv().unwrap(),rx.try_recv().unwrap()];
+                              out.sort();assert_eq!(out,[44,55]);
+                              assert_eq!(rx.stats().reserved_bytes,0);
+                          },
+                          _=>{
+                              let t=thread::spawn(move||drop(a));
+                              let u=thread::spawn(move||drop(b));
+                              sender.reserve_waiting(slot).unwrap().publish(55).unwrap();
+                              assert_eq!(rx.try_recv().unwrap(),55);
+                              t.join().unwrap();u.join().unwrap();
+                              assert_eq!(sender.stats().reserved_bytes,0);
+                          }
+                      }
+                      TRIALS.fetch_add(1,Ordering::Relaxed);
+                  });
+                  println!("case {case} checked {} schedules",TRIALS.swap(0,Ordering::Relaxed));
+              }
+          }
+          END_RS
+          cargo run --release
