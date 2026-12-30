@@ -1062,7 +1062,7 @@ struct Snapshot {
     saved: Saved,
     reduced: Reduced,
     /// The plan's tiles, to tell terrain not drawn yet from terrain out of
-    /// range (`Snapshot::planned_leaf`).
+    /// range (`Nodes::planned_region`).
     nodes: Arc<Nodes>,
 }
 static EMPTY_COLUMN: Column = Column {
@@ -2663,7 +2663,7 @@ impl Lod {
             aim,
         );
         // A tile that leaves the range before it was drawn stops being
-        // unknown to its neighbours (`Snapshot::planned_leaf`): they remesh
+        // unknown to its neighbours (`Nodes::planned_region`): they remesh
         // with walls against it, as against any terrain out of range.
         let gone: Vec<_> = self
             .plan
@@ -3290,8 +3290,9 @@ impl Snapshot {
     /// split, whatever drew it (nothing, here): the finest planned tile
     /// there. Past a split tile's out-of-range children, or past the plan,
     /// there is no terrain to wait for.
+    #[cfg(test)]
     fn planned_leaf(&self, wx: i32, wz: i32) -> bool {
-        self.nodes.planned_leaf(wx, wz)
+        self.nodes.planned_region(wx, wz).0
     }
 
     fn tile_columns(&self, key: TileKey) -> [&Column; CELLS * CELLS] {
@@ -3334,9 +3335,8 @@ impl Snapshot {
         let stride = key.size() / CELLS as i32;
         let [ox, _, oz] = key.origin();
         let columns = self.tile_columns(key);
-        // Tile footprints are aligned to the smallest active width. The
-        // selected tile cannot change within one such interval. Visited
-        // columns and pending neighbours are still checked per segment.
+        // No active tile can start strictly inside an aligned region this
+        // small. The plan can still change when the region is empty.
         let interval = 16 << (self.levels | (1 << key.level)).trailing_zeros();
         let neighbors = std::array::from_fn(|direction| {
             // A block beyond a world edge is empty. Wrapping could
@@ -3357,9 +3357,11 @@ impl Snapshot {
                     })
                     .collect();
             };
-            let mut edge = Vec::new();
+            let mut edge: Vec<mesh::EdgeColumn<'_>> = Vec::new();
             let mut until = 0;
             let mut adjacent = None;
+            let mut pending = false;
+            let mut previous_stride = 0;
             let mut offset = 0;
             while offset < key.size() {
                 let (wx, wz) = if direction < 2 {
@@ -3367,34 +3369,73 @@ impl Snapshot {
                 } else {
                     (ox + offset, across)
                 };
+                // The tile origin is aligned to every smaller tile width.
+                // Refresh both the drawn neighbour and the pending state when
+                // the aligned region ends, including mid-cell changes.
                 if offset >= until {
                     adjacent = self.neighbor_tile(wx, wz);
-                    until = (offset | (interval - 1)) + 1;
+                    let span = match adjacent {
+                        Some((_, level)) => {
+                            let mut span = key.size().min(16 << level);
+                            // A parent can stand in behind a finer tile starting inside
+                            // a cell. Only a split plan node can contain such a tile.
+                            while span > interval {
+                                let shift = span.trailing_zeros();
+                                let cell = TileKey {
+                                    x: wx >> shift,
+                                    z: wz >> shift,
+                                    level: (shift - 4) as u8,
+                                };
+                                if !self.nodes.split(&cell) {
+                                    break;
+                                }
+                                span >>= 1;
+                            }
+                            span
+                        }
+                        None => {
+                            let (wait, width) = self.nodes.planned_region(wx, wz);
+                            pending = wait;
+                            width.min(key.size())
+                        }
+                    };
+                    until = (offset | (span - 1)) + 1;
                 }
-                // Nothing drawn across the edge: still to come when planned,
-                // so no wall is drawn against it; empty past the plan.
+                // A pending neighbour suppresses walls. Past the plan, draw them.
                 let (column, neighbor_stride, unknown) = match adjacent {
                     Some(tile) => {
                         let (column, width) = self.neighbor_column(tile, wx, wz);
                         (column, width, false)
                     }
-                    None => (&EMPTY_COLUMN, stride, self.planned_leaf(wx, wz)),
+                    None => (&EMPTY_COLUMN, stride, pending),
                 };
                 let coordinate = if direction < 2 { wz } else { wx };
-                let width = (neighbor_stride - (coordinate & (neighbor_stride - 1)))
-                    .min(key.size() - offset);
+                let width =
+                    (neighbor_stride - (coordinate & (neighbor_stride - 1))).min(until - offset);
                 if offset == 0 {
                     // Estimate from the first segment. Later segments can have
                     // different strides, so bound the initial reservation.
                     let cells = (key.size() / neighbor_stride).clamp(1, CELLS as i32);
                     edge.reserve_exact(cells as usize);
                 }
-                edge.push(mesh::EdgeColumn {
-                    start: offset,
-                    end: offset + width,
-                    column,
-                    unknown,
-                });
+                // Rejoin parts of the same cell. Two resolutions can
+                // reference the same column at a boundary.
+                if previous_stride == neighbor_stride
+                    && coordinate & (neighbor_stride - 1) != 0
+                    && let Some(previous) = edge.last_mut()
+                    && previous.unknown == unknown
+                    && std::ptr::eq(previous.column, column)
+                {
+                    previous.end = offset + width;
+                } else {
+                    edge.push(mesh::EdgeColumn {
+                        start: offset,
+                        end: offset + width,
+                        column,
+                        unknown,
+                    });
+                }
+                previous_stride = neighbor_stride;
                 offset += width;
             }
             edge
@@ -5720,7 +5761,7 @@ mod tests {
         drop(new);
         lod.plan.nodes.reclaim();
         assert!(matches!(lod.plan.nodes, Storage::Local(_)));
-        assert!(lod.plan.nodes.planned_leaf(4096, -4096));
+        assert_eq!(lod.plan.nodes.planned_region(4096, -4096), (true, 16));
     }
 
     #[test]
