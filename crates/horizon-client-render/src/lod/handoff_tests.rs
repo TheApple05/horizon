@@ -37,6 +37,71 @@ fn plan(keys: &[TileKey]) -> Lod {
     lod
 }
 
+#[test]
+fn snapshots_keep_only_ready_active_levels_and_their_own_columns() {
+    let mut lod = Lod::scheduler_for_test();
+    let fine = tile(-1, 0, 0);
+    let coarse = tile(-1, 0, MAX_LEVEL);
+    let missing = tile(-1, 0, 2);
+    let hidden = tile(-1, 0, 1);
+    lod.active.insert(missing);
+    lod.ready.insert(hidden, Arc::new(vec![column(10); 256]));
+    let empty = lod.snapshot();
+    assert!(empty.samples.is_empty());
+    assert_eq!(empty.levels, 0);
+    assert!(empty.neighbor_source(-1, 0).is_none());
+
+    for (key, height) in [(coarse, 20), (fine, 30)] {
+        lod.ready.insert(key, Arc::new(vec![column(height); 256]));
+        lod.active.insert(key);
+    }
+    let both = lod.snapshot();
+    assert_eq!(both.samples.len(), 2);
+    assert_eq!(both.levels, 1 | (1 << MAX_LEVEL));
+
+    lod.active.remove(&fine);
+    Arc::make_mut(lod.ready.get_mut(&coarse).unwrap())[15] = column(40);
+    let distant = lod.snapshot();
+    assert_eq!(distant.levels, 1 << MAX_LEVEL);
+    let (source, stride) = both.neighbor_source(-1, 0).unwrap();
+    assert_eq!(stride, 1);
+    assert_eq!(source.get(), &column(30));
+    let (source, stride) = distant.neighbor_source(-1, 0).unwrap();
+    assert_eq!(stride, 1 << MAX_LEVEL);
+    assert_eq!(source.get(), &column(40));
+    assert_eq!(both.samples[&Sample::new(coarse)][15], column(20));
+}
+
+#[test]
+fn a_missing_level_never_changes_the_nearest_sample_at_signed_limits() {
+    let mut lod = Lod::scheduler_for_test();
+    let keys = |level: u8| {
+        let size = 16_i64 << level;
+        tile(
+            (i64::from(i32::MIN) / size) as i32,
+            (i64::from(i32::MAX) / size) as i32,
+            level,
+        )
+    };
+    for level in 0..=MAX_LEVEL {
+        let key = keys(level);
+        lod.active.insert(key);
+        let columns = (0..256)
+            .map(|i| column(i + 256 * i32::from(level)))
+            .collect();
+        lod.ready.insert(key, Arc::new(columns));
+    }
+    for level in 0..=MAX_LEVEL {
+        let snapshot = lod.snapshot();
+        let (source, stride) = snapshot.neighbor_source(i32::MIN, i32::MAX).unwrap();
+        assert_eq!(stride, 1 << level);
+        assert!(std::ptr::eq(source.get(), &lod.ready[&keys(level)][240]));
+        assert!(snapshot.neighbor_source(i32::MAX, i32::MIN).is_none());
+        lod.active.remove(&keys(level));
+    }
+    assert_eq!(lod.snapshot().levels, 0);
+}
+
 fn contents(
     snapshot: &Snapshot,
     key: TileKey,

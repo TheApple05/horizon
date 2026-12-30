@@ -1154,12 +1154,27 @@ fn kept_planes_match_fresh_slices_across_vertical_lattices() {
         input: input.clone(),
         axes: slice::SliceAxes::Y(0),
     };
+    let other = slice.clone();
+    let fine = [5, 17, 4];
+    let corner = [-8, 0, 12];
+    let step = [4, 8, 4];
+    // Change one horizontal key component at a time, then revisit the first plane.
     let lattices = [
-        DensityVolume::new([5, 9, 4], [-8, -64, 12], [4, 64, 4]).unwrap(),
-        DensityVolume::new([5, 17, 4], [-8, 0, 12], [4, 8, 4]).unwrap(),
+        (&slice, [5, 9, 4], [-8, -64, 12], [4, 64, 4], false),
+        (&slice, fine, corner, step, true),
+        (&slice, fine, [-9, 0, 12], step, false),
+        (&slice, fine, [-8, 0, 13], step, false),
+        (&slice, [4, 17, 4], corner, step, false),
+        (&slice, [5, 17, 3], corner, step, false),
+        (&slice, fine, corner, [8, 8, 4], false),
+        (&slice, fine, corner, [4, 8, 8], false),
+        (&other, fine, corner, step, false),
+        (&slice, fine, corner, step, true),
     ];
     let mut kept = SamplerContext::sparse().with_planes();
-    for (i, volume) in lattices.into_iter().enumerate() {
+    let mut calls = 0;
+    for (i, (slice, size, origin, stride, hit)) in lattices.into_iter().enumerate() {
+        let volume = DensityVolume::new(size, origin, stride).unwrap();
         let mut fresh = vec![0.0; volume.size()];
         slice
             .sample_volume(&mut SamplerContext::sparse(), &mut fresh, volume)
@@ -1167,7 +1182,7 @@ fn kept_planes_match_fresh_slices_across_vertical_lattices() {
         let mut reused = vec![1.0; volume.size()];
         slice.sample_volume(&mut kept, &mut reused, volume).unwrap();
         assert_eq!(fresh, reused, "lattice {i}");
+        calls += if hit { 1 } else { 2 }; // One fresh evaluation, plus any cache miss.
+        assert_eq!(input.1.load(Ordering::Relaxed), calls, "lattice {i}");
     }
-    // Two fresh evaluations and one kept plane.
-    assert_eq!(input.1.load(Ordering::Relaxed), 3);
 }
