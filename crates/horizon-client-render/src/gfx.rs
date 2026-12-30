@@ -10451,6 +10451,7 @@ impl Renderer {
         // submission needs this one: screenshots' readbacks, the error scopes (one per
         // thread), the first frame's startup log, VSync's frame callback, a reconfigure.
         // Frame generation presents its own frames (`frame_gen.present` below).
+        let mut inline_readback = None;
         let (encoder, surface_frame, after) = if readback.is_none()
             && fg_frames.is_none()
             && hdr_readback.is_none()
@@ -10468,33 +10469,39 @@ impl Renderer {
                 Some((_, Some(post))) => post.submitted(),
                 _ => None,
             };
-            let after = (cull.is_some() || center.is_some()).then(|| {
-                Box::new(move || {
-                    if let Some(read) = cull {
-                        read();
-                    }
-                    if let Some(read) = center {
-                        read();
-                    }
-                }) as submit::AfterSubmit
-            });
-            let job = submit::Job {
-                encoder,
-                surface: surface_frame,
-                after,
-            };
-            match self.queue.submit_later(job) {
-                Ok(()) => {
-                    self.deferred = Some(offscreen);
-                    // The frame's waits for the previous one on the submit thread.
-                    self.last_wait += self.queue.take_waited();
-                    self.last_encode = started.elapsed().saturating_sub(self.last_wait);
-                    self.visible = visible;
-                    self.visible_lods = visible_lods;
-                    self.shadow_visible = shadow_visible;
-                    return Ok(true);
+            let callbacks = (cull.is_some() || center.is_some()).then_some(move || {
+                if let Some(read) = cull {
+                    read();
                 }
-                Err(back) => (back.encoder, back.surface, back.after),
+                if let Some(read) = center {
+                    read();
+                }
+            });
+
+            if self.queue.threaded() {
+                let job = submit::Job {
+                    encoder,
+                    surface: surface_frame,
+                    after: callbacks.map(|read| Box::new(read) as submit::AfterSubmit),
+                };
+                match self.queue.submit_or_return(job) {
+                    None => {
+                        self.deferred = Some(offscreen);
+                        // The frame's waits for the previous one on the submit thread.
+                        self.last_wait += self.queue.take_waited();
+                        self.last_encode = started.elapsed().saturating_sub(self.last_wait);
+                        self.visible = visible;
+                        self.visible_lods = visible_lods;
+                        self.shadow_visible = shadow_visible;
+                        return Ok(true);
+                    }
+                    Some(back) => (back.encoder, back.surface, back.after),
+                }
+            } else {
+                // No thread took the frame. Keep both registration and
+                // execution in the same order, without boxing either payload.
+                inline_readback = callbacks;
+                (encoder, surface_frame, None)
             }
         } else {
             (encoder, surface_frame, None)
@@ -10505,7 +10512,9 @@ impl Renderer {
             self.first_frame = FirstFrame::Drawn;
         }
         let submission = crate::spans::time("submit", || self.queue.submit([commands]));
-        if let Some(read) = after {
+        if let Some(read) = inline_readback {
+            read();
+        } else if let Some(read) = after {
             read();
         } else if let Some(read) = self.cull.as_mut().and_then(|c| c.submitted()) {
             read();
