@@ -1201,7 +1201,7 @@ struct MeshJob {
     version: u64,
     finer: Vec<TileKey>,
     covered: Arc<FxHashSet<(i32, i32)>>,
-    bounds: Option<[i32; 4]>,
+    bounds: Option<mesh::CoveredBounds>,
     canceled: Arc<AtomicBool>,
 }
 struct MeshQueued {
@@ -1355,7 +1355,7 @@ pub struct Lod {
     removed: Vec<TileKey>,
     /// The columns left out: `full` and `retiring`.
     covered: FxHashSet<(i32, i32)>,
-    covered_bounds: Option<[i32; 4]>,
+    covered_bounds: Option<mesh::CoveredBounds>,
     /// The full-detail columns `update` was last given.
     full: FxHashSet<(i32, i32)>,
     /// Columns that left the full-detail area, still left out (their
@@ -1819,6 +1819,10 @@ impl Lod {
         }
     }
     fn mark_mesh(&mut self, key: TileKey) {
+        self.mark_mesh_since(key, self.next_version);
+    }
+    #[inline]
+    fn mark_mesh_since(&mut self, key: TileKey, first: u64) {
         if !self.active.contains(&key) {
             return;
         }
@@ -1827,11 +1831,20 @@ impl Lod {
         }
         let version = self.next_version;
         self.next_version += 1;
-        self.dirty.insert(key, version);
+        let previous = self.dirty.insert(key, version);
         if self.mesh_version.insert(key, version).is_none() {
             // More than one job can be running when a tile leaves the view.
             // Its last cancellation token cannot stop all the older replies.
             self.shown_version.insert(key, version - 1);
+        }
+        // All versions before this batch are below first. A previous
+        // visit in this batch already moved the key to unmeshed.
+        // At capacity, even a repeated insert can grow and reorder the set.
+        if let Some(previous) = previous
+            && previous >= first
+            && self.unmeshed.len() < self.unmeshed.capacity()
+        {
+            return;
         }
         self.meshed.remove(&key);
         self.unmeshed.insert(key);
@@ -2046,7 +2059,7 @@ impl Lod {
         }
         // The selection is fixed for this batch. Only scan its hash table
         // when the scan costs at most 64 slots per changed chunk, including
-        // spare capacity. Otherwise probe all levels as for a single edit.
+        // spare capacity. Otherwise only probe levels present in the plan.
         const ALL: u32 = (2 << MAX_LEVEL) - 1;
         let mut levels = ALL;
         if self.active.capacity() <= changes.len().saturating_mul(64) {
@@ -2057,7 +2070,20 @@ impl Lod {
                     break;
                 }
             }
+        } else {
+            let mut planned = 0;
+            for (level, keys) in self.plan.by_level.iter().enumerate() {
+                if !keys.is_empty() {
+                    planned |= 1 << level;
+                }
+            }
+            // Only planned keys can be active. Hand-built plans
+            // without a level index still need all levels probed.
+            if planned != 0 {
+                levels = planned;
+            }
         }
+        let first = self.next_version;
         for &(x, z) in changes {
             let mut bits = levels;
             while bits != 0 {
@@ -2068,11 +2094,14 @@ impl Lod {
                 // block coordinate one past the world's last column.
                 for kz in z.saturating_sub(1) >> level..=z.saturating_add(1) >> level {
                     for kx in x.saturating_sub(1) >> level..=x.saturating_add(1) >> level {
-                        self.mark_mesh(TileKey {
-                            x: kx,
-                            z: kz,
-                            level,
-                        });
+                        self.mark_mesh_since(
+                            TileKey {
+                                x: kx,
+                                z: kz,
+                                level,
+                            },
+                            first,
+                        );
                     }
                 }
             }
@@ -2863,17 +2892,7 @@ impl Lod {
             .copied()
             .collect();
         self.covered = covered;
-        self.covered_bounds = self.covered.iter().fold(None, |bounds, &(x, z)| {
-            Some(match bounds {
-                None => [x * 16, z * 16, (x + 1) * 16, (z + 1) * 16],
-                Some([x0, z0, x1, z1]) => [
-                    x0.min(x * 16),
-                    z0.min(z * 16),
-                    x1.max((x + 1) * 16),
-                    z1.max((z + 1) * 16),
-                ],
-            })
-        });
+        self.covered_bounds = mesh::CoveredBounds::new(&self.covered);
         self.invalidate_chunks(&changes);
         let mut standins = Vec::new();
         for &(x, z) in &added {
@@ -4532,7 +4551,7 @@ mod tests {
         // A chunk covers only one quarter of this parent's 32² cell. Both
         // opaque terrain and water must leave precisely that 16² footprint.
         lod.covered.insert((-1, -2));
-        lod.covered_bounds = Some([-16, -32, 0, -16]);
+        lod.covered_bounds = mesh::CoveredBounds::new(&lod.covered);
         // The mesh snapshot contains selected tiles only. The later worker
         // exercise starts from an empty selection and selects this tile anew.
         lod.active.insert(key);
@@ -4824,6 +4843,82 @@ mod tests {
         }
         assert_eq!(lod.progress(), (1, 1));
         Ok(())
+    }
+
+    #[test]
+    fn sparse_plan_keeps_the_same_dirty_order_on_repeated_edits() {
+        let mut actual = Lod::scheduler_for_test();
+        let mut expected = Lod::scheduler_for_test();
+        let keys = [0, 4, MAX_LEVEL].map(|level| TileKey { x: -1, z: 0, level });
+        for view in [&mut actual, &mut expected] {
+            view.active.reserve(4096);
+            for key in keys {
+                view.active.insert(key);
+                view.plan.nodes.insert(key);
+                view.plan.by_level[key.level as usize].push(key);
+                view.cutout_accepted.insert(key);
+                view.meshed.insert(key);
+            }
+        }
+        let edits = [(-1, 0); 16];
+        let first = actual.next_version;
+        actual.invalidate_chunks(&edits);
+        for _ in edits {
+            for key in keys {
+                expected.mark_mesh(key);
+            }
+        }
+        assert_eq!(actual.next_version, first + 48);
+        assert_eq!(actual.dirty, expected.dirty);
+        assert_eq!(actual.shown_version, expected.shown_version);
+        assert_eq!(actual.mesh_version, expected.mesh_version);
+        assert_eq!(actual.unmeshed.capacity(), expected.unmeshed.capacity());
+        assert!(actual.unmeshed.iter().eq(expected.unmeshed.iter()));
+        assert!(
+            actual
+                .cutout_waiting
+                .iter()
+                .eq(expected.cutout_waiting.iter())
+        );
+        assert!(actual.meshed.is_empty());
+        assert!(actual.cutout_accepted.is_empty());
+    }
+
+    #[test]
+    fn repeated_marks_keep_versions_and_only_skip_work_in_the_same_batch() {
+        let mut actual = Lod::scheduler_for_test();
+        let mut expected = Lod::scheduler_for_test();
+        for z in -2..=2 {
+            for x in -2..=2 {
+                let key = TileKey { x, z, level: 0 };
+                for view in [&mut actual, &mut expected] {
+                    view.active.insert(key);
+                    view.meshed.insert(key);
+                    view.cutout_accepted.insert(key);
+                }
+            }
+        }
+        for count in [64, 65, 4096] {
+            let changes: Vec<_> = (0..count).map(|i| (i % 3 - 1, (i / 3) % 3 - 1)).collect();
+            for view in [&mut actual, &mut expected] {
+                view.cutout_accepted.extend(view.cutout_waiting.drain());
+                view.meshed.extend(view.unmeshed.drain());
+            }
+            actual.invalidate_chunks(&changes);
+            for &(x, z) in &changes {
+                expected.invalidate_chunk(x, z);
+            }
+            assert_eq!(actual.next_version, expected.next_version);
+            assert_eq!(actual.mesh_version, expected.mesh_version);
+            assert_eq!(actual.shown_version, expected.shown_version);
+            assert_eq!(actual.dirty, expected.dirty);
+            assert!(actual.dirty.iter().eq(expected.dirty.iter()));
+            assert_eq!(actual.unmeshed, expected.unmeshed);
+            assert!(actual.unmeshed.iter().eq(expected.unmeshed.iter()));
+            assert_eq!(actual.cutout_waiting, expected.cutout_waiting);
+            assert!(actual.cutout_accepted.is_empty());
+            assert!(actual.meshed.is_empty());
+        }
     }
 
     #[test]
