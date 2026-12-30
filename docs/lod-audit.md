@@ -375,6 +375,59 @@ Another lighting workload cost 33.97% more. These are per-trace costs
 from a generated reader driver. Recheck varied edits and compare
 per-worker lifetime peaks in the game before generalizing.
 
+### Reusing reductions of a whole saved chunk
+
+A grid with more than 128 cells may bypass the worker cache on a cold
+miss at stride 16. Each cell then covers exactly one aligned chunk. A
+verified section entry can supply a shared identity to the observations
+that received its exact column array. The identity belongs to that entry.
+An address, hash or chunk coordinate alone cannot authorize a hit. A weak reference keeps a
+dead allocation from acquiring a new owner during the pointer comparison.
+The identity holds no reference back to the columns.
+
+A worker can publish the resulting vertical spans once for that identity.
+Concurrent workers can compute the same vote before publication. A hit
+copies the spans into an independent output column. Whole reductions have
+no leaf surface. Results over 64 spans can reuse a previous cell in this
+grid through at most 64 temporary identities. They never publish a span
+array. Partial footprints use the original offsets and vote. A replacement
+or light edit must still pass the record, revision and expiry checks.
+The final validation covers every address, even when several used one
+result.
+
+Run `cargo test --locked -p horizon-client-lib --lib save::lod_sections::`
+for concurrent readers and turnover, and run the same command with
+`save::lod_tests::` for subgrids, light edits and saved record validation.
+The test caught two injected errors. One reused the old lighting after
+an edit. The other treated partial cells as whole chunks.
+
+In one generated turnover test a shared cache of 1,024 observations and
+one worker retaining 128 evicted observations added 994,304 bytes at the
+64-span limit. Raising it to 256 added 3,648,512 bytes over the control.
+That counts live allocation requests for those tables and results. Budget
+other workers, active grids, temporary votes and allocator overhead separately.
+
+A file-backed trial compared the algorithms inside one instrumented
+binary on 24 generated layouts, eight methods and two visits in each of
+16 processes. All 1,572,864 cells matched the full reduction. With the
+same decoded keys the candidate avoided 3,525 reductions on first visits
+and 4,044 on returns per process. Aggregate CPU fell 15.40% and 71.50%
+respectively. Four layouts without sharing cost 8.13% more on first
+visits in aggregate. The largest combined CPU time for those four grew
+from 481 ms to 730 ms. The input files had just been written, and a
+separate build was running.
+
+A second run without the build compared the four layouts in 32 processes.
+First-visit CPU rose 4.77%. One layout with 256 distinct 8,210-byte
+section lists rose 16.23%. In 160 new processes on just that layout,
+first-visit CPU rose 0.91% and return CPU rose 2.39%. The middle 95% of
+4,000 paired resamples ranged from −3.90% to +5.83% on the first visit
+and −3.28% to +8.50% on return. The slowest first visit rose from
+151 to 180 ms elapsed. These comparisons leave the extra cost on
+nonsharing inputs open. Measure this path again on mixed real saves
+with repeated edits and concurrent workers before projecting world time,
+peak client memory or frame deadlines.
+
 ## Runtime HLOD v2
 
 Horizon stores a regenerable cache. It treats v1 or a mismatched key as a

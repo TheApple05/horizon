@@ -4840,6 +4840,9 @@ const SAVED_LOD_STRIDE_REDUCED: i32 = 4;
 // or a decoded chunk into a local cache must not renew its lifetime.
 #[derive(Clone)]
 struct LodObservation {
+    // Only a validated disk field admitted in a whole-chunk grid can
+    // supply this value. Replacing the observation drops both together.
+    whole: Option<lod_sections::Whole>,
     revision: u64,
     expires: Instant,
     columns: Option<LodSurfaces>,
@@ -5154,6 +5157,7 @@ impl<G: ChunkGenerator> crate::streaming::LodSampler for SavedLodSampler<G> {
         };
         let mut revisions = Vec::with_capacity(chunks(x) * chunks(z));
         let mut sections = GridSections::default();
+        let mut groups = lod_sections::Reductions::default();
         let start = Instant::now();
         let mut deadline = start + LOD_REGION_TTL.max(LOD_DECODED_TTL);
         let mut dz = 0;
@@ -5194,15 +5198,22 @@ impl<G: ChunkGenerator> crate::streaming::LodSampler for SavedLodSampler<G> {
                             covered[j * side + dx..j * side + right].fill(true);
                         }
                     }
-                    for j in dz..bottom {
-                        let local_z = ((z + j as i32 * stride) & 15) as usize;
-                        for i in dx..right {
-                            columns[j * side + i] = crate::lod::Column::reduced(
-                                saved,
-                                ((x + i as i32 * stride) & 15) as usize,
-                                local_z,
-                                stride as usize,
-                            );
+                    // A full footprint always starts at the aligned
+                    // corner. Partial reductions still use their own offset.
+                    if stride == 16 {
+                        let at = dz * side + dx;
+                        columns[at] = groups.get(observation.whole.as_ref(), saved, &columns[..at]);
+                    } else {
+                        for j in dz..bottom {
+                            let local_z = ((z + j as i32 * stride) & 15) as usize;
+                            for i in dx..right {
+                                columns[j * side + i] = crate::lod::Column::reduced(
+                                    saved,
+                                    ((x + i as i32 * stride) & 15) as usize,
+                                    local_z,
+                                    stride as usize,
+                                );
+                            }
                         }
                     }
                 } else {
@@ -5223,6 +5234,7 @@ impl<G: ChunkGenerator> crate::streaming::LodSampler for SavedLodSampler<G> {
         }
         // Release the keys and scratch before the generator allocates its own grid.
         drop(sections);
+        drop(groups);
         // A saved air column is also authoritative. Only the observation
         // above decides what may be skipped, never the contents of a cell.
         if missing {
@@ -5635,7 +5647,7 @@ impl SaveDir {
         z: i32,
         assets: &crate::assets::Assets,
         biomes: &Biomes,
-        sections: Option<&mut GridSections>,
+        mut sections: Option<&mut GridSections>,
     ) -> LodObservation {
         let revision = self.lod_revision((x, z)).load(Ordering::Acquire);
         let now = Instant::now();
@@ -5649,6 +5661,7 @@ impl SaveDir {
         // chunk. Check membership first, outside the decode table lock.
         let Some(input) = self.lod_input(x, z, &mut miss_expires) else {
             return LodObservation {
+                whole: None,
                 revision,
                 expires: miss_expires,
                 columns: None,
@@ -5659,12 +5672,18 @@ impl SaveDir {
             // Retry failed reads immediately. A decoded but unfinished
             // chunk can still use the original membership deadline.
             let (columns, expires) =
-                match self.decode_saved_lod(input, x, z, assets, biomes, sections) {
+                match self.decode_saved_lod(input, x, z, assets, biomes, sections.as_deref_mut()) {
                     Ok(Some(columns)) => (Some(columns), now + LOD_DECODED_TTL),
                     Ok(None) => (None, miss_expires),
                     Err(_) => (None, now),
                 };
+            let whole = if let (Some(grid), Some(saved)) = (sections, columns.as_ref()) {
+                grid.whole(saved)
+            } else {
+                None
+            };
             LodObservation {
+                whole,
                 revision,
                 expires,
                 columns,

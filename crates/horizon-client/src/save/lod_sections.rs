@@ -1,10 +1,11 @@
 //! Exact reuse within one wide saved grid. All entries see the same
 //! registry, set of materials, biomes, layout and sky rules.
 use super::{ChunkRecord, DATA_VERSION, Limits, LodSurfaces, NamedTag, number};
+use crate::lod::{Column, Spans};
 use std::{
     collections::VecDeque,
     ops::Range,
-    sync::{Arc, Weak},
+    sync::{Arc, OnceLock, Weak},
 };
 
 const KEY_BYTES: usize = 512 * 1024;
@@ -126,6 +127,7 @@ impl Entry {
 }
 
 struct Entry {
+    whole: Whole,
     shared: Shared,
     hint: u64,
     sections: Box<[u8]>,
@@ -146,6 +148,17 @@ pub(super) struct GridSections {
 }
 
 impl GridSections {
+    // A weak pointer keeps an expired allocation from being reused.
+    // Only the exact immutable array returned for this record can match.
+    pub(super) fn whole(&self, saved: &LodSurfaces) -> Option<Whole> {
+        let ptr = Arc::as_ptr(saved);
+        self.entries
+            .iter()
+            .rev()
+            .find(|slot| std::ptr::eq(slot.columns.as_ptr(), ptr))
+            .map(|slot| slot.whole.clone())
+    }
+
     pub(super) fn read_at(
         &mut self,
         record: &ChunkRecord,
@@ -264,6 +277,7 @@ impl GridSections {
             self.basis.users += 1;
         }
         self.entries.push_back(Entry {
+            whole: Arc::default(),
             hint,
             shared,
             sections: raw[shared.front as usize..raw.len() - shared.back as usize].into(),
@@ -345,8 +359,123 @@ impl GridSections {
     }
 }
 
+// Issued once for a byte-checked owner. Every user still checks
+// its own record's revision and expiry. Whole chunks have no leaf surface.
+const MAX_SAVED_RUNS: usize = 64;
+pub(super) type Whole = Arc<OnceLock<Spans>>;
+
+#[derive(Default)]
+pub(super) struct Reductions {
+    transient: Vec<(Whole, usize)>,
+    next: usize,
+}
+
+impl Reductions {
+    pub(super) fn get(
+        &mut self,
+        whole: Option<&Whole>,
+        saved: &LodSurfaces,
+        earlier: &[Column],
+    ) -> Column {
+        let Some(id) = whole else {
+            return Column::reduced(saved, 0, 0, 16);
+        };
+        if let Some(s) = id.get() {
+            return Column {
+                spans: s.clone(),
+                surface: None,
+            };
+        }
+        if let Some((_, at)) = self.transient.iter().find(|(x, _)| Arc::ptr_eq(x, id)) {
+            return earlier[*at].clone();
+        }
+        let output = Column::reduced(saved, 0, 0, 16);
+        // Keep only short outputs across grids. Longer runs use an
+        // index into this grid and never retain their source arrays.
+        if output.spans.len() <= MAX_SAVED_RUNS {
+            // A concurrent reader can finish the same immutable value first.
+            let _ = id.set(output.spans.clone());
+        } else {
+            let item = (id.clone(), earlier.len());
+            if self.transient.len() < MAX_KEYS {
+                self.transient.push(item);
+            } else {
+                self.transient[self.next] = item;
+                self.next = (self.next + 1) % MAX_KEYS;
+            }
+        }
+        output
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn tall_reductions_survive_turnover_without_retaining_source_arrays() {
+        use horizon_world::registry::BlockStateId;
+        let source = |tag: u16| -> LodSurfaces {
+            let mut values = std::array::from_fn(|_| Column::default());
+            for y in 0..257_i16 {
+                values[(y as usize) % 256].spans.push(crate::lod::Span {
+                    min: y,
+                    max: y + 1,
+                    state: BlockStateId(1 + (y as u32 % 2)),
+                    biome: tag,
+                    light: 0x40a0,
+                });
+            }
+            Arc::new(values)
+        };
+        let mut grid = Reductions::default();
+        let mut done = Vec::new();
+        for tag in 0..131 {
+            let a = source(tag);
+            let saved = Arc::downgrade(&a);
+            let owner = Whole::default();
+            let result = grid.get(Some(&owner), &a, &done);
+            assert_eq!(result.spans.len(), 257);
+            assert!(result.spans.iter().all(|s| s.biome == tag));
+            done.push(result);
+            assert_eq!(grid.get(Some(&owner), &a, &done), done[tag as usize]);
+            assert!(owner.get().is_none());
+            drop(a);
+            assert!(saved.upgrade().is_none());
+        }
+    }
+
+    #[test]
+    fn readers_of_one_whole_chunk_agree_on_a_single_light_vote() {
+        let mut values = std::array::from_fn(|_| Column::default());
+        for (i, light) in [0x1070, 0x4020].into_iter().enumerate() {
+            values[i].spans.push(crate::lod::Span {
+                min: 4,
+                max: 5,
+                state: horizon_world::registry::BlockStateId(2),
+                biome: 7,
+                light,
+            });
+        }
+        let columns = Arc::new(values);
+        let owner = Whole::default();
+        let gate = std::sync::Barrier::new(8);
+        std::thread::scope(|s| {
+            for _ in 0..8 {
+                s.spawn(|| {
+                    let mut grid = Reductions::default();
+                    gate.wait();
+                    let column = grid.get(Some(&owner), &columns, &[]);
+                    assert_eq!(column.spans.len(), 1);
+                    assert_eq!(column.spans[0].light, 0x4070);
+                    assert_eq!(grid.get(Some(&owner), &columns, &[]), column);
+                });
+            }
+        });
+        assert_eq!(
+            owner.get().and_then(|runs| runs.first()).map(|s| s.light),
+            Some(0x4070)
+        );
+    }
+
     use super::*;
     use horizon_world::{compression::Compression, nbt::Tag};
 

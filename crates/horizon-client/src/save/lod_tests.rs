@@ -743,6 +743,7 @@ fn colliding_hints_preserve_recency_and_signed_chunk_identity() {
             slot = cache.insert(
                 key,
                 LodObservation {
+                    whole: None,
                     columns: None,
                     expires: Instant::now(),
                     revision: i as u64,
@@ -846,6 +847,7 @@ fn changed_revision_can_finish_before_an_older_decode() {
                     .recv_timeout(std::time::Duration::from_secs(15))
                     .unwrap();
                 LodObservation {
+                    whole: None,
                     revision,
                     expires: now + LOD_DECODED_TTL,
                     columns: Some(Arc::new(std::array::from_fn(|_| Default::default()))),
@@ -912,6 +914,7 @@ fn waiter_rejects_an_in_progress_result_that_expired_before_it_started() {
                         .recv_timeout(std::time::Duration::from_secs(15))
                         .unwrap();
                     LodObservation {
+                        whole: None,
                         revision: 0,
                         expires: now
                             + if positive {
@@ -935,6 +938,7 @@ fn waiter_rejects_an_in_progress_result_that_expired_before_it_started() {
                 };
             let waiter = group.spawn(move || {
                 save.share_lod(KEY, 0, later, || LodObservation {
+                    whole: None,
                     revision: 0,
                     expires: later + LOD_DECODED_TTL,
                     columns: Some(Arc::new(std::array::from_fn(|_| Default::default()))),
@@ -1152,6 +1156,7 @@ fn late_readers_share_one_replacement_and_reuse_it() {
                         .recv_timeout(std::time::Duration::from_secs(20))
                         .unwrap();
                     LodObservation {
+                        whole: None,
                         revision: 0,
                         expires: deadline,
                         columns: positive
@@ -1166,6 +1171,7 @@ fn late_readers_share_one_replacement_and_reuse_it() {
                         save.share_lod(KEY, 0, deadline, || {
                             calls.fetch_add(1, Ordering::Relaxed);
                             LodObservation {
+                                whole: None,
                                 revision: 0,
                                 expires: deadline + LOD_DECODED_TTL,
                                 columns: Some(Arc::new(std::array::from_fn(|_| {
@@ -2618,4 +2624,70 @@ fn mixed_grid_skips_exactly_the_saved_cells_for_an_independent_generator() {
             }
         }
     }
+}
+
+#[test]
+fn shared_chunk_results_never_cover_a_subgrid_or_survive_a_light_edit() {
+    let (_dir, world) = fixture();
+    let key = |i: i32| (KEY.0 + i % 16, KEY.1 + i / 16);
+    let record = |i, light| {
+        let mut root = saved(Some(55));
+        put(&mut root.tag, "xPos", Tag::Int(key(i).0));
+        put(&mut root.tag, "zPos", Tag::Int(key(i).1));
+        let Tag::List(parts) = root.tag.get_mut("sections").unwrap() else {
+            panic!()
+        };
+        put(
+            &mut parts[0],
+            "BlockLight",
+            Tag::ByteArray(vec![light; 2048]),
+        );
+        (key(i), Some(root))
+    };
+    let save = &world.save;
+    save.write_records("region", (0..256).map(|i| record(i, 0)).collect(), true)
+        .unwrap();
+    let mut reader = worker(&world);
+    let full = |reader: &mut SavedLodSampler<Seed>| reader.grid(KEY.0 * 16, KEY.1 * 16, 16, 16);
+    let before = full(&mut reader);
+    assert_eq!(before.len(), 256);
+    assert_eq!(full(&mut reader), before);
+    let (x, z) = key(1);
+    let source = {
+        let cache = save.lod_decoded.lock().unwrap();
+        let first = &cache.chunks[&key(0)];
+        let a = &cache.chunks[&key(1)];
+        let b = &cache.chunks[&key(255)];
+        assert!(first.whole.is_none());
+        assert!(Arc::ptr_eq(
+            a.whole.as_ref().unwrap(),
+            b.whole.as_ref().unwrap()
+        ));
+        assert_eq!(a.whole.as_ref().unwrap().get(), Some(&before[1].spans));
+        a.columns.clone().unwrap()
+    };
+    for stride in [1, 2, 4, 8] {
+        let n = 16 / stride;
+        let cells = reader.grid(x * 16, z * 16, stride as i32, n);
+        assert_eq!(cells.len(), n * n);
+        assert!(cells.iter().any(|c| *c != before[1]));
+        for (i, c) in cells.iter().enumerate() {
+            assert_eq!(
+                c,
+                &crate::lod::Column::reduced(&source, i % n * stride, i / n * stride, stride)
+            );
+        }
+    }
+    save.write_records("region", vec![record(1, 255)], true)
+        .unwrap();
+    let next = full(&mut reader);
+    assert_eq!(next.len(), 256);
+    assert_eq!(before[1].spans[0].max, next[1].spans[0].max);
+    assert_ne!(before[1].spans[0].light, next[1].spans[0].light);
+    assert_eq!(next[0], before[0]);
+    assert_eq!(next[2..], before[2..]);
+    let cache = save.lod_decoded.lock().unwrap();
+    let changed = &cache.chunks[&key(1)];
+    assert!(changed.whole.is_none());
+    assert!(!Arc::ptr_eq(&source, changed.columns.as_ref().unwrap()));
 }
