@@ -120,9 +120,12 @@ Negative lengths and the complete Java object/API surface are not supported.
 
 ## Reproduce validation
 
-The core/world libraries require Rust 1.85 or newer; the native client's locked
-dependencies require Rust 1.90 or newer. Use current stable Rust, Python 3.10 or
-newer, and JDK 25 for the complete workspace. From the checkout:
+Use current stable Rust, Python 3.10 or newer, and JDK 25 for the complete
+workspace. CI also builds `horizon-core` and runs its LOD density benchmark tests
+with Rust 1.85.1. The world library uses let chains, stabilized in Rust 1.88.
+The native client's locked dependencies require Rust 1.90 or newer.
+
+Run these commands from the checkout.
 
 ```sh
 cargo test --workspace
