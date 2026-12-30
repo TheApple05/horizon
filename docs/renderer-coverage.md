@@ -32,6 +32,46 @@ miss keeps the original deadline. A decoded observation has a separate
 30-second lifetime and retains its own deadline. The next request rechecks
 expired data. A mesh already on screen requires a separate refresh.
 
+## GPU times for measured draws
+
+`scene_replay` reports one `gpu_frame_ms` entry for each measured call in a
+view, indexed from zero. A number is elapsed time in milliseconds between
+the draw's GPU timestamps. The array is null if the device lacks timestamp
+support. With support, unresolved or absent samples keep their positions.
+
+| Entry | Meaning |
+| --- | --- |
+| `skipped` | The call returned before attempting a timestamp. |
+| `missing` | The timer had stopped or the next slot was busy. |
+| `invalid` | A timestamp or the converted duration failed validation. |
+| `failed` | Reading the mapped result failed. |
+| `pending` | The consumer did not collect a result before closing the view. |
+
+For example, `[3.0,"missing",5.0]` has three calls and two GPU samples.
+The accompanying `gpu_ms` summarizes just the numbers. It is null when
+there are none. `render_call_ms` includes all measured calls and
+`cpu_encode_ms` includes the calls that drew a frame. The per-pass medians
+are rolling history. They can include warmup, drain, earlier-view or
+screenshot work. These measurements leave presentation and display
+latency unverified.
+
+The example reserves room for the requested count, calls `render_measured`
+and then makes up to 16 ordinary draws while measured results are pending.
+The timer associates an index with the slot when it begins a measured draw.
+Returning the list with `take_gpu_frame_times` closes the interval. A late
+read can still advance the lifetime counters but cannot fill a new view.
+Only measured draws need the result list. Callers should limit each batch
+and take it before starting the next one.
+
+Run `cargo test --locked -p horizon-client-render --lib gfx::timing::tests::`
+and `cargo test --locked -p horizon-client-render --example scene_replay`.
+The software Vulkan job also requires completed isolation, success, failed
+readback and report checks. In an independent replay with two warmup calls
+and three measured draws, collecting by arrival order gave the wrong list
+on 13,675 of 15,625 synthetic schedules. In 7,084 of these it appeared to
+have all three samples despite a gap. Check draw identities independently
+when testing other submission paths and devices.
+
 ## Retention and submit waits
 
 Take `status.renderer.audit` before and after the same camera path. Measure

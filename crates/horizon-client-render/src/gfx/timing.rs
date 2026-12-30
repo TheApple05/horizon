@@ -52,17 +52,23 @@ impl Coverage {
         self.missing += u64::from(!available);
     }
 
-    fn record(&mut self, [start, end]: [u64; 2], period_ns: f32, out: &mut Vec<f32>) {
+    fn record(
+        &mut self,
+        [start, end]: [u64; 2],
+        period_ns: f32,
+        out: &mut Vec<f32>,
+    ) -> GpuFrameTime {
         // Metal can leave an unwritten marker at zero, or run the start late.
         if start != 0 && end > start {
             let ms = ((end - start) as f64 * f64::from(period_ns) / 1e6) as f32;
             if ms.is_finite() && ms > 0.0 {
                 self.successful += 1;
                 out.push(ms);
-                return;
+                return GpuFrameTime::Milliseconds(ms);
             }
         }
         self.invalid += 1;
+        GpuFrameTime::Invalid
     }
 
     fn counts(&self, failed: u64) -> [u64; 6] {
@@ -75,6 +81,57 @@ impl Coverage {
             failed,
             unresolved,
         ]
+    }
+}
+
+/// One explicitly measured draw, in request order. A timestamp pair measures
+/// the GPU interval. Display timing requires independent observation.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum GpuFrameTime {
+    /// The draw ended before the first timestamp command.
+    Skipped,
+    /// No query slot was available, or the timer had stopped.
+    Missing,
+    /// The query is still in flight at the end of the measurement.
+    Pending,
+    /// The timestamp pair or its conversion did not give a positive duration.
+    Invalid,
+    /// Reading the timestamp buffer failed.
+    Failed,
+    /// Elapsed milliseconds on the device clock.
+    Milliseconds(f32),
+}
+
+// Only measured draws allocate a window. Keep the slot's original index until
+// the readback is collected, including across a deferred submission on Metal.
+#[derive(Default)]
+struct Window {
+    draws: Vec<GpuFrameTime>,
+    armed: Option<usize>,
+    slots: [Option<usize>; SLOTS],
+}
+
+impl Window {
+    fn arm(&mut self) {
+        self.armed = Some(self.draws.len());
+        self.draws.push(GpuFrameTime::Skipped);
+    }
+
+    fn begin(&mut self, slot: Option<usize>) {
+        let Some(i) = self.armed.take() else { return };
+        if let Some(slot) = slot {
+            debug_assert!(self.slots[slot].is_none());
+            self.slots[slot] = Some(i);
+            self.draws[i] = GpuFrameTime::Pending;
+        } else {
+            self.draws[i] = GpuFrameTime::Missing;
+        }
+    }
+
+    fn complete(&mut self, slot: usize, reading: GpuFrameTime) {
+        if let Some(i) = self.slots[slot].take() {
+            self.draws[i] = reading;
+        }
     }
 }
 
@@ -91,6 +148,7 @@ pub struct GpuTimer {
     /// Slots resolved in this frame's commands, read back once it is submitted.
     resolved: Vec<usize>,
     coverage: Coverage,
+    window: Option<Box<Window>>,
 }
 
 /// The marker passes: the start's compute pipeline, and the end's shader and
@@ -111,6 +169,48 @@ pub(super) const MARKER: &str =
 @compute @workgroup_size(1) fn mark() {}";
 
 impl GpuTimer {
+    pub(super) fn arm(&mut self) {
+        self.window.get_or_insert_with(Default::default).arm();
+    }
+
+    pub(super) fn reserve(
+        &mut self,
+        additional: usize,
+    ) -> Result<(), std::collections::TryReserveError> {
+        self.window
+            .get_or_insert_with(Default::default)
+            .draws
+            .try_reserve_exact(additional)
+    }
+
+    pub(super) fn disarm(&mut self) {
+        if let Some(window) = &mut self.window {
+            window.armed = None;
+        }
+    }
+
+    pub(super) fn pending(&self) -> bool {
+        self.window.as_ref().is_some_and(|w| {
+            w.slots
+                .iter()
+                .zip(&self.slots)
+                .any(|(draw, slot)| draw.is_some() && slot.state.load(Ordering::Acquire) != FAILED)
+        })
+    }
+
+    pub(super) fn take_window(&mut self) -> Vec<GpuFrameTime> {
+        let Some(mut window) = self.window.take() else {
+            return Vec::new();
+        };
+        // A callback can fail between collection and this snapshot.
+        for (i, slot) in self.slots.iter().enumerate() {
+            if slot.state.load(Ordering::Acquire) == FAILED {
+                window.complete(i, GpuFrameTime::Failed);
+            }
+        }
+        window.draws
+    }
+
     /// The features timing uses that the adapter has (none: no timing).
     pub fn features(adapter: &wgpu::Adapter) -> wgpu::Features {
         adapter.features()
@@ -172,6 +272,7 @@ impl GpuTimer {
             }),
             resolved: Vec::new(),
             coverage: Coverage::default(),
+            window: None,
         })
     }
     pub(super) fn counts(&self) -> [u64; 6] {
@@ -201,6 +302,9 @@ impl GpuTimer {
         self.current =
             (!disabled && self.slots[slot].state.load(Ordering::Acquire) == FREE).then_some(slot);
         self.coverage.begin(self.current.is_some());
+        if let Some(window) = &mut self.window {
+            window.begin(self.current);
+        }
         let Some(slot) = self.current else { return };
         let index = 2 * slot as u32;
         let Some(markers) = &self.markers else {
@@ -298,7 +402,8 @@ impl GpuTimer {
             return;
         }
         for i in 0..SLOTS {
-            let slot = &self.slots[(self.next + i) % SLOTS];
+            let index = (self.next + i) % SLOTS;
+            let slot = &self.slots[index];
             if slot.state.load(Ordering::Acquire) != MAPPED {
                 continue;
             }
@@ -311,7 +416,10 @@ impl GpuTimer {
                 };
                 // Read unaligned: the mapping isn't guaranteed to be 8-byte aligned.
                 let stamps: [u64; 2] = bytemuck::pod_read_unaligned(&data[..16]);
-                self.coverage.record(stamps, self.period_ns, out);
+                let reading = self.coverage.record(stamps, self.period_ns, out);
+                if let Some(window) = &mut self.window {
+                    window.complete(index, reading);
+                }
             }
             slot.buffer.unmap();
             slot.state.store(FREE, Ordering::Release);
@@ -355,6 +463,65 @@ pub(super) fn end_pipeline(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn measured_draws_keep_their_slots_across_skips_gaps_and_late_results() {
+        use GpuFrameTime::*;
+        let mut w = Window::default();
+        w.arm();
+        w.begin(Some(5));
+        w.arm();
+        w.armed = None;
+        w.begin(Some(2)); // An ordinary draw immediately after a skipped one.
+        w.arm();
+        w.begin(None);
+        w.arm();
+        w.begin(Some(4));
+        w.arm();
+        w.begin(Some(6));
+        w.complete(2, Milliseconds(200.0));
+        w.complete(4, Invalid);
+        w.arm();
+        w.begin(Some(4));
+        w.complete(4, Milliseconds(4.0));
+        w.complete(5, Milliseconds(1.0));
+        assert_eq!(
+            w.draws,
+            [
+                Milliseconds(1.0),
+                Skipped,
+                Missing,
+                Invalid,
+                Pending,
+                Milliseconds(4.0)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_new_view_never_counts_a_previous_views_pending_readback() {
+        let Some((device, _queue, mut timer)) = mapped_timer() else {
+            eprintln!("Skipping GPU timer test: no timestamp-capable adapter");
+            return;
+        };
+        assert!(timer.pending());
+        timer.reserve(300).unwrap();
+        assert!(timer.window.as_ref().unwrap().draws.capacity() >= 301);
+        assert_eq!(timer.take_window(), [GpuFrameTime::Pending]);
+        timer.arm();
+        timer.disarm();
+        let mut samples = Vec::new();
+        timer.collect(&device, &mut samples);
+        assert_eq!(samples.len(), 1);
+        assert!(!timer.pending());
+        assert_eq!(timer.take_window(), [GpuFrameTime::Skipped]);
+        assert_eq!(timer.counts(), [1, 0, 0, 1, 0, 0]);
+        let info = device.adapter_info();
+        eprintln!(
+            "timing readback isolation {:?} {:?}",
+            info.backend, info.device_type
+        );
+    }
 
     #[test]
     fn coverage_reconciles_missing_invalid_and_late_samples() {
@@ -404,6 +571,9 @@ mod tests {
         queue.submit([]);
         // The fixture supplies one query result directly, bypassing begin.
         timer.coverage.begin(true);
+        timer.arm();
+        timer.window.as_mut().unwrap().begin(Some(0));
+        timer.disarm();
         timer.resolved.push(0);
         timer.submitted(&queue);
         device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
@@ -418,8 +588,10 @@ mod tests {
             return;
         };
         let mut samples = Vec::new();
+        timer.arm();
         // Slot zero is still mapped when the next frame requests it.
         timer.begin(&mut device.create_command_encoder(&Default::default()));
+        timer.disarm();
         assert_eq!(timer.counts(), [2, 1, 0, 0, 0, 1]);
         timer.collect(&device, &mut samples);
         assert_eq!(
@@ -428,6 +600,19 @@ mod tests {
         );
         assert_eq!(timer.slots[0].state.load(Ordering::Acquire), FREE);
         assert_eq!(timer.counts(), [2, 1, 0, 1, 0, 0]);
+        assert!(!timer.pending());
+        assert_eq!(
+            timer.take_window(),
+            [
+                GpuFrameTime::Milliseconds(samples[0]),
+                GpuFrameTime::Missing
+            ]
+        );
+        let info = device.adapter_info();
+        eprintln!(
+            "timing readback coverage {:?} {:?}",
+            info.backend, info.device_type
+        );
     }
 
     #[test]
@@ -443,6 +628,8 @@ mod tests {
         assert!(samples.is_empty());
         assert_eq!(timer.slots[0].state.load(Ordering::Acquire), FAILED);
         assert_eq!(timer.counts(), [1, 0, 0, 0, 1, 0]);
+        assert!(!timer.pending());
+        assert_eq!(timer.take_window(), [GpuFrameTime::Failed]);
         // Later frames must not resolve or copy into the failed readback buffer.
         let mut encoder = device.create_command_encoder(&Default::default());
         timer.begin(&mut encoder);
@@ -453,5 +640,10 @@ mod tests {
         timer.collect(&device, &mut samples);
         assert!(samples.is_empty());
         assert_eq!(timer.counts(), [2, 1, 0, 0, 1, 0]);
+        let info = device.adapter_info();
+        eprintln!(
+            "timing readback failure {:?} {:?}",
+            info.backend, info.device_type
+        );
     }
 }

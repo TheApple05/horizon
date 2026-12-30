@@ -203,6 +203,7 @@ mod stars;
 pub mod submit;
 mod sunrise_fan;
 mod timing;
+pub use timing::GpuFrameTime;
 pub mod translucency;
 pub(crate) mod upload;
 mod view;
@@ -6629,6 +6630,43 @@ impl Renderer {
                 .terrain_inputs(self.pack_terrain_flat),
         )
     }
+    /// Render once and request a GPU time for this draw. Drain the list with
+    /// [Self::take_gpu_frame_times] after a bounded series. Other draws can
+    /// retire outstanding queries without adding to that list.
+    pub fn render_measured(&mut self, frame: &Frame) -> Result<bool> {
+        if let Some(t) = &mut self.gpu_timer {
+            t.arm();
+        }
+        let result = self.render(frame);
+        if let Some(t) = &mut self.gpu_timer {
+            t.disarm();
+        }
+        result
+    }
+
+    /// Allocate space for additional measured draws before starting the clock.
+    /// Existing results stay in the list. Unsupported devices need no storage.
+    pub fn reserve_gpu_frame_times(&mut self, additional: usize) -> Result<()> {
+        if let Some(t) = &mut self.gpu_timer {
+            t.reserve(additional)?;
+        }
+        Ok(())
+    }
+
+    /// Are any explicitly measured draws awaiting a readback?
+    pub fn gpu_frame_times_pending(&self) -> bool {
+        self.gpu_timer
+            .as_ref()
+            .is_some_and(timing::GpuTimer::pending)
+    }
+
+    /// One entry per measured call, or no list without timestamp support.
+    /// Pending entries remain pending in this snapshot. Their late results
+    /// cannot become samples of a subsequent series.
+    pub fn take_gpu_frame_times(&mut self) -> Option<Vec<GpuFrameTime>> {
+        self.gpu_timer.as_mut().map(timing::GpuTimer::take_window)
+    }
+
     /// Frame timestamp coverage for this renderer, or `None` without query support.
     /// Order: attempted, missing (slot busy or timer disabled), invalid timestamps,
     /// successful samples, failed readbacks, unresolved attempts. The first five

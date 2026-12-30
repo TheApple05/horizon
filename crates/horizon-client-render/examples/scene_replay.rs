@@ -22,7 +22,7 @@ use horizon_client_render::{
     chunk::{BIOME_STRATEGY, Chunk, ColumnLayout, Light, block_strategy},
     fast_hash::{FxHashMap, FxHashSet},
     gfx::{
-        PreparedTextures, Renderer, ScreenshotRequest,
+        GpuFrameTime, PreparedTextures, Renderer, ScreenshotRequest,
         capture::{self, AtlasCheck, Scene},
         panorama::Faces,
     },
@@ -166,6 +166,30 @@ fn summary(samples: &[f32]) -> Value {
         "max": sorted[sorted.len() - 1],
         "samples": samples.len(),
     })
+}
+
+// The array index is the measured draw index within this view, even when
+// completions arrive out of order. Keep every gap visible in the output.
+fn gpu_summary(draws: Option<&[GpuFrameTime]>) -> (Value, Value) {
+    let Some(draws) = draws else {
+        return (Value::Null, Value::Null);
+    };
+    let mut times = Vec::new();
+    let mut samples = Vec::with_capacity(draws.len());
+    for &sample in draws {
+        samples.push(match sample {
+            GpuFrameTime::Milliseconds(ms) => {
+                times.push(ms);
+                json!(ms)
+            }
+            GpuFrameTime::Skipped => json!("skipped"),
+            GpuFrameTime::Missing => json!("missing"),
+            GpuFrameTime::Invalid => json!("invalid"),
+            GpuFrameTime::Pending => json!("pending"),
+            GpuFrameTime::Failed => json!("failed"),
+        });
+    }
+    (summary(&times), Value::Array(samples))
 }
 
 fn ms(d: Duration) -> f32 {
@@ -349,33 +373,43 @@ fn replay(window: Arc<Window>) -> Result<(), Box<dyn std::error::Error>> {
             frame.distance = (r * 16) as f32;
             frame.detail_distance = frame.distance;
         }
-        let draw = |renderer: &mut Renderer| -> horizon_client_render::Result<Duration> {
+        let draw = |renderer: &mut Renderer,
+                    measure: bool|
+         -> horizon_client_render::Result<(bool, Duration)> {
             if frame.cave_culling {
                 renderer.start_occlusion(frame.camera, frame.distance);
             }
             let started = Instant::now();
-            renderer.render(&frame)?;
-            Ok(started.elapsed())
+            let rendered = if measure {
+                renderer.render_measured(&frame)?
+            } else {
+                renderer.render(&frame)?
+            };
+            let elapsed = started.elapsed();
+            renderer.gpu_times.clear();
+            Ok((rendered, elapsed))
         };
         for _ in 0..o.warmup {
-            draw(&mut renderer)?;
+            draw(&mut renderer, false)?;
         }
-        renderer.gpu_times.clear();
-        let (mut call, mut encode, mut gpu) = (Vec::new(), Vec::new(), Vec::new());
+        renderer.reserve_gpu_frame_times(o.frames)?;
+        let (mut call, mut encode) = (Vec::new(), Vec::new());
         for _ in 0..o.frames {
-            call.push(ms(draw(&mut renderer)?));
-            encode.push(ms(renderer.last_encode));
-            gpu.append(&mut renderer.gpu_times);
+            let (rendered, elapsed) = draw(&mut renderer, true)?;
+            call.push(ms(elapsed));
+            if rendered {
+                encode.push(ms(renderer.last_encode));
+            }
         }
-        // Timestamps arrive a few frames late: a few more of the same frame bring them in.
+        // Let deferred readbacks arrive. These extra draws never fill missing samples.
         for _ in 0..16 {
-            if gpu.len() >= o.frames {
+            if !renderer.gpu_frame_times_pending() {
                 break;
             }
-            draw(&mut renderer)?;
-            gpu.append(&mut renderer.gpu_times);
+            draw(&mut renderer, false)?;
         }
-        gpu.truncate(o.frames);
+        let measured = renderer.take_gpu_frame_times();
+        let (gpu, queries) = gpu_summary(measured.as_deref());
         if let Some(path) = o.screenshot.as_ref().filter(|_| views.is_empty()) {
             renderer.screenshot_result = None;
             renderer.screenshot = Some(ScreenshotRequest {
@@ -384,7 +418,7 @@ fn replay(window: Arc<Window>) -> Result<(), Box<dyn std::error::Error>> {
                 scaled: false,
             });
             for _ in 0..32 {
-                draw(&mut renderer)?;
+                draw(&mut renderer, false)?;
                 if renderer.screenshot_result.is_some() {
                     break;
                 }
@@ -395,9 +429,9 @@ fn replay(window: Arc<Window>) -> Result<(), Box<dyn std::error::Error>> {
                 None => notes.push("screenshot: not saved".into()),
             }
         }
-        views.push(json!({
+        let mut view = json!({
             "yaw_offset": offset,
-            "gpu_ms": summary(&gpu),
+            "gpu_ms": gpu,
             "render_call_ms": summary(&call),
             "cpu_encode_ms": summary(&encode),
             "gpu_passes_median_ms": renderer
@@ -411,7 +445,9 @@ fn replay(window: Arc<Window>) -> Result<(), Box<dyn std::error::Error>> {
             // Occlusion culling's last result: boxes hidden, boxes tested, share of solid
             // indices hidden.
             "culled": renderer.culled_sections(),
-        }));
+        });
+        view["gpu_frame_ms"] = queries;
+        views.push(view);
     }
     let section_draws = if renderer.flat_draws() {
         "flat"
@@ -827,4 +863,34 @@ fn decode(root: &NamedTag, registry: &BlockRegistry, biomes: &Biomes) -> Option<
     chunk.lit = true;
     chunk.light_loaded = true;
     Some(chunk)
+}
+
+#[test]
+fn replay_gpu_results_keep_missing_draws() {
+    use GpuFrameTime::*;
+    assert_eq!(gpu_summary(None), (Value::Null, Value::Null));
+    assert_eq!(
+        gpu_summary(Some(&[Missing, Failed])),
+        (Value::Null, json!(["missing", "failed"]))
+    );
+    let (summary, draws) = gpu_summary(Some(&[
+        Skipped,
+        Milliseconds(2.0),
+        Missing,
+        Pending,
+        Milliseconds(1.0),
+        Invalid,
+        Failed,
+    ]));
+    assert_eq!(
+        draws,
+        json!([
+            "skipped", 2.0, "missing", "pending", 1.0, "invalid", "failed"
+        ])
+    );
+    assert_eq!(
+        summary,
+        json!({"samples":2,"min":1.0,"avg":1.5,"max":2.0,"p10":1.0,"p50":2.0,"p95":2.0})
+    );
+    eprintln!("replay check draw order");
 }

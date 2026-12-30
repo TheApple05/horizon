@@ -151,6 +151,11 @@ The capture directory holds `scene.json` (the camera, the frame's sky, fog, clou
 
 The replay loads the block sprites from the prepared resources the game used (`--root` for another folder) and refuses to run when they differ from the capture's, as with resource packs or mods. It uploads the sections and then the far tiles through `Renderer::upload` and `queue_lods`, draws `--warmup` frames (60), then `--frames` (300) per view, and prints JSON per view: GPU milliseconds per frame from timestamp queries (`gpu_ms`: avg, p50, p95, max), the wall time of each `render` call and its CPU time without waits, the median GPU time of each of Horizon's own passes over the last 15 frames (as `gpu-passes on` reports them), and the sections and draw calls drawn. Overrides: `--texture-filtering`, `--anisotropy-bit`, `--mipmaps`, `--lod-distance` and `--render-distance` (chunks, around the camera), `--size WxH`, `--section-draws flat|indirect`, `--section-cull`, `--section-sides` and `--gpu-culling on|off`, `--yaw-offsets` (degrees added to the captured yaw, one view each). Keeping the copies costs about as much memory as the terrain meshes themselves, so it stays off unless asked for.
 
+Use [the draw-indexed GPU series](renderer-coverage.md#gpu-times-for-measured-draws)
+to check coverage before comparing `gpu_ms`. Delayed timestamps from warmup
+or extra draws cannot stand in for gaps. Compare the same measured draws
+and keep every missing, skipped, invalid, failed or pending result visible.
+
 ## Results
 
 Baseline `27a32cc3` (main) against `9006566b`, the same full run (render distances 8, 16 then 32 in one fresh world), on ludodesktop.

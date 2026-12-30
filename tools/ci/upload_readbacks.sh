@@ -19,17 +19,24 @@ if [[ -z "$lavapipe" ]]; then
     exit 1
 fi
 export VK_DRIVER_FILES="$lavapipe" VK_ICD_FILENAMES="$lavapipe"
-"$@" -- gfx::upload::tests:: gfx::arena::tests::page_boundary_ \
-    gfx::pack_center_depth::tests:: gfx::submit::tests:: --test-threads=1 --show-output | tee "$scratch/tests"
+"$@" --example scene_replay -- replay_gpu_results_keep_missing_draws \
+    gfx::upload::tests:: gfx::arena::tests::page_boundary_ \
+    gfx::pack_center_depth::tests:: gfx::submit::tests:: gfx::timing::tests:: \
+    --test-threads=1 --show-output | tee "$scratch/tests"
 for check in 'upload readback mips' 'upload readback tiles' 'upload readback growth' \
              'upload readback overlap' 'arena check ranges' 'arena check growth' 'arena check replacement' \
              'depth readback immediate' 'depth readback threaded' 'depth readback reuse' 'depth readback delayed' \
-             'depth readback finite' 'submit readback ownership'; do
+             'depth readback finite' 'submit readback ownership' \
+             'timing readback isolation' 'timing readback coverage' 'timing readback failure'; do
     if [[ $(grep -Fxc "$check Vulkan Cpu" "$scratch/tests") != 1 ]]; then
         echo "Expected one completed $check on software Vulkan" >&2
         exit 1
     fi
 done
+if [[ $(grep -Fxc "replay check draw order" "$scratch/tests") != 1 ]]; then
+    echo "Expected one completed replay report check" >&2
+    exit 1
+fi
 
 # The full renderer needs a private display even when drawing offscreen.
 export HORIZON_HOME="$scratch/game" HORIZON_LAUNCHER_HOME="$scratch/launcher"
