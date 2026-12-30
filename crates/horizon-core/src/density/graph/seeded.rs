@@ -82,9 +82,9 @@ impl SeededContext {
         definition: BlendedNoise,
     ) -> Result<Arc<dyn DensitySampler>, CompileError> {
         Ok(match &self.factory {
-            Factory::Legacy(_) => Arc::new(definition.compile(&mut LegacyRandom::new(self.seed))?),
+            Factory::Legacy(_) => definition.compile_terrain(&mut LegacyRandom::new(self.seed))?,
             Factory::Xoroshiro(factory) => {
-                Arc::new(definition.compile(&mut factory.from_hash_of("minecraft:terrain"))?)
+                definition.compile_terrain(&mut factory.from_hash_of("minecraft:terrain"))?
             }
         })
     }

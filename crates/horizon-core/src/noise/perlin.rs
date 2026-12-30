@@ -168,6 +168,7 @@ impl PerlinNoise {
         amplitude: f32,
         bottom: usize,
         samples: &[YSample],
+        skip: impl Fn(usize, usize) -> bool,
     ) {
         let [nx, ny, nz] = volume.sizes();
         let mut cache = [[0; 4]; STACK_Y];
@@ -197,9 +198,15 @@ impl PerlinNoise {
                 let mut blocks = column.chunks_exact_mut(4);
                 let mut cells = rows.chunks_exact(4);
                 let mut lanes = samples.chunks_exact(4);
-                for ((block, group), points) in
-                    blocks.by_ref().zip(cells.by_ref()).zip(lanes.by_ref())
+                for (i, ((block, group), points)) in blocks
+                    .by_ref()
+                    .zip(cells.by_ref())
+                    .zip(lanes.by_ref())
+                    .enumerate()
                 {
+                    if skip(first + i * 4, 4) {
+                        continue;
+                    }
                     let group: &[[u8; 4]; 4] = group.try_into().unwrap();
                     let points: &[YSample; 4] = points.try_into().unwrap();
                     let block: &mut [f32; 4] = block.try_into().unwrap();
@@ -213,7 +220,11 @@ impl PerlinNoise {
                     cells.remainder(),
                     lanes.remainder(),
                 );
-                for ((out, row), sample) in tail.iter_mut().zip(left).zip(rest) {
+                let start = first + samples.len() - tail.len();
+                for (i, ((out, row), sample)) in tail.iter_mut().zip(left).zip(rest).enumerate() {
+                    if skip(start + i, 1) {
+                        continue;
+                    }
                     *out += value(sample, *row);
                 }
             }
@@ -241,6 +252,27 @@ impl PerlinNoise {
         y_scale: f64,
         amplitude: f32,
         fudge_y_scale: Option<f64>,
+    ) -> Result<(), DensityError> {
+        self.add_selected::<BATCH>(
+            buffer,
+            volume,
+            xz_scale,
+            y_scale,
+            amplitude,
+            fudge_y_scale,
+            |_, _| false,
+        )
+    }
+
+    fn add_selected<const BATCH: bool>(
+        &self,
+        buffer: &mut [f32],
+        volume: DensityVolume,
+        xz_scale: f64,
+        y_scale: f64,
+        amplitude: f32,
+        fudge_y_scale: Option<f64>,
+        skip: impl Fn(usize, usize) -> bool + Copy,
     ) -> Result<(), DensityError> {
         if buffer.len() < volume.size() {
             return Err(DensityError::BufferTooShort);
@@ -283,11 +315,11 @@ impl PerlinNoise {
                 && ys[0].cell != i32::MIN
                 && ys.windows(2).all(|w| w[0].cell != w[1].cell)
             {
-                self.add_distinct(buffer, volume, xz_scale, amplitude, bottom, ys);
+                self.add_distinct(buffer, volume, xz_scale, amplitude, bottom, ys, skip);
                 continue;
             }
 
-            self.add_repeated::<BATCH>(buffer, volume, xz_scale, amplitude, bottom, ys);
+            self.add_repeated::<BATCH>(buffer, volume, xz_scale, amplitude, bottom, ys, skip);
         }
         Ok(())
     }
@@ -300,9 +332,24 @@ impl PerlinNoise {
         amplitude: f32,
         bottom: usize,
         ys: &[YSample],
+        skip: impl Fn(usize, usize) -> bool,
     ) {
         let [size_x, height, size_z] = volume.sizes();
         let size_y = ys.len();
+        // Every XZ column uses the same four-lane starts in this strip.
+        // Compute them once, retaining the scalar tails and cell boundaries.
+        let mut four_at = [false; STACK_Y];
+        if BATCH {
+            let mut y = 0;
+            while y + 4 <= size_y {
+                if ys[y + 1..y + 4].iter().all(|s| s.cell == ys[y].cell) {
+                    four_at[y] = true;
+                    y += 4;
+                } else {
+                    y += 1;
+                }
+            }
+        }
         let mut index = bottom;
         for z in 0..size_z {
             let (cell_z, dz, fade_z) = self.horizontal(volume, 2, z, xz_scale);
@@ -317,6 +364,17 @@ impl PerlinNoise {
                 let mut y = 0;
                 while y < size_y {
                     let sample = &ys[y];
+                    // Keep the original four-lane boundaries, including for NaNs.
+                    let four = four_at[y];
+                    if four {
+                        if skip(index + y, 4) {
+                            y += 4;
+                            continue;
+                        }
+                    } else if skip(index + y, 1) {
+                        y += 1;
+                        continue;
+                    }
                     if previous_y != sample.cell {
                         let gradients = self.gradients_at(p, q, sample.cell, cell_z);
                         for i in 0..8 {
@@ -328,10 +386,7 @@ impl PerlinNoise {
                     }
                     // Four Ys in one cell share the corners: side by side, LLVM computes them
                     // as vectors. Cell boundaries and the column's tail go one at a time.
-                    if BATCH
-                        && y + 4 <= size_y
-                        && ys[y + 1..y + 4].iter().all(|s| s.cell == sample.cell)
-                    {
+                    if four {
                         add_four(
                             &mut column[y..y + 4],
                             &ys[y..y + 4],
@@ -445,6 +500,33 @@ impl SmearedPerlinNoise {
             Some(self.fudge_y_scale),
         )
     }
+    // Only the fixed terrain blend can discard a fully unselected group.
+    pub(crate) fn add_limit(
+        &self,
+        buffer: &mut [f32],
+        volume: DensityVolume,
+        xz_scale: f64,
+        y_scale: f64,
+        amplitude: f32,
+        alpha: &[f32],
+        ignored: f32,
+    ) -> Result<(), DensityError> {
+        self.base.add_selected::<true>(
+            buffer,
+            volume,
+            xz_scale,
+            y_scale,
+            amplitude,
+            Some(self.fudge_y_scale),
+            |i, n| {
+                // Test every lane without a short-circuit branch. A NaN
+                // requires both limits. Either sign of zero selects the first.
+                alpha[i..i + n]
+                    .iter()
+                    .fold(true, |all, &a| all & (a == ignored))
+            },
+        )
+    }
 }
 
 fn compute_fudge_y(input_y: f64, relative_y: f64, scale: f64) -> f64 {
@@ -458,7 +540,9 @@ fn compute_fudge_y(input_y: f64, relative_y: f64, scale: f64) -> f64 {
 
 /// Adds four Y samples of one cell, laid out lane by lane so LLVM vectorizes them (no intrinsics,
 /// no target feature). Each lane does the one-at-a-time loop's operations in the same order.
-#[inline]
+// Both selected and ordinary volumes use this small vector kernel. Keep it in
+// the loop even when there are several callers so the lanes stay in registers.
+#[inline(always)]
 fn add_four(
     out: &mut [f32],
     ys: &[YSample],
@@ -482,6 +566,42 @@ fn add_four(
 mod tests {
     use super::*;
     use crate::random::LegacyRandom;
+
+    #[test]
+    fn only_discard_an_entirely_unused_group() {
+        let noise = SmearedPerlinNoise::new(&mut LegacyRandom::new(29), 0.125);
+        let volume = DensityVolume::new([2, 8, 2], [-37, 0, -19], [1, 1, 1]).unwrap();
+        // Include negative zero, an adjacent nonzero float and a NaN selector.
+        let groups = [
+            [-0.0, 0.0, 0.0, -0.0],
+            [1.0; 4],
+            [0.0, 0.0, 0.0, f32::from_bits(1)],
+            [1.0, 1.0, f32::NAN, 1.0],
+        ];
+        let alpha = groups.repeat(2).concat();
+        for y_scale in [0.0, 1.25] {
+            let mut all = vec![0.0; volume.size()];
+            noise
+                .add_to_volume(&mut all, volume, 0.375, y_scale, 1.0)
+                .unwrap();
+            for ignored in [0.0, 1.0] {
+                let mut selected = vec![0.0; volume.size()];
+                noise
+                    .add_limit(&mut selected, volume, 0.375, y_scale, 1.0, &alpha, ignored)
+                    .unwrap();
+                let mut changed = false;
+                for (i, (&a, &b)) in all.iter().zip(&selected).enumerate() {
+                    if groups[(i / 4) % 4].iter().all(|&x| x == ignored) {
+                        assert_eq!(b.to_bits(), 0);
+                        changed |= a != 0.0;
+                    } else {
+                        assert_eq!(a.to_bits(), b.to_bits());
+                    }
+                }
+                assert!(changed);
+            }
+        }
+    }
 
     #[test]
     fn strips_preserve_the_four_sample_groups_at_cell_boundaries() {

@@ -292,6 +292,120 @@ fn shift_b_repeats_each_horizontal_sample_and_preserves_tail() {
 }
 
 #[test]
+fn blended_terrain_matches_the_full_stacks_and_preserves_the_seed_stream() {
+    use crate::random::{PositionalRandom, RandomSource, XoroshiroRandom};
+    use graph::{DensityCompiler, DensityGraph, GraphNode};
+
+    let spec = BlendedNoise {
+        xz_scale: 0.25,
+        y_scale: 0.125,
+        xz_factor: 80.0,
+        y_factor: 160.0,
+        smear_scale_multiplier: 8.0,
+    };
+    let seed = -13579;
+    let mut a = LegacyRandom::new(seed);
+    let mut b = a.clone();
+    let reference = spec.compile(&mut a).unwrap();
+    let specialized = spec.compile_terrain(&mut b).unwrap();
+    assert_eq!(a.next_long(), b.next_long());
+    let mut graph = DensityGraph::new();
+    let root = graph.insert(GraphNode::BlendedNoise(spec)).unwrap();
+    let mut ctx = SamplerContext::sparse();
+    let mut seen = [false; 3];
+    for legacy in [true, false] {
+        let expected = if legacy {
+            reference.clone()
+        } else {
+            let mut random = XoroshiroRandom::new(seed)
+                .fork_positional()
+                .from_hash_of("minecraft:terrain");
+            spec.compile(&mut random).unwrap()
+        };
+        let actual = DensityCompiler::new_seeded(graph.clone(), seed, legacy)
+            .get_sampler(root)
+            .unwrap();
+        // A wide vertical step mixes neighboring selectors and exercises
+        // the full-volume fallback as well as skippable groups.
+        for ny in [1, 4, 7, 48, 49, 50, 99, 101] {
+            let dy = if ny == 101 { 65537 } else { 8 };
+            let v = DensityVolume::new([3, ny, 2], [i32::MAX - 3, -73, -21], [4, dy, 4]).unwrap();
+            let mut want = vec![0.0; v.size()];
+            let mut got = vec![f32::NAN; v.size()];
+            expected
+                .alpha
+                .sample_volume(&mut ctx, &mut want, v)
+                .unwrap();
+            for &p in &want {
+                seen[if p == 0.0 {
+                    0
+                } else if p == 1.0 {
+                    1
+                } else {
+                    2
+                }] = true;
+            }
+            expected.sample_volume(&mut ctx, &mut want, v).unwrap();
+            actual.sample_volume(&mut ctx, &mut got, v).unwrap();
+            // Both implementations share the octave builder. Pin endpoints
+            // and an interior blend from the original full-volume sampler.
+            if ny == 49 {
+                let bits = if legacy {
+                    [
+                        0xbe84_e156,
+                        0xbd27_b7f0,
+                        0xbe5d_611d,
+                        0x3e09_0dd5,
+                        0x3e3e_39f2,
+                    ]
+                } else {
+                    [
+                        0xbeb3_d100,
+                        0xbdd9_7c24,
+                        0xbd69_9b5c,
+                        0xbe83_a332,
+                        0xbece_c5ad,
+                    ]
+                };
+                assert_eq!([0, 48, 49, 53, 293].map(|i: usize| got[i].to_bits()), bits);
+            }
+            for (i, (x, y)) in want.iter().zip(&got).enumerate() {
+                assert_eq!(
+                    x.to_bits(),
+                    y.to_bits(),
+                    "legacy {legacy}, ny {ny}, index {i}"
+                );
+            }
+            for pos in [v.minimum(), v.maximum()] {
+                assert_eq!(
+                    expected.sample_value(&mut ctx, pos).unwrap().to_bits(),
+                    actual.sample_value(&mut ctx, pos).unwrap().to_bits()
+                );
+            }
+        }
+    }
+    assert_eq!(seen, [true; 3]);
+    let v = DensityVolume::new([1, 2, 1], [0; 3], [1; 3]).unwrap();
+    for (n, error) in [
+        (1, SampleError::Volume(DensityError::BufferTooShort)),
+        (3, SampleError::ExactBufferSizeRequired),
+    ] {
+        let mut out = vec![23.0; n];
+        assert_eq!(specialized.sample_volume(&mut ctx, &mut out, v), Err(error));
+        assert_eq!(out, vec![23.0; n]);
+    }
+    let invalid = BlendedNoise {
+        smear_scale_multiplier: f64::NAN,
+        ..spec
+    };
+    assert_eq!(
+        invalid.compile(&mut a).unwrap_err(),
+        invalid.compile_terrain(&mut b).unwrap_err()
+    );
+    assert_eq!(a.next_long(), b.next_long());
+}
+
+#[test]
 fn blended_fbm_work_bound_rejects_before_random_draws() {
     let mut random = LegacyRandom::new(0);
     let mut expected = random.clone();
