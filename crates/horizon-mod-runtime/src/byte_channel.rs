@@ -10,6 +10,7 @@
 //! One control value at a time ([`Sender::reserve_over_budget`]) is charged to its own
 //! allowance beside the budget, so it never narrows the room ordinary values have.
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{RecvError, RecvTimeoutError, TryRecvError};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -77,6 +78,12 @@ pub struct ReceiveLease<T> {
 }
 impl<T> Drop for ReceiveLease<T> {
     fn drop(&mut self) {
+        // Control refunds may need to shrink the ring. A wider budget
+        // cannot use the packed counters. Keep both on the locked path.
+        if !self.charge.control && u32::try_from(self.shared.capacity).is_ok() {
+            self.shared.return_lease(self.charge.bytes);
+            return;
+        }
         let notify = {
             let mut state = self.shared.lock();
             state.held_bytes -= self.charge.bytes;
@@ -150,6 +157,7 @@ impl<T> State<T> {
     }
 }
 struct Shared<T> {
+    returned: AtomicU64,
     capacity: usize,
     state: Mutex<State<T>>,
     ready: Condvar,
@@ -157,8 +165,56 @@ struct Shared<T> {
     room: Condvar,
 }
 impl<T> Shared<T> {
+    // Low 32 bits count returned bytes. The next 31 count returned slots.
+    // The high bit requests a wakeup. Ordinary leases together hold at most
+    // capacity bytes and even a zero-sized value costs more than one byte
+    // per slot. Thus neither counter can carry into the next field.
+    const WAITING: u64 = 1 << 63;
+
+    fn return_lease(&self, bytes: usize) {
+        let refund = (1 << 32) | bytes as u64;
+        let old = self.returned.fetch_add(refund, Ordering::Release);
+        if old & Self::WAITING != 0 {
+            // Synchronize with the waiter's unlock before signaling.
+            let notify = self.lock().room_waiters != 0;
+            if notify {
+                self.room.notify_all();
+            }
+        }
+    }
+
+    fn collect(&self, state: &mut State<T>) -> bool {
+        let wait = if state.room_waiters != 0 {
+            Self::WAITING
+        } else {
+            0
+        };
+        let refunds = self.returned.swap(wait, Ordering::Acquire) & !Self::WAITING;
+        let bytes = refunds as u32 as usize;
+        state.held_bytes -= bytes;
+        state.stats.reserved_bytes -= bytes;
+        state.reserved_items -= (refunds >> 32) as usize;
+        refunds != 0
+    }
+
+    fn wait_room<'a>(&self, mut state: MutexGuard<'a, State<T>>) -> MutexGuard<'a, State<T>> {
+        state.room_waiters += 1;
+        // Arm and collect in one operation. A refund since checking room
+        // causes a retry before sleeping. A later refund sees WAITING.
+        if !self.collect(&mut state) {
+            state = self.room.wait(state).unwrap_or_else(|e| e.into_inner());
+        }
+        state.room_waiters -= 1;
+        self.collect(&mut state);
+        state
+    }
+
     fn lock(&self) -> MutexGuard<'_, State<T>> {
-        self.state.lock().unwrap_or_else(|e| e.into_inner())
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if self.returned.load(Ordering::Acquire) & !Self::WAITING != 0 {
+            self.collect(&mut state);
+        }
+        state
     }
 }
 
@@ -179,6 +235,7 @@ pub fn channel<T>(capacity: usize) -> Result<(Sender<T>, Receiver<T>), InvalidCa
         return Err(InvalidCapacity);
     }
     let shared = Arc::new(Shared {
+        returned: AtomicU64::new(0),
         capacity,
         state: Mutex::new(State {
             pending_bytes: 0,
@@ -254,9 +311,7 @@ impl<T> Sender<T> {
             if charge <= state.room(self.0.capacity) {
                 return self.take(&mut state, charge, false);
             }
-            state.room_waiters += 1;
-            state = self.0.room.wait(state).unwrap_or_else(|e| e.into_inner());
-            state.room_waiters -= 1;
+            state = self.0.wait_room(state);
         }
     }
     /// Admits a control value that must reach the consumer in order, however full the
@@ -278,9 +333,7 @@ impl<T> Sender<T> {
             if state.control_bytes == 0 {
                 return self.take(&mut state, charge, true);
             }
-            state.room_waiters += 1;
-            state = self.0.room.wait(state).unwrap_or_else(|e| e.into_inner());
-            state.room_waiters -= 1;
+            state = self.0.wait_room(state);
         }
     }
     fn take(
@@ -630,6 +683,70 @@ mod tests {
         let values: Vec<u32> = taken.into_iter().map(|r| r.into_parts().0).collect();
         assert_eq!(values, [0, 1, 2, 3, 4]);
         assert_eq!(tx.stats().reserved_bytes, 0);
+    }
+
+    #[test]
+    fn owned_turn_returns_ordinary_slots_around_a_held_control() {
+        let slot = message_overhead::<usize>();
+        let (tx, rx) = channel::<usize>(3 * slot + 5).unwrap();
+        tx.try_send(10, 0).unwrap();
+        tx.reserve_over_budget(7).unwrap().publish(11).unwrap();
+        tx.try_send(12, 5).unwrap();
+        tx.try_send(13, 0).unwrap();
+        let mut turn = rx.try_recv_queued_owned().into_iter();
+        let (_, first) = turn.next().unwrap().into_parts();
+        let (_, control) = turn.next().unwrap().into_parts();
+        drop(turn);
+        assert!(matches!(
+            tx.try_send(14, slot + 6),
+            Err(TrySendError::Full(14))
+        ));
+        tx.try_send(15, slot + 5).unwrap();
+        assert_eq!(tx.stats().reserved_bytes, 4 * slot + 12);
+        drop(rx);
+        drop(first);
+        assert_eq!(tx.stats().reserved_bytes, slot + 7);
+        drop(control);
+        assert_eq!(tx.stats().reserved_bytes, 0);
+    }
+
+    #[test]
+    fn releasing_an_owned_slot_races_the_next_waiting_reservation() {
+        let (tx, rx) = channel::<usize>(message_overhead::<usize>()).unwrap();
+        let producer = std::thread::spawn(move || {
+            for i in 0..2048 {
+                tx.reserve_waiting(0).unwrap().publish(i).unwrap();
+            }
+        });
+        for i in 0..2048 {
+            let (n, lease) = rx
+                .recv_timeout_owned(Duration::from_secs(5))
+                .unwrap()
+                .into_parts();
+            assert_eq!(n, i);
+            if i % 17 == 0 {
+                std::thread::yield_now();
+            }
+            drop(lease);
+        }
+        producer.join().unwrap();
+        assert_eq!(rx.stats().reserved_bytes, 0);
+    }
+
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn held_charges_refund_both_sides_of_the_packed_budget_limit() {
+        let slot = message_overhead::<()>();
+        for capacity in [u32::MAX as usize, u32::MAX as usize + 1] {
+            let (tx, rx) = channel(capacity).unwrap();
+            tx.try_send((), capacity - 2 * slot).unwrap();
+            tx.try_send((), 0).unwrap();
+            drop(rx.try_recv_queued_owned());
+            assert_eq!(tx.stats().reserved_bytes, 0);
+            tx.try_send((), capacity - slot).unwrap();
+            drop(rx.try_recv_owned().unwrap());
+            assert_eq!(tx.stats().reserved_bytes, 0);
+        }
     }
 
     #[test]
