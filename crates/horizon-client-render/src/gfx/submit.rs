@@ -120,19 +120,26 @@ impl Queue {
     pub fn threaded(&self) -> bool {
         self.thread.is_some()
     }
-    /// Finish, submit and present the frame on the submit thread, then run its `after`;
-    /// given back, with nothing done, when there is none.
+    /// The submit thread finishes, submits, runs the callback and presents.
+    /// Returns the untouched job when the thread cannot take it.
     pub fn submit_later(&self, job: Job) -> Result<(), Box<Job>> {
+        match self.submit_or_return(job) {
+            Some(job) => Err(Box::new(job)),
+            None => Ok(()),
+        }
+    }
+    /// A job the submit thread didn't take is still ours to submit in place.
+    pub(super) fn submit_or_return(&self, job: Job) -> Option<Job> {
         let Some(jobs) = self.thread.as_ref().and_then(|t| t.jobs.as_ref()) else {
-            return Err(Box::new(job));
+            return Some(job);
         };
         self.wait();
         match jobs.send(job) {
             Ok(()) => {
                 self.pending.store(true, Ordering::Release);
-                Ok(())
+                None
             }
-            Err(mpsc::SendError(job)) => Err(Box::new(job)),
+            Err(mpsc::SendError(job)) => Some(job),
         }
     }
     /// Wait until the frame on the submit thread is submitted and presented.
@@ -264,5 +271,83 @@ mod tests {
             assert_eq!(*read.slice(..).get_mapped_range().unwrap(), expected);
             read.unmap();
         }
+    }
+
+    #[test]
+    fn a_returned_frame_keeps_its_commands_and_callback() {
+        let Some((device, raw)) = device() else {
+            return;
+        };
+        use wgpu::BufferUsages as U;
+        let here = std::thread::current().id();
+        let source = buffer(&device, U::COPY_SRC | U::COPY_DST);
+        let read = buffer(&device, U::MAP_READ | U::COPY_DST);
+        for (worker, disconnected) in [(false, false), (false, true), (true, false)] {
+            let mut queue = Queue::new(raw.clone(), worker);
+            if disconnected {
+                // The submit thread stopped after setup, before accepting this job.
+                let (jobs, receiver) = mpsc::channel();
+                drop(receiver);
+                queue.thread = Some(Thread {
+                    jobs: Some(jobs),
+                    handle: None,
+                });
+            }
+            assert_eq!(queue.threaded(), worker || disconnected);
+            for public in [false, true] {
+                let bytes = [
+                    1,
+                    u8::from(worker),
+                    u8::from(disconnected),
+                    u8::from(public),
+                ];
+                queue.write_buffer(&source, 0, &bytes);
+                let mut encoder = device.create_command_encoder(&Default::default());
+                encoder.copy_buffer_to_buffer(&source, 0, &read, 0, 4);
+                let (ran, started) = mpsc::channel();
+                let (done, mapped) = mpsc::channel();
+                let target = read.clone();
+                let job = Job {
+                    encoder,
+                    surface: None,
+                    after: Some(Box::new(move || {
+                        let _ = ran.send(std::thread::current().id());
+                        target
+                            .slice(..)
+                            .map_async(wgpu::MapMode::Read, move |result| {
+                                let _ = done.send(result);
+                            });
+                    })),
+                };
+                let returned = if public {
+                    queue.submit_later(job).err().map(|back| *back)
+                } else {
+                    queue.submit_or_return(job)
+                };
+                if worker {
+                    assert!(returned.is_none());
+                    assert!(queue.landed().is_some());
+                    assert_ne!(started.try_recv().unwrap(), here);
+                } else {
+                    let job = returned.expect("the caller still owns the job");
+                    assert!(matches!(started.try_recv(), Err(mpsc::TryRecvError::Empty)));
+                    assert!(!queue.pending.load(Ordering::Acquire));
+                    assert!(queue.take_waited().is_zero());
+                    queue.submit([job.encoder.finish()]);
+                    job.after.unwrap()();
+                    assert_eq!(started.try_recv().unwrap(), here);
+                }
+                assert!(queue.landed().is_none());
+                device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+                mapped.try_recv().unwrap().unwrap();
+                assert_eq!(*read.slice(..).get_mapped_range().unwrap(), bytes);
+                read.unmap();
+            }
+        }
+        let info = device.adapter_info();
+        eprintln!(
+            "submit readback ownership {:?} {:?}",
+            info.backend, info.device_type
+        );
     }
 }
