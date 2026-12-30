@@ -48,22 +48,27 @@ impl PerlinNoise {
         )
     }
 
-    /// Corner gradients for a Y cell, with the X column's permutation already
-    /// resolved. `add_volume` reuses one X column across every Y, so hoisting
-    /// the two X permutes out of that loop avoids repeating them per Y.
+    #[inline]
+    fn corner_rows(&self, p: i32, q: i32, cell_y: i32) -> [u8; 4] {
+        let a = p.wrapping_add(cell_y);
+        let b = q.wrapping_add(cell_y);
+        // The permutation stores bytes and returns them widened to i32.
+        [a, b, a.wrapping_add(1), b.wrapping_add(1)].map(|i| self.table.permute(i) as u8)
+    }
+
+    #[inline]
+    fn corner_gradient(&self, rows: [u8; 4], cell_z: i32, i: usize) -> [f32; 3] {
+        self.table.gradient(
+            i32::from(rows[i % 4])
+                .wrapping_add(cell_z)
+                .wrapping_add((i / 4) as i32),
+        )
+    }
+
     #[inline]
     fn gradients_at(&self, p: i32, q: i32, cell_y: i32, cell_z: i32) -> [[f32; 3]; 8] {
-        let lower = self.table.permute(p.wrapping_add(cell_y));
-        let upper = self.table.permute(p.wrapping_add(cell_y).wrapping_add(1));
-        let lower_x = self.table.permute(q.wrapping_add(cell_y));
-        let upper_x = self.table.permute(q.wrapping_add(cell_y).wrapping_add(1));
-        let rows = [
-            lower, lower_x, upper, upper_x, lower, lower_x, upper, upper_x,
-        ];
-        std::array::from_fn(|i| {
-            self.table
-                .gradient(rows[i].wrapping_add(cell_z).wrapping_add((i / 4) as i32))
-        })
+        let rows = self.corner_rows(p, q, cell_y);
+        std::array::from_fn(|i| self.corner_gradient(rows, cell_z, i))
     }
 
     fn corner_values(gradients: [[f32; 3]; 8], point: [f32; 3]) -> [f32; 8] {
@@ -138,7 +143,83 @@ impl PerlinNoise {
         lerp3(fade, values)
     }
 
-    /// Adds a scaled volume using vanilla's cached X/Z dot products and Y loop.
+    #[inline]
+    fn horizontal(
+        &self,
+        volume: DensityVolume,
+        axis: usize,
+        index: usize,
+        scale: f64,
+    ) -> (i32, f32, f32) {
+        let shifted =
+            wrap(f64::from(volume.coordinate(axis, index)) * scale) + self.table.offsets[axis];
+        let cell = floor_i32(shifted);
+        let offset = (shifted - f64::from(cell)) as f32;
+        (cell, offset, smoothstep(offset))
+    }
+
+    // When adjacent heights use different cells, no XZ dot product carries over.
+    // Resolve their four XY permutations once for all Z columns.
+    fn add_distinct(
+        &self,
+        buffer: &mut [f32],
+        volume: DensityVolume,
+        xz_scale: f64,
+        amplitude: f32,
+        bottom: usize,
+        samples: &[YSample],
+    ) {
+        let [nx, ny, nz] = volume.sizes();
+        let mut cache = [[0; 4]; STACK_Y];
+        for x in 0..nx {
+            let (cx, dx, fx) = self.horizontal(volume, 0, x, xz_scale);
+            let p = self.table.permute(cx);
+            let q = self.table.permute(cx.wrapping_add(1));
+            let rows = &mut cache[..samples.len()];
+            for (row, sample) in rows.iter_mut().zip(samples) {
+                *row = self.corner_rows(p, q, sample.cell);
+            }
+            for z in 0..nz {
+                let (cz, dz, fz) = self.horizontal(volume, 2, z, xz_scale);
+                let first = (z * nx + x) * ny + bottom;
+                let column = &mut buffer[first..first + samples.len()];
+                let value = |sample: &YSample, row: [u8; 4]| {
+                    let dots = std::array::from_fn(|i| {
+                        let [gx, gy, gz] = self.corner_gradient(row, cz, i);
+                        let x = dx - (i & 1) as f32;
+                        let z = dz - (i >> 2) as f32;
+                        let y = sample.offset - ((i >> 1) & 1) as f32;
+                        gx * x + gz * z + gy * y
+                    });
+                    amplitude * lerp3([fx, sample.fade, fz], dots)
+                };
+                // Independent groups of four keep the cached path's operation order.
+                let mut blocks = column.chunks_exact_mut(4);
+                let mut cells = rows.chunks_exact(4);
+                let mut lanes = samples.chunks_exact(4);
+                for ((block, group), points) in
+                    blocks.by_ref().zip(cells.by_ref()).zip(lanes.by_ref())
+                {
+                    let group: &[[u8; 4]; 4] = group.try_into().unwrap();
+                    let points: &[YSample; 4] = points.try_into().unwrap();
+                    let block: &mut [f32; 4] = block.try_into().unwrap();
+                    let values: [f32; 4] = std::array::from_fn(|i| value(&points[i], group[i]));
+                    for (out, increment) in block.iter_mut().zip(values) {
+                        *out += increment;
+                    }
+                }
+                let (tail, left, rest) = (
+                    blocks.into_remainder(),
+                    cells.remainder(),
+                    lanes.remainder(),
+                );
+                for ((out, row), sample) in tail.iter_mut().zip(left).zip(rest) {
+                    *out += value(sample, *row);
+                }
+            }
+        }
+    }
+    /// Add a scaled volume in Y strips. Each strip shares coordinates across X and Z.
     /// Extra buffer elements are untouched; short buffers are rejected up front.
     pub fn add_to_volume(
         &self,
@@ -164,45 +245,69 @@ impl PerlinNoise {
         if buffer.len() < volume.size() {
             return Err(DensityError::BufferTooShort);
         }
-        let [size_x, size_y, size_z] = volume.sizes();
-        // Every X/Z column walks the same Y coordinates, so their cells, offsets
-        // and fades are computed once per volume instead of once per column.
+        let height = volume.sizes()[1];
+        // Compute Y inputs once for all columns in this strip.
         let mut stack = [YSample::default(); STACK_Y];
-        let mut heap = Vec::new();
-        let ys = if size_y <= STACK_Y {
-            &mut stack[..size_y]
-        } else {
-            heap.resize(size_y, YSample::default());
-            &mut heap[..]
-        };
-        for (y, sample) in ys.iter_mut().enumerate() {
-            let input_y = f64::from(volume.coordinate(1, y)) * y_scale;
-            let shifted_y = wrap(input_y) + self.table.offsets[1];
-            let cell = floor_i32(shifted_y);
-            let dy = shifted_y - f64::from(cell);
-            *sample = YSample {
-                cell,
-                fade: smoothstep(dy as f32),
-                offset: match fudge_y_scale {
-                    Some(scale) => (dy - compute_fudge_y(input_y, dy, scale)) as f32,
-                    None => dy as f32,
-                },
-            };
+        let max_scale = f64::MAX / -f64::from(i32::MIN);
+        let regular = xz_scale.abs() <= max_scale
+            && y_scale.abs() <= max_scale
+            && amplitude.is_finite()
+            && fudge_y_scale.is_none_or(f64::is_finite);
+        let mut next = 0;
+        while next < height {
+            let bottom = next;
+            let size_y = (height - bottom).min(STACK_Y);
+            let ys = &mut stack[..size_y];
+            for (y, sample) in ys.iter_mut().enumerate() {
+                let input_y = f64::from(volume.coordinate(1, bottom + y)) * y_scale;
+                let shifted_y = wrap(input_y) + self.table.offsets[1];
+                let cell = floor_i32(shifted_y);
+                let dy = shifted_y - f64::from(cell);
+                *sample = YSample {
+                    cell,
+                    fade: smoothstep(dy as f32),
+                    offset: match fudge_y_scale {
+                        Some(scale) => (dy - compute_fudge_y(input_y, dy, scale)) as f32,
+                        None => dy as f32,
+                    },
+                };
+            }
+            let size_y = strip_len(ys, height - bottom);
+            next += size_y;
+            let ys = &ys[..size_y];
+            // Preserve the cached loop's NaN propagation for nonfinite
+            // parameters or scales that can overflow at an i32 coordinate.
+            if BATCH
+                && regular
+                && size_y >= 4
+                && ys[0].cell != i32::MIN
+                && ys.windows(2).all(|w| w[0].cell != w[1].cell)
+            {
+                self.add_distinct(buffer, volume, xz_scale, amplitude, bottom, ys);
+                continue;
+            }
+
+            self.add_repeated::<BATCH>(buffer, volume, xz_scale, amplitude, bottom, ys);
         }
-        let ys = &*ys;
-        let mut index = 0;
+        Ok(())
+    }
+
+    fn add_repeated<const BATCH: bool>(
+        &self,
+        buffer: &mut [f32],
+        volume: DensityVolume,
+        xz_scale: f64,
+        amplitude: f32,
+        bottom: usize,
+        ys: &[YSample],
+    ) {
+        let [size_x, height, size_z] = volume.sizes();
+        let size_y = ys.len();
+        let mut index = bottom;
         for z in 0..size_z {
-            let shifted_z =
-                wrap(f64::from(volume.coordinate(2, z)) * xz_scale) + self.table.offsets[2];
-            let cell_z = floor_i32(shifted_z);
-            let dz = (shifted_z - f64::from(cell_z)) as f32;
-            let fade_z = smoothstep(dz);
+            let (cell_z, dz, fade_z) = self.horizontal(volume, 2, z, xz_scale);
             for x in 0..size_x {
-                let shifted_x =
-                    wrap(f64::from(volume.coordinate(0, x)) * xz_scale) + self.table.offsets[0];
-                let cell_x = floor_i32(shifted_x);
-                let dx = (shifted_x - f64::from(cell_x)) as f32;
-                let fade_x = smoothstep(dx);
+                let (cell_x, dx, fade_x) = self.horizontal(volume, 0, x, xz_scale);
                 let p = self.table.permute(cell_x);
                 let q = self.table.permute(cell_x.wrapping_add(1));
                 let mut previous_y = i32::MIN;
@@ -247,15 +352,29 @@ impl PerlinNoise {
                     *out += amplitude * lerp3([fade_x, sample.fade, fade_z], values);
                     y += 1;
                 }
-                index += size_y;
+                index += height;
             }
         }
-        Ok(())
     }
 }
 
-/// Y columns up to this height keep their per-Y samples on the stack.
-const STACK_Y: usize = 64;
+// A full 384-block LOD column has 49 points at spacing 8.
+// Taller volumes reuse these arrays without a heap allocation.
+const STACK_Y: usize = 49;
+const _: () = assert!(STACK_Y >= 4);
+
+// The scalar tail and add_four can propagate different NaN payloads.
+// Postpone up to three points so the next strip starts on a group boundary.
+#[inline]
+fn strip_len(samples: &[YSample], remaining: usize) -> usize {
+    let len = samples.len();
+    if len == remaining {
+        return len;
+    }
+    let last = samples[len - 1].cell;
+    let run = samples.iter().rev().take_while(|s| s.cell == last).count();
+    len - run % 4
+}
 
 #[derive(Clone, Copy, Default)]
 struct YSample {
@@ -363,6 +482,89 @@ fn add_four(
 mod tests {
     use super::*;
     use crate::random::LegacyRandom;
+
+    #[test]
+    fn strips_preserve_the_four_sample_groups_at_cell_boundaries() {
+        let groups = |points: &[YSample]| {
+            let mut sizes = Vec::new();
+            let mut i = 0;
+            while i < points.len() {
+                let size = if i + 4 <= points.len()
+                    && (1..4).all(|j| points[i + j].cell == points[i].cell)
+                {
+                    4
+                } else {
+                    1
+                };
+                sizes.push(size);
+                i += size;
+            }
+            sizes
+        };
+        // All possible starts of a shared cell that continues beyond a full strip.
+        let mut points = [YSample::default(); STACK_Y + 3];
+        for split in 0..STACK_Y {
+            for (i, s) in points.iter_mut().enumerate() {
+                s.cell = if i < split { -7 } else { 41 };
+            }
+            let first = &points[..STACK_Y];
+            assert_eq!(strip_len(first, STACK_Y), STACK_Y);
+            let end = strip_len(first, points.len());
+            assert!((STACK_Y - 3..=STACK_Y).contains(&end));
+            let mut chunked = groups(&points[..end]);
+            chunked.extend(groups(&points[end..]));
+            assert_eq!(groups(&points), chunked);
+        }
+    }
+
+    #[test]
+    fn distinct_height_batches_match_point_sampling() {
+        // Unaligned lengths exercise full strips, four-lane groups and both tails.
+        for seed in [0, -3387] {
+            let plain = PerlinNoise::new(&mut LegacyRandom::new(seed));
+            let smeared = SmearedPerlinNoise::new(&mut LegacyRandom::new(seed), 0.125);
+            for ny in [
+                1, 2, 3, 4, 5, 7, 8, 13, 48, 49, 50, 51, 52, 63, 64, 65, 97, 98, 99, 127, 128, 129,
+                257,
+            ] {
+                let volume =
+                    DensityVolume::new([3, ny, 4], [i32::MAX - 2, -77, i32::MIN + 13], [7, 9, 13])
+                        .unwrap();
+                let mut original: Vec<_> = (0..volume.size() + 5)
+                    .map(|i| [1.5, -0.0, -0.75, f32::from_bits(1)][i % 4])
+                    .collect();
+                let mut values = original.clone();
+                for (xz, dy, amp) in [
+                    (0.25, -0.375, 0.75),
+                    (-0.5, 1.25, -0.25),
+                    (0.125, 0.00390625, 0.5),
+                ] {
+                    plain
+                        .add_to_volume(&mut values, volume, xz, dy, amp)
+                        .unwrap();
+                    smeared
+                        .add_to_volume(&mut values, volume, xz, dy, -amp)
+                        .unwrap();
+                    // Use the scalar API and independent strides, including wrapped coordinates.
+                    for (i, expected) in original[..volume.size()].iter_mut().enumerate() {
+                        let i = i as i32;
+                        let x = f64::from((i32::MAX - 2).wrapping_add(i / ny % 3 * 7)) * xz;
+                        let y = f64::from(-77 + i % ny * 9) * dy;
+                        let z = f64::from(i32::MIN + 13 + i / (ny * 3) * 13) * xz;
+                        *expected += amp * plain.get3(x, y, z);
+                        *expected += (-amp) * smeared.get3(x, y, z);
+                    }
+                    for (index, (&a, &b)) in original.iter().zip(&values).enumerate() {
+                        assert_eq!(
+                            a.to_bits(),
+                            b.to_bits(),
+                            "seed={seed} height={ny} index={index}"
+                        );
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn batched_volume_is_bit_identical() {
