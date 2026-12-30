@@ -420,8 +420,8 @@ and the first invalid count. Keep profile results separate from the
 
 A terrain worker owns one `WriteBatch` while draining generated neighbors.
 Each record keeps the v2 header, a complete DEFLATE stream and its own
-keyed position checksum. The writer can reuse a previous small payload only
-when every canonical byte matches. A changed payload resets the compressor.
+keyed position checksum. Consecutive identical small payloads can reuse
+the last compressed record. Each miss resets or creates the compressor.
 A raw or framed buffer larger than 64 KiB is released after the write, and
 the compressor is dropped at the end of the delivery. Readers and unrelated
 workers never wait on a shared compressor.
@@ -432,15 +432,14 @@ cargo test --locked -p horizon-client-render --lib lod::cache::
 cargo test --locked -p horizon-client-lib --lib generated_batch_reopens
 ```
 
-The first test writes 64 distinct chunks, reopens all 64 with a fresh
-index, and compares the full files. It meters successful allocation requests
-on the writing thread. On Linux, individual writes requested 26,847,914
-bytes and the batch requested 432,868. Peak live bytes rose from 424,521
-to 430,922. Both counters returned to zero. A control using a fresh writer
-for every chunk broke the fourfold savings requirement. The fixture also
-requires a batch peak below 1 MiB. These budgets cover this writer only.
+The allocation test writes 64 chunks, reopens all 64 with a fresh index
+and compares the full files. It counts successful allocation requests on
+the writing thread. With the original single-record batch, distinct chunks
+requested 432,868 bytes versus 26,847,914 for individual writes. A fresh
+compressor per chunk broke the fourfold savings requirement. The fixture
+also requires a batch peak below 1 MiB. These budgets cover this writer only.
 
-A separate release harness compared the previous and new writers on
+A separate release harness compared individual and single-record writes on
 1,024 synthetic chunks at a time. Across 360 processes and 15 cases, the
 independently decoded records, framed bytes by address, and file sizes
 matched. The 64-chunk batches cut allocation traffic on mixed terrain.
@@ -450,6 +449,36 @@ to 188.03 ms. With 16 workers sharing one logical CPU, the grouped peak
 rose from 3,846.5 to 4,361.3 KiB. Timings include competing build activity.
 Recheck the comparison on a quiet host with real delivery sizes, concurrent
 uploads and a client memory trace before making a frame or residency claim.
+
+### Interleaved repeats within a batch
+
+A batch also remembers up to 32 frames with a combined limit of 384 KiB
+of raw and framed bytes, excluding bookkeeping. Only records up to 4 KiB
+with at most 32 KiB of canonical input qualify. The writer remembers
+compressed hashes and byte charges of recent misses. Seeing a hash again
+allows admission if that history fits. A collision can waste space.
+Reuse requires an exact comparison of every canonical byte. The writer
+builds a new slot descriptor and checksum using the current position,
+key and payload. No new file format or shared state crosses batches.
+
+The Linux allocation test now covers both orders. Requested and peak
+bytes were as follows. Each counter for live bytes returned to zero.
+
+| 64 chunks | Individual requests | Batch requests | Individual peak | Batch peak |
+| --- | ---: | ---: | ---: | ---: |
+| Distinct | 26,848,675 | 433,613 | 424,876 | 431,277 |
+| Interleaved | 26,848,708 | 539,816 | 424,882 | 537,078 |
+
+A separate release encoder replay used 6,528 archived inputs in groups of
+64. All 352,512 frames across three writers and 18 passes matched an
+independent reference at their addresses. Compared with the single-record
+batch, the bounded history used 39.95% less aggregate CPU on the recurring
+saved fixture. Its measured allocation peak there rose from 442,836 to
+774,907 bytes. One fixture retained 38,857 bytes with no hits. Three
+fixtures cost about 2% more CPU. Their paired intervals included zero.
+In a separate synthetic cycle of 33 patterns the increase was 6.41%
+(interval −11.28% to +28.55%). Measure real batch lengths, simultaneous
+workers and frame tails before claiming a client benefit.
 
 ## Splitting a chunk into column pages
 

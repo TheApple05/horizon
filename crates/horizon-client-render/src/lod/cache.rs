@@ -479,6 +479,77 @@ impl ReadBatch {
     }
 }
 
+// One batch can revisit air, water or layered terrain after other chunks.
+// Check every canonical byte before using an earlier compressed frame.
+#[derive(Default)]
+struct Recurring {
+    hints: [Hint; 32],
+    frames: VecDeque<Frame>,
+    bytes: usize,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Hint {
+    key: u32,
+    bytes: u16,
+}
+
+struct Frame {
+    raw: Box<[u8]>,
+    record: Box<[u8]>,
+}
+
+impl Recurring {
+    const BYTES: usize = 384 * 1024;
+    const LIMIT: usize = 32;
+
+    fn find(&self, raw: &[u8]) -> Option<&[u8]> {
+        self.frames
+            .iter()
+            .find(|e| e.raw.as_ref() == raw)
+            .map(|e| e.record.as_ref())
+    }
+
+    fn observe(&mut self, raw: &[u8], record: &[u8]) {
+        if record.len() > 4096 || raw.len() > 32 * 1024 {
+            return;
+        }
+        // Track misses that could fit in this batch. A compressed hash
+        // collision can only admit a frame early. It cannot produce a hit.
+        let bytes = raw.len() + record.len();
+        let key = FxBuild::default().hash_one(record) as u32;
+        let mut recent = 0;
+        let mut seen = false;
+        for hint in &self.hints {
+            recent += usize::from(hint.bytes);
+            if hint.bytes == 0 || recent > Self::BYTES {
+                break;
+            }
+            if hint.key == key {
+                seen = true;
+                break;
+            }
+        }
+        self.hints.copy_within(..Self::LIMIT - 1, 1);
+        self.hints[0] = Hint {
+            key,
+            bytes: bytes as u16,
+        };
+        if !seen {
+            return;
+        }
+        while self.frames.len() == Self::LIMIT || self.bytes + bytes > Self::BYTES {
+            let old = self.frames.pop_front().unwrap();
+            self.bytes -= old.raw.len() + old.record.len();
+        }
+        self.frames.push_back(Frame {
+            raw: raw.into(),
+            record: record.into(),
+        });
+        self.bytes += bytes;
+    }
+}
+
 /// Temporary buffers for one delivery of generated chunks. Dropping the batch
 /// frees the compressor, including when the sampler stays idle. Every put
 /// checks and appends independently, with the same locking as DiskCache::put.
@@ -486,6 +557,7 @@ impl ReadBatch {
 pub struct WriteBatch {
     raw: Vec<u8>,
     previous: Vec<u8>,
+    recurring: Recurring,
     record: Vec<u8>,
     stream: Option<flate2::write::DeflateEncoder<Vec<u8>>>,
 }
@@ -526,21 +598,28 @@ impl WriteBatch {
         if *out != self.previous {
             self.previous.clear();
             record.clear();
-            record.resize(RECORD as usize, 0);
-            let target = std::mem::take(record);
-            let mut stream = match self.stream.take() {
-                Some(mut stream) => {
-                    stream.reset(target).ok()?;
-                    stream
-                }
-                None => flate2::write::DeflateEncoder::new(target, flate2::Compression::default()),
-            };
-            stream.write_all(out).ok()?;
-            // Finish before exposing the frame. Only reset if another frame
-            // actually needs compression, including after a single put.
-            stream.try_finish().ok()?;
-            *record = std::mem::take(stream.get_mut());
-            self.stream = Some(stream);
+            if let Some(bytes) = self.recurring.find(out) {
+                record.extend_from_slice(bytes);
+            } else {
+                record.resize(RECORD as usize, 0);
+                let target = std::mem::take(record);
+                let mut stream = match self.stream.take() {
+                    Some(mut stream) => {
+                        stream.reset(target).ok()?;
+                        stream
+                    }
+                    None => {
+                        flate2::write::DeflateEncoder::new(target, flate2::Compression::default())
+                    }
+                };
+                stream.write_all(out).ok()?;
+                // Finish before exposing the frame. Only reset if another frame
+                // actually needs compression, including after a single put.
+                stream.try_finish().ok()?;
+                *record = std::mem::take(stream.get_mut());
+                self.stream = Some(stream);
+                self.recurring.observe(out, record);
+            }
             if record.len() <= 256 && out.len() <= Self::COMPARE {
                 std::mem::swap(out, &mut self.previous);
             }
@@ -1403,6 +1482,102 @@ mod tests {
             assert_eq!(&batch.record[8..], payload);
             assert_eq!(&decode(&batch.record[8..]).unwrap(), input);
         }
+    }
+
+    #[test]
+    fn interleaved_frames_rebind_the_address_without_running_the_compressor() {
+        let cell = columns(1)[0].clone();
+        let first = std::array::from_fn(|_| cell.clone());
+        let mut second = first.clone();
+        second[255].spans[0].light ^= 1;
+        let mut batch = WriteBatch::default();
+        for (i, input) in [&first, &second, &first, &second].into_iter().enumerate() {
+            batch.encode(7, i as i32, 4, input).unwrap();
+            assert_eq!(batch.recurring.frames.len(), (i + 1).saturating_sub(2));
+        }
+
+        let mut damaged = first.clone();
+        damaged[255].spans[0].max = damaged[255].spans[0].min;
+        assert!(batch.encode(7, 0, 4, &damaged).is_none());
+        batch.stream = None;
+        for (key, x, z, input) in [
+            (u64::MAX, i32::MIN, 0, &first),
+            (0, -65, -33, &second),
+            (19, 31, i32::MAX, &first),
+        ] {
+            let mut raw = Vec::new();
+            serialize(input, &mut raw).unwrap();
+            let mut compressor =
+                flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
+            compressor.write_all(&raw).unwrap();
+            let payload = compressor.finish().unwrap();
+            let len = payload.len() as u32;
+            let mut crc = flate2::Crc::new();
+            crc.update(&key.to_le_bytes());
+            crc.update(&x.to_le_bytes());
+            crc.update(&z.to_le_bytes());
+            crc.update(&len.to_le_bytes());
+            crc.update(&payload);
+            let word = ((len - 1) << 10) | ((z as u32 & 31) << 5) | (x as u32 & 31);
+            assert_eq!(batch.encode(key, x, z, input), Some(crc.sum()));
+            assert!(batch.stream.is_none());
+            assert_eq!(&batch.record[..4], &word.to_le_bytes());
+            assert_eq!(&batch.record[4..8], &crc.sum().to_le_bytes());
+            assert_eq!(&batch.record[8..], &payload);
+            assert_eq!(&decode(&batch.record[8..]).unwrap(), input);
+        }
+    }
+
+    #[test]
+    fn a_repeated_hint_cannot_select_a_different_frame() {
+        let mut history = Recurring::default();
+        // Simulate a collision without relying on a particular hash function.
+        let mut raw = [1; 768];
+        let frame = [3; 64];
+        let key = FxBuild::default().hash_one(frame.as_slice()) as u32;
+        history.hints[0] = Hint { key, bytes: 832 };
+        history.observe(&raw, &frame);
+        assert_eq!(history.find(&raw), Some(frame.as_slice()));
+        raw[767] ^= 1;
+        assert!(history.find(&raw).is_none());
+        assert!(history.find(&raw[..767]).is_none());
+    }
+
+    #[test]
+    fn frame_retention_is_bounded_by_count_and_bytes() {
+        let mut history = Recurring::default();
+        let mut raw = vec![0; 8192];
+        let mut frame = vec![0; 4096];
+        for pass in 0..2 {
+            for i in 0..32 {
+                raw[0] = i;
+                frame[8] = i;
+                history.observe(&raw, &frame);
+            }
+            if pass == 0 {
+                assert_eq!(history.frames.capacity(), 0);
+            }
+        }
+        assert_eq!(history.bytes, Recurring::BYTES);
+        assert_eq!(history.frames.len(), Recurring::LIMIT);
+        for _ in 0..2 {
+            history.observe(&vec![0; 32769], &frame);
+            history.observe(&raw, &vec![0; 4097]);
+        }
+        assert_eq!(history.frames.len(), Recurring::LIMIT);
+        assert_eq!(history.bytes, Recurring::BYTES);
+        frame[8] = 33;
+        let bigger = vec![4; 32768];
+        for _ in 0..2 {
+            history.observe(&bigger, &frame);
+        }
+        assert_eq!(history.frames.len(), 30);
+        assert_eq!(history.bytes, Recurring::BYTES);
+        for i in 0..32 {
+            raw[0] = i;
+            assert_eq!(history.find(&raw).is_some(), i >= 3);
+        }
+        assert_eq!(history.find(&bigger), Some(frame.as_slice()));
     }
 
     #[test]

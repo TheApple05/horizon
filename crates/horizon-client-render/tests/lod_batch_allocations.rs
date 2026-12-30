@@ -115,16 +115,20 @@ fn a_generation_batch_keeps_each_frame_and_releases_its_compressor() {
             })
         })
         .collect();
-    let single = write(&dir.join("one"), &data, false);
-    let batch = write(&dir.join("all"), &data, true);
-    let file = |name: &str| std::fs::read(dir.join(name).join("r.-1.0.hlod")).unwrap();
-    assert_eq!(file("one"), file("all"));
+    for (label, period) in [("distinct", 64), ("interleaved", 16)] {
+        let data: Vec<_> = (0..64).map(|i| data[i % period].clone()).collect();
+        let dir = dir.join(label);
+        let single = write(&dir.join("one"), &data, false);
+        let batch = write(&dir.join("all"), &data, true);
+        let file = |name: &str| std::fs::read(dir.join(name).join("r.-1.0.hlod")).unwrap();
+        assert_eq!(file("one"), file("all"));
+        eprintln!("{label} one at a time {single:?}, batch {batch:?}");
+        assert!(single.requested > 0 && batch.requested > 0);
+        assert!(batch.requested <= single.requested / 4);
+        assert!(batch.peak > 0 && batch.peak < 1024 * 1024);
+        assert_eq!(batch.live, 0);
+    }
     std::fs::remove_dir_all(dir).unwrap();
-    eprintln!("one at a time {single:?}, batch {batch:?}");
-    assert!(single.requested > 0 && batch.requested > 0);
-    assert!(batch.requested <= single.requested / 4);
-    assert!(batch.peak > 0 && batch.peak < 1024 * 1024);
-    assert_eq!(batch.live, 0);
 }
 
 #[test]
