@@ -2,7 +2,6 @@ use super::*;
 use snapshot::{ChunkSlot, MAX_SNAPSHOT_CHUNKS};
 
 const OPACITY_GRID_SIZE: usize = 1_024;
-const MAX_OCCLUSION_RAY_STEPS: usize = 512;
 
 #[derive(Default)]
 pub(super) struct LastChunk {
