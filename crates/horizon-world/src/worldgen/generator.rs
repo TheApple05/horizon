@@ -2300,6 +2300,76 @@ impl LodPaint {
     }
 }
 
+// Covered columns can still affect later biome ties and material queries.
+// Keep the water immediately above the top solid run and its full depth.
+// Once the run ends the pointwise fluid picker cannot affect these again.
+struct LodShape {
+    top: Option<(i32, BlockStateId)>,
+    water: Option<(i32, BlockStateId)>,
+    below: i32,
+    spans: Vec<LodSpan>,
+}
+fn lod_shape<const KEEP: bool>(
+    band: std::ops::Range<i32>,
+    min: i32,
+    fill: BlockStateId,
+    state_at: impl Fn(i32) -> (BlockStateId, bool, bool),
+) -> LodShape {
+    let mut top = None;
+    let mut water = None;
+    let mut below = 0;
+    let mut complete = false;
+    let mut spans: Vec<LodSpan> = Vec::new();
+    let band_min = band.start;
+    for y in band.rev() {
+        let (state, air, fluid) = state_at(y);
+        if KEEP && !air {
+            if let Some((min, _, old)) = spans.last_mut()
+                && *min == y + 1
+                && *old == state
+            {
+                *min = y;
+            } else {
+                spans.push((y, y + 1, state));
+            }
+        }
+        if !complete {
+            if air || fluid {
+                if top.is_some() {
+                    complete = true;
+                    if !KEEP {
+                        break;
+                    }
+                } else if fluid {
+                    water.get_or_insert((y + 1, state));
+                } else {
+                    water = None;
+                }
+            } else {
+                top.get_or_insert((y + 1, state));
+                below += 1;
+            }
+        }
+    }
+    if band_min > min {
+        if top.is_some() && !complete {
+            below += band_min - min;
+        }
+        if KEEP {
+            match spans.last_mut() {
+                Some((low, _, state)) if *low == band_min && *state == fill => *low = min,
+                _ => spans.push((min, band_min, fill)),
+            }
+        }
+    }
+    LodShape {
+        top,
+        water,
+        below,
+        spans,
+    }
+}
+
 // Multi-noise search keeps the previous leaf on a climate tie. Mappers
 // can wrap that search. Shared cells also use the first answer encountered.
 // In those cases keep both the geometry and the material queries in order.
@@ -3107,7 +3177,6 @@ where
             }
             return Ok(columns);
         }
-        let mut geometry = Vec::with_capacity(side * side);
         // The coarse and band passes below share the 2D (x/z-only) parts.
         let mut context = if approximate {
             SamplerContext::sparse().with_planes()
@@ -3136,7 +3205,7 @@ where
         };
         // Approximate: cells many blocks wide keep their interpolated shape on
         // a coarser vertical lattice, for a fraction of the density work.
-        let step_y = match width {
+        let step_y: i32 = match width {
             _ if !approximate => 8,
             ..32 => 8,
             32..128 => 16,
@@ -3239,65 +3308,50 @@ where
                 0
             },
         };
-        let covered = lod_skip_mask(&self.source, biome_memo.cell, covered);
+        let skip = lod_skip_mask(&self.source, biome_memo.cell, covered);
+        if !skip.is_empty() && skip.iter().all(|&saved| saved) {
+            return Ok(vec![(None, Vec::new()); side * side]);
+        }
+        let mut geometry = Vec::with_capacity(side * side);
+        // The vertical spacing is 8, 16 or 32. Offsets are nonnegative
+        // and these reciprocals and interpolation weights are exact in f32.
+        debug_assert!((step_y as u32).is_power_of_two());
+        let shift = step_y.trailing_zeros();
+        let inv = 1.0 / step_y as f32;
         for dz in 0..side {
             for dx in 0..side {
-                if covered.get(geometry.len()) == Some(&true) {
+                let replaced = covered.get(geometry.len()) == Some(&true);
+                if replaced && !skip.is_empty() {
                     geometry.push((None, None, 0, Vec::new(), BiomeId(0)));
                     continue;
                 }
                 let (wx, wz) = (x + dx as i32 * width, z + dz as i32 * width);
-                let mut top = None;
-                let mut water = None;
-                let mut below = 0;
-                let mut complete = false;
-                let mut spans: Vec<(i32, i32, BlockStateId)> = Vec::new();
                 for (iy, density) in profile.iter_mut().enumerate() {
                     *density = value(wx, iy, wz);
                 }
-                for y in (band_min..band_max).rev() {
-                    let iy = ((y - band_min) / step_y) as usize;
-                    let alpha = ((y - band_min) % step_y) as f32 / step_y as f32;
+                let state_at = |y| {
+                    let offset = y - band_min;
+                    let iy = (offset >> shift) as usize;
+                    let alpha = (offset & (step_y - 1)) as f32 * inv;
                     let density = profile[iy] + (profile[iy + 1] - profile[iy]) * alpha;
                     let state = aquifer
                         .compute_substance([wx, y, wz], f64::from(density))
                         .unwrap_or(self.settings.default_block);
                     let properties = self.data.states.get(state);
-                    if !properties.is_air() {
-                        if let Some((min, _, old)) = spans.last_mut()
-                            && *min == y + 1
-                            && *old == state
-                        {
-                            *min = y;
-                        } else {
-                            spans.push((y, y + 1, state));
-                        }
-                    }
-                    if !complete {
-                        if properties.is_air() || properties.has_fluid() {
-                            if top.is_some() {
-                                complete = true;
-                            } else if properties.has_fluid() {
-                                water.get_or_insert((y + 1, state));
-                            } else {
-                                water = None;
-                            }
-                        } else {
-                            top.get_or_insert((y + 1, state));
-                            below += 1;
-                        }
-                    }
-                }
-                if band_min > min {
-                    let fill = self.settings.default_block;
-                    if top.is_some() && !complete {
-                        below += band_min - min;
-                    }
-                    match spans.last_mut() {
-                        Some((low, _, state)) if *low == band_min && *state == fill => *low = min,
-                        _ => spans.push((min, band_min, fill)),
-                    }
-                }
+                    (state, properties.is_air(), properties.has_fluid())
+                };
+                let band = band_min..band_max;
+                let fill = self.settings.default_block;
+                let LodShape {
+                    top,
+                    water,
+                    below,
+                    spans,
+                } = if replaced {
+                    lod_shape::<false>(band, min, fill, state_at)
+                } else {
+                    lod_shape::<true>(band, min, fill, state_at)
+                };
                 // Void cells still need a biome: the End's small islands are
                 // features over the void, and their biome is 2D there.
                 let biome = if let Some((height, _)) = top {
@@ -3354,6 +3408,7 @@ where
                 continue;
             };
             material.update_xz(wx, wz, 0, 0);
+            let replaced = covered.get(index) == Some(&true);
             // Each deeper layer can only hit this span or a later one.
             let mut span = 0;
             for depth in 1..=below.min(material_depth) {
@@ -3364,6 +3419,17 @@ where
                     water.map_or(i32::MIN, |(height, _)| height),
                     y,
                 );
+                // Every depth in the top solid run is queried. Replaced
+                // columns have no stored spans, but still advance the resolver.
+                let Some(painted) = material
+                    .try_apply(rule, BlockPos::new(wx, y, wz))
+                    .map_err(stage("far material"))?
+                else {
+                    continue;
+                };
+                if replaced {
+                    continue;
+                }
                 while span < spans.len() && spans[span].0 > y {
                     span += 1;
                 }
@@ -3373,10 +3439,6 @@ where
                 if y >= max {
                     continue;
                 }
-                let painted = material
-                    .try_apply(rule, BlockPos::new(wx, y, wz))
-                    .map_err(stage("far material"))?
-                    .unwrap_or(old);
                 if depth == 1 {
                     state = painted;
                 }
@@ -3384,6 +3446,10 @@ where
                     continue;
                 }
                 edits.paint(&spans, span, y, painted);
+            }
+            if replaced {
+                result.push((None, Vec::new()));
+                continue;
             }
             edits.apply(&mut spans);
             result.push((
@@ -4364,6 +4430,70 @@ mod tests {
             }
         }
         assert!(successes > 0 && failures > 0);
+    }
+
+    #[test]
+    fn lod_replaced_shape_preserves_all_query_inputs() {
+        // Enumerate air, water and two solids in every order, bottom to top.
+        let fill = BlockStateId(2);
+        for code in 0..4_u32.pow(7) {
+            let ids: [u32; 7] = std::array::from_fn(|i| (code >> (i * 2)) & 3);
+            let at = |y: i32| {
+                let id = ids[(y + 3) as usize];
+                (BlockStateId(id), id == 0, id == 1)
+            };
+            for min in [-3, -6] {
+                let kept = lod_shape::<true>(-3..4, min, fill, at);
+                let hidden = lod_shape::<false>(-3..4, min, fill, at);
+                assert_eq!(hidden.spans.capacity(), 0);
+                assert_eq!(
+                    (kept.top, kept.water, kept.below),
+                    (hidden.top, hidden.water, hidden.below)
+                );
+                let Some(i) = ids.iter().rposition(|id| *id >= 2) else {
+                    assert!(hidden.top.is_none());
+                    assert_eq!(hidden.below, 0);
+                    continue;
+                };
+                let height = i as i32 - 2;
+                let water = ids[i + 1..].iter().take_while(|&&id| id == 1).count() as i32;
+                let bottom = ids[..i]
+                    .iter()
+                    .rposition(|id| *id < 2)
+                    .map_or(min, |j| j as i32 - 2);
+                assert_eq!(hidden.top, Some((height, BlockStateId(ids[i]))));
+                assert_eq!(
+                    hidden.water,
+                    (water > 0).then_some((height + water, BlockStateId(1)))
+                );
+                assert_eq!(hidden.below, height - bottom);
+                for y in bottom..height {
+                    let material = if y < -3 { fill } else { at(y).0 };
+                    assert!(
+                        kept.spans
+                            .iter()
+                            .any(|&(lo, hi, state)| (lo..hi).contains(&y) && state == material)
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn replaced_lod_scan_stops_at_the_first_gap_below_the_surface() {
+        let fill = BlockStateId(5);
+        let shape = lod_shape::<false>(-40..5, -80, fill, |y| {
+            assert!(y >= 0);
+            match y {
+                0 | 4 => (BlockStateId(0), true, false),
+                3 => (BlockStateId(1), false, true),
+                _ => (fill, false, false),
+            }
+        });
+        assert_eq!(shape.top, Some((3, fill)));
+        assert_eq!(shape.water, Some((4, BlockStateId(1))));
+        assert_eq!(shape.below, 2);
+        assert_eq!(shape.spans.capacity(), 0);
     }
 
     #[test]
