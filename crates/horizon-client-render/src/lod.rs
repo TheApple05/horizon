@@ -13,7 +13,7 @@ mod handoff_tests;
 mod index;
 mod mesh;
 mod nodes;
-use nodes::{Nodes, Storage};
+use nodes::{Nodes, Sample, Storage};
 mod reduction;
 #[cfg(test)]
 mod reduction_tests;
@@ -1056,7 +1056,9 @@ type Reduced = FxHashMap<(i32, i32), Arc<ReducedColumns>>;
 /// every tile's inputs from it (gathering on the render thread stalled the
 /// frame, tens of milliseconds for a large job on a 4-thread machine).
 struct Snapshot {
-    samples: FxHashMap<TileKey, Arc<Vec<Column>>>,
+    samples: FxHashMap<Sample, Arc<Vec<Column>>>,
+    /// Only levels with selected, ready samples can supply a neighbour.
+    levels: u32,
     saved: Saved,
     reduced: Reduced,
     /// The plan's tiles, to tell terrain not drawn yet from terrain out of
@@ -3237,12 +3239,39 @@ impl Lod {
     }
 
     fn snapshot(&mut self) -> Snapshot {
+        // Reserve once for a complete selection. For a
+        // sparse intersection a length comparison alone is insufficient.
+        let count = self.active.len();
+        let complete =
+            count <= self.ready.len() && self.active.iter().all(|key| self.ready.contains_key(key));
+        let capacity = if complete { count } else { 0 };
+        let mut samples = FxHashMap::with_capacity_and_hasher(capacity, Default::default());
+        let mut levels = 0;
+        let mut keep = |key: TileKey, columns: &Arc<Vec<Column>>| {
+            levels |= 1 << key.level;
+            samples.insert(Sample::new(key), columns.clone());
+        };
+
+        // Scan contiguous ready values when the two maps are similar.
+        // Otherwise, probe by active key to avoid scanning a large cache.
+        if self.ready.len() <= count + count / 2
+            && self.ready.capacity() <= self.active.capacity() * 2
+        {
+            for (&key, columns) in &self.ready {
+                if self.active.contains(&key) {
+                    keep(key, columns);
+                }
+            }
+        } else {
+            for &key in &self.active {
+                if let Some(columns) = self.ready.get(&key) {
+                    keep(key, columns);
+                }
+            }
+        }
         Snapshot {
-            samples: self
-                .active
-                .iter()
-                .filter_map(|key| self.ready.get(key).map(|columns| (*key, columns.clone())))
-                .collect(),
+            samples,
+            levels,
             saved: self.saved.clone(),
             reduced: self.reduced.clone(),
             nodes: self.plan.nodes.share(),
@@ -3291,28 +3320,38 @@ impl Snapshot {
         }
     }
     fn neighbor_source(&self, wx: i32, wz: i32) -> Option<(ColumnSource, i32)> {
-        // Tile widths are powers of two. Arithmetic shifts keep negative
-        // coordinates in the same tile as Euclidean division.
-        let (mut x, mut z) = (wx >> 4, wz >> 4);
-        for level in 0..=MAX_LEVEL {
-            let key = TileKey { x, z, level };
-            let Some(columns) = self.samples.get(&key) else {
-                x >>= 1;
-                z >>= 1;
-                continue;
-            };
-            let stride = 1 << level;
-            let (x, z) = ((wx >> level) & 15, (wz >> level) & 15);
-            let (sx, sz) = (wx & -stride, wz & -stride);
-            if let Some(column) = self.visited_source(sx, sz, stride) {
-                return Some((column, stride));
+        if self.levels == 1 {
+            return self.sample_source(wx, wz, 0);
+        }
+        let mut levels = self.levels;
+        while levels != 0 {
+            let level = levels.trailing_zeros() as u8;
+            if let Some(source) = self.sample_source(wx, wz, level) {
+                return Some(source);
             }
-            return Some((
-                ColumnSource::Tile(columns.clone(), (z * CELLS as i32 + x) as u16),
-                stride,
-            ));
+            levels &= levels - 1;
         }
         None
+    }
+    fn sample_source(&self, wx: i32, wz: i32, level: u8) -> Option<(ColumnSource, i32)> {
+        // Tile widths are powers of two. Arithmetic shifts keep negative
+        // coordinates in the same tile as Euclidean division.
+        let key = TileKey {
+            x: wx >> (4 + level),
+            z: wz >> (4 + level),
+            level,
+        };
+        let columns = self.samples.get(&Sample::new(key))?;
+        let stride = 1 << level;
+        let (x, z) = ((wx >> level) & 15, (wz >> level) & 15);
+        let (sx, sz) = (wx & -stride, wz & -stride);
+        if let Some(column) = self.visited_source(sx, sz, stride) {
+            return Some((column, stride));
+        }
+        Some((
+            ColumnSource::Tile(columns.clone(), (z * CELLS as i32 + x) as u16),
+            stride,
+        ))
     }
     /// Whether block column (wx, wz) lies in a planned tile that is not
     /// split, whatever drew it (nothing, here): the finest planned tile
@@ -3326,7 +3365,7 @@ impl Snapshot {
         let [ox, _, oz] = key.origin();
         let base = self
             .samples
-            .get(&key)
+            .get(&Sample::new(key))
             .cloned()
             .unwrap_or_else(|| Arc::new(vec![Column::default(); CELLS * CELLS]));
         let overrides = if stride > 16
