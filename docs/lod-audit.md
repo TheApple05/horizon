@@ -346,6 +346,35 @@ the CPU change was unresolved (+0.01%, paired bootstrap interval −7.5% to
 driver. Repeat on diverse saves with live revisions and profile the frame
 thread before attributing a gameplay gain.
 
+### Retaining large section keys
+
+At 8,210 bytes per field a 512 KiB payload budget holds only 63 complete
+fields. With 64 recurring fields in order, the oldest is evicted just
+before its next use. The grid can now share identical bytes at either end
+of a field larger than 8 KiB. It retains one immutable field and the
+unmatched middle of each related key. Two short probe windows remain
+contiguous. Less than 128 common bytes buys no sharing. A hash alone can
+never authorize a hit. The reader checks the complete field, including
+both shared ends, before offering the decoded columns.
+
+The grid charges the full backing field exactly once until its last user
+leaves, even if the original entry expired. Large admissions remove expired
+weak owners before evicting live entries. The 64-key and 512 KiB limits
+apply to key count and payload. Metadata, decoding scratch and backing
+allocations kept by weak references require separate accounting.
+
+Run `cargo test --locked -p horizon-client-lib --lib save::lod_sections::`
+to check the boundary, expiration, collisions and edits in all three
+ranges. With 512 requests for the 64 fields above, a separate reader
+replay went from zero hits to 384 and from 517,230 retained bytes to
+8,273. The first two observations of each field still missed. Aggregate
+CPU fell 70.28% and 71.52% in two 120-pair trials. In the second trial
+random misses cost 7.97% more CPU in aggregate, with a paired median
+increase of 0.71%. One slow pair contributed 6.35 percentage points.
+Another lighting workload cost 33.97% more. These are per-trace costs
+from a generated reader driver. Recheck varied edits and compare
+per-worker lifetime peaks in the game before generalizing.
+
 ## Runtime HLOD v2
 
 Horizon stores a regenerable cache. It treats v1 or a mismatched key as a

@@ -10,7 +10,123 @@ use std::{
 const KEY_BYTES: usize = 512 * 1024;
 const MAX_KEYS: usize = 64;
 
+// A full key is the only backing store for every shared range. Retain it
+// only while some entry refers to it, even if its original owner expires.
+#[derive(Default)]
+struct Basis {
+    bytes: Box<[u8]>,
+    users: usize,
+}
+
+#[derive(Default, Clone, Copy)]
+struct Shared {
+    front: u32,
+    back: u32,
+}
+
+impl Shared {
+    fn len(self) -> usize {
+        (self.front + self.back) as usize
+    }
+}
+
+impl Basis {
+    fn ranges(&self, raw: &[u8]) -> Shared {
+        // Smaller keys can already fill every slot without exhausting the budget.
+        if raw.len() <= KEY_BYTES / MAX_KEYS {
+            return Shared::default();
+        }
+        if self.users == 0 {
+            return Shared {
+                front: (raw.len() - 8) as u32,
+                back: 8,
+            };
+        }
+        let a = &self.bytes;
+        let limit = a.len().min(raw.len());
+        let mut front = 0;
+        let mut back = 0;
+        while front + 64 <= limit && a[front..front + 64] == raw[front..front + 64] {
+            front += 64;
+        }
+        while front < limit && a[front] == raw[front] {
+            front += 1;
+        }
+        while front + back + 64 <= limit
+            && a[a.len() - back - 64..a.len() - back]
+                == raw[raw.len() - back - 64..raw.len() - back]
+        {
+            back += 64;
+        }
+        while front + back < limit && a[a.len() - back - 1] == raw[raw.len() - back - 1] {
+            back += 1;
+        }
+        // Keep the two probe windows contiguous, even for one-byte edits.
+        if front < 64 {
+            front = 0;
+            back = back.min(raw.len() - 64);
+        }
+        if back < 8 {
+            back = 0;
+            front = front.min(raw.len() - 8);
+        }
+        if front + back < 128 {
+            return Shared::default();
+        }
+        Shared {
+            front: front as u32,
+            back: back as u32,
+        }
+    }
+
+    fn release(&mut self, old: &Entry) -> usize {
+        let mut charge = old.sections.len();
+        if old.shared.len() != 0 {
+            self.users -= 1;
+            if self.users == 0 {
+                charge += self.bytes.len();
+                self.bytes = Box::default();
+            }
+        }
+        charge
+    }
+}
+
+impl Entry {
+    fn len(&self) -> usize {
+        self.shared.len() + self.sections.len()
+    }
+
+    fn matches(&self, basis: &Basis, raw: &[u8]) -> bool {
+        if self.shared.len() == 0 {
+            return self.sections.as_ref() == raw;
+        }
+        let begin = self.shared.front as usize;
+        let end = self.shared.back as usize;
+        self.len() == raw.len()
+            && raw.starts_with(&basis.bytes[..begin])
+            && raw.ends_with(&basis.bytes[basis.bytes.len() - end..])
+            && raw[begin..raw.len() - end] == *self.sections
+    }
+
+    fn plausible(&self, basis: &Basis, raw: &[u8]) -> bool {
+        let head = raw.len().min(64);
+        let first = if self.shared.front == 0 {
+            &self.sections
+        } else {
+            &basis.bytes
+        };
+        let last = if self.shared.back == 0 {
+            &self.sections
+        } else {
+            &basis.bytes
+        };
+        raw[..head] == first[..head] && raw[raw.len() - 8..] == last[last.len() - 8..]
+    }
+}
+
 struct Entry {
+    shared: Shared,
     hint: u64,
     sections: Box<[u8]>,
     // The cache owns the columns. A weak key can still hold their backing
@@ -24,6 +140,7 @@ pub(super) struct GridSections {
     metadata: Vec<u8>,
     position: usize,
     entries: VecDeque<Entry>,
+    basis: Basis,
     bytes: usize,
     recent: VecDeque<u64>,
 }
@@ -93,7 +210,7 @@ impl GridSections {
         let entry = self.entries.iter().position(|e| e.hint == hint);
         let hit = entry.and_then(|i| {
             let old = &self.entries[i];
-            if old.sections.as_ref() == raw {
+            if old.matches(&self.basis, raw) {
                 old.columns.upgrade()
             } else {
                 None
@@ -109,18 +226,49 @@ impl GridSections {
             return hit;
         }
         if let Some(i) = entry {
-            self.bytes -= self.entries.remove(i).unwrap().sections.len();
+            self.bytes -= self.basis.release(&self.entries.remove(i).unwrap());
         }
         let answer = fresh()?;
-        while self.bytes + raw.len() > KEY_BYTES || self.entries.len() == MAX_KEYS {
-            self.bytes -= self.entries.pop_front().unwrap().sections.len();
+        let mut shared = self.basis.ranges(raw);
+        // Compression can admit extra weak references. Clear expired ones
+        // first so they cannot hold a column allocation across more admissions.
+        if raw.len() > KEY_BYTES / MAX_KEYS {
+            self.entries.retain(|old| {
+                if old.columns.strong_count() != 0 {
+                    return true;
+                }
+                self.bytes -= self.basis.release(old);
+                false
+            });
+        }
+        loop {
+            // Losing the last reference can change the next key's basis.
+            if self.basis.users == 0 {
+                shared = self.basis.ranges(raw);
+            }
+            let charge = if self.basis.users == 0 {
+                raw.len()
+            } else {
+                raw.len() - shared.len()
+            };
+            if self.entries.len() < MAX_KEYS && self.bytes + charge <= KEY_BYTES {
+                self.bytes += charge;
+                break;
+            }
+            self.bytes -= self.basis.release(&self.entries.pop_front().unwrap());
+        }
+        if shared.len() != 0 {
+            if self.basis.users == 0 {
+                self.basis.bytes = raw.into();
+            }
+            self.basis.users += 1;
         }
         self.entries.push_back(Entry {
             hint,
-            sections: raw.into(),
+            shared,
+            sections: raw[shared.front as usize..raw.len() - shared.back as usize].into(),
             columns: Arc::downgrade(&answer),
         });
-        self.bytes += raw.len();
         Some(answer)
     }
 }
@@ -145,11 +293,7 @@ impl GridSections {
         let start = if bytes.get(at..).is_some_and(|q| q.starts_with(LABEL)) {
             at
         } else {
-            if self
-                .entries
-                .iter()
-                .all(|e| e.sections.len() + EXTRA < bytes.len())
-            {
+            if self.entries.iter().all(|e| e.len() + EXTRA < bytes.len()) {
                 return None;
             }
             bytes
@@ -168,23 +312,17 @@ impl GridSections {
             }
             self.entries
                 .iter()
-                .find(|e| e.hint == hint && e.sections.as_ref() == raw)
+                .find(|e| e.hint == hint && e.matches(&self.basis, raw))
         };
         // Bound work on long shared prefixes. Guess one length using two
         // short comparisons, then require a full byte match and a live owner.
         let guess = self.entries.iter().find_map(|e| {
-            let n = e.sections.len();
-            if !possible(n) {
-                return None;
-            }
-            let head = n.min(64);
-            (e.sections[..head] == bytes[start..start + head]
-                && e.sections[n - 8..] == bytes[start + n - 8..start + n])
-                .then_some(n)
+            let n = e.len();
+            (possible(n) && e.plausible(&self.basis, &bytes[start..start + n])).then_some(n)
         })?;
         let found = cached(guess)?;
         let result = found.columns.upgrade()?;
-        let n = found.sections.len();
+        let n = found.len();
         // This exact field was valid at the same depth with the same limits.
         // Each node uses at least one byte. Reserve even the name and length
         // bytes as nodes and fall back on any budget or structural ambiguity.
@@ -344,6 +482,141 @@ mod tests {
         ));
     }
 
+    fn sample_key(grid: &mut GridSections, raw: &[u8]) -> LodSurfaces {
+        grid.scratch.clear();
+        grid.scratch.extend_from_slice(raw);
+        grid.decode(0..raw.len(), fresh).unwrap()
+    }
+
+    #[test]
+    fn fitting_the_last_key_does_not_drop_the_oldest_live_owner() {
+        let mut grid = GridSections::default();
+        let mut bytes = vec![12u8; KEY_BYTES / MAX_KEYS + 18];
+        let mut owners = Vec::new();
+        for lap in 0..8 {
+            for index in 0..MAX_KEYS {
+                bytes[4033] = index as u8;
+                let owner = sample_key(&mut grid, &bytes);
+                if lap == 1 {
+                    owners.push(owner);
+                } else if lap >= 2 {
+                    assert!(Arc::ptr_eq(&owner, &owners[index]));
+                }
+            }
+        }
+        assert_eq!(grid.basis.users, MAX_KEYS);
+        assert_eq!(grid.bytes, bytes.len() + MAX_KEYS - 1);
+        // Keep the first owner live while its neighbors expire.
+        owners.truncate(1);
+        bytes[4033] = 177;
+        sample_key(&mut grid, &bytes);
+        let last = sample_key(&mut grid, &bytes);
+        assert_eq!(grid.entries.len(), 2);
+        assert_eq!(grid.bytes, bytes.len() + 1);
+        assert!(Arc::ptr_eq(&last, &sample_key(&mut grid, &bytes)));
+        bytes[4033] = 0;
+        assert!(Arc::ptr_eq(&owners[0], &sample_key(&mut grid, &bytes)));
+    }
+
+    #[test]
+    fn shared_bytes_survive_owner_loss_and_never_authorize_a_collision() {
+        let mut grid = GridSections::default();
+        let mut bytes = vec![3; 18_486];
+        sample_key(&mut grid, &bytes);
+        let base = sample_key(&mut grid, &bytes);
+        bytes[101] = 8;
+        sample_key(&mut grid, &bytes);
+        let live = sample_key(&mut grid, &bytes);
+        let middle = bytes.clone();
+        assert_eq!(grid.basis.users, 2);
+        drop(base);
+        bytes[11] = 0;
+        sample_key(&mut grid, &bytes);
+        let edge = sample_key(&mut grid, &bytes);
+        assert_eq!(grid.basis.users, 2);
+        assert!(Arc::ptr_eq(&live, &sample_key(&mut grid, &middle)));
+        assert!(Arc::ptr_eq(&edge, &sample_key(&mut grid, &bytes)));
+
+        // Force the next lookup past both hash filters on a changed suffix.
+        bytes[18_481] ^= 1;
+        let mark = xxhash_rust::xxh3::xxh3_64(&bytes);
+        grid.entries[1].hint = mark;
+        grid.recent.push_back(mark);
+        grid.scratch = bytes;
+        assert!(grid.decode(0..grid.scratch.len(), || None).is_none());
+        assert_eq!(grid.basis.users, 1);
+        drop(live);
+        grid.scratch = middle;
+        assert!(grid.decode(0..grid.scratch.len(), || None).is_none());
+        assert!(grid.entries.is_empty() && grid.basis.bytes.is_empty());
+        assert_eq!((grid.basis.users, grid.bytes), (0, 0));
+    }
+
+    #[test]
+    fn changing_either_probe_window_never_hides_a_light_edit() {
+        let mut grid = GridSections::default();
+        let mut owners = Vec::new();
+        let mut fixtures = Vec::new();
+        for (i, offset) in [0, 1, 31, 63, 64, 4097, 16_375, 16_383]
+            .into_iter()
+            .enumerate()
+        {
+            let mut light = vec![71; 16_384 + i];
+            light[offset] = i as u8;
+            let mut root = repeated(i as i32, -19).nbt(Limits::default()).unwrap();
+            let Tag::Compound(values) = &mut root.tag else {
+                panic!()
+            };
+            let section = Tag::compound([("BlockLight", Tag::ByteArray(light))]);
+            values.insert("sections".into(), Tag::List(vec![section]));
+            let rec =
+                ChunkRecord::from_nbt(&root, Compression::None, 0, Limits::default()).unwrap();
+            for lap in 0..2 {
+                let Observed::Parsed(_, Some(r)) = grid.read_at(&rec, i as i32, -19).unwrap()
+                else {
+                    panic!("unexpected reuse")
+                };
+                let owner = grid.decode(r, fresh).unwrap();
+                if lap == 1 {
+                    owners.push(owner)
+                }
+            }
+            fixtures.push(rec);
+        }
+        for (i, rec) in fixtures.iter().enumerate() {
+            let Observed::Cached(hit) = grid.read_at(rec, i as i32, -19).unwrap() else {
+                panic!("miss {i}")
+            };
+            assert!(Arc::ptr_eq(&owners[i], &hit));
+        }
+    }
+
+    #[test]
+    fn shared_ranges_cover_exactly_one_key_for_each_length_and_edit_position() {
+        let mut grid = GridSections::default();
+        let base = vec![21; 17_001];
+        sample_key(&mut grid, &base);
+        let _live = sample_key(&mut grid, &base);
+        for len in [8193, 16_999, 17_001, 32_772] {
+            for index in [0, 1, 63, 64, len / 2, len - 9, len - 8, len - 1] {
+                let mut bytes = vec![21; len];
+                bytes[index] = 36;
+                sample_key(&mut grid, &bytes);
+                let _keep = sample_key(&mut grid, &bytes);
+                let entry = grid.entries.back().unwrap();
+                assert_eq!(entry.len(), len);
+                assert!(entry.plausible(&grid.basis, &bytes));
+                assert!(entry.matches(&grid.basis, &bytes));
+                assert!(!entry.matches(&grid.basis, &bytes[..len - 1]));
+                for changed in [0, index, len - 1] {
+                    bytes[changed] ^= 1;
+                    assert!(!entry.matches(&grid.basis, &bytes));
+                    bytes[changed] ^= 1;
+                }
+            }
+        }
+    }
+
     #[test]
     fn a_late_hit_keeps_the_admission_order() {
         let mut grid = GridSections::default();
@@ -449,13 +722,32 @@ mod tests {
     }
 
     #[test]
+    fn an_unrelated_dead_key_must_not_displace_a_live_key_on_pressure() {
+        let mut grid = GridSections::default();
+        let mut bytes = vec![0; KEY_BYTES / 2];
+        sample_key(&mut grid, &bytes);
+        let owner = sample_key(&mut grid, &bytes);
+        for id in 1..=5 {
+            bytes.fill(id);
+            sample_key(&mut grid, &bytes);
+            sample_key(&mut grid, &bytes);
+            assert_eq!(grid.entries.len(), 2);
+            assert_eq!(grid.bytes, KEY_BYTES);
+        }
+        bytes.fill(0);
+        assert!(Arc::ptr_eq(&owner, &sample_key(&mut grid, &bytes)));
+    }
+
+    #[test]
     fn a_grid_bounds_both_keys_and_scratch_and_excludes_old_records() {
         let mut grid = GridSections::default();
+        // A full queue requires live owners. Test expired entries separately.
+        let mut owners = Vec::new();
         for len in [128, 8192, 8193, KEY_BYTES / 2, KEY_BYTES / 2 + 1] {
             for k in 0..MAX_KEYS as u8 + 2 {
                 for attempt in 0..2 {
                     grid.scratch = vec![k; len];
-                    grid.decode(0..len, fresh).unwrap();
+                    owners.push(grid.decode(0..len, fresh).unwrap());
                     if attempt == 0 && len <= KEY_BYTES / 2 {
                         assert_eq!(grid.scratch.capacity() == 0, len > 8192);
                     }
@@ -463,7 +755,8 @@ mod tests {
                     assert!(grid.entries.len() <= MAX_KEYS && grid.bytes <= KEY_BYTES);
                     assert_eq!(
                         grid.bytes,
-                        grid.entries.iter().map(|e| e.sections.len()).sum::<usize>()
+                        grid.basis.bytes.len()
+                            + grid.entries.iter().map(|e| e.sections.len()).sum::<usize>()
                     );
                 }
             }
@@ -471,11 +764,7 @@ mod tests {
                 grid.entries.len(),
                 (KEY_BYTES / len.min(KEY_BYTES / 2)).min(MAX_KEYS)
             );
-            assert!(
-                grid.entries
-                    .iter()
-                    .all(|e| e.sections.len() <= KEY_BYTES / 2)
-            );
+            assert!(grid.entries.iter().all(|e| e.len() <= KEY_BYTES / 2));
         }
         for (version, size) in [
             (DATA_VERSION, KEY_BYTES),
