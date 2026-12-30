@@ -1,8 +1,6 @@
 use super::*;
 use horizon_core::provenance::{Actor, Cause, Destroy, Held, Location, MintSource, Transaction};
 
-mod entity;
-
 pub(in crate::game) struct Gone {
     player: u128,
     reason: Destroy,
@@ -1394,6 +1392,9 @@ impl Game<'_> {
         Ok(consumed)
     }
 }
+
+// Keep the existing native method paths under interaction.
+include!("interaction/entity.rs");
 
 fn provenance_mount(
     view: &mut horizon_client::lan::provenance::View<'_>,

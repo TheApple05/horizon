@@ -1,5 +1,3 @@
-use super::*;
-
 impl Game<'_> {
     /// `handleInteract`'s entity use for a guest or the persistent fake: the border and
     /// interaction range, then that entity and hand only, never an air-use fallback.
@@ -315,6 +313,38 @@ impl Game<'_> {
                 true
             }) == Ok(true));
         }
+        fn strike_as_guest<'a>(
+            game: &mut Game<'a>,
+            conn: u32,
+            gi: usize,
+            id: i32,
+            strike: impl FnOnce(&mut Game<'a>),
+        ) {
+            // A mace's smash sets the attacker's velocity and sends it at once, before the
+            // Wind Burst's push (MaceItem.hurtEnemy, then the post-attack effects).
+            let sent = game
+                .as_guest_at(gi, conn, |g| {
+                    let marked = g
+                        .player
+                        .as_mut()
+                        .is_some_and(|p| std::mem::take(&mut p.health.sync_velocity));
+                    strike(g);
+                    let p = g.player.as_mut()?;
+                    let sent = std::mem::replace(&mut p.health.sync_velocity, marked);
+                    sent.then_some(p.velocity)
+                })
+                .ok()
+                .flatten();
+            game.send_guest_motion(conn, sent);
+            // The mob now answers to this guest (game/network/lan_mobs.rs).
+            if let Ok(id) = u32::try_from(id)
+                && let Some(host) = game.lan.as_ref()
+                && host.hub.guests[gi].participates_in_player_simulation()
+            {
+                game.bind_mob_attacker(id, Some(conn));
+            }
+        }
+
         if let Some(index) = self
             .mobs
             .iter()
@@ -327,7 +357,7 @@ impl Game<'_> {
             if host.hub.guests[gi].vehicle == Some(self.mobs[index].id) {
                 return Ok(false);
             }
-            self.strike_as_guest(conn, gi, id, |g| {
+            strike_as_guest(self, conn, gi, id, |g| {
                 g.attack_mob(index);
                 g.swing_arm();
             });
@@ -348,7 +378,7 @@ impl Game<'_> {
         if boat.is_none() && self.look_at_entity(gi, id, None).is_none() {
             return Err(AttackRefused::Unsupported);
         }
-        self.strike_as_guest(conn, gi, id, |g| {
+        strike_as_guest(self, conn, gi, id, |g| {
             if let Some(index) = boat {
                 g.strike_boat(index);
                 g.swing_arm();
@@ -368,31 +398,5 @@ impl Game<'_> {
             host.hub.guests.update(gi, |guest| guest.pitch = value);
         }
         Ok(true)
-    }
-
-    fn strike_as_guest(&mut self, conn: u32, gi: usize, id: i32, strike: impl FnOnce(&mut Self)) {
-        // A mace's smash sets the attacker's velocity and sends it at once, before the
-        // Wind Burst's push (MaceItem.hurtEnemy, then the post-attack effects).
-        let sent = self
-            .as_guest_at(gi, conn, |g| {
-                let marked = g
-                    .player
-                    .as_mut()
-                    .is_some_and(|p| std::mem::take(&mut p.health.sync_velocity));
-                strike(g);
-                let p = g.player.as_mut()?;
-                let sent = std::mem::replace(&mut p.health.sync_velocity, marked);
-                sent.then_some(p.velocity)
-            })
-            .ok()
-            .flatten();
-        self.send_guest_motion(conn, sent);
-        // The mob now answers to this guest (game/network/lan_mobs.rs).
-        if let Ok(id) = u32::try_from(id)
-            && let Some(host) = self.lan.as_ref()
-            && host.hub.guests[gi].participates_in_player_simulation()
-        {
-            self.bind_mob_attacker(id, Some(conn));
-        }
     }
 }
