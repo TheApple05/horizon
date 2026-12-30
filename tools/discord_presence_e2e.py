@@ -21,7 +21,6 @@ and use scratch homes (lab.game_env). Needs the prepared resources in .local/hor
 """
 import argparse
 import json
-import os
 import shutil
 import socket
 import struct

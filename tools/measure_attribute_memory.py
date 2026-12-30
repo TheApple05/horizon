@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Measure held-live attribute storage RSS on Linux; not a frame-rate benchmark."""
-import argparse,json,os,platform,statistics,subprocess
+import argparse,json,platform,statistics,subprocess
 from pathlib import Path
 try:
     from . import lab,test_rust_parity as base

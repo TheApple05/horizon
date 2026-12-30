@@ -3,7 +3,7 @@
 
 Disconnect is an independent cross-check. Full files, timestamps and packets remain raw.
 """
-import argparse, hashlib, json, os, re, shutil, tempfile, time
+import argparse, hashlib, json, os, re, tempfile, time
 from pathlib import Path
 try:
     from . import net_capture, test_locator_bar_parity as net

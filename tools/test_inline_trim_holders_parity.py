@@ -1,4 +1,4 @@
-import hashlib,json,sys
+import json,sys
 from pathlib import Path
 sys.path.insert(0,str(Path.cwd()/'tools'))
 import test_command_exec_parity as driver

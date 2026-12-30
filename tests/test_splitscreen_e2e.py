@@ -1,7 +1,6 @@
 """Unit tests for tools/splitscreen_e2e.py's runner: no game is started, `Game.ctl` is faked."""
 import os
 import shutil
-import subprocess
 import sys
 import tempfile
 import time

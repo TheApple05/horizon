@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Two unused feature startup cases; complete logs and independent readiness/service/exit facts."""
-import argparse,datetime,hashlib,json,os,socket,struct,subprocess,sys,threading,time
+import argparse,datetime,hashlib,json,socket,struct,subprocess,sys,threading,time
 from pathlib import Path
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'tools'))

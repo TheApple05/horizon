@@ -10,8 +10,6 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from unittest.mock import patch
-
 # Appended, not prepended: tools/ has its own test_*.py, and unittest discovery must keep finding tests/' copies.
 with patch.object(sys, 'path', [*sys.path, str(Path(__file__).resolve().parents[1] / 'tools')]):
     import paper_parity as parity

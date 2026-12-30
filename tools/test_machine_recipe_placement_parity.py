@@ -10,7 +10,6 @@ import json
 from pathlib import Path
 import time
 import datetime
-import struct
 import uuid
 import re
 PARITY_MANUAL = "a proof run by hand, once per side: --side java, then --side native, each with --binary BIN"  # not a harness: tools/parity.py leaves it out

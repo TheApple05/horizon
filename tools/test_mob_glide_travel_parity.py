@@ -4,7 +4,7 @@
 Equipped FallFlying armor stands glide in air and stop on a climbable,
 checked like the husks: position, motion and FallFlying flag each tick.
 """
-import sys,json,hashlib
+import sys,json
 from pathlib import Path
 ROOT=Path(__file__).resolve().parents[1];sys.path.insert(0,str(ROOT/'tools'))
 import test_command_exec_parity as d

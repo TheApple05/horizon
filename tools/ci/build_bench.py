@@ -87,7 +87,6 @@ the repo (gitignored), never /tmp.
 """
 import argparse
 import datetime
-import hashlib
 import json
 from pathlib import Path
 import re

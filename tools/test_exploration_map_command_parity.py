@@ -9,7 +9,7 @@ from pathlib import Path
 import anvil_dump as nbt
 import net_capture
 import test_locator_bar_parity as net
-from test_disconnect_crafting_parity import offline, uuid_words
+from test_disconnect_crafting_parity import uuid_words
 from test_machine_recipe_placement_parity import Commands, dump
 from test_dedicated_server_parity import game_time
 

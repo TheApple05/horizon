@@ -2,7 +2,7 @@
 """Five-phase connected-player self Pose metadata, using official full packet codecs.
 Initial default delivery is observational; flags never stand in for a typed Pose.
 """
-import argparse,hashlib,json,os,re,time
+import argparse,hashlib,json,re,time
 from pathlib import Path
 PARITY_MANUAL = "a proof run by hand: --work-dir DIR --reference-only for the Java side, then --work-dir DIR2 --reference-dir DIR --binary BIN"  # not a harness: tools/parity.py leaves it out
 try:

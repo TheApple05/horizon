@@ -23,7 +23,7 @@ from pathlib import Path
 
 import anvil_dump as nbt
 import test_locator_bar_parity as net
-from test_disconnect_crafting_parity import generate, uuid_words, wait_new
+from test_disconnect_crafting_parity import generate, wait_new
 
 A, B = 'H274Host', 'H274Guest'
 PIG = '00000274-0000-0000-0000-000000000001'

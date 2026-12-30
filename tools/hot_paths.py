@@ -25,7 +25,6 @@ import argparse
 import datetime
 import html
 import json
-import os
 import platform
 import re
 import shutil

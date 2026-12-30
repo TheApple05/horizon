@@ -1,6 +1,5 @@
 import argparse
 import contextlib
-import io
 import datetime
 import hashlib
 import io
