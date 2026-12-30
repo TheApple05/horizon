@@ -3,6 +3,7 @@ use horizon_client::{
     blocks::{BlockFacts, RenderShape, StateFacts},
     chunk::Chunk,
     gfx::Renderer,
+    ghost_blocks::GhostBlocks,
     mesher::Vertex,
     spans,
     streaming::{PendingUploads, Streaming},
@@ -24,7 +25,6 @@ use std::{
 pub(crate) mod snapshot;
 mod worker;
 
-use snapshot::{ChunkBounds, OcclusionSnapshot, SnapshotKey};
 #[cfg(test)]
 use worker::{LastChunk, OpacityGrid, ray_reaches_without_opaque};
 
@@ -341,6 +341,32 @@ type QueryBoundsKey = ([u64; 3], [u64; 3]);
 fn query_bounds_key(key: &CullKey) -> QueryBoundsKey {
     (key.min, key.max)
 }
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct SnapshotKey {
+    world_revision: u64,
+    chunks_revision: u64,
+    ghosts_revision: u64,
+    bottom_y: i32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ChunkBounds {
+    min_x: i32,
+    max_x: i32,
+    min_z: i32,
+    max_z: i32,
+}
+
+/// Each worker pins only the chunks in its local cache.
+#[derive(Clone)]
+struct OcclusionSnapshot {
+    chunks: Vec<(ChunkKey, Weak<Chunk>)>,
+    ghosts: Arc<GhostBlocks>,
+    opaque_states: Arc<[bool]>,
+}
+
+include!("occlusion_culling/snapshot_types.rs");
 
 impl SnapshotKey {
     fn same_layout(self, other: Self) -> bool {

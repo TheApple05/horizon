@@ -1,5 +1,5 @@
 use super::*;
-use snapshot::{ChunkSlot, MAX_SNAPSHOT_CHUNKS};
+use snapshot::ChunkSlot;
 
 const OPACITY_GRID_SIZE: usize = 1_024;
 

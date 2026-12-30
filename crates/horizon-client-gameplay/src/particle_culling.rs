@@ -1,13 +1,11 @@
 //! Particle visibility checks and their worker, separate from entity culling.
-use crate::occlusion_culling::{
-    self,
-    snapshot::{self, ChunkBounds, MAX_SNAPSHOT_CHUNKS, OcclusionSnapshot, SnapshotKey},
-};
+use crate::occlusion_culling::{self, snapshot};
 use crate::section_scene::SectionScene;
 use horizon_client::{
     blocks::{BlockFacts, StateFacts},
     chunk::Chunk,
     entity_culling::Culler,
+    ghost_blocks::GhostBlocks,
     graphics::ParticleCullingMode,
     world::World,
 };
@@ -23,6 +21,33 @@ use std::{
 
 type ChunkKey = (i32, i32);
 type SectionKey = (i32, i32, i32);
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct SnapshotKey {
+    world_revision: u64,
+    chunks_revision: u64,
+    ghosts_revision: u64,
+    bottom_y: i32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ChunkBounds {
+    min_x: i32,
+    max_x: i32,
+    min_z: i32,
+    max_z: i32,
+}
+
+/// Each worker pins only the chunks in its local cache.
+#[derive(Clone)]
+struct OcclusionSnapshot {
+    chunks: Vec<(ChunkKey, Weak<Chunk>)>,
+    ghosts: Arc<GhostBlocks>,
+    opaque_states: Arc<[bool]>,
+}
+
+include!("occlusion_culling/snapshot_types.rs");
+
 const MAX_PARTICLE_ANSWERS: usize = 4_096;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -559,8 +584,6 @@ fn particle_proof_is_current(scene: SectionScene<'_>, proof: &OcclusionProof) ->
 mod tests {
     use super::*;
     use horizon_client::chunk::ColumnLayout;
-
-    use snapshot::wall;
 
     fn wall_job(snapshot: Arc<OcclusionSnapshot>) -> CullJob {
         CullJob {

@@ -4,7 +4,6 @@ use super::worker::{
 };
 use super::*;
 use horizon_client::chunk::ColumnLayout;
-use snapshot::wall;
 
 #[test]
 fn timing_samples_keep_a_bounded_recent_window_and_use_nearest_rank() {
