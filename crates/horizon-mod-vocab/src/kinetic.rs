@@ -842,4 +842,5 @@ pub fn kinetic_speed_at(host: &mut dyn ServerHost, level: LevelRef, pos: [i32; 3
 }
 
 #[cfg(test)]
+#[path = "kinetic/tests.rs"]
 mod tests;
