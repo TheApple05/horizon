@@ -550,6 +550,11 @@ impl History {
             trigger(pad.axis(Axis::TriggerRight)),
         ];
     }
+
+    #[cfg_attr(all(target_os = "macos", not(test)), allow(dead_code))]
+    fn replay(&self, seen: &mut Seen, peaks: &mut [[f32; 2]; 2], common: Option<PadState>) {
+        replay_samples(&self.samples, seen, peaks, common);
+    }
 }
 
 fn replay_samples(
@@ -699,14 +704,14 @@ pub(super) fn replay(
     peaks: &mut [[f32; 2]; 2],
     common: Option<PadState>,
 ) {
-    let samples = with_sdl(move |sdl, _| {
-        let sdl = sdl.as_ref()?;
-        let (key, _, _) = sdl.pads.get(&id)?;
-        Some(sdl.histories.get(key)?.samples.clone())
+    with_sdl(|reader, _| {
+        if let Some(sdl) = reader
+            && let Some((key, _, _)) = sdl.pads.get(&id)
+            && let Some(history) = sdl.histories.get(key)
+        {
+            history.replay(seen, peaks, common);
+        }
     });
-    if let Some(samples) = samples {
-        replay_samples(&samples, seen, peaks, common);
-    }
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -798,7 +803,7 @@ mod tests {
         assert!(selected == Some(a));
         let mut seen = Seen::default();
         let history = &histories[&selected.unwrap()];
-        replay_samples(&history.samples, &mut seen, &mut [[0.0; 2]; 2], None);
+        history.replay(&mut seen, &mut [[0.0; 2]; 2], None);
         let mut taps = Taps::default();
         taps.read(&Seen::default(), &PadState::default(), 0.5);
         assert_eq!(taps.read(&seen, &history.live, 0.5), tap);
@@ -833,7 +838,7 @@ mod tests {
         mappings.retain(|&(key, model)| keep_mapping(key, model, steam, None));
         let mut seen = Seen::default();
         for (key, _) in &mappings {
-            replay_samples(&histories[key].samples, &mut seen, &mut [[0.0; 2]; 2], None);
+            histories[key].replay(&mut seen, &mut [[0.0; 2]; 2], None);
         }
         let mut taps = Taps::default();
         let neutral = PadState::default();
@@ -956,13 +961,13 @@ mod tests {
         taps.read(&Seen::default(), &neutral, 0.5);
         let mut seen = Seen::default();
         let mut peaks = [[0.0; 2]; 2];
-        replay_samples(&pads[&which].samples, &mut seen, &mut peaks, None);
+        pads[&which].replay(&mut seen, &mut peaks, None);
         assert_eq!(pads[&which].live, neutral);
         assert_eq!(peaks, [[0.0; 2]; 2]);
         assert!(taps.read(&seen, &neutral, 0.5).held(Button::South));
         assert_eq!(taps.read(&Seen::default(), &neutral, 0.5), neutral);
         let mut second = Seen::default();
-        replay_samples(&pads[&other].samples, &mut second, &mut peaks, None);
+        pads[&other].replay(&mut second, &mut peaks, None);
         assert_eq!(pads[&other].live, neutral);
         assert_eq!(peaks, [[0.0, 0.0], [0.0, 1.0]]);
         assert_eq!(taps.read(&second, &neutral, 0.5), neutral);
@@ -990,7 +995,7 @@ mod tests {
         taps.read(&Seen::default(), &neutral, 0.5);
         let mut seen = Seen::default();
         let mut peaks = [[0.0; 2]; 2];
-        replay_samples(&pads[&which].samples, &mut seen, &mut peaks, None);
+        pads[&which].replay(&mut seen, &mut peaks, None);
         assert!(taps.read(&seen, &neutral, 0.5).triggers[1] > 0.5);
         for event in [
             Event::JoyButtonDown {
@@ -1012,7 +1017,7 @@ mod tests {
         let mut taps = Taps::default();
         taps.read(&Seen::default(), &common, 0.5);
         let mut seen = Seen::default();
-        replay_samples(&pads[&which].samples, &mut seen, &mut peaks, Some(common));
+        pads[&which].replay(&mut seen, &mut peaks, Some(common));
         let mut expected = common;
         expected.set(Button::GL, true);
         assert_eq!(taps.read(&seen, &common, 0.5), expected);

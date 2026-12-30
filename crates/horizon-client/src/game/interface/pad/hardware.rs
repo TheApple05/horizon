@@ -17,7 +17,6 @@ mod face_buttons;
 mod grips;
 mod hid_layout;
 mod joycon_pair;
-mod output;
 mod sdl_row;
 mod steam_sdl;
 mod trigger_effects;
@@ -224,17 +223,15 @@ impl Devices {
             (None, Some(routed)) => routed.clone(),
             (None, None) => Vec::new(),
         };
-        #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
-        let mut status = json!({
+        json!({
             "backend": self.gilrs.is_some() || self.routed.is_some(),
             "controllers": pads,
             "dualsense_output": self.output.as_ref().and_then(|o| o.open()).map(|t| format!("{t:?}")),
             "pad_output": self.xbox_output.as_ref().and_then(|o| o.open()).map(|t| format!("{t:?}")),
             "trigger_effects": self.shown.map(|s| s.triggers),
-        });
-        // The pads the fallback backend reads, for `pad status`.
-        status["gamecontroller"] = json!(self.gc_names);
-        status
+            // Pads read by the fallback backend.
+            "gamecontroller": self.gc_names,
+        })
     }
 }
 
@@ -1481,6 +1478,9 @@ impl PadRouter {
             .map_or_else(|| "A controller".into(), |pad| pad.name().to_owned())
     }
 }
+
+// Keep these native mod targets in the hardware module.
+include!("hardware/output.rs");
 
 #[cfg(test)]
 mod one_reader_tests;

@@ -1,9 +1,7 @@
-use super::*;
-
 impl Game<'_> {
     /// Controllers are turned off: dropping the pads' outputs frees their triggers (and the
     /// Xbox pad's handle).
-    pub(in super::super) fn pad_output_off(&mut self) {
+    pub(super) fn pad_output_off(&mut self) {
         self.pad.devices.sdl_motor.stop();
         self.pad.devices.output = None;
         self.pad.devices.drop_xbox_output();
@@ -14,7 +12,7 @@ impl Game<'_> {
 
     /// After each poll: a pad's own output opens once this window has the pad in hand, then
     /// shows what the game is doing; vibrations that are over stop.
-    pub(in super::super) fn pad_output_frame(&mut self) {
+    pub(super) fn pad_output_frame(&mut self) {
         if self.pad.devices.dualsense
             && self.pad.in_use
             && self.pad_has_window()
@@ -258,7 +256,7 @@ impl Game<'_> {
     /// (gilrs on macOS) skip. The player's two strengths scale the handles and the impulse
     /// triggers apart, in one place, so every path plays the same pulse (docs/controllers.md
     /// "Rumble").
-    pub(in super::super) fn pad_vibrate(&mut self, rumble: Rumble, pulse: gamepad::Pulse) {
+    pub(super) fn pad_vibrate(&mut self, rumble: Rumble, pulse: gamepad::Pulse) {
         let (vibration, impulse) = {
             let c = &self.settings.controller;
             (c.vibration_strength, c.impulse_strength)
@@ -377,7 +375,7 @@ impl Game<'_> {
         self.pad.devices.rumbles.play(gilrs, id, pulse);
     }
 
-    pub(in super::super) fn pad_devices_status(&self) -> Value {
+    pub(super) fn pad_devices_status(&self) -> Value {
         self.pad.devices.status()
     }
 }
