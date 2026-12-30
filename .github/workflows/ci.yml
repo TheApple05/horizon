@@ -102,6 +102,13 @@ jobs:
         with:
           shared-key: verify
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      # The workspace test command below excludes examples. Exercise the density
+      # oracle's negative cases and compile the core library on the 1.85 series.
+      - name: Check LOD density comparisons on Rust 1.85.1
+        if: steps.rust.outputs.required != 'false'
+        run: |
+          rustup toolchain install 1.85.1 --profile minimal --no-self-update
+          cargo +1.85.1 test --locked -p horizon-core --example lod_density_bench
       - name: Check formatting and lint
         if: steps.rust.outputs.required != 'false'
         run: |
