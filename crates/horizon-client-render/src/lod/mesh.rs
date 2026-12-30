@@ -1040,6 +1040,9 @@ fn fill_buried_gaps(
     whole: impl Fn(usize, usize) -> bool,
     mut fluid: impl FnMut(&Span) -> bool,
 ) -> Vec<(usize, Column)> {
+    if columns.iter().all(|column| column.spans.len() <= 1) {
+        return Vec::new();
+    }
     let top = |column: &Column| {
         column
             .spans
@@ -1052,7 +1055,11 @@ fn fill_buried_gaps(
         lo: i16,
         hi: i16,
         open: bool,
+        // Store the owner next to the flag. The flood stack only
+        // needs an index into the gap vector.
+        cell: u8,
     }
+    const { assert!(CELLS * CELLS <= 256) };
     fn gaps_of(column: &Column) -> impl Iterator<Item = (i16, i16)> + '_ {
         column
             .spans
@@ -1074,6 +1081,7 @@ fn fill_buried_gaps(
                 lo,
                 hi,
                 open: false,
+                cell: i as u8,
             }));
         }
         offsets[i + 1] = gaps.len();
@@ -1096,8 +1104,19 @@ fn fill_buried_gaps(
     };
     // A gap of the tile's neighbour may be open through tiles this one can't
     // see: it counts as open.
-    let edge_gap = |side: usize, cell: usize, gap: (i16, i16)| {
-        touching(side, cell).any(|edge| gaps_of(edge.column).any(|other| meets(other, gap)))
+    let edge_gap = |side: usize, cell: usize, gap: (i16, i16), index: usize| {
+        touching(side, cell).any(|edge| {
+            // Similar layers often line up. The same ordinal is a
+            // hint only. A miss still checks every air interval.
+            let spans = &edge.column.spans;
+            if let Some(pair) = spans.get(index..index + 2)
+                && pair[0].max < pair[1].min
+                && meets((pair[0].max, pair[1].min), gap)
+            {
+                return true;
+            }
+            gaps_of(edge.column).any(|other| meets(other, gap))
+        })
     };
     let around = |i: usize| {
         let (x, z) = (i % CELLS, i / CELLS);
@@ -1111,6 +1130,8 @@ fn fill_buried_gaps(
         .flatten()
     };
     let mut reached = Vec::new();
+    let mut ordered = [false; CELLS * CELLS];
+    let mut closed = [0u8; CELLS * CELLS];
     for i in 0..CELLS * CELLS {
         if range(i).is_empty() {
             continue;
@@ -1133,28 +1154,66 @@ fn fill_buried_gaps(
         .into_iter()
         .min()
         .unwrap_or(i16::MIN);
+        let mut pending = range(i).len();
         for g in range(i) {
             let Gap { lo, hi, .. } = gaps[g];
             let gap = (lo, hi);
             if hi > lowest
-                || (x == 0 && edge_gap(0, z, gap))
-                || (x + 1 == CELLS && edge_gap(1, z, gap))
-                || (z == 0 && edge_gap(2, x, gap))
-                || (z + 1 == CELLS && edge_gap(3, x, gap))
+                || (x == 0 && edge_gap(0, z, gap, g - offsets[i]))
+                || (x + 1 == CELLS && edge_gap(1, z, gap, g - offsets[i]))
+                || (z == 0 && edge_gap(2, x, gap, g - offsets[i]))
+                || (z + 1 == CELLS && edge_gap(3, x, gap, g - offsets[i]))
             {
                 gaps[g].open = true;
-                reached.push((i, g));
+                reached.push(g);
+                pending -= 1;
             }
         }
+        // Zero lets us skip a fully reached column. MAX means the
+        // count may not fit, so never decrement that sentinel.
+        closed[i] = u8::try_from(pending).unwrap_or(u8::MAX);
+        let column = &gaps[range(i)];
+        // Short lists cost less to scan. Only disjoint ordered
+        // intervals have monotone lower AND upper endpoints.
+        ordered[i] = pending > 0
+            && column.len() >= 6
+            && column.windows(2).all(|pair| pair[0].hi <= pair[1].lo);
     }
-    while let Some((i, g)) = reached.pop() {
+    // With no starting point all the gaps stay buried.
+    let sealed = reached.is_empty();
+    while let Some(g) = reached.pop() {
+        let i = usize::from(gaps[g].cell);
         let Gap { lo, hi, .. } = gaps[g];
         for j in around(i) {
-            for h in range(j) {
+            if closed[j] == 0 {
+                continue;
+            }
+            let mut candidates = range(j);
+            if ordered[j] {
+                let spans = &gaps[candidates.clone()];
+                // A gap containing our entire interval rules out
+                // every other hit. Otherwise keep all overlaps, even
+                // when one opening connects several separate layers.
+                let index = g - offsets[i];
+                if spans
+                    .get(index)
+                    .is_some_and(|gap| gap.lo <= lo && hi <= gap.hi)
+                {
+                    let h = candidates.start + index;
+                    candidates = h..h + 1;
+                } else {
+                    candidates.end = candidates.start + spans.partition_point(|gap| gap.lo < hi);
+                    candidates.start += spans.partition_point(|gap| gap.hi <= lo);
+                }
+            }
+            for h in candidates {
                 let other = &mut gaps[h];
                 if !other.open && meets((lo, hi), (other.lo, other.hi)) {
                     other.open = true;
-                    reached.push((j, h));
+                    reached.push(h);
+                    if closed[j] != u8::MAX {
+                        closed[j] -= 1;
+                    }
                 }
             }
         }
@@ -1176,8 +1235,9 @@ fn fill_buried_gaps(
             let mut state = gaps[range(i)].iter();
             for (k, &span) in column.spans.iter().enumerate() {
                 let mut span = span;
-                let buried =
-                    k > 0 && column.spans[k - 1].max < span.min && !state.next().unwrap().open;
+                let buried = k > 0
+                    && column.spans[k - 1].max < span.min
+                    && (sealed || !state.next().unwrap().open);
                 if buried && let Some(below) = filled.spans.last_mut() {
                     if fluid(&span) {
                         span.min = below.max;
@@ -2141,6 +2201,75 @@ mod tests {
                 .all(|spans| spans.as_slice() == [span(0, 20, 1)])
         );
     }
+    #[test]
+    fn an_open_shaft_reaches_every_overlapping_gap_but_not_touching_air() {
+        let solid = |spans: Vec<Span>| Column {
+            surface: None,
+            spans: spans.into(),
+        };
+        let hill = solid(vec![span(-32, 2048, 1)]);
+        let entry = solid(vec![span(-32, 0, 1), span(1800, 2048, 1)]);
+        let edges = std::array::from_fn(|_| Vec::new());
+        // No walls outside the tile. Only the entry at x=0 sees daylight.
+        let row = 7 * CELLS;
+        let mut data = vec![hill; CELLS * CELLS];
+        data[row..row + 7].fill(entry);
+        for count in [6, 254, 255, 256, 257, 512] {
+            let mut spans = vec![span(-32, 0, 1)];
+            for i in 0..count {
+                spans.push(span(3 * i + 2, 3 * i + 3, 1));
+            }
+            spans.last_mut().unwrap().max = 2048;
+            data[row + 7] = solid(spans);
+            // [2, 3) only touches the two lowest gaps. [4, 5) and
+            // the final opening overlap air and must stay open.
+            let last = 3 * (count - 1);
+            data[row + 8] = solid(vec![
+                span(-32, 2, 1),
+                span(3, 4, 1),
+                span(5, last, 1),
+                span(last + 1, 2048, 1),
+            ]);
+            let columns: Vec<_> = data.iter().collect();
+            let changes = fill_buried_gaps(&columns, &edges, 1, |_, _| true, |_| false);
+            assert_eq!(changes.len(), 1, "{count} gaps");
+            assert_eq!(changes[0].0, row + 8);
+            assert_eq!(
+                changes[0].1.spans.as_slice(),
+                &[span(-32, 4, 1), span(5, last, 1), span(last + 1, 2048, 1)]
+            );
+        }
+    }
+
+    #[test]
+    fn unsorted_gaps_can_still_connect_to_the_outside() {
+        let solid = |spans: Vec<Span>| Column {
+            surface: None,
+            spans: spans.into(),
+        };
+        let mut data = vec![solid(vec![span(-32, 100, 1)]); CELLS * CELLS];
+        let row = 4 * CELLS;
+        data[row] = solid(vec![span(-32, 1, 1), span(4, 100, 1)]);
+        let mut layers = Vec::new();
+        for y in [30, 20, 10, 40, 60, 50, 2] {
+            layers.extend([span(-32, y, 1), span(y + 1, 100, 1)]);
+        }
+        data[row + 1] = solid(layers);
+        data[row + 2] = solid(vec![span(-32, 2, 1), span(3, 100, 1)]);
+        let columns: Vec<_> = data.iter().collect();
+        let edges = std::array::from_fn(|_| Vec::new());
+        let changes = fill_buried_gaps(&columns, &edges, 1, |_, _| true, |_| false);
+        assert_eq!(changes.len(), 1);
+        assert_eq!(changes[0].0, row + 1);
+        assert!(
+            changes[0]
+                .1
+                .spans
+                .windows(2)
+                .any(|p| p[0].max == 2 && p[1].min == 3)
+        );
+    }
+
     #[test]
     fn caves_no_neighbor_sees_into_add_no_faces() {
         let mut columns = columns();
