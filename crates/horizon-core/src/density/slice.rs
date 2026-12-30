@@ -75,8 +75,10 @@ impl DensitySampler for SliceSampler {
                 [step_x, step_z],
             )
         });
-        if let Some(key) = &plane
-            && let Some(samples) = context.planes.as_ref().and_then(|p| p.get(key))
+        if let Some(samples) = plane
+            .as_ref()
+            .zip(context.planes.as_ref())
+            .and_then(|(key, planes)| planes.get(key))
         {
             spread(fixed, volume, reduced, samples, buffer);
             return Ok(());

@@ -4,10 +4,12 @@
 
 use sha2::Digest;
 use std::fs;
-use std::path::Path;
+use std::path::PathBuf;
 
-fn main() {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+pub(crate) fn main() {
+    // Cargo can reuse this executable in another checkout that shares the
+    // target directory. Resolve the active package when the script runs.
+    let dir = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("manifest directory"));
     let mut files = Vec::new();
     for name in ["Cargo.toml", "build.rs"] {
         println!("cargo:rerun-if-changed={name}");

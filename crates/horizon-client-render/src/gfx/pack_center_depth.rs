@@ -32,8 +32,46 @@ struct Slot {
     state: Arc<AtomicU8>,
 }
 
+// Zero means no usable result. Nonzero ranks occupy the top of 1..=SLOTS,
+// oldest first. A slot can be reused after a failed mapping, even if collect
+// never observed the failure.
+#[derive(Clone, Copy, Default)]
+struct CopyOrder {
+    ranks: [u8; SLOTS],
+}
+impl CopyOrder {
+    fn recorded(&mut self, slot: usize) {
+        const NEWEST: u8 = {
+            assert!(SLOTS <= u8::MAX as usize);
+            SLOTS as u8
+        };
+        let replaced = self.ranks[slot];
+        for rank in &mut self.ranks {
+            if *rank > replaced {
+                *rank -= 1;
+            }
+        }
+        self.ranks[slot] = NEWEST;
+    }
+    fn accept(&mut self, slot: usize) -> bool {
+        let ready = self.ranks[slot];
+        if ready == 0 {
+            return false;
+        }
+        // Older copies may still be waiting for their map callback. They
+        // must be unmapped when ready but may no longer change the depth.
+        for rank in &mut self.ranks {
+            if *rank <= ready {
+                *rank = 0;
+            }
+        }
+        true
+    }
+}
+
 pub struct CenterDepth {
     slots: Vec<Slot>,
+    order: CopyOrder,
     pipeline: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
     /// The 1x1 target the centre texel is loaded into.
@@ -119,6 +157,7 @@ impl CenterDepth {
         let texel_view = texel.create_view(&Default::default());
         Self {
             slots,
+            order: CopyOrder::default(),
             pipeline,
             layout,
             texel,
@@ -136,10 +175,11 @@ impl CenterDepth {
         encoder: &mut wgpu::CommandEncoder,
         depth: &wgpu::Texture,
     ) {
-        let Some(slot) = self
+        let Some((index, slot)) = self
             .slots
             .iter()
-            .find(|s| s.state.load(Ordering::Acquire) == FREE)
+            .enumerate()
+            .find(|(_, s)| s.state.load(Ordering::Acquire) == FREE)
         else {
             return;
         };
@@ -188,6 +228,7 @@ impl CenterDepth {
             },
             self.texel.size(),
         );
+        self.order.recorded(index);
         slot.state.store(COPIED, Ordering::Release);
     }
 
@@ -218,7 +259,7 @@ impl CenterDepth {
     /// The newest depth read back so far, `None` before the first arrives.
     pub fn collect(&mut self, device: &wgpu::Device) -> Option<f32> {
         let _ = device.poll(wgpu::PollType::Poll);
-        for slot in &self.slots {
+        for (index, slot) in self.slots.iter().enumerate() {
             if slot.state.load(Ordering::Acquire) != MAPPED {
                 continue;
             }
@@ -230,7 +271,10 @@ impl CenterDepth {
                 .map(|bytes| bytemuck::pod_read_unaligned::<f32>(&bytes[..4]));
             slot.buffer.unmap();
             slot.state.store(FREE, Ordering::Release);
-            if let Some(depth) = depth.filter(|d| d.is_finite()) {
+            let Some(depth) = depth.filter(|d| d.is_finite()) else {
+                continue;
+            };
+            if self.order.accept(index) {
                 self.latest = Some(depth.clamp(0.0, 1.0));
             }
         }
@@ -243,10 +287,40 @@ mod tests {
     use super::*;
 
     fn test_device() -> Option<(wgpu::Device, wgpu::Queue)> {
-        let instance =
-            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle().with_env());
+        let instance = crate::gfx::test_gpu::instance();
         let adapter = pollster::block_on(instance.request_adapter(&Default::default())).ok()?;
         pollster::block_on(adapter.request_device(&Default::default())).ok()
+    }
+
+    fn depth_target(
+        device: &wgpu::Device,
+        width: u32,
+        height: u32,
+    ) -> (wgpu::Texture, wgpu::TextureView) {
+        let depth = device.create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Depth32Float,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let view = depth.create_view(&Default::default());
+        (depth, view)
+    }
+
+    fn completed(device: &wgpu::Device, check: &str) {
+        let info = device.adapter_info();
+        eprintln!(
+            "depth readback {check} {:?} {:?}",
+            info.backend, info.device_type
+        );
     }
 
     fn clear(encoder: &mut wgpu::CommandEncoder, view: &wgpu::TextureView, depth: f32) {
@@ -274,21 +348,7 @@ mod tests {
         if !queue.threaded() {
             return;
         }
-        let depth = device.create_texture(&wgpu::TextureDescriptor {
-            label: None,
-            size: wgpu::Extent3d {
-                width: 4,
-                height: 4,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Depth32Float,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-            view_formats: &[],
-        });
-        let view = depth.create_view(&Default::default());
+        let (depth, view) = depth_target(&device, 4, 4);
         let mut center = CenterDepth::new(&device);
         let mut latest = None;
         for frame in 1..=4 * SLOTS {
@@ -311,6 +371,7 @@ mod tests {
             assert_eq!(latest, Some(value), "frame {frame}");
         }
         assert_eq!(latest, Some(0.75));
+        completed(&device, "threaded");
     }
 
     /// A depth texture cleared to a known depth comes back as that depth, a frame or more
@@ -320,21 +381,7 @@ mod tests {
         let Some((device, queue)) = test_device() else {
             return;
         };
-        let depth = device.create_texture(&wgpu::TextureDescriptor {
-            label: None,
-            size: wgpu::Extent3d {
-                width: 9,
-                height: 7,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Depth32Float,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-            view_formats: &[],
-        });
-        let view = depth.create_view(&Default::default());
+        let (depth, view) = depth_target(&device, 9, 7);
         let mut center = CenterDepth::new(&device);
         assert_eq!(center.collect(&device), None);
         let mut encoder = device.create_command_encoder(&Default::default());
@@ -363,5 +410,202 @@ mod tests {
         }
         let _ = device.poll(wgpu::PollType::wait_indefinitely());
         assert_eq!(center.collect(&device), Some(0.375));
+        completed(&device, "immediate");
+    }
+
+    #[test]
+    fn copy_order_matches_a_list_of_unconsumed_depths() {
+        // Explore every reachable slot order. Re-recording a slot models
+        // a failed mapping or a nonfinite depth followed by another copy.
+        let mut states = vec![(CopyOrder::default(), Vec::<usize>::new())];
+        let mut i = 0;
+        while i < states.len() {
+            let (order, history) = states[i].clone();
+            i += 1;
+            for slot in 0..SLOTS {
+                for record in [true, false] {
+                    let mut next = order;
+                    let mut expected = history.clone();
+                    if record {
+                        expected.retain(|&s| s != slot);
+                        expected.push(slot);
+                        next.recorded(slot);
+                    } else {
+                        let position = expected.iter().position(|&s| s == slot);
+                        assert_eq!(next.accept(slot), position.is_some());
+                        if let Some(at) = position {
+                            expected.drain(..=at);
+                        }
+                    }
+                    if let Some((known, _)) = states.iter().find(|(_, seen)| seen == &expected) {
+                        assert_eq!(known.ranks, next.ranks);
+                    } else {
+                        states.push((next, expected));
+                    }
+                }
+            }
+        }
+        assert_eq!(states.len(), 16);
+    }
+
+    #[test]
+    fn reused_slot_does_not_let_an_older_depth_win() {
+        let Some((device, queue)) = test_device() else {
+            return;
+        };
+        let (depth, view) = depth_target(&device, 4, 4);
+        let mut center = CenterDepth::new(&device);
+        let encode = |center: &mut CenterDepth, value| {
+            let mut encoder = device.create_command_encoder(&Default::default());
+            clear(&mut encoder, &view, value);
+            center.copy(&device, &mut encoder, &depth);
+            encoder.finish()
+        };
+        // Complete the first slot but leave its value uncollected.
+        queue.submit([encode(&mut center, 0.25)]);
+        center.submitted().unwrap()();
+        device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        // Record into the second slot, then free the first before the
+        // next encode. The two later copies arrive in order in one submit.
+        let older = encode(&mut center, 0.5);
+        assert_eq!(center.collect(&device), Some(0.25));
+        let newer = encode(&mut center, 0.75);
+        queue.submit([older, newer]);
+        center.submitted().unwrap()();
+        device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        assert_eq!(center.collect(&device), Some(0.75));
+        assert!(
+            center
+                .slots
+                .iter()
+                .all(|slot| slot.state.load(Ordering::Acquire) == FREE)
+        );
+        completed(&device, "reuse");
+    }
+
+    #[test]
+    fn delayed_callbacks_cannot_replace_a_newer_depth() {
+        let Some((device, queue)) = test_device() else {
+            return;
+        };
+        let (depth, view) = depth_target(&device, 9, 7);
+        let mut center = CenterDepth::new(&device);
+        let submit = |center: &mut CenterDepth, value| {
+            let mut encoder = device.create_command_encoder(&Default::default());
+            clear(&mut encoder, &view, value);
+            center.copy(&device, &mut encoder, &depth);
+            queue.submit([encoder.finish()]);
+            center
+                .submitted()
+                .map(|f| Box::new(f) as super::super::submit::AfterSubmit)
+        };
+        let mut latest = None;
+        for ready in 0..1 << SLOTS {
+            // Hold the real map registrations back. Release each possible
+            // subset first, then the remaining ones in reverse order.
+            let values = std::array::from_fn::<_, SLOTS, _>(|i| {
+                ((ready * SLOTS + i) * 13 % 31 + 1) as f32 / 32.0
+            });
+            let mut after = values.map(|value| submit(&mut center, value));
+            assert!(after.iter().all(Option::is_some));
+            assert!(submit(&mut center, 1.0).is_none());
+            assert_eq!(center.collect(&device), latest);
+            for (i, callback) in after.iter_mut().enumerate() {
+                if ready & (1 << i) != 0 {
+                    callback.take().unwrap()();
+                    latest = Some(values[i]);
+                }
+            }
+            device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+            assert_eq!(center.collect(&device), latest);
+
+            // Reuse exactly the freed subset in a single batch. Checking only
+            // the newest result would miss a skipped mapping in another slot.
+            let mut encoder = device.create_command_encoder(&Default::default());
+            let mut fresh = [None; SLOTS];
+            for (i, stored) in fresh.iter_mut().enumerate() {
+                if ready & (1 << i) != 0 {
+                    let value = (SLOTS - i) as f32 / 8.0;
+                    clear(&mut encoder, &view, value);
+                    center.copy(&device, &mut encoder, &depth);
+                    *stored = Some(value);
+                    latest = Some(value);
+                }
+            }
+            queue.submit([encoder.finish()]);
+            let batch = center
+                .submitted()
+                .map(|f| Box::new(f) as super::super::submit::AfterSubmit);
+            assert_eq!(batch.is_some(), ready != 0);
+            if let Some(read) = batch {
+                read();
+            }
+            device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+            for (slot, value) in center.slots.iter().zip(fresh) {
+                if let Some(value) = value {
+                    assert_eq!(slot.state.load(Ordering::Acquire), MAPPED);
+                    let bytes = slot.buffer.slice(..4).get_mapped_range().unwrap();
+                    assert_eq!(&bytes[..], bytemuck::bytes_of(&value));
+                } else {
+                    assert_eq!(slot.state.load(Ordering::Acquire), PENDING);
+                }
+            }
+            assert_eq!(center.collect(&device), latest);
+
+            for callback in after.into_iter().rev().flatten() {
+                callback();
+            }
+            device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+            if ready == 0 {
+                latest = values.last().copied();
+            }
+            assert_eq!(center.collect(&device), latest);
+            assert!(center.submitted().is_none());
+            assert!(
+                center
+                    .slots
+                    .iter()
+                    .all(|slot| slot.state.load(Ordering::Acquire) == FREE)
+            );
+        }
+        completed(&device, "delayed");
+    }
+
+    #[test]
+    fn only_valid_mappings_advance_the_depth() {
+        let Some((device, queue)) = test_device() else {
+            return;
+        };
+        let mut center = CenterDepth::new(&device);
+        // Inject readback bytes directly. A depth attachment clear cannot
+        // supply every value a mapped buffer can contain.
+        let copy = |center: &mut CenterDepth, index: usize, value: f32| {
+            let slot = &center.slots[index];
+            assert_eq!(slot.state.load(Ordering::Acquire), FREE);
+            queue.write_buffer(&slot.buffer, 0, bytemuck::bytes_of(&value));
+            queue.submit([]);
+            center.order.recorded(index);
+            slot.state.store(COPIED, Ordering::Release);
+            center
+                .submitted()
+                .map(|f| Box::new(f) as super::super::submit::AfterSubmit)
+                .unwrap()
+        };
+        let mut latest = None;
+        for (invalid, valid, expected) in [
+            (f32::NAN, 1.25, 1.0_f32),
+            (f32::INFINITY, -1.0, 0.0),
+            (f32::NEG_INFINITY, 0.25, 0.25),
+        ] {
+            let older = copy(&mut center, 0, valid);
+            copy(&mut center, 1, invalid)();
+            device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+            assert_eq!(center.collect(&device), latest);
+            older();
+            device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+            latest = Some(expected);
+            assert_eq!(center.collect(&device), latest);
+        }
+        completed(&device, "finite");
     }
 }
