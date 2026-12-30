@@ -228,7 +228,17 @@ impl LocalFit {
             &project,
             &self.commit,
             &sdk.index.build.game,
+            &sdk.index.content_api,
             &mut || self.surface.borrow().clone().ok_or_else(missing),
+            &mut |pin| {
+                let online = self.online.borrow();
+                let base = online.as_ref().unwrap_or(&self.base);
+                let source = index(base, pin)?;
+                if !source.vouched {
+                    return Err(missing());
+                }
+                surface(&source, base)
+            },
             &mut || {
                 self.game
                     .get_or_init(|| {

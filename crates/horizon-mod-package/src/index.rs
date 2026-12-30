@@ -255,10 +255,10 @@ pub struct NativeBinaryAbsent;
 /// The game this build is pinned to: what a new mod or release targets by default.
 pub const PINNED_GAME: &str = horizon_core::version::VERSION_ID;
 
-/// The (source, target) pairs where a package built for one game is offered on another. Two
+/// Historic exceptions for packs and mods without per-build compatibility evidence. Two
 /// explicit pairs, never "anything older": 26.4 is the release just before 26.4.1 and uses the same
 /// registries; 26.3 also carries over because 26.4 never shipped as a nightly, so 26.3 players move
-/// straight to 26.4.1. Never infer compatibility from numeric ordering.
+/// straight to 26.4.1.
 pub const PREVIOUS_GAMES: [(&str, &str); 2] = [("26.4", "26.4.1"), ("26.3", "26.4.1")];
 
 pub fn previous_game(source: &str, target: &str) -> bool {
@@ -267,22 +267,56 @@ pub fn previous_game(source: &str, target: &str) -> bool {
         .any(|&(from, to)| source == from && target == to)
 }
 
+/// Direction only. A release number never establishes API compatibility. Snapshots, custom
+/// builds and ambiguous spellings need an exact match or an explicit migration.
+pub fn earlier_release(source: &str, target: &str) -> bool {
+    fn release(text: &str) -> Option<[u32; 3]> {
+        fn component(s: &str) -> Option<u32> {
+            if s.len() > 1 && s.starts_with('0') || !s.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            s.parse().ok()
+        }
+        let mut parts = text.split('.');
+        let major = component(parts.next()?)?;
+        let minor = component(parts.next()?)?;
+        let patch = component(parts.next().unwrap_or("0"))?;
+        (major > 0 && parts.next().is_none()).then_some([major, minor, patch])
+    }
+    matches!((release(source), release(target)), (Some(from), Some(to)) if from < to)
+}
+
 impl Version {
+    /// The source pin of a current-format native release. A binary still needs an exact
+    /// build and platform match. The registry stores both source revisions in `api`.
+    pub fn native_pin(&self) -> Option<&str> {
+        let (build, mixins) = self.api.strip_prefix("native-1/")?.split_once('/')?;
+        (crate::manifest::revision(build) && crate::manifest::revision(mixins)).then_some(build)
+    }
+
     /// Candidate before revocation, capability and shader-line checks. Native source
     /// still needs the target SDK's fit verdict. The index lacks wasm internals,
     /// so the installer checks those in the verified manifest.
     pub fn targets(&self, kind: &Kind, game: &str) -> bool {
-        self.game == game
-            || previous_game(&self.game, game)
-                && match kind {
-                    Kind::Mod => self.api == crate::manifest::API,
-                    Kind::NativeMod
-                    | Kind::Shader
-                    | Kind::ShaderPack
-                    | Kind::ResourcePack
-                    | Kind::DataPack => true,
-                    Kind::Modpack | Kind::Other(_) => false,
-                }
+        if self.game == game {
+            return true;
+        }
+        let legacy = previous_game(&self.game, game);
+        match kind {
+            Kind::Mod => {
+                self.api == crate::manifest::API
+                    && (legacy
+                        || earlier_release(&self.game, game)
+                            && self.wasm.as_ref().is_none_or(|wasm| {
+                                wasm.sdk.as_deref().is_some_and(crate::manifest::revision)
+                            }))
+            }
+            Kind::NativeMod => {
+                legacy || self.native_pin().is_some() && earlier_release(&self.game, game)
+            }
+            Kind::Shader | Kind::ShaderPack | Kind::ResourcePack | Kind::DataPack => legacy,
+            Kind::Modpack | Kind::Other(_) => false,
+        }
     }
 
     /// Exact lookup only. Absence lets the caller prepare from source.

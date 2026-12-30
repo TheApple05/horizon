@@ -8,7 +8,7 @@
 //! - code mods, which update only when the player asks: a newer version the game loads is named,
 //!   and nothing is said when the installed one is the newest it loads;
 //! - a data pack: it lives in a world, not in the browser's list;
-//! - a version for another Minecraft than the one installed, and anything older than what is installed;
+//! - backwards moves. Only content on the same API may move forward to another Minecraft release;
 //! - a version that needs another mod installed, turned on or changed, or that a mod turned on here
 //!   doesn't work with: the notice says which.
 //!
@@ -108,15 +108,30 @@ pub fn decide<'a>(index: &'a Index, entry: &installed::Entry, ctx: &Context) -> 
 }
 
 /// Whether automatic updates may move `entry` to `target`, a version of its project `p`: a newer
-/// one for the same Minecraft, never a native mod.
+/// one for the same Minecraft or a content upgrade to the current game. The archive
+/// guard below checks both actual packages before replacing anything.
 fn moves(p: &index::Project, entry: &installed::Entry, target: &index::Version) -> bool {
     // Versions are newest first: only forward, from a version the index still lists.
     let at = |version: &str| p.versions.iter().position(|v| v.version == version);
     let (Some(now), Some(next)) = (at(&entry.version), at(&target.version)) else {
         return false;
     };
-    let same_game = p.versions[now].game == target.game;
-    next < now && same_game && p.kind != index::Kind::NativeMod
+    let old = &p.versions[now];
+    if next >= now || p.kind == index::Kind::NativeMod {
+        return false;
+    }
+    if old.game == target.game {
+        return true;
+    }
+    p.kind == index::Kind::Mod
+        && target.game == super::GAME
+        && index::earlier_release(&old.game, &target.game)
+        && old.api == horizon_platform::mod_package::manifest::API
+        && old.api == target.api
+        && old.wasm.is_none()
+        && target.wasm.is_none()
+        && entry.file.ends_with(".hmod")
+        && entry.checksum.strip_prefix("SHA-256:") == Some(old.file.sha256.as_str())
 }
 
 /// The blocks, items, entities, effects, menus and creative tabs a content mod adds.
@@ -713,6 +728,18 @@ fn update(
         )));
     }
     let old: Option<PathBuf> = entry.path(home).filter(|p| p.is_file());
+    if let Some(from) = p
+        .versions
+        .iter()
+        .find(|from| from.version == entry.version && from.game != v.game)
+    {
+        // Cross-game moves require the original reviewed file. Never turn a missing,
+        // edited or retired package into a different release in the background.
+        let path = old
+            .as_deref()
+            .ok_or_else(|| super::wasm::not_comparable().to_owned())?;
+        index::check_file(index, p, from, path)?;
+    }
     let held = RefCell::new(None);
     // Content mods: nothing the worlds may hold goes missing.
     let guard = |new: &Path| -> Result<(), String> {

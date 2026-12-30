@@ -52,6 +52,17 @@ fn package(dir: &Path, version: &str, table: Option<String>, mixin: &str) -> Ind
 }
 
 fn package_of(id: &str, dir: &Path, version: &str, table: Option<String>, mixin: &str) -> Index {
+    package_for_game(id, dir, version, table, mixin, GAME)
+}
+
+fn package_for_game(
+    id: &str,
+    dir: &Path,
+    version: &str,
+    table: Option<String>,
+    mixin: &str,
+    game: &str,
+) -> Index {
     let mut index = sample();
     let p = &mut index.projects[0];
     p.kind = index::Kind::NativeMod;
@@ -63,7 +74,7 @@ fn package_of(id: &str, dir: &Path, version: &str, table: Option<String>, mixin:
     for (name, text) in [
         ("Cargo.toml", format!("[package]\nname='{id}'\nversion='{version}'\n[dependencies]\nhorizon-mod-api={{ path = '.horizon/sdk/api/crates/horizon-mod-api' }}\n")),
         ("src/lib.rs", "compile_error!(\"the browser must not compile me\");".into()),
-        ("horizon-mod.toml", format!("id='{id}'\nname='HUD'\nversion='{version}'\napi='0.2'\ncapabilities=['registries']\n[native]\ngame='{GAME}'\nhorizon='{PIN}'\nmixins='{MIXINS}'\n{mixin}")),
+        ("horizon-mod.toml", format!("id='{id}'\nname='HUD'\nversion='{version}'\napi='0.2'\ncapabilities=['registries']\n[native]\ngame='{game}'\nhorizon='{PIN}'\nmixins='{MIXINS}'\n{mixin}")),
         ("src/m.rs", String::new()),
     ].into_iter().chain(table.map(|text| (uses::USES_FILE, text))) {
         zip.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
@@ -72,7 +83,7 @@ fn package_of(id: &str, dir: &Path, version: &str, table: Option<String>, mixin:
     zip.finish().unwrap();
     v.api = format!("native-1/{PIN}/{MIXINS}");
     v.version = version.into();
-    v.game = GAME.into();
+    v.game = game.into();
     v.side = None;
     v.capabilities = Default::default();
     v.requires.clear();
@@ -91,6 +102,55 @@ fn package_of(id: &str, dir: &Path, version: &str, table: Option<String>, mixin:
     )
     .unwrap();
     index
+}
+
+#[test]
+fn a_distant_release_is_offered_only_after_the_signed_sdk_matches_the_used_api() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let index = package_for_game(ID, root, "0.9.4", uses("fn:give", "same"), "", "26.1");
+    let mut page = browser(index, LocalFit::for_registry_test(root, PLAYED, "same"));
+    assert!(page.offer(ID).is_none());
+    let matched = page.about(ID, true).unwrap();
+    assert_eq!(matched.verdict, Verdict::Fits);
+    assert!(matched.offer.unwrap().native());
+    page.build = Some(LocalFit::for_registry_test(
+        &root.join("changed"),
+        OTHER,
+        "new",
+    ));
+    let changed = page.about(ID, true).unwrap();
+    assert_eq!(changed.verdict, Verdict::Incompatible);
+    assert!(changed.offer.is_none());
+}
+
+#[test]
+fn pinned_source_from_an_older_game_is_checked_before_install_and_reenable() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let home = root.join("profile");
+    fs::create_dir_all(&home).unwrap();
+    let index = package_for_game(ID, root, "0.9.6", uses("fn:give", "original"), "", "26.1");
+    let p = &index.projects[0];
+    let install = || install_version(&index, &Files::LOCAL, p, &p.versions[0], &home, &|_, _| {});
+    on_build(root, "different", || {
+        assert!(install().is_err());
+        assert!(installed::Installed::load(&home)
+            .unwrap()
+            .entries
+            .is_empty());
+    });
+    on_build(root, "original", || {
+        install().unwrap();
+    });
+    let path = home
+        .join(crate::native_mods::INSTALLED)
+        .join(format!("{ID}.hmod"));
+    let original = fs::read(&path).unwrap();
+    on_build(root, "different-again", || {
+        assert!(install().is_err());
+        assert_eq!(fs::read(&path).unwrap(), original);
+    });
 }
 
 #[test]
@@ -426,6 +486,21 @@ fn install_rechecks_the_pin_after_download_before_publishing() {
     let library = entries.iter().find(|e| e.project == "hud_library");
     assert_eq!(library.unwrap().version, "0.5.0");
     assert_eq!(instances::selected().version.as_deref(), Some(first));
+}
+
+#[test]
+fn a_carried_wasm_release_needs_its_file_before_we_can_say_it_fits() {
+    let mut index = sample();
+    let p = &mut index.projects[0];
+    let v = &mut p.versions[0];
+    v.game = "26.1".into();
+    v.wasm = Some(index::Wasm {
+        sdk: Some(PLAYED.into()),
+        ..Default::default()
+    });
+    let verdict = known(p, &p.versions[0], PLAYED, None, Some(manifest::API));
+    assert_eq!(verdict, Verdict::Untested);
+    assert!(verdict.installs());
 }
 
 #[test]

@@ -2627,12 +2627,14 @@ fn judge_all(
             project,
             sdk.commit(),
             &sdk.index.build.game,
+            &sdk.index.content_api,
             &mut || {
                 if surface.is_none() {
                     surface = Some(std::rc::Rc::new(sdk_cache::surface(sdk, base)?));
                 }
                 Ok(surface.clone().expect("read above"))
             },
+            &mut |pin| sdk_cache::surface(&sdk_cache::index(base, pin)?, base),
             &mut || {
                 if game_fingerprints.is_none() {
                     game_fingerprints = Some(std::rc::Rc::new(sdk_cache::game_fingerprints(

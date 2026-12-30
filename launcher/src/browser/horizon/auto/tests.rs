@@ -157,10 +157,113 @@ fn updates_forward_on_the_same_game_only() {
         date: String::new(),
     });
     assert_eq!(version_of(decide(&down, &entry("1.2.0"), &PLAY)), None);
-    // Never across Minecraft versions: what is installed was for another game.
+    // An installation without a registry checksum cannot cross games.
     let other = index_of(&[("1.2.0", GAME, &c), ("1.0.0", "26.2", &a)]);
     assert_eq!(version_of(decide(&other, &entry("1.0.0"), &PLAY)), None);
     fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_content_upgrade_across_releases_checks_the_old_file_and_preserves_world_ids() {
+    let dir = scratch("auto-api");
+    let home = dir.join("home");
+    let old = ruby(&dir, "1.0.0", &["lamp"], &[]);
+    let next = ruby(&dir, "1.1.0", &["lamp", "ore"], &[]);
+    let removed = ruby(&dir, "1.2.0", &["ore"], &[]);
+    let first = index_of(&[("1.0.0", "26.1", &old)]);
+    let p = first.project("ruby").unwrap();
+    install_version_guarded(
+        &first,
+        &Files::LOCAL,
+        p,
+        &p.versions[0],
+        &home,
+        |_| Ok(None),
+        &|_, _| {},
+    )
+    .unwrap();
+    let run = |version, file: &Path| {
+        let index = index_of(&[(version, GAME, file), ("1.0.0", "26.1", &old)]);
+        run_with(&index, &Files::LOCAL, &home, &PLAY, &|_, _| {})
+    };
+    let original = installed_ruby(&home);
+    let report = run("1.2.0", &removed);
+    assert!(
+        report.held.iter().any(|s| s.contains("ruby:lamp")),
+        "{report:?}"
+    );
+    assert_eq!(installed_ruby(&home), original);
+    let installed = home.join("horizon-mods/ruby.hmod");
+    fs::write(&installed, b"modified").unwrap();
+    assert!(run("1.1.0", &next).updated.is_empty());
+    assert_eq!(fs::read(&installed).unwrap(), b"modified");
+    fs::write(&installed, &original.1).unwrap();
+    let report = run("1.1.0", &next);
+    assert_eq!(report.updated, ["Ruby 1.1.0"], "{report:?}");
+    assert_eq!(installed_ruby(&home).1, fs::read(next).unwrap());
+    assert_eq!(
+        fs::read(home.join(&kept_list(&home)[0].copy)).unwrap(),
+        original.1
+    );
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// Replay a real registry transition without network access. The fixture directory
+/// holds index.json and mods/<file.name> for both releases. Only the URLs change.
+#[test]
+#[ignore = "set HORIZON_COMPAT_FIXTURES to a 26.4.1 registry snapshot with Compact Blocks"]
+fn compact_blocks_registry_upgrade_preserves_the_installed_package_for_recovery() {
+    let fixtures = PathBuf::from(std::env::var_os("HORIZON_COMPAT_FIXTURES").unwrap());
+    let mut index =
+        Index::parse(&fs::read_to_string(fixtures.join("index.json")).unwrap()).unwrap();
+    let id = "compact_blocks";
+    let p = index.projects.iter_mut().find(|p| p.id == id).unwrap();
+    p.versions
+        .retain(|v| matches!(v.version.as_str(), "0.1.0" | "0.1.1"));
+    assert_eq!(p.versions.len(), 2);
+    for version in &mut p.versions {
+        let file = fixtures.join("mods").join(&version.file.name);
+        version.file.url = format!(
+            "file:///{}",
+            file.to_string_lossy()
+                .replace('\\', "/")
+                .trim_start_matches('/')
+        );
+    }
+    let p = index.project(id).unwrap();
+    let [new, old] = p.versions.as_slice() else {
+        unreachable!()
+    };
+    assert_eq!(old.game, "26.3");
+    assert_eq!(new.game, GAME);
+    let dir = scratch("compact-blocks-replay");
+    let home = dir.join("home");
+    install_version_guarded(
+        &index,
+        &Files::LOCAL,
+        p,
+        old,
+        &home,
+        |_| Ok(None),
+        &|_, _| {},
+    )
+    .unwrap();
+    let report = run_with(&index, &Files::LOCAL, &home, &PLAY, &|_, _| {});
+    assert_eq!(report.updated.len(), 1, "{report:?}");
+    let list = installed::Installed::load(&home).unwrap();
+    let entry = list.find(SourceId::Horizon, id).unwrap();
+    assert_eq!(entry.version, new.version);
+    assert_eq!(
+        index::sha256_file(&home.join(&entry.file)).unwrap(),
+        new.file.sha256
+    );
+    let kept = kept_list(&home);
+    assert_eq!(kept.len(), 1);
+    assert_eq!(
+        index::sha256_file(&home.join(&kept[0].copy)).unwrap(),
+        old.file.sha256
+    );
+    fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]

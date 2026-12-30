@@ -3169,7 +3169,7 @@ fn project_and_versions_explain_releases_blocked_by_missing_dependency_build() {
     lib.id = "core_lib".into();
     lib.name = "Core Lib".into();
     lib.versions[0].version = "2.0.0".into();
-    lib.versions[0].game = "26.1".into(); // no build for GAME
+    lib.versions[0].game = "99.1".into(); // future game, no build for GAME
 
     let mut app = template.clone();
     app.id = "dep_app".into();

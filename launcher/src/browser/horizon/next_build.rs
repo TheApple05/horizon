@@ -664,7 +664,12 @@ fn native_refusal(
 ) -> Result<Option<String>, String> {
     let target = crate::game_shader_api::wasm_target();
     let build = target.as_ref().and_then(|target| target.native());
-    let pin = bundle.manifest.native.as_ref().map(|n| n.horizon.as_str());
+    let pin = bundle
+        .manifest
+        .native
+        .as_ref()
+        .filter(|n| n.game == super::GAME)
+        .map(|n| n.horizon.as_str());
     if build.is_some_and(|build| pin == Some(build.commit.as_str())) {
         return Ok(None);
     }
@@ -722,7 +727,7 @@ fn wasm_refusal(
             why.strip_prefix(&format!("{}: ", p.name))
                 .map_or(why.clone(), str::to_owned)
         }),
-        None => wasm::inspect(&package, path)?,
+        None => wasm::inspect(&package, path, false)?,
     };
     *untested = why.is_none() && code && (!wasm::comparable() || wasm::unverified(&package, path)?);
     Ok(why)
