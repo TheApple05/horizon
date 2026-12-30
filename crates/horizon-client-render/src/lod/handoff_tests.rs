@@ -1203,3 +1203,140 @@ fn losing_a_fallback_above_the_new_roots_remeshes_surviving_descendants() {
         }
     }
 }
+
+#[test]
+fn a_refresh_at_a_world_corner_tracks_the_right_requests_and_retries() {
+    let (low, high) = (i32::MIN >> 4, i32::MAX >> 4);
+    let edge = |c| if c == low { i32::MIN } else { i32::MAX - 1 };
+    for (x, z) in [(low, high), (high, low), (high, high), (low, low)] {
+        let (a, b) = (edge(x), edge(z));
+        let patch = [a, b, a + 1, b + 1];
+        for count in [8, 127, 128, 129] {
+            let mut lod = Lod::scheduler_for_test();
+            let fine = tile(x, z, 0);
+            let near = tile(x >> 1, z >> 1, 1);
+            let root = tile(x >> MAX_LEVEL, z >> MAX_LEVEL, MAX_LEVEL);
+            let far = tile(!x, !z, 0);
+            lod.covered.insert((x, z));
+            lod.ready.insert(fine, Arc::new(vec![column(1); 256]));
+            lod.detail_masks.insert(fine, [u64::MAX; 4]);
+            lod.pending.extend([fine, near, root, far]);
+            for key in [near, root, far] {
+                lod.retry.insert(key, std::time::Instant::now());
+            }
+            for i in 8..count {
+                lod.pending.insert(tile(i, -i, 0));
+            }
+            let asked = lod.refreshes;
+            lod.refresh(patch, (1, 16));
+            assert!(lod.wanted_stale);
+            assert_eq!(lod.stale, [near].into_iter().collect());
+            assert_eq!(lod.restale, lod.stale);
+            assert!(!lod.retry.contains_key(&near));
+            assert!(lod.retry.contains_key(&root) && lod.retry.contains_key(&far));
+            assert_eq!(lod.detail_masks[&fine], [u64::MAX; 4]);
+            assert!(lod.refreshed_since((x, z), asked));
+            let next = |c| if c == low { c + 1 } else { c - 1 };
+            assert!(lod.refreshed_since((next(x), next(z)), asked));
+            assert!(!lod.refreshed_since((!x, !z), asked));
+            let after = lod.refreshes;
+            lod.refresh([a, b, a, b + 1], (1, i32::MAX));
+            assert_eq!(lod.refreshes, after);
+            lod.refresh(patch, (17, i32::MAX));
+            assert!(lod.stale.contains(&root) && lod.restale.contains(&root));
+            assert!(!lod.retry.contains_key(&root));
+            assert!(lod.refreshed_since((x, z), after));
+            assert!(!lod.refreshed_since((x, z), lod.refreshes));
+        }
+    }
+}
+
+#[test]
+fn detail_after_refresh_matches_a_wide_per_cell_scan_at_every_level() {
+    for level in 0..=MAX_LEVEL {
+        let step = 1i64 << level;
+        let lo = i32::MIN >> (level + 4);
+        let hi = i32::MAX >> (level + 4);
+        for (x, z) in [(lo, hi), (hi, lo), (-1, 0), (0, -1)] {
+            let key = tile(x, z, level);
+            let ox = i64::from(x) * 16 * step;
+            let oz = i64::from(z) * 16 * step;
+            let clip = |v: i64| v.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
+            let area = [
+                clip(ox + 3 * step - 17),
+                clip(oz + step + 1),
+                clip(ox + 12 * step + 16),
+                clip(oz + 16 * step),
+            ];
+            let [x0, z0, x1, z1] = area.map(i64::from);
+            let mask = [0x55aa_aba0_8a89_fadf, u64::MAX, 0, 0xfedc_ba98_7654_3210];
+            let saved = |(cx, cz): (i32, i32)| (cx ^ cz) & 3 == 1;
+            let mut actual = mask;
+            forget_detail(key, area, &mut actual, saved);
+            for i in 0..256 {
+                let chunk = |origin: i64, n: usize| (origin + n as i64 * step).div_euclid(16);
+                let (cx, cz) = (chunk(ox, i % 16), chunk(oz, i / 16));
+                let touched =
+                    cx * 16 < x1 && (cx + 1) * 16 > x0 && cz * 16 < z1 && (cz + 1) * 16 > z0;
+                let keep = !touched || saved((cx as i32, cz as i32));
+                let bit = 1u64 << (i % 64);
+                assert_eq!(
+                    actual[i / 64] & bit != 0,
+                    keep && mask[i / 64] & bit != 0,
+                    "{key:?}, cell {i}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn only_tiles_reached_by_the_sample_skirt_are_retried_at_the_requested_width() {
+    // The changed block is just close enough for a sample at the
+    // preceding tile's corner to read it. Include a coarse cell whose
+    // depth reads farther than the one-block skirt around a chunk.
+    for level in [0, 4, 5, MAX_LEVEL] {
+        let width = 1 << level;
+        let margin = if level <= 4 { 1 } else { width };
+        let start = 16 * width + margin - 1;
+        let area = [start, start, start + 1, start + 1];
+        for extra in [0, 256] {
+            let mut lod = Lod::scheduler_for_test();
+            for x in -1..=2 {
+                for z in -1..=2 {
+                    lod.pending.insert(tile(x, z, level));
+                }
+            }
+            for x in 4..4 + extra {
+                lod.pending.insert(tile(x, 1, 0));
+            }
+            lod.refresh(area, (width, width));
+            let touched = [
+                tile(0, 0, level),
+                tile(0, 1, level),
+                tile(1, 0, level),
+                tile(1, 1, level),
+            ];
+            assert_eq!(lod.stale, touched.into_iter().collect());
+            assert_eq!(lod.restale, lod.stale);
+        }
+    }
+}
+
+#[test]
+fn seen_fine_detail_and_requests_after_the_last_matching_refresh_survive() {
+    let mut mask = [u64::MAX; 4];
+    forget_detail(tile(0, 0, 0), [0, 0, 1, 1], &mut mask, |chunk| {
+        chunk == (0, 0)
+    });
+    assert_eq!(mask, [u64::MAX; 4]);
+    let mut lod = Lod::scheduler_for_test();
+    lod.refresh([0, 0, 1, 1], (1, 16));
+    let asked = lod.refreshes;
+    for _ in 0..MAX_REFRESHED {
+        lod.refresh([2048, 2048, 2064, 2064], (1, 16));
+        assert!(!lod.refreshed_since((0, 0), asked));
+    }
+    assert!(lod.refreshed_since((-100, -100), 0));
+    assert!(!lod.refreshed_since((-100, -100), asked));
+}

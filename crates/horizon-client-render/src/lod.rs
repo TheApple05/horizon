@@ -623,20 +623,56 @@ fn forget_detail(
     mask: &mut [u64; 4],
     kept: impl Fn((i32, i32)) -> bool,
 ) {
-    let [ox, _, oz] = key.origin();
-    let stride = key.size() / 16;
-    for index in 0..256 {
-        let chunk = (
-            (ox + (index as i32 % 16) * stride).div_euclid(16),
-            (oz + (index as i32 / 16) * stride).div_euclid(16),
-        );
-        let fine = TileKey {
-            x: chunk.0,
-            z: chunk.1,
-            level: 0,
-        };
-        if fine.overlaps(area) && !kept(chunk) {
-            mask[index / 64] &= !(1 << (index % 64));
+    if *mask == [0; 4] {
+        return;
+    }
+    if key.level == 0 {
+        if key.overlaps(area) && !kept((key.x, key.z)) {
+            *mask = [0; 4];
+        }
+        return;
+    }
+    // One chunk owns a square of cells through level 4. For larger
+    // cells only the chunk at each cell's origin supplies its detail.
+    let depth = key.level.min(4);
+    let side = 1 << depth;
+    let width = 16 >> depth;
+    let shift = key.level - depth;
+    let step = 1 << shift;
+    let (ox, oz) = (key.x << key.level, key.z << key.level);
+    let owners = |lo: i32, hi: i32, origin: i32| {
+        // Round the first chunk up to the next sample, the last down.
+        let first = ((lo >> 4) - origin + step - 1) >> shift;
+        let last = ((hi.saturating_sub(1) >> 4) - origin) >> shift;
+        first.max(0)..=last.min(side - 1)
+    };
+    let [x0, z0, x1, z1] = area;
+    let columns = owners(x0, x1, ox);
+    // Each word holds four 16-cell rows. Repeat a chunk's stripe
+    // across the rows it owns in one word, then across whole words.
+    let pattern = match width {
+        1 => 1,
+        2 => 0x0001_0001,
+        _ => 0x0001_0001_0001_0001,
+    };
+    let stripe = ((1u64 << width) - 1) * pattern;
+    let words = (width / 4).max(1) as usize;
+    for z in owners(z0, z1, oz) {
+        let start = z * width;
+        let at = start as usize / 4;
+        let row = stripe << ((start % 4) * 16);
+        let mut erase = 0;
+        for x in columns.clone() {
+            let bits = row << (x * width);
+            if width == 1 && mask[at] & bits == 0 {
+                continue;
+            }
+            if !kept((ox + x * step, oz + z * step)) {
+                erase |= bits;
+            }
+        }
+        for word in &mut mask[at..at + words] {
+            *word &= !erase;
         }
     }
 }
@@ -737,9 +773,12 @@ impl TileKey {
     }
     /// Whether the tile covers any of the blocks `[x0, z0, x1, z1)`.
     fn overlaps(self, [x0, z0, x1, z1]: [i32; 4]) -> bool {
-        let [ox, _, oz] = self.origin();
-        let size = self.size();
-        ox < x1 && oz < z1 && ox + size > x0 && oz + size > z0
+        // The exclusive end of the last tile is one past i32::MAX.
+        let shift = 4 + self.level;
+        self.x >= x0 >> shift
+            && self.x <= x1.saturating_sub(1) >> shift
+            && self.z >= z0 >> shift
+            && self.z <= z1.saturating_sub(1) >> shift
     }
     /// Whether new data for `area` drawn in cells `widths` wide changes the
     /// tile's samples: its cells are that wide, and it covers `area` or the
@@ -751,7 +790,12 @@ impl TileKey {
     }
     fn around([x0, z0, x1, z1]: [i32; 4], cell: i32) -> [i32; 4] {
         let m = if cell <= 16 { 1 } else { cell };
-        [x0 - m, z0 - m, x1 + m, z1 + m]
+        [
+            x0.saturating_sub(m),
+            z0.saturating_sub(m),
+            x1.saturating_add(m),
+            z1.saturating_add(m),
+        ]
     }
     fn distance(self, camera: [i32; 2]) -> i32 {
         let [x, z] = self.gaps(camera);
@@ -1359,9 +1403,9 @@ pub struct Lod {
     pending: FxHashSet<TileKey>,
     detail_masks: FxHashMap<TileKey, [u64; 4]>,
     detail_request_pending: bool,
-    /// `refresh`es so far (`Job::RequestDetail`), and the areas of the last
-    /// ones, each with its number.
+    /// Number of refreshes so far, recorded on each detail request.
     refreshes: u64,
+    /// The most recent changes in inclusive chunk coordinates.
     refreshed: VecDeque<(u64, [i32; 4])>,
     detail_request_at: std::time::Instant,
     /// Four threads or fewer: far work waits for the near terrain (`hold`).
@@ -2178,6 +2222,10 @@ impl Lod {
     /// chunks seen in the world. A tile whose new samples are the old ones
     /// isn't meshed again.
     pub fn refresh(&mut self, area: [i32; 4], widths: (i32, i32)) {
+        let [x0, z0, x1, z1] = area;
+        if x0 >= x1 || z0 >= z1 {
+            return;
+        }
         self.refreshes += 1;
         if self.refreshed.len() >= MAX_REFRESHED {
             self.refreshed.pop_front();
@@ -2185,35 +2233,56 @@ impl Lod {
         // Detail is of cells up to a chunk wide, which read a block around:
         // a chunk around is plenty.
         let m = 16;
-        let [x0, z0, x1, z1] = area;
         self.refreshed.push_back((
             self.refreshes,
             [
-                x0.saturating_sub(m),
-                z0.saturating_sub(m),
-                x1.saturating_add(m),
-                z1.saturating_add(m),
+                x0.saturating_sub(m) >> 4,
+                z0.saturating_sub(m) >> 4,
+                x1.saturating_add(m).saturating_sub(1) >> 4,
+                z1.saturating_add(m).saturating_sub(1) >> 4,
             ],
         ));
-        // Tiles waiting out a retry (`finish_waited`) are asked again now.
+        // Project the skirt to tile coordinates once per level on larger
+        // views. For a few keys, testing the area directly costs less.
+        let count = self.ready.len() + self.pending.len() + self.retry.len();
+        if count < 128 {
+            self.refresh_tiles(area, |key| key.refreshed_by(area, widths));
+            return;
+        }
+        let bounds: [[i32; 4]; MAX_LEVEL as usize + 1] = std::array::from_fn(|level| {
+            let cell = 1 << level;
+            if !(widths.0..=widths.1).contains(&cell) {
+                return [0; 4];
+            }
+            let [x0, z0, x1, z1] = TileKey::around(area, cell);
+            let shift = 4 + level;
+            let (x, z) = (x0 >> shift, z0 >> shift);
+            let last_x = x1.saturating_sub(1) >> shift;
+            let last_z = z1.saturating_sub(1) >> shift;
+            [x, z, last_x - x + 1, last_z - z + 1]
+        });
+        self.refresh_tiles(area, |key| {
+            let [x, z, width, depth] = bounds[key.level as usize];
+            // Tile coordinates fit in 28 signed bits. A negative offset
+            // becomes larger than any span, and a zero span never hits.
+            ((key.x - x) as u32) < width as u32 && ((key.z - z) as u32) < depth as u32
+        });
+    }
+    fn refresh_tiles(&mut self, area: [i32; 4], changed: impl Fn(TileKey) -> bool) {
+        // Tiles waiting out a retry can be asked again now.
         let retrying = self.retry.len();
-        self.retry.retain(|key, _| !key.refreshed_by(area, widths));
+        self.retry.retain(|key, _| !changed(*key));
         if self.retry.len() != retrying {
             self.wanted_stale = true;
         }
-        // A first sample in flight read the old data too.
-        let keys: Vec<_> = self
-            .ready
-            .keys()
-            .chain(self.pending.iter())
-            .copied()
-            .filter(|key| {
-                key.refreshed_by(area, widths)
-                    && !(key.level == 0 && self.covered.contains(&(key.x, key.z)))
-            })
-            .collect();
-        for key in keys {
-            self.mark_stale(key);
+        // Keep the ready and pending traversal order. Even the first
+        // sample in flight may have read data from before this change.
+        for &key in self.ready.keys().chain(self.pending.iter()) {
+            if !changed(key) || (key.level == 0 && self.covered.contains(&(key.x, key.z))) {
+                continue;
+            }
+            self.wanted_stale = true;
+            Self::mark_stale(key, &self.pending, &mut self.stale, &mut self.restale);
             if let Some(mask) = self.detail_masks.get_mut(&key) {
                 let area = TileKey::around(area, key.size() / CELLS as i32);
                 forget_detail(key, area, mask, |chunk| self.saved.contains_key(&chunk));
@@ -2228,21 +2297,24 @@ impl Lod {
         }
         let oldest = self.refreshed.front().map_or(u64::MAX, |&(n, _)| n);
         asked + 1 < oldest
-            || self.refreshed.iter().any(|&(n, [x0, z0, x1, z1])| {
-                n > asked
-                    && cx * 16 < x1
-                    && (cx + 1) * 16 > x0
-                    && cz * 16 < z1
-                    && (cz + 1) * 16 > z0
-            })
+            || self
+                .refreshed
+                .iter()
+                .rev()
+                .take_while(|(n, _)| *n > asked)
+                .any(|&(_, [x0, z0, x1, z1])| cx >= x0 && cx <= x1 && cz >= z0 && cz <= z1)
     }
-    /// The tile's samples lack data its source has now: sampled again, the
-    /// old ones drawn meanwhile, and once more after a sample in flight.
-    fn mark_stale(&mut self, key: TileKey) {
-        self.stale.insert(key);
-        self.wanted_stale = true;
-        if self.pending.contains(&key) {
-            self.restale.insert(key);
+    /// Sample again while the old tile is drawn. Also replace any sample
+    /// that was in flight when the source changed.
+    fn mark_stale(
+        key: TileKey,
+        pending: &FxHashSet<TileKey>,
+        stale: &mut FxHashSet<TileKey>,
+        restale: &mut FxHashSet<TileKey>,
+    ) {
+        stale.insert(key);
+        if pending.contains(&key) {
+            restale.insert(key);
         }
     }
     /// Capture actual block columns, including canopy gaps and material
@@ -2342,7 +2414,8 @@ impl Lod {
     /// it are sampled again (`stale`), their old samples drawn meanwhile.
     fn resample_over(&mut self, chunk: (i32, i32)) {
         for key in resampled_over(&self.ready, &self.pending, chunk) {
-            self.mark_stale(key);
+            self.wanted_stale = true;
+            Self::mark_stale(key, &self.pending, &mut self.stale, &mut self.restale);
         }
     }
     /// A chunk's own columns as its level-0 tile; the same columns again
