@@ -782,6 +782,10 @@ impl<T> Graveyard<T> {
             grave.extend(items);
         }
     }
+    /// Objects still owned here, excluding those already handed to the releaser.
+    pub(super) fn pending(&self) -> impl Iterator<Item = &T> {
+        self.graves.iter().flatten()
+    }
     /// A frame went by: what was released `GRAVE_FRAMES` frames ago, to free.
     pub fn advance(&mut self) -> Vec<T> {
         self.graves.push_back(Vec::new());
@@ -838,6 +842,13 @@ mod tests {
                 graves.add([3]);
             }
             freed.push(graves.advance());
+            let expected_bytes = match frame + 1 {
+                1 => 3,
+                n if n < GRAVE_FRAMES => 6,
+                GRAVE_FRAMES => 3,
+                _ => 0,
+            };
+            assert_eq!(graves.pending().sum::<i32>(), expected_bytes);
         }
         let mut expected = vec![Vec::new(); GRAVE_FRAMES + 2];
         expected[GRAVE_FRAMES - 1] = vec![1, 2];

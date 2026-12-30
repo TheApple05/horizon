@@ -2325,10 +2325,18 @@ impl Renderer {
             "indirect_draw_calls": self.gpu_culling.as_ref().map(|c| c.draw_calls()),
             "retained_pipeline_objects": self.reuse.len(),
             "entity_scratch_bytes": self.entity_batch.scratch_bytes(),
+            "deferred_buffer_bytes": self.deferred_buffer_bytes(),
+            "sorted_index_arena": space(&self.sorted_indices),
             "solid_arena": space(&self.arena),
             "translucent_arena": self.translucent_arena.as_ref().map(space),
         })
     }
+    /// Requested bytes after page retirement, until handoff to the release thread.
+    /// Other owners and the driver may retain the allocation after that point.
+    fn deferred_buffer_bytes(&self) -> u64 {
+        self.graveyard.pending().map(wgpu::Buffer::size).sum()
+    }
+
     /// Reserved page bytes and the subset occupied by resident vertex slots.
     /// A stand-in still owns its slots until the replacement finishes fading.
     pub fn section_vertex_bytes(&self) -> [u64; 2] {
@@ -2351,6 +2359,7 @@ impl Renderer {
         let translucent = self.translucent_arena.as_ref();
         vec![
             ("section_arena_pages", self.arena.bytes()),
+            ("deferred_buffer_bytes", self.deferred_buffer_bytes()),
             (
                 "translucent_arena_pages",
                 translucent.map_or(0, arena::Arena::bytes),

@@ -139,3 +139,21 @@ the initial range, two overlapping generations, a third superseding the
 second, and removal in a different order. All removals must restore the
 initial occupied byte count. The large batches exercise arena ownership
 without rendering or waiting for a physical display.
+
+### Follow empty pages into the release queue
+
+An empty page can move from an active arena to the renderer's deferred
+release queue at the start of a frame. Include both separately in a
+snapshot. After a batch is removed, the probe records five more frames.
+It checks the original vertex page sizes plus the sorted index pages
+against `deferred_buffer_bytes` in both the renderer audit and its resource
+census. The first three advances keep these buffers. On the fourth,
+the queue hands the batch off to a background thread.
+
+Three offscreen runs on Linux software Vulkan each reported 25,165,824
+vertex page bytes and 2,097,152 sorted index page bytes before trimming.
+The first model omitted those indices. The observed queue then held
+27,262,976 bytes on each of the first three visits and zero on the last
+two. These are requested buffer sizes. The background thread, outstanding
+GPU work and driver may extend the lifetime. Reconcile them with independent
+allocation and physical residency events before counting actual release.
