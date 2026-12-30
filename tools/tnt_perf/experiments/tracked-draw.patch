@@ -1,0 +1,83 @@
+diff --git a/crates/horizon-client/src/game/entities/tnt_draw.rs b/crates/horizon-client/src/game/entities/tnt_draw.rs
+--- a/crates/horizon-client/src/game/entities/tnt_draw.rs
++++ b/crates/horizon-client/src/game/entities/tnt_draw.rs
+@@ -185,11 +185,15 @@
+         alpha: f64,
+     ) -> ([i32; 3], u32, glam::DVec3) {
+         let t = self;
+-        let block = [
+-            t.position.x.floor() as i32,
+-            (t.position.y + 0.5).floor() as i32,
+-            t.position.z.floor() as i32,
+-        ];
++        use horizon_core::jmath::{floor_i32, floor_i32_in_range};
++        let point = [t.position.x, t.position.y + 0.5, t.position.z];
++        // Check all three coordinates before using the bounded conversion.
++        // Extreme or non-finite positions retain the saturating block lookup.
++        let block = if point.iter().all(|x| x.abs() <= 1.0e9) {
++            point.map(floor_i32_in_range)
++        } else {
++            point.map(floor_i32)
++        };
+         let light = light_at(block);
+         let packed = (u32::from(light >> 4) * 16) | ((u32::from(light & 15) * 16) << 8);
+         let feet = glam::DVec3::new(
+@@ -742,6 +746,31 @@
+         };
+         visible.extend(rows, |start, part, out| {
+             let mut light_at = world.lights_by_column();
++            let reuse = done.is_some() && part.len() >= 32 && {
++                // Consecutive ordinals are common but not guaranteed. Sample
++                // eight short runs solely to choose the cheaper exact lookup.
++                let mut hits = 0;
++                for i in 0..8 {
++                    let j = i * (part.len() / 8);
++                    hits += usize::from(pose(&part[j]).id >> 6 == pose(&part[j+3]).id >> 6);
++                }
++                hits >= 4
++            };
++            // Only this immutable completion set and worker can share the
++            // previous word. A fresh frame always starts with an invalid key.
++            let mut last_key = u32::MAX;
++            let mut word = 0;
++            let mut completed = |ids: &EntityIds, id: u32| {
++                if !reuse {
++                    return ids.contains(id);
++                }
++                let key = id >> 6;
++                if key != last_key {
++                    last_key = key;
++                    word = ids.words.get(&key).copied().unwrap_or_default();
++                }
++                word & (1u64 << (id & 63)) != 0
++            };
+             // A custom warp is free to bend a parent differently from
+             // its children. Only prune planes for ordinary frusta.
+             let planar = frustum.filter(|f| f.is_unwarped());
+@@ -799,7 +828,17 @@
+                         continue;
+                     }
+                 }
++                // Avoid loading an entire live pose for charges released
++                // since the last draw. Keep every potential shadow caster.
++                let early = reuse && !collect_shadows && pages.is_empty();
+                 for row in part {
++                    if early && check.is_some_and(|ids| completed(ids, pose(row).id)) {
++                        #[cfg(feature = "testing")]
++                        {
++                            out.completed += 1;
++                        }
++                        continue;
++                    }
+                     let t = pose(row);
+                     // A caster can cross the view without its model entering
+                     // the frustum. Include even the hidden camera entity.
+@@ -808,7 +847,7 @@
+                     {
+                         out.shadows.push((t.id, at));
+                     }
+-                    if check.is_some_and(|ids| ids.contains(t.id)) {
++                    if !early && check.is_some_and(|ids| completed(ids, t.id)) {
+                         #[cfg(feature = "testing")]
+                         {
+                             out.completed += 1;

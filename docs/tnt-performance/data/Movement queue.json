@@ -1,0 +1,91 @@
+{
+  "method": "Eight alternating pairs, calling-thread cycles on a single, capped idle thread. The replay runs the real byte channel and play packet types. A 128-byte model event matches the opt15b game trace. Packet handling checks identity, absolute paths, deltas, velocities and rotation. Synthetic dispatch, no network transport, client rendering, or FPS measurement. Includes the final buffer release.",
+  "source": "9ddb4243b3a1ac1b62e850dcb98ba08cad3e0304",
+  "source_sha256_experiment": "5dbca12b5bdfce543d9cf9b06c1b9916ade829133ac3dc9197db72037a01b732",
+  "limits": {
+    "modeled_inline_event_bytes": 128,
+    "receipt_bytes": 160,
+    "maximum_retained_empty_receipts": 65536,
+    "maximum_bytes_per_flight": 10485760
+  },
+  "rows": [
+    {
+      "pattern": "ramp",
+      "high_water_bytes": 97216000,
+      "old_capacity": 62000,
+      "reused_capacity": 65536,
+      "same_event_order_digest": "5657230736722791670",
+      "reference": 84913252,
+      "reuse": 64888076,
+      "cycles_saved_percent": 23.6,
+      "pairs_improved": 6
+    },
+    {
+      "pattern": "sustained",
+      "high_water_bytes": 97216000,
+      "old_capacity": 62000,
+      "reused_capacity": 65536,
+      "same_event_order_digest": "8817871010318241265",
+      "reference": 71077530,
+      "reuse": 53172809,
+      "cycles_saved_percent": 25.2,
+      "pairs_improved": 8
+    },
+    {
+      "pattern": "thin",
+      "high_water_bytes": 10085376,
+      "old_capacity": 6432,
+      "reused_capacity": 8192,
+      "same_event_order_digest": "8614019213412666614",
+      "reference": 4834186,
+      "reuse": 3545145,
+      "cycles_saved_percent": 26.7,
+      "pairs_improved": 8
+    },
+    {
+      "pattern": "jump",
+      "high_water_bytes": 87036544,
+      "old_capacity": 55508,
+      "reused_capacity": 65536,
+      "same_event_order_digest": "7937370663999842536",
+      "reference": 75351300,
+      "reuse": 52437874,
+      "cycles_saved_percent": 30.4,
+      "pairs_improved": 7
+    },
+    {
+      "pattern": "small",
+      "high_water_bytes": 307328,
+      "old_capacity": 196,
+      "reused_capacity": 256,
+      "same_event_order_digest": "13834959732553417352",
+      "reference": 191214,
+      "reuse": 139870,
+      "cycles_saved_percent": 26.9,
+      "pairs_improved": 4
+    },
+    {
+      "pattern": "remote",
+      "high_water_bytes": 23808000,
+      "old_capacity": 12000,
+      "reused_capacity": 16384,
+      "same_event_order_digest": "3293236029887584493",
+      "reference": 44545941,
+      "reuse": 35481027,
+      "cycles_saved_percent": 20.3,
+      "pairs_improved": 7
+    },
+    {
+      "pattern": "mixed",
+      "high_water_bytes": 18816000,
+      "old_capacity": 12000,
+      "reused_capacity": 16384,
+      "same_event_order_digest": "8862927539021938769",
+      "reference": 19107141,
+      "reuse": 12229276,
+      "cycles_saved_percent": 36.0,
+      "pairs_improved": 8
+    }
+  ],
+  "channel_tests": "22 passed, including pressure, control credit, early drop, closure and waiting producers."
+}

@@ -1,0 +1,870 @@
+[
+  {
+    "path": "<lab>/proof/blast39b",
+    "observer": false,
+    "binary": "opt15b.exe",
+    "cpu_start": 4635,
+    "cpu_end_exclusive": 26607,
+    "reported_busy": {
+      "n": 21972,
+      "avg": 8.051677241495522,
+      "p50": 7.4581499099731445,
+      "p95": 15.22499942779541,
+      "p99": 18.58209991455078,
+      "worst": 209.9302978515625,
+      "worst_1pct_mean": 24.806190404024992,
+      "over_50": 2,
+      "over_100": 1
+    },
+    "following_intervals": {
+      "n": 21972,
+      "mean_ms": 8.093672111714534,
+      "fps": 123.55331253815316,
+      "worst_ms": 952.8624877929688,
+      "over_100_ms": 2,
+      "over_1_s": 0,
+      "worst_percent_mean_ms": 29.00033262426203
+    },
+    "missing_last_busy_interval": false,
+    "whole": {
+      "n": 26608,
+      "mean_ms": 9.694767886186964,
+      "fps": 103.14842105965144,
+      "worst_ms": 1193.269287109375,
+      "over_100_ms": 23,
+      "over_1_s": 1,
+      "worst_percent_mean_ms": 57.176581436328675
+    },
+    "first_interval_ms": 1.0810999870300293,
+    "last_cpu_ms": 732.9578857421875,
+    "last_cpu_has_following_interval": false,
+    "over_100_by_adjacent_observations": {
+      "before_first_probe": {
+        "n": 1,
+        "mean_ms": 1193.269287109375,
+        "fps": 0.8380338041067339,
+        "worst_ms": 1193.269287109375,
+        "over_100_ms": 1,
+        "over_1_s": 1,
+        "worst_percent_mean_ms": 1193.269287109375
+      },
+      "after_last_probe": null,
+      "more_expired_waiting": {
+        "n": 1,
+        "mean_ms": 952.8624877929688,
+        "fps": 1.0494693754984643,
+        "worst_ms": 952.8624877929688,
+        "over_100_ms": 1,
+        "over_1_s": 0,
+        "worst_percent_mean_ms": 952.8624877929688
+      },
+      "fewer_expired_waiting": null,
+      "other": {
+        "n": 21,
+        "mean_ms": 171.73452831449964,
+        "fps": 5.82294084838133,
+        "worst_ms": 221.19239807128906,
+        "over_100_ms": 21,
+        "over_1_s": 0,
+        "worst_percent_mean_ms": 221.19239807128906
+      }
+    },
+    "probe_fields": [
+      "seconds",
+      "server_tick",
+      "tracked",
+      "expired_waiting",
+      "progress_ids",
+      "queued_events"
+    ],
+    "slowest": [
+      {
+        "wall_index": 3,
+        "wall_ms": 1193.269287109375,
+        "preceding_cpu_ms": 0.37560001015663147,
+        "before": null,
+        "after": [
+          1.2091,
+          0,
+          0,
+          0,
+          0,
+          0
+        ]
+      },
+      {
+        "wall_index": 26607,
+        "wall_ms": 952.8624877929688,
+        "preceding_cpu_ms": 952.4281005859375,
+        "before": [
+          256.973,
+          19,
+          1000000,
+          0,
+          999920,
+          0
+        ],
+        "after": [
+          257.9574,
+          40,
+          0,
+          1000000,
+          999920,
+          1070
+        ]
+      },
+      {
+        "wall_index": 4450,
+        "wall_ms": 221.19239807128906,
+        "preceding_cpu_ms": 221.08889770507812,
+        "before": [
+          75.8984,
+          18,
+          1000000,
+          0,
+          0,
+          0
+        ],
+        "after": [
+          76.132,
+          18,
+          1000000,
+          0,
+          0,
+          62913
+        ]
+      },
+      {
+        "wall_index": 4639,
+        "wall_ms": 209.9302978515625,
+        "preceding_cpu_ms": 209.7987060546875,
+        "before": [
+          80.1232,
+          18,
+          1000000,
+          0,
+          0,
+          0
+        ],
+        "after": [
+          80.3696,
+          19,
+          1000000,
+          0,
+          0,
+          62713
+        ]
+      },
+      {
+        "wall_index": 4246,
+        "wall_ms": 208.1556854248047,
+        "preceding_cpu_ms": 208.0303955078125,
+        "before": [
+          71.45,
+          17,
+          1000000,
+          0,
+          0,
+          0
+        ],
+        "after": [
+          71.67,
+          17,
+          1000000,
+          0,
+          0,
+          62714
+        ]
+      },
+      {
+        "wall_index": 4063,
+        "wall_ms": 202.14520263671875,
+        "preceding_cpu_ms": 202.03790283203125,
+        "before": [
+          67.2714,
+          16,
+          1000000,
+          0,
+          0,
+          0
+        ],
+        "after": [
+          67.5121,
+          16,
+          1000000,
+          0,
+          0,
+          62913
+        ]
+      },
+      {
+        "wall_index": 3687,
+        "wall_ms": 200.91390991210938,
+        "preceding_cpu_ms": 200.76141357421875,
+        "before": [
+          58.8872,
+          13,
+          1000000,
+          0,
+          0,
+          0
+        ],
+        "after": [
+          59.1139,
+          14,
+          1000000,
+          0,
+          0,
+          62914
+        ]
+      },
+      {
+        "wall_index": 2635,
+        "wall_ms": 189.53378295898438,
+        "preceding_cpu_ms": 189.4200897216797,
+        "before": [
+          39.0678,
+          8,
+          1000000,
+          0,
+          0,
+          0
+        ],
+        "after": [
+          39.3,
+          9,
+          1000000,
+          0,
+          0,
+          62912
+        ]
+      }
+    ]
+  },
+  {
+    "path": "<lab>/proof/raf100live",
+    "observer": false,
+    "binary": "opt15b.exe",
+    "cpu_start": 31329,
+    "cpu_end_exclusive": 151252,
+    "reported_busy": {
+      "n": 119923,
+      "avg": 4.514333123639308,
+      "p50": 2.6556999683380127,
+      "p95": 9.139699935913086,
+      "p99": 15.148200035095215,
+      "worst": 6300.89208984375,
+      "worst_1pct_mean": 75.83494257926941,
+      "over_50": 65,
+      "over_100": 38
+    },
+    "following_intervals": {
+      "n": 119923,
+      "mean_ms": 4.514250970928642,
+      "fps": 221.5206922344166,
+      "worst_ms": 6300.89208984375,
+      "over_100_ms": 38,
+      "over_1_s": 20,
+      "worst_percent_mean_ms": 75.83494257926941
+    },
+    "missing_last_busy_interval": false,
+    "whole": {
+      "n": 190009,
+      "mean_ms": 5.213592417572947,
+      "fps": 191.80632468111577,
+      "worst_ms": 6300.89208984375,
+      "over_100_ms": 139,
+      "over_1_s": 32,
+      "worst_percent_mean_ms": 92.42031580419807
+    },
+    "first_interval_ms": 1.3113999366760254,
+    "last_cpu_ms": 0.3523000180721283,
+    "last_cpu_has_following_interval": false,
+    "over_100_by_adjacent_observations": {
+      "before_first_probe": {
+        "n": 1,
+        "mean_ms": 1321.904296875,
+        "fps": 0.7564844159777783,
+        "worst_ms": 1321.904296875,
+        "over_100_ms": 1,
+        "over_1_s": 1,
+        "worst_percent_mean_ms": 1321.904296875
+      },
+      "after_last_probe": null,
+      "more_expired_waiting": {
+        "n": 14,
+        "mean_ms": 1836.4603718348912,
+        "fps": 0.5445257710629794,
+        "worst_ms": 5533.0302734375,
+        "over_100_ms": 14,
+        "over_1_s": 8,
+        "worst_percent_mean_ms": 5533.0302734375
+      },
+      "fewer_expired_waiting": {
+        "n": 13,
+        "mean_ms": 2240.9521607619067,
+        "fps": 0.44623888787523586,
+        "worst_ms": 6300.89208984375,
+        "over_100_ms": 13,
+        "over_1_s": 7,
+        "worst_percent_mean_ms": 6300.89208984375
+      },
+      "other": {
+        "n": 111,
+        "mean_ms": 515.7748299676019,
+        "fps": 1.9388305553080487,
+        "worst_ms": 2234.988525390625,
+        "over_100_ms": 111,
+        "over_1_s": 16,
+        "worst_percent_mean_ms": 1883.8921508789062
+      }
+    },
+    "probe_fields": [
+      "seconds",
+      "server_tick",
+      "tracked",
+      "expired_waiting",
+      "progress_ids",
+      "queued_events"
+    ],
+    "slowest": [
+      {
+        "wall_index": 63030,
+        "wall_ms": 6300.89208984375,
+        "preceding_cpu_ms": 6300.755859375,
+        "before": [
+          690.5277,
+          83,
+          759263,
+          44937,
+          44910,
+          61929
+        ],
+        "after": [
+          696.8827,
+          83,
+          703201,
+          0,
+          0,
+          62914
+        ]
+      },
+      {
+        "wall_index": 63029,
+        "wall_ms": 5533.0302734375,
+        "preceding_cpu_ms": 5532.828125,
+        "before": [
+          684.9873,
+          83,
+          804200,
+          0,
+          44910,
+          0
+        ],
+        "after": [
+          690.5277,
+          83,
+          759263,
+          44937,
+          44910,
+          61929
+        ]
+      },
+      {
+        "wall_index": 64535,
+        "wall_ms": 5305.41357421875,
+        "preceding_cpu_ms": 5305.25830078125,
+        "before": [
+          714.3241,
+          84,
+          664113,
+          39088,
+          39082,
+          61926
+        ],
+        "after": [
+          719.7224,
+          84,
+          609489,
+          0,
+          0,
+          62914
+        ]
+      },
+      {
+        "wall_index": 66430,
+        "wall_ms": 4928.29736328125,
+        "preceding_cpu_ms": 4928.1630859375,
+        "before": [
+          736.0796,
+          85,
+          574170,
+          35321,
+          35320,
+          61852
+        ],
+        "after": [
+          741.0982,
+          85,
+          526905,
+          0,
+          0,
+          62913
+        ]
+      },
+      {
+        "wall_index": 64534,
+        "wall_ms": 4675.6962890625,
+        "preceding_cpu_ms": 4675.12646484375,
+        "before": [
+          709.6328,
+          83,
+          703201,
+          0,
+          39082,
+          0
+        ],
+        "after": [
+          714.3241,
+          84,
+          664113,
+          39088,
+          39082,
+          61926
+        ]
+      },
+      {
+        "wall_index": 68967,
+        "wall_ms": 3714.073486328125,
+        "preceding_cpu_ms": 3713.92333984375,
+        "before": [
+          757.7747,
+          86,
+          492241,
+          34666,
+          34655,
+          62028
+        ],
+        "after": [
+          761.5312,
+          86,
+          454098,
+          0,
+          0,
+          62912
+        ]
+      },
+      {
+        "wall_index": 60954,
+        "wall_ms": 3703.104736328125,
+        "preceding_cpu_ms": 3702.966552734375,
+        "before": [
+          661.9415,
+          82,
+          842410,
+          48983,
+          48976,
+          62309
+        ],
+        "after": [
+          665.7116,
+          82,
+          804200,
+          0,
+          0,
+          62914
+        ]
+      },
+      {
+        "wall_index": 66429,
+        "wall_ms": 3431.25634765625,
+        "preceding_cpu_ms": 3430.978759765625,
+        "before": [
+          732.6101,
+          84,
+          609491,
+          0,
+          35320,
+          0
+        ],
+        "after": [
+          736.0796,
+          85,
+          574170,
+          35321,
+          35320,
+          61852
+        ]
+      }
+    ]
+  },
+  {
+    "path": "<lab>/proof/rz64live",
+    "observer": false,
+    "binary": "opt7.exe",
+    "cpu_start": 1266,
+    "cpu_end_exclusive": 6522,
+    "reported_busy": {
+      "n": 5256,
+      "avg": 30.972751518362735,
+      "p50": 29.97934913635254,
+      "p95": 45.566001892089844,
+      "p99": 63.085697174072266,
+      "worst": 647.3143310546875,
+      "worst_1pct_mean": 223.06927943679523,
+      "over_50": 152,
+      "over_100": 35
+    },
+    "following_intervals": {
+      "n": 5256,
+      "mean_ms": 31.034396978273783,
+      "fps": 32.22231128576685,
+      "worst_ms": 647.3143310546875,
+      "over_100_ms": 36,
+      "over_1_s": 0,
+      "worst_percent_mean_ms": 228.97941603750553
+    },
+    "missing_last_busy_interval": false,
+    "whole": {
+      "n": 6527,
+      "mean_ms": 34.585462384851674,
+      "fps": 28.91388262711205,
+      "worst_ms": 2366.66943359375,
+      "over_100_ms": 98,
+      "over_1_s": 2,
+      "worst_percent_mean_ms": 306.56307844682175
+    },
+    "first_interval_ms": 1.2630999088287354,
+    "last_cpu_ms": 654.5206909179688,
+    "last_cpu_has_following_interval": false,
+    "over_100_by_adjacent_observations": {
+      "before_first_probe": {
+        "n": 1,
+        "mean_ms": 231.71450805664062,
+        "fps": 4.315655538303879,
+        "worst_ms": 231.71450805664062,
+        "over_100_ms": 1,
+        "over_1_s": 0,
+        "worst_percent_mean_ms": 231.71450805664062
+      },
+      "after_last_probe": null,
+      "more_expired_waiting": {
+        "n": 13,
+        "mean_ms": 625.686753493089,
+        "fps": 1.5982438407353072,
+        "worst_ms": 2366.66943359375,
+        "over_100_ms": 13,
+        "over_1_s": 2,
+        "worst_percent_mean_ms": 2366.66943359375
+      },
+      "fewer_expired_waiting": {
+        "n": 3,
+        "mean_ms": 380.47729746500653,
+        "fps": 2.6282777097678807,
+        "worst_ms": 524.0574951171875,
+        "over_100_ms": 3,
+        "over_1_s": 0,
+        "worst_percent_mean_ms": 524.0574951171875
+      },
+      "other": {
+        "n": 81,
+        "mean_ms": 176.32555549527393,
+        "fps": 5.6713276597435875,
+        "worst_ms": 656.9959716796875,
+        "over_100_ms": 81,
+        "over_1_s": 0,
+        "worst_percent_mean_ms": 656.9959716796875
+      }
+    },
+    "probe_fields": [
+      "seconds",
+      "server_tick",
+      "tracked",
+      "expired_waiting",
+      "progress_ids",
+      "queued_events"
+    ],
+    "slowest": [
+      {
+        "wall_index": 6523,
+        "wall_ms": 2366.66943359375,
+        "preceding_cpu_ms": 2366.45849609375,
+        "before": [
+          221.1432,
+          101,
+          185526,
+          36765,
+          null,
+          null
+        ],
+        "after": [
+          224.7178,
+          137,
+          264,
+          222027,
+          null,
+          null
+        ]
+      },
+      {
+        "wall_index": 6524,
+        "wall_ms": 1208.697021484375,
+        "preceding_cpu_ms": 1208.3468017578125,
+        "before": [
+          221.1432,
+          101,
+          185526,
+          36765,
+          null,
+          null
+        ],
+        "after": [
+          224.7178,
+          137,
+          264,
+          222027,
+          null,
+          null
+        ]
+      },
+      {
+        "wall_index": 122,
+        "wall_ms": 656.9959716796875,
+        "preceding_cpu_ms": 656.85009765625,
+        "before": [
+          0.9458,
+          0,
+          149824,
+          0,
+          null,
+          null
+        ],
+        "after": [
+          1.6028,
+          1,
+          262144,
+          0,
+          null,
+          null
+        ]
+      },
+      {
+        "wall_index": 4546,
+        "wall_ms": 647.3143310546875,
+        "preceding_cpu_ms": 647.1836547851562,
+        "before": [
+          178.4962,
+          91,
+          247224,
+          1812,
+          null,
+          null
+        ],
+        "after": [
+          179.1676,
+          91,
+          234116,
+          14920,
+          null,
+          null
+        ]
+      },
+      {
+        "wall_index": 4285,
+        "wall_ms": 561.2653198242188,
+        "preceding_cpu_ms": 561.10986328125,
+        "before": [
+          172.0982,
+          90,
+          249036,
+          0,
+          null,
+          null
+        ],
+        "after": [
+          172.6841,
+          90,
+          247224,
+          1812,
+          null,
+          null
+        ]
+      },
+      {
+        "wall_index": 4791,
+        "wall_ms": 535.806396484375,
+        "preceding_cpu_ms": 535.6470336914062,
+        "before": [
+          184.1889,
+          92,
+          234116,
+          14920,
+          null,
+          null
+        ],
+        "after": [
+          184.7532,
+          92,
+          223844,
+          25192,
+          null,
+          null
+        ]
+      },
+      {
+        "wall_index": 6525,
+        "wall_ms": 524.0574951171875,
+        "preceding_cpu_ms": 523.9071044921875,
+        "before": [
+          224.7178,
+          137,
+          264,
+          222027,
+          null,
+          null
+        ],
+        "after": [
+          225.7381,
+          147,
+          127,
+          205357,
+          null,
+          null
+        ]
+      },
+      {
+        "wall_index": 3794,
+        "wall_ms": 508.181396484375,
+        "preceding_cpu_ms": 507.9150695800781,
+        "before": [
+          154.1701,
+          86,
+          262144,
+          0,
+          null,
+          null
+        ],
+        "after": [
+          154.7198,
+          87,
+          262144,
+          0,
+          null,
+          null
+        ]
+      }
+    ]
+  },
+  {
+    "path": "<lab>/proof/overlap37t0",
+    "observer": false,
+    "binary": "opt14b.exe",
+    "cpu_start": 223,
+    "cpu_end_exclusive": 635,
+    "reported_busy": {
+      "n": 412,
+      "avg": 3.6660713631551243,
+      "p50": 3.032400131225586,
+      "p95": 7.047900199890137,
+      "p99": 13.943900108337402,
+      "worst": 36.4296989440918,
+      "worst_1pct_mean": 23.204459571838377,
+      "over_50": 0,
+      "over_100": 0
+    },
+    "following_intervals": {
+      "n": 412,
+      "mean_ms": 3.600408744175457,
+      "fps": 277.7462424558725,
+      "worst_ms": 36.4296989440918,
+      "over_100_ms": 0,
+      "over_1_s": 0,
+      "worst_percent_mean_ms": 18.81719970703125
+    },
+    "missing_last_busy_interval": false,
+    "whole": {
+      "n": 1173,
+      "mean_ms": 3.439111245359403,
+      "fps": 290.77279816096654,
+      "worst_ms": 44.935699462890625,
+      "over_100_ms": 0,
+      "over_1_s": 0,
+      "worst_percent_mean_ms": 32.87026580174764
+    },
+    "first_interval_ms": 1.539099931716919,
+    "last_cpu_ms": 1.4265000820159912,
+    "last_cpu_has_following_interval": false,
+    "over_100_by_adjacent_observations": {
+      "before_first_probe": null,
+      "after_last_probe": null,
+      "more_expired_waiting": null,
+      "fewer_expired_waiting": null,
+      "other": null
+    },
+    "probe_fields": [
+      "seconds",
+      "server_tick",
+      "tracked",
+      "expired_waiting",
+      "progress_ids",
+      "queued_events"
+    ],
+    "slowest": []
+  },
+  {
+    "path": "<lab>/proof/overlap37t0",
+    "observer": true,
+    "binary": "opt14b.exe",
+    "cpu_start": 210,
+    "cpu_end_exclusive": 629,
+    "reported_busy": {
+      "n": 419,
+      "avg": 3.564684257017969,
+      "p50": 2.912099838256836,
+      "p95": 6.97629976272583,
+      "p99": 19.03529930114746,
+      "worst": 36.03630065917969,
+      "worst_1pct_mean": 27.753600692749025,
+      "over_50": 0,
+      "over_100": 0
+    },
+    "following_intervals": {
+      "n": 419,
+      "mean_ms": 3.552578765907834,
+      "fps": 281.4856660171637,
+      "worst_ms": 36.03630065917969,
+      "over_100_ms": 0,
+      "over_1_s": 0,
+      "worst_percent_mean_ms": 27.753600692749025
+    },
+    "missing_last_busy_interval": false,
+    "whole": {
+      "n": 1293,
+      "mean_ms": 3.1872699152842476,
+      "fps": 313.7481376160192,
+      "worst_ms": 45.09550094604492,
+      "over_100_ms": 0,
+      "over_1_s": 0,
+      "worst_percent_mean_ms": 34.55578510577862
+    },
+    "first_interval_ms": 3.891200065612793,
+    "last_cpu_ms": 0.7434000372886658,
+    "last_cpu_has_following_interval": false,
+    "over_100_by_adjacent_observations": {
+      "before_first_probe": null,
+      "after_last_probe": null,
+      "more_expired_waiting": null,
+      "fewer_expired_waiting": null,
+      "other": null
+    },
+    "probe_fields": [
+      "seconds",
+      "server_tick",
+      "tracked",
+      "expired_waiting",
+      "progress_ids",
+      "queued_events"
+    ],
+    "slowest": []
+  }
+]

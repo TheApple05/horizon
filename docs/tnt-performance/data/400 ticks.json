@@ -1,0 +1,207 @@
+{
+  "test": "8000 TNT blocks, center ignition on one face, natural world, fixed Spectator, audit + save, 400 ticks",
+  "base_sha256": "1e9ed2e6e557c8b92df5ec050d2edf509a78c260a4eaa503d11f66439e05fe73",
+  "seed": 42,
+  "initial": {
+    "counts": {
+      "minecraft:tnt": 8000,
+      "minecraft:stone": 1200
+    },
+    "digest": "2f944dc5acd1d763ce87035b81929f050cccb2186a8d30e222eb0689769f9145"
+  },
+  "detonations": 8000,
+  "contact_count": 551991,
+  "block_hits": 9200,
+  "hit_sections": {
+    "counts": {},
+    "digest": "21aa2688db4d7f794f753623ab4b5dda6cdd83fc06c2325481f6446ab93c7b2c"
+  },
+  "after": {
+    "counts": {},
+    "digest": "fc74b20a1ac9cc7903780cf3e76d29d6099e1b56c565c2dfd886bf5d71d8f1af"
+  },
+  "final_live": 0,
+  "compared_tick_fields": [
+    "index",
+    "game_time",
+    "blasts",
+    "block_hits",
+    "drops",
+    "live",
+    "moved",
+    "primed",
+    "audit"
+  ],
+  "audit_fields": [
+    "contacts",
+    "digest",
+    "distinct_blasts",
+    "distinct_moved",
+    "drop_items",
+    "hit_sections"
+  ],
+  "stack_format": [
+    "position",
+    "type",
+    "count",
+    "velocity",
+    "age"
+  ],
+  "checks": [
+    {
+      "test": "l99n0",
+      "client": "opt15b.exe",
+      "sha256": "2c21751092c105e6a27350d8c11019b65f3c0a265ab2e663228fdfd49f673ba7",
+      "ticks": 400,
+      "different_fields_vs_first": [
+        0,
+        {}
+      ],
+      "hit_sections": true,
+      "crater_after_reload": true,
+      "crater_loot_on_reload": true,
+      "saved_overworld_stacks": 233,
+      "saved_overworld_items": 336,
+      "saved_overworld_sha256": "0c5446f0c040f529f30ddc2e7ed1cdc8add26c1a707eb7e36234ca1b3ebf7f9a",
+      "identical_stack_file": true,
+      "heard": 5258,
+      "pre_hook_drop_items": 1201,
+      "last_active": 130,
+      "tick_hash": "a43d218d2f725702a1cc66a0310887eb6557afdc842e1fe659da7343779bba8c"
+    },
+    {
+      "test": "l99n1",
+      "client": "stockd.exe",
+      "sha256": "c8cc39cf9070489831f4496b3855b60a2c5cb4b91ed96c8a4a33672a7fcf3851",
+      "ticks": 400,
+      "different_fields_vs_first": [
+        0,
+        {}
+      ],
+      "hit_sections": true,
+      "crater_after_reload": true,
+      "crater_loot_on_reload": true,
+      "saved_overworld_stacks": 233,
+      "saved_overworld_items": 336,
+      "saved_overworld_sha256": "0c5446f0c040f529f30ddc2e7ed1cdc8add26c1a707eb7e36234ca1b3ebf7f9a",
+      "identical_stack_file": true,
+      "heard": 5258,
+      "pre_hook_drop_items": 1201,
+      "last_active": 130,
+      "tick_hash": "a43d218d2f725702a1cc66a0310887eb6557afdc842e1fe659da7343779bba8c"
+    },
+    {
+      "test": "l99n2",
+      "client": "stockd.exe",
+      "sha256": "c8cc39cf9070489831f4496b3855b60a2c5cb4b91ed96c8a4a33672a7fcf3851",
+      "ticks": 400,
+      "different_fields_vs_first": [
+        0,
+        {}
+      ],
+      "hit_sections": true,
+      "crater_after_reload": true,
+      "crater_loot_on_reload": true,
+      "saved_overworld_stacks": 233,
+      "saved_overworld_items": 336,
+      "saved_overworld_sha256": "0c5446f0c040f529f30ddc2e7ed1cdc8add26c1a707eb7e36234ca1b3ebf7f9a",
+      "identical_stack_file": true,
+      "heard": 5258,
+      "pre_hook_drop_items": 1201,
+      "last_active": 130,
+      "tick_hash": "a43d218d2f725702a1cc66a0310887eb6557afdc842e1fe659da7343779bba8c"
+    },
+    {
+      "test": "l99n3",
+      "client": "opt15b.exe",
+      "sha256": "2c21751092c105e6a27350d8c11019b65f3c0a265ab2e663228fdfd49f673ba7",
+      "ticks": 400,
+      "different_fields_vs_first": [
+        0,
+        {}
+      ],
+      "hit_sections": true,
+      "crater_after_reload": true,
+      "crater_loot_on_reload": true,
+      "saved_overworld_stacks": 233,
+      "saved_overworld_items": 336,
+      "saved_overworld_sha256": "0c5446f0c040f529f30ddc2e7ed1cdc8add26c1a707eb7e36234ca1b3ebf7f9a",
+      "identical_stack_file": true,
+      "heard": 5258,
+      "pre_hook_drop_items": 1201,
+      "last_active": 130,
+      "tick_hash": "a43d218d2f725702a1cc66a0310887eb6557afdc842e1fe659da7343779bba8c"
+    }
+  ],
+  "older_comparison": {
+    "stock_pair": [
+      "z20fc0",
+      "l99n1"
+    ],
+    "different_fields": [
+      25,
+      {
+        "drops": [
+          352,
+          353,
+          354,
+          355,
+          356,
+          357,
+          358,
+          359,
+          360,
+          361,
+          362,
+          363,
+          364,
+          365,
+          366,
+          367,
+          368,
+          369,
+          370,
+          371,
+          372,
+          373,
+          374,
+          375,
+          376
+        ]
+      }
+    ],
+    "early_reference_and_candidate": [
+      25,
+      {
+        "drops": [
+          352,
+          353,
+          354,
+          355,
+          356,
+          357,
+          358,
+          359,
+          360,
+          361,
+          362,
+          363,
+          364,
+          365,
+          366,
+          367,
+          368,
+          369,
+          370,
+          371,
+          372,
+          373,
+          374,
+          375,
+          376
+        ]
+      }
+    ]
+  },
+  "scope": "Whole-overworld comparison uses saved NBT. The game reload covers the crater and hit sections. Stacks outside that area were checked on disk. The older replay had no full save census. Untimed, no performance conclusion."
+}

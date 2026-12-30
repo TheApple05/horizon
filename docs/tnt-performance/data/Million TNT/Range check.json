@@ -1,0 +1,51 @@
+{
+  "scene": "raf100live",
+  "purpose": "Every positive live count with no tracked TNT during the first visit",
+  "flagged": 352,
+  "n_samples": 16133,
+  "from_s": 973.4431143000038,
+  "through_s": 990.6266021000047,
+  "from_tick": 99,
+  "through_tick": 139,
+  "ticks_in_first_visit": 142,
+  "viewer": [
+    2.8240798504260787,
+    207.24433169821273,
+    66.25568786510368
+  ],
+  "through_close_unchanged_live": 212997,
+  "after_first_flag_moved": 0,
+  "after_first_flag_blasts": 0,
+  "minimum_horizontal_blocks": 194.27922116001784,
+  "nearest": {
+    "p": [
+      1.9017898718943176,
+      163.8587517307808,
+      -128.0213441169055
+    ],
+    "fuse": 16,
+    "motion": [
+      -6.980039777807254,
+      3.809716275401351,
+      -20.170224689209046
+    ],
+    "chunk": [
+      0,
+      -9
+    ]
+  },
+  "tracking_blocks": 160,
+  "view_blocks": 192,
+  "chunks_by_horizontal_distance": {
+    "15": 3582,
+    "14": 39318,
+    "13": 169982,
+    "16": 115
+  },
+  "fuses": [
+    1,
+    18
+  ],
+  "source": "<lab>/proof/raf100live",
+  "note": "Compared with the final saved positions under ordinary tracking settings on the single-player test. Distances do not check rendering on every earlier frame."
+}

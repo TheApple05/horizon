@@ -1,0 +1,220 @@
+diff --git a/crates/horizon-client/src/join_seq/residency/table.rs b/crates/horizon-client/src/join_seq/residency/table.rs
+--- a/crates/horizon-client/src/join_seq/residency/table.rs
++++ b/crates/horizon-client/src/join_seq/residency/table.rs
+@@ -51,6 +51,118 @@
+     admission: JoinSeq,
+ }
+
++// The ordinary and sparse case stays in the original map. For a known
++// mass pairing, keep a bounded range in ID order. A slot stores its ID
++// too, so iterators can borrow the same key as they would from the map.
++type Slot = Option<(NonZeroU32, ResidentRow)>;
++
++#[derive(Default)]
++struct Rows {
++    sparse: FxHashMap<NonZeroU32, ResidentRow>,
++    first: u32,
++    limit: usize,
++    occupied: usize,
++    slots: Vec<Slot>,
++}
++
++impl Rows {
++    fn reserve_tnt(&mut self, count: usize, ids: impl Iterator<Item = u32>) {
++        if self.limit != 0 || self.sparse.capacity() >= count {
++            return;
++        }
++        // Only select a range for a tightly numbered local wave. The ids
++        // choose its origin, never its allocation size.
++        let mut first = u32::MAX;
++        let mut last = 0;
++        let mut observed = 0;
++        for id in ids.take(4096) {
++            first = first.min(id);
++            last = last.max(id);
++            observed += 1;
++        }
++        if !(65_536..=1 << 20).contains(&count)
++            || observed < 4096
++            || last - first >= 8192
++            || self.sparse.len() > count / 2
++            || self.slots.try_reserve_exact(count).is_err()
++        {
++            let _ = self.sparse.try_reserve(count.saturating_sub(self.sparse.len()));
++            return;
++        }
++        // Existing rows can include the first packets in the wave. Move
++        // only the storage, without replaying any admissions or removals.
++        self.first = first;
++        self.limit = count;
++        for (id, row) in self.sparse.extract_if(|id, _| (id.get().wrapping_sub(first) as usize) < count) {
++            let index = id.get().wrapping_sub(first) as usize;
++            if index >= self.slots.len() {
++                self.slots.resize(index + 1, None);
++            }
++            self.slots[index] = Some((id, row));
++            self.occupied += 1;
++        }
++    }
++
++    #[inline]
++    fn get(&self, id: &NonZeroU32) -> Option<&ResidentRow> {
++        let index = id.get().wrapping_sub(self.first) as usize;
++        if index < self.limit {
++            self.slots.get(index)?.as_ref().map(|(_, row)| row)
++        } else {
++            self.sparse.get(id)
++        }
++    }
++
++    #[inline]
++    fn insert(&mut self, id: NonZeroU32, row: ResidentRow) -> Option<ResidentRow> {
++        let index = id.get().wrapping_sub(self.first) as usize;
++        if index >= self.limit {
++            return self.sparse.insert(id, row);
++        }
++        if index >= self.slots.len() {
++            self.slots.resize(index + 1, None);
++        }
++        let old = self.slots[index].replace((id, row));
++        self.occupied += usize::from(old.is_none());
++        old.map(|(_, row)| row)
++    }
++
++    #[inline]
++    fn remove(&mut self, id: &NonZeroU32) -> Option<ResidentRow> {
++        let index = id.get().wrapping_sub(self.first) as usize;
++        if index >= self.limit {
++            return self.sparse.remove(id);
++        }
++        let (_, row) = self.slots.get_mut(index)?.take()?;
++        self.occupied -= 1;
++        Some(row)
++    }
++
++    fn iter(&self) -> impl Iterator<Item = (&NonZeroU32, &ResidentRow)> {
++        self.sparse.iter().chain(self.slots.iter().flatten().map(|(id, row)| (id, row)))
++    }
++
++    fn clear(&mut self) {
++        self.sparse.clear();
++        self.slots = Vec::new();
++        self.limit = 0;
++        self.occupied = 0;
++    }
++
++    fn trim(&mut self) {
++        if horizon_core::room::spare(self.limit, self.occupied, size_of::<Slot>())
++            && self.sparse.try_reserve(self.occupied).is_ok()
++        {
++            for (id, row) in std::mem::take(&mut self.slots).into_iter().flatten() {
++                self.sparse.insert(id, row);
++            }
++            self.limit = 0;
++            self.occupied = 0;
++        }
++        horizon_core::room::map(&mut self.sparse);
++    }
++}
++
+ /// One game's index, shared by active and parked dimensions through the journal.
+ /// Runtime ids are allocated by the game's one counter, not per dimension.
+ pub struct EntityTable {
+@@ -58,7 +170,7 @@
+     pending: Vec<Event>,
+     saved_uuid_updates: Vec<SavedUuidUpdate>,
+     uuids: UuidIndex,
+-    rows: FxHashMap<NonZeroU32, ResidentRow>,
++    rows: Rows,
+     extracted: FxHashMap<NonZeroU32, Location>,
+     lifted: FxHashMap<Owner, usize>,
+     /// Only ordered join notifications need this index. Unmodded clients
+@@ -107,7 +219,14 @@
+ impl EntityTable {
+     /// Preallocate space without draining the journal or admitting any entity.
+     pub fn reserve_rows(&mut self, total: usize) {
+-        let _ = self.rows.try_reserve(total.saturating_sub(self.rows.len()));
++        let missing = total.saturating_sub(self.rows.occupied + self.rows.sparse.len());
++        let _ = self.rows.sparse.try_reserve(missing);
++    }
++
++    /// Reserve bounded local-client storage for a large pairing. The current
++    /// sample is a layout hint only. Admission still requires journal events.
++    pub fn reserve_tnt_rows(&mut self, total: usize, ids: impl Iterator<Item = u32>) {
++        self.rows.reserve_tnt(total, ids);
+     }
+
+     /// Observe this game's existing structural-event sink.
+@@ -117,7 +236,7 @@
+             pending: Vec::new(),
+             saved_uuid_updates: Vec::new(),
+             uuids: UuidIndex::default(),
+-            rows: FxHashMap::default(),
++            rows: Rows::default(),
+             extracted: FxHashMap::default(),
+             lifted: FxHashMap::default(),
+             by_join: (!mod_api::__private::mods().is_empty()).then(BTreeSet::new),
+@@ -193,7 +312,7 @@
+         horizon_core::room::vec(&mut self.pending, 0);
+         horizon_core::room::vec(&mut self.saved_uuid_updates, 0);
+         self.uuids.trim();
+-        horizon_core::room::map(&mut self.rows);
++        self.rows.trim();
+         horizon_core::room::map(&mut self.extracted);
+         horizon_core::room::map(&mut self.lifted);
+     }
+@@ -477,6 +596,39 @@
+     }
+
+     #[test]
++    fn local_tnt_range_preserves_prior_rows_and_delayed_removals() {
++        let mut f = Fixture::new();
++        let tnt = Owner { kind: Kind::Tnt, ..HOME };
++        let first = u32::MAX - 5000;
++        let old = f.admit(first, tnt);
++        let other = f.admit(80_000, HOME);
++        f.table.clear_removed(HOME.dimension);
++        let last = f.admit(u32::MAX, tnt);
++        f.table.reserve_tnt_rows(65_536, first..);
++        assert_eq!(f.table.rows.limit, 65_536);
++        assert_eq!(f.table.peek_location(first), Some(old));
++        assert_eq!(f.table.peek_location(80_000), Some(other));
++        assert_eq!(f.table.peek_location(u32::MAX), Some(last));
++        let wrapped = f.admit(5, tnt);
++        let remove = Change::Remove(Identity::new(first, old.join).unwrap());
++        f.emit(old, remove);
++        let replacement = f.admit(first, tnt);
++        f.emit(old, remove);
++        assert_eq!(f.table.take_removed(HOME.dimension), Some(vec![first]));
++        assert_eq!(f.table.level_entities(HOME.dimension), vec![80_000, u32::MAX, 5, first]);
++        assert_eq!(f.table.admitted_metadata().count(), 4);
++        f.table.trim();
++        assert_eq!(f.table.rows.limit, 0);
++        assert_eq!(f.table.peek_location(first), Some(replacement));
++        assert_eq!(f.table.peek_location(5), Some(wrapped));
++        assert_eq!(f.table.peek_location(u32::MAX), Some(last));
++        assert_eq!(f.table.peek_location(80_000), Some(other));
++        f.table.reserve_tnt_rows(65_536, (1..).step_by(100));
++        assert_eq!(f.table.rows.limit, 0);
++        assert_eq!(f.table.admitted_metadata().count(), 4);
++    }
++
++    #[test]
+     fn first_join_query_includes_old_rows_and_tracks_replacements_and_siblings() {
+         let mut f = Fixture::new();
+         let old = f.admit(5, HOME);
+diff --git a/crates/horizon-client/src/game/network/remote/raw_ingress.rs b/crates/horizon-client/src/game/network/remote/raw_ingress.rs
+--- a/crates/horizon-client/src/game/network/remote/raw_ingress.rs
++++ b/crates/horizon-client/src/game/network/remote/raw_ingress.rs
+@@ -300,7 +300,10 @@
+                     .entity_uuids
+                     .try_reserve(rows.saturating_sub(r.entity_uuids.len()));
+                 r.entity_mirror.reserve_rows(rows);
+-                self.resident_entities.table.get_mut().reserve_rows(rows);
++                self.resident_entities
++                    .table
++                    .get_mut()
++                    .reserve_tnt_rows(rows, self.tnts.iter().map(|t| t.id));
+                 self.tnts.reserve_rows(rows);
+             }
+         }

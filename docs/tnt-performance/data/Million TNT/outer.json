@@ -1,0 +1,83 @@
+{
+  "source": "raf100live",
+  "sha256": "2c21751092c105e6a27350d8c11019b65f3c0a265ab2e663228fdfd49f673ba7",
+  "base_sha256": "e1d7213c804253e4077b29b2aa81335c50de0557d8cc7a0d103010d14503abae",
+  "completed": true,
+  "exit": 0,
+  "start_frozen": true,
+  "saved": 212997,
+  "inner": 1363,
+  "outer": 158,
+  "total": 1521,
+  "timeout_section": [
+    -224,
+    64,
+    -64,
+    -209,
+    79,
+    -49
+  ],
+  "visits": [
+    {
+      "at": [
+        -216.0,
+        208.0,
+        -56.0
+      ],
+      "sections": 42,
+      "tracked": 125593,
+      "digest": "105b75b26fff423f40d4eaf8a3b5d056d3f6d5e8498a8590afa85750081ebc33"
+    },
+    {
+      "at": [
+        -216.0,
+        208.0,
+        232.0
+      ],
+      "sections": 52,
+      "tracked": 25076,
+      "digest": "7e2568d9fb6eae95fd6cce260bb08456ec1311e397a394b5f1ab3665649cf48e"
+    },
+    {
+      "at": [
+        -24.0,
+        208.0,
+        -152.0
+      ],
+      "sections": 24,
+      "tracked": 59641,
+      "digest": "77c4cbe3111621b35376268969822cb6964f2bf625a55708211778e1eecbda58"
+    },
+    {
+      "at": [
+        168.0,
+        208.0,
+        -152.0
+      ],
+      "sections": 36,
+      "tracked": 31820,
+      "digest": "707fdfffc93617dcce682924c327a97d12a3de689347f3f993ef5b2174ddab75"
+    },
+    {
+      "at": [
+        232.0,
+        208.0,
+        56.0
+      ],
+      "sections": 4,
+      "tracked": 21630,
+      "digest": "e2ed6fad7fe7e7867853b7ceefa4b7c6a31e2158d7869b418a9143bcac26b54b"
+    }
+  ],
+  "through_exit_s": 288.7602199999965,
+  "previous_terrain_result": "['simulation blocks -224 64 -64 -209 79 -49: the integrated server stopped or did not answer within 10 s (the game log says which)']",
+  "block_positions_in_compared_boxes": 6230016,
+  "source_sections_sha256": "edc3ea16c2ee2657ec7d81ae1fc58dc840f208123f2200727b1eb81bca7e6991",
+  "report_sha256": "a7c4da5714e93632361f7617a198f972bba525fdbb9e7b80802a7ade7fdde919",
+  "equal_inner": 1363,
+  "equal_outer": 158,
+  "equal_original_server": 1521,
+  "server_sha256": "4901ea03976f52878d00c454483aff224373ef3e5eb28f8563e3039cbb616de2",
+  "client_sha256": "4901ea03976f52878d00c454483aff224373ef3e5eb28f8563e3039cbb616de2",
+  "digest_format": "SHA-256 over JSON array of [box, section digest] records sorted by box. UTF-8, no spaces, client from the 1363 original in-range and 158 frozen replay sections."
+}

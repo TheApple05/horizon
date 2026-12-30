@@ -1,0 +1,670 @@
+{
+  "revision": "247b8b98d5583c5baf61fdd61ab9b2f4b87ed09f",
+  "kind": "Model gathering on one capped CPU thread with Horizon pose layout, frustum and light lookups. Includes live and cached positions with shadows enabled on every third frame. Equal ordered model and shadow results in all variations. Excludes GPU submission, draw time and physics.",
+  "method": "Three independent runs, one warm-up and 7 to 13 measurements per case each. Median of run medians in Windows thread cycles. A positive percentage indicates less work. Alternating order, same view inputs. The 32,768 inputs use positions from a recorded trace. Other positions are synthetic. Cells marked tracked use a closer camera. A completed row remains eligible for a nearby shadow.",
+  "columns": [
+    "floor as i32",
+    "saturating integer floor",
+    "checked triple",
+    "checked separately"
+  ],
+  "comparisons": 864,
+  "checked_triple_wins": 712,
+  "median_case_pct": 7.5,
+  "cases": [
+    {
+      "entries": 32768,
+      "case": "dense",
+      "pct_completed": 0,
+      "cached": false,
+      "models": 244035,
+      "shadows": 6341,
+      "samples": 39,
+      "median_cycles": [
+        2972570,
+        2884882,
+        2850772,
+        2944308
+      ],
+      "wins": [
+        0,
+        26,
+        28,
+        30
+      ],
+      "pct_lower": [
+        0.0,
+        2.9,
+        4.1,
+        1.0
+      ]
+    },
+    {
+      "entries": 32768,
+      "case": "dense",
+      "pct_completed": 0,
+      "cached": true,
+      "models": 244035,
+      "shadows": 6341,
+      "samples": 39,
+      "median_cycles": [
+        2534020,
+        2351122,
+        2201194,
+        2201676
+      ],
+      "wins": [
+        0,
+        35,
+        34,
+        35
+      ],
+      "pct_lower": [
+        0.0,
+        7.2,
+        13.1,
+        13.1
+      ]
+    },
+    {
+      "entries": 32768,
+      "case": "dense",
+      "pct_completed": 75,
+      "cached": false,
+      "models": 28242,
+      "shadows": 6341,
+      "samples": 39,
+      "median_cycles": [
+        957612,
+        928548,
+        914716,
+        934570
+      ],
+      "wins": [
+        0,
+        25,
+        30,
+        29
+      ],
+      "pct_lower": [
+        0.0,
+        3.0,
+        4.5,
+        2.4
+      ]
+    },
+    {
+      "entries": 32768,
+      "case": "dense",
+      "pct_completed": 75,
+      "cached": true,
+      "models": 28242,
+      "shadows": 6341,
+      "samples": 39,
+      "median_cycles": [
+        740954,
+        713044,
+        708830,
+        689284
+      ],
+      "wins": [
+        0,
+        31,
+        33,
+        34
+      ],
+      "pct_lower": [
+        0.0,
+        3.8,
+        4.3,
+        7.0
+      ]
+    },
+    {
+      "entries": 32768,
+      "case": "shuffled",
+      "pct_completed": 0,
+      "cached": false,
+      "models": 244035,
+      "shadows": 6341,
+      "samples": 39,
+      "median_cycles": [
+        4586730,
+        4204378,
+        4092880,
+        4245268
+      ],
+      "wins": [
+        0,
+        36,
+        35,
+        32
+      ],
+      "pct_lower": [
+        0.0,
+        8.3,
+        10.8,
+        7.4
+      ]
+    },
+    {
+      "entries": 32768,
+      "case": "shuffled",
+      "pct_completed": 0,
+      "cached": true,
+      "models": 244035,
+      "shadows": 6341,
+      "samples": 39,
+      "median_cycles": [
+        4171136,
+        3880178,
+        3590612,
+        3549080
+      ],
+      "wins": [
+        0,
+        34,
+        38,
+        36
+      ],
+      "pct_lower": [
+        0.0,
+        7.0,
+        13.9,
+        14.9
+      ]
+    },
+    {
+      "entries": 32768,
+      "case": "shuffled",
+      "pct_completed": 75,
+      "cached": false,
+      "models": 61461,
+      "shadows": 6341,
+      "samples": 39,
+      "median_cycles": [
+        1738760,
+        1613488,
+        1608454,
+        1664680
+      ],
+      "wins": [
+        0,
+        29,
+        31,
+        31
+      ],
+      "pct_lower": [
+        0.0,
+        7.2,
+        7.5,
+        4.3
+      ]
+    },
+    {
+      "entries": 32768,
+      "case": "shuffled",
+      "pct_completed": 75,
+      "cached": true,
+      "models": 61461,
+      "shadows": 6341,
+      "samples": 39,
+      "median_cycles": [
+        1390940,
+        1281604,
+        1163258,
+        1248924
+      ],
+      "wins": [
+        0,
+        37,
+        37,
+        37
+      ],
+      "pct_lower": [
+        0.0,
+        7.9,
+        16.4,
+        10.2
+      ]
+    },
+    {
+      "entries": 64000,
+      "case": "dense",
+      "pct_completed": 0,
+      "cached": false,
+      "models": 656321,
+      "shadows": 1453,
+      "samples": 39,
+      "median_cycles": [
+        7363162,
+        7282548,
+        7352872,
+        7078312
+      ],
+      "wins": [
+        0,
+        22,
+        29,
+        34
+      ],
+      "pct_lower": [
+        0.0,
+        1.1,
+        0.1,
+        3.9
+      ]
+    },
+    {
+      "entries": 64000,
+      "case": "dense",
+      "pct_completed": 0,
+      "cached": true,
+      "models": 656321,
+      "shadows": 1453,
+      "samples": 39,
+      "median_cycles": [
+        3889738,
+        3462676,
+        2916810,
+        3047320
+      ],
+      "wins": [
+        0,
+        37,
+        36,
+        38
+      ],
+      "pct_lower": [
+        0.0,
+        11.0,
+        25.0,
+        21.7
+      ]
+    },
+    {
+      "entries": 64000,
+      "case": "dense",
+      "pct_completed": 75,
+      "cached": false,
+      "models": 34486,
+      "shadows": 1453,
+      "samples": 39,
+      "median_cycles": [
+        3158140,
+        3559664,
+        3591438,
+        3608854
+      ],
+      "wins": [
+        0,
+        23,
+        20,
+        18
+      ],
+      "pct_lower": [
+        0.0,
+        -12.7,
+        -13.7,
+        -14.3
+      ]
+    },
+    {
+      "entries": 64000,
+      "case": "dense",
+      "pct_completed": 75,
+      "cached": true,
+      "models": 34486,
+      "shadows": 1453,
+      "samples": 39,
+      "median_cycles": [
+        829840,
+        802142,
+        798986,
+        798372
+      ],
+      "wins": [
+        0,
+        36,
+        34,
+        36
+      ],
+      "pct_lower": [
+        0.0,
+        3.3,
+        3.7,
+        3.8
+      ]
+    },
+    {
+      "entries": 64000,
+      "case": "tracked",
+      "pct_completed": 0,
+      "cached": false,
+      "models": 699169,
+      "shadows": 0,
+      "samples": 39,
+      "median_cycles": [
+        7732350,
+        7477032,
+        7148810,
+        7201104
+      ],
+      "wins": [
+        0,
+        28,
+        33,
+        33
+      ],
+      "pct_lower": [
+        0.0,
+        3.3,
+        7.5,
+        6.9
+      ]
+    },
+    {
+      "entries": 64000,
+      "case": "tracked",
+      "pct_completed": 0,
+      "cached": true,
+      "models": 699169,
+      "shadows": 0,
+      "samples": 39,
+      "median_cycles": [
+        4192760,
+        3799554,
+        3331586,
+        3361182
+      ],
+      "wins": [
+        0,
+        37,
+        38,
+        39
+      ],
+      "pct_lower": [
+        0.0,
+        9.4,
+        20.5,
+        19.8
+      ]
+    },
+    {
+      "entries": 64000,
+      "case": "tracked",
+      "pct_completed": 75,
+      "cached": false,
+      "models": 56078,
+      "shadows": 0,
+      "samples": 39,
+      "median_cycles": [
+        3697990,
+        3740318,
+        3463840,
+        3573386
+      ],
+      "wins": [
+        0,
+        19,
+        21,
+        21
+      ],
+      "pct_lower": [
+        0.0,
+        -1.1,
+        6.3,
+        3.4
+      ]
+    },
+    {
+      "entries": 64000,
+      "case": "tracked",
+      "pct_completed": 75,
+      "cached": true,
+      "models": 56078,
+      "shadows": 0,
+      "samples": 39,
+      "median_cycles": [
+        1106710,
+        1098886,
+        1055532,
+        1037826
+      ],
+      "wins": [
+        0,
+        27,
+        37,
+        38
+      ],
+      "pct_lower": [
+        0.0,
+        0.7,
+        4.6,
+        6.2
+      ]
+    },
+    {
+      "entries": 262144,
+      "case": "shuffled",
+      "pct_completed": 0,
+      "cached": false,
+      "models": 2565940,
+      "shadows": 1443,
+      "samples": 39,
+      "median_cycles": [
+        44704678,
+        39729320,
+        37694088,
+        38336646
+      ],
+      "wins": [
+        0,
+        36,
+        37,
+        37
+      ],
+      "pct_lower": [
+        0.0,
+        11.1,
+        15.7,
+        14.2
+      ]
+    },
+    {
+      "entries": 262144,
+      "case": "shuffled",
+      "pct_completed": 0,
+      "cached": true,
+      "models": 2565940,
+      "shadows": 1443,
+      "samples": 39,
+      "median_cycles": [
+        40055630,
+        35828900,
+        32862816,
+        33210146
+      ],
+      "wins": [
+        0,
+        37,
+        39,
+        37
+      ],
+      "pct_lower": [
+        0.0,
+        10.6,
+        18.0,
+        17.1
+      ]
+    },
+    {
+      "entries": 262144,
+      "case": "shuffled",
+      "pct_completed": 75,
+      "cached": false,
+      "models": 641661,
+      "shadows": 1443,
+      "samples": 39,
+      "median_cycles": [
+        21352126,
+        20046808,
+        20047264,
+        19598686
+      ],
+      "wins": [
+        0,
+        24,
+        27,
+        31
+      ],
+      "pct_lower": [
+        0.0,
+        6.1,
+        6.1,
+        8.2
+      ]
+    },
+    {
+      "entries": 262144,
+      "case": "shuffled",
+      "pct_completed": 75,
+      "cached": true,
+      "models": 641661,
+      "shadows": 1443,
+      "samples": 39,
+      "median_cycles": [
+        13997226,
+        12997350,
+        12495152,
+        12018136
+      ],
+      "wins": [
+        0,
+        28,
+        35,
+        34
+      ],
+      "pct_lower": [
+        0.0,
+        7.1,
+        10.7,
+        14.1
+      ]
+    },
+    {
+      "entries": 1000000,
+      "case": "dense",
+      "pct_completed": 0,
+      "cached": false,
+      "models": 3243123,
+      "shadows": 725,
+      "samples": 21,
+      "median_cycles": [
+        92546884,
+        90539166,
+        82663466,
+        84557746
+      ],
+      "wins": [
+        0,
+        15,
+        18,
+        20
+      ],
+      "pct_lower": [
+        0.0,
+        2.2,
+        10.7,
+        8.6
+      ]
+    },
+    {
+      "entries": 1000000,
+      "case": "dense",
+      "pct_completed": 0,
+      "cached": true,
+      "models": 3243123,
+      "shadows": 725,
+      "samples": 21,
+      "median_cycles": [
+        35856478,
+        31892310,
+        28373196,
+        29474572
+      ],
+      "wins": [
+        0,
+        21,
+        21,
+        21
+      ],
+      "pct_lower": [
+        0.0,
+        11.1,
+        20.9,
+        17.8
+      ]
+    },
+    {
+      "entries": 1000000,
+      "case": "dense",
+      "pct_completed": 75,
+      "cached": false,
+      "models": 5553,
+      "shadows": 725,
+      "samples": 21,
+      "median_cycles": [
+        50895404,
+        52797208,
+        55183594,
+        51814158
+      ],
+      "wins": [
+        0,
+        8,
+        9,
+        8
+      ],
+      "pct_lower": [
+        0.0,
+        -3.7,
+        -8.4,
+        -1.8
+      ]
+    },
+    {
+      "entries": 1000000,
+      "case": "dense",
+      "pct_completed": 75,
+      "cached": true,
+      "models": 5553,
+      "shadows": 725,
+      "samples": 21,
+      "median_cycles": [
+        5260178,
+        5230280,
+        5095466,
+        5105830
+      ],
+      "wins": [
+        0,
+        12,
+        12,
+        14
+      ],
+      "pct_lower": [
+        0.0,
+        0.6,
+        3.1,
+        2.9
+      ]
+    }
+  ],
+  "sha256": {
+    "tmp/m119gather/moves.log": "3d59a46a36bf193aa7bbed89d52c242408515470dff62326da6741fc22a8519d",
+    "proof/pgather151a.log": "3835c34f63ba8ce789c0498ce944b2c62759ddad2c85a96d6f329652c42338e1",
+    "proof/pgather151b.log": "2a26d264d3e03c5c236ba670b188ef4200733e5b2fdc23b08e1f11767fcd945c",
+    "scratch/m119.rs": "7a5542df6474bd789793d9cdafba4e38aab67a2bc3c0c776de1f7e33e1344a74"
+  }
+}

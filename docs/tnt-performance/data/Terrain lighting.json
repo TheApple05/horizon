@@ -1,0 +1,146 @@
+{
+  "change": "3f2ea45f98c01eeb0b961681f650867e91e54c0b",
+  "previous": "16641496e768503bd3ab750a65a261eb4073603c",
+  "seed": 42,
+  "resource_version": "26.4.1",
+  "description": "Compared the old and new sky initialization and spread loops for sky and block light. The 11 by 11 captured world supplied 1,131 non-air sections. No recorded cells needed a special face shape. The random cases add synthetic face shapes. Missing-neighbor cases remove specified edge chunks.",
+  "units": "Median thousands of thread cycles in order of total, block flood, sky initialization and flood. Includes distance preparation in total. Alternating order, one warm-up. No game timing claim.",
+  "scope": "Used the original loops from both revisions with pre-expanded cells and precomputed initial emitters. Compared the full region, including the outer chunks, after every pass. These results exclude the world loader, palette decoding, returned lighting packing and rendering.",
+  "checks": [
+    {
+      "input": "Saved world",
+      "grid": 3,
+      "regions": 35,
+      "sky": true,
+      "cells": 13824000,
+      "nonzero": 3384969,
+      "same": true,
+      "previous": [
+        34759,
+        14485,
+        19927
+      ],
+      "linear_index": [
+        28551,
+        11977,
+        16221
+      ],
+      "percent_fewer_cycles": 17.86,
+      "wins": 11,
+      "pairs": 11
+    },
+    {
+      "input": "Saved world",
+      "grid": 4,
+      "regions": 12,
+      "sky": true,
+      "cells": 8650752,
+      "nonzero": 2354422,
+      "same": true,
+      "previous": [
+        29622,
+        12853,
+        16195
+      ],
+      "linear_index": [
+        24266,
+        11097,
+        12978
+      ],
+      "percent_fewer_cycles": 18.08,
+      "wins": 11,
+      "pairs": 11
+    },
+    {
+      "input": "Missing west and south neighbors",
+      "grid": 3,
+      "regions": 8,
+      "sky": true,
+      "cells": 3133440,
+      "nonzero": 334161,
+      "same": true,
+      "previous": [
+        3653,
+        1044,
+        2508
+      ],
+      "linear_index": [
+        3020,
+        885,
+        2024
+      ],
+      "percent_fewer_cycles": 17.33,
+      "wins": 11,
+      "pairs": 11
+    },
+    {
+      "input": "Block light only with absent neighbours",
+      "grid": 4,
+      "regions": 5,
+      "sky": false,
+      "cells": 3604480,
+      "nonzero": 66670,
+      "same": true,
+      "previous": [
+        3551,
+        3460,
+        2
+      ],
+      "linear_index": [
+        3025,
+        2933,
+        2
+      ],
+      "percent_fewer_cycles": 14.81,
+      "wins": 11,
+      "pairs": 11
+    },
+    {
+      "input": "Randomized masks and emissions",
+      "grid": 3,
+      "regions": 3,
+      "sky": true,
+      "cells": 1179648,
+      "nonzero": 323104,
+      "same": true,
+      "previous": [
+        13430,
+        8505,
+        4910
+      ],
+      "linear_index": [
+        10875,
+        7015,
+        3844
+      ],
+      "percent_fewer_cycles": 19.02,
+      "wins": 11,
+      "pairs": 11
+    },
+    {
+      "input": "Strong uniform layers with randomized masks",
+      "grid": 4,
+      "regions": 1,
+      "sky": true,
+      "cells": 720896,
+      "nonzero": 407969,
+      "same": true,
+      "previous": [
+        9026,
+        6352,
+        2698
+      ],
+      "linear_index": [
+        7146,
+        4802,
+        2209
+      ],
+      "percent_fewer_cycles": 20.83,
+      "wins": 11,
+      "pairs": 11
+    }
+  ],
+  "fixture_sha256": "bdb245869f54f31c897fcd1df6a9dab158e3c218021fd1d7c15b3a4c0962e95f",
+  "code_sha256": "4220a8a4a6930df4961c8d88c30b8b3e5f35a10d30ea446422cad43f5d4edeb1",
+  "result_sha256": "3bbd5d9a342b179eb9d57225082c30834da61ff42f16cfc6db92be93d56b594f"
+}

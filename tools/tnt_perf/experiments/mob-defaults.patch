@@ -1,0 +1,229 @@
+diff --git a/crates/horizon-client/src/lan/entity.rs b/crates/horizon-client/src/lan/entity.rs
+--- a/crates/horizon-client/src/lan/entity.rs
++++ b/crates/horizon-client/src/lan/entity.rs
+@@ -369,6 +369,30 @@
+     pub fn add(&mut self, id: i32, uuid: u128, kind: &str) -> &mut EntityState {
+         let e = self.slot(JoinSeq::UNJOINED);
+         e.reset(id, uuid, kind);
++        e
++    }
++
++    /// Start a mob snapshot with the defaults shared by all mobs.
++    /// Slots can also hold items, modded entities or bare positions.
++    /// Only reuse a prefix whose indices, serializers and values agree.
++    pub fn add_mob(
++        &mut self,
++        id: i32,
++        uuid: u128,
++        kind: &str,
++        defaults:&[(u8,i32,Value)]
++    ) -> &mut EntityState {
++        let e=self.slot(JoinSeq::UNJOINED);
++        e.reset_fields(id,uuid,kind);
++        e.meta.clear();
++        if e.defaults.starts_with(defaults) {
++            e.defaults.truncate(defaults.len());
++        } else {
++            e.defaults.clear();
++            e.defaults.extend_from_slice(defaults);
++        }
++        e.equipment.clear();
++        e.attributes.clear();
+         e
+     }
+
+@@ -2753,6 +2777,31 @@
+     use super::*;
+
+     #[test]
++    fn reusing_a_mob_defaults_prefix_cannot_leak_a_previous_occupant() {
++        let mut states=States::default();
++        let mob=[(2,serializer::OPTIONAL_COMPONENT,Value::OptText(None)),
++            (9,serializer::FLOAT,Value::Float(1.0)),
++            (10,serializer::PARTICLES,Value::Particles(Vec::new()))];
++        let fresh=states.add_mob(42,4,"minecraft:pig",&mob).clone();
++        for old in [
++            (9,serializer::FLOAT,Value::Float(1.0)),
++            (9,serializer::FLOAT,Value::Float(0.0)),
++            (9,serializer::INT,Value::Int(0)),
++            (8,serializer::FLOAT,Value::Float(1.0)),
++        ]{
++            let e=&mut states.as_mut_slice()[0];
++            e.defaults[1]=old;
++            e.defaults.push((16,serializer::BOOLEAN,Value::Bool(false)));
++            e.meta.push((16,serializer::BOOLEAN,Value::Bool(true)));
++            e.forced_meta[0]=u64::MAX;
++            states.clear();
++            assert_eq!(*states.add_mob(42,4,"minecraft:pig",&mob),fresh);
++        }
++        states.clear();
++        assert!(states.add(9,7,"minecraft:item").default_values().is_empty());
++    }
++
++    #[test]
+     fn encode_rounds_ties_toward_positive_infinity() {
+         assert_eq!(encode(-2.5 / 4096.0), -2);
+         assert_eq!(encode(2.5 / 4096.0), 3);
+diff --git a/crates/horizon-client/src/lan/hub.rs b/crates/horizon-client/src/lan/hub.rs
+--- a/crates/horizon-client/src/lan/hub.rs
++++ b/crates/horizon-client/src/lan/hub.rs
+@@ -812,13 +812,23 @@
+ pub fn stuck_meta(
+     meta: &mut Vec<(u8, i32, Value)>,
+     defaults: &mut Vec<(u8, i32, Value)>,
++    counts:(i32,i32),
++) {
++    stuck_counts(meta,counts);
++    for index in [12,13] {
++        defaults.push((index,serializer::INT,Value::Int(0)));
++    }
++}
++
++/// Nonzero entries only. Mob snapshots already hold both zero defaults.
++pub fn stuck_counts(
++    meta: &mut Vec<(u8,i32,Value)>,
+     (arrows, stingers): (i32, i32),
+ ) {
+     for (index, count) in [(12, arrows), (13, stingers)] {
+         if count != 0 {
+             meta.push((index, serializer::INT, Value::Int(count)));
+         }
+-        defaults.push((index, serializer::INT, Value::Int(0)));
+     }
+ }
+
+diff --git a/crates/horizon-client/src/game/network/lan/mod.rs b/crates/horizon-client/src/game/network/lan/mod.rs
+--- a/crates/horizon-client/src/game/network/lan/mod.rs
++++ b/crates/horizon-client/src/game/network/lan/mod.rs
+@@ -40,7 +40,7 @@
+         chunks::ChunkEncoder,
+         data::{BIOME_REGISTRY, SyncData},
+         entity::{EntityState, States},
+-        hub::{HostEvent, Hub, HubConfig, TickCtx, stuck_meta},
++        hub::{HostEvent, Hub, HubConfig, TickCtx, stuck_counts},
+         playerdata,
+     },
+     mobs::{Mob, Species, Who, leash::Holder},
+@@ -596,6 +596,21 @@
+     }
+ }
+
++/// Defaults from Entity, LivingEntity and Mob, in wire order. Subclasses
++/// append their own entries. Keep arrow and stinger resets at 12 and 13.
++pub(super) static MOB_DEFAULTS: [(u8, i32, Value); 10] = [
++    (2, serializer::OPTIONAL_COMPONENT, Value::OptText(None)),
++    (3, serializer::BOOLEAN, Value::Bool(false)),
++    (5, serializer::BOOLEAN, Value::Bool(false)),
++    (8, serializer::BYTE, Value::Byte(0)),
++    (9, serializer::FLOAT, Value::Float(1.0)),
++    (10, serializer::PARTICLES, Value::Particles(Vec::new())),
++    (11, serializer::BOOLEAN, Value::Bool(false)),
++    (12, serializer::INT, Value::Int(0)),
++    (13, serializer::INT, Value::Int(0)),
++    (15, serializer::BYTE, Value::Byte(0)),
++];
++
+ /// A mob's synched data as ServerEntity sends it (only the values that differ
+ /// from the defaults the client constructs), with vanilla's entry indices:
+ /// Entity 0..=7, LivingEntity 8..=14, Mob 15, then the subclasses.
+@@ -610,6 +625,7 @@
+ ) {
+     let effects = mob_effect_meta(m, hub);
+     let sync = hub.sync_data();
++    defaults.extend_from_slice(&MOB_DEFAULTS);
+     mob_meta_sync(m, sync, effects, player_entity, game_time, meta, defaults);
+ }
+
+@@ -622,7 +638,7 @@
+     }
+ }
+
+-/// [`mob_meta`] from the synced tables alone, so the tick's helper threads can build it
++/// [`mob_meta`] after the caller installed [`MOB_DEFAULTS`], from the synced tables alone
+ /// (`mob_states.rs`). `effects` is [`mob_effect_meta`]: the hub's particles need the hub, so the
+ /// server thread makes them. `TamableAnimal.defineSynchedData`'s flags and
+ /// owner follow AgeableMob's two entries for every tamable kind, the
+@@ -673,14 +689,10 @@
+     if m.name_visible {
+         meta.push((3, serializer::BOOLEAN, Value::Bool(true)));
+     }
+-    // A name taken away or hidden again is sent as none / false.
+-    defaults.push((2, serializer::OPTIONAL_COMPONENT, Value::OptText(None)));
+-    defaults.push((3, serializer::BOOLEAN, Value::Bool(false)));
+     // Entity.DATA_NO_GRAVITY: Entity.isNoGravity.
+     if m.no_gravity {
+         meta.push((5, serializer::BOOLEAN, Value::Bool(true)));
+     }
+-    defaults.push((5, serializer::BOOLEAN, Value::Bool(false)));
+     // LivingEntity.DATA_LIVING_ENTITY_FLAGS: using an item 1, in the off
+     // hand 2 (a skeleton draws its bow). A drinking witch is the exception:
+     // vanilla never sets these for her drink (her `usingTime` ends her own
+@@ -693,13 +705,11 @@
+     if using != 0 {
+         meta.push((8, serializer::BYTE, Value::Byte(using)));
+     }
+-    defaults.push((8, serializer::BYTE, Value::Byte(0)));
+     // LivingEntity.DATA_HEALTH_ID: defined as 1, then set to the max health.
+     let health = m.health.max(0.0);
+     if health != 1.0 {
+         meta.push((9, serializer::FLOAT, Value::Float(health)));
+     }
+-    defaults.push((9, serializer::FLOAT, Value::Float(1.0)));
+     // LivingEntity.DATA_EFFECT_PARTICLES and DATA_EFFECT_AMBIENCE_ID: the
+     // swirls of its effects, or what the native mods made of them
+     // (`Game::lan_effect_particles`, kept only while one listens: mods are
+@@ -708,12 +718,9 @@
+         Some(modified) => meta.extend_from_slice(&modified.meta),
+         None => meta.extend(effects),
+     }
+-    defaults.push((10, serializer::PARTICLES, Value::Particles(Vec::new())));
+-    defaults.push((11, serializer::BOOLEAN, Value::Bool(false)));
+     // LivingEntity.DATA_ARROW_COUNT_ID and DATA_STINGER_COUNT_ID.
+-    stuck_meta(
++    stuck_counts(
+         meta,
+-        defaults,
+         (m.extra.stuck.arrows, m.extra.stuck.stingers),
+     );
+     // Mob.DATA_MOB_FLAGS_ID: no AI 1, left-handed 2, aggressive 4 (what
+@@ -724,7 +731,6 @@
+     if flags != 0 {
+         meta.push((15, serializer::BYTE, Value::Byte(flags)));
+     }
+-    defaults.push((15, serializer::BYTE, Value::Byte(0)));
+     // AgeableMob.DATA_BABY_ID (and Zombie's, Zoglin's, Piglin's).
+     if let Some(index) = baby_index(m.species()) {
+         if m.is_baby() {
+@@ -2457,7 +2463,11 @@
+                 && !m.needs_sync
+                 && !hub.disguise_repair_pending(uuid);
+             let slot = out.as_slice().len();
+-            let e = out.add(m.id as i32, entity_uuid(m.id), kind);
++            let e=if bare{
++                out.add(m.id as i32,uuid,kind)
++            }else{
++                out.add_mob(m.id as i32,uuid,kind,&MOB_DEFAULTS)
++            };
+             e.position = place.position;
+             (e.yaw, e.pitch, e.head_yaw) = place.rotation;
+             e.on_ground = place.on_ground;
+diff --git a/crates/horizon-client/src/game/network/villager_client.rs b/crates/horizon-client/src/game/network/villager_client.rs
+--- a/crates/horizon-client/src/game/network/villager_client.rs
++++ b/crates/horizon-client/src/game/network/villager_client.rs
+@@ -80,6 +80,7 @@
+     table: &ResolvedProfessions,
+ ) {
+     let effects = super::lan::mob_effect_meta(m, hub);
++    defaults.extend_from_slice(&super::lan::MOB_DEFAULTS);
+     server_meta_sync(
+         m,
+         hub.sync_data(),
+@@ -91,7 +92,7 @@
+     );
+ }
+
+-/// [`server_meta`] from the synced tables alone, so the tick's helper threads can build it
++/// [`server_meta`] from synced tables, after installing the shared mob defaults
+ /// (`lan/mob_states.rs`).
+ pub(super) fn server_meta_sync(
+     m: &Mob,

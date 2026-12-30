@@ -1,0 +1,229 @@
+{
+  "revision": "fa0f675933c80a4848af574e902b5907d69fa050",
+  "baseline": "1d10ad26350aed269648e8f1700d6283b4f261da",
+  "stage": "Client and integrated server inside-block contact selection. Median thread cycles. Bounded, low priority standalone checks. No frame timing, disk, network or game tick inference.",
+  "protocol": "One warm-up, nine matched readings, reversed and rotated among five variants. First run with the existing compiled core sweep. Second run includes the original sweep alongside experimental alternatives in the same translation unit. Both compare the original and selected outer contact check with identical inner algorithm. Position, segment and acceptance digest matched. Every sixth move may reject an intersection. All boxes are original TNT size except where noted. Saved paths sampled with stride 359. Cases 0 to 7 split axes as in real movement.",
+  "comparisons": [
+    {
+      "log": "pvisit155.log",
+      "cases": [
+        {
+          "workload": "Stationary",
+          "moves": 14000,
+          "visits": 102163,
+          "digest": "e8188b7ef0038bd3",
+          "original_cycles": 13908634,
+          "selected_cycles": 13509950,
+          "percent_reduction": 2.9,
+          "pairs_won": 8,
+          "pairs": 9
+        },
+        {
+          "workload": "Small, up to 0.16 per axis",
+          "moves": 13000,
+          "visits": 124482,
+          "digest": "f247037a900be14a",
+          "original_cycles": 68196570,
+          "selected_cycles": 67908232,
+          "percent_reduction": 0.4,
+          "pairs_won": 5,
+          "pairs": 9
+        },
+        {
+          "workload": "Up to 1.2 per axis",
+          "moves": 6300,
+          "visits": 98312,
+          "digest": "5dc14bd312cc8d1e",
+          "original_cycles": 36358596,
+          "selected_cycles": 32733446,
+          "percent_reduction": 10.0,
+          "pairs_won": 9,
+          "pairs": 9
+        },
+        {
+          "workload": "Up to 4.25 per axis",
+          "moves": 3600,
+          "visits": 119370,
+          "digest": "0f1cf744ad7b418c",
+          "original_cycles": 43077846,
+          "selected_cycles": 35106254,
+          "percent_reduction": 18.5,
+          "pairs_won": 9,
+          "pairs": 9
+        },
+        {
+          "workload": "Saved TNT positions and velocity with gravity",
+          "moves": 2100,
+          "visits": 137647,
+          "digest": "f5672b6a9e7b9691",
+          "original_cycles": 44918696,
+          "selected_cycles": 32845210,
+          "percent_reduction": 26.9,
+          "pairs_won": 9,
+          "pairs": 9
+        },
+        {
+          "workload": "Up to 19 per axis",
+          "moves": 2000,
+          "visits": 130269,
+          "digest": "c2c37bdd737cdeac",
+          "original_cycles": 45909258,
+          "selected_cycles": 35947478,
+          "percent_reduction": 21.7,
+          "pairs_won": 9,
+          "pairs": 9
+        },
+        {
+          "workload": "1.8 cube, vertical fall of 14",
+          "moves": 900,
+          "visits": 120061,
+          "digest": "233810200b7941ce",
+          "original_cycles": 43859260,
+          "selected_cycles": 33915100,
+          "percent_reduction": 22.7,
+          "pairs_won": 9,
+          "pairs": 9
+        },
+        {
+          "workload": "4.025 cube, up to 6 per axis",
+          "moves": 400,
+          "visits": 149472,
+          "digest": "f87ff3b2a0f0a756",
+          "original_cycles": 79257938,
+          "selected_cycles": 73595180,
+          "percent_reduction": 7.1,
+          "pairs_won": 8,
+          "pairs": 9
+        },
+        {
+          "workload": "One unsplit movement, up to 15 per axis",
+          "moves": 2800,
+          "visits": 147097,
+          "digest": "4ed0795f8b698efa",
+          "original_cycles": 62765066,
+          "selected_cycles": 48708000,
+          "percent_reduction": 22.4,
+          "pairs_won": 8,
+          "pairs": 9
+        }
+      ]
+    },
+    {
+      "log": "pvisit156.log",
+      "cases": [
+        {
+          "workload": "Stationary",
+          "moves": 14000,
+          "visits": 102163,
+          "digest": "e8188b7ef0038bd3",
+          "original_cycles": 14315580,
+          "selected_cycles": 14024022,
+          "percent_reduction": 2.0,
+          "pairs_won": 7,
+          "pairs": 9
+        },
+        {
+          "workload": "Small, up to 0.16 per axis",
+          "moves": 13000,
+          "visits": 124482,
+          "digest": "f247037a900be14a",
+          "original_cycles": 77581454,
+          "selected_cycles": 77697788,
+          "percent_reduction": -0.1,
+          "pairs_won": 2,
+          "pairs": 9
+        },
+        {
+          "workload": "Up to 1.2 per axis",
+          "moves": 6300,
+          "visits": 98312,
+          "digest": "5dc14bd312cc8d1e",
+          "original_cycles": 53796200,
+          "selected_cycles": 49991932,
+          "percent_reduction": 7.1,
+          "pairs_won": 9,
+          "pairs": 9
+        },
+        {
+          "workload": "Up to 4.25 per axis",
+          "moves": 3600,
+          "visits": 119370,
+          "digest": "0f1cf744ad7b418c",
+          "original_cycles": 62293164,
+          "selected_cycles": 51532004,
+          "percent_reduction": 17.3,
+          "pairs_won": 9,
+          "pairs": 9
+        },
+        {
+          "workload": "Saved TNT positions and velocity with gravity",
+          "moves": 2100,
+          "visits": 137647,
+          "digest": "f5672b6a9e7b9691",
+          "original_cycles": 61683482,
+          "selected_cycles": 49553980,
+          "percent_reduction": 19.7,
+          "pairs_won": 9,
+          "pairs": 9
+        },
+        {
+          "workload": "Up to 19 per axis",
+          "moves": 2000,
+          "visits": 130269,
+          "digest": "c2c37bdd737cdeac",
+          "original_cycles": 60750896,
+          "selected_cycles": 50088358,
+          "percent_reduction": 17.6,
+          "pairs_won": 9,
+          "pairs": 9
+        },
+        {
+          "workload": "1.8 cube, vertical fall of 14",
+          "moves": 900,
+          "visits": 120061,
+          "digest": "233810200b7941ce",
+          "original_cycles": 55351226,
+          "selected_cycles": 45867122,
+          "percent_reduction": 17.1,
+          "pairs_won": 9,
+          "pairs": 9
+        },
+        {
+          "workload": "4.025 cube, up to 6 per axis",
+          "moves": 400,
+          "visits": 149472,
+          "digest": "f87ff3b2a0f0a756",
+          "original_cycles": 97239846,
+          "selected_cycles": 95638038,
+          "percent_reduction": 1.6,
+          "pairs_won": 8,
+          "pairs": 9
+        },
+        {
+          "workload": "One unsplit movement, up to 15 per axis",
+          "moves": 2800,
+          "visits": 147097,
+          "digest": "4ed0795f8b698efa",
+          "original_cycles": 80283052,
+          "selected_cycles": 65830432,
+          "percent_reduction": 18.0,
+          "pairs_won": 9,
+          "pairs": 9
+        }
+      ]
+    }
+  ],
+  "equality": "Full ordered event tuples checked, including XYZ, boolean, both ends of the segment as raw f64 bits and whether the intersection was accepted. Includes short, long, zero, direction ties, negative coordinates, large bounds, 12500 saved inputs, varied shapes and axis orders. Also checked full-coordinate set equality at i32 extremes and aliases offset by 4096.",
+  "motions": 105000,
+  "events": 7049407,
+  "declines": 4114876,
+  "sha256": {
+    "tmp/scatter120.bin": "e53b17e151efb7fab4bdb6ccdde8e307d730f3884c3893bda1aedee270723580",
+    "scratch/m155.rs": "8d683351f74c77595bec36ae6d8d864f313ec8151030e5e4767244018c1f5c84",
+    "proof/pvisit155.log": "09ec86363874dc31022f416d4ae04650b9086cc6eb5e830d6249dcd6d36e791b",
+    "scratch/m156.rs": "ab63a871a783d2b9d4cf9326f796e4acc9cd037dd34c5936446469fd3881bb2a",
+    "proof/pvisit156.log": "6c1f0e4fc15392deb8f3bc237664b248fc84035ba9deb26f207c237c89189514",
+    "scratch/m160.rs": "4e5651ffd545ad4a1f5d09ed2a440eb59dc3187e465e39820fb0d146abd4fe5d",
+    "proof/pvisit160.log": "ab25f591cfaf9ccf0135de533bdae7dc3e9a62dcdb5cc548e1cbca23bff6fddf"
+  }
+}

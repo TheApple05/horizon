@@ -1,0 +1,427 @@
+{
+  "revision": "689939b38715be88a19528cbb1a3abe46ae50ca3",
+  "original": "1d10ad26350aed269648e8f1700d6283b4f261da",
+  "stage": "Block iteration, packed visited cells and contact filtering, isolated median thread cycles, low priority. Counts 0 to 7 in the combined tests refer to the same case families as Movement contacts, using a different sample.",
+  "protocol": "One warm-up, nine pairs, reversed and rotated among five variants. All variants checked for equal visit count and order digest, including step for the inner sweep. Normal positions only for speed measurements. The source helper uses the public AABB constructor because its private fields are not accessible outside the library. The unchanged raw wrapped-endpoint path in the library remains authoritative.",
+  "comparisons": [
+    {
+      "log": "pvisit161.log",
+      "scope": "Carry iterator only",
+      "cases": [
+        {
+          "workload": "Small, up to 0.16 per axis",
+          "moves": 21400,
+          "visits": 180265,
+          "digest": "74bf1bafafa6ff6a",
+          "original_cycles": 26827330,
+          "selected_cycles": 20976006,
+          "percent_reduction": 21.8,
+          "pairs_won": 8,
+          "pairs": 9
+        },
+        {
+          "workload": "Up to 1.2 per axis",
+          "moves": 12500,
+          "visits": 168180,
+          "digest": "d2e8a1b0765ce20b",
+          "original_cycles": 26774692,
+          "selected_cycles": 23268752,
+          "percent_reduction": 13.1,
+          "pairs_won": 9,
+          "pairs": 9
+        },
+        {
+          "workload": "Up to 4.25 per axis",
+          "moves": 5200,
+          "visits": 139635,
+          "digest": "69f870423ed4351f",
+          "original_cycles": 33166570,
+          "selected_cycles": 29012136,
+          "percent_reduction": 12.5,
+          "pairs_won": 8,
+          "pairs": 9
+        },
+        {
+          "workload": "Saved TNT positions and velocity with gravity",
+          "moves": 1400,
+          "visits": 170191,
+          "digest": "72f65e4eb9f452fa",
+          "original_cycles": 41132454,
+          "selected_cycles": 36946966,
+          "percent_reduction": 10.2,
+          "pairs_won": 8,
+          "pairs": 9
+        },
+        {
+          "workload": "Up to 19 per axis",
+          "moves": 1100,
+          "visits": 100525,
+          "digest": "20e3374cb65fc9ac",
+          "original_cycles": 26164434,
+          "selected_cycles": 23484852,
+          "percent_reduction": 10.2,
+          "pairs_won": 8,
+          "pairs": 9
+        },
+        {
+          "workload": "1.8 cube, vertical fall of 14",
+          "moves": 900,
+          "visits": 119086,
+          "digest": "db87ebe3ccb2ca97",
+          "original_cycles": 24867458,
+          "selected_cycles": 21287228,
+          "percent_reduction": 14.4,
+          "pairs_won": 8,
+          "pairs": 9
+        },
+        {
+          "workload": "4.025 cube, up to 6 per axis",
+          "moves": 310,
+          "visits": 110535,
+          "digest": "97c0167294d5374a",
+          "original_cycles": 29736712,
+          "selected_cycles": 26026368,
+          "percent_reduction": 12.5,
+          "pairs_won": 9,
+          "pairs": 9
+        },
+        {
+          "workload": "0.5 cube, up to 15 per axis",
+          "moves": 2500,
+          "visits": 107337,
+          "digest": "ace03dfb2490c7a4",
+          "original_cycles": 35910334,
+          "selected_cycles": 33814160,
+          "percent_reduction": 5.8,
+          "pairs_won": 8,
+          "pairs": 9
+        },
+        {
+          "workload": "0.25 cube, up to 3 per axis",
+          "moves": 2500,
+          "visits": 19617,
+          "digest": "b7fb115ffb36bab3",
+          "original_cycles": 6793282,
+          "selected_cycles": 6584416,
+          "percent_reduction": 3.1,
+          "pairs_won": 7,
+          "pairs": 9
+        },
+        {
+          "workload": "0.6 cube, up to 0.04 per axis",
+          "moves": 17500,
+          "visits": 71859,
+          "digest": "d969ba83bbd403cf",
+          "original_cycles": 13548788,
+          "selected_cycles": 12013008,
+          "percent_reduction": 11.3,
+          "pairs_won": 9,
+          "pairs": 9
+        },
+        {
+          "workload": "TNT size, up to 110 per axis",
+          "moves": 316,
+          "visits": 153015,
+          "digest": "62ab2b8513c3d0b5",
+          "original_cycles": 36993700,
+          "selected_cycles": 34072362,
+          "percent_reduction": 7.9,
+          "pairs_won": 7,
+          "pairs": 9
+        },
+        {
+          "workload": "0.6 by 1.8, up to 0.12 per axis",
+          "moves": 6400,
+          "visits": 48571,
+          "digest": "eeb2d6d78190f2c7",
+          "original_cycles": 7111358,
+          "selected_cycles": 5936740,
+          "percent_reduction": 16.5,
+          "pairs_won": 8,
+          "pairs": 9
+        }
+      ]
+    },
+    {
+      "log": "pvisit162.log",
+      "scope": "Carry iterator and packed keys",
+      "cases": [
+        {
+          "workload": "Small, up to 0.16 per axis",
+          "moves": 21400,
+          "visits": 180436,
+          "digest": "428da8b130450e72",
+          "original_cycles": 25772602,
+          "selected_cycles": 21285026,
+          "percent_reduction": 17.4,
+          "pairs_won": 9,
+          "pairs": 9
+        },
+        {
+          "workload": "Up to 1.2 per axis",
+          "moves": 12500,
+          "visits": 168429,
+          "digest": "c848b5ebc0a88902",
+          "original_cycles": 34969956,
+          "selected_cycles": 26668404,
+          "percent_reduction": 23.7,
+          "pairs_won": 9,
+          "pairs": 9
+        },
+        {
+          "workload": "Up to 4.25 per axis",
+          "moves": 5200,
+          "visits": 139182,
+          "digest": "8dda4404dc473d08",
+          "original_cycles": 31440654,
+          "selected_cycles": 22383834,
+          "percent_reduction": 28.8,
+          "pairs_won": 9,
+          "pairs": 9
+        },
+        {
+          "workload": "Saved TNT positions and velocity with gravity",
+          "moves": 1400,
+          "visits": 171649,
+          "digest": "87f96652b0332ae3",
+          "original_cycles": 40969170,
+          "selected_cycles": 31967092,
+          "percent_reduction": 22.0,
+          "pairs_won": 9,
+          "pairs": 9
+        },
+        {
+          "workload": "Up to 19 per axis",
+          "moves": 1100,
+          "visits": 98695,
+          "digest": "4698bc0503047d04",
+          "original_cycles": 25232190,
+          "selected_cycles": 18830778,
+          "percent_reduction": 25.4,
+          "pairs_won": 9,
+          "pairs": 9
+        },
+        {
+          "workload": "1.8 cube, vertical fall of 14",
+          "moves": 900,
+          "visits": 119060,
+          "digest": "155df0f175ef89d8",
+          "original_cycles": 24840896,
+          "selected_cycles": 14699294,
+          "percent_reduction": 40.8,
+          "pairs_won": 9,
+          "pairs": 9
+        },
+        {
+          "workload": "4.025 cube, up to 6 per axis",
+          "moves": 310,
+          "visits": 107830,
+          "digest": "1c14266f3403f8a3",
+          "original_cycles": 27459992,
+          "selected_cycles": 18549800,
+          "percent_reduction": 32.4,
+          "pairs_won": 9,
+          "pairs": 9
+        },
+        {
+          "workload": "0.5 cube, up to 15 per axis",
+          "moves": 2500,
+          "visits": 108324,
+          "digest": "0e5df0cff80a7943",
+          "original_cycles": 35201544,
+          "selected_cycles": 26929942,
+          "percent_reduction": 23.5,
+          "pairs_won": 9,
+          "pairs": 9
+        },
+        {
+          "workload": "0.25 cube, up to 3 per axis",
+          "moves": 2500,
+          "visits": 19935,
+          "digest": "20cea949f00c28db",
+          "original_cycles": 6878988,
+          "selected_cycles": 6377948,
+          "percent_reduction": 7.3,
+          "pairs_won": 8,
+          "pairs": 9
+        },
+        {
+          "workload": "0.6 cube, up to 0.04 per axis",
+          "moves": 17500,
+          "visits": 71654,
+          "digest": "7ba6c459232a6021",
+          "original_cycles": 13587324,
+          "selected_cycles": 12420718,
+          "percent_reduction": 8.6,
+          "pairs_won": 9,
+          "pairs": 9
+        },
+        {
+          "workload": "TNT size, up to 110 per axis",
+          "moves": 316,
+          "visits": 150400,
+          "digest": "12a1cc25ff22c4a4",
+          "original_cycles": 38196592,
+          "selected_cycles": 34056760,
+          "percent_reduction": 10.8,
+          "pairs_won": 8,
+          "pairs": 9
+        },
+        {
+          "workload": "0.6 by 1.8, up to 0.12 per axis",
+          "moves": 6400,
+          "visits": 48430,
+          "digest": "be5324b219b6dbee",
+          "original_cycles": 7306960,
+          "selected_cycles": 6356042,
+          "percent_reduction": 13.0,
+          "pairs_won": 9,
+          "pairs": 9
+        }
+      ]
+    },
+    {
+      "log": "pvisit164.log",
+      "scope": "Both plus accepted contact cells, whole traversal",
+      "cases": [
+        {
+          "workload": "Stationary",
+          "moves": 14000,
+          "visits": 101390,
+          "digest": "ee7c5dbae2156233",
+          "original_cycles": 9838436,
+          "selected_cycles": 7926112,
+          "percent_reduction": 19.4,
+          "pairs_won": 8,
+          "pairs": 9
+        },
+        {
+          "workload": "Small, up to 0.16 per axis",
+          "moves": 13000,
+          "visits": 124333,
+          "digest": "991a1f5a126fbf12",
+          "original_cycles": 51334936,
+          "selected_cycles": 44490446,
+          "percent_reduction": 13.3,
+          "pairs_won": 8,
+          "pairs": 9
+        },
+        {
+          "workload": "Up to 1.2 per axis",
+          "moves": 6300,
+          "visits": 98296,
+          "digest": "516454eead83dc31",
+          "original_cycles": 38560062,
+          "selected_cycles": 31179942,
+          "percent_reduction": 19.1,
+          "pairs_won": 7,
+          "pairs": 9
+        },
+        {
+          "workload": "Up to 4.25 per axis",
+          "moves": 3600,
+          "visits": 118945,
+          "digest": "043be1122d836d56",
+          "original_cycles": 44913654,
+          "selected_cycles": 30060652,
+          "percent_reduction": 33.1,
+          "pairs_won": 9,
+          "pairs": 9
+        },
+        {
+          "workload": "Saved TNT positions and velocity with gravity",
+          "moves": 2100,
+          "visits": 137668,
+          "digest": "4c499ff622d8e6fd",
+          "original_cycles": 43928218,
+          "selected_cycles": 28001874,
+          "percent_reduction": 36.3,
+          "pairs_won": 9,
+          "pairs": 9
+        },
+        {
+          "workload": "Up to 19 per axis",
+          "moves": 2000,
+          "visits": 130936,
+          "digest": "633bdd34cdb19136",
+          "original_cycles": 44791206,
+          "selected_cycles": 28225922,
+          "percent_reduction": 37.0,
+          "pairs_won": 9,
+          "pairs": 9
+        },
+        {
+          "workload": "1.8 cube, vertical fall of 14",
+          "moves": 900,
+          "visits": 119009,
+          "digest": "ec953c3182150149",
+          "original_cycles": 40790884,
+          "selected_cycles": 22778520,
+          "percent_reduction": 44.2,
+          "pairs_won": 9,
+          "pairs": 9
+        },
+        {
+          "workload": "4.025 cube, up to 6 per axis",
+          "moves": 400,
+          "visits": 145575,
+          "digest": "8a8e2110ad16aad8",
+          "original_cycles": 79145422,
+          "selected_cycles": 48628112,
+          "percent_reduction": 38.6,
+          "pairs_won": 9,
+          "pairs": 9
+        },
+        {
+          "workload": "One unsplit movement, up to 15 per axis",
+          "moves": 2800,
+          "visits": 146577,
+          "digest": "d8b507b41e328714",
+          "original_cycles": 60799484,
+          "selected_cycles": 40260470,
+          "percent_reduction": 33.8,
+          "pairs_won": 9,
+          "pairs": 9
+        },
+        {
+          "workload": "0.6 by 1.8 step, up to 0.1 per axis",
+          "moves": 9000,
+          "visits": 75749,
+          "digest": "5aa5c726d788888a",
+          "original_cycles": 33994030,
+          "selected_cycles": 29888746,
+          "percent_reduction": 12.1,
+          "pairs_won": 8,
+          "pairs": 9
+        },
+        {
+          "workload": "Saved input without split steps",
+          "moves": 1200,
+          "visits": 68874,
+          "digest": "a5e35006d24b447b",
+          "original_cycles": 27557154,
+          "selected_cycles": 17319122,
+          "percent_reduction": 37.2,
+          "pairs_won": 9,
+          "pairs": 9
+        }
+      ]
+    }
+  ],
+  "equality": "Compared 130000 iterator pairs, including signed extremes, all axis orders and exact length after each step. Separately compared the public movement API against an extracted client candidate on 130000 paths. Matched full sequence of XYZ and step, boolean completion, early stops and VisitLimit errors.",
+  "sweeps": 130000,
+  "events": 15588193,
+  "early": 13108,
+  "limits": 20901,
+  "sha256": {
+    "tmp/scatter120.bin": "e53b17e151efb7fab4bdb6ccdde8e307d730f3884c3893bda1aedee270723580",
+    "scratch/m161.rs": "22132f03acd3af27fbb2a6f7d03a8de2b3773e69eebfc6f06f9fa9ed0000f90a",
+    "proof/pvisit161.log": "c4e05e92fa76b8cfcb3d4dfd62a1c9807dafbe563da1fe2b726070e5a7c4736b",
+    "scratch/m162.rs": "42692409f3fb1c7918503ad352ac8d31dc453c88976ea65acc96e90c3aa9cd68",
+    "proof/pvisit162.log": "ba876f3fdc229f51be62d746b53925218d4bd9df3604de3cdca2e247076c7a9f",
+    "scratch/m163.rs": "c6f479e15f06c281576bcbcdd90b8ee8535248630d8e3700e0a883dfd8e3af31",
+    "proof/pvisit163.log": "39bdd3fb5eca08fe2ff9139a07e583d96c998ff7973386c2bf25f96255bc4ccc",
+    "scratch/m164.rs": "4c44921522e3ccbe397ff166e915ce013b1bebc0c6edb6a07eafa6b1093b88b8",
+    "proof/pvisit164.log": "9ae4157a584ccee63e3d17443cb244e6c4132bb9703aec91aa9bda5e0768ea56"
+  }
+}

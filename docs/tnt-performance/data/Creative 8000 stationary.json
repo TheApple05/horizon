@@ -1,0 +1,167 @@
+{
+  "note": "Untimed singleplayer Creative, close, stone floor, sound mixed. Repeated seed and same frozen base. 160 exact digest, section list, contact, move, prime, blast, block hit and drop records. Per-session viewer IDs and timing omitted from comparison. The voxel and area checks cover the touched sections and the original volume. Stack hash covers every saved overworld item record including position, velocity and age. Area loot below is not the global census.",
+  "shared": {
+    "base_sha256": "1e9ed2e6e557c8b92df5ec050d2edf509a78c260a4eaa503d11f66439e05fe73",
+    "seed": 42,
+    "size": [
+      1920,
+      1080
+    ],
+    "viewpoint": 28,
+    "view_height": 201.0,
+    "floor": true,
+    "options": "version:5141\ngraphicsPreset:\"custom\"\nrenderDistance:12\nsimulationDistance:12\nbiomeBlendRadius:2\nprioritizeChunkUpdates:1\nao:true\nrenderClouds:\"true\"\ncloudRange:64\nparticles:0\nmipmapLevels:4\nentityShadows:true\nentityDistanceScaling:1.0\nmenuBackgroundBlurriness:5\ncutoutLeaves:true\nimprovedTransparency:false\nweatherRadius:10\nmaxAnisotropyBit:1\ntextureFiltering:1\nmaxFps:260\nenableVsync:false\ninactivityFpsLimit:\"minimized\"\nfov:0.0\nguiScale:0\nfullscreen:false\npauseOnLostFocus:false\nonboardAccessibility:false\nskipMultiplayerWarning:true\ntutorialStep:none\nnarrator:0\nsoundCategory_master:1.0\nrealmsNotifications:false\n",
+    "mix": true,
+    "sync": "424243 100000 42",
+    "primed": 8000,
+    "blasts": 8000,
+    "hits": 9200,
+    "contacts": 579740,
+    "pre_hook_drop_items": 1201,
+    "after": {
+      "counts": {},
+      "digest": "fc74b20a1ac9cc7903780cf3e76d29d6099e1b56c565c2dfd886bf5d71d8f1af"
+    },
+    "terrain": {
+      "counts": {},
+      "digest": "21aa2688db4d7f794f753623ab4b5dda6cdd83fc06c2325481f6446ab93c7b2c"
+    },
+    "before": {
+      "counts": {
+        "minecraft:tnt": 8000,
+        "minecraft:stone": 1200
+      },
+      "digest": "2f944dc5acd1d763ce87035b81929f050cccb2186a8d30e222eb0689769f9145"
+    },
+    "blast_sounds": 5511,
+    "saved_overworld_stacks": 205,
+    "remaining": 0,
+    "stack_file_sha256": "5082732b631aa1dc31396509e4c057c0befe0f1c52934a89c6b60236e0c83d5a",
+    "world_ticks_sha256": "38b5f8fbf014644c280cc87171a1da564346eaa18caef6ac874e4d1f6e466552",
+    "measured_poses": [],
+    "sections": 12,
+    "tick90": [
+      90,
+      90,
+      2675,
+      2394,
+      17,
+      298,
+      2394,
+      130,
+      {
+        "contacts": 15009,
+        "digest": "5971e81a75495f4a",
+        "distinct_blasts": 17,
+        "distinct_moved": 298,
+        "drop_items": 0,
+        "hit_sections": [
+          [
+            -1,
+            11,
+            0
+          ],
+          [
+            -1,
+            12,
+            -1
+          ],
+          [
+            -1,
+            12,
+            0
+          ],
+          [
+            -1,
+            13,
+            0
+          ],
+          [
+            0,
+            11,
+            0
+          ],
+          [
+            0,
+            12,
+            -1
+          ],
+          [
+            0,
+            12,
+            0
+          ],
+          [
+            0,
+            13,
+            0
+          ]
+        ]
+      }
+    ]
+  },
+  "runs": [
+    {
+      "name": "anchor149n0",
+      "binary": "stockd.exe",
+      "source": "2358fafb139e7f9a5cd46f781d7b38f7bbff75c0",
+      "sha256": "c8cc39cf9070489831f4496b3855b60a2c5cb4b91ed96c8a4a33672a7fcf3851",
+      "audience": null,
+      "server_start": null,
+      "early_expiry_samples": 0,
+      "client_saved_reloaded": true,
+      "through_exit_s": 12.682812899991404
+    },
+    {
+      "name": "anchor149n1",
+      "binary": "opt15b.exe",
+      "source": "23a182d530d2d04f392fd2c4ab5a5b0bacb13716",
+      "sha256": "2c21751092c105e6a27350d8c11019b65f3c0a265ab2e663228fdfd49f673ba7",
+      "audience": {
+        "viewer": "2",
+        "in_range": 5511,
+        "sounds": 5511,
+        "emitters": 5511
+      },
+      "server_start": {
+        "creative": true,
+        "flying": true,
+        "spectator": false
+      },
+      "early_expiry_samples": 0,
+      "client_saved_reloaded": true,
+      "through_exit_s": 10.787867899998673
+    },
+    {
+      "name": "anchor149n2",
+      "binary": "opt15b.exe",
+      "source": "23a182d530d2d04f392fd2c4ab5a5b0bacb13716",
+      "sha256": "2c21751092c105e6a27350d8c11019b65f3c0a265ab2e663228fdfd49f673ba7",
+      "audience": {
+        "viewer": "11",
+        "in_range": 5511,
+        "sounds": 5511,
+        "emitters": 5511
+      },
+      "server_start": {
+        "creative": true,
+        "flying": true,
+        "spectator": false
+      },
+      "early_expiry_samples": 0,
+      "client_saved_reloaded": true,
+      "through_exit_s": 9.824823899994954
+    },
+    {
+      "name": "anchor149n3",
+      "binary": "stockd.exe",
+      "source": "2358fafb139e7f9a5cd46f781d7b38f7bbff75c0",
+      "sha256": "c8cc39cf9070489831f4496b3855b60a2c5cb4b91ed96c8a4a33672a7fcf3851",
+      "audience": null,
+      "server_start": null,
+      "early_expiry_samples": 0,
+      "client_saved_reloaded": true,
+      "through_exit_s": 13.045214699988719
+    }
+  ]
+}

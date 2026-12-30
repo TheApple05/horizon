@@ -1,0 +1,813 @@
+diff --git a/crates/horizon-gameplay/src/tnt.rs b/crates/horizon-gameplay/src/tnt.rs
+--- a/crates/horizon-gameplay/src/tnt.rs
++++ b/crates/horizon-gameplay/src/tnt.rs
+@@ -3,7 +3,9 @@
+ //! stays in `horizon-client`.
+ mod flight;
+ mod floor;
++mod prediction;
+ pub use floor::FlatFloors;
++pub use prediction::{ClientMotion, ClientStep};
+
+ /// Last region certified entirely air on this client's immutable level.
+ /// Only the interior is useful. Leave two cells inside each section edge
+@@ -337,101 +339,10 @@
+         context: &horizon_world::native_load_context::LoopContext,
+         border: Option<&horizon_core::geometry::border::BorderGeometry>,
+         blocks: Option<&horizon_world::movement_properties::BoundMovementProperties>,
+-        mut expired: impl FnMut(&Self),
++        expired: impl FnMut(&Self),
+     ) {
+-        let finish = |t: &Self| {
+-            if t.fuse <= 0 {
+-                expired(t);
+-                return false;
+-            }
+-            true
+-        };
+-        if tnts.len() >= 4096
+-            && context.side() == horizon_world::native_load_context::LoopSide::Client
+-            && [
+-                mod_api::HookId::BlockSpeedFactor,
+-                mod_api::HookId::PowderSnowWalkable,
+-                mod_api::HookId::FluidFlow,
+-            ]
+-            .into_iter()
+-            .all(|hook| {
+-                !mod_api::__private::has_scoped_hook(hook) && !mod_api::__private::listened(hook)
+-            })
+-            && !collision.may_collide(world.air)
+-            && fluids.fluid(world.air).kind() == horizon_world::fluid::FluidKind::Empty
+-            && let Some(blocks) = blocks
+-        {
+-            // Air has one bound speed factor throughout this generation.
+-            let speed =
+-                horizon_client::motion::air_speed_factor_at(world, blocks, context, Vec3::ZERO);
+-            let advance = |t: &mut Self, air: &mut Option<ClientAir>, floors: &mut FlatFloors| {
+-                let mut wanted = t.velocity;
+-                wanted.y -= t.get_gravity();
+-                if t.stuck.length_squared() <= 1.0e-7 {
+-                    if t.support.supporting_block.is_none()
+-                        && t.clear_sweep(world, wanted, border, Some(air))
+-                    {
+-                        t.begin_tick();
+-                        t.advance_in_air(t.velocity, false, |_| Some(speed));
+-                        return;
+-                    }
+-                    if floors.supports(t, world, collision, facts, wanted, border) {
+-                        t.begin_tick();
+-                        t.slide(world, t.velocity, blocks, context);
+-                        return;
+-                    }
+-                }
+-                let _ = t.tick(
+-                    world,
+-                    collision,
+-                    assets,
+-                    facts,
+-                    fluids,
+-                    context,
+-                    border,
+-                    Some(blocks),
+-                );
+-            };
+-            if !horizon_client::par::can_share_frame() {
+-                let mut finish = finish;
+-                let mut air = None;
+-                let mut floors = FlatFloors::default();
+-                tnts.retain_mut(|t| {
+-                    advance(t, &mut air, &mut floors);
+-                    finish(t)
+-                });
+-                return;
+-            }
+-            let mut removals = Vec::new();
+-            let chunks: Vec<_> = tnts.chunks_mut(1024).map(std::sync::Mutex::new).collect();
+-            horizon_client::par::extend_frame(&chunks, true, &mut removals, |part, out| {
+-                let mut air = None;
+-                let mut floors = FlatFloors::default();
+-                let mut any = false;
+-                for chunk in part {
+-                    let mut rows = chunk
+-                        .lock()
+-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+-                    for t in rows.by_ref() {
+-                        advance(t, &mut air, &mut floors);
+-                        any |= t.fuse <= 0;
+-                    }
+-                }
+-                out.push(any);
+-            });
+-            drop(chunks);
+-            if removals.contains(&true) {
+-                tnts.retain(finish);
+-            }
+-        } else {
+-            let mut finish = finish;
+-            tnts.retain_mut(|t| {
+-                let _ = t.tick(
+-                    world, collision, assets, facts, fluids, context, border, blocks,
+-                );
+-                finish(t)
+-            });
+-        }
++        ClientStep { world, collision, assets, facts, fluids, context, border, blocks }
++            .tick(tnts, &[], expired);
+     }
+
+     fn begin_tick(&mut self) {
+diff --git a/crates/horizon-client/src/game/entities/tnt.rs b/crates/horizon-client/src/game/entities/tnt.rs
+--- a/crates/horizon-client/src/game/entities/tnt.rs
++++ b/crates/horizon-client/src/game/entities/tnt.rs
+@@ -13,6 +13,9 @@
+ use horizon_world::level::flags as level_flags;
+
+ pub(super) use horizon_gameplay::tnt::PrimedTnt;
++#[path = "tnt_forecast.rs"]
++mod forecast;
++pub(super) use forecast::Forecast;
+
+ /// A frame can pick the same list many times (block focus, attack and HUD).
+ /// Cache only the possible rows near the camera. The actual ray, vehicle
+@@ -1387,20 +1390,23 @@
+         };
+         // A distant box selects the full collision and immersion path.
+         let far = horizon_core::geometry::Aabb::new(Vec3::new(8., 11., 8.), Vec3::new(9., 12., 9.));
+-        for _ in 0..4 {
++        let client=horizon_gameplay::tnt::ClientStep {
++            world:&world,collision:&collision,assets:&assets,facts:&facts,
++            fluids:&motion.fluids,context:&context,border:Some(&border),blocks:Some(&motion.blocks),
++        };
++        // A partial group on the first removal, the normal path, exactly
++        // four worker chunks and finally every remaining fuse at expiry.
++        for take in [1031,0,4096,usize::MAX] {
+             let mut removed = Vec::new();
+-            PrimedTnt::tick_client_list(
+-                &mut batch,
+-                &world,
+-                &collision,
+-                &assets,
+-                &facts,
+-                &motion.fluids,
+-                &context,
+-                Some(&border),
+-                Some(&motion.blocks),
+-                |t| removed.push(state(t)),
+-            );
++            let mut ready=Vec::new();
++            let take=plain.len().min(take);
++            let before=plain.iter().map(state).collect::<Vec<_>>();
++            for rows in plain[..take].chunks(2111) {
++                client.prepare(rows,&mut ready);
++            }
++            assert_eq!(ready.len(),take);
++            assert!(plain.iter().map(state).eq(before));
++            client.tick(&mut batch,&ready, |t|removed.push(state(t)));
+             let mut expected = Vec::new();
+             plain.retain_mut(|t| {
+                 t.tick_among(
+diff --git a/crates/horizon-client/src/game.rs b/crates/horizon-client/src/game.rs
+--- a/crates/horizon-client/src/game.rs
++++ b/crates/horizon-client/src/game.rs
+@@ -1953,6 +1953,7 @@
+     /// `tnts` by network id, likewise.
+     tnt_index: mob_index::IdIndex,
+     tnt_picks: RefCell<tnt::PickRows>,
++    tnt_forecast: tnt::Forecast,
+     /// `dropped` by network id, likewise.
+     dropped_index: mob_index::IdIndex,
+     /// `orbs` by network id, likewise.
+@@ -12717,6 +12718,7 @@
+             falling_index: Default::default(),
+             tnt_index: Default::default(),
+             tnt_picks: Default::default(),
++            tnt_forecast: Default::default(),
+             dropped_index: Default::default(),
+             orb_index: Default::default(),
+             falling: Default::default(),
+diff --git a/crates/horizon-client/src/game/world/world_entry.rs b/crates/horizon-client/src/game/world/world_entry.rs
+--- a/crates/horizon-client/src/game/world/world_entry.rs
++++ b/crates/horizon-client/src/game/world/world_entry.rs
+@@ -628,6 +628,8 @@
+         Ok((movement, climbing))
+     }
+     pub(super) fn set_server_items(&mut self, items: Option<Arc<Items>>) {
++        // Even a rebind to the same server inventory replaces movement tables.
++        self.tnt_forecast=Default::default();
+         self.server_motion =
+             items
+                 .as_deref()
+diff --git a/crates/horizon-client/src/game/network/remote/client_level_tick.rs b/crates/horizon-client/src/game/network/remote/client_level_tick.rs
+--- a/crates/horizon-client/src/game/network/remote/client_level_tick.rs
++++ b/crates/horizon-client/src/game/network/remote/client_level_tick.rs
+@@ -151,9 +151,10 @@
+         } else {
+             true
+         };
+-        #[cfg(feature = "testing")]
+         if !advance || !automatic {
++            #[cfg(feature = "testing")]
+             self.note_tnt_hold(automatic && !advance);
++            self.prepare_client_motion(automatic && !advance);
+         }
+         let running = running && advance;
+         self.boss_overlay.tick_darken(running);
+diff --git a/crates/horizon-client/src/game/network/remote_projectiles.rs b/crates/horizon-client/src/game/network/remote_projectiles.rs
+--- a/crates/horizon-client/src/game/network/remote_projectiles.rs
++++ b/crates/horizon-client/src/game/network/remote_projectiles.rs
+@@ -857,28 +857,19 @@
+                     .is_some_and(|r| r.receives_level_timing()));
+         #[cfg(feature = "testing")]
+         let prediction = self.start_tnt_step();
+-        let (world, collision, assets, facts, fluids, border, blocks) = (
+-            &self.world,
+-            self.collision,
+-            &self.pack.assets,
+-            self.res.facts(),
+-            &self.res.motion().fluids,
+-            Some(self.border.geometry()),
+-            Some(world_movement!(self)),
+-        );
++        let ready=self.valid_motion_count();
++        let motion=horizon_gameplay::tnt::ClientStep {
++            world:&self.world, collision:self.collision, assets:&self.pack.assets,
++            facts:self.res.facts(), fluids:&self.res.motion().fluids,
++            context:&self.loop_context,border:Some(self.border.geometry()),
++            blocks:Some(world_movement!(self)),
++        };
+         let mut remote = self.remote.as_mut();
+         let start = remote.as_ref().map_or(0, |r| r.discarded.flashes().len());
+         let mut tnt = horizon_client::spans::laps();
+-        horizon_gameplay::tnt::PrimedTnt::tick_client_list(
++        motion.tick(
+             self.tnts.compact(),
+-            world,
+-            collision,
+-            assets,
+-            facts,
+-            fluids,
+-            &self.loop_context,
+-            border,
+-            blocks,
++            &self.tnt_forecast.ready[..ready],
+             |t| {
+                 if let Some(r) = remote.as_mut()
+                     // Completion is admitted only for tracked TNT. Removal and
+@@ -894,10 +885,11 @@
+         if let Some(r) = remote {
+             r.discarded.finish_run(start);
+         }
++        self.tnt_forecast.finish(self.tnts.len());
+         tnt.lap("predict_tnt");
+         #[cfg(feature = "testing")]
+         if let Some(step) = prediction {
+-            self.finish_tnt_step(step);
++            self.finish_tnt_step(step,ready);
+         }
+         // PrimedTnt.tick: while the fuse is still lit, a client adds one SMOKE
+         // particle at (x, y + 0.5, z). The server's Level.addParticle never
+diff --git a/crates/horizon-client/src/game/runtime/agent/tnt_bench.rs b/crates/horizon-client/src/game/runtime/agent/tnt_bench.rs
+--- a/crates/horizon-client/src/game/runtime/agent/tnt_bench.rs
++++ b/crates/horizon-client/src/game/runtime/agent/tnt_bench.rs
+@@ -118,7 +118,7 @@
+         })
+     }
+
+-    pub(in crate::game) fn finish_tnt_step(&mut self, step: Step) {
++    pub(in crate::game) fn finish_tnt_step(&mut self, step: Step, prepared:usize) {
+         let elapsed = step.start.elapsed();
+         let Some(probe) = self.agent.tnt_prediction.as_mut() else {
+             return;
+@@ -136,7 +136,7 @@
+         });
+         probe.rows.push(json!({
+             "frame": self.frames, "before": step.before, "after": self.tnts.len(),
+-            "predict_ms": elapsed.as_secs_f64() * 1000.0, "stable_frames": frames, "stable_ms": ms
++            "predict_ms": elapsed.as_secs_f64() * 1000.0, "stable_frames": frames, "stable_ms": ms, "prepared": prepared
+         }));
+     }
+ }
+diff --git a/crates/horizon-gameplay/src/tnt/prediction.rs b/crates/horizon-gameplay/src/tnt/prediction.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/horizon-gameplay/src/tnt/prediction.rs
+@@ -0,0 +1,264 @@
++//! Client prediction with an optional, precomputed prefix. The same update
++//! runs for prepared rows and the suffix, against the same immutable level.
++//! Only the normal client tick edits live entities and delivers removals.
++use super::*;
++
++/// The dynamic fields changed by a client tick. The live owner, attachment
++/// lifetime, join order and renderer metadata stay on the original entity.
++#[derive(Clone, Copy)]
++pub struct ClientMotion {
++    position: Vec3,
++    velocity: Vec3,
++    stuck: Vec3,
++    support: horizon_world::ground_support::GroundState,
++    fall_distance: f64,
++    ticks: u32,
++    fuse: i32,
++    on_ground: bool,
++    in_water: bool,
++}
++impl ClientMotion {
++    #[inline]
++    fn after(t: &PrimedTnt) -> Self {
++        Self {
++            position: t.position,
++            velocity: t.velocity,
++            stuck: t.stuck,
++            support: t.support,
++            fall_distance: t.fall_distance,
++            ticks: t.ticks,
++            fuse: t.fuse,
++            on_ground: t.on_ground,
++            in_water: t.in_water,
++        }
++    }
++
++    #[inline]
++    fn apply(self, t: &mut PrimedTnt) {
++        t.previous = t.position;
++        t.position = self.position;
++        t.velocity = self.velocity;
++        t.stuck = self.stuck;
++        t.support = self.support;
++        t.fall_distance = self.fall_distance;
++        t.ticks = self.ticks;
++        t.fuse = self.fuse;
++        t.on_ground = self.on_ground;
++        t.in_water = self.in_water;
++    }
++}
++
++#[derive(Clone, Copy)]
++pub struct ClientStep<'a> {
++    pub world: &'a horizon_client::world::World,
++    pub collision: &'a horizon_world::block_collision::BlockCollisionRegistry<'a>,
++    pub assets: &'a horizon_client::assets::Assets,
++    pub facts: &'a horizon_client::blocks::BlockFacts,
++    pub fluids: &'a horizon_client::motion::FluidResources,
++    pub context: &'a horizon_world::native_load_context::LoopContext,
++    pub border: Option<&'a horizon_core::geometry::border::BorderGeometry>,
++    pub blocks: Option<&'a horizon_world::movement_properties::BoundMovementProperties>,
++}
++
++struct Batch<'a> {
++    step: ClientStep<'a>,
++    blocks: &'a horizon_world::movement_properties::BoundMovementProperties,
++    speed: f32,
++}
++impl Batch<'_> {
++    #[inline]
++    fn advance(&self, t: &mut PrimedTnt, air: &mut Option<ClientAir>, floors: &mut FlatFloors) {
++        let ClientStep {
++            world,
++            collision,
++            assets,
++            facts,
++            fluids,
++            context,
++            border,
++            ..
++        } = self.step;
++        let blocks = self.blocks;
++        let speed = self.speed;
++        let mut wanted = t.velocity;
++        wanted.y -= t.get_gravity();
++        if t.stuck.length_squared() <= 1.0e-7 {
++            if t.support.supporting_block.is_none()
++                && t.clear_sweep(world, wanted, border, Some(air))
++            {
++                t.begin_tick();
++                t.advance_in_air(t.velocity, false, |_| Some(speed));
++                return;
++            }
++            if floors.supports(t, world, collision, facts, wanted, border) {
++                t.begin_tick();
++                t.slide(world, t.velocity, blocks, context);
++                return;
++            }
++        }
++        let _ = t.tick(
++            world,
++            collision,
++            assets,
++            facts,
++            fluids,
++            context,
++            border,
++            Some(blocks),
++        );
++    }
++}
++
++impl<'a> ClientStep<'a> {
++    fn batch(self) -> Option<Batch<'a>> {
++        let Self {
++            world,
++            collision,
++            fluids,
++            context,
++            blocks,
++            ..
++        } = self;
++        if context.side() == horizon_world::native_load_context::LoopSide::Client
++            && [
++                mod_api::HookId::BlockSpeedFactor,
++                mod_api::HookId::PowderSnowWalkable,
++                mod_api::HookId::FluidFlow,
++            ]
++            .into_iter()
++            .all(|hook| {
++                !mod_api::__private::has_scoped_hook(hook) && !mod_api::__private::listened(hook)
++            })
++            && !collision.may_collide(world.air)
++            && fluids.fluid(world.air).kind() == horizon_world::fluid::FluidKind::Empty
++            && let Some(blocks) = blocks
++        {
++            // Air has one bound speed factor throughout this generation.
++            let speed =
++                horizon_client::motion::air_speed_factor_at(world, blocks, context, Vec3::ZERO);
++
++            Some(Batch {
++                step: self,
++                blocks,
++                speed,
++            })
++        } else {
++            None
++        }
++    }
++
++    /// Append the next poses of detached copies. No subscriber is called
++    /// speculatively. A caller must invalidate the prefix on any input write.
++    pub fn prepare(self, rows: &[PrimedTnt], ready: &mut Vec<ClientMotion>) {
++        if !mod_api::__private::mods().is_empty() {
++            return;
++        }
++        let Some(batch) = self.batch() else {
++            return;
++        };
++        let advance = |part: &[PrimedTnt], out: &mut Vec<ClientMotion>| {
++            let mut air = None;
++            let mut floors = FlatFloors::default();
++            for t in part {
++                let mut next = t.clone();
++                batch.advance(&mut next, &mut air, &mut floors);
++                out.push(ClientMotion::after(&next));
++            }
++        };
++        if rows.len() < 2048 || !horizon_client::par::can_share_frame() {
++            advance(rows, ready);
++        } else {
++            // extend_frame divides its output's entire spare capacity
++            // among its workers. Keep that proportional to this slice.
++            let mut block = Vec::new();
++            horizon_client::par::extend_frame(rows, true, &mut block, advance);
++            ready.append(&mut block);
++        }
++    }
++
++    pub fn tick(
++        self,
++        tnts: &mut horizon_client::join_seq::JoinList<PrimedTnt>,
++        ready: &[ClientMotion],
++        mut expired: impl FnMut(&PrimedTnt),
++    ) {
++        let Self {
++            world,
++            collision,
++            assets,
++            facts,
++            fluids,
++            context,
++            border,
++            blocks,
++        } = self;
++        let finish = |t: &PrimedTnt| {
++            if t.fuse <= 0 {
++                expired(t);
++                return false;
++            }
++            true
++        };
++
++        if tnts.len() >= 4096
++            && let Some(batch) = self.batch()
++        {
++            debug_assert!(ready.len() <= tnts.len());
++            if !horizon_client::par::can_share_frame() {
++                let mut finish = finish;
++                let mut air = None;
++                let mut floors = FlatFloors::default();
++                let mut staged = ready.iter();
++                tnts.retain_mut(|t| {
++                    if let Some(m) = staged.next() {
++                        m.apply(t);
++                    } else {
++                        batch.advance(t, &mut air, &mut floors);
++                    }
++                    finish(t)
++                });
++                return;
++            }
++            let mut removals = Vec::new();
++            let chunks: Vec<_> = tnts
++                .chunks_mut(1024)
++                .enumerate()
++                .map(|(i, p)| (i * 1024, std::sync::Mutex::new(p)))
++                .collect();
++            horizon_client::par::extend_frame(&chunks, true, &mut removals, |part, out| {
++                let mut air = None;
++                let mut floors = FlatFloors::default();
++                let mut any = false;
++                for &(start, ref chunk) in part {
++                    let mut rows = chunk
++                        .lock()
++                        .unwrap_or_else(std::sync::PoisonError::into_inner);
++                    if start < ready.len() {
++                        for m in &ready[start..ready.len().min(start + 1024)] {
++                            let t = rows.next().expect("prepared TNT fits the original chunk");
++                            m.apply(t);
++                            any |= t.fuse <= 0;
++                        }
++                    }
++                    for t in rows.by_ref() {
++                        batch.advance(t, &mut air, &mut floors);
++                        any |= t.fuse <= 0;
++                    }
++                }
++                out.push(any);
++            });
++            drop(chunks);
++            if removals.contains(&true) {
++                tnts.retain(finish);
++            }
++        } else {
++            let mut finish = finish;
++            tnts.retain_mut(|t| {
++                let _ = t.tick(
++                    world, collision, assets, facts, fluids, context, border, blocks,
++                );
++                finish(t)
++            });
++        }
++    }
++}
+diff --git a/crates/horizon-client/src/game/entities/tnt_forecast.rs b/crates/horizon-client/src/game/entities/tnt_forecast.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/horizon-client/src/game/entities/tnt_forecast.rs
+@@ -0,0 +1,250 @@
++//! During a slow Horizon turn, spend a small part of a held client's
++//! idle level tick on the next TNT movement. Do not publish a pose, touch
++//! a resident entity, run a hook or emit smoke until the actual level tick.
++use crate::game::{Game, WorldTables};
++use horizon_client::{assets::Assets, chunk::ColumnLayout, join_seq::ListStamp};
++use horizon_gameplay::tnt::{ClientMotion, ClientStep};
++use std::sync::{Arc, Weak};
++use std::time::{Duration, Instant};
++
++const MIN_ROWS: usize = 32_768;
++const FIRST: usize = 512;
++const MAX_SLICE: usize = 16_384;
++
++#[derive(PartialEq, Eq)]
++struct Inputs {
++    rows: ListStamp,
++    blocks: (u64, u64),
++    layout: ColumnLayout,
++    air: u32,
++    lava: bool,
++    center: [u64; 2],
++    size: u64,
++    absolute: i32,
++}
++
++struct Hold {
++    inputs: Inputs,
++    assets: Weak<Assets>,
++    tables: Option<Weak<WorldTables>>,
++}
++
++impl Hold {
++    fn matches(&self, game: &Game<'_>) -> bool {
++        self.assets.as_ptr() == Arc::as_ptr(&game.pack.assets)
++            && self.tables.as_ref().map(Weak::as_ptr) == game.world_tables.as_ref().map(Arc::as_ptr)
++            && game.motion_inputs().as_ref() == Some(&self.inputs)
++    }
++}
++
++#[derive(Default)]
++pub(in crate::game) struct Forecast {
++    hold: Option<Hold>,
++    pub(in crate::game) ready: Vec<ClientMotion>,
++    next: usize,
++}
++impl Forecast {
++    pub(in crate::game) fn finish(&mut self, remaining: usize) {
++        if self.ready.capacity() == 0 && self.hold.is_none() {
++            return;
++        }
++        if remaining < MIN_ROWS || self.hold.is_none() {
++            *self = Self::default();
++        } else {
++            self.ready.clear();
++            self.hold = None;
++        }
++    }
++}
++
++fn capacity(available_mb: u64) -> usize {
++    // Never ask for more than 1/32 of free memory or 128 MiB.
++    (available_mb.min(4096) as usize * 32768) / size_of::<ClientMotion>()
++}
++fn slice_size(n: usize, elapsed: Duration) -> usize {
++    // Target two milliseconds per held tick. Allow abrupt cuts, but
++    // grow slowly when a batch was lucky or a clock reading was coarse.
++    let measured = elapsed.as_nanos().max(1);
++    (2_000_000_u128 * n as u128 / measured).clamp(64, (n * 2).clamp(64, MAX_SLICE) as u128) as usize
++}
++
++impl Game<'_> {
++    fn motion_inputs(&self) -> Option<Inputs> {
++        let world = &self.world;
++        let border = self.border.geometry();
++        if self.tnts.len()<MIN_ROWS || self.export.is_some()
++            || !mod_api::__private::mods().is_empty()
++            || self.remote.as_ref().is_none_or(|r| r.session.is_recording())
++            || border.lerp_time()!=0
++            || world.chunks.alias().is_some()
++            || !world.moving_pistons.is_empty() || !world.moving_piston_fallback.is_empty()
++            || !world.shulkers.is_empty()
++            // Dynamic block-entity collision shapes aren't writes to a column.
++            || world.block_entities.entries().enumerate().any(|(i,(_,be))|
++                i>=512 || matches!(be,horizon_client::containers::BlockEntity::Mod(_)))
++        {
++            return None;
++        }
++        Some(Inputs {
++            rows: self.tnts.stamp(),
++            blocks: world.chunks.touch_cursor(),
++            layout: world.layout(),
++            air: world.air.0,
++            lava: world.fast_lava,
++            center: border.center().map(f64::to_bits),
++            size: border.size().to_bits(),
++            absolute: border.absolute_max(),
++        })
++    }
++
++    // Check again after inbound data, input and the pre-tick hooks. Changing
++    // a single row, voxel, pack or bound movement table rejects every result.
++    pub(in crate::game) fn valid_motion_count(&self) -> usize {
++        if !self.tnt_forecast.ready.is_empty()
++            && self
++                .tnt_forecast
++                .hold
++                .as_ref()
++                .is_some_and(|h| h.matches(self))
++        {
++            self.tnt_forecast.ready.len()
++        } else {
++            0
++        }
++    }
++
++    pub(in crate::game) fn prepare_client_motion(&mut self, held: bool) {
++        if !held || self.tnts.len() < MIN_ROWS {
++            if self.tnt_forecast.ready.capacity() > 0 || self.tnt_forecast.hold.is_some() {
++                self.tnt_forecast = Forecast::default();
++            }
++            return;
++        }
++        let memory = horizon_threads::memory_budget::status();
++        let cap = capacity(memory.available_mb.unwrap_or_default());
++        if memory.pressure != horizon_threads::memory_budget::Pressure::Normal || cap < MIN_ROWS {
++            self.tnt_forecast = Forecast::default();
++            return;
++        }
++        self.prepare_with_cap(cap);
++    }
++
++    fn prepare_with_cap(&mut self, cap: usize) {
++        if !self
++            .tnt_forecast
++            .hold
++            .as_ref()
++            .is_some_and(|h| h.matches(self))
++        {
++            let Some(inputs) = self.motion_inputs() else {
++                self.tnt_forecast = Forecast::default();
++                return;
++            };
++            // Wait for two matching samples before doing speculative work.
++            self.tnt_forecast.ready.clear();
++            self.tnt_forecast.hold = Some(Hold {
++                inputs,
++                assets: Arc::downgrade(&self.pack.assets),
++                tables: self.world_tables.as_ref().map(Arc::downgrade),
++            });
++            return;
++        }
++        let f = &mut self.tnt_forecast;
++        let n = self.tnts.len().min(cap);
++        let start = f.ready.len();
++        if start >= n {
++            return;
++        }
++        if f.ready.try_reserve_exact(n - start).is_err() {
++            *f = Forecast::default();
++            return;
++        }
++        let step = ClientStep {
++            world: &self.world,
++            collision: self.collision,
++            assets: &self.pack.assets,
++            facts: self.res.facts(),
++            fluids: &self.res.motion().fluids,
++            context: &self.loop_context,
++            border: Some(self.border.geometry()),
++            blocks: Some(world_movement!(self)),
++        };
++        let t = Instant::now();
++        let mut skip = start;
++        let mut left = (n - start).min(if f.next == 0 { FIRST } else { f.next });
++        for rows in self.tnts.parts().slices() {
++            if skip >= rows.len() {
++                skip -= rows.len();
++                continue;
++            }
++            let take = left.min(rows.len() - skip);
++            let before = f.ready.len();
++            step.prepare(&rows[skip..skip + take], &mut f.ready);
++            if f.ready.len() != before + take {
++                *f = Forecast::default();
++                return;
++            }
++            left -= take;
++            if left == 0 {
++                break;
++            }
++            skip = 0;
++        }
++        if f.ready.len() < n {
++            f.next = slice_size(f.ready.len() - start, t.elapsed());
++        }
++    }
++}
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    #[ignore = "daily"]
++    fn held_tnt_rejects_stale_motion_before_release() {
++        crate::game::native_entity_refs::tests::with_client_game(|game| {
++            let (client, _server) = horizon_protocol::connection::Pipe::pair();
++            game.connect_local(client, "PredictionTest").unwrap();
++            game.tnts.clear();
++            game.add_primed_tnt(
++                horizon_core::position::BlockPos::new(5, 163, 3),
++                0.,
++                7,
++                None,
++                None,
++            );
++            let first = game.tnts.first().unwrap().clone();
++            for i in 1..MIN_ROWS {
++                let mut t = first.clone();
++                t.id = i as u32 + 100;
++                t.join = horizon_client::join_seq::JoinSeq::next();
++                game.tnts.push(t);
++            }
++            let arm = |g: &mut Game<'_>| {
++                g.tnt_forecast = Forecast::default();
++                let stamp = g.tnts.stamp();
++                g.prepare_with_cap(MIN_ROWS);
++                assert_eq!(g.valid_motion_count(), 0);
++                g.prepare_with_cap(MIN_ROWS);
++                assert_eq!(g.valid_motion_count(), FIRST);
++                assert_eq!(stamp, g.tnts.stamp());
++                assert_eq!(g.tnts.first().unwrap().fuse, first.fuse);
++            };
++            arm(game);
++            game.tnts.get_mut(17).unwrap().velocity.y += 0.1;
++            assert_eq!(game.valid_motion_count(), 0);
++            arm(game);
++            game.world.chunks.clear();
++            assert_eq!(game.valid_motion_count(), 0);
++            arm(game);
++            game.border.set_center([40.0, 5.0]);
++            assert_eq!(game.valid_motion_count(), 0);
++            arm(game);
++            game.set_server_items(None);
++            assert_eq!(game.valid_motion_count(), 0);
++            arm(game);
++            game.prepare_client_motion(false);
++            assert_eq!(game.tnt_forecast.ready.capacity(), 0);
++        });
++    }
++}

@@ -1,0 +1,152 @@
+{
+  "candidate": "45635ce7d566436d72133bf881c121a7a973b62c",
+  "kind": "Single Windows idle thread. Gameplay movement with local 26.4.1 resources. Full collision scan forced by a remote collider used as a separate reference for each case. No frame rate or end-to-end speed claim.",
+  "method": "Compare contact against translated unit-block faces with building a translated shape. For short inputs, also use the narrow sweep for each moving axis. Preserve the original swept volume, order and full collision path for special conditions. Column caching was tested separately and left out.",
+  "inputs": "26k recorded poses and velocities replayed in air. Controlled placements and motions for floor, slide and mixed shapes. The four short movement cases use 14k starts each. Full movement, server side, one warm-up then seven comparisons in rotating and reversed order. Stage includes validating returned effects.",
+  "cases": [
+    {
+      "case": "saved",
+      "inputs": 26000,
+      "old_median_thousand_cycles": 9702,
+      "new_median_thousand_cycles": 9772,
+      "pct_lower": -0.7,
+      "pairs_won": 1,
+      "pairs": 7,
+      "column_cache_alone": 9724,
+      "column_cache_with_direct": 9840
+    },
+    {
+      "case": "floor_pass",
+      "inputs": 6500,
+      "old_median_thousand_cycles": 37791,
+      "new_median_thousand_cycles": 33506,
+      "pct_lower": 11.3,
+      "pairs_won": 7,
+      "pairs": 7,
+      "column_cache_alone": 36973,
+      "column_cache_with_direct": 37352
+    },
+    {
+      "case": "slide",
+      "inputs": 6500,
+      "old_median_thousand_cycles": 62664,
+      "new_median_thousand_cycles": 43681,
+      "pct_lower": 30.3,
+      "pairs_won": 7,
+      "pairs": 7,
+      "column_cache_alone": 63168,
+      "column_cache_with_direct": 44027
+    },
+    {
+      "case": "diagonal",
+      "inputs": 6500,
+      "old_median_thousand_cycles": 41626,
+      "new_median_thousand_cycles": 35545,
+      "pct_lower": 14.6,
+      "pairs_won": 7,
+      "pairs": 7,
+      "column_cache_alone": 42960,
+      "column_cache_with_direct": 34846
+    },
+    {
+      "case": "fall",
+      "inputs": 14000,
+      "old_median_thousand_cycles": 64800,
+      "new_median_thousand_cycles": 45675,
+      "pct_lower": 29.5,
+      "pairs_won": 7,
+      "pairs": 7,
+      "column_cache_alone": 60147,
+      "column_cache_with_direct": 44946
+    },
+    {
+      "case": "slide_short",
+      "inputs": 14000,
+      "old_median_thousand_cycles": 52439,
+      "new_median_thousand_cycles": 36303,
+      "pct_lower": 30.8,
+      "pairs_won": 6,
+      "pairs": 7,
+      "column_cache_alone": 44315,
+      "column_cache_with_direct": 35855
+    },
+    {
+      "case": "sweep_short",
+      "inputs": 14000,
+      "old_median_thousand_cycles": 93792,
+      "new_median_thousand_cycles": 46586,
+      "pct_lower": 50.3,
+      "pairs_won": 7,
+      "pairs": 7,
+      "column_cache_alone": 57479,
+      "column_cache_with_direct": 46012
+    },
+    {
+      "case": "steps",
+      "inputs": 6500,
+      "old_median_thousand_cycles": 304882,
+      "new_median_thousand_cycles": 293609,
+      "pct_lower": 3.7,
+      "pairs_won": 4,
+      "pairs": 7,
+      "column_cache_alone": 305310,
+      "column_cache_with_direct": 289919
+    },
+    {
+      "case": "step_short",
+      "inputs": 14000,
+      "old_median_thousand_cycles": 387339,
+      "new_median_thousand_cycles": 285146,
+      "pct_lower": 26.4,
+      "pairs_won": 7,
+      "pairs": 7,
+      "column_cache_alone": 301800,
+      "column_cache_with_direct": 277565
+    },
+    {
+      "case": "steps_special",
+      "inputs": 1400,
+      "old_median_thousand_cycles": 211857,
+      "new_median_thousand_cycles": 215578,
+      "pct_lower": -1.8,
+      "pairs_won": 2,
+      "pairs": 7,
+      "column_cache_alone": 217510,
+      "column_cache_with_direct": 217541
+    }
+  ],
+  "extra": "136k additional movement pairs divided equally between client and server, including speed threshold ties, signed zero, world-border proximity, water, steps, fences and context-specific shapes. Compared position, velocity, previous position, fall distance, ground and support, stuck motion, water, fuse, ticks, ID, contacts and landing. The direct probe is a separate availability check, not the number of actual calls.",
+  "contact_checks": [
+    {
+      "terrain": "stone",
+      "matched": 44000,
+      "direct_probe_available": 20238,
+      "on_ground": 9939
+    },
+    {
+      "terrain": "steps with gaps",
+      "matched": 44000,
+      "direct_probe_available": 20480,
+      "on_ground": 10480
+    },
+    {
+      "terrain": "mixed",
+      "matched": 24000,
+      "direct_probe_available": 10083,
+      "on_ground": 5827
+    },
+    {
+      "terrain": "mixed near border",
+      "matched": 24000,
+      "direct_probe_available": 6904,
+      "on_ground": 5860
+    }
+  ],
+  "input_count": 109400,
+  "sha256": {
+    "tmp/m122clip/moves.log": "b412811f72295facbc201c772f7da0c4490b1ff6d178fac7bad8f233f60e5037",
+    "tmp/m152edge/moves.log": "86f578780ae1a206722a9b3c77d668a02d2804b4ee84666ead807f753a6a3673",
+    "scratch/m122.rs": "aa8b6923d83202372139714aff625bb6373171e6eba872a37010d4e7610d6973",
+    "scratch/m152.rs": "6ebe03143e28097d3b5dc9729dfb94ea94e02583d77a670645a8df2ae631de67"
+  }
+}

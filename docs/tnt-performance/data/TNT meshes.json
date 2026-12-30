@@ -1,0 +1,143 @@
+{
+  "kind": "Isolated CPU instance submission on Windows x64, small capped Idle worker. Includes cache selection. Excludes pose preparation, GPU work and frame presentation.",
+  "local_revision": "deccdae2c539a88ea6b18a9016afed6c96c7ad35",
+  "comparison": "Previous two-slot cache versus two slots for equal scales or 32 slots for multiple exact scales in the first 32 charges. Reversed evaluation order and buffer addresses. Two warmups then 32 measured pairs per scene.",
+  "check": "Matched output arrays, mesh lookups, merge boundaries and draw commands in every pair. Synthetic cube positions, light and join keys. CPU fallback is modeled with placeholders. Check the actual asset stream separately.",
+  "result": "Fewer cycles in all eight varied-fuse scenarios. No reliable improvement in the four uniform cases.",
+  "source_sha256": "eed23510194b60d29729a664c1849ad177ba87bc65670258a341a93415ef1f8a",
+  "log_sha256": "761128c39788ef158c93dc3b0c20f5050286177e1d8928937a3e3f24b0f16ced",
+  "results": [
+    {
+      "visible": 32970,
+      "fuses": "all 3",
+      "join_gap": 1402,
+      "mesh_capacity": 64,
+      "old_thousand_thread_cycles": 270,
+      "new_thousand_thread_cycles": 272,
+      "percent_reduction": -0.7,
+      "lower_cycle_cost_pairs": 13,
+      "pairs": 32
+    },
+    {
+      "visible": 314921,
+      "fuses": "all 3",
+      "join_gap": 3000000,
+      "mesh_capacity": 64,
+      "old_thousand_thread_cycles": 3730,
+      "new_thousand_thread_cycles": 3835,
+      "percent_reduction": -2.8,
+      "lower_cycle_cost_pairs": 17,
+      "pairs": 32
+    },
+    {
+      "visible": 310304,
+      "fuses": "all 64",
+      "join_gap": 3000000,
+      "mesh_capacity": 64,
+      "old_thousand_thread_cycles": 3766,
+      "new_thousand_thread_cycles": 3650,
+      "percent_reduction": 3.1,
+      "lower_cycle_cost_pairs": 18,
+      "pairs": 32
+    },
+    {
+      "visible": 310000,
+      "fuses": "all 3",
+      "join_gap": 13,
+      "mesh_capacity": 64,
+      "old_thousand_thread_cycles": 10053,
+      "new_thousand_thread_cycles": 10854,
+      "percent_reduction": -8.0,
+      "lower_cycle_cost_pairs": 14,
+      "pairs": 32
+    },
+    {
+      "visible": 99568,
+      "fuses": "0 to 9",
+      "join_gap": 20070,
+      "mesh_capacity": 64,
+      "old_thousand_thread_cycles": 3961,
+      "new_thousand_thread_cycles": 2131,
+      "percent_reduction": 46.2,
+      "lower_cycle_cost_pairs": 31,
+      "pairs": 32
+    },
+    {
+      "visible": 133927,
+      "fuses": "0 to 19",
+      "join_gap": 4121,
+      "mesh_capacity": 64,
+      "old_thousand_thread_cycles": 7599,
+      "new_thousand_thread_cycles": 3890,
+      "percent_reduction": 48.8,
+      "lower_cycle_cost_pairs": 32,
+      "pairs": 32
+    },
+    {
+      "visible": 321041,
+      "fuses": "0 to 81",
+      "join_gap": 2517,
+      "mesh_capacity": 64,
+      "old_thousand_thread_cycles": 10763,
+      "new_thousand_thread_cycles": 7451,
+      "percent_reduction": 30.8,
+      "lower_cycle_cost_pairs": 31,
+      "pairs": 32
+    },
+    {
+      "visible": 239987,
+      "fuses": "0 to 13",
+      "join_gap": 777,
+      "mesh_capacity": 3,
+      "old_thousand_thread_cycles": 13959,
+      "new_thousand_thread_cycles": 11259,
+      "percent_reduction": 19.3,
+      "lower_cycle_cost_pairs": 30,
+      "pairs": 32
+    },
+    {
+      "visible": 34010,
+      "fuses": "0 to 9",
+      "join_gap": 1231,
+      "mesh_capacity": 0,
+      "old_thousand_thread_cycles": 1355,
+      "new_thousand_thread_cycles": 1035,
+      "percent_reduction": 23.6,
+      "lower_cycle_cost_pairs": 30,
+      "pairs": 32
+    },
+    {
+      "visible": 63238,
+      "fuses": "extreme",
+      "join_gap": 2625,
+      "mesh_capacity": 64,
+      "old_thousand_thread_cycles": 3559,
+      "new_thousand_thread_cycles": 1875,
+      "percent_reduction": 47.3,
+      "lower_cycle_cost_pairs": 28,
+      "pairs": 32
+    },
+    {
+      "visible": 417230,
+      "fuses": "0 to 9",
+      "join_gap": 3000000,
+      "mesh_capacity": 64,
+      "old_thousand_thread_cycles": 23796,
+      "new_thousand_thread_cycles": 13649,
+      "percent_reduction": 42.6,
+      "lower_cycle_cost_pairs": 32,
+      "pairs": 32
+    },
+    {
+      "visible": 61217,
+      "fuses": "0 to 73",
+      "join_gap": 669,
+      "mesh_capacity": 64,
+      "old_thousand_thread_cycles": 1408,
+      "new_thousand_thread_cycles": 715,
+      "percent_reduction": 49.2,
+      "lower_cycle_cost_pairs": 32,
+      "pairs": 32
+    }
+  ]
+}

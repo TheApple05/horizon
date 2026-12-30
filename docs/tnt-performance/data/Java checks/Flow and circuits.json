@@ -1,0 +1,56 @@
+{
+  "fluid": {
+    "case": "fluid",
+    "head": "b6ce27bee3bf4f07d32b3a9b87f3e5b5c250a368",
+    "start": "2026-12-29T03:10:52.4271119-08:00",
+    "end": "2026-12-29T03:21:40.1894296-08:00",
+    "exit": 0,
+    "log": [
+      "client: 591,142 fluid-flow output lines match Rust",
+      "server: 591,142 fluid-flow output lines match Rust",
+      "Picked up JAVA_TOOL_OPTIONS: -XX:ActiveProcessorCount=2 -Djava.awt.headless=true",
+      "Scoped fluid flow parity passed: <lab>/h/.local/oracle-java7/rust-fluid-flow-parity/report.json"
+    ],
+    "java": "openjdk 25.0.5.1 2026-11-17 LTS",
+    "rustc": "rustc 1.99.1 (58cf8f9c3 2026-10-13)",
+    "minecraft": "26.4.1",
+    "references": [
+      {
+        "side": "client",
+        "jar_sha256": "32a48281531d930e37901a7dda4bfa945f4ad92cbd3bd00308bfcc63a52809a1",
+        "output_sha256": "d53185db6963c52a8c1768b201660e5bc50563b00409be2489d6a86fa20e4200",
+        "matched_output_lines": 591142
+      },
+      {
+        "side": "server",
+        "jar_sha256": "806f583879ef42ce53b9f2bc27d4af5334168e1d1a6ce39112cfa5c9421aca5f",
+        "output_sha256": "d53185db6963c52a8c1768b201660e5bc50563b00409be2489d6a86fa20e4200",
+        "matched_output_lines": 591142
+      }
+    ],
+    "scope": "Actual registered FluidState.getFlow / FlowingFluid.getFlow and solid-face helper over every registered fluid state. Ordered horizontal and downward neighbor reads, fluid families, BLOCKS_FLUID_FLOW tag, IceBlock guard, falling-wall deflection, f32 height differences, vector normalization, wrapping coordinates and injected failures. Block flags and face support are controlled; registry/world support binding, spreading and full gameplay remain pending.",
+    "fixtures": 46614,
+    "fixtures_sha256": {
+      ".local\\oracle-java7\\rust-fluid-flow-parity\\inputs.txt": "187de7e64bc5281d62ad82bc2bd638453e7c25586bdc0d3b9a9134d4a75e58b4",
+      ".local\\oracle-java7\\rust-fluid-flow-parity\\fluid-states.json": "2c6d5f57b3adf5c0e153b8c0a13fb2bf123009ebba8af56c3a86e61c2e865916"
+    },
+    "rust_output_sha256": "e3244a07323c17ba86a492c866f7731bc44b5e9880f6a6127fd6f672ff1eb90e"
+  },
+  "redstone": {
+    "case": "redstone",
+    "head": "b6ce27bee3bf4f07d32b3a9b87f3e5b5c250a368",
+    "start": "2026-12-29T03:21:41.1599831-08:00",
+    "end": "2026-12-29T03:21:58.7702477-08:00",
+    "exit": 0,
+    "log": [
+      "4116/4116 cases match (0 oracle errors)"
+    ],
+    "differences": {},
+    "sha256": {
+      "cases.jsonl": "8d8ccf733b5cbb4e614e224e7cbead1a0921aad936554f0352aa1a07125e694c",
+      "rust.txt": "f4c6b4cf5584d412b592c63f5827e42eeb6164276b2263b0e466edf5a1b649cd",
+      "native.txt": "f4c6b4cf5584d412b592c63f5827e42eeb6164276b2263b0e466edf5a1b649cd"
+    },
+    "cases": 4116
+  }
+}

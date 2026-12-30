@@ -1,0 +1,20 @@
+diff --git a/crates/horizon-client/src/lan/entity.rs b/crates/horizon-client/src/lan/entity.rs
+--- a/crates/horizon-client/src/lan/entity.rs
++++ b/crates/horizon-client/src/lan/entity.rs
+@@ -1289,10 +1289,15 @@
+         {
+             // Only slot 8 changed. Sending 80 explicitly resets a previous
+             // non-default fuse while its metadata snapshot becomes empty.
++            // The sender returns its previous metadata buffer after the
++            // packet went on the wire. Keep a one-entry allocation for a
++            // caller retaining multiple packets until the end of the pass.
+             changed.clear();
++            changed.reserve_exact(1);
++            changed.push((8, serializer::INT, Value::Int(i32::from(fuse))));
+             out.push(play::Clientbound::SetEntityData(SetEntityData {
+                 id: e.id,
+-                values: vec![(8, serializer::INT, Value::Int(i32::from(fuse)))],
++                values: std::mem::take(changed),
+             }));
+             self.meta = Cow::Borrowed(if fuse == 80 { &[] } else { counter_slice(fuse) });
+         } else if dirty {

@@ -1,0 +1,1181 @@
+{
+  "kind": "Offscreen, hard CPU cap, 1080p and 12 chunks. Solo Creative and Spectator through blast effects, including save and reload. These are functional trials. Wall-clock steering did not put the two Creative players in the same position on the same server turn.",
+  "note": "First Creative turns with different positions observed by turn 83. Compare matched server inputs separately. At side 20 the ordinary renderer is below the 8192-entry prepared path. The terminal pose counts describe state, not submitted pixels or video.",
+  "first_differing_chain_tick": 90,
+  "cases": [
+    {
+      "path": "f110n0",
+      "binary": "opt15b.exe",
+      "sha256": "2c21751092c105e6a27350d8c11019b65f3c0a265ab2e663228fdfd49f673ba7",
+      "scene": "chain",
+      "flight": "creative",
+      "start": {
+        "audit": true,
+        "initial_live": 0,
+        "loot_census": true,
+        "owner_flight": {
+          "creative": true,
+          "flying": true,
+          "spectator": false
+        },
+        "start_id": 100001,
+        "tnt_row_bytes": 256
+      },
+      "before": {
+        "counts": {
+          "minecraft:tnt": 8000,
+          "minecraft:stone": 1200
+        },
+        "digest": "2f944dc5acd1d763ce87035b81929f050cccb2186a8d30e222eb0689769f9145"
+      },
+      "contacts": 584274,
+      "hits": 9200,
+      "primed": 8000,
+      "blasts": 8000,
+      "last_active": 131,
+      "final_live": 0,
+      "motion": {
+        "samples": 123,
+        "start": [
+          0.5,
+          201.0,
+          28.5
+        ],
+        "end": [
+          4.508528631779337,
+          209.24433169821273,
+          27.531897931679744
+        ],
+        "path": 23.220894393323125,
+        "largest_step": 1.2248904220976946,
+        "rise": 8.244331698212733,
+        "descent": 0.0,
+        "right": 11.580876305036902,
+        "reversal": 7.555982859411974,
+        "yaw_range": 45.0,
+        "flying_samples": 123
+      },
+      "during_blast": {
+        "first_s": 4.031404800000018,
+        "last_s": 6.5434236000000965,
+        "changes": 32,
+        "motion": {
+          "samples": 39,
+          "start": [
+            0.5,
+            201.0,
+            28.5
+          ],
+          "end": [
+            8.655077026466925,
+            209.24433169821273,
+            28.323379333122766
+          ],
+          "path": 18.99940076144707,
+          "largest_step": 1.2248904220976946,
+          "rise": 8.244331698212733,
+          "descent": 0.0,
+          "right": 11.580876305036902,
+          "reversal": 3.423955873711142,
+          "yaw_range": 45.0,
+          "flying_samples": 39
+        },
+        "turn_ms": {
+          "n": 2,
+          "avg": 29.841399998986162,
+          "p50": 29.841399998986162,
+          "p95": 30.61129999696277,
+          "p99": 30.61129999696277,
+          "worst": 30.61129999696277,
+          "worst_1pct_mean": 30.61129999696277,
+          "over_50": 0,
+          "over_100": 0
+        },
+        "control_ms": {
+          "n": 39,
+          "avg": 15.160930769455332,
+          "p50": 18.316599991521798,
+          "p95": 27.298200002405792,
+          "p99": 29.666100002941675,
+          "worst": 29.666100002941675,
+          "worst_1pct_mean": 29.666100002941675,
+          "over_50": 0,
+          "over_100": 0
+        }
+      },
+      "turns": [
+        {
+          "sent": 5.093828099998063,
+          "degrees": -24.0,
+          "observed": -24.0,
+          "intervening_frames": 16,
+          "observed_ms": 29.071500001009554
+        },
+        {
+          "sent": 6.104802700006985,
+          "degrees": 45.0,
+          "observed": 45.0,
+          "intervening_frames": 21,
+          "observed_ms": 30.61129999696277
+        },
+        {
+          "sent": 6.774340400006622,
+          "degrees": -21.0,
+          "observed": -21.0,
+          "intervening_frames": 60,
+          "observed_ms": 19.75710000260733
+        }
+      ],
+      "control_ms": {
+        "n": 25,
+        "avg": 15.97122400009539,
+        "p50": 18.316599991521798,
+        "p95": 25.427999993553385,
+        "p99": 25.662100000772625,
+        "worst": 25.662100000772625,
+        "worst_1pct_mean": 25.662100000772625,
+        "over_50": 0,
+        "over_100": 0
+      },
+      "effect_samples": {
+        "emitters": {
+          "first": 4.033088800002588,
+          "updates": 32,
+          "peak": 5051,
+          "while_held": 2145
+        },
+        "sprites": {
+          "first": 4.094855600007577,
+          "updates": 40,
+          "peak": 100176,
+          "while_held": 24300
+        },
+        "explosion_sounds": {
+          "first": 4.031404800000018,
+          "updates": 32,
+          "peak": 5051,
+          "while_held": 2091
+        }
+      },
+      "expired_without_pose_samples": 0,
+      "terrain": {
+        "counts": {},
+        "digest": "21aa2688db4d7f794f753623ab4b5dda6cdd83fc06c2325481f6446ab93c7b2c"
+      },
+      "remaining": 0,
+      "saved_terrain": {
+        "counts": {},
+        "digest": "21aa2688db4d7f794f753623ab4b5dda6cdd83fc06c2325481f6446ab93c7b2c"
+      },
+      "saved_overworld_stacks": 190,
+      "through_exit_peak_mb": 730.53515625,
+      "gap_samples": [
+        {
+          "t": 6.5434,
+          "turn": 130,
+          "live": 1,
+          "tracked": 0,
+          "expired": 1,
+          "poses": 1,
+          "finished": 0
+        }
+      ],
+      "audience": {
+        "viewer": "2",
+        "in_range": 5051,
+        "sounds": 5051,
+        "emitters": 5051
+      },
+      "checks": [
+        "No charges remained.",
+        "Each blast was counted once.",
+        "Every sampled orientation change matched its request.",
+        "Server crater matched client and reloaded terrain."
+      ],
+      "limit": {
+        "game_sha256": "2C21751092C105E6A27350D8C11019B65F3C0A265AB2E663228FDFD49F673BA7",
+        "source": "23a182d530d2d04f392fd2c4ab5a5b0bacb13716",
+        "commit_peak_mib": 1494.6,
+        "hard_mib": 2688,
+        "hard_cpu_percent": 18,
+        "mins": [
+          21165,
+          21459
+        ],
+        "samples": 143
+      },
+      "ticks_sha256": "86855c6748765596e568bf2a70d3f6f5a2fc45dae4cdade91bba1196de9cf358"
+    },
+    {
+      "path": "f110n1",
+      "binary": "stockd.exe",
+      "sha256": "c8cc39cf9070489831f4496b3855b60a2c5cb4b91ed96c8a4a33672a7fcf3851",
+      "scene": "chain",
+      "flight": "creative",
+      "start": {
+        "audit": true,
+        "initial_live": 0,
+        "tnt_row_bytes": 256
+      },
+      "before": {
+        "counts": {
+          "minecraft:tnt": 8000,
+          "minecraft:stone": 1200
+        },
+        "digest": "2f944dc5acd1d763ce87035b81929f050cccb2186a8d30e222eb0689769f9145"
+      },
+      "contacts": 578991,
+      "hits": 9230,
+      "primed": 8000,
+      "blasts": 8000,
+      "last_active": 130,
+      "final_live": 0,
+      "motion": {
+        "samples": 139,
+        "start": [
+          0.5,
+          201.0,
+          28.5
+        ],
+        "end": [
+          2.895549028388925,
+          209.24433169821273,
+          27.24999169077837
+        ],
+        "path": 23.842216974720248,
+        "largest_step": 1.2246308000833204,
+        "rise": 8.244331698212733,
+        "descent": 0.0,
+        "right": 11.041410784382741,
+        "reversal": 8.624303835900907,
+        "yaw_range": 45.0,
+        "flying_samples": 139
+      },
+      "during_blast": {
+        "first_s": 4.031582700001309,
+        "last_s": 7.8471245000109775,
+        "changes": 33,
+        "motion": {
+          "samples": 59,
+          "start": [
+            0.5,
+            201.0,
+            28.5
+          ],
+          "end": [
+            3.3003190551730355,
+            209.24433169821273,
+            27.3358044124858
+          ],
+          "path": 23.428450618198056,
+          "largest_step": 1.2246308000833204,
+          "rise": 8.244331698212733,
+          "descent": 0.0,
+          "right": 11.041410784382741,
+          "reversal": 8.221101333105219,
+          "yaw_range": 45.0,
+          "flying_samples": 59
+        },
+        "turn_ms": {
+          "n": 3,
+          "avg": 32.42959999867404,
+          "p50": 36.160699994070455,
+          "p95": 52.06109999562614,
+          "p99": 52.06109999562614,
+          "worst": 52.06109999562614,
+          "worst_1pct_mean": 52.06109999562614,
+          "over_50": 1,
+          "over_100": 0
+        },
+        "control_ms": {
+          "n": 59,
+          "avg": 13.525562712595152,
+          "p50": 14.726199995493516,
+          "p95": 34.167099991464056,
+          "p99": 40.716000003158115,
+          "worst": 40.716000003158115,
+          "worst_1pct_mean": 40.716000003158115,
+          "over_50": 0,
+          "over_100": 0
+        }
+      },
+      "turns": [
+        {
+          "sent": 5.101420500010136,
+          "degrees": -24.0,
+          "observed": -24.0,
+          "intervening_frames": 6,
+          "observed_ms": 36.160699994070455
+        },
+        {
+          "sent": 6.088071900012437,
+          "degrees": 45.0,
+          "observed": 45.0,
+          "intervening_frames": 14,
+          "observed_ms": 52.06109999562614
+        },
+        {
+          "sent": 6.787746400004835,
+          "degrees": -21.0,
+          "observed": -21.0,
+          "intervening_frames": 5,
+          "observed_ms": 9.067000006325543
+        },
+        {
+          "sent": 7.963415600010194,
+          "degrees": -13.0,
+          "observed": -13.0,
+          "intervening_frames": 42,
+          "observed_ms": 3.899699993780814
+        },
+        {
+          "sent": 8.571947300006286,
+          "degrees": 13.0,
+          "observed": 13.0,
+          "intervening_frames": 96,
+          "observed_ms": 31.18950000498444
+        }
+      ],
+      "control_ms": {
+        "n": 46,
+        "avg": 13.311063043542875,
+        "p50": 13.065550003375392,
+        "p95": 25.908800002071075,
+        "p99": 34.167099991464056,
+        "worst": 34.167099991464056,
+        "worst_1pct_mean": 34.167099991464056,
+        "over_50": 0,
+        "over_100": 0
+      },
+      "effect_samples": {
+        "emitters": {
+          "first": 4.046850900005666,
+          "updates": 32,
+          "peak": 5268,
+          "while_held": 0
+        },
+        "sprites": {
+          "first": 4.1265694000030635,
+          "updates": 60,
+          "peak": 134160,
+          "while_held": 0
+        },
+        "explosion_sounds": {
+          "first": 4.031582700001309,
+          "updates": 33,
+          "peak": 5268,
+          "while_held": 0
+        }
+      },
+      "expired_without_pose_samples": 0,
+      "terrain": {
+        "counts": {
+          "minecraft:dark_oak_leaves": 173,
+          "minecraft:dark_oak_log": 18
+        },
+        "digest": "213841c76f751422542719c1e81892fdc8afb819530ad7ffdca1d13282f9638f"
+      },
+      "remaining": 0,
+      "saved_terrain": {
+        "counts": {
+          "minecraft:dark_oak_leaves": 173,
+          "minecraft:dark_oak_log": 18
+        },
+        "digest": "213841c76f751422542719c1e81892fdc8afb819530ad7ffdca1d13282f9638f"
+      },
+      "saved_overworld_stacks": 211,
+      "through_exit_peak_mb": 748.67578125,
+      "gap_samples": [],
+      "audience": null,
+      "checks": [
+        "No charges remained.",
+        "Each blast was counted once.",
+        "Every sampled orientation change matched its request.",
+        "Server crater matched client and reloaded terrain."
+      ],
+      "limit": {
+        "game_sha256": "C8CC39CF9070489831F4496B3855B60A2C5CB4B91ED96C8A4A33672A7FCF3851",
+        "source": "2358fafb139e7f9a5cd46f781d7b38f7bbff75c0",
+        "commit_peak_mib": 1551.1,
+        "hard_mib": 2688,
+        "hard_cpu_percent": 18,
+        "mins": [
+          20465,
+          21230
+        ],
+        "samples": 151
+      },
+      "ticks_sha256": "5702d419677d9b594463f3f7a35a94dcbfdd13d4999e5799224a47a60957c908"
+    },
+    {
+      "path": "f110n2",
+      "binary": "opt15b.exe",
+      "sha256": "2c21751092c105e6a27350d8c11019b65f3c0a265ab2e663228fdfd49f673ba7",
+      "scene": "burst",
+      "flight": "creative",
+      "start": {
+        "audit": true,
+        "initial_live": 8000,
+        "loot_census": true,
+        "owner_flight": {
+          "creative": true,
+          "flying": true,
+          "spectator": false
+        },
+        "start_id": 100001,
+        "tnt_row_bytes": 256
+      },
+      "before": {
+        "counts": {
+          "minecraft:stone": 1200
+        },
+        "digest": "33a6635c011c5a5eb065e6d778db1a3e2e88022e03c56fe6d5ba33f925617648"
+      },
+      "contacts": 1928947,
+      "hits": 1200,
+      "primed": 8000,
+      "blasts": 8000,
+      "last_active": 20,
+      "final_live": 0,
+      "motion": {
+        "samples": 60,
+        "start": [
+          0.5,
+          201.0,
+          28.5
+        ],
+        "end": [
+          6.256550567879375,
+          209.24433169821273,
+          28.163822832615015
+        ],
+        "path": 20.477946719289328,
+        "largest_step": 1.2119601354196186,
+        "rise": 8.244331698212733,
+        "descent": 0.0,
+        "right": 11.09099456701547,
+        "reversal": 5.329432772641225,
+        "yaw_range": 45.0,
+        "flying_samples": 60
+      },
+      "during_blast": {
+        "first_s": 1.1018595000059577,
+        "last_s": 2.166840499994578,
+        "changes": 16,
+        "motion": {
+          "samples": 16,
+          "start": [
+            0.5,
+            201.0,
+            28.5
+          ],
+          "end": [
+            6.717790454150594,
+            203.0782464825821,
+            28.39089826210268
+          ],
+          "path": 6.877320927402918,
+          "largest_step": 1.1660253304665384,
+          "rise": 2.0782464825821023,
+          "descent": 0.0,
+          "right": 6.21874756849051,
+          "reversal": 0.0,
+          "yaw_range": 0.0,
+          "flying_samples": 16
+        },
+        "turn_ms": {},
+        "control_ms": {
+          "n": 16,
+          "avg": 18.39748124803009,
+          "p50": 21.2060499979998,
+          "p95": 26.149299999815412,
+          "p99": 26.149299999815412,
+          "worst": 26.149299999815412,
+          "worst_1pct_mean": 26.149299999815412,
+          "over_50": 0,
+          "over_100": 0
+        }
+      },
+      "turns": [
+        {
+          "sent": 2.184055799996713,
+          "degrees": -24.0,
+          "observed": -24.0,
+          "intervening_frames": 20,
+          "observed_ms": 32.387800005380996
+        },
+        {
+          "sent": 3.1584199000062654,
+          "degrees": 45.0,
+          "observed": 45.0,
+          "intervening_frames": 126,
+          "observed_ms": 16.085600000224076
+        },
+        {
+          "sent": 3.8580486999999266,
+          "degrees": -21.0,
+          "observed": -21.0,
+          "intervening_frames": 110,
+          "observed_ms": 14.671099997940473
+        }
+      ],
+      "control_ms": {
+        "n": 19,
+        "avg": 16.21985789327147,
+        "p50": 20.620999988750555,
+        "p95": 26.149299999815412,
+        "p99": 26.149299999815412,
+        "worst": 26.149299999815412,
+        "worst_1pct_mean": 26.149299999815412,
+        "over_50": 0,
+        "over_100": 0
+      },
+      "effect_samples": {
+        "emitters": {
+          "first": 1.1171674000070198,
+          "updates": 16,
+          "peak": 7971,
+          "while_held": 7716
+        },
+        "sprites": {
+          "first": 1.1171674000070198,
+          "updates": 22,
+          "peak": 151872,
+          "while_held": 106926
+        },
+        "explosion_sounds": {
+          "first": 1.1018595000059577,
+          "updates": 16,
+          "peak": 7971,
+          "while_held": 7495
+        }
+      },
+      "expired_without_pose_samples": 0,
+      "terrain": {
+        "counts": {},
+        "digest": "c7cd5474b7f18fc5a2c1ade1ee92fc95721594bda0cbdf96ce32bb3bbeafcb51"
+      },
+      "remaining": 0,
+      "saved_terrain": {
+        "counts": {},
+        "digest": "c7cd5474b7f18fc5a2c1ade1ee92fc95721594bda0cbdf96ce32bb3bbeafcb51"
+      },
+      "saved_overworld_stacks": 109,
+      "through_exit_peak_mb": 724.09765625,
+      "gap_samples": [
+        {
+          "t": 1.0192,
+          "turn": 19,
+          "live": 8000,
+          "tracked": 0,
+          "expired": 8000,
+          "poses": 8000,
+          "finished": 0
+        },
+        {
+          "t": 1.1019,
+          "turn": 19,
+          "live": 8000,
+          "tracked": 0,
+          "expired": 8000,
+          "poses": 8000,
+          "finished": 65
+        },
+        {
+          "t": 1.1632,
+          "turn": 19,
+          "live": 8000,
+          "tracked": 0,
+          "expired": 8000,
+          "poses": 8000,
+          "finished": 103
+        },
+        {
+          "t": 1.2098,
+          "turn": 19,
+          "live": 8000,
+          "tracked": 0,
+          "expired": 8000,
+          "poses": 8000,
+          "finished": 159
+        },
+        {
+          "t": 1.275,
+          "turn": 19,
+          "live": 8000,
+          "tracked": 0,
+          "expired": 8000,
+          "poses": 8000,
+          "finished": 210
+        },
+        {
+          "t": 1.3401,
+          "turn": 19,
+          "live": 8000,
+          "tracked": 0,
+          "expired": 8000,
+          "poses": 8000,
+          "finished": 467
+        },
+        {
+          "t": 1.42,
+          "turn": 19,
+          "live": 8000,
+          "tracked": 0,
+          "expired": 8000,
+          "poses": 8000,
+          "finished": 1009
+        },
+        {
+          "t": 1.5,
+          "turn": 19,
+          "live": 8000,
+          "tracked": 0,
+          "expired": 8000,
+          "poses": 8000,
+          "finished": 1710
+        },
+        {
+          "t": 1.5579,
+          "turn": 19,
+          "live": 8000,
+          "tracked": 0,
+          "expired": 8000,
+          "poses": 8000,
+          "finished": 2369
+        },
+        {
+          "t": 1.6368,
+          "turn": 19,
+          "live": 8000,
+          "tracked": 0,
+          "expired": 8000,
+          "poses": 8000,
+          "finished": 3165
+        },
+        {
+          "t": 1.6983,
+          "turn": 19,
+          "live": 8000,
+          "tracked": 0,
+          "expired": 8000,
+          "poses": 8000,
+          "finished": 3898
+        },
+        {
+          "t": 1.7612,
+          "turn": 19,
+          "live": 8000,
+          "tracked": 0,
+          "expired": 8000,
+          "poses": 8000,
+          "finished": 4382
+        },
+        {
+          "t": 1.8407,
+          "turn": 19,
+          "live": 8000,
+          "tracked": 0,
+          "expired": 8000,
+          "poses": 8000,
+          "finished": 5059
+        },
+        {
+          "t": 1.9195,
+          "turn": 19,
+          "live": 8000,
+          "tracked": 0,
+          "expired": 8000,
+          "poses": 8000,
+          "finished": 5763
+        },
+        {
+          "t": 2.0004,
+          "turn": 19,
+          "live": 8000,
+          "tracked": 0,
+          "expired": 8000,
+          "poses": 8000,
+          "finished": 6579
+        },
+        {
+          "t": 2.0895,
+          "turn": 19,
+          "live": 8000,
+          "tracked": 0,
+          "expired": 8000,
+          "poses": 8000,
+          "finished": 7524
+        }
+      ],
+      "audience": {
+        "viewer": "2",
+        "in_range": 7971,
+        "sounds": 7971,
+        "emitters": 7971
+      },
+      "checks": [
+        "No charges remained.",
+        "Each blast was counted once.",
+        "Every sampled orientation change matched its request.",
+        "Server crater matched client and reloaded terrain."
+      ],
+      "limit": {
+        "game_sha256": "2C21751092C105E6A27350D8C11019B65F3C0A265AB2E663228FDFD49F673BA7",
+        "source": "23a182d530d2d04f392fd2c4ab5a5b0bacb13716",
+        "commit_peak_mib": 1514.2,
+        "hard_mib": 2688,
+        "hard_cpu_percent": 18,
+        "mins": [
+          20320,
+          20395
+        ],
+        "samples": 125
+      },
+      "ticks_sha256": "91f7f6b674a4b3d4cde81fc77be7d1f13b5e9d99abdfec6acb6913182f13f2a5"
+    },
+    {
+      "path": "f110n3",
+      "binary": "opt15b.exe",
+      "sha256": "2c21751092c105e6a27350d8c11019b65f3c0a265ab2e663228fdfd49f673ba7",
+      "scene": "live",
+      "flight": "creative",
+      "start": {
+        "audit": true,
+        "initial_live": 8000,
+        "loot_census": true,
+        "owner_flight": {
+          "creative": true,
+          "flying": true,
+          "spectator": false
+        },
+        "start_id": 100001,
+        "tnt_row_bytes": 256
+      },
+      "before": {
+        "counts": {
+          "minecraft:stone": 1200
+        },
+        "digest": "33a6635c011c5a5eb065e6d778db1a3e2e88022e03c56fe6d5ba33f925617648"
+      },
+      "contacts": 1074717,
+      "hits": 2178,
+      "primed": 8000,
+      "blasts": 8000,
+      "last_active": 99,
+      "final_live": 0,
+      "motion": {
+        "samples": 100,
+        "start": [
+          0.5,
+          201.0,
+          28.5
+        ],
+        "end": [
+          6.333747172974345,
+          208.86933173305323,
+          27.99804995057043
+        ],
+        "path": 20.05578404228864,
+        "largest_step": 1.2012668573929155,
+        "rise": 7.8693317330532295,
+        "descent": 0.0,
+        "right": 11.056495002428328,
+        "reversal": 5.21484064541593,
+        "yaw_range": 45.0,
+        "flying_samples": 100
+      },
+      "during_blast": {
+        "first_s": 4.051721399999224,
+        "last_s": 6.360640800005058,
+        "changes": 39,
+        "motion": {
+          "samples": 39,
+          "start": [
+            0.5,
+            201.0,
+            28.5
+          ],
+          "end": [
+            9.846500038112733,
+            208.86933173305323,
+            28.460186862871893
+          ],
+          "path": 16.50446643551337,
+          "largest_step": 1.2012668573929155,
+          "rise": 7.8693317330532295,
+          "descent": 0.0,
+          "right": 11.056495002428328,
+          "reversal": 1.7107346189392718,
+          "yaw_range": 45.0,
+          "flying_samples": 39
+        },
+        "turn_ms": {
+          "n": 2,
+          "avg": 32.93465000751894,
+          "p50": 32.93465000751894,
+          "p95": 36.505100011709146,
+          "p99": 36.505100011709146,
+          "worst": 36.505100011709146,
+          "worst_1pct_mean": 36.505100011709146,
+          "over_50": 0,
+          "over_100": 0
+        },
+        "control_ms": {
+          "n": 39,
+          "avg": 12.181446154733212,
+          "p50": 7.628599996678531,
+          "p95": 25.378200007253326,
+          "p99": 41.47380001086276,
+          "worst": 41.47380001086276,
+          "worst_1pct_mean": 41.47380001086276,
+          "over_50": 0,
+          "over_100": 0
+        }
+      },
+      "turns": [
+        {
+          "sent": 5.133375899997191,
+          "degrees": -24.0,
+          "observed": -24.0,
+          "intervening_frames": 19,
+          "observed_ms": 29.364200003328733
+        },
+        {
+          "sent": 6.120382399996743,
+          "degrees": 45.0,
+          "observed": 45.0,
+          "intervening_frames": 39,
+          "observed_ms": 36.505100011709146
+        },
+        {
+          "sent": 6.820271800010232,
+          "degrees": -21.0,
+          "observed": -21.0,
+          "intervening_frames": 83,
+          "observed_ms": 37.26809998624958
+        }
+      ],
+      "control_ms": {
+        "n": 41,
+        "avg": 11.786031708186606,
+        "p50": 5.879300006199628,
+        "p95": 25.027800002135336,
+        "p99": 41.47380001086276,
+        "worst": 41.47380001086276,
+        "worst_1pct_mean": 41.47380001086276,
+        "over_50": 0,
+        "over_100": 0
+      },
+      "effect_samples": {
+        "emitters": {
+          "first": 4.079301699995995,
+          "updates": 38,
+          "peak": 3224,
+          "while_held": 2521
+        },
+        "sprites": {
+          "first": 4.150112800009083,
+          "updates": 41,
+          "peak": 94848,
+          "while_held": 61068
+        },
+        "explosion_sounds": {
+          "first": 4.051721399999224,
+          "updates": 39,
+          "peak": 3224,
+          "while_held": 2521
+        }
+      },
+      "expired_without_pose_samples": 0,
+      "terrain": {
+        "counts": {
+          "minecraft:dark_oak_leaves": 5241,
+          "minecraft:dark_oak_log": 1975,
+          "minecraft:dirt": 6450,
+          "minecraft:grass_block": 3364,
+          "minecraft:leaf_litter": 1566,
+          "minecraft:oak_leaves": 2390,
+          "minecraft:oak_log": 197,
+          "minecraft:short_grass": 96,
+          "minecraft:stone": 7710,
+          "minecraft:coal_ore": 89,
+          "minecraft:mushroom_stem": 31,
+          "minecraft:red_mushroom_block": 260,
+          "minecraft:birch_leaves": 250,
+          "minecraft:iron_ore": 3,
+          "minecraft:gravel": 268,
+          "minecraft:birch_log": 24,
+          "minecraft:copper_ore": 29,
+          "minecraft:brown_mushroom_block": 45,
+          "minecraft:azalea_leaves": 19,
+          "minecraft:flowering_azalea_leaves": 6,
+          "minecraft:rooted_dirt": 81,
+          "minecraft:sand": 602,
+          "minecraft:sandstone": 46
+        },
+        "digest": "53ec13f9746e9c5a7bc6be5f2b7fe40b30be31a186f2295c4d4969d09ad99ed3"
+      },
+      "remaining": 0,
+      "saved_terrain": {
+        "counts": {
+          "minecraft:dark_oak_leaves": 5241,
+          "minecraft:dark_oak_log": 1975,
+          "minecraft:dirt": 6450,
+          "minecraft:grass_block": 3364,
+          "minecraft:leaf_litter": 1566,
+          "minecraft:oak_leaves": 2390,
+          "minecraft:oak_log": 197,
+          "minecraft:short_grass": 96,
+          "minecraft:stone": 7710,
+          "minecraft:coal_ore": 89,
+          "minecraft:mushroom_stem": 31,
+          "minecraft:red_mushroom_block": 260,
+          "minecraft:birch_leaves": 250,
+          "minecraft:iron_ore": 3,
+          "minecraft:gravel": 268,
+          "minecraft:birch_log": 24,
+          "minecraft:copper_ore": 29,
+          "minecraft:brown_mushroom_block": 45,
+          "minecraft:azalea_leaves": 19,
+          "minecraft:flowering_azalea_leaves": 6,
+          "minecraft:rooted_dirt": 81,
+          "minecraft:sand": 602,
+          "minecraft:sandstone": 46
+        },
+        "digest": "53ec13f9746e9c5a7bc6be5f2b7fe40b30be31a186f2295c4d4969d09ad99ed3"
+      },
+      "saved_overworld_stacks": 217,
+      "through_exit_peak_mb": 733.01171875,
+      "gap_samples": [],
+      "audience": {
+        "viewer": "12",
+        "in_range": 3224,
+        "sounds": 3224,
+        "emitters": 3224
+      },
+      "checks": [
+        "No charges remained.",
+        "Each blast was counted once.",
+        "Every sampled orientation change matched its request.",
+        "Server crater matched client and reloaded terrain."
+      ],
+      "limit": {
+        "game_sha256": "2C21751092C105E6A27350D8C11019B65F3C0A265AB2E663228FDFD49F673BA7",
+        "source": "23a182d530d2d04f392fd2c4ab5a5b0bacb13716",
+        "commit_peak_mib": 1537.4,
+        "hard_mib": 2688,
+        "hard_cpu_percent": 18,
+        "mins": [
+          19374,
+          19567
+        ],
+        "samples": 149
+      },
+      "ticks_sha256": "3df77198041998a259b67f662f2dc8573c19ec71cfeef4cd2ba948b147f82edd"
+    },
+    {
+      "path": "f110n4",
+      "binary": "opt15b.exe",
+      "sha256": "2c21751092c105e6a27350d8c11019b65f3c0a265ab2e663228fdfd49f673ba7",
+      "scene": "chain",
+      "flight": "spectator",
+      "start": {
+        "audit": true,
+        "initial_live": 0,
+        "loot_census": true,
+        "owner_flight": {
+          "creative": false,
+          "flying": true,
+          "spectator": true
+        },
+        "start_id": 100001,
+        "tnt_row_bytes": 256
+      },
+      "before": {
+        "counts": {
+          "minecraft:tnt": 8000,
+          "minecraft:stone": 1200
+        },
+        "digest": "2f944dc5acd1d763ce87035b81929f050cccb2186a8d30e222eb0689769f9145"
+      },
+      "contacts": 551991,
+      "hits": 9200,
+      "primed": 8000,
+      "blasts": 8000,
+      "last_active": 130,
+      "final_live": 0,
+      "motion": {
+        "samples": 123,
+        "start": [
+          0.5,
+          199.0,
+          28.5
+        ],
+        "end": [
+          3.7127026426483742,
+          207.24433169821273,
+          27.8062602602827
+        ],
+        "path": 23.010401157371906,
+        "largest_step": 1.2095415937191745,
+        "rise": 8.244331698212733,
+        "descent": 0.0,
+        "right": 11.056495002428328,
+        "reversal": 7.832117713415837,
+        "yaw_range": 45.0,
+        "flying_samples": 123
+      },
+      "during_blast": {
+        "first_s": 4.074130799999693,
+        "last_s": 6.55340819999401,
+        "changes": 34,
+        "motion": {
+          "samples": 41,
+          "start": [
+            0.5,
+            199.0,
+            28.5
+          ],
+          "end": [
+            8.126009353194732,
+            207.24433169821273,
+            28.57099929746413
+          ],
+          "path": 18.530892011383525,
+          "largest_step": 1.2095415937191745,
+          "rise": 8.244331698212733,
+          "descent": 0.0,
+          "right": 11.056495002428328,
+          "reversal": 3.4329043645128916,
+          "yaw_range": 45.0,
+          "flying_samples": 41
+        },
+        "turn_ms": {
+          "n": 2,
+          "avg": 18.18154999637045,
+          "p50": 18.18154999637045,
+          "p95": 29.93969999079127,
+          "p99": 29.93969999079127,
+          "worst": 29.93969999079127,
+          "worst_1pct_mean": 29.93969999079127,
+          "over_50": 0,
+          "over_100": 0
+        },
+        "control_ms": {
+          "n": 41,
+          "avg": 12.158587806369745,
+          "p50": 12.258699993253686,
+          "p95": 24.32960001169704,
+          "p99": 26.784200003021397,
+          "worst": 26.784200003021397,
+          "worst_1pct_mean": 26.784200003021397,
+          "over_50": 0,
+          "over_100": 0
+        }
+      },
+      "turns": [
+        {
+          "sent": 5.130034200003138,
+          "degrees": -24.0,
+          "observed": -24.0,
+          "intervening_frames": 8,
+          "observed_ms": 6.423400001949631
+        },
+        {
+          "sent": 6.139829000007012,
+          "degrees": 45.0,
+          "observed": 45.0,
+          "intervening_frames": 18,
+          "observed_ms": 29.93969999079127
+        },
+        {
+          "sent": 6.823879100003978,
+          "degrees": -21.0,
+          "observed": -21.0,
+          "intervening_frames": 28,
+          "observed_ms": 29.530899992096238
+        }
+      ],
+      "control_ms": {
+        "n": 28,
+        "avg": 10.455317858161704,
+        "p50": 5.336200003512204,
+        "p95": 21.696199997677468,
+        "p99": 23.45370000693947,
+        "worst": 23.45370000693947,
+        "worst_1pct_mean": 23.45370000693947,
+        "over_50": 0,
+        "over_100": 0
+      },
+      "effect_samples": {
+        "emitters": {
+          "first": 4.01389349999954,
+          "updates": 32,
+          "peak": 5215,
+          "while_held": 1448
+        },
+        "sprites": {
+          "first": 4.140740300004836,
+          "updates": 45,
+          "peak": 101280,
+          "while_held": 14196
+        },
+        "explosion_sounds": {
+          "first": 4.074130799999693,
+          "updates": 34,
+          "peak": 5215,
+          "while_held": 1398
+        }
+      },
+      "expired_without_pose_samples": 0,
+      "terrain": {
+        "counts": {},
+        "digest": "21aa2688db4d7f794f753623ab4b5dda6cdd83fc06c2325481f6446ab93c7b2c"
+      },
+      "remaining": 0,
+      "saved_terrain": {
+        "counts": {},
+        "digest": "21aa2688db4d7f794f753623ab4b5dda6cdd83fc06c2325481f6446ab93c7b2c"
+      },
+      "saved_overworld_stacks": 199,
+      "through_exit_peak_mb": 722.171875,
+      "gap_samples": [
+        {
+          "t": 4.0096,
+          "turn": 79,
+          "live": 1,
+          "tracked": 0,
+          "expired": 1,
+          "poses": 1,
+          "finished": 0
+        }
+      ],
+      "audience": {
+        "viewer": "2",
+        "in_range": 5215,
+        "sounds": 5215,
+        "emitters": 5215
+      },
+      "checks": [
+        "No charges remained.",
+        "Each blast was counted once.",
+        "Every sampled orientation change matched its request.",
+        "Server crater matched client and reloaded terrain."
+      ],
+      "limit": {
+        "game_sha256": "2C21751092C105E6A27350D8C11019B65F3C0A265AB2E663228FDFD49F673BA7",
+        "source": "23a182d530d2d04f392fd2c4ab5a5b0bacb13716",
+        "commit_peak_mib": 1542.1,
+        "hard_mib": 2688,
+        "hard_cpu_percent": 18,
+        "mins": [
+          19610,
+          20233
+        ],
+        "samples": 120
+      },
+      "ticks_sha256": "db89bed0ee4e9c2c54c1fb6e5d9b1fff645a5a40981b51ee2b713de3a5ed4e11"
+    }
+  ]
+}

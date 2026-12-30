@@ -1,0 +1,442 @@
+{
+  "workload": "Horizon random_tick_execution_bench with engine data and actual scheduled, random and block-event phases. Synthetic farm. One Idle Windows worker. Each round ran all three variants. All six orderings balanced. One warmup per variant excluded.",
+  "check": "Each trial matched the separately linked reference hash, including world, event and RNG state, grass and total events. This measures CPU work on one machine. Forced scalar dispatch is a compatibility check on the same CPU.",
+  "columns": "Per phase in thousand thread cycles per turn. First random, then sum of scheduled, random and block events. In each group of three columns, original, mapped eligibility, then packed rows plus mapped for wider IDs.",
+  "paths": [
+    {
+      "caps": "Avx512F",
+      "chunks": 121,
+      "measured_rounds": 12,
+      "turns_per_world": 160,
+      "seed": 9428,
+      "state_checksum": "750e79f34cb7be7c",
+      "grass": 13613,
+      "events": 10251,
+      "summary": {
+        "random": {
+          "median_before": 766.94,
+          "median_mapped_only": 554.33,
+          "median_packed": 493.44,
+          "pct_reduction": 35.66,
+          "packed_won_vs_old": 12,
+          "packed_won_vs_mapped": 9,
+          "median_paired_pct_reduction": 34.71
+        },
+        "scheduled_random_and_block_events": {
+          "median_before": 2763.92,
+          "median_mapped_only": 2659.99,
+          "median_packed": 2540.28,
+          "pct_reduction": 8.09,
+          "packed_won_vs_old": 10,
+          "packed_won_vs_mapped": 6,
+          "median_paired_pct_reduction": 6.52
+        }
+      },
+      "thousand_cycles_per_tick": [
+        [
+          723.46,
+          470.4,
+          452.68,
+          2673.65,
+          2360.99,
+          2407.96
+        ],
+        [
+          758.39,
+          475.54,
+          488.59,
+          2732.43,
+          2391.12,
+          2511.23
+        ],
+        [
+          749.22,
+          618.23,
+          495.67,
+          2699.33,
+          2878.21,
+          2513.3
+        ],
+        [
+          807.5,
+          662.53,
+          469.85,
+          2905.07,
+          3055.75,
+          2441.1
+        ],
+        [
+          789.3,
+          640.15,
+          491.21,
+          2832.97,
+          2984.26,
+          2567.27
+        ],
+        [
+          775.49,
+          521.38,
+          449.38,
+          2795.41,
+          2524.08,
+          2374.84
+        ],
+        [
+          726.2,
+          562.11,
+          517.72,
+          2631.01,
+          2684.29,
+          2612.64
+        ],
+        [
+          937.18,
+          536.44,
+          775.33,
+          3292.4,
+          2611.19,
+          3698.36
+        ],
+        [
+          808.74,
+          688.56,
+          675.49,
+          2882.62,
+          3267.12,
+          3410.48
+        ],
+        [
+          843.56,
+          565.53,
+          577.59,
+          2997.78,
+          2771.19,
+          2919.51
+        ],
+        [
+          738.08,
+          546.54,
+          509.01,
+          2678.69,
+          2635.69,
+          2572.55
+        ],
+        [
+          734.22,
+          475.9,
+          468.53,
+          2658.77,
+          2414.04,
+          2495.44
+        ]
+      ],
+      "log_sha256": "ef99e017d0810cc1e8340e4b6f9feb4138829f3add94761a10ca50467918bd44"
+    },
+    {
+      "caps": "Scalar",
+      "chunks": 81,
+      "measured_rounds": 6,
+      "turns_per_world": 210,
+      "seed": 1234,
+      "state_checksum": "922558757d352fe3",
+      "grass": 9127,
+      "events": 8762,
+      "summary": {
+        "random": {
+          "median_before": 681.15,
+          "median_mapped_only": 654.65,
+          "median_packed": 522.21,
+          "pct_reduction": 23.33,
+          "packed_won_vs_old": 6,
+          "packed_won_vs_mapped": 6,
+          "median_paired_pct_reduction": 34.97
+        },
+        "scheduled_random_and_block_events": {
+          "median_before": 2263.14,
+          "median_mapped_only": 2590.63,
+          "median_packed": 2318.68,
+          "pct_reduction": -2.45,
+          "packed_won_vs_old": 4,
+          "packed_won_vs_mapped": 6,
+          "median_paired_pct_reduction": 9.97
+        }
+      },
+      "thousand_cycles_per_tick": [
+        [
+          940.79,
+          810.69,
+          632.38,
+          3159.34,
+          3185.39,
+          2897.71
+        ],
+        [
+          753.07,
+          764.51,
+          653.11,
+          2479.13,
+          3003.44,
+          2998.56
+        ],
+        [
+          654.81,
+          498.98,
+          395.65,
+          2161.51,
+          2031.59,
+          1867.22
+        ],
+        [
+          656.44,
+          544.79,
+          401.87,
+          2180.01,
+          2177.82,
+          1899.22
+        ],
+        [
+          655.68,
+          532.48,
+          412.04,
+          2178.85,
+          2126.3,
+          1924.68
+        ],
+        [
+          705.86,
+          824.2,
+          638.28,
+          2346.26,
+          3076.97,
+          2712.67
+        ]
+      ],
+      "log_sha256": "4aabbde39a9581db22c1ae92449d0639a205370abd27c5ab35ac4a03ee23d679"
+    },
+    {
+      "caps": "Scalar",
+      "chunks": 81,
+      "measured_rounds": 24,
+      "turns_per_world": 210,
+      "seed": 1234,
+      "state_checksum": "922558757d352fe3",
+      "grass": 9127,
+      "events": 8762,
+      "summary": {
+        "random": {
+          "median_before": 772.52,
+          "median_mapped_only": 576.7,
+          "median_packed": 494.61,
+          "pct_reduction": 35.97,
+          "packed_won_vs_old": 24,
+          "packed_won_vs_mapped": 21,
+          "median_paired_pct_reduction": 35.42
+        },
+        "scheduled_random_and_block_events": {
+          "median_before": 2510.24,
+          "median_mapped_only": 2245.89,
+          "median_packed": 2193.93,
+          "pct_reduction": 12.6,
+          "packed_won_vs_old": 20,
+          "packed_won_vs_mapped": 16,
+          "median_paired_pct_reduction": 11.83
+        }
+      },
+      "thousand_cycles_per_tick": [
+        [
+          1098.86,
+          948.99,
+          714.64,
+          3608.56,
+          3564.93,
+          3085.96
+        ],
+        [
+          978.24,
+          861.99,
+          700.18,
+          3269.68,
+          3289.0,
+          3085.31
+        ],
+        [
+          1022.61,
+          690.57,
+          633.52,
+          3409.34,
+          2738.75,
+          2827.37
+        ],
+        [
+          743.34,
+          545.06,
+          650.61,
+          2418.44,
+          2140.68,
+          2834.29
+        ],
+        [
+          902.43,
+          673.52,
+          418.58,
+          2881.14,
+          2606.42,
+          1920.5
+        ],
+        [
+          643.98,
+          552.98,
+          460.18,
+          2076.96,
+          2199.87,
+          2066.27
+        ],
+        [
+          814.77,
+          577.12,
+          480.65,
+          2550.31,
+          2219.11,
+          2116.51
+        ],
+        [
+          671.66,
+          640.37,
+          455.97,
+          2176.57,
+          2369.69,
+          2005.74
+        ],
+        [
+          823.19,
+          640.91,
+          589.31,
+          2640.49,
+          2485.02,
+          2557.22
+        ],
+        [
+          877.77,
+          655.43,
+          562.85,
+          2855.57,
+          2518.84,
+          2396.85
+        ],
+        [
+          752.07,
+          721.33,
+          490.81,
+          2433.62,
+          2687.66,
+          2190.19
+        ],
+        [
+          732.8,
+          510.32,
+          413.71,
+          2374.37,
+          2036.91,
+          1879.05
+        ],
+        [
+          646.38,
+          498.17,
+          500.0,
+          2107.25,
+          1991.57,
+          2232.67
+        ],
+        [
+          666.56,
+          604.3,
+          392.58,
+          2163.17,
+          2356.25,
+          1834.97
+        ],
+        [
+          763.29,
+          499.87,
+          548.92,
+          2480.69,
+          2006.61,
+          2369.65
+        ],
+        [
+          772.42,
+          550.89,
+          429.45,
+          2550.42,
+          2139.74,
+          1945.15
+        ],
+        [
+          788.95,
+          545.19,
+          498.4,
+          2525.77,
+          2158.06,
+          2197.67
+        ],
+        [
+          718.56,
+          804.49,
+          594.06,
+          2322.63,
+          2984.9,
+          2594.99
+        ],
+        [
+          859.89,
+          576.29,
+          569.56,
+          2819.87,
+          2270.64,
+          2473.14
+        ],
+        [
+          831.27,
+          890.62,
+          683.63,
+          2652.83,
+          3372.59,
+          2963.28
+        ],
+        [
+          774.25,
+          574.11,
+          431.02,
+          2494.72,
+          2219.54,
+          1941.26
+        ],
+        [
+          697.88,
+          569.73,
+          439.68,
+          2249.61,
+          2221.15,
+          1994.04
+        ],
+        [
+          772.63,
+          543.69,
+          475.64,
+          2548.2,
+          2109.22,
+          2152.2
+        ],
+        [
+          630.33,
+          496.84,
+          391.38,
+          2043.62,
+          1980.63,
+          1812.3
+        ]
+      ],
+      "log_sha256": "270789c013b763f5cd32152de188976cdc8789fd157970ecd241fa842abb5782"
+    }
+  ]
+}

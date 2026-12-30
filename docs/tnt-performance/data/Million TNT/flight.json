@@ -1,0 +1,763 @@
+{
+  "scene": "burst",
+  "side": 100,
+  "count": 1000000,
+  "mode": "realtime",
+  "detail": "audit",
+  "flight": "spectator",
+  "view": "close",
+  "floor": true,
+  "seed": 42,
+  "size": [
+    1920,
+    1080
+  ],
+  "offscreen": true,
+  "sha256": "2c21751092c105e6a27350d8c11019b65f3c0a265ab2e663228fdfd49f673ba7",
+  "completed": true,
+  "base_sha256": "1e9ed2e6e557c8b92df5ec050d2edf509a78c260a4eaa503d11f66439e05fe73",
+  "mix": true,
+  "start_frozen": true,
+  "max_moved": 1000000,
+  "first_blast": 20,
+  "observed_s": 257.9577371999985,
+  "frame_ms": {
+    "n": 26608,
+    "avg": 9.694767886186964,
+    "p50": 8.26574993133545,
+    "p95": 23.27629852294922,
+    "p99": 33.87590026855469,
+    "worst": 1193.269287109375,
+    "worst_1pct_mean": 57.176581436328675,
+    "over_50": 40,
+    "over_100": 23
+  },
+  "rendered_fps": 103.14842105965144,
+  "control_ms": {
+    "n": 2992,
+    "avg": 18.826223028085185,
+    "p50": 19.991749999462627,
+    "p95": 32.0722000033129,
+    "p99": 37.227699998766184,
+    "worst": 943.8397000049008,
+    "worst_1pct_mean": 76.64521999904537,
+    "over_50": 4,
+    "over_100": 2
+  },
+  "during_blast": {
+    "first_s": 89.96111219999875,
+    "last_s": 257.95740579999983,
+    "changes": 1879,
+    "motion": {
+      "samples": 2835,
+      "start": [
+        0.5,
+        199.0,
+        67.5
+      ],
+      "end": [
+        2.7753941815964667,
+        207.24433169821273,
+        66.03467192247511
+      ],
+      "path": 23.923413183121394,
+      "largest_step": 1.2244157840651861,
+      "rise": 8.244331698212733,
+      "descent": 0.0,
+      "right": 11.02088656861574,
+      "reversal": 8.73470076104691,
+      "yaw_range": 45.0,
+      "flying_samples": 2835
+    },
+    "turn_ms": {
+      "n": 133,
+      "avg": 32.411265413395455,
+      "p50": 32.049699999333825,
+      "p95": 54.536399999051355,
+      "p99": 62.8489999944577,
+      "worst": 64.2160999996122,
+      "worst_1pct_mean": 63.53254999703495,
+      "over_50": 13,
+      "over_100": 0
+    },
+    "control_ms": {
+      "n": 2835,
+      "avg": 18.64057075838931,
+      "p50": 19.9852000005194,
+      "p95": 31.44579999934649,
+      "p99": 36.656000003858935,
+      "worst": 943.8397000049008,
+      "worst_1pct_mean": 70.15801379246365,
+      "over_50": 1,
+      "over_100": 1
+    }
+  },
+  "all_expired_waiting_ms": 0,
+  "expired_without_pose_samples": 0,
+  "visible_gaps_to_check": [],
+  "blast_sounds": 265276,
+  "draw_progress": {
+    "peak_confirmed": 999920,
+    "peak_retired_in_gather": 999920,
+    "peak_prepared_models": 507626,
+    "peak_cached_poses": 1000000,
+    "sampled_retirements": 2077
+  },
+  "delivery": {
+    "expected": 0,
+    "initial": {
+      "cached_poses": 0,
+      "client_backlog": 0,
+      "client_frozen": true,
+      "expired_waiting": 0,
+      "explosion_sounds": 265276,
+      "external_markers": 0,
+      "first": null,
+      "frame": 39922,
+      "gathered_finished": 0,
+      "gathered_models": 0,
+      "holding": false,
+      "ingress_pressure": false,
+      "level_fraction": 1.0,
+      "overflow": false,
+      "pose": {
+        "flying": true,
+        "health": 20.0,
+        "pitch": 7.638875961303711,
+        "position": [
+          2.7753941815964667,
+          207.24433169821273,
+          66.03467192247511
+        ],
+        "yaw": 177.5933074951172
+      },
+      "progress_ids": 0,
+      "queued_events": 0,
+      "recorded": 27114,
+      "rows": [],
+      "terminal_poses": 0,
+      "tracked": 0,
+      "elapsed_s": 0.0016494000010425225
+    },
+    "end": {
+      "cached_poses": 0,
+      "client_backlog": 0,
+      "client_frozen": true,
+      "expired_waiting": 0,
+      "explosion_sounds": 265276,
+      "external_markers": 0,
+      "first": null,
+      "frame": 39922,
+      "gathered_finished": 0,
+      "gathered_models": 0,
+      "holding": false,
+      "ingress_pressure": false,
+      "level_fraction": 1.0,
+      "overflow": false,
+      "pose": {
+        "flying": true,
+        "health": 20.0,
+        "pitch": 7.638875961303711,
+        "position": [
+          2.7753941815964667,
+          207.24433169821273,
+          66.03467192247511
+        ],
+        "yaw": 177.5933074951172
+      },
+      "progress_ids": 0,
+      "queued_events": 0,
+      "recorded": 27114,
+      "rows": [],
+      "terminal_poses": 0,
+      "tracked": 0,
+      "elapsed_s": 0.0016494000010425225
+    },
+    "sample_count": 1,
+    "freeze_receipt": true,
+    "motion_receipt": null
+  },
+  "audience": {
+    "viewer": "12",
+    "in_range": 265276,
+    "sounds": 265276,
+    "emitters": 265276
+  },
+  "total_world_ms": 203412.7697,
+  "world_ms": {
+    "n": 20,
+    "avg": 10170.638485,
+    "p50": 1583.7741999999998,
+    "p95": 2149.2882999999997,
+    "p99": 174020.8993,
+    "worst": 174020.8993,
+    "worst_1pct_mean": 174020.8993,
+    "over_50": 20,
+    "over_100": 20
+  },
+  "network_ms": {
+    "n": 20,
+    "avg": 687.64604,
+    "p50": 686.4846,
+    "p95": 897.0644,
+    "p99": 1099.6914,
+    "worst": 1099.6914,
+    "worst_1pct_mean": 1099.6914,
+    "over_50": 20,
+    "over_100": 20
+  },
+  "primed": 1000000,
+  "blasts": 1000000,
+  "max_blasts": 1000000,
+  "max_distinct_blasts": 1000000,
+  "max_distinct_live_before_blast": 1000000,
+  "hits": 30000,
+  "contacts": 944014374,
+  "pre_hook_drop_items": 30000,
+  "all_primed_detonated": true,
+  "through_recovery_s": 266.1115262000021,
+  "through_exit_s": 266.8965386999989,
+  "through_exit_peak_mb": 3711.7265625,
+  "hit_sections": 64,
+  "terrain": {
+    "counts": {},
+    "digest": "bb8d5c2ba85de77437bda56ba0e9d0cca4206dbc0194073716446d8cad34e4f7"
+  },
+  "client_terrain": {
+    "counts": {},
+    "digest": "bb8d5c2ba85de77437bda56ba0e9d0cca4206dbc0194073716446d8cad34e4f7"
+  },
+  "after": {
+    "counts": {},
+    "digest": "323626913d4a54fe6ba4ced863f73864d7c6c47a6638be85f38ea603bb28a937"
+  },
+  "client_after": {
+    "counts": {},
+    "digest": "323626913d4a54fe6ba4ced863f73864d7c6c47a6638be85f38ea603bb28a937"
+  },
+  "remaining": 0,
+  "final_live": 0,
+  "effects_end": {
+    "heard": {
+      "minecraft:entity.generic.explode": 265276
+    },
+    "particles": {
+      "explosion": 7472016,
+      "explosion_emitter": 265276,
+      "poof": 552455,
+      "smoke": 356973
+    },
+    "pickups": {},
+    "sounds": {
+      "channels": 4,
+      "decoded": 5,
+      "decoded_mib": 2,
+      "events": [
+        [
+          "minecraft:entity.minecart.riding",
+          4
+        ]
+      ],
+      "handles": 4,
+      "instances": 4,
+      "output_frames": 13186176,
+      "playing": 4,
+      "queued": 0,
+      "silent_sink": true,
+      "ticking": 4,
+      "used": [
+        4,
+        0
+      ]
+    },
+    "viewer": 12
+  },
+  "exit": 0,
+  "measurements": "Windows 3090. Functional diagnostics with a shared machine and full audit. No paired timing claim.",
+  "source": "<lab>/proof/blast39b",
+  "revision": "23a182d530d2d04f392fd2c4ab5a5b0bacb13716",
+  "hashes": {
+    "report.json": "c8d0a0ad8c8f08a29fb1510da68c5b152bd0afdbe4780932153d9a4c5abf8df6",
+    "ticks.json": "3e06e165e4749f47720e45978878cb1262661a25c945763dcb4db733b4aa790a",
+    "affected.json": "fe552b6458cb83ec892c42bd04032d36e6fe42c15a6d07c58a8fd55942ea863a",
+    "stats.json": "3ea58560cd8ed2a6ac2605830c167809f0ee52d8801775372321115a1287bc65",
+    "samples.json": "c155f6f737b57ea8a50c7d5435a703bfe5779d785cb6631576351e80f14f1ac7"
+  },
+  "distinct_moved_each_tick": [
+    1000000,
+    1000000,
+    1000000,
+    1000000,
+    1000000,
+    1000000,
+    1000000,
+    1000000,
+    1000000,
+    1000000,
+    1000000,
+    1000000,
+    1000000,
+    1000000,
+    1000000,
+    1000000,
+    1000000,
+    1000000,
+    1000000,
+    1000000
+  ],
+  "blast_tick": {
+    "audit": {
+      "audience": {
+        "12": 265276
+      },
+      "contacts": 944014374,
+      "digest": "3db33b104bbf6004",
+      "distinct_blasts": 1000000,
+      "distinct_moved": 1000000,
+      "drop_items": 30000,
+      "hit_sections": [
+        [
+          -4,
+          9,
+          -4
+        ],
+        [
+          -4,
+          9,
+          -3
+        ],
+        [
+          -4,
+          9,
+          -2
+        ],
+        [
+          -4,
+          9,
+          -1
+        ],
+        [
+          -4,
+          9,
+          0
+        ],
+        [
+          -4,
+          9,
+          1
+        ],
+        [
+          -4,
+          9,
+          2
+        ],
+        [
+          -4,
+          9,
+          3
+        ],
+        [
+          -3,
+          9,
+          -4
+        ],
+        [
+          -3,
+          9,
+          -3
+        ],
+        [
+          -3,
+          9,
+          -2
+        ],
+        [
+          -3,
+          9,
+          -1
+        ],
+        [
+          -3,
+          9,
+          0
+        ],
+        [
+          -3,
+          9,
+          1
+        ],
+        [
+          -3,
+          9,
+          2
+        ],
+        [
+          -3,
+          9,
+          3
+        ],
+        [
+          -2,
+          9,
+          -4
+        ],
+        [
+          -2,
+          9,
+          -3
+        ],
+        [
+          -2,
+          9,
+          -2
+        ],
+        [
+          -2,
+          9,
+          -1
+        ],
+        [
+          -2,
+          9,
+          0
+        ],
+        [
+          -2,
+          9,
+          1
+        ],
+        [
+          -2,
+          9,
+          2
+        ],
+        [
+          -2,
+          9,
+          3
+        ],
+        [
+          -1,
+          9,
+          -4
+        ],
+        [
+          -1,
+          9,
+          -3
+        ],
+        [
+          -1,
+          9,
+          -2
+        ],
+        [
+          -1,
+          9,
+          -1
+        ],
+        [
+          -1,
+          9,
+          0
+        ],
+        [
+          -1,
+          9,
+          1
+        ],
+        [
+          -1,
+          9,
+          2
+        ],
+        [
+          -1,
+          9,
+          3
+        ],
+        [
+          0,
+          9,
+          -4
+        ],
+        [
+          0,
+          9,
+          -3
+        ],
+        [
+          0,
+          9,
+          -2
+        ],
+        [
+          0,
+          9,
+          -1
+        ],
+        [
+          0,
+          9,
+          0
+        ],
+        [
+          0,
+          9,
+          1
+        ],
+        [
+          0,
+          9,
+          2
+        ],
+        [
+          0,
+          9,
+          3
+        ],
+        [
+          1,
+          9,
+          -4
+        ],
+        [
+          1,
+          9,
+          -3
+        ],
+        [
+          1,
+          9,
+          -2
+        ],
+        [
+          1,
+          9,
+          -1
+        ],
+        [
+          1,
+          9,
+          0
+        ],
+        [
+          1,
+          9,
+          1
+        ],
+        [
+          1,
+          9,
+          2
+        ],
+        [
+          1,
+          9,
+          3
+        ],
+        [
+          2,
+          9,
+          -4
+        ],
+        [
+          2,
+          9,
+          -3
+        ],
+        [
+          2,
+          9,
+          -2
+        ],
+        [
+          2,
+          9,
+          -1
+        ],
+        [
+          2,
+          9,
+          0
+        ],
+        [
+          2,
+          9,
+          1
+        ],
+        [
+          2,
+          9,
+          2
+        ],
+        [
+          2,
+          9,
+          3
+        ],
+        [
+          3,
+          9,
+          -4
+        ],
+        [
+          3,
+          9,
+          -3
+        ],
+        [
+          3,
+          9,
+          -2
+        ],
+        [
+          3,
+          9,
+          -1
+        ],
+        [
+          3,
+          9,
+          0
+        ],
+        [
+          3,
+          9,
+          1
+        ],
+        [
+          3,
+          9,
+          2
+        ],
+        [
+          3,
+          9,
+          3
+        ]
+      ]
+    },
+    "blasts": 1000000,
+    "block_hits": 30000,
+    "drops": 25,
+    "end_ms": 258192.08930000002,
+    "game_time": 20,
+    "index": 20,
+    "live": 0,
+    "moved": 1000000,
+    "network_ms": 472.03830000000005,
+    "outbox_bytes": {
+      "local": 4197588,
+      "remote": 0
+    },
+    "primed": 0,
+    "stage_ms": null,
+    "world_ms": 174020.8993
+  },
+  "empty_recovery_ticks": 38,
+  "last_frame_cpu_ms": [
+    952.4281005859375,
+    732.9578857421875
+  ],
+  "last_samples": [
+    {
+      "cached_poses": 1000000,
+      "client_backlog": 0,
+      "client_frozen": false,
+      "expired_waiting": 0,
+      "explosion_sounds": 265214,
+      "external_markers": 0,
+      "first": {
+        "fuse": 1,
+        "id": 100001,
+        "p": [
+          -49.5,
+          150.0,
+          -49.70256775102192
+        ]
+      },
+      "frame": 39405,
+      "gathered_finished": 589152,
+      "gathered_models": 0,
+      "holding": true,
+      "ingress_pressure": false,
+      "level_fraction": 1.0,
+      "overflow": false,
+      "pose": {
+        "flying": true,
+        "health": 20.0,
+        "pitch": 7.638875961303711,
+        "position": [
+          2.7753941815964667,
+          207.24433169821273,
+          66.03467192247511
+        ],
+        "yaw": 177.5933074951172
+      },
+      "progress_ids": 999920,
+      "queued_events": 0,
+      "recorded": 26597,
+      "terminal_poses": 0,
+      "tracked": 1000000,
+      "t": 256.9730095999985,
+      "reply_ms": 3.550199995515868,
+      "ticks": 19,
+      "blasts": 0
+    },
+    {
+      "cached_poses": 0,
+      "client_backlog": 1070,
+      "client_frozen": false,
+      "expired_waiting": 1000000,
+      "explosion_sounds": 265276,
+      "external_markers": 0,
+      "first": null,
+      "frame": 39415,
+      "gathered_finished": 999920,
+      "gathered_models": 0,
+      "holding": false,
+      "ingress_pressure": false,
+      "level_fraction": 0.005386669666525777,
+      "overflow": false,
+      "pose": {
+        "flying": true,
+        "health": 20.0,
+        "pitch": 7.638875961303711,
+        "position": [
+          2.7753941815964667,
+          207.24433169821273,
+          66.03467192247511
+        ],
+        "yaw": 177.5933074951172
+      },
+      "progress_ids": 999920,
+      "queued_events": 1070,
+      "recorded": 26607,
+      "terminal_poses": 1000000,
+      "tracked": 0,
+      "t": 257.95740579999983,
+      "reply_ms": 943.8397000049008,
+      "ticks": 40,
+      "blasts": 1000000
+    }
+  ],
+  "busy": {
+    "start_tick": 20,
+    "end_tick": 20,
+    "first_frame": 4635,
+    "end_frame": 26607,
+    "frame_ms": {
+      "n": 21972,
+      "avg": 8.051677241495522,
+      "p50": 7.4581499099731445,
+      "p95": 15.22499942779541,
+      "p99": 18.58209991455078,
+      "worst": 209.9302978515625,
+      "worst_1pct_mean": 24.806190404024992,
+      "over_50": 2,
+      "over_100": 1
+    },
+    "fps": 124.19772551815049
+  }
+}

@@ -1,0 +1,110 @@
+{
+  "kind": "One client prediction step. Rust engine with local 26.4.1 game resources on an Idle thread. Excludes rendering and server explosion effects.",
+  "candidate": "495974102e0be50072c1ecd0e58165833751216c",
+  "method": "Unambiguous support under a plain TNT body comes directly from the full block below. Retain complete contact search for unusual shapes, dimensions, hook configurations, edge ties or ambiguous landings.",
+  "check": "One warm-up and nine measured comparisons in alternating order. Both versions matched the complete sweep forced by a far obstacle. Checked order, ID, previous and current position, velocity, ground support, stuck movement, fall distance, water, fuse, lifetime and expiration. Shapes uses 22 block types.",
+  "inputs": 644144,
+  "summary": [
+    {
+      "case": "flat",
+      "charges": 100000,
+      "old_median_thousand_cycles": 108418,
+      "new_median_thousand_cycles": 97385,
+      "lower_cycle_cost_pairs": 9,
+      "pairs": 9,
+      "pct_lower": 10.2
+    },
+    {
+      "case": "edges",
+      "charges": 30000,
+      "old_median_thousand_cycles": 49523,
+      "new_median_thousand_cycles": 46587,
+      "lower_cycle_cost_pairs": 9,
+      "pairs": 9,
+      "pct_lower": 5.9
+    },
+    {
+      "case": "landing",
+      "charges": 48000,
+      "old_median_thousand_cycles": 214840,
+      "new_median_thousand_cycles": 170529,
+      "lower_cycle_cost_pairs": 8,
+      "pairs": 9,
+      "pct_lower": 20.6
+    },
+    {
+      "case": "tied",
+      "charges": 40000,
+      "old_median_thousand_cycles": 225884,
+      "new_median_thousand_cycles": 201736,
+      "lower_cycle_cost_pairs": 9,
+      "pairs": 9,
+      "pct_lower": 10.7
+    },
+    {
+      "case": "holes",
+      "charges": 28000,
+      "old_median_thousand_cycles": 77701,
+      "new_median_thousand_cycles": 61892,
+      "lower_cycle_cost_pairs": 9,
+      "pairs": 9,
+      "pct_lower": 20.3
+    },
+    {
+      "case": "stagger",
+      "charges": 30000,
+      "old_median_thousand_cycles": 131649,
+      "new_median_thousand_cycles": 102652,
+      "lower_cycle_cost_pairs": 9,
+      "pairs": 9,
+      "pct_lower": 22.0
+    },
+    {
+      "case": "impact",
+      "charges": 32000,
+      "old_median_thousand_cycles": 236686,
+      "new_median_thousand_cycles": 200902,
+      "lower_cycle_cost_pairs": 8,
+      "pairs": 9,
+      "pct_lower": 15.1
+    },
+    {
+      "case": "mixed",
+      "charges": 28000,
+      "old_median_thousand_cycles": 110019,
+      "new_median_thousand_cycles": 109853,
+      "lower_cycle_cost_pairs": 5,
+      "pairs": 9,
+      "pct_lower": 0.2
+    },
+    {
+      "case": "wide",
+      "charges": 16000,
+      "old_median_thousand_cycles": 508417,
+      "new_median_thousand_cycles": 500406,
+      "lower_cycle_cost_pairs": 6,
+      "pairs": 9,
+      "pct_lower": 1.6
+    },
+    {
+      "case": "cluster",
+      "charges": 262144,
+      "old_median_thousand_cycles": 90990,
+      "new_median_thousand_cycles": 87733,
+      "lower_cycle_cost_pairs": 6,
+      "pairs": 9,
+      "pct_lower": 3.6
+    },
+    {
+      "case": "shapes",
+      "charges": 30000,
+      "old_median_thousand_cycles": 489270,
+      "new_median_thousand_cycles": 486793,
+      "lower_cycle_cost_pairs": 4,
+      "pairs": 9,
+      "pct_lower": 0.5
+    }
+  ],
+  "source_sha256": "1f930c39be78b32804fe166a284e1079befb2d9959eab030099b061119e4e688",
+  "log_sha256": "6fcc73dc3833e015c5b84e8f1e3a3bb7ec9143ea47cd90307d6eaf366e5befbd"
+}
