@@ -1893,55 +1893,43 @@ impl Lod {
     /// Neighbours only along the sides this footprint touches: a large
     /// changed tile otherwise marks the whole world.
     fn mark_side_neighbors_of(&mut self, key: TileKey) {
-        let [kx, _, kz] = key.origin();
-        let size = key.size();
         let mut node = key;
-        loop {
-            let [nx, _, nz] = node.origin();
-            let extent = node.size();
-            if kx == nx {
-                self.mark_side_neighbors(node, 0, key);
-            }
-            if kx + size == nx + extent {
-                self.mark_side_neighbors(node, 1, key);
-            }
-            if kz == nz {
-                self.mark_side_neighbors(node, 2, key);
-            }
-            if kz + size == nz + extent {
-                self.mark_side_neighbors(node, 3, key);
+        // West, east, north and south, from the low bit up. A child
+        // shares only one face per axis with its parent. Once lost, a
+        // face can never align again at a coarser level. Keep the visit
+        // order, including version updates at each aligned ancestor.
+        let mut sides = 0b1111u8;
+        while sides != 0 {
+            for side in 0..4 {
+                if sides & (1 << side) != 0 {
+                    self.mark_side_neighbors(node, side, key);
+                }
             }
             if node.level == MAX_LEVEL {
                 break;
             }
+            sides &= (1 << (node.x & 1)) | (4 << (node.z & 1));
             node = node.parent();
         }
     }
-    /// The interval a tile covers along the edge of `side` (west/east run
-    /// along z, north/south along x).
-    fn side_interval(key: TileKey, side: usize) -> (i32, i32) {
-        let [x, _, z] = key.origin();
-        if side < 2 {
-            (z, z + key.size())
-        } else {
-            (x, x + key.size())
-        }
-    }
+    /// Aligned intervals overlap along the face exactly when the
+    /// finer interval falls in the coarser cell. Compare tile indices
+    /// so an exclusive block endpoint can be one beyond i32::MAX.
     fn side_overlaps(candidate: TileKey, side: usize, changed: TileKey) -> bool {
-        let (c0, c1) = Self::side_interval(candidate, side);
-        let (k0, k1) = Self::side_interval(changed, side);
-        c0 < k1 && k0 < c1
+        let along = |k: TileKey| if side < 2 { k.z } else { k.x };
+        if candidate.level < changed.level {
+            along(candidate) >> (changed.level - candidate.level) == along(changed)
+        } else {
+            along(changed) >> (candidate.level - changed.level) == along(candidate)
+        }
     }
     /// Whether `child` sits on the face of `parent` shared with the tile the
     /// walk came from. Children behind that face are not adjacent to it.
     fn side_flush(child: TileKey, side: usize, parent: TileKey) -> bool {
-        let (cs, ps) = (child.size(), parent.size());
-        match side {
-            0 => (child.x + 1) * cs == (parent.x + 1) * ps,
-            1 => child.x * cs == parent.x * ps,
-            2 => (child.z + 1) * cs == (parent.z + 1) * ps,
-            _ => child.z * cs == parent.z * ps,
-        }
+        debug_assert_eq!(child.parent(), parent);
+        let coordinate = if side < 2 { child.x } else { child.z };
+        // Across our west face we want their east child, and so on.
+        (coordinate & 1) as usize != (side & 1)
     }
     /// The selected tiles across one side of `node`, descending only through
     /// split neighbours that face the changed footprint.
@@ -1960,13 +1948,11 @@ impl Lod {
         self.mark_neighbor_tree(neighbor, side, changed);
     }
     fn mark_neighbor_tree(&mut self, neighbor: TileKey, side: usize, changed: TileKey) {
-        if !self.plan.nodes.contains(&neighbor) {
+        let Some(split) = self.plan.nodes.state(&neighbor) else {
             return;
-        }
-        if self.active.contains(&neighbor) {
-            self.mark_mesh(neighbor);
-        }
-        if self.plan.nodes.split(&neighbor) {
+        };
+        self.mark_mesh(neighbor);
+        if split {
             for child in neighbor.children() {
                 if Self::side_flush(child, side, neighbor)
                     && Self::side_overlaps(child, side, changed)
