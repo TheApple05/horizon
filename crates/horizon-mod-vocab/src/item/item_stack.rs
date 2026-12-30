@@ -1135,5 +1135,12 @@ fn patch_damage(patch: &Compound) -> Result<Option<u32>, StackError> {
     Ok(damage)
 }
 #[cfg(test)]
-#[path = "item_stack_tests.rs"]
-mod tests;
+mod tests {
+    use super::*;
+
+    include!("item_stack_damage_tests.rs");
+    include!("item_stack_component_tests.rs");
+    include!("item_stack_provenance_fuzz_tests.rs");
+
+    include!("item_stack_tests.rs");
+}
