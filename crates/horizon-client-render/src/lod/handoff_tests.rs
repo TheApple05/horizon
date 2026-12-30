@@ -65,10 +65,10 @@ fn snapshots_keep_only_ready_active_levels_and_their_own_columns() {
     assert_eq!(distant.levels, 1 << MAX_LEVEL);
     let (source, stride) = both.neighbor_source(-1, 0).unwrap();
     assert_eq!(stride, 1);
-    assert_eq!(source.get(), &column(30));
+    assert_eq!(source, &column(30));
     let (source, stride) = distant.neighbor_source(-1, 0).unwrap();
     assert_eq!(stride, 1 << MAX_LEVEL);
-    assert_eq!(source.get(), &column(40));
+    assert_eq!(source, &column(40));
     assert_eq!(both.samples[&Sample::new(coarse)][15], column(20));
 }
 
@@ -95,11 +95,71 @@ fn a_missing_level_never_changes_the_nearest_sample_at_signed_limits() {
         let snapshot = lod.snapshot();
         let (source, stride) = snapshot.neighbor_source(i32::MIN, i32::MAX).unwrap();
         assert_eq!(stride, 1 << level);
-        assert!(std::ptr::eq(source.get(), &lod.ready[&keys(level)][240]));
+        assert!(std::ptr::eq(source, &lod.ready[&keys(level)][240]));
         assert!(snapshot.neighbor_source(i32::MAX, i32::MIN).is_none());
         lod.active.remove(&keys(level));
     }
     assert_eq!(lod.snapshot().levels, 0);
+}
+
+impl Snapshot {
+    fn neighbor_source(&self, wx: i32, wz: i32) -> Option<(&Column, i32)> {
+        self.neighbor_tile(wx, wz)
+            .map(|tile| self.neighbor_column(tile, wx, wz))
+    }
+}
+
+#[test]
+fn mesh_input_borrows_captured_columns_across_tile_boundaries_and_edits() {
+    let mut lod = Lod::scheduler_for_test();
+    let key = tile(-1, -1, 1);
+    let first = tile(0, -2, 0);
+    let second = tile(0, -1, 0);
+    for (tile, height) in [(key, 10), (first, 20), (second, 30)] {
+        lod.ready.insert(tile, Arc::new(vec![column(height); 256]));
+        lod.active.insert(tile);
+    }
+    let saved = |height| Arc::new(std::array::from_fn(|_| column(height)));
+    lod.saved.insert((0, -2), saved(40));
+    lod.reduced
+        .insert((-2, -2), Arc::new(ReducedColumns::new(saved(50))));
+    let snapshot = lod.snapshot();
+    let base = &snapshot.samples[&Sample::new(key)];
+    let east = &snapshot.samples[&Sample::new(second)];
+    let saved_chunk = &snapshot.saved[&(0, -2)];
+    let reduction = &snapshot.reduced[&(-2, -2)];
+    let owners = || {
+        [
+            Arc::strong_count(base),
+            Arc::strong_count(east),
+            Arc::strong_count(saved_chunk),
+            Arc::strong_count(reduction),
+        ]
+    };
+    let before = owners();
+    let input = snapshot.mesh_input(key, Vec::new());
+    assert_eq!(owners(), before);
+    assert!(std::ptr::eq(input.columns[0], reduction.get(0, 0, 2)));
+    assert!(std::ptr::eq(
+        input.columns[7 * 16 + 7],
+        reduction.get(14, 14, 2)
+    ));
+    assert!(std::ptr::eq(input.columns[8], &base[8]));
+    let edge = &input.neighbors[1];
+    assert_eq!(edge.len(), 32);
+    for z in 0..16 {
+        assert!(std::ptr::eq(edge[z].column, &saved_chunk[z * 16]));
+        assert!(std::ptr::eq(edge[z + 16].column, &east[z * 16]));
+    }
+
+    lod.saved.insert((0, -2), saved(60));
+    Arc::make_mut(lod.ready.get_mut(&second).unwrap())[0] = column(70);
+    let updated = lod.snapshot();
+    let next = updated.mesh_input(key, Vec::new());
+    assert_eq!(next.neighbors[1][0].column, &column(60));
+    assert_eq!(next.neighbors[1][16].column, &column(70));
+    assert_eq!(edge[0].column, &column(40));
+    assert_eq!(edge[16].column, &column(30));
 }
 
 fn contents(
@@ -107,10 +167,10 @@ fn contents(
     key: TileKey,
 ) -> (Vec<Column>, [Vec<(i32, i32, bool, Column)>; 4]) {
     let input = snapshot.mesh_input(key, Vec::new());
-    let columns = input.columns().into_iter().cloned().collect();
+    let columns = input.columns.into_iter().cloned().collect();
     let edges = input.neighbors.map(|edge| {
         edge.into_iter()
-            .map(|e| (e.start, e.end, e.unknown, e.column.get().clone()))
+            .map(|e| (e.start, e.end, e.unknown, e.column.clone()))
             .collect()
     });
     (columns, edges)
