@@ -102,7 +102,7 @@ pub struct LerpSampler {
     pub first: DensityValue,
     pub second: DensityValue,
 }
-fn interpolate(alpha: f32, first: f32, second: f32) -> f32 {
+pub(super) fn interpolate(alpha: f32, first: f32, second: f32) -> f32 {
     if alpha == 0.0 {
         first
     } else if alpha == 1.0 {

@@ -103,7 +103,7 @@ fn main() -> Result<(), Error> {
         y_factor: 160.,
         smear_scale_multiplier: 8.,
     }
-    .compile(&mut XoroshiroRandom::new(seed))?;
+    .compile_terrain(&mut XoroshiroRandom::new(seed))?;
     eprintln!(
         "synthetic_blended_noise setup_ns={}",
         start.elapsed().as_nanos()
@@ -125,11 +125,11 @@ fn main() -> Result<(), Error> {
             let direct_first = pair % 2 == 1;
             let (direct_time, shared_time);
             if direct_first {
-                direct_time = sample(&sampler, &mut a, &slices, &mut direct)?;
-                shared_time = sample(&sampler, &mut b, &bulk, &mut shared)?;
+                direct_time = sample(sampler.as_ref(), &mut a, &slices, &mut direct)?;
+                shared_time = sample(sampler.as_ref(), &mut b, &bulk, &mut shared)?;
             } else {
-                shared_time = sample(&sampler, &mut b, &bulk, &mut shared)?;
-                direct_time = sample(&sampler, &mut a, &slices, &mut direct)?;
+                shared_time = sample(sampler.as_ref(), &mut b, &bulk, &mut shared)?;
+                direct_time = sample(sampler.as_ref(), &mut a, &slices, &mut direct)?;
             }
             let start = Instant::now();
             let hash = validate(&direct, &shared)
