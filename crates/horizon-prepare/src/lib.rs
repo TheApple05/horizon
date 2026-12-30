@@ -161,10 +161,19 @@ fn mkdir(path: &Path) -> Result<(), String> {
 /// The lock file each preparation holds in the folders it writes (`LOCK`).
 pub const LOCK: &str = ".horizon-prepare.lock";
 
-/// One preparation at a time per folder: two launchers or instances preparing into one `--output`,
-/// or sharing `root`'s `.local`, would interleave their writes. A second one waits, saying so;
-/// the lock goes with the returned file, so with the process too.
-pub(crate) fn hold_lock(dir: &Path, log: Log) -> Result<fs::File, String> {
+pub(crate) struct PreparationLock(fs::File);
+
+impl Drop for PreparationLock {
+    fn drop(&mut self) {
+        // A concurrent fork can leave another descriptor for the same open
+        // file until exec. Closing ours alone would keep the next writer waiting.
+        let _ = self.0.unlock();
+    }
+}
+
+/// Serialize writers sharing an output directory or the root's local data.
+/// Keep the guard through the last write. A second preparation waits and logs why.
+pub(crate) fn hold_lock(dir: &Path, log: Log) -> Result<PreparationLock, String> {
     mkdir(dir)?;
     let path = dir.join(LOCK);
     let error = |e: std::io::Error| format!("{}: {e}", path.display());
@@ -185,7 +194,7 @@ pub(crate) fn hold_lock(dir: &Path, log: Log) -> Result<fs::File, String> {
         }
         Err(fs::TryLockError::Error(e)) => return Err(error(e)),
     }
-    Ok(file)
+    Ok(PreparationLock(file))
 }
 
 /// Whether two folders are one, through `..`, links and case; a missing folder is created first.
@@ -1647,6 +1656,27 @@ fn export_block_behavior(run: &Run, worker: usize, export: &Path) -> Result<(), 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_duplicate_descriptor_cannot_extend_a_preparation() {
+        let dir = std::env::temp_dir().join(format!("horizon-prepare-lock-{}", std::process::id()));
+        let guard = hold_lock(&dir, &|_| {}).unwrap();
+        let duplicate = guard.0.try_clone().unwrap();
+        let writer = fs::OpenOptions::new()
+            .write(true)
+            .open(dir.join(LOCK))
+            .unwrap();
+        assert!(matches!(
+            writer.try_lock(),
+            Err(fs::TryLockError::WouldBlock)
+        ));
+        drop(guard);
+        writer.try_lock().unwrap();
+        drop(duplicate);
+        drop(writer);
+        fs::remove_file(dir.join(LOCK)).unwrap();
+        fs::remove_dir(dir).unwrap();
+    }
 
     #[test]
     fn an_output_in_the_scratch_folder_is_one_folder_however_it_is_named() {
