@@ -1479,7 +1479,9 @@ fn test_ledger() -> (
 }
 
 #[cfg(test)]
+#[path = "interaction/provenance_tests.rs"]
 mod provenance_tests;
 
 #[cfg(test)]
+#[path = "interaction/display_provenance_tests.rs"]
 mod display_provenance_tests;
