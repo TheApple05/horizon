@@ -2300,6 +2300,97 @@ impl LodPaint {
     }
 }
 
+// The first solid span records the original surface state.
+// Store the solid depth in its place until the first rule runs.
+// This keeps the intermediate grid as narrow as the output grid.
+struct SurfaceRun {
+    height: i32,
+    water: Option<(i32, BlockStateId)>,
+    below: i32,
+    biome: BiomeId,
+}
+impl SurfaceRun {
+    fn paint<E>(
+        self,
+        spans: &mut Vec<LodSpan>,
+        edits: &mut LodPaint,
+        replaced: bool,
+        limit: i32,
+        mut material: impl FnMut(i32, i32, i32, i32) -> Result<Option<BlockStateId>, E>,
+    ) -> Result<Option<SurfaceSample>, E> {
+        let Self {
+            height,
+            water,
+            below,
+            biome,
+        } = self;
+        let water_height = water.map_or(i32::MIN, |(height, _)| height);
+        let mut surface = None;
+        // Start a fresh edit even when the previous rule returned an error.
+        edits.len = 0;
+        let mut span = 0;
+        for depth in 1..=below.min(limit) {
+            let y = height - depth;
+            // Hidden surfaces still affect later biome ties and first errors.
+            let block = material(depth, below - depth + 1, water_height, y)?;
+            if replaced || (depth > 1 && block.is_none()) {
+                continue;
+            }
+            // Each deeper layer can only hit this span or a later one.
+            while span < spans.len() && spans[span].0 > y {
+                span += 1;
+            }
+            let Some(&(_, max, old)) = spans.get(span) else {
+                continue;
+            };
+            if y >= max {
+                continue;
+            }
+            let painted = block.unwrap_or(old);
+            if depth == 1 {
+                surface = Some(SurfaceSample {
+                    height,
+                    state: painted,
+                    water,
+                    biome,
+                });
+            }
+            if old != painted {
+                edits.paint(spans, span, y, painted);
+            }
+        }
+        edits.apply(spans);
+        Ok(surface)
+    }
+}
+
+// The density volume is contiguous along Y. Look up each corner
+// once and keep the mix order even at zero weight (NaN and infinity).
+fn lod_profile(volume: DensityVolume, densities: &[f32], [wx, wz]: [i32; 2], out: &mut [f32]) {
+    let [nx, ny, nz] = volume.sizes();
+    let [ox, _, oz] = volume.minimum();
+    let [sx, _, sz] = volume.steps();
+    debug_assert_eq!(out.len(), ny);
+
+    let rx = (wx - ox) as f32 / sx as f32;
+    let rz = (wz - oz) as f32 / sz as f32;
+    let ix = rx.floor() as usize;
+    let iz = rz.floor() as usize;
+    let at = |dx: usize, dz: usize| {
+        let first = volume
+            .index([(ix + dx).min(nx - 1), 0, (iz + dz).min(nz - 1)])
+            .unwrap();
+        &densities[first..first + ny]
+    };
+    let (a, b, c, d) = (at(0, 0), at(1, 0), at(0, 1), at(1, 1));
+    let u = rx - ix as f32;
+    let w = rz - iz as f32;
+    let mix = |a: f32, b: f32, t: f32| a + (b - a) * t;
+    for (i, y) in out.iter_mut().enumerate() {
+        *y = mix(mix(a[i], b[i], u), mix(c[i], d[i], u), w);
+    }
+}
+
 // Covered columns can still affect later biome ties and material queries.
 // Keep the water immediately above the top solid run and its full depth.
 // Once the run ends the pointwise fluid picker cannot affect these again.
@@ -3266,38 +3357,12 @@ where
         final_density
             .sample_volume(&mut context, &mut densities, volume)
             .map_err(stage("far density"))?;
+        // The plane cache is only shared by the two density passes.
+        drop(context);
         let aquifer = DisabledAquifer::new(
             self.picker,
             self.data.registry.default_state("minecraft:air").unwrap(),
         );
-        // Interpolate the supplied lattice, never the physical bounding volume.
-        let value = |wx: i32, iy: usize, wz: i32| {
-            let rx = (wx - ox) as f32 / step_xz as f32;
-            let rz = (wz - oz) as f32 / step_xz as f32;
-            let ix = rx.floor() as usize;
-            let iz = rz.floor() as usize;
-            let at = |dx: usize, dz: usize| {
-                densities[volume
-                    .index([
-                        (ix + dx).min(nx as usize - 1),
-                        iy,
-                        (iz + dz).min(nz as usize - 1),
-                    ])
-                    .unwrap()]
-            };
-            let mix = |a: f32, b: f32, t: f32| a + (b - a) * t;
-            mix(
-                mix(at(0, 0), at(1, 0), rx - ix as f32),
-                mix(at(0, 1), at(1, 1), rx - ix as f32),
-                rz - iz as f32,
-            )
-        };
-        let mut profile = vec![0.; ny as usize];
-        let mut resolver = self.source.resolver(
-            &self.climate,
-            self.router.get(RouterField::Erosion).as_ref(),
-        );
-        let mut biome_context = SamplerContext::cached();
         let mut biome_memo = BiomeMemo {
             biomes: HashMap::new(),
             // Columns `width` blocks apart are width / 4 quarts apart; cells
@@ -3310,8 +3375,15 @@ where
         };
         let skip = lod_skip_mask(&self.source, biome_memo.cell, covered);
         if !skip.is_empty() && skip.iter().all(|&saved| saved) {
+            drop(densities);
             return Ok(vec![(None, Vec::new()); side * side]);
         }
+        let mut profile = vec![0.; ny as usize];
+        let mut resolver = self.source.resolver(
+            &self.climate,
+            self.router.get(RouterField::Erosion).as_ref(),
+        );
+        let mut biome_context = SamplerContext::cached();
         let mut geometry = Vec::with_capacity(side * side);
         // The vertical spacing is 8, 16 or 32. Offsets are nonnegative
         // and these reciprocals and interpolation weights are exact in f32.
@@ -3322,13 +3394,11 @@ where
             for dx in 0..side {
                 let replaced = covered.get(geometry.len()) == Some(&true);
                 if replaced && !skip.is_empty() {
-                    geometry.push((None, None, 0, Vec::new(), BiomeId(0)));
+                    geometry.push((None, Vec::new()));
                     continue;
                 }
                 let (wx, wz) = (x + dx as i32 * width, z + dz as i32 * width);
-                for (iy, density) in profile.iter_mut().enumerate() {
-                    *density = value(wx, iy, wz);
-                }
+                lod_profile(volume, &densities, [wx, wz], &mut profile);
                 let state_at = |y| {
                     let offset = y - band_min;
                     let iy = (offset >> shift) as usize;
@@ -3366,13 +3436,23 @@ where
                 } else {
                     BiomeId(0)
                 };
-                geometry.push((top, water, below, spans, biome));
+                geometry.push((
+                    top.map(|(height, _)| SurfaceRun {
+                        height,
+                        water,
+                        below,
+                        biome,
+                    }),
+                    spans,
+                ));
             }
         }
+        drop(profile);
+        drop(densities);
         if geometry.iter().all(|column| column.0.is_none()) {
             return Ok(geometry
                 .into_iter()
-                .map(|(_, _, _, spans, _)| (None, spans))
+                .map(|(_, spans)| (None, spans))
                 .collect());
         }
         let volume =
@@ -3396,73 +3476,37 @@ where
         let rule = material
             .add_rule(self.rule.clone())
             .map_err(stage("far material"))?;
-        let mut result = Vec::with_capacity(side * side);
         let mut edits = LodPaint::new();
-        for (index, (top, water, below, mut spans, biome)) in geometry.into_iter().enumerate() {
-            let (wx, wz) = (
-                x + (index % side) as i32 * width,
-                z + (index / side) as i32 * width,
-            );
-            let Some((height, mut state)) = top else {
-                result.push((None, spans));
-                continue;
-            };
-            material.update_xz(wx, wz, 0, 0);
-            let replaced = covered.get(index) == Some(&true);
-            // Each deeper layer can only hit this span or a later one.
-            let mut span = 0;
-            for depth in 1..=below.min(material_depth) {
-                let y = height - depth;
-                material.update_y(
-                    depth,
-                    below - depth + 1,
-                    water.map_or(i32::MIN, |(height, _)| height),
-                    y,
+        // The depth and state fields each take one 32-bit slot.
+        // Let collect reuse the input allocation when possible.
+        geometry
+            .into_iter()
+            .enumerate()
+            .map(|(index, (top, mut spans))| {
+                let Some(run) = top else {
+                    return Ok((None, spans));
+                };
+                let (wx, wz) = (
+                    x + (index % side) as i32 * width,
+                    z + (index / side) as i32 * width,
                 );
-                // Every depth in the top solid run is queried. Replaced
-                // columns have no stored spans, but still advance the resolver.
-                let Some(painted) = material
-                    .try_apply(rule, BlockPos::new(wx, y, wz))
-                    .map_err(stage("far material"))?
-                else {
-                    continue;
-                };
-                if replaced {
-                    continue;
-                }
-                while span < spans.len() && spans[span].0 > y {
-                    span += 1;
-                }
-                let Some(&(_, max, old)) = spans.get(span) else {
-                    continue;
-                };
-                if y >= max {
-                    continue;
-                }
-                if depth == 1 {
-                    state = painted;
-                }
-                if old == painted {
-                    continue;
-                }
-                edits.paint(&spans, span, y, painted);
-            }
-            if replaced {
-                result.push((None, Vec::new()));
-                continue;
-            }
-            edits.apply(&mut spans);
-            result.push((
-                Some(SurfaceSample {
-                    height,
-                    state,
-                    water,
-                    biome,
-                }),
-                spans,
-            ));
-        }
-        Ok(result)
+                material.update_xz(wx, wz, 0, 0);
+                let replaced = covered.get(index) == Some(&true);
+                let surface = run.paint(
+                    &mut spans,
+                    &mut edits,
+                    replaced,
+                    material_depth,
+                    |depth, left, water, y| {
+                        material.update_y(depth, left, water, y);
+                        material
+                            .try_apply(rule, BlockPos::new(wx, y, wz))
+                            .map_err(stage("far material"))
+                    },
+                )?;
+                Ok((surface, spans))
+            })
+            .collect()
     }
     fn noise_biomes(&self, worker: &mut WorkerState, quarts: &[[i32; 3]]) -> Vec<Option<String>> {
         let mut resolver = self.source.resolver(
@@ -4430,6 +4474,147 @@ mod tests {
             }
         }
         assert!(successes > 0 && failures > 0);
+    }
+
+    #[test]
+    fn lod_profile_matches_each_lattice_point_and_clamped_edge() {
+        for [nx, ny, nz] in [[1, 1, 1], [3, 7, 1], [1, 11, 2], [5, 17, 4]] {
+            for [sx, sz] in [[4, 4], [7, 3], [16, 8]] {
+                let volume = DensityVolume::new([nx, ny, nz], [-53, -64, 38], [sx, 8, sz]).unwrap();
+                for exceptional in [false, true] {
+                    let densities: Vec<_> = (0..volume.size())
+                        .map(|i| match (exceptional, i % 13) {
+                            (true, 1) => f32::INFINITY,
+                            (true, 3) => f32::NAN,
+                            (true, 8) => f32::NEG_INFINITY,
+                            (true, 9) => -0.,
+                            _ => ((i * 17) % 31) as f32 - 15.,
+                        })
+                        .collect();
+                    let mut profile = vec![0.; ny as usize];
+                    for x in 0..nx * sx {
+                        for z in 0..nz * sz {
+                            lod_profile(volume, &densities, [x - 53, z + 38], &mut profile);
+                            let (rx, rz) = (x as f32 / sx as f32, z as f32 / sz as f32);
+                            let (ix, iz) = (x / sx, z / sz);
+                            for (y, &got) in profile.iter().enumerate() {
+                                let at = |dx: i32, dz: i32| {
+                                    let index = volume
+                                        .index([
+                                            (ix + dx).min(nx - 1) as usize,
+                                            y,
+                                            (iz + dz).min(nz - 1) as usize,
+                                        ])
+                                        .unwrap();
+                                    densities[index]
+                                };
+                                let row =
+                                    |dz| at(0, dz) + (at(1, dz) - at(0, dz)) * (rx - ix as f32);
+                                let expected = row(0) + (row(1) - row(0)) * (rz - iz as f32);
+                                assert!(
+                                    (expected.is_nan() && got.is_nan())
+                                        || expected.to_bits() == got.to_bits(),
+                                    "at {x} {y} {z} expected {expected} got {got}"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn lod_surface_reuses_the_first_span_and_keeps_replaced_queries() {
+        let water = BlockStateId(4);
+        let stone = BlockStateId(8);
+        let lower = BlockStateId(17);
+        let sand = BlockStateId(31);
+        let run = || SurfaceRun {
+            height: 4,
+            below: 10,
+            water: Some((8, water)),
+            biome: BiomeId(9),
+        };
+        let original = vec![(4, 8, water), (2, 4, stone), (-6, 2, lower)];
+        let mut edits = LodPaint::new();
+        for replaced in [false, true] {
+            let mut spans = if replaced {
+                Vec::new()
+            } else {
+                original.clone()
+            };
+            let mut seen = Vec::new();
+            let failed = run().paint(&mut spans, &mut edits, replaced, 8, |d, _, _, _| {
+                seen.push(d);
+                if d == 3 { Err(d) } else { Ok(Some(sand)) }
+            });
+            assert_eq!(failed.unwrap_err(), 3);
+            assert_eq!(seen, [1, 2, 3]);
+            if !replaced {
+                assert_eq!(spans, original);
+            }
+            // The failed edit must not change the next column.
+            for first in [None, Some(stone), Some(sand)] {
+                if !replaced {
+                    spans.clone_from(&original);
+                }
+                let mut trace = Vec::new();
+                let sample = run()
+                    .paint(&mut spans, &mut edits, replaced, 4, |d, left, level, y| {
+                        trace.push((d, left, level, y));
+                        Ok::<_, ()>(match d {
+                            1 => first,
+                            2 | 3 => Some(sand),
+                            _ => None,
+                        })
+                    })
+                    .unwrap();
+                assert_eq!(
+                    trace,
+                    [(1, 10, 8, 3), (2, 9, 8, 2), (3, 8, 8, 1), (4, 7, 8, 0)]
+                );
+                if replaced {
+                    assert!(sample.is_none());
+                    assert_eq!(spans.capacity(), 0);
+                } else {
+                    let surface = sample.unwrap();
+                    let state = first.unwrap_or(stone);
+                    assert_eq!(
+                        (surface.state, surface.height, surface.water, surface.biome),
+                        (state, 4, Some((8, water)), BiomeId(9))
+                    );
+                    // The two changed neighbors straddle a span boundary.
+                    assert_eq!(
+                        spans,
+                        [
+                            (4, 8, water),
+                            (3, 4, state),
+                            (2, 3, sand),
+                            (1, 2, sand),
+                            (-6, 1, lower)
+                        ]
+                    );
+                }
+            }
+        }
+        let dry = SurfaceRun {
+            height: -1,
+            water: None,
+            below: 1,
+            biome: BiomeId(1),
+        };
+        let mut trace = Vec::new();
+        let mut single = vec![(-2, -1, stone)];
+        let top = dry
+            .paint(&mut single, &mut edits, false, 8, |d, left, level, y| {
+                trace.push((d, left, level, y));
+                Ok::<_, ()>(None)
+            })
+            .unwrap()
+            .unwrap();
+        assert_eq!(trace, [(1, 1, i32::MIN, -2)]);
+        assert_eq!((top.height, top.state, top.water), (-1, stone, None));
     }
 
     #[test]
