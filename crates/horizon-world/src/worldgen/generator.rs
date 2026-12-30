@@ -2223,6 +2223,83 @@ enum Biomes<'a, 'b> {
         &'a mut BiomeMemo,
     ),
 }
+// One block per depth, plus at most one untouched end above and below.
+// Spans are disjoint half-open intervals in descending order. Painting
+// splits them without merging adjacent blocks of the same material.
+const LOD_MATERIAL_DEPTH: usize = 8;
+type LodSpan = (i32, i32, BlockStateId);
+
+struct LodPaint {
+    parts: [LodSpan; LOD_MATERIAL_DEPTH + 2],
+    len: usize,
+    first: usize,
+    last: usize,
+    upper: i32,
+}
+impl LodPaint {
+    fn new() -> Self {
+        Self {
+            parts: [(0, 0, BlockStateId(0)); LOD_MATERIAL_DEPTH + 2],
+            len: 0,
+            first: 0,
+            last: 0,
+            upper: 0,
+        }
+    }
+
+    fn push(&mut self, low: i32, high: i32, state: BlockStateId) {
+        if low < high {
+            self.parts[self.len] = (low, high, state);
+            self.len += 1;
+        }
+    }
+
+    // Keep the bottom of the last cut span open for the next depth.
+    fn paint(&mut self, spans: &[LodSpan], index: usize, y: i32, state: BlockStateId) {
+        let (_, high, old) = spans[index];
+        if self.len == 0 {
+            self.first = index;
+            self.upper = high;
+        } else if self.last != index {
+            let (low, _, previous) = spans[self.last];
+            self.push(low, self.upper, previous);
+            for &(low, high, middle) in &spans[self.last + 1..index] {
+                self.push(low, high, middle);
+            }
+            self.upper = high;
+        }
+        self.push(y + 1, self.upper, old);
+        self.push(y, y + 1, state);
+        self.last = index;
+        self.upper = y;
+    }
+
+    fn apply(&mut self, spans: &mut Vec<LodSpan>) {
+        if self.len == 0 {
+            return;
+        }
+        let (low, _, state) = spans[self.last];
+        self.push(low, self.upper, state);
+        let end = self.first + self.len;
+        let tail = self.last + 1;
+        let extra = end - tail;
+        // Only the changed band grows. Move any lower spans once.
+        spans.reserve_exact(extra);
+        if tail == spans.len() {
+            spans.truncate(self.first);
+            spans.extend_from_slice(&self.parts[..self.len]);
+        } else {
+            if extra != 0 {
+                let original = spans.len();
+                spans.extend_from_slice(&self.parts[..extra]);
+                spans.copy_within(tail..original, end);
+            }
+            spans[self.first..end].copy_from_slice(&self.parts[..self.len]);
+        }
+        self.len = 0;
+    }
+}
+
 // Multi-noise search keeps the previous leaf on a climate tie. Mappers
 // can wrap that search. Shared cells also use the first answer encountered.
 // In those cases keep both the geometry and the material queries in order.
@@ -3052,7 +3129,11 @@ where
         // biome -- is exactly what Full detail gives; only the interior of a
         // span, seen on a cliff, loses its vanilla material. Narrow tiles keep
         // all eight: their faces are tall enough in view to show them.
-        let material_depth = if approximate && width >= 16 { 2 } else { 8 };
+        let material_depth = if approximate && width >= 16 {
+            2
+        } else {
+            LOD_MATERIAL_DEPTH as i32
+        };
         // Approximate: cells many blocks wide keep their interpolated shape on
         // a coarser vertical lattice, for a fraction of the density work.
         let step_y = match width {
@@ -3262,6 +3343,7 @@ where
             .add_rule(self.rule.clone())
             .map_err(stage("far material"))?;
         let mut result = Vec::with_capacity(side * side);
+        let mut edits = LodPaint::new();
         for (index, (top, water, below, mut spans, biome)) in geometry.into_iter().enumerate() {
             let (wx, wz) = (
                 x + (index % side) as i32 * width,
@@ -3272,6 +3354,8 @@ where
                 continue;
             };
             material.update_xz(wx, wz, 0, 0);
+            // Each deeper layer can only hit this span or a later one.
+            let mut span = 0;
             for depth in 1..=below.min(material_depth) {
                 let y = height - depth;
                 material.update_y(
@@ -3280,11 +3364,15 @@ where
                     water.map_or(i32::MIN, |(height, _)| height),
                     y,
                 );
-                let Some(index) = spans.iter().position(|&(min, max, _)| min <= y && y < max)
-                else {
+                while span < spans.len() && spans[span].0 > y {
+                    span += 1;
+                }
+                let Some(&(_, max, old)) = spans.get(span) else {
                     continue;
                 };
-                let (min, max, old) = spans[index];
+                if y >= max {
+                    continue;
+                }
                 let painted = material
                     .try_apply(rule, BlockPos::new(wx, y, wz))
                     .map_err(stage("far material"))?
@@ -3295,16 +3383,9 @@ where
                 if old == painted {
                     continue;
                 }
-                let mut replacement = Vec::with_capacity(3);
-                if y + 1 < max {
-                    replacement.push((y + 1, max, old));
-                }
-                replacement.push((y, y + 1, painted));
-                if min < y {
-                    replacement.push((min, y, old));
-                }
-                spans.splice(index..=index, replacement);
+                edits.paint(&spans, span, y, painted);
             }
+            edits.apply(&mut spans);
             result.push((
                 Some(SurfaceSample {
                     height,
@@ -4283,6 +4364,53 @@ mod tests {
             }
         }
         assert!(successes > 0 && failures > 0);
+    }
+
+    #[test]
+    fn lod_paint_preserves_span_boundaries_across_columns() {
+        let a = BlockStateId(5);
+        let b = BlockStateId(8);
+        let paint = BlockStateId(9);
+        let mut edits = LodPaint::new();
+        for spans in [
+            // Changing all eight blocks here fills the scratch space exactly.
+            vec![(-20, 20, a)],
+            vec![
+                (2, 6, b),
+                (-2, 1, a),
+                (-3, -2, b),
+                (-5, -3, a),
+                (-20, -5, a),
+            ],
+            vec![(-1, 0, a), (-2, -1, b), (-9, -4, a), (-40, -18, b)],
+        ] {
+            for mask in 0..256 {
+                let mut expected = spans.clone();
+                for y in (-8..0).rev() {
+                    if mask & (1 << (-1 - y)) == 0 {
+                        continue;
+                    }
+                    let hits = |&(low, high, _): &LodSpan| low <= y && y < high;
+                    let Some(original) = spans.iter().position(hits) else {
+                        continue;
+                    };
+                    edits.paint(&spans, original, y, paint);
+                    // The reference splits one block at a time, before looking
+                    // up the next block in the already changed column.
+                    let index = expected.iter().position(hits).unwrap();
+                    let (low, high, old) = expected[index];
+                    let parts = [(y + 1, high, old), (y, y + 1, paint), (low, y, old)];
+                    expected.splice(index..=index, parts.into_iter().filter(|p| p.0 < p.1));
+                }
+                let mut actual = spans.clone();
+                let capacity = actual.capacity();
+                edits.apply(&mut actual);
+                assert_eq!(actual, expected, "mask {mask}");
+                if actual.len() <= capacity {
+                    assert_eq!(actual.capacity(), capacity);
+                }
+            }
+        }
     }
 
     #[test]
