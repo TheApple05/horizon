@@ -383,7 +383,7 @@ class RunnerBehaviourTest(unittest.TestCase):
     def tearDownClass(cls):
         cls._tmp.cleanup()
 
-    def _run_runner(self, name, sync=None, extra_env=None, **cfg_overrides):
+    def _run_runner(self, name, sync=None, extra_env=None, runner=RUNNER_SRC, **cfg_overrides):
         home = self.root / f"home-{name}"
         home.mkdir(parents=True)
         cfg = {
@@ -399,9 +399,9 @@ class RunnerBehaviourTest(unittest.TestCase):
         cfg_path = self.root / f"cfg-{name}.json"
         cfg_path.write_text(json.dumps(cfg))
         env = dict(os.environ)
-        env["HOME"] = str(home)
+        env["HOME"] = env["USERPROFILE"] = str(home)
         env.update(extra_env or {})
-        subprocess.run([sys.executable, "-c", RUNNER_SRC, str(cfg_path),
+        subprocess.run([sys.executable, "-c", runner, str(cfg_path),
                         str(sync or self.sync)],
                        env=env, check=True, capture_output=True,
                        text=True, timeout=180)
@@ -533,7 +533,7 @@ class RunnerBehaviourTest(unittest.TestCase):
         fakebin = self.root / "fakebin"
         fakebin.mkdir()
         valgrind_log = self.root / "valgrind.log"
-        fake = fakebin / "valgrind"
+        fake = fakebin / ("valgrind.py" if os.name == "nt" else "valgrind")
         fake.write_text(textwrap.dedent(f"""\
             #!{sys.executable}
             import json
@@ -550,9 +550,22 @@ class RunnerBehaviourTest(unittest.TestCase):
             """))
         fake.chmod(0o755)
         env = {"BB_VALGRIND_LOG": str(valgrind_log),
-               "PATH": f"{fakebin}:{os.environ['PATH']}"}
+               "PATH": os.pathsep.join((str(fakebin), os.environ["PATH"]))}
+        runner = RUNNER_SRC
+        if os.name == "nt":
+            # Windows can find the stand-in on PATH, but cannot run its shebang.
+            env["PATHEXT"] = ".PY" + os.pathsep + os.environ.get("PATHEXT", ".EXE")
+            runner = textwrap.dedent("""\
+                import shutil, subprocess, sys
+                run = subprocess.run
+                def run_with_python(argv, **kwargs):
+                    if argv[0] == "valgrind":
+                        argv = [sys.executable, shutil.which("valgrind"), *argv[1:]]
+                    return run(argv, **kwargs)
+                subprocess.run = run_with_python
+                """) + runner
         _, records = self._run_runner("valgrind", valgrind_small=True,
-                                      extra_env=env)
+                                      extra_env=env, runner=runner)
         self.assertEqual(self._errors(records), [])
         calls = [json.loads(line)
                  for line in valgrind_log.read_text().splitlines()]
