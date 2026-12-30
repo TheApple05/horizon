@@ -135,3 +135,21 @@ This bounds one fixed format, legal page set, encoder version and lookup
 model. Challenge it with actual cold reads and updates, other layouts,
 different orders and budgets, and a held-out source. Keep the measured
 storage and recovery obligations above.
+
+## Sharing identical chunks within a closed region
+
+Run `python3 -B -m tools.lod_dictionary_bench` for a synthetic comparison.
+An optional closed HLOD file and `--page-bytes 262144` select a private
+region and a decoded page limit. The tool writes only a JSON report.
+
+HLD1 stores one HLP2 body plus a checked reference directory. Compare
+full canonical chunk bytes. Keep either the first or last matching slot,
+or sort the distinct values and pack a rank at each original address.
+Rank zero means absent. Every reference must resolve directly and the
+expanded region must fit 64 MiB. Charge the header, directory, body
+and checksum. Keep plain HLP2 on a tie. The report gives each order's
+logical size and largest decoded page, plus the winning reopen time.
+
+The result covers these orders, partitions, layouts and encoder settings.
+The registered comparison still uses HLP2. Measure random reads, edits,
+recovery and disk allocation separately before considering a game format.

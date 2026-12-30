@@ -144,7 +144,7 @@ def encode(rows, codec):
     return data if codec == "raw" else deflate(data, int(codec[-1]))
 
 
-def optimize(rows, cap):
+def optimize(rows, cap, *, encode_page=encode):
     # D[j] includes all metadata. Independent byte-aligned pages have additive cost.
     best = [(HEADER.size + DIRECTORY_CRC.size, 0, "")]
     for j in range(1, len(rows) + 1):
@@ -157,7 +157,7 @@ def optimize(rows, cap):
                 break
             prefix = best[j-width][0] + PAGE.size + ENTRY.size * width
             for codec in CODECS:
-                costs.append((prefix + len(encode(part, codec)), width, codec))
+                costs.append((prefix + len(encode_page(part, codec)), width, codec))
         check(costs, "decoded page cap below a single chunk")
         best.append(min(costs))
     plan, at = [], len(rows)
