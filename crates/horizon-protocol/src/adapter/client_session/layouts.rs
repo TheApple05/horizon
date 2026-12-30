@@ -1,11 +1,11 @@
 //! Version steps, registry remapping and payload rewrites for older clients.
 use super::{
-    Arc, CLIENT_IDS, ClientIds, ClientSession, Codec, FALLING_BLOCK, Ids, Ordering, Reader, Result,
-    Sent, ServerVersion, State, Way, Writer, configuration, down_or_substitute, encode_down,
-    entity_value, env_attributes, ids, layout_26_2, packet_ids, play, serializer,
-    sound_source_down, state_down, step_1_20_6, step_1_21_1, step_1_21_3, step_1_21_4, step_1_21_5,
-    step_1_21_6, step_1_21_8, step_1_21_10, step_1_21_11, step_26_1, step_26_3, strip_id, synced,
-    text_down, world,
+    Arc, CHEST_MENU, CLIENT_IDS, ClientIds, ClientSession, Codec, FALLING_BLOCK, Ids, JUKEBOX_MENU,
+    JUKEBOX_SONG_EVENT, Ordering, Reader, Result, Sent, ServerVersion, State, Way, Writer,
+    configuration, down_or_substitute, encode_down, entity_value, env_attributes, ids, layout_26_2,
+    packet_ids, play, serializer, sound_source_down, state_down, step_1_20_6, step_1_21_1,
+    step_1_21_3, step_1_21_4, step_1_21_5, step_1_21_6, step_1_21_8, step_1_21_10, step_1_21_11,
+    step_26_1, step_26_3, strip_id, synced, text_down, world,
 };
 
 impl ClientSession {
