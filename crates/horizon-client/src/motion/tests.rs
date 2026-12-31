@@ -12,6 +12,72 @@ fn a_glide_hurts_by_what_a_collision_took_off_its_speed() {
 
 use super::*;
 
+#[test]
+fn tiny_velocity_cutoff_by_version() {
+    // Each horizontal component is small, but together they exceed 0.003.
+    let diagonal = Vec3::new(0.0025, 0.002, -0.0025);
+    assert_eq!(velocity_after_cutoff(diagonal, true), Vec3::ZERO);
+    assert_eq!(
+        velocity_after_cutoff(diagonal, false),
+        Vec3::new(0.0025, 0.0, -0.0025)
+    );
+
+    // The cutoff is strict even for negative speeds.
+    let boundary = Vec3::new(0.003, -0.003, -0.001);
+    assert_eq!(
+        velocity_after_cutoff(boundary, true),
+        Vec3::new(0.003, -0.003, 0.0)
+    );
+    assert_eq!(velocity_after_cutoff(boundary, false), boundary);
+    for is_1_16_5 in [true, false] {
+        assert_eq!(
+            velocity_after_cutoff(Vec3::new(-0.001, 0.0, 0.001), is_1_16_5),
+            Vec3::ZERO
+        );
+    }
+}
+
+#[test]
+fn sprint_after_brushing_a_wall_by_version() {
+    use crate::sprint::{Conditions, Keys, SprintState};
+
+    // The wall runs along +Z. Yaw measures how far the player aims into it.
+    let keeps_sprinting = |is_1_16_5, yaw, hit_wall| {
+        let keys = Keys {
+            forward: true,
+            ..Default::default()
+        };
+        let conditions = Conditions {
+            sprinting: true,
+            enough_food: true,
+            on_ground: true,
+            horizontal_collision: hit_wall,
+            minor_horizontal_collision: hit_wall
+                && horizontal_collision_minor(
+                    yaw,
+                    keys.direction(),
+                    Vec3::new(0.0, 0.0, 0.2),
+                    is_1_16_5,
+                ),
+            ..Default::default()
+        };
+        let mut sprinting = true;
+        SprintState::default()
+            .tick(keys, conditions, 7, |value| {
+                sprinting = value;
+                Ok::<(), ()>(())
+            })
+            .unwrap();
+        sprinting
+    };
+    assert!(!keeps_sprinting(true, 4.0, true));
+    assert!(keeps_sprinting(false, 4.0, true));
+    for is_1_16_5 in [true, false] {
+        assert!(!keeps_sprinting(is_1_16_5, 12.0, true));
+        assert!(keeps_sprinting(is_1_16_5, 0.0, false));
+    }
+}
+
 /// `LocalPlayer.isHorizontalCollisionMinor`: sliding along a wall at a
 /// small angle to the input is minor; a sideways slide is not.
 #[test]
@@ -21,22 +87,26 @@ fn horizontal_collision_minor_by_angle() {
     assert!(horizontal_collision_minor(
         0.0,
         fwd,
-        Vec3::new(0.02, 0.0, 0.2)
+        Vec3::new(0.02, 0.0, 0.2),
+        false
     ));
     assert!(!horizontal_collision_minor(
         0.0,
         fwd,
-        Vec3::new(0.2, 0.0, 0.05)
+        Vec3::new(0.2, 0.0, 0.05),
+        false
     ));
     assert!(!horizontal_collision_minor(
         0.0,
         fwd,
-        Vec3::new(0.0, 0.0, 0.0)
+        Vec3::new(0.0, 0.0, 0.0),
+        false
     ));
     assert!(!horizontal_collision_minor(
         0.0,
         [0.0, 0.0],
-        Vec3::new(0.0, 0.0, 0.2)
+        Vec3::new(0.0, 0.0, 0.2),
+        false
     ));
 }
 

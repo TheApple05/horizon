@@ -779,13 +779,7 @@ impl PlayerMotion {
 
     /// LivingEntity.aiStep: speeds too small to matter stop.
     fn drop_tiny_velocity(&mut self) {
-        let v = &mut self.velocity;
-        if v.x * v.x + v.z * v.z < 9.0e-6 {
-            (v.x, v.z) = (0.0, 0.0);
-        }
-        if v.y.abs() < 0.003 {
-            v.y = 0.0;
-        }
+        self.velocity = velocity_after_cutoff(self.velocity, crate::legacy_rules::is_1_16_5());
     }
     /// `Entity.getTicksRequiredToFreeze`.
     pub const TICKS_REQUIRED_TO_FREEZE: i32 = 140;
@@ -3255,13 +3249,14 @@ impl EntityMoveWorld for MotionWorld<'_, '_, '_> {
         )?;
         Ok(())
     }
-    /// `LocalPlayer.isHorizontalCollisionMinor`: the move that hit a wall was
+    /// Modern `LocalPlayer.isHorizontalCollisionMinor` forgives wall contact
     /// within 8 degrees of the direction the input asked for.
     fn minor_horizontal_collision(&mut self, movement: Vec3) -> Result<bool> {
         Ok(horizontal_collision_minor(
             self.player.yaw,
             self.player.applied_input,
             movement,
+            crate::legacy_rules::is_1_16_5(),
         ))
     }
     fn legacy_on_position(&mut self) -> Result<BlockPos> {
@@ -3693,8 +3688,26 @@ impl LivingMotionWorld for MotionWorld<'_, '_, '_> {
     }
 }
 
+/// 1.16.5 applies the 0.003 block/tick cutoff to each axis independently.
+/// Modern players keep both horizontal components when their combined speed is high enough.
+fn velocity_after_cutoff(mut v: Vec3, is_1_16_5: bool) -> Vec3 {
+    let trim = |speed: f64| if speed.abs() < 0.003 { 0.0 } else { speed };
+    if is_1_16_5 {
+        v.x = trim(v.x);
+        v.z = trim(v.z);
+    } else if v.x * v.x + v.z * v.z < 9.0e-6 {
+        (v.x, v.z) = (0.0, 0.0);
+    }
+    v.y = trim(v.y);
+    v
+}
+
 /// `LocalPlayer.isHorizontalCollisionMinor` for the input `[xxa, zza]`.
-fn horizontal_collision_minor(yaw: f32, input: [f32; 2], movement: Vec3) -> bool {
+fn horizontal_collision_minor(yaw: f32, input: [f32; 2], movement: Vec3, is_1_16_5: bool) -> bool {
+    // In 1.16.5 even brushing against a wall interrupts a ground sprint.
+    if is_1_16_5 {
+        return false;
+    }
     let rad = yaw * (std::f32::consts::PI / 180.0);
     let sin = f64::from(horizon_core::geometry::trig::sin(f64::from(rad)));
     let cos = f64::from(horizon_core::geometry::trig::cos(f64::from(rad)));
