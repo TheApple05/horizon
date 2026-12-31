@@ -289,7 +289,7 @@ pub struct Guest {
     pub center_sent: Option<(i32, i32)>,
     /// Why the connection closed (the console's "lost connection").
     pub left_reason: String,
-    pub(super) logout_guard: Option<Arc<()>>,
+    pub(super) logout_guard: Option<Arc<super::Logout>>,
     /// A validated movement report the mods have not ruled on yet (`player_move`).
     pub pending_move: Option<super::hub::PendingMove>,
     /// Server translations the client has not echoed on the ordered play stream.
@@ -504,6 +504,8 @@ pub struct Guest {
     pub movement_this_tick: bool,
     /// Violation levels and the checks' state (the anticheat, when on).
     pub anticheat: horizon_anticheat::Player,
+    /// Piston moves under this rider, allocated only on a lift.
+    pub(super) lift: Option<Box<super::lifts::Lift>>,
     /// The client ticks the movement prediction plays again (only while it records).
     pub record: Option<Box<Record>>,
     /// Sprinting as the client's own commands left it (ServerboundPlayerCommandPacket's
@@ -875,6 +877,7 @@ pub struct Guest {
     /// see (empty before the first packet), and those whose progress
     /// changed since (`progressChanged`).
     pub advancements: crate::advancements::Progress,
+    pub advancement_save: crate::save::AdvancementSave,
     pub advancements_loaded: bool,
     pub advancements_read_failed: bool,
     pub advancements_visible: Vec<bool>,
@@ -928,7 +931,7 @@ impl Guest {
     }
 
     /// Keep the pending logout registered while this guest is temporarily back in the hub.
-    pub fn take_logout_guard(&mut self) -> Option<Arc<()>> {
+    pub fn take_logout_guard(&mut self) -> Option<Arc<super::Logout>> {
         self.logout_guard.take()
     }
 

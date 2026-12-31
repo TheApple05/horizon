@@ -112,6 +112,36 @@ fn a_positioned_read_starts_at_its_offset_and_reports_the_end() {
 }
 
 #[test]
+fn an_inline_record_ends_at_its_length_within_its_own_sectors() {
+    // The following sector has bytes too. Neither it nor a previous read
+    // can supply the missing end of this record.
+    let read = |len: u32, available: usize, codec: u8| {
+        let mut image = vec![0; HEADER];
+        image.extend_from_slice(&len.to_be_bytes());
+        image.push(codec);
+        image.resize(HEADER + available, 7);
+        let drive = Rc::new(RefCell::new(sim::Drive::synced(image)));
+        read_record(
+            &mut Disk::Sim(sim::Handle::new(drive)),
+            Path::new("."),
+            ChunkPos::new(0, 0),
+            (2 << 8) | 1,
+            1,
+        )
+    };
+    let codec = Compression::None as u8;
+    let full = read(4092, 4096, codec).unwrap().unwrap();
+    assert_eq!(full.compressed, vec![7; 4091]);
+    assert!(read(4092, 4095, codec).unwrap().is_none());
+    assert!(read(4093, 8192, codec).unwrap().is_none());
+    assert!(read(u32::MAX, 4096, codec).unwrap().is_none());
+    assert!(read(0, 4096, codec).unwrap().is_none());
+    assert!(read(2, 4, codec).unwrap().is_none());
+    assert!(read(2, 6, 127).is_err());
+    assert_eq!(read(2, 6, codec).unwrap().unwrap().compressed, [7]);
+}
+
+#[test]
 fn a_kept_header_reads_the_chunks_of_its_file() {
     let dir = scratch_folder();
     let path = dir.join("r.-1.2.mca");
@@ -1016,6 +1046,73 @@ fn a_created_region_syncs_its_folder_once() {
     drop(region);
     drop(RegionFile::open_writable(&path, true).unwrap());
     drop(RegionFile::open_writable(&path, false).unwrap());
+    assert!(unsynced_under(&dir).is_empty());
+}
+
+/// Written without waiting for the disk, a new region file leaves its folder
+/// alone too, until the caller syncs the names.
+#[test]
+fn a_region_written_without_waiting_leaves_its_folder_to_sync_names() {
+    let dir = scratch_folder();
+    let paths = [dir.join("r.0.0.mca"), dir.join("r.1.0.mca")];
+    crate::fs_sync::SYNCED.with(|s| s.borrow_mut().clear());
+    for (x, path) in paths.iter().enumerate() {
+        let region = Mutex::new(RegionFile::open_writable(path, true).unwrap());
+        (region.lock().unwrap())
+            .write(
+                ChunkPos::new(x as i32 * 32, 0),
+                &slot_0(Compression::None, 1, false),
+            )
+            .unwrap();
+        RegionFile::sync_shared(&region, false).unwrap();
+    }
+    assert!(crate::fs_sync::SYNCED.with(|s| s.take()).is_empty());
+    assert_eq!(unsynced_under(&dir), paths);
+    sync_names(&dir, &paths).unwrap();
+    assert_eq!(
+        crate::fs_sync::SYNCED.with(|s| s.take()),
+        [dir.to_path_buf()]
+    );
+    assert!(unsynced_under(&dir).is_empty());
+}
+
+/// A `.mcc` written without waiting for the disk, in a region file whose own name is there already:
+/// the next sync that waits syncs the folder, also from another handle.
+#[test]
+fn an_mcc_written_without_waiting_has_its_name_synced_by_the_next_sync() {
+    let dir = scratch_folder();
+    let path = dir.join("r.0.0.mca");
+    let mut region = RegionFile::open_writable(&path, true).unwrap();
+    region
+        .write(ChunkPos::new(0, 0), &slot_0(Compression::None, 1, false))
+        .unwrap();
+    region.sync().unwrap();
+    let region = Mutex::new(region);
+    let big = ChunkRecord {
+        compression: Compression::None,
+        compressed: vec![7; 256 * SECTOR],
+        timestamp: 2,
+    };
+    region
+        .lock()
+        .unwrap()
+        .write(ChunkPos::new(3, 4), &big)
+        .unwrap();
+    crate::fs_sync::SYNCED.with(|s| s.borrow_mut().clear());
+    RegionFile::sync_shared(&region, false).unwrap();
+    assert!(crate::fs_sync::SYNCED.with(|s| s.take()).is_empty());
+    // Nothing keeps the file open.
+    assert!(!region.lock().unwrap().needs_sync());
+    drop(region);
+    let mut region = RegionFile::open_writable(&path, false).unwrap();
+    region
+        .write(ChunkPos::new(0, 0), &slot_0(Compression::None, 1, false))
+        .unwrap();
+    region.sync().unwrap();
+    assert_eq!(
+        crate::fs_sync::SYNCED.with(|s| s.take()),
+        [dir.to_path_buf()]
+    );
     assert!(unsynced_under(&dir).is_empty());
 }
 

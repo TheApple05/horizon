@@ -860,6 +860,8 @@ struct WorldRest {
 struct WorldTableInputs {
     root: PathBuf,
     content: horizon_assets::resource_source::ResourceSource,
+    /// Whether the vanilla network recipe memo can serve this content layer.
+    content_is_inert: bool,
     conditions: horizon_world::conditions::LoadConditions,
     registry: horizon_world::registry::BlockRegistry,
     recipes_use_class_tags: bool,
@@ -1007,12 +1009,6 @@ pub struct PackResources {
 struct DragView {
     slots: HashMap<usize, (u32, bool)>,
     left: u32,
-}
-fn equipment_modifier_applies(group: &str, slot: &str) -> bool {
-    group == slot
-        || group == "any"
-        || (group == "armor" && slot != "mainhand" && slot != "offhand")
-        || (group == "hand" && (slot == "mainhand" || slot == "offhand"))
 }
 /// Ctrl+Q reads the physical keyboard, independently of sprint key mappings.
 /// A chunk whose ticking future can complete (`ChunkMap.prepareTickingChunk`):
@@ -1936,7 +1932,7 @@ struct Game<'a> {
     hand_strength: horizon_client::attack_strength::AttackStrength,
     settings: Settings,
     /// This player's touch layout (`horizon-touch.json`), loaded at client start.
-    touch_settings: horizon_client_render::touch::Settings,
+    touch_settings: horizon_client_ui::touch::Settings,
     tutorial: tutorial::Tutorial,
     tutorial_toasts: Vec<tutorial::HintToast>,
     /// The `SystemToastId.NARRATOR_TOGGLE` toast, wherever the player is.
@@ -2158,6 +2154,8 @@ struct Game<'a> {
     /// block, while a lead is tied there.
     knot_ids: HashMap<[i32; 3], u32>,
     text_display_vertices: usize,
+    /// `text_display_geometry`'s blended texts, kept for their capacity.
+    blended_texts: Vec<Vertex>,
     /// Player skin downloads, and which skin each atlas skin slot holds
     /// (least recently shown first).
     skin_downloads: RefCell<horizon_client::skins::Downloader>,
@@ -2868,3 +2866,7 @@ mod camera_roll_tests;
 #[cfg(test)]
 #[path = "game/interface/tests/level_event_sound_share_tests.rs"]
 mod level_event_sound_share_tests;
+
+#[cfg(test)]
+#[path = "game/interface/tests/loading_screen_keys_tests.rs"]
+mod loading_screen_keys_tests;

@@ -22,7 +22,7 @@ pub(super) fn goes_forward(
 ) -> bool {
     updates
         .get(&(entry.source, entry.project.clone()))
-        .is_some_and(|offer| !offer.back)
+        .is_some_and(|offer| !offer.back && offer.held_by.is_none())
 }
 
 pub(super) fn confirm_pack(
@@ -94,7 +94,6 @@ impl Launcher {
     /// Looks for newer versions of what the browser installed.
     pub(super) fn mods_check_updates(&mut self) {
         let entries = self.mods.installed.clone();
-        self.mods.update_check += 1;
         let check = self.mods.update_check;
         if entries.is_empty() {
             return;
@@ -118,11 +117,11 @@ impl Launcher {
                     continue;
                 };
                 let newer = match &java {
-                    Some(target) => java_instance::update_for(&*source, target, &home, &e),
-                    None => installed::update_for(&*source, &home, &e),
+                    Some(target) => java_instance::offer_for(&*source, target, &home, &e),
+                    None => installed::update_for(&*source, &home, &e)
+                        .map(|v| v.map(|v| installed::Offer::new(&e, &v))),
                 };
-                if let Ok(Some(v)) = newer {
-                    let offer = installed::Offer::new(&e, &v);
+                if let Ok(Some(offer)) = newer {
                     found.insert(
                         (e.source, e.project),
                         UpdateOffer {
@@ -336,6 +335,7 @@ impl Launcher {
                 InstallRequest::Browse(p) | InstallRequest::Companion(p) => {
                     self.mods.about(p).and_then(|a| a.offer.clone())
                 }
+                InstallRequest::Earlier(_, offer) => Some(offer.as_ref().clone()),
                 InstallRequest::Palette(_) => self.mods.palette_offers.get(id).cloned(),
                 InstallRequest::Installed(..) => None,
             };
@@ -363,6 +363,7 @@ impl Launcher {
         let id = id.to_owned();
         let known = match request {
             InstallRequest::Browse(p)
+            | InstallRequest::Earlier(p, _)
             | InstallRequest::Companion(p)
             | InstallRequest::Palette(p) => Some(*p),
             InstallRequest::Installed(..) => None,
@@ -379,7 +380,7 @@ impl Launcher {
         // An older version than the installed one is only installed once the player says so.
         let update = known.is_none();
         let key = (source, id.clone());
-        let offered = self.mods.updates.get(&key).filter(|_| update);
+        let offered = self.mods.update_offer(&key).filter(|_| update);
         let back = offered.filter(|offer| offer.back).and_then(|offer| {
             let mut entries = self.mods.installed.iter();
             let entry = entries.find(|e| e.source == source && e.project == id)?;
@@ -529,6 +530,17 @@ impl Launcher {
                             installed::update(&*source, &p, &home, &progress)
                         }
                         (None, offer) => {
+                            if let Some((version, game)) =
+                                offer.as_ref().and_then(horizon::fit::Offer::earlier_release)
+                            {
+                                let title = trf(
+                                    "Install {mod} {version}, made for Minecraft {game}?",
+                                    &[("mod", &p.title), ("version", version), ("game", game)],
+                                );
+                                if !confirm_pack(&tx, title, "", tr("Install")) {
+                                    return Err(tr("Installation canceled.").into());
+                                }
+                            }
                             let ask = |old: &installed::Entry, to: &str| {
                                 confirm_pack(&tx, go_back_question(old, to), "", tr("Go back"))
                             };

@@ -1,29 +1,29 @@
-OptionInstance.SliderableEnum.toSliderValue	port	crates/horizon-client-render/src/options_ui/opt.rs::Opt::kind	slider position of the graphics preset (index / 3)
-OptionInstance.SliderableEnum.next	inline	crates/horizon-client-render/src/options_ui/opt.rs::Opt::set_slider	Opt::Preset is a 0..3 slider (unit/step at options_ui.rs:335, 417, 844), so stepping happens through the slider rather than a cycle arm
-OptionInstance.SliderableEnum.previous	inline	crates/horizon-client-render/src/options_ui/opt.rs::Opt::set_slider	same slider
-OptionInstance.SliderableEnum.fromSliderValue	port	crates/horizon-client-render/src/options_ui/opt.rs::preset_from_slider	floor(v * values.size()) with 1.0 just below and the last value clamped; the graphics preset slider's four stops
+OptionInstance.SliderableEnum.toSliderValue	port	crates/horizon-client-ui/src/options_ui/opt.rs::Opt::kind	slider position of the graphics preset (index / 3)
+OptionInstance.SliderableEnum.next	inline	crates/horizon-client-ui/src/options_ui/opt.rs::Opt::set_slider	Opt::Preset is a 0..3 slider (unit/step at options_ui.rs:335, 417, 844), so stepping happens through the slider rather than a cycle arm
+OptionInstance.SliderableEnum.previous	inline	crates/horizon-client-ui/src/options_ui/opt.rs::Opt::set_slider	same slider
+OptionInstance.SliderableEnum.fromSliderValue	port	crates/horizon-client-ui/src/options_ui/opt.rs::preset_from_slider	floor(v * values.size()) with 1.0 just below and the last value clamped; the graphics preset slider's four stops
 OptionInstance.SliderableEnum.validateValue	port	crates/horizon-client-render/src/options_file.rs::Spec::validate	named spec accepts the four preset indexes
-OptionInstance.SliderableOrCyclableValueSet.createButton	port	crates/horizon-client-render/src/options_ui/rows.rs::option_widget	cycle or slider button by option kind
-OptionInstance.SliderableValueSet.createButton	port	crates/horizon-client-render/src/options_ui/rows.rs::option_widget	slider button
+OptionInstance.SliderableOrCyclableValueSet.createButton	port	crates/horizon-client-ui/src/options_ui/rows.rs::option_widget	cycle or slider button by option kind
+OptionInstance.SliderableValueSet.createButton	port	crates/horizon-client-ui/src/options_ui/rows.rs::option_widget	slider button
 OptionInstance.UnitDouble.validateValue	port	crates/horizon-client-render/src/options_file.rs::Spec::validate	unit range 0..1
 OptionInstance.UnitDouble.codec	port	crates/horizon-client-render/src/options_file.rs::codec_double
 Options.updateResourcePacks	port	crates/horizon-client/src/game/interface/options.rs::Game::handle_option_events	gap: minor: saves and reloads on every packs event; vanilla only when the list changed
 Options.maxAnisotropyValue	port	crates/horizon-client-render/src/gfx.rs::sampler_anisotropy	the options.txt maxAnisotropyBit (and textureFiltering) reach the sampler
 Options.createSoundSliderOptionInstance	port	crates/horizon-client-render/src/audio.rs::Audio::sync_volumes	gap: player: no now-playing toast when master or music changes
-Options.setGraphicsPresetToCustom	inline	crates/horizon-client-render/src/options_ui/opt.rs::Opt::set_slider	gap: minor: cycle buttons set custom in Opt::cycle as well
+Options.setGraphicsPresetToCustom	inline	crates/horizon-client-ui/src/options_ui/opt.rs::Opt::set_slider	gap: minor: cycle buttons set custom in Opt::cycle as well
 Options.processOptions	inline	crates/horizon-client-render/src/options_file.rs::OptionsFile::parse	gap: minor: the save direction is OptionsFile::serialize
 Options.dataFix	port	crates/horizon-client-render/src/options_fixes.rs::update
 Options.getFullscreenVideoModeString	inline	crates/horizon-client-input/src/window.rs::VideoMode::write	options.txt keeps fullscreenResolution as `VideoMode::write`'s mode JSON, not as a separate 'WxH@Hz' string; `Settings.video_mode_index` reads it back to place the Video screen's mode slider
 Options.buildPlayerInformation	port	crates/horizon-client/src/net/login_flow.rs::run	gap: player: only view distance and chat visibility are sent; language, skin parts, main hand, particles and text filtering stay at defaults
 Options.setModelPart	port	crates/horizon-client-render/src/options_file.rs::OptionsFile::model_customisation	the seven modelPart_* options are read back and sent as the PlayerModelPart set
-Options.chatDelay	port	crates/horizon-client-render/src/options_ui_values.rs::chat_delay_label	options.chat.delay_none at zero, options.chat.delay with the delay to one decimal otherwise; the IntRange(0, 60) slider's tenths are in the same module
+Options.chatDelay	port	crates/horizon-client-ui/src/options_ui_values.rs::chat_delay_label	options.chat.delay_none at zero, options.chat.delay with the delay to one decimal otherwise; the IntRange(0, 60) slider's tenths are in the same module
 Options.loadSelectedResourcePacks	port	crates/horizon-client-render/src/packs.rs::enabled	gap: minor: dropped packs are not written back to resourcePacks
 Options.readListOfStrings	port	crates/horizon-client-render/src/options_file.rs::read_list
 Options.dumpOptionsForReport	skip:debug		options dump for the debug report
-Options.pixelValueLabel	port	crates/horizon-client-render/src/options_ui_values.rs::chat_px	options.pixel_value of caption and the pixel count (f32 truncated to int)
-Options.percentValueLabel	port	crates/horizon-client-render/src/options_ui_values.rs::percent	options.percent_value of caption and (value*100) truncated to int, the value widened as a double as vanilla does
-Options.genericValueLabel	port	crates/horizon-client-render/src/options_ui_values.rs::generic	options.generic_value of caption and value; the int overload's literal is built by the caller
-Options.percentValueOrOffLabel	port	crates/horizon-client-render/src/options_ui/opt.rs::Opt::value_text	gap: minor: OFF text is only drawn for sound volumes
+Options.pixelValueLabel	port	crates/horizon-client-ui/src/options_ui_values.rs::chat_px	options.pixel_value of caption and the pixel count (f32 truncated to int)
+Options.percentValueLabel	port	crates/horizon-client-ui/src/options_ui_values.rs::percent	options.percent_value of caption and (value*100) truncated to int, the value widened as a double as vanilla does
+Options.genericValueLabel	port	crates/horizon-client-ui/src/options_ui_values.rs::generic	options.generic_value of caption and value; the int overload's literal is built by the caller
+Options.percentValueOrOffLabel	port	crates/horizon-client-ui/src/options_ui/opt.rs::Opt::value_text	gap: minor: OFF text is only drawn for sound volumes
 PeriodicNotificationManager.prepare	skip:other		regional play-time notices (REGIONAL_COMPLIANCIES, country check); none ship with the 26.3 assets and Horizon has no equivalent
 PeriodicNotificationManager.apply	skip:other		regional play-time notices (REGIONAL_COMPLIANCIES, country check); none ship with the 26.3 assets and Horizon has no equivalent
 PeriodicNotificationManager.calculateOptimalPeriod	skip:other		regional play-time notices (REGIONAL_COMPLIANCIES, country check); none ship with the 26.3 assets and Horizon has no equivalent
@@ -43,9 +43,9 @@ RotatingSectionStorage.getValue	skip:java		ring of section nodes; Horizon keys d
 RotatingSectionStorage.containsSection	skip:java		ring of section nodes; Horizon keys dirty sections by coordinates (DirtySections)
 RotatingSectionStorage.getSectionIndex	skip:java		ring of section nodes; Horizon keys dirty sections by coordinates (DirtySections)
 RotatingSectionStorage.forEach	skip:java		ring of section nodes; Horizon keys dirty sections by coordinates (DirtySections)
-Screenshot.grab	port	crates/horizon-client/src/game/interface/chat.rs::Game::take_screenshot	gap: minor: no downscale factor and no callback; the result line comes from finish_screenshot
+Screenshot.grab	port	crates/horizon-client/src/game/interface/chat/world_state.rs::Game::take_screenshot	gap: minor: no downscale factor and no callback; the result line comes from finish_screenshot
 Screenshot.takeScreenshot	port	crates/horizon-client/src/lan/playerdata.rs::save_now	gap: minor: full size only, no downscale factor
-Screenshot.getFile	port	crates/horizon-client/src/game/interface/chat.rs::screenshot_name	minor: UTC instead of local time in the name
+Screenshot.getFile	port	crates/horizon-client/src/game/interface/chat/world_state.rs::screenshot_name	minor: UTC instead of local time in the name
 ScrollWheelHandler.getNextScrollWheelSelection	port	crates/horizon-client-input/src/mouse.rs::ScrollWheelHandler::next_selection
 SectionUpdateTracker.setDirty	port	crates/horizon-client-render/src/world.rs::DirtySections::insert	gap: minor: the from-player flag that orders remeshing is not kept
 SectionUpdateTracker.hasAllNeighbors	inline	crates/horizon-client-render/src/streaming/commit.rs::Streaming::update	the meshing loop waits until all eight neighbouring columns are lit and not lighting, and Streaming::region yields None unless all nine chunks are there, as doesChunkExistAt's chunk-at-FULL test
@@ -68,15 +68,15 @@ KeyframeAnimations.degreeVec	inline	crates/horizon-client/src/mobs/keyframes.rs:
 KeyframeAnimations.scaleVec	inline	crates/horizon-client/src/mobs/keyframes.rs::Animation::apply	the definitions call scaleVec first, so a keyframe scale arrives with 1 already subtracted and adds onto the part's scale, as ModelPart.offsetScale does
 ColorLerper.getLerpedColor	port	crates/horizon-client/src/mobs/render/textures.rs::jeb_wool_rgb	a sheep whose custom name is exactly jeb_ cycles through the dye colours by age, as MobRenderer.checkMagicName does
 ColorLerper.getModifiedColor	inline	crates/horizon-client/src/mobs/render/textures.rs::jeb_wool_rgb	the same table walk, inlined for the jeb_ name
-BlockColors.getTintSource	port	crates/horizon-client-render/src/mesher.rs::MeshTables::tint_source	the tint source at a tint index of a state, None past the layer count or for an untinted face, as getTintSource returns null
+BlockColors.getTintSource	port	crates/horizon-client-render/src/mesher/tables.rs::MeshTables::tint_source	the tint source at a tint index of a state, None past the layer count or for an untinted face, as getTintSource returns null
 BlockColors.register	skip:data		tint sources come from block data in Horizon
 BlockColors.getColoringProperties	skip:other		only ModelGroupCollector uses it to group block states; Horizon bakes each state
-BlockTintCache.getColor	port	crates/horizon-client-render/src/mesher.rs::Tints::get
+BlockTintCache.getColor	port	crates/horizon-client-render/src/mesher/tints.rs::Tints::get
 BlockTintCache.invalidateForChunk	skip:java		the tint cache lives per section job (Tints::new); nothing to invalidate
 BlockTintCache.invalidateAll	skip:java		see invalidateForChunk
 BlockTintCache.findOrCreateChunkCache	skip:java		see invalidateForChunk
 BlockTintCache.CacheData.getLayer	skip:java		see invalidateForChunk
-BlockTintSources.constant	port	crates/horizon-client-render/src/mesher.rs::source_of	Tint::Constant(c) becomes TintSource::Fixed(c); world_tint and default_color carry the same constant arm for the in-world and hand colours
+BlockTintSources.constant	port	crates/horizon-client-render/src/mesher/tables.rs::source_of	Tint::Constant(c) becomes TintSource::Fixed(c); world_tint and default_color carry the same constant arm for the in-world and hand colours
 CustomModelDataSource.calculate	port	crates/horizon-assets/src/item_model.rs::Resolve::tint
 Firework.calculate	port	crates/horizon-assets/src/item_model.rs::Resolve::tint
 ItemTintSources.bootstrap	skip:data		item tint ids are registered from data
@@ -138,7 +138,7 @@ LocalPlayer.shouldStopRunSprinting	port	crates/horizon-client/src/sprint.rs::Con
 LocalPlayer.shouldStopSwimSprinting	port	crates/horizon-client/src/sprint.rs::Conditions::should_stop
 LocalPlayer.tickDeath	port	crates/horizon-client/src/game/network/remote/tick.rs::Game::local_player_removed	the twentieth dead tick ends local player ticking and state sends; the camera keeps the body until respawn
 LocalPlayer.rideTick	port	crates/horizon-client/src/game/network/remote_vehicles.rs::Game::remote_ride	the keys are latched into the boat's input and the seat follows its turn
-LocalPlayer.isHorizontalCollisionMinor	port	crates/horizon-client/src/motion.rs::EntityMoveWorld::minor_horizontal_collision	the sprint keeps when a move hits a wall at under 8 degrees
+LocalPlayer.isHorizontalCollisionMinor	port	crates/horizon-client/src/motion/world_traits.rs::EntityMoveWorld::minor_horizontal_collision	the sprint keeps when a move hits a wall at under 8 degrees
 LocalPlayer.isMoving	inline	crates/horizon-client/src/auto_jump.rs::can_auto_jump
 LocalPlayer.isSprintingPossible	port	crates/horizon-client/src/sprint.rs::Conditions::possible
 LocalPlayer.canStartSprinting	port	crates/horizon-client/src/sprint.rs::Conditions::can_start	forward, not sprinting, food or may-fly, no slow item in use and not moving slowly unless underwater; `slow_item` is set from the item use (game.rs item_use_slows_sprint), so eating or drinking blocks the start
@@ -146,6 +146,6 @@ LocalPlayer.onGameModeChanged	missing		minor: switching to spectator keeps verti
 LocalPlayer.getRopeHoldPosition	port	crates/horizon-client/src/game/entities/leads.rs::Game::player_rope_hold	the first-person rope point from the look angles and the main arm
 LocalPlayer.raycastHitResult	port	crates/horizon-client/src/game/items/hand.rs::GameHands::hit	gap: minor: block fallback is Game::pick; no separate item attack-range pass
 LocalPlayer.filterHitResult	inline	crates/horizon-client/src/game/loop_split/game_raycast.rs::Game::pick	gap: minor: reach is applied inside the clip; no miss direction is returned
-LocalPlayerResolver.fetchByName	inline	crates/horizon-client-render/src/skins.rs::Resolver::state	a name is fetched by getByName (resolve_profile) after StringUtil.isValidPlayerName; an invalid name caches as no profile
+LocalPlayerResolver.fetchByName	inline	crates/horizon-client-render/src/skins/resolver.rs::Resolver::state	a name is fetched by getByName (resolve_profile) after StringUtil.isValidPlayerName; an invalid name caches as no profile
 LocalPlayerResolver.fetchById	inline	crates/horizon-client/src/game/network/remote/tick_entities.rs::Game::remote_pushes_body	the uuid -> tab entry lookup is inline wherever a player's name, team or skin is needed
-Options.mouseWheelSensitivity	port	crates/horizon-client-render/src/options_ui_wheel.rs::kind	IntRange(-200, 100) through logMouse/unlogMouse: the slider runs over 10^(i/100), 0.01 to 10.0
+Options.mouseWheelSensitivity	port	crates/horizon-client-ui/src/options_ui_wheel.rs::kind	IntRange(-200, 100) through logMouse/unlogMouse: the slider runs over 10^(i/100), 0.01 to 10.0

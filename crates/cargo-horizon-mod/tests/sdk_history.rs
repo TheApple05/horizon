@@ -8,6 +8,7 @@ use std::{fs, path::Path, process::Command};
 const A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 const C: &str = "cccccccccccccccccccccccccccccccccccccccc";
+const COMPATIBLE: &str = "dddddddddddddddddddddddddddddddddddddddd";
 
 fn release(root: &Path, key: &SigningKey, build: &str, previous: Option<&str>, steps: &[&str]) {
     let folder = root.join(format!("sdk-{build}"));
@@ -21,7 +22,7 @@ fn release(root: &Path, key: &SigningKey, build: &str, previous: Option<&str>, s
             HookEngine::default(),
             Counterparts::default(),
             HookContract {
-                version: if build == A { 1 } else { 2 },
+                version: if build == B { 2 } else { 1 },
                 side: Side::Server,
                 contract: HookKind::Listen,
                 scope: None,
@@ -60,7 +61,12 @@ fn release(root: &Path, key: &SigningKey, build: &str, previous: Option<&str>, s
     fs::write(&slice, b"compiled").unwrap();
     let info = sdk::Build {
         commit: build.into(),
-        game: sdk::GAME.into(),
+        game: if build == COMPATIBLE {
+            "28.1"
+        } else {
+            sdk::GAME
+        }
+        .into(),
         date: "2026-12-01".into(),
         nightly: None,
     };
@@ -86,6 +92,102 @@ fn release(root: &Path, key: &SigningKey, build: &str, previous: Option<&str>, s
     )
     .unwrap();
     fs::remove_file(slice).unwrap();
+}
+
+#[test]
+#[ignore = "daily"]
+fn compatible_only_preserves_pins_when_cargo_names_a_different_sdk_source() {
+    let project = tempfile::tempdir().unwrap();
+    for native in [true, false] {
+        let root = project.path().join(if native { "native" } else { "wasm" });
+        fs::create_dir_all(&root).unwrap();
+        let mut manifest =
+            "id='example'\nname='Example'\nversion='0.1.0'\napi='0.2'\ncapabilities=['registries']\n"
+                .to_owned();
+        let mut cargo = "[package]\nname='example'\nversion='0.1.0'\n\
+            [dependencies]\nhorizon-mod-api={path='../other-sdk/crates/horizon-mod-api'}\n"
+            .to_owned();
+        if native {
+            manifest.push_str(&format!(
+                "[native]\ngame='{}'\nhorizon='{A}'\nmixins='{A}'\n",
+                sdk::GAME
+            ));
+        } else {
+            cargo.push_str(&format!("[package.metadata.horizon]\nsdk='{A}'\n"));
+        }
+        fs::write(root.join(MANIFEST), &manifest).unwrap();
+        fs::write(root.join("Cargo.toml"), &cargo).unwrap();
+        let refused = Command::new(env!("CARGO_BIN_EXE_cargo-horizon-mod"))
+            .args(["update", "--compatible-only", "--horizon", COMPATIBLE])
+            .current_dir(&root)
+            .env("HORIZON_HOME", project.path().join("home"))
+            .env("HORIZON_SDK_BASE", project.path().join("absent-mirror"))
+            .output()
+            .unwrap();
+        assert!(!refused.status.success(), "{refused:?}");
+        let stderr = String::from_utf8_lossy(&refused.stderr);
+        assert!(
+            stderr.contains("E_SDK_SOURCE") && stderr.contains("SDK pins unchanged"),
+            "{refused:?}"
+        );
+        assert_eq!(fs::read_to_string(root.join(MANIFEST)).unwrap(), manifest);
+        assert_eq!(fs::read_to_string(root.join("Cargo.toml")).unwrap(), cargo);
+    }
+}
+
+#[test]
+#[ignore = "daily"]
+fn compatible_only_moves_source_pins_across_releases_and_stops_at_a_changed_hook() {
+    let project = tempfile::tempdir().unwrap();
+    let mirror = project.path().join("mirror");
+    let key = SigningKey::generate().unwrap().0;
+    release(&mirror, &key, A, None, &[]);
+    release(&mirror, &key, B, Some(A), &["changed hook"]);
+    release(&mirror, &key, COMPATIBLE, Some(A), &[]);
+    let run = |cwd: &Path, args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_cargo-horizon-mod"))
+            .args(args)
+            .current_dir(cwd)
+            .env("HORIZON_SDK_BASE", &mirror)
+            .env("HORIZON_HOME", project.path().join("home"))
+            .env(SDK_KEY_VAR, key.public_base64())
+            .output()
+            .unwrap()
+    };
+    for template in ["native", "wasm"] {
+        let made = run(
+            project.path(),
+            &["new", template, "--template", template, "--horizon", A],
+        );
+        assert!(made.status.success(), "{made:?}");
+        let root = project.path().join(template);
+        let pin = root.join(if template == "native" {
+            MANIFEST
+        } else {
+            "Cargo.toml"
+        });
+        let src = root.join("src/lib.rs");
+        let source = "fn example_event() {}\n";
+        fs::write(&src, source).unwrap();
+        let original = fs::read(&pin).unwrap();
+        let update = |to| run(&root, &["update", "--compatible-only", "--horizon", to]);
+
+        let broken = update(B);
+        assert!(!broken.status.success(), "{broken:?}");
+        assert!(
+            String::from_utf8_lossy(&broken.stdout).contains("example_event"),
+            "{broken:?}"
+        );
+        assert_eq!(fs::read(&pin).unwrap(), original);
+        let ok = update(COMPATIBLE);
+        assert!(ok.status.success(), "{ok:?}");
+        let moved = fs::read_to_string(&pin).unwrap();
+        assert!(moved.contains(COMPATIBLE), "{moved}");
+        if template == "native" {
+            assert!(moved.contains("28.1"), "{moved}");
+        }
+        assert_eq!(fs::read_to_string(&src).unwrap(), source);
+    }
 }
 
 #[test]
@@ -209,5 +311,131 @@ fn skipped_sdk_notes_survive_pruning_and_expiry_but_not_tampering() {
             "{report}"
         );
         fs::remove_dir_all(cache.join(B)).unwrap();
+    }
+}
+
+#[test]
+#[ignore = "daily"]
+fn build_and_check_distinguish_an_unreadable_scan_from_an_exact_build() {
+    let project = tempfile::tempdir().unwrap();
+    let mirror = project.path().join("mirror");
+    let key = SigningKey::generate().unwrap().0;
+    const NEXT: &str = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
+    release(&mirror, &key, A, None, &[]);
+    release(&mirror, &key, NEXT, Some(A), &[]);
+    let run = |cwd: &Path, args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_cargo-horizon-mod"))
+            .args(args)
+            .current_dir(cwd)
+            .env("HORIZON_SDK_BASE", &mirror)
+            .env("HORIZON_HOME", project.path().join("home"))
+            .env(SDK_KEY_VAR, key.public_base64())
+            .output()
+            .unwrap()
+    };
+    let made = run(
+        project.path(),
+        &["new", "demo", "--template", "native", "--horizon", A],
+    );
+    assert!(made.status.success(), "{made:?}");
+    let root = project.path().join("demo");
+    let file = "target/horizon-mod/demo.hmod";
+    let manifest = fs::read_to_string(root.join(MANIFEST)).unwrap();
+    let cargo = fs::read_to_string(root.join("Cargo.toml")).unwrap();
+    fs::write(
+        project.path().join("Cargo.toml"),
+        "[workspace]\nmembers=['crates/horizon-mod-api']",
+    )
+    .unwrap();
+    fs::create_dir_all(project.path().join("crates/horizon-mod-api")).unwrap();
+    fs::write(root.join("src/extra.rs"), "").unwrap();
+    for (case, expected) in [
+        ("computed path", "unknown"),
+        ("game checkout", "unknown"),
+        ("native.module", "may try"),
+        ("horizon-internals", "exact-build-only"),
+    ] {
+        let mut deps = cargo.clone();
+        let mut text = manifest.clone();
+        let mut source = "fn example_event() {}";
+        match case {
+            "computed path" => source = r#"include!(concat!("extra", ".rs"));"#,
+            "game checkout" => deps = cargo.replace(".horizon/sdk/api/crates", "../crates"),
+            "native.module" => text.push_str(
+                "[[native.module]]\nid='extra'\nfile='game.rs'\nname='extra'\nsource='src/extra.rs'\n",
+            ),
+            "horizon-internals" => deps.push_str(
+                "\nhorizon-internals={path='.horizon/sdk/api/crates/horizon-internals'}\n",
+            ),
+            _ => unreachable!(),
+        }
+        fs::write(root.join("src/lib.rs"), source).unwrap();
+        fs::write(root.join("Cargo.toml"), deps).unwrap();
+        fs::write(root.join(MANIFEST), text).unwrap();
+        // Packaging precedes local compilation, for which the mirror has no native slices.
+        let built = run(&root, &["build"]);
+        let hint = String::from_utf8_lossy(&built.stderr);
+        assert_eq!(
+            hint.lines().filter(|l| !l.starts_with("error:")).count(),
+            1,
+            "{hint}"
+        );
+        assert!(hint.contains(case) && hint.contains(expected), "{hint}");
+        let checked = run(&root, &["check", file]);
+        assert!(checked.status.success(), "{built:?} {checked:?}");
+        if case == "horizon-internals" {
+            let bytes = horizon_mod_package::Package::entry(&root.join(file), "uses.json", 1 << 20)
+                .unwrap()
+                .unwrap();
+            let table = mod_surface::uses::UsesTable::read(&bytes).unwrap();
+            assert_eq!(table.made_for, A);
+            assert!(!table.entries.is_empty());
+            let folder = run(&root, &["fits", "--build", NEXT]);
+            assert_eq!(folder.status.code(), Some(2), "{folder:?}");
+        }
+        let fits = run(&root, &["fits", file, "--build", NEXT]);
+        assert_eq!(fits.status.code(), Some(2), "{fits:?}");
+        for message in [&checked.stderr, &fits.stdout] {
+            let message = String::from_utf8_lossy(message);
+            assert!(message.contains(expected), "{message}");
+        }
+    }
+
+    // A converter can ship just a manifest and a module. A known mismatch is still
+    // different from a missing record, but neither can be fixed with a Cargo build.
+    let module = wat::parse_str(r#"(module (@custom "dylink.0" "\01\04\00\00\00\00")
+        (import "horizon" "ClientHost::clipboard_text#1" (func))
+        (func (export "horizon_layout")) (func (export "horizon_in")) (func (export "horizon_hook")))"#).unwrap();
+    let converted = format!(
+        "id='m'\nname='M'\nversion='1'\napi='0.2'\ncapabilities=['registries']\n\
+         [wasm]\nsha512='{}'\ntoolchain='1.99.1'\nbuilt_with='example-converter@abc123'\n",
+        horizon_mod_package::manifest::sha512_of(&module)
+    );
+    let record = serde_json::json!({
+        "schema": 1, "made_for": A,
+        "entries": [{"id": "method:ClientHost::clipboard_text", "hash": "1".repeat(32)}]
+    })
+    .to_string();
+    for (table, status, reason) in [
+        (None, 2, "unknown"),
+        (Some(record.as_bytes()), 1, "does not fit"),
+    ] {
+        let mut files = vec![("mod.wasm", module.as_slice())];
+        if let Some(table) = table {
+            files.push(("uses.json", table));
+        }
+        let bytes = horizon_mod_package::Package::write_files(&converted, &files).unwrap();
+        fs::write(root.join("converted.hmod"), bytes).unwrap();
+        let fits = run(&root, &["fits", "converted.hmod", "--build", NEXT]);
+        assert_eq!(fits.status.code(), Some(status), "{fits:?}");
+        let text = String::from_utf8_lossy(&fits.stdout);
+        assert!(
+            text.contains(reason) && text.contains("example-converter@abc123"),
+            "{text}"
+        );
+        assert!(
+            !text.contains("Rebuild") && !text.contains("pinned SDK"),
+            "{text}"
+        );
     }
 }

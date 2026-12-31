@@ -149,7 +149,7 @@ CopperGolemStatueBlockEntity.initCopperGolem	port	crates/horizon-client/src/game
 DecoratedPotPatterns	skip:data		bootstrap and asset registration
 EnchantingTableBlockEntity.bookAnimationTick	port	crates/horizon-client-render/src/block_entity_anim.rs::EnchantingBook::tick
 ListBackedContainer	skip:java		slot helpers over a plain list
-PotDecorations.addSideDetailsToTooltip	port	crates/horizon-client/src/item_tooltip.rs::pot_decoration_lines	the hover name of each set side, front, left, right, back
+PotDecorations.addSideDetailsToTooltip	port	crates/horizon-client/src/item_tooltip/components.rs::pot_decoration_lines	the hover name of each set side, front, left, right, back
 PotDecorations.allBrick	skip:data		constant brick decoration set
 PotentSulfurBlockEntity.applyNauseaEffect	port	crates/horizon-client/src/game/blocks/potent_sulfur.rs::apply_nausea_effect_to_mob	ticked in arismoko/horizon#3516; `PotentSulfurBlockEntity.applyNauseaEffect` is cited at crates/horizon-client/src/game/blocks/potent_sulfur.rs:86
 PotentSulfurBlockEntity.canBeReachedByNoxiousGas	port	crates/horizon-client-render/src/potent_sulfur.rs::can_be_reached_by_noxious_gas	ticked in #3516; `PotentSulfurBlockEntity.canBeReachedByNoxiousGas` is cited at crates/horizon-client-render/src/potent_sulfur.rs:73
@@ -169,7 +169,7 @@ RandomizableContainerBlockEntity.collectImplicitComponents	port	crates/horizon-c
 RandomizableContainerBlockEntity.createMenu	port	crates/horizon-client/src/game/loop_split/game_level_events.rs::Game::open_block_effect_menu	canOpen half in refuse_locked_container (storage.rs: lock refusal with the action bar and chest-locked sound), loot unpacked by unpack_opened_loot, then the container opens; the spectator path is spectator_open_menu
 SculkSensorBlockEntity.loadAdditional	port	crates/horizon-client-render/src/sculk.rs::SculkEntity::load
 SculkSensorBlockEntity.saveAdditional	port	crates/horizon-client-render/src/sculk.rs::SculkEntity::to_nbt
-SculkSensorBlockEntity.VibrationUser.canReceiveVibration	inline	crates/horizon-client/src/game/blocks/sculk.rs::Game::sculk_listen	After event validation the sensor rejects its own placement or removal, zero frequency and a state that cannot activate.
+SculkSensorBlockEntity.VibrationUser.canReceiveVibration	inline	crates/horizon-client/src/game/blocks/sculk/dispatch.rs::Game::sculk_listen	After event validation the sensor rejects its own placement or removal, zero frequency and a state that cannot activate.
 SculkSensorBlockEntity.VibrationUser.onReceiveVibration	port	crates/horizon-client-render/src/sculk.rs::Data::schedule
 TestBlockEntity	skip:debug		game-test tooling: reset, trigger and logging belong to the test runner, which Horizon does not have; its NBT is kept
 TestInstanceBlockEntity	skip:debug		game-test tooling: export and chunk forcing belong to the test runner, which Horizon does not have
@@ -215,7 +215,7 @@ ChunkStatusTasks.full	skip:other		turns the proto into the finished chunk; the g
 ChunkStatusTasks.generateBiomes	port	crates/horizon-world/src/worldgen/generator/pipeline.rs::Pipeline::biome_chunk
 ChunkStatusTasks.generateFeatures	port	crates/horizon-world/src/worldgen/generator_decoration.rs::Decoration::decorate
 ChunkStatusTasks.generateSpawn	port	crates/horizon-world/src/worldgen/spawn_finder.rs::find_spawn_position
-ChunkStatusTasks.generateStructureReferences	port	crates/horizon-world/src/worldgen/generator_structures.rs::StructureState::references
+ChunkStatusTasks.generateStructureReferences	port	crates/horizon-world/src/worldgen/generator_structures/locate.rs::StructureState::references
 ChunkStatusTasks.generateStructureStarts	port	crates/horizon-world/src/worldgen/generator_structures.rs::StructureState::starts_at
 ChunkStatusTasks.initializeLight	port	crates/horizon-client-render/src/light/chunk_light.rs::light_chunk
 ChunkStatusTasks.isLighted	skip:other		status check; streaming tracks which chunks are lit

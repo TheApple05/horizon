@@ -14,7 +14,7 @@ ChatTypeDecoration.outgoingDirectMessage	skip:data		chat_type registry bootstrap
 ChatTypeDecoration.decorate	port	crates/horizon-client/src/game/network/remote/mod.rs::chat_type_decorate	select the received type's chat or narration decoration
 ChatTypeDecoration.resolveParameters	port	crates/horizon-client/src/lan/data.rs::decorate_chat_component	the ordered sender, target and content parameters shared by server and client
 ClickEvent.Action.filterForSerialization	port	crates/horizon-client-core/src/component.rs::object_style	gap: minor: a disallowed action (open_file) is dropped; vanilla refuses the whole component
-CommonComponents.optionStatus	port	crates/horizon-client-render/src/options_ui_values.rs::on_off	options.on / options.off text for the boolean (the composed Component overload stays at its own call sites)
+CommonComponents.optionStatus	port	crates/horizon-client-ui/src/options_ui_values.rs::on_off	options.on / options.off text for the boolean (the composed Component overload stays at its own call sites)
 CommonComponents.joinForNarration	port	crates/horizon-client-render/src/widgets.rs::join_for_narration	the parts joined with ". " (NARRATION_SEPARATOR), as vanilla; every narrated title-and-message screen goes through it
 Component.tryCollapseToString	skip:java		JSON shape only: Text always writes the object form, which reads the same
 Component.copy	skip:java		clone; Text is Clone
@@ -45,7 +45,7 @@ FilterMask.hashCode	skip:java		hashing
 FormattedText.of	skip:java		adapter from a String to FormattedText
 FormattedText.getString	port	crates/horizon-client-core/src/text.rs::Text::plain
 HoverEvent.Action.filterForSerialization	port	crates/horizon-client-core/src/component.rs::object_style	show_text, show_item and show_entity are kept; a show_entity hover draws its tooltip in chat with advanced item tooltips on
-HoverEvent.EntityTooltipInfo.getTooltipLines	port	crates/horizon-client/src/game/interface/chat.rs::Game::entity_tooltip_lines	the name when the event has one, then the entity type and the uuid, for a show_entity hover
+HoverEvent.EntityTooltipInfo.getTooltipLines	port	crates/horizon-client/src/game/interface/chat/screen.rs::Game::entity_tooltip_lines	the name when the event has one, then the entity type and the uuid, for a show_entity hover
 HoverEvent.EntityTooltipInfo.equals	skip:java		value equality
 HoverEvent.EntityTooltipInfo.hashCode	skip:java		hashing
 LastSeenMessages.updateSignature	inline	crates/horizon-protocol/src/secure_chat.rs::signed_payload	the last-seen list written into the signed payload
@@ -118,8 +118,8 @@ KeybindContents.equals	skip:java		value equality
 ObjectContents.resolve	inline	crates/horizon-client-core/src/component.rs::inline_object	the object's own fallback text: '[sprite]' for a sprite and '[name head]' for a player head, replaced by the drawn sprite
 ObjectContents.visit	port	crates/horizon-client-render/src/hud/text.rs::draw_inline_object	the sprite or player head is drawn at the text's U+FFFC placeholder span, with the hat toggle and the span's tint
 PlainTextContents.LiteralContents.visit	skip:java		leaf of the visit walk; Text holds the literal in its spans
-ScoreContents.findTargetName	inline	crates/horizon-client/src/game/administration/commands/text_commands.rs::Game::resolve_score_component	a selector matching one entity is that entity, none is the name, more than one is an error
-ScoreContents.getScore	port	crates/horizon-client/src/game/administration/commands/text_commands.rs::Game::resolve_score_component	the objective's value in the holder's format; empty when there is none
+ScoreContents.findTargetName	inline	crates/horizon-gameplay/src/commands/text_commands.rs::resolve_score_component	a selector matching one entity is that entity, none is the name, more than one is an error
+ScoreContents.getScore	port	crates/horizon-gameplay/src/commands/text_commands.rs::resolve_score_component	the objective's value in the holder's format; empty when there is none
 SelectorContents.resolve	port	crates/horizon-client/src/game/administration/commands/text_commands.rs::Game::component_arg	gap: minor: the separator is always ', '
 SelectorContents.visit	port	crates/horizon-client-core/src/component.rs::to_text	with a literal resolver the selector text is shown, as visit does
 TranslatableContents.filterAllowedArguments	skip:java		codec filter; Text arguments are typed
@@ -133,8 +133,8 @@ TranslatableContents.resolve	port	crates/horizon-client/src/game/administration/
 TranslatableContents.equals	skip:java		value equality
 TranslatableContents.hashCode	skip:java		hashing
 TranslatableContents.toString	skip:debug		debug text
-BlockDataSource.getData	inline	crates/horizon-client/src/game/administration/commands/text_commands.rs::Game::resolve_nbt_component	the block branch: the block's data for an nbt component
-EntityDataSource.getData	inline	crates/horizon-client/src/game/administration/commands/text_commands.rs::Game::resolve_nbt_component	the entity branch: the entity's data for an nbt component
+BlockDataSource.getData	inline	crates/horizon-gameplay/src/commands/text_commands.rs::resolve_nbt_component	the block branch: the block's data for an nbt component
+EntityDataSource.getData	inline	crates/horizon-gameplay/src/commands/text_commands.rs::resolve_nbt_component	the entity branch: the entity's data for an nbt component
 AtlasSprite.toShortName	inline	crates/horizon-client-core/src/component.rs::inline_object	a minecraft id drops its namespace, any other id keeps it
 AtlasSprite.defaultFallback	inline	crates/horizon-client-core/src/component.rs::inline_object	'[sprite]', or '[sprite@atlas]' when the atlas is not minecraft:blocks
 PlayerSprite.defaultFallback	inline	crates/horizon-client-core/src/component.rs::inline_object	'[name head]', or '[unknown player head]' for a profile with no name

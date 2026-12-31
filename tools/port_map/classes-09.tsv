@@ -16,7 +16,7 @@ CompositeLootItemCondition	skip:java		codec only
 CompositeLootItemCondition.Builder	skip:java		builder (addTerm)
 ConditionUserBuilder	skip:java		builder interface for loot conditions
 DamageSourceCondition.test	port	crates/horizon-world/src/loot/eval.rs::Context::condition	damage_source_properties arm (mob death loot)
-EnchantmentActiveCheck.test	inline	crates/horizon-client/src/game/items/enchant_effects.rs::Game::tick_soul_speed	the soul speed modifiers switch on and off here; the ENCHANTMENT_ACTIVE flag itself is not read as a condition
+EnchantmentActiveCheck.test	inline	crates/horizon-gameplay/src/enchant_effects/location_and_repair.rs::tick_soul_speed	the soul speed modifiers switch on and off here; the ENCHANTMENT_ACTIVE flag itself is not read as a condition
 EntityHasScoreCondition.hasScore	port	crates/horizon-world/src/loot/eval.rs::Context::condition	entity loot tables; predicates and advancements in advancements.rs::condition_leaf; gap: minor: tables the horizon-items engine rolls (blocks, gifts) do not read it
 EntityHasScoreCondition.test	port	crates/horizon-world/src/loot/eval.rs::Context::condition	entity loot tables; predicates and advancements in advancements.rs::condition_leaf; gap: minor: tables the horizon-items engine rolls (blocks, gifts) do not read it
 EntityHasScoreCondition.validate	skip:data		datapack validation
@@ -46,9 +46,9 @@ NbtProviders	skip:data		registry bootstrap
 AggregateProvider	skip:java		codec only
 BinaryProvider.mapCodec	skip:java		codec
 BinaryProvider.validate	skip:data		datapack validation
-ConditionalProvider.selectValue	port	crates/horizon-client/src/game/administration/commands/compute.rs::Game::provider_select	conditional arm: on_true or on_false by the condition; chest and entity loot: `crates/horizon-world/src/loot.rs::Context::chosen_number`
+ConditionalProvider.selectValue	port	crates/horizon-gameplay/src/commands/compute.rs::provider_select	conditional arm: on_true or on_false by the condition; chest and entity loot: `crates/horizon-world/src/loot.rs::Context::chosen_number`
 DispatcherProvider.mapCodec	skip:java		codec
-DispatcherProvider.selectValue	port	crates/horizon-client/src/game/administration/commands/compute.rs::Game::provider_select	number_dispatcher arm: first case whose condition holds, else default; chest and entity loot: `crates/horizon-world/src/loot.rs::Context::chosen_number`
+DispatcherProvider.selectValue	port	crates/horizon-gameplay/src/commands/compute.rs::provider_select	number_dispatcher arm: first case whose condition holds, else default; chest and entity loot: `crates/horizon-world/src/loot.rs::Context::chosen_number`
 DispatcherProvider.validate	skip:data		datapack validation
 DispatcherProvider.Case.codec	skip:java		codec
 DispatcherProvider.Case.validate	skip:data		datapack validation
@@ -65,7 +65,7 @@ UnaryProvider	skip:java		codec only
 floats/Average.getFloatUnsafe	port	crates/horizon-client/src/game/administration/commands/compute.rs::Game::provider_float	avg arm
 floats/ContextFloatProviders	skip:data		registry bootstrap
 floats/Difference.getFloatUnsafe	port	crates/horizon-client/src/game/administration/commands/compute.rs::Game::provider_float	sub arm
-floats/EnchantmentLevelProvider.getFloatUnsafe	port	crates/horizon-items/src/enchant.rs::Enchantments::condition	random_chance arm: chance at the enchantment level; gap: minor: only the random_chance use is read
+floats/EnchantmentLevelProvider.getFloatUnsafe	port	crates/horizon-items/src/enchant/effects.rs::Enchantments::condition	random_chance arm: chance at the enchantment level; gap: minor: only the random_chance use is read
 floats/EnvironmentAttributeValue.<clinit>	inline	crates/horizon-world/src/loot/number_math.rs::number_attribute	ATTRIBUTE_CODEC accepts only attributes with a float conversion
 floats/EnvironmentAttributeValue.getFloatUnsafe	port	crates/horizon-world/src/loot/number_math.rs::environment_float	the provider drawn in both loot evaluators and /compute
 floats/EnvironmentAttributeValue.getAsFloat	port	crates/horizon-world/src/loot/number_math.rs::environment_float	sample the level at ORIGIN or the dimension alone for non-positional attributes
@@ -81,7 +81,7 @@ floats/StorageValue	missing		no `storage` provider in `loot.rs::level_value`
 floats/Sum.getFloatUnsafe	port	crates/horizon-client/src/game/administration/commands/compute.rs::Game::provider_float	add arm
 floats/Truncate.getFloatUnsafe	port	crates/horizon-client/src/game/administration/commands/compute.rs::Game::provider_float	truncate arm
 floats/UniformGenerator.getFloatUnsafe	port	crates/horizon-world/src/loot/eval.rs::Context::float	uniform arm: min + random * (max - min)
-floats/WeightedListValue.getFloatUnsafe	port	crates/horizon-client/src/game/administration/commands/compute.rs::Game::provider_select	weighted list pick (the default branch)
+floats/WeightedListValue.getFloatUnsafe	port	crates/horizon-gameplay/src/commands/compute.rs::provider_select	weighted list pick (the default branch)
 ints/Average.getIntUnsafe	port	crates/horizon-client/src/game/administration/commands/compute.rs::Game::provider_int	avg arm
 ints/BinomialDistributionGenerator.getIntUnsafe	port	crates/horizon-world/src/loot/eval.rs::Context::int	binomial arm
 ints/BinomialDistributionGenerator.validate	skip:data		datapack validation
@@ -107,15 +107,15 @@ ints/ScoreboardValue.validate	skip:data		datapack validation
 ints/StorageValue	missing		no `storage` provider in `loot.rs::int`
 ints/Sum.getIntUnsafe	port	crates/horizon-client/src/game/administration/commands/compute.rs::Game::provider_int	add arm
 ints/UniformGenerator.getIntUnsafe	port	crates/horizon-world/src/loot/eval.rs::Context::int	uniform arm: inclusive random int between min and max
-ints/WeightedListValue.getIntUnsafe	port	crates/horizon-client/src/game/administration/commands/compute.rs::Game::provider_select	weighted list pick (the default branch)
+ints/WeightedListValue.getIntUnsafe	port	crates/horizon-gameplay/src/commands/compute.rs::provider_select	weighted list pick (the default branch)
 ScoreboardNameProviders	skip:data		registry bootstrap
-FunctionCallback.handle	port	crates/horizon-client/src/game/administration/functions.rs::Game::run_function_by_id	runs the function by id when its time comes
-FunctionTagCallback.handle	inline	crates/horizon-client/src/game/administration/functions.rs::Game::tick_functions	tag branch: runs every function in the tag
-TimerQueue.createComparator	inline	crates/horizon-client/src/game/administration/functions.rs::Game::tick_functions	ordering by (time, seq) in the due-event search
-TimerQueue.pack	port	crates/horizon-client/src/game/administration/functions.rs::Game::save_schedule	writes data/minecraft/scheduled_events.dat sorted by (time, seq)
-TimerQueue.remove	port	crates/horizon-client/src/game/administration/functions.rs::Game::cmd_schedule	schedule clear arm
-TimerQueue.schedule	port	crates/horizon-client/src/game/administration/functions.rs::Game::cmd_schedule	schedule function arm
-TimerQueue.tick	port	crates/horizon-client/src/game/administration/functions.rs::Game::run_scheduled_functions	runs due events in (time, seq) order via TimerQueue::pop_due; Game::tick_functions is ServerFunctionManager.tick (the #minecraft:tick tag)
+FunctionCallback.handle	port	crates/horizon-client/src/game/administration/functions/execution.rs::Game::run_function_by_id	runs the function by id when its time comes
+FunctionTagCallback.handle	inline	crates/horizon-client/src/game/administration/functions/execution.rs::Game::tick_functions	tag branch: runs every function in the tag
+TimerQueue.createComparator	inline	crates/horizon-client/src/game/administration/functions/execution.rs::Game::tick_functions	ordering by (time, seq) in the due-event search
+TimerQueue.pack	port	crates/horizon-client/src/game/administration/functions/pack_load.rs::Game::save_schedule	writes data/minecraft/scheduled_events.dat sorted by (time, seq)
+TimerQueue.remove	port	crates/horizon-client/src/game/administration/functions/execution.rs::Game::cmd_schedule	schedule clear arm
+TimerQueue.schedule	port	crates/horizon-client/src/game/administration/functions/execution.rs::Game::cmd_schedule	schedule function arm
+TimerQueue.tick	port	crates/horizon-client/src/game/administration/functions/execution.rs::Game::run_scheduled_functions	runs due events in (time, seq) order via TimerQueue::pop_due; Game::tick_functions is ServerFunctionManager.tick (the #minecraft:tick tag)
 TimerQueue.Event.Packed.codec	skip:java		codec
 TimerQueue.Packed.codec	skip:java		codec
 ContentValidationException.getMessage	skip:java		exception message getter
@@ -127,7 +127,7 @@ PathAllowList.ConfigEntry.parse	skip:server		server file allow-list
 BlockHitResult.hitBorder	missing		`BlockHit` (`horizon-core/src/geometry/mod.rs`) carries the location, the direction, the block and `inside`, no world-border flag, so a projectile's border hit is not told apart from any other
 BlockHitResult.withDirection	skip:java		copy helper (Rust struct update)
 BlockHitResult.withPosition	skip:java		copy helper (Rust struct update)
-HitResult.distanceTo	port	crates/horizon-client/src/game/items/fishing.rs::rebound	the bobber's block-hit bounce: the squared distance to the hook scales the normalised velocity (`FishingHook.onHitBlock`)
+HitResult.distanceTo	port	crates/horizon-gameplay/src/fishing.rs::rebound	the bobber's block-hit bounce: the squared distance to the hook scales the normalised velocity (`FishingHook.onHitBlock`)
 Vec2.add	skip:other		2D vector maths; Horizon has no Vec2 type and keeps 2D maths in its callers
 Vec2.distanceToSqr	skip:other		2D vector maths; Horizon has no Vec2 type and keeps 2D maths in its callers
 Vec2.dot	skip:other		2D vector maths; Horizon has no Vec2 type and keeps 2D maths in its callers

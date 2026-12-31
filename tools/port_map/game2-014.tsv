@@ -1,8 +1,8 @@
-HoneyBlock.doesEntityDoHoneyBlockSlideEffects	inline	crates/horizon-client/src/motion.rs::MotionWorld::honey_block_inside	gap: minor: only the player slides here; boats, minecarts, TNT and mobs get no slide sound or event
+HoneyBlock.doesEntityDoHoneyBlockSlideEffects	inline	crates/horizon-client/src/motion/inside_effects.rs::MotionWorld::honey_block_inside	gap: minor: only the player slides here; boats, minecarts, TNT and mobs get no slide sound or event
 HoneyBlock.fallOn	port	crates/horizon-world/src/block_landing.rs::BlockLandingRegistry::fall_on	honey rule: slide sound, entity event 54, fall damage 0.2, fall sound
 HoneyBlock.isSlidingDown	inline	crates/horizon-client/src/entities/armor_stand.rs::ArmorStand::apply_honey_slide	stand side-slide after travel; player motion, mob ai and ItemEntity retain their separate existing honey paths
 HoneyBlock.maybeDoSlideAchievement	port	crates/horizon-client/src/game/interface/advancements/triggers.rs::Game::trigger_honey_slide	gap: minor: the every-20-ticks check sits in the caller, Game::tick
-HoneyBlock.doSlideMovement	inline	crates/horizon-client/src/motion.rs::MotionWorld::honey_block_inside	velocity damping and fall distance reset
+HoneyBlock.doSlideMovement	inline	crates/horizon-client/src/motion/inside_effects.rs::MotionWorld::honey_block_inside	velocity damping and fall distance reset
 HoneyBlock.showParticles	port	crates/horizon-client/src/game/blocks/block_particles.rs::Game::honey_slide_particles	five honey block particles at the entity
 IceBlock.randomTick	port	crates/horizon-world/src/level/tick.rs::Sim::random_tick_block	melts through Sim::ice_melt when block light is above 11 minus dampening
 InfestedBlock.spawnInfestation	inline	crates/horizon-client/src/game/loop_split/game_world_tick.rs::Game::break_block_as_player	silverfish at the broken block's bottom centre when blocks drop and there is no silk touch; poof via mob_poof
@@ -118,9 +118,9 @@ MushroomBlock.randomTick	port	crates/horizon-world/src/level/tick.rs::Sim::mushr
 MushroomBlock.canSpread	inline	crates/horizon-world/src/level/tick.rs::Sim::mushroom_random_tick	at most four of the same mushroom in the 9x3x9 box, counted in the tick
 MushroomBlock.isValidBonemealTarget	port	crates/horizon-world/src/level/bonemeal.rs::Sim::bonemeal_valid	mushroom arm
 NetherPortalBlock.updateShape	port	crates/horizon-world/src/level/shapes.rs::Sim::update_shape_class	portal breaks when the frame is incomplete
-NetherPortalBlock.getPortalTransitionTime	port	crates/horizon-client/src/game/world/server_travel.rs::Game::handle_server_portal	creative and default delay game rules by invulnerability; the delay counter is in the same fn
-NetherPortalBlock.getExitPortal	port	crates/horizon-client/src/game/blocks/nether_portal.rs::Game::nether_exit_portal	gap: minor: the Nether exit only; the End variant is Game::end_portal_exit
-NetherPortalBlock.getDimensionTransitionFromExit	port	crates/horizon-client/src/game/blocks/nether_portal.rs::Game::portal_plan
+NetherPortalBlock.getPortalTransitionTime	port	crates/horizon-client/src/game/world/server_travel/portals.rs::Game::handle_server_portal	creative and default delay game rules by invulnerability; the delay counter is in the same fn
+NetherPortalBlock.getExitPortal	port	crates/horizon-client/src/game/blocks/nether_portal/exit.rs::Game::nether_exit_portal	gap: minor: the Nether exit only; the End variant is Game::end_portal_exit
+NetherPortalBlock.getDimensionTransitionFromExit	port	crates/horizon-client/src/game/blocks/nether_portal/exit.rs::Game::portal_plan
 NetherPortalBlock.animateTick	port	crates/horizon-client/src/animate_tick.rs::block_animate_tick	portal ambient sound and particles
 NetherPortalBlock.rotate	port	crates/horizon-world/src/worldgen/structure.rs::StateTransforms::rotate	axis swap through the rotate table
 NoteBlock.updateShape	port	crates/horizon-world/src/level/shapes.rs::Sim::update_shape_class	instrument follows the block below

@@ -55,8 +55,11 @@ impl<'a> Game<'a> {
             phase => phase,
         };
         let mod_phase = mod_api::__private::PhaseOwner::new(phase);
-        // A scoped hook on this thread asks this game's parts.
-        mod_api::__private::mark_game_thread();
+        // A scoped hook on this thread asks this game's parts. A splitscreen player's thread
+        // is P1's, marked already and holding the parts P1 reads.
+        if !options.split_guest {
+            mod_api::__private::mark_game_thread();
+        }
         let standalone_geometry = native_block_entity_draw::StandaloneGeometry::new(&pack, &gui);
         let loop_side = options.execution_role.loop_side();
         let root = options.resources.clone();
@@ -473,9 +476,7 @@ impl<'a> Game<'a> {
             settings,
             // A missing or unreadable file gives the defaults; mod buttons are
             // merged at read time, never persisted.
-            touch_settings: horizon_client_render::touch::Settings::load(
-                &Self::touch_settings_path(),
-            ),
+            touch_settings: horizon_client_ui::touch::Settings::load(&Self::touch_settings_path()),
             tutorial,
             tutorial_toasts: Vec::new(),
             narrator_toast: None,
@@ -586,6 +587,7 @@ impl<'a> Game<'a> {
             remote_knots: Default::default(),
             knot_ids: Default::default(),
             text_display_vertices: 0,
+            blended_texts: Vec::new(),
             skin_downloads: RefCell::new({
                 let mut downloads = horizon_client::skins::Downloader::new(
                     std::env::current_dir()

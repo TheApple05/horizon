@@ -23,14 +23,20 @@ pub(super) fn move_to(
     menu.move_to_equip_source(env, stack, start, end, backwards)
 }
 
-pub(super) fn quick_move(menu: &mut Menu, env: &Env, index: usize) -> Option<ItemStack> {
+/// Stage pending handouts until accepted, except at the two vanilla tables
+/// that process the result in place before attempting the transfer.
+pub(super) fn quick_move(
+    menu: &mut Menu,
+    env: &Env,
+    index: usize,
+    repeated: bool,
+) -> Option<ItemStack> {
     menu.touch();
     let stack = menu.slot(index)?.clone();
-    if menu.pending_map_result(index, &stack)
+    if !matches!(menu.state.kind, Kind::Crafting | Kind::Cartography)
+        && menu.pending_map_result(index, &stack)
         && let Some(maps) = env.maps
     {
-        // Compare the *derived* stack with destinations. A full inventory must leave
-        // both the result preview and the allocator alone. onTake sees the same copy.
         let mut moved = None;
         maps.with_staged(&mut |maps| {
             let mut result = stack.clone();
@@ -47,7 +53,11 @@ pub(super) fn quick_move(menu: &mut Menu, env: &Env, index: usize) -> Option<Ite
         });
         return moved;
     }
-    menu.quick_move_stack(env, index, stack)
+    if repeated {
+        quick_move_stack(menu, env, index, stack, true)
+    } else {
+        menu.quick_move_stack(env, index, stack)
+    }
 }
 
 pub(super) fn quick_move_stack(
@@ -55,6 +65,7 @@ pub(super) fn quick_move_stack(
     env: &Env,
     index: usize,
     mut stack: ItemStack,
+    repeated: bool,
 ) -> Option<ItemStack> {
     let mut clicked = stack.clone();
     let total = menu.state.slots.len();
@@ -293,6 +304,11 @@ pub(super) fn quick_move_stack(
         Kind::Cartography => {
             after_take = true;
             if index == 2 {
+                if Menu::map_crafted(env.maps, &mut stack) {
+                    // The live cartography result changes even if the move fails.
+                    clicked = stack.clone();
+                    menu.state.containers[RESULT][0] = Some(stack.clone());
+                }
                 if !menu.move_to(env, &mut stack, 3, 39, true) {
                     return None;
                 }
@@ -506,8 +522,21 @@ pub(super) fn quick_move_stack(
         Kind::Crafting => {
             after_take = true;
             if index == 0 {
+                let processed = Menu::map_crafted(env.maps, &mut stack);
                 if !menu.move_to(env, &mut stack, 10, 46, true) {
+                    if processed {
+                        menu.keep_processed_map(clicked, stack);
+                    }
                     return None;
+                }
+                if processed {
+                    // ResultSlot.onQuickCraft processes the original copy too. Its
+                    // saved map is separate from the stack delivered to the player.
+                    Menu::map_crafted(env.maps, &mut clicked);
+                    clicked = ItemStack {
+                        count: clicked.count,
+                        ..stack.clone()
+                    };
                 }
             } else if (10..46).contains(&index) {
                 if !menu.move_to(env, &mut stack, 1, 10, false) {
@@ -583,7 +612,7 @@ pub(super) fn quick_move_stack(
     if after_take || matches!(menu.state.kind, Kind::Inventory | Kind::Crafting) {
         // A merchant, stonecutter or smithing result reports what its move left behind, a
         // crafting result the copy it takes (which Item.onCraftedBy may still change).
-        menu.take_after_quick_move(env, index, &mut clicked, &mut stack);
+        menu.take_after_quick_move(env, index, &mut clicked, &mut stack, repeated);
     }
     // What the result slot's move left over is dropped.
     if (index == 0 && matches!(menu.state.kind, Kind::Inventory | Kind::Crafting))

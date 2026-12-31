@@ -7876,6 +7876,63 @@ fn a_save_folder_is_not_settled_while_a_replacement_is_registered_but_not_submit
 }
 
 #[test]
+fn advancement_autosave_needs_a_durable_write_in_this_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("progress.json");
+    let json = serde_json::json!({"done": true});
+    let save = AdvancementSave::default();
+    save.write(&path, &json, None, true).unwrap();
+    let stamp = std::time::UNIX_EPOCH + Duration::from_secs(946684800);
+    let mark = || {
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(stamp)
+            .unwrap()
+    };
+    let modified = || fs::metadata(&path).unwrap().modified().unwrap();
+    mark();
+    save.write(&path, &json, None, false).unwrap();
+    assert_eq!(modified(), stamp);
+    let next = AdvancementSave::default();
+    next.write(&path, &json, None, false).unwrap();
+    assert_ne!(modified(), stamp);
+}
+
+#[cfg(unix)]
+#[test]
+fn advancement_autosave_retries_a_failed_folder_sync_after_rename() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("progress.json");
+    let json = serde_json::json!({"done": true});
+    let save = AdvancementSave::default();
+    save.write(&path, &json, None, false).unwrap();
+    let before = fs::read(&path).unwrap();
+    // Rename is allowed but opening the folder to sync it is denied (except to root).
+    let mode = |bits| fs::set_permissions(dir.path(), fs::Permissions::from_mode(bits)).unwrap();
+    mode(0o300);
+    let can_sync = fs::File::open(dir.path()).is_ok();
+    let result = save.write(&path, &json, None, true);
+    mode(0o700);
+    assert_eq!(result.is_ok(), can_sync);
+    assert_eq!(fs::read(&path).unwrap(), before);
+    let stamp = std::time::UNIX_EPOCH + Duration::from_secs(946684800);
+    fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(stamp)
+        .unwrap();
+    save.write(&path, &json, None, false).unwrap();
+    assert_eq!(
+        fs::metadata(&path).unwrap().modified().unwrap() == stamp,
+        can_sync
+    );
+}
+
+#[test]
 fn write_dat_fenced_aborts_before_rename_and_cleans_staged_file() {
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join("ender_dragon_fight.dat");
@@ -8375,6 +8432,48 @@ fn old_chunk_search_keeps_gameplay_regions_open() {
         local.upgrade().is_some(),
         "the search evicted the loaded region"
     );
+}
+
+#[test]
+fn old_chunk_search_warms_saved_records_and_tracks_replacements() {
+    let dir = tempfile::tempdir().unwrap();
+    let at = ChunkPos::new(0, 0);
+    let camp = ["minecraft:abandoned_camp_pale_garden".to_owned()];
+    let record = |name: &str| {
+        Tag::compound([
+            ("DataVersion", Tag::Int(5023)),
+            (
+                "structures",
+                Tag::compound([(
+                    "starts",
+                    Tag::compound([(name, Tag::compound([("id", string(name))]))]),
+                )]),
+            ),
+        ])
+    };
+    {
+        let save = SaveDir::new(dir.path().to_owned(), LevelShape::OVERWORLD);
+        write_old_record(&save, "region", record("minecraft:mineshaft"));
+    }
+    let save = SaveDir::new(dir.path().to_owned(), LevelShape::OVERWORLD);
+    save.warm_map_chunk(at);
+    assert!(!save.may_have_saved_start(0, 0, &camp));
+    assert!(save.regions.lock().unwrap().is_empty());
+
+    // A replacement is visible before it reaches disk. A second speculative
+    // read must not reinstate the old negative answer during that window.
+    let replacement = Record::Tag(Arc::new(NamedTag {
+        name: "".into(),
+        tag: record(&camp[0]),
+    }));
+    let batch = save
+        .register(Folder::Region, vec![((0, 0), replacement)], Vec::new())
+        .unwrap();
+    save.warm_map_chunk(at);
+    assert!(save.may_have_saved_start(0, 0, &camp));
+    save.submit(batch).unwrap();
+    save.flush().unwrap();
+    assert!(save.may_have_saved_start(0, 0, &camp));
 }
 
 #[test]

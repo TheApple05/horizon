@@ -656,6 +656,29 @@ fn read_record(
         return Ok(None);
     }
     let start = u64::from(offset >> 8) * SECTOR as u64;
+    // A distant structure search can read thousands of small records. Read
+    // their five-byte header and inline data together, within the allocation.
+    // On a short read, retry the ordinary path from the header so we never
+    // splice together bytes from two attempts.
+    let allocated = (offset & 255) as usize * SECTOR;
+    if allocated <= READ_CHUNK_BYTES
+        && let Some(record) = PAYLOAD_READ_SCRATCH.with_borrow_mut(|scratch| {
+            let buf = scratch.get_mut(..allocated)?;
+            let n = file.read_at(buf, start).ok()?;
+            let (header, bytes) = buf[..n].split_first_chunk::<5>()?;
+            let len = u32::from_be_bytes(header[..4].try_into().unwrap()) as usize;
+            if header[4] & 128 != 0 {
+                return None; // External stub: use the .mcc checks below.
+            }
+            Some(ChunkRecord {
+                compression: Compression::try_from(header[4]).ok()?,
+                compressed: bytes.get(..len.checked_sub(1)?)?.to_vec(),
+                timestamp,
+            })
+        })
+    {
+        return Ok(Some(record));
+    }
     let mut header = [0; 5];
     if file.read_at(&mut header, start)? < header.len() {
         return Ok(None); // "Chunk header is truncated"
@@ -758,6 +781,29 @@ fn create_folders(names: &mut BTreeSet<PathBuf>, folder: &Path) -> io::Result<()
 type BTreeSet<T> = std::collections::BTreeSet<T>;
 fn new_names() -> std::sync::MutexGuard<'static, BTreeSet<PathBuf>> {
     NEW_NAMES.lock().unwrap_or_else(|e| e.into_inner())
+}
+/// The names of `files`, region files in `folder` written without waiting for
+/// the disk ([`RegionFile::sync_shared`]), made durable: those in
+/// [`NEW_NAMES`] and of the `.mcc` files beside them. Each folder is synced once.
+pub fn sync_names(folder: &Path, files: &[PathBuf]) -> io::Result<()> {
+    let names: BTreeSet<PathBuf> = {
+        let new = new_names();
+        (files.iter().flat_map(|file| file.ancestors()))
+            .filter(|name| new.contains(*name))
+            .map(Path::to_path_buf)
+            .collect()
+    };
+    // In order, so the outermost first.
+    let mut folders: BTreeSet<&Path> = names.iter().filter_map(|name| name.parent()).collect();
+    folders.insert(folder);
+    for folder in folders {
+        crate::fs_sync::sync_dir(folder)?;
+    }
+    let mut new = new_names();
+    for name in &names {
+        new.remove(name);
+    }
+    Ok(())
 }
 fn remove_if_exists(path: &Path) -> io::Result<()> {
     match fs::remove_file(path) {
@@ -1150,7 +1196,7 @@ impl RegionFile {
     /// ([`discard_staged`](Self::discard_staged)) rather than being synced
     /// again.
     pub fn sync(&mut self) -> io::Result<()> {
-        Self::commit(self, |region| {
+        Self::commit(self, true, |region| {
             let synced = region.file.sync_data();
             (region, synced)
         })
@@ -1172,10 +1218,10 @@ impl RegionFile {
     /// (`syncing`).
     ///
     /// Without `durable` the steps are the same, but nothing waits for the
-    /// disk: the caller syncs the file later.
+    /// disk: the caller syncs the file and its names ([`sync_names`]) later.
     pub fn sync_shared(region: &Mutex<Self>, durable: bool) -> io::Result<()> {
         let lock = || region.lock().unwrap_or_else(PoisonError::into_inner);
-        Self::commit(lock(), |mut held| {
+        Self::commit(lock(), durable, |mut held| {
             if !durable {
                 return (held, Ok(()));
             }
@@ -1190,9 +1236,12 @@ impl RegionFile {
     }
 
     /// The steps of a sync. `sync_data` puts what the file was given so far
-    /// on the disk; it may let go of the region meanwhile.
+    /// on the disk; it may let go of the region meanwhile. Without `durable`
+    /// the folder is not synced either: some file systems (ext4) then write
+    /// all they hold back, and a new region would wait seconds for that.
     fn commit<R: DerefMut<Target = Self>>(
         mut region: R,
+        durable: bool,
         sync_data: impl Fn(R) -> (R, io::Result<()>),
     ) -> io::Result<()> {
         region.check_not_syncing()?;
@@ -1201,7 +1250,7 @@ impl RegionFile {
             (region, synced) = sync_data(region);
             synced?;
             region.sectors_written = false;
-            region.sync_folder()?;
+            region.sync_folder(durable)?;
             return region.remove_unused_externals();
         }
         if region.sectors_written {
@@ -1217,7 +1266,7 @@ impl RegionFile {
             }
             region.sectors_written = false;
         }
-        region.sync_folder()?;
+        region.sync_folder(durable)?;
         region.commit_unfinished = Some(Commit::Sync);
         region.write_header()?;
         (region, synced) = sync_data(region);
@@ -1313,8 +1362,15 @@ impl RegionFile {
 
     /// The parent of each name in [`NEW_NAMES`] that the file is or is in,
     /// outermost first; and the file's folder, if a `.mcc` was renamed into
-    /// it since it last was synced.
-    fn sync_folder(&mut self) -> io::Result<()> {
+    /// it since it last was synced. Without `durable`, left to [`sync_names`].
+    fn sync_folder(&mut self, durable: bool) -> io::Result<()> {
+        if !durable {
+            // Nor does the file stay open for its `.mcc` names: any handle's next sync finds this.
+            if std::mem::take(&mut self.externals_written) {
+                new_names().insert(self.path.clone());
+            }
+            return Ok(());
+        }
         // The file and its folders, outermost first: only these are looked
         // up, however many names other regions left.
         let mut unsynced: Vec<PathBuf> = {

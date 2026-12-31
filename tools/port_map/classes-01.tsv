@@ -31,7 +31,7 @@ EnderDragonPhase.createInstance	port	crates/horizon-client/src/game/mobs/dragon.
 EnderDragonPhase.getById	port	crates/horizon-client/src/game/mobs/dragon.rs::Phase::from_id	id to phase, unknown ids fall back to Holding
 Mannequin.addAdditionalSaveData	port	crates/horizon-client/src/entity_nbt/mob_save.rs::mob_to_nbt	ticked in #3514; `Mannequin.addAdditionalSaveData` is cited at crates/horizon-client/src/entity_nbt.rs:376 (in a comment, so `where` names the enclosing fn)
 Mannequin.applyImplicitComponent	missing		minor: the profile from a spawning item is not applied; Horizon has no mannequin item, only summon with a profile tag
-Mannequin.defineSynchedData	inline	crates/horizon-client/src/game/network/remote_mob_data.rs::apply	slots 17 to 19: the profile, DATA_IMMOVABLE and DATA_DESCRIPTION are all read now
+Mannequin.defineSynchedData	inline	crates/horizon-client-gameplay/src/remote_mob_data/mod.rs::apply	slots 17 to 19: the profile, DATA_IMMOVABLE and DATA_DESCRIPTION are all read now
 Mannequin.get	skip:other		data-component getter for the PROFILE component; the profile is Mob.profile, read directly
 Mannequin.readAdditionalSaveData	port	crates/horizon-client/src/entity_nbt/mob_load.rs::mob_from_nbt	Mannequin branch reads profile, validated pose, main_hand, hidden_layers, immovable, hide_description and description
 Mannequin.updateDescription	port	crates/horizon-client/src/mobs.rs::MannequinDescription::component	the description component: the default `entity.minecraft.mannequin.label`, none when hidden, or the server's own (the text drawn under the name tag)
@@ -172,9 +172,9 @@ ArrayItemProvider.setPosition	inline	crates/horizon-client/src/game/items/recipe
 ArrayItemProvider.Cycled.computeNextItem	inline	crates/horizon-client/src/game/items/recipe_book.rs::Game::draw_ghost	ghost slot item list
 ArrayItemProvider.Cycled.findNext	inline	crates/horizon-client/src/game/items/recipe_book.rs::Game::draw_ghost	ghost slot item list
 BottleItem.use	port	crates/horizon-client/src/game/items/potions/use_item.rs::Game::use_potion_item	glass bottle arm
-CreativeModeTab.buildContents	port	crates/horizon-client/src/creative.rs::Creative::items
-CreativeModeTab.getIconItem	inline	crates/horizon-client/src/creative.rs::Creative::tab_headers	tab header carries the icon
-CreativeModeTab.shouldDisplay	inline	crates/horizon-client/src/creative.rs::Creative::tab_headers	tabs listed from the data file
+CreativeModeTab.buildContents	port	crates/horizon-client/src/creative/search.rs::Creative::items
+CreativeModeTab.getIconItem	inline	crates/horizon-client/src/creative/ui.rs::Creative::tab_headers	tab header carries the icon
+CreativeModeTab.shouldDisplay	inline	crates/horizon-client/src/creative/ui.rs::Creative::tab_headers	tabs listed from the data file
 CreativeModeTab.Builder.build	skip:java		builder for tab properties
 CreativeModeTab.ItemDisplayBuilder.accept	skip:data		tab contents are read from the creative data file
 CreativeModeTab.ItemDisplayParameters.needsUpdate	skip:java		cache check for tab contents
@@ -191,7 +191,7 @@ CreativeModeTabs.generatePotionEffectTypes	skip:data		creative contents come fro
 CreativeModeTabs.generatePresetPaintings	skip:data		creative contents come from the data file
 CreativeModeTabs.generateSuspiciousStews	skip:data		creative contents come from the data file
 CreativeModeTabs.registerColoredItems	skip:data		creative contents come from the data file
-CreativeModeTabs.tryRebuildTabContents	port	crates/horizon-client/src/creative.rs::Creative::items	contents rebuilt on demand
+CreativeModeTabs.tryRebuildTabContents	port	crates/horizon-client/src/creative/search.rs::Creative::items	contents rebuilt on demand
 DebugStickItem	home	crates/horizon-client/src/game/blocks/debug_stick.rs
 DoubleHighBlockItem.placeBlock	port	crates/horizon-world/src/level/place.rs::Sim::place	the block above is cleared to air (or water when it was water) before the placed half, as `BlockItem.place` does for a double-high item
 DyeItem.interactLivingEntity	port	crates/horizon-client/src/game/mobs/creatures/interaction.rs::Game::interact_with_target_mob	a dye recolours an unsheared sheep's wool and a tamed wolf's or cat's collar, consumed with `item.dye.use`

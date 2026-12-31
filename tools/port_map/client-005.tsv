@@ -10,8 +10,8 @@ WitherBossRenderer.extractRenderState	port	crates/horizon-client/src/mobs/wither
 WitherSkullRenderer.createSkullLayer	skip:data		the skull model is baked into entity-models.json
 WitherSkullRenderer.submit	port	crates/horizon-client/src/game/mobs/creatures/render.rs::Game::projectile_geometry	the skull model, with the invulnerable texture for a dangerous skull
 WitherSkullRenderer.extractRenderState	port	crates/horizon-client/src/game/mobs/creatures/render.rs::Game::projectile_geometry	the wither_skull model turned to its flight, with the dangerous (blue) texture
-WolfRenderer.getModelTint	port	crates/horizon-client/src/mobs/tame.rs::tint	wet shade as a vertex colour
-WolfRenderer.extractRenderState	port	crates/horizon-client/src/mobs/tame.rs::anim	tail angle, head roll and shake body roll; texture, collar and armour are read at draw
+WolfRenderer.getModelTint	port	crates/horizon-client/src/mobs/tame/wolf.rs::tint	wet shade as a vertex colour
+WolfRenderer.extractRenderState	port	crates/horizon-client/src/mobs/tame/wolf.rs::anim	tail angle, head roll and shake body roll; texture, collar and armour are read at draw
 ZombieNautilusRenderer.bakeModels	skip:data		models are baked into entity-models.json
 ZombieNautilusRenderer.submit	port	crates/horizon-client/src/mobs/render/textures.rs::body	model chosen by variant
 ZombieNautilusRenderer.getTextureLocation	port	crates/horizon-client/src/mobs/render/textures.rs::body	texture by variant
@@ -84,7 +84,7 @@ AvatarRenderer.<init>	port	crates/horizon-client/src/game/mobs/creatures/render.
 AvatarRenderer.getRenderOffset	port	crates/horizon-client/src/game/interface/perspective.rs::Game::tick_player_model	gap: minor: other players are not lowered 0.125 when sneaking; only the local model is
 AvatarRenderer.submitNameDisplay	port	crates/horizon-client/src/game/interface/names.rs::Game::name_tag_geometry	gap: minor: the 10 unit lift for ears is not applied (no ears)
 AvatarRenderer.extractRenderState	port	crates/horizon-client/src/mobs/model_render.rs::Mob::tick_avatar_pose	glide count, wings and swim read here; stuck arrows and stingers, shoulder parrots, ears, the cape and the spyglass are drawn by game/perspective.rs and render::cape
-AvatarRenderer.shouldShowName	port	crates/horizon-client/src/game/interface/names.rs::Game::name_tags	name tags for players and named mobs
+AvatarRenderer.shouldShowName	port	crates/horizon-gameplay/src/names.rs::name_tags	name tags for players and named mobs
 AvatarRenderer.extractFlightData	port	crates/horizon-client/src/mobs/render/transforms.rs::base_transform_at	glide time drives the tilt; the body turns toward the flight direction (lerped velocity)
 AvatarRenderer.extractCapeState	port	crates/horizon-client-render/src/camera.rs::AvatarBob::cape	the cape flap, lean and lean2 from the cloak lagging behind the body
 AvatarRenderer.renderRightHand	port	crates/horizon-client/src/game/interface/frame_geometry.rs::Game::first_person_arm	the right arm (left=false) with the player's skin in its rest pose turned 0.1 radians out, as renderHand draws model.rightArm
@@ -97,7 +97,7 @@ AvatarRenderState.fallFlyingScale	port	crates/horizon-client/src/mobs/render/tra
 EnderDragonRenderState.getHeadPartYOffset	port	crates/horizon-client/src/game/mobs/dragon/render.rs::Game::dragon_geometry	sitting, landing and the part 6 cases
 EntityRenderState.fillCrashReportCategory	skip:debug		crash report detail only
 HumanoidRenderState.ticksUsingItem	port	crates/horizon-client/src/game/mobs/mob_blocks.rs::Game::held_item_geometry	use time for the hand that is using an item
-ItemClusterRenderState.extractItemGroupRenderState	port	crates/horizon-client/src/item_render.rs::rendered_amount	rendered count of the stack; the seed is taken in cluster_poses
+ItemClusterRenderState.extractItemGroupRenderState	port	crates/horizon-client/src/item_render/world_sink.rs::rendered_amount	rendered count of the stack; the seed is taken in cluster_poses
 SheepRenderState.getWoolColor	inline	crates/horizon-client/src/mobs/render/layers.rs::layers	the wool colour the layers draw: a jeb_ custom name lerps the 16 dye colours over 25 ticks (jeb_wool_rgb), any other sheep uses pack_dyes::sheep_wool(color)
 BabyModelTransform.apply	skip:data		baby meshes are baked into entity-models.json
 HumanoidModel.createMesh	skip:data		humanoid mesh is baked into entity-models.json

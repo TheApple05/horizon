@@ -5,6 +5,7 @@ use super::*;
 pub(super) struct PreparedCraft {
     recipe: Option<ItemStack>,
     shown: Option<ItemStack>,
+    processed_from: Option<ItemStack>,
 }
 
 impl Menu {
@@ -22,16 +23,37 @@ impl Menu {
         }
     }
 
+    /// A blocked quick move leaves a processed map in the result slot. Retain
+    /// both the recipe for validation and any listener's pre-processing answer.
+    pub(super) fn keep_processed_map(&mut self, preview: ItemStack, processed: ItemStack) {
+        let recipe = self.crafting_recipe_result().cloned();
+        self.state.prepared_craft = Some(Box::new(PreparedCraft {
+            recipe,
+            shown: Some(processed.clone()),
+            processed_from: Some(preview),
+        }));
+        self.state.containers[RESULT][0] = Some(processed);
+    }
+
     /// Keep the recipe output for revalidation and the actual slot for the take.
     /// The next grid change discards both together in `recompute`.
     pub fn set_prepared_craft(&mut self, mut result: Option<ItemStack>) {
         self.touch();
         tidy(&mut result);
+        // Guest menus prepare again after every click, including inventory edits.
+        if let Some(prepared) = &self.state.prepared_craft
+            && prepared.processed_from.is_some()
+            && prepared.processed_from == result
+            && prepared.shown == self.state.containers[RESULT][0]
+        {
+            return;
+        }
         let recipe = self.crafting_recipe_result();
         self.state.prepared_craft = (recipe != result.as_ref()).then(|| {
             Box::new(PreparedCraft {
                 recipe: recipe.cloned(),
                 shown: result.clone(),
+                processed_from: None,
             })
         });
         self.state.containers[RESULT][0] = result;
@@ -54,7 +76,12 @@ impl Menu {
     pub(super) fn prepared_result_slot(&self, slot: usize) -> bool {
         match self.state.slots[slot].role {
             Role::CraftResult => {
-                self.state.prepare_result_hook || self.state.prepared_craft.is_some()
+                self.state.prepare_result_hook
+                    || self
+                        .state
+                        .prepared_craft
+                        .as_ref()
+                        .is_some_and(|p| p.processed_from.is_none() || p.processed_from != p.recipe)
             }
             Role::CombineResult => {
                 self.state.kind == Kind::Smithing && self.state.prepare_result_hook
@@ -90,6 +117,16 @@ impl Menu {
 
     /// `ResultSlot.onTake` and the other `Slot.onTake` overrides.
     pub(super) fn on_take(&mut self, env: &Env, s: usize, taken: &mut ItemStack) {
+        self.on_take_inner(env, s, taken, false);
+    }
+
+    pub(super) fn on_take_inner(
+        &mut self,
+        env: &Env,
+        s: usize,
+        taken: &mut ItemStack,
+        repeated: bool,
+    ) {
         self.touch();
         if self.state.slots[s].role == Role::ModResult {
             if env.loop_context.side() != LoopSide::Server || taken.count == 0 {
@@ -276,11 +313,30 @@ impl Menu {
             self.state.item_crafted.push(made);
         }
         // ResultSlot.getRemainingItems asks again with no hint: the first match.
-        let remaining = match env
-            .recipes
-            .find_for(env.loop_context, crafter, &grid, n, &map_scale)
+        // Only a repeat in this click follows our own unhinted recompute on
+        // this exact grid. The first take can follow a recipe-book placement.
+        // Mods and map scaling can consult live state between the two calls.
+        let first = if repeated
+            && matches!(self.state.kind, Kind::Inventory | Kind::Crafting)
+            && self.state.recipe_hint.is_none()
+            && !env.recipes.has_mod_crafting()
+            && !crate::native_client_hooks::crafting_match_can_change()
+            && !grid
+                .iter()
+                .flatten()
+                .any(|s| s.data().is_some_and(|d| d.map_id.is_some()))
         {
-            Some((id, _))
+            self.state.recipe_used.as_deref()
+        } else {
+            None
+        };
+        let first = first.or_else(|| {
+            env.recipes
+                .find_for(env.loop_context, crafter, &grid, n, &map_scale)
+                .map(|(id, _)| id)
+        });
+        let remaining = match first {
+            Some(id)
                 if env.loop_context.side()
                     == horizon_world::native_load_context::LoopSide::Server
                     || !matches!(

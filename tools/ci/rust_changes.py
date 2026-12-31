@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Select CI checks from one fail-closed Git diff.
 
-The default answers Rust selection; --launcher uses the launcher's dependency paths.
+The default answers Rust selection. --launcher selects the launcher and staged SDK on all events.
 --all emits the shared Rust, launcher and tooling decisions in one answer.
 server_build: needs_server_build's answer, which no job reads (see SERVER_BUILD_CHECK).
 """
@@ -177,6 +177,7 @@ MOD_API_FILES = {"crates/horizon-client/src/game.rs", "crates/horizon-client/src
                  "tools/mod_api_hook_notes_updates.txt", "Cargo.lock",
                  ".github/workflows/ci.yml", "tools/ci/rust_changes.py", "tools/ci/surface_report.py",
                  "tools/ci/mod_api_baseline.py", "tools/ci/api_lifecycle.py", "tools/ci/api-lifecycle.json",
+                 "tools/ci/pr_mod_compat.py", "tools/ci/mod_catalog.py", "crates/horizon-stage/examples/catalog_fit.rs",
                  "tools/ci/surface.toml", "crates/horizon-core/src/nbt.rs",
                  # The toolchain the generator parses with and the layouts are compiled by.
                  "rust-toolchain", "rust-toolchain.toml", ".cargo/config.toml"}
@@ -289,6 +290,18 @@ def holds_declared(path, declarations):
     return False
 
 
+def needs_sdk(paths):
+    """The staged client libraries, their generator inputs and the compiler they ship with."""
+    inputs = {"Cargo.lock", "Cargo.toml", "rust-toolchain", "rust-toolchain.toml", ".cargo/config.toml",
+              "tools/ci/rust-version", "tools/prebuilt_game.py", "tools/ci/install_rust.sh",
+              "tools/ci/build_folder.sh", "tools/ci/rust_changes.py", ".github/workflows/ci.yml"}
+    # Crates and patched dependencies also compile shaders, data and other non-Rust files.
+    return any(path in inputs for path in paths) or needs_rust_alone(
+        path for path in with_embedders(paths)
+        if path.startswith(("crates/", "third_party/")) and not path.endswith(".py")
+    )
+
+
 def needs_mod_api(paths, mentions=lambda rust_files: False, declarations=frozenset()):
     """Whether a change can alter the generated mod API. `mentions` answers for the changed
     Rust files under crates/ that no listed path already covers; `declarations` are the declared lower-crate
@@ -354,7 +367,9 @@ if __name__ == "__main__":
         needs = needs_launcher if args.launcher else needs_rust
         print(f"required={str(needs(paths)).lower()}")
         print(f"server_build={str(needs_server_build(paths)).lower()}")
-        if not args.launcher:
+        if args.launcher:
+            print(f"sdk={str(needs_sdk(paths)).lower()}")
+        else:
             mod_api = needs_mod_api(paths, lambda files: mentions("replaceable", args.base, args.head, files),
                                     declared_internals(args.base, args.head))
             print(f"wgpu_hal={str(needs_wgpu_hal(changes)).lower()}")

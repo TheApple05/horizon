@@ -5,7 +5,7 @@
 //!   `--template native|wasm [--horizon <build>]`, a code mod pinned to the current Nightly's
 //!   SDK unless `--horizon` names another build (`nightly-<date>` or a sha), with that SDK fetched
 //!   into `.horizon/sdk/` (`sdk_fetch.rs`).
-//! - `update [--horizon <build>]`: repin this native mod and diff/refresh declared internals.
+//! - `update [--compatible-only] [--horizon <build>]`: compare and move this mod's SDK pins.
 //! - `internals sync [--repo <path>]`: sync declarations for native or wasm mods.
 //! - `internals add <path>… [--kind <kind>]`: declare internals from the prebuilt catalog.
 //! - `build`: the `.hmod` in `target/horizon-mod/`, with the mod's `assets/`
@@ -60,7 +60,7 @@ usage: cargo horizon-mod <command>
   check <file> [--kind <kind>] [--key <public key> --signature <file.minisig>] [--json]
   hooks <text> [--all]
   fits [<file.hmod>] [--build <name>]...
-  update [--horizon <build>]
+  update [--compatible-only] [--horizon <build>]
   sdk diff <build> <build>
   internals add <path>... [--kind <kind>]
   internals sync [--repo <path>]
@@ -160,7 +160,7 @@ fn code_project(dir: &Path) -> bool {
 }
 
 /// The SDK the project at `dir` pins, fetched into its `.horizon/sdk/` when missing or stale; a
-/// project inside a game checkout builds against that tree instead.
+/// project using the enclosing game workspace's API builds against that tree instead.
 fn fetched(dir: &Path) -> Result<(), String> {
     if let Some(tree) = sdk_fetch::game_tree(dir)? {
         println!("Building against the game checkout {}", tree.display());
@@ -198,8 +198,11 @@ const BUILD_SPEC: cli::Spec = cli::Spec {
 
 const UPDATE_SPEC: cli::Spec = cli::Spec {
     command: "update",
-    usage: "cargo horizon-mod update [--horizon <build>]",
-    flags: &[cli::Flag::value("--horizon")],
+    usage: "cargo horizon-mod update [--compatible-only] [--horizon <build>]",
+    flags: &[
+        cli::Flag::bool("--compatible-only"),
+        cli::Flag::value("--horizon"),
+    ],
     positionals: cli::Positionals::NONE,
     passthrough: false,
 };
@@ -242,9 +245,17 @@ fn build_command(entry: mod_surface::child::ChildEntry, args: &[String]) -> Resu
 fn update_command(entry: mod_surface::child::ChildEntry, args: &[String]) -> Result<(), String> {
     let parsed = UPDATE_SPEC.parse(args)?;
     let horizon = parsed.value("--horizon");
-    // The build reported is the one pinned, however the list moves meanwhile.
-    let reported = sdk_cmds::update_report(entry, Path::new("."), horizon)?;
-    update(Path::new("."), reported.as_deref().or(horizon))?;
+    let root = Path::new(".");
+    let strict = parsed.has("--compatible-only");
+    // Use the very inventory that was compared, even if Nightly moves meanwhile.
+    let index = match sdk_cmds::update_report(entry, root, horizon, strict)? {
+        Some(index) => index,
+        None if strict => return Err("Cannot verify API compatibility. SDK pins unchanged.".into()),
+        None => {
+            sdk_fetch::fetch_build(root, horizon.unwrap_or(horizon_release_sign::NIGHTLY))?.index
+        }
+    };
+    move_pins(root, &index)?;
     println!("Run `cargo horizon-mod check`.");
     Ok(())
 }
@@ -637,13 +648,6 @@ fn usable(index: &Index) -> Result<(), String> {
     ))
 }
 
-/// Repins the native mod, reporting signature changes before writing. Its `Cargo.toml` names the
-/// SDK by path, so only the manifest's `[native]` pins move; the next command fetches the new SDK.
-fn update(dir: &Path, horizon: Option<&str>) -> Result<(), String> {
-    let sdk = sdk_fetch::fetch_build(dir, horizon.unwrap_or(horizon_release_sign::NIGHTLY))?;
-    move_pins(dir, &sdk.index)
-}
-
 /// Moves the mod's pins to the SDK `index` describes: a native mod's build, game version and mixins
 /// revision, which belong together.
 fn move_pins(dir: &Path, index: &Index) -> Result<(), String> {
@@ -872,8 +876,7 @@ fn read_manifest(root: &Path) -> Result<Manifest, String> {
 
 /// Packs the mod in `root` into `target/horizon-mod/<id>.hmod`: the manifest and
 /// the files in `assets/` and `data/`, and for a code mod its source and its uses table, scanned
-/// against the pinned build (none for a mod made for exactly one build, or built against the game
-/// checkout it lies in, which has no published surface to scan against).
+/// against the pinned build when the tool can determine its usage.
 fn build(
     entry: mod_surface::child::ChildEntry,
     root: &Path,
@@ -894,27 +897,26 @@ fn build(
     }
     let package = Package::read(root)?;
     let code = package.manifest.native.is_some() || package.manifest.wasm.is_some();
-    let uses = if code && sdk_fetch::game_tree(root)?.is_none() {
+    let mut skipped = None;
+    let uses = if !code {
+        None
+    } else if sdk_fetch::game_tree(root)?.is_some() {
+        skipped = Some("the mod uses the game checkout. Point horizon-mod-api at .horizon/sdk/api/crates/horizon-mod-api".into());
+        None
+    } else {
         let sdk = sdk_fetch::ensure_sdk(root)?;
         match uses_table::scan_for_sdk(entry, root, &sdk)? {
             uses_table::Scanned::Uses(uses) => Some(uses.table(sdk.build).to_json().into_bytes()),
             uses_table::Scanned::Exact(_) => None,
             uses_table::Scanned::Unread(why) => {
-                println!(
-                    "note: no uses table packed ({why}); the package counts as made for build {} only.",
-                    sdk.name
-                );
+                skipped = Some(format!("fix the source scan issue ({why})"));
                 None
             }
         }
-    } else {
-        None
     };
     pack_prepared(root, &package, &output, uses.as_deref(), None)?;
     println!("Built {}", output.path.display());
-    if package.manifest.native.is_some()
-        && let Some(hint) = uses_table::package_hint(&output.path)
-    {
+    if code && let Some(hint) = uses_table::package_hint(&output.path, skipped) {
         eprintln!("{hint}");
     }
     Ok(())
@@ -1064,8 +1066,8 @@ fn check_file(
     }
     let report = report?;
     write!(stdout, "{}", report.text()).map_err(|e| e.to_string())?;
-    if report.kind == horizon_mod_package::index::Kind::NativeMod
-        && let Some(hint) = uses_table::package_hint(path)
+    if (report.kind == horizon_mod_package::index::Kind::NativeMod || report.wasm)
+        && let Some(hint) = uses_table::package_hint(path, None)
     {
         writeln!(stderr, "{hint}").map_err(|e| e.to_string())?;
     }

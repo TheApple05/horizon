@@ -31,14 +31,14 @@ LIGHT = ("horizon-light", "playhorizon-light", "playhorizon-ci")
 CHECKS = ("horizon-checks",)
 FORK_GUARD = "github.event.pull_request.head.repo.full_name == github.repository"
 # verify-scope decides on a small runner which of the launcher and Rust parts start; it goes where they go.
-VERIFY_PARTS = ("verify-scope", "verify-tree", "verify-lint", "verify-server", "verify-launcher", "verify-test",
+VERIFY_PARTS = ("verify-scope", "verify-tree", "verify-lint", "verify-server", "verify-sdk", "verify-launcher", "verify-test",
                 "verify-queue-test", "verify-mod-api", "verify-extension-pair")
 WINDOWS_WASM_JOB = "verify-windows-wasm-cache"
 # The Linux ARM64 cross-check runs on GitHub's hosted Ubuntu, as the Windows part does.
 LINUX_ARM64_JOB = "verify-linux-arm64"
 ANDROID_JOB = "verify-android"
 # native-clippy runs on Blacksmith Windows/macOS, so verify judges it alongside the pooled parts above.
-VERIFY_NEEDS = (*VERIFY_PARTS, WINDOWS_WASM_JOB, LINUX_ARM64_JOB, ANDROID_JOB, "native-clippy")
+VERIFY_NEEDS = (*VERIFY_PARTS, "verify-launcher-windows", WINDOWS_WASM_JOB, LINUX_ARM64_JOB, ANDROID_JOB, "native-clippy")
 BASH = workflow_bash()
 
 
@@ -1062,7 +1062,9 @@ class VerifyGateTests(unittest.TestCase):
     that failed, was cancelled or was never decided for fails."""
 
     PASSED = {"SCOPE": "success", "TREE": "success", "LINT": "success", "NATIVE": "success", "SERVER": "success",
-              "LAUNCHER": "success", "TEST": "success", "INACTIVE_TEST": "skipped", "MODAPI": "success", "EVENT": "pull_request",
+              "SDK": "success", "SDK_ANSWER": "true",
+              "LAUNCHER": "success", "WINDOWS_LAUNCHER": "success",
+              "TEST": "success", "INACTIVE_TEST": "skipped", "MODAPI": "success", "EVENT": "pull_request",
               "RUST_ANSWER": "true", "LAUNCHER_ANSWER": "true", "MODAPI_ANSWER": "true",
               "EXTENSION_PAIR": "success", "EXTENSION_PAIR_ANSWER": "true",
               "WINDOWS_WASM_CACHE": "success", "WINDOWS_WASM_CACHE_ANSWER": "true", "ARM64": "success",
@@ -1071,7 +1073,9 @@ class VerifyGateTests(unittest.TestCase):
     # output, and whether the merge queue leaves the part out too.
     GATED = [("LINT", "verify-lint", "RUST_ANSWER", "rust", False),
              ("SERVER", "verify-server", "RUST_ANSWER", "rust", True),
+             ("SDK", "verify-sdk", "SDK_ANSWER", "sdk", False),
              ("LAUNCHER", "verify-launcher", "LAUNCHER_ANSWER", "launcher", False),
+             ("WINDOWS_LAUNCHER", "verify-launcher-windows", "LAUNCHER_ANSWER", "launcher", True),
              ("TEST", "verify-test", "RUST_ANSWER", "rust", False),
              ("MODAPI", "verify-mod-api", "MODAPI_ANSWER", "mod_api", False),
              ("EXTENSION_PAIR", "verify-extension-pair", "EXTENSION_PAIR_ANSWER", "extension_pair", True),
@@ -1102,8 +1106,8 @@ class VerifyGateTests(unittest.TestCase):
         # Without always() a failed or skipped part would skip verify, which GitHub counts as passed.
         self.assertEqual(self.jobs["verify"]["if"], "always()")
         for name, part in [("SCOPE", "verify-scope"), ("TREE", "verify-tree"), ("LINT", "verify-lint"),
-                           ("NATIVE", "native-clippy"), ("SERVER", "verify-server"),
-                           ("LAUNCHER", "verify-launcher"),
+                           ("NATIVE", "native-clippy"), ("SERVER", "verify-server"), ("SDK", "verify-sdk"),
+                           ("LAUNCHER", "verify-launcher"), ("WINDOWS_LAUNCHER", "verify-launcher-windows"),
                            ("MODAPI", "verify-mod-api"), ("WINDOWS_WASM_CACHE", WINDOWS_WASM_JOB),
                            ("ARM64", LINUX_ARM64_JOB), ("ANDROID", ANDROID_JOB)]:
             self.assertEqual(self.gate["env"][name], "${{ needs.%s.result }}" % part)
@@ -1115,6 +1119,7 @@ class VerifyGateTests(unittest.TestCase):
         self.assertEqual(self.gate["env"]["QUEUE_LINT"], "${{ vars.QUEUE_LINT }}")
         self.assertEqual(self.gate["env"]["RUST_ANSWER"], "${{ needs.verify-scope.outputs.rust }}")
         self.assertEqual(self.gate["env"]["LAUNCHER_ANSWER"], "${{ needs.verify-scope.outputs.launcher }}")
+        self.assertEqual(self.gate["env"]["SDK_ANSWER"], "${{ needs.verify-scope.outputs.sdk }}")
         self.assertEqual(self.gate["env"]["MODAPI_ANSWER"], "${{ needs.verify-scope.outputs.mod_api }}")
         self.assertEqual(self.gate["env"]["WINDOWS_WASM_CACHE_ANSWER"],
                          "${{ needs.verify-scope.outputs.windows_wasm_cache }}")
@@ -1138,6 +1143,7 @@ class VerifyGateTests(unittest.TestCase):
         self.assertNotIn("if", self.answers)
         self.assertEqual(self.jobs["verify-scope"]["outputs"], {
             "rust": "${{ steps.answers.outputs.rust }}", "launcher": "${{ steps.answers.outputs.launcher }}",
+            "sdk": "${{ steps.answers.outputs.sdk }}",
             "mod_api": "${{ steps.answers.outputs.mod_api }}",
             "extension_pair": "${{ steps.answers.outputs.extension_pair }}",
             "windows_wasm_cache": "${{ steps.answers.outputs.windows_wasm_cache }}",
@@ -1145,6 +1151,7 @@ class VerifyGateTests(unittest.TestCase):
             "macos_lint": "${{ steps.answers.outputs.macos_lint }}"})
         self.assertEqual(self.answers["env"], {"RUST": "${{ steps.rust.outputs.required }}",
                                                "LAUNCHER": "${{ steps.launcher.outputs.required }}",
+                                               "SDK": "${{ steps.launcher.outputs.sdk }}",
                                                "MOD_API": "${{ steps.rust.outputs.mod_api }}",
                                                "EXTENSION_PAIR": "${{ steps.rust.outputs.extension_pair }}",
                                                "WINDOWS_WASM_CACHE": "${{ steps.rust.outputs.windows_wasm_cache }}",
@@ -1180,10 +1187,9 @@ class VerifyGateTests(unittest.TestCase):
         self.assertEqual(store_test["env"]["CARGO_PROFILE_TEST_OPT_LEVEL"], "2")
         self.assertEqual(store_test["run"], "cargo test --locked --target x86_64-pc-windows-msvc -p horizon-chunk-store --features test-support")
 
-    def test_check_caches_are_saved_in_one_hour_of_the_day(self):
+    def test_wasm_caches_are_saved_in_one_hour_of_the_day(self):
         perf = self.perf_workflow["jobs"]["build"]
-        for job in (self.jobs["native-clippy"], self.jobs[WINDOWS_WASM_JOB],
-                    self.android_workflow["jobs"]["compile"], perf):
+        for job in (self.jobs[WINDOWS_WASM_JOB], perf):
             daily = next(i for i, step in enumerate(job["steps"]) if step.get("id") == "daily")
             self.assertIn("steps.daily.outputs.save == 'true'", job["steps"][daily + 1]["with"]["save-if"])
             for hour, save in (("03", "false"), ("04", "true"), ("05", "false")):
@@ -1217,7 +1223,7 @@ class VerifyGateTests(unittest.TestCase):
         self.assertEqual(self.android_workflow["permissions"], {"contents": "read"})
         job = self.android_workflow["jobs"]["compile"]
         self.assertEqual(job["runs-on"], "ubuntu-24.04")
-        checkout, version, toolchain, cache_env, _, cache, restore, check, bound = job["steps"]
+        checkout, version, toolchain, cache_env, _, _, cache, restore, check, bound = job["steps"]
         self.assertEqual(cache_env["name"], "Select the pinned Android cache environment")
         self.assertNotIn("if", cache_env)
         self.assertIn("tools/ci/rust-version", version["run"])
@@ -1229,8 +1235,6 @@ class VerifyGateTests(unittest.TestCase):
         self.assertEqual(cache["with"]["save-if"], "${{ " + bound["if"] + " }}")
         self.assertIs(checkout["with"]["persist-credentials"], False)
         self.assertEqual(toolchain["with"]["targets"], "aarch64-linux-android")
-        self.assertEqual(cache["with"]["save-if"], "${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && "
-                                                   "steps.daily.outputs.save == 'true' }}")
         cargo = 'cargo() { printf "%s\\n" "$CC_aarch64_linux_android" "$AR_aarch64_linux_android" "$@"; }\n'
         result = self.bash(cargo + check["run"], {"ANDROID_NDK_HOME": "/ndk home"})
         ndk_bin = "/ndk home/toolchains/llvm/prebuilt/linux-x86_64/bin"
@@ -1252,7 +1256,7 @@ class VerifyGateTests(unittest.TestCase):
                                        "HEAD_SHA": "${{ github.event.pull_request.head.sha }}"})
 
     def answer(self, rust, launcher, mod_api, windows_wasm_cache="true", android="true", extension_pair="true",
-               wgpu_hal="true", macos_lint="true"):
+               wgpu_hal="true", macos_lint="true", sdk="true"):
         """(exit code, GITHUB_OUTPUT) of verify-scope's answers step."""
         with tempfile.TemporaryDirectory() as scratch:
             output = Path(scratch) / "output"
@@ -1260,19 +1264,19 @@ class VerifyGateTests(unittest.TestCase):
             result = self.bash(self.answers["run"], {"RUST": rust, "LAUNCHER": launcher, "MOD_API": mod_api,
                                                      "WINDOWS_WASM_CACHE": windows_wasm_cache,
                                                      "WGPU_HAL": wgpu_hal, "ANDROID": android, "EXTENSION_PAIR": extension_pair,
-                                                     "MACOS_LINT": macos_lint, "GITHUB_OUTPUT": str(output)})
+                                                     "MACOS_LINT": macos_lint, "SDK": sdk, "GITHUB_OUTPUT": str(output)})
             return result.returncode, output.read_text()
 
     def test_the_answers_are_exactly_true_or_false(self):
-        self.assertEqual(self.answer("true", "false", "false", "false", "false", "false", "false", "false"),
-                         (0, "rust=true\nlauncher=false\nmod_api=false\nextension_pair=false\nwindows_wasm_cache=false\n"
+        self.assertEqual(self.answer("true", "false", "false", "false", "false", "false", "false", "false", sdk="false"),
+                         (0, "rust=true\nlauncher=false\nsdk=false\nmod_api=false\nextension_pair=false\nwindows_wasm_cache=false\n"
                              "android=false\nwgpu_hal=false\nmacos_lint=false\n"))
         self.assertEqual(self.answer("false", "true", "true", "true"),
-                         (0, "rust=false\nlauncher=true\nmod_api=true\nextension_pair=true\nwindows_wasm_cache=true\n"
+                         (0, "rust=false\nlauncher=true\nsdk=true\nmod_api=true\nextension_pair=true\nwindows_wasm_cache=true\n"
                              "android=true\nwgpu_hal=true\nmacos_lint=true\n"))
         # A step that didn't run (a push, a manual run, no earlier commit): the part runs.
-        self.assertEqual(self.answer("", "", "", "", "", "", ""),
-                         (0, "rust=true\nlauncher=true\nmod_api=true\nextension_pair=true\nwindows_wasm_cache=true\n"
+        self.assertEqual(self.answer("", "", "", "", "", "", "", sdk=""),
+                         (0, "rust=true\nlauncher=true\nsdk=true\nmod_api=true\nextension_pair=true\nwindows_wasm_cache=true\n"
                              "android=true\nwgpu_hal=true\nmacos_lint=true\n"))
         # `if` compares without case: FALSE would skip a part as false does. Refused, as anything else.
         for answers in [("FALSE", "false", "false"), ("false", "False", "false"), ("true", "yes", "true"),
@@ -1305,7 +1309,9 @@ class VerifyGateTests(unittest.TestCase):
             with self.subTest(part=name):
                 self.assertTrue(self.passes(**{name: "skipped", answer: "false"}))
         # All of them at once: a pull request that changes only documentation.
-        self.assertTrue(self.passes(LINT="skipped", NATIVE="skipped", SERVER="skipped", LAUNCHER="skipped",
+        self.assertTrue(self.passes(LINT="skipped", NATIVE="skipped", SERVER="skipped",
+                                    LAUNCHER="skipped", WINDOWS_LAUNCHER="skipped",
+                                    SDK="skipped", SDK_ANSWER="false",
                                     TEST="skipped", MODAPI="skipped", RUST_ANSWER="false", LAUNCHER_ANSWER="false",
                                     MODAPI_ANSWER="false", EXTENSION_PAIR="skipped",
                                     EXTENSION_PAIR_ANSWER="false", WINDOWS_WASM_CACHE="skipped",
@@ -1361,7 +1367,7 @@ class VerifyGateTests(unittest.TestCase):
                                                  MODAPI_ANSWER=""))
 
     QUEUE = {"EVENT": "merge_group", "NATIVE": "skipped", "SERVER": "skipped", "EXTENSION_PAIR": "skipped",
-             "ARM64": "skipped", "WINDOWS_WASM_CACHE": "skipped", "ANDROID": "skipped"}
+             "WINDOWS_LAUNCHER": "skipped", "ARM64": "skipped", "WINDOWS_WASM_CACHE": "skipped", "ANDROID": "skipped"}
 
     def test_queue_starts_the_same_tests_independently_and_requires_success(self):
         queue, regular = self.jobs["verify-queue-test"], self.jobs["verify-test"]
@@ -1383,7 +1389,7 @@ class VerifyGateTests(unittest.TestCase):
 
     def test_the_merge_queue_still_runs_lint_launcher_rust_tests_and_mod_api(self):
         # Their `if`s don't leave the merge queue out, so a skip without verify-scope's `false` is no decision.
-        for name in ("LINT", "LAUNCHER", "TEST", "MODAPI"):
+        for name in ("LINT", "LAUNCHER", "TEST", "MODAPI", "SDK"):
             for result in ("skipped", "failure", "cancelled"):
                 with self.subTest(part=name, result=result):
                     self.assertFalse(self.passes(**self.QUEUE, **{name: result}))
@@ -1448,7 +1454,7 @@ class VerifyGateTests(unittest.TestCase):
         self.assertFalse(self.passes(TREE="cancelled"))
 
     def test_every_part_ends_with_a_bounded_load_probe_that_cannot_fail_it(self):
-        for part in ("verify-tree", "verify-lint", "verify-server", "verify-launcher", "verify-test",
+        for part in ("verify-tree", "verify-lint", "verify-server", "verify-sdk", "verify-launcher", "verify-test",
                      "verify-mod-api", "verify-extension-pair", LINUX_ARM64_JOB):
             with self.subTest(part=part):
                 probe = self.jobs[part]["steps"][-1]
@@ -1494,6 +1500,11 @@ class InstallRustTests(unittest.TestCase):
                    "PATH": scratch + os.pathsep + os.environ["PATH"]}
             return subprocess.run([BASH, str(ROOT / "tools/ci/install_rust.sh"), *packages], env=env,
                                   capture_output=True, text=True, timeout=60)
+
+    def test_sdk_can_install_its_pinned_compiler(self):
+        result = self.install(VERIFY_TOOLCHAIN="1.99.1")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("rustup toolchain install 1.99.1", result.stdout)
 
     def test_preinstalled_packages_still_install_the_toolchain(self):
         result = self.install("libudev-dev", "mold", FAKE_INSTALLED="installed\\ninstalled")
@@ -1696,9 +1707,9 @@ class NativeClippyTests(unittest.TestCase):
         self.assertEqual([json.loads(legs) for legs in choice.groups()], [[windows], [windows, macos]])
         cache, = [s for s in parsed["steps"] if "Swatinem/rust-cache" in s.get("uses", "")]
         self.assertEqual(cache["with"]["cache-workspace-crates"], "${{ runner.os == 'Windows' }}")
-        self.assertEqual(cache["with"]["save-if"], "${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && "
-                         "steps.daily.outputs.save == 'true' }}")
         restore, bound = [s for s in parsed["steps"] if s.get("run", "").startswith("python tools/ci/platform_cache.py")]
+        self.assertEqual("${{ " + bound["if"] + " }}",
+                         cache["with"]["save-if"].replace("${{ ", "${{ runner.os == 'Windows' && "))
         self.assertEqual(restore["if"], "runner.os == 'Windows'")
         lint_index = next(i for i, s in enumerate(parsed["steps"]) if "cargo +stable clippy" in s.get("run", ""))
         self.assertLess(parsed["steps"].index(cache), parsed["steps"].index(restore))
@@ -1725,7 +1736,9 @@ class NativeClippyTests(unittest.TestCase):
         gate = verify["steps"][0]
         self.assertEqual(gate["env"]["NATIVE"], "${{ needs.native-clippy.result }}")
         base = {"SCOPE": "success", "TREE": "success", "LINT": "success", "NATIVE": "success",
-                "SERVER": "success", "LAUNCHER": "success", "TEST": "success", "INACTIVE_TEST": "skipped", "MODAPI": "success",
+                "SDK": "success", "SDK_ANSWER": "true",
+                "SERVER": "success", "LAUNCHER": "success", "WINDOWS_LAUNCHER": "success",
+                "TEST": "success", "INACTIVE_TEST": "skipped", "MODAPI": "success",
                 "EVENT": "pull_request", "RUST_ANSWER": "true", "LAUNCHER_ANSWER": "true",
                 "MODAPI_ANSWER": "true", "EXTENSION_PAIR": "success", "EXTENSION_PAIR_ANSWER": "true",
                 "WINDOWS_WASM_CACHE": "success", "WINDOWS_WASM_CACHE_ANSWER": "true",
