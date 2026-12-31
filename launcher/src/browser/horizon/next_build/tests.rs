@@ -335,7 +335,6 @@ fn follower_uses_the_target_release_for_content_and_wasm_consent() {
             fs::write(root.join(&source.file.name), &bytes).unwrap();
             source.file.size = bytes.len() as u64;
             source.file.sha256 = index::sha256(&bytes);
-            source.side = None;
         }
         let project = &index.projects[0];
         let source = &project.versions[0];
