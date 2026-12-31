@@ -25,7 +25,8 @@ use std::{
 pub(crate) mod snapshot;
 mod worker;
 
-use snapshot::ChunkSlot;
+#[cfg(test)]
+use worker::{LastChunk, OpacityGrid, ray_reaches_without_opaque};
 use worker::{cull_job, filter_rays, snapshot_bounds};
 
 type ChunkKey = (i32, i32);
@@ -33,7 +34,6 @@ type SectionKey = (i32, i32, i32);
 const MAX_OCCLUSION_RESULT_CACHE_ENTRIES: usize = 16_384;
 const RESULT_CACHE_IDLE_FRAMES: u64 = 2;
 const OCCLUSION_LOOKUP_BUDGET: usize = 8_192;
-const OPACITY_GRID_SIZE: usize = 1_024;
 const MAX_OCCLUSION_RAY_STEPS: usize = 512;
 const CAMERA_SUBCELL_SCALE: f64 = 4.0;
 const QUERY_BOUNDS_SCALE: f64 = 4.0;
@@ -377,166 +377,6 @@ impl SnapshotKey {
     }
 }
 
-#[derive(Default)]
-struct LastChunk {
-    slots: [ChunkSlot; 4],
-}
-
-impl LastChunk {
-    fn clear(&mut self) {
-        self.slots = Default::default();
-    }
-
-    fn slot(&mut self, position: [i32; 3]) -> &mut ChunkSlot {
-        let key = snapshot::chunk_key(position);
-        // Any 2x2 neighborhood of adjacent chunks has distinct (x & 1, z & 1)
-        // parities. Keep all four around so rays crossing a border do not churn
-        // Weak::upgrade and Arc::drop on every voxel.
-        &mut self.slots[(((key.0 as usize) & 1) << 1) | ((key.1 as usize) & 1)]
-    }
-}
-
-#[derive(Clone, Copy, Default)]
-struct OpacityCell {
-    position: [i32; 3],
-    epoch: u16,
-    opaque: bool,
-}
-
-/// A direct-mapped voxel cache shared by the rays and box checks in one job.
-struct OpacityGrid {
-    epoch: u16,
-    cells: [OpacityCell; OPACITY_GRID_SIZE],
-}
-
-impl Default for OpacityGrid {
-    fn default() -> Self {
-        Self {
-            epoch: 1,
-            cells: [OpacityCell::default(); OPACITY_GRID_SIZE],
-        }
-    }
-}
-
-impl OpacityGrid {
-    fn clear(&mut self) {
-        self.epoch = self.epoch.wrapping_add(1);
-        if self.epoch == 0 {
-            self.cells.fill(OpacityCell::default());
-            self.epoch = 1;
-        }
-    }
-
-    fn opaque<const GHOSTS: bool>(
-        &mut self,
-        snapshot: &OcclusionSnapshot,
-        position: [i32; 3],
-        last_chunk: &mut LastChunk,
-    ) -> bool {
-        let hash = (position[0] as u32).wrapping_mul(73_856_093)
-            ^ (position[1] as u32).wrapping_mul(19_349_663)
-            ^ (position[2] as u32).wrapping_mul(83_492_791);
-        let mixed = hash ^ (hash >> 10) ^ (hash >> 20);
-        let slot = mixed as usize & (OPACITY_GRID_SIZE - 1);
-        let cell = &mut self.cells[slot];
-        if cell.epoch == self.epoch && cell.position == position {
-            return cell.opaque;
-        }
-        let opaque = snapshot.opaque::<GHOSTS>(position, last_chunk.slot(position));
-        *cell = OpacityCell {
-            position,
-            epoch: self.epoch,
-            opaque,
-        };
-        opaque
-    }
-}
-
-fn bounds_have_clear_ray<const GHOSTS: bool>(
-    camera: [f64; 3],
-    min: [f64; 3],
-    max: [f64; 3],
-    snapshot: &OcclusionSnapshot,
-    last_chunk: &mut LastChunk,
-    opacity_grid: &mut OpacityGrid,
-) -> bool {
-    let center = std::array::from_fn(|axis| min[axis] + (max[axis] - min[axis]) * 0.5);
-    ray_reaches_without_opaque::<GHOSTS>(center, camera, snapshot, last_chunk, opacity_grid)
-}
-
-/// A clear sample only short-circuits culling; blocked samples still need the
-/// conservative complete-plane test before the worker can hide geometry.
-fn ray_reaches_without_opaque<const GHOSTS: bool>(
-    from: [f64; 3],
-    to: [f64; 3],
-    snapshot: &OcclusionSnapshot,
-    last_chunk: &mut LastChunk,
-    opacity_grid: &mut OpacityGrid,
-) -> bool {
-    if from.into_iter().chain(to).any(|value| !value.is_finite()) {
-        return true;
-    }
-    let [Some(x), Some(y), Some(z)] = from.map(snapshot_cell) else {
-        return true;
-    };
-    let mut cell = [x, y, z];
-    let [Some(x), Some(y), Some(z)] = to.map(snapshot_cell) else {
-        return true;
-    };
-    let target = [x, y, z];
-    if opacity_grid.opaque::<GHOSTS>(snapshot, cell, last_chunk) {
-        return false;
-    }
-    if cell == target {
-        return true;
-    }
-    if opacity_grid.opaque::<GHOSTS>(snapshot, target, last_chunk) {
-        return false;
-    }
-
-    let delta: [f64; 3] = std::array::from_fn(|axis| to[axis] - from[axis]);
-    let mut step = [0_i32; 3];
-    let mut t_max = [f64::INFINITY; 3];
-    let mut t_delta = [f64::INFINITY; 3];
-    for axis in 0..3 {
-        if delta[axis] > 0.0 {
-            step[axis] = 1;
-            t_max[axis] = (f64::from(cell[axis]) + 1.0 - from[axis]) / delta[axis];
-            t_delta[axis] = 1.0 / delta[axis];
-        } else if delta[axis] < 0.0 {
-            step[axis] = -1;
-            t_max[axis] = (from[axis] - f64::from(cell[axis])) / -delta[axis];
-            t_delta[axis] = -1.0 / delta[axis];
-        }
-    }
-
-    for _ in 0..MAX_OCCLUSION_RAY_STEPS {
-        let axis = if t_max[0] <= t_max[1] && t_max[0] <= t_max[2] {
-            0
-        } else if t_max[1] <= t_max[2] {
-            1
-        } else {
-            2
-        };
-        if t_max[axis] > 1.0 {
-            return true;
-        }
-        let Some(next) = cell[axis].checked_add(step[axis]) else {
-            return true;
-        };
-        cell[axis] = next;
-        if cell == target {
-            return true;
-        }
-        if opacity_grid.opaque::<GHOSTS>(snapshot, cell, last_chunk) {
-            return false;
-        }
-        t_max[axis] += t_delta[axis];
-    }
-    // An overlong ray is not a proof of occlusion, so keep geometry visible.
-    true
-}
-
 #[derive(Clone)]
 pub struct OcclusionProof {
     sections: Vec<SectionKey>,
@@ -632,56 +472,6 @@ struct CullJob {
     clear_visible: Vec<CullKey>,
     hidden: Vec<(CullKey, OcclusionProof)>,
     rays_filtered: bool,
-}
-
-/// Scratch owned by the ray stage. The query vectors cross the channel with a
-/// job, while these buffers retain their capacity for the next job. Keeping
-/// the direct-mapped grid between unchanged snapshots also preserves spatial
-/// coherence across frames without retaining a chunk allocation.
-#[derive(Default)]
-struct RayWorkerScratch {
-    input: Vec<CullKey>,
-    blocked: Vec<CullKey>,
-    clear_visible: Vec<CullKey>,
-    last_chunk: LastChunk,
-    opacity_grid: OpacityGrid,
-    snapshot_epoch: Option<u64>,
-}
-
-impl RayWorkerScratch {
-    fn prepare(&mut self, snapshot_epoch: u64) {
-        if self.snapshot_epoch != Some(snapshot_epoch) {
-            self.opacity_grid.clear();
-            self.snapshot_epoch = Some(snapshot_epoch);
-        }
-        self.last_chunk.clear();
-        self.blocked.clear();
-        self.clear_visible.clear();
-    }
-}
-
-/// Scratch owned by the plane stage. The covered-cell and section buffers are
-/// reused for every entity and every job so proof construction only allocates
-/// the exact deduplicated section count.
-#[derive(Default)]
-struct PlaneWorkerScratch {
-    covered: Vec<[i32; 3]>,
-    sections: Vec<SectionKey>,
-    last_chunk: LastChunk,
-    opacity_grid: OpacityGrid,
-    snapshot_epoch: Option<u64>,
-}
-
-impl PlaneWorkerScratch {
-    fn prepare(&mut self, snapshot_epoch: u64) {
-        if self.snapshot_epoch != Some(snapshot_epoch) {
-            self.opacity_grid.clear();
-            self.snapshot_epoch = Some(snapshot_epoch);
-        }
-        self.last_chunk.clear();
-        self.covered.clear();
-        self.sections.clear();
-    }
 }
 
 /// Non-blocking world occlusion for entity rendering.
@@ -1645,12 +1435,6 @@ pub fn opaque(facts: &StateFacts) -> bool {
         && facts.can_occlude
         && facts.solid_render
         && facts.full_collision
-}
-
-fn snapshot_cell(value: f64) -> Option<i32> {
-    let cell = value.floor();
-    (cell.is_finite() && cell >= f64::from(i32::MIN) && cell <= f64::from(i32::MAX))
-        .then_some(cell as i32)
 }
 
 fn proof_is_current(

@@ -1,3 +1,7 @@
+use super::worker::{
+    PlaneWorkerScratch, RayWorkerScratch, bounds_have_clear_ray, cull_job, filter_rays,
+    snapshot_bounds,
+};
 use super::*;
 use horizon_client::chunk::ColumnLayout;
 
