@@ -891,9 +891,9 @@ impl Game<'_> {
             });
             return;
         }
-        let packet = self.lan.as_ref().and_then(|lan| {
+        self.send_explosion(center, &pushed, |hub| {
             explosion_packet(
-                &lan.hub,
+                hub,
                 center,
                 radius,
                 block_count,
@@ -901,9 +901,6 @@ impl Game<'_> {
                 &effects.block_particles,
             )
         });
-        if let Some(packet) = packet {
-            self.send_explosion(packet, &pushed);
-        }
     }
 
     /// The explosions guests' turns put off.
@@ -936,38 +933,48 @@ impl Game<'_> {
         } else {
             ParticleType::GustEmitterLarge
         });
-        let packet = self
-            .lan
-            .as_ref()
-            .and_then(|lan| explosion_packet(&lan.hub, center, radius, block_count, &emitter, &[]));
-        if let Some(packet) = packet {
-            self.send_explosion(packet, pushed);
-        }
+        self.send_explosion(center, pushed, |hub| {
+            explosion_packet(hub, center, radius, block_count, &emitter, &[])
+        });
     }
 
     /// `packet` to each player within 64 blocks of its centre, with the push
     /// `pushed` holds for them sent ahead of it as an
     /// `ClientboundAddEntityMotionPacket` (26.4's `ServerExplosion.hurtEntities`
     /// sends the push before `ServerLevel.explode`'s packet loop).
-    fn send_explosion(&self, packet: play::Explode, pushed: &[(u32, [f64; 3])]) {
+    fn send_explosion(
+        &self,
+        center: [f64; 3],
+        pushed: &[(u32, [f64; 3])],
+        make: impl FnOnce(&Hub) -> Option<play::Explode>,
+    ) {
         let Some(host) = self.lan.as_ref() else {
             return;
         };
-        let center = packet.center;
-        let plain = C::Explode(packet.clone()).encode();
-        for g in explosion_audience(host, center)
-            .into_iter()
-            .map(|i| &host.hub.guests[i])
-        {
+        // Do the same range test before converting the debris list. The
+        // explosion, including its effects and RNG, already ran in full.
+        let audience = explosion_audience(host, center);
+        if audience.is_empty() {
+            return;
+        }
+        let Some(packet) = make(&host.hub).map(C::Explode) else {
+            return;
+        };
+        let mut plain = None;
+        for &i in &audience {
+            let g = &host.hub.guests[i];
             match pushed.iter().find(|(conn, _)| *conn == g.conn) {
                 Some((_, push)) => {
                     g.send(&C::AddEntityMotion(play::AddEntityMotion {
                         id: g.entity_id,
                         impulse: *push,
                     }));
-                    g.send(&C::Explode(packet.clone()));
+                    g.send(&packet);
                 }
-                None => g.sender.send(plain.clone()),
+                None if audience.len() == 1 => g.sender.send(packet.encode()),
+                None => g
+                    .sender
+                    .send(plain.get_or_insert_with(|| packet.encode()).clone()),
             }
         }
     }
