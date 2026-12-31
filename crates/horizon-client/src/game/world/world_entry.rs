@@ -3,6 +3,7 @@
 use super::*;
 use horizon_assets::resource_source::ResourceSource;
 use horizon_client::block_transform::Transformers;
+use horizon_client::dispense_behavior::{self, Behaviors};
 use horizon_client::lan::data::world::{Definitions, Refused};
 use horizon_client::mobs::{sulfur_cube, trial_spawner};
 
@@ -17,6 +18,7 @@ pub(super) struct BoundWorld {
     pub(super) markers: HashMap<String, HashMap<String, chat::TimeMarker>>,
     pub(super) tests: test_instances::Tests,
     transformers: Transformers,
+    pub(super) dispense_behaviors: Behaviors,
     environments: HashMap<String, BoundType>,
     /// The levels whose stem writes its dimension type out. Such a type has no id of its own and
     /// goes by its level's, which can also be a registered type's (`minecraft:overworld`).
@@ -28,6 +30,7 @@ pub(super) struct BoundWorld {
 type BoundDefinitions = (
     test_instances::Tests,
     Transformers,
+    Behaviors,
     trial_spawner::Configs,
     sulfur_cube::Archetypes,
 );
@@ -90,13 +93,13 @@ fn run_beside<A: Send, B>(
 
 /// The movement and climbing tables of `items`' block tags.
 fn motion_tables(
-    registry: &'static horizon_world::registry::BlockRegistry,
+    registry: &horizon_world::registry::BlockRegistry,
     blocks: &horizon_world::movement_properties::BoundMovementProperties,
     trapdoors: &std::collections::BTreeSet<String>,
     items: &Items,
 ) -> std::io::Result<(
     horizon_world::movement_properties::BoundMovementProperties,
-    horizon_world::climbing::ClimbingRegistry<'static>,
+    horizon_world::climbing::ClimbingRegistry,
 )> {
     let block_tag_set = |name: &str| -> std::collections::BTreeSet<String> {
         items
@@ -150,16 +153,17 @@ impl Game<'_> {
             }
         }
         let transformers = Transformers::from_entries(
-            self.pack.assets.registry,
+            &self.pack.assets.registry,
             files.entries("block_transformer"),
             files.entries("worldgen/block_state_provider"),
         )?;
+        let dispense_behaviors = dispense_behavior::bind(files, items, &transformers)?;
         let spawners = trial_spawner::Configs::bind(files)?;
         let sulfur =
             sulfur_cube::Archetypes::bind(files, items, &self.res.motion().attributes, &|name| {
                 horizon_client::mobs::NamedDamage::registered(damage, name)
             })?;
-        Ok((tests, transformers, spawners, sulfur))
+        Ok((tests, transformers, dispense_behaviors, spawners, sulfur))
     }
 
     /// `content` holds the content mods' files: one that is refused is left out and logged.
@@ -172,7 +176,7 @@ impl Game<'_> {
         damage: &horizon_world::damage_source::Catalog,
     ) -> Result<BoundWorld> {
         let mut files = Definitions::load_for_world(root, overlay, content)?;
-        let (tests, transformers, spawners, sulfur) = loop {
+        let (tests, transformers, dispense_behaviors, spawners, sulfur) = loop {
             match self.bind_definitions(&files, items, damage) {
                 Ok(bound) => break bound,
                 Err(refused) if files.leave_out(&refused, root, overlay, content) => {}
@@ -249,6 +253,7 @@ impl Game<'_> {
             files,
             tests,
             transformers,
+            dispense_behaviors,
             environments,
             inline_environments,
             spawners,
@@ -510,7 +515,7 @@ impl Game<'_> {
             on_world_screens,
             &self.options.resources,
             &self.pack.data_changes,
-            self.pack.assets.registry,
+            &self.pack.assets.registry,
             &self.res.core.item_data,
         );
         if std::mem::take(&mut self.pending_pack_reload) {
@@ -587,7 +592,7 @@ impl Game<'_> {
         }
         if self.creation_job.is_none() {
             let dir = self.options.resources.join("worldgen");
-            let registry = self.pack.assets.registry;
+            let registry = self.pack.assets.registry.clone();
             // The chosen packs' worldgen over the game's own:
             // `applyNewPackConfig` reloads with the new pack config.
             let overrides = title
@@ -609,12 +614,12 @@ impl Game<'_> {
                 .name("world-creation".into())
                 .spawn(move || {
                     overrides
-                        .validate_fill_layers(registry)
+                        .validate_fill_layers(&registry)
                         .map_err(|e| format!("{data_pack_validation_failed}: {e}"))?;
                     horizon_client::vanillagen::shared_data_from(
                         &dir,
                         &overrides,
-                        registry,
+                        &registry,
                         &data_source,
                     )
                     .map(|_| ())
@@ -693,7 +698,7 @@ impl Game<'_> {
     ) -> &horizon_world::movement_properties::BoundMovementProperties {
         world_movement!(self)
     }
-    pub(super) fn world_climbing(&self) -> &horizon_world::climbing::ClimbingRegistry<'static> {
+    pub(super) fn world_climbing(&self) -> &horizon_world::climbing::ClimbingRegistry {
         world_climbing!(self)
     }
     pub(super) fn build_motion_tables(
@@ -701,10 +706,10 @@ impl Game<'_> {
         items: &Items,
     ) -> Result<(
         horizon_world::movement_properties::BoundMovementProperties,
-        horizon_world::climbing::ClimbingRegistry<'static>,
+        horizon_world::climbing::ClimbingRegistry,
     )> {
         Ok(motion_tables(
-            self.pack.assets.registry,
+            &self.pack.assets.registry,
             &self.motion.blocks,
             &horizon_client::motion::trapdoor_blocks(self.res.facts()),
             items,
@@ -723,9 +728,7 @@ impl Game<'_> {
                 });
         self.server_items = items;
     }
-    pub(super) fn mob_suffocation(
-        &self,
-    ) -> &horizon_world::suffocation::SuffocationRegistry<'static> {
+    pub(super) fn mob_suffocation(&self) -> &horizon_world::suffocation::SuffocationRegistry {
         self.world_tables
             .as_ref()
             .map_or_else(|| self.res.suffocation(), |t| &t.suffocation)
@@ -874,7 +877,9 @@ impl Game<'_> {
                 && inputs.root == root
                 && inputs.content.same_generation(stack.content.source())
                 && inputs.conditions == conditions
-                && std::ptr::eq(inputs.registry, self.pack.assets.registry)
+                && inputs
+                    .registry
+                    .same_installation(&self.pack.assets.registry)
         });
         // Reading items calls no mod code, so a code mod's server shares them
         // too. The tables built from recipes are read again when a mod decodes
@@ -886,7 +891,7 @@ impl Game<'_> {
             } else {
                 Items::load_with_enchantments(
                     root,
-                    self.pack.assets.registry,
+                    &self.pack.assets.registry,
                     self.res.facts(),
                     &overlay,
                     self.res.item_defaults(),
@@ -914,7 +919,7 @@ impl Game<'_> {
         })?;
         // The block state tables need only the items' block tags: they are built beside the
         // registries' binding, and their errors are still reported where they were built before.
-        let registry = self.pack.assets.registry;
+        let registry = &self.pack.assets.registry;
         let blocks = &self.motion.blocks;
         let trapdoors = horizon_client::motion::trapdoor_blocks(self.res.facts());
         let collision = self.res.core.collision.clone();
@@ -1107,10 +1112,10 @@ impl Game<'_> {
         let sounds = items.component_registry.ids("minecraft:sound_event");
         let data_maps = native_data_maps::DataMaps::load(&data_map_types, &overlay, &registries)
             .with_builtins(builtin)
-            .bind_transformables(self.pack.assets.registry, &bound.files, |sound| {
+            .bind_transformables(&self.pack.assets.registry, &bound.files, |sound| {
                 sounds.iter().any(|known| known == sound)
             })
-            .bind_block_transform_appenders(self.pack.assets.registry, &bound.files, |sound| {
+            .bind_block_transform_appenders(&self.pack.assets.registry, &bound.files, |sound| {
                 sounds.iter().any(|known| known == sound)
             })
             .prepare_sync()?
@@ -1506,7 +1511,7 @@ impl Game<'_> {
     }
 
     pub(super) fn prepare_parts(&self, items: &Items) -> Result<PreparedParts> {
-        let registry = self.pack.assets.registry;
+        let registry = &self.pack.assets.registry;
         let block_tags = &items.block_tags;
         let tags = self.block_tag_sets(items);
         let parts = mod_api::__private::prepare_parts(
@@ -1623,7 +1628,7 @@ impl Game<'_> {
             native_worldgen_parts::publish(
                 prepared.parts.as_ref(),
                 &prepared.block_states,
-                self.pack.assets.registry,
+                &self.pack.assets.registry,
                 Arc::new(prepared.tags.clone()),
             );
         }

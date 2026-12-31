@@ -376,6 +376,19 @@ struct Slot {
     role: Role,
 }
 
+impl Slot {
+    fn is_output(self) -> bool {
+        self.container == RESULT || matches!(self.role, Role::Output | Role::ModResult)
+    }
+
+    fn processes_map_on_take(self) -> bool {
+        matches!(
+            self.role,
+            Role::CraftResult | Role::CartoResult | Role::ModResult
+        )
+    }
+}
+
 struct MenuSlotView<'a, 'e> {
     menu: &'a mut Menu,
     env: &'a Env<'e>,
@@ -385,6 +398,11 @@ struct MenuSlotView<'a, 'e> {
 impl SlotView for MenuSlotView<'_, '_> {
     fn with_staged(&mut self, edit: &mut dyn FnMut(&mut dyn SlotView) -> bool) -> bool {
         let mut menu = self.menu.clone();
+        if let Some(session) = &mut menu.merchant {
+            for sequence in session.sequences.values_mut() {
+                sequence.stage();
+            }
+        }
         let mut run = |maps: Option<&dyn Maps>, maker: Option<&dyn crate::merchant::MapMaker>| {
             let trade = self.env.trade.map(|trade| crate::merchant::TradeEnv {
                 maps: maker,
@@ -399,6 +417,8 @@ impl SlotView for MenuSlotView<'_, '_> {
                 menu: &mut menu,
                 env: &env,
                 slot: self.slot,
+            }) && menu.merchant.as_mut().is_none_or(|session| {
+                crate::random_sequences::Sequence::commit_staged(&mut session.sequences)
             })
         };
         let mut with_maps = |maker: Option<&dyn crate::merchant::MapMaker>| match self.env.maps {
@@ -413,6 +433,20 @@ impl SlotView for MenuSlotView<'_, '_> {
             self.menu.install_state(menu);
         }
         accepted
+    }
+    fn accepts_pending_map(&self) -> bool {
+        let slot = self.menu.state.slots[self.slot];
+        !slot.is_output() || slot.processes_map_on_take()
+    }
+    fn handout_maps(&self, cursor: bool) -> Option<&dyn Maps> {
+        if !cursor && self.menu.state.slots[self.slot].is_output() {
+            return None;
+        }
+        self.env.maps
+    }
+    fn record_handout(&mut self, stack: &ItemStack, count: u32) {
+        self.menu.crafted_by(stack, count as i32);
+        self.menu.state.handout_entries += 1;
     }
     fn items(&self) -> &crate::items::Items {
         self.env.items
@@ -1000,6 +1034,7 @@ impl Menu {
                 crafted: Vec::new(),
                 item_crafted: Vec::new(),
                 crafted_counts: Vec::new(),
+                handout_entries: 0,
                 remove_count: 0,
                 brewed: Vec::new(),
                 brewed_potion_hook: false,
@@ -1647,21 +1682,35 @@ impl Menu {
 
     /// `MapItem.onCraftedPostProcess`, shared by menu takes and system crafting:
     /// remove the directive and name the level's scaled or locked saved copy.
-    pub fn map_crafted(maps: Option<&dyn Maps>, stack: &mut ItemStack) {
-        if &*stack.item != "minecraft:filled_map" {
-            return;
+    /// Without an authoritative copy, leave the original instruction intact.
+    pub fn map_crafted(maps: Option<&dyn Maps>, stack: &mut ItemStack) -> bool {
+        if stack.count == 0 || &*stack.item != "minecraft:filled_map" {
+            return false;
         }
-        let Some(post) = stack.data().and_then(|d| d.map_post_processing) else {
-            return;
+        let Some(data) = stack.data() else {
+            return false;
         };
-        stack.data_mut().map_post_processing = None;
-        let id = stack.data().and_then(|d| d.map_id);
-        if let (Some(maps), Some(id)) = (maps, id)
-            && let Some(new) = maps.derive(id, post == 1)
-        {
-            stack.data_mut().map_id = Some(new);
-        }
-        stack.tidy();
+        let (Some(maps), Some(id), Some(post)) = (maps, data.map_id, data.map_post_processing)
+        else {
+            return false;
+        };
+        let Some(new) = maps.derive(id, post == 1) else {
+            return false;
+        };
+        let data = stack.data_mut();
+        data.map_post_processing = None;
+        data.map_id = Some(new);
+        true
+    }
+
+    /// Provenance can account for consumed inputs only on an actual result take.
+    pub fn took_result(&self) -> bool {
+        self.state.crafted_counts.len() > self.state.handout_entries
+    }
+
+    pub fn take_crafted_counts(&mut self) -> Vec<(Arc<str>, i32)> {
+        self.state.handout_entries = 0;
+        std::mem::take(&mut self.state.crafted_counts)
     }
 
     pub fn slot_count(&self) -> usize {
@@ -1950,7 +1999,8 @@ impl Menu {
         if !self.may_pickup(env, index) {
             return Vec::new();
         }
-        if !self.is_result(index) {
+        let map_result = self.pending_map_result(index, &stack);
+        if !self.is_result(index) && !map_result {
             stack.count = 1;
             let slot = self.state.slots[index];
             self.state.containers[slot.container][slot.index] = Some(stack.clone());
@@ -1958,7 +2008,27 @@ impl Menu {
         let before: Vec<Option<ItemStack>> = (0..self.state.slots.len())
             .map(|i| self.slot(i).cloned())
             .collect();
-        self.quick_move(env, index);
+        if map_result && let Some(maps) = env.maps {
+            // The caller discards the simulated menu. Match the destination against
+            // the processed copy, but discard its level effects with the simulation.
+            let mut landing = None;
+            maps.with_staged(&mut |maps| {
+                landing = self.quick_move(
+                    &Env {
+                        maps: Some(maps),
+                        ..*env
+                    },
+                    index,
+                );
+                false
+            });
+            let Some(processed) = landing else {
+                return Vec::new();
+            };
+            stack = processed;
+        } else {
+            self.quick_move(env, index);
+        }
         let (mut partial, mut empty) = (Vec::new(), Vec::new());
         let mut moved = 0;
         for i in (0..self.state.slots.len()).filter(|&i| i != index && !self.is_result(i)) {
@@ -2563,7 +2633,37 @@ impl Menu {
     /// (None when nothing moved).
     fn quick_move(&mut self, env: &Env, index: usize) -> Option<ItemStack> {
         self.touch();
-        let mut stack = self.slot(index)?.clone();
+        let stack = self.slot(index)?.clone();
+        if self.pending_map_result(index, &stack)
+            && let Some(maps) = env.maps
+        {
+            // Compare the *derived* stack with destinations. A full inventory must leave
+            // both the result preview and the allocator alone. onTake sees the same copy.
+            let mut moved = None;
+            maps.with_staged(&mut |maps| {
+                let mut result = stack.clone();
+                Self::map_crafted(Some(maps), &mut result);
+                moved = self.quick_move_stack(
+                    &Env {
+                        maps: Some(maps),
+                        ..*env
+                    },
+                    index,
+                    result,
+                );
+                moved.is_some()
+            });
+            return moved;
+        }
+        self.quick_move_stack(env, index, stack)
+    }
+
+    fn quick_move_stack(
+        &mut self,
+        env: &Env,
+        index: usize,
+        mut stack: ItemStack,
+    ) -> Option<ItemStack> {
         let mut clicked = stack.clone();
         let total = self.state.slots.len();
         let mut check_count = true;
@@ -2601,8 +2701,6 @@ impl Menu {
             // the 36 inventory slots, never into equipment slots).
             Kind::Mod(t) if self.state.slots[index].role == Role::CraftResult => {
                 after_take = true;
-                Self::map_crafted(env.maps, &mut stack);
-                self.state.containers[RESULT][0] = Some(stack.clone());
                 if !self.move_to(env, &mut stack, t.slots, t.slots + 36, true) {
                     return None;
                 }
@@ -2808,9 +2906,6 @@ impl Menu {
             Kind::Cartography => {
                 after_take = true;
                 if index == 2 {
-                    // onCraftedBy edits the result in its slot first.
-                    Self::map_crafted(env.maps, &mut stack);
-                    self.state.containers[RESULT][0] = Some(stack.clone());
                     if !self.move_to(env, &mut stack, 3, 39, true) {
                         return None;
                     }
@@ -3029,10 +3124,6 @@ impl Menu {
             Kind::Crafting => {
                 after_take = true;
                 if index == 0 {
-                    // CraftingMenu.quickMoveStack processes the live result
-                    // before transfer; ResultSlot then processes its original copy.
-                    Self::map_crafted(env.maps, &mut stack);
-                    self.state.containers[RESULT][0] = Some(stack.clone());
                     if !self.move_to(env, &mut stack, 10, 46, true) {
                         return None;
                     }
@@ -3094,7 +3185,14 @@ impl Menu {
             // InventoryMenu: setByPlayer(EMPTY, clicked).
             self.set_by_player_from(env, index, None, Some(&clicked));
         } else {
-            self.state.containers[slot.container][slot.index] = Some(stack.clone());
+            if slot.role == Role::ModResult {
+                // Untaken units remain a preview, with their original directive.
+                self.state.containers[slot.container][slot.index]
+                    .as_mut()?
+                    .count = stack.count;
+            } else {
+                self.state.containers[slot.container][slot.index] = Some(stack.clone());
+            }
             self.slot_changed(env, index);
         }
         if check_count && stack.count == clicked.count {
@@ -3133,7 +3231,7 @@ impl Menu {
         );
         let (a, b) = if a.is_none() { (b, None) } else { (a, b) };
         m.active = None;
-        if a.is_none() {
+        if a.is_none() || m.unheard {
             self.state.containers[RESULT][0] = None;
             m.future_xp = 0;
             return;
@@ -3901,6 +3999,74 @@ pub(crate) mod tests {
         assert!(menu.may_place(&env, 1, &ItemStack::new("minecraft:coal", 1)));
         assert!(!menu.may_place(&env, 1, &ItemStack::new("minecraft:stone", 1)));
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn refusing_a_merchant_result_leaves_the_next_level_up_its_roll() {
+        use crate::merchant::{Session, TradeContext, TradeEnv, Trades, sequence_random};
+        use crate::random_sequences::RandomSequences;
+        use serde_json::json;
+        with_bare_menu(Kind::Merchant, |env, menu| {
+            let mut level = RandomSequences::default();
+            let id = "minecraft:trade_set/cartographer/level_2";
+            let set = "minecraft:cartographer/level_2";
+            let trade =
+                json!({"wants":{"id":"minecraft:emerald"},"gives":{"id":"minecraft:glass"}});
+            let trades = Trades {
+                professions: Arc::new(crate::mobs::villager::ResolvedProfessions::vanilla()),
+                trades: [("test:glass".into(), trade.clone())].into(),
+                sets: [(
+                    set.into(),
+                    json!({"amount":1, "trades":["test:glass"],"random_sequence":id}),
+                )]
+                .into(),
+                tags: Default::default(),
+                potion_tags: Default::default(),
+            };
+            let ctx = TradeContext {
+                items: env.items,
+                enchantments: env.enchantments,
+                variant: "minecraft:plains",
+                origin: [0.0; 3],
+                maps: None,
+            };
+            let mut vanilla = sequence_random(1234, id);
+            let mut first = trades.offer_from(&ctx, &trade, &mut vanilla).unwrap();
+            first.xp = 10;
+            let mut session = Session::new(vec![first], true);
+            session.profession = "minecraft:cartographer".into();
+            session.sequences.insert(id.into(), level.lend(id, 1234));
+            menu.merchant = Some(Box::new(session));
+            let trade = TradeEnv {
+                trades: &trades,
+                enchantments: env.enchantments,
+                maps: None,
+            };
+            let env = Env {
+                trade: Some(&trade),
+                ..*env
+            };
+            menu.set_slot(&env, 0, stack("emerald", 1));
+            for accept in [false, true] {
+                let committed = MenuSlotView {
+                    menu,
+                    env: &env,
+                    slot: 2,
+                }
+                .with_staged(&mut |slot| {
+                    assert!(slot.safe_take(1, 1).is_some());
+                    accept
+                });
+                assert_eq!(committed, accept);
+                assert_eq!(
+                    menu.merchant.as_ref().unwrap().level,
+                    if accept { 2 } else { 1 }
+                );
+                assert_eq!(level.take_dirty_nbt().is_some(), accept);
+            }
+            trades.offers_from_set(&ctx, set, &mut vanilla);
+            assert_eq!(level.get(id, 1234).state_words(), vanilla.state_words());
+        });
     }
 
     /// MerchantResultSlot's removal tally and quick-craft check reset before onTake.

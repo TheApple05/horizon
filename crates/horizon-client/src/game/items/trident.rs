@@ -24,7 +24,7 @@ use mod_api::SoundSource;
 
 pub(super) use horizon_gameplay::trident::ThrownTrident;
 use horizon_gameplay::trident::{
-    HALF, border_bounce, breeze_deflect, loyalty_from_item, segment_box,
+    HALF, border_bounce, breeze_deflect, loyalty_from_item_at, segment_box,
 };
 
 /// A player a trident can return to (its owner) or that can pick it up: this
@@ -376,10 +376,10 @@ impl Game<'_> {
             self.persist.uuids.insert(id, uuid);
         }
         let owner_uuid = self.acting_player_uuid();
-        let loyalty = loyalty_from_item(
+        let loyalty = loyalty_from_item_at(
             &world_stations!(self).enchantments,
             &thrown,
-            Some([start.x, start.y, start.z]),
+            &self.hit_place(Some([start.x, start.y, start.z])),
             &mut self.world.random,
         );
         // ThrownTrident's AbstractArrow constructor: the thrown stack's
@@ -469,7 +469,9 @@ impl Game<'_> {
         // the trident is its own `firedFromWeapon`, so its Piercing
         // (`EnchantmentHelper.getPiercingCount`, `Math.max(0, count.intValue())`)
         // becomes the pierce level when above 0, cast to a byte.
+        let place = self.hit_place(None);
         let ctx = horizon_client::enchant::EffectContext {
+            place: Some(&place),
             tool: Some(&one),
             items: Some(world_items!(self)),
             ..Default::default()
@@ -483,10 +485,10 @@ impl Game<'_> {
         );
         let pierce = (pierce as i32).max(0);
         // The constructor's `getLoyaltyFromItem` draws from the level's random.
-        let loyalty = loyalty_from_item(
+        let loyalty = loyalty_from_item_at(
             &world_stations!(self).enchantments,
             &one,
-            Some([at.x, at.y, at.z]),
+            &self.hit_place(Some([at.x, at.y, at.z])),
             &mut self.world.random,
         );
         shot.shoot_own(dir, power, uncertainty);
@@ -735,11 +737,11 @@ impl Game<'_> {
         from: Vec3,
         to: Vec3,
     ) -> Option<ThrownTrident> {
-        let mut sections = std::mem::take(&mut self.portals.sections);
+        let mut sections = std::mem::take(&mut self.portals.level.sections);
         let way = (self.remote.is_none() && self.level_may_hold_portal(&mut sections))
             .then(|| self.portal_in_flight(&t, from, to, None, &mut sections))
             .flatten();
-        self.portals.sections = sections;
+        self.portals.level.sections = sections;
         let Some(way) = way else {
             return Some(t);
         };
@@ -1307,13 +1309,6 @@ impl Game<'_> {
                             direct_attacker: Some("minecraft:trident"),
                             is_direct: true,
                             damage_type: Some("minecraft:trident"),
-                            // `Enchantment.damageContext`: ORIGIN is the
-                            // victim's position, where it is a mob here.
-                            origin: self
-                                .mobs
-                                .iter()
-                                .find(|m| m.id == id)
-                                .map(|m| [m.position.x, m.position.y, m.position.z]),
                             ..Default::default()
                         };
                         let attacker = self
@@ -2007,7 +2002,7 @@ mod tests {
         crate::game::native_guest_turn_tests::with_guests(|game| {
             let empty = horizon_client::chunk::Chunk::empty(0, 0);
             game.world.chunks.insert((0, 0), Arc::new(empty));
-            let registry = game.pack.assets.registry;
+            let registry = &game.pack.assets.registry;
             let dripstone = registry.default_state("minecraft:pointed_dripstone");
             let dripstone = dripstone.unwrap();
             // The forced chunk ticks entities once its ticket is applied.

@@ -37,7 +37,7 @@ impl AirMove {
 /// The parts of the game an in-air tick reads, none of them changed by one.
 struct AirScene<'a> {
     world: &'a World,
-    collision: &'a horizon_world::block_collision::BlockCollisionRegistry<'a>,
+    collision: &'a horizon_world::block_collision::BlockCollisionRegistry,
     border: &'a horizon_core::geometry::border::BorderGeometry,
     facts: &'a horizon_items::blocks::BlockFacts,
     entities: &'a [Aabb],
@@ -718,7 +718,7 @@ impl Game<'_> {
             !gate.skipped() && (moved > 1.0e-7 || wanted.length_squared() - moved < 1.0e-7);
         let world = &self.world;
         let facts = self.res.facts();
-        let (registry, collision) = (self.pack.assets.registry, self.collision);
+        let (registry, collision) = (&self.pack.assets.registry, self.collision);
         let mut tops = Vec::new();
         let behaviours = self.res.behaviours();
         let mut spawn = Vec::new();

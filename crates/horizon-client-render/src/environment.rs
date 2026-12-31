@@ -16,7 +16,7 @@ mod biome_maps;
 mod noise;
 
 pub struct Environment {
-    system: System,
+    system: Arc<System>,
     /// What the packs' expressions read; the frame sets it before sampling.
     frame: Arc<RwLock<Frame>>,
     /// Biome attribute maps by biome id, where resource packs changed them; the biome layer
@@ -535,30 +535,40 @@ impl Colormap {
 pub(crate) fn polytone_colormap_modifiers(
     pack_root: &ResourceSource,
 ) -> Vec<(bool, horizon_polytone::Targets, String)> {
+    let kinds = [
+        ("block_modifiers", "/polytone/block_modifiers/", false),
+        ("fluid_modifiers", "/polytone/fluid_modifiers/", true),
+    ];
+    // Match at any depth: a nested modifier can name its targets explicitly.
+    let files = pack_root.list_matching("assets/", &|name| {
+        name.ends_with(".json") && kinds.iter().any(|&(_, segment, _)| name.contains(segment))
+    });
     let mut out = Vec::new();
-    for relative in pack_root.list("assets/") {
-        for (kind, fluid) in [("block_modifiers", false), ("fluid_modifiers", true)] {
-            if !relative.ends_with(".json") || !relative.contains(&format!("/polytone/{kind}/")) {
+    for relative in files {
+        let Some(json) = pack_root
+            .read(&relative)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Json>(&bytes).ok())
+        else {
+            continue;
+        };
+        let Some(id) = json.get("colormap").and_then(Json::as_str) else {
+            continue;
+        };
+        for (kind, segment, fluid) in kinds {
+            if !relative.contains(segment) {
                 continue;
             }
-            let Some(json) = pack_root
-                .read(&relative)
-                .ok()
-                .and_then(|bytes| serde_json::from_slice::<Json>(&bytes).ok())
-            else {
-                continue;
-            };
-            let Some(id) = json.get("colormap").and_then(Json::as_str) else {
-                continue;
-            };
-            let id = if id.contains(':') {
-                id.to_owned()
-            } else {
-                format!("minecraft:{id}")
-            };
             let implicit = horizon_polytone::implicit_id(&relative, kind);
             match horizon_polytone::Targets::parse(json.get("targets"), implicit.as_deref()) {
-                Ok(targets) => out.push((fluid, targets, id)),
+                Ok(targets) => {
+                    let id = if id.contains(':') {
+                        id.to_owned()
+                    } else {
+                        format!("minecraft:{id}")
+                    };
+                    out.push((fluid, targets, id));
+                }
                 Err(e) => log::warn!("{relative}: {e}"),
             }
         }
@@ -1069,6 +1079,13 @@ impl Environment {
             }
         }
         builder.biome_layer(biomes.values());
+        // A world's own biome can define a numeric layer absent from the
+        // built-in biomes. It precedes the level's timelines and weather.
+        for attr in &horizon_world::environment_attributes::ATTRIBUTES {
+            if attr.positional() && attr.numeric() {
+                builder.biome_layer_for(attr);
+            }
+        }
         // A world's biome can set `visual/moon_phase` where no loaded biome does (a data
         // pack's biome, in a level whose timelines have no moon): the layer must exist for
         // a positional read of that biome's map, before the timeline layers below.
@@ -1090,7 +1107,6 @@ impl Environment {
                 .read(&file)
                 .map_err(|e| e.to_string())
                 .and_then(|bytes| serde_json::from_slice::<Json>(&bytes).map_err(|e| e.to_string()))
-                .map_err(|e| e.to_string())
                 .and_then(|t| Timeline::parse(&t))
             {
                 Ok(timeline) => {
@@ -1114,7 +1130,7 @@ impl Environment {
         builder.constant_layer(&dimension_post);
         Ok(Self {
             held: fixed_time_of(extra).or_else(|| fixed_time_of(&json)),
-            system: builder.build(),
+            system: Arc::new(builder.build()),
             source: root.clone(),
             dimension: dimension.to_owned(),
             packs: packs.clone(),
@@ -1134,6 +1150,20 @@ impl Environment {
     /// A biome's attribute map (by id, `minecraft:plains`), as the packs left it.
     pub fn biome(&self, id: &str) -> Option<&AttributeMap> {
         self.biomes.get(id)
+    }
+
+    /// The server's frozen stack for a loot roll, before any provider is read.
+    pub fn loot_environment(
+        &self,
+        weather: (f32, f32),
+        biome: Option<&crate::biome::BiomeInfo>,
+    ) -> horizon_world::loot::LootEnvironment {
+        horizon_world::loot::LootEnvironment {
+            system: self.system.clone(),
+            biome: biome.map(|b| b.attributes.clone()),
+            weather,
+            held_time: self.held,
+        }
     }
 
     /// A biome's post-process map from the packs, if any sets one.

@@ -262,6 +262,11 @@ pub struct Native {
     /// by default none does. On a client it reaches public hosts only.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub http: bool,
+    /// Whether the mod may have the player's account join a server ID derived from the mod's own ID with
+    /// `session_join` on a client; default off. The game asks the player, naming the mod, before the first join.
+    /// The mod never gets the access token.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub session_join: bool,
     /// Whether the mod may open WebSockets with `websocket_open` on a client; default off. Only public hosts are
     /// reached.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -751,22 +756,24 @@ impl Manifest {
     pub fn owned_namespaces(&self) -> impl Iterator<Item = &str> {
         std::iter::once(self.id.as_str()).chain(self.namespaces.iter().map(String::as_str))
     }
-    /// The refusal of a `side = "server"` mod whose code declares registry content (one of
-    /// `declared`, each its registry kind and id, in a namespace it owns), naming the mod, the
-    /// kind and the id: every client must have that content.
+    /// The refusal of a `side = "server"` or `side = "both_optional"` mod whose code declares
+    /// registry content (one of `declared`, each its registry kind and id, in a namespace it
+    /// owns), naming the mod, the kind and the id: every client must have that content.
     pub fn server_only_declaration<'a>(
         &self,
         mut declared: impl Iterator<Item = (&'a str, &'a str)>,
     ) -> Option<String> {
-        if self.side != Side::Server {
-            return None;
-        }
+        let label = match self.side {
+            Side::Server => "server",
+            Side::BothOptional => "both_optional",
+            _ => return None,
+        };
         let (kind, id) = declared.find(|(_, id)| {
             let ns = id.split_once(':').map_or("", |(ns, _)| ns);
             self.owned_namespaces().any(|owned| owned == ns)
         })?;
         Some(format!(
-            "{}: a side = \"server\" mod declares the {kind} {id}, which every client must have; \
+            "{}: a side = \"{label}\" mod declares the {kind} {id}, which every client must have; \
              declare side = \"both\"",
             self.id
         ))
@@ -1601,6 +1608,43 @@ pub fn check_folder_file(root: &Path, name: &str) -> Result<(), String> {
         0o120000
     };
     check_file(name, mode, || std::fs::File::open(&path)).map_err(|e| e.to_string())
+}
+
+/// What `run` returns for each of `items`, in their order, several at a time: checking a
+/// `mod.wasm` takes a core about 0.15 s, and a launch reads every installed package.
+pub fn run_together<T: Sync, R: Send>(items: &[T], run: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+
+    // Each reader holds a whole module, up to `MAX_WASM`.
+    const MOST: usize = 8;
+    let readers = std::thread::available_parallelism()
+        .map_or(1, usize::from)
+        .min(MOST)
+        .min(items.len());
+    let next = AtomicUsize::new(0);
+    let work = || {
+        let mut done = Vec::new();
+        loop {
+            let index = next.fetch_add(1, Relaxed);
+            let Some(item) = items.get(index) else {
+                return done;
+            };
+            done.push((index, run(item)));
+        }
+    };
+    let mut done = std::thread::scope(|scope| {
+        // The caller drains the same queue even if no worker can start.
+        let jobs: Vec<_> = (1..readers)
+            .filter_map(|_| std::thread::Builder::new().spawn_scoped(scope, work).ok())
+            .collect();
+        let mut done = work();
+        for job in jobs {
+            done.extend(job.join().unwrap_or_else(|e| std::panic::resume_unwind(e)));
+        }
+        done
+    });
+    done.sort_unstable_by_key(|(index, _)| *index);
+    done.into_iter().map(|(_, result)| result).collect()
 }
 
 /// The `.hmod` files and mod folders in `dir`, by name.

@@ -156,9 +156,14 @@ def touched_crates(paths, packages):
             continue
         if "horizon-client-lib" in packages and path.startswith("crates/horizon-client/"):
             relative = path.removeprefix("crates/horizon-client/")
+            # The modules declared by src/lib.rs and the three examples in the game manifest
+            # belong to horizon-client. The library builds the other modules and examples.
             gameplay = relative in {"Cargo.toml", "build.rs", "windows-segment-heap.manifest",
-                                    "src/lib.rs", "src/main.rs", "src/entry.rs", "src/game.rs"} \
-                or relative.startswith(("src/game/", "tests/it/"))
+                                    "src/lib.rs", "src/main.rs", "examples/mob_tick_bench.rs",
+                                    "examples/commands_bench.rs", "examples/structures_reach_bench.rs"} \
+                or relative.startswith("tests/it/") \
+                or any(relative == f"src/{module}.rs" or relative.startswith(f"src/{module}/")
+                       for module in ("entry", "game", "orb_limits", "server_impulse"))
             crates.add("horizon-client" if gameplay else "horizon-client-lib")
             continue
         owners = [name for name, directory in packages.items() if path.startswith(directory.rstrip("/") + "/")]
@@ -257,6 +262,25 @@ def git(*arguments):
     return subprocess.run(["git", *arguments], cwd=ROOT, capture_output=True, check=True).stdout.decode("utf-8")
 
 
+def worktree_source(path):
+    """Read the text Git would store for a file or symlink. Leave special files alone."""
+    source = ROOT / path
+    try:
+        mode = source.lstat().st_mode
+        if stat.S_ISLNK(mode):
+            return os.readlink(source)
+        if stat.S_ISREG(mode):
+            return source.read_bytes().decode("utf-8")
+    except (UnicodeDecodeError, OSError):
+        pass
+    return None
+
+
+def diff_lines(text):
+    """Git splits on LF only, including in a symlink's target name."""
+    return text.removesuffix("\n").split("\n") if text else []
+
+
 def line_counts(base, changed):
     """Lines added and removed in each changed path since base, untracked files included: {path: (added, removed)}."""
     counts = {}
@@ -265,11 +289,8 @@ def line_counts(base, changed):
         if plus != "-":
             counts[path] = (int(plus), int(minus))
     for path in git("ls-files", "--others", "--exclude-standard", "-z").split("\0"):
-        if path in changed:
-            try:
-                counts[path] = (len((ROOT / path).read_text(encoding="utf-8").splitlines()), 0)
-            except (UnicodeDecodeError, OSError):
-                pass
+        if path in changed and (text := worktree_source(path)) is not None:
+            counts[path] = (len(diff_lines(text)), 0)
     return counts
 
 
@@ -445,20 +466,14 @@ def skipped_in_branch(base, changed):
         except subprocess.CalledProcessError:
             return None
 
-    def new_source(path):
-        try:
-            return (ROOT / path).read_text(encoding="utf-8")
-        except (UnicodeDecodeError, OSError):
-            return None
-
     diff = git("-c", "core.quotePath=false", "diff", "-U0", "--no-renames", "--no-color", "--no-ext-diff", base)
     for path in git("ls-files", "--others", "--exclude-standard", "-z").split("\0"):
-        text = new_source(path) if path in changed else None
+        text = worktree_source(path) if path in changed else None
         if text:
-            lines = text.splitlines()
+            lines = diff_lines(text)
             diff += f"\ndiff --git a/{path} b/{path}\n--- /dev/null\n+++ b/{path}\n@@ -0,0 +1,{len(lines)} @@\n"
             diff += "\n".join("+" + line for line in lines)
-    return skipped_lines(diff, old_source, new_source)
+    return skipped_lines(diff, old_source, worktree_source)
 
 
 def packages():

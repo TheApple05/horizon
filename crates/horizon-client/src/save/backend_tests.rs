@@ -47,6 +47,7 @@ fn tables() -> SaveTables {
         component_registry: None,
         component_items: HashSet::new(),
         component_item_tags: Default::default(),
+        saved_items: Default::default(),
     }
 }
 
@@ -464,7 +465,7 @@ pub(super) fn streaming(save: Arc<SaveDir>) -> crate::streaming::Streaming {
     )
     .unwrap();
     let assets = Arc::new(crate::assets::Assets {
-        registry: registry(),
+        registry: registry().clone(),
         properties: tables().heightmaps,
         material_states: [BlockStateId(0); 6],
         blocks_fluid_flow: Default::default(),
@@ -654,7 +655,7 @@ fn a_saved_world_forgets_what_its_generator_keeps() {
             LevelShape::OVERWORLD,
         )),
         registry: Arc::new(crate::assets::Assets {
-            registry: registry(),
+            registry: registry().clone(),
             properties: tables().heightmaps,
             material_states: [BlockStateId(0); 6],
             blocks_fluid_flow: Default::default(),
@@ -763,6 +764,7 @@ fn a_generated_chunk_takes_the_entities_saved_in_it_once() {
             noise_biomes: None,
             retrogen: None,
             terrain_pending: false,
+            item_registry: None,
         }],
         registry(),
         biomes(),
@@ -1149,7 +1151,7 @@ fn native_backend_chunks_feed_far_loads_and_lod() {
         1
     );
     let assets = crate::assets::Assets {
-        registry: registry(),
+        registry: registry().clone(),
         properties: tables().heightmaps,
         material_states: [BlockStateId(0); 6],
         blocks_fluid_flow: Default::default(),
@@ -1806,7 +1808,7 @@ fn a_records_bytes_are_its_tag() {
         extras.root.insert("block_ticks".into(), Tag::Int(1));
         chunk.saved = Some(Arc::new(extras));
         let encoding = Encoding {
-            registry: registry(),
+            registry: registry().clone(),
             biomes: biomes().clone(),
             tables: Some(Arc::new(tables())),
             shape: LevelShape::OVERWORLD,

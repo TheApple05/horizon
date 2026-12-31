@@ -1,16 +1,16 @@
-OptionInstance.SliderableEnum.toSliderValue	port	crates/horizon-client-render/src/options_ui.rs::Opt::kind	slider position of the graphics preset (index / 3)
-OptionInstance.SliderableEnum.next	inline	crates/horizon-client-render/src/options_ui.rs::Opt::set_slider	Opt::Preset is a 0..3 slider (unit/step at options_ui.rs:335, 417, 844), so stepping happens through the slider rather than a cycle arm
-OptionInstance.SliderableEnum.previous	inline	crates/horizon-client-render/src/options_ui.rs::Opt::set_slider	same slider
-OptionInstance.SliderableEnum.fromSliderValue	port	crates/horizon-client-render/src/options_ui.rs::preset_from_slider	floor(v * values.size()) with 1.0 just below and the last value clamped; the graphics preset slider's four stops
+OptionInstance.SliderableEnum.toSliderValue	port	crates/horizon-client-render/src/options_ui/opt.rs::Opt::kind	slider position of the graphics preset (index / 3)
+OptionInstance.SliderableEnum.next	inline	crates/horizon-client-render/src/options_ui/opt.rs::Opt::set_slider	Opt::Preset is a 0..3 slider (unit/step at options_ui.rs:335, 417, 844), so stepping happens through the slider rather than a cycle arm
+OptionInstance.SliderableEnum.previous	inline	crates/horizon-client-render/src/options_ui/opt.rs::Opt::set_slider	same slider
+OptionInstance.SliderableEnum.fromSliderValue	port	crates/horizon-client-render/src/options_ui/opt.rs::preset_from_slider	floor(v * values.size()) with 1.0 just below and the last value clamped; the graphics preset slider's four stops
 OptionInstance.SliderableEnum.validateValue	port	crates/horizon-client-render/src/options_file.rs::Spec::validate	named spec accepts the four preset indexes
-OptionInstance.SliderableOrCyclableValueSet.createButton	port	crates/horizon-client-render/src/options_ui.rs::option_widget	cycle or slider button by option kind
-OptionInstance.SliderableValueSet.createButton	port	crates/horizon-client-render/src/options_ui.rs::option_widget	slider button
+OptionInstance.SliderableOrCyclableValueSet.createButton	port	crates/horizon-client-render/src/options_ui/rows.rs::option_widget	cycle or slider button by option kind
+OptionInstance.SliderableValueSet.createButton	port	crates/horizon-client-render/src/options_ui/rows.rs::option_widget	slider button
 OptionInstance.UnitDouble.validateValue	port	crates/horizon-client-render/src/options_file.rs::Spec::validate	unit range 0..1
 OptionInstance.UnitDouble.codec	port	crates/horizon-client-render/src/options_file.rs::codec_double
 Options.updateResourcePacks	port	crates/horizon-client/src/game/interface/options.rs::Game::handle_option_events	gap: minor: saves and reloads on every packs event; vanilla only when the list changed
 Options.maxAnisotropyValue	port	crates/horizon-client-render/src/gfx.rs::sampler_anisotropy	the options.txt maxAnisotropyBit (and textureFiltering) reach the sampler
 Options.createSoundSliderOptionInstance	port	crates/horizon-client-render/src/audio.rs::Audio::sync_volumes	gap: player: no now-playing toast when master or music changes
-Options.setGraphicsPresetToCustom	inline	crates/horizon-client-render/src/options_ui.rs::Opt::set_slider	gap: minor: cycle buttons set custom in Opt::cycle as well
+Options.setGraphicsPresetToCustom	inline	crates/horizon-client-render/src/options_ui/opt.rs::Opt::set_slider	gap: minor: cycle buttons set custom in Opt::cycle as well
 Options.processOptions	inline	crates/horizon-client-render/src/options_file.rs::OptionsFile::parse	gap: minor: the save direction is OptionsFile::serialize
 Options.dataFix	port	crates/horizon-client-render/src/options_fixes.rs::update
 Options.getFullscreenVideoModeString	inline	crates/horizon-client-input/src/window.rs::VideoMode::write	options.txt keeps fullscreenResolution as `VideoMode::write`'s mode JSON, not as a separate 'WxH@Hz' string; `Settings.video_mode_index` reads it back to place the Video screen's mode slider
@@ -23,7 +23,7 @@ Options.dumpOptionsForReport	skip:debug		options dump for the debug report
 Options.pixelValueLabel	port	crates/horizon-client-render/src/options_ui_values.rs::chat_px	options.pixel_value of caption and the pixel count (f32 truncated to int)
 Options.percentValueLabel	port	crates/horizon-client-render/src/options_ui_values.rs::percent	options.percent_value of caption and (value*100) truncated to int, the value widened as a double as vanilla does
 Options.genericValueLabel	port	crates/horizon-client-render/src/options_ui_values.rs::generic	options.generic_value of caption and value; the int overload's literal is built by the caller
-Options.percentValueOrOffLabel	port	crates/horizon-client-render/src/options_ui.rs::Opt::value_text	gap: minor: OFF text is only drawn for sound volumes
+Options.percentValueOrOffLabel	port	crates/horizon-client-render/src/options_ui/opt.rs::Opt::value_text	gap: minor: OFF text is only drawn for sound volumes
 PeriodicNotificationManager.prepare	skip:other		regional play-time notices (REGIONAL_COMPLIANCIES, country check); none ship with the 26.3 assets and Horizon has no equivalent
 PeriodicNotificationManager.apply	skip:other		regional play-time notices (REGIONAL_COMPLIANCIES, country check); none ship with the 26.3 assets and Horizon has no equivalent
 PeriodicNotificationManager.calculateOptimalPeriod	skip:other		regional play-time notices (REGIONAL_COMPLIANCIES, country check); none ship with the 26.3 assets and Horizon has no equivalent
@@ -48,7 +48,7 @@ Screenshot.takeScreenshot	port	crates/horizon-client/src/lan/playerdata.rs::save
 Screenshot.getFile	port	crates/horizon-client/src/game/interface/chat.rs::screenshot_name	minor: UTC instead of local time in the name
 ScrollWheelHandler.getNextScrollWheelSelection	port	crates/horizon-client-input/src/mouse.rs::ScrollWheelHandler::next_selection
 SectionUpdateTracker.setDirty	port	crates/horizon-client-render/src/world.rs::DirtySections::insert	gap: minor: the from-player flag that orders remeshing is not kept
-SectionUpdateTracker.hasAllNeighbors	inline	crates/horizon-client-render/src/streaming.rs::Streaming::update	the meshing loop waits until all eight neighbouring columns are lit and not lighting, and Streaming::region yields None unless all nine chunks are there, as doesChunkExistAt's chunk-at-FULL test
+SectionUpdateTracker.hasAllNeighbors	inline	crates/horizon-client-render/src/streaming/commit.rs::Streaming::update	the meshing loop waits until all eight neighbouring columns are lit and not lighting, and Streaming::region yields None unless all nine chunks are there, as doesChunkExistAt's chunk-at-FULL test
 SectionUpdateTracker.doesChunkExistAt	inline	crates/horizon-client-render/src/streaming.rs::Streaming::region	region() looks up each of the 3x3 chunks and gives None if one is absent; the light-on-in-column half is the `lit` set the update loop waits on
 SectionUpdateTracker.SectionDirtyState.setDirty	port	crates/horizon-client-render/src/world.rs::DirtySections::insert	gap: minor: the from-player flag is not kept
 SectionUpdateTracker.SectionDirtyState.setSectionNode	skip:java		section node exists only for the rotating storage; Horizon keys sections by coordinates
@@ -125,7 +125,7 @@ LocalPlayer.removeRecipeHighlight	port	crates/horizon-client/src/recipe_book.rs:
 LocalPlayer.moveTowardsClosestSpace	port	crates/horizon-client/src/motion/closest_space/columns.rs::nudge	each corner chooses the nearest free side in west, east, north, south tie order and replaces only that axis's speed with ±0.1
 LocalPlayer.suffocatesAt	inline	crates/horizon-client/src/motion/closest_space/columns.rs::nudge	suffocates_at deflates the body-height cell by 1e-7 on all faces and tests filtered mod boxes and the caller's block query
 LocalPlayer.setExperienceDisplayStartTickToTickCount	inline	crates/horizon-client/src/game/interface/locator_bar.rs::Game::track_experience_display
-LocalPlayer.handleEntityEvent	port	crates/horizon-client/src/game/network/remote/apply_packet.rs::Game::apply_packet_body	gap: minor: only the permission events 24 to 28 of the local player
+LocalPlayer.handleEntityEvent	port	crates/horizon-client/src/game/network/remote/apply_packet/combat.rs::Game::apply_entity_event_packet	gap: minor: only the permission events 24 to 28 of the local player
 LocalPlayer.startUsingItem	port	crates/horizon-client/src/game/items/item_use.rs::Game::start_using_item	nothing when a use already runs or the hand is empty, else the use starts (duration, started state) for the current hand — LocalPlayer's guard and flags folded into the one player use path
 LocalPlayer.isSlowDueToUsingItem	port	crates/horizon-client/src/game.rs::Game::sync_player_body	the used item's UseEffects.canSprint reaches sprint's slow_item, which stops a sprint starting and ends one
 LocalPlayer.onSyncedDataUpdated	inline	crates/horizon-client/src/game/interface/music.rs::Game::tick_sound_engine	starting to glide starts the elytra flying sound; the living flags are local state on this side

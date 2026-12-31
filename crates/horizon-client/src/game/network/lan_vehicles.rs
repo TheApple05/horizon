@@ -836,13 +836,14 @@ impl Game<'_> {
                 // rider sits on it from its own ride tick.
                 let delta = target.subtract(m.position);
                 m.position = target;
+                m.extra.turned_from.get_or_insert([m.yaw, m.head_pitch]);
                 m.yaw = p.yaw;
                 m.head_pitch = p.pitch;
                 // setOnGroundWithMovement and the fall check with the client's
                 // ground and move: a landing hurts the horse and its riders.
                 let mut level = horizon_client::health::DamageLevel::lent(
                     &self.world,
-                    self.pack.assets.registry,
+                    &self.pack.assets.registry,
                     &mut lent,
                     Some(self.items()),
                     Some(&self.pack.block_registries),

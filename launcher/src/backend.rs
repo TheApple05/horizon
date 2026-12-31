@@ -807,6 +807,10 @@ pub fn releases() -> Result<Vec<Release>, String> {
 /// The game's builds in `list`, newest first. A Nightly is listed under the version it installs as
 /// ([`crate::nightly::version_of`]). Only the newest Nightly with a build here is an update.
 pub(crate) fn game_releases(list: &horizon_release_sign::dist::Releases) -> Vec<Release> {
+    // The app brings its own game, and Android runs no other.
+    if cfg!(target_os = "android") {
+        return Vec::new();
+    }
     let settings = Settings::load();
     let assets = game_assets_for(
         std::env::consts::OS,
@@ -1316,13 +1320,22 @@ pub(crate) struct Pinned {
 impl Pinned {
     /// Saves the file as `to` from the first base that has exactly these bytes.
     pub(crate) fn download(&self, to: &Path, progress: &impl Fn(f32)) -> Result<(), String> {
+        self.download_until(to, progress, &|| Ok(()))
+    }
+
+    fn download_until(
+        &self,
+        to: &Path,
+        progress: &impl Fn(f32),
+        stop: &dyn Fn() -> Result<(), String>,
+    ) -> Result<(), String> {
         crate::dist::download(
             &self.bases,
             &self.tag,
             (&self.name, &self.sha256, self.size),
             to,
             progress,
-            &|| Ok(()),
+            stop,
         )
     }
 }
@@ -1370,6 +1383,15 @@ pub fn install(release: &Release, progress: impl Fn(f32)) -> Result<(), String> 
 }
 
 fn install_release(release: &Release, progress: impl Fn(f32)) -> Result<(), String> {
+    let (pinned, architecture) = install_pin(release, &crate::dist::snapshot()?)?;
+    install_as(&release.tag, &pinned, architecture, progress)
+}
+
+fn install_pin(
+    release: &Release,
+    snapshot: &crate::dist::Snapshot,
+) -> Result<(Pinned, Option<GameArchitecture>), String> {
+    let releases = snapshot.releases()?;
     let tag = release.tag.as_str();
     let settings = Settings::load();
     let assets = game_assets_for(
@@ -1388,11 +1410,7 @@ fn install_release(release: &Release, progress: impl Fn(f32)) -> Result<(), Stri
         )
         .to_string()
     };
-    let snapshot = crate::dist::snapshot()?;
-    let (listed, releases) = (
-        release.nightly.as_deref().unwrap_or(tag),
-        snapshot.releases()?,
-    );
+    let listed = release.nightly.as_deref().unwrap_or(tag);
     let pinned = match releases.tag(listed) {
         Some(entry) => {
             let name = listed_asset(entry, asset, fallback).ok_or_else(no_build)?;
@@ -1406,12 +1424,7 @@ fn install_release(release: &Release, progress: impl Fn(f32)) -> Result<(), Stri
         )?,
         None => return Err(format!("{tag} is not a Horizon release.")),
     };
-    install_as(
-        tag,
-        &pinned,
-        selected_game_architecture(&settings),
-        progress,
-    )
+    Ok((pinned, selected_game_architecture(&settings)))
 }
 
 /// The archive the listed `entry` installs from on this computer: `asset`, else `fallback` (the
@@ -1428,9 +1441,7 @@ fn listed_asset<'a>(
 }
 
 mod developer_play;
-pub use developer_play::{
-    client_as, client_as_with_recheck, client_leaving_unsaved, client_with_refusal,
-};
+pub use developer_play::{client_as, client_as_with_recheck, client_leaving_unsaved};
 
 /// Downloads `release`'s archive for this platform, checks it against `sha256` (its signed
 /// checksum), and unpacks it as the installed version `tag`.
@@ -1673,10 +1684,12 @@ pub fn unprepare(tag: &str) -> Result<(), String> {
 }
 
 /// Whether a game that ended with `summary` (its crash report's error) stopped because its
-/// prepared resources are missing, damaged or from another version: every such refusal of the
-/// game names the preparer, which the launcher runs itself.
+/// prepared resources are missing, damaged or from another version: the game names the preparer or
+/// fails loading a required vanilla colormap from the prepared files.
 pub fn crash_needs_prepare(summary: &str) -> bool {
     summary.contains("horizon-prepare")
+        || (summary.contains("assets/minecraft/textures/colormap/")
+            && summary.contains(".png: entity not found"))
 }
 
 /// Drops what [`is_prepared`] remembers: a preparation, install or removal changed the disk.
@@ -1689,7 +1702,15 @@ pub fn forget_prepared() {
 /// copy left empty. Such a folder used to count as prepared, so Play started
 /// the game on it and the loader crashed on the empty file.
 pub(crate) fn prepared_at(resources: &Path) -> bool {
-    if read_json(&resources.join(RESOURCES_MANIFEST)).is_none() {
+    let Some(manifest) = read_json(&resources.join(RESOURCES_MANIFEST)) else {
+        return false;
+    };
+    // A required texture is a cheap check for incomplete client extraction.
+    if manifest.get("resource_files").is_some()
+        && !resources
+            .join("assets/minecraft/textures/colormap/grass.png")
+            .is_file()
+    {
         return false;
     }
     if !REQUIRED_RUNTIME_REPORTS
@@ -1707,8 +1728,9 @@ pub(crate) fn prepared_at(resources: &Path) -> bool {
     };
     entries.flatten().all(|entry| {
         let path = entry.path();
-        path.extension() != Some(std::ffi::OsStr::new("json"))
-            || fs::metadata(&path).is_ok_and(|meta| meta.len() > 0)
+        entry.file_name() != prepare::PREPARING
+            && (path.extension() != Some(std::ffi::OsStr::new("json"))
+                || fs::metadata(&path).is_ok_and(|meta| meta.len() > 0))
     })
 }
 
@@ -2025,8 +2047,14 @@ fn reuse_prepared(versions: &Path, tag: &str) -> Option<String> {
     if crate::native_mods::is_native(tag) || copying {
         return None;
     }
-    if to.join(RESOURCES_MANIFEST).exists() {
-        return None;
+    // A repair can leave a nonempty target without a manifest. We cannot
+    // publish over it, so don't stage a full copy for each possible donor.
+    match fs::read_dir(&to) {
+        Ok(mut entries) => {
+            entries.next().is_none().then_some(())?;
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return None,
     }
     for other in installed_in(versions).into_iter().filter(|t| t != tag) {
         let source = versions.join(&other);
@@ -2034,6 +2062,19 @@ fn reuse_prepared(versions: &Path, tag: &str) -> Option<String> {
             continue;
         }
         let from = resources_at(&source);
+        // Don't create lock files in an empty folder: it may be the next
+        // target in this sweep. Read the actual manifest under lock below.
+        if !from.join(RESOURCES_MANIFEST).is_file() {
+            continue;
+        }
+        // Copied while no install swaps `other`'s folder (`version_lock`); skipped while one does.
+        let Some(_copying) = installation::try_version_lock_in(versions, &other) else {
+            continue;
+        };
+        // A donor must stay complete from validation through publication.
+        let Some(_preparing) = try_preparation_locks(&source, &from) else {
+            continue;
+        };
         let Some(manifest) = read_json(&from.join(RESOURCES_MANIFEST)) else {
             continue;
         };
@@ -2044,10 +2085,6 @@ fn reuse_prepared(versions: &Path, tag: &str) -> Option<String> {
         if !prepared_at(&from) || has_cut_off_report(&from) {
             continue;
         }
-        // Copied while no install swaps `other`'s folder (`version_lock`); skipped while one does.
-        let Some(_copying) = installation::try_version_lock_in(versions, &other) else {
-            continue;
-        };
         // Copied beside it and renamed when complete: an interrupted copy is never "prepared".
         // The name is this call's own, as the window's start and an install can both copy.
         static COPIES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -2112,7 +2149,7 @@ fn reuse_prepared(versions: &Path, tag: &str) -> Option<String> {
             if to.join(RESOURCES_MANIFEST).exists() {
                 return Ok(false); // Prepared meanwhile, by another copy or the player.
             }
-            // The copy too: a preparation may have been writing the donor's meanwhile.
+            // Check the staged reports before publishing them too.
             if has_cut_off_report(&partial) {
                 return Err(std::io::ErrorKind::InvalidData.into());
             }
@@ -2124,7 +2161,9 @@ fn reuse_prepared(versions: &Path, tag: &str) -> Option<String> {
                     eprintln!("{tag}: the data file of {other} was not shared: {e}");
                 }
             }
-            let _ = fs::remove_dir_all(&to);
+            // A repair may have removed its manifest. Never delete its lock,
+            // marker or output. A nonempty directory also blocks the rename.
+            let _ = fs::remove_dir(&to);
             fs::rename(&partial, &to).map(|_| true)
         });
         match copied {
@@ -2204,13 +2243,18 @@ fn sweep_copy_partials(parent: &Path, version: &str, alive: impl Fn(u32) -> bool
 pub(crate) fn reuse_prepared_for(tag: &str) {
     let about = crate::native_mods::about(tag);
     let tag = about.as_ref().map_or(tag, |about| about.base.as_str());
+    reuse_files(tag);
+    spawn_cache_preparation(tag);
+}
+
+// No background reader until the picker has decided to keep the folder.
+fn reuse_files(tag: &str) {
     if reuse_prepared(&versions_dir(), tag).is_some() {
         version_files_changed();
     }
     complete_reports_for(tag);
     complete_assets(tag);
     forget_prepared();
-    spawn_cache_preparation(tag);
 }
 
 /// On a thread of its own: the version's data file, then the game's startup caches, so a
@@ -3029,7 +3073,7 @@ fn preparer(
 ) -> Result<(Command, PathBuf), String> {
     set_prepare_step(PrepareStep::Files);
     // Deleted while the window was open: never the folder's OS error from the steps below.
-    if !is_installed(tag) {
+    if !is_installed(tag) && !matches!(stop, prepare_job::Stop::Pending(_)) {
         return Err(version_gone(tag));
     }
     MOJANG_OFFERED.store(false, std::sync::atomic::Ordering::Relaxed);
@@ -3836,6 +3880,9 @@ pub fn client_command(tag: &str) -> Command {
 /// player's game folder for that slot.
 pub fn client_command_in(tag: &str, home: PathBuf) -> Command {
     let _ = fs::create_dir_all(&home);
+    #[cfg(target_os = "android")]
+    let mut cmd = crate::android::client(tag);
+    #[cfg(not(target_os = "android"))]
     let mut cmd = Command::new(client_program(tag));
     if crate::developer_install::uses_developer(tag) {
         cmd.env("HORIZON_TELEMETRY_URL", "off");
@@ -4713,6 +4760,9 @@ pub fn exe_path() -> &'static Path {
 fn started_from() -> &'static (PathBuf, Option<(u64, u64)>) {
     static EXE: std::sync::OnceLock<(PathBuf, Option<(u64, u64)>)> = std::sync::OnceLock::new();
     EXE.get_or_init(|| {
+        #[cfg(target_os = "android")]
+        let exe = crate::android::program();
+        #[cfg(not(target_os = "android"))]
         let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from(LAUNCHER_BINARY));
         let id = file_id(&exe);
         (exe, id)
@@ -9137,6 +9187,13 @@ pub fn {f}("
         }
         assert!(prepared_at(&dir));
 
+        fs::write(dir.join(RESOURCES_MANIFEST), r#"{"resource_files":22000}"#).unwrap();
+        assert!(!prepared_at(&dir));
+        let grass = dir.join("assets/minecraft/textures/colormap/grass.png");
+        fs::create_dir_all(grass.parent().unwrap()).unwrap();
+        fs::write(grass, b"grass").unwrap();
+        assert!(prepared_at(&dir));
+
         // A missing command report is accepted so an older installation can be repaired from a
         // matching source, while a killed export that left an empty one needs preparation again.
         fs::write(dir.join("commands.json"), "").unwrap();
@@ -9396,6 +9453,15 @@ pub fn {f}("
         let swapping = version_lock_in(&versions, "v2026.10.13", true).unwrap();
         assert_eq!(reuse_prepared(&versions, "v2026.10.13.1"), None);
         drop(swapping);
+        let donor = versions.join("v2026.10.13");
+        let held = try_preparation_locks(&donor, &resources_at(&donor)).unwrap();
+        assert_eq!(reuse_prepared(&versions, "v2026.10.13.1"), None);
+        drop(held);
+        let repairing = resources_at(&versions.join("v2026.10.13.1")).join(prepare::PREPARING);
+        fs::create_dir_all(repairing.parent().unwrap()).unwrap();
+        fs::write(&repairing, b"").unwrap();
+        assert_eq!(reuse_prepared(&versions, "v2026.10.13.1"), None);
+        fs::remove_file(repairing).unwrap();
         assert_eq!(
             reuse_prepared(&versions, "v2026.10.13.1"),
             Some("v2026.10.13".into())
@@ -10905,6 +10971,9 @@ pub fn {f}("
         let stale = "Description: Horizon crashed\n\nresources do not match Horizon's pinned data version\nPrepare resources with the launcher, or: horizon-prepare --prepare\n\n\tat main\n";
         assert!(crash_needs_prepare(&crash_summary(stale).unwrap()));
         assert!(crash_needs_prepare("Run horizon-prepare again"));
+        assert!(crash_needs_prepare(
+            "assets/minecraft/textures/colormap/grass.png: entity not found"
+        ));
         assert!(!crash_needs_prepare("panicked at src/game.rs:10:5: boom"));
         let log = dir.join("latest.log");
         fs::write(&log, "a\nb\nc\n").unwrap();

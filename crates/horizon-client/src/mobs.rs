@@ -372,6 +372,9 @@ fn culls_back_faces(key: &str) -> bool {
 
 pub struct MobTypes {
     pub types: HashMap<String, MobType>,
+    /// Content additions in registry order, one list per regular wave and
+    /// a separate list for bonus waves.
+    pub raid_waves: [Vec<(String, u8)>; 8],
 }
 impl MobTypes {
     /// The types with the attribute catalog of the same resources
@@ -505,6 +508,7 @@ impl MobTypes {
             Arc::new(HashMap::new())
         };
         let mut out = HashMap::new();
+        let mut raid_waves: [Vec<(String, u8)>; 8] = Default::default();
         // A content mod's living type copies its template's mob under its own id.
         let mod_types = types
             .as_object()
@@ -566,6 +570,17 @@ impl MobTypes {
             let passenger_attachments =
                 riders::parse_passenger_attachments(&t["passenger_attachments"]);
             let sound_overrides = entity_sounds::Sounds::load(&id, t)?;
+            if let Some(waves) = t.get("raid_waves") {
+                let counts: [u8; 8] = serde_json::from_value(waves.clone())?;
+                if !raider::is_raider(def.species) || t.get("template").is_none() {
+                    return Err(format!("{id}: raid_waves requires a Raider template").into());
+                }
+                for (entries, count) in raid_waves.iter_mut().zip(counts) {
+                    if count != 0 {
+                        entries.push((id.clone(), count));
+                    }
+                }
+            }
             let ambient_interval = sound_overrides
                 .ambient_interval
                 .unwrap_or_else(|| def.ambient_interval());
@@ -641,7 +656,13 @@ impl MobTypes {
                 },
             );
         }
-        Ok(Self { types: out })
+        for entries in &mut raid_waves {
+            entries.sort_unstable();
+        }
+        Ok(Self {
+            types: out,
+            raid_waves,
+        })
     }
 }
 pub use horizon_client_core::who::{HurtWho, Who};
@@ -1231,6 +1252,8 @@ pub struct Extra {
     pub client_side: bool, // `Level.isClientSide`: a client copy, which `Entity.hurt` leaves alone.
     /// Accepted player-controlled moves waiting for the server's block-effects pass.
     pub client_moves: Option<Box<horizon_world::entity_move::MovementHistory>>,
+    /// The yaw and pitch from before the rider's client moves since the last ridden step.
+    pub turned_from: Option<[f32; 2]>,
     /// Saved fish/axolotl bucket flag; tadpoles save a constant true value.
     pub from_bucket: bool,
     /// Tags a mod gave the mob before it joined a level (`finalize_spawn`'s
@@ -1387,6 +1410,10 @@ pub struct Extra {
     /// The `arm_pose` the items in the main and off hand declare, if any: the pose
     /// a humanoid model's arm takes holding it, in place of vanilla's.
     pub held_arm_pose: [Option<horizon_core::arm_pose::ArmPose>; 2],
+    /// A client mod's head pitch for this window's own player model, this tick's then the last
+    /// tick's, posed in place of [`Mob::head_pitch`]: that one is the player's look, which the
+    /// first-person hands, commands and the server's rotation read, and stays as it is.
+    pub shown_head_pitch: [Option<f32>; 2],
     /// `PiglinRenderer.extractRenderState`: the off hand holds a loved item.
     pub piglin_loved_offhand: bool,
     pub fall_flying: bool,
@@ -1493,6 +1520,8 @@ pub struct Extra {
     /// The UUID of the player behind `Holder::Player` (host or guest).
     pub leash_player: Option<[i32; 4]>,
     pub leash_spin: f64,
+    /// Server mod override for this mob, independent of the current holder. Never saved.
+    pub leash_distances: Option<Arc<leash::Distances>>,
     /// More species scratch values.
     pub scratch: [i32; 4],
     /// Block positions a species remembers (a bat's `targetPosition`).
@@ -2530,6 +2559,11 @@ pub enum MobEvent {
     StabDismount {
         target: Who,
     },
+    /// `AgeableMob.ageBoundaryReached`: a passenger grew up and gets out of a
+    /// boat it is now too wide for.
+    GrewUpAboard {
+        mob: u32,
+    },
     /// `EnchantmentHelper.doPostAttackEffects` of a mob's spear stab
     /// (`LivingEntity.stabAttack`): the attacker weapon's effects on the mob
     /// victim (Fire Aspect's ignite, Bane of Arthropods' slowness), run by
@@ -2971,7 +3005,7 @@ pub enum MobEvent {
     /// `WorkAtPoi.start`'s restock for a villager whose offers are not made
     /// yet: vanilla's `shouldRestock` asks `getOffers` first, so the level
     /// rolls them and runs the restock counters and catch-up demand there,
-    /// all within the tick.
+    /// all within the tick. Also for any villager while a mod hears `villager_restock`.
     VillagerRestock {
         mob: u32,
     },
@@ -4092,9 +4126,9 @@ pub struct MobWorld<'a> {
     pub attributes: &'a Arc<horizon_world::attributes::entity::Catalog>,
     pub movement: &'a horizon_world::movement_properties::BoundMovementProperties,
     /// `LivingEntity.onClimbable` tags plus open trapdoors and ladders, O(1) by `BlockStateId`.
-    pub climbing: &'a horizon_world::climbing::ClimbingRegistry<'a>,
-    pub collision: &'a BlockCollisionRegistry<'a>,
-    pub suffocation: &'a horizon_world::suffocation::SuffocationRegistry<'a>,
+    pub climbing: &'a horizon_world::climbing::ClimbingRegistry,
+    pub collision: &'a BlockCollisionRegistry,
+    pub suffocation: &'a horizon_world::suffocation::SuffocationRegistry,
     pub data: &'a MobData,
     pub player: Option<PlayerView>,
     /// Switchable per-tick player views, present only when target listeners
@@ -4531,6 +4565,16 @@ pub fn living_random() -> (EntityRandom, [i32; 4]) {
     (EntityRandom::own(random), uuid)
 }
 impl Mob {
+    /// The head pitch the model is posed at, this tick's then the last tick's: a mod's
+    /// [`shown_head_pitch`](Extra::shown_head_pitch) where it set one, else the look's.
+    pub fn posed_head_pitch(&self) -> [f32; 2] {
+        let [pitch, previous] = self.extra.shown_head_pitch;
+        [
+            pitch.unwrap_or(self.head_pitch),
+            previous.unwrap_or(self.previous_head_pitch),
+        ]
+    }
+
     /// A mob as its authoritative side builds it — spawned, or loaded from a
     /// chunk (`Mob.finalizeSpawn` runs around it): the species' own goals, then
     /// the goals every mod part attached to its type (arismoko/horizon#1077), vanilla's

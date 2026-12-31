@@ -279,7 +279,11 @@ impl Game<'_> {
         t: &horizon_gameplay::trident::ThrownTrident,
         uuid: [i32; 4],
     ) -> Tag {
-        let mut tag = t.to_nbt(uuid, self.pack.assets.registry, self.persist.raw.get(&t.id));
+        let mut tag = t.to_nbt(
+            uuid,
+            &self.pack.assets.registry,
+            self.persist.raw.get(&t.id),
+        );
         self.save_portal_cooldown(t.id, &mut tag);
         tag
     }
@@ -589,7 +593,7 @@ impl Game<'_> {
                     &tag,
                     self.res.mob_types(),
                     resident,
-                    Some(self.pack.assets.registry),
+                    Some(&self.pack.assets.registry),
                 )
                 .ok_or_else(stale)?;
                 if let Some(live) = resident
@@ -630,7 +634,9 @@ impl Game<'_> {
                 // below would otherwise discard a merge that sets them.
                 // Applied to the credit map after the slot borrow ends.
                 let mut merged_player_hurt: Option<(Option<[i32; 4]>, i32)> = None;
+                let mut was_baby = false;
                 if let Some(slot) = self.mobs.iter_mut().find(|m| m.id == id) {
+                    was_baby = slot.is_baby();
                     // LivingEntity.readAdditionalSaveData only replaces a decoded
                     // Brain. Keep the Allay's modeled LIKED_PLAYER when the
                     // required root memory map cannot load; valid empty maps clear it.
@@ -725,6 +731,7 @@ impl Game<'_> {
                     // Mob.readAdditionalSaveData updates persistent home fields,
                     // while retaining the rest of the live AI/runtime state.
                     entity_nbt::read_mob_home(slot, &tag);
+                    slot.extra.leash_distances = old.extra.leash_distances;
                     slot.extra.armor_attributes = old.extra.armor_attributes;
                     horizon_client::mobs::armor::load_live(slot, &self.motion.attributes, &mut tag);
                     // LivingEntity.lastEquipmentItems is runtime state Entity.load
@@ -764,6 +771,10 @@ impl Game<'_> {
                     );
                 } else if merged_player_hurt.is_some() {
                     self.last_hurt_by_player.remove(&id);
+                }
+                // `AgeableMob.readAdditionalSaveData` ends in `setAge`.
+                if was_baby {
+                    self.leave_outgrown_boat(id);
                 }
                 if replaces_mount_inventory {
                     self.invalidate_mount_windows(id);
@@ -976,7 +987,7 @@ impl Game<'_> {
                 let uuid = self.uuid_for(id);
                 let block_state = tag
                     .get("block_state")
-                    .and_then(|v| entity_nbt::state_from_nbt(self.pack.assets.registry, v));
+                    .and_then(|v| entity_nbt::state_from_nbt(&self.pack.assets.registry, v));
                 let tnt = self
                     .tnts
                     .iter_mut()
@@ -1035,13 +1046,20 @@ impl Game<'_> {
                 self.clean_saved_stack(&mut tag, "item");
                 let loaded = entity_nbt::trident_from_nbt(&tag).ok_or_else(stale)?;
                 let uuid = self.uuid_for(id);
+                let p = loaded.position;
+                let place = self.hit_place(Some([p.x, p.y, p.z]));
                 let trident = self
                     .tridents
                     .iter_mut()
                     .find(|trident| trident.id == id)
                     .ok_or_else(stale)?;
-                trident.load_nbt(loaded, &tag, self.pack.assets.registry);
-                trident.read_loyalty(&world_stations!(self).enchantments, &mut self.world.random);
+                trident.load_nbt(loaded, &tag, &self.pack.assets.registry);
+                trident.loyalty = horizon_gameplay::trident::loyalty_from_item_at(
+                    &world_stations!(self).enchantments,
+                    &trident.stack,
+                    &place,
+                    &mut self.world.random,
+                );
                 set_key(&mut tag, "UUID", Tag::IntArray(uuid.to_vec()));
             }
             Target::Rocket(id) => {
@@ -1238,7 +1256,7 @@ impl Game<'_> {
                 }
                 // Entity.load reads portalCooldown and leaves the portal
                 // process as it is; the read path writes the live value back.
-                if let Some(portal) = self.portals.entities.get_mut(&id) {
+                if let Some(portal) = self.portals.level.entities.get_mut(&id) {
                     portal.cooldown = tag
                         .get("PortalCooldown")
                         .and_then(horizon_client::nbt_path::int_value)
@@ -2363,7 +2381,7 @@ mod tests {
             // The loaded mode's state, as `StructureBlockEntity.updateBlockState`
             // writes it: the same state with mode=load.
             let loaded = {
-                let registry = game.pack.assets.registry;
+                let registry = &game.pack.assets.registry;
                 let mut wanted = registry
                     .state(before)
                     .expect("the structure block state is registered")
@@ -2815,7 +2833,7 @@ mod loot_table_tests {
     fn saved_and_reloaded(game: &Game<'_>, pos: (i32, i32, i32)) -> (Tag, Vec<Option<ItemStack>>) {
         let live = game.world.chunks.get(&(0, 0)).unwrap().clone();
         let chunk = game.with_entities([&live]).remove(0);
-        let registry = game.pack.assets.registry;
+        let registry = &game.pack.assets.registry;
         let encoded = save::encode(&chunk, registry, game.res.biomes());
         let Some(Tag::List(list)) = encoded.tag.get("block_entities") else {
             panic!("no block entities");

@@ -138,14 +138,16 @@ pub(crate) fn shared(command: &Command) -> Result<Vec<Claim>, Error> {
         for relative in [".horizon-cache", "wasm-cache", "cache"] {
             stamp(&home.join(relative))?;
         }
-        use horizon_platform::mod_package::{mod_list, Package};
+        use horizon_platform::mod_package::{manifest::run_together, mod_list, Package};
         for folder in [mod_list::DIR, mod_list::NATIVE_DIR] {
-            for path in horizon_platform::mod_package::find(&home.join(folder)) {
-                if let Ok(package) = Package::read(&path) {
-                    if crate::browser::java::is_enabled(&home, &package.manifest.id) {
-                        for jar in package.manifest.jar {
-                            stamp(&jar.cache_path(&home.join("jars")))?;
-                        }
+            let paths = horizon_platform::mod_package::find(&home.join(folder));
+            for package in run_together(&paths, |path| Package::read(path))
+                .into_iter()
+                .flatten()
+            {
+                if crate::browser::java::is_enabled(&home, &package.manifest.id) {
+                    for jar in package.manifest.jar {
+                        stamp(&jar.cache_path(&home.join("jars")))?;
                     }
                 }
             }
@@ -336,6 +338,17 @@ pub(crate) fn spawn(
     piped: bool,
     stop: Option<&AtomicBool>,
 ) -> std::io::Result<std::process::Child> {
+    spawn_captured(command, piped, stop).map(|(child, _)| child)
+}
+
+/// Like [`spawn`], also returning the holder's `run-records/<nonce>` capture directory when the
+/// child runs behind a Unix holder with piped stdio (whose `Capture::install` redirects fds 1/2
+/// into `{stdout,stderr}.log` inside that directory).
+pub(crate) fn spawn_captured(
+    command: &mut Command,
+    piped: bool,
+    stop: Option<&AtomicBool>,
+) -> std::io::Result<(std::process::Child, Option<std::path::PathBuf>)> {
     spawn_inner(command, piped, stop).map_err(|error| {
         if error.kind() == std::io::ErrorKind::Interrupted && stopped(stop) {
             return error;
@@ -356,6 +369,7 @@ pub(crate) fn spawn(
 
 /// What the player reads of a failed launch: in their language when the game ended before it
 /// answered.
+#[cfg(not(target_os = "android"))]
 fn said(error: &std::io::Error) -> String {
     use horizon_platform::mod_package::holder::Ended;
     match error.get_ref().and_then(|error| error.downcast_ref()) {
@@ -365,6 +379,12 @@ fn said(error: &std::io::Error) -> String {
         ),
         None => error.to_string(),
     }
+}
+
+/// Android's launcher starts no game itself: the app opens it as an activity.
+#[cfg(target_os = "android")]
+fn said(error: &std::io::Error) -> String {
+    error.to_string()
 }
 
 fn write_launch_failure(
@@ -471,10 +491,12 @@ fn spawn_inner(
     command: &mut Command,
     piped: bool,
     stop: Option<&AtomicBool>,
-) -> std::io::Result<std::process::Child> {
-    #[cfg(not(unix))]
+) -> std::io::Result<(std::process::Child, Option<std::path::PathBuf>)> {
+    #[cfg(any(not(unix), target_os = "android"))]
     let _ = (piped, stop);
-    #[cfg(unix)]
+    #[cfg(target_os = "android")]
+    crate::android::open(command)?;
+    #[cfg(all(unix, not(target_os = "android")))]
     {
         use horizon_platform::mod_package::{holder, selection::LaunchArguments};
         let encoded = override_value(command, GAME)
@@ -525,6 +547,7 @@ fn spawn_inner(
                 };
                 let prepared =
                     holder::Prepared::new(data.clone(), trees, program, &selection.context)?;
+                let capture_dir = piped.then(|| prepared.record_dir().to_owned());
                 let marker = horizon_platform::mod_package::local_control::Marker::runtime()?;
                 let mut holder_command = Command::new(executable);
                 // Private bootstrap ignores arguments; retaining the final command's arguments
@@ -553,7 +576,7 @@ fn spawn_inner(
                         false => Ok(()),
                     },
                 )? {
-                    holder::Started::Holder { child } => Ok(child),
+                    holder::Started::Holder { child } => Ok((child, capture_dir)),
                     holder::Started::Legacy(mut legacy) => {
                         if piped {
                             legacy
@@ -563,14 +586,14 @@ fn spawn_inner(
                             use std::os::unix::process::CommandExt;
                             legacy.process_group(0);
                         }
-                        spawn_program(&mut legacy)
+                        spawn_program(&mut legacy).map(|child| (child, None))
                     }
                 };
             }
         }
     }
     command.env_remove(GAME);
-    spawn_program(command)
+    spawn_program(command).map(|child| (child, None))
 }
 
 fn spawn_program(command: &mut Command) -> std::io::Result<std::process::Child> {

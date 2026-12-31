@@ -77,6 +77,7 @@ impl Game<'_> {
             || self.sign_edit.is_some()
             || self.command_prompt.is_some()
             || self.link_prompt.is_some()
+            || self.session_joins.asking()
             || self.code_of_conduct.is_some()
             || self.server_packs.prompt.is_some();
         if !dead || screen_open || self.replay.playing() {
@@ -110,6 +111,19 @@ impl Game<'_> {
             return false;
         }
         let (w, h) = (batch.width, batch.height);
+        // `level_loading_screen`: the load's screen is narrated but not drawn.
+        if loading && r.reconfiguring.is_none() && r.level_load.screen_hidden() {
+            let progress = self
+                .integrated
+                .as_ref()
+                .map(|i| i.load_view())
+                .filter(|v| v.has_progress())
+                .map(|v| v.server_progress());
+            horizon_client::widgets::begin_screen(|| {
+                super::super::screen_info::level_loading(progress, &super::super::screen_info::tr)
+            });
+            return false;
+        }
         if let Some(since) = r.reconfiguring {
             // ServerReconfigScreen narrates its title.
             horizon_client::widgets::begin_screen(|| {
@@ -220,6 +234,14 @@ impl Game<'_> {
                 self.player.is_none()
             }
         })
+    }
+    /// `remote_loading`, with a screen to draw: false while `level_loading_screen` hides it.
+    pub(in crate::game) fn remote_loading_drawn(&self) -> bool {
+        self.remote_loading()
+            && !self
+                .remote
+                .as_ref()
+                .is_some_and(|r| r.level_load.screen_hidden() && r.reconfiguring.is_none())
     }
     /// `ServerReconfigScreen`: a vertical layout of cells padded by 10, the
     /// title (9 high) over Disconnect (150 x 20), centred. The title's and the

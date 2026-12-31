@@ -8,6 +8,7 @@
 use mod_render as _;
 
 mod calls;
+mod client_packets;
 pub mod compile_budget;
 #[cfg(all(test, unix))]
 mod compile_budget_tests;
@@ -76,6 +77,9 @@ pub(crate) fn native_only_hook(name: &str) -> Option<&'static str> {
         ),
         "client_http_response" => Some(
             "client_http_response: HTTP requests are native-only (`http_get` needs a native package's `[native] http`)",
+        ),
+        "client_session_joined" => Some(
+            "client_session_joined: session joins are native-only (`session_join` needs a native package's `[native] session_join`)",
         ),
         "websocket_event" => Some(
             "websocket_event: WebSockets are native-only (`websocket_open` needs a native package's `[native] websocket`)",
@@ -654,39 +658,50 @@ pub fn load_installed(
             .collect();
     let mut uses = UsesById::new();
     let mut selected_wasm = Vec::new();
-    let packages: Vec<WasmPackage> =
-        horizon_mod_package::selection::content_packages_with_snapshot(
-            game_dir,
-            &enabled,
-            dev,
-            Some(&reads),
-        )
-        .filter(|selected| selected.package.manifest.wasm.is_some())
-        .filter_map(|selected| {
-            if let Some(reason) = native.iter().find_map(|library| {
-                horizon_mod_package::layouts::mixed_refusal(&selected.package, library)
-            }) {
-                refused.push((
-                    selected.package.manifest.id.clone(),
-                    Refusal::Package(reason),
-                ));
-                return None;
+    let selected: Vec<_> = horizon_mod_package::selection::content_packages_with_snapshot(
+        game_dir,
+        &enabled,
+        dev,
+        Some(&reads),
+    )
+    .filter(|selected| selected.package.manifest.wasm.is_some())
+    .filter(|selected| {
+        if let Some(reason) = native.iter().find_map(|library| {
+            horizon_mod_package::layouts::mixed_refusal(&selected.package, library)
+        }) {
+            refused.push((
+                selected.package.manifest.id.clone(),
+                Refusal::Package(reason),
+            ));
+            return false;
+        }
+        selected_wasm.push(selected.package.clone());
+        true
+    })
+    .collect();
+    let modules = horizon_mod_package::manifest::run_together(&selected, |selected| {
+        let module = selected.package.wasm(&selected.path)?;
+        Ok((
+            module,
+            horizon_mod_package::Package::used_calls(&selected.path),
+        ))
+    });
+    let packages: Vec<WasmPackage> = selected
+        .into_iter()
+        .zip(modules)
+        .filter_map(|(selected, module)| match module {
+            Ok((module, used)) => {
+                if let Some(used) = used {
+                    uses.insert(selected.package.manifest.id.clone(), wrapped(used));
+                }
+                Some(WasmPackage {
+                    manifest: selected.package.manifest.clone(),
+                    module,
+                })
             }
-            selected_wasm.push(selected.package.clone());
-            match selected.package.wasm(&selected.path) {
-                Ok(module) => {
-                    if let Some(used) = horizon_mod_package::Package::used_calls(&selected.path) {
-                        uses.insert(selected.package.manifest.id.clone(), wrapped(used));
-                    }
-                    Some(WasmPackage {
-                        manifest: selected.package.manifest.clone(),
-                        module,
-                    })
-                }
-                Err(why) => {
-                    refused.push((selected.package.manifest.id.clone(), Refusal::Package(why)));
-                    None
-                }
+            Err(why) => {
+                refused.push((selected.package.manifest.id.clone(), Refusal::Package(why)));
+                None
             }
         })
         .collect();
@@ -1175,7 +1190,7 @@ fn load_with_cache(
                 }
                 let _timer = load_times::timer(load_times::Phase::Subscribe);
                 let mut checked = Vec::new();
-                for mut module in mods {
+                for (mut module, &index) in mods.into_iter().zip(&indices) {
                     let subscriptions: mod_api::wire::SubscribedAnswer = module
                         .call_at_load(boundary::Frame::default(), boundary::SUBSCRIBED, |_| {}, |r| {
                             r.take()
@@ -1195,6 +1210,12 @@ fn load_with_cache(
                     registration_capabilities::check(&subscriptions)?;
                     let hooks: Vec<String> =
                         subscriptions.iter().map(|(name, ..)| name.clone()).collect();
+                    if hooks.iter().any(|name| name == "client_packet_body") {
+                        let member = package(index);
+                        let packets = client_packets::selection(&member.module)
+                            .map_err(|why| Refusal::Runtime(format!("{}: {why}", member.manifest.id)))?;
+                        module.set_client_packets(packets);
+                    }
                     if let Some(call) = module.changed_subscription("Hooks", &hooks) {
                         return Err(Refusal::Call {
                             call,

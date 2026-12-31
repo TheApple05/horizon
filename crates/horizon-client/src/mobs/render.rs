@@ -64,6 +64,19 @@ pub const FULL_BRIGHT: u32 = 240 | 240 << 8;
 /// HDR output, as `mesher::hdr_tier`.
 const EYES_TIER: u8 = crate::mesher::BRIGHT;
 
+/// HDR output: mobs that are light shine by their kind, as blocks do (entity.wgsl
+/// hdr_entity_mark); a tier's window lifts only the bright texels of `body`.
+pub fn mark_glow(mob: &Mob, body: &mut [Vertex]) {
+    let tier = match mob.species() {
+        Species::Blaze => crate::mesher::BRIGHT,
+        Species::MagmaCube | Species::GlowSquid => crate::mesher::LOW,
+        _ => return,
+    };
+    for vertex in body {
+        vertex.layer |= u32::from(tier) << 16;
+    }
+}
+
 /// Tags quads as drawn by a render type vanilla gives an `OitPipelineSet`
 /// (`gfx::OIT_ENTITY`): improved transparency draws them in its stages.
 fn mark_oit(quads: &mut [Vertex]) {
@@ -99,16 +112,41 @@ fn translucent_layer(m: &Mob, layer: &Layer) -> bool {
         || layer.texture.starts_with("entity/horse/horse_markings")
 }
 
+thread_local! {
+    /// Whether this thread draws a mob around its own feet ([`away_from_camera`]).
+    static AWAY_FROM_CAMERA: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether the camera of this thread's draw is not where the view is ([`away_from_camera`]).
+pub fn is_away_from_camera() -> bool {
+    AWAY_FROM_CAMERA.get()
+}
+
+/// Runs `draw`, whose camera is the mob's own feet and not where the view is: the vertices are
+/// posed in the world afterwards, so no layer is moved toward the camera.
+pub fn away_from_camera<R>(draw: impl FnOnce() -> R) -> R {
+    /// Puts the previous value back, even if `draw` panics.
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            AWAY_FROM_CAMERA.set(self.0);
+        }
+    }
+    let _restore = Restore(AWAY_FROM_CAMERA.replace(true));
+    draw()
+}
+
 /// The transform an `EquipmentLayerRenderer` layer draws under: `RenderTypes.armorCutoutNoCull`
 /// and `armorTrim` are `LayeringTransform.VIEW_OFFSET_Z_LAYERING`, which in the world
 /// (`ProjectionType.PERSPECTIVE`) scales by 4095/4096 about the camera, `base`'s origin. The
 /// horse armour's body is no larger than the horse's own (both inflated 0.05), so without it
 /// the markings, drawn after every opaque layer with improved transparency on, tie with the
-/// armour and cover it. A screen's preview keeps its transform: its origin is the mob's feet,
-/// and its quads are drawn in layer order.
+/// armour and cover it. A screen's preview keeps its transform, and so does a mob drawn
+/// [`away_from_camera`], whose origin is the mob's feet: with improved transparency on, such a
+/// horse's markings can still cover its armour.
 fn layer_base(layer: &Layer, base: glam::Mat4) -> glam::Mat4 {
     let equipment = layer.worn.is_some() || layer.texture.starts_with("entity/equipment/");
-    if equipment && !super::cem_anim::drawing_in_gui() {
+    if equipment && !super::cem_anim::drawing_in_gui() && !is_away_from_camera() {
         glam::Mat4::from_scale(glam::Vec3::splat(1.0 - 1.0 / 4096.0)) * base
     } else {
         base
@@ -1385,6 +1423,16 @@ fn layers_into(m: &Mob, age: f32, worn: &WornArmor, v: &mut Vec<Layer>) {
                 );
             }
         }
+        // `FrostbiteOuterLayer.submit`: the frost shell of an adult, the
+        // body's boxes a quarter pixel larger (`ModelLayers.FROSTBITE_OUTER_LAYER`);
+        // vanilla registers none for a baby.
+        S::Frostbite if shown && !m.is_baby() => push(
+            v,
+            "frostbite#outer",
+            "entity/zombie/frostbite_outer_layer",
+            white,
+            false,
+        ),
         S::Stray if shown => push(
             v,
             "stray#outer",
@@ -2930,6 +2978,7 @@ pub fn render_outline_body(
     atlas: Atlas,
     light: u32,
     data: &MobData,
+    worn: &WornArmor,
     hidden: mod_api::HiddenParts,
     out: &mut Vec<Vertex>,
 ) {
@@ -2940,7 +2989,7 @@ pub fn render_outline_body(
         atlas,
         light,
         data,
-        &Default::default(),
+        worn,
         &[],
         Some(body_color(m, alpha)),
         hidden,
@@ -3022,7 +3071,10 @@ pub fn drawn_textures_picking(
     let cem_key = cem_key(&model_key);
     let mut names = Vec::new();
     let custom_body = (!cem.is_empty())
-        .then(|| cem.layer_picked(cem_key, pick(cem_key)))
+        .then(|| {
+            let key = cem.climate_key(cem_key, m);
+            cem.layer_picked(key, pick(key))
+        })
         .flatten();
     push(&mut names, custom_body, texture.into_owned());
     let mut all_layers = layers(m, m.age as f32, worn);
@@ -3079,9 +3131,44 @@ fn resolve_layer<'a>(
     };
     Some((custom, part))
 }
+/// EMF's biped pose transfer keeps each armour mesh's own pivots. Only named
+/// humanoid transforms cross layers, never visibility or pack-local bones.
+fn pose_armor(body: &Part, poses: &Poses, armor: &Part, out: &mut Poses) {
+    *out.get(&armor.name) = poses.pose(body);
+    for target in &armor.children {
+        let name = target.name.as_str();
+        if !matches!(
+            name,
+            "head" | "body" | "left_arm" | "right_arm" | "left_leg" | "right_leg"
+        ) {
+            continue;
+        }
+        let Some(source) = body.children.iter().find(|p| p.name == name) else {
+            continue;
+        };
+        let mut pose = poses.pose(source);
+        for (i, value) in pose[..3].iter_mut().enumerate() {
+            *value += target.pose[i] - source.pose[i];
+        }
+        *out.get(name) = pose;
+    }
+    // Baby leggings have a separate waist beside the empty torso. Move it
+    // around the torso pivot as if it were a child, in model pixels.
+    if let Some(waist) = armor.children.iter().find(|p| p.name == "waist")
+        && let Some(torso) = armor.children.iter().find(|p| p.name == "body")
+    {
+        let mut pose = out.pose(torso);
+        let offset = glam::Vec3::from_slice(&waist.pose) - glam::Vec3::from_slice(&torso.pose);
+        let position = posed(glam::Mat4::IDENTITY, pose).transform_point3(offset / 16.0) * 16.0;
+        pose[..3].copy_from_slice(&position.to_array());
+        *out.get("waist") = pose;
+    }
+}
+
 /// Resets `poses` onto `part`, applies vanilla animations, any custom CEM animation, and finally
 /// `living_model_posed` listeners when any mod subscribes.
 fn pose_layer(
+    animated_body: Option<(&Part, &Poses)>,
     model_key: &str,
     part: &std::sync::Arc<Part>,
     custom: Option<&super::cem::CemLayer>,
@@ -3102,6 +3189,10 @@ fn pose_layer(
     anim::setup(m, s, poses, &data.animations);
     if let Some(animation) = custom.and_then(|c| c.animation.as_ref()) {
         animation.run(m, s, poses);
+    } else if let Some((body, body_poses)) = animated_body
+        && armor_slot(model_key).is_some()
+    {
+        pose_armor(body, body_poses, part, poses);
     }
     fire_living_model_posed(m, alpha, model_key, part, poses);
 }
@@ -3234,7 +3325,7 @@ fn posed_body(
     });
     if !reused {
         pose_layer(
-            &model_key, &model, custom, m, alpha, &s, data, None, &mut poses,
+            None, &model_key, &model, custom, m, alpha, &s, data, None, &mut poses,
         );
     }
     let anchors = custom.map_or(Vec::new(), |c| c.anchors.clone());
@@ -3337,6 +3428,32 @@ fn render_visible(
     );
 }
 
+/// `from` refilled for the flat armour fallback draw of `model` (the model
+/// the 3D skin layers' extrusion was built from): every part is skipped —
+/// its own cubes are not drawn, its children still are — except the covered
+/// outer parts in `covered`, which draw normally with everything under
+/// them (a split outer part's turning half and bend band are its children).
+/// A part under an outer part that is not covered — the half and band of an
+/// extruded sleeve or trouser leg that stays extruded — is skipped with it:
+/// drawn flat here it would double the extruded draw of the same texels.
+fn flat_fallback_poses(model: &Part, covered: &[&str], from: &Poses, out: &mut Poses) {
+    fn walk(part: &Part, covered: &[&str], outer_covered: Option<bool>, out: &mut Poses) {
+        let outer_covered = if super::skin_layers::OUTER_PARTS.contains(&part.name.as_str()) {
+            Some(covered.contains(&part.name.as_str()))
+        } else {
+            outer_covered
+        };
+        if outer_covered != Some(true) {
+            out.skip_draw(&part.name);
+        }
+        for child in &part.children {
+            walk(child, covered, outer_covered, out);
+        }
+    }
+    out.copy_from(from);
+    walk(model, covered, None, out);
+}
+
 fn render_visible_with_packs(
     m: &Mob,
     alpha: f32,
@@ -3414,6 +3531,7 @@ fn render_visible_with_packs(
     };
     let mut poses = Poses::pooled();
     pose_layer(
+        None,
         &model_key,
         model,
         custom_body,
@@ -3500,8 +3618,70 @@ fn render_visible_with_packs(
     // The parts a mod's `render_player_pre` or `render_living_pre` hid this frame: the body and the
     // layers over its own model (`getParentModel`) draw without them, the armour and the other
     // layers below with every part.
+    // The 3D skin layers' slabs reach past the armour that covers the flat outer layer in
+    // vanilla, so on the extruded body a part an armour piece is drawn over is drawn flat
+    // instead — from the model the extrusion was built from, under the armour, whose depth
+    // and cutouts then decide whether it shows (`skin_layers::ARMOUR_FLAT_FALLBACK`,
+    // #30811). A slot holds a piece only when the worn stack
+    // has an armour layer for it (an elytra or a carved pumpkin has none and covers
+    // nothing), and a slot whose base armour is not drawn — a mod hid it, through
+    // `render_worn_equipment` or the stock layer mask, as the armour layers below check —
+    // covers nothing either. A piece covers only when at least one of its base layers
+    // survives the draw filtering in `humanoid_armor`: a base layer is drawn iff
+    // `armor_tint` of its undyed colour on the worn stack is not 0, so a piece whose
+    // layers are all dyeable with no fallback colour, worn undyed, draws nothing and
+    // covers nothing, so its parts stay extruded. A spectator draws no layers at all
+    // (`layers_shown`), armour included, so its worn pieces cover nothing either.
+    // At most the six outer parts, listed once each: the legs and feet slots
+    // name the same pants parts, so a part already listed is not listed again.
+    let mut covered: [&str; 6] = [""; 6];
+    let mut covered_len = 0;
+    if custom_body.is_none() && m.skin_3d.is_some() && layers_shown(m) {
+        let stock = super::stock_layer_mask::hidden_stock_layers();
+        let shown = shown_equipment();
+        let slots = [
+            (
+                mod_api::ArmorLayerSlot::Head,
+                mod_api::EquipmentRenderSlot::Head,
+            ),
+            (
+                mod_api::ArmorLayerSlot::Chest,
+                mod_api::EquipmentRenderSlot::Chest,
+            ),
+            (
+                mod_api::ArmorLayerSlot::Legs,
+                mod_api::EquipmentRenderSlot::Legs,
+            ),
+            (
+                mod_api::ArmorLayerSlot::Feet,
+                mod_api::EquipmentRenderSlot::Feet,
+            ),
+        ];
+        for (i, (slot, worn_slot)) in slots.into_iter().enumerate() {
+            let stack = m.extra.slot_stack(horizon_items::equipment::ARMOR[i]);
+            if worn.armor[i].as_ref().is_some_and(|piece| {
+                piece
+                    .layers
+                    .iter()
+                    .any(|(_, undyed)| armor_tint(*undyed, stack) != 0)
+            }) && stock.armor_visibility(slot).0
+                && !shown.hides(worn_slot, mod_api::EquipmentRenderPart::Base)
+            {
+                for part in super::skin_layers::ARMOUR_FLAT_FALLBACK[i] {
+                    if !covered[..covered_len].contains(part) {
+                        covered[covered_len] = part;
+                        covered_len += 1;
+                    }
+                }
+            }
+        }
+    }
+    let covered = &covered[..covered_len];
+    // The body's poses with only the mod-hidden parts left out: the flat
+    // fallback below starts from these, and so does the post hooks'
+    // snapshot, since a covered part is still drawn (flat).
     let mut hidden_poses = Option::<anim::PooledPoses>::None;
-    let body_poses: &Poses = if hidden.is_empty() {
+    let base_poses: &Poses = if hidden.is_empty() {
         &poses
     } else {
         let hp = hidden_poses.get_or_insert_with(Poses::pooled);
@@ -3513,12 +3693,45 @@ fn render_visible_with_packs(
         }
         &*hp
     };
+    // The extruded body's poses: the covered parts are left out of it, to be
+    // drawn flat from the flat model instead.
+    let mut covered_poses = Option::<anim::PooledPoses>::None;
+    let body_poses: &Poses = if covered.is_empty() {
+        base_poses
+    } else {
+        let cp = covered_poses.get_or_insert_with(Poses::pooled);
+        cp.copy_from(base_poses);
+        for part in covered {
+            cp.visible(part, false);
+        }
+        &*cp
+    };
+    // The flat model the extrusion was built from (`skin_3d_model`: the
+    // body's own layer, else its model), and the poses that draw only its
+    // covered outer parts from it. A dynamic-texture avatar's draw rewrites
+    // its vertices after drawing, which this plain extra draw does not
+    // follow, so its covered parts stay left out as before.
+    let flat_model: Option<std::sync::Arc<Part>> = if covered.is_empty() || dynamic_handle.is_some()
+    {
+        None
+    } else {
+        Some(m.kind.layer(&model_key).unwrap_or(&m.kind.model).clone())
+    };
+    let mut flat_poses = Option::<anim::PooledPoses>::None;
+    let flat_poses: Option<&Poses> = match &flat_model {
+        Some(flat) => {
+            let fp = flat_poses.get_or_insert_with(Poses::pooled);
+            flat_fallback_poses(flat, covered, base_poses, fp);
+            Some(&**fp)
+        }
+        None => None,
+    };
     // The mods' post hooks' snapshot: the body's parts as drawn, for `HumanoidMobRenderer`'s families
     // (`anim::extracts_humanoid`) only.
     if let Some(parts) = parts
         && anim::extracts_humanoid(m)
     {
-        *parts = posed_parts(body_poses);
+        *parts = posed_parts(base_poses);
     }
     // A `.jem`'s bones with a texture of their own (Fresh Animations Details' sheep wool) draw
     // in it, after the rest of the body in the body's.
@@ -3601,6 +3814,29 @@ fn render_visible_with_packs(
                     v.layer = (v.layer & !0xffff) | dynamic_layer;
                     v.glint_uv = glint_uv;
                 }
+            }
+            // The covered outer parts, flat, under the armour (above): one
+            // plain draw of the flat model with only those parts not
+            // skipped, at this draw's tint, light and UV. It goes through
+            // the CPU path only: the GPU skin path is keyed to the extruded
+            // model this draw poses, and a stored-model miss there would
+            // mark the whole batched body missed. The emissive overlay
+            // below stays the extruded body's, so a covered part gets no
+            // glow draw of its own.
+            if let (Some(flat), Some(flat_poses)) = (&flat_model, flat_poses) {
+                let mut cpu: Option<&mut super::skin::Skin> = None;
+                put(
+                    &mut cpu,
+                    flat,
+                    base,
+                    flat_poses,
+                    uv,
+                    0.0,
+                    tint,
+                    light,
+                    body_overlay(m, alpha),
+                    out,
+                );
             }
             if let Some(glow) = drawn.and_then(|(name, _)| emissive_uv(name)) {
                 put(
@@ -3722,6 +3958,9 @@ fn render_visible_with_packs(
     // One Poses refilled for every layer (armour draws up to seven): it keeps
     // its maps' capacity. Only borrow from the pool when this mob actually has layers or swirl.
     let mut layer_poses = Option::<anim::PooledPoses>::None;
+    let animated_body = custom_body
+        .and_then(|c| c.animation.as_ref())
+        .map(|_| (model.as_ref(), &*poses));
     let body_keys = [&*model_key, cem_key];
     let shown = shown_equipment();
     let hidden_stock = super::stock_layer_mask::hidden_stock_layers();
@@ -3784,6 +4023,7 @@ fn render_visible_with_packs(
                 lp.copy_from(&poses);
             } else {
                 pose_layer(
+                    animated_body,
                     &layer.model,
                     part,
                     custom,
@@ -4015,7 +4255,18 @@ fn render_visible_with_packs(
         }
     {
         let lp = layer_poses.get_or_insert_with(Poses::pooled);
-        pose_layer(model, part, custom, m, alpha, &s, data, skin.as_deref(), lp);
+        pose_layer(
+            None,
+            model,
+            part,
+            custom,
+            m,
+            alpha,
+            &s,
+            data,
+            skin.as_deref(),
+            lp,
+        );
         // `RenderTypes.energySwirl`'s texture offset, as the sprite-local UV.
         let (du, dv) = (x_offset % 1.0, s.age * 0.01 % 1.0);
         let start = out.len();
@@ -4480,24 +4731,17 @@ fn posed_hand(m: &Mob, s: &anim::State, mut t: glam::Mat4, left: bool) -> glam::
     // (SpearAnimations.thirdPersonAttackItem, the main hand's forward
     // movement), and a spear in use moves with it (ArmPose.SPEAR's
     // animateUseItem).
+    use horizon_items::equipment::{MAINHAND, OFFHAND};
+    let kinetic = |slot| (m.extra.slot_stack(slot)).and_then(crate::spear::timing);
     let swing_left = m.extra.swing_right_arm.map_or(m.main_arm_left(), |r| !r);
     if m.extra.swing_stab && swing_left == left {
-        let forward = m
-            .extra
-            .main_hand_id()
-            .and_then(crate::spear::Kinetic::of)
-            .map_or(0.0, |k| k.forward_movement);
+        let forward = kinetic(MAINHAND).map_or(0.0, |k| k.forward_movement);
         t *= crate::spear::third_person_attack_item(s.swing, forward);
     }
     let off_hand = left != m.main_arm_left();
     if super::spear_use::is_using_item(m)
         && m.extra.using_off_hand == off_hand
-        && let Some(kinetic) = (if off_hand {
-            m.extra.off_hand_id()
-        } else {
-            m.extra.main_hand_id()
-        })
-        .and_then(crate::spear::Kinetic::of)
+        && let Some(kinetic) = kinetic(if off_hand { OFFHAND } else { MAINHAND })
     {
         let time_held = m.extra.using_item as f32 + s.partial;
         t *= crate::spear::third_person_use_item(&kinetic, time_held, s.swing, 0.0, !left);
@@ -4674,6 +4918,88 @@ mod tests {
         mob.age = 37;
         let data = empty_mob_data();
         (mob, data)
+    }
+
+    #[test]
+    fn cem_zombie_armor_follows_the_animated_body_unless_it_animates_itself() {
+        use horizon_assets::resource_source::{Resource, ResourceSource};
+        use std::sync::Arc;
+        let (mut mob, data) = humanoid_zombie();
+        let kind = Arc::make_mut(&mut mob.kind);
+        for layer in ["main", "helmet", "chestplate", "leggings", "boots"] {
+            kind.layers
+                .insert(format!("zombie#{layer}"), kind.model.clone());
+        }
+        let source = ResourceSource::indexed([
+            ("assets/minecraft/optifine/cem/zombie.jem".into(), Resource::bytes(br#"{"models":[
+                {"part":"root","attach":true,"animations":[{"root.tx":"8","head.ty":"4",
+                "body.rz":"1","left_arm.rx":"1","right_arm.sx":"2","right_leg.tx":"6","left_leg.tz":"3"}]}
+            ]}"#.to_vec())),
+            ("assets/minecraft/optifine/cem/zombie_boots.jem".into(), Resource::bytes(br#"{"models":[
+                {"part":"root","attach":true,"animations":[{"root.tx":"-8"}]}
+            ]}"#.to_vec())),
+        ].into());
+        let types = [("minecraft:zombie".into(), mob.kind.clone())].into();
+        *data.cem.write().unwrap() = Arc::new(crate::mobs::cem::CemModels::load(&source, &types));
+        let gold = [("entity/equipment/humanoid/gold".to_owned(), None)];
+        let worn = WornArmor {
+            armor: std::array::from_fn(|_| {
+                Some(WornPiece {
+                    layers: &gold,
+                    trim: None,
+                })
+            }),
+            body: None,
+        };
+        let mut out = Vec::new();
+        render_with(
+            &mob,
+            0.5,
+            glam::DVec3::ZERO,
+            &|_| Some([0., 0., 1., 1.]),
+            0xf0f0,
+            &data,
+            &worn,
+            &[],
+            &mut out,
+        );
+        // All five meshes start identical. Compare the vertices actually drawn.
+        assert_eq!(out.len(), 5 * 7 * 4);
+        let (meshes, _) = out.as_chunks::<{ 7 * 4 }>();
+        let body = &meshes[0];
+        for layer in &meshes[1..4] {
+            for (vertex, armor) in body.iter().zip(layer) {
+                // Vanilla's VIEW_OFFSET_Z_LAYERING moves equipment toward the camera.
+                let expected = glam::Vec3::from_array(vertex.pos) * (4095.0 / 4096.0);
+                assert!(glam::Vec3::from_array(armor.pos).abs_diff_eq(expected, 2e-6));
+            }
+        }
+        // The boots' own root translation places the torso half a block left.
+        assert!((meshes[4][0].pos[0] + 0.5 * (4095.0 / 4096.0)).abs() < 2e-6);
+    }
+
+    #[test]
+    fn cem_baby_leggings_keep_their_pivot_and_rotate_the_waist_with_the_body() {
+        let model = |y| {
+            Part::parse(
+                "root",
+                &serde_json::json!({"children": {
+                    "body": {"pose": [0, y, 0]}, "waist": {"pose": [0, 19, 0]}
+                }}),
+            )
+        };
+        // BabyZombieModel and HumanoidModel.createBabyArmorMesh.
+        let body = model(17.5);
+        let armor = model(18.0);
+        let mut source = Poses::new(&body);
+        *source.get("body") = [1., 18.5, 3., 0., 0., PI / 2., 1., 2., 1.];
+        let mut target = Poses::new(&armor);
+        pose_armor(&body, &source, &armor, &mut target);
+        assert_eq!(target.get("body")[..3], [1., 19., 3.]);
+        // One pixel down, doubled and turned a quarter turn, is two left.
+        let waist = target.get("waist");
+        assert!(glam::Vec3::from_slice(waist).abs_diff_eq(glam::vec3(-1., 19., 3.), 1e-5));
+        assert_eq!(waist[3..], [0., 0., PI / 2., 1., 2., 1.]);
     }
 
     // The mods' post hooks' posed parts are kept from the body's own draw, on every entry the game draws
@@ -5572,7 +5898,7 @@ mod tests {
             return;
         };
         let assets = crate::assets::Assets::load(&root).unwrap();
-        let facts = crate::blocks::BlockFacts::load(&root, assets.registry).unwrap();
+        let facts = crate::blocks::BlockFacts::load(&root, &assets.registry).unwrap();
         let data = MobData::load(
             &horizon_assets::resource_source::ResourceRoot::directory(root.to_path_buf()),
             &facts,
@@ -5682,6 +6008,55 @@ mod tests {
             );
         }
     }
+    /// `FrostbiteRenderer` adds a `FrostbiteOuterLayer`: the body's model a
+    /// quarter pixel larger (`ModelLayers.FROSTBITE_OUTER_LAYER`) under
+    /// `frostbite_outer_layer.png`, for an adult only (`if (!state.isBaby)`)
+    /// and not for an invisible one (`coloredCutoutModelCopyLayerRender`).
+    /// `ModelLayers` registers no shell for a baby.
+    #[test]
+    fn an_adult_frostbite_draws_its_frost_shell_a_baby_or_an_invisible_one_none() {
+        let (mut mob, _) = humanoid_zombie();
+        let mut kind = (*mob.kind).clone();
+        kind.species = Species::Frostbite;
+        mob.kind = std::sync::Arc::new(kind);
+        let shell = |m: &Mob| {
+            layers(m, 0.0, &Default::default())
+                .into_iter()
+                .find(|l| l.model == "frostbite#outer")
+        };
+        let layer = shell(&mob).expect("an adult frostbite draws its frost shell");
+        assert_eq!(layer.texture, "entity/zombie/frostbite_outer_layer");
+        assert_eq!(layer.color, 0xFFFF_FFFF);
+        assert!(!layer.full_bright);
+        mob.extra.age = -1;
+        assert!(mob.is_baby(), "a negative age makes a frostbite a baby");
+        assert!(shell(&mob).is_none(), "a baby frostbite draws no shell");
+        mob.extra.age = 0;
+        mob.invisible = true;
+        assert!(
+            shell(&mob).is_none(),
+            "an invisible frostbite's shell is not drawn"
+        );
+    }
+
+    /// `MobTypes::load` reads every layer whose name shares the type's model
+    /// prefix, so the shell the layer list names is one the renderer can draw.
+    #[test]
+    fn the_frostbite_type_loads_its_shell_model() {
+        let Some((_, types)) = super::test_models() else {
+            return;
+        };
+        let frostbite = &types.types["minecraft:frostbite"];
+        assert!(
+            frostbite.layer("frostbite#main").is_some(),
+            "the body model"
+        );
+        assert!(
+            frostbite.layer("frostbite#outer").is_some(),
+            "the frost shell model, `ModelLayers.FROSTBITE_OUTER_LAYER`"
+        );
+    }
+
     /// PhantomRenderer.scale moves the model down into its 0.5-high box:
     /// the model's origin ends 1.501 - 1.3125 blocks above the feet (times
     /// the size's scale), not 1.501 like other mobs (#3008).

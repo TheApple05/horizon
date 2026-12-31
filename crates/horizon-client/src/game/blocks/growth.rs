@@ -126,7 +126,7 @@ impl Game<'_> {
 /// `Ok(None)` when the bundle has no features.
 fn build_live_features(
     resources: &std::path::Path,
-    registry: &'static horizon_world::registry::BlockRegistry,
+    registry: &horizon_world::registry::BlockRegistry,
     source: &horizon_assets::resource_source::ResourceSource,
     overrides: &horizon_world::worldgen::overrides::WorldgenOverrides,
 ) -> std::result::Result<Option<LiveFeatures>, String> {
@@ -147,10 +147,10 @@ type Built = (
 static LAST_BUILT: std::sync::Mutex<Option<Built>> = std::sync::Mutex::new(None);
 
 /// The feature registry for a world with `overrides`: the cached one when the
-/// last build had the same ones, else a fresh build (which is then cached).
+/// last build had the same packs and block registry installation.
 fn live_features_for(
     resources: &std::path::Path,
-    registry: &'static horizon_world::registry::BlockRegistry,
+    registry: &horizon_world::registry::BlockRegistry,
     source: &horizon_assets::resource_source::ResourceSource,
     overrides: &horizon_world::worldgen::overrides::WorldgenOverrides,
 ) -> std::result::Result<Option<Arc<LiveFeatures>>, String> {
@@ -160,9 +160,12 @@ fn live_features_for(
     if let Some((dir, built_from, features)) = last.as_ref()
         && *dir == resources
         && built_from == overrides
+        && features.data().registry().same_installation(registry)
     {
         return Ok(Some(features.clone()));
     }
+    // A failed rebuild must not pin the previous installation.
+    *last = None;
     let built = build_live_features(resources, registry, source, overrides)?.map(Arc::new);
     if let Some(features) = &built {
         *last = Some((resources.to_owned(), overrides.clone(), features.clone()));
@@ -183,7 +186,7 @@ pub(super) fn install_live_features(
     let started = std::time::Instant::now();
     let built = live_features_for(
         &options.resources,
-        pack.assets.registry,
+        &pack.assets.registry,
         &pack.data_changes,
         overrides,
     );
@@ -207,7 +210,7 @@ pub(super) fn install_live_features(
 /// decode, which the command registries read then. An error is left for the opening to report.
 pub(super) fn preload_live_features(
     resources: &std::path::Path,
-    registry: &'static horizon_world::registry::BlockRegistry,
+    registry: &horizon_world::registry::BlockRegistry,
     source: &horizon_assets::resource_source::ResourceSource,
     overrides: &horizon_world::worldgen::overrides::WorldgenOverrides,
 ) {
@@ -292,7 +295,7 @@ mod tests {
                     (0, 0),
                     std::sync::Arc::new(horizon_client::chunk::Chunk::empty(0, 0)),
                 );
-                let registry = game.pack.assets.registry;
+                let registry = &game.pack.assets.registry;
                 let farmland = registry.default_state("minecraft:farmland").unwrap();
                 game.world.set(0, 63, 0, farmland).unwrap();
                 let block = registry.default_state(target).unwrap();
@@ -401,7 +404,7 @@ mod tests {
     fn a_data_packs_feature_is_in_the_live_registry() {
         use horizon_world::worldgen::overrides::WorldgenOverrides;
         let root = std::path::PathBuf::from(std::env::var_os("HORIZON_TEST_RESOURCES").unwrap());
-        let registry = horizon_client::assets::Assets::load(&root)
+        let registry = &horizon_client::assets::Assets::load(&root)
             .unwrap()
             .registry;
         let source = horizon_assets::resource_source::ResourceSource::directory(root.clone());
@@ -512,8 +515,6 @@ mod tests {
         .unwrap();
         let (registry, flags) =
             horizon_world::registry::BlockRegistry::from_facts_json_bytes(&facts).unwrap();
-        let registry: &'static horizon_world::registry::BlockRegistry =
-            Box::leak(Box::new(registry));
         std::fs::write(
             worldgen.join("block_flags.json"),
             serde_json::to_string(&flags).unwrap(),
@@ -549,24 +550,22 @@ mod tests {
         ] {
             std::fs::write(worldgen.join(format!("{bundle}.json")), "{}").unwrap();
         }
-        let data = horizon_world::worldgen::generator::GeneratorData::load(&worldgen, registry)
-            .expect("minimal worldgen data");
-        let features = Arc::new(
-            super::LiveFeatures::new(&data)
-                .expect("live features")
-                .expect("feature bundle"),
-        );
+        let source =
+            horizon_assets::resource_source::ResourceSource::directory(dir.path().to_owned());
+        let overrides = horizon_world::worldgen::overrides::WorldgenOverrides::default();
+        let load = |registry: &horizon_world::registry::BlockRegistry| {
+            super::live_features_for(dir.path(), registry, &source, &overrides)
+                .expect("minimal worldgen data")
+                .expect("feature bundle")
+        };
+        let first = load(&registry);
+        let (other, _) =
+            horizon_world::registry::BlockRegistry::from_facts_json_bytes(&facts).unwrap();
+        let features = load(&other);
+        assert!(features.data().registry().same_installation(&other));
+        assert!(first.data().registry().same_installation(&registry));
         let weak = Arc::downgrade(&features);
-        {
-            let mut last = super::LAST_BUILT
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            *last = Some((
-                dir.path().to_path_buf(),
-                horizon_world::worldgen::overrides::WorldgenOverrides::default(),
-                features,
-            ));
-        }
+        drop(features);
         assert!(weak.upgrade().is_some());
 
         super::clear_last_built();

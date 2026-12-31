@@ -102,7 +102,7 @@ pub(super) fn spawn_area(feet: [f64; 3]) -> impl Iterator<Item = (i32, i32)> + C
 struct Columns<'a, 'r> {
     world: &'a World,
     properties: &'a Properties,
-    binding: &'a BlockCollisionRegistry<'r>,
+    binding: &'r BlockCollisionRegistry,
     has_ceiling: bool,
     /// `ChunkGenerator.getSpawnHeight` (64 for the vanilla generators).
     spawn_height: i32,
@@ -240,7 +240,7 @@ impl Game<'_> {
         let flat = settings.as_ref().and_then(|s| {
             horizon_client::flatgen::FlatTerrain::from_settings(
                 s,
-                self.pack.assets.registry,
+                &self.pack.assets.registry,
                 world_biomes!(self),
                 self.level_shapes.overworld,
             )
@@ -757,7 +757,7 @@ mod preset_spawn_tests {
             );
             let data = GeneratorData::load_with(
                 &game.options.resources.join("worldgen"),
-                game.pack.assets.registry,
+                &game.pack.assets.registry,
                 &overrides,
             )
             .unwrap();

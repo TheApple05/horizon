@@ -49,7 +49,7 @@ HoverEvent.EntityTooltipInfo.getTooltipLines	port	crates/horizon-client/src/game
 HoverEvent.EntityTooltipInfo.equals	skip:java		value equality
 HoverEvent.EntityTooltipInfo.hashCode	skip:java		hashing
 LastSeenMessages.updateSignature	inline	crates/horizon-protocol/src/secure_chat.rs::signed_payload	the last-seen list written into the signed payload
-LastSeenMessages.Packed.unpack	inline	crates/horizon-client/src/game/network/remote/apply_packet.rs::Game::apply_packet_body	PlayerChat arm
+LastSeenMessages.Packed.unpack	inline	crates/horizon-client/src/game/network/remote/apply_packet/chat.rs::Game::apply_player_chat_packet	PlayerChat arm
 LastSeenMessages.Update.verifyChecksum	inline	crates/horizon-protocol/src/secure_chat.rs::LastSeenValidator::apply_update	the checksum check; 0 means not checked
 LastSeenMessagesTracker.addPending	port	crates/horizon-protocol/src/secure_chat.rs::LastSeenTracker::add_pending
 LastSeenMessagesTracker.addEntry	port	crates/horizon-protocol/src/secure_chat.rs::LastSeenTracker::add_pending	inlined
@@ -78,7 +78,7 @@ RemoteChatSession.createMessageValidator	port	crates/horizon-protocol/src/secure
 ResolutionContext.Builder.build	skip:java		builder
 SignableCommand.getArgument	port	crates/horizon-client/src/lan/hub/chat.rs::Hub::signed_arguments	the command's message arguments, looked up by name
 SignedMessageBody.updateSignature	inline	crates/horizon-protocol/src/secure_chat.rs::signed_payload	salt, time, content and last seen in the signed payload
-SignedMessageBody.Packed.unpack	inline	crates/horizon-client/src/game/network/remote/apply_packet.rs::Game::apply_packet_body	PlayerChat arm: the last seen only, the body is not kept
+SignedMessageBody.Packed.unpack	inline	crates/horizon-client/src/game/network/remote/apply_packet/chat.rs::Game::apply_player_chat_packet	PlayerChat arm: the last seen only, the body is not kept
 SignedMessageChain.encoder	port	crates/horizon-protocol/src/secure_chat.rs::Encoder::sign
 SignedMessageChain.Decoder.unsigned	port	crates/horizon-protocol/src/secure_chat.rs::Chain::unpack	no session: unsigned, or refused when the server enforces secure chat
 SignedMessageLink.updateSignature	inline	crates/horizon-protocol/src/secure_chat.rs::signed_payload	sender, session and index in the signed payload
@@ -116,7 +116,7 @@ KeybindContents.getNestedComponent	port	crates/horizon-client-core/src/key_displ
 KeybindContents.visit	port	crates/horizon-client-core/src/key_display.rs::display_name	visits the nested key text
 KeybindContents.equals	skip:java		value equality
 ObjectContents.resolve	inline	crates/horizon-client-core/src/component.rs::inline_object	the object's own fallback text: '[sprite]' for a sprite and '[name head]' for a player head, replaced by the drawn sprite
-ObjectContents.visit	port	crates/horizon-client-render/src/hud.rs::draw_inline_object	the sprite or player head is drawn at the text's U+FFFC placeholder span, with the hat toggle and the span's tint
+ObjectContents.visit	port	crates/horizon-client-render/src/hud/text.rs::draw_inline_object	the sprite or player head is drawn at the text's U+FFFC placeholder span, with the hat toggle and the span's tint
 PlainTextContents.LiteralContents.visit	skip:java		leaf of the visit walk; Text holds the literal in its spans
 ScoreContents.findTargetName	inline	crates/horizon-client/src/game/administration/commands/text_commands.rs::Game::resolve_score_component	a selector matching one entity is that entity, none is the name, more than one is an error
 ScoreContents.getScore	port	crates/horizon-client/src/game/administration/commands/text_commands.rs::Game::resolve_score_component	the objective's value in the holder's format; empty when there is none

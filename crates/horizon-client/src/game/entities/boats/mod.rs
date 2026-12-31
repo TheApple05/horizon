@@ -606,7 +606,7 @@ impl Game<'_> {
     /// fallible entry point to propagate errors from intervening level events.
     #[cfg_attr(
         not(test),
-        expect(dead_code, reason = "native mods may tick this vehicle type directly")
+        allow(dead_code, reason = "native mods may tick this vehicle type directly")
     )]
     pub(super) fn tick_boats(&mut self) {
         self.tick_ordered_boats().unwrap();
@@ -631,7 +631,7 @@ impl Game<'_> {
         let ticking = self.entity_ticking_area();
         let mut round = self.native_tick_round();
         // A server player's boat is driven by its client (lan_vehicles.rs).
-        let driven = self.guest_vehicles();
+        let mut driven = self.guest_vehicles();
         // EntityTickEvent.Post comes once AbstractBoat.tick is over, after the
         // passes of `boat_server_passes` (lava, ejection, bubbles, contacts),
         // and before the next boat ticks, as `ServerLevel.tickNonPassenger`.
@@ -656,6 +656,33 @@ impl Game<'_> {
             }
 
             'boat: {
+                let p = self.boats[i].position;
+                if !(Some(id) == self.riding
+                    || driven.contains(&id)
+                    || !ticking(p.x.floor() as i32, p.z.floor() as i32))
+                    && !self.boats[i].under_water()
+                    && self.seat_counts(id).0 < self.boats[i].max_passengers()
+                    && self.pre_tick_mobs_before_vehicle(
+                        id,
+                        join,
+                        self.boats[i]
+                            .bounds()
+                            .expand_towards(self.boats[i].velocity)
+                            .inflate(Vec3::new(3.0, 2.0, 3.0)),
+                        super::creatures::PickupVehicle::Boat,
+                    )?
+                {
+                    driven = self.guest_vehicles();
+                    let Some(slot) = self.boats.locate(join) else {
+                        i = self
+                            .boats
+                            .iter()
+                            .position(|boat| boat.join > join)
+                            .unwrap_or(self.boats.len());
+                        break 'boat;
+                    };
+                    i = slot;
+                }
                 let p = self.boats[i].position;
                 if Some(id) == self.riding
                     || driven.contains(&id)
@@ -862,7 +889,7 @@ impl Game<'_> {
                 for z in lo.z.floor() as i32..=hi.z.floor() as i32 {
                     if let Some(column) = bubble_column_at(
                         &self.world,
-                        self.pack.assets.registry,
+                        &self.pack.assets.registry,
                         self.res.facts(),
                         self.collision,
                         BlockPos::new(x, y, z),
@@ -1549,6 +1576,11 @@ impl Game<'_> {
     /// (`TypedEntityData.getType`), None for no type or one that is no `AbstractBoat`.
     pub(super) fn boat_item_wood(&self, stack: &ItemStack) -> Option<(Arc<str>, bool)> {
         any_boat_wood(&stack.item)?;
+        self.dispensed_boat_wood(stack)
+    }
+
+    /// `PlaceBoatDispenseBehavior` reads the entity type even on a non-boat item.
+    pub(super) fn dispensed_boat_wood(&self, stack: &ItemStack) -> Option<(Arc<str>, bool)> {
         let kind = self.vehicle_item_type(stack)?;
         let (wood, chest) = any_boat_wood(&kind)?;
         self.boat_models

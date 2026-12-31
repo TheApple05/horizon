@@ -38,13 +38,13 @@ impl Game<'_> {
         {
             return None;
         }
+        // The roll borrows this block state while callbacks can mutate the game.
+        let registry;
         let block = match roll.block_state {
-            Some(state) => Some(
-                self.pack
-                    .assets
-                    .registry
-                    .state(state.try_into_engine(&()).ok()?)?,
-            ),
+            Some(state) => {
+                registry = self.pack.assets.registry.clone();
+                Some(registry.state(state.try_into_engine(&()).ok()?)?)
+            }
             None => None,
         };
         let entity = match roll.entity {
@@ -99,8 +99,8 @@ impl Game<'_> {
         )
     }
 
-    /// The roll's predicates borrow the level for reads. Lend the roll its
-    /// random source and return it with exactly the draws the table consumed.
+    /// The roll's predicates borrow the level for reads. Use a handle
+    /// to the level's sequence so those reads can borrow the game.
     fn roll_level_table(
         &mut self,
         table: &str,
@@ -112,9 +112,7 @@ impl Game<'_> {
             with_native_loot_place(place, || match self.items().loot_sequence(table) {
                 Some(sequence) => {
                     let mut random = self.rand_sequences.lend(&sequence, self.level.seed);
-                    let drops = self.roll_table_at(table, origin, roll, &mut random);
-                    self.rand_sequences.give_back(sequence, random);
-                    drops
+                    self.roll_table_at(table, origin, roll, &mut random)
                 }
                 None => {
                     let mut random = self.world.random.clone();
@@ -171,7 +169,7 @@ impl Game<'_> {
             condition,
             origin.map(|x| x.floor() as i32),
             &self.world.chunks,
-            self.pack.assets.registry,
+            &self.pack.assets.registry,
             self.items(),
         ) {
             return Some(matches);

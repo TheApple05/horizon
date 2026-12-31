@@ -36,7 +36,7 @@ pub struct Registry {
     /// The frame's global, player and camera context (what the game last set).
     pub frame: Arc<RwLock<Frame>>,
     configs: horizon_polytone::pack::Configs,
-    blocks: &'static BlockRegistry,
+    blocks: BlockRegistry,
     /// Each custom particle type's colormap (`colormap`), by type id.
     tints: HashMap<String, Arc<Tint>>,
     /// The tags modifiers' `targets` and emitters' `biomes` name.
@@ -170,7 +170,7 @@ impl Registry {
     pub fn read(
         pack_root: &horizon_assets::resource_source::ResourceSource,
         configs: horizon_polytone::pack::Configs,
-        blocks: &'static BlockRegistry,
+        blocks: &BlockRegistry,
     ) -> Self {
         let mut types = HashMap::new();
         let mut modifiers = Vec::new();
@@ -305,7 +305,7 @@ impl Registry {
             biomes: RwLock::default(),
             frame: Arc::new(RwLock::new(Frame::default())),
             configs,
-            blocks,
+            blocks: blocks.clone(),
             tints,
             models,
             tags,
@@ -418,6 +418,8 @@ impl std::fmt::Debug for Registry {
 /// What an emitter seeds on the custom particle it spawns: its own `red`... `custom` and customs.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Seed {
+    /// An entity emitter may extend the spawn range without overriding the particle setting.
+    pub max_distance: Option<f64>,
     pub fields: BTreeMap<String, f64>,
     pub customs: BTreeMap<String, f64>,
 }
@@ -981,8 +983,11 @@ fn emit(emitters: &[Emitter], ctx: &mut Ctx, out: &mut Vec<(ParticleOptions, [f6
             ];
             let id = emitter.particle.id();
             let mut options = options_for(&id, ctx.registry);
+            let mut seed = Seed::default();
+            if matches!(ctx.subject, Subject::Entity(_)) {
+                seed.max_distance = emitter.max_distance.filter(|&distance| distance > 32.0);
+            }
             if ctx.registry.types.contains_key(&id) {
-                let mut seed = Seed::default();
                 for (key, short) in [
                     ("red", "r"),
                     ("green", "g"),
@@ -1002,8 +1007,8 @@ fn emit(emitters: &[Emitter], ctx: &mut Ctx, out: &mut Vec<(ParticleOptions, [f6
                         seed.customs.insert(name.to_lowercase(), v);
                     }
                 }
-                options.polytone_seed = (seed != Seed::default()).then(|| Arc::new(seed));
             }
+            options.polytone_seed = (seed != Seed::default()).then(|| Arc::new(seed));
             out.push((options, at, velocity));
         }
     }

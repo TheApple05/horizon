@@ -15,7 +15,7 @@ use crate::{
     registry::BlockStateId,
 };
 use horizon_core::{
-    carving::CarvingMask,
+    carving::{CarvingMask, PackedCarvingColumn},
     density::{DensitySampler, SamplerContext},
     noise::DensityVolume,
     position::BlockPos,
@@ -114,7 +114,7 @@ enum BlockKind {
     Solid,
 }
 impl BlockKind {
-    fn of<B: TerrainBlockStates>(chunk: &TerrainChunk<'_, B>, state: BlockStateId) -> Self {
+    fn of<B: TerrainBlockStates>(chunk: &TerrainChunk<B>, state: BlockStateId) -> Self {
         Self::from_properties(chunk.block_properties(state))
     }
     fn from_properties(properties: impl HeightmapState) -> Self {
@@ -134,8 +134,8 @@ struct ColumnCache {
     states: Vec<BlockStateId>,
     kinds: Vec<BlockKind>,
 }
-struct Column<'a, 'r, B: TerrainBlockStates> {
-    chunk: &'a mut TerrainChunk<'r, B>,
+struct Column<'a, B: TerrainBlockStates> {
+    chunk: &'a mut TerrainChunk<B>,
     x: i32,
     z: i32,
     min: i32,
@@ -153,9 +153,9 @@ struct Column<'a, 'r, B: TerrainBlockStates> {
     top_watch: i32,
     wrote_top: bool,
 }
-impl<'a, 'r, B: TerrainBlockStates> Column<'a, 'r, B> {
+impl<'a, B: TerrainBlockStates> Column<'a, B> {
     fn new(
-        chunk: &'a mut TerrainChunk<'r, B>,
+        chunk: &'a mut TerrainChunk<B>,
         x: i32,
         z: i32,
         min: i32,
@@ -175,7 +175,7 @@ impl<'a, 'r, B: TerrainBlockStates> Column<'a, 'r, B> {
             cache.kinds.reserve(count);
             // An all-air or one-state section part comes as one run, and runs
             // of one state share a kind lookup.
-            let blocks: &TerrainChunk<'r, B> = chunk;
+            let blocks: &TerrainChunk<B> = chunk;
             let mut last = None;
             blocks.column_runs(x, z, low, high, |state, run| {
                 let kind = match last {
@@ -286,7 +286,7 @@ fn scan_top<C: MaterialColumn>(column: &mut C, min_y: i32, max_y: i32) -> Result
     Ok(min_y.wrapping_sub(1))
 }
 
-impl<B: TerrainBlockStates> MaterialColumn for Column<'_, '_, B> {
+impl<B: TerrainBlockStates> MaterialColumn for Column<'_, B> {
     type Error = SurfaceError;
     fn block(&mut self, y: i32) -> Result<BlockStateId, SurfaceError> {
         Ok(match self.cache_index(y) {
@@ -326,7 +326,7 @@ impl<B: TerrainBlockStates> MaterialColumn for Column<'_, '_, B> {
     }
 }
 fn first_available<B: TerrainBlockStates>(
-    chunk: &mut TerrainChunk<'_, B>,
+    chunk: &mut TerrainChunk<B>,
     x: i32,
     z: i32,
 ) -> Result<i32, SurfaceError> {
@@ -350,7 +350,7 @@ pub(crate) fn top_material_cell<
     B: TerrainBlockStates,
 >(
     worker: &mut MaterialConditions<R, S>,
-    chunk: &mut TerrainChunk<'_, B>,
+    chunk: &mut TerrainChunk<B>,
     rule: usize,
     position: BlockPos,
     submerged: bool,
@@ -386,7 +386,7 @@ pub(crate) fn top_material_cell<
 /// Required heightmaps may be primed; block values are not changed here.
 /// The caller's density context is retained on successful and failed evaluation.
 pub fn top_material<R: RandomSource, S: MaterialSurfaceQueries, B: TerrainBlockStates>(
-    chunk: &mut TerrainChunk<'_, B>,
+    chunk: &mut TerrainChunk<B>,
     rule: MaterialRule,
     inputs: TopMaterialInputs<'_, R, S>,
     position: BlockPos,
@@ -421,7 +421,7 @@ pub fn top_material<R: RandomSource, S: MaterialSurfaceQueries, B: TerrainBlockS
 /// Providers, rule roots, extensions and random settings must belong to one world.
 /// Failures retain prior chunk writes and fluid postprocessing entries.
 pub fn build_surface<R: RandomSource, S: MaterialSurfaceQueries, B: TerrainBlockStates>(
-    chunk: &mut TerrainChunk<'_, B>,
+    chunk: &mut TerrainChunk<B>,
     rule: MaterialRule,
     inputs: SurfaceInputs<'_, R, S>,
     extensions: &MaterialExtensions<R::Positional>,
@@ -434,7 +434,7 @@ where
 /// `build_surface` with the rule compiled once for the chunks `shared` serves
 /// (`MaterialConditions::add_shared_rule`): one world's, one worker's.
 pub fn build_surface_shared<R: RandomSource, S: MaterialSurfaceQueries, B: TerrainBlockStates>(
-    chunk: &mut TerrainChunk<'_, B>,
+    chunk: &mut TerrainChunk<B>,
     rule: &MaterialRule,
     shared: &mut Option<CompiledSurfaceRule<R>>,
     inputs: SurfaceInputs<'_, R, S>,
@@ -512,7 +512,7 @@ fn extensions_possible<R: RandomSource, S: MaterialSurfaceQueries>(
     }
 }
 fn build_columns<R: RandomSource, S: MaterialSurfaceQueries, B: TerrainBlockStates>(
-    chunk: &mut TerrainChunk<'_, B>,
+    chunk: &mut TerrainChunk<B>,
     rule: &MaterialRule,
     shared: &mut Option<CompiledSurfaceRule<R>>,
     worker: &mut MaterialConditions<R, S>,
@@ -822,8 +822,8 @@ thread_local! {
 /// column (`ChunkTerrainBuilder$1`): reads see the chunk, writes stop at the
 /// generation bounds and at carved cells, and fluid writes are marked for
 /// post-processing.
-struct FrozenColumn<'a, 'r, B: TerrainBlockStates, F: FnMut([i32; 3]) -> bool> {
-    chunk: &'a mut TerrainChunk<'r, B>,
+struct FrozenColumn<'a, B: TerrainBlockStates, F: FnMut([i32; 3]) -> bool> {
+    chunk: &'a mut TerrainChunk<B>,
     /// The walk's blocks, over the chunk's.
     marks: &'a mut Marks,
     x: i32,
@@ -832,12 +832,10 @@ struct FrozenColumn<'a, 'r, B: TerrainBlockStates, F: FnMut([i32; 3]) -> bool> {
     lz: i32,
     gen_min_y: i32,
     gen_max_y: i32,
-    carved_runs: &'a [(i32, i32)],
+    carving: Option<PackedCarvingColumn<'a>>,
     filter: &'a mut F,
 }
-impl<B: TerrainBlockStates, F: FnMut([i32; 3]) -> bool> MaterialColumn
-    for FrozenColumn<'_, '_, B, F>
-{
+impl<B: TerrainBlockStates, F: FnMut([i32; 3]) -> bool> MaterialColumn for FrozenColumn<'_, B, F> {
     type Error = SurfaceError;
     fn block(&mut self, y: i32) -> Result<BlockStateId, SurfaceError> {
         let marked = self.marks.get([self.x, y, self.z]);
@@ -847,7 +845,7 @@ impl<B: TerrainBlockStates, F: FnMut([i32; 3]) -> bool> MaterialColumn
         if y < self.gen_min_y || y > self.gen_max_y {
             return Ok(());
         }
-        let carved = self.carved_runs.iter().any(|&(lo, hi)| y >= lo && y <= hi)
+        let carved = self.carving.is_some_and(|column| column.is_carved(y))
             && (self.filter)([self.lx, y, self.lz]);
         if carved {
             return Ok(());
@@ -905,7 +903,7 @@ fn trailing_solid(cells: &[NoiseCellView]) -> usize {
 /// to the sections directly; no worldgen heightmap is updated. Specialise
 /// by Y band and batch provably constant spans of uncarved solid cells.
 pub fn build_terrain_fused<R: RandomSource, S: MaterialSurfaceQueries, B: TerrainBlockStates>(
-    chunk: &mut TerrainChunk<'_, B>,
+    chunk: &mut TerrainChunk<B>,
     rule: &MaterialRule,
     shared: &mut Option<CompiledSurfaceRule<R>>,
     inputs: FusedTerrainInputs<'_, R, S>,
@@ -1054,16 +1052,7 @@ where
         let (mut variants, cached_slot) = worker.prepare_shared_surface(rule, shared)?;
         let gen_min_y = chunk.min_y();
         let gen_max_y = gen_min_y.wrapping_add(chunk.height()).wrapping_sub(1);
-        // Carved runs per local column, for the walk and the frozen column.
-        let mut runs: Vec<Vec<(i32, i32)>> = vec![Vec::new(); 256];
-        if !mask.is_empty() {
-            for column in mask.columns() {
-                if (0..16).contains(&column.x) && (0..16).contains(&column.z) {
-                    runs[(column.x as usize) * 16 + column.z as usize]
-                        .push((column.min_y, column.max_y));
-                }
-            }
-        }
+        let carving = mask.packed_columns();
         let check_extensions = extensions_possible(&worker);
         let mut cells = vec![NoiseCellView::Air; sy];
         // Read only for fluid cells, and written with each of them.
@@ -1144,11 +1133,9 @@ where
                     }
                     // The badlands hook returns the highest cell it filled.
                     air_from = (top_index + 1) as usize;
-                    let column_runs = &runs[(xi as i32 * 16 + zi as i32) as usize];
-                    let carved_at = |y: i32, filter: &mut dyn FnMut([i32; 3]) -> bool| {
-                        column_runs.iter().any(|&(lo, hi)| y >= lo && y <= hi)
-                            && filter([xi as i32, y, zi as i32])
-                    };
+                    let carving = carving.column(xi, zi);
+                    let mut carved_run = carving
+                        .and_then(|column| column.run_at_or_below(by0.wrapping_add(top_index)));
                     // ChunkTerrainBuilder.fillColumn's descending walk.
                     let gradient_x = column_tops[((xi + 1).min(15)) + zi * 16]
                         .wrapping_sub(column_tops[(xi.saturating_sub(1)) + zi * 16]);
@@ -1172,11 +1159,19 @@ where
                         let iu = i as usize;
                         let y = by0.wrapping_add(i);
                         let in_bounds = y >= gen_min_y && y <= gen_max_y;
+                        // Keep the next run below the walk as its batching limit.
+                        if carved_run.is_some_and(|(low, _)| y < low) {
+                            carved_run = carving.and_then(|column| column.run_at_or_below(y));
+                        }
+                        let carved_at = |filter: &mut dyn FnMut([i32; 3]) -> bool| {
+                            carved_run.is_some_and(|(_, high)| y <= high)
+                                && filter([xi as i32, y, zi as i32])
+                        };
                         match cells[iu] {
                             NoiseCellView::Air => {
                                 above = 0;
                                 water = i32::MIN;
-                                found_surface &= carved_at(y, &mut filter);
+                                found_surface &= carved_at(&mut filter);
                             }
                             NoiseCellView::Fluid(state) => {
                                 if water == i32::MIN {
@@ -1184,8 +1179,7 @@ where
                                 }
                                 // Where nothing is carved, the rest of a run of one
                                 // fluid only needs its blocks and update marks.
-                                if column_runs.is_empty() && !chunk.block_properties(state).is_air()
-                                {
+                                if carving.is_none() && !chunk.block_properties(state).is_air() {
                                     let low = cells[..iu]
                                         .iter()
                                         .rposition(|&cell| cell != NoiseCellView::Fluid(state))
@@ -1207,7 +1201,7 @@ where
                                         chunk.mark_postprocessing(bx, y, bz);
                                     }
                                 }
-                                found_surface &= carved_at(y, &mut filter);
+                                found_surface &= carved_at(&mut filter);
                             }
                             NoiseCellView::Solid => {
                                 if i <= ceiling {
@@ -1251,10 +1245,8 @@ where
                                 {
                                     let fill = variants.fill(id);
                                     let mut low = band_low.max(by0.wrapping_add(ceiling.max(0)));
-                                    for &(lo, hi) in column_runs {
-                                        if lo <= y && hi >= low {
-                                            low = hi.saturating_add(1);
-                                        }
+                                    if let Some((_, high)) = carved_run {
+                                        low = low.max(high.saturating_add(1));
                                     }
                                     if low < y {
                                         let len = worker.prefilled_misses(
@@ -1301,7 +1293,7 @@ where
                                         worker.try_apply(rule.rule(), BlockPos::new(bx, y, bz))?
                                     }
                                 };
-                                let carved = carved_at(y, &mut filter);
+                                let carved = carved_at(&mut filter);
                                 let uncarvable = match rule_result {
                                     Some(state) => blocks.is_uncarvable(state)?,
                                     None => false,
@@ -1373,7 +1365,7 @@ where
                             lz: zi as i32,
                             gen_min_y,
                             gen_max_y,
-                            carved_runs: column_runs,
+                            carving,
                             filter: &mut filter,
                         };
                         extensions.frozen_ocean_with_melt(

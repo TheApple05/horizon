@@ -182,6 +182,54 @@ fn nouveau_is_detected_on_opengl_and_other_adapters_kept() {
     assert!(!is_nouveau(&info));
 }
 
+/// #28062: compute Hi-Z loses the device on Intel's Gen9 GPUs with Intel's Windows Vulkan
+/// driver, so those test with raster by default. Everything else keeps compute.
+#[test]
+fn intel_gen9_on_windows_vulkan_tests_occlusion_with_raster() {
+    let uhd_620 = wgpu::AdapterInfo {
+        name: "Intel(R) UHD Graphics 620".into(),
+        vendor: 0x8086,
+        device: 0x3ea0,
+        device_type: wgpu::DeviceType::IntegratedGpu,
+        device_pci_bus_id: String::new(),
+        driver: "Intel Corporation".into(),
+        driver_info: "Intel driver".into(),
+        backend: wgpu::Backend::Vulkan,
+        subgroup_min_size: 0,
+        subgroup_max_size: 0,
+        transient_saves_memory: None,
+        limit_bucket: None,
+    };
+    let early = Some(DepthTest::Early);
+    let compute = Some(DepthTest::Compute);
+    let choice = |os, info: &wgpu::AdapterInfo| default_test(os, info, true, early);
+    let with = |change: fn(&mut wgpu::AdapterInfo)| {
+        let mut info = uhd_620.clone();
+        change(&mut info);
+        choice("windows", &info)
+    };
+
+    assert_eq!(choice("windows", &uhd_620), early);
+    // HD 520 (Skylake), HD 620 (Kaby Lake, the reporter's), UHD 630 (Coffee and Comet Lake).
+    assert_eq!(with(|i| i.device = 0x1916), early);
+    assert_eq!(with(|i| i.device = 0x5916), early);
+    assert_eq!(with(|i| i.device = 0x3e92), early);
+    assert_eq!(with(|i| i.device = 0x9bc5), early);
+    // Without a raster test there is none, rather than the one that loses the device.
+    assert_eq!(default_test("windows", &uhd_620, true, None), None);
+
+    // Broadwell, Ice Lake, Tiger Lake and Arc A770.
+    assert_eq!(with(|i| i.device = 0x1616), compute);
+    assert_eq!(with(|i| i.device = 0x8a52), compute);
+    assert_eq!(with(|i| i.device = 0x9a49), compute);
+    assert_eq!(with(|i| i.device = 0x56a0), compute);
+    // Another maker's GPU with the same device id, DirectX 12, Mesa's drivers and Linux.
+    assert_eq!(with(|i| i.vendor = 0x10de), compute);
+    assert_eq!(with(|i| i.backend = wgpu::Backend::Dx12), compute);
+    assert_eq!(with(|i| i.driver_info = "Mesa 26.0.8".into()), compute);
+    assert_eq!(choice("linux", &uhd_620), compute);
+}
+
 /// A device whose storage buffers cannot hold the pass's bindings gets no pass
 /// rather than a panic (#17994). What it proves is the caught refusal and the
 /// `None`, not the way r600 refused: the driver there links no pipeline at all
@@ -474,11 +522,12 @@ fn compute_hiz_gpu_verdicts_visible_occluded_near_plane_and_odd_sizes() {
                     depth: &wgpu::TextureView,
                     view_proj: glam::Mat4,
                     boxes: &[TestBox]|
-     -> (u32, Vec<u32>, Vec<u32>) {
+     -> (u32, Vec<u32>, Vec<[u32; 3]>) {
         assert!(cull.begin(&device, false));
         let stamp = cull.stamp;
         let origins_data: Vec<[f32; 4]> = boxes
             .iter()
+            .chain(boxes)
             .map(|([x, y, z], _)| [*x, *y, *z, 0.0])
             .collect();
         let origins = device.create_buffer(&wgpu::BufferDescriptor {
@@ -497,20 +546,35 @@ fn compute_hiz_gpu_verdicts_visible_occluded_near_plane_and_odd_sizes() {
         queue.write_buffer(&globals, 0, bytemuck::bytes_of(&view_proj.to_cols_array()));
 
         let mut phase2 = deferred_draws(cull, boxes);
-        // Reverse the translucent list, with untested water in front and a tile last.
-        let mut water = vec![[12, 1, 0, 0, boxes.len() as u32]];
-        water.extend((0..boxes.len() as u32).rev().map(|i| [12, 1, 0, 0, i]));
-        water.push([12, 1, 0, 0, boxes.len() as u32 + 1]);
+        // In reverse order, each mixed section followed by a glass-only section with
+        // the same bounds. Unbounded water in front and a tile last must stay live.
+        let n = boxes.len() as u32;
+        let mut water = vec![[3072, 1, 0, 0, 2 * n]];
+        for i in (0..n).rev() {
+            water.push([12, 1, 0, 0, i]);
+            water.push([3072, 1, 0, 0, n + i]);
+        }
+        water.push([3072, 1, 0, 0, 2 * n + 1]);
         assert!(cull.attach_translucent(
             &device,
             &mut phase2,
             &water,
-            boxes.len() + 1,
-            &mut Vec::new()
+            origins_data.len() + 1,
+            &mut Vec::new(),
+            |i| boxes.get(i - boxes.len()).map(|&(_, bounds)| bounds),
         ));
         cull.bind_depth(&device, depth);
         let mut encoder = device.create_command_encoder(&Default::default());
-        assert!(cull.upload(&device, uploads, &mut encoder, &phase2, &origins, &globals));
+        let size = depth.texture().size();
+        assert!(cull.upload(
+            &device,
+            uploads,
+            &mut encoder,
+            &phase2,
+            &origins,
+            &globals,
+            [size.width, size.height],
+        ));
         cull.test_pass(&mut encoder, None);
         uploads.finish(&encoder);
         queue.submit([encoder.finish()]);
@@ -520,11 +584,21 @@ fn compute_hiz_gpu_verdicts_visible_occluded_near_plane_and_odd_sizes() {
         let (solid, translucent) = draws.as_chunks::<5>().0.split_at(boxes.len());
         assert_eq!(translucent.first(), water.first());
         assert_eq!(translucent.last(), water.last());
-        for (draw, &result) in translucent[1..=boxes.len()].iter().rev().zip(&results) {
-            assert_eq!(draw[1], u32::from(result == stamp));
-        }
-        (stamp, results, solid.iter().map(|d| d[1]).collect())
+        let pairs = translucent[1..=2 * boxes.len()].as_chunks::<2>().0;
+        let instances = solid
+            .iter()
+            .zip(pairs.iter().rev())
+            .enumerate()
+            .map(|(i, (draw, pair))| {
+                assert_eq!([pair[0][4], pair[1][4]], [i as u32, n + i as u32]);
+                [draw[1], pair[0][1], pair[1][1]]
+            })
+            .collect();
+        (stamp, results, instances)
     };
+    // The solid, paired translucent and standalone translucent counts for each box.
+    let hidden = [0; 3];
+    let seen = [1; 3];
 
     // Case 1: Even 64x36 reversed-Z perspective with a right-half wall at z = 0.002.
     let depth_even = make_depth(
@@ -562,7 +636,7 @@ fn compute_hiz_gpu_verdicts_visible_occluded_near_plane_and_odd_sizes() {
     );
     let verdicts: Vec<bool> = results.iter().map(|&r| r == stamp).collect();
     assert_eq!(verdicts, vec![false, true, true, true, true, false]);
-    assert_eq!(instances, vec![0, 1, 1, 1, 1, 0]);
+    assert_eq!(instances, vec![hidden, seen, seen, seen, seen, hidden]);
 
     // Case 2: Odd 67x39 depth buffer filled to 0.875 (exact dyadic f32 so -10.0 + 0.875 + 10.0
     // roundtrips bit-exact for the depth-tie box) with a single-pixel sky hole (0.0) at the odd
@@ -607,7 +681,7 @@ fn compute_hiz_gpu_verdicts_visible_occluded_near_plane_and_odd_sizes() {
         vec![false, true, true, true],
         "odd 67x39 hole verdict"
     );
-    assert_eq!(instances, vec![0, 1, 1, 1]);
+    assert_eq!(instances, vec![hidden, seen, seen, seen]);
 
     // Case 3: OOM during pyramid allocation falls back to the 1x1 zeroed texture,
     // backs off repeated attempts at the same size, retries immediately when size
@@ -622,7 +696,7 @@ fn compute_hiz_gpu_verdicts_visible_occluded_near_plane_and_odd_sizes() {
     frame_targets::begin_frame();
     assert!(cull.hiz.as_ref().is_some_and(|h| h.pyramid.is_none()));
     assert_eq!(results, vec![stamp]);
-    assert_eq!(instances, vec![1]);
+    assert_eq!(instances, vec![seen]);
 
     // Same size during backoff: no retry attempt (`NO_ROOM` stays unspent) and
     // fallback remains active.
@@ -637,14 +711,14 @@ fn compute_hiz_gpu_verdicts_visible_occluded_near_plane_and_odd_sizes() {
     frame_targets::NO_ROOM.set(0);
     assert!(cull.hiz.as_ref().is_some_and(|h| h.pyramid.is_none()));
     assert_eq!(results, vec![stamp]);
-    assert_eq!(instances, vec![1]);
+    assert_eq!(instances, vec![seen]);
 
     // Size change clears backoff and retries immediately.
     let (stamp, results, instances) =
         run_case(&mut cull, &mut uploads, &depth_even, proj, &occluded_even);
     assert!(cull.hiz.as_ref().is_some_and(|h| h.pyramid.is_some()));
     assert_ne!(results[0], stamp);
-    assert_eq!(instances, vec![0]);
+    assert_eq!(instances, vec![hidden]);
 
     // Same-size recovery after the bounded retry delay elapses.
     frame_targets::NO_ROOM.set(1);
@@ -654,7 +728,7 @@ fn compute_hiz_gpu_verdicts_visible_occluded_near_plane_and_odd_sizes() {
     frame_targets::begin_frame();
     assert!(cull.hiz.as_ref().is_some_and(|h| h.pyramid.is_none()));
     assert_eq!(results, vec![stamp]);
-    assert_eq!(instances, vec![1]);
+    assert_eq!(instances, vec![seen]);
     for frame in 0..HIZ_OOM_RETRY_MIN {
         if frame + 1 == HIZ_OOM_RETRY_MIN {
             frame_targets::NO_ROOM.set(1);
@@ -675,7 +749,7 @@ fn compute_hiz_gpu_verdicts_visible_occluded_near_plane_and_odd_sizes() {
         "pyramid allocation must recover at the same size after backoff expires"
     );
     assert_ne!(results[0], stamp);
-    assert_eq!(instances, vec![0]);
+    assert_eq!(instances, vec![hidden]);
 
     // Case 4: Same-size depth rebind under OOM is error-scoped, drops the stale
     // pyramid instead of caching a failed bind group, keeps the zero-depth fallback
@@ -693,7 +767,7 @@ fn compute_hiz_gpu_verdicts_visible_occluded_near_plane_and_odd_sizes() {
     frame_targets::begin_frame();
     assert!(cull.hiz.as_ref().is_some_and(|h| h.pyramid.is_none()));
     assert_eq!(results, vec![stamp]);
-    assert_eq!(instances, vec![1]);
+    assert_eq!(instances, vec![seen]);
 
     // Next frame with the same target never reuses a failed binding and stays backed off.
     frame_targets::NO_ROOM.set(1);
@@ -708,7 +782,7 @@ fn compute_hiz_gpu_verdicts_visible_occluded_near_plane_and_odd_sizes() {
     frame_targets::NO_ROOM.set(0);
     assert!(cull.hiz.as_ref().is_some_and(|h| h.pyramid.is_none()));
     assert_eq!(results, vec![stamp]);
-    assert_eq!(instances, vec![1]);
+    assert_eq!(instances, vec![seen]);
 
     cull.forget_depth();
     let (stamp, results, instances) = run_case(
@@ -720,7 +794,7 @@ fn compute_hiz_gpu_verdicts_visible_occluded_near_plane_and_odd_sizes() {
     );
     assert!(cull.hiz.as_ref().is_some_and(|h| h.pyramid.is_some()));
     assert_ne!(results[0], stamp);
-    assert_eq!(instances, vec![0]);
+    assert_eq!(instances, vec![hidden]);
 }
 
 #[test]
@@ -845,6 +919,12 @@ fn apply_readback_matches_pod_collect_aligned_and_unaligned() {
 fn a_small_hidden_count_leaves_the_gate_probing() {
     assert_eq!(gate(worth(0.9, 60_000), 3), (false, true));
     assert_eq!(gate(worth(0.9, 6_000_000), 3), (true, false));
+
+    // With one near section, the second draw is a far tile and cannot pay for a test.
+    let draws = [[60_000, 1, 0, 0, 0], [120_000, 1, 0, 0, 1]];
+    assert!(!worth_translucent(0.9, &draws, 1));
+    assert!(!worth_translucent(0.2, &draws, 2));
+    assert!(worth_translucent(0.9, &draws, 2));
 }
 
 #[test]
@@ -854,9 +934,9 @@ fn supported_prefers_compute_hiz_over_hardware_early_depth() {
         return;
     };
     // Compute stays the default wherever it runs, even on an adapter whose
-    // raster path would be `Early`: that path can miss every pixel centre of
-    // a tiny split-screen target and lose visible terrain.
-    if compute_hiz_supported(&adapter, &device) {
+    // raster path would be `Early`, but where it loses the device.
+    let loses_device = compute_hiz_loses_device(std::env::consts::OS, &adapter.get_info());
+    if compute_hiz_supported(&adapter, &device) && !loses_device {
         assert_eq!(Cull::supported(&adapter, &device), Some(DepthTest::Compute));
     } else if Cull::supported_raster(&adapter, &device) == Some(DepthTest::Early) {
         assert_eq!(Cull::supported(&adapter, &device), Some(DepthTest::Early));
@@ -925,10 +1005,19 @@ fn a_world_that_left_gives_its_cull_buffers_back() {
                 &[[12, 1, 0, 0, 0]],
                 count,
                 &mut Vec::new(),
+                |_| None,
             );
         assert_eq!(phase2.len(), count + usize::from(paired));
         let mut encoder = device.create_command_encoder(&Default::default());
-        assert!(cull.upload(&device, uploads, &mut encoder, &phase2, &origins, &globals));
+        assert!(cull.upload(
+            &device,
+            uploads,
+            &mut encoder,
+            &phase2,
+            &origins,
+            &globals,
+            [64, 36],
+        ));
         uploads.finish(&encoder);
         queue.submit([encoder.finish()]);
         paired
@@ -977,6 +1066,103 @@ fn a_world_that_left_gives_its_cull_buffers_back() {
     assert_eq!(cull.tests.size(), 2 * TEST_BYTES);
     assert_eq!(cull.results.size(), 2 * 4);
     assert!(cull.group.is_some(), "the next world binds its origins");
+}
+
+/// `Early` marks a box around the camera as seen on every target size: its triangle once had
+/// legs of one pixel at 40x30 and covered no pixel centre there. The depth is the nearest
+/// everywhere, so that only the triangle passes the depth test.
+#[test]
+fn early_sees_a_box_around_the_camera_on_tiny_targets() {
+    let _gpu = test_gpu::lock();
+    let Some((_adapter, device, queue)) = indirect_device() else {
+        return;
+    };
+    if !device
+        .features()
+        .contains(wgpu::Features::SHADER_EARLY_DEPTH_TEST)
+    {
+        test_gpu::skip_or_fail("adapter lacks SHADER_EARLY_DEPTH_TEST");
+        return;
+    }
+    let format = wgpu::TextureFormat::Rgba8Unorm;
+    let mut cull = Cull::try_new(&device, format, DepthTest::Early).expect("Cull::try_new(Early)");
+    let mut uploads = upload::Uploads::new(&device);
+    // The first box is around the camera, the second one behind the depth.
+    let boxes: [TestBox; 2] = [
+        ([0.0, 0.0, 0.0], [[-1.0; 3], [1.0; 3]]),
+        ([0.0, 0.0, -50.0], [[-2.0; 3], [2.0; 3]]),
+    ];
+    for (w, h) in [(1, 1), (3, 200), (40, 30), (67, 39), (640, 360)] {
+        assert!(cull.begin(&device, true));
+        let origins = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("early test origins"),
+            size: 32,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let data = boxes.map(|([x, y, z], _)| [x, y, z, 0.0f32]);
+        queue.write_buffer(&origins, 0, bytemuck::cast_slice(&data));
+        let globals = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("early test globals"),
+            size: 64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let proj = glam::Mat4::perspective_rh(70f32.to_radians(), w as f32 / h as f32, 256.0, 0.05);
+        queue.write_buffer(&globals, 0, bytemuck::bytes_of(&proj.to_cols_array()));
+        let phase2 = deferred_draws(&mut cull, &boxes);
+        let depth = test_depth(&device, "early test depth", w, h);
+        let color = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("early test color"),
+            size: depth.size(),
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        let mut encoder = device.create_command_encoder(&Default::default());
+        assert!(cull.upload(
+            &device,
+            &mut uploads,
+            &mut encoder,
+            &phase2,
+            &origins,
+            &globals,
+            [w, h],
+        ));
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("early test"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &color.create_view(&Default::default()),
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &depth.create_view(&Default::default()),
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                ..Default::default()
+            });
+            cull.test(&mut pass);
+        }
+        uploads.finish(&encoder);
+        queue.submit([encoder.finish()]);
+        let results = read_u32_buffer(&device, &queue, &cull.results, boxes.len());
+        let seen: Vec<bool> = results.iter().map(|&r| r == cull.stamp).collect();
+        assert_eq!(seen, [true, false], "{w}x{h}");
+    }
 }
 
 #[test]
@@ -1116,6 +1302,7 @@ fn compute_hiz_spd_gpu_verdicts_exercise_multi_mip_downsample() {
             &phase2,
             &origins,
             &globals,
+            [w, h],
         ));
         cull.test_pass(&mut encoder, None);
         uploads.finish(&encoder);

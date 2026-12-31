@@ -505,13 +505,14 @@ impl Game<'_> {
             } else {
                 horizon_client::cit::Hand::Main
             };
-            let cached = self.static_item_for_draw(&stack, context);
+            let drawn = self.drawn_stack(&stack);
+            let cached = self.static_item_for_draw(&drawn, context);
             let resolved;
             let (state, hdr) = if let Some((model, hdr)) = &cached {
                 (&model.state, *hdr)
             } else {
-                resolved = self.resolve_item_uncached_into(
-                    &stack,
+                resolved = self.resolve_drawn_into(
+                    &drawn,
                     context,
                     Some(&owner),
                     seed,
@@ -569,7 +570,7 @@ impl Game<'_> {
         main: Option<&ItemStack>,
         off: Option<&ItemStack>,
     ) -> bool {
-        let pending_use = self.use_clicks.count() > 0
+        let pending_use = self.hand_input.use_item.count() > 0
             || self
                 .remote
                 .as_ref()

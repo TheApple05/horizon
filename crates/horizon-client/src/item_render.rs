@@ -480,8 +480,8 @@ impl SkinPlan {
             return self.emit(poses, sink, skin);
         };
         let (light, lights, tier) = sink;
-        let frame = &mut *skin.frame;
         for &pose in poses {
+            let frame = &mut *skin.frame;
             let m = pose * layer.matrix;
             if let Some(copy) = &self.instance
                 && copy.matches(frame, m, lights)
@@ -498,7 +498,7 @@ impl SkinPlan {
                     colors: std::array::from_fn(|i| frame.parts[part].normal[i].to_bits()),
                 });
             }
-            grow_skin_bounds(&mut skin.bounds, m, layer.bounds);
+            skin.grow_bounds(m, layer.bounds);
         }
     }
 
@@ -513,7 +513,7 @@ impl SkinPlan {
             for layer in &self.layers {
                 let m = pose * layer.matrix;
                 emit_skinned_layer(&self.runs[layer.runs.clone()], m, sink, skin.frame);
-                grow_skin_bounds(&mut skin.bounds, m, layer.bounds);
+                skin.grow_bounds(m, layer.bounds);
             }
         }
     }
@@ -549,18 +549,6 @@ fn resolve_run_rects(
         prev = Some((sprite, rect));
         *dst = rect;
     }
-}
-
-fn grow_skin_bounds(bounds: &mut Option<(Vec3, Vec3)>, m: Mat4, (lo, hi): (Vec3, Vec3)) {
-    let center = m.transform_point3((lo + hi) * 0.5);
-    let half = (hi - lo) * 0.5;
-    let r = Mat3::from_mat4(m);
-    let extent = r.x_axis.abs() * half.x + r.y_axis.abs() * half.y + r.z_axis.abs() * half.z;
-    let (a, b) = (center - extent, center + extent);
-    *bounds = Some(match *bounds {
-        Some((l, h)) => (l.min(a), h.max(b)),
-        None => (a, b),
-    });
 }
 
 /// [`diffuse`] of each facing under `m`, in a stored vertex's axis order
@@ -2281,6 +2269,31 @@ fn with_emission(light: u32, emission: u32) -> u32 {
     }
 }
 
+thread_local! {
+    /// Whether [`WorldSink`] leaves the level's shading to the shader ([`posed_later`]).
+    static POSED_LATER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether this thread's vertices are turned by another pose afterwards ([`posed_later`]).
+pub fn is_posed_later() -> bool {
+    POSED_LATER.get()
+}
+
+/// Runs `draw`, whose vertices are turned by another pose afterwards: a [`WorldSink`]'s quad keeps
+/// its own colour and a normal the entity shader lights it by, not a shade baked for the way it
+/// faces now.
+pub fn posed_later<R>(draw: impl FnOnce() -> R) -> R {
+    /// Puts the previous value back, even if `draw` panics.
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            POSED_LATER.set(self.0);
+        }
+    }
+    let _restore = Restore(POSED_LATER.replace(true));
+    draw()
+}
+
 impl ItemSink for WorldSink<'_> {
     fn quad(&mut self, q: ItemQuad) {
         let color = cutout_vertex_color(shaded(q.color, q.normal, self.lights), q.translucent);
@@ -2332,6 +2345,14 @@ impl ItemSink for WorldSink<'_> {
             normal = [n[0], n[1], n[2], w];
             layer = overlay;
             tag = Some([u0, -v0]);
+        } else if self.lights.is_some() && is_posed_later() {
+            color = cutout_vertex_color(shaded(q.color, q.normal, None), q.translucent);
+            let w = if q.cull_back {
+                crate::mesher::SHADED_CULL_W
+            } else {
+                127
+            };
+            normal = [n[0], n[1], n[2], w];
         } else if self.core.item && plain && oit == 0 && q.entity_sprite.is_none() {
             normal[..3].copy_from_slice(&n);
             let shade = self.lights.map_or(1.0, |l| diffuse(q.normal, l));

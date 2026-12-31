@@ -6,10 +6,12 @@ Horizon's graphics settings are one screen, and **Options → Video Settings...*
 
 The screen holds vanilla's video options and Horizon's own together, built from Minecraft's own screen patterns in the design system's Blocks palette (`docs/design-system.md`), on see-through panels so the world stays in view:
 
-- Down the left, under the Horizon mark: the search field, the pages (General, Display, Quality, Performance, Shaders, Advanced and HDR) as a column of names, and **Done** at the foot. Advanced shows how many of its editable settings differ from their defaults.
-- On the right, a plate shows the open page alone, under its name: its settings in titled groups (Distance, Screen, Culling...), each group on a panel of its own. A row has the setting's name on the left and its control on the right: a tick box for on and off, a value between arrows that a press steps through, a slider's thin track with the value beside it, or every choice side by side (the presets, the GUI scales, the window). The strip says a setting's default. A setting that can't be used now is greyed.
+- Down the left, under the Horizon mark: the search field, the pages (General, Display, Quality, Performance, Shaders, Advanced, HDR and Graphics Benchmark) as a column of names, and **Done** at the foot. Advanced shows how many of its editable settings differ from their defaults.
+- On the right, a plate shows the open page alone, under its name: its settings in titled groups (Distance, Screen, Culling...), each group on a panel of its own. A row has the setting's name on the left and its control on the right: a tick box for on and off, a value between arrows that a press steps through, a slider's thin track with the value beside it, or every choice side by side (the presets, the GUI scales, the window). The strip says a setting's default. A setting that can't be used now is greyed. One that only matters while another is on (Weather Radius, Target FPS, Max Anisotropy...) shows under it then and is folded away otherwise (`parent_on`); the search still finds it.
 - The search field shows the settings of every page whose name or description has the words typed, under their page's name; picking a page then scrolls to its matches.
 - A strip under the plate holds the hovered or focused setting's name, its cost in frame time (no cost, low, medium, high, or saves time for culling that makes frames faster) and what it does; with none, what the open page holds.
+
+For PvP and HUD settings, open **Options → Horizon Settings… → PvP & HUD…**. Choose **Edit HUD** there to open the in-game HUD editor.
 
 Tab, the arrows, Enter and Space work it from the keyboard (Left and Right step a focused slider, Space lets go of it), a controller moves between its rows and its bumpers between the pages, and the narrator reads each row as a tick box, a slider or a button.
 
@@ -45,19 +47,6 @@ With VSync on, a surface that offers no FIFO uses Mailbox (then Immediate) inste
 configuring a mode it does not offer.
 The F3 display shows the mode that the surface actually uses. On Wayland, with Mailbox or Immediate the swapchain keeps 7 images, since only the newest frame is shown: a compositor that scans fullscreen frames out directly (GNOME on Wayland) returns images only at each refresh, and with the 3 images FIFO keeps the frame rate stopped at the refresh rate even with VSync off. Everywhere else the swapchain keeps 3 images in every mode: the presenter returns them as frames complete, and queueing more ahead only piles submissions on the GPU (on Windows Vulkan an Intel integrated GPU lost its device repeatedly above 100 FPS with 6 ahead in Immediate, #23086).
 
-**Suggested Preset** under General gives you a starting point. Hover or focus the suggestion for
-the reason and the render and simulation distances. To use it, pick the matching preset above,
-then adjust any setting. Reading the suggestion changes nothing. It leaves first-launch defaults
-and the separate Graphics Benchmark alone.
-
-The game checks locally when you open Video Settings. Fastest suits software rendering or very
-little memory or at most two CPU threads. Fast suits integrated graphics, few available CPU threads, limited
-video memory or low free RAM. Balanced keeps far terrain off on hard drives and mid-range
-systems. Quality needs a discrete GPU with at least 6 GiB of reported video memory, over
-16 GiB of RAM, eight or more available CPU threads and solid-state storage for the game folder.
-Unknown hardware details keep the suggestion below Quality. These are estimates based on
-capacity. The game doesn't measure FPS or reserve memory for the suggestion.
-
 Each preset is a fixed table (`graphics_preset.rs`), so picking one gives the same settings whatever was set before:
 
 | | Fastest | Fast | Balanced | Quality | Ultra |
@@ -85,15 +74,17 @@ Every preset also turns on the optimizations that leave the picture as it is: as
 | General | render distance, simulation distance, entity distance, window (vanilla's fullscreen and exclusive fullscreen) and the exclusive mode, GUI scale, brightness, max framerate, VSync | `options.txt` (vanilla keys) |
 | | preset, LOD distance | `horizon-graphics.txt` |
 | Display | inactivity framerate, menu background blur, attack indicator, autosave indicator | `options.txt` |
-| | present mode, frame pacing, frame generation, resolution scale, dynamic resolution and its target FPS, anti-aliasing (FXAA or TAA), TAA upscaling, screenshot quality, performance overlay (FPS, frame/CPU/GPU times, the render thread's wait on the GPU and the display, frame-time graph) | `horizon-graphics.txt` |
+| | present mode, frame pacing, low latency (`lowLatency`, on by default), frame generation, resolution scale, dynamic resolution and its target FPS, anti-aliasing (FXAA or TAA), TAA upscaling, screenshot quality, performance overlay (FPS, frame/CPU/GPU times, the render thread's wait on the GPU and the display, frame-time graph) | `horizon-graphics.txt` |
 | Quality | clouds, cloud distance, weather radius, smooth lighting, entity shadows, cutout leaves, biome blend, improved transparency, mipmap levels, texture filtering, max anisotropy, particles, chunk fade, vignette | `options.txt` |
 | | hide block-break particles, dynamic lights, fullbright, Better Grass ([extras.md](extras.md)) | `horizon-extras.txt` |
 | | sky, fog, weather, animated textures, distant plant dither (`ditherCutoutMips`, off by default: cutouts from 64 texels up) | `horizon-graphics.txt` |
-| Performance | battery mode, far detail, simple distant chunks, decorations and mobs, entity, particle and leaf culling, opaque ice, greedy meshing | `horizon-graphics.txt` |
+| Performance | battery mode, far detail, Simplify Chunks Past ([below](#simplify-chunks-past)), Simplify Lighting Past, Simplify Decorations Past and Simplify Mobs Past, entity, particle and leaf culling, opaque ice, greedy meshing | `horizon-graphics.txt` |
 | | LOD zoom detail | `horizon-extras.txt` |
 | Shaders | **Shader Packs...**: the list of shader packs, [Horizon's `.hshader` ones](shaders.md) and classic `shaders/` folder ones, and the picked pack's options; shadow cache; ray tracing (Auto, On, Off) | `horizon-graphics.txt`, the pack's own options file |
-| Advanced | chunk builder | `options.txt` |
-| | chunk updates and upload budget per frame, worker threads, LOD disk cache, entity culling precheck (requires Asynchronous under Performance → Entity Culling), graphics API, terrain pipeline | `horizon-graphics.txt` |
+| Advanced → Chunk loading | chunk builder | `options.txt` |
+| | chunk updates and upload budget per frame, worker threads, LOD disk cache | `horizon-graphics.txt` |
+| Advanced → Culling | entity culling precheck (requires Asynchronous under Performance → Entity Culling) | `horizon-graphics.txt` |
+| Advanced → Renderer | graphics API, terrain pipeline | `horizon-graphics.txt` |
 | HDR | HDR, calibration, black level, peak brightness, paper white, UI brightness, look | `horizon-graphics.txt` |
 
 Classic `shaders/` packs use GLSL. The translator allows up to 64 active nesting steps while parsing
@@ -130,7 +121,7 @@ A window's frames share the same helper threads for long loops whose items don't
 
 **Block entity caches** are always on: they leave the picture as it is. Settled shulkers, pots and bells, closed chests, and statue geometry are cached; active animations keep their regular path. Banner poles are cached while flags and patterns still update. Nearby static models are prepared independently of the block-level frustum and stored in per-section GPU buffers, including when entity culling is enabled. Camera motion updates one shared transform containing the integer camera block and its fractional offset; the shader subtracts section origins in integer coordinates before converting to floats. Camera rotation changes only the visible section draw list. Mesh/light and block-entity membership revisions invalidate only their own section, and membership reconciliation runs only when the global membership revision changes. Each new atlas identity invalidates cached UV geometry even when sprite rectangles are unchanged. The static pipeline skips blending for opaque and cutout models; resource-pack sprites with fractional alpha stay on the ordinary blended path. The benchmark summary reports snapshot rebuilds, CPU snapshot bytes, GPU bytes written, and static/dynamic block entities drawn. This remains a separate entity draw, not geometry merged into terrain section meshes. When shader-pack callbacks are required, cached model vertices use the regular per-frame entity buffer instead.
 
-Static sign text also uses the section buffers. Glowing text has an outline within 16 blocks or when viewed through a spyglass in first person. If its dye colour resolves to black, the outline stays visible at any distance. Obfuscated text, text drawn from a pack's font pages and signs that require shader-pack callbacks use the regular entity buffer. Beds and sign boards already use the terrain's block models in 26.3; Mojang removed the bed block entity and moved beds and signs to block models in 26.2 ([release notes](https://www.minecraft.net/en-us/article/minecraft-java-edition-26-2)), so they have no separate renderer cache switch.
+Static sign text also uses the section buffers. Glowing text has an outline within 16 blocks or when viewed through a spyglass in first person. If its dye colour resolves to black, the outline stays visible at any distance. Obfuscated text, text drawn from a pack's font pages and signs that require shader-pack callbacks use the regular entity buffer. Beds and sign boards already use the terrain's block models in 26.4.1; Mojang removed the bed block entity and moved beds and signs to block models in 26.2 ([release notes](https://www.minecraft.net/en-us/article/minecraft-java-edition-26-2)), so they have no separate renderer cache switch.
 
 **Translucent batching** (always on where the device can) gives water, glass, ice and other translucent quads a vertex buffer of their own, with pages up to 2 GiB, and their sorted indices the same: the back-to-front list then stays in one page and goes out in a few draw calls instead of switching pages every few sections. The picture is the same and frames come faster, most over water and at high render distances (RTX 4090 at 1080p: 4 to 16% more FPS at render distance 32; over the ocean at 64, 354 draw calls a frame instead of 3,832 and 43% more FPS); it costs a little video memory, as solid and translucent quads no longer share free space (terrain meshes take 1 to 15% more at render distance 32, 5 to 10% more at 64). The large pages shrink once the view has settled (a second after terrain stops arriving): one much larger than what it holds, as after a teleport or a lower render distance, moves into a page of the right size, about 32 MiB a frame. It needs indirect draws with first-instance support. On desktop OpenGL it also needs version 4.3 or newer and a working `glMultiDrawElementsIndirect` entry point. Older contexts keep the shared layout. A `shaders/` pack's terrain and shadow passes, and the `[shadow]` pass of one of Horizon's own packs, draw flat where the device can, reading translucent quads beside their section's solid ones: while such a pack runs they go back there. Such a pack picked at the start has the world laid out for it from the first; switching to or from one later meshes the world again.
 
@@ -146,6 +137,12 @@ With HDR on and no shader pack or a 0.2 one, the frame is drawn in layers ([hdr-
 HDR's light sources shine by the kind of light rather than its level (`mesher::hdr_tier`): the sun most, then glowstone, campfires and the soul fires, then flames and lava, torch and candle flames among them (particles too), then faint glowers such as a redstone torch or magma; glow lichen stays as in SDR. Each tier has its gain on the float frame, in multiples of paper white and the same on every display (1.6, 2.4, 2.8 and 4 from faint to the sun, whose disc shows instead vanilla's colour, sky and sun clipped at white, with white at the scene's peak or, on a display above it, at the display's (below)), and the brightness its lift starts and ends at, the texel's own before lighting, so a light source lifts alike at any light level and on every face (`hdr_look.wgsl`). On the float frame a placed block's light is also the same on every face: vanilla shades a block's faces (1 on top, 0.8 north and south, 0.6 east and west, 0.5 below) and darkens them by the lightmap, which left glowstone at its tier's brightness only on top and a ceiling lamp under paper white, so a texel now leaves that shading, ambient occlusion and its light level's darkening behind by how far it lifts, before its gain (`hdr_unshade`). It keeps what dims all light, the Darkness effect and a wither's bar: its brightest channel goes to the lightmap's at full light, which is 1 without them. Only its brightness changes; its hue stays the one SDR shows for that face. A fully lifted texel shines the same from every side; a texel that doesn't lift, and every block that gives no light, is drawn as in SDR. That covers placed blocks: sections, lava, distant terrain. Dropped, framed and held items and block entities such as the conduit keep their shading: their colour is the item's own, not shading the shader could divide out, and an item lying in the dark lights nothing, so it shouldn't glow as if it did; `HORIZON_HDR_DEBUG=1` greys what isn't lifted and tints what is magenta. On the float frame **Peak Brightness** above the scene's peak (1000 nits at a paper white of 203) moves only the sun's disc: its white is the display's peak, up to 2000 nits at a paper white of 203 (`hdr_look.wgsl` `HDR_SUN_CAP`), and everything else is drawn as at 1000, so from 2000 up nothing changes. The frame doesn't say which pixel is the disc, so light that adds up past the scene's peak (additive particles over a light source, lightning's quads over a bright background, the moon over a bright sky) is held at the disc's white there too, where a display at the scene's peak holds it at that peak.
 
 Which settings each page shows, their descriptions and costs are in `crates/horizon-client-render/src/graphics_ui.rs` (`rows`); `graphics_style.rs` holds its colours, sizes and controls.
+
+## Input latency
+
+A frame used to read the mouse and then wait for the GPU or the display, so its view was old by that wait. With Low Latency (on by default) the wait comes first (`low_latency.rs`): from how long the last frames waited, the next one starts that much later, with a little to spare so that the GPU never runs dry. Without VSync one frame is queued on the GPU at most, where it was two; with VSync the display still paces the frames and its queue is unchanged. A game held back by its CPU or by a frame rate limit waits for neither and is not delayed. The delay moves gently, since frames start as unevenly as it changes, and is cut at once only when a frame came too late to wait. Frame generation, splitscreen and video export pace their frames themselves.
+
+For A/B runs, `HORIZON_LOW_LATENCY=0` or `1` overrides the setting and `HORIZON_LOW_LATENCY=wait` keeps two frames queued. With `HORIZON_LATENCY=1`, `horizon-ctl stats` and `bench` report `input_age`: milliseconds from reading the mouse until the GPU has drawn that frame. The display's own delay comes on top.
 
 ## Player skins
 
@@ -171,9 +168,9 @@ Hidden and Hollow also cover the side faces two mangrove roots share. Vanilla sk
 
 A full opaque cube means `RenderShape::Model`, `can_occlude`, `solid_render` and a full collision shape. Glass, water, slabs, stairs, chests and unknown or partial models are not opaque neighbours, so they always expose a leaf. Missing chunks, missing sections, the column's Y limits, section boundaries and the mask's outer shell are unknown rather than assumed to continue, so nothing is hidden at an edge the worker cannot see (or that the neighbouring section may not have meshed yet). Replacing vanilla leaf textures or their sampling metadata keeps every mode available. The holes in a texture affect how much of the canopy you see through it, so try **Off** if a pack looks too sparse or dense. A pack that replaces leaf blockstates or models, overrides unknown leaf assets, filters leaf assets, applies connected textures to leaves or cannot be inspected disables leaf culling, mangrove roots included. A pack that changes only the roots keeps the selected mode. When Leaf Culling is unavailable, its description names the first pack that prevents it and explains why. Removing the incompatible packs restores the selected mode.
 
-## Simple distant mobs
+## Simplify Mobs Past
 
-**Simple Distant Mobs** (Performance, under Far Detail; a slider from Off to 64 blocks, off by default) draws mobs and other players past that distance with less detail: **past it you don't see what another player or a mob holds, or the armour it wears.** It is stored as `simpleDistantMobs` in `horizon-graphics.txt`, and no preset changes it. It only changes drawing.
+**Simplify Mobs Past** (Performance, under Far Detail; a slider from Never to 64 blocks, Never by default) draws mobs and other players past that distance with less detail: **past it you don't see what another player or a mob holds, or the armour it wears.** It is stored as `simpleDistantMobs` in `horizon-graphics.txt`, and no preset changes it. It only changes drawing.
 
 - A far mob is posed once in four frames, a quarter of them each frame. Its limbs and head hold that pose in between, while it still moves and turns every frame. Light and texture changes can be three frames late.
 - Its armour and held items are not drawn, nor another player's armour, ears, shoulder parrots and stuck arrows. What makes a mob look like itself stays: wool, markings, a slime's outer shell, glowing eyes, clothing, saddles, a horse's or wolf's body armour, a llama's carpet, capes and elytra.
@@ -182,21 +179,22 @@ A full opaque cube means `RenderShape::Model`, `can_occlude`, `solid_render` and
 
 A mob is near again once it is four blocks inside the distance.
 
-## Simple distant decorations
+## Simplify Decorations Past
 
-**Simple Distant Decorations** (Performance, under Far Detail; a slider of Off, 8, 16, 24, 32 or 48 blocks, off by default) draws decorations past that distance with less detail: signs without their text, item frames without their items (framed maps stay), armor stands with empty hands, and banners that do not wave. An invisible item frame shows nothing past the distance unless it holds a map. It is stored as `simpleDistantDecorations` in `horizon-graphics.txt`, and no preset changes it. The distance is in blocks because vanilla stops drawing signs and banners at 64. A thing switches 2 blocks past the distance and switches back at it.
+**Simplify Decorations Past** (Performance, under Far Detail; a slider of Never, 8, 16, 24, 32 or 48 blocks, Never by default) draws decorations past that distance with less detail: signs without their text, item frames without their items (framed maps stay), armor stands with empty hands, and banners that do not wave. An invisible item frame shows nothing past the distance unless it holds a map. It is stored as `simpleDistantDecorations` in `horizon-graphics.txt`, and no preset changes it. The distance is in blocks because vanilla stops drawing signs and banners at 64. A thing switches 2 blocks past the distance and switches back at it.
 
-## Simple distant chunks
+## Simplify Chunks Past
 
-**Simple Distant Chunks** (Performance, under Far Detail; a slider from Off to 64 chunks, off by default) meshes full chunks past that distance with less detail. It is stored as `simpleDistantChunks` in `horizon-graphics.txt`, and no preset changes it. It changes only section meshes, not far terrain.
+**Simplify Chunks Past** (Performance, under Far Detail; a slider from Never to 64 chunks, Never by default) meshes full chunks past that distance with less detail. It is stored as `simpleDistantChunks` in `horizon-graphics.txt`, and no preset changes it. It changes only section meshes, not far terrain.
 
 - Small plants are left out: short and tall grass, ferns, flowers, bushes, saplings, mushrooms, and nether roots, sprouts and fungi. Crops, stems, sugar cane, bamboo, vines, kelp, tall flowers, petals, leaf litter and anything with light, fluid or a block entity stay.
 - Leaves draw solid, as with Cutout Leaves off.
-- Light is flat, as with Smooth Lighting off: no soft shading in corners and crevices.
 - Each block takes its state's first model, so textures that are turned or mirrored at random (grass tops, stone, sand) repeat.
 - Neighbouring faces with the same texture, light and tint are merged into larger ones, which is where most of the frame time is saved. Single bright or dark pixels can show along the merged edges.
 
-Under a shader pack or ray tracing, lighting stays smooth, textures stay varied and nothing is merged.
+Under a shader pack or ray tracing, textures stay varied and nothing is merged.
+
+**Simplify Lighting Past** (its own slider beside it, from Never to 64 chunks, Never by default, stored as `simpleDistantLighting`) lights chunks past its distance flat, as with Smooth Lighting off: no soft shading in corners and crevices. Their faces with the same texture, light and tint merge, for more frame rate and less memory. It switches distance as Simplify Chunks Past does, and does nothing under a shader pack or ray tracing.
 
 A chunk meshes this way once it is more than the distance plus two chunks away, and in full again when it comes within the distance. A chunk that only moves away keeps its full mesh until something else meshes it again, so memory is saved on chunks first meshed far off and never more is used than with the setting off.
 

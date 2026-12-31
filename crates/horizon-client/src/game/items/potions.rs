@@ -759,11 +759,9 @@ fn slot_group_covers(group: &str, slot: &str) -> bool {
     }
 }
 
-/// Whether any `damage_protection` effect on the equipment reads the
-/// location (a `location_check` anywhere in its requirements): vanilla
-/// recomputes `getDamageProtection` per hit against the live level, so a
-/// cached table would go stale when the player crosses where that check
-/// changes; such equipment bypasses the cache instead.
+/// Vanilla recomputes `getDamageProtection` per hit against the live level.
+/// Bypass the cache when a location check or an environment attribute in
+/// the requirements can change independently of the equipment.
 pub(super) fn protection_reads_location(
     equipment: &[Option<ItemStack>],
     enchantments: &horizon_items::enchant::Enchantments,
@@ -771,13 +769,13 @@ pub(super) fn protection_reads_location(
     fn reads_location(v: &serde_json::Value) -> bool {
         match v {
             serde_json::Value::Array(a) => a.iter().any(reads_location),
-            serde_json::Value::Object(o) => {
-                o.get("type").and_then(serde_json::Value::as_str)
-                    == Some("minecraft:location_check")
-                    || o.get("condition").and_then(serde_json::Value::as_str)
-                        == Some("minecraft:location_check")
-                    || o.values().any(reads_location)
-            }
+            serde_json::Value::Object(o) => match v["type"].as_str().or(v["condition"].as_str()) {
+                Some("minecraft:location_check" | "location_check") => true,
+                Some("minecraft:random_chance" | "random_chance") => {
+                    horizon_client::enchant::chance_uses_place(&v["chance"])
+                }
+                _ => o.values().any(reads_location),
+            },
             _ => false,
         }
     }
@@ -2737,7 +2735,7 @@ impl Game<'_> {
                 for z in (at.z - 0.125).floor() as i32..=(at.z + 0.125).floor() as i32 {
                     if let Some(column) = horizon_client::motion::bubble_column_at(
                         &self.world,
-                        self.pack.assets.registry,
+                        &self.pack.assets.registry,
                         self.res.facts(),
                         self.collision,
                         horizon_core::position::BlockPos::new(x, y, z),
@@ -3632,7 +3630,7 @@ mod tests {
                 (0, 0),
                 std::sync::Arc::new(horizon_client::chunk::Chunk::empty(0, 0)),
             );
-            let registry = game.pack.assets.registry;
+            let registry = &game.pack.assets.registry.clone();
             let mut lift = registry
                 .state(registry.default_state("minecraft:bubble_column").unwrap())
                 .unwrap()

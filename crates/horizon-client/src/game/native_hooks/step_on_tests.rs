@@ -245,7 +245,7 @@ fn check_contacts(game: &mut Game<'_>, client: bool, probe: &Probe) {
     let epoch = game.native_lifecycle.epoch().unwrap();
     game.streaming
         .insert_remote(&mut game.world, Chunk::empty(0, 0));
-    let registry = game.pack.assets.registry;
+    let registry = game.pack.assets.registry.clone();
     let state = |name| registry.default_state(name).unwrap();
     let set = |game: &mut Game<'_>, y, name| {
         game.world.set(8, y, 8, state(name)).unwrap();
@@ -375,8 +375,8 @@ fn check_server_entities(game: &mut Game<'_>, probe: &Probe) {
     )
     .unwrap()
     .unwrap();
-    let registry = game.pack.assets.registry;
-    let land_box = |game: &mut Game<'_>, id, floor| {
+    let registry = game.pack.assets.registry.clone();
+    let land_box = |game: &mut Game<'_>, id, floor, health| {
         game.world
             .set(8, 63, 8, registry.default_state(floor).unwrap())
             .unwrap();
@@ -387,24 +387,30 @@ fn check_server_entities(game: &mut Game<'_>, probe: &Probe) {
             Vec3::new(0.0, -0.3, 0.0),
             0.0,
         );
-        item.health = 2;
+        item.health = health;
         game.dropped.push(item);
         in_level(Some(OVERWORLD), || game.tick_items());
     };
     // Only the pad consumes the landing box. On stone the same step damage
     // kills it and spills the contents.
-    land_box(game, 94, PAD);
+    land_box(game, 94, PAD, 2);
     assert!(probe.take().is_empty(), "consumed item must not step");
     assert!(game.dropped.is_empty(), "consumed box must not spill");
-    land_box(game, 92, "minecraft:stone");
-    assert!(matches!(
-        probe.take().as_slice(),
-        [Heard::Step { entity, client: false, .. }] if entity.id() == 92
-    ));
-    assert_eq!(game.dropped.len(), 1);
-    let spilled = &game.dropped[0];
-    assert_eq!(spilled.stack.item.as_ref(), "minecraft:dirt");
-    assert_eq!(spilled.stack.count, 2);
+    // A box loaded with `Health` 0 lives until that step.
+    for (box_id, health) in [(92, 2), (95, 0)] {
+        land_box(game, box_id, "minecraft:stone", health);
+        assert!(matches!(
+            probe.take().as_slice(),
+            [Heard::Step { entity, client: false, .. }] if entity.id() == box_id
+        ));
+        assert_eq!(game.dropped.len(), 1);
+        let spilled = &game.dropped[0];
+        assert_eq!(spilled.stack.item.as_ref(), "minecraft:dirt");
+        assert_eq!(spilled.stack.count, 2);
+        if health > 0 {
+            game.dropped.clear();
+        }
+    }
 
     // Repeating the same tick may skip an inert vanilla floor. The glass
     // listener still has to see a stationary mannequin on every tick.

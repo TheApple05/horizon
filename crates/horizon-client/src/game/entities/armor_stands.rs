@@ -1797,7 +1797,7 @@ impl Game<'_> {
         }
         let (world, registry, facts, collision, climbing, movement) = (
             &self.world,
-            self.pack.assets.registry,
+            &self.pack.assets.registry,
             self.res.facts(),
             self.collision,
             world_climbing!(self),
@@ -1905,7 +1905,7 @@ impl Game<'_> {
         let saved = ["minecraft:on_fire", "minecraft:in_fire"]
             .map(|damage| self.saved_refuses_damage(id, damage, false));
         let tags = world_items!(self);
-        let registry = self.pack.assets.registry;
+        let registry = &self.pack.assets.registry;
         let block_registries = &self.pack.block_registries;
         let hooks = &self.damage_hooks;
         if let Some(damage_type) = self.armor_stands[i].environment_tick_with_hook(
@@ -2101,7 +2101,7 @@ impl Game<'_> {
             })
         };
         let put_out_by = if a.fire_ticks > 0 && !Entity::no_physics(a, a.no_physics) {
-            let registry = self.pack.assets.registry;
+            let registry = &self.pack.assets.registry;
             let fall = a.enchantment_fall_distance;
             horizon_client::block_contact::put_out_by(
                 a.previous,
@@ -2183,12 +2183,12 @@ impl Game<'_> {
         let stand_box = stand.bounds();
         let vehicle = stand.vehicle;
         let mut applied = Vec::new();
-        for (j, cart) in self.carts.iter().enumerate() {
+        for (j, cart, cart_box) in self.carts_meeting(stand_box) {
             let Some(shove) = armor_stand_cart_shove(
                 stand_pos,
                 stand_box,
                 cart.position,
-                cart.bounds(),
+                cart_box,
                 cart.kind,
                 vehicle == Some(cart.id),
             ) else {
@@ -2836,7 +2836,7 @@ impl Game<'_> {
             let armor = matches!(slot, "head" | "chest" | "legs" | "feet");
             let hand = matches!(slot, "mainhand" | "offhand");
             for (id, level) in stack.enchantments() {
-                let Some(def) = self.res.stations().enchantments.get(id) else {
+                let Some(def) = world_stations!(self).enchantments.get(id) else {
                     continue;
                 };
                 if !def.slots.iter().any(|s| {
@@ -2868,22 +2868,21 @@ impl Game<'_> {
         } else {
             format!("minecraft:{damage_type}")
         };
+        let pos = self.armor_stands[i].position;
+        let place = self.hit_place(Some([pos.x, pos.y, pos.z]));
         let ctx = horizon_client::enchant::EffectContext {
-            items: Some(self.res.items()),
+            items: Some(world_items!(self)),
             damage_type: Some(&canonical),
             is_direct: attacker.is_some(),
             this: Some("minecraft:armor_stand"),
             attacker: attacker.as_deref(),
             direct_attacker: attacker.as_deref(),
             // `Enchantment.damageContext`: ORIGIN is the stand's position.
-            origin: Some([
-                self.armor_stands[i].position.x,
-                self.armor_stands[i].position.y,
-                self.armor_stands[i].position.z,
-            ]),
+            origin: place.origin,
+            place: Some(&place),
             ..Default::default()
         };
-        let ench = &self.res.stations().enchantments;
+        let ench = &world_stations!(self).enchantments;
         let rng = &mut self.world.random;
         for (req, level) in checks {
             if req.is_none_or(|r| ench.condition(&r, level, &ctx, rng)) {
@@ -2989,7 +2988,7 @@ impl Game<'_> {
             let light = self.world.light(probe[0], probe[1], probe[2]);
             let packed = a.render_light(light);
             let at = p.as_vec3();
-            // Simple Distant Decorations: past it the hands are empty.
+            // Simplify Decorations Past: past it the hands are empty.
             let far = self.distant_entities.borrow_mut().is_far(
                 a.id,
                 p.length_squared(),
@@ -3019,7 +3018,8 @@ impl Game<'_> {
                 let mut models = self.skin_models.borrow_mut();
                 let mut frame = self.skin_frame.borrow_mut();
                 let mark = frame.mark();
-                let mut skin = horizon_client::mobs::skin::Skin::new(&mut models, &mut frame);
+                let mut skin = horizon_client::mobs::skin::Skin::new(&mut models, &mut frame)
+                    .with_bounds(self.needs_skinned_bounds());
                 body_end = self.kept_armor_stand(
                     a,
                     (at, local),
@@ -3143,7 +3143,7 @@ impl Game<'_> {
         a: &ArmorStand,
         base: glam::Mat4,
         packed: u32,
-        // Simple Distant Decorations: empty hands.
+        // Simplify Decorations Past: empty hands.
         far: bool,
         // The parts a mod's `render_living_pre` hid.
         hidden: &HiddenParts,

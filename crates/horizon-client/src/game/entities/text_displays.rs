@@ -154,6 +154,10 @@ impl RemoteTextDisplay {
     pub(super) fn position(&self) -> glam::DVec3 {
         self.position
     }
+    /// The pose of this tick, not of the frame between two.
+    pub(super) fn tick_rotation(&self) -> [f32; 2] {
+        self.rotation
+    }
     fn progress(&self, partial: f32) -> f32 {
         if self.duration <= 0 {
             1.0
@@ -367,12 +371,17 @@ impl Game<'_> {
     ) {
         let angles = self.display_camera_angles();
         let scale = self.view_scale();
+        // Asked while the displays are still in place, for a mod that reads them.
+        let looks = if Self::item_looks_change() {
+            self.display_item_looks(camera, partial, scale)
+        } else {
+            Default::default()
+        };
         let mut displays = std::mem::take(&mut self.text_displays);
         let renderer = &self.pack.item_renderer;
         let mut items =
             horizon_client::item_render::ItemDisplayFrame::new(renderer, &self.gui.atlas.sprites);
         let lights = horizon_client::block_entity_render::diffuse_lights(self.nether_lighting());
-        let hdr_on = self.renderer.as_ref().is_some_and(|r| r.hdr_on());
         for shows in [Shows::Block, Shows::Item] {
             let (kind, span) = if shows == Shows::Block {
                 ("minecraft:block_display", "eg_block_displays")
@@ -467,14 +476,16 @@ impl Game<'_> {
                     let pose = matrix * glam::Mat4::from_rotation_y(std::f32::consts::PI);
                     let item_start = out.len();
                     self.mark_material(item_start, &stack.item, EntityKind::Item);
-                    if let Some(model) = renderer.resolve_static_stack(stack, context) {
-                        let hdr = self.item_hdr(&stack.item, hdr_on);
+                    let drawn = looks
+                        .get(id)
+                        .map_or_else(|| self.drawn_stack(stack), std::borrow::Cow::Borrowed);
+                    if let Some((model, hdr)) = self.static_item_for_draw(&drawn, context) {
                         let mut sink = self.item_world_sink(hdr, light, lights, out);
                         items.submit(model, &self.item_host(), pose, &mut sink);
                     } else {
                         // updateForNonLiving: seed a dynamic model by the entity id.
-                        let state = self.resolve_item_uncached_into(
-                            stack,
+                        let state = self.resolve_drawn_into(
+                            &drawn,
                             context,
                             None,
                             *id,
@@ -524,6 +535,30 @@ impl Game<'_> {
             }
         }
         replaced
+    }
+    /// What the mods' item looks answer for the item displays on screen.
+    fn display_item_looks(
+        &self,
+        camera: glam::DVec3,
+        partial: f64,
+        scale: f64,
+    ) -> std::collections::HashMap<i32, horizon_client::items::ItemStack> {
+        let mut looks = std::collections::HashMap::new();
+        for (&id, display) in &self.text_displays {
+            let Some(stack) = display
+                .item
+                .as_ref()
+                .filter(|_| display.shows == Shows::Item)
+            else {
+                continue;
+            };
+            let position = display.previous.lerp(display.position, partial);
+            let sight = self.display_sight(camera, position, &display.data, scale);
+            if sight.is_some_and(|s| s.camera) {
+                looks.insert(id, self.drawn_stack(stack).into_owned());
+            }
+        }
+        looks
     }
     /// `TextDisplayRenderer.submitInner` uses zero for the text outline color.
     pub(super) fn text_display_geometry(

@@ -33,7 +33,7 @@ pub(crate) struct Installed {
     pub(crate) registry_keys: horizon_mod_runtime::registry_keys::Requests,
     pub(crate) effects: OnceLock<horizon_mod_runtime::registry_keys::Effects>,
     pub(crate) resolved_block_entity_types: OnceLock<horizon_mod_runtime::registry_keys::Names>,
-    pub(crate) fluids: OnceLock<horizon_mod_runtime::registry_keys::Names>,
+    pub(crate) fluids: OnceLock<horizon_mod_runtime::registry_keys::Fluids>,
     pub(crate) resolved_items: OnceLock<horizon_mod_runtime::registry_keys::Names>,
     pub(crate) resolved_game_events: OnceLock<horizon_mod_runtime::registry_keys::Names>,
     pub(crate) resolved_entity_types: OnceLock<horizon_mod_runtime::registry_keys::Names>,
@@ -45,6 +45,7 @@ pub(crate) struct Installed {
     pub(crate) mod_hooks: HashMap<&'static str, ModHookRoute>,
     pub(crate) arm_poses: Vec<crate::client::arm_pose::PoseInfo>,
     pub(crate) structure_types: Vec<crate::world::structure_type::StructureTypeInfo>,
+    pub(crate) pool_element_types: Vec<(String, Arc<dyn crate::PoolElementType>)>,
     pub(crate) structure_candidates: Vec<crate::world::structure_candidate::StructureCandidateInfo>,
     pub(crate) structure_placement_types:
         Vec<crate::world::structure_placement_type::StructurePlacementTypeDeclaration>,

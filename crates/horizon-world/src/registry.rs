@@ -24,7 +24,24 @@ use {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct BlockStateId(pub u32);
 
-pub struct BlockRegistry {
+/// An immutable numeric table together with one installation's write-once worker data.
+/// Cloning shares that installation. State lookups still only borrow it.
+#[derive(Clone)]
+pub struct BlockRegistry(std::sync::Arc<RegistryInstallation>);
+
+impl std::ops::Deref for BlockRegistry {
+    type Target = RegistryInstallation;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+/// Shared by the game and by every binding prepared from the same registry.
+#[doc(hidden)]
+pub struct RegistryInstallation {
+    // For narrow caches (movement and network stamps) that can store only a
+    // number, never reuse the address of a previously released registry.
+    id: usize,
     /// Game-owned, immutable mod worker metadata for this numeric registry snapshot.
     /// Filled at resource resolution before any worker can use it; never shared across registries.
     pub mod_worker_resource: std::sync::OnceLock<std::sync::Arc<dyn std::any::Any + Send + Sync>>,
@@ -38,15 +55,13 @@ pub struct BlockRegistry {
         >,
     >,
     data: std::sync::Arc<data::Data>,
-    /// Saved palette entries by the NBT they came from ([`Self::saved_state_id`]).
+    /// Saved palette entries by the NBT they came from ([`BlockRegistry::saved_state_id`]).
     /// A saved area repeats the same dozen states in every section of every
     /// column; this outlives one column, unlike the cache it replaces.
     saved_states: saved_cache::SavedStates,
 }
-// Bound retained cache entries across all registries, even registries leaked by
-// asset loading. Slots are not reclaimed when a registry is dropped.
+// Bound retained cache entries across all live registries.
 static SAVED_STATE_SLOTS: AtomicUsize = AtomicUsize::new(0);
-
 const MAX_SAVED_STATES: usize = 8192;
 
 fn saved_state_slots_left() -> bool {
@@ -69,8 +84,8 @@ fn reserve_saved_state_slot() -> bool {
     false
 }
 
-fn release_saved_state_slot() {
-    SAVED_STATE_SLOTS.fetch_sub(1, Ordering::Relaxed);
+fn release_saved_state_slots(count: usize) {
+    SAVED_STATE_SLOTS.fetch_sub(count, Ordering::Relaxed);
 }
 
 // Bound both the count and size of cached keys. Unusual or oversized NBT is
@@ -257,13 +272,29 @@ impl BlockRegistry {
         {
             return Err(invalid("registry is missing block defaults"));
         }
-        Ok(Self {
-            data: std::sync::Arc::new(result),
+        Ok(Self::from_data(std::sync::Arc::new(result)))
+    }
+    fn from_data(data: std::sync::Arc<data::Data>) -> Self {
+        static NEXT: AtomicUsize = AtomicUsize::new(1);
+        let id = NEXT
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+            .expect("block registry generations exhausted");
+        Self(std::sync::Arc::new(RegistryInstallation {
+            id,
+            data,
             mod_worker_resource: std::sync::OnceLock::new(),
             code_block_owners: std::sync::OnceLock::new(),
             structure_block_entity_transform: std::sync::OnceLock::new(),
             saved_states: Default::default(),
-        })
+        }))
+    }
+    /// Whether bindings may share installation-specific worker resources, not just numeric ids.
+    pub fn same_installation(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &other.0)
+    }
+    /// A process-local stamp for caches that must not confuse two installations.
+    pub fn installation_id(&self) -> usize {
+        self.0.id
     }
     /// An identity for caching derived data from this immutable numeric state table.
     pub fn state_table_identity(&self) -> std::sync::Weak<dyn Send + Sync> {
@@ -1047,6 +1078,24 @@ mod tests {
     }
 
     #[test]
+    fn a_section_keeps_its_installation_alive_without_borrowing_the_loader() {
+        let owner = registry();
+        let worker = std::sync::Arc::new(String::from("loaded"));
+        let weak = std::sync::Arc::downgrade(&worker);
+        assert!(owner.mod_worker_resource.set(worker).is_ok());
+        let section = crate::chunk::BlockSection::uniform(BlockStateId(0), &owner).unwrap();
+        let cloned = owner.clone();
+        drop(owner);
+        assert!(section.registry().same_installation(&cloned));
+        assert!(!section.registry().same_installation(&registry()));
+        drop(cloned);
+        let resource = section.registry().mod_worker_resource.get().unwrap();
+        assert_eq!(resource.downcast_ref::<String>().unwrap(), "loaded");
+        drop(section);
+        assert!(weak.upgrade().is_none());
+    }
+
+    #[test]
     fn saved_cache_is_bounded_and_registry_local_under_concurrency() {
         let registry = registry();
         // Retained entries answer for their own NBT only.
@@ -1087,5 +1136,11 @@ mod tests {
             other.saved_state_id(&state("test:log", &[])),
             Some(BlockStateId(0))
         );
+        drop(registry);
+        // A finished game gives its budget back. A newly looked-up
+        // missing state can now be retained by the surviving registry.
+        let missing = state("test:absent", &[]);
+        assert_eq!(other.saved_state_id(&missing), None);
+        assert_eq!(other.saved_states.get(&missing), Some(None));
     }
 }

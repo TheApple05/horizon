@@ -30,7 +30,7 @@ fn server_sends(game: &mut Game<'_>, pos: [i32; 3], state: BlockStateId) {
 fn lever_on(game: &Game<'_>) -> bool {
     let [x, y, z] = LEVER;
     let state = game.world.block(x, y, z);
-    let registry = game.pack.assets.registry;
+    let registry = &game.pack.assets.registry;
     registry.state(state).unwrap().properties["powered"] == "true"
 }
 
@@ -237,9 +237,9 @@ fn attacking_a_marked_ghost_over_air_is_a_miss() {
         draw_marked(game, NEAR, stone);
         game.remote_continue_attack(true);
         assert_eq!(digs(reader), [(2, COVER)], "ABORT_DESTROY_BLOCK");
-        assert_eq!(game.clicks.miss_time, 0);
+        assert_eq!(game.hand_input.clicks.miss_time, 0);
         game.remote_start_attack();
-        assert_eq!(game.clicks.miss_time, 10);
+        assert_eq!(game.hand_input.clicks.miss_time, 10);
         assert_eq!(digs(reader), []);
     });
 }
@@ -275,8 +275,7 @@ fn a_marked_ghosts_new_state_is_picked_and_filled_by_its_shape() {
         game.pick_tick_targets();
         assert!(game.client_set_block(NEAR, slab));
         assert_eq!(picked(game), Some(NEAR), "still marked");
-        let outline = &mut game.settings.extras.pvp.outline;
-        (outline.custom, outline.fill) = (true, Some(Colour::Red));
+        game.settings.extras.pvp.outline.fill = Some(Colour::Red);
         let mut fill = Vec::new();
         game.outline_fill(&[[0.0; 6]], glam::DVec3::ZERO, &mut fill);
         let lowest = fill.iter().map(|v| v.pos[1]).reduce(f32::min).unwrap();
@@ -295,10 +294,14 @@ fn an_items_ray_is_the_ordinary_pick_without_a_marked_ghost_on_it() {
     with_lever(|game, _| {
         // Above the ray. Stone: a ghost of the server's own air would be no ghost.
         draw_marked(game, [9, 68, 8], state(game, "minecraft:stone"));
-        game.tick_hit.set(Some(None));
+        game.crosshair
+            .block
+            .set(crate::game::client_targeting::Pick::Fixed(None));
         assert!(game.pick_without_ghosts().is_none(), "the tick's pick");
         hide(game);
-        game.tick_hit.set(Some(None));
+        game.crosshair
+            .block
+            .set(crate::game::client_targeting::Pick::Fixed(None));
         let own = game.pick_without_ghosts().map(|hit| hit.pos);
         assert_eq!(own, Some(COVER), "traced past the ghost on the ray");
     });

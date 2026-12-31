@@ -272,8 +272,9 @@ impl Game<'_> {
             return;
         }
         // Entity.baseTick.
+        let cooldown_done = &self.creatures.boarding_cooldown_done;
         for m in &mut self.mobs {
-            if m.extra.boarding_cooldown > 0 {
+            if !cooldown_done.contains(&m.id) && m.extra.boarding_cooldown > 0 {
                 m.extra.boarding_cooldown -= 1;
             }
         }
@@ -409,8 +410,12 @@ impl Game<'_> {
         }
         self.note_mob_passengers();
         let blocked = self.mobs_below_off_level();
+        let cooldown_done = &self.creatures.boarding_cooldown_done;
         for m in &mut self.mobs {
-            if !blocked.contains(&m.id) && m.extra.boarding_cooldown > 0 {
+            if !blocked.contains(&m.id)
+                && !cooldown_done.contains(&m.id)
+                && m.extra.boarding_cooldown > 0
+            {
                 m.extra.boarding_cooldown -= 1;
             }
         }
@@ -431,8 +436,6 @@ impl Game<'_> {
                 count,
                 horizon_client::mobs::drops::is_animal(rider.species()),
             )
-        } else if vehicle.species() == Species::HappyGhast {
-            riders::happy_ghast_attachment(seat)
         } else {
             riders::passenger_attachment_at(vehicle, seat)
         }
@@ -1181,7 +1184,14 @@ impl Game<'_> {
         };
         horse.extra.trap = false;
         horse.extra.tame = true;
+        let was_baby = horse.is_baby();
         horse.extra.age = 0;
+        if was_baby {
+            self.leave_outgrown_boat(id);
+        }
+        let Some(horse) = self.mobs.iter().find(|m| m.id == id) else {
+            return;
+        };
         let at = [horse.position.x, horse.position.y, horse.position.z];
         self.spawn_bolt(at, true);
         let Some(skeleton) = self.trap_skeleton(at) else {

@@ -92,7 +92,7 @@ impl Game<'_> {
         let transformers = has("minecraft:block_transformer")
             .then(|| {
                 horizon_client::block_transform::Transformers::from_entries(
-                    self.pack.assets.registry,
+                    &self.pack.assets.registry,
                     files.entries("block_transformer"),
                     files.entries("worldgen/block_state_provider"),
                 )
@@ -301,6 +301,7 @@ impl Game<'_> {
         r.creative_drops = 0;
         self.ambience.moodiness = 0.0;
         r.position_sender = Default::default();
+        r.sent_movement.set(r.sent_movement.get().replaced());
         r.local_position_base = None;
         r.predictions.clear();
         r.cake_prediction = None;
@@ -465,6 +466,8 @@ impl Game<'_> {
     /// Every column goes with the client level. Returns the positions it
     /// freed (`forget_remote_columns`).
     pub(super) fn forget_all_remote_columns_body(&mut self) -> Vec<(i32, i32)> {
+        // The level is closing, so its entities go before the chunks under them.
+        self.tell_client_level_entities_leave();
         let mut gone = self.world.chunks.keys().copied().collect();
         let freed = self.forget_remote_columns(&mut gone, false);
         if let Some(r) = self.remote.as_mut() {
@@ -499,9 +502,7 @@ impl Game<'_> {
         // A window's columns leave only when the server says so (`SetChunkCacheRadius`,
         // `ForgetLevelChunk`): a render distance shrink's release waits for these unloads and a
         // quiet spell after them (`update_world`, #19332).
-        if self.release_when_settled && !freed_at.is_empty() {
-            self.release_last_unload = Some(std::time::Instant::now());
-        }
+        self.record_column_unload(!freed_at.is_empty());
         self.streaming
             .light_backlog_first(&mut self.world, gone.iter().copied());
         let freed =

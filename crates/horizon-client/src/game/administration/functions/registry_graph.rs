@@ -3,6 +3,8 @@
 //! This follows the holder positions in the 26.3 codecs, rather than treating arbitrary strings
 //! in JSON as references. Binding precedes cycle validation (`RegistryDataLoader` and
 //! `ReloadableServerRegistries`); tags obey pack order, `replace`, and optional entries.
+#[path = "registry_graph/cycles.rs"]
+mod cycles;
 #[path = "registry_graph/fields.rs"]
 mod fields;
 
@@ -769,6 +771,7 @@ impl Graph {
     fn validate(&mut self) -> Result<BoundTags, Error> {
         let tags = BoundTags(self.resolve_tags());
         let mut graph = BTreeMap::<Key, Vec<Edge>>::new();
+        let mut origins = BTreeMap::new();
         let mut missing = BTreeMap::<(Registry, bool), BTreeSet<String>>::new();
         let mut errors: Vec<_> = self.errors.values().cloned().collect();
         let mut faulty = self.errors.clone();
@@ -810,6 +813,13 @@ impl Graph {
                 }
             };
             for reference in references {
+                let reference = match reference {
+                    fields::Reference::Holder(reference) => reference,
+                    fields::Reference::Origin(path) => {
+                        origins.entry(key.clone()).or_insert(path);
+                        continue;
+                    }
+                };
                 let Some(id) = parse_identifier(&reference.name) else {
                     (faulty.entry(key.clone()))
                         .or_insert_with(|| format!("invalid identifier {}", reference.name));
@@ -876,7 +886,25 @@ impl Graph {
             );
         }
         let mut problems = Vec::new();
+        if !origins.is_empty() {
+            for (root, table) in &self.values {
+                // `LootDataType.TABLE`: the root table sets the context for
+                // all holders it validates. These are the sets without ORIGIN.
+                if root.registry == Registry::Table
+                    && matches!(
+                        table["type"].as_str().map(fields::kind),
+                        Some("empty" | "barter" | "entity_interact" | "enchanted_item")
+                    )
+                    && let Some(path) = required_origin(&graph, &origins, root)
+                {
+                    let problem = "Parameters [<parameter minecraft:origin>] are not provided in this context";
+                    faulty.insert(root.clone(), problem.to_owned());
+                    problems.push(format!("  {path}: [Error] {problem}"));
+                }
+            }
+        }
         let mut acyclic = BTreeSet::new();
+        let mut cycles = cycles::Report::default();
         for root in self
             .values
             .keys()
@@ -885,10 +913,10 @@ impl Graph {
             walk(
                 &graph,
                 root,
-                &root.path(),
+                None,
                 &mut BTreeMap::new(),
                 &mut acyclic,
-                &mut problems,
+                &mut cycles,
                 &mut |key, active, start| {
                     // One of the mods' files in the loop has to go: the one that closes it, if
                     // any, and a tag, which vanilla and other mods share, only for want of another.
@@ -911,63 +939,93 @@ impl Graph {
                 },
             );
         }
-        if problems.is_empty() {
-            Ok(tags)
-        } else {
-            let mut report = String::from("Found validation problems in loot data: :");
-            for problem in problems {
-                report.push('\n');
-                report.push_str(&problem);
+        let report = match (cycles.message(), problems.is_empty()) {
+            (None, true) => None,
+            (Some(report), true) => Some(report),
+            (cycle_report, false) => {
+                let mut report = cycle_report
+                    .unwrap_or_else(|| String::from("Found validation problems in loot data: :"));
+                for problem in problems {
+                    report.push('\n');
+                    report.push_str(&problem);
+                }
+                Some(report)
             }
+        };
+        if let Some(report) = report {
             Err(Error {
                 lines: vec![report],
                 binding: false,
                 faulty,
             })
+        } else {
+            Ok(tags)
         }
     }
+}
+
+/// `LootContextUser.validateContextUsage` through the holders that
+/// `Validatable.validateHolder` follows, including named number providers.
+fn required_origin(
+    graph: &BTreeMap<Key, Vec<Edge>>,
+    origins: &BTreeMap<Key, String>,
+    root: &Key,
+) -> Option<String> {
+    let mut pending = vec![(root, root.path())];
+    let mut seen = BTreeSet::new();
+    while let Some((key, path)) = pending.pop() {
+        if !seen.insert(key) {
+            continue;
+        }
+        if let Some(at) = origins.get(key) {
+            return Some(format!("{path}{at}"));
+        }
+        for edge in graph[key].iter().filter(|edge| edge.follow) {
+            pending.push((
+                &edge.target,
+                format!("{path}{}->{}", edge.path, edge.target.path()),
+            ));
+        }
+    }
+    None
 }
 
 fn walk(
     graph: &BTreeMap<Key, Vec<Edge>>,
     key: &Key,
-    path: &str,
+    parent: Option<&cycles::Step<'_>>,
     active: &mut BTreeMap<Key, usize>,
     acyclic: &mut BTreeSet<Key>,
-    problems: &mut Vec<String>,
+    cycles: &mut cycles::Report,
     closes_loop: &mut impl FnMut(&Key, &BTreeMap<Key, usize>, usize),
 ) {
     if acyclic.contains(key) {
         return;
     }
     active.insert(key.clone(), active.len());
-    let before = problems.len();
+    let before = cycles.count;
     for edge in &graph[key] {
         if !edge.follow {
             continue;
         }
-        let here = format!("{path}{}", edge.path);
+        let here = cycles::Step { parent, key, edge };
         if let Some(&start) = active.get(&edge.target) {
             closes_loop(key, active, start);
-            problems.push(format!(
-                "  {here}: [Error] {} of type minecraft:{} is recursively called",
-                edge.target.display_id(),
-                edge.target.registry.directory(),
-            ));
+            cycles.record(&here);
         } else {
             walk(
                 graph,
                 &edge.target,
-                &format!("{here}->{}", edge.target.path()),
+                Some(&here),
                 active,
                 acyclic,
-                problems,
+                cycles,
                 closes_loop,
             );
         }
     }
     active.remove(key);
-    if before == problems.len() {
+    if before == cycles.count {
         acyclic.insert(key.clone());
     }
 }

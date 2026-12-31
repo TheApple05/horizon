@@ -12,6 +12,65 @@ fn truth() -> Value {
 }
 
 #[test]
+fn environment_providers_are_checked_in_the_numeric_context_of_nested_loot() {
+    let mut graph = Graph {
+        fields: fields::Fields::new(Registries::default()),
+        ..Graph::default()
+    };
+    let key = Key::element(Registry::Modifier, "p:change".into());
+    let attribute = |id: &str| json!({"type":"environment_attribute", "attribute":id});
+    let from_float = |v: Value| json!({"type":"from_float", "input":v});
+    for (count, valid) in [
+        (from_float(attribute("gameplay/sky_light_level")), true),
+        (from_float(attribute("minecraft:visual/sun_angle")), true),
+        (attribute("gameplay/sky_light_level"), false),
+        (from_float(attribute("gameplay/fast_lava")), false),
+        (from_float(attribute("visual/sky_color")), false),
+        (from_float(attribute("other:visual/sun_angle")), false),
+        (from_float(json!({"type":"environment_attribute"})), false),
+    ] {
+        let modifier = json!({"type":"set_count", "count":count});
+        graph.values.insert(key.clone(), modifier.clone());
+        assert_eq!(graph.validate().is_ok(), valid, "{modifier}");
+    }
+}
+
+#[test]
+fn only_positional_environment_providers_require_an_origin_through_references() {
+    let mut graph = Graph::default();
+    let provider = Key::element(Registry::Float, "p:sample".into());
+    let attribute = |id: &str| json!({"type":"environment_attribute", "attribute":id});
+    graph.values.insert(
+        Key::element(Registry::Table, "p:trade".into()),
+        json!({"type":"minecraft:barter", "pools":[{
+            "rolls":{"type":"from_float", "input":"p:sample"}, "entries":[]
+        }]}),
+    );
+    graph
+        .values
+        .insert(provider.clone(), attribute("gameplay/sky_light_level"));
+    assert!(graph.validate().is_ok());
+    graph
+        .values
+        .insert(provider, attribute("visual/water_fog_end_distance"));
+    let problem = graph.validate().err().unwrap();
+    assert!(
+        problem
+            .lines
+            .iter()
+            .any(|line| line.contains("p:sample") && line.contains("minecraft:origin"))
+    );
+    // `LootItemRandomChanceCondition.validate` skips the chance provider.
+    graph.values.insert(
+        Key::element(Registry::Table, "p:trade".into()),
+        json!({"type":"barter", "pools":[{
+            "rolls":1, "condition":{"type":"random_chance", "chance":"p:sample"}, "entries":[]
+        }]}),
+    );
+    assert!(graph.validate().is_ok());
+}
+
+#[test]
 fn shared_targets_and_unknown_fields_are_not_cycles_or_references() {
     let mut graph = Graph::default();
     predicate(&mut graph, "minecraft:target", truth());
@@ -144,8 +203,31 @@ fn cycles_keep_the_vanilla_field_paths_from_each_root() {
         error.lines,
         [concat!(
             "Found validation problems in loot data: :\n",
-            "  {prg:loop@minecraft:predicate}.term->{prg:ref@minecraft:predicate}.terms[0]: [Error] prg:loop of type minecraft:predicate is recursively called\n",
-            "  {prg:ref@minecraft:predicate}.terms[0]->{prg:loop@minecraft:predicate}.term: [Error] prg:ref of type minecraft:predicate is recursively called",
+            "  {prg:loop@minecraft:predicate}.term->{prg:ref@minecraft:predicate}.terms[0]: ",
+            "[Error] prg:loop of type minecraft:predicate is recursively called\n",
+            "  {prg:ref@minecraft:predicate}.terms[0]->{prg:loop@minecraft:predicate}.term: ",
+            "[Error] prg:ref of type minecraft:predicate is recursively called",
+        )]
+    );
+}
+
+#[test]
+fn cycles_with_a_shared_prefix_branch_at_the_first_distinct_path_element() {
+    let mut graph = Graph::default();
+    predicate(
+        &mut graph,
+        "prg:ref",
+        json!({"type":"inverted", "term":{"type":"any_of", "terms":[
+            {"type":"inverted", "term":"prg:ref"}, "prg:ref"
+        ]}}),
+    );
+    let error = graph.validate().err().unwrap();
+    assert_eq!(
+        error.lines,
+        [concat!(
+            "Found validation problems in loot data: {prg:ref@minecraft:predicate}.term.terms:\n",
+            "  [0].term: [Error] prg:ref of type minecraft:predicate is recursively called\n",
+            "  [1]: [Error] prg:ref of type minecraft:predicate is recursively called",
         )]
     );
 }
@@ -185,11 +267,13 @@ fn tags_expand_nested_optional_entries_and_detect_predicate_recursion() {
     graph.tags.insert(nested, vec![("p:ref".into(), true)]);
     let error = graph.validate().err().unwrap();
     assert!(!error.binding);
-    assert!(
-        error
-            .lines
-            .iter()
-            .any(|line| line.ends_with("p:ref of type minecraft:predicate is recursively called"))
+    assert_eq!(
+        error.lines,
+        [concat!(
+            "Found validation problems in loot data: {p:ref@minecraft:predicate}.terms",
+            "->{#p:yes@ResourceKey[minecraft:root / minecraft:predicate]}[0]: ",
+            "[Error] p:ref of type minecraft:predicate is recursively called",
+        )]
     );
 }
 

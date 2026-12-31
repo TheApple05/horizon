@@ -242,7 +242,10 @@ impl CheckedStage {
 /// ray scene's own looks (`RAY_LOOK_FIELDS`), not the arenas'.
 const LOOK_FIELDS: [(&str, &[&str]); 2] = [
     ("MaterialInput", &["tint", "shade", "ao", "face"]),
-    ("VertexInput", &["tint", "shade", "ao", "face"]),
+    (
+        "VertexInput",
+        &["tint", "shade", "ao", "face", "block_center"],
+    ),
 ];
 
 /// A terrain hit's fields that only its quad's look holds: a stage against the scene that reads
@@ -577,9 +580,9 @@ fn check_pack(
     let shadow_source = m
         .shadow
         .as_ref()
-        .and_then(|s| s.file.as_deref())
-        .and_then(|file| {
-            match shadow::checked(pack.source(file).unwrap_or_default(), &m.options) {
+        .and_then(|s| s.file.as_deref().map(|file| (file, s.extra_outputs)))
+        .and_then(|(file, count)| {
+            match shadow::checked(pack.source(file).unwrap_or_default(), count, &m.options) {
                 Ok((source, ids)) => {
                     caster_options = ids;
                     // Check tokens in the pack alone, excluding the generated input declaration.

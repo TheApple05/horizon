@@ -688,8 +688,7 @@ impl Game<'_> {
         }
         for &key in removed {
             self.random_tick_sections.remove(&key);
-            self.portals.sections.remove(&key);
-            self.portals.travel_sections.remove(&key);
+            self.portals.level.forget_chunk(&key);
             self.tick_scratch.sensing_sections.remove(&key);
             self.tick_scratch.dripleaf_sections.remove(&key);
             self.end.gateway_sections.remove(&key);
@@ -1188,7 +1187,7 @@ mod tests {
         );
         let hub = &mut game.lan.as_mut().unwrap().hub;
         assert!(hub.set_node_hidden(2, Some(node)));
-        let registry = game.pack.assets.registry;
+        let registry = &game.pack.assets.registry.clone();
         let wire = registry.default_state("minecraft:tripwire").unwrap();
         game.world.set(8, 100, 8, wire).unwrap();
         game.tick_blocks().unwrap();
@@ -1214,7 +1213,7 @@ mod tests {
         );
         let hub = &mut game.lan.as_mut().unwrap().hub;
         assert!(hub.set_node_hidden(2, Some(node)));
-        let registry = game.pack.assets.registry;
+        let registry = &game.pack.assets.registry.clone();
         let plate = registry
             .default_state("minecraft:light_weighted_pressure_plate")
             .unwrap();

@@ -102,6 +102,7 @@ pub(in crate::game) fn client_command_withheld_in(
 impl Game<'_> {
     fn modal_screen_id(&self) -> Option<&'static str> {
         observed_overlay_id(&[
+            (self.session_joins.asking(), "session_join_prompt"),
             (self.command_prompt.is_some(), "command_prompt"),
             (self.link_prompt.is_some(), "link_prompt"),
             (self.code_of_conduct.is_some(), "code_of_conduct"),
@@ -430,11 +431,16 @@ impl Game<'_> {
             .observed_now()
             .unwrap_or_else(|| self.observe_view(self.screen_change_view(self.screen)));
         self.run_screen_init_post(&observed.view());
+        self.screen_state.inventory_redirected = target == ScreenTarget::Inventory;
         true
     }
     /// What `set_screen` does once the hooks have answered: `screen` opens,
     /// and the mod `owner`'s own screen when one answered `ModScreen`.
     fn apply_screen(&mut self, screen: Screen, owner: Option<&str>) {
+        // Another screen takes the world's place: the question comes back after it.
+        if screen != self.screen {
+            self.cover_session_join();
+        }
         self.screen_state.build.clear_drawn_widgets();
         self.screen_state.build.presentations.get_mut().close();
         let leaving_mod_screen = self.screen == Screen::Mod && screen != Screen::Mod;
@@ -610,6 +616,7 @@ impl Game<'_> {
         open: impl FnOnce(&mut Self),
     ) -> bool {
         if !self.screen_hooks_heard() {
+            self.cover_session_join();
             open(self);
             self.end_chat_drag();
             self.screen_state.build.reopened();
@@ -650,6 +657,7 @@ impl Game<'_> {
             }
             ScreenDecision::Open => {}
         }
+        self.cover_session_join();
         open(self);
         self.end_chat_drag();
         self.screen_state.build.reopened();
@@ -899,8 +907,12 @@ impl Game<'_> {
     /// and in the same order, but after the change. `screen_init_post`
     /// follows for every kind, on opening and on a resize.
     fn observe_change(&mut self, current: Option<ObservedScreen>) {
+        let reopened = std::mem::take(&mut self.screen_state.menu_opened);
+        self.screen_state.inventory_redirected = false;
         let changed = match (&self.screen_state.observed, &current) {
-            (Some(old), Some(new)) => old.id != new.id || old.menu != new.menu,
+            (Some(old), Some(new)) => {
+                (reopened && !new.overlay) || old.id != new.id || old.menu != new.menu
+            }
             (None, None) => false,
             _ => true,
         };
@@ -1802,13 +1814,22 @@ impl Game<'_> {
         if !heard && !body {
             return;
         }
-        let view = client_packet_view(packet);
-        if heard {
-            self.native_client_packet(&view);
+        let view = heard.then(|| client_packet_view(packet));
+        if let Some(view) = &view {
+            self.native_client_packet(view);
         }
         if body {
-            let mut bytes = body_after_id(&packet.encode());
-            self.native_client_packet_body(&view, &mut bytes);
+            // A metadata listener can disable a body listener. Check after it ran,
+            // before cloning even a custom payload if nobody needs the view.
+            let id = view.as_ref().map_or_else(
+                || packet_type(clientbound_packet_types(), packet.id()),
+                |view| &view.id,
+            );
+            if mod_api::__private::client_packet_body_listened(id) {
+                let view = view.unwrap_or_else(|| client_packet_view(packet));
+                let mut bytes = body_after_id(&packet.encode());
+                self.native_client_packet_body(&view, &mut bytes);
+            }
         }
     }
     /// Whether a mod cancelled `packet` on its way to the server (`client_packet_send`).
@@ -3223,7 +3244,7 @@ impl Game<'_> {
     }
     /// A line in chat from the client.
     pub(super) fn native_chat(&mut self, text: &str) {
-        let focused = self.screen == Screen::Chat;
+        let focused = self.chat_focused();
         let line = Text::literal(text);
         let ticks = self.visual_ticks();
         let atlas = &self.gui.atlas;
@@ -3822,7 +3843,7 @@ impl Game<'_> {
     pub(super) fn new_block_entity(&mut self, name: &str) -> Option<BlockEntity> {
         if horizon_client::block_entity_types::type_for(name).is_none() {
             return block_entity_for_block(
-                self.pack.assets.registry,
+                &self.pack.assets.registry,
                 self.res.facts(),
                 name,
                 Compound::default(),
@@ -3835,7 +3856,7 @@ impl Game<'_> {
         if self.world.block_entities.has_stateful_entity_table() {
             return;
         }
-        let registry = self.pack.assets.registry;
+        let registry = &self.pack.assets.registry;
         use horizon_client::block_entity_types::{WATER_CAULDRON, type_for};
         let water_cauldron = type_for(WATER_CAULDRON).is_some();
         let mut blocks = FxHashMap::default();
@@ -3870,8 +3891,13 @@ impl Game<'_> {
         }
         // Only a mod's block entity needs the level. Its view lists every player,
         // cart, arrow and open menu, and this runs for every block a packet writes.
-        let info = self.pack.assets.registry.state(state)?;
-        let mut entity = self.new_block_entity(&info.name)?;
+        let registry = &self.pack.assets.registry;
+        let info = registry.state(state)?;
+        if horizon_client::block_entity_types::type_for(&info.name).is_some() {
+            return self.with_level(|_, level, _| level.new_block_entity_for_state(state));
+        }
+        let mut entity =
+            block_entity_for_block(registry, self.res.facts(), &info.name, Compound::default())?;
         entity.apply_state_mode(info.properties.get("mode").map(String::as_str));
         Some(entity)
     }
@@ -3888,7 +3914,7 @@ impl Game<'_> {
         turn: impl Fn(&T, Direction) -> T,
     ) -> FxHashMap<u32, Arc<T>> {
         use crate::game::machines::dir_from_name;
-        let registry = self.pack.assets.registry;
+        let registry = &self.pack.assets.registry;
         let mut states: FxHashMap<&str, Vec<(u32, &horizon_world::chunk::BlockProperties)>> =
             FxHashMap::default();
         for i in 0..registry.len() as u32 {
@@ -5030,18 +5056,22 @@ pub(in crate::game) fn body_after_id(encoded: &[u8]) -> Vec<u8> {
     reader.rest().to_vec()
 }
 
-fn client_packet_view(packet: &horizon_protocol::packets::play::Clientbound) -> ClientPacket {
-    use horizon_protocol::packets::play::Clientbound;
+fn clientbound_packet_types() -> &'static [mod_api::Identifier] {
     use mod_api::Identifier;
     use std::sync::LazyLock;
 
     static TYPES: LazyLock<Vec<Identifier>> =
         LazyLock::new(|| packet_types(horizon_protocol::ids::play::clientbound::NAMES));
+    &TYPES
+}
+
+fn client_packet_view(packet: &horizon_protocol::packets::play::Clientbound) -> ClientPacket {
+    use horizon_protocol::packets::play::Clientbound;
     let payload = match packet {
         Clientbound::CustomPayload(payload) => Some(payload),
         _ => None,
     };
-    packet_view(&TYPES, packet.id(), payload)
+    packet_view(clientbound_packet_types(), packet.id(), payload)
 }
 
 /// `server_packet`'s view of a clientbound play packet already encoded: its type by `id`, and for a
@@ -5049,11 +5079,7 @@ fn client_packet_view(packet: &horizon_protocol::packets::play::Clientbound) -> 
 /// channel does not read is shown as a plain packet.
 pub(in crate::game) fn clientbound_body_view(id: i32, payload: &[u8]) -> ClientPacket {
     use horizon_protocol::packets::configuration::CustomPayload;
-    use mod_api::Identifier;
-    use std::sync::LazyLock;
 
-    static TYPES: LazyLock<Vec<Identifier>> =
-        LazyLock::new(|| packet_types(horizon_protocol::ids::play::clientbound::NAMES));
     let custom = (id == horizon_protocol::ids::play::clientbound::CUSTOM_PAYLOAD)
         .then(|| {
             let mut reader = horizon_protocol::buf::Reader::new(payload);
@@ -5065,7 +5091,7 @@ pub(in crate::game) fn clientbound_body_view(id: i32, payload: &[u8]) -> ClientP
             })
         })
         .flatten();
-    packet_view(&TYPES, id, custom.as_ref())
+    packet_view(clientbound_packet_types(), id, custom.as_ref())
 }
 
 /// `client_packet_send`'s view of a packet the game sends, and `serverbound_packet`'s of one a player
@@ -5094,22 +5120,25 @@ fn packet_types(names: &[&str]) -> Vec<mod_api::Identifier> {
         .collect()
 }
 
-/// A packet's type, `horizon:unknown` outside the protocol's table, and its custom payload.
-fn packet_view(
-    types: &[mod_api::Identifier],
-    id: i32,
-    payload: Option<&horizon_protocol::packets::configuration::CustomPayload>,
-) -> ClientPacket {
+/// A packet's type or `horizon:unknown` outside the protocol's table.
+fn packet_type(types: &[mod_api::Identifier], id: i32) -> &mod_api::Identifier {
     use mod_api::Identifier;
     use std::sync::LazyLock;
 
     static UNKNOWN: LazyLock<Identifier> =
         LazyLock::new(|| Identifier::parse("horizon:unknown").unwrap());
-    let id = usize::try_from(id)
+    usize::try_from(id)
         .ok()
         .and_then(|id| types.get(id))
         .unwrap_or(&UNKNOWN)
-        .clone();
+}
+
+fn packet_view(
+    types: &[mod_api::Identifier],
+    id: i32,
+    payload: Option<&horizon_protocol::packets::configuration::CustomPayload>,
+) -> ClientPacket {
+    let id = packet_type(types, id).clone();
     let payload = payload.map(|p| ClientPayload::new(p.channel.clone(), p.data.clone()));
     ClientPacket::new(id, payload)
 }

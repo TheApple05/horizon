@@ -90,6 +90,13 @@ pub fn mod_index_on(index: usize) -> bool {
     crate::mod_index_on(index)
 }
 
+/// Whether the installed mod `id` is switched on.
+// hidden: a game-side helper, not part of the mod surface
+#[doc(hidden)]
+pub fn mod_enabled(id: &str) -> bool {
+    crate::runtime::mod_enabled(id)
+}
+
 /// How many times a mod has been switched on or off.
 pub fn mods_switched() -> u64 {
     crate::runtime::mods_switched()
@@ -149,6 +156,16 @@ pub fn subscribes_to(id: &str, hook: HookId) -> bool {
         entry.id == id
             && crate::parts::heard(entry.hooks.subscribed()).any(|h| h as usize == hook as usize)
     })
+}
+
+/// Whether the client needs to encode this play packet for a body listener.
+pub fn client_packet_body_listened(id: &Identifier) -> bool {
+    crate::runtime::client_packet_body_listened(id)
+}
+
+#[doc(hidden)]
+pub fn client_packet_body_selections() -> Vec<(&'static str, &'static str)> {
+    crate::runtime::client_packet_body_selections()
 }
 
 /// Whether any installed `serverbound_packet_body` listener selects `packet`.
@@ -276,6 +293,25 @@ pub fn client_requirement(id: &str) -> Option<String> {
     }
     let channel = installed.keys.payloads.as_ref()?.client_bound(id)?;
     Some(format!("sends the required payload {channel} to clients"))
+}
+
+/// The first required payload channel the installed code mod `id` declares in any direction,
+/// with what it does, as the end of a sentence about the mod. The engine refuses a
+/// `side = "both_optional"` mod that has one: without the other half its required traffic fails.
+pub fn required_payload(id: &str) -> Option<String> {
+    let installed = crate::parts::installed()?;
+    let (channel, direction) = installed.keys.payloads.as_ref()?.any_required(id)?;
+    Some(match direction {
+        crate::PayloadDirection::ToClient => {
+            format!("sends the required payload {channel} to clients")
+        }
+        crate::PayloadDirection::ToServer => {
+            format!("sends the required payload {channel} to servers")
+        }
+        crate::PayloadDirection::Bidirectional => {
+            format!("sends the required payload {channel} in both directions")
+        }
+    })
 }
 
 /// Which mod registered each entry of the last `register_commands` or `register_node_commands`

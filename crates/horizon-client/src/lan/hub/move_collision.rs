@@ -51,7 +51,7 @@ impl Guest {
     pub fn safe_setback(
         &self,
         world: &World,
-        collision: &BlockCollisionRegistry<'_>,
+        collision: &BlockCollisionRegistry,
         border: &horizon_core::geometry::border::BorderGeometry,
         at: [f64; 3],
     ) -> [f64; 3] {
@@ -301,8 +301,8 @@ impl Hub {
             g.moves_before_teleport = g.moves.len();
             g.held_ticket_chunk = Some(g.ticket_chunk()); // teleport has no move
             g.pending_move = None;
-            g.movement_boundary = None;
-            g.clear_player_displacements();
+            g.movement.boundary = None;
+            g.displacements.clear();
             if let Some(p) = position {
                 g.position = p;
                 (g.previous_position, g.first_good) = (p, p); // connection.resetPosition
@@ -343,7 +343,7 @@ impl Hub {
         &mut self,
         conn: u32,
         world: &World,
-        binding: &BlockCollisionRegistry<'_>,
+        binding: &BlockCollisionRegistry,
         border: &horizon_core::geometry::border::BorderGeometry,
     ) {
         let Some(i) = self.guests.connection_index(conn) else {
@@ -444,12 +444,7 @@ fn body(g: &Guest, at: [f64; 3]) -> Aabb {
 
 /// Whether guest `g` goes to `to` into or through a shulker box whose lid it is in: the box always
 /// blocks, whatever its lid does.
-fn enters_a_base(
-    g: &Guest,
-    to: [f64; 3],
-    world: &World,
-    binding: &BlockCollisionRegistry<'_>,
-) -> bool {
+fn enters_a_base(g: &Guest, to: [f64; 3], world: &World, binding: &BlockCollisionRegistry) -> bool {
     if world.shulkers.is_empty() {
         return false;
     }

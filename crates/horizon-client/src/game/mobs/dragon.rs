@@ -2853,6 +2853,14 @@ impl Game<'_> {
         let reach: f64 = self.entity_interaction_range();
         let mut best: Option<(u32, f64)> = None;
         for (id, b) in self.special_targets() {
+            // A mod's answer names the entity itself, not its reserved id here.
+            let entity = match id.checked_sub(CRYSTAL_IDS) {
+                Some(i) => self.crystals.get(i as usize).map(|c| c.id),
+                None => (self.hit_dragon_part(id)).map(|(d, part)| d.id + 1 + part as u32),
+            };
+            if self.crosshair_skips(entity.unwrap_or(id)) {
+                continue;
+            }
             let (lo, hi) = (b.min_position(), b.max_position());
             let (lo, hi) = ([lo.x, lo.y, lo.z], [hi.x, hi.y, hi.z]);
             let (mut t0, mut t1) = (0.0f64, reach);
@@ -5604,7 +5612,7 @@ impl Game<'_> {
     }
     /// Iron bars connected north, south, west and east.
     fn set_bars(&mut self, pos: [i32; 3], sides: [bool; 4]) {
-        let registry = self.pack.assets.registry;
+        let registry = &self.pack.assets.registry;
         let Some(mut state) = registry
             .default_state("minecraft:iron_bars")
             .and_then(|d| registry.state(d).cloned())
@@ -6143,6 +6151,7 @@ impl Game<'_> {
                 d.parts
                     .iter()
                     .enumerate()
+                    .filter(|(i, _)| !self.crosshair_skips(d.id + 1 + *i as u32))
                     .filter_map(|(i, part)| {
                         let b = d.part_box(i);
                         super::ray_box(eye, dir, reach, b).map(|t| {

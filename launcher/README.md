@@ -1,9 +1,15 @@
 # Horizon launcher
 
-A small desktop app that installs Horizon builds, prepares them from your own copy of
-Minecraft, and starts the client or a dedicated server. Built with [GPUI Fast](https://github.com/longbridge/gpui-fast),
-a fork of Zed's UI framework [GPUI](https://www.gpui.rs) that draws unchanged views from the last frame;
-it has its own Cargo workspace and is not part of the game's builds.
+A desktop app and CLI that installs Horizon builds, prepares resources from your own copy of
+Minecraft: Java Edition (currently 26.4.1; older Horizon builds use the version pinned in each
+build's `research-lock.json`), manages instances and mods, and starts the client or a dedicated
+server. Built with [GPUI Fast](https://github.com/longbridge/gpui-fast), a fork of Zed's UI
+framework [GPUI](https://www.gpui.rs) that reuses unchanged views across frames; it lives in its
+own Cargo workspace and is built independently from the game.
+
+For the full CLI and MCP reference, see [docs/launcher-commands.md](../docs/launcher-commands.md).
+For mod discovery and installation, see [docs/mod-browser.md](../docs/mod-browser.md) and
+[docs/mods.md](../docs/mods.md).
 
 ![Play](docs/play.png)
 
@@ -188,22 +194,10 @@ The opening, then Play ([clip](docs/opening.webm)):
   (`horizon_launcher::shortcut`). **Remove shortcut** moves it to the trash; it is found by the
   instance id inside it, so a rename doesn't lose it. `horizon-launcher instance shortcut
   [instance] [--remove]`; `HORIZON_LAUNCHER_DESKTOP` points it at another folder.
-- **Steam shortcuts on Linux**. Edit an instance and choose **Add to Steam** for that
-  instance or for Horizon Launcher. In the blocky look, use the Instance row on Home.
-  The shortcut uses the selected [Microsoft account](../docs/microsoft-account.md).
-  On SteamOS with one Steam account, Horizon asks the running client to import new
-  shortcuts through the same desktop action as Dolphin. Check the library to confirm.
-  For other native Linux installations, multiple profiles, or any change to an existing
-  shortcut, exit Steam in Desktop Mode first. Pick the Steam account number if asked.
-  Open Steam again after editing. Leave compatibility tools off.
-  **Add to Steam** again updates a renamed instance. **Remove from Steam** removes its
-  entry. Remove shortcuts before deleting an instance. You can also remove them in Steam.
-  A shortcut uses the exact instance folder ID. A new instance reusing that ID can take
-  its place. Keep the launcher at the same path through updates.
-  Offline edits preserve the Steam app ID, artwork references and other fields. They save
-  a private `shortcuts.horizon-*.bak` beside each existing `shortcuts.vdf` before replacing
-  it. Don't start Steam or run another shortcut editor during the change. To restore,
-  exit Steam and copy the matching backup over `shortcuts.vdf`.
+  For an existing Steam shortcut, clear `--steam-launcher` from its launch options to open the
+  launcher. To play an instance directly, replace `play --steam-instance=…` with
+  `play --instance "My Instance"`, using the actual instance name or ID in place of the old
+  encoded value.
 - **Accounts and quick switch**: the top bar's account chip opens a menu of the signed-in
   Microsoft accounts. Picking one plays as it from the next Play; that account must own the game
   ([Microsoft accounts](#microsoft-accounts)). There are no offline names: the project decided

@@ -527,7 +527,7 @@ fn fits_lines(entry: ChildEntry, args: &[String]) -> Result<Answer, String> {
     Ok(if !all {
         Answer::DoesNotFit
     } else if unknown {
-        Answer::NotApplicable("Could not verify every Wasm build.".into())
+        Answer::NotApplicable("Could not verify every build.".into())
     } else {
         Answer::Fits
     })

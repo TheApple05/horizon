@@ -392,7 +392,7 @@ impl WorldRequest {
             )
         });
         // Do not let the flat-generator fallback swallow a selected pack's codec error.
-        overrides.validate_fill_layers(pack.assets.registry)?;
+        overrides.validate_fill_layers(&pack.assets.registry)?;
         // A newer account file can put the player in a different dimension. Validate
         // that level before moving either profile or rewriting the world's metadata.
         let migrated_dimension = migration.as_ref().and_then(|m| m.dimension());
@@ -736,7 +736,7 @@ pub(super) fn preload_world_data(
     on_world_screens: bool,
     resources: &std::path::Path,
     data_source: &horizon_assets::resource_source::ResourceSource,
-    registry: &'static horizon_world::registry::BlockRegistry,
+    registry: &horizon_world::registry::BlockRegistry,
     item_data: &Arc<ItemData>,
 ) {
     let mut preload = PRELOAD.lock().unwrap_or_else(|e| e.into_inner());
@@ -746,6 +746,7 @@ pub(super) fn preload_world_data(
             let resources = resources.to_owned();
             let data_source = data_source.clone();
             let item_data = Arc::clone(item_data);
+            let registry = registry.clone();
             let spawned = horizon_guest_stack::builder()
                 .name("World data preload".into())
                 .spawn(move || {
@@ -754,7 +755,7 @@ pub(super) fn preload_world_data(
                     if let Ok(data) = horizon_client::vanillagen::shared_data_from(
                         &resources.join("worldgen"),
                         &Default::default(),
-                        registry,
+                        &registry,
                         &data_source,
                     ) {
                         // The Overworld's feature decoration, which every
@@ -806,7 +807,7 @@ pub(super) fn preload_launch_world(
     folder: &str,
     resources: &std::path::Path,
     data_source: &horizon_assets::resource_source::ResourceSource,
-    registry: &'static horizon_world::registry::BlockRegistry,
+    registry: &horizon_world::registry::BlockRegistry,
     biomes: Arc<horizon_client::biome::Biomes>,
     item_data: Arc<ItemData>,
     additional: &[Arc<horizon_client::datapack::DataPack>],
@@ -836,6 +837,7 @@ pub(super) fn preload_launch_world(
                     .is_ok_and(|mods| mods.is_empty())
         })
         .map(horizon_client::vanillagen::ahead::announce);
+    let registry = registry.clone();
     let spawned = horizon_guest_stack::builder()
         .name("World data preload".into())
         .spawn(move || {
@@ -864,7 +866,7 @@ pub(super) fn preload_launch_world(
             if let Ok(data) = horizon_client::vanillagen::shared_data_from(
                 &resources.join("worldgen"),
                 &overrides,
-                registry,
+                &registry,
                 &data_source,
             ) {
                 std::thread::scope(|scope| {
@@ -874,7 +876,7 @@ pub(super) fn preload_launch_world(
                             let _step = startup::step("world.live_features");
                             growth::preload_live_features(
                                 &resources,
-                                registry,
+                                &registry,
                                 &data_source,
                                 &overrides,
                             );
@@ -1408,7 +1410,7 @@ fn initial_mod_generator(
     if id == Dim::Overworld.id()
         && (options.test_terrain
             || settings.is_some_and(|s| {
-                let registry = pack.assets.registry;
+                let registry = &pack.assets.registry;
                 let biomes = res.biomes();
                 horizon_client::flatgen::FlatTerrain::from_settings(s, registry, biomes, overworld)
                     .is_some()
@@ -1648,7 +1650,7 @@ pub(super) fn make_streaming(
     let terrain_resources = TerrainResources {
         data: Some(&pack.data_changes),
         dir: &worldgen_dir,
-        registry: pack.assets.registry,
+        registry: &pack.assets.registry,
         biomes: &biomes,
         item_data: &res.core.item_data,
     };
@@ -1665,7 +1667,7 @@ pub(super) fn make_streaming(
         .and_then(|s| {
             horizon_client::flatgen::FlatTerrain::from_settings(
                 s,
-                pack.assets.registry,
+                &pack.assets.registry,
                 res.biomes(),
                 shape,
             )
@@ -1677,7 +1679,7 @@ pub(super) fn make_streaming(
         .and_then(|s| {
             horizon_client::debugworld::DebugTerrain::from_settings(
                 s,
-                pack.assets.registry,
+                &pack.assets.registry,
                 res.biomes(),
                 shape,
             )
@@ -1775,7 +1777,7 @@ pub(super) fn make_streaming(
         // A level a mod opened with the default layers or with air alone.
         let flat = matches!(generate, super::runtime_levels::Generate::Flat);
         let inner = horizon_client::flatgen::FlatTerrain::of_layers(
-            pack.assets.registry,
+            &pack.assets.registry,
             res.biomes(),
             shape,
             flat,
@@ -1853,7 +1855,7 @@ pub(super) fn make_streaming(
             builtin_generator_id("flat"),
         )
     } else if options.test_terrain && dim == Dim::Overworld {
-        let inner = Arc::new(TestTerrain::new(pack.assets.registry, res.biomes())?);
+        let inner = Arc::new(TestTerrain::new(&pack.assets.registry, res.biomes())?);
         (
             Streaming::new(
                 Arc::new(Persistent {
@@ -2052,7 +2054,10 @@ pub(super) fn make_streaming(
     streaming.better_grass_mode = settings.better_grass_mode();
     streaming.opaque_ice = settings.horizon.opaque_ice;
     streaming.distant_detail.from = settings.horizon.simple_distant_chunks;
-    horizon_client_render::mesher::set_distant_merging(settings.horizon.simple_distant_chunks > 0);
+    streaming.distant_light.from = settings.horizon.simple_distant_lighting;
+    horizon_client_render::mesher::set_distant_merging(
+        settings.horizon.simple_distant_chunks > 0 || settings.horizon.simple_distant_lighting > 0,
+    );
     horizon_client_render::mesher::set_greedy_meshing(
         settings
             .horizon
@@ -2314,7 +2319,7 @@ mod tests {
             let mut chunk = horizon_client::chunk::Chunk::empty(8, 8);
             chunk.set_biome_cell(1, 20, 2, before.saved_id("gone_mod:highland"));
             let save = SaveDir::new(root.clone(), horizon_client::chunk::LevelShape::OVERWORLD);
-            save.save(&[Arc::new(chunk)], game.pack.assets.registry, &before)
+            save.save(&[Arc::new(chunk)], &game.pack.assets.registry, &before)
                 .unwrap();
             drop(save);
             let mut request = WorldRequest::new(
@@ -2338,7 +2343,7 @@ mod tests {
             game.save_level(true).unwrap();
             let reloaded = game
                 .save
-                .load(8, 8, game.pack.assets.registry, world_biomes!(game))
+                .load(8, 8, &game.pack.assets.registry, world_biomes!(game))
                 .unwrap();
             assert_eq!(
                 world_biomes!(game).saved_name(reloaded.biome(4, 16, 8)),
@@ -2780,7 +2785,7 @@ mod tests {
             &horizon_assets::resource_source::ResourceRoot::directory(root.clone()),
         )
         .unwrap();
-        let registry = horizon_client::assets::Assets::load(&root)
+        let registry = &horizon_client::assets::Assets::load(&root)
             .unwrap()
             .registry;
         let world =
@@ -3234,7 +3239,7 @@ mod unused_feature_preservation_tests {
         );
         // Labeled native preservation controls, not additional Java runtime coverage.
         overrides
-            .validate_fill_layers(loaded.pack.assets.registry)
+            .validate_fill_layers(&loaded.pack.assets.registry)
             .unwrap();
         // The existing winning-entry map still owns precedence, not the validation phase.
         overrides.set(
@@ -3243,12 +3248,12 @@ mod unused_feature_preservation_tests {
             r#"{"type":"minecraft:fill_layer","height":-1,"state":"minecraft:stone"}"#.into(),
         );
         let error = overrides
-            .validate_fill_layers(loaded.pack.assets.registry)
+            .validate_fill_layers(&loaded.pack.assets.registry)
             .unwrap_err();
         assert!(error.to_string().contains("controls:another_id"));
         overrides.set("features", "controls:another_id", leaf.into());
         overrides
-            .validate_fill_layers(loaded.pack.assets.registry)
+            .validate_fill_layers(&loaded.pack.assets.registry)
             .unwrap();
         let request = WorldRequest {
             save_root: root,
