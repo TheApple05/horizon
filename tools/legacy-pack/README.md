@@ -30,17 +30,31 @@ The following PowerShell 7 examples take absolute paths in `$tool`, `$bridge` (t
 ```powershell
 java -cp $cp "$bridge\Combat116Reference.java" > combat.tsv
 java -cp $cp "$bridge\Rotation116Reference.java" $chaos > rotation.tsv
+java -cp $cp "$bridge\Seed116Reference.java" $chaos > seeds.tsv
 java -cp $cp "$bridge\Keyboard116Reference.java" $client > keyboard.tsv
+& $tool link-116 $client $mcp $chaos > linkage.json
 & $tool combat-116 $client combat.tsv
 & $tool rotation-116 $client $mcp $chaos rotation.tsv
+& $tool seed-116 $chaos seeds.tsv
 & $tool crop-116 $chaos
 & $tool export-soils-116 $chaos soils.hmod
 ```
 
 - Combat compares both overloads in the client bytecode with the original Java results and Horizon's production `combat_rules.rs`. The Rust host supplies the clamp operation. There is no weapon or enchantment modifier in these calls.
 - Rotation links a static Chaos Awakens controller method through the Forge name and full descriptor to two field-independent methods in the client. The Java reference remaps names in memory. The Rust side reads TSRG v1 and interprets a closed set of verified methods. The rest of the math class, including its table initializer, is outside this test. Unknown host calls fail.
+- Seeds checks the argument-only `@ModifyVariable` hook at the head of the noise generator constructor. It compares the 64-bit return and static field before and after each call across two fresh hosts. The reference isolates the two original methods and their field in memory. This runs the callback independently of world creation. The codec, constructor weaving and terrain are outside the test.
 - Keyboard feeds every direction combination to the original keyboard tick with slow movement on and off. Only its settings and key source are substituted. Compare the output to `crates/horizon-client/src/legacy_rules/keyboard_116.tsv`.
 - Crops verifies the Mixin configuration, injection point, refmap, farmable tag and callback. A null override means the original placement rule still runs. The export turns this one tag-dependent decision into static extra crop supports and two farmland templates with items. It contains no original textures or Java classes. It cannot reproduce custom tick logic, runtime tag changes, growth, drying or trampling. The shared host crop tag can also affect newer plants. Never enable this experiment beside another mod using the same namespace.
+
+## Interpret the linkage report
+
+The static scan reads the pinned mod with [noak](https://docs.rs/noak/0.7.0/noak/reader/cpool/struct.ConstantPool.html) and checks declarations in the pinned client with Decaf. It groups constant-pool method and interface method references by owner, name and JVM descriptor, including the return type. Each result includes one referring class and the number of distinct referring classes. Multiple uses within the same class count once.
+
+Only owners under `net/minecraft/` and `net/minecraftforge/` are counted. A match in the named class, a superclass or a single reachable interface means that a declaration exists. A constructor must belong to its named class. Multiple plausible interfaces remain ambiguous. Forge API references, unmapped owners and missing declarations need separate review. Some methods only exist after Forge patches the game.
+
+This scan does not execute code, prove access or virtual dispatch, check field references, follow reflection, or identify all references in transformations and generated code. An unused reference can still appear. Counts describe linkage work and cannot measure playable compatibility.
+
+For this exact fixture, expect 760 mod classes and 2,104 distinct references. Of these, 1,367 have a direct client declaration, 295 have a superclass declaration and 59 have a single interface declaration. The remainder include 294 references to Forge, 87 without a client declaration and two ambiguous interface references. This scan stops at the edge of the game archive. Inherited Java library methods such as `Enum.ordinal` can also appear as missing.
 
 ## Exercise Horizon
 

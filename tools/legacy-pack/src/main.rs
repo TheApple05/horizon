@@ -7,8 +7,10 @@ mod combat;
 mod combat_rules;
 mod crops;
 mod forge;
+mod linkage;
 mod pack;
 mod rotation;
+mod seeds;
 mod verified;
 
 use std::{env, path::Path, process::ExitCode};
@@ -17,6 +19,10 @@ fn run() -> Result<(), String> {
     let args: Vec<_> = env::args_os().skip(1).collect();
     let result = match args.as_slice() {
         [cmd, path] if cmd == "inspect" => pack::inspect(Path::new(path))?,
+        [cmd, game, mcp, jar] if cmd == "link-116" => {
+            linkage::report(Path::new(game), Path::new(mcp), Path::new(jar))?
+        }
+        [cmd, jar, cases] if cmd == "seed-116" => seeds::verify(Path::new(jar), Path::new(cases))?,
         [cmd, path] if cmd == "crop-116" => crops::verify(Path::new(path))?,
         [cmd, game, mcp, jar, cases] if cmd == "rotation-116" => rotation::verify(
             Path::new(game), Path::new(mcp), Path::new(jar), Path::new(cases)
@@ -27,7 +33,7 @@ fn run() -> Result<(), String> {
         [cmd, jar, cases] if cmd == "combat-116" => {
             combat::verify(Path::new(jar), Path::new(cases))?
         }
-        _ => return Err("usage: skyline-legacy inspect <pack or instance>\n       skyline-legacy combat-116 <1.16.5 client.jar> <reference.tsv>\n       skyline-legacy crop-116 <chaosawakens-1.16.5-0.12.1.1.jar>\n       skyline-legacy rotation-116 <client.jar> <mcp_config.zip> <chaosawakens.jar> <reference.tsv>\n       skyline-legacy export-soils-116 <chaosawakens.jar> <new.hmod>".into()),
+        _ => return Err("usage: skyline-legacy inspect <pack or instance>\n       skyline-legacy link-116 <1.16.5 client.jar> <mcp_config.zip> <chaosawakens.jar>\n       skyline-legacy combat-116 <1.16.5 client.jar> <reference.tsv>\n       skyline-legacy seed-116 <chaosawakens.jar> <reference.tsv>\n       skyline-legacy crop-116 <chaosawakens-1.16.5-0.12.1.1.jar>\n       skyline-legacy rotation-116 <client.jar> <mcp_config.zip> <chaosawakens.jar> <reference.tsv>\n       skyline-legacy export-soils-116 <chaosawakens.jar> <new.hmod>".into()),
     };
     println!("{result:#}");
     Ok(())

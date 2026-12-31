@@ -31,6 +31,16 @@ impl Verified {
             .map(Self)
             .map_err(|e| e.to_string())
     }
+    pub fn classes(&self) -> Result<Vec<String>, String> {
+        let mut names = Vec::new();
+        for entry in self.0.file_names() {
+            let path = entry.map_err(|e| e.to_string())?;
+            if let Some(name) = path.strip_suffix(".class") {
+                names.push(name.to_owned());
+            }
+        }
+        Ok(names)
+    }
     pub fn entry(&mut self, name: &str) -> Result<Vec<u8>, String> {
         bounded_read(
             self.0.by_name(name).map_err(|e| format!("{name}: {e}"))?,

@@ -186,6 +186,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "noak"
+version = "0.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2ae898b0e7b900e8a50bb773ddebe044f1ed268727dec35a48028f4875c99ad0"
+dependencies = [
+ "bitflags",
+ "indexmap",
+]
+
+[[package]]
 name = "pin-project-lite"
 version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -286,6 +296,7 @@ name = "skyline-legacy"
 version = "0.1.0"
 dependencies = [
  "horizon-native-java",
+ "noak",
  "serde_json",
  "sha2",
  "zip",
