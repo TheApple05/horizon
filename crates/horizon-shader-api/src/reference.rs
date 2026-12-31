@@ -135,7 +135,8 @@ pub fn markdown() -> String {
          - {MAX_POST_PASSES} post passes, {MAX_OPTIONS} options, `budget.gpu_ms` up to {MAX_GPU_MS}.\n\
          - {} KiB per WGSL file, {} MiB per pack.\n\
          - Per stage: {MAX_EXPRESSIONS} naga expressions over all its functions, {MAX_TEXTURE_READS} texture reads (samples,\n  \
-         gathers and loads, the prelude's included).\n\n\
+         gathers and loads, the prelude's included). The same limits apply to each entry point after expanding calls and loops.\n  \
+         Use an integer counter with a constant start, limit and step, such as `for (var i = 0; i < 8; i++)`. Other loops are refused.\n\n\
          ## The check\n\n\
          A pack runs only after it passes `horizon_shader_api::check` (the game when it loads a pack, the launcher before it\n\
          installs one, the registry's CI): each stage is parsed and validated by naga, checked against its signature and\n\
