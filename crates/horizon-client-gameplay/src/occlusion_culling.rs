@@ -27,7 +27,6 @@ mod worker;
 
 #[cfg(test)]
 use worker::{LastChunk, OpacityGrid, ray_reaches_without_opaque};
-use worker::{cull_job, filter_rays, snapshot_bounds};
 
 type ChunkKey = (i32, i32);
 type SectionKey = (i32, i32, i32);
@@ -557,69 +556,6 @@ impl AsyncOcclusionCuller {
         })
     }
 
-    pub fn new() -> std::io::Result<Self> {
-        let (job_tx, job_rx) = mpsc::sync_channel::<CullJob>(1);
-        let (plane_tx, plane_rx) = mpsc::sync_channel::<CullJob>(1);
-        let (result_tx, result_rx) = mpsc::channel::<CullResults>();
-        let job_generation = Arc::new(AtomicU64::new(0));
-        let worker_generation = Arc::clone(&job_generation);
-        let plane_generation = Arc::clone(&job_generation);
-        let thread = std::thread::Builder::new()
-            .name("world-occlusion-culling".into())
-            .spawn(move || {
-                let mut scratch = PlaneWorkerScratch::default();
-                while let Ok(job) = plane_rx.recv() {
-                    if result_tx
-                        .send(cull_job(job, &plane_generation, &mut scratch))
-                        .is_err()
-                    {
-                        break;
-                    }
-                }
-            })?;
-        let ray_thread = std::thread::Builder::new()
-            .name("entity-ray-cull".into())
-            .spawn(move || {
-                let mut scratch = RayWorkerScratch::default();
-                while let Ok(mut job) = job_rx.recv() {
-                    filter_rays(&mut job, &worker_generation, &mut scratch);
-                    if plane_tx.send(job).is_err() {
-                        break;
-                    }
-                }
-            })?;
-        Ok(Self {
-            jobs: job_tx,
-            _ray_thread: ray_thread,
-            results_rx: result_rx,
-            _thread: thread,
-            job_generation,
-            snapshot: None,
-            snapshot_epoch: 0,
-            opaque_states: None,
-            queries: RefCell::new(Vec::new()),
-            query_results: Vec::new(),
-            cache_updates: Vec::new(),
-            cache_merge: Vec::new(),
-            recycled_visible: Vec::new(),
-            recycled_hidden: Vec::new(),
-            stats: RefCell::new(AsyncCullingStats::default()),
-            proof_validation_cache: RefCell::new(FrameProofValidationCache::default()),
-            measure_bounds_timing: Cell::new(
-                std::env::var("HORIZON_OCCLUSION_PROFILE").is_ok_and(|v| v == "1"),
-            ),
-            query_cache_stamp: None,
-            query_cache_camera_cell: None,
-            camera: [0.0; 3],
-            previous_camera_key: None,
-            camera_stationary: true,
-            stamp: SnapshotKey::default(),
-            pending: false,
-            frame: 0,
-            proof_validation_sample_counter: Cell::new(0),
-        })
-    }
-
     pub fn begin_frame(&mut self, camera: glam::DVec3, world: &World) {
         let started = self.timing_start();
         self.begin_frame_inner(camera, world);
@@ -1140,108 +1076,6 @@ impl AsyncOcclusionCuller {
         stats.queued_queries = stats.queued_queries.saturating_add(1);
         drop(stats);
         self.queries.borrow_mut().push(key);
-    }
-
-    pub fn finish_frame(&mut self, world: &World, facts: &BlockFacts) {
-        let started = self.timing_start();
-        self.finish_frame_inner(world, facts);
-        self.record_timing(TimingPhase::FrameSubmit, started);
-    }
-
-    fn finish_frame_inner(&mut self, world: &World, facts: &BlockFacts) {
-        let queries = self.queries.get_mut();
-        if self.pending {
-            let mut stats = self.stats.borrow_mut();
-            stats.queries_dropped_while_pending = stats
-                .queries_dropped_while_pending
-                .saturating_add(queries.len() as u64);
-            drop(stats);
-            queries.clear();
-            return;
-        }
-        if queries.is_empty() {
-            return;
-        }
-        // Sort by priority (with full key tie-breaker) in-place and coalesce duplicates
-        // in one pass before spending the worker's bounded lookup budget.
-        queries.sort_unstable_by(|a, b| {
-            query_priority(b)
-                .total_cmp(&query_priority(a))
-                .then_with(|| a.cmp(b))
-        });
-        queries.dedup();
-        let Some(bounds) = snapshot_bounds(self.camera, queries) else {
-            queries.clear();
-            return;
-        };
-        let snapshot = match &mut self.snapshot {
-            Some((stamp, cached_bounds, snapshot)) => {
-                if !stamp.same_layout(self.stamp)
-                    || *cached_bounds != bounds
-                    || !snapshot::chunks_match(&snapshot.chunks, world)
-                {
-                    self.snapshot_epoch = self.snapshot_epoch.wrapping_add(1);
-                    let snapshot = Arc::make_mut(snapshot);
-                    snapshot.refresh_chunks(world, bounds);
-                    *stamp = self.stamp;
-                    *cached_bounds = bounds;
-                }
-                Arc::clone(snapshot)
-            }
-            None => {
-                self.snapshot_epoch = self.snapshot_epoch.wrapping_add(1);
-                let snapshot =
-                    OcclusionSnapshot::capture(world, bounds, &mut self.opaque_states, facts);
-                self.snapshot = Some((self.stamp, bounds, Arc::clone(&snapshot)));
-                snapshot
-            }
-        };
-        let queries = std::mem::take(queries);
-        let job = CullJob {
-            stamp: self.stamp,
-            snapshot_epoch: self.snapshot_epoch,
-            generation: self.job_generation.load(Ordering::Relaxed),
-            snapshot,
-            queries,
-            clear_visible: std::mem::take(&mut self.recycled_visible),
-            hidden: std::mem::take(&mut self.recycled_hidden),
-            rays_filtered: false,
-        };
-        let mut stats = self.stats.borrow_mut();
-        stats.worker_jobs = stats.worker_jobs.saturating_add(1);
-        drop(stats);
-        let query_count = job.queries.len();
-        let send_started = self.timing_start();
-        match self.jobs.try_send(job) {
-            Ok(()) => {
-                self.pending = true;
-                let mut stats = self.stats.borrow_mut();
-                stats.worker_job_queries =
-                    stats.worker_job_queries.saturating_add(query_count as u64);
-                stats
-                    .worker_job_query_count_samples
-                    .record(query_count as u64);
-            }
-            Err(TrySendError::Full(job)) => {
-                let mut stats = self.stats.borrow_mut();
-                stats.worker_jobs = stats.worker_jobs.saturating_sub(1);
-                stats.job_send_full = stats.job_send_full.saturating_add(1);
-                drop(stats);
-                *self.queries.get_mut() = job.queries;
-                self.recycled_visible = job.clear_visible;
-                self.recycled_hidden = job.hidden;
-            }
-            Err(TrySendError::Disconnected(job)) => {
-                let mut stats = self.stats.borrow_mut();
-                stats.worker_jobs = stats.worker_jobs.saturating_sub(1);
-                stats.job_send_disconnected = stats.job_send_disconnected.saturating_add(1);
-                drop(stats);
-                *self.queries.get_mut() = job.queries;
-                self.recycled_visible = job.clear_visible;
-                self.recycled_hidden = job.hidden;
-            }
-        }
-        self.record_timing(TimingPhase::JobSend, send_started);
     }
 
     pub fn record_entity_vertices_culled(&self, vertices: usize) {
