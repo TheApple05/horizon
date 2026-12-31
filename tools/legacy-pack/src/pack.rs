@@ -294,6 +294,9 @@ fn summary(
     let mut version = doc.get("version");
     let (format, game) = match file {
         "manifest.json" => {
+            // CurseForge exports can leave the display version blank (CCU
+            // file 10478344). Never infer a release from the ZIP filename.
+            version = version.filter(|value| value.as_str() != Some(""));
             let mc = &doc["minecraft"];
             for item in mc["modLoaders"].as_array().ok_or("missing modLoaders")? {
                 loaders.push(loader(text(&item["id"])?)?);
@@ -512,6 +515,21 @@ mod tests {
              "minecraft":{"version":"1.16.5","modLoaders":[{"id":"forge-36.2.39","primary":true}]},
              "files":[{"projectID":42,"fileID":7,"required":true},{"projectID":13,"fileID":3,"required":false}],
              "overrides":"content"})
+    }
+
+    #[test]
+    fn curseforge_blank_release_keeps_the_exact_forge_and_file_ids() -> Check<()> {
+        let mut doc = curse();
+        doc["version"] = json!("");
+        doc["minecraft"]["modLoaders"][0]["id"] = json!("forge-36.2.35");
+        let report = archive("manifest.json", doc.clone(), &[])?;
+        assert!(report["version"].is_null());
+        assert_eq!(report["loader_version"], "36.2.35");
+        assert_eq!(report["dependencies"][0]["file_id"], 7);
+        assert_eq!(report["status"], "unresolved");
+        doc["version"] = json!(42);
+        assert!(archive("manifest.json", doc, &[]).is_err());
+        Ok(())
     }
 
     #[test]

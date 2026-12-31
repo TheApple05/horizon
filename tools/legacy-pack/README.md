@@ -17,6 +17,21 @@ $tool = ".\target\debug\skyline-legacy.exe"
 
 If using CARGO_TARGET_DIR, look in its debug directory. The reader accepts a root manifest for CurseForge, Modrinth, CurseForge instances or Prism. It reports declared requirements, loader and version, missing local paths where known, and SHA-256 for installed JARs and supported script types. It does not contact providers, unpack files, execute pack code or conclude that a pack is playable. Project and file IDs still require authorized resolution. Expected Modrinth hashes come from the index. A receipt for a local file alone does not prove its relationship to a remote project.
 
+## Use the Crazy Craft Updated archive
+
+Prism Launcher 12 accepts the official CurseForge link below. The pack must still download its dependencies through the provider. Keep the original ZIP and any installed instance unchanged.
+
+```powershell
+& $prism --import 'curseforge://install?addonId=466761&fileId=10478344'
+& $tool inspect $zip
+& $tool export-ccu-116 $zip "$scratch\ccu.hmod"
+& $tool deferred-116 $forge $iron $chaos
+```
+
+The [regular 0.13.6 client](https://www.curseforge.com/minecraft/modpacks/crazy-craft-updated/files/10478344) has an empty version string in manifest.json. Inspection returns a null display version and retains all 336 required project and file IDs. The export verifies the archive digest before using its release label. It reads two KubeJS registry scripts as a limited declarative format. The remaining JavaScript and CraftTweaker scripts are outside this import. The local package includes the user's pack textures. Keep it private and use a fresh offline test world. Its `kubejs` namespace conflicts with other packages using that ID.
+
+The deferred registration check expects [Forge 36.2.35 universal](https://maven.minecraftforge.net/net/minecraftforge/forge/1.16.5-36.2.35/forge-1.16.5-36.2.35-universal.jar), [Iron Chests 11.2.21](https://www.curseforge.com/minecraft/mc-mods/iron-chests/files/3543538) and the Chaos Awakens reference below. The tool checks the Forge method signatures and uses Decaf to run four registry class initializers against a narrow Rust implementation of the 1.16.5 registration calls. It reports ordered IDs for containers, tile entities and sound events. This stage discards the queue after inspection. No registration event, supplier invocation, inventory screen or network channel is implemented by this check.
+
 ## Check original code
 
 Use local, unmodified inputs. The SHA-256 checks in the Rust tool pin each executable input. The test references are separate Java programs. They must run only with trusted libraries, outside the game instance. Use JDK 17 and a clean directory. The classpath needs the 1.16.5 client and its runtime dependencies, plus ASM and ASM Commons 9.10.1 for keyboard and rotation. Use a supported Log4j version. The game JAR, mod JAR, configuration archive, dependencies and mappings are never shipped here.
