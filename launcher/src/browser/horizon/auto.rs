@@ -22,8 +22,8 @@
 //! worlds): the notice says which. The file an update replaces is kept in
 //! `mod-browser/replaced/` until the next start: an update cut short (a crash between moving the
 //! file and saving the list) is rolled back from it then.
-use super::{Files, Index, InstallPlanner, Loaded, install_version_guarded};
-use crate::browser::{Kind, SourceId, installed, java};
+use super::{install_version_guarded, Files, Index, InstallPlanner, Loaded};
+use crate::browser::{installed, java, Kind, SourceId};
 use crate::i18n::trf;
 use horizon_platform::mod_package::index;
 use serde::{Deserialize, Serialize};
@@ -601,7 +601,7 @@ fn broken_by(
     p: &index::Project,
     v: &index::Version,
 ) -> Vec<String> {
-    use horizon_platform::mod_package::{Package, dependencies, manifest::Side};
+    use horizon_platform::mod_package::{dependencies, manifest::Side, Package};
     if p.kind != index::Kind::Mod {
         return Vec::new();
     }

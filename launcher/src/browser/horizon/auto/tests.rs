@@ -1,8 +1,8 @@
 //! Automatic updates against fixture indexes: a content mod `ruby` whose versions are real
 //! `.hmod` files on disk, listed in an index the way the registry lists them.
 use super::*;
-use crate::browser::GAME;
 use crate::browser::horizon::tests::{sample, scratch};
+use crate::browser::GAME;
 
 const MANIFEST: &str = "id = \"ruby\"\nname = \"Ruby\"\napi = \"0.2\"\nside = \"both\"\n\
                         capabilities = [\"registries\"]\n";
@@ -349,12 +349,10 @@ fn previous_game_wasm_must_not_declare_internals() {
     };
     let error = install("[[internals]]\nkind='fn'\npath='game::helper'").unwrap_err();
     assert!(error.contains("uses game internals"), "{error}");
-    assert!(
-        installed::Installed::load(&home)
-            .unwrap()
-            .entries
-            .is_empty()
-    );
+    assert!(installed::Installed::load(&home)
+        .unwrap()
+        .entries
+        .is_empty());
     install("").unwrap();
     assert_eq!(installed_ruby(&home).0, "1.1.0");
     fs::remove_dir_all(dir).unwrap();
@@ -568,8 +566,8 @@ fn an_automatic_update_keeps_a_disabled_mod_off() {
 
 #[test]
 fn auto_update_and_manual_mutation_do_not_race_or_lose_entries() {
-    use std::sync::Arc;
     use std::sync::mpsc::channel;
+    use std::sync::Arc;
     use std::time::Duration;
 
     let dir = scratch("auto-race-install");
@@ -664,8 +662,8 @@ fn auto_update_and_manual_mutation_do_not_race_or_lose_entries() {
 
 #[test]
 fn auto_update_does_not_revive_concurrently_removed_mod() {
-    use std::sync::Arc;
     use std::sync::mpsc::channel;
+    use std::sync::Arc;
     use std::time::Duration;
 
     let dir = scratch("auto-race-remove");
@@ -735,11 +733,9 @@ fn auto_update_does_not_revive_concurrently_removed_mod() {
 
     let final_installed = installed::Installed::load(&home).unwrap();
     assert_eq!(final_installed.entries.len(), 1);
-    assert!(
-        final_installed
-            .find(SourceId::Horizon, "coords_hud")
-            .is_none()
-    );
+    assert!(final_installed
+        .find(SourceId::Horizon, "coords_hud")
+        .is_none());
     let ruby_entry = final_installed
         .find(SourceId::Horizon, "ruby")
         .expect("ruby present");

@@ -1,10 +1,10 @@
 //! What moving a game folder to another installed build does to the mods turned on in it, by the
 //! checks an install and the game's loader go by. Nothing here changes the folder.
-use super::{Downloads, InstallPlanner, Loaded};
 use super::{auto, installed, loaded, package_refusal, trf, wasm};
+use super::{Downloads, InstallPlanner, Loaded};
 use crate::browser::SourceId;
 use crate::native_mods::{fit, needing};
-use horizon_platform::mod_package::{Manifest, Package, dependencies, index, manifest::Side};
+use horizon_platform::mod_package::{dependencies, index, manifest::Side, Manifest, Package};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 

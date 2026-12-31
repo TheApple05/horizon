@@ -1,7 +1,7 @@
 use super::*;
 use horizon_platform::mod_package::build_data::ARCHIVE;
 use horizon_platform::mod_package::sdk::{Build, Mixins, Surface, Toolchain};
-use horizon_release_sign::{SigningKey, sha256_hex, sums_file};
+use horizon_release_sign::{sha256_hex, sums_file, SigningKey};
 
 const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
 const TRIPLE: &str = "x86_64-unknown-linux-gnu";
@@ -1717,11 +1717,9 @@ fn stamped_slices_follow_the_current_list() {
         keys,
         ..fixture.base()
     };
-    assert!(
-        fixture
-            .fetch_client(&current(vec![], fixture.keys().to_vec()))
-            .is_ok()
-    );
+    assert!(fixture
+        .fetch_client(&current(vec![], fixture.keys().to_vec()))
+        .is_ok());
     let slice = sdk.index.asset(&runtime()).unwrap();
     let mut other = listed_tag(&tag(COMMIT), b"");
     other.files[0] = horizon_release_sign::dist::File {
@@ -1729,11 +1727,9 @@ fn stamped_slices_follow_the_current_list() {
         sha256: "0".repeat(64),
         size: slice.size,
     };
-    assert!(
-        fixture
-            .fetch_client(&current(vec![other], fixture.keys().to_vec()))
-            .is_err()
-    );
+    assert!(fixture
+        .fetch_client(&current(vec![other], fixture.keys().to_vec()))
+        .is_err());
     let rotated = vec![SigningKey::generate().unwrap().0.public()];
     assert!(matches!(
         fixture.fetch_client(&current(vec![], rotated)),
@@ -1795,7 +1791,7 @@ fn a_cache_miss_needs_a_current_list() {
 
 #[test]
 fn stamped_build_data_from_earlier_launcher_backfills_kept_archive() {
-    use base64::{Engine, engine::general_purpose::STANDARD};
+    use base64::{engine::general_purpose::STANDARD, Engine};
 
     let fixture = Fixture::new();
     // USTAR + xz: the four build-data files with game::tick = "right".
