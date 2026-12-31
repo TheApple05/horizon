@@ -25,10 +25,12 @@ use crate::rust_toolchain;
 use horizon_platform::mod_package::mod_surface;
 use horizon_platform::mod_package::sdk::{self, Asset, Index, Kind, Side, INDEX};
 use horizon_release_sign::{PublicKey, SIGNATURE, SIGNATURE_V2, SUMS};
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 /// Replaces the base SDK releases are read from: a URL, or a folder holding `sdk-<build id>/`
 /// folders (and game releases' folders, for their build ids).
@@ -590,9 +592,57 @@ fn index_in(root: &Path, base: &Base, commit: &str) -> Result<Sdk, Refusal> {
     index_in_for(root, base, commit, IndexUse::Build)
 }
 
-/// Historical API evidence needs the verified index and surface, without a compiler for it.
-pub(super) fn history_index(base: &Base, commit: &str) -> Result<Sdk, Refusal> {
-    index_in_for(&root(), base, commit, IndexUse::Surface)
+/// Limit distinct historical SDK lookups for a whole compatibility operation, including misses.
+const MAX_HISTORY: usize = 8;
+
+/// Shared by all native comparisons within one operation. A fresh operation can retry evidence
+/// that was unavailable, or recheck it against a newly published SDK and current trust records.
+#[derive(Clone, Default)]
+pub(crate) struct History {
+    checked: Rc<RefCell<BTreeMap<String, Option<mod_surface::Surface>>>>,
+    #[cfg(test)]
+    test_cache: Option<PathBuf>,
+}
+
+impl History {
+    fn cache_root(&self) -> PathBuf {
+        #[cfg(test)]
+        if let Some(dir) = &self.test_cache {
+            return dir.clone();
+        }
+        root()
+    }
+
+    pub(super) fn read(
+        &self,
+        base: &Base,
+        commit: &str,
+        stop: &dyn Fn() -> Result<(), String>,
+    ) -> Result<Option<mod_surface::Surface>, Refusal> {
+        stop().map_err(|_| Refusal::Cancelled)?;
+        let mut checked = self.checked.borrow_mut();
+        if let Some(surface) = checked.get(commit) {
+            return Ok(surface.clone());
+        }
+        if checked.len() >= MAX_HISTORY {
+            return Ok(None);
+        }
+        // Historical API evidence needs the verified index and surface, without a compiler.
+        let source = index_in_for(&self.cache_root(), base, commit, IndexUse::Surface);
+        let original = match source {
+            Ok(source) if source.vouched => surface(&source, base).map(Some),
+            Ok(_) => Ok(None),
+            Err(why) => Err(why),
+        };
+        stop().map_err(|_| Refusal::Cancelled)?;
+        let original = match original {
+            Ok(surface) => surface,
+            Err(Refusal::Cancelled) => return Err(Refusal::Cancelled),
+            Err(_) => None,
+        };
+        checked.insert(commit.to_owned(), original.clone());
+        Ok(original)
+    }
 }
 
 #[derive(Clone, Copy)]

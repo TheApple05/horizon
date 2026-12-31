@@ -107,6 +107,151 @@ fn publish(
     fs::write(folder.join(SIGNATURE_V2), &signature).unwrap();
 }
 
+#[test]
+fn native_update_passes_share_historical_sdk_misses_and_budget() {
+    use crate::native_mods::{api, bundle_in, fit::Verdict, world_guard::judge_all_with_history};
+    use horizon_platform::mod_package::{index::native, manifest, mod_surface::uses};
+
+    let scratch = tempfile::tempdir().unwrap();
+    let fixture_id = sha256_hex(scratch.path().to_string_lossy().as_bytes());
+    let pin = |n: usize| format!("{}{:02x}", &fixture_id[..38], n);
+    let target = pin(0);
+    let missing = pin(1);
+    let deferred = pin(MAX_HISTORY + 1);
+    let server = scratch.path().join("server");
+    let signing = SigningKey::generate().unwrap().0;
+    let mut base = Base::test_base(server.clone());
+    base.keys.push(signing.public());
+    base.kept_keys.push(signing.public());
+    let surface = serde_json::json!({
+        "schema": mod_surface::SCHEMA, "hash": "test",
+        "functions": [{"id": "fn:give", "hash": "function-hash", "signature": "fn give()", "wasm": true}],
+        "hooks": [{
+            "id": "hook:player_logged_in", "hash": "hook-hash", "version": 2,
+            "side": "server", "contract": "listen", "arguments": [],
+        }],
+    })
+    .to_string();
+    let publish_sdk = |commit: &str, game: &str| {
+        let assets = [("surface.json", surface.as_bytes())];
+        let mut index = index_of(&assets, rust_toolchain::VERSION);
+        index.build.commit = commit.to_owned();
+        index.build.game = game.to_owned();
+        let release = tag(commit);
+        publish(
+            &server,
+            &release,
+            &release,
+            &signing,
+            index.to_json().as_bytes(),
+            &assets,
+        );
+    };
+    publish_sdk(&target, "27.1");
+    publish_sdk(&deferred, "26.1");
+    let sdk = index_in(&scratch.path().join("target-sdk"), &base, &target).unwrap();
+    let make_mod = |id: &str, commit: &str, game: &str, item: &str, hash: &str| {
+        let dir = scratch.path().join(id);
+        fs::create_dir_all(dir.join("src")).unwrap();
+        fs::write(dir.join("src/lib.rs"), "").unwrap();
+        fs::write(
+            dir.join(manifest::MANIFEST),
+            format!("id='{id}'\nname='{id}'\nversion='0.1.0'\napi='0.2'\ncapabilities=['registries']\n[native]\ngame='{game}'\nhorizon='{commit}'\nmixins='{}'\n", "a".repeat(40)),
+        ).unwrap();
+        fs::write(
+            dir.join("Cargo.toml"),
+            format!("[package]\nname='{id}'\nversion='0.1.0'\n[dependencies]\nhorizon-mod-api={{ path = '.horizon/sdk/api/crates/horizon-mod-api' }}\n"),
+        ).unwrap();
+        let table = serde_json::json!({
+            "schema": uses::USES_SCHEMA, "made_for": commit, "entries": [{"id": item, "hash": hash}],
+        });
+        fs::write(dir.join(uses::USES_FILE), table.to_string()).unwrap();
+        bundle_in(&dir).unwrap().unwrap()
+    };
+    let old =
+        |id: &str, build: &str| make_mod(id, build, "26.1", "hook:player_logged_in", "hook-hash");
+    let missed = old("missed", &missing);
+    let over_limit = old("over_limit", &deferred);
+    let current = make_mod(
+        "current",
+        &pin(MAX_HISTORY + 2),
+        "27.1",
+        "fn:give",
+        "function-hash",
+    );
+    let mut first = vec![old("first_miss", &missing), missed.clone()];
+    for n in 2..=MAX_HISTORY {
+        first.push(old(&format!("older_{n}"), &pin(n)));
+    }
+    first.push(over_limit.clone());
+    first.push(current.clone());
+    let projects: Vec<_> = first
+        .iter()
+        .map(|bundle| api::Project::read(bundle).unwrap())
+        .collect();
+    let new_history = || History {
+        test_cache: Some(scratch.path().join("historical-sdk")),
+        ..History::default()
+    };
+    let history = new_history();
+    let stop = || Ok(());
+    let verdicts = judge_all_with_history(&projects, &sdk, &base, true, &history, &stop).unwrap();
+    let (last, earlier) = verdicts.split_last().unwrap();
+    assert!(earlier
+        .iter()
+        .all(|(_, v)| matches!(v, Verdict::NoList { .. })));
+    assert_eq!(last.0, "current");
+    assert!(matches!(last.1, Verdict::Fits { .. }));
+    assert_eq!(history.checked.borrow().len(), MAX_HISTORY);
+    assert!(!history.checked.borrow().contains_key(&deferred));
+
+    // Even if the release appears before the second pass, this operation keeps its first result.
+    publish_sdk(&missing, "26.1");
+    let compare = |history, bundle: &crate::native_mods::Bundle| {
+        let fit = LocalFit::new(
+            target.clone(),
+            Some(sdk.index.content_api.clone()),
+            Some(sdk.clone()),
+            base.clone(),
+        )
+        .with_history(history);
+        fit.online.replace(Some(base.clone()));
+        let package = native::Bundle {
+            manifest: bundle.manifest.clone(),
+            files: ["Cargo.toml", uses::USES_FILE]
+                .into_iter()
+                .map(|name| (name.to_owned(), fs::read(bundle.dir.join(name)).unwrap()))
+                .collect(),
+        };
+        fit.compare(package, &stop).unwrap().unwrap()
+    };
+    assert!(matches!(
+        compare(history.clone(), &missed),
+        Verdict::NoList { .. }
+    ));
+    assert!(matches!(
+        compare(history.clone(), &over_limit),
+        Verdict::NoList { .. }
+    ));
+    assert!(matches!(
+        compare(history.clone(), &current),
+        Verdict::Fits { .. }
+    ));
+    assert!(matches!(
+        compare(new_history(), &missed),
+        Verdict::Fits { .. }
+    ));
+    assert!(matches!(
+        compare(new_history(), &over_limit),
+        Verdict::Fits { .. }
+    ));
+    let stopped = || Err("stopped".to_owned());
+    assert_eq!(
+        judge_all_with_history(&projects, &sdk, &base, true, &history, &stopped),
+        Err(Refusal::Cancelled)
+    );
+}
+
 impl LocalFit {
     /// Game code the test builds have, of the hash their API has.
     pub(crate) const TEST_GAME_CODE: &str = "game:fn:game::tick";

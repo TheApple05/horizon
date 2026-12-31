@@ -3,6 +3,7 @@
 use super::{auto, installed, loaded, package_refusal, trf, wasm};
 use super::{Downloads, InstallPlanner, Loaded};
 use crate::browser::SourceId;
+use crate::native_mods::sdk_cache::History;
 use crate::native_mods::{fit, needing};
 use horizon_platform::mod_package::{dependencies, index, manifest::Side, Manifest, Package};
 use std::collections::{HashMap, HashSet};
@@ -240,13 +241,13 @@ fn required(manifest: &Manifest) -> impl Iterator<Item = &String> {
 /// only: it reads the build's SDK files and the registry. Err when they can't be compared now, or
 /// the registry doesn't answer for one that doesn't load, which says nothing about the mods: a
 /// later check decides.
-pub(crate) fn check(home: &Path, tag: &str) -> Result<Mods, String> {
-    let _game = crate::game_shader_api::for_build(home, tag);
+pub(crate) fn check(home: &Path, tag: &str, history: History) -> Result<Mods, String> {
+    let _game = crate::game_shader_api::for_build(home, tag, history);
     check_from(home, crate::nightly::date_of(tag).is_some(), false, loaded)
 }
 
 pub(crate) fn check_follower(home: &Path, tag: &str) -> Result<Mods, String> {
-    let _game = crate::game_shader_api::for_build(home, tag);
+    let _game = crate::game_shader_api::for_build(home, tag, History::default());
     check_from(home, crate::nightly::date_of(tag).is_some(), true, loaded)
 }
 
@@ -798,7 +799,7 @@ pub(crate) fn install_fitting(
     progress: &dyn Fn(&str, f32),
     stop: &dyn Fn() -> Result<(), String>,
 ) -> Result<(), NotInstalled> {
-    let _game = crate::game_shader_api::for_build(home, tag);
+    let _game = crate::game_shader_api::for_build(home, tag, History::default());
     let published = crate::nightly::date_of(tag).is_some();
     install_all(home, published, shown, &loaded, before, progress, stop)
 }
@@ -872,7 +873,7 @@ pub(crate) fn native_after(
     shown: &Mods,
     out: &Path,
 ) -> Result<Vec<crate::native_status::Mod>, NotInstalled> {
-    let _game = crate::game_shader_api::for_build(home, tag);
+    let _game = crate::game_shader_api::for_build(home, tag, History::default());
     let published = crate::nightly::date_of(tag).is_some();
     native_after_from(
         home,

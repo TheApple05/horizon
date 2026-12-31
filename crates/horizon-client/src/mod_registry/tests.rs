@@ -80,7 +80,7 @@ fn the_browser_lists_only_content_mods_for_this_game() {
     let listed = listings(&index, &home);
     let ids: Vec<&str> = listed.iter().map(|l| l.id.as_str()).collect();
     assert_eq!(ids, ["ruby"]);
-    let refused = install(&index, &home, "old", |_, _| {
+    let refused = install(&index, &home, "old", &|_, _| {
         panic!("the game browser must not fetch an earlier release")
     });
     assert!(

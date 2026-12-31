@@ -1,7 +1,7 @@
 //! Registry versions can target the same Minecraft release and different Horizon wire
 //! layouts. Use the instance's signed SDK descriptions. Never execute a guest to check it.
 use super::{incompatible_wasm, index, installed, tr, trf};
-use crate::native_mods::sdk_cache::LocalFit;
+use crate::native_mods::sdk_cache::{History, LocalFit};
 use horizon_platform::mod_package::{manifest, mod_surface::boundary::Boundary, Package};
 use horizon_release_sign::dist::{File, Releases};
 use std::cell::{OnceCell, RefCell};
@@ -18,6 +18,7 @@ pub(crate) struct Target {
     game: OnceCell<Option<Game>>,
     /// The same game, for the fit of native mods.
     native: OnceCell<Option<LocalFit>>,
+    native_history: History,
 }
 
 impl Target {
@@ -28,10 +29,20 @@ impl Target {
         }
     }
 
+    pub(crate) fn with_native_history(mut self, history: History) -> Self {
+        self.native_history = history;
+        self
+    }
+
     /// The build native mods are compared with. Workers only: naming it can read its release.
     pub(super) fn native(&self) -> Option<&LocalFit> {
         self.native
-            .get_or_init(|| LocalFit::for_version(self.tag.clone()?))
+            .get_or_init(|| {
+                Some(
+                    LocalFit::for_version(self.tag.clone()?)?
+                        .with_history(self.native_history.clone()),
+                )
+            })
             .as_ref()
     }
 
