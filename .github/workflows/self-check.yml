@@ -1,52 +1,61 @@
-name: Protocol game proof
-# Build ordinary Windows harness binaries at the exact reviewed revision.
+name: TNT exact-head Windows proof
 on:
   push:
-    branches: [agent-ci-meta-game-01a2be06]
+    branches: [agent-ci-tnt-proof-31645]
     paths: [.github/workflows/self-check.yml]
 permissions:
   contents: read
 concurrency:
-  group: self-check-${{ github.ref }}
+  group: tnt-proof-31645-${{ github.ref }}
   cancel-in-progress: true
-env:
-  HORIZON_TELEMETRY_URL: "off"
-  WGPU_BACKEND: dx12
 jobs:
   windows:
-    name: Windows 2025 game protocol
-    if: github.repository == 'TheApple05/horizon' && github.ref == 'refs/heads/agent-ci-meta-game-01a2be06'
+    name: Windows proof binaries (${{ matrix.slice }})
+    if: github.repository == 'TheApple05/horizon' && github.ref == 'refs/heads/agent-ci-tnt-proof-31645'
     runs-on: windows-2025
     timeout-minutes: 165
-    permissions:
-      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - slice: remote-forget
+            source: 8ce994740e39fc8e00ef185c590aa258e9d404b3
+          - slice: lan-explosion-audience
+            source: eede32adc9f17ecaaaed0ca585d297f0c897cc7b
+          - slice: tnt-crosshair
+            source: 262f95c403eec25985e2cd6749c3d515cb589c4d
     env:
-      CARGO_INCREMENTAL: "0"
-      CARGO_BUILD_JOBS: "2"
-      CMAKE_BUILD_PARALLEL_LEVEL: "2"
-      RUSTFLAGS: "-Zthreads=2"
-      CARGO_NET_RETRY: "5"
-      HORIZON_NO_AUDIO: "1"
-      HORIZON_LAUNCHER_NO_SELF_UPDATE: "1"
-      SOURCE: 0b4a56ccfa213e8a38517edfc3a27a5f83b26e4c
+      CARGO_INCREMENTAL: '0'
+      CARGO_BUILD_JOBS: '2'
+      CMAKE_BUILD_PARALLEL_LEVEL: '2'
+      RUSTFLAGS: '-Zthreads=2'
+      CARGO_NET_RETRY: '5'
+      HORIZON_TELEMETRY_URL: 'off'
+      HORIZON_NO_AUDIO: '1'
+      HORIZON_LAUNCHER_NO_SELF_UPDATE: '1'
+      SOURCE: ${{ matrix.source }}
     defaults:
       run:
         shell: bash
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 0b4a56ccfa213e8a38517edfc3a27a5f83b26e4c
+          ref: ${{ matrix.source }}
           persist-credentials: false
       - id: rust
         run: |
+          set -eu
           test "$(git rev-parse HEAD)" = "$SOURCE"
           echo "version=$(cat tools/ci/rust-version)" >> "$GITHUB_OUTPUT"
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
         with:
           toolchain: ${{ steps.rust.outputs.version }}
-      - name: Build the Windows game and local command tool
+      - name: Build and identify the exact Windows client and control tool
         run: |
+          set -euo pipefail
           python -c "import sys,subprocess;sys.path.insert(0,'tools');import fast_bins;subprocess.run(fast_bins.command('horizon-client','horizon-ctl'),check=True)"
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+          git diff --exit-code
           mkdir package
           cp target/fast/horizon-{client,ctl}.exe package/
           python tools/check_pe_arch.py x64 package/horizon-{client,ctl}.exe
@@ -56,7 +65,7 @@ jobs:
           sha256sum *.exe | tee sha256.txt
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: protocol-windows
+          name: windows-${{ matrix.slice }}
           path: package
           if-no-files-found: error
-          retention-days: 2
+          retention-days: 3
