@@ -515,9 +515,12 @@ impl Browser {
         ) {
             Verdict::Unchecked
                 if native_release(p, v)
-                    && game.as_deref().is_some_and(|g| ordinary_game(&v.game, g)) => {}
+                    && ordinary_game(&v.game, game.as_deref().unwrap_or(GAME)) => {}
             known => return Some(found(p, v, build, known)),
         }
+        // With no signed release yet, an ordinary candidate can still be checked after prepare.
+        // Do not consult the session cache until we know which release this SDK describes.
+        game.as_deref()?;
         let key = Key::new(p, v, &build.commit, Some(sdk?));
         let answer = cached(&key).or_else(|| {
             download
