@@ -95,6 +95,7 @@ fn release(root: &Path, key: &SigningKey, build: &str, previous: Option<&str>, s
 }
 
 #[test]
+#[ignore = "daily"]
 fn compatible_only_moves_source_pins_across_releases_and_stops_at_a_changed_hook() {
     let project = tempfile::tempdir().unwrap();
     let mirror = project.path().join("mirror");
