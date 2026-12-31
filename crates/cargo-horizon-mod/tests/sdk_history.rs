@@ -95,6 +95,7 @@ fn release(root: &Path, key: &SigningKey, build: &str, previous: Option<&str>, s
 }
 
 #[test]
+#[ignore = "daily"]
 fn compatible_only_preserves_pins_when_cargo_names_a_different_sdk_source() {
     let project = tempfile::tempdir().unwrap();
     for native in [true, false] {

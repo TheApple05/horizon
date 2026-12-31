@@ -79,7 +79,15 @@ fn the_browser_lists_only_content_mods_for_this_game() {
     let home = scratch("list");
     let listed = listings(&index, &home);
     let ids: Vec<&str> = listed.iter().map(|l| l.id.as_str()).collect();
-    assert_eq!(ids, ["ruby", "old"]);
+    assert_eq!(ids, ["ruby"]);
+    let refused = install(&index, &home, "old", |_, _| {
+        panic!("the game browser must not fetch an earlier release")
+    });
+    assert!(
+        refused
+            .unwrap_err()
+            .contains("has no version this game can install")
+    );
     assert_eq!(listed[0].version, "1.0");
     assert_eq!(listed[0].page, "https://playhorizon.dev/mods/ruby");
     assert_eq!(listed[0].installed, None);
@@ -397,7 +405,7 @@ fn the_game_reads_only_the_index_the_launcher_verified() {
     record::store(&home, &pinned, text.as_bytes()).unwrap();
     let listed = listings(&load_index(&home, None).unwrap(), &home);
     let ids: Vec<&str> = listed.iter().map(|l| l.id.as_str()).collect();
-    assert_eq!(ids, ["ruby", "old"]);
+    assert_eq!(ids, ["ruby"]);
     fs::write(record::index_path(&home, &pinned.index.sha256), "{}").unwrap();
     assert!(load_index(&home, None).is_err());
     fs::remove_dir_all(&home).unwrap();
