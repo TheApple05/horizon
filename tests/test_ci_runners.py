@@ -5,12 +5,19 @@
 - Neither takes a job that holds a secret or whose token can push, publish or start workflows: playhorizon is a
   partner's server, and a checks runner keeps what a fork's job left behind.
 """
+import os
 import re
+import shutil
+import subprocess
+import tempfile
+import textwrap
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = ROOT / ".github/workflows"
+BASH = shutil.which("bash") if os.name != "nt" else shutil.which(
+    "bash", path=str(Path(shutil.which("git") or "git").resolve().parents[1] / "bin"))
 LIGHT = ("horizon-light", "playhorizon-light", "playhorizon-ci")
 CHECKS = ("horizon-checks",)
 FORK_GUARD = "github.event.pull_request.head.repo.full_name == github.repository"
@@ -119,6 +126,64 @@ class OwnRunnerTests(unittest.TestCase):
         self.assertIn("ACTIONS_RUNNER_HOOK_JOB_STARTED=$shared/job-started.sh", script)
         self.assertIn('.pull_request.head.repo.full_name // "unknown"', script)
         self.assertIn('if [ "$head" != "${GITHUB_REPOSITORY:-}" ]', script)
+
+
+class LauncherReleaseBoundaryTests(unittest.TestCase):
+    def setUp(self):
+        self.workflow = (WORKFLOWS / "launcher.yml").read_text()
+        self.workflow_jobs = dict(jobs(self.workflow))
+
+    def test_non_main_source_uses_main_workflow(self):
+        head = self.workflow.split("\njobs:\n", 1)[0]
+        self.assertEqual(triggers(self.workflow), {"push", "schedule", "repository_dispatch"})
+        self.assertIn("branches: [main]", head)
+        self.assertNotIn("workflow_dispatch:", head)
+        decide = self.workflow_jobs["decide"]
+        self.assertEqual(decide.count("uses: actions/checkout"), 1)
+        self.assertIn('git check-ref-format "refs/heads/$REQUESTED_REF"', decide)
+        self.assertIn('git rev-parse --verify "refs/remotes/origin/$REQUESTED_REF^{commit}"', decide)
+        self.assertIn("HEAD_SHA: ${{ steps.source.outputs.head ||", decide)
+
+    @unittest.skipUnless(BASH, "the release decision runs in Bash")
+    def test_only_main_releases_get_authority(self):
+        mode = self.workflow_jobs["decide"].split("- id: mode\n", 1)[1].split("- id: source\n", 1)[0]
+        script = textwrap.dedent(mode.split("run: |\n", 1)[1].split("\n      #", 1)[0])
+        for event, branch, source, dry, trusted in [
+            ("push", "main", "", "", True),
+            ("schedule", "main", "", "", True),
+            ("push", "launcher", "", "", False),
+            ("repository_dispatch", "main", "", "null", False),
+            ("repository_dispatch", "main", "main", "true", False),
+            ("repository_dispatch", "main", "main", '"false"', False),
+            ("repository_dispatch", "main", "launcher", "false", False),
+            ("repository_dispatch", "main", "main", "false", True),
+        ]:
+            with self.subTest(event=event, branch=branch, source=source, dry=dry), tempfile.TemporaryDirectory() as temp:
+                env = dict(os.environ, GITHUB_EVENT_NAME=event, GITHUB_REF=f"refs/heads/{branch}",
+                           REQUESTED_REF=source, REQUESTED_DRY_RUN=dry, GITHUB_OUTPUT="output")
+                subprocess.run([BASH, "-eu", "-c", script], env=env, cwd=temp, check=True)
+                outputs = dict(line.split("=") for line in (Path(temp) / "output").read_text().splitlines())
+                self.assertEqual(outputs, {"trusted": str(trusted).lower(), "dry_run": str(not trusted).lower()})
+
+    def test_release_authority_requires_trusted_decision(self):
+        build = self.workflow_jobs["build"]
+        runner = runs_on(build)
+        self.assertIn("needs.decide.outputs.trusted == 'true' && (vars.MAC_RUNNER", runner)
+        self.assertIn("|| 'macos-latest'", runner)
+        self.assertNotIn("horizon-nightly", runner)
+        self.assertIn("needs.decide.outputs.trusted == 'true' && secrets.HORIZON_CURSEFORGE_API_KEY", build)
+        self.assertIn("needs.decide.outputs.trusted == 'true' && github.token", build)
+        self.assertNotIn("rust-cache", build)
+        self.assertIn("if: runner.os == 'macOS' && needs.decide.outputs.trusted == 'true'", build)
+        self.assertIn("MACOS_SIGN_IDENTITY: ${{ needs.decide.outputs.trusted == 'true'", build)
+        sign = self.workflow_jobs["sign"]
+        self.assertIn("needs.decide.outputs.trusted == 'true' && secrets.RELEASE_SIGNING_KEY", sign)
+        self.assertIn("needs.decide.outputs.trusted == 'true' && 'release'", sign)
+        writers = [name for name, job in self.workflow_jobs.items() if TRUSTED_WRITES.search(job)]
+        self.assertEqual(writers, ["release"])
+        release = self.workflow_jobs["release"]
+        self.assertIn("if: needs.decide.outputs.trusted == 'true' && github.ref == 'refs/heads/main'", release)
+        self.assertNotIn("actions/checkout", release)
 
 
 if __name__ == "__main__":
