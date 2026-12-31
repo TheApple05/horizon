@@ -22,6 +22,7 @@ fn run() -> Result<(), String> {
     let result = match args.as_slice() {
         [cmd, path] if cmd == "inspect" => pack::inspect(Path::new(path))?,
         [cmd, input, out] if cmd == "export-ccu-116" => ccu::export(Path::new(input), Path::new(out))?,
+        [cmd, pack, prism, out] if cmd == "export-core-116" => ccu::core(Path::new(pack),Path::new(prism),Path::new(out))?,
         [cmd, forge, iron, chaos] if cmd == "deferred-116" => deferred::run(Path::new(forge), Path::new(iron), Path::new(chaos))?,
         [cmd, game, mcp, jar] if cmd == "link-116" => {
             linkage::report(Path::new(game), Path::new(mcp), Path::new(jar))?
@@ -37,7 +38,7 @@ fn run() -> Result<(), String> {
         [cmd, jar, cases] if cmd == "combat-116" => {
             combat::verify(Path::new(jar), Path::new(cases))?
         }
-        _ => return Err("usage: skyline-legacy inspect <pack or instance>\n       skyline-legacy export-ccu-116 <CCU-0.13.6.zip> <new.hmod>\n       skyline-legacy deferred-116 <forge-universal.jar> <ironchest.jar> <chaosawakens.jar>\n       skyline-legacy link-116 <1.16.5 client.jar> <mcp_config.zip> <chaosawakens.jar>\n       skyline-legacy combat-116 <1.16.5 client.jar> <reference.tsv>\n       skyline-legacy seed-116 <chaosawakens.jar> <reference.tsv>\n       skyline-legacy crop-116 <chaosawakens-1.16.5-0.12.1.1.jar>\n       skyline-legacy rotation-116 <client.jar> <mcp_config.zip> <chaosawakens.jar> <reference.tsv>\n       skyline-legacy export-soils-116 <chaosawakens.jar> <new.hmod>".into()),
+        _ => return Err("usage: skyline-legacy inspect <pack or instance>\n       skyline-legacy export-ccu-116 <CCU-0.13.6.zip> <new.hmod>\n       skyline-legacy export-core-116 <CCU-0.13.6.zip> <Prism instance> <new.hmod>\n       skyline-legacy deferred-116 <forge-universal.jar> <ironchest.jar> <chaosawakens.jar>\n       skyline-legacy link-116 <1.16.5 client.jar> <mcp_config.zip> <chaosawakens.jar>\n       skyline-legacy combat-116 <1.16.5 client.jar> <reference.tsv>\n       skyline-legacy seed-116 <chaosawakens.jar> <reference.tsv>\n       skyline-legacy crop-116 <chaosawakens-1.16.5-0.12.1.1.jar>\n       skyline-legacy rotation-116 <client.jar> <mcp_config.zip> <chaosawakens.jar> <reference.tsv>\n       skyline-legacy export-soils-116 <chaosawakens.jar> <new.hmod>".into()),
     };
     println!("{result:#}");
     Ok(())

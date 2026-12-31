@@ -24,13 +24,21 @@ Prism Launcher 12 accepts the official CurseForge link below. The pack must stil
 ```powershell
 & $prism --import 'curseforge://install?addonId=466761&fileId=10478344'
 & $tool inspect $zip
+& $tool inspect $instance
 & $tool export-ccu-116 $zip "$scratch\ccu.hmod"
+& $tool export-core-116 $zip $instance "$scratch\core.hmod"
 & $tool deferred-116 $forge $iron $chaos
 ```
 
 The [regular 0.13.6 client](https://www.curseforge.com/minecraft/modpacks/crazy-craft-updated/files/10478344) has an empty version string in manifest.json. Inspection returns a null display version and retains all 336 required project and file IDs. The export verifies the archive digest before using its release label. It reads two KubeJS registry scripts as a limited declarative format. The remaining JavaScript and CraftTweaker scripts are outside this import. The local package includes the user's pack textures. Keep it private and use a fresh offline test world. Its `kubejs` namespace conflicts with other packages using that ID.
 
-The deferred registration check expects [Forge 36.2.35 universal](https://maven.minecraftforge.net/net/minecraftforge/forge/1.16.5-36.2.35/forge-1.16.5-36.2.35-universal.jar), [Iron Chests 11.2.21](https://www.curseforge.com/minecraft/mc-mods/iron-chests/files/3543538) and the Chaos Awakens reference below. The tool checks the Forge method signatures and uses Decaf to run four registry class initializers against a narrow Rust implementation of the 1.16.5 registration calls. It reports ordered IDs for containers, tile entities and sound events. This stage discards the queue after inspection. No registration event, supplier invocation, inventory screen or network channel is implemented by this check.
+For the extra recipe, point `$instance` to the Prism instance directory containing mmc-pack.json. The second export checks the installed Forge profile, the original KubeJS recipe script and the Chaos Awakens archive. It uses the two original item models, labels and textures with an iron ingot template and translates the pack's shapeless Ultimate Core recipe. This check covers only the inputs it consumes. The ingots do not have mod-specific behavior or an acquisition path. Use both `--dev-mod <ccu.hmod> --dev-mod <core.hmod>` on a new offline test save without other mods using those namespaces. Put one Titanium Ingot and one Uranium Ingot in separate inventory crafting slots.
+
+### Forge deferred registrations
+
+The separate `deferred-116` check expects [Forge 36.2.35 universal](https://maven.minecraftforge.net/net/minecraftforge/forge/1.16.5-36.2.35/forge-1.16.5-36.2.35-universal.jar), [Iron Chests 11.2.21](https://www.curseforge.com/minecraft/mc-mods/iron-chests/files/3543538) and [Chaos Awakens 0.12.1.1](https://www.curseforge.com/minecraft/mc-mods/chaos-awakens/files/5693141). It verifies all three archives, checks Forge signatures and uses Decaf to run four mod registry class initializers against a small Rust implementation of deferred registration. Decaf runs the original suppliers for 11 container types and 177 sound events, including Forge's container creation helper. Rust records constructor arguments and verifies the identity of each returned object. It preserves both registry IDs and sound locations in order. Two Robo Pounder events have a location that differs from the registry name.
+
+The eight Iron Chests tile entity suppliers depend on blocks and stay queued. All objects are local to this diagnostic. It does not attach them to a live game, execute the returned menu factories, play audio or implement a complete event bus. Only the exact pinned classes are accepted.
 
 ## Check original code
 

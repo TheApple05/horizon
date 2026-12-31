@@ -1,4 +1,4 @@
-//! Local, declarative import of the two registry scripts in Crazy Craft Updated.
+//! Declarative import of two registry scripts and one shapeless recipe in Crazy Craft Updated.
 //! The exact archive is pinned. No JavaScript, startup commands or other mods run.
 use crate::{pack, verified::Verified};
 use serde_json::{Value, json};
@@ -213,9 +213,144 @@ capabilities = ["registries"]
     )
 }
 
+/// Translate the pinned pack's two-ingot recipe. Only the two declared input
+/// assets are imported from the user's installed mod. No scripts are evaluated.
+pub fn core(pack_path: &Path, instance: &Path, out: &Path) -> Result<Value, String> {
+    use crate::crops::MOD_HASH;
+    use sha2::{Digest, Sha256};
+    const SCRIPT: &str =
+        "kubejs/server_scripts/recipe_modifications/recipe_modifications/new_recipes.js";
+    const JAR: &str = "mods/chaosawakens-1.16.5-0.12.1.1.jar";
+    if out.extension().and_then(|x| x.to_str()) != Some("hmod") {
+        return Err("expected a new .hmod path".into());
+    }
+    let mut source = Verified::open(pack_path, PACK, "Crazy Craft Updated 0.13.6")?;
+    let script = source.entry(&format!("overrides/{SCRIPT}"))?;
+    let receipt = pack::inspect(instance)?;
+    if receipt["format"] != "prism"
+        || receipt["installed"] != true
+        || receipt["minecraft"] != "1.16.5"
+        || receipt["loader"] != "forge"
+        || receipt["loader_version"] != "36.2.35"
+        || receipt["local_sha256"][JAR] != MOD_HASH
+        || receipt["local_sha256"][SCRIPT] != format!("{:x}", Sha256::digest(&script))
+    {
+        return Err(
+            "expected the original CCU recipe script and Chaos Awakens in Prism Forge 36.2.35"
+                .into(),
+        );
+    }
+    let mut roots = ["minecraft", ".minecraft"]
+        .map(|dir| instance.join(dir))
+        .into_iter()
+        .filter(|p| p.is_dir());
+    let root = roots.next().ok_or("missing Prism game folder")?;
+    if roots.next().is_some() {
+        return Err("ambiguous Prism game folders".into());
+    }
+    let mut ca = Verified::open(&root.join(JAR), MOD_HASH, "Chaos Awakens 0.12.1.1")?;
+    let text = std::str::from_utf8(&script).map_err(|e| e.to_string())?;
+    let inputs = core_ingredients(text)?;
+    let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
+    file(
+        &mut zip,
+        "horizon-mod.toml",
+        br#"id = "chaosawakens"
+name = "Crazy Craft Updated ingots"
+version = "0.13.6"
+api = "0.2"
+side = "both"
+capabilities = ["registries"]
+"#,
+    )?;
+    let language = ca.json("assets/chaosawakens/lang/en_us.json")?;
+    let mut names = BTreeMap::new();
+    for key in &inputs {
+        let id = key.trim_start_matches("chaosawakens:");
+        let name = format!("item.chaosawakens.{id}");
+        names.insert(
+            name.clone(),
+            language[&name].as_str().ok_or("missing ingot name")?,
+        );
+        for path in [
+            format!("assets/chaosawakens/textures/item/{id}.png"),
+            format!("assets/chaosawakens/models/item/{id}.json"),
+        ] {
+            file(&mut zip, &path, &ca.entry(&path)?)?;
+        }
+        file(
+            &mut zip,
+            &format!("assets/chaosawakens/items/{id}.json"),
+            json!({"model":{"type":"minecraft:model","model":format!("chaosawakens:item/{id}")}})
+                .to_string()
+                .as_bytes(),
+        )?;
+        file(
+            &mut zip,
+            &format!("data/chaosawakens/horizon/item/{id}.json"),
+            br#"{"template":"minecraft:iron_ingot"}"#,
+        )?;
+    }
+    file(
+        &mut zip,
+        "assets/chaosawakens/lang/en_us.json",
+        json!(names).to_string().as_bytes(),
+    )?;
+    let recipe = json!({"type":"minecraft:crafting_shapeless","ingredients":inputs,
+        "result":{"id":"kubejs:ultimate_core","count":1}});
+    file(
+        &mut zip,
+        "data/chaosawakens/recipe/ccu_ultimate_core.json",
+        recipe.to_string().as_bytes(),
+    )?;
+    let bytes = zip.finish().map_err(|e| e.to_string())?.into_inner();
+    File::create_new(out)
+        .and_then(|mut f| f.write_all(&bytes))
+        .map_err(|e| e.to_string())?;
+    Ok(
+        json!({"scope":"one_recipe","recipe":recipe,"prism_jars_seen":receipt["mod_jars"],"chaos_sha256":MOD_HASH,"pack_sha256":PACK}),
+    )
+}
+
+fn core_ingredients(text: &str) -> Result<Vec<String>, String> {
+    let compact: String = text.split_ascii_whitespace().collect();
+    let mut parts = compact.split("event.shapeless(Item.of('kubejs:ultimate_core'),[");
+    parts.next();
+    let body = parts
+        .next()
+        .and_then(|s| s.split_once("])"))
+        .ok_or("missing Ultimate Core recipe")?
+        .0;
+    let inputs = body
+        .strip_suffix(',')
+        .unwrap_or(body)
+        .split(',')
+        .map(|s| {
+            s.strip_prefix('\'')
+                .and_then(|s| s.strip_suffix('\''))
+                .map(str::to_owned)
+        })
+        .collect::<Option<Vec<_>>>()
+        .ok_or("unexpected ingredient")?;
+    if parts.next().is_some()
+        || inputs != ["chaosawakens:titanium_ingot", "chaosawakens:uranium_ingot"]
+    {
+        return Err("ambiguous or unsupported Ultimate Core recipe".into());
+    }
+    Ok(inputs)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn core_requires_one_complete_recipe() {
+        let script = "event.shapeless(Item.of('kubejs:ultimate_core'), ['chaosawakens:titanium_ingot', 'chaosawakens:uranium_ingot',])";
+        assert_eq!(core_ingredients(script).unwrap().len(), 2);
+        assert!(core_ingredients(&script.repeat(2)).is_err());
+        assert!(core_ingredients(&script.replace("uranium_ingot", "other")).is_err());
+        assert!(core_ingredients(&script.replace("',]", "', dynamic(),]")).is_err());
+    }
     #[test]
     fn reject_untranslated_statements_and_unsafe_item_ids() {
         let script = r#"onEvent('item.registry', event => {event.create('gem').displayName('Gem').tooltip("Reward.").glow(true)})"#;
