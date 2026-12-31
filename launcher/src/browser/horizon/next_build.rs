@@ -1,6 +1,6 @@
 //! What moving a game folder to another installed build does to the mods turned on in it, by the
 //! checks an install and the game's loader go by. Nothing here changes the folder.
-use super::{auto, installed, loaded, package_refusal, trf, wasm};
+use super::{auto, installed, loaded, package_refusal_for, trf, wasm};
 use super::{Downloads, InstallPlanner, Loaded};
 use crate::browser::SourceId;
 use crate::native_mods::sdk_cache::History;
@@ -526,9 +526,17 @@ fn look<'a>(
                     let p = l.index.project(&e.project)?;
                     Some((p, p.versions.iter().find(|v| v.version == e.version)?))
                 });
+                let target_game = listed
+                    .map(|_| {
+                        crate::game_shader_api::wasm_target()
+                            .and_then(|target| target.native()?.game_release())
+                            .ok_or_else(unread_sdk)
+                    })
+                    .transpose()?;
+                let listed = listed.zip(target_game.as_deref());
                 let why = wasm_refusal(&path, listed, place.published, &mut m.untested)?;
                 if why.is_none() {
-                    m.earlier_game = listed.and_then(|(_, v)| earlier_game(&v.game, super::GAME));
+                    m.earlier_game = listed.and_then(|((_, v), game)| earlier_game(&v.game, game));
                 }
                 why
             }
@@ -691,6 +699,11 @@ fn earlier_game(source: &str, target: &str) -> Option<String> {
         .then(|| source.to_owned())
 }
 
+fn unread_sdk() -> String {
+    crate::i18n::tr("The build's mod tools couldn't be read. Check your internet connection.")
+        .to_owned()
+}
+
 /// Why the build of this operation leaves native mod `bundle` out.
 fn native_refusal(
     bundle: index::native::Bundle,
@@ -699,20 +712,19 @@ fn native_refusal(
 ) -> Result<Option<String>, String> {
     let target = crate::game_shader_api::wasm_target();
     let build = target.as_ref().and_then(|target| target.native());
+    let game = build.and_then(|build| build.game_release());
     let pin = bundle
         .manifest
         .native
         .as_ref()
-        .filter(|n| !super::needs_api_match(&n.game))
+        .filter(|n| super::ordinary_game(&n.game, game.as_deref().unwrap_or(super::GAME)))
         .map(|n| n.horizon.as_str());
     if build.is_some_and(|build| pin == Some(build.commit.as_str())) {
         return Ok(None);
     }
-    let unread = || {
-        crate::i18n::tr("The build's mod tools couldn't be read. Check your internet connection.")
-            .to_owned()
-    };
-    let build = build.filter(|build| build.prepare()).ok_or_else(unread)?;
+    let build = build
+        .filter(|build| build.prepare())
+        .ok_or_else(unread_sdk)?;
     let patch = bundle
         .manifest
         .native
@@ -726,7 +738,7 @@ fn native_refusal(
         }
         Some(verdict) => {
             if matches!(verdict, fit::Verdict::Fits { .. }) {
-                let target_game = build.sdk_game().ok_or_else(unread)?;
+                let target_game = build.sdk_game().ok_or_else(unread_sdk)?;
                 found.earlier_game = found
                     .manifest
                     .native
@@ -754,20 +766,17 @@ fn native_refusal(
 /// the registry says of that file.
 fn wasm_refusal(
     path: &Path,
-    listed: Option<(&index::Project, &index::Version)>,
+    listed: Option<((&index::Project, &index::Version), &str)>,
     published: bool,
     untested: &mut bool,
 ) -> Result<Option<String>, String> {
     let package = Package::read(path)?;
     let code = index::Wasm::inspect(&package, path)?.is_some();
     if published && code && !wasm::comparable() {
-        return Err(crate::i18n::tr(
-            "The build's mod tools couldn't be read. Check your internet connection.",
-        )
-        .to_owned());
+        return Err(unread_sdk());
     }
     let why = match listed {
-        Some((p, v)) => package_refusal(p, v, &package, path)?.map(|why| {
+        Some(((p, v), game)) => package_refusal_for(p, v, &package, path, game)?.map(|why| {
             why.strip_prefix(&format!("{}: ", p.name))
                 .map_or(why.clone(), str::to_owned)
         }),

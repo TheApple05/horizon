@@ -10,6 +10,7 @@ use std::rc::Rc;
 pub(crate) struct LocalFit {
     pub(crate) commit: String,
     pub(crate) content_api: Option<String>,
+    release_game: Option<String>,
     patches: RefCell<Patches>,
     sdk: RefCell<Option<Rc<Sdk>>>,
     base: Base,
@@ -70,9 +71,9 @@ impl LocalFit {
             .then(|| index(&base, &commit).ok())
             .flatten()
             .filter(|s| s.vouched);
-        let content_api = sdk
+        let description = sdk
             .as_ref()
-            .map(|s| s.index.content_api.clone())
+            .map(|s| (s.index.content_api.clone(), s.index.build.game.clone()))
             .or_else(|| {
                 // A game release carries sdk.json even before the first native build.
                 if developer
@@ -86,9 +87,12 @@ impl LocalFit {
                     .filter(|c| horizon_release_sign::is_build(*c, &version));
                 let proof = root().join("versions").join(format!("{version}.proof"));
                 let bytes = kept_proof(&base, &version, channel, &proof, &commit)?;
-                Some(Index::read(&bytes, &commit).ok()?.content_api)
+                let proof = Index::read(&bytes, &commit).ok()?;
+                Some((proof.content_api, proof.build.game))
             });
+        let (content_api, release_game) = description.unzip();
         let mut fit = Self::new(commit, content_api, sdk, base);
+        fit.release_game = release_game;
         fit.not_built = not_built;
         // A developer build has no published SDK to fetch.
         fit.online.replace((!developer).then_some(online));
@@ -102,9 +106,11 @@ impl LocalFit {
         mut base: Base,
     ) -> Self {
         base.from = Source::Listed(Vec::new());
+        let release_game = sdk.as_ref().map(|sdk| sdk.index.build.game.clone());
         Self {
             commit,
             content_api,
+            release_game,
             patches: RefCell::default(),
             sdk: RefCell::new(sdk.map(Rc::new)),
             base,
@@ -156,7 +162,7 @@ impl LocalFit {
     }
 
     /// Other builds the player has checked locally. Do not fetch anything to populate a modal.
-    pub(crate) fn other_builds(&self) -> BTreeMap<String, (String, String)> {
+    pub(crate) fn other_builds(&self) -> BTreeMap<String, (String, String, String)> {
         let mut builds = BTreeMap::new();
         let Ok(entries) = fs::read_dir(root()) else {
             return builds;
@@ -172,7 +178,10 @@ impl LocalFit {
                 continue;
             };
             if sdk.vouched && compatible_assets(&sdk, &self.base) {
-                builds.insert(id, (sdk.sha256, sdk.index.content_api));
+                builds.insert(
+                    id,
+                    (sdk.sha256, sdk.index.content_api, sdk.index.build.game),
+                );
             }
         }
         builds
@@ -190,6 +199,12 @@ impl LocalFit {
         let sdk = self.sdk.borrow();
         let sdk = sdk.as_ref()?;
         compatible_assets(sdk, &self.base).then(|| sdk.index.build.game.clone())
+    }
+
+    /// The signed Minecraft release of the target, available from its release proof even
+    /// before the native SDK is prepared.
+    pub(crate) fn game_release(&self) -> Option<String> {
+        self.sdk_game().or_else(|| self.release_game.clone())
     }
 
     fn ready(&self) -> bool {

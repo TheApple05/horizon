@@ -297,6 +297,17 @@ impl LocalFit {
         archive: Option<&[u8]>,
         kept: bool,
     ) -> Self {
+        Self::published_for_game(dir, commit, hash, archive, kept, sdk::GAME)
+    }
+
+    pub(crate) fn published_for_game(
+        dir: &Path,
+        commit: &str,
+        hash: &str,
+        archive: Option<&[u8]>,
+        kept: bool,
+        minecraft: &str,
+    ) -> Self {
         let surface = serde_json::json!({
             "schema": mod_surface::SCHEMA, "hash": "test",
             "functions": [{"id":"fn:give", "hash":hash, "signature":"fn give()", "wasm":true}],
@@ -312,6 +323,7 @@ impl LocalFit {
         }
         let mut metadata = index_of(&assets, rust_toolchain::VERSION);
         metadata.build.commit = commit.into();
+        metadata.build.game = minecraft.into();
         let key = SigningKey::generate().unwrap().0;
         let mut base = Base::test_base(dir.join("server"));
         base.keys.push(key.public());

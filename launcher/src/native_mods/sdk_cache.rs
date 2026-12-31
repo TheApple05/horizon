@@ -611,6 +611,19 @@ pub(crate) struct History {
 }
 
 impl History {
+    #[cfg(test)]
+    pub(crate) fn test_at(cache: PathBuf) -> Self {
+        Self {
+            test_cache: Some(cache),
+            ..Self::default()
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_source_requests(&self) -> usize {
+        self.reads.borrow().uncached
+    }
+
     fn cache_root(&self) -> PathBuf {
         #[cfg(test)]
         if let Some(dir) = &self.test_cache {

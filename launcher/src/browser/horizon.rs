@@ -1435,7 +1435,11 @@ struct InstallPlanner<'a> {
 
 /// These releases have no historical trial-build exception.
 fn needs_api_match(game: &str) -> bool {
-    game != GAME && !index::previous_game(game, GAME)
+    !ordinary_game(game, GAME)
+}
+
+fn ordinary_game(source: &str, target: &str) -> bool {
+    source == target || index::previous_game(source, target)
 }
 
 /// Check the verified native file before publishing or re-enabling an earlier release.
@@ -1464,14 +1468,24 @@ fn package_refusal(
     package: &horizon_platform::mod_package::Package,
     path: &Path,
 ) -> Result<Option<String>, String> {
-    if let Some(why) = wasm::inspect(package, path, needs_api_match(&v.game))? {
+    package_refusal_for(p, v, package, path, GAME)
+}
+
+fn package_refusal_for(
+    p: &index::Project,
+    v: &index::Version,
+    package: &horizon_platform::mod_package::Package,
+    path: &Path,
+    game: &str,
+) -> Result<Option<String>, String> {
+    if let Some(why) = wasm::inspect(package, path, !ordinary_game(&v.game, game))? {
         return Ok(Some(format!("{}: {why}", p.name)));
     }
     Ok(
-        (v.game != GAME && !package.manifest.internals.is_empty()).then(|| {
+        (v.game != game && !package.manifest.internals.is_empty()).then(|| {
             trf(
                 "{mod} uses game internals and needs an update for Minecraft {game}.",
-                &[("mod", &p.name), ("game", GAME)],
+                &[("mod", &p.name), ("game", game)],
             )
             .to_string()
         }),
@@ -2261,13 +2275,13 @@ fn update_from(
             && index.revoked(&p.id, &v.file.sha256).is_none()
             && missing_dependency_for(index, p, v).is_none()
     });
-    let list = list.map(|v| v.file.sha256.as_str()).collect::<String>();
-    let list = index::sha256(list.as_bytes());
     let game = if native {
-        fit::game()
+        fit::game(list.clone().chain(std::iter::once(current)))
     } else {
         wasm::game_tag()
     };
+    let list = list.map(|v| v.file.sha256.as_str()).collect::<String>();
+    let list = index::sha256(list.as_bytes());
     let key = game.map(|game| [game, p.id.clone(), current.file.sha256.clone(), list]);
     let known = key.as_ref().and_then(|key| chosen().get(key).cloned());
     if let Some(v) = known

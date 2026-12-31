@@ -1,4 +1,4 @@
-use super::super::wasm::tests::{on_build, registry, registry_of, NEW, OLD};
+use super::super::wasm::tests::{on_build, on_build_for_game, registry, registry_of, NEW, OLD};
 use super::super::{install_version, Files};
 use super::*;
 use std::fs;
@@ -315,6 +315,52 @@ fn follower_distinguishes_verified_older_native_mods_from_legacy_pairs() {
                 needs_consent.then_some(game)
             );
         });
+    }
+}
+
+#[test]
+fn follower_uses_the_target_release_for_content_and_wasm_consent() {
+    let dir = tempfile::tempdir().unwrap();
+    for wasm in [false, true] {
+        let root = dir.path().join(if wasm { "wasm" } else { "content" });
+        let home = root.join("profile");
+        fs::create_dir_all(&home).unwrap();
+        let mut index = registry_of(&root, false, [("1.0.0", NEW)]);
+        let project = &mut index.projects[0];
+        let source = &mut project.versions[0];
+        source.game = "26.3".into();
+        if !wasm {
+            let manifest = "id='coords_hud'\nname='HUD'\nversion='1.0.0'\napi='0.2'\ncapabilities=['registries']\n";
+            let bytes = Package::write_files(manifest, &[]).unwrap();
+            fs::write(root.join(&source.file.name), &bytes).unwrap();
+            source.file.size = bytes.len() as u64;
+            source.file.sha256 = index::sha256(&bytes);
+            source.side = None;
+        }
+        let project = &index.projects[0];
+        let source = &project.versions[0];
+        on_build(&root, NEW, || {
+            install_version(&index, &Files::LOCAL, project, source, &home, &|_, _| {}).unwrap();
+        });
+        crate::browser::java::set_enabled(&home, "coords_hud", true).unwrap();
+
+        let load = || {
+            Ok(Loaded {
+                index: std::sync::Arc::new(index.clone()),
+                files: Files::LOCAL,
+                at: std::time::Instant::now(),
+            })
+        };
+        for (target, later) in [("26.4.1", false), ("27.1", true)] {
+            on_build_for_game(&root, NEW, target, || {
+                let plan = check_from(&home, true, true, load).unwrap();
+                assert_eq!(plan.unchanged().count(), 1);
+                assert_eq!(
+                    plan.earlier_releases().next().map(|(_, game)| game),
+                    later.then_some("26.3"),
+                );
+            });
+        }
     }
 }
 

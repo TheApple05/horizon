@@ -375,7 +375,7 @@ fn an_exact_pin_needs_no_download_but_an_unverified_source_or_damaged_surface_ca
     let p = &legacy.projects[0];
     let v = &p.versions[0];
     let offline = LocalFit::published(root, PIN, "different", None, false);
-    assert_eq!(known(p, v, PIN, None, None), Verdict::Fits);
+    assert_eq!(known(p, v, PIN, None, None, None), Verdict::Fits);
     assert_eq!(
         fits(p, v, &offline, || panic!(
             "an exact legacy pin needs no download"
@@ -582,7 +582,14 @@ fn a_carried_wasm_release_needs_its_file_before_we_can_say_it_fits() {
         sdk: Some(PLAYED.into()),
         ..Default::default()
     });
-    let verdict = known(p, &p.versions[0], PLAYED, None, Some(manifest::API));
+    let verdict = known(
+        p,
+        &p.versions[0],
+        PLAYED,
+        None,
+        Some(manifest::API),
+        Some(GAME),
+    );
     assert_eq!(verdict, Verdict::Untested);
     assert!(verdict.installs());
 }
@@ -591,7 +598,24 @@ fn a_carried_wasm_release_needs_its_file_before_we_can_say_it_fits() {
 fn a_content_mod_needs_the_selected_builds_api_not_a_package_or_a_registry_build_listing() {
     let dir = tempfile::tempdir().unwrap();
     let mut index = sample();
-    index.projects[0].versions[0].file.url = "file:///not-downloaded.hmod".into();
+    let p = &mut index.projects[0];
+    p.versions[0].file.url = "file:///not-downloaded.hmod".into();
+    for (number, wasm) in [
+        ("0.0.2", None),
+        (
+            "0.0.1",
+            Some(index::Wasm {
+                sdk: Some(PLAYED.into()),
+                ..Default::default()
+            }),
+        ),
+    ] {
+        let mut earlier = p.versions[0].clone();
+        earlier.version = number.into();
+        earlier.game = "26.2".into();
+        earlier.wasm = wasm;
+        p.versions.push(earlier);
+    }
     let mut page = browser(
         index,
         LocalFit::for_registry_test(dir.path(), PLAYED, "same"),
@@ -603,9 +627,37 @@ fn a_content_mod_needs_the_selected_builds_api_not_a_package_or_a_registry_build
         .lines
         .iter()
         .any(|line| line == "Built for content API 0.2"));
+    let p = &page.loaded.index.projects[0];
+    let opened = page.about_opened(ID, true).unwrap();
+    for earlier in &p.versions[1..] {
+        let row = version_of(&page.loaded.index, p, earlier);
+        let offer = opened.earlier_offer(&row).expect("earlier release");
+        assert_eq!(
+            Offer::for_earlier(p, earlier, page.build.as_ref().unwrap()).as_ref(),
+            Some(offer)
+        );
+    }
     page.build.as_mut().unwrap().content_api = Some("0.1".into());
     assert_eq!(page.about(ID, true).unwrap().verdict, Verdict::Incompatible);
     assert!(page.offer(ID).is_none());
+    let opened = page.about_opened(ID, true).unwrap();
+    assert!(opened.offer.is_none());
+    for earlier in &p.versions[1..] {
+        let row = version_of(&page.loaded.index, p, earlier);
+        assert_eq!(opened.report(&row).unwrap().verdict, Verdict::Incompatible);
+        assert!(opened.earlier_offer(&row).is_none());
+        // The same check at publication refuses a formerly matching offer, even
+        // when the selected commit and the archive's index entry are unchanged.
+        assert!(Offer::for_earlier(p, earlier, page.build.as_ref().unwrap()).is_none());
+    }
+    page.build.as_mut().unwrap().content_api = None;
+    let opened = page.about_opened(ID, true).unwrap();
+    for earlier in &p.versions[1..] {
+        let row = version_of(&page.loaded.index, p, earlier);
+        assert_eq!(opened.report(&row).unwrap().verdict, Verdict::Unchecked);
+        assert!(opened.earlier_offer(&row).is_none());
+        assert!(Offer::for_earlier(p, earlier, page.build.as_ref().unwrap()).is_none());
+    }
     page.build = None;
     assert_eq!(page.about(ID, true).unwrap().verdict, Verdict::Unchecked);
 }
@@ -924,7 +976,7 @@ fn an_earlier_native_release_does_not_reuse_an_earlier_operation_answer() {
         let key = Key::new(p, v, &build.commit, sdk.as_deref());
         assert_eq!(check(&key, || Some(Verdict::Fits)), Some(Verdict::Fits));
         assert_eq!(
-            known(p, v, &build.commit, sdk.as_deref(), None),
+            known(p, v, &build.commit, sdk.as_deref(), None, Some(GAME)),
             Verdict::Unchecked
         );
         assert_eq!(
@@ -947,6 +999,35 @@ fn an_earlier_native_release_does_not_reuse_an_earlier_operation_answer() {
         let current = installed::Installed::load(&home).unwrap().entries.remove(0);
         assert_eq!(current.version, "8.0.0");
     });
+}
+
+#[test]
+fn a_launcher_legacy_pair_does_not_reuse_a_native_verdict_for_a_later_minecraft() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let index = package_for_game(
+        ID,
+        root,
+        "8.1.0",
+        uses("hook:player_logged_in", "test-hook"),
+        "",
+        "26.3",
+    );
+    let build =
+        LocalFit::published_for_game(&root.join("target"), PLAYED, "same", None, true, "27.1");
+    let p = &index.projects[0];
+    let v = &p.versions[0];
+    let sdk = build.sdk_id();
+    let key = Key::new(p, v, &build.commit, sdk.as_deref());
+    assert_eq!(check(&key, || Some(Verdict::Fits)), Some(Verdict::Fits));
+    assert_eq!(
+        known(p, v, &build.commit, sdk.as_deref(), None, Some("27.1")),
+        Verdict::Unchecked
+    );
+    assert_eq!(
+        fits(p, v, &build, || Ok(root.join("8.1.0.hmod"))).unwrap(),
+        Some(Verdict::Unchecked)
+    );
 }
 
 #[test]

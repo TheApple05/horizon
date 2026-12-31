@@ -48,7 +48,10 @@ impl Target {
 
     #[cfg(test)]
     pub(super) fn plays_native(&self, build: LocalFit) {
-        assert!(self.native.set(Some(build)).is_ok());
+        assert!(self
+            .native
+            .set(Some(build.with_history(self.native_history.clone())))
+            .is_ok());
     }
 
     /// The picker needs positive evidence; "not known to be refused" isn't a fit.
@@ -472,9 +475,26 @@ pub(super) mod tests {
     }
 
     pub(in super::super) fn on_build(dir: &Path, build: &str, run: impl FnOnce()) {
+        on_build_for_game(dir, build, super::super::GAME, run);
+    }
+
+    pub(in super::super) fn on_build_for_game(
+        dir: &Path,
+        build: &str,
+        minecraft: &str,
+        run: impl FnOnce(),
+    ) {
         crate::game_shader_api::tests::with_game(&[], || {
             let target = crate::game_shader_api::wasm_target().unwrap();
             assert!(target.game.set(Some(game(dir, build))).is_ok());
+            target.plays_native(LocalFit::published_for_game(
+                &dir.join("target-sdk").join(minecraft).join(build),
+                build,
+                "same",
+                None,
+                true,
+                minecraft,
+            ));
             run()
         });
     }
