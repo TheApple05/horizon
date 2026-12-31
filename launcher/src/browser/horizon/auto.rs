@@ -22,8 +22,8 @@
 //! worlds): the notice says which. The file an update replaces is kept in
 //! `mod-browser/replaced/` until the next start: an update cut short (a crash between moving the
 //! file and saving the list) is rolled back from it then.
-use super::{install_version_guarded, Files, Index, InstallPlanner, Loaded};
-use crate::browser::{installed, java, Kind, SourceId};
+use super::{Files, Index, InstallPlanner, Loaded, install_version_guarded};
+use crate::browser::{Kind, SourceId, installed, java};
 use crate::i18n::trf;
 use horizon_platform::mod_package::index;
 use serde::{Deserialize, Serialize};
@@ -98,7 +98,12 @@ pub fn decide<'a>(index: &'a Index, entry: &installed::Entry, ctx: &Context) -> 
     let Some(p) = index.project(&entry.project) else {
         return Decision::Skip;
     };
-    let Some(target) = super::installable(index, p) else {
+    let target = if p.kind == index::Kind::Mod {
+        super::installable_mod(index, p, |v| !super::needs_api_match(v))
+    } else {
+        super::installable(index, p)
+    };
+    let Some(target) = target else {
         return Decision::Skip;
     };
     match moves(p, entry, target) {
@@ -560,7 +565,9 @@ fn better<'a>(
     entry: &installed::Entry,
     home: &Path,
 ) -> Better<'a> {
-    let Ok(next) = super::update_from(index, files, home, entry) else {
+    let Ok(next) = super::update_from_matching(index, files, home, entry, |p, v| {
+        p.kind != index::Kind::Mod || !super::needs_api_match(v)
+    }) else {
         return Better::Unknown;
     };
     let Some(next) = next else {
@@ -594,7 +601,7 @@ fn broken_by(
     p: &index::Project,
     v: &index::Version,
 ) -> Vec<String> {
-    use horizon_platform::mod_package::{dependencies, manifest::Side, Package};
+    use horizon_platform::mod_package::{Package, dependencies, manifest::Side};
     if p.kind != index::Kind::Mod {
         return Vec::new();
     }

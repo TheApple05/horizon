@@ -15,7 +15,7 @@ pub const VISIBLE_VERSIONS: usize = 50;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Verdict {
     Fits,
-    /// Only its compile can tell: it can be installed, and the build leaves it out if that fails.
+    /// A native trial build or a check of the downloaded Wasm file is still needed.
     Untested,
     Incompatible,
     Unchecked,
@@ -38,8 +38,7 @@ impl Verdict {
 }
 
 fn pin(v: &index::Version) -> Option<&str> {
-    let (build, mixins) = v.api.strip_prefix("native-1/")?.split_once('/')?;
-    (manifest::revision(build) && manifest::revision(mixins)).then_some(build)
+    v.native_pin()
 }
 
 fn target(p: &index::Project, v: &index::Version) -> BuildTarget {
@@ -75,7 +74,7 @@ pub(super) fn exact<'a>(
     build: &LocalFit,
 ) -> Option<&'a index::Version> {
     let mut offered = offered.iter().copied();
-    offered.find(|v| pin(v) == Some(&build.commit))
+    offered.find(|v| v.game == GAME && pin(v) == Some(&build.commit))
 }
 
 /// Whether the game this operation is for takes the installed release `v`, whose file is `path`.
@@ -163,6 +162,7 @@ struct Key {
     project: String,
     native: bool,
     version: String,
+    game: String,
     api: String,
     sha256: String,
     size: u64,
@@ -178,6 +178,7 @@ impl Key {
             project: p.id.clone(),
             native: p.kind == index::Kind::NativeMod,
             version: v.version.clone(),
+            game: v.game.clone(),
             api: v.api.clone(),
             sha256: v.file.sha256.clone(),
             size: v.file.size,
@@ -210,8 +211,13 @@ fn check(key: &Key, read: impl FnOnce() -> Option<Verdict>) -> Option<Verdict> {
         .or_default()
         .clone();
     let result = *cell.get_or_init(read);
-    // An interrupted download or missing build data is not a verdict. Let a new search retry.
-    if result.is_none() {
+    // Later searches can retry interrupted downloads and older releases whose original SDK
+    // may become available after this comparison.
+    if result.is_none()
+        || result == Some(Verdict::Unchecked)
+            && key.game != GAME
+            && !index::previous_game(&key.game, GAME)
+    {
         let mut answers = ANSWERS.lock().unwrap_or_else(|e| e.into_inner());
         if answers.get(key).is_some_and(|c| Arc::ptr_eq(c, &cell)) {
             answers.remove(key);
@@ -265,7 +271,7 @@ pub(super) fn fits(
     build: &LocalFit,
     get: impl FnOnce() -> Result<PathBuf, String>,
 ) -> Result<Option<Verdict>, String> {
-    if pin(v) == Some(&build.commit) {
+    if v.game == GAME && pin(v) == Some(&build.commit) {
         return Ok(Some(Verdict::Fits));
     }
     if !build.prepare() {
@@ -301,12 +307,22 @@ fn known(
 ) -> Verdict {
     match p.kind {
         index::Kind::Mod => match api {
+            // The content line alone cannot vouch for a Wasm program's calls. The install
+            // can still be offered, with inspect() checking the downloaded module first.
+            Some(line)
+                if v.api == line
+                    && line == manifest::API
+                    && v.wasm.is_some()
+                    && needs_api_match(v) =>
+            {
+                Verdict::Untested
+            }
             Some(line) if v.api == line && line == manifest::API => Verdict::Fits,
             Some(_) => Verdict::Incompatible,
             None => Verdict::Unchecked,
         },
         index::Kind::NativeMod if !native_release(p, v) => Verdict::Unchecked,
-        index::Kind::NativeMod if pin(v) == Some(build) => Verdict::Fits,
+        index::Kind::NativeMod if v.game == GAME && pin(v) == Some(build) => Verdict::Fits,
         index::Kind::NativeMod if sdk.is_some() => {
             cached(&Key::new(p, v, build, sdk)).unwrap_or(Verdict::Unchecked)
         }
@@ -662,7 +678,7 @@ impl Browser {
                 if selected.is_none() {
                     groups[2].push(ReportBuild::Unknown);
                 }
-                let blocked = v.game != GAME
+                let blocked = !v.targets(&p.kind, GAME)
                     || !v.capabilities.unknown().is_empty()
                     || self.loaded.index.revoked(&p.id, &v.file.sha256).is_some();
                 for (id, label) in &builds {

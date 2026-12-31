@@ -1,7 +1,7 @@
 use super::*;
 use horizon_platform::mod_package::build_data::ARCHIVE;
 use horizon_platform::mod_package::sdk::{Build, Mixins, Surface, Toolchain};
-use horizon_release_sign::{sha256_hex, sums_file, SigningKey};
+use horizon_release_sign::{SigningKey, sha256_hex, sums_file};
 
 const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
 const TRIPLE: &str = "x86_64-unknown-linux-gnu";
@@ -135,7 +135,11 @@ impl LocalFit {
     ) -> Self {
         let surface = serde_json::json!({
             "schema": mod_surface::SCHEMA, "hash": "test",
-            "functions": [{"id":"fn:give", "hash":hash, "signature":"fn give()", "wasm":true}]
+            "functions": [{"id":"fn:give", "hash":hash, "signature":"fn give()", "wasm":true}],
+            "hooks": [{
+                "id": "hook:player_logged_in", "hash": "test-hook", "version": 2,
+                "side": "server", "contract": "listen", "arguments": [],
+            }],
         })
         .to_string();
         let mut assets = vec![("surface.json", surface.as_bytes())];
@@ -174,7 +178,13 @@ impl LocalFit {
             return fit;
         }
         // Every publication above has a new signing key, even for an unchanged index.
-        let sdk = fetched(&base, commit, dir.join("kept").join(commit)).unwrap();
+        let sdk = fetched(
+            &base,
+            commit,
+            dir.join("kept").join(commit),
+            IndexUse::Build,
+        )
+        .unwrap();
         fs::write(sdk.dir.join("surface.json"), surface).unwrap();
         if archive.is_some() {
             game_fingerprints(&sdk, &base, &|| Ok(())).unwrap();
@@ -1650,6 +1660,32 @@ fn a_kept_surface_must_be_the_one_the_index_lists() {
     assert_eq!(fs::read(sdk.dir.join("surface.json")).unwrap(), listed);
 }
 
+#[test]
+fn historical_surface_uses_its_signed_sdk_without_its_compiler() {
+    let fixture = Fixture::new();
+    let directory = fixture.scratch.path().join("base");
+    let tag = tag(COMMIT);
+    let bytes = serde_json::json!({"schema": mod_surface::SCHEMA, "hash": "source"}).to_string();
+    let files = [("surface.json", bytes.as_bytes())];
+    let index = index_of(&files, "1.0.0").to_json();
+    publish(
+        &directory,
+        &tag,
+        &tag,
+        &fixture.key,
+        index.as_bytes(),
+        &files,
+    );
+    let base = fixture.base();
+    let sdk = index_in_for(&fixture.kept(), &base, COMMIT, IndexUse::Surface).unwrap();
+    assert!(sdk.vouched);
+    assert_eq!(surface(&sdk, &base).unwrap().hash, "source");
+    assert!(matches!(
+        index_in(&fixture.kept(), &base, COMMIT),
+        Err(Refusal::OlderRust { .. })
+    ));
+}
+
 /// Records that can't be read check what is kept as strictly as roles do: with no keys to check
 /// by, stamped slices are not used.
 #[test]
@@ -1681,9 +1717,11 @@ fn stamped_slices_follow_the_current_list() {
         keys,
         ..fixture.base()
     };
-    assert!(fixture
-        .fetch_client(&current(vec![], fixture.keys().to_vec()))
-        .is_ok());
+    assert!(
+        fixture
+            .fetch_client(&current(vec![], fixture.keys().to_vec()))
+            .is_ok()
+    );
     let slice = sdk.index.asset(&runtime()).unwrap();
     let mut other = listed_tag(&tag(COMMIT), b"");
     other.files[0] = horizon_release_sign::dist::File {
@@ -1691,9 +1729,11 @@ fn stamped_slices_follow_the_current_list() {
         sha256: "0".repeat(64),
         size: slice.size,
     };
-    assert!(fixture
-        .fetch_client(&current(vec![other], fixture.keys().to_vec()))
-        .is_err());
+    assert!(
+        fixture
+            .fetch_client(&current(vec![other], fixture.keys().to_vec()))
+            .is_err()
+    );
     let rotated = vec![SigningKey::generate().unwrap().0.public()];
     assert!(matches!(
         fixture.fetch_client(&current(vec![], rotated)),
@@ -1755,7 +1795,7 @@ fn a_cache_miss_needs_a_current_list() {
 
 #[test]
 fn stamped_build_data_from_earlier_launcher_backfills_kept_archive() {
-    use base64::{engine::general_purpose::STANDARD, Engine};
+    use base64::{Engine, engine::general_purpose::STANDARD};
 
     let fixture = Fixture::new();
     // USTAR + xz: the four build-data files with game::tick = "right".

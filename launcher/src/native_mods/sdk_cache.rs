@@ -587,6 +587,21 @@ pub(super) fn index(base: &Base, commit: &str) -> Result<Sdk, Refusal> {
 }
 
 fn index_in(root: &Path, base: &Base, commit: &str) -> Result<Sdk, Refusal> {
+    index_in_for(root, base, commit, IndexUse::Build)
+}
+
+/// Historical API evidence needs the verified index and surface, without a compiler for it.
+pub(super) fn history_index(base: &Base, commit: &str) -> Result<Sdk, Refusal> {
+    index_in_for(&root(), base, commit, IndexUse::Surface)
+}
+
+#[derive(Clone, Copy)]
+enum IndexUse {
+    Build,
+    Surface,
+}
+
+fn index_in_for(root: &Path, base: &Base, commit: &str, purpose: IndexUse) -> Result<Sdk, Refusal> {
     let build = shown(commit, None);
     if !super::is_revision(commit) {
         return Err(Refusal::Refused {
@@ -599,7 +614,7 @@ fn index_in(root: &Path, base: &Base, commit: &str) -> Result<Sdk, Refusal> {
         .map_err(|error| Refusal::Cache(super::cache_error(error)))?;
     if let Ok(bytes) = fs::read(dir.join(INDEX)) {
         // Written only once verified: read as the same checks would, without the signature.
-        if let Ok(mut sdk) = checked(&bytes, commit, dir.clone()) {
+        if let Ok(mut sdk) = checked(&bytes, commit, dir.clone(), purpose) {
             sdk.vouched = vouched(base, &base.kept_keys, commit, &dir, &bytes);
             // The current list pins a different index than the one kept (a
             // republished SDK for this commit): fetch the pinned one fresh
@@ -608,14 +623,14 @@ fn index_in(root: &Path, base: &Base, commit: &str) -> Result<Sdk, Refusal> {
             // kept index stands, as it did: the slice paths still refuse
             // anything today's pin does not agree with.
             if !sdk.vouched && base.pin(&tag(commit), INDEX).is_some() {
-                if let Ok(fresh) = fetched(base, commit, dir.clone()) {
+                if let Ok(fresh) = fetched(base, commit, dir.clone(), purpose) {
                     return Ok(fresh);
                 }
             }
             return Ok(sdk);
         }
     }
-    fetched(base, commit, dir)
+    fetched(base, commit, dir, purpose)
 }
 
 /// Whether today's list or roles vouch for the index `bytes` kept in `dir`: the list's pin when
@@ -659,7 +674,7 @@ fn downloadable(sdk: &Sdk, base: &Base) -> Result<(), Refusal> {
 /// Build `commit`'s index fetched afresh and kept in `dir`: at the list's pin when the list names
 /// its SDK, else signed for exactly `sdk-<build id>` by the current release keys (neither a game
 /// release's sums nor another build's SDK pass for it), with that proof kept beside it.
-fn fetched(base: &Base, commit: &str, dir: PathBuf) -> Result<Sdk, Refusal> {
+fn fetched(base: &Base, commit: &str, dir: PathBuf, purpose: IndexUse) -> Result<Sdk, Refusal> {
     let build = shown(commit, None);
     let tag = tag(commit);
     let unread = |unread| unread_as(unread, &build);
@@ -704,7 +719,7 @@ fn fetched(base: &Base, commit: &str, dir: PathBuf) -> Result<Sdk, Refusal> {
             build: build.clone(),
         })?;
     let bytes = files[0].as_deref().unwrap_or_default();
-    let mut sdk = checked(bytes, commit, dir.clone())?;
+    let mut sdk = checked(bytes, commit, dir.clone(), purpose)?;
     for (name, proof) in names.iter().zip(&files).skip(1) {
         write_whole(&dir.join(name), proof.as_deref().unwrap_or_default())?;
     }
@@ -779,7 +794,9 @@ fn newer(sdk: &Sdk, refusal: sdk::Refusal) -> Refusal {
 /// `sdk`, before anything is downloaded on its word: a kept index today's list and roles no longer
 /// vouch for is fetched again, and must be the same.
 fn vouch(sdk: &Sdk, base: &Base) -> Result<(), Refusal> {
-    if sdk.vouched || fetched(base, sdk.commit(), sdk.dir.clone())?.sha256 == sdk.sha256 {
+    if sdk.vouched
+        || fetched(base, sdk.commit(), sdk.dir.clone(), IndexUse::Surface)?.sha256 == sdk.sha256
+    {
         return Ok(());
     }
     Err(Refusal::Refused {
@@ -788,8 +805,8 @@ fn vouch(sdk: &Sdk, base: &Base) -> Result<(), Refusal> {
     })
 }
 
-/// `bytes` read as build `commit`'s index, its toolchain this launcher's.
-fn checked(bytes: &[u8], commit: &str, dir: PathBuf) -> Result<Sdk, Refusal> {
+/// `bytes` read as build `commit`'s index, requiring this launcher's toolchain for builds.
+fn checked(bytes: &[u8], commit: &str, dir: PathBuf, purpose: IndexUse) -> Result<Sdk, Refusal> {
     let build = shown(commit, None);
     let index = Index::read(bytes, commit).map_err(|refusal| match refusal {
         sdk::Refusal::Schema(schema) => Refusal::UpdateLauncher {
@@ -816,21 +833,23 @@ fn checked(bytes: &[u8], commit: &str, dir: PathBuf) -> Result<Sdk, Refusal> {
             why: other.to_string(),
         },
     })?;
-    let build = shown(commit, index.build.nightly.as_deref());
-    let rust = &index.toolchain.rust;
-    match compare_versions(rust, rust_toolchain::VERSION) {
-        Some(std::cmp::Ordering::Equal) => {}
-        Some(std::cmp::Ordering::Greater) | None => {
-            return Err(Refusal::UpdateLauncher {
-                build,
-                what: trf("Rust {rust}", &[("rust", rust)]),
-            });
-        }
-        Some(std::cmp::Ordering::Less) => {
-            return Err(Refusal::OlderRust {
-                build,
-                rust: rust.clone(),
-            });
+    if matches!(purpose, IndexUse::Build) {
+        let build = shown(commit, index.build.nightly.as_deref());
+        let rust = &index.toolchain.rust;
+        match compare_versions(rust, rust_toolchain::VERSION) {
+            Some(std::cmp::Ordering::Equal) => {}
+            Some(std::cmp::Ordering::Greater) | None => {
+                return Err(Refusal::UpdateLauncher {
+                    build,
+                    what: trf("Rust {rust}", &[("rust", rust)]),
+                });
+            }
+            Some(std::cmp::Ordering::Less) => {
+                return Err(Refusal::OlderRust {
+                    build,
+                    rust: rust.clone(),
+                });
+            }
         }
     }
     Ok(Sdk {

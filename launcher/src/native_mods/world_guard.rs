@@ -117,11 +117,22 @@ pub(super) fn judge_all(
             project,
             sdk.commit(),
             &sdk.index.build.game,
+            &sdk.index.content_api,
             &mut || {
                 if surface.is_none() {
                     surface = Some(std::rc::Rc::new(sdk_cache::surface(sdk, base)?));
                 }
                 Ok(surface.clone().expect("read above"))
+            },
+            &mut |pin| {
+                stop().map_err(|_| sdk_cache::Refusal::Cancelled)?;
+                let original = sdk_cache::history_index(base, pin)
+                    .and_then(|source| sdk_cache::surface(&source, base));
+                match original {
+                    Ok(surface) => Ok(Some(surface)),
+                    Err(sdk_cache::Refusal::Cancelled) => Err(sdk_cache::Refusal::Cancelled),
+                    Err(_) => Ok(None),
+                }
             },
             &mut || {
                 if game_fingerprints.is_none() {

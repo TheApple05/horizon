@@ -1,7 +1,8 @@
 # Native mods: building and shipping
 
 A native mod is Rust source in a `.hmod`. The launcher compiles it on the player's machine, with its own pinned Rust
-toolchain, against the prebuilt game of the exact Horizon build the mod pins in `[native]`. The game itself is never
+toolchain, against the selected prebuilt game. The pin in `[native]` records the original build.
+[API-only source can move to a compatible build](../concepts/compatibility.md). The game itself is never
 rebuilt for a mod: the mods are compiled and linked against that prebuilt game, and the instance then plays the
 result.
 
@@ -24,7 +25,8 @@ tries older ones: up to 8 releases, and no more once 32 MB were read. It doesn't
 instance's version. An unchecked release isn't offered or installed. A positive check still
 needs a successful build. Content mods are checked by their declared API line, without a package download.
 
-When something your mod uses changed, or its package has no `uses.json`, only the compiler can tell whether it still
+Within one game release and the two original migration pairs, when something your mod uses changed
+or its package has no `uses.json`, only the compiler can tell whether it still
 works. A mod that only uses the mod API is then shown as **Not tested with this game** and can be installed: the next
 build compiles it, and when that fails, switches it off with a message, keeps the other mods, and doesn't offer that
 release for that game again. A release that is known to fit is always preferred. A mod that changes the

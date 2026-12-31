@@ -228,7 +228,21 @@ impl LocalFit {
             &project,
             &self.commit,
             &sdk.index.build.game,
+            &sdk.index.content_api,
             &mut || self.surface.borrow().clone().ok_or_else(missing),
+            &mut |pin| {
+                stop().map_err(|_| Refusal::Cancelled)?;
+                let online = self.online.borrow();
+                let base = online.as_ref().unwrap_or(&self.base);
+                // A missing original SDK leaves this release unchecked. The target
+                // SDK is still available for checking the other releases.
+                let original = history_index(base, pin)
+                    .ok()
+                    .filter(|source| source.vouched)
+                    .and_then(|source| surface(&source, base).ok());
+                stop().map_err(|_| Refusal::Cancelled)?;
+                Ok(original)
+            },
             &mut || {
                 self.game
                     .get_or_init(|| {

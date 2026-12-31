@@ -52,6 +52,17 @@ fn package(dir: &Path, version: &str, table: Option<String>, mixin: &str) -> Ind
 }
 
 fn package_of(id: &str, dir: &Path, version: &str, table: Option<String>, mixin: &str) -> Index {
+    package_for_game(id, dir, version, table, mixin, GAME)
+}
+
+fn package_for_game(
+    id: &str,
+    dir: &Path,
+    version: &str,
+    table: Option<String>,
+    mixin: &str,
+    game: &str,
+) -> Index {
     let mut index = sample();
     let p = &mut index.projects[0];
     p.kind = index::Kind::NativeMod;
@@ -63,7 +74,7 @@ fn package_of(id: &str, dir: &Path, version: &str, table: Option<String>, mixin:
     for (name, text) in [
         ("Cargo.toml", format!("[package]\nname='{id}'\nversion='{version}'\n[dependencies]\nhorizon-mod-api={{ path = '.horizon/sdk/api/crates/horizon-mod-api' }}\n")),
         ("src/lib.rs", "compile_error!(\"the browser must not compile me\");".into()),
-        ("horizon-mod.toml", format!("id='{id}'\nname='HUD'\nversion='{version}'\napi='0.2'\ncapabilities=['registries']\n[native]\ngame='{GAME}'\nhorizon='{PIN}'\nmixins='{MIXINS}'\n{mixin}")),
+        ("horizon-mod.toml", format!("id='{id}'\nname='HUD'\nversion='{version}'\napi='0.2'\ncapabilities=['registries']\n[native]\ngame='{game}'\nhorizon='{PIN}'\nmixins='{MIXINS}'\n{mixin}")),
         ("src/m.rs", String::new()),
     ].into_iter().chain(table.map(|text| (uses::USES_FILE, text))) {
         zip.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
@@ -72,7 +83,7 @@ fn package_of(id: &str, dir: &Path, version: &str, table: Option<String>, mixin:
     zip.finish().unwrap();
     v.api = format!("native-1/{PIN}/{MIXINS}");
     v.version = version.into();
-    v.game = GAME.into();
+    v.game = game.into();
     v.side = None;
     v.capabilities = Default::default();
     v.requires.clear();
@@ -91,6 +102,57 @@ fn package_of(id: &str, dir: &Path, version: &str, table: Option<String>, mixin:
     )
     .unwrap();
     index
+}
+
+#[test]
+fn a_distant_release_is_offered_only_after_the_signed_sdk_matches_the_used_api() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let index = package_for_game(ID, root, "0.9.4", uses("fn:give", "same"), "", "26.1");
+    let mut page = browser(index, LocalFit::for_registry_test(root, PLAYED, "same"));
+    assert!(page.offer(ID).is_none());
+    let matched = page.about(ID, true).unwrap();
+    assert_eq!(matched.verdict, Verdict::Fits);
+    assert!(matched.offer.unwrap().native());
+    page.build = Some(LocalFit::for_registry_test(
+        &root.join("changed"),
+        OTHER,
+        "new",
+    ));
+    let changed = page.about(ID, true).unwrap();
+    assert_eq!(changed.verdict, Verdict::Incompatible);
+    assert!(changed.offer.is_none());
+}
+
+#[test]
+fn pinned_source_from_an_older_game_is_checked_before_install_and_reenable() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let home = root.join("profile");
+    fs::create_dir_all(&home).unwrap();
+    let index = package_for_game(ID, root, "0.9.6", uses("fn:give", "original"), "", "26.1");
+    let p = &index.projects[0];
+    let install = || install_version(&index, &Files::LOCAL, p, &p.versions[0], &home, &|_, _| {});
+    on_build(root, "different", || {
+        assert!(install().is_err());
+        assert!(
+            installed::Installed::load(&home)
+                .unwrap()
+                .entries
+                .is_empty()
+        );
+    });
+    on_build(root, "original", || {
+        install().unwrap();
+    });
+    let path = home
+        .join(crate::native_mods::INSTALLED)
+        .join(format!("{ID}.hmod"));
+    let original = fs::read(&path).unwrap();
+    on_build(root, "different-again", || {
+        assert!(install().is_err());
+        assert_eq!(fs::read(&path).unwrap(), original);
+    });
 }
 
 #[test]
@@ -274,7 +336,7 @@ fn a_missing_broken_or_foreign_uses_table_is_not_a_proven_mismatch() {
 
 /// USTAR + xz: the four build-data files for [`PLAYED`], with game::tick = "right".
 pub(in super::super) fn game_data() -> Vec<u8> {
-    use base64::{engine::general_purpose::STANDARD, Engine};
+    use base64::{Engine, engine::general_purpose::STANDARD};
     STANDARD.decode("/Td6WFoAAATm1rRGAgAhARYAAAB0L+Wj4Cf/ANpdADMdSf+pYfsTCEx6/NS1x9gg3trWrAmozP+Z0oZ4SABlLQqtlZzW2IaerAbqzAVQJkrrBU6OULx9ySUtpCImUs6qvHZyvbh19TagvZwQHquc8VG9RzqTCVa5cpwuxZ2HZKYUOPXSTZR0JOETgilikKP8UMXqDN632vgBcqQx7XXDYFKdkJe8wAZ26IJ7qjwHIXZ674E65emTi/TBhVDr2Dqi0X9CWmZrC8+x13BcILeSW04KyFDTClmWlX4NmrgNvBm/3BK4FEOy+8uWuDtNqdi/bPALff9kwosAAAAAl+FtlJh38rYAAfYBgFAAAOKfG7yxxGf7AgAAAAAEWVo=").unwrap()
 }
 
@@ -368,11 +430,12 @@ fn install_rechecks_the_pin_after_download_before_publishing() {
             .unwrap()
             .success());
         // Libtest also exits successfully when an exact filter selects no test.
-        assert!(root
-            .join("game")
-            .join(crate::native_mods::INSTALLED)
-            .join("coords_hud.hmod")
-            .is_file());
+        assert!(
+            root.join("game")
+                .join(crate::native_mods::INSTALLED)
+                .join("coords_hud.hmod")
+                .is_file()
+        );
         return;
     };
     let needs = "[dependencies]\nhud_library='^0.4'\n";
@@ -418,10 +481,12 @@ fn install_rechecks_the_pin_after_download_before_publishing() {
     assert!(error.contains("game build changed"), "{error}");
     assert_eq!(instances::selected().version.as_deref(), Some(second));
     assert!(installed::Installed::load(home).unwrap().entries.is_empty());
-    assert!(!home
-        .join(crate::native_mods::INSTALLED)
-        .join("coords_hud.hmod")
-        .exists());
+    assert!(
+        !home
+            .join(crate::native_mods::INSTALLED)
+            .join("coords_hud.hmod")
+            .exists()
+    );
     select(first);
     let installed = install(&offer, home, &|_, _| None, &|_, _| {}).unwrap();
     // With the library it needs, before it.
@@ -441,6 +506,21 @@ fn install_rechecks_the_pin_after_download_before_publishing() {
 }
 
 #[test]
+fn a_carried_wasm_release_needs_its_file_before_we_can_say_it_fits() {
+    let mut index = sample();
+    let p = &mut index.projects[0];
+    let v = &mut p.versions[0];
+    v.game = "26.1".into();
+    v.wasm = Some(index::Wasm {
+        sdk: Some(PLAYED.into()),
+        ..Default::default()
+    });
+    let verdict = known(p, &p.versions[0], PLAYED, None, Some(manifest::API));
+    assert_eq!(verdict, Verdict::Untested);
+    assert!(verdict.installs());
+}
+
+#[test]
 fn a_content_mod_needs_the_selected_builds_api_not_a_package_or_a_registry_build_listing() {
     let dir = tempfile::tempdir().unwrap();
     let mut index = sample();
@@ -452,10 +532,12 @@ fn a_content_mod_needs_the_selected_builds_api_not_a_package_or_a_registry_build
     let result = page.about(ID, true).unwrap();
     assert_eq!(result.verdict, Verdict::Fits);
     assert!(!result.offer.unwrap().native());
-    assert!(result
-        .lines
-        .iter()
-        .any(|line| line == "Built for content API 0.2"));
+    assert!(
+        result
+            .lines
+            .iter()
+            .any(|line| line == "Built for content API 0.2")
+    );
     page.build.as_mut().unwrap().content_api = Some("0.1".into());
     assert_eq!(page.about(ID, true).unwrap().verdict, Verdict::Incompatible);
     assert!(page.offer(ID).is_none());
@@ -537,9 +619,11 @@ fn an_update_never_promises_an_untested_replacement() {
         planner.only_compared = true;
         assert!(planner.choose(p, None, false).is_err());
         let installed = &p.versions[0];
-        assert!(planner
-            .choose_native(p, &[installed], Some(installed))
-            .is_err());
+        assert!(
+            planner
+                .choose_native(p, &[installed], Some(installed))
+                .is_err()
+        );
     });
 }
 
@@ -681,10 +765,12 @@ fn installing_and_updating_take_the_newest_release_that_fits_the_game() {
     on_build(dir.path(), "neither", || {
         let error = install().unwrap_err();
         assert!(error.starts_with("No version of "), "{error}");
-        assert!(installed::Installed::load(&home)
-            .unwrap()
-            .entries
-            .is_empty());
+        assert!(
+            installed::Installed::load(&home)
+                .unwrap()
+                .entries
+                .is_empty()
+        );
     });
     on_build(dir.path(), "old", || {
         assert_eq!(install().unwrap()[0].version, "6.2.0");
@@ -742,6 +828,30 @@ fn installing_and_updating_take_the_newest_release_that_fits_the_game() {
 }
 
 #[test]
+fn unavailable_original_sdk_does_not_hide_a_compatible_release() {
+    let dir = tempfile::tempdir().unwrap();
+    let here = dir.path();
+    let mut index = package_for_game(
+        ID,
+        here,
+        "8.1.0",
+        uses("hook:player_logged_in", "test-hook"),
+        "",
+        "26.1",
+    );
+    let fallback = api_only(here, "8.0.0", "here").projects.remove(0);
+    index.projects[0].versions.extend(fallback.versions);
+    let home = here.join("profile");
+    fs::create_dir_all(&home).unwrap();
+    let item = project_of(&index, &index.projects[0]).unwrap();
+
+    on_build(here, "here", || {
+        let installed = install_from(&index, &Files::LOCAL, &item, &home, &|_, _| {}).unwrap();
+        assert_eq!(installed[0].version, "8.0.0");
+    });
+}
+
+#[test]
 fn a_damaged_download_or_an_unknown_build_never_falls_back() {
     let dir = tempfile::tempdir().unwrap();
     let index = releases(dir.path(), &[("7.1.0", "gone"), ("7.0.0", "here")]);
@@ -754,20 +864,24 @@ fn a_damaged_download_or_an_unknown_build_never_falls_back() {
     fs::write(&newest, vec![0; bytes.len()]).unwrap();
     on_build(dir.path(), "here", || {
         assert!(install().is_err());
-        assert!(installed::Installed::load(&home)
-            .unwrap()
-            .entries
-            .is_empty());
+        assert!(
+            installed::Installed::load(&home)
+                .unwrap()
+                .entries
+                .is_empty()
+        );
     });
     fs::write(&newest, bytes).unwrap();
     // No SDK to compare with: nothing is installed unchecked, as the Mods page offers nothing.
     crate::game_shader_api::tests::with_game(&[], || {
         let error = install().unwrap_err();
         assert!(error.starts_with("Couldn't check whether"), "{error}");
-        assert!(installed::Installed::load(&home)
-            .unwrap()
-            .entries
-            .is_empty());
+        assert!(
+            installed::Installed::load(&home)
+                .unwrap()
+                .entries
+                .is_empty()
+        );
         // A version the player names is still theirs to install.
         let p = &index.projects[0];
         install_version(&index, &Files::LOCAL, p, &p.versions[0], &home, &|_, _| {}).unwrap();
@@ -912,7 +1026,7 @@ fn a_build_never_compared_with_fetches_its_sdk_once_asked() {
 
 #[test]
 fn cached_registry_labels_follow_the_launchers_language() {
-    use crate::i18n::{set, Language};
+    use crate::i18n::{Language, set};
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     // The launcher's language belongs to the whole process.
@@ -959,9 +1073,11 @@ fn cached_registry_labels_follow_the_launchers_language() {
         let report = about.report(&version).unwrap();
         assert_eq!(project.built_for().unwrap(), target);
         assert_eq!(report.target, target);
-        assert!(report
-            .details()
-            .contains(&trf("{build} (selected)", &[("build", "1111111")])));
+        assert!(
+            report
+                .details()
+                .contains(&trf("{build} (selected)", &[("build", "1111111")]))
+        );
         assert!(about.lines.iter().any(|line| line == tr("Made by Horizon")));
         assert!(about.lines.contains(&target));
         assert!(about.lines.contains(&trf(

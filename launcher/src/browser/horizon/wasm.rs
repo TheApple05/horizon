@@ -57,7 +57,7 @@ impl Target {
         if game.is_none() {
             return Err(not_comparable().into());
         }
-        if inspect_on(Some(self), package, path)?.is_some() {
+        if inspect_on(Some(self), package, path, false)?.is_some() {
             return Ok(false);
         }
         if unverified_on(Some(self), package, path)? {
@@ -279,11 +279,16 @@ pub(super) fn listed(v: &index::Version) -> Option<String> {
 }
 
 /// A proven mismatch can skip a version. A read or verification error must abort instead.
-pub(super) fn inspect(package: &Package, path: &Path) -> Result<Option<String>, String> {
+pub(super) fn inspect(
+    package: &Package,
+    path: &Path,
+    require_match: bool,
+) -> Result<Option<String>, String> {
     inspect_on(
         crate::game_shader_api::wasm_target().as_deref(),
         package,
         path,
+        require_match,
     )
 }
 
@@ -292,6 +297,7 @@ fn inspect_on(
     target: Option<&Target>,
     package: &Package,
     path: &Path,
+    require_match: bool,
 ) -> Result<Option<String>, String> {
     let Some(wasm) = index::Wasm::inspect(package, path)? else {
         return Ok(None);
@@ -300,6 +306,14 @@ fn inspect_on(
         return Ok(Some(incompatible_wasm(&why)));
     }
     let game = target.and_then(|target| target.game());
+    // A missing description ordinarily leaves the decision to the game. Do not expand
+    // cross-release support on that basis, even for an old index with no Wasm metadata.
+    if require_match
+        && !matches!((&wasm.sdk, game), (Some(sdk), Some(g)) if
+        manifest::revision(sdk) && g.pins.contains_key(sdk))
+    {
+        return Ok(Some(not_comparable().to_owned()));
+    }
     // A game that says nothing of it judges the mod by all it imports.
     let by_use = match game {
         Some(game) if !wasm.unused_denied_calls.is_empty() => game.loads_by_use(true)?,
@@ -342,7 +356,7 @@ fn refused_on(target: &Target, home: &Path, files: &[String]) -> Refused {
         let Ok(package) = Package::read(&path) else {
             continue;
         };
-        match inspect_on(Some(target), &package, &path) {
+        match inspect_on(Some(target), &package, &path, false) {
             Ok(Some(why)) => {
                 found.files.insert(file.clone(), why);
             }
@@ -518,6 +532,32 @@ built_with = "test"
             .into();
         index.projects = vec![p];
         index
+    }
+
+    #[test]
+    fn an_old_wasm_release_needs_a_verified_wire_match_even_without_index_metadata() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut index = registry(dir.path());
+        for v in &mut index.projects[0].versions {
+            v.game = "26.1".into();
+        }
+        let p = &index.projects[0];
+        let item = project_of(&index, p).unwrap();
+        assert!(item.support().installable());
+        let home = dir.path().join("profile");
+        fs::create_dir_all(&home).unwrap();
+        let install = || install_from(&index, &Files::LOCAL, &item, &home, &|_, _| {});
+        crate::game_shader_api::tests::with_game(&[], || {
+            assert!(install().is_err());
+            assert!(!home.join("horizon-mods/coords_hud.hmod").exists());
+        });
+        on_build(dir.path(), OLD, || {
+            assert_eq!(install().unwrap()[0].version, "1.0.0");
+            assert_eq!(
+                index::sha256_file(&home.join("horizon-mods/coords_hud.hmod")).unwrap(),
+                p.versions[1].file.sha256
+            );
+        });
     }
 
     #[test]
@@ -1000,12 +1040,19 @@ built_with = "test"
             let package = Package::read(&path).unwrap();
             version.wasm = index::Wasm::inspect(&package, &path).unwrap();
             on_build(dir.path(), build, || {
-                assert_eq!(inspect(&package, &path).unwrap().is_none(), fits, "{build}");
+                assert_eq!(
+                    inspect(&package, &path, false).unwrap().is_none(),
+                    fits,
+                    "{build}"
+                );
                 assert_eq!(listed(&version).is_none(), fits, "{build}");
             });
             // Neither offers it before the game's rule is known.
             assert!(listed(&version).is_some(), "{build}");
-            assert!(inspect(&package, &path).unwrap().is_some(), "{build}");
+            assert!(
+                inspect(&package, &path, false).unwrap().is_some(),
+                "{build}"
+            );
         }
         // The game's description is published but not on this machine yet.
         let uncached = game(dir.path(), NEW);
