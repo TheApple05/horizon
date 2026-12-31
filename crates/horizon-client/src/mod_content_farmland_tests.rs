@@ -26,6 +26,89 @@ struct World {
     owner_off: bool,
 }
 impl horizon_world::level::BlockEntityNeighbors for World {}
+
+// Run in a fresh process on the output of skyline-legacy export-soils-116.
+// The prepared asset directory is read-only. Only the test's cache is written.
+#[test]
+#[ignore = "requires SKYLINE_SOILS_HMOD and prepared 26.3 client resources"]
+fn translated_soils_accept_wheat_seeds() {
+    use horizon_core::geometry::Direction;
+    use horizon_world::level::{PlaceContext, PlaceOutcome, PlacementSource};
+    let base = prepared().expect("set HORIZON_TEST_RESOURCES");
+    let package_path =
+        PathBuf::from(std::env::var_os("SKYLINE_SOILS_HMOD").expect("set SKYLINE_SOILS_HMOD"));
+    let cache =
+        PathBuf::from(std::env::var_os("SKYLINE_TEST_CACHE").expect("set SKYLINE_TEST_CACHE"));
+    let package = horizon_mod_package::Package::read(&package_path).unwrap();
+    assert_eq!(package.manifest.id, "chaosawakens");
+    let m = ContentMod {
+        id: package.manifest.id.clone(),
+        content: Content::read(&package_path, &package.manifest).unwrap(),
+        jars: Vec::new(),
+    };
+    let root = resource_root_fixture(&base, Path::new(""), &[m], &cache).unwrap();
+    let registry = Assets::load(&root).unwrap().registry;
+    let behaviours = Behaviours::load(registry, &root).unwrap();
+    let air = registry.default_state("minecraft:air").unwrap();
+    let wheat = registry.default_state("minecraft:wheat").unwrap();
+    let mut world = World {
+        blocks: HashMap::new(),
+        air,
+        random: LegacyRandom::new(1),
+        time: 0,
+        owner_off: false,
+    };
+    for (name, accepted) in [
+        ("minecraft:farmland", true),
+        ("chaosawakens:dense_farmland", true),
+        ("chaosawakens:terra_preta_farmland", true),
+        ("minecraft:dirt", false),
+        ("minecraft:stone", false),
+    ] {
+        let mut ticks = Ticks::new(0);
+        ticks.add_empty_chunk(ChunkPos::new(0, 0)).unwrap();
+        let below = BlockPos::new(8, 63, 8);
+        let pos = BlockPos::new(8, 64, 8);
+        world.blocks.clear();
+        world
+            .blocks
+            .insert(below, registry.default_state(name).unwrap());
+        assert_eq!(
+            behaviours.can_survive(&mut world, &mut ticks, pos, wheat),
+            accepted,
+            "{name}: survival"
+        );
+        let outcome = behaviours.place_block(
+            &mut world,
+            &mut ticks,
+            &PlaceContext {
+                clicked_pos: below,
+                face: Direction::Up,
+                hit: Vec3::new(8.5, 64.0, 8.5),
+                inside: false,
+                source: PlacementSource::Player {
+                    yaw: 0.0,
+                    pitch: 80.0,
+                    sneaking: false,
+                },
+                item: "minecraft:wheat_seeds".into(),
+                can_use_game_master_blocks: false,
+            },
+        );
+        if accepted {
+            assert!(
+                matches!(outcome, PlaceOutcome::Placed { pos: p, .. } if p == pos),
+                "{name}: {outcome:?}"
+            );
+            assert_eq!(world.block_state(pos), wheat, "{name}");
+        } else {
+            assert_eq!(outcome, PlaceOutcome::Failed, "{name}");
+            assert_eq!(world.block_state(pos), air, "{name}");
+        }
+        eprintln!("{name}: {outcome:?}");
+    }
+}
+
 impl LevelAccess for World {
     fn block_state(&self, pos: BlockPos) -> BlockStateId {
         self.blocks.get(&pos).copied().unwrap_or(self.air)
