@@ -235,6 +235,10 @@ fn a_content_upgrade_across_releases_checks_the_old_file_and_preserves_world_ids
         original.1
     );
     fs::remove_dir_all(dir).unwrap();
+
+    if let Some(fixtures) = std::env::var_os("HORIZON_COMPAT_FIXTURES") {
+        replay_compact_blocks_registry_upgrade(Path::new(&fixtures));
+    }
 }
 
 #[test]
@@ -268,10 +272,7 @@ fn auto_update_probes_only_allowed_new_versions() {
 
 /// Replay a real registry transition without network access. The fixture directory
 /// holds index.json and mods/<file.name> for both releases. Only the URLs change.
-#[test]
-#[ignore = "set HORIZON_COMPAT_FIXTURES to a 26.4.1 registry snapshot with Compact Blocks"]
-fn compact_blocks_registry_upgrade_preserves_the_installed_package_for_recovery() {
-    let fixtures = PathBuf::from(std::env::var_os("HORIZON_COMPAT_FIXTURES").unwrap());
+fn replay_compact_blocks_registry_upgrade(fixtures: &Path) {
     let mut index =
         Index::parse(&fs::read_to_string(fixtures.join("index.json")).unwrap()).unwrap();
     let id = "compact_blocks";

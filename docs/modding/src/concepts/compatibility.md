@@ -81,9 +81,9 @@ work without any source edits.
 To replay the registry update without a live profile, set `HORIZON_COMPAT_FIXTURES`
 to a directory with the registry's `index.json` and the two original releases
 `mods/compact_blocks-0.1.0.hmod` and `mods/compact_blocks-0.1.1.hmod`. On the 26.4.1
-branch, run the following from the repository root. The test checks the installed
-file and the recovery copy against the snapshot's digests.
+branch, run the following from the repository root. With the snapshot set, the test
+also checks the installed file and the recovery copy against the snapshot's digests.
 
 ```sh
-cargo test --manifest-path launcher/Cargo.toml --lib compact_blocks_registry_upgrade -- --ignored
+cargo test --manifest-path launcher/Cargo.toml --lib a_content_upgrade_across_releases_checks_the_old_file_and_preserves_world_ids
 ```

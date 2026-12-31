@@ -3485,6 +3485,7 @@ fn staged_install_activates_mod_with_dependency_or_leaves_previous_set_untouched
         project: &pinned.projects[i],
         version: &pinned.projects[i].versions[j],
         as_dependency: None,
+        expected_old_digest: None,
         staged: None,
     });
     let why = install_staged(
