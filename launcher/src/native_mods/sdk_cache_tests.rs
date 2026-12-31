@@ -117,7 +117,8 @@ fn native_update_passes_share_historical_sdk_misses_and_budget() {
     let pin = |n: usize| format!("{}{:02x}", &fixture_id[..38], n);
     let target = pin(0);
     let missing = pin(1);
-    let deferred = pin(MAX_HISTORY + 1);
+    let cached = pin(MAX_HISTORY + 1);
+    let deferred = pin(MAX_HISTORY + 2);
     let server = scratch.path().join("server");
     let signing = SigningKey::generate().unwrap().0;
     let mut base = Base::test_base(server.clone());
@@ -148,8 +149,20 @@ fn native_update_passes_share_historical_sdk_misses_and_budget() {
         );
     };
     publish_sdk(&target, "27.1");
+    publish_sdk(&cached, "26.1");
     publish_sdk(&deferred, "26.1");
     let sdk = index_in(&scratch.path().join("target-sdk"), &base, &target).unwrap();
+    super::surface(&sdk, &base).unwrap();
+    let history_dir = scratch.path().join("historical-sdk");
+    let cached_sdk = index_in_for(&history_dir, &base, &cached, IndexUse::Surface).unwrap();
+    super::surface(&cached_sdk, &base).unwrap();
+    let cached_release = server.join(tag(&cached));
+    fs::remove_file(cached_release.join(INDEX)).unwrap();
+    fs::remove_file(cached_release.join("surface.json")).unwrap();
+    let online = Base {
+        from: Source::Listed(Vec::new()),
+        ..base.clone()
+    };
     let make_mod = |id: &str, commit: &str, game: &str, item: &str, hash: &str| {
         let dir = scratch.path().join(id);
         fs::create_dir_all(dir.join("src")).unwrap();
@@ -171,10 +184,11 @@ fn native_update_passes_share_historical_sdk_misses_and_budget() {
     let old =
         |id: &str, build: &str| make_mod(id, build, "26.1", "hook:player_logged_in", "hook-hash");
     let missed = old("missed", &missing);
+    let kept = old("kept", &cached);
     let over_limit = old("over_limit", &deferred);
     let current = make_mod(
         "current",
-        &pin(MAX_HISTORY + 2),
+        &pin(MAX_HISTORY + 3),
         "27.1",
         "fn:give",
         "function-hash",
@@ -183,6 +197,7 @@ fn native_update_passes_share_historical_sdk_misses_and_budget() {
     for n in 2..=MAX_HISTORY {
         first.push(old(&format!("older_{n}"), &pin(n)));
     }
+    first.push(kept.clone());
     first.push(over_limit.clone());
     first.push(current.clone());
     let projects: Vec<_> = first
@@ -190,32 +205,36 @@ fn native_update_passes_share_historical_sdk_misses_and_budget() {
         .map(|bundle| api::Project::read(bundle).unwrap())
         .collect();
     let new_history = || History {
-        test_cache: Some(scratch.path().join("historical-sdk")),
+        test_cache: Some(history_dir.clone()),
         ..History::default()
     };
     let history = new_history();
     let stop = || Ok(());
-    let verdicts = judge_all_with_history(&projects, &sdk, &base, true, &history, &stop).unwrap();
-    let (last, earlier) = verdicts.split_last().unwrap();
-    assert!(earlier
+    let verdicts = judge_all_with_history(&projects, &sdk, &online, true, &history, &stop).unwrap();
+    let (misses, the_rest) = verdicts.split_at(MAX_HISTORY + 1);
+    assert!(misses
         .iter()
         .all(|(_, v)| matches!(v, Verdict::NoList { .. })));
-    assert_eq!(last.0, "current");
-    assert!(matches!(last.1, Verdict::Fits { .. }));
-    assert_eq!(history.checked.borrow().len(), MAX_HISTORY);
-    assert!(!history.checked.borrow().contains_key(&deferred));
+    assert!(matches!(the_rest, [
+        (kept_id, Verdict::Fits { .. }),
+        (deferred_id, Verdict::NoList { .. }),
+        (current_id, Verdict::Fits { .. }),
+    ] if kept_id == "kept" && deferred_id == "over_limit" && current_id == "current"));
+    assert_eq!(history.reads.borrow().uncached, MAX_HISTORY);
+    assert_eq!(history.reads.borrow().checked.len(), MAX_HISTORY + 1);
+    assert!(!history.reads.borrow().checked.contains_key(&deferred));
 
     // Even if the release appears before the second pass, this operation keeps its first result.
     publish_sdk(&missing, "26.1");
-    let compare = |history, bundle: &crate::native_mods::Bundle| {
+    let compare = |history, source: &Base, bundle: &crate::native_mods::Bundle| {
         let fit = LocalFit::new(
             target.clone(),
             Some(sdk.index.content_api.clone()),
             Some(sdk.clone()),
-            base.clone(),
+            source.clone(),
         )
         .with_history(history);
-        fit.online.replace(Some(base.clone()));
+        fit.online.replace(Some(source.clone()));
         let package = native::Bundle {
             manifest: bundle.manifest.clone(),
             files: ["Cargo.toml", uses::USES_FILE]
@@ -226,28 +245,28 @@ fn native_update_passes_share_historical_sdk_misses_and_budget() {
         fit.compare(package, &stop).unwrap().unwrap()
     };
     assert!(matches!(
-        compare(history.clone(), &missed),
+        compare(history.clone(), &base, &missed),
         Verdict::NoList { .. }
     ));
     assert!(matches!(
-        compare(history.clone(), &over_limit),
+        compare(history.clone(), &online, &over_limit),
         Verdict::NoList { .. }
     ));
     assert!(matches!(
-        compare(history.clone(), &current),
+        compare(history.clone(), &online, &current),
         Verdict::Fits { .. }
     ));
     assert!(matches!(
-        compare(new_history(), &missed),
+        compare(new_history(), &base, &missed),
         Verdict::Fits { .. }
     ));
     assert!(matches!(
-        compare(new_history(), &over_limit),
+        compare(history.clone(), &base, &over_limit),
         Verdict::Fits { .. }
     ));
     let stopped = || Err("stopped".to_owned());
     assert_eq!(
-        judge_all_with_history(&projects, &sdk, &base, true, &history, &stopped),
+        judge_all_with_history(&projects, &sdk, &online, true, &history, &stopped),
         Err(Refusal::Cancelled)
     );
 }
