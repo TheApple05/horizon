@@ -258,13 +258,14 @@ pub(super) fn judge_with_game(
 
 /// Like [`judge_with_game`], loading the target build's game-code fingerprints lazily only when
 /// the mod declares game code or lists `game:*` entries in its `uses.json`.
+/// An absent historical surface leaves only that mod unverified.
 pub(super) fn judge_with_game_loader(
     project: &api::Project<'_>,
     build: &str,
     target_game: &str,
     target_api: &str,
     surface: &mut dyn FnMut() -> Result<std::rc::Rc<mod_surface::Surface>, sdk_cache::Refusal>,
-    original: &mut dyn FnMut(&str) -> Result<mod_surface::Surface, sdk_cache::Refusal>,
+    original: &mut dyn FnMut(&str) -> Result<Option<mod_surface::Surface>, sdk_cache::Refusal>,
     game_fingerprints: &mut dyn FnMut() -> Result<
         std::rc::Rc<std::collections::BTreeMap<String, String>>,
         sdk_cache::Refusal,
@@ -354,7 +355,9 @@ pub(super) fn judge_with_game_loader(
     }
     let target = surface()?;
     if strict && table.needs_hook_history(&target) {
-        table.restore_hook_versions(&original(&made_for)?);
+        if let Some(original) = original(&made_for)? {
+            table.restore_hook_versions(&original);
+        }
         if table.needs_hook_history(&target) {
             let age = sdk_cache::age(&made_for, build);
             return Ok(Verdict::NoList {

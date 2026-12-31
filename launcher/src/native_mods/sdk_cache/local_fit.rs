@@ -233,11 +233,11 @@ impl LocalFit {
             &mut |pin| {
                 let online = self.online.borrow();
                 let base = online.as_ref().unwrap_or(&self.base);
-                let source = index(base, pin)?;
+                let source = history_index(base, pin)?;
                 if !source.vouched {
                     return Err(missing());
                 }
-                surface(&source, base)
+                surface(&source, base).map(Some)
             },
             &mut || {
                 self.game

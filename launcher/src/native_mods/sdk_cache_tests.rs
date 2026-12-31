@@ -174,7 +174,13 @@ impl LocalFit {
             return fit;
         }
         // Every publication above has a new signing key, even for an unchanged index.
-        let sdk = fetched(&base, commit, dir.join("kept").join(commit)).unwrap();
+        let sdk = fetched(
+            &base,
+            commit,
+            dir.join("kept").join(commit),
+            IndexUse::Build,
+        )
+        .unwrap();
         fs::write(sdk.dir.join("surface.json"), surface).unwrap();
         if archive.is_some() {
             game_fingerprints(&sdk, &base, &|| Ok(())).unwrap();
@@ -1648,6 +1654,32 @@ fn a_kept_surface_must_be_the_one_the_index_lists() {
     let read = surface(&sdk, &fixture.base()).unwrap();
     assert_eq!(read.hash, "a");
     assert_eq!(fs::read(sdk.dir.join("surface.json")).unwrap(), listed);
+}
+
+#[test]
+fn historical_surface_uses_its_signed_sdk_without_its_compiler() {
+    let fixture = Fixture::new();
+    let directory = fixture.scratch.path().join("base");
+    let tag = tag(COMMIT);
+    let bytes = serde_json::json!({"schema": mod_surface::SCHEMA, "hash": "source"}).to_string();
+    let files = [("surface.json", bytes.as_bytes())];
+    let index = index_of(&files, "1.0.0").to_json();
+    publish(
+        &directory,
+        &tag,
+        &tag,
+        &fixture.key,
+        index.as_bytes(),
+        &files,
+    );
+    let base = fixture.base();
+    let sdk = index_in_for(&fixture.kept(), &base, COMMIT, IndexUse::Surface).unwrap();
+    assert!(sdk.vouched);
+    assert_eq!(surface(&sdk, &base).unwrap().hash, "source");
+    assert!(matches!(
+        index_in(&fixture.kept(), &base, COMMIT),
+        Err(Refusal::OlderRust { .. })
+    ));
 }
 
 /// Records that can't be read check what is kept as strictly as roles do: with no keys to check

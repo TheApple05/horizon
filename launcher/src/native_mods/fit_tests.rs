@@ -1010,6 +1010,49 @@ fn only_api_source_with_matching_uses_can_cross_the_game_upgrade() {
 }
 
 #[test]
+fn cross_game_hook_history_can_be_missing_but_cancellation_propagates() {
+    let dir = project_dir(
+        "fit-hook-history",
+        Some(&[("hook:player_logged_in", "h1")]),
+        None,
+    );
+    let bundle = crate::native_mods::bundle_in(&dir).unwrap().unwrap();
+    let project = api::Project::read(&bundle).unwrap();
+    let target: mod_surface::Surface = serde_json::from_value(serde_json::json!({
+        "schema": mod_surface::SCHEMA, "hash": "s",
+        "hooks": [{
+            "id": "hook:player_logged_in", "hash": "h1", "version": 2,
+            "side": "server", "contract": "listen", "arguments": [],
+        }],
+    }))
+    .unwrap();
+    let verdict = |history: Result<Option<mod_surface::Surface>, sdk_cache::Refusal>| {
+        judge_with_game_loader(
+            &project,
+            OTHER_BUILD,
+            "26.5",
+            &bundle.manifest.api,
+            &mut || Ok(Rc::new(target.clone())),
+            &mut |made_for| {
+                assert_eq!(made_for, bundle.native().horizon);
+                history.clone()
+            },
+            &mut || panic!("cross-game fit must never use game-code fingerprints"),
+        )
+    };
+    assert!(matches!(verdict(Ok(None)), Ok(Verdict::NoList { .. })));
+    assert!(matches!(
+        verdict(Ok(Some(target.clone()))),
+        Ok(Verdict::Fits { .. })
+    ));
+    assert_eq!(
+        verdict(Err(sdk_cache::Refusal::Cancelled)),
+        Err(sdk_cache::Refusal::Cancelled)
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn a_patch_without_verified_inputs_explains_which_build_it_cannot_check() {
     let dir = project_dir("patch-missing-sdk", None, None);
     let path = dir.join("horizon-mod.toml");
