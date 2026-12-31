@@ -26,6 +26,9 @@ impl Keys {
     pub fn direction(self) -> [f32; 2] {
         match self.analog {
             Some(v) => v,
+            None if crate::legacy_rules::is_1_16_5() => {
+                crate::legacy_rules::keyboard(self.forward, self.backward, self.left, self.right)
+            }
             None => input::keyboard_direction(self.forward, self.backward, self.left, self.right),
         }
     }
@@ -85,6 +88,18 @@ pub struct Conditions {
     pub minor_horizontal_collision: bool,
 }
 impl Conditions {
+    pub(crate) fn forward_to_start(self, keys: Keys, modern: bool) -> bool {
+        if !crate::legacy_rules::is_1_16_5() {
+            return modern;
+        }
+        let impulse = crate::legacy_rules::impulse(
+            keys.direction(),
+            self.moving_slowly,
+            self.slow_item && !self.passenger,
+        );
+        crate::legacy_rules::start_sprint(impulse[1], self.under_water)
+    }
+
     fn possible(self, allow_shallow_water: bool) -> bool {
         !self.mobility_restricted
             && if self.passenger {
@@ -137,7 +152,8 @@ impl SprintState {
             (Some(_), Some([ahead, ..])) => ahead,
             _ => keys.direction()[1] > 1.0e-5,
         };
-        self.previous_forward = forward;
+        let start_forward = conditions.forward_to_start(keys, forward);
+        self.previous_forward = start_forward;
         self.previous_shift = keys.shift;
         if old_shift || (conditions.slow_item && !conditions.passenger) || keys.backward {
             self.trigger_time = 0;
@@ -150,7 +166,7 @@ impl SprintState {
             return Ok(());
         }
         let mut sprinting = conditions.sprinting;
-        if conditions.can_start(forward) {
+        if conditions.can_start(start_forward) {
             if !old_forward {
                 if self.trigger_time > 0 {
                     set_sprinting(true)?;

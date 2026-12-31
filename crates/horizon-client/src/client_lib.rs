@@ -131,6 +131,7 @@ pub mod lan;
 pub mod landing;
 pub mod last_server;
 pub mod legacy_combat;
+pub mod legacy_rules;
 pub mod living_attributes;
 pub mod locator_bar;
 pub mod lod_net;

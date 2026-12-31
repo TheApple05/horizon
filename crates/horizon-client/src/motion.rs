@@ -1451,7 +1451,8 @@ impl MotionWorld<'_, '_, '_> {
                     let conditions = world
                         .player
                         .sprint_conditions_for_swim(in_water, under_water);
-                    if conditions.can_start(keys.direction()[1] > 1.0e-5) {
+                    let forward = conditions.forward_to_start(keys, keys.direction()[1] > 1.0e-5);
+                    if conditions.can_start(forward) {
                         world.player.set_sprint_modifier(false)?;
                     }
                 }
@@ -1803,6 +1804,17 @@ impl MotionWorld<'_, '_, '_> {
         sprint(self, keys, in_water)?;
         self.player.shift_key_down = keys.shift;
         let direction = keys.direction();
+        if crate::legacy_rules::is_1_16_5() {
+            let impulse = crate::legacy_rules::impulse(
+                direction,
+                self.player.moving_slowly_in(in_water),
+                self.player.item_use_speed.is_some(),
+            );
+            self.player.move_vector = impulse;
+            let modified = impulse.map(|axis| axis * 0.98);
+            self.player.applied_input = modified;
+            return self.simulation_tick_with_fluids(modified, keys.jump);
+        }
         self.player.move_vector = direction;
         let sneak = if direction[0] * direction[0] + direction[1] * direction[1] != 0.0
             && self.player.moving_slowly_in(in_water)
@@ -2437,7 +2449,11 @@ impl MotionWorld<'_, '_, '_> {
         }
         let direction = keys.direction();
         self.player.move_vector = direction;
-        let [x, z] = crate::input::modify_input(direction, None, None);
+        let [x, z] = if crate::legacy_rules::is_1_16_5() {
+            direction.map(|axis| axis * 0.98)
+        } else {
+            crate::input::modify_input(direction, None, None)
+        };
         self.player.applied_input = [x, z];
         self.player.jumping = keys.jump;
         if self.player.no_jump_delay > 0 {
