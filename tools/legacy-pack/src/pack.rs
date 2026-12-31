@@ -2,7 +2,7 @@
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fs::{self, File},
     io::{Read, Seek, SeekFrom},
     path::Path,
@@ -28,16 +28,19 @@ fn inspect_path(path: &Path) -> Check<Value> {
     if meta.is_dir() {
         let mut files = BTreeSet::new();
         let mut remaining = MAX_ENTRIES;
-        scan(path, "", &mut files, &mut remaining, true)?;
+        let mut inventory = Inventory::default();
+        scan(path, "", &mut files, &mut remaining, true, &mut inventory)?;
         let name = manifest(&files)?;
         let bytes = read_json(File::open(path.join(name))?)?;
-        summary(
+        let mut report = summary(
             name,
             &bytes,
             &files,
             true,
             path.canonicalize()?.file_name().and_then(|s| s.to_str()),
-        )
+        )?;
+        report["local_sha256"] = json!(inventory.hashes);
+        Ok(report)
     } else if meta.is_file() && meta.len() <= 512 << 20 {
         inspect_zip(File::open(path)?)
     } else {
@@ -60,13 +63,44 @@ fn checked_metadata(path: &Path) -> Check<fs::Metadata> {
     Ok(meta)
 }
 
-// Inspect pack inputs only. Never walk worlds, launcher caches, or player logs.
+// Hash installed code as a stream. Stay out of saves, accounts and launcher logs.
+#[derive(Default)]
+struct Inventory {
+    hashes: BTreeMap<String, String>,
+    bytes: u64,
+}
+
+impl Inventory {
+    fn record(&mut self, name: &str, path: &Path) -> Check<()> {
+        if !(name.starts_with("mods/") && name.ends_with(".jar")
+            || name.starts_with("kubejs/") && name.ends_with(".js")
+            || name.starts_with("scripts/") && name.ends_with(".zs"))
+        {
+            return Ok(());
+        }
+        let file = File::open(path)?;
+        let len = file.metadata()?.len();
+        self.bytes = self.bytes.checked_add(len).ok_or("oversize instance")?;
+        if len > 512 << 20 || self.bytes > 8 << 30 {
+            return Err("installed code exceeds inventory limit".into());
+        }
+        let mut hash = Sha256::new();
+        if std::io::copy(&mut file.take(len + 1), &mut hash)? != len {
+            return Err("file changed during inspection".into());
+        }
+        self.hashes
+            .insert(name.to_owned(), format!("{:x}", hash.finalize()));
+        Ok(())
+    }
+}
+
 fn scan(
     dir: &Path,
     prefix: &str,
     files: &mut BTreeSet<String>,
     remaining: &mut usize,
     root: bool,
+    inventory: &mut Inventory,
 ) -> Check<()> {
     for entry in fs::read_dir(dir)? {
         *remaining = remaining
@@ -94,9 +128,11 @@ fn scan(
             } else {
                 format!("{name}/")
             };
-            scan(&entry.path(), &next, files, remaining, false)?;
-        } else if !files.insert(name) {
+            scan(&entry.path(), &next, files, remaining, false, inventory)?;
+        } else if !files.insert(name.clone()) {
             return Err("duplicate instance file".into());
+        } else {
+            inventory.record(&name, &entry.path())?;
         }
     }
     Ok(())
@@ -252,6 +288,7 @@ fn summary(
     let mut loaders = Vec::new();
     let mut required = 0usize;
     let mut missing = Vec::new();
+    let mut dependencies = Vec::new();
     let mut override_dir = "overrides";
     let mut declared = 0;
     let mut version = doc.get("version");
@@ -276,7 +313,10 @@ fn summary(
                 {
                     return Err("invalid or duplicate CurseForge project".into());
                 }
-                if item["required"].as_bool().unwrap_or(true) {
+                let required_on_client = item["required"].as_bool().unwrap_or(true);
+                dependencies.push(json!({"project_id":project, "file_id": item["fileID"],
+                    "required":required_on_client}));
+                if required_on_client {
                     required += 1;
                 }
             }
@@ -306,6 +346,27 @@ fn summary(
                 if !seen.insert(path.to_lowercase()) {
                     return Err("duplicate Modrinth file".into());
                 }
+                let side = |key: &str| -> Check<&str> {
+                    match item["env"].get(key) {
+                        None => Ok("required"),
+                        Some(v) => match v.as_str() {
+                            Some(s @ ("required" | "optional" | "unsupported")) => Ok(s),
+                            _ => Err("invalid Modrinth side requirement".into()),
+                        },
+                    }
+                };
+                let sha = match item["hashes"].get("sha512") {
+                    Some(v) => Some(
+                        v.as_str()
+                            .filter(|s| {
+                                s.len() == 128 && s.as_bytes().iter().all(u8::is_ascii_hexdigit)
+                            })
+                            .ok_or("invalid Modrinth SHA-512")?,
+                    ),
+                    None => None,
+                };
+                dependencies.push(json!({"path":path, "client":side("client")?,
+                    "server":side("server")?,"expected_sha512":sha}));
                 if matches!(
                     item["env"]["client"].as_str(),
                     Some("unsupported" | "optional")
@@ -334,6 +395,8 @@ fn summary(
                         .filter(|s| s.ends_with(".jar"))
                     {
                         safe_path(name)?;
+                        dependencies.push(json!({"path":format!("mods/{name}"),
+                            "project_id":addon["addonID"].as_u64(), "file_id":addon["installedFile"]["id"].as_u64()}));
                         required += 1;
                         if !files.contains(&format!("mods/{name}")) {
                             missing.push(name);
@@ -423,7 +486,7 @@ fn summary(
         "manifest_sha256": format!("{:x}", Sha256::digest(bytes)),
         "declared_files": declared, "required_files": required, "mod_jars": jars,
         "override_files": overrides, "script_files": scripts,
-        "status": status, "missing_files": missing,
+        "status": status, "missing_files": missing, "dependencies":dependencies,
     }))
 }
 
@@ -467,6 +530,11 @@ mod tests {
         assert_eq!(report["status"], "unresolved");
         assert_eq!(report["required_files"], 1);
         assert_eq!(report["declared_files"], 2);
+        assert_eq!(
+            report["dependencies"][0],
+            json!({"project_id":42,"file_id":7,"required":true})
+        );
+        assert_eq!(report["dependencies"][1]["required"], false);
         assert_eq!(report["mod_jars"], 1);
         assert_eq!(report["script_files"], 1);
         assert_eq!(report["override_files"], 2);
@@ -518,6 +586,25 @@ mod tests {
         )?;
         assert_eq!(report["missing_files"], json!(["b.jar"]));
         assert_eq!(report["status"], "unresolved");
+        Ok(())
+    }
+
+    #[test]
+    fn side_and_digest_metadata_are_validated_without_exporting_download_tokens() -> Check<()> {
+        let mut doc = json!({"name":"Pack","game":"minecraft","versionId":"1.0",
+          "dependencies":{"minecraft":"1.21.1","neoforge":"21.1.234"},
+          "files":[{"path":"mods/only-client.jar","hashes":{"sha512":"a".repeat(128)},
+                    "env":{"server":"unsupported"},"downloads":["private-download-url"]}]});
+        let report = archive("modrinth.index.json", doc.clone(), &[])?;
+        assert_eq!(report["dependencies"][0]["server"], "unsupported");
+        assert_eq!(report["dependencies"][0]["client"], "required");
+        assert_eq!(
+            report["dependencies"][0]["expected_sha512"],
+            "a".repeat(128)
+        );
+        assert!(!report.to_string().contains("private-download-url"));
+        doc["files"][0]["hashes"]["sha512"] = json!("abcd");
+        assert!(archive("modrinth.index.json", doc, &[]).is_err());
         Ok(())
     }
 

@@ -1,0 +1,58 @@
+//! Standalone import and compatibility diagnostics for the Skyline fork.
+#![forbid(unsafe_code)]
+
+mod combat;
+// Reuse the exact native implementation without building the whole renderer.
+#[path = "../../../crates/horizon-world/src/combat_rules.rs"]
+mod combat_rules;
+mod crops;
+mod forge;
+mod pack;
+mod rotation;
+mod verified;
+
+use std::{env, path::Path, process::ExitCode};
+
+fn run() -> Result<(), String> {
+    let args: Vec<_> = env::args_os().skip(1).collect();
+    let result = match args.as_slice() {
+        [cmd, path] if cmd == "inspect" => pack::inspect(Path::new(path))?,
+        [cmd, path] if cmd == "crop-116" => crops::verify(Path::new(path))?,
+        [cmd, game, mcp, jar, cases] if cmd == "rotation-116" => rotation::verify(
+            Path::new(game), Path::new(mcp), Path::new(jar), Path::new(cases)
+        )?,
+        [cmd, jar, out] if cmd == "export-soils-116" => {
+            crops::export(Path::new(jar), Path::new(out))?
+        }
+        [cmd, jar, cases] if cmd == "combat-116" => {
+            combat::verify(Path::new(jar), Path::new(cases))?
+        }
+        _ => return Err("usage: skyline-legacy inspect <pack or instance>\n       skyline-legacy combat-116 <1.16.5 client.jar> <reference.tsv>\n       skyline-legacy crop-116 <chaosawakens-1.16.5-0.12.1.1.jar>\n       skyline-legacy rotation-116 <client.jar> <mcp_config.zip> <chaosawakens.jar> <reference.tsv>\n       skyline-legacy export-soils-116 <chaosawakens.jar> <new.hmod>".into()),
+    };
+    println!("{result:#}");
+    Ok(())
+}
+
+fn main() -> ExitCode {
+    // Nested Decaf frames exceed the small default Windows main-thread stack
+    // in debug builds. Keep Decaf's own frame and instruction guards enabled.
+    let worker = std::thread::Builder::new()
+        .name("legacy-pack".into())
+        .stack_size(16 * 1024 * 1024)
+        .spawn(run);
+    let result = worker
+        .map_err(|e| e.to_string())
+        .and_then(|worker| {
+            worker
+                .join()
+                .map_err(|_| "legacy worker failed".to_string())
+        })
+        .and_then(|r| r);
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("{e}");
+            ExitCode::FAILURE
+        }
+    }
+}
