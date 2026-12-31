@@ -20,6 +20,7 @@ const MAX_CHANGES: usize = 1024;
 /// One file or folder replacement in [`Installed::publish_batch`].
 pub(in crate::browser) struct FileChange<'a> {
     pub old: Option<&'a str>,
+    pub expected_old_digest: Option<&'a str>,
     pub new: Option<(&'a str, &'a Path)>,
     pub directory: bool,
 }
@@ -471,6 +472,7 @@ impl Installed {
             home,
             &[FileChange {
                 old,
+                expected_old_digest: None,
                 new,
                 directory,
             }],
@@ -500,52 +502,65 @@ impl Installed {
             let mut seen_new = std::collections::HashSet::new();
             // Files an earlier change moves away, so a later one may take their place.
             let mut released = std::collections::HashSet::new();
-            let mut prepare =
-                |old: Option<&str>, new: Option<(&str, &Path)>, folder: bool| -> io::Result<()> {
-                    let mut old_digest = None;
-                    if let Some(file) = old {
-                        let path = checked(home, file)?;
-                        if exists(&path)? {
-                            let meta = path.symlink_metadata()?;
-                            if (folder && !meta.is_dir()) || (!folder && !meta.is_file()) {
-                                return Err(io::Error::new(
-                                    ErrorKind::InvalidData,
-                                    path.display().to_string(),
-                                ));
-                            }
-                            old_digest = Some(digest(&path)?);
+            let mut prepare = |fc: &FileChange<'_>| -> io::Result<()> {
+                let FileChange {
+                    old,
+                    new,
+                    directory: folder,
+                    expected_old_digest,
+                } = *fc;
+                let mut old_digest = None;
+                if let Some(file) = old {
+                    let path = checked(home, file)?;
+                    if exists(&path)? {
+                        let meta = path.symlink_metadata()?;
+                        if (folder && !meta.is_dir()) || (!folder && !meta.is_file()) {
+                            return Err(io::Error::new(
+                                ErrorKind::InvalidData,
+                                path.display().to_string(),
+                            ));
                         }
+                        old_digest = Some(digest(&path)?);
                     }
-                    let mut change = Change {
-                        old: old.map(str::to_owned),
-                        new: None,
-                        digest: None,
-                        old_digest,
-                    };
-                    if let Some((file, source)) = new {
-                        if !seen_new.insert(file.to_owned()) {
-                            return Err(io::Error::new(ErrorKind::AlreadyExists, file.to_owned()));
-                        }
-                        let path = checked(home, file)?;
-                        fs::create_dir_all(path.parent().unwrap())?;
-                        if old != Some(file) && !released.contains(file) {
-                            vacant(&path)?;
-                        }
-                        change.digest = Some(digest(source)?);
-                        change.new = Some(file.to_owned());
-                        fs::rename(source, dir.join(format!("new-{}", changes.len())))?;
-                    }
-                    released.extend(change.old.clone());
-                    changes.push(change);
-                    Ok(())
+                }
+                if expected_old_digest.is_some() && old_digest.as_deref() != expected_old_digest {
+                    return Err(ErrorKind::InvalidData.into());
+                }
+                let mut change = Change {
+                    old: old.map(str::to_owned),
+                    new: None,
+                    digest: None,
+                    old_digest,
                 };
+                if let Some((file, source)) = new {
+                    if !seen_new.insert(file.to_owned()) {
+                        return Err(io::Error::new(ErrorKind::AlreadyExists, file.to_owned()));
+                    }
+                    let path = checked(home, file)?;
+                    fs::create_dir_all(path.parent().unwrap())?;
+                    if old != Some(file) && !released.contains(file) {
+                        vacant(&path)?;
+                    }
+                    change.digest = Some(digest(source)?);
+                    change.new = Some(file.to_owned());
+                    fs::rename(source, dir.join(format!("new-{}", changes.len())))?;
+                }
+                released.extend(change.old.clone());
+                changes.push(change);
+                Ok(())
+            };
             for fc in file_changes {
-                prepare(fc.old, fc.new, fc.directory)?;
+                prepare(fc)?;
             }
             if let Some(text) = settings {
                 let path = temp.path().join("settings");
                 write_synced(&path, text.as_bytes())?;
-                prepare(Some(LIST), Some((LIST, &path)), false)?;
+                prepare(&FileChange {
+                    old: Some(LIST),
+                    expected_old_digest: None,
+                    new: Some((LIST, &path)),
+                    directory: false,
+                })?;
             }
             if changes.len() > MAX_CHANGES {
                 return Err(ErrorKind::InvalidInput.into());
@@ -569,14 +584,24 @@ impl Installed {
                     // this publish agreed to replace. A different file is
                     // left alone; recovery rolls back what already moved.
                     let path = checked(home, file)?;
-                    if exists(&path)? && change.old_digest.as_ref() != Some(&digest(&path)?) {
+                    let expected = file_changes.get(i).and_then(|fc| fc.expected_old_digest);
+                    if exists(&path)? {
+                        if change.old_digest.as_ref() != Some(&digest(&path)?) {
+                            return Err(io::Error::new(
+                                ErrorKind::InvalidData,
+                                path.display().to_string(),
+                            ));
+                        }
+                        let backup = pending.join(format!("old-{i}"));
+                        move_new(&path, &backup)?;
+                        if expected.is_some() && Some(digest(&backup)?.as_str()) != expected {
+                            return Err(ErrorKind::InvalidData.into());
+                        }
+                    } else if expected.is_some() {
                         return Err(io::Error::new(
-                            ErrorKind::InvalidData,
+                            ErrorKind::NotFound,
                             path.display().to_string(),
                         ));
-                    }
-                    if exists(&path)? {
-                        move_new(&path, &pending.join(format!("old-{i}")))?;
                     }
                 }
                 if let Some(file) = &change.new {

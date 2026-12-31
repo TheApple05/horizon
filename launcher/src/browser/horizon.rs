@@ -555,12 +555,21 @@ fn needs_other_shader_api(p: &index::Project, v: &index::Version) -> bool {
 fn installable<'a>(index: &Index, p: &'a index::Project) -> Option<&'a index::Version> {
     match p.kind {
         index::Kind::Shader => index.installable_for(p, GAME, &crate::game_shader_api::served()),
-        index::Kind::Mod | index::Kind::NativeMod | index::Kind::Modpack => p
-            .versions
-            .iter()
-            .find(|v| fits(index, p, v) && missing_dependency_for(index, p, v).is_none()),
+        index::Kind::Mod | index::Kind::NativeMod | index::Kind::Modpack => {
+            installable_mod(index, p, |_| true)
+        }
         _ => index.installable(p, GAME),
     }
+}
+
+fn installable_mod<'a>(
+    index: &Index,
+    p: &'a index::Project,
+    accept: impl Fn(&index::Version) -> bool,
+) -> Option<&'a index::Version> {
+    p.versions
+        .iter()
+        .find(|v| accept(v) && fits(index, p, v) && missing_dependency_for(index, p, v).is_none())
 }
 
 /// Why a group cannot install for this game: every member is blocked, and the
@@ -1517,17 +1526,28 @@ impl<'a> InstallPlanner<'a> {
         req: Option<&semver::VersionReq>,
         keep: bool,
     ) -> Result<Option<&'w index::Version>, String> {
+        self.choose_matching(p, req, keep, |_| true)
+    }
+
+    fn choose_matching<'w>(
+        &mut self,
+        p: &'w index::Project,
+        req: Option<&semver::VersionReq>,
+        keep: bool,
+        accept: impl Fn(&index::Version) -> bool,
+    ) -> Result<Option<&'w index::Version>, String> {
         let preferred = keep.then(|| self.installed_satisfying(p, req)).flatten();
         let mut refused = None;
         let mut missing = None;
         let mut native = Vec::new();
-        for v in preferred.into_iter().chain(p.versions.iter().filter(|v| {
+        let candidates = preferred.into_iter().chain(p.versions.iter().filter(|v| {
             preferred.is_none_or(|old| old.file.sha256 != v.file.sha256)
                 && req.is_none_or(|r| {
                     horizon_platform::mod_package::dependencies::parse_version(&v.version)
                         .is_ok_and(|ver| r.matches(&ver))
                 })
-        })) {
+        }));
+        for v in candidates.filter(|v| accept(v)) {
             if !self.installable_now(p, v) {
                 if let Some(why) = wasm::listed(v).filter(|_| v.targets(&p.kind, GAME)) {
                     refused.get_or_insert(format!("{}: {why}", p.name));
@@ -2204,11 +2224,26 @@ fn update_from(
     home: &Path,
     entry: &installed::Entry,
 ) -> Result<Option<Version>, String> {
+    update_from_matching(index, files, home, entry, |_, _| true)
+}
+
+fn update_from_matching(
+    index: &Index,
+    files: &Files,
+    home: &Path,
+    entry: &installed::Entry,
+    accept: impl Fn(&index::Project, &index::Version) -> bool,
+) -> Result<Option<Version>, String> {
     let p = index
         .project(&entry.project)
         .ok_or_else(|| format!("{} isn't in Horizon's registry.", entry.title))?;
     let _game = crate::game_shader_api::for_home(home);
-    let listed = installable(index, p);
+    let accept = |v: &index::Version| accept(p, v);
+    let listed = if p.kind == index::Kind::Mod {
+        installable_mod(index, p, accept)
+    } else {
+        installable(index, p).filter(|v| accept(v))
+    };
     let other = |v: Option<&index::Version>| {
         v.filter(|v| v.version != entry.version)
             .map(|v| version_of(index, p, v))
@@ -2240,7 +2275,8 @@ fn update_from(
     static CHOSEN: Mutex<BTreeMap<[String; 4], String>> = Mutex::new(BTreeMap::new());
     let chosen = || CHOSEN.lock().unwrap_or_else(|e| e.into_inner());
     let list = p.versions.iter().filter(|v| {
-        index.revoked(&p.id, &v.file.sha256).is_none()
+        accept(v)
+            && index.revoked(&p.id, &v.file.sha256).is_none()
             && missing_dependency_for(index, p, v).is_none()
     });
     let list = list.map(|v| v.file.sha256.as_str()).collect::<String>();
@@ -2254,7 +2290,7 @@ fn update_from(
     let known = key.as_ref().and_then(|key| chosen().get(key).cloned());
     if let Some(v) = known
         .and_then(|known| p.versions.iter().find(|v| v.version == known))
-        .filter(|v| planner.installable_now(p, v))
+        .filter(|v| accept(v) && planner.installable_now(p, v))
     {
         return Ok(other(Some(v)));
     }
@@ -2285,7 +2321,7 @@ fn update_from(
         paths: HashMap::new(),
         unanswered: Default::default(),
     });
-    let v = match planner.choose(p, None, false) {
+    let v = match planner.choose_matching(p, None, false, accept) {
         // Not checked (offline, say): a newer version stays on offer, and installing it says why.
         Err(_) if !native && listed.is_some_and(|v| v.version != current.version) => {
             return Ok(other(listed))
@@ -2359,6 +2395,7 @@ fn install_planned<G>(
             project: step.project,
             version: step.version,
             as_dependency: Some(step.dependency),
+            expected_old_digest: None,
             staged: planner
                 .downloads
                 .as_ref()
@@ -2622,7 +2659,8 @@ fn displace(home: &Path, old: &installed::Entry, target: &Path) -> Result<Option
 
 /// [`install_version`], with `guard` asked about the downloaded file once it passed the index's
 /// checks and before it replaces anything. It can refuse, choose the enabled state
-/// or leave the existing setting alone (automatic updates).
+/// or leave the existing setting alone.
+#[cfg(test)]
 fn install_version_guarded(
     index: &Index,
     files: &Files,
@@ -2744,6 +2782,8 @@ pub(super) struct StagedStep<'a> {
     pub(super) project: &'a index::Project,
     pub(super) version: &'a index::Version,
     pub(super) as_dependency: Option<bool>,
+    /// If set, publish only over the installed file with this verified SHA-256.
+    pub(super) expected_old_digest: Option<&'a str>,
     /// A copy the caller already downloaded, to publish instead of fetching it again.
     pub(super) staged: Option<&'a Path>,
 }
@@ -2796,6 +2836,7 @@ fn install_version_with_jars_and_dep(
             project: install.project,
             version: install.version,
             as_dependency,
+            expected_old_digest: None,
             staged,
         }],
         home,
@@ -2810,6 +2851,7 @@ fn install_version_with_jars_and_dep(
 struct PreparedFile<'a> {
     project: &'a index::Project,
     old: Option<installed::Entry>,
+    expected_old_digest: Option<&'a str>,
     stale: Option<Stale>,
     target: PathBuf,
     staged_path: PathBuf,
@@ -3075,6 +3117,7 @@ fn install_staged_with_jars<G>(
         prepared.push(PreparedFile {
             project: p,
             old,
+            expected_old_digest: step.expected_old_digest,
             stale,
             target,
             staged_path: path,
@@ -3122,6 +3165,7 @@ fn install_staged_with_jars<G>(
         .iter()
         .map(|item| installed::FileChange {
             old: item.old.as_ref().map(|o| o.file.as_str()),
+            expected_old_digest: item.expected_old_digest,
             new: Some((item.entry.file.as_str(), item.staged_path.as_path())),
             directory: false,
         })

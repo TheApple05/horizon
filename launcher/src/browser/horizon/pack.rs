@@ -209,6 +209,7 @@ fn install_version_in(
             project: mp,
             version: mv,
             as_dependency: None,
+            expected_old_digest: None,
             staged: None,
         });
         mods.push(format!("{} {}", m.id, m.version));

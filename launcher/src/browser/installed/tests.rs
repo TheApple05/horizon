@@ -1462,11 +1462,13 @@ fn publish_batch_rolls_back_all_files_and_settings_on_mid_batch_fault() {
             &[
                 FileChange {
                     old: Some("horizon-mods/core.hmod"),
+                    expected_old_digest: None,
                     new: Some(("horizon-mods/core.hmod", &staged_core)),
                     directory: false,
                 },
                 FileChange {
                     old: None,
+                    expected_old_digest: None,
                     new: Some(("horizon-mods/app.hmod", &staged_app)),
                     directory: false,
                 },
@@ -1499,6 +1501,7 @@ fn publish_batch_lets_a_later_change_take_the_place_an_earlier_one_left() {
     fs::write(&b, b"b-v1").unwrap();
     let change = |old, new, source| FileChange {
         old,
+        expected_old_digest: None,
         new: Some((new, source)),
         directory: false,
     };

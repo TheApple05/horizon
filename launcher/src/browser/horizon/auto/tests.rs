@@ -1,7 +1,10 @@
 //! Automatic updates against fixture indexes: a content mod `ruby` whose versions are real
 //! `.hmod` files on disk, listed in an index the way the registry lists them.
 use super::*;
-use crate::browser::horizon::tests::{sample, scratch};
+use crate::browser::horizon::{
+    install_version_guarded,
+    tests::{sample, scratch},
+};
 use crate::browser::GAME;
 
 const MANIFEST: &str = "id = \"ruby\"\nname = \"Ruby\"\napi = \"0.2\"\nside = \"both\"\n\
@@ -160,6 +163,15 @@ fn updates_forward_on_the_same_game_only() {
     // An installation without a registry checksum cannot cross games.
     let other = index_of(&[("1.2.0", GAME, &c), ("1.0.0", "26.2", &a)]);
     assert_eq!(version_of(decide(&other, &entry("1.0.0"), &PLAY)), None);
+    let other = index_of(&[
+        ("1.2.0", "26.2", &c),
+        ("1.1.0", GAME, &b),
+        ("1.0.0", GAME, &a),
+    ]);
+    assert_eq!(
+        version_of(decide(&other, &entry("1.0.0"), &PLAY)),
+        Some("1.1.0".into()),
+    );
     fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -198,6 +210,23 @@ fn a_content_upgrade_across_releases_checks_the_old_file_and_preserves_world_ids
     assert!(run("1.1.0", &next).updated.is_empty());
     assert_eq!(fs::read(&installed).unwrap(), b"modified");
     fs::write(&installed, &original.1).unwrap();
+    // A valid edit that preserves IDs is still a different installed file.
+    let edited = horizon_platform::mod_package::Package::write_files(
+        &format!("{MANIFEST}version = \"1.0.0\"\n"),
+        &[(
+            "data/ruby/horizon/block/lamp.json",
+            br#"{"template": "minecraft:gold_block"}"#,
+        )],
+    )
+    .unwrap();
+    let index = index_of(&[("1.1.0", GAME, &next), ("1.0.0", "26.1", &old)]);
+    let report = run_with(&index, &Files::LOCAL, &home, &PLAY, &|_, _| {
+        fs::write(&installed, &edited).unwrap();
+    });
+    assert!(report.updated.is_empty(), "{report:?}");
+    assert_eq!(report.failed.len(), 1, "{report:?}");
+    assert_eq!(installed_ruby(&home), ("1.0.0".to_owned(), edited));
+    fs::write(&installed, &original.1).unwrap();
     let report = run("1.1.0", &next);
     assert_eq!(report.updated, ["Ruby 1.1.0"], "{report:?}");
     assert_eq!(installed_ruby(&home).1, fs::read(next).unwrap());
@@ -205,6 +234,35 @@ fn a_content_upgrade_across_releases_checks_the_old_file_and_preserves_world_ids
         fs::read(home.join(&kept_list(&home)[0].copy)).unwrap(),
         original.1
     );
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn auto_update_probes_only_allowed_new_versions() {
+    let dir = scratch("auto-allowed");
+    let home = dir.join("home");
+    let old = ruby(&dir, "1.0.0", &["lamp"], &[]);
+    let allowed = ruby(&dir, "1.1.0", &["lamp"], &[]);
+    let skipped = ruby(&dir, "1.2.0", &["lamp"], &[]);
+    let index = index_of(&[
+        ("1.2.0", "26.1", &skipped),
+        ("1.1.0", "26.2", &allowed),
+        ("1.0.0", "26.2", &old),
+    ]);
+    let p = index.project("ruby").unwrap();
+    install_version_guarded(
+        &index,
+        &Files::LOCAL,
+        p,
+        &p.versions[2],
+        &home,
+        |_| Ok(None),
+        &|_, _| {},
+    )
+    .unwrap();
+    let report = run_with(&index, &Files::LOCAL, &home, &PLAY, &|_, _| {});
+    assert_eq!(report.updated, ["Ruby 1.1.0"], "{report:?}");
+    assert_eq!(installed_ruby(&home).0, "1.1.0");
     fs::remove_dir_all(dir).unwrap();
 }
 

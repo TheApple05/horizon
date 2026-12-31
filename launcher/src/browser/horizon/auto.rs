@@ -22,7 +22,7 @@
 //! worlds): the notice says which. The file an update replaces is kept in
 //! `mod-browser/replaced/` until the next start: an update cut short (a crash between moving the
 //! file and saving the list) is rolled back from it then.
-use super::{install_version_guarded, Files, Index, InstallPlanner, Loaded};
+use super::{install_staged, Files, Index, InstallPlanner, Loaded, StagedStep};
 use crate::browser::{installed, java, Kind, SourceId};
 use crate::i18n::trf;
 use horizon_platform::mod_package::index;
@@ -98,13 +98,12 @@ pub fn decide<'a>(index: &'a Index, entry: &installed::Entry, ctx: &Context) -> 
     let Some(p) = index.project(&entry.project) else {
         return Decision::Skip;
     };
-    let Some(target) = super::installable(index, p) else {
-        return Decision::Skip;
+    let target = if p.kind == index::Kind::Mod {
+        super::installable_mod(index, p, |v| moves(p, entry, v))
+    } else {
+        super::installable(index, p).filter(|v| moves(p, entry, v))
     };
-    match moves(p, entry, target) {
-        true => Decision::Update(target),
-        false => Decision::Skip,
-    }
+    target.map_or(Decision::Skip, Decision::Update)
 }
 
 /// Whether automatic updates may move `entry` to `target`, a version of its project `p`: a newer
@@ -575,7 +574,10 @@ fn better<'a>(
     entry: &installed::Entry,
     home: &Path,
 ) -> Better<'a> {
-    let Ok(next) = super::update_from(index, files, home, entry) else {
+    let accept = |p: &index::Project, v: &index::Version| {
+        v.version == entry.version || super::goes_back(entry, &v.version) || moves(p, entry, v)
+    };
+    let Ok(next) = super::update_from_matching(index, files, home, entry, accept) else {
         return Better::Unknown;
     };
     let Some(next) = next else {
@@ -728,7 +730,7 @@ fn update(
         )));
     }
     let old: Option<PathBuf> = entry.path(home).filter(|p| p.is_file());
-    if let Some(from) = p
+    let expected_old_digest = if let Some(from) = p
         .versions
         .iter()
         .find(|from| from.version == entry.version && from.game != v.game)
@@ -739,7 +741,14 @@ fn update(
             .as_deref()
             .ok_or_else(|| super::wasm::not_comparable().to_owned())?;
         index::check_file(index, p, from, path)?;
-    }
+        Some(from.file.sha256.as_str())
+    } else {
+        None
+    };
+    let kept = match &old {
+        Some(_) => Some(keep(home, entry)?),
+        None => None,
+    };
     let held = RefCell::new(None);
     // Content mods: nothing the worlds may hold goes missing.
     let guard = |new: &Path| -> Result<(), String> {
@@ -747,9 +756,19 @@ fn update(
         if !content {
             return Ok(());
         }
+        let confirmed = expected_old_digest
+            .zip(kept.as_ref())
+            .map(|(digest, kept)| {
+                let copy = home.join(&kept.copy);
+                if index::sha256_file(&copy)? != digest {
+                    return Err(super::wasm::not_comparable().to_owned());
+                }
+                Ok(copy)
+            })
+            .transpose()?;
+        let old = confirmed.as_deref().or(old.as_deref());
         let new_package = horizon_platform::mod_package::Package::read(new)?;
         let old_wasm = old
-            .as_deref()
             .map(horizon_platform::mod_package::Package::read)
             .transpose()?
             .is_some_and(|package| package.manifest.wasm.is_some());
@@ -761,7 +780,7 @@ fn update(
             *held.borrow_mut() = Some(why.clone());
             return Err(why);
         }
-        let Some(old) = &old else {
+        let Some(old) = old else {
             return Ok(());
         };
         let gone = dropped(old, new)?;
@@ -779,17 +798,19 @@ fn update(
         *held.borrow_mut() = Some(why.clone());
         Err(why)
     };
-    let kept = match &old {
-        Some(_) => Some(keep(home, entry)?),
-        None => None,
-    };
-    match install_version_guarded(
+    match install_staged(
         index,
         files,
-        p,
-        v,
+        &[StagedStep {
+            project: p,
+            version: v,
+            as_dependency: None,
+            expected_old_digest,
+            staged: None,
+        }],
         home,
-        |path| guard(path).map(|()| None),
+        |_, path| guard(path).map(|()| None),
+        || Ok(()),
         progress,
     ) {
         Ok(_) => Ok(None),

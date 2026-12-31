@@ -813,6 +813,7 @@ fn install_all(
                 project: step.project,
                 version: step.version,
                 as_dependency: Some(step.dependency),
+                expected_old_digest: None,
                 staged: paths.get(&step.version.file.sha256).map(PathBuf::as_path),
             })
             .collect();
