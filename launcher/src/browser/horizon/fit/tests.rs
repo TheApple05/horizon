@@ -21,7 +21,7 @@ fn browser(index: Index, build: LocalFit) -> Browser {
     }
 }
 
-fn uses(id: &str, hash: &str) -> Option<String> {
+pub(in super::super) fn uses(id: &str, hash: &str) -> Option<String> {
     let entries = serde_json::json!([{"id":id, "hash":hash}]);
     let table = serde_json::json!({"schema":uses::USES_SCHEMA, "made_for":PIN, "entries":entries});
     Some(table.to_string())
@@ -55,7 +55,7 @@ fn package_of(id: &str, dir: &Path, version: &str, table: Option<String>, mixin:
     package_for_game(id, dir, version, table, mixin, GAME)
 }
 
-fn package_for_game(
+pub(in super::super) fn package_for_game(
     id: &str,
     dir: &Path,
     version: &str,
@@ -105,34 +105,90 @@ fn package_for_game(
 }
 
 #[test]
-fn a_distant_release_is_offered_only_after_the_signed_sdk_matches_the_used_api() {
+fn discovery_leaves_earlier_releases_for_the_open_project() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
-    let index = package_for_game(ID, root, "0.9.4", uses("fn:give", "same"), "", "26.1");
-    let mut page = browser(index, LocalFit::for_registry_test(root, PLAYED, "same"));
-    assert!(page.offer(ID).is_none());
-    let matched = page.about(ID, true).unwrap();
-    assert_eq!(matched.verdict, Verdict::Fits);
-    assert!(matched.offer.unwrap().native());
-    page.build = Some(LocalFit::for_registry_test(
-        &root.join("changed"),
-        OTHER,
-        "new",
-    ));
-    let changed = page.about(ID, true).unwrap();
-    assert_eq!(changed.verdict, Verdict::Incompatible);
-    assert!(changed.offer.is_none());
+    let mut index = package_for_game(ID, root, "0.9.4", uses("fn:give", "same"), "", "26.1");
+    let other = package_for_game(
+        "some_other_mod",
+        root,
+        "0.9.5",
+        uses("fn:give", "same"),
+        "",
+        "26.2",
+    );
+    index.projects.extend(other.projects);
+    let page = browser(index, LocalFit::for_registry_test(root, PLAYED, "same"));
+    for (id, number, game) in [(ID, "0.9.4", "26.1"), ("some_other_mod", "0.9.5", "26.2")] {
+        assert!(page.offer(id).is_none());
+        assert!(page.about(id, true).is_none());
+        // Opening offers the exact release before checking its file, even while it is absent.
+        fs::remove_file(root.join(format!("{number}.hmod"))).unwrap();
+        let opened = page.about_opened(id, true).unwrap();
+        assert_eq!(opened.verdict, Verdict::Untested);
+        assert_eq!(
+            opened.offer.unwrap().earlier_release(),
+            Some((number, game))
+        );
+    }
 }
 
 #[test]
-fn pinned_source_from_an_older_game_is_checked_before_install_and_reenable() {
+fn an_open_project_can_offer_each_earlier_release_alongside_its_current_offer() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let mut index = api_only(root, "1.0.0", "same");
+    for (number, game) in [("0.9.6", "26.2"), ("0.9.5", "26.1")] {
+        let earlier = package_for_game(ID, root, number, uses("fn:give", "same"), "", game);
+        index.projects[0]
+            .versions
+            .extend(earlier.projects.into_iter().next().unwrap().versions);
+        // These rows are metadata only. The downloads are deferred to the player's choice.
+        fs::remove_file(root.join(format!("{number}.hmod"))).unwrap();
+    }
+    let page = browser(index, LocalFit::for_registry_test(root, PLAYED, "same"));
+    let discovery = page.about(ID, true).unwrap();
+    let opened = page.about_opened(ID, true).unwrap();
+    assert_eq!(opened.offer, discovery.offer);
+    assert_eq!(opened.offer.as_ref().unwrap().0.version, "1.0.0");
+    let index = &page.loaded.index;
+    let p = &index.projects[0];
+    for earlier in &p.versions[1..] {
+        let mut row = version_of(index, p, earlier);
+        assert!(discovery.earlier_offer(&row).is_none());
+        let offer = opened.earlier_offer(&row).unwrap();
+        assert_eq!(
+            offer.earlier_release(),
+            Some((earlier.version.as_str(), earlier.game.as_str()))
+        );
+        assert_eq!(offer.0.sha256, earlier.file.sha256);
+        row.files[0].sha256 = Some("f".repeat(64));
+        assert!(opened.earlier_offer(&row).is_none());
+    }
+}
+
+#[test]
+fn an_earlier_native_release_is_checked_before_explicit_install_and_reenable() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let home = root.join("profile");
     fs::create_dir_all(&home).unwrap();
     let index = package_for_game(ID, root, "0.9.6", uses("fn:give", "original"), "", "26.1");
     let p = &index.projects[0];
-    let install = || install_version(&index, &Files::LOCAL, p, &p.versions[0], &home, &|_, _| {});
+    let install = || {
+        install_planned(
+            &index,
+            &Files::LOCAL,
+            p,
+            &home,
+            Pick {
+                exact: Some(&p.versions[0]),
+                back: None,
+            },
+            || Ok(()),
+            &|_, _| {},
+        )
+    };
     on_build(root, "different", || {
         assert!(install().is_err());
         assert!(installed::Installed::load(&home)
@@ -141,6 +197,9 @@ fn pinned_source_from_an_older_game_is_checked_before_install_and_reenable() {
             .is_empty());
     });
     on_build(root, "original", || {
+        assert!(
+            install_version(&index, &Files::LOCAL, p, &p.versions[0], &home, &|_, _| {}).is_err()
+        );
         install().unwrap();
     });
     let path = home
@@ -830,7 +889,7 @@ fn installing_and_updating_take_the_newest_release_that_fits_the_game() {
 }
 
 #[test]
-fn unavailable_original_sdk_does_not_hide_a_compatible_release() {
+fn an_earlier_native_release_does_not_reuse_an_earlier_operation_answer() {
     let dir = tempfile::tempdir().unwrap();
     let here = dir.path();
     let mut index = package_for_game(
@@ -855,16 +914,38 @@ fn unavailable_original_sdk_does_not_hide_a_compatible_release() {
             .unwrap()
             .is_none());
 
-        // Simulate a later successful per-file comparison with the original SDK available.
+        // A previously cached answer cannot authorize the exact choice when its historical
+        // evidence is unavailable to this operation.
         let target = crate::game_shader_api::wasm_target().unwrap();
         let build = target.native().unwrap();
         let p = &index.projects[0];
-        let key = Key::new(p, &p.versions[0], &build.commit, build.sdk_id().as_deref());
+        let v = &p.versions[0];
+        let sdk = build.sdk_id();
+        let key = Key::new(p, v, &build.commit, sdk.as_deref());
         assert_eq!(check(&key, || Some(Verdict::Fits)), Some(Verdict::Fits));
-        let offer = update_from(&index, &Files::LOCAL, &home, entry)
-            .unwrap()
-            .unwrap();
-        assert_eq!(offer.number, "8.1.0");
+        assert_eq!(
+            known(p, v, &build.commit, sdk.as_deref(), None),
+            Verdict::Unchecked
+        );
+        assert_eq!(
+            fits(p, v, build, || Ok(here.join("8.1.0.hmod"))).unwrap(),
+            Some(Verdict::Unchecked)
+        );
+        let selected = install_planned(
+            &index,
+            &Files::LOCAL,
+            p,
+            &home,
+            Pick {
+                exact: Some(v),
+                back: None,
+            },
+            || Ok(()),
+            &|_, _| {},
+        );
+        assert!(selected.is_err());
+        let current = installed::Installed::load(&home).unwrap().entries.remove(0);
+        assert_eq!(current.version, "8.0.0");
     });
 }
 

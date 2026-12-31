@@ -7,6 +7,10 @@ use horizon_platform::mod_package::{build_data, index::native, mod_surface::uses
 use std::cell::{OnceCell, RefCell};
 use std::rc::Rc;
 
+/// A comparison involving several installed mods may fetch historical evidence for this many
+/// source builds. Further sources stay unverified, while repeated pins share their first result.
+const MAX_HISTORY: usize = 8;
+
 pub(crate) struct LocalFit {
     pub(crate) commit: String,
     pub(crate) content_api: Option<String>,
@@ -16,6 +20,7 @@ pub(crate) struct LocalFit {
     /// Where [`prepare`](Self::prepare) may still fetch the SDK's small files from.
     pub(super) online: RefCell<Option<Base>>,
     surface: RefCell<Option<Rc<mod_surface::Surface>>>,
+    history: RefCell<BTreeMap<String, Option<mod_surface::Surface>>>,
     pub(super) game: OnceCell<Option<Rc<BTreeMap<String, String>>>>,
     /// The mods, by id and version, that didn't compile in the native build played.
     pub(crate) not_built: Vec<(String, String)>,
@@ -109,6 +114,7 @@ impl LocalFit {
             base,
             online: RefCell::default(),
             surface: RefCell::default(),
+            history: RefCell::default(),
             game: OnceCell::new(),
             not_built: Vec::new(),
         }
@@ -177,6 +183,13 @@ impl LocalFit {
         compatible_assets(sdk, &self.base).then(|| sdk.sha256.clone())
     }
 
+    /// The Minecraft release named by the prepared target SDK.
+    pub(crate) fn sdk_game(&self) -> Option<String> {
+        let sdk = self.sdk.borrow();
+        let sdk = sdk.as_ref()?;
+        compatible_assets(sdk, &self.base).then(|| sdk.index.build.game.clone())
+    }
+
     fn ready(&self) -> bool {
         if self.surface.borrow().is_none() {
             let sdk = self.sdk.borrow().clone();
@@ -184,6 +197,24 @@ impl LocalFit {
             self.surface.replace(read.map(Rc::new));
         }
         self.surface.borrow().is_some()
+    }
+
+    fn history_surface(&self, pin: &str) -> Option<mod_surface::Surface> {
+        let mut history = self.history.borrow_mut();
+        if let Some(original) = history.get(pin) {
+            return original.clone();
+        }
+        if history.len() >= MAX_HISTORY {
+            return None;
+        }
+        let online = self.online.borrow();
+        let base = online.as_ref().unwrap_or(&self.base);
+        let original = history_index(base, pin)
+            .ok()
+            .filter(|source| source.vouched)
+            .and_then(|source| surface(&source, base).ok());
+        history.insert(pin.to_owned(), original.clone());
+        original
     }
 
     /// The build as people read it.
@@ -232,14 +263,9 @@ impl LocalFit {
             &mut || self.surface.borrow().clone().ok_or_else(missing),
             &mut |pin| {
                 stop().map_err(|_| Refusal::Cancelled)?;
-                let online = self.online.borrow();
-                let base = online.as_ref().unwrap_or(&self.base);
                 // A missing original SDK leaves this release unchecked. The target
                 // SDK is still available for checking the other releases.
-                let original = history_index(base, pin)
-                    .ok()
-                    .filter(|source| source.vouched)
-                    .and_then(|source| surface(&source, base).ok());
+                let original = self.history_surface(pin);
                 stop().map_err(|_| Refusal::Cancelled)?;
                 Ok(original)
             },

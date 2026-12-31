@@ -403,7 +403,7 @@ pub(super) mod tests {
     use crate::browser::horizon::{
         install_from, install_planned, install_version, installable, project_of,
         tests::{sample, wasm_importing},
-        update_from, Files,
+        update_from, Files, Pick,
     };
     use horizon_platform::mod_package::mod_surface::boundary::Loads;
     use horizon_release_sign::dist::Tag;
@@ -552,13 +552,29 @@ built_with = "test"
         assert!(item.support().installable());
         let home = dir.path().join("profile");
         fs::create_dir_all(&home).unwrap();
-        let install = || install_from(&index, &Files::LOCAL, &item, &home, &|_, _| {});
+        let install = |version| {
+            install_planned(
+                &index,
+                &Files::LOCAL,
+                p,
+                &home,
+                Pick {
+                    exact: Some(version),
+                    back: None,
+                },
+                || Ok(()),
+                &|_, _| {},
+            )
+        };
         crate::game_shader_api::tests::with_game(&[], || {
-            assert!(install().is_err());
+            assert!(install(&p.versions[1]).is_err());
             assert!(!home.join("horizon-mods/coords_hud.hmod").exists());
         });
         on_build(dir.path(), OLD, || {
-            assert_eq!(install().unwrap()[0].version, "1.0.0");
+            assert!(install_from(&index, &Files::LOCAL, &item, &home, &|_, _| {}).is_err());
+            assert!(install(newest).is_err());
+            assert!(!home.join("horizon-mods/coords_hud.hmod").exists());
+            assert_eq!(install(&p.versions[1]).unwrap()[0].version, "1.0.0");
             assert_eq!(
                 index::sha256_file(&home.join("horizon-mods/coords_hud.hmod")).unwrap(),
                 p.versions[1].file.sha256

@@ -963,7 +963,8 @@ fn only_mod_api_candidates_extend_beyond_the_two_pack_migrations() {
         assert!(index.installable(&project, "26.4.1").is_some(), "{source}");
     }
     project.versions[0].game = "26.2".into();
-    assert!(index.installable(&project, "26.4.1").is_some());
+    assert!(index.installable(&project, "26.4.1").is_none());
+    assert!(project.versions[0].targets_explicitly(&project.kind, "26.4.1"));
     project.versions[0].game = "26.3".into();
     for kind in [
         Kind::Mod,
@@ -978,8 +979,9 @@ fn only_mod_api_candidates_extend_beyond_the_two_pack_migrations() {
             "{:?}",
             project.kind
         );
+        assert!(index.installable(&project, "26.5").is_none());
         assert_eq!(
-            index.installable(&project, "26.5").is_some(),
+            project.versions[0].targets_explicitly(&project.kind, "26.5"),
             project.kind == Kind::Mod
         );
     }
@@ -995,13 +997,18 @@ fn only_mod_api_candidates_extend_beyond_the_two_pack_migrations() {
 }
 
 #[test]
-fn the_signed_hud_carries_forward_unchanged_only_on_its_content_api() {
+fn the_signed_hud_is_a_candidate_for_explicit_selection_on_its_content_api() {
     let mut index = sample();
     let path = fixtures().join("coords_hud-0.1.0.hmod");
     let old = std::fs::read(&path).unwrap();
     for game in ["26.5", "27.1.2", "30.10"] {
         let p = index.project("coords_hud").unwrap();
-        let v = index.installable(p, game).unwrap();
+        assert!(index.installable(p, game).is_none());
+        let v = p
+            .versions
+            .iter()
+            .find(|v| v.targets_explicitly(&p.kind, game))
+            .unwrap();
         assert_eq!(check_file(&index, p, v, &path).unwrap(), Trust::Verified);
         assert_eq!(
             crate::Package::read(&path).unwrap().manifest.id,
@@ -1020,16 +1027,22 @@ fn the_signed_hud_carries_forward_unchanged_only_on_its_content_api() {
         "27",
         "dev",
     ] {
-        assert!(index.installable(p, game).is_none(), "{game}");
+        assert!(
+            !p.versions
+                .iter()
+                .any(|v| v.targets_explicitly(&p.kind, game)),
+            "{game}"
+        );
     }
     let v = &mut index.projects[0].versions[0];
     v.api = "0.1".into();
-    assert!(!v.targets(&Kind::Mod, "27.1"));
+    assert!(!v.targets_explicitly(&Kind::Mod, "27.1"));
     v.api = format!("native-1/{}/{}", "a".repeat(40), "b".repeat(40));
-    assert!(v.targets(&Kind::NativeMod, "27.1"));
+    assert!(!v.targets(&Kind::NativeMod, "27.1"));
+    assert!(v.targets_explicitly(&Kind::NativeMod, "27.1"));
     assert!(v.native_binary("other", "x86_64-pc-windows-msvc").is_err());
     v.api = "native-1/truncated".into();
-    assert!(!v.targets(&Kind::NativeMod, "27.1"));
+    assert!(!v.targets_explicitly(&Kind::NativeMod, "27.1"));
 }
 
 /// A zip of `files` in `dir`, numbered like the pack helpers above.

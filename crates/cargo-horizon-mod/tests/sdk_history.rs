@@ -95,6 +95,46 @@ fn release(root: &Path, key: &SigningKey, build: &str, previous: Option<&str>, s
 }
 
 #[test]
+fn compatible_only_preserves_pins_when_cargo_names_a_different_sdk_source() {
+    let project = tempfile::tempdir().unwrap();
+    for native in [true, false] {
+        let root = project.path().join(if native { "native" } else { "wasm" });
+        fs::create_dir_all(&root).unwrap();
+        let mut manifest =
+            "id='example'\nname='Example'\nversion='0.1.0'\napi='0.2'\ncapabilities=['registries']\n"
+                .to_owned();
+        let mut cargo = "[package]\nname='example'\nversion='0.1.0'\n\
+            [dependencies]\nhorizon-mod-api={path='../other-sdk/crates/horizon-mod-api'}\n"
+            .to_owned();
+        if native {
+            manifest.push_str(&format!(
+                "[native]\ngame='{}'\nhorizon='{A}'\nmixins='{A}'\n",
+                sdk::GAME
+            ));
+        } else {
+            cargo.push_str(&format!("[package.metadata.horizon]\nsdk='{A}'\n"));
+        }
+        fs::write(root.join(MANIFEST), &manifest).unwrap();
+        fs::write(root.join("Cargo.toml"), &cargo).unwrap();
+        let refused = Command::new(env!("CARGO_BIN_EXE_cargo-horizon-mod"))
+            .args(["update", "--compatible-only", "--horizon", COMPATIBLE])
+            .current_dir(&root)
+            .env("HORIZON_HOME", project.path().join("home"))
+            .env("HORIZON_SDK_BASE", project.path().join("absent-mirror"))
+            .output()
+            .unwrap();
+        assert!(!refused.status.success(), "{refused:?}");
+        let stderr = String::from_utf8_lossy(&refused.stderr);
+        assert!(
+            stderr.contains("E_SDK_SOURCE") && stderr.contains("SDK pins unchanged"),
+            "{refused:?}"
+        );
+        assert_eq!(fs::read_to_string(root.join(MANIFEST)).unwrap(), manifest);
+        assert_eq!(fs::read_to_string(root.join("Cargo.toml")).unwrap(), cargo);
+    }
+}
+
+#[test]
 #[ignore = "daily"]
 fn compatible_only_moves_source_pins_across_releases_and_stops_at_a_changed_hook() {
     let project = tempfile::tempdir().unwrap();
@@ -130,6 +170,7 @@ fn compatible_only_moves_source_pins_across_releases_and_stops_at_a_changed_hook
         fs::write(&src, source).unwrap();
         let original = fs::read(&pin).unwrap();
         let update = |to| run(&root, &["update", "--compatible-only", "--horizon", to]);
+
         let broken = update(B);
         assert!(!broken.status.success(), "{broken:?}");
         assert!(

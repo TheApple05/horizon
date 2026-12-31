@@ -298,28 +298,44 @@ impl Version {
         (crate::manifest::revision(build) && crate::manifest::revision(mixins)).then_some(build)
     }
 
-    /// Candidate before revocation, capability and shader-line checks. Native source
-    /// still needs the target SDK's fit verdict. The index lacks wasm internals,
-    /// so the installer checks those in the verified manifest.
+    /// Candidate for ordinary selection, including dependencies and automatic updates.
+    /// Native source still needs the target SDK's fit verdict.
     pub fn targets(&self, kind: &Kind, game: &str) -> bool {
         if self.game == game {
             return true;
         }
-        let legacy = previous_game(&self.game, game);
+        if !previous_game(&self.game, game) {
+            return false;
+        }
+        match kind {
+            Kind::Mod => self.api == crate::manifest::API,
+            Kind::NativeMod
+            | Kind::Shader
+            | Kind::ShaderPack
+            | Kind::ResourcePack
+            | Kind::DataPack => true,
+            Kind::Modpack | Kind::Other(_) => false,
+        }
+    }
+
+    /// Candidate when the player confirms this exact release. Older mods additionally need
+    /// the installer's verified package and SDK compatibility checks.
+    pub fn targets_explicitly(&self, kind: &Kind, game: &str) -> bool {
+        if self.targets(kind, game) {
+            return true;
+        }
+        if !earlier_release(&self.game, game) {
+            return false;
+        }
         match kind {
             Kind::Mod => {
                 self.api == crate::manifest::API
-                    && (legacy
-                        || earlier_release(&self.game, game)
-                            && self.wasm.as_ref().is_none_or(|wasm| {
-                                wasm.sdk.as_deref().is_some_and(crate::manifest::revision)
-                            }))
+                    && self.wasm.as_ref().is_none_or(|wasm| {
+                        wasm.sdk.as_deref().is_some_and(crate::manifest::revision)
+                    })
             }
-            Kind::NativeMod => {
-                legacy || self.native_pin().is_some() && earlier_release(&self.game, game)
-            }
-            Kind::Shader | Kind::ShaderPack | Kind::ResourcePack | Kind::DataPack => legacy,
-            Kind::Modpack | Kind::Other(_) => false,
+            Kind::NativeMod => self.native_pin().is_some(),
+            _ => false,
         }
     }
 

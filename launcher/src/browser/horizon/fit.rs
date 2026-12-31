@@ -211,9 +211,8 @@ fn check(key: &Key, read: impl FnOnce() -> Option<Verdict>) -> Option<Verdict> {
         .or_default()
         .clone();
     let result = *cell.get_or_init(read);
-    // Later searches can retry interrupted downloads and older releases whose original SDK
-    // may become available after this comparison.
-    if result.is_none() || result == Some(Verdict::Unchecked) && needs_api_match(&key.game) {
+    // Later searches can retry interrupted downloads.
+    if result.is_none() {
         let mut answers = ANSWERS.lock().unwrap_or_else(|e| e.into_inner());
         if answers.get(key).is_some_and(|c| Arc::ptr_eq(c, &cell)) {
             answers.remove(key);
@@ -267,11 +266,18 @@ pub(super) fn fits(
     build: &LocalFit,
     get: impl FnOnce() -> Result<PathBuf, String>,
 ) -> Result<Option<Verdict>, String> {
-    if !needs_api_match(&v.game) && pin(v) == Some(&build.commit) {
+    let earlier = needs_api_match(&v.game);
+    if !earlier && pin(v) == Some(&build.commit) {
         return Ok(Some(Verdict::Fits));
     }
     if !build.prepare() {
         return Ok(None);
+    }
+    if earlier {
+        // Its comparison may depend on historical SDK evidence. A later install must
+        // compare the verified file again using that operation's current SDK evidence.
+        let path = get()?;
+        return Ok(judge_file(&path, build).map(|answer| found(p, v, build, answer)));
     }
     let key = Key::new(p, v, &build.commit, build.sdk_id().as_deref());
     let answer = match cached(&key) {
@@ -313,9 +319,8 @@ pub(super) fn known(
             None => Verdict::Unchecked,
         },
         index::Kind::NativeMod if !native_release(p, v) => Verdict::Unchecked,
-        index::Kind::NativeMod if !needs_api_match(&v.game) && pin(v) == Some(build) => {
-            Verdict::Fits
-        }
+        index::Kind::NativeMod if needs_api_match(&v.game) => Verdict::Unchecked,
+        index::Kind::NativeMod if pin(v) == Some(build) => Verdict::Fits,
         index::Kind::NativeMod if sdk.is_some() => {
             cached(&Key::new(p, v, build, sdk)).unwrap_or(Verdict::Unchecked)
         }
@@ -330,6 +335,11 @@ pub struct Offer(Key);
 impl Offer {
     pub fn native(&self) -> bool {
         self.0.native
+    }
+
+    /// The exact release to name before a player agrees to an earlier-release install.
+    pub fn earlier_release(&self) -> Option<(&str, &str)> {
+        needs_api_match(&self.0.game).then_some((self.0.version.as_str(), self.0.game.as_str()))
     }
 }
 
@@ -362,6 +372,11 @@ impl About {
             .iter()
             .find(|r| r.sha256 == *sha && r.version == version.id)
     }
+
+    /// An earlier-release action belongs to both the displayed version and its exact file.
+    pub fn earlier_offer(&self, version: &Version) -> Option<&Offer> {
+        self.report(version)?.earlier_offer.as_ref()
+    }
 }
 
 #[derive(Clone)]
@@ -372,6 +387,7 @@ pub struct Report {
     label: BuildTarget,
     pub verdict: Verdict,
     groups: [Vec<ReportBuild>; 3],
+    earlier_offer: Option<Offer>,
 }
 
 #[derive(Clone)]
@@ -462,7 +478,7 @@ impl Browser {
         let sdk = build.sdk_id();
         let sdk = sdk.as_deref();
         match known(p, v, &build.commit, sdk, build.content_api.as_deref()) {
-            Verdict::Unchecked if native_release(p, v) => {}
+            Verdict::Unchecked if native_release(p, v) && !needs_api_match(&v.game) => {}
             known => return Some(found(p, v, build, known)),
         }
         let key = Key::new(p, v, &build.commit, Some(sdk?));
@@ -542,6 +558,27 @@ impl Browser {
         }
     }
 
+    /// Opening a project can offer a named earlier release without downloading it.
+    fn earlier_offer(&self, p: &index::Project, v: &index::Version) -> Option<Offer> {
+        let build = self.build.as_ref()?;
+        let index = &self.loaded.index;
+        (needs_api_match(&v.game)
+            && fits_explicitly(index, p, v)
+            && missing_dependency_for(index, p, v).is_none())
+        .then(|| Offer(Key::new(p, v, &build.commit, None)))
+    }
+
+    fn earlier_candidate<'a>(&'a self, p: &'a index::Project) -> Option<Candidate<'a>> {
+        p.versions.iter().find_map(|version| {
+            self.earlier_offer(p, version).map(|offer| Candidate {
+                version,
+                verdict: Verdict::Untested,
+                offer: Some(offer),
+                checking: false,
+            })
+        })
+    }
+
     /// Fetches what comparing mods with the selected build reads, once there is one to compare.
     pub fn prepare(&self) {
         if let Some(build) = &self.build {
@@ -589,6 +626,14 @@ impl Browser {
     }
 
     pub fn about(&self, id: &str, download: bool) -> Option<About> {
+        self.about_project(id, download, false)
+    }
+
+    pub fn about_opened(&self, id: &str, download: bool) -> Option<About> {
+        self.about_project(id, download, true)
+    }
+
+    fn about_project(&self, id: &str, download: bool, opened: bool) -> Option<About> {
         let index = &self.loaded.index;
         let p = index.project(id)?;
         let mut labels = trust(index, p);
@@ -604,12 +649,22 @@ impl Browser {
                 labels,
             });
         }
+        let ordinary = self.candidate(p, download);
+        let candidate = if opened
+            && ordinary
+                .as_ref()
+                .is_none_or(|c| !c.checking && c.offer.is_none())
+        {
+            self.earlier_candidate(p).or(ordinary)
+        } else {
+            ordinary
+        };
         let Candidate {
             version,
             verdict,
             offer,
             checking,
-        } = self.candidate(p, download)?;
+        } = candidate?;
         labels.push(Line::Target(target(p, version)));
         if installable(index, p).is_some_and(|newest| newest.version != version.version) {
             labels.push(Line::Fallback(version.version.clone(), verdict));
@@ -623,7 +678,7 @@ impl Browser {
                 &build.commit,
             ))));
         }
-        let reports = self.reports(p);
+        let reports = self.reports(p, opened);
         let lines = labels.iter().map(Line::text).collect();
         Some(About {
             lines,
@@ -636,7 +691,7 @@ impl Browser {
         })
     }
 
-    fn reports(&self, p: &index::Project) -> Vec<Arc<Report>> {
+    fn reports(&self, p: &index::Project, opened: bool) -> Vec<Arc<Report>> {
         let others = self.others.get_or_init(|| {
             self.build
                 .as_ref()
@@ -671,7 +726,7 @@ impl Browser {
                 if selected.is_none() {
                     groups[2].push(ReportBuild::Unknown);
                 }
-                let blocked = !v.targets(&p.kind, GAME)
+                let blocked = !v.targets_explicitly(&p.kind, GAME)
                     || !v.capabilities.unknown().is_empty()
                     || self.loaded.index.revoked(&p.id, &v.file.sha256).is_some();
                 for (id, label) in &builds {
@@ -710,6 +765,11 @@ impl Browser {
                     label,
                     verdict,
                     groups,
+                    earlier_offer: if opened {
+                        self.earlier_offer(p, v)
+                    } else {
+                        None
+                    },
                 })
             })
             .collect()
@@ -737,7 +797,18 @@ pub fn install(
     let browser = Browser::new(Some(&instance))?;
     let loaded = &browser.loaded;
     let p = loaded.index.project(&offer.0.project).ok_or_else(changed)?;
-    let v = if offer.native() {
+    let earlier = offer.earlier_release().is_some();
+    let target = earlier.then(crate::game_shader_api::wasm_target).flatten();
+    let v = if earlier {
+        p.versions
+            .iter()
+            .find(|v| {
+                v.version == offer.0.version
+                    && v.file.sha256 == offer.0.sha256
+                    && fits_explicitly(&loaded.index, p, v)
+            })
+            .ok_or_else(changed)?
+    } else if offer.native() {
         // The release offered, even when a newer one came out since: that is an update.
         eligible(&loaded.index, p)
             .find(|v| v.version == offer.0.version && v.file.sha256 == offer.0.sha256)
@@ -748,12 +819,35 @@ pub fn install(
         }
         newest(&loaded.index, p)?
     };
+    if earlier
+        && !browser
+            .build
+            .as_ref()
+            .is_some_and(|build| Key::new(p, v, &build.commit, None) == offer.0)
+    {
+        return Err(changed());
+    }
     let check_fit = |current: &crate::instances::Instance| -> Result<(), String> {
         if current.id != instance.id || current.home != home {
             return Err(changed());
         }
         let build = LocalFit::cached_instance(current).ok_or_else(changed)?;
         let sdk = build.sdk_id();
+        if earlier {
+            if Key::new(p, v, &build.commit, None) != offer.0 {
+                return Err(changed());
+            }
+            if offer.native() {
+                let compared = target
+                    .as_ref()
+                    .and_then(|t| t.native())
+                    .and_then(LocalFit::sdk_id);
+                if compared.is_none() || compared != sdk {
+                    return Err(changed());
+                }
+            }
+            return Ok(());
+        }
         let sdk = sdk.as_deref();
         let known = known(p, v, &build.commit, sdk, build.content_api.as_deref());
         if Key::new(p, v, &build.commit, sdk) != offer.0 || !found(p, v, &build, known).installs() {
@@ -761,7 +855,7 @@ pub fn install(
         }
         Ok(())
     };
-    if offer.native() {
+    if offer.native() && !earlier {
         check_fit(&instance)?;
     }
     // Checked again right before publishing, with the instances store locked so that pin changes
@@ -771,7 +865,7 @@ pub fn install(
         check_fit(&current).map(|()| lock)
     };
     let pick = Pick {
-        exact: offer.native().then_some(v),
+        exact: (earlier || offer.native()).then_some(v),
         back: Some(refusal),
     };
     let (index, files) = (&loaded.index, &loaded.files);

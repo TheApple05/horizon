@@ -499,11 +499,18 @@ fn missing_dependency_for(
 
 /// Whether the installed game may get `v` of `p`, its dependencies aside: made for this game, not
 /// taken down, asking for no capability this launcher doesn't know, built with a mod SDK the
-/// game's own fits and (a shader pack) for a shader API line it serves. What the browser offers
-/// and the installer takes both go by it.
+/// game's own fits and (a shader pack) for a shader API line it serves. Ordinary selection and
+/// dependency resolution go by it.
 fn fits(index: &Index, p: &index::Project, v: &index::Version) -> bool {
-    v.targets(&p.kind, GAME)
-        && index.revoked(&p.id, &v.file.sha256).is_none()
+    v.targets(&p.kind, GAME) && otherwise_fits(index, p, v)
+}
+
+fn fits_explicitly(index: &Index, p: &index::Project, v: &index::Version) -> bool {
+    v.targets_explicitly(&p.kind, GAME) && otherwise_fits(index, p, v)
+}
+
+fn otherwise_fits(index: &Index, p: &index::Project, v: &index::Version) -> bool {
+    index.revoked(&p.id, &v.file.sha256).is_none()
         && unsupported_capabilities(&v.capabilities).is_none()
         && wasm::listed(v).is_none()
         && !needs_other_shader_api(p, v)
@@ -555,21 +562,21 @@ fn needs_other_shader_api(p: &index::Project, v: &index::Version) -> bool {
 fn installable<'a>(index: &Index, p: &'a index::Project) -> Option<&'a index::Version> {
     match p.kind {
         index::Kind::Shader => index.installable_for(p, GAME, &crate::game_shader_api::served()),
-        index::Kind::Mod | index::Kind::NativeMod | index::Kind::Modpack => {
-            installable_mod(index, p, |_| true)
-        }
+        index::Kind::Mod | index::Kind::NativeMod | index::Kind::Modpack => p
+            .versions
+            .iter()
+            .find(|v| fits(index, p, v) && missing_dependency_for(index, p, v).is_none()),
         _ => index.installable(p, GAME),
     }
 }
 
-fn installable_mod<'a>(
-    index: &Index,
-    p: &'a index::Project,
-    accept: impl Fn(&index::Version) -> bool,
-) -> Option<&'a index::Version> {
-    p.versions
-        .iter()
-        .find(|v| accept(v) && fits(index, p, v) && missing_dependency_for(index, p, v).is_none())
+fn could_offer(index: &Index, p: &index::Project) -> bool {
+    installable(index, p).is_some()
+        || p.versions.iter().any(|v| {
+            needs_api_match(&v.game)
+                && fits_explicitly(index, p, v)
+                && missing_dependency_for(index, p, v).is_none()
+        })
 }
 
 /// Why a group cannot install for this game: every member is blocked, and the
@@ -580,7 +587,7 @@ fn blocked(index: &Index, p: &index::Project) -> Option<Blocked> {
         return blocked_single(index, p);
     }
     let group = index.group_of(p);
-    if group.iter().any(|m| installable(index, m).is_some()) {
+    if group.iter().any(|m| could_offer(index, m)) {
         return None;
     }
     blocked_single(index, p).or_else(|| group.iter().find_map(|m| blocked_single(index, m)))
@@ -590,7 +597,7 @@ fn blocked_single(index: &Index, p: &index::Project) -> Option<Blocked> {
     let for_game: Vec<&index::Version> = p
         .versions
         .iter()
-        .filter(|v| v.targets(&p.kind, GAME))
+        .filter(|v| v.targets_explicitly(&p.kind, GAME))
         .collect();
     if for_game.is_empty() {
         let earlier = p.kind == index::Kind::Mod
@@ -599,7 +606,7 @@ fn blocked_single(index: &Index, p: &index::Project) -> Option<Blocked> {
                 .any(|v| index::previous_game(&v.game, GAME));
         return earlier.then_some(Blocked::EarlierSystem);
     }
-    if installable(index, p).is_some() {
+    if could_offer(index, p) {
         return None;
     }
     if p.kind == index::Kind::Shader {
@@ -647,8 +654,11 @@ fn native_pin(v: &index::Version) -> Option<&str> {
 }
 
 fn built_for(index: &Index, p: &index::Project, blocked: Option<&Blocked>) -> Option<BuildTarget> {
-    let v =
-        installable(index, p).or_else(|| p.versions.iter().find(|v| v.targets(&p.kind, GAME)))?;
+    let v = installable(index, p).or_else(|| {
+        p.versions
+            .iter()
+            .find(|v| v.targets_explicitly(&p.kind, GAME))
+    })?;
     match p.kind {
         index::Kind::NativeMod => Some(BuildTarget::Native(Build::read(native_pin(v)?))),
         index::Kind::Mod => Some(BuildTarget::Mod(v.api.clone())),
@@ -762,7 +772,11 @@ fn dependencies_of(index: &Index, v: &index::Version) -> Vec<Dependency> {
 /// installable here.
 fn details_dependencies(index: &Index, p: &index::Project) -> Vec<Dependency> {
     installable(index, p)
-        .or_else(|| p.versions.iter().find(|v| v.targets(&p.kind, GAME)))
+        .or_else(|| {
+            p.versions
+                .iter()
+                .find(|v| v.targets_explicitly(&p.kind, GAME))
+        })
         .or_else(|| p.versions.first())
         .map(|v| dependencies_of(index, v))
         .unwrap_or_default()
@@ -815,7 +829,7 @@ fn version_of(index: &Index, p: &index::Project, v: &index::Version) -> Version 
 /// release as a candidate here, while the registry kind and API are still available.
 fn supported_games(p: &index::Project, v: &index::Version) -> Vec<String> {
     let mut games = vec![v.game.clone()];
-    if v.game != GAME && !index::previous_game(&v.game, GAME) && v.targets(&p.kind, GAME) {
+    if needs_api_match(&v.game) && v.targets_explicitly(&p.kind, GAME) {
         games.push(GAME.to_owned());
     }
     games
@@ -931,10 +945,11 @@ fn search_page(index: &Index, query: &Query) -> SearchPage {
         // with no version for it may still have a companion that does.
         .filter(|p| {
             query.everything
-                || index
-                    .group_of(p)
-                    .iter()
-                    .any(|m| m.versions.iter().any(|v| v.targets(&m.kind, GAME)))
+                || index.group_of(p).iter().any(|m| {
+                    m.versions
+                        .iter()
+                        .any(|v| v.targets_explicitly(&m.kind, GAME))
+                })
         })
         .collect();
     let day = |p: &index::Project, newest: bool| {
@@ -1423,8 +1438,7 @@ fn needs_api_match(game: &str) -> bool {
     game != GAME && !index::previous_game(game, GAME)
 }
 
-/// Check an already verified native file. Pinned dependencies and re-enables can bypass
-/// the ordinary release picker, so enforce the same rule before committing the install.
+/// Check the verified native file before publishing or re-enabling an earlier release.
 fn native_refusal(
     p: &index::Project,
     v: &index::Version,
@@ -1526,28 +1540,17 @@ impl<'a> InstallPlanner<'a> {
         req: Option<&semver::VersionReq>,
         keep: bool,
     ) -> Result<Option<&'w index::Version>, String> {
-        self.choose_matching(p, req, keep, |_| true)
-    }
-
-    fn choose_matching<'w>(
-        &mut self,
-        p: &'w index::Project,
-        req: Option<&semver::VersionReq>,
-        keep: bool,
-        accept: impl Fn(&index::Version) -> bool,
-    ) -> Result<Option<&'w index::Version>, String> {
         let preferred = keep.then(|| self.installed_satisfying(p, req)).flatten();
         let mut refused = None;
         let mut missing = None;
         let mut native = Vec::new();
-        let candidates = preferred.into_iter().chain(p.versions.iter().filter(|v| {
+        for v in preferred.into_iter().chain(p.versions.iter().filter(|v| {
             preferred.is_none_or(|old| old.file.sha256 != v.file.sha256)
                 && req.is_none_or(|r| {
                     horizon_platform::mod_package::dependencies::parse_version(&v.version)
                         .is_ok_and(|ver| r.matches(&ver))
                 })
-        }));
-        for v in candidates.filter(|v| accept(v)) {
+        })) {
             if !self.installable_now(p, v) {
                 if let Some(why) = wasm::listed(v).filter(|_| v.targets(&p.kind, GAME)) {
                     refused.get_or_insert(format!("{}: {why}", p.name));
@@ -1893,9 +1896,7 @@ impl<'a> InstallPlanner<'a> {
                     }
                     // A checksum-pinned dependency bypasses choose(), even when it would
                     // re-enable a disabled file. Apply the same update rule here too.
-                    if dep.kind == index::Kind::NativeMod
-                        && (self.only_compared || needs_api_match(&dep_version.game))
-                    {
+                    if dep.kind == index::Kind::NativeMod && self.only_compared {
                         self.choose_native(dep, &[dep_version], Some(dep_version))?;
                     }
                     if let Some(why) = self.probe(dep, dep_version, None)? {
@@ -1999,10 +2000,6 @@ pub(crate) fn dependency_refused(
     let (p, v) = pinned_version(&index, id, version, sha256)?;
     if !fits(&index, p, v) {
         return Ok(true);
-    }
-    if p.kind == index::Kind::NativeMod && needs_api_match(&v.game) {
-        index::check_file(&index, p, v, path)?;
-        return Ok(native_refusal(p, v, path)?.is_some());
     }
     Ok(p.kind == index::Kind::Mod
         && (package_refusal(p, v, package, path)?.is_some()
@@ -2224,26 +2221,11 @@ fn update_from(
     home: &Path,
     entry: &installed::Entry,
 ) -> Result<Option<Version>, String> {
-    update_from_matching(index, files, home, entry, |_, _| true)
-}
-
-fn update_from_matching(
-    index: &Index,
-    files: &Files,
-    home: &Path,
-    entry: &installed::Entry,
-    accept: impl Fn(&index::Project, &index::Version) -> bool,
-) -> Result<Option<Version>, String> {
     let p = index
         .project(&entry.project)
         .ok_or_else(|| format!("{} isn't in Horizon's registry.", entry.title))?;
     let _game = crate::game_shader_api::for_home(home);
-    let accept = |v: &index::Version| accept(p, v);
-    let listed = if p.kind == index::Kind::Mod {
-        installable_mod(index, p, accept)
-    } else {
-        installable(index, p).filter(|v| accept(v))
-    };
+    let listed = installable(index, p);
     let other = |v: Option<&index::Version>| {
         v.filter(|v| v.version != entry.version)
             .map(|v| version_of(index, p, v))
@@ -2275,16 +2257,10 @@ fn update_from_matching(
     static CHOSEN: Mutex<BTreeMap<[String; 4], String>> = Mutex::new(BTreeMap::new());
     let chosen = || CHOSEN.lock().unwrap_or_else(|e| e.into_inner());
     let list = p.versions.iter().filter(|v| {
-        accept(v)
+        v.targets(&p.kind, GAME)
             && index.revoked(&p.id, &v.file.sha256).is_none()
             && missing_dependency_for(index, p, v).is_none()
     });
-    // Historical SDKs can become available without changing the target or registry. In that
-    // case reuse verified per-package answers, while giving the version picker another pass.
-    let retry_history = native
-        && list
-            .clone()
-            .any(|v| needs_api_match(&v.game) && fits(index, p, v));
     let list = list.map(|v| v.file.sha256.as_str()).collect::<String>();
     let list = index::sha256(list.as_bytes());
     let game = if native {
@@ -2292,13 +2268,11 @@ fn update_from_matching(
     } else {
         wasm::game_tag()
     };
-    let key = game
-        .filter(|_| !retry_history)
-        .map(|game| [game, p.id.clone(), current.file.sha256.clone(), list]);
+    let key = game.map(|game| [game, p.id.clone(), current.file.sha256.clone(), list]);
     let known = key.as_ref().and_then(|key| chosen().get(key).cloned());
     if let Some(v) = known
         .and_then(|known| p.versions.iter().find(|v| v.version == known))
-        .filter(|v| accept(v) && planner.installable_now(p, v))
+        .filter(|v| planner.installable_now(p, v))
     {
         return Ok(other(Some(v)));
     }
@@ -2329,7 +2303,7 @@ fn update_from_matching(
         paths: HashMap::new(),
         unanswered: Default::default(),
     });
-    let v = match planner.choose_matching(p, None, false, accept) {
+    let v = match planner.choose(p, None, false) {
         // Not checked (offline, say): a newer version stays on offer, and installing it says why.
         Err(_) if !native && listed.is_some_and(|v| v.version != current.version) => {
             return Ok(other(listed));
@@ -2403,6 +2377,8 @@ fn install_planned<G>(
             project: step.project,
             version: step.version,
             as_dependency: Some(step.dependency),
+            allow_explicit_target: !step.dependency
+                && pick.exact.is_some_and(|v| std::ptr::eq(v, step.version)),
             staged: planner
                 .downloads
                 .as_ref()
@@ -2788,6 +2764,8 @@ pub(super) struct StagedStep<'a> {
     pub(super) project: &'a index::Project,
     pub(super) version: &'a index::Version,
     pub(super) as_dependency: Option<bool>,
+    /// Only the exact root release confirmed by the player can use the wider target rules.
+    pub(super) allow_explicit_target: bool,
     /// A copy the caller already downloaded, to publish instead of fetching it again.
     pub(super) staged: Option<&'a Path>,
 }
@@ -2840,6 +2818,7 @@ fn install_version_with_jars_and_dep(
             project: install.project,
             version: install.version,
             as_dependency,
+            allow_explicit_target: false,
             staged,
         }],
         home,
@@ -2932,7 +2911,9 @@ fn install_staged_with_jars<G>(
                 ));
             }
         }
-        if !v.targets(&p.kind, GAME) {
+        if !(v.targets(&p.kind, GAME)
+            || step.allow_explicit_target && v.targets_explicitly(&p.kind, GAME))
+        {
             return Err(trf(
                 "{mod} has no version for {game} to install.",
                 &[("mod", &p.name), ("game", GAME)],

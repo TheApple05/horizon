@@ -31,6 +31,11 @@ over several releases. The comparison checks direction only. A snapshot or custo
 label has no inferred upgrade path. The [registry rules](../reference/registry-index.md)
 describe the two older migration exceptions.
 
+For a newly supported pair, open the mod's page and confirm the package version and
+the Minecraft release it was made for. Dependency selection, pack pins and bulk
+updates use the standard release rules. A Nightly follower asks before it moves to
+a build that relies on the new compatibility to keep an installed mod.
+
 * **Native**. The launcher checks the source pin and a nonempty list of used API items
   against the selected SDK. New packages record hook versions automatically. When an
   older package omits a revised hook's version, the launcher can recover it from the
@@ -64,8 +69,9 @@ cargo horizon-mod check
 
 The guarded update scans your source and compares both SDKs before writing. It exits with
 an error and keeps the old pin if the SDK is unavailable, the usage list is empty, the
-project needs engine access or a used contract changed. Read the named items and migration
-notes. Use the ordinary `update` command when deliberately porting a breaking change.
+project uses a different SDK dependency source, it needs engine access, or a used contract
+changed. Read the named items and migration notes. Use the ordinary `update` command when
+deliberately porting a breaking change.
 After a successful move, use `cargo horizon-mod build` for native code or
 `cargo horizon-mod build --wasm` for a fresh module. Check the result on the chosen game.
 

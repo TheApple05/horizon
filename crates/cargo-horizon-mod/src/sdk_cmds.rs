@@ -8,6 +8,7 @@ use crate::sdk_fetch::{
 use crate::uses_table::{self, Scanned, surface_of};
 use horizon_mod_package::{
     Manifest, Package,
+    index::native,
     manifest::{self, MANIFEST, MAX_USES, WasmImports},
     sdk::ChangeNote,
 };
@@ -606,11 +607,15 @@ pub(crate) fn update_report(
             .map_err(|e| format!("Cargo.toml: {e}"))?
             .parse::<toml::Table>()
             .map_err(|e| format!("Cargo.toml: {e}"))?;
-        if !horizon_mod_package::index::native::portable_source(&parsed, &cargo) {
+        if !native::portable_source(&parsed, &cargo) {
             return Err(format!(
                 "{} is not an API-only project. Review the port manually. SDK pins unchanged.",
                 parsed.name
             ));
+        }
+        for (key, value) in native::all_dependencies(&cargo) {
+            native::check_sdk_dependency(key, value)
+                .map_err(|reason| format!("{reason}. SDK pins unchanged."))?;
         }
     }
     let name = parsed.name.clone();

@@ -46,6 +46,8 @@ pub struct Checked {
     pub version: String,
     pub patch: bool,
     pub untested: bool,
+    /// The source release when retaining this mod depends on expanded compatibility.
+    pub earlier_game: Option<String>,
 }
 
 /// The mods turned on in a game folder, against a build.
@@ -72,6 +74,11 @@ impl Mods {
         self.checked.iter().filter(|m| {
             !self.fitting.iter().any(|f| f.id == m.id) && !self.unfit.iter().any(|u| u.id == m.id)
         })
+    }
+
+    pub fn earlier_releases(&self) -> impl Iterator<Item = (&Checked, &str)> {
+        self.unchanged()
+            .filter_map(|m| m.earlier_game.as_deref().map(|game| (m, game)))
     }
 
     pub fn untested(&self, m: &Unfit) -> bool {
@@ -163,6 +170,7 @@ struct Found {
     untested: bool,
     trial: bool,
     retry: bool,
+    earlier_game: Option<String>,
     /// Why the build doesn't load it, when it is known not to.
     why: Option<String>,
 }
@@ -213,6 +221,7 @@ fn read<'a>(
         untested: false,
         trial: false,
         retry: false,
+        earlier_game: None,
         manifest,
         why: None,
     };
@@ -304,6 +313,7 @@ fn plan<R>(
                 version: m.version.clone(),
                 patch: m.patch,
                 untested: m.untested || m.retry,
+                earlier_game: m.earlier_game.clone(),
             })
             .collect(),
         trials: found
@@ -515,7 +525,11 @@ fn look<'a>(
                     let p = l.index.project(&e.project)?;
                     Some((p, p.versions.iter().find(|v| v.version == e.version)?))
                 });
-                wasm_refusal(&path, listed, place.published, &mut m.untested)?
+                let why = wasm_refusal(&path, listed, place.published, &mut m.untested)?;
+                if why.is_none() {
+                    m.earlier_game = listed.and_then(|(_, v)| earlier_game(&v.game, super::GAME));
+                }
+                why
             }
         };
         found.push(m);
@@ -671,6 +685,11 @@ fn no_answer(why: &str) -> String {
     )
 }
 
+fn earlier_game(source: &str, target: &str) -> Option<String> {
+    (index::earlier_release(source, target) && !index::previous_game(source, target))
+        .then(|| source.to_owned())
+}
+
 /// Why the build of this operation leaves native mod `bundle` out.
 fn native_refusal(
     bundle: index::native::Bundle,
@@ -688,10 +707,11 @@ fn native_refusal(
     if build.is_some_and(|build| pin == Some(build.commit.as_str())) {
         return Ok(None);
     }
-    let build = build.filter(|build| build.prepare()).ok_or_else(|| {
+    let unread = || {
         crate::i18n::tr("The build's mod tools couldn't be read. Check your internet connection.")
             .to_owned()
-    })?;
+    };
+    let build = build.filter(|build| build.prepare()).ok_or_else(unread)?;
     let patch = bundle
         .manifest
         .native
@@ -704,6 +724,14 @@ fn native_refusal(
             None
         }
         Some(verdict) => {
+            if matches!(verdict, fit::Verdict::Fits { .. }) {
+                let target_game = build.sdk_game().ok_or_else(unread)?;
+                found.earlier_game = found
+                    .manifest
+                    .native
+                    .as_ref()
+                    .and_then(|source| earlier_game(&source.game, &target_game));
+            }
             found.retry = verdict.retry();
             found.untested = matches!(
                 verdict,
@@ -814,6 +842,7 @@ fn install_all(
                 version: step.version,
                 as_dependency: Some(step.dependency),
                 staged: paths.get(&step.version.file.sha256).map(PathBuf::as_path),
+                allow_explicit_target: false,
             })
             .collect();
         let on = |_: usize, _: &Path| Ok(Some(true));

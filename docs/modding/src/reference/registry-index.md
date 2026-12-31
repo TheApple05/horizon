@@ -10,7 +10,8 @@ The format is defined by `horizon_mod_package::index` and `horizon_mod_package::
 
 See [Keeping a mod working across updates](../concepts/compatibility.md). On an earlier numbered
 release, a content or Wasm mod on the current API line or a native mod with a valid `native-1`
-source pin can be a candidate. The launcher checks the actual package before installing.
+source pin can be a candidate for an explicit choice on the mod's page. The launcher names
+the version and source release and checks that package before installing.
 Wasm needs a verifiable SDK comparison. Native code must be API-only with matching fingerprints.
 Keep the original game, file, signature and hash. No new index format or per-release listing is needed.
 

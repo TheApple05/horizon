@@ -171,9 +171,23 @@ fn wider_release_support_only_offers_the_replacement_for_explicit_install() {
     let new = ruby(&dir, "1.1.0", &["lamp", "ore"], &[]);
     let current_game = ruby(&dir, "1.2.0", &["lamp", "ore"], &[]);
     let first = index_of(&[("1.0.0", "26.2", &old)]);
-    let p = first.project("ruby").unwrap();
-    super::super::install_version(&first, &Files::LOCAL, p, &p.versions[0], &home, &|_, _| {})
+    let install_explicit = |index: &index::Index| {
+        let p = index.project("ruby").unwrap();
+        super::super::install_planned(
+            index,
+            &Files::LOCAL,
+            p,
+            &home,
+            super::super::Pick {
+                exact: Some(&p.versions[0]),
+                back: None,
+            },
+            || Ok(()),
+            &|_, _| {},
+        )
         .unwrap();
+    };
+    install_explicit(&first);
 
     let same_origin = index_of(&[("1.1.0", "26.2", &new), ("1.0.0", "26.2", &old)]);
     let different_origin = index_of(&[("1.2.0", GAME, &current_game), ("1.0.0", "26.2", &old)]);
@@ -186,16 +200,7 @@ fn wider_release_support_only_offers_the_replacement_for_explicit_install() {
         );
     }
 
-    let p = same_origin.project("ruby").unwrap();
-    super::super::install_version(
-        &same_origin,
-        &Files::LOCAL,
-        p,
-        &p.versions[0],
-        &home,
-        &|_, _| {},
-    )
-    .unwrap();
+    install_explicit(&same_origin);
     assert_eq!(
         installed_ruby(&home),
         ("1.1.0".into(), fs::read(&new).unwrap())

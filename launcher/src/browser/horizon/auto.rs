@@ -98,12 +98,7 @@ pub fn decide<'a>(index: &'a Index, entry: &installed::Entry, ctx: &Context) -> 
     let Some(p) = index.project(&entry.project) else {
         return Decision::Skip;
     };
-    let target = if p.kind == index::Kind::Mod {
-        super::installable_mod(index, p, |v| !super::needs_api_match(&v.game))
-    } else {
-        super::installable(index, p)
-    };
-    let Some(target) = target else {
+    let Some(target) = super::installable(index, p) else {
         return Decision::Skip;
     };
     match moves(p, entry, target) {
@@ -565,9 +560,7 @@ fn better<'a>(
     entry: &installed::Entry,
     home: &Path,
 ) -> Better<'a> {
-    let Ok(next) = super::update_from_matching(index, files, home, entry, |p, v| {
-        p.kind != index::Kind::Mod || !super::needs_api_match(&v.game)
-    }) else {
+    let Ok(next) = super::update_from(index, files, home, entry) else {
         return Better::Unknown;
     };
     let Some(next) = next else {

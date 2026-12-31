@@ -18,11 +18,14 @@ you supply and a server export have separate approvals. Revoke them in **Setting
 For a sandboxed mod, use [WebAssembly](wasm-mods.md).
 
 In the launcher's Mods browser, open a project and select a release under **Versions** to see
-which builds it fits. Install and Update take the newest release that fits the selected build.
-When a release targets another build, the launcher downloads it in the background and compares
+which builds it fits. Install and Update use the standard release rules. For a newly supported
+release pair, choose the earlier package in **Versions** and confirm the version and source
+Minecraft release. The launcher verifies that exact package before installing.
+For the same release and the two original migration pairs, the launcher compares other builds in
+the background. It downloads each candidate and compares
 what it uses with that build's SDK, whose index and surface it fetches once (under 10 MB), then
 tries older ones: up to 8 releases, and no more once 32 MB were read. It doesn't run the mod or change the
-instance's version. An unchecked release isn't offered or installed. A positive check still
+instance's version. A positive check still
 needs a successful build. Content mods are checked by their declared API line, without a package download.
 
 Within one game release and the two original migration pairs, when something your mod uses changed

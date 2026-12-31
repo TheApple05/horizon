@@ -281,6 +281,43 @@ fn a_failed_version_leaves_every_file_as_it_was() {
 
 type Before<'a> = &'a dyn Fn(&Mods) -> Result<(), NotInstalled>;
 
+#[test]
+fn follower_distinguishes_verified_older_native_mods_from_legacy_pairs() {
+    use super::super::fit::tests::{on_build, package_for_game, uses};
+
+    let dir = tempfile::tempdir().unwrap();
+    for (game, needs_consent) in [("26.2", true), ("26.3", false)] {
+        let root = dir.path().join(game);
+        let home = root.join("profile");
+        let native = home.join(crate::native_mods::INSTALLED);
+        fs::create_dir_all(&native).unwrap();
+        package_for_game(
+            "coords_hud",
+            &root,
+            "1.0.0",
+            uses("fn:give", "same"),
+            "",
+            game,
+        );
+        fs::rename(root.join("1.0.0.hmod"), native.join("coords_hud.hmod")).unwrap();
+        crate::browser::java::set_enabled(&home, "coords_hud", true).unwrap();
+
+        on_build(&root, "same", || {
+            let plan = check_from(&home, true, true, || {
+                panic!("an installed mod already fits")
+            })
+            .unwrap();
+            assert!(plan.fitting.is_empty());
+            assert!(plan.unfit.is_empty());
+            assert_eq!(plan.unchanged().count(), 1);
+            assert_eq!(
+                plan.earlier_releases().next().map(|(_, game)| game),
+                needs_consent.then_some(game)
+            );
+        });
+    }
+}
+
 /// Adds content mod `library` to the registry, which loads on both builds, and makes `coords_hud`
 /// 2.0.0 need its 2.0.0. Both are installed in `home` as 1.0.0.
 fn with_library(dir: &Path, index: &mut index::Index, home: &Path) {
