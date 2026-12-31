@@ -542,6 +542,12 @@ built_with = "test"
             v.game = "26.1".into();
         }
         let p = &index.projects[0];
+        let newest = &p.versions[0];
+        assert!(newest.wasm.is_none());
+        assert_eq!(
+            super::super::fit::known(p, newest, OLD, None, Some(&newest.api)),
+            super::super::fit::Verdict::Untested
+        );
         let item = project_of(&index, p).unwrap();
         assert!(item.support().installable());
         let home = dir.path().join("profile");

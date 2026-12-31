@@ -74,7 +74,7 @@ pub(super) fn exact<'a>(
     build: &LocalFit,
 ) -> Option<&'a index::Version> {
     let mut offered = offered.iter().copied();
-    offered.find(|v| v.game == GAME && pin(v) == Some(&build.commit))
+    offered.find(|v| !needs_api_match(&v.game) && pin(v) == Some(&build.commit))
 }
 
 /// Whether the game this operation is for takes the installed release `v`, whose file is `path`.
@@ -213,11 +213,7 @@ fn check(key: &Key, read: impl FnOnce() -> Option<Verdict>) -> Option<Verdict> {
     let result = *cell.get_or_init(read);
     // Later searches can retry interrupted downloads and older releases whose original SDK
     // may become available after this comparison.
-    if result.is_none()
-        || result == Some(Verdict::Unchecked)
-            && key.game != GAME
-            && !index::previous_game(&key.game, GAME)
-    {
+    if result.is_none() || result == Some(Verdict::Unchecked) && needs_api_match(&key.game) {
         let mut answers = ANSWERS.lock().unwrap_or_else(|e| e.into_inner());
         if answers.get(key).is_some_and(|c| Arc::ptr_eq(c, &cell)) {
             answers.remove(key);
@@ -271,7 +267,7 @@ pub(super) fn fits(
     build: &LocalFit,
     get: impl FnOnce() -> Result<PathBuf, String>,
 ) -> Result<Option<Verdict>, String> {
-    if v.game == GAME && pin(v) == Some(&build.commit) {
+    if !needs_api_match(&v.game) && pin(v) == Some(&build.commit) {
         return Ok(Some(Verdict::Fits));
     }
     if !build.prepare() {
@@ -298,7 +294,7 @@ fn native_release(p: &index::Project, v: &index::Version) -> bool {
         && pin(v).is_some()
 }
 
-fn known(
+pub(super) fn known(
     p: &index::Project,
     v: &index::Version,
     build: &str,
@@ -307,14 +303,9 @@ fn known(
 ) -> Verdict {
     match p.kind {
         index::Kind::Mod => match api {
-            // The content line alone cannot vouch for a Wasm program's calls. The install
-            // can still be offered, with inspect() checking the downloaded module first.
-            Some(line)
-                if v.api == line
-                    && line == manifest::API
-                    && v.wasm.is_some()
-                    && needs_api_match(v) =>
-            {
+            // Older entries can contain Wasm even when the index has no Wasm metadata.
+            // The install can still be offered, with inspect() checking the downloaded package.
+            Some(line) if v.api == line && line == manifest::API && needs_api_match(&v.game) => {
                 Verdict::Untested
             }
             Some(line) if v.api == line && line == manifest::API => Verdict::Fits,
@@ -322,7 +313,9 @@ fn known(
             None => Verdict::Unchecked,
         },
         index::Kind::NativeMod if !native_release(p, v) => Verdict::Unchecked,
-        index::Kind::NativeMod if v.game == GAME && pin(v) == Some(build) => Verdict::Fits,
+        index::Kind::NativeMod if !needs_api_match(&v.game) && pin(v) == Some(build) => {
+            Verdict::Fits
+        }
         index::Kind::NativeMod if sdk.is_some() => {
             cached(&Key::new(p, v, build, sdk)).unwrap_or(Verdict::Unchecked)
         }

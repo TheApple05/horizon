@@ -1419,8 +1419,8 @@ struct InstallPlanner<'a> {
 }
 
 /// These releases have no historical trial-build exception.
-fn needs_api_match(v: &index::Version) -> bool {
-    v.game != GAME && !index::previous_game(&v.game, GAME)
+fn needs_api_match(game: &str) -> bool {
+    game != GAME && !index::previous_game(game, GAME)
 }
 
 /// Check an already verified native file. Pinned dependencies and re-enables can bypass
@@ -1450,7 +1450,7 @@ fn package_refusal(
     package: &horizon_platform::mod_package::Package,
     path: &Path,
 ) -> Result<Option<String>, String> {
-    if let Some(why) = wasm::inspect(package, path, needs_api_match(v))? {
+    if let Some(why) = wasm::inspect(package, path, needs_api_match(&v.game))? {
         return Ok(Some(format!("{}: {why}", p.name)));
     }
     Ok(
@@ -1894,7 +1894,7 @@ impl<'a> InstallPlanner<'a> {
                     // A checksum-pinned dependency bypasses choose(), even when it would
                     // re-enable a disabled file. Apply the same update rule here too.
                     if dep.kind == index::Kind::NativeMod
-                        && (self.only_compared || needs_api_match(dep_version))
+                        && (self.only_compared || needs_api_match(&dep_version.game))
                     {
                         self.choose_native(dep, &[dep_version], Some(dep_version))?;
                     }
@@ -2000,7 +2000,7 @@ pub(crate) fn dependency_refused(
     if !fits(&index, p, v) {
         return Ok(true);
     }
-    if p.kind == index::Kind::NativeMod && needs_api_match(v) {
+    if p.kind == index::Kind::NativeMod && needs_api_match(&v.game) {
         index::check_file(&index, p, v, path)?;
         return Ok(native_refusal(p, v, path)?.is_some());
     }
@@ -2279,6 +2279,12 @@ fn update_from_matching(
             && index.revoked(&p.id, &v.file.sha256).is_none()
             && missing_dependency_for(index, p, v).is_none()
     });
+    // Historical SDKs can become available without changing the target or registry. In that
+    // case reuse verified per-package answers, while giving the version picker another pass.
+    let retry_history = native
+        && list
+            .clone()
+            .any(|v| needs_api_match(&v.game) && fits(index, p, v));
     let list = list.map(|v| v.file.sha256.as_str()).collect::<String>();
     let list = index::sha256(list.as_bytes());
     let game = if native {
@@ -2286,7 +2292,9 @@ fn update_from_matching(
     } else {
         wasm::game_tag()
     };
-    let key = game.map(|game| [game, p.id.clone(), current.file.sha256.clone(), list]);
+    let key = game
+        .filter(|_| !retry_history)
+        .map(|game| [game, p.id.clone(), current.file.sha256.clone(), list]);
     let known = key.as_ref().and_then(|key| chosen().get(key).cloned());
     if let Some(v) = known
         .and_then(|known| p.versions.iter().find(|v| v.version == known))
@@ -2965,7 +2973,7 @@ fn install_staged_with_jars<G>(
         if stale.is_none() && old.as_ref().is_some_and(|o| o.version == v.version) {
             let old = old.expect("checked");
             let installed_path = home.join(&old.file);
-            if needs_api_match(v) && project.kind == Kind::Mod {
+            if needs_api_match(&v.game) && project.kind == Kind::Mod {
                 index::check_file(index, p, v, &installed_path)?;
                 if native {
                     if let Some(why) = native_refusal(p, v, &installed_path)? {
@@ -3055,7 +3063,7 @@ fn install_staged_with_jars<G>(
             }
         });
         let trust = checked?;
-        if native && needs_api_match(v) {
+        if native && needs_api_match(&v.game) {
             if let Some(why) = native_refusal(p, v, &path)? {
                 return Err(why);
             }

@@ -683,7 +683,7 @@ fn native_refusal(
         .manifest
         .native
         .as_ref()
-        .filter(|n| n.game == super::GAME)
+        .filter(|n| !super::needs_api_match(&n.game))
         .map(|n| n.horizon.as_str());
     if build.is_some_and(|build| pin == Some(build.commit.as_str())) {
         return Ok(None);

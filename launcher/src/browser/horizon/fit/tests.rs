@@ -311,6 +311,19 @@ fn an_exact_pin_needs_no_download_but_an_unverified_source_or_damaged_surface_ca
     let about = page.about(ID, false).unwrap();
     assert!(!about.checking);
     assert!(about.offer.unwrap().native());
+
+    let legacy = package_for_game(ID, root, "1.6.0", None, "", "26.3");
+    let p = &legacy.projects[0];
+    let v = &p.versions[0];
+    let offline = LocalFit::published(root, PIN, "different", None, false);
+    assert_eq!(known(p, v, PIN, None, None), Verdict::Fits);
+    assert_eq!(
+        fits(p, v, &offline, || panic!(
+            "an exact legacy pin needs no download"
+        ))
+        .unwrap(),
+        Some(Verdict::Fits)
+    );
 }
 
 #[test]
@@ -837,6 +850,21 @@ fn unavailable_original_sdk_does_not_hide_a_compatible_release() {
     on_build(here, "here", || {
         let installed = install_from(&index, &Files::LOCAL, &item, &home, &|_, _| {}).unwrap();
         assert_eq!(installed[0].version, "8.0.0");
+        let entry = &installed[0];
+        assert!(update_from(&index, &Files::LOCAL, &home, entry)
+            .unwrap()
+            .is_none());
+
+        // Simulate a later successful per-file comparison with the original SDK available.
+        let target = crate::game_shader_api::wasm_target().unwrap();
+        let build = target.native().unwrap();
+        let p = &index.projects[0];
+        let key = Key::new(p, &p.versions[0], &build.commit, build.sdk_id().as_deref());
+        assert_eq!(check(&key, || Some(Verdict::Fits)), Some(Verdict::Fits));
+        let offer = update_from(&index, &Files::LOCAL, &home, entry)
+            .unwrap()
+            .unwrap();
+        assert_eq!(offer.number, "8.1.0");
     });
 }
 

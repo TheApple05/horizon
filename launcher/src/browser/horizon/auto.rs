@@ -99,7 +99,7 @@ pub fn decide<'a>(index: &'a Index, entry: &installed::Entry, ctx: &Context) -> 
         return Decision::Skip;
     };
     let target = if p.kind == index::Kind::Mod {
-        super::installable_mod(index, p, |v| !super::needs_api_match(v))
+        super::installable_mod(index, p, |v| !super::needs_api_match(&v.game))
     } else {
         super::installable(index, p)
     };
@@ -566,7 +566,7 @@ fn better<'a>(
     home: &Path,
 ) -> Better<'a> {
     let Ok(next) = super::update_from_matching(index, files, home, entry, |p, v| {
-        p.kind != index::Kind::Mod || !super::needs_api_match(v)
+        p.kind != index::Kind::Mod || !super::needs_api_match(&v.game)
     }) else {
         return Better::Unknown;
     };
