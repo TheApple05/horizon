@@ -426,7 +426,7 @@ impl RandomTickSections {
             }
             let mut rows = [0u64; 256];
             horizon_simd::pack::remap_u4_words(&blocks.words_cow(), &remap, &mut rows);
-            for (word, group) in bits.iter_mut().zip(rows.chunks_exact(64)) {
+            for (word, group) in bits.iter_mut().zip(rows.as_chunks::<64>().0) {
                 for (i, &row) in group.iter().enumerate() {
                     *word |= u64::from(row != 0) << i;
                 }
@@ -440,9 +440,9 @@ impl RandomTickSections {
             }
             let mut cells = [0u16; 4096];
             blocks.unpack_ids_mapped_u16(&mut cells, &map);
-            for (word, group) in bits.iter_mut().zip(cells.chunks_exact(1024)) {
-                for (i, row) in group.chunks_exact(16).enumerate() {
-                    *word |= u64::from(row != [0u16; 16]) << i;
+            for (word, group) in bits.iter_mut().zip(cells.as_chunks::<1024>().0) {
+                for (i, row) in group.as_chunks::<16>().0.iter().enumerate() {
+                    *word |= u64::from(row != &[0u16; 16]) << i;
                 }
             }
         }
