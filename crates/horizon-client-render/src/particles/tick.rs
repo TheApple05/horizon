@@ -85,6 +85,13 @@ impl ParticleEngine {
                             self.elder_guardians.push(ELDER_GUARDIAN_LIFETIME);
                         }
                     }
+                    PendingParticle::TntSmoke {
+                        offers,
+                        set,
+                        sprite,
+                    } => {
+                        self.admit_tnt_smoke(offers, set, sprite);
+                    }
                     PendingParticle::Ordinary(mut p) => {
                         if !self.polytone_joins(&p, level) {
                             continue;

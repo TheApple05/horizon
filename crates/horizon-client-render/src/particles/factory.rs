@@ -25,7 +25,6 @@ impl ParticleEngine {
     fn set_of(&self, ty: ParticleType) -> Option<u32> {
         self.sets.get(&ty).copied()
     }
-    #[allow(dead_code)]
     fn first(&self, ty: ParticleType) -> Sprite {
         self.set_of(ty).map_or(Sprite::Index(u32::MAX), |s| {
             Sprite::Index(self.set_sprites[s as usize][0])
@@ -88,7 +87,6 @@ impl ParticleEngine {
         Some(q)
     }
 
-    #[allow(clippy::too_many_lines)]
     /// `ParticleProvider.createParticle`: provider draws use the engine's
     /// random, constructor and tick draws the particle's own (seeded `seed`).
     fn make(
@@ -132,7 +130,20 @@ impl ParticleEngine {
             self.pending.push(PendingParticle::ElderGuardian);
             return None;
         }
-        let set = self.set_of(ty);
+        self.make_standard(o, p, v, seed, self.set_of(ty))
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn make_standard(
+        &mut self,
+        o: &ParticleOptions,
+        p: [f64; 3],
+        v: [f64; 3],
+        seed: i64,
+        set: Option<u32>,
+    ) -> Option<Particle> {
+        use ParticleType as T;
+        let ty = o.ty;
         let mut local = LegacyRandom::new(seed);
         let r = &mut local;
         let mut particle = match ty {

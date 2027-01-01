@@ -2,6 +2,71 @@
 use super::*;
 
 impl ParticleEngine {
+    /// Each live TNT offers an ordinary smoke particle. Keep each offer's
+    /// position and private seed in FIFO order. Unlike a general provider its
+    /// constructor consumes no shared randoms and never ticks at creation.
+    /// Group admission can then reject it without constructing a whole particle.
+    pub fn add_tnt_smoke(&mut self, positions: impl Iterator<Item = [f64; 3]>) {
+        let ty = ParticleType::Smoke;
+        let smoke = ParticleOptions::simple(ty);
+        if positions.size_hint().0 < 4096
+            || self.requested.is_some()
+            || self.created_requests.is_some()
+            || !mod_api::__private::mods().is_empty()
+            || mod_api::__private::listened(mod_api::HookId::ClientParticleAdded)
+            || mod_api::__private::listened(mod_api::HookId::ClientParticleOptions)
+            || self.polytone_overrides.contains_key(&ty)
+            || self
+                .polytone
+                .as_ref()
+                .is_some_and(|r| r.modifies_particles())
+            || ty.override_limiter()
+        {
+            for p in positions {
+                self.add(&smoke, p, [0.0; 3]);
+            }
+            return;
+        }
+        let mut offers = Vec::new();
+        for p in positions {
+            // Decreased consumes a level draw even for a distant charge.
+            if self.should_create(&smoke, p, false, false) {
+                offers.push((p, self.seeds.next_long()));
+            }
+        }
+        if !offers.is_empty() {
+            self.made_counts[ty as usize] += offers.len() as u64;
+            self.pending.push(PendingParticle::TntSmoke {
+                offers,
+                set: self.set_of(ty),
+                sprite: self.first(ty),
+            });
+        }
+    }
+
+    pub(super) fn admit_tnt_smoke(
+        &mut self,
+        offers: Vec<([f64; 3], i64)>,
+        set: Option<u32>,
+        sprite: Sprite,
+    ) {
+        let smoke = ParticleOptions::simple(ParticleType::Smoke);
+        for (position, seed) in offers {
+            if self.live_limit.is_none_or(|limit| self.len() < limit)
+                && self.group_has_space(self.particles.len())
+            {
+                // Preserve the age-zero sprite and set resolved at request
+                // time, even across a resource reload before admission.
+                let mut q = self
+                    .make_standard(&smoke, position, [0.0; 3], seed, None)
+                    .expect("ordinary smoke always has a quad");
+                q.set = set;
+                q.sprite = sprite.clone();
+                self.particles.push(q);
+            }
+        }
+    }
+
     /// `ClientPacketListener.handleParticleEvent` for `ServerLevel.sendParticles`.
     pub fn send_particles(
         &mut self,
