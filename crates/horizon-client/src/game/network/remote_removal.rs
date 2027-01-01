@@ -1,8 +1,65 @@
 //! Removing entities a server dropped (`RemoveEntities`), out of remote.rs,
 //! which may not grow.
 use super::Game;
+use horizon_client::fast_hash::FxHashSet;
 use horizon_mod_runtime::attachments::Holder;
 use mod_api::{ClientEntityLeaveReason, EntityUuid};
+
+/// Membership only. Cleanup still visits every id in packet order, including duplicates.
+enum RemovedIds {
+    Run { first: u32, span: u32 },
+    Bitmap { first: u32, words: Vec<u64> },
+    Sparse(FxHashSet<u32>),
+}
+
+impl RemovedIds {
+    fn new(ids: &[i32]) -> Self {
+        if let [id] = ids {
+            return Self::Run {
+                first: *id as u32,
+                span: 0,
+            };
+        }
+        // Bound temporary storage by the packet length (eight bits per id,
+        // rounded up to a word), even for widely separated server ids.
+        if ids.len() >= 1_024
+            && let (Some(&lo), Some(&hi)) = (ids.iter().min(), ids.iter().max())
+            && (hi.abs_diff(lo) as usize) < ids.len().saturating_mul(8)
+        {
+            let first = lo as u32;
+            let span = hi.abs_diff(lo);
+            let mut words = vec![0u64; (span >> 6) as usize + 1];
+            let mut distinct = 0;
+            for &id in ids {
+                let offset = id.abs_diff(lo);
+                let word = &mut words[(offset >> 6) as usize];
+                let bit = 1 << (offset & 63);
+                distinct += usize::from(*word & bit == 0);
+                *word |= bit;
+            }
+            // A full run needs no bitmap loads while sweeping the tracked maps.
+            if distinct == span as usize + 1 {
+                return Self::Run { first, span };
+            }
+            return Self::Bitmap { first, words };
+        }
+        Self::Sparse(ids.iter().map(|&id| id as u32).collect())
+    }
+
+    fn contains(&self, id: u32) -> bool {
+        // Signed packet ids are stored as u32. Offsets wrap when a run crosses zero.
+        match self {
+            Self::Run { first, span } => id.wrapping_sub(*first) <= *span,
+            Self::Bitmap { first, words } => {
+                let offset = id.wrapping_sub(*first);
+                words
+                    .get((offset >> 6) as usize)
+                    .is_some_and(|word| word & (1 << (offset & 63)) != 0)
+            }
+            Self::Sparse(ids) => ids.contains(&id),
+        }
+    }
+}
 
 impl Game<'_> {
     /// Tells `client_entity_leave` of the entities this client has among `ids`, each once, with
@@ -17,7 +74,7 @@ impl Game<'_> {
         {
             return;
         }
-        let mut told = horizon_client::fast_hash::FxHashSet::default();
+        let mut told = FxHashSet::default();
         for &id in ids {
             let Some(remote) = self.remote.as_ref().filter(|r| r.entity_id != id) else {
                 continue;
@@ -83,19 +140,18 @@ impl Game<'_> {
     /// `ClientboundRemoveEntitiesPacket`: a packet's ids go together, the big
     /// entity lists filtered once (#13007), each id's own cleanup in order.
     pub(super) fn remove_entities(&mut self, ids: &[i32]) {
-        let removed: horizon_client::fast_hash::FxHashSet<u32> =
-            ids.iter().map(|&id| id as u32).collect();
+        let removed = RemovedIds::new(ids);
         if let Some(camera) = self.remote_camera_id()
-            && removed.contains(&camera)
+            && removed.contains(camera)
         {
             self.keep_leaving_camera(camera as i32);
         }
         if let Some(remote) = &mut self.remote {
             remote.general_entities.remove_all(ids);
         }
-        let mut vehicles = horizon_client::fast_hash::FxHashSet::default();
+        let mut vehicles = FxHashSet::default();
         let mut include = |id| {
-            if removed.contains(&id) {
+            if removed.contains(id) {
                 vehicles.insert(id);
             }
         };
@@ -174,7 +230,7 @@ impl Game<'_> {
         }
         let keep = |id: u32| {
             if ids.len() > 1 {
-                !removed.contains(&id)
+                !removed.contains(id)
             } else {
                 ids.first().is_none_or(|&removed| id != removed as u32)
             }
@@ -202,6 +258,33 @@ impl Game<'_> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn removal_packets_keep_sparse_and_packed_membership_exact() {
+        let mut full: Vec<i32> = (-512..512).rev().collect();
+        full.extend([511, 510, 510, 1, 0, -1]);
+        let mut hole = full.clone();
+        hole[235] = 255; // Extra copies must not turn a gap into a complete run.
+        let mut packed: Vec<i32> = (-4097..4099).rev().filter(|n| n % 5 != 2).collect();
+        packed.extend([63, -1, 64, 0, -64, -1]);
+        let mut sparse = packed.clone();
+        sparse.extend([i32::MIN, i32::MAX]);
+        for ids in [
+            &[][..],
+            &[i32::MIN],
+            &[1, 3, 1],
+            &full,
+            &hole,
+            &packed,
+            &sparse,
+        ] {
+            let expected: std::collections::HashSet<_> = ids.iter().copied().collect();
+            let removed = super::RemovedIds::new(ids);
+            for id in (-4102..4103).chain([i32::MIN, i32::MIN + 1, i32::MAX - 1, i32::MAX]) {
+                assert_eq!(removed.contains(id as u32), expected.contains(&id), "{id}");
+            }
+        }
+    }
+
     #[test]
     #[ignore = "daily"]
     fn remove_entities_detaches_only_removed_vehicles() {
