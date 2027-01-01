@@ -685,8 +685,11 @@ impl ParticleEngine {
 
         if live_count > 0 {
             let mut small_light = [LightCacheSlot::EMPTY; SMALL_LIGHT_CACHE_SIZE];
-            let mut dense_guard = (live_count > DENSE_LIGHT_CACHE_THRESHOLD)
-                .then(|| self.dense_cache.lock().unwrap_or_else(|e| e.into_inner()));
+            let mut dense_guard = (live_count > DENSE_LIGHT_CACHE_THRESHOLD).then(|| {
+                self.dense_light_cache
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+            });
             let (mut light_cache, bounds) = if let Some(guard) = dense_guard.as_mut() {
                 let cache = guard.get_or_insert_with(|| DenseParticleCache {
                     light: DenseLightCache::new(),

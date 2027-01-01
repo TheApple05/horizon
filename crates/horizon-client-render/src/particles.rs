@@ -559,7 +559,7 @@ pub struct ParticleEngine {
     /// Fast flag tracking whether `additive` holds unconsumed vertices so vanilla frames skip locking.
     has_additive: AtomicBool,
     /// Reuse light samples' storage and spatial bounds across dense frames.
-    dense_cache: Mutex<Option<DenseParticleCache>>,
+    dense_light_cache: Mutex<Option<DenseParticleCache>>,
     emitters: Vec<TrackingEmitter>,
     /// Camera position for the 32-block spawn limiter.
     pub camera: [f64; 3],
@@ -632,7 +632,7 @@ impl ParticleEngine {
             polytone_ticks: 0,
             additive: Mutex::default(),
             has_additive: AtomicBool::new(false),
-            dense_cache: Mutex::new(None),
+            dense_light_cache: Mutex::new(None),
             emitters: Vec::new(),
             starters: Vec::new(),
             elder_guardians: Vec::new(),
@@ -651,7 +651,7 @@ impl ParticleEngine {
     // resource reload or a clear. Queuing a spawn leaves it unchanged.
     fn reset_particle_bounds(&mut self) {
         if let Some(cache) = self
-            .dense_cache
+            .dense_light_cache
             .get_mut()
             .unwrap_or_else(|e| e.into_inner())
         {
