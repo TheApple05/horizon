@@ -461,11 +461,7 @@ impl Game<'_> {
             });
             return;
         }
-        let Some(host) = self.lan.as_ref() else {
-            return;
-        };
-        gp::send_hub_explosion(
-            &host.hub,
+        self.send_explosion(
             center,
             radius,
             block_count,
@@ -497,8 +493,30 @@ impl Game<'_> {
         block_count: usize,
         pushed: &[(u32, [f64; 3])],
     ) {
+        let emitter = gp::wind_burst_emitter(radius);
+        self.send_explosion(center, radius, block_count, &emitter, &[], pushed);
+    }
+
+    /// Pass the blast's effects to the host before converting them to wire particles.
+    fn send_explosion(
+        &self,
+        center: [f64; 3],
+        radius: f32,
+        block_count: usize,
+        emitter: &ParticleOptions,
+        block_particles: &[ExplosionParticle],
+        pushed: &[(u32, [f64; 3])],
+    ) {
         if let Some(host) = self.lan.as_ref() {
-            gp::send_hub_wind_burst(&host.hub, center, radius, block_count, pushed);
+            gp::send_hub_explosion(
+                &host.hub,
+                center,
+                radius,
+                block_count,
+                emitter,
+                block_particles,
+                pushed,
+            );
         }
     }
 }

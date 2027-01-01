@@ -534,12 +534,17 @@ pub fn send_hub_wind_burst(
     block_count: usize,
     pushed: &[(u32, [f64; 3])],
 ) {
-    let emitter = ParticleOptions::simple(if radius < 2.0 {
+    let emitter = wind_burst_emitter(radius);
+    send_hub_explosion(hub, center, radius, block_count, &emitter, &[], pushed);
+}
+
+/// `AbstractWindCharge.explode` uses the small gust for a radius below two.
+pub fn wind_burst_emitter(radius: f32) -> ParticleOptions {
+    ParticleOptions::simple(if radius < 2.0 {
         ParticleType::GustEmitterSmall
     } else {
         ParticleType::GustEmitterLarge
-    });
-    send_hub_explosion(hub, center, radius, block_count, &emitter, &[], pushed);
+    })
 }
 
 /// The rows of the guests in the level within 64 blocks of `center` (their feet's squared distance not 4096 or more,
