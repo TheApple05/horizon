@@ -9,6 +9,7 @@ impl ParticleEngine {
         level: &ParticleLevel,
         mut tracking_body: impl FnMut(TrackingTarget) -> Option<TrackingBody>,
     ) {
+        self.reset_particle_bounds();
         let mut laps = crate::spans::laps();
         if !self.elder_guardians.is_empty() {
             self.elder_guardians.retain_mut(|left| {

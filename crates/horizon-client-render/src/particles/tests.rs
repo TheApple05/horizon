@@ -466,6 +466,57 @@ fn particles_outside_the_pulled_back_frustum_make_no_quads() {
 }
 
 #[test]
+fn dense_point_tests_preserve_order_across_views_and_ticks() {
+    let mut positions = vec![[0.0, 0.0, -8.0]; 1029];
+    positions[128..256].fill([0.0, 0.0, 9.0]);
+    positions[256..383].fill([80.0, 0.0, -8.0]);
+    positions[1024..].fill([1.0, 0.0, 3.0]);
+    let scene = || {
+        let mut engine = smoke_at(&positions);
+        // A pack can move a particle across a plane without changing its physics.
+        engine.particles[35].render_offset[2] = 16.0;
+        engine.particles[166].render_offset[2] = -16.0;
+        engine
+    };
+    let mut engine = scene();
+    let main = Frustum::from_view_projection(world_projection(70.0, 16.0 / 9.0, 512.0));
+    let mirror = Frustum::boxed(FVec3::new(78.0, -2.0, -12.0), FVec3::new(82.0, 2.0, 2.0));
+    let joined = JoinedFrusta::new(main, [mirror]);
+    let view = JoinedFrusta::from(main);
+    for (camera, eye) in [
+        (DVec3::ZERO, &view),
+        (DVec3::ZERO, &joined),
+        (DVec3::Z * 20.0, &view),
+        (DVec3::ZERO, &view),
+    ] {
+        let draw = |e: &ParticleEngine| {
+            let mut out = Vec::new();
+            e.render_in_view(camera, Quat::IDENTITY, 0.25, Some(eye), &|_| 0xf0, &mut out);
+            bytemuck::cast_slice::<Vertex, u8>(&out).to_vec()
+        };
+        let expected = draw(&scene());
+        assert!(!expected.is_empty());
+        assert!(draw(&engine) == expected);
+    }
+    // Still interpolating from the front, but every current position is now behind us.
+    for p in &mut engine.particles {
+        p.velocity = [0.0, 0.0, 32.0];
+        p.has_physics = false;
+    }
+    with_empty_particle_level(|level| engine.tick(level));
+    assert_eq!(quad_vertices(&engine, Some(&view)), 0);
+    assert!(quad_vertices(&engine, None) > 0);
+
+    // A single invalid entry must not turn the whole group into an accepted
+    // or rejected box. Match the first frame after the cache is populated.
+    positions[777][0] = f64::NAN;
+    positions[778][0] = f64::MAX;
+    let mixed = smoke_at(&positions);
+    let expected = quad_vertices(&mixed, Some(&view));
+    assert_eq!(quad_vertices(&mixed, Some(&view)), expected);
+}
+
+#[test]
 fn the_culled_path_applies_the_same_frustum_test() {
     let view = JoinedFrusta::from(Frustum::from_view_projection(world_projection(
         70.0,

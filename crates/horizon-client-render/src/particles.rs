@@ -558,8 +558,8 @@ pub struct ParticleEngine {
     additive: Mutex<Vec<Vertex>>,
     /// Fast flag tracking whether `additive` holds unconsumed vertices so vanilla frames skip locking.
     has_additive: AtomicBool,
-    /// Lazily-allocated 512-entry generation-stamped block-light cache reused across dense frames.
-    dense_light_cache: Mutex<Option<DenseLightCache>>,
+    /// Reuse light samples' storage and spatial bounds across dense frames.
+    dense_cache: Mutex<Option<DenseParticleCache>>,
     emitters: Vec<TrackingEmitter>,
     /// Camera position for the 32-block spawn limiter.
     pub camera: [f64; 3],
@@ -632,7 +632,7 @@ impl ParticleEngine {
             polytone_ticks: 0,
             additive: Mutex::default(),
             has_additive: AtomicBool::new(false),
-            dense_light_cache: Mutex::new(None),
+            dense_cache: Mutex::new(None),
             emitters: Vec::new(),
             starters: Vec::new(),
             elder_guardians: Vec::new(),
@@ -647,6 +647,18 @@ impl ParticleEngine {
         engine.reload(root, atlas, translucent);
         engine
     }
+    // All changes to the live built-in group happen during a tick, a
+    // resource reload or a clear. Queuing a spawn leaves it unchanged.
+    fn reset_particle_bounds(&mut self) {
+        if let Some(cache) = self
+            .dense_cache
+            .get_mut()
+            .unwrap_or_else(|e| e.into_inner())
+        {
+            cache.bounds.reset();
+        }
+    }
+
     /// `onResourceManagerReload`: sprite rects and sets come from the
     /// reloaded atlas and pack; a live particle keeps drawing its sprite by
     /// name or index.
@@ -658,6 +670,7 @@ impl ParticleEngine {
     ) {
         // Controllers' numeric sprite-set handles belong to this resource
         // generation. Discard them rather than selecting another set after reload.
+        self.reset_particle_bounds();
         self.particles.retain(|p| p.controller.is_none());
         for group in &mut self.groups {
             group.particles.retain(|p| p.controller.is_none());
@@ -839,6 +852,7 @@ impl ParticleEngine {
     }
     pub fn clear(&mut self) {
         self.emitters.clear();
+        self.reset_particle_bounds();
         self.particles.clear();
         for group in &mut self.groups {
             group.particles.clear();

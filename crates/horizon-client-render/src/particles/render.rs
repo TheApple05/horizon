@@ -55,6 +55,11 @@ impl LightCacheSlot {
     };
 }
 
+struct DenseParticleCache {
+    light: DenseLightCache,
+    bounds: view_cull::ParticleBounds,
+}
+
 /// Reusable 512-entry direct-mapped block-light cache cleared in O(1) via a
 /// per-frame generation stamp, lazily allocated only on dense particle frames.
 struct DenseLightCache {
@@ -680,17 +685,20 @@ impl ParticleEngine {
 
         if live_count > 0 {
             let mut small_light = [LightCacheSlot::EMPTY; SMALL_LIGHT_CACHE_SIZE];
-            let mut dense_guard = (live_count > DENSE_LIGHT_CACHE_THRESHOLD).then(|| {
-                self.dense_light_cache
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-            });
-            let mut light_cache = if let Some(guard) = dense_guard.as_mut() {
-                let cache = guard.get_or_insert_with(DenseLightCache::new);
-                let (entries, generation) = cache.begin_frame();
-                FrameLightCache::new(entries, generation)
+            let mut dense_guard = (live_count > DENSE_LIGHT_CACHE_THRESHOLD)
+                .then(|| self.dense_cache.lock().unwrap_or_else(|e| e.into_inner()));
+            let (mut light_cache, bounds) = if let Some(guard) = dense_guard.as_mut() {
+                let cache = guard.get_or_insert_with(|| DenseParticleCache {
+                    light: DenseLightCache::new(),
+                    bounds: view_cull::ParticleBounds::default(),
+                });
+                let (entries, generation) = cache.light.begin_frame();
+                (
+                    FrameLightCache::new(entries, generation),
+                    Some(&mut cache.bounds),
+                )
             } else {
-                FrameLightCache::new(&mut small_light, 1)
+                (FrameLightCache::new(&mut small_light, 1), None)
             };
             // For single-group particle counts (up to MAX_PARTICLES), testing the
             // sphere directly against the frustum planes in registers is faster
@@ -700,9 +708,11 @@ impl ParticleEngine {
             let view = frustum.map(|f| f.pulled_back(PARTICLE_FRUSTUM_OFFSET));
             let basis = BillboardBasis::new(base);
             let has_focal = pixel_focal_length.is_finite() && pixel_focal_length > 0.0;
-            if !self.particles.is_empty() {
+            for (particles, point_view) in
+                view_cull::view_batches(&self.particles, view.as_ref(), camera, bounds)
+            {
                 self.render_slice::<CULL>(
-                    &self.particles,
+                    particles,
                     None,
                     camera,
                     basis,
@@ -710,7 +720,7 @@ impl ParticleEngine {
                     pixel_focal_length,
                     has_focal,
                     frustum,
-                    view.as_ref(),
+                    point_view,
                     &mut section_cache,
                     occluded,
                     &mut light_cache,

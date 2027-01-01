@@ -120,6 +120,11 @@ impl JoinedFrusta {
     fn views(&self) -> &[Frustum] {
         &self.views[..self.len]
     }
+    /// May an enclosing box reject all its children? A custom warp
+    /// can give different boxes different envelopes.
+    pub fn is_unwarped(&self) -> bool {
+        self.camera.warp.is_none() && self.views().iter().all(|v| v.warp.is_none())
+    }
     /// Whether a world view joined the camera this frame.
     pub fn has_views(&self) -> bool {
         self.len > 0
