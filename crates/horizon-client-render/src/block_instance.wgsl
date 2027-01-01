@@ -2,7 +2,7 @@
 // which model and each face's light. The vertex is `vs_entity`'s, so the fragments are the ones
 // the same vertices in the entity stream would have made.
 
-// Two vectors a vertex: position and u; v, colour, normal and a spare word.
+// Two vectors a vertex: position and u; v, colour, normal and overlay.
 @group(1) @binding(0) var<uniform> block_meshes: array<vec4<u32>, 3072>;
 
 // The colour as the vertex fetch converts it (terrain.wgsl's `unorm8x4`).
@@ -73,7 +73,7 @@ fn flag_vertex(corner: u32, rect: vec3<f32>, key: u32, data: vec3<u32>) -> Out {
     let packed = lights[face / 2u] >> (16u * (face % 2u));
     let light = vec4(packed & 0xffu, (packed >> 8u) & 0xffu, 0u, 0u);
     let uv = bitcast<vec2<f32>>(vec2(a.w, b.x));
-    var out = entity_vertex(bitcast<vec3<f32>>(a.xyz) + origin, uv, 0u, unorm8x4(b.y), light,
+    var out = entity_vertex(bitcast<vec3<f32>>(a.xyz) + origin, uv, b.w, unorm8x4(b.y), light,
         unpack4x8snorm(b.z));
     out.uv_glint = vec4(uv, 0.0, 0.0);
     return out;

@@ -24,8 +24,14 @@ const VERTICES: usize = 24;
 const BEAM: u32 = 1 << 31;
 const MESH_BYTES: u64 = (MESHES * VERTICES * std::mem::size_of::<Corner>()) as u64;
 
-/// A [`Vertex`] as the shader reads it: position, uv, colour, normal, and a spare word.
+/// A [`Vertex`] as the shader reads it: position, uv, colour, normal, and overlay.
 type Corner = [u32; 8];
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Model {
+    Block(u64),
+    Tnt { scale: u32, flash: bool },
+}
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, bytemuck::Pod, Zeroable)]
@@ -50,7 +56,7 @@ struct Run {
 pub struct BlockInstances {
     meshes: Vec<Corner>,
     /// Each model asked for this frame, by the caller's key; None when it can't be one.
-    keys: crate::fast_hash::FxHashMap<u64, Option<u32>>,
+    keys: crate::fast_hash::FxHashMap<Model, Option<u32>>,
     instances: Vec<Instance>,
     runs: Vec<Run>,
     /// All the world's beacons have the same sprite and animation time.
@@ -83,19 +89,44 @@ impl BlockInstances {
     /// The frame's mesh of the model `key` names, made by `model` the first time: its vertices at
     /// the origin, tinted. None when it is not six plain faces or the frame holds no more models.
     pub fn mesh(&mut self, key: u64, model: impl FnOnce() -> Option<Vec<Vertex>>) -> Option<u32> {
+        self.register(Model::Block(key), 0, model)
+    }
+
+    /// One default TNT cube per exact swell and flash combination this frame.
+    /// Lighting and the camera-relative center belong to the instance.
+    pub fn tnt_mesh(
+        &mut self,
+        scale: f32,
+        flash: bool,
+        model: impl FnOnce() -> Vec<Vertex>,
+    ) -> Option<u32> {
+        let key = Model::Tnt {
+            scale: scale.to_bits(),
+            flash,
+        };
+        self.register(key, if flash { 5 } else { 0 }, || Some(model()))
+    }
+
+    fn register(
+        &mut self,
+        key: Model,
+        overlay: u32,
+        model: impl FnOnce() -> Option<Vec<Vertex>>,
+    ) -> Option<u32> {
         let meshes = &mut self.meshes;
         *self.keys.entry(key).or_insert_with(|| {
             let index = meshes.len() / VERTICES;
             let vertices = model().filter(|v| {
                 index < MESHES
                     && v.len() == VERTICES
-                    && v.iter().all(|v| v.layer == 0 && v.glint_uv == [0.0; 2])
+                    && v.iter()
+                        .all(|v| v.layer == overlay && v.glint_uv == [0.0; 2])
             })?;
             meshes.extend(vertices.iter().map(|v| {
                 let [x, y, z] = v.pos.map(f32::to_bits);
                 let [u, w] = v.uv.map(f32::to_bits);
                 let normal = u32::from_le_bytes(v.normal.map(|n| n as u8));
-                [x, y, z, u, w, v.color, normal, 0]
+                [x, y, z, u, w, v.color, normal, overlay]
             }));
             Some(index as u32)
         })
@@ -620,6 +651,55 @@ mod tests {
         assert_eq!(draws[0].cpu_vertices, 4);
         assert_eq!(blocks.instances[0].mesh, blocks.instances[1].mesh);
         assert_eq!(blocks.instances[1].data, [1f32.to_bits(), 0xff010203, 240]);
+    }
+
+    #[test]
+    fn tnt_instances_keep_flash_scale_light_and_stream_order() {
+        let mut blocks = BlockInstances::default();
+        let cube = |layer| {
+            vec![
+                Vertex {
+                    layer,
+                    ..Vertex::zeroed()
+                };
+                VERTICES
+            ]
+        };
+        let plain = blocks.tnt_mesh(1.0, false, || cube(0)).unwrap();
+        let flash = blocks.tnt_mesh(1.0, true, || cube(5)).unwrap();
+        let swollen = blocks.tnt_mesh(1.125, true, || cube(5)).unwrap();
+        assert_ne!(plain, flash);
+        assert_ne!(flash, swollen);
+        assert_eq!(blocks.tnt_mesh(1.0, true, || unreachable!()), Some(flash));
+        assert_eq!(blocks.tnt_mesh(1.25, true, || cube(0)), None);
+        assert_eq!(
+            blocks.tnt_mesh(1.25, false, || cube(0)[..20].to_vec()),
+            None
+        );
+        let mut draws = Vec::new();
+        for (cpu, mesh, light) in [(0, plain, 0xf0), (0, flash, 0xe010), (4, swollen, 0x2030)] {
+            blocks.push(&mut draws, cpu, mesh, [1., 2., 3.], [light; 6]);
+        }
+        assert_eq!(
+            draws.iter().map(|d| d.cpu_vertices).collect::<Vec<_>>(),
+            [0, 4]
+        );
+        for (instance, (layer, light)) in
+            blocks
+                .instances
+                .iter()
+                .zip([(0, 0xf0), (5, 0xe010), (5, 0x2030)])
+        {
+            let first = instance.mesh as usize * VERTICES;
+            assert!(
+                blocks.meshes[first..first + VERTICES]
+                    .iter()
+                    .all(|v| v[7] == layer)
+            );
+            assert_eq!(instance.data, [light | (light << 16); 3]);
+        }
+        blocks.clear();
+        assert!(blocks.tnt_mesh(1.0, true, Vec::new).is_none());
     }
 
     /// Blocks join one run until vertices of the entity stream come between them, which keeps

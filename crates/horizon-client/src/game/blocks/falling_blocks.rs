@@ -334,7 +334,7 @@ impl Game<'_> {
     // Moving and falling blocks share the buffer with flag layers and beams.
     // Reserve first so a failed growth leaves earlier draws intact and the
     // caller can still emit this block's ordinary vertices.
-    fn push_block_instance(
+    pub(super) fn push_block_instance(
         &self,
         blocks: &mut horizon_client::gfx::BlockInstances,
         mesh: u32,
