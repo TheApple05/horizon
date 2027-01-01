@@ -30,7 +30,7 @@ fn custom_condition_is_evaluated_per_stack_at_branch_selection() {
         }
     }
     let definition = ClientItem::from_json(
-        r#"{"model":{
+        r#"{"oversized_in_gui":true,"model":{
         "type":"minecraft:condition", "property":"example:charged",
         "on_true":{"type":"minecraft:model","model":"example:item/charged"},
         "on_false":{"type":"minecraft:model","model":"example:item/idle"}
@@ -67,6 +67,18 @@ fn custom_condition_is_evaluated_per_stack_at_branch_selection() {
     stack.count = 2;
     assert_eq!(chosen(&stack, &Env), "example:item/charged");
     assert_eq!(chosen(&stack, &NoEnv), "example:item/idle");
+    let charged = models.resolve(&stack, &context, &Env);
+    let idle = models.resolve_into(&stack, &context, &NoEnv, charged.layers);
+    assert!(idle.oversized_in_gui);
+    assert_eq!(idle.layers.len(), 1);
+    assert!(
+        matches!(&idle.layers[0].content, LayerContent::Model { model } if model == "example:item/idle")
+    );
+    let air = StackView::new("minecraft:air", 1);
+    assert_eq!(
+        models.resolve_into(&air, &context, &Env, idle.layers),
+        ResolvedItem::default()
+    );
     stack.patch.insert("example:charged".into(), None);
     assert_eq!(chosen(&stack, &Env), "example:item/idle");
 }

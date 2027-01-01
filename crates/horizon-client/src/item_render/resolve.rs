@@ -309,12 +309,15 @@ impl ItemRenderer {
             level,
             seed,
         };
-        let resolved = self.models.resolve(stack, &ctx, env);
+        // Take ownership before a model hook can recursively resolve another stack.
+        let scratch = NESTED_STACKS.with(|s| s.layers.take());
+        let mut resolved = self.models.resolve_into(stack, &ctx, env, scratch);
         let cache_key = self.dynamic_cache_key(stack, &resolved, display, rule);
         if let Some(key) = cache_key.as_ref()
             && let Ok(cache) = self.dynamic_cache[display.index()].try_read()
             && let Some(state) = cache.get(key)
         {
+            recycle_layers(resolved.layers);
             // Preserve the caller's allocation on a hit, just as the miss path does.
             layers.extend(state.layers.iter().cloned());
             return (
@@ -333,7 +336,7 @@ impl ItemRenderer {
         let mut animated = false;
         let mut ok = true;
         layers.reserve(resolved.layers.len());
-        for layer in resolved.layers {
+        for layer in resolved.layers.drain(..) {
             let (geometry, baked, extents) = match layer.content {
                 LayerContent::Model { model } => {
                     if let Some((baked, extents)) =
@@ -418,6 +421,7 @@ impl ItemRenderer {
                 extents,
             });
         }
+        recycle_layers(resolved.layers);
         let state = ItemRenderState {
             display,
             layers,
@@ -501,6 +505,7 @@ struct NestedStackState {
     /// The quads renderers made themselves, over every nested stack.
     own_quads: std::cell::Cell<usize>,
     active: std::cell::RefCell<Vec<(StackView, DisplayContext)>>,
+    layers: std::cell::Cell<Vec<horizon_assets::item_model::Layer>>,
 }
 thread_local! {
     static NESTED_STACKS: NestedStackState = const {
@@ -509,9 +514,19 @@ thread_local! {
             expanded: std::cell::Cell::new(0),
             own_quads: std::cell::Cell::new(0),
             active: std::cell::RefCell::new(Vec::new()),
+            layers: std::cell::Cell::new(Vec::new()),
         }
     };
 }
+// Keep only the allocation. A cache hit leaves the selected layers in the vector.
+// Avoid retaining unusually large resource pack models on every worker.
+fn recycle_layers(mut layers: Vec<horizon_assets::item_model::Layer>) {
+    if layers.capacity() <= 16 {
+        layers.clear();
+        NESTED_STACKS.with(|s| s.layers.set(layers));
+    }
+}
+
 struct ResolveDepthGuard;
 impl ResolveDepthGuard {
     pub(super) fn enter() -> Self {

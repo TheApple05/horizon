@@ -1412,7 +1412,23 @@ impl ItemModels {
     }
     /// `ItemModelResolver.updateForTopItem`.
     pub fn resolve(&self, stack: &StackView, ctx: &Context, env: &dyn ItemEnv) -> ResolvedItem {
-        let mut out = ResolvedItem::default();
+        self.resolve_into(stack, ctx, env, Vec::new())
+    }
+
+    /// Resolve all properties for the current stack, reusing only the
+    /// allocation of the previous layers.
+    pub fn resolve_into(
+        &self,
+        stack: &StackView,
+        ctx: &Context,
+        env: &dyn ItemEnv,
+        mut layers: Vec<Layer>,
+    ) -> ResolvedItem {
+        layers.clear();
+        let mut out = ResolvedItem {
+            layers,
+            oversized_in_gui: false,
+        };
         if stack.count > 0 && stack.item != "minecraft:air" {
             self.append_layers(&mut out, stack, ctx, env);
         }
