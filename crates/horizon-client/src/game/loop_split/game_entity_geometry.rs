@@ -197,25 +197,22 @@ impl Game<'_> {
         if let Some(sprite) = shadow_sprite {
             let ambient = self.dimension_type().ambient_light;
             let darken = self.sky_darken();
-            // Small lists stream directly without allocating a second copy.
-            let nearby = if self.tnts.len() >= 1024 {
-                let cache = &mut self.entity_draw.tnt_shadows;
-                cache.prepare(&self.tnts, camera, alpha);
-                Some(&self.entity_draw.tnt_shadows)
-            } else {
-                None
-            };
-            let casters = self.shadow_casters_with_tnt(alpha, nearby);
+            self.entity_draw
+                .tnt_shadows
+                .prepare(&self.tnts, camera, alpha);
+            let casters = self.entity_shadow_casters(alpha);
             // Packs may move vertices or draw from another view.
             let shadow_view = self
                 .view_frustum
                 .as_ref()
                 .filter(|_| self.pack_ids.is_none() && self.native_shaders.picked.is_empty());
-            for caster in casters {
+            // Let the chained iterator drain each list separately, including
+            // the cached TNT prefix and its live tail.
+            casters.for_each(|caster| {
                 if let Some(view) = shadow_view
                     && !horizon_client::shadows::in_view(view, camera, &caster)
                 {
-                    continue;
+                    return;
                 }
                 horizon_client::shadows::shadow(
                     &self.world,
@@ -236,7 +233,7 @@ impl Game<'_> {
                     darken,
                     &mut out,
                 );
-            }
+            });
         }
         laps.lap("eg_shadows");
         // Block entities (BlockEntityRenderers): chests, shulker boxes, banners, skulls...
