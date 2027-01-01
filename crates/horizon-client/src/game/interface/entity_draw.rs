@@ -53,6 +53,7 @@ pub(super) struct Scratch {
     cushion: String,
     layers: Vec<horizon_client::item_render::LayerRender>,
     frames: frames::FrameScratch,
+    pub(super) tnt_shadows: super::entity_shadows::TntShadows,
     pub(super) display_items: horizon_client::item_render::ItemDisplayCache,
 }
 

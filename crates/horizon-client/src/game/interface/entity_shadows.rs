@@ -3,10 +3,50 @@
 //! Horizon keeps in their own lists. The quads are `horizon_client::shadows`.
 use super::Game;
 use glam::DVec3;
+use horizon_client::join_seq::{JoinList, ListStamp};
 use horizon_client::shadows::{Caster, mob_casters, shadow_params};
 use horizon_core::geometry::Vec3;
 
+/// Keep nearby interpolated positions across frames of the same tick. Model
+/// visibility is independent: an offscreen charge can cast a visible shadow.
+#[derive(Default)]
+pub(super) struct TntShadows {
+    at: Option<(ListStamp, DVec3, f64)>,
+    rows: Vec<(u32, DVec3)>,
+}
+
+impl TntShadows {
+    pub(super) fn prepare(
+        &mut self,
+        list: &JoinList<super::tnt::PrimedTnt>,
+        camera: DVec3,
+        alpha: f64,
+    ) {
+        // shadow_gates fades to zero at 16 blocks. A 20-block search leaves
+        // room for a three-block camera move, including rounding at the edge.
+        if self.at.is_some_and(|(stamp, origin, phase)| {
+            stamp == list.stamp() && phase == alpha && origin.distance_squared(camera) <= 9.0
+        }) {
+            return;
+        }
+        self.rows.clear();
+        self.rows.extend(list.iter().filter_map(|t| {
+            let at = DVec3::from_array(t.previous.lerp(t.position, alpha).components());
+            (at.distance_squared(camera) < 400.0).then_some((t.id, at))
+        }));
+        self.at = Some((list.stamp(), camera, alpha));
+    }
+}
+
 impl Game<'_> {
+    #[cfg(test)]
+    pub(in crate::game) fn entity_shadow_casters(
+        &self,
+        alpha: f64,
+    ) -> impl Iterator<Item = Caster> + '_ {
+        self.shadow_casters_with_tnt(alpha, None)
+    }
+
     /// `EntityRenderer.extractShadow`'s casters `alpha` into the tick: each at
     /// its render state's position (`EntityRenderer.extractRenderState`:
     /// `Mth.lerp(partialTicks, xOld, getX())`, also for a minecart drawn on its
@@ -17,10 +57,11 @@ impl Game<'_> {
     /// (0.5). The camera entity seen from its own eyes is never extracted
     /// (`LevelRenderer`), so it casts none, nor does an entity that isn't living whose
     /// `render_non_living_pre` was canceled.
-    pub(in crate::game) fn entity_shadow_casters(
-        &self,
+    pub(in crate::game) fn shadow_casters_with_tnt<'a>(
+        &'a self,
         alpha: f64,
-    ) -> impl Iterator<Item = Caster> + '_ {
+        nearby: Option<&'a TntShadows>,
+    ) -> impl Iterator<Item = Caster> + 'a {
         let lerp = move |p: Vec3, q: Vec3| DVec3::from_array(p.lerp(q, alpha).components());
         let item = shadow_params("minecraft:item");
         let items = self
@@ -55,10 +96,25 @@ impl Game<'_> {
             .carts
             .iter()
             .filter_map(move |c| object(c.id, "minecraft:minecart", c.previous, c.position));
-        let tnt = self
-            .tnts
+        // Evaluate dynamic exclusions every frame, even on a cache hit.
+        let (radius, strength) = shadow_params("minecraft:tnt");
+        let live = if nearby.is_some() {
+            &[][..]
+        } else {
+            &self.tnts[..]
+        };
+        let tnt = live
             .iter()
-            .filter_map(move |t| object(t.id, "minecraft:tnt", t.previous, t.position));
+            .map(move |t| (t.id, lerp(t.previous, t.position)))
+            .chain(
+                nearby
+                    .into_iter()
+                    .flat_map(|cache| cache.rows.iter().copied()),
+            )
+            .filter_map(move |(id, at)| {
+                (!self.hides_as_camera(id) && !self.render_canceled(id))
+                    .then(|| Caster::new(at, radius, strength))
+            });
         let falling = self
             .falling
             .iter()
@@ -93,6 +149,29 @@ mod tests {
     use glam::DVec3;
     use horizon_core::geometry::Vec3;
     use horizon_core::position::BlockPos;
+
+    #[test]
+    fn tnt_shadow_candidates_follow_the_camera_phase_and_list() {
+        let eye = DVec3::new(0.0, 64.0, 0.0);
+        let mut list = super::JoinList::default();
+        let mut cache = super::TntShadows::default();
+        let (tnt, _) = crate::game::tnt::PrimedTnt::new_with_uuid(903, Vec3::new(20., 64., 0.));
+        list.push(tnt);
+        cache.prepare(&list, eye, 0.5);
+        assert!(cache.rows.is_empty());
+        cache.prepare(&list, eye + DVec3::X * 5., 0.5);
+        assert_eq!(cache.rows, [(903, eye + DVec3::X * 20.)]);
+        // Both endpoints are out of range, but the interpolated body is close.
+        list[0].previous.x = -20.;
+        cache.prepare(&list, eye + DVec3::X * 5., 0.5);
+        assert_eq!(cache.rows, [(903, eye)]);
+        cache.prepare(&list, eye + DVec3::X * 5., 0.);
+        assert!(cache.rows.is_empty());
+        cache.prepare(&list, eye, 0.5);
+        list.clear();
+        cache.prepare(&list, eye, 0.5);
+        assert!(cache.rows.is_empty());
+    }
 
     /// The objects `AbstractBoatRenderer`, `AbstractMinecartRenderer`,
     /// `TntRenderer`, `FallingBlockRenderer`, `EndCrystalRenderer` and

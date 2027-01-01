@@ -197,7 +197,15 @@ impl Game<'_> {
         if let Some(sprite) = shadow_sprite {
             let ambient = self.dimension_type().ambient_light;
             let darken = self.sky_darken();
-            let casters = self.entity_shadow_casters(alpha);
+            // Small lists stream directly without allocating a second copy.
+            let nearby = if self.tnts.len() >= 1024 {
+                let cache = &mut self.entity_draw.tnt_shadows;
+                cache.prepare(&self.tnts, camera, alpha);
+                Some(&self.entity_draw.tnt_shadows)
+            } else {
+                None
+            };
+            let casters = self.shadow_casters_with_tnt(alpha, nearby);
             // Packs may move vertices or draw from another view.
             let shadow_view = self
                 .view_frustum
