@@ -323,6 +323,16 @@ impl PrimedTnt {
         {
             return false;
         }
+        // Near terrain the starting section often contains other blocks.
+        // Decline those moves cheaply. A single-state section still needs
+        // the full air check below, including its neighbours.
+        let p = BlockPos::containing(self.position);
+        if let Some(chunk) = world.visible_chunk(p.x >> 4, p.z >> 4)
+            && let Some(index) = chunk.section_index(p.y)
+            && chunk.sections[index].blocks.bits() != 0
+        {
+            return false;
+        }
         let sweep = self.bounds().expand_towards(wanted);
         if border
             .is_some_and(|b| b.is_inside_close_to_border(self.position.x, self.position.z, sweep))
