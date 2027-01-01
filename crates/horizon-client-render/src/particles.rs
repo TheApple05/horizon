@@ -599,6 +599,8 @@ pub const ELDER_GUARDIAN_LIFETIME: i32 = 30;
 /// `ParticleGroup.MAX_PARTICLES` (per render group): no more of a group live
 /// at once, however many a tick adds.
 pub const MAX_PARTICLES: usize = 16384;
+/// The last quarter of each group uses probabilistic admission.
+const GROUP_THINNING_START: usize = MAX_PARTICLES * 3 / 4;
 /// `ParticleLimit.SPORE_BLOSSOM`, the only limited particle.
 const SPORE_BLOSSOM_LIMIT: usize = 1000;
 

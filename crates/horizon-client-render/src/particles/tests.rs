@@ -142,18 +142,18 @@ fn crowded_tnt_smoke_preserves_requests_queue_order_and_rng() {
 fn tnt_smoke_respects_particle_capture_and_pack_overrides() {
     let mut engine = empty_engine();
     engine.requested = Some(Vec::new());
-    engine.add_tnt_smoke(std::iter::repeat_n([48.0; 3], 4096));
-    assert_eq!(engine.requested.take().unwrap().len(), 4096);
+    engine.add_tnt_smoke(std::iter::repeat_n([48.0; 3], 12_288));
+    assert_eq!(engine.requested.take().unwrap().len(), 12_288);
     engine.created_requests = Some(Vec::new());
-    engine.add_tnt_smoke(std::iter::repeat_n([0.0; 3], 4096));
-    assert_eq!(engine.created_requests.take().unwrap().len(), 4096);
+    engine.add_tnt_smoke(std::iter::repeat_n([0.0; 3], 12_288));
+    assert_eq!(engine.created_requests.take().unwrap().len(), 12_288);
     assert!(engine.pending.is_empty());
     assert!(engine.made().is_empty());
     engine
         .polytone_overrides
         .insert(ParticleType::Smoke, "example:smoke".into());
-    engine.add_tnt_smoke(std::iter::repeat_n([0.0; 3], 4096));
-    assert_eq!(engine.pending.len(), 4096);
+    engine.add_tnt_smoke(std::iter::repeat_n([0.0; 3], 12_288));
+    assert_eq!(engine.pending.len(), 12_288);
     assert!(engine.pending.iter().all(|p| p.ordinary().is_some()));
 }
 

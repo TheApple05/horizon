@@ -9,7 +9,15 @@ impl ParticleEngine {
     pub fn add_tnt_smoke(&mut self, positions: impl Iterator<Item = [f64; 3]>) {
         let ty = ParticleType::Smoke;
         let smoke = ParticleOptions::simple(ty);
-        if positions.size_hint().0 < 4096
+        // Staging costs an extra pass when the entire batch fits. Estimate
+        // pressure here only to choose the path. Admission still runs in FIFO order.
+        let count = positions.size_hint().0;
+        let room = GROUP_THINNING_START.saturating_sub(self.particles.len());
+        let room = self
+            .live_limit
+            .map_or(room, |n| room.min(n.saturating_sub(self.len())));
+        if count < 4096
+            || count < room.saturating_sub(self.pending.len())
             || self.requested.is_some()
             || self.created_requests.is_some()
             || !mod_api::__private::mods().is_empty()
