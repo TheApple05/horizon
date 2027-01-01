@@ -788,6 +788,60 @@ mod tests {
     }
 
     #[test]
+    fn sky_flight_matches_a_full_sweep_until_expiry() {
+        use horizon_core::geometry::Aabb;
+        use horizon_world::native_load_context::LoopSide;
+        let Some((root, assets, render, facts)) = movement_blocks() else {
+            return;
+        };
+        let fluids = horizon_client::motion::FluidResources::new(&assets, &facts).unwrap();
+        let collision = horizon_client::collisions::load(&root, &assets.registry).unwrap();
+        let motion = horizon_client::motion::MotionResources::load(&root, &assets).unwrap();
+        let world = horizon_client::world::World::test_scene(&assets, &render, 3).unwrap();
+        // A nonempty obstacle set forces the general walk without touching the trajectory.
+        let far = Aabb::new(Vec3::new(5., 10., 5.), Vec3::new(6., 11., 6.));
+        for side in [LoopSide::Server, LoopSide::Client] {
+            let context = crate::game::test_server_load().loop_context(side, []);
+            for gravity in [false, true] {
+                let mut sky = PrimedTnt {
+                    velocity: Vec3::new(-0.14, 0.08, 0.21),
+                    no_gravity: !gravity,
+                    in_water: true,
+                    fall_distance: 3.,
+                    ..primed_tnt(Vec3::new(-0.05, 220.75, 15.97))
+                };
+                let mut full = sky.clone();
+                let step = |t: &mut PrimedTnt, others: &[Aabb]| {
+                    t.tick_among(
+                        &world,
+                        &collision,
+                        &assets,
+                        &facts,
+                        &fluids,
+                        &context,
+                        None,
+                        Some(&motion.blocks),
+                        others,
+                    )
+                    .unwrap()
+                };
+                while full.fuse > 0 {
+                    assert_eq!(step(&mut sky, &[]), step(&mut full, &[far]));
+                    assert_eq!(sky.position, full.position);
+                    assert_eq!(sky.velocity, full.velocity);
+                    assert_eq!(sky.previous, full.previous);
+                    assert_eq!(sky.support, full.support);
+                    assert_eq!(sky.fall_distance.to_bits(), full.fall_distance.to_bits());
+                    assert_eq!(
+                        (sky.fuse, sky.ticks, sky.in_water, sky.on_ground),
+                        (full.fuse, full.ticks, full.in_water, full.on_ground)
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn primed_tnt_follows_water_currents_after_moving() {
         let Some((root, assets, render, facts)) = movement_blocks() else {
             return;
