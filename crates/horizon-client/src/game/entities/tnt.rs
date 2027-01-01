@@ -684,6 +684,86 @@ mod tests {
         Some((root, assets, render, facts))
     }
 
+    #[test]
+    fn blast_speed_tnt_keeps_contacts_and_landing_of_the_full_scan() {
+        use horizon_core::geometry::border::BorderGeometry;
+        use horizon_world::native_load_context::LoopSide;
+        let Some((root, assets, render, facts)) = movement_blocks() else {
+            return;
+        };
+        let motion = horizon_client::motion::MotionResources::load(&root, &assets).unwrap();
+        let collision = horizon_client::collisions::load(&root, &assets.registry).unwrap();
+        let mut world = horizon_client::world::World::test_scene(&assets, &render, 3).unwrap();
+        let stone = assets.registry.default_state("minecraft:stone").unwrap();
+        for i in -8..=8 {
+            for y in 220..=224 {
+                world.set(-7, y, i, stone).unwrap();
+                world.set(i, y, 5, stone).unwrap();
+            }
+        }
+        world
+            .set(
+                -2,
+                220,
+                0,
+                assets.registry.default_state("minecraft:cobweb").unwrap(),
+            )
+            .unwrap();
+        let wall = BorderGeometry::new([0., 0.], 16., 29_999_984).unwrap();
+        // A distant entity requests the full scan without entering the swept box.
+        let far = Aabb::new(Vec3::new(500., 0., 500.), Vec3::new(501., 1., 501.));
+        for (border, floor) in [
+            (None, "minecraft:stone"),
+            (Some(&wall), "minecraft:stone"),
+            (None, "minecraft:slime_block"),
+            (None, "minecraft:oak_slab"),
+            (None, "minecraft:powder_snow"),
+        ] {
+            world
+                .set(0, 219, 0, assets.registry.default_state(floor).unwrap())
+                .unwrap();
+            for side in [LoopSide::Server, LoopSide::Client] {
+                let context = crate::game::test_server_load().loop_context(side, []);
+                for velocity in [
+                    Vec3::new(-12., -10., 12.),
+                    Vec3::new(-11., 0.04, 12.),
+                    Vec3::new(-1e-12, -15., 11.),
+                    Vec3::new(-23.386, -15.089, -35.274),
+                ] {
+                    for gap in [0., 1e-12, 2.] {
+                        let mut quick = PrimedTnt {
+                            velocity,
+                            fall_distance: 17.5,
+                            ..primed_tnt(Vec3::new(0.5, 220. + gap, 0.5))
+                        };
+                        let mut full = quick.clone();
+                        let step = |t: &mut PrimedTnt, entities: &[Aabb]| {
+                            t.tick_among(
+                                &world,
+                                &collision,
+                                &assets,
+                                &facts,
+                                &motion.fluids,
+                                &context,
+                                border,
+                                Some(&motion.blocks),
+                                entities,
+                            )
+                            .unwrap()
+                        };
+                        assert_eq!(step(&mut quick, &[]), step(&mut full, &[far]));
+                        assert_eq!(quick.position, full.position);
+                        assert_eq!(quick.velocity, full.velocity);
+                        assert_eq!(quick.stuck, full.stuck);
+                        assert_eq!(quick.support, full.support);
+                        assert_eq!(quick.fall_distance.to_bits(), full.fall_distance.to_bits());
+                        assert_eq!(quick.on_ground, full.on_ground);
+                    }
+                }
+            }
+        }
+    }
+
     /// `Entity.collectColliders` (#7080): the world border's wall stops primed
     /// TNT. A border of size 10 around (20, 20) has its east wall at x = 25;
     /// the TNT starts at x = 24 on the test scene's flat ground, 1.5 east.

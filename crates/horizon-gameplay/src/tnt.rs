@@ -1,6 +1,8 @@
 //! Primed TNT (`PrimedTnt`): 80-tick fuse, gravity and drag, and the move and
 //! effect rules of one tick. The `Game` side (priming, explosion, rendering)
 //! stays in `horizon-client`.
+mod flight;
+
 use horizon_client::entity_rules::EntityRules;
 use horizon_client::{Result, collisions::SceneCollisions, mobs::Who};
 use horizon_core::{
@@ -349,6 +351,13 @@ impl PrimedTnt {
         if let Some(multiplier) = self.take_stuck() {
             wanted = wanted.multiply(multiplier);
         }
+        // The gate and stuck multiplier already chose the move. Only replace
+        // collision clipping so support, contacts and fall effects still run.
+        let clipped = if !gate.skipped() && entities.is_empty() {
+            self.strip_move(world, collision, wanted, border)
+        } else {
+            None
+        };
         let scene = SceneCollisions {
             world,
             binding: collision,
@@ -362,16 +371,18 @@ impl PrimedTnt {
             entities,
             border,
         };
-        let moved = horizon_client::move_gate::entities_resolve_with_context(
-            &mut gate,
-            &mut collisions,
-            self.bounds(),
-            wanted,
-            0.0,
-            self.on_ground,
-            self.collision_context(),
-        )
-        .unwrap_or(Vec3::ZERO);
+        let moved = clipped.unwrap_or_else(|| {
+            horizon_client::move_gate::entities_resolve_with_context(
+                &mut gate,
+                &mut collisions,
+                self.bounds(),
+                wanted,
+                0.0,
+                self.on_ground,
+                self.collision_context(),
+            )
+            .unwrap_or(Vec3::ZERO)
+        });
         let from = self.position;
         let recorded = !gate.skipped() && horizon_client::entities::move_applies(wanted, moved);
         if recorded {
