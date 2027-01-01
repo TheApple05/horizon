@@ -217,7 +217,7 @@ impl Game<'_> {
     pub(super) fn tick_one_tnt(&mut self, i: usize, entities: &[Aabb]) -> Result<()> {
         let blocks = world_movement!(self);
         let t = &mut self.tnts[i];
-        let (tops, landed) = t.tick_among(
+        let (tops, landed) = t.tick_with_floors(
             &self.world,
             self.collision,
             &self.pack.assets,
@@ -227,6 +227,7 @@ impl Game<'_> {
             Some(self.border.geometry()),
             Some(blocks),
             entities,
+            self.ordered.tnt_floors.as_mut(),
         )?;
         let (id, snow) = (t.id, (t.previous, t.position, t.bounds(), t.velocity));
         let (join, on_ground, support) = (t.join, t.on_ground, t.support.supporting_block);
@@ -682,6 +683,85 @@ mod tests {
             .unwrap();
         let facts = horizon_client::blocks::BlockFacts::load(&root, &assets.registry).unwrap();
         Some((root, assets, render, facts))
+    }
+
+    #[test]
+    fn flat_tnt_slides_match_full_collisions_across_changes() {
+        use horizon_core::geometry::border::BorderGeometry;
+        use horizon_world::native_load_context::LoopSide;
+        let Some((root, assets, render, facts)) = movement_blocks() else {
+            return;
+        };
+        let motion = horizon_client::motion::MotionResources::load(&root, &assets).unwrap();
+        let collision = horizon_client::collisions::load(&root, &assets.registry).unwrap();
+        let mut world = horizon_client::world::World::test_scene(&assets, &render, 3).unwrap();
+        let state = |name| assets.registry.default_state(name).unwrap();
+        for x in -8..8 {
+            for z in -8..8 {
+                world.set(x, 219, z, state("minecraft:stone")).unwrap();
+            }
+        }
+        let border = BorderGeometry::new([0., 0.], 10., 29_999_984).unwrap();
+        let bits = |v: Vec3| [v.x.to_bits(), v.y.to_bits(), v.z.to_bits()];
+        let mut floors = horizon_gameplay::tnt::FlatFloors::default();
+        for side in [LoopSide::Server, LoopSide::Client] {
+            let context = crate::game::test_server_load().loop_context(side, []);
+            for (y, block) in [
+                (219, "minecraft:stone"),
+                (219, "minecraft:air"),
+                (219, "minecraft:slime_block"),
+                (219, "minecraft:honey_block"),
+                (219, "minecraft:stone"),
+                (220, "minecraft:water"),
+                (220, "minecraft:cobweb"),
+                (220, "minecraft:powder_snow"),
+                (220, "minecraft:air"),
+            ] {
+                world.set(0, y, 0, state(block)).unwrap();
+                for x in [-2.25, -1., -1e-18, 0., 0.5, 1.000000000001, 2.49, 4.49] {
+                    for speed in [-0.04, -0., 1e-8, 1e-7, 0.00031, 0.00032, 0.25] {
+                        let mut quick = PrimedTnt {
+                            velocity: Vec3::new(speed, 0., -speed * 0.25),
+                            on_ground: true,
+                            fall_distance: 2.375,
+                            in_water: speed < 0.,
+                            fuse: 3,
+                            ..primed_tnt(Vec3::new(x, 220., 0.5))
+                        };
+                        quick.support.horizontal_collision = true;
+                        let mut full = quick.clone();
+                        while quick.fuse > 0 {
+                            let mut step = |t: &mut PrimedTnt, fast: bool| {
+                                t.tick_with_floors(
+                                    &world,
+                                    &collision,
+                                    &assets,
+                                    &facts,
+                                    &motion.fluids,
+                                    &context,
+                                    Some(&border),
+                                    Some(&motion.blocks),
+                                    &[],
+                                    fast.then_some(&mut floors),
+                                )
+                                .unwrap()
+                            };
+                            assert_eq!(step(&mut quick, true), step(&mut full, false));
+                            assert_eq!(bits(quick.position), bits(full.position));
+                            assert_eq!(bits(quick.previous), bits(full.previous));
+                            assert_eq!(bits(quick.velocity), bits(full.velocity));
+                            assert_eq!(bits(quick.stuck), bits(full.stuck));
+                            assert_eq!(quick.support, full.support);
+                            assert_eq!(quick.fall_distance.to_bits(), full.fall_distance.to_bits());
+                            assert_eq!(
+                                (quick.ticks, quick.fuse, quick.in_water, quick.on_ground),
+                                (full.ticks, full.fuse, full.in_water, full.on_ground)
+                            );
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /// `Entity.collectColliders` (#7080): the world border's wall stops primed

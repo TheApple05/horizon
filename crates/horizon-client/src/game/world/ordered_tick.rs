@@ -53,6 +53,8 @@ impl OrderedTickHost for Game<'_> {
         late: bool,
         unsimulated_round: Option<&Self::Round>,
     ) -> Vec<(JoinSeq, Pending, JoinSeq)> {
+        // Small groups rarely share a platform enough to pay for a tile scan.
+        self.ordered.tnt_floors = (self.tnts.len() >= 4096).then(Default::default);
         let mut pending = std::mem::take(&mut self.ordered.pending_buf);
         pending.clear();
         let ordered = &self.ordered;
@@ -76,6 +78,7 @@ impl OrderedTickHost for Game<'_> {
     }
 
     fn return_pending_buf(&mut self, pending: Vec<(JoinSeq, Pending, JoinSeq)>) {
+        self.ordered.tnt_floors = None;
         self.ordered.pending_buf = pending;
     }
 

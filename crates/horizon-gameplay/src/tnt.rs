@@ -1,6 +1,9 @@
 //! Primed TNT (`PrimedTnt`): 80-tick fuse, gravity and drag, and the move and
 //! effect rules of one tick. The `Game` side (priming, explosion, rendering)
 //! stays in `horizon-client`.
+mod floor;
+pub use floor::FlatFloors;
+
 use horizon_client::entity_rules::EntityRules;
 use horizon_client::{Result, collisions::SceneCollisions, mobs::Who};
 use horizon_core::{
@@ -331,6 +334,24 @@ impl PrimedTnt {
         blocks: Option<&horizon_world::movement_properties::BoundMovementProperties>,
         entities: &[Aabb],
     ) -> Result<(Vec<BlockPos>, Option<f64>)> {
+        self.tick_with_floors(
+            world, collision, assets, facts, fluids, context, border, blocks, entities, None,
+        )
+    }
+    /// [`Self::tick_among`] with shared, verified support for a group of primed TNT.
+    pub fn tick_with_floors(
+        &mut self,
+        world: &horizon_client::world::World,
+        collision: &horizon_world::block_collision::BlockCollisionRegistry,
+        assets: &horizon_client::assets::Assets,
+        facts: &horizon_client::blocks::BlockFacts,
+        fluids: &horizon_client::motion::FluidResources,
+        context: &horizon_world::native_load_context::LoopContext,
+        border: Option<&horizon_core::geometry::border::BorderGeometry>,
+        blocks: Option<&horizon_world::movement_properties::BoundMovementProperties>,
+        entities: &[Aabb],
+        floors: Option<&mut FlatFloors>,
+    ) -> Result<(Vec<BlockPos>, Option<f64>)> {
         self.ticks += 1;
         self.previous = self.position;
         self.velocity.y -= self.get_gravity();
@@ -349,6 +370,12 @@ impl PrimedTnt {
         if let Some(multiplier) = self.take_stuck() {
             wanted = wanted.multiply(multiplier);
         }
+        // The move gate and stuck multiplier determine the actual request.
+        // Reuse only the sweep and support. Restitution, speed factors, inside
+        // effects, fall distance and immersion all run in their normal order.
+        let slide = floors
+            .filter(|_| !gate.skipped() && entities.is_empty())
+            .and_then(|floors| floors.slide(self, world, collision, facts, wanted, border));
         let scene = SceneCollisions {
             world,
             binding: collision,
@@ -362,16 +389,18 @@ impl PrimedTnt {
             entities,
             border,
         };
-        let moved = horizon_client::move_gate::entities_resolve_with_context(
-            &mut gate,
-            &mut collisions,
-            self.bounds(),
-            wanted,
-            0.0,
-            self.on_ground,
-            self.collision_context(),
-        )
-        .unwrap_or(Vec3::ZERO);
+        let moved = slide.unwrap_or_else(|| {
+            horizon_client::move_gate::entities_resolve_with_context(
+                &mut gate,
+                &mut collisions,
+                self.bounds(),
+                wanted,
+                0.0,
+                self.on_ground,
+                self.collision_context(),
+            )
+            .unwrap_or(Vec3::ZERO)
+        });
         let from = self.position;
         let recorded = !gate.skipped() && horizon_client::entities::move_applies(wanted, moved);
         if recorded {
@@ -386,15 +415,26 @@ impl PrimedTnt {
                 || context.side() == horizon_world::native_load_context::LoopSide::Server)
         {
             self.on_ground = wanted.y < 0.0 && moved.y != wanted.y;
-            horizon_client::entities::check_body_support(
-                &mut collisions.blocks,
-                self.position,
-                self.bounds(),
-                self.on_ground,
-                Some(moved),
-                Some(self.collision_context()),
-                &mut self.support,
-            );
+            if slide.is_some() {
+                // Use the recorded position, since a tiny slide can be discarded.
+                let p = self.position;
+                self.support.supporting_block = Some(BlockPos::new(
+                    p.x.floor() as i32,
+                    p.y as i32 - 1,
+                    p.z.floor() as i32,
+                ));
+                self.support.on_ground_no_blocks = false;
+            } else {
+                horizon_client::entities::check_body_support(
+                    &mut collisions.blocks,
+                    self.position,
+                    self.bounds(),
+                    self.on_ground,
+                    Some(moved),
+                    Some(self.collision_context()),
+                    &mut self.support,
+                );
+            }
         }
         if moved.x != wanted.x {
             self.velocity.x = 0.0;

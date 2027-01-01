@@ -125,6 +125,8 @@ pub struct OrderedTicks<I, U> {
     /// The orbs' lava random, made on first use.
     pub lava_random: Option<horizon_core::random::LegacyRandom>,
     pub unsimulated: Option<U>,
+    /// Shared only by TNT moves in one large ordered pass.
+    pub tnt_floors: Option<crate::tnt::FlatFloors>,
     /// Scratch schedule reused by each ordered pass in a level tick.
     pub pending_buf: Vec<(JoinSeq, Pending, JoinSeq)>,
     /// The level's entities out of the tick order or back in it at its end.
@@ -147,6 +149,7 @@ impl<I: Default, U> Default for OrderedTicks<I, U> {
             items: I::default(),
             lava_random: None,
             unsimulated: None,
+            tnt_floors: None,
             pending_buf: Vec::new(),
             restarts: TickRestarts::default(),
             falling_ticked: Vec::new(),
