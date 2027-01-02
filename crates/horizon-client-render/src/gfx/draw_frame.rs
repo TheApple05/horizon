@@ -609,7 +609,7 @@ impl Renderer {
                 &self.device,
                 &self.queue,
                 &self.riverlight_patches,
-                Frusta(view, mirror),
+                view,
                 &visible,
                 &shadow_visible,
             )

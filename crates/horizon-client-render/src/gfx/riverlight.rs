@@ -1,8 +1,6 @@
 //! The native Riverlight pack's procedural grass. Each instance is a patch, not a blade.
 //! Group similar populations so the GPU can reuse one ribbon index buffer in both passes.
-use super::{
-    SectionKey, frame_targets, frustum::Frusta, native_pack::NativePack, resident::Visible,
-};
+use super::{Frustum, SectionKey, frame_targets, native_pack::NativePack, resident::Visible};
 use crate::fast_hash::FxHashMap;
 use crate::mesher::{BLADE_BUCKETS, BladeInstance, BladePatch, MAX_BLADES};
 use wgpu::util::DeviceExt;
@@ -147,7 +145,7 @@ impl Blades {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         patches: &FxHashMap<SectionKey, Vec<BladePatch>>,
-        camera: Frusta,
+        camera: Frustum,
         view: &[Visible],
         shadow: &[Visible],
     ) -> bool {
@@ -178,11 +176,9 @@ impl Blades {
                             } else {
                                 2.1
                             };
-                            if !camera.0.intersects_sphere(center, radius)
-                                && !camera
-                                    .1
-                                    .is_some_and(|f| f.intersects_sphere(center, radius))
-                            {
+                            // Only solid sections draw in the planar mirror. The camera
+                            // draw can omit ribbons visible only to that second frustum.
+                            if !camera.intersects_sphere(center, radius) {
                                 continue;
                             }
                         }
