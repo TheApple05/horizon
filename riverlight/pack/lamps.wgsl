@@ -1,30 +1,50 @@
-// Compact the 32^3 view neighbourhood into a stable list of 63 fixtures.
-// One group owns the prefix sums, so arrival order never decides which
-// torch wins a slot. A packed cell has five bits per axis and a lamp kind.
-var<workgroup> row_counts: array<u32, 128>;
+// One workgroup compacts the local volume in ascending cell order.
+// Retain a stable list even if more than 63 fixtures are in range.
+var<workgroup> row_counts: array<u32,128>;
 
 fn compute(input: ComputeInput) {
     let row = input.local;
-    let first = row << 8u;
-    let base = block_cell(-frame.camera_fraction + vec3f(.5)) - vec3i(16);
+    let base = row<<5u;
     var found = 0u;
-    var packed: array<u32,63>;
-    for(var i=0u; i<256u; i++) {
-        let key = first+i;
-        let cell = vec3u(key & 31u, (key >> 5u) & 31u, key >> 10u);
-        let kind = block_at(base+vec3i(cell)).material;
-        if kind>=20u && kind<=22u {
-            packed[found] = key | ((kind-19u)<<15u);
-            found++;
-            if found>=63u { break; }
-        }
+    var changed = 0u;
+    var nonempty = 0u;
+    for(var word=0u;word<32u;word++) {
+        let bits = light_cells[base+word];
+        let mask = ((bits>>8u)|(bits>>16u))&255u;
+        nonempty |= u32(mask!=0u)<<word;
+        changed |= bits>>31u;
+        found += countOneBits(mask);
     }
-    row_counts[row] = found;
+    row_counts[row] = found|(changed<<31u);
     workgroupBarrier();
-    var start = 0u;
-    for(var i=0u; i<row; i++) { start += row_counts[i]; }
-    if row==127u { fixtures[0] = min(63u,start+found); }
-    for(var i=0u; i<found && start+i<63u; i++) {
-        fixtures[1u+start+i] = packed[i];
+    if row==0u {
+        var total = 0u;
+        var dirty = 0u;
+        for(var i=0u;i<128u;i++) {
+            let count = row_counts[i];
+            row_counts[i] = total;
+            total += count&511u;
+            dirty |= count>>31u;
+        }
+        fixtures[0] = min(63u,total);
+        fixtures[64] = dirty;
+    }
+    workgroupBarrier();
+    var slot = row_counts[row];
+    for(var j=0u;j<32u;j++) {
+        if slot>=63u || nonempty==0u { break; }
+        let index = base+firstTrailingBit(nonempty);
+        let bits = light_cells[index];
+        var mask = ((bits>>8u)|(bits>>16u))&255u;
+        for(var i=0u;i<8u;i++) {
+            if mask==0u || slot>=63u { break; }
+            let bit = firstTrailingBit(mask);
+            let planes = bits>>bit;
+            let kind = ((planes>>8u)&1u)|((planes>>15u)&2u);
+            fixtures[1u+slot] = (index<<3u)|bit|(kind<<15u);
+            mask &= mask-1u;
+            slot++;
+        }
+        nonempty &= nonempty-1u;
     }
 }

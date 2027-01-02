@@ -196,6 +196,10 @@ fn water(input: MaterialInput, sun: f32) -> Surface {
         let weight = smoothstep(0.,.055,min(edge.x,edge.y));
         reflected_color = mix(reflected_color,textureSampleLevel(opaque_color,reflection_sampler,hit.xy,0.).rgb,weight);
     }
+    if hit.z==0. && MS_WATER_QUALITY>0 && g.y>.9 {
+        let old = hidden_bank(input.position,reflected);
+        reflected_color = mix(reflected_color,old.rgb,old.a);
+    }
     let result = mix(transmitted,reflected_color,f)+glitter(v,n,variance,sun,.0046505*SUN_RADIUS);
     let foam = m.sky+direct_light()*(sun*max(dot(g,frame.light_direction),0.));
     let aeration = saturate(.19*spray+.17*bubbles);

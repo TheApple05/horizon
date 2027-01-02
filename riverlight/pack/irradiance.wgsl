@@ -1,9 +1,8 @@
 // Cache the visible contribution of the local fixtures per receiving cell.
 // A 32x32 slice of the volume occupies 32 adjacent rows.
 fn solid(cell: vec3i) -> bool {
-    let b = block_at(cell);
-    return b.filled && b.fluid==BLOCK_FLUID_NONE && b.material!=1u && b.material!=2u
-        && b.material!=6u && b.material<20u;
+    let key = u32(cell.x+32*(cell.y+32*cell.z));
+    return (light_cells[key>>3u]&(1u<<(key&7u)))!=0u;
 }
 
 fn open_segment(origin: vec3i, delta: vec3i) -> bool {
@@ -12,7 +11,7 @@ fn open_segment(origin: vec3i, delta: vec3i) -> bool {
     let step_t = 1./max(abs(d),vec3f(.00001));
     var next = .5*step_t;
     var cell = origin;
-    for(var i=0;i<48;i++) {
+    for(var i=0;i<25;i++) {
         let t = min(next.x,min(next.y,next.z));
         let axes = next<=vec3f(t+.00001);
         cell += select(vec3i(0),step_dir,axes);
@@ -26,7 +25,13 @@ fn open_segment(origin: vec3i, delta: vec3i) -> bool {
 fn compute(input: ComputeInput) {
     let c = vec3i(input.cell);
     let address = vec2i(c.x,c.y+c.z*32);
-    let origin = block_cell(-frame.camera_fraction+vec3f(.5))+c-vec3i(16);
+    // Every DDA segment stays within the local volume. Its contribution
+    // is identical when all occupancy and fixture type bits match.
+    if fixtures[64]==0u {
+        textureStore(lamp_field,address,textureLoad(lamp_field_previous,address,0));
+        return;
+    }
+    let origin = c;
     let count = min(63u,fixtures[0]);
     if count==0u || solid(origin) {
         textureStore(lamp_field,address,vec4f(0.));
@@ -34,7 +39,8 @@ fn compute(input: ComputeInput) {
     }
     var sum = vec3f(0.);
     var potential = 0.;
-    for(var j=0u;j<count;j++) {
+    for(var j=0u;j<63u;j++) {
+        if j>=count { break; }
         let key = fixtures[1u+j];
         let pos = vec3i(i32(key&31u),i32((key>>5u)&31u),i32((key>>10u)&31u));
         let d = pos-c;

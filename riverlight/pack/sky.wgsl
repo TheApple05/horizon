@@ -81,7 +81,8 @@ fn sky(input: SkyInput) -> vec4f {
     let lit = direct_light()*(.63+1.7*glow);
     var transmission = 1.;
     var radiation = vec3f(0.);
-    for(var k=0; k<CLOUD_STEPS; k++) {
+    for(var k=0; k<32; k++) {
+        if k>=CLOUD_STEPS { break; }
         let p = ray * (begin + (f32(k)+.5)*step_m);
         let y = (p.y + frame.camera_position.y - 448.)/123.;
         let uv = weather_uv(p.xz);

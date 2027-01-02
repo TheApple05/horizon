@@ -2351,6 +2351,73 @@ reads = ["hits"]
         })
     }
 
+    /// Build the actual pack with the same frame and entity groups as the client.
+    /// Keep it opt-in because the seven full-resolution textures are large.
+    #[test]
+    #[ignore = "needs the full Riverlight checkout and a Vulkan or DX12 adapter"]
+    fn riverlight_full_pack_builds_all_pipelines() {
+        let _gpu = crate::gfx::test_gpu::lock();
+        let Some((_, device, queue)) = full_device() else {
+            return;
+        };
+        let pack = Pack::read(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../riverlight/pack"),
+        )
+        .unwrap();
+        let report = check(&pack).unwrap();
+        let constants: Vec<_> = report
+            .manifest
+            .options
+            .iter()
+            .map(|o| (o.id.clone(), o.kind.default_constant()))
+            .collect();
+        let (globals, empty) = terrain_layouts(&device);
+        let entities = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: None,
+            entries: &super::super::entity_binding_entries(),
+        });
+        let vertex_uniform = |binding| {
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: None,
+                entries: &[wgpu::BindGroupLayoutEntry {
+                    binding,
+                    visibility: wgpu::ShaderStages::VERTEX,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                }],
+            })
+        };
+        let retained = vertex_uniform(0);
+        let weather = vertex_uniform(1);
+        let looks = super::super::looks::layout(&device);
+        let shape = TerrainShape {
+            entities: &entities,
+            retained_entities: &retained,
+            weather_groups: [&entities, &weather],
+            format: wgpu::TextureFormat::Rgba16Float,
+            linear: true,
+            looks: Some(&looks),
+            sprite_materials: &[(1, 3), (2, 20)],
+            ..terrain_shape(&globals, &empty)
+        };
+        let (pack, _) = NativePack::new(
+            &device,
+            &queue,
+            &shape,
+            report,
+            &constants,
+            Default::default(),
+        )
+        .unwrap();
+        assert!(pack.material.is_some() && pack.blades.is_some());
+        assert!(pack.shadow.is_some() && pack.sky.is_some());
+        device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+    }
+
     /// Draw a procedural patch without binding the terrain page or its quad looks.
     /// The world and shadow passes both use the renderer's real frame bind groups.
     #[test]

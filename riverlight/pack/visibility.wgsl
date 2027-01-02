@@ -10,7 +10,8 @@ fn visibility(position: vec3f, normal: vec3f, sky_value: f32) -> f32 {
     let radius = 1.6 / frame.shadow_resolution;
     var sum = 0.;
     var axis = vec2f(1.,0.);
-    for(var i=0; i<SHADOW_SAMPLES; i++) {
+    for(var i=0; i<24; i++) {
+        if i>=SHADOW_SAMPLES { break; }
         let offset = axis * radius * sqrt((f32(i)+.5)/f32(SHADOW_SAMPLES));
         sum += textureSampleCompareLevel(shadow_map,shadow_sampler,coord.xy+offset,coord.z-.00008);
         axis = mat2x2f(-.73736888,.67549029,-.67549029,-.73736888)*axis;

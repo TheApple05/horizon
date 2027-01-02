@@ -27,8 +27,8 @@ sun_path_rotation_option = "sunPathRotation"
 file = "material.wgsl"
 translucent_coverage = "pack"
 translucent_surface = true
-files = ["light.wgsl", "air.wgsl", "visibility.wgsl", "optics.wgsl", "water.wgsl", "rock.wgsl"]
-reads = ["wave_phase","lamp_field"]
+files = ["light.wgsl", "air.wgsl", "visibility.wgsl", "optics.wgsl", "bank.wgsl", "hidden.wgsl", "water.wgsl", "rock.wgsl"]
+reads = ["wave_phase","lamp_field","bank_previous"]
 
 [vertex]
 file = "wind.wgsl"
@@ -50,8 +50,14 @@ file = "entity.wgsl"
 files = ["light.wgsl", "visibility.wgsl"]
 
 [[resource]]
+name = "light_cells"
+buffer = 16384
+element = "u32"
+keep = "view"
+
+[[resource]]
 name = "fixtures"
-buffer = 256
+buffer = 260
 element = "u32"
 keep = "view"
 
@@ -62,7 +68,15 @@ format = "rgba16float"
 keep = "view"
 
 [[before_world]]
+file = "lamp_cells.wgsl"
+dispatch = [4096,1,1]
+workgroup = [64,1,1]
+writes = ["light_cells"]
+name = "Local occupancy"
+
+[[before_world]]
 file = "lamps.wgsl"
+reads = ["light_cells"]
 dispatch = [128,1,1]
 workgroup = [128,1,1]
 writes = ["fixtures"]
@@ -72,7 +86,7 @@ name = "Fixture list"
 file = "irradiance.wgsl"
 dispatch = [32,32,32]
 workgroup = [4,4,4]
-reads = ["fixtures"]
+reads = ["fixtures","light_cells","lamp_field_previous"]
 writes = ["lamp_field"]
 name = "Lamp visibility"
 
@@ -88,6 +102,22 @@ name = "Wave spectrum"
 dispatch = [258,258,1]
 workgroup = [8,8,1]
 writes = ["wave_phase"]
+
+[[resource]]
+name = "bank"
+format = "rgba32uint"
+scale = 0.5
+keep = "view"
+
+[[post]]
+file = "archive.wgsl"
+files = ["bank.wgsl"]
+name = "Hidden bank history"
+compute = true
+dispatch = "pixels"
+workgroup = [8,8,1]
+reads = ["bank_previous"]
+writes = ["bank"]
 
 [[post]]
 file = "media.wgsl"

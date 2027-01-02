@@ -66,7 +66,8 @@ fn post(input: PostInput) -> vec4f {
     let forward = pow(max(0.,dot(ray,frame.light_direction)),8.);
     var sun = 0.;
     if AIR_SAMPLES>0 && frame.dimension==0 {
-        for(var k=0;k<AIR_SAMPLES;k++) {
+        for(var k=0;k<18;k++) {
+            if k>=AIR_SAMPLES { break; }
             let q = shadow_position(p*((f32(k)+.5)/f32(AIR_SAMPLES)));
             if all(q>vec3f(0.)) && all(q<vec3f(1.)) {
                 sun += textureSampleCompareLevel(shadow_map,shadow_sampler,q.xy,q.z-.0001);
