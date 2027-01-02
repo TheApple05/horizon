@@ -27,9 +27,13 @@ fn immersed(color: vec3f, p: vec3f, dist: f32, surface_hit: bool) -> vec3f {
 }
 
 fn post(input: PostInput) -> vec4f {
-    if input.depth <= 0. && frame.eye_in==0u { return input.color; }
-    let p = view_position(input.uv,max(.0000001,input.depth));
+    let jitter = frame.jitter*vec2f(.5,-.5);
+    let p = view_position(input.uv-jitter,max(.0000001,input.depth));
     let dist = max(.001,length(p));
+    if input.depth<=0. && frame.eye_in==0u {
+        if frame.dimension==0 { return vec4f(lower_sky(input.color.rgb,p/dist),1.); }
+        return input.color;
+    }
     var color = input.color.rgb;
     let s = surface_at(vec2i(input.uv*frame.resolution));
     if s.present && dist<96. {
@@ -41,7 +45,7 @@ fn post(input: PostInput) -> vec4f {
             let radius = min(64.,.48*frame.resolution.y/dist)*sqrt((f32(i)+.25)/f32(count));
             let uv = input.uv+radius*axis/frame.resolution;
             axis = mat2x2f(-.73736888,.67549029,-.67549029,-.73736888)*axis;
-            let dir = view_position(uv,max(depth_at(uv),.0000001))-p;
+            let dir = view_position(uv-jitter,max(depth_at(uv),.0000001))-p;
             let r = length(dir);
             let facing = max(0.,dot(s.normal,dir)/max(.0001,r)-.08);
             if i<CONTACT_SAMPLES {
@@ -60,21 +64,7 @@ fn post(input: PostInput) -> vec4f {
         let interface_hit = front.present && abs(front.data-.5)<.01;
         return vec4f(immersed(color,p,dist,interface_hit),1.);
     }
-    let density = select(.0017+.0068*frame.rain,.028,frame.dimension==-1);
-    let fog = max(1.-exp(-dist*density),smoothstep(frame.fog_render.x,frame.fog_render.y,max(length(p.xz),abs(p.y))));
-    let ray = p/dist;
-    let forward = pow(max(0.,dot(ray,frame.light_direction)),8.);
-    var sun = 0.;
-    if AIR_SAMPLES>0 && frame.dimension==0 {
-        for(var k=0;k<18;k++) {
-            if k>=AIR_SAMPLES { break; }
-            let q = shadow_position(p*((f32(k)+.5)/f32(AIR_SAMPLES)));
-            if all(q>vec3f(0.)) && all(q<vec3f(1.)) {
-                sun += textureSampleCompareLevel(shadow_map,shadow_sampler,q.xy,q.z-.0001);
-            }
-        }
-        sun /= f32(AIR_SAMPLES);
-    }
-    let haze = frame.fog_color+direct_light()*sun*(.035+.25*forward);
-    return vec4f(mix(color,haze,fog),1.);
+    let pattern = fract(dot(input.uv*frame.resolution,vec2f(.06711056,.00583715)));
+    let seed = fract(52.982*pattern+.375*f32(frame.frame_index&7u));
+    return vec4f(aerial(color,p,dist,seed),1.);
 }

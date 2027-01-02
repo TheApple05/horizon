@@ -1,4 +1,3 @@
-override CLOUD_STEPS: i32 = 14;
 override SUN_RADIUS: f32 = 1.;
 
 fn volume_noise(p: vec3f) -> f32 {
@@ -67,7 +66,8 @@ fn celestial(ray: vec3f) -> vec3f {
 
 fn sky(input: SkyInput) -> vec4f {
     let ray = input.direction;
-    if frame.dimension != 0 { return input.color; }
+    if frame.dimension==-1 { return vec4f(dimension_sky(ray),1.); }
+    if frame.dimension==1 { return vec4f(dimension_sky(ray)+.66*stars(ray),1.); }
     let light = frame.sun_direction;
     let behind = atmosphere(ray) + celestial(ray);
     if CLOUD_STEPS == 0 || abs(ray.y)<.001 { return vec4f(behind,1.); }

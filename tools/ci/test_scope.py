@@ -67,10 +67,10 @@ READERS = {
     ],
     # client_perf tests read the English language strings for capture-reason localization.
     "horizon-client-perf": ["crates/horizon-client/assets/horizon/lang/en_us.json"],
-    # The world's shaders include the HDR look from its pack, and the look pack's tests load the pack.
+    # Renderer tests also compile the shipped HDR and Riverlight packs.
     "horizon-client-render": [
         "crates/horizon-client/assets/horizon/lang", "crates/horizon-client/assets/horizon/textures/gui",
-        "crates/horizon-shader-api/packs/horizon_hdr",
+        "crates/horizon-shader-api/packs/horizon_hdr", "riverlight/pack",
     ],
     # The pad cursor's PNG is packed into the glyph atlas.
     "horizon-controllers": ["crates/horizon-client/assets/horizon/textures/gui/controller/crosshair_inv.png"],

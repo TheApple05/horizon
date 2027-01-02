@@ -1,17 +1,7 @@
 override THIN_LEAF_LIGHT: f32 = 1.;
 override HAND_LIGHT: bool = true;
 override WINDOW_FRAMES: bool = true;
-override CLOUD_SHADOWS: bool = true;
 override LANTERN_GLARE: f32 = 1.;
-
-fn cloud_visibility(position: vec3f) -> f32 {
-    if !CLOUD_SHADOWS || frame.dimension != 0 { return 1.; }
-    let l = frame.light_direction;
-    let height = 510.-position.y-frame.camera_position.y;
-    if height <= 0. { return 1.; }
-    let uv = weather_uv(position.xz+l.xz*height/max(.05,l.y));
-    return 1.-.58*smoothstep(.34,.65,cloud_field(uv).b+.24*frame.rain);
-}
 
 fn material(input: MaterialInput) -> Surface {
     let p = input.position;
@@ -79,8 +69,14 @@ fn material(input: MaterialInput) -> Surface {
         let lit = point.rgb / max(.001,point.w);
         torch = mix(torch,vec3f(local_light(input.light.x).r)*(.13+.87*lit),blend);
     }
-    let held = select(vec3f(0.),input.colored_light,HAND_LIGHT);
-    let ambient = diffuse*(sky_irradiance+torch+held+vec3f(.012))*ao;
+    if HAND_LIGHT {
+        let held = f32(max(frame.held_light.x,frame.held_light.y))/15.;
+        let strength = saturate(held-length(p+vec3f(0.,.48,0.))*.095);
+        let squared = strength*strength;
+        let tint = mix(vec3f(1.,.44,.144),vec3f(1.,.59,.277),input.light.x);
+        torch = max(torch,tint*(squared*(.25+1.26*squared)));
+    }
+    let ambient = diffuse*(sky_irradiance+max(torch,input.colored_light)+vec3f(.012))*ao;
     let glow = select(spec.a,0.,spec.a>=.999);
     let source = select(0.,input.emission,input.light_source_whole || max(color.r,max(color.b,color.g))>=input.light_source_threshold);
     let radiance = color*max(glow,source)*3.2*LANTERN_GLARE;

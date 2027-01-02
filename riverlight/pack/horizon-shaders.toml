@@ -121,7 +121,7 @@ writes = ["bank"]
 
 [[post]]
 file = "media.wgsl"
-files = ["light.wgsl", "optics.wgsl"]
+files = ["light.wgsl", "air.wgsl", "aerial.wgsl", "optics.wgsl"]
 name = "Aerial perspective and indirect light"
 
 [[resource]]

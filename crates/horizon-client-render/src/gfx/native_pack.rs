@@ -2352,9 +2352,8 @@ reads = ["hits"]
     }
 
     /// Build the actual pack with the same frame and entity groups as the client.
-    /// Keep it opt-in because the seven full-resolution textures are large.
+    /// Check the seven full-resolution textures as part of normal renderer testing.
     #[test]
-    #[ignore = "needs the full Riverlight checkout and a Vulkan or DX12 adapter"]
     fn riverlight_full_pack_builds_all_pipelines() {
         let _gpu = crate::gfx::test_gpu::lock();
         let Some((_, device, queue)) = full_device() else {
