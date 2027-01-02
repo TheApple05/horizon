@@ -1,6 +1,6 @@
 # Riverlight for Horizon
 
-An experimental Windows port of [Angais’ Riverlight 1.0](https://github.com/Angais/Riverlight-Shaders/releases/tag/v1.0.0). The client builds riverbanks and trees in Rust, then grows curved grass on the GPU. A 14-stage WGSL pack uses Angais’s original wave spectrum and material data. The Java mods stay out of the Horizon game directory.
+An experimental Windows port of [Angais’ Riverlight 1.0](https://github.com/Angais/Riverlight-Shaders/releases/tag/v1.0.0). The client builds riverbanks and trees in Rust, then grows curved grass on the GPU. A 20-stage WGSL pack uses Angais’s original wave spectrum and material data. The Java mods stay out of the Horizon game directory.
 
 **Development build.** Visual parity, runtime stability and a 20× speedup have not been demonstrated. The target compares the complete Java setup to the complete Horizon setup, at matched quality. See [coverage and verification](STATUS.md).
 
@@ -16,7 +16,6 @@ New-Item -ItemType Directory -Force -Path $game | Out-Null
 cargo build --locked --profile fast -p horizon-game -p horizon-ctl -p horizon-shader-api
 python -B tools/riverlight/install.py install --game-dir $game --archive "$HOME\Downloads\Riverlight-Complete-1.0.zip"
 .\target\fast\horizon-shader.exe check "$game\shaderpacks\Riverlight"
-$env:HORIZON_HDR_FRAME = 'float'
 .\target\fast\horizon-client.exe --game-dir $game --resources "$PWD\.local\horizon-client\26.4.1"
 ```
 

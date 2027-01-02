@@ -83,7 +83,12 @@ fn cloud_mass(p: vec3f, erosion: f32, fair: f32) -> f32 {
 }
 
 fn cloud_occluder(p: vec3f, moisture: f32) -> f32 {
-    let shape = cloud_shape(p)+moisture+.206*(volume_noise(p/32.)-.5);
+    // The final noise term spans [-.103, .103]. Outside this interval
+    // the ramp is saturated even before the extra volume lookup.
+    let broad = cloud_shape(p)+moisture;
+    if broad<=-.117001 { return 0.; }
+    if broad>=.241001 { return 1.; }
+    let shape = broad+.206*(volume_noise(p/32.)-.5);
     return smoothstep(-.014,.138,shape);
 }
 
@@ -119,6 +124,7 @@ fn cloud_jitter(ray: vec3f) -> f32 {
 }
 
 fn cloud_erosion(p: vec3f, elevation: f32, fair: f32) -> f32 {
+    if elevation<=.06 { return 0.; }
     let folded = CLOUD_FOLD*p;
     let erosion = .086*(volume_noise(folded/16.)-.5)
         +.060*(volume_noise(CLOUD_CURL*p/8.)-.5)

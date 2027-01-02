@@ -138,6 +138,44 @@ name = "Temporal resolve"
 output = "river_history"
 reads = ["river_history_previous"]
 
+# Half-size bilinear reductions of the resolved frame, through 1/64 scale.
+[[post]]
+file = "film_level_1.wgsl"
+name = "Film mip 1"
+scale = 0.5
+output = "film_level_1"
+reads = ["river_history"]
+
+[[post]]
+file = "film_level_2.wgsl"
+name = "Film mip 2"
+scale = 0.25
+output = "film_level_2"
+
+[[post]]
+file = "film_level_3.wgsl"
+name = "Film mip 3"
+scale = 0.125
+output = "film_level_3"
+
+[[post]]
+file = "film_level_4.wgsl"
+name = "Film mip 4"
+scale = 0.0625
+output = "film_level_4"
+
+[[post]]
+file = "film_level_5.wgsl"
+name = "Film mip 5"
+scale = 0.03125
+output = "film_level_5"
+
+[[post]]
+file = "film_level_6.wgsl"
+name = "Film mip 6"
+scale = 0.015625
+output = "film_level_6"
+
 [[post]]
 file = "bloom.wgsl"
 name = "Bloom and lens glare"

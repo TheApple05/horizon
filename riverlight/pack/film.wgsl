@@ -2,20 +2,13 @@
 // shoulder, and leave encoding for SDR or HDR to Horizon's output pass.
 override EXPOSURE: f32 = 1.;
 override COLOR_STRENGTH: f32 = 1.;
-override SHARPEN: f32 = .28;
 
 fn tonemap(input: TonemapInput) -> vec3f {
-    let t = 1. / vec2f(textureDimensions(previous));
-    let left = textureSampleLevel(previous, linear_sampler, input.uv-vec2f(t.x,0.), 0.).rgb;
-    let right = textureSampleLevel(previous, linear_sampler, input.uv+vec2f(t.x,0.), 0.).rgb;
-    let top = textureSampleLevel(previous, linear_sampler, input.uv-vec2f(0.,t.y), 0.).rgb;
-    let bottom = textureSampleLevel(previous, linear_sampler, input.uv+vec2f(0.,t.y), 0.).rgb;
-    let residual = input.color - .25*(left+right+top+bottom);
-    let sharp = input.color + SHARPEN * clamp(residual, -.4*input.color, .4*input.color);
-    // Limit the input, not the output, before the polynomial so that
-    // saturated half floats do not produce inf/inf in the display curve.
-    let rgb = clamp(sharp * EXPOSURE, vec3f(0.),vec3f(64000.));
-    let a = select(.75, 1.-smoothstep(-.09,.12,frame.sun_direction.y)*(1.-.46*frame.rain), frame.dimension == 0);
+    let day = smoothstep(-.09,.12,frame.sun_direction.y);
+    let a = select(.75,1.-day*(1.-.46*frame.rain),frame.dimension == 0);
+    let exposure = EXPOSURE*select(1.48,mix(1.67,1.,day),frame.dimension == 0);
+    let r = input.uv-.5;
+    let rgb = clamp(input.color*(exposure*(1.-.184*dot(r,r))),vec3f(0.),vec3f(64000.));
     let y = dot(rgb, vec3f(.2126,.7152,.0722));
     let hi = max(rgb.r, max(rgb.g,rgb.b));
     let lo = min(rgb.r, min(rgb.g,rgb.b));
@@ -28,5 +21,14 @@ fn tonemap(input: TonemapInput) -> vec3f {
     let ratios = 1.+(rgb-hi)*(gain*chroma/max(x,1.e-8));
     let exposed = x*(.10+.91*a+x*(34.+109.*x*x));
     let reserve = 1.+x*(17.5+10.*a+x*(16.+5.*x));
-    return max(vec3f(0.), ratios*(exposed/(exposed+reserve)));
+    let light = max(vec3f(0.), ratios*(exposed/(exposed+reserve)));
+    if frame.hdr != 0u { return light; }
+
+    // Riverlight dithers after the sRGB transfer. Convert those codes back
+    // to Horizon's SDR working space for the engine's final 1/2.2 encode.
+    let high = 1.055*pow(light,vec3f(1./2.4))-.055;
+    let code = select(12.92*light,high,light>vec3f(.0031308));
+    let xy = vec2f(input.pixel.x,frame.resolution.y-input.pixel.y);
+    let noise = fract(52.982*fract(dot(xy,vec2f(.06711056,.00583715))));
+    return pow(saturate(code+(noise-.5)/255.),vec3f(2.2));
 }
