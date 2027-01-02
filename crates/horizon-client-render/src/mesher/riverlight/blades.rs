@@ -158,11 +158,15 @@ impl Site<'_> {
         let Some((mask, 0)) = self.landscape.stencil(self.pad, self.cell + offset) else {
             return 0;
         };
-        let lower = mask & 15;
-        let upper = mask >> 4;
-        if mask == 15 || mask == 255 || mask == 0 {
+        if !super::surface::directional(mask) {
             return 0;
         }
+        self.exposure(offset, mask)
+    }
+
+    pub(super) fn exposure(&self, offset: IVec3, mask: u8) -> u32 {
+        let lower = mask & 15;
+        let upper = mask >> 4;
         if upper == lower {
             return 255;
         }

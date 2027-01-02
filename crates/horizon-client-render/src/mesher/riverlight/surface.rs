@@ -153,6 +153,117 @@ pub(super) fn corner(mask: u8, water: u8, h: u32) -> Vec3 {
     v.floor() * (1.0 / 1024.0)
 }
 
+// Angais / Riverlight 1.0, Surface.Contour. Clip and snap in the same
+// binary units as the vertex stencil so adjacent sections share a position.
+pub(super) fn directional(mask: u8) -> bool {
+    let (below, above) = (mask & DOWN, mask >> 4);
+    above & !below == 0 && (gradient(mask, WEST, EAST) != 0. || gradient(mask, NORTH, SOUTH) != 0.)
+}
+
+pub(super) fn contour(mask: u8, world: [i32; 3], exposed: bool, delta: Vec3) -> Vec3 {
+    if !directional(mask) {
+        return delta;
+    }
+    let [x, y, z] = world.map(i64::from);
+    let fold = |k: i64| ((k & 1023) - 512).abs() as f32 / 256. - 1.;
+    let shear = 0.59 * fold(186 * x - 322 * y + 116 * z + 137)
+        + 0.41 * fold(74 * x + 232 * y - 246 * z - 343);
+    let sign = |v: f32| if v == 0. { 0. } else { v.signum() };
+    let sx = sign(gradient(mask, WEST, EAST));
+    let sz = sign(gradient(mask, NORTH, SOUTH));
+    let (b, a) = (mask & DOWN, mask >> 4);
+    let lip = a == 0;
+    let n = if lip { b } else { a }.count_ones();
+    let u = jitter(seed(world));
+    let grid = |v: f32| (v * 1024. + 0.5).floor() / 1024.;
+    let point = |x, y, z| Vec3::new(grid(x), grid(y), grid(z));
+    let planar = |bend: f32, radius: f32, shear_scale: f32, jitter_scale: f32, free: f32| {
+        let shift = |s: f32, r: f32| {
+            grid(
+                s * (bend + radius * shear_scale * shear)
+                    + r * if s == 0. { free } else { radius * jitter_scale },
+            )
+        };
+        (shift(sx, u.x), shift(sz, u.z))
+    };
+    if !exposed {
+        if a == b {
+            return delta;
+        }
+        if !lip && b != DOWN {
+            let saddle = |q: f32, r: f32| {
+                if q.abs() > 0.1 {
+                    (0.059 + r * 0.026).copysign(q)
+                } else {
+                    q * 0.42
+                }
+            };
+            return point(saddle(delta.x, u.x), delta.y * 0.173, saddle(delta.z, u.z));
+        }
+        let (bend, height) = match (n, lip) {
+            (1, true) => (-0.145, -0.062),
+            (1, false) => (0.014, 0.065),
+            (3, true) => (0.039, -0.066),
+            (3, false) => (0.148, 0.135),
+            (_, true) => (-0.117, -0.084),
+            (_, false) => (0.129, 0.110),
+        };
+        let side =
+            |s: f32, r: f32| s * (bend + 0.014 * shear) + r * if s == 0. { 0.057 } else { 0.021 };
+        return point(
+            side(sx, u.x),
+            height + 0.017 * shear + 0.016 * u.y,
+            side(sz, u.z),
+        );
+    }
+    if a == b {
+        let bend = match n {
+            1 => -0.231,
+            3 => 0.229,
+            _ => 0.012,
+        };
+        let radius = if n == 2 { 0.160 } else { 0.075 };
+        let (dx, dz) = planar(bend, radius, 0.67, 0.43, 0.098);
+        return point(dx, 0.048 * u.y, dz);
+    }
+    if lip || b == DOWN {
+        let (bend, height) = match (n, lip) {
+            (1, true) => (-0.210, -0.146),
+            (1, false) => (-0.026, 0.047),
+            (3, true) => (0.018, -0.021),
+            (3, false) => (0.208, 0.139),
+            (_, true) => (-0.066, -0.097),
+            (_, false) => (0.079, 0.086),
+        };
+        let radius = if n == 2 { 0.067 } else { 0.063 };
+        let (dx, dz) = planar(bend, radius, 0.54, 0.46, 0.086);
+        let length = dx.abs() + dz.abs();
+        let scale = if length > 0.467 { 0.466 / length } else { 1. };
+        let h = height + (0.066 * shear + 0.064 * u.y);
+        return point(
+            dx * scale,
+            if lip {
+                h.clamp(-0.178, -0.020)
+            } else {
+                h.clamp(0.020, 0.178)
+            },
+            dz * scale,
+        );
+    }
+    let saddle = |d: f32, r: f32, s: f32| {
+        if d.abs() < 0.09 {
+            0.024 * r
+        } else {
+            0.60 * d + 0.055 * r + 0.023 * s * shear
+        }
+    };
+    point(
+        saddle(delta.x, u.x, sx),
+        0.033 * u.y + 0.005 * shear,
+        saddle(delta.z, u.z, sz),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -237,6 +348,34 @@ mod tests {
                         "folded liquid surface for {cells} / {pinned}"
                     );
                 }
+            }
+        }
+    }
+    // Values from Angais Surface.Node.evaluate and ledge at the birch bank
+    // in the seed 1234 Java reference. Coordinates are 1/1024 of a block.
+    #[test]
+    fn dry_slopes_follow_riverlight_contours() {
+        let world = [-584, 65, 43];
+        for (mask, step, cliff) in [
+            (0x05, [-139, -77, 30], [-102, -63, 46]),
+            (0x5f, [113, 122, 30], [47, 125, 46]),
+            (0x55, [-56, 24, 13], [-74, 47, 52]),
+            (0x11, [-302, 24, -274], [-277, 47, -239]),
+            (0x07, [21, -59, 46], [-14, -20, 21]),
+            (0x15, [-44, 4, 5], [-192, 30, 13]),
+            (0x37, [-6, 4, 74], [-15, 30, 165]),
+            (0x6f, [-15, 254, 13], [-15, 254, 13]),
+            (0x87, [0, 0, 0], [0, 0, 0]),
+            (0xaf, [-140, 122, 30], [-87, 125, 46]),
+        ] {
+            let offset = corner(mask, 0, seed(world));
+            for (exposed, expected) in [(false, step), (true, cliff)] {
+                let p = contour(mask, world, exposed, offset);
+                assert_eq!(
+                    p * 1024.,
+                    Vec3::from_array(expected.map(|q| q as f32)),
+                    "mask {mask:#x}, cliff {exposed}"
+                );
             }
         }
     }

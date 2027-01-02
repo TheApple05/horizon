@@ -379,6 +379,14 @@ impl Site<'_> {
         };
         let world = self.origin + offset;
         let mut delta = surface::corner(mask, water, seed(world.to_array()));
+        if water == 0 && surface::directional(mask) {
+            return surface::contour(
+                mask,
+                world.to_array(),
+                self.exposure(offset, mask) > 0,
+                delta,
+            );
+        }
         if mask | water == 255 && water & 0xf0 != 0 {
             let p = IVec3::new(local.x, world.y, local.z);
             if let Some(y) = sediment.fit(&self.landscape.kinds, p, mask, delta) {
