@@ -1,20 +1,23 @@
 // Angais, Riverlight Landforms SectionMesh. Match the exposed faces at each
-// eight-block corner. Adjacent layers share a ring of four block lookups.
-// IDs 29..42 distinguish natural blocks even when sprites share a palette.
-fn ground_ring(cell: vec3i) -> vec4i {
-    var ids=vec4i(0);
-    for(var k=0;k<4;k++) {
-        let block=block_at(cell+vec3i(k&1,0,k>>1));
-        let m=i32(block.material);
-        let terrain=m==4 || m==5 || m==10 || m==11 || (m>=29 && m<=42);
-        let water=block.fluid==BLOCK_FLUID_WATER && (m==0 || m==8);
-        ids[k]=select(select(0,m,terrain),-1,water);
-    }
-    return ids;
+// eight-block corner. IDs 29..42 distinguish natural blocks sharing a sprite.
+// Each workgroup loads a 9 x 9 x 5 tile once, including the positive halo.
+// It emits the 8 x 8 x 4 corner records shared by all the terrain fragments.
+var<workgroup> ground_tile: array<i32,405>;
+
+fn fill_ground(local: u32, origin: vec3i) {
+    let cell=origin+vec3i(i32(local%9u),i32(local/81u),i32(local/9u%9u));
+    let block=block_at(cell);
+    let m=i32(block.material);
+    let terrain=m==4 || m==5 || m==10 || m==11 || (m>=29 && m<=42);
+    let water=block.fluid==BLOCK_FLUID_WATER && (m==0 || m==8);
+    ground_tile[local]=select(select(0,m,terrain),-1,water);
 }
 
-fn sandy_tip(cell: vec3i, lower: vec4i) -> f32 {
-    if !any(lower==vec4i(29)) || dot(select(vec4f(0.),vec4f(1.),lower>vec4i(0)),vec4f(1.))!=1. { return 0.; }
+fn ground_ring(i: u32) -> vec4i {
+    return vec4i(ground_tile[i],ground_tile[i+1u],ground_tile[i+9u],ground_tile[i+10u]);
+}
+fn sandy_tip(cell: vec3i, lower: vec4i) -> u32 {
+    if !any(lower==vec4i(29)) || dot(select(vec4f(0.),vec4f(1.),lower>vec4i(0)),vec4f(1.))!=1. { return 0u; }
     var offset=vec3i(0);
     for(var i=0;i<4;i++) {
         if lower[i]==29 { offset=vec3i(i&1,0,i>>1); }
@@ -27,8 +30,8 @@ fn sandy_tip(cell: vec3i, lower: vec4i) -> f32 {
         sand+=select(0,1,m==29u || m==32u);
         soil+=select(0,1,m==10u || m==11u || m==5u || m==33u || m==34u);
     }
-    if soil==0 || sand>=2 { return 0.; }
-    return select(select(146.,182.,soil>=2),86.,sand==1)/255.;
+    if soil==0 || sand>=2 { return 0u; }
+    return select(select(2u,3u,soil>=2),1u,sand==1);
 }
 
 fn exposed(ids: vec4i, solid: vec4f, adjacent: vec4f) -> vec4f {
@@ -81,32 +84,46 @@ fn ground_cliff(cell: vec3i, a: vec4f, b: vec4f, gradient: vec3f, water: f32) ->
 }
 
 fn compute(input: ComputeInput) {
-    let xz=vec2i(input.cell.xy);
-    let start=i32(input.cell.z)*8;
-    let origin=block_cell(-frame.camera_fraction+vec3f(.5))-vec3i(65,25,65)+vec3i(xz.x,0,xz.y);
-    var lower=ground_ring(origin+vec3i(0,start,0));
-    for(var j=0;j<8;j++) {
-        let y=start+j;
-        let cell=origin+vec3i(0,y,0);
-        let upper=ground_ring(cell+vec3i(0,1,0));
-        let a=select(vec4f(0.),vec4f(1.),lower>vec4i(0));
-        let b=select(vec4f(0.),vec4f(1.),upper>vec4i(0));
-        let sums=a+b;
-        let gradient=vec3f(dot(sums,vec4f(1.,-1.,1.,-1.)),dot(a-b,vec4f(1.)),dot(sums,vec4f(1.,1.,-1.,-1.)));
-        let water=select(select(0.,158./255.,any(lower<vec4i(0))),1.,any(upper<vec4i(0)));
-        let axis=gradient*inverseSqrt(max(.001,dot(gradient,gradient)));
-        // One vertical stack each for normals and surface layers.
-        let location=xz+vec2i(0,128*y);
-        textureStore(ground_grid,location,vec4f(axis,water));
-        let l=exposed(lower,a,b);
-        let h=exposed(upper,b,a);
-        let soil_faces=l.x+h.x;
-        let stone_faces=l.y+h.y;
-        let soil=select(1.,floor(32.*soil_faces/max(1.,soil_faces+stone_faces)+.5)/32.,stone_faces>0.);
-        var seam=select(0.,1.,min(l.z,h.z)<max(l.w,h.w));
-        if seam==0. && water>0. && water<1. { seam=sandy_tip(cell,lower); }
-        let cliff=ground_cliff(cell,a,b,gradient,water);
-        textureStore(ground_grid,location+vec2i(128,0),vec4f(soil,seam,cliff,0.));
-        lower=upper;
+    // The material shader reads the true uploaded grid origin. This remains
+    // consistent if a new chunk is still being prepared after the camera moves.
+    let v=input.cell;
+    let start=vec3i(v.xzy & vec3u(0xfffffff8u,0xfffffffcu,0xfffffff8u));
+    let i=input.local;
+    fill_ground(i,start);
+    if i<149u { fill_ground(i+256u,start); }
+    workgroupBarrier();
+
+    let index=3u+v.x+192u*(v.y+192u*v.z);
+    if index==3u {
+        let origin=block_grid.xyz+vec3f(1.);
+        ground_grid[0]=bitcast<u32>(origin.x);
+        ground_grid[1]=bitcast<u32>(origin.y);
+        ground_grid[2]=bitcast<u32>(origin.z);
     }
+    let cell=vec3i(v.xzy);
+    let k=(v.x&7u)+9u*(v.y&7u)+81u*(v.z&3u);
+    let lower=ground_ring(k);
+    let upper=ground_ring(k+81u);
+    let a=select(vec4f(0.),vec4f(1.),lower>vec4i(0));
+    let b=select(vec4f(0.),vec4f(1.),upper>vec4i(0));
+    let sums=a+b;
+    let gradient=vec3f(dot(sums,vec4f(1.,-1.,1.,-1.)),dot(a-b,vec4f(1.)),dot(sums,vec4f(1.,1.,-1.,-1.)));
+    let wet=select(select(0u,1u,any(lower<vec4i(0))),2u,any(upper<vec4i(0)));
+    // Three signed gradients (-4..4), water 0/1/2, soil 0..32, a 3-bit
+    // seam index and cliff strength 0..255 fit in a single unsigned word.
+    let g=vec3u(gradient+4.);
+    let word=g.x | (g.y<<4u) | (g.z<<8u) | (wet<<12u);
+    if all(sums==vec4f(0.)) || all(sums==vec4f(2.)) {
+        ground_grid[index]=word | (32u<<14u);
+        return;
+    }
+    let l=exposed(lower,a,b);
+    let h=exposed(upper,b,a);
+    let soil_faces=l.x+h.x;
+    let stone_faces=l.y+h.y;
+    let soil=select(32u,u32(32.*soil_faces/max(1.,soil_faces+stone_faces)+.5),stone_faces>0.);
+    var seam=select(0u,4u,min(l.z,h.z)<max(l.w,h.w));
+    if seam==0u && wet==1u { seam=sandy_tip(cell,lower); }
+    let cliff=ground_cliff(cell,a,b,gradient,f32(wet));
+    ground_grid[index]=word | (soil<<14u) | (seam<<20u) | (u32(cliff*255.+.5)<<23u);
 }

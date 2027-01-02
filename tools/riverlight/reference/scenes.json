@@ -1,0 +1,53 @@
+{
+  "mode": "create",
+  "world": "Riverlight",
+  "seed": 1234,
+  "settle": 12,
+  "seconds": 0,
+  "timeout": 240,
+  "width": 1920,
+  "height": 1080,
+  "distance": 8,
+  "simulation": 6,
+  "scenes": [
+    {
+      "name": "bend",
+      "eye": [
+        -565.5,
+        64.45,
+        74.2
+      ],
+      "yaw": 159,
+      "pitch": 4,
+      "fov": 70,
+      "time": 4800,
+      "weather": "clear"
+    },
+    {
+      "name": "morning",
+      "eye": [
+        -582.3,
+        64.85,
+        66.4
+      ],
+      "yaw": -67,
+      "pitch": 5,
+      "fov": 70,
+      "time": 750,
+      "weather": "clear"
+    },
+    {
+      "name": "birch",
+      "eye": [
+        -569.4,
+        64.65,
+        28.6
+      ],
+      "yaw": -65,
+      "pitch": 1,
+      "fov": 70,
+      "time": 750,
+      "weather": "clear"
+    }
+  ]
+}

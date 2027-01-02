@@ -21,27 +21,31 @@ struct BankSample {
     cliff: f32,
 }
 
-fn ground_uv(xz: vec2f, y: i32) -> vec2f {
-    return (xz+vec2f(.5,.5+128.*f32(y)))/vec2f(256.,7168.);
-}
-
-fn bank_layer(a: vec2f, b: vec2f, dy: f32) -> vec4f {
-    let top=textureSampleLevel(ground_grid,reflection_sampler,b,0.);
-    let bottom=textureSampleLevel(ground_grid,reflection_sampler,a,0.);
-    return mix(bottom,top,dy);
-}
-
 fn ground_sample(p: vec3f, default_soil: f32) -> BankSample {
-    let cell=p+frame.camera_fraction+vec3f(64.,24.,64.);
-    let rim=min(cell,vec3f(127.,55.,127.)-cell);
+    let corner=vec3f(bitcast<f32>(ground_grid[0]),bitcast<f32>(ground_grid[1]),bitcast<f32>(ground_grid[2]));
+    let cell=p-corner;
+    let rim=min(cell,vec3f(190.,94.,190.)-cell);
     let fade=smoothstep(0.,3.,min(min(rim.x,rim.z),rim.y));
     if fade<=0. { return BankSample(vec3f(0.),default_soil,vec2f(0.),0.); }
-    let a=ground_uv(cell.xz,i32(cell.y));
-    let b=ground_uv(cell.xz,i32(cell.y)+1);
-    let field=bank_layer(a,b,fract(cell.y));
-    let offset=vec2f(.5,0.);
-    let layers=bank_layer(a+offset,b+offset,fract(cell.y));
-    return BankSample(field.xyz*fade,mix(default_soil,layers.x,fade),vec2f(layers.y,field.w)*fade,layers.z*fade);
+    let q=vec3u(cell);
+    let index=3u+q.x+192u*(q.z+192u*q.y);
+    let f=fract(cell);
+    const seams=array<f32,5>(0.,86./255.,146./255.,182./255.,1.);
+    var axis=vec3f(0.);
+    var values=vec4f(0.);
+    for(var i=0u;i<8u;i++) {
+        let step=vec3u(i&1u,i>>2u,(i>>1u)&1u);
+        let w=select(1.-f,f,step!=vec3u(0));
+        let weight=w.x*w.y*w.z;
+        let v=ground_grid[index+step.x+192u*(step.z+192u*step.y)];
+        let g=vec3f(vec3u(v,v>>4u,v>>8u)&vec3u(15))-4.;
+        axis+=g*(weight*inverseSqrt(max(.001,dot(g,g))));
+        let wet=(v>>12u)&3u;
+        let water=select(select(0.,158./255.,wet==1u),1.,wet==2u);
+        let seam=seams[min(4u,(v>>20u)&7u)];
+        values+=weight*vec4f(f32((v>>14u)&63u)/32.,seam,water,f32(v>>23u)/255.);
+    }
+    return BankSample(axis*fade,mix(default_soil,values.x,fade),values.yz*fade,values.w*fade);
 }
 
 fn bed_height(origin: vec2f, q: vec2f, level: f32) -> f32 {

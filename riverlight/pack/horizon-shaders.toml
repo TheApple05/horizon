@@ -1,11 +1,11 @@
 schema = 1
 api = "0.2"
 blocks = true
-block_grid_size = [160,96,160]
+block_grid_size = [192,96,192]
 id = "riverlight"
 name = "Riverlight"
 version = "0.1.0"
-description = "Riverlight for Horizon Â· Native water optics, atmospheric scattering, LabPBR materials and wind."
+description = "Riverlight for Horizon · Native water optics, atmospheric scattering, LabPBR materials and wind."
 authors = ["Angais", "TheApple05"]
 
 [frame]
@@ -53,14 +53,14 @@ files = ["light.wgsl", "visibility.wgsl"]
 
 [[resource]]
 name = "ground_grid"
-size = [256,7168]
-format = "rgba16float"
+buffer = 14155788
+element = "u32"
 keep = "view"
 
 [[before_world]]
 file = "ground_grid.wgsl"
-dispatch = [128,128,7]
-workgroup = [8,8,1]
+dispatch = [192,192,96]
+workgroup = [8,8,4]
 writes = ["ground_grid"]
 name = "Riverbed coverage and terrain normals"
 
