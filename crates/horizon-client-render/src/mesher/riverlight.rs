@@ -78,6 +78,7 @@ pub(crate) struct Landscape {
     stones: [Option<u16>; 9],
     birch: [Option<u16>; 3],
     oak: [Option<u16>; 3],
+    sprigs: grove::Sprigs,
     meadow_cards: Box<[u16]>,
 }
 
@@ -186,6 +187,7 @@ impl Landscape {
                 "minecraft:block/ms_oak_limb",
             ]
             .map(&mut layer),
+            sprigs: grove::Sprigs::load(&mut layer, settings.grove),
             meadow_cards: Box::default(),
             settings,
             kinds: kinds.into_boxed_slice(),
@@ -290,8 +292,10 @@ impl Landscape {
         match kind {
             Kind::Herb { upper } if self.landforms() => site.anchor(out, start, upper, sediment),
             Kind::Leaves => site.crown(out, start, distant, tint),
-            Kind::Stem { bark, end } if site.is_tree(sediment.center(), kind) => {
-                site.stem(out, start, bark, end, distant)
+            Kind::Stem { bark, end } => {
+                if let Some(tree) = site.tree(sediment.center(), kind) {
+                    site.stem(out, start, bark, end, distant, tree)
+                }
             }
             k if k.ground() && self.landforms() => {
                 let mut offsets = [None; 8];

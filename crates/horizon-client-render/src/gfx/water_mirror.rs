@@ -88,11 +88,31 @@ impl Renderer {
                 // Water samples the mirror at its jittered screen position: the mirror takes the
                 // world's jitter (TAA's or the pack's; identity while the world is still).
                 let mirrored = jitter * view::mirror_view_projection(view_proj, plane);
+                // Only the matching Riverlight stage accepts negative reciprocal clip w.
+                // It applies its own aerial perspective to a secondary hit. The regular
+                // mirror keeps vanilla fog, sky RGB and terrain coverage in alpha.
+                let riverlight = self
+                    .external
+                    .as_deref()
+                    .and_then(|p| {
+                        (p as &dyn std::any::Any).downcast_ref::<native_pack::NativePack>()
+                    })
+                    .is_some_and(|p| p.riverlight_mirror_depth);
+                let mut fog_color = globals.fog_color;
+                if riverlight {
+                    fog_color[3] = 0.0;
+                }
                 let mirror_globals = Globals {
                     view_proj: mirrored.to_cols_array_2d(),
                     inverse_view,
                     fog_ends,
-                    hdr_light: [0.0, 0.0, globals.hdr_light[2], 0.0],
+                    fog_color,
+                    hdr_light: [
+                        0.0,
+                        f32::from(u8::from(riverlight)),
+                        globals.hdr_light[2],
+                        0.0,
+                    ],
                     sunrise: if frame.celestial_visibility.hide_sunrise {
                         [0.0; 4]
                     } else {
@@ -108,7 +128,11 @@ impl Renderer {
                 );
                 // The fog colour with alpha 0: the sky drawn over it keeps the alpha and terrain
                 // writes 1, so `reflection`'s alpha is 0 where only sky shows, its colour as before.
-                let mirror_clear = wgpu::Color { a: 0.0, ..clear };
+                let mirror_clear = if riverlight {
+                    wgpu::Color::TRANSPARENT
+                } else {
+                    wgpu::Color { a: 0.0, ..clear }
+                };
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("Water mirror"),
                     timestamp_writes: self
@@ -135,7 +159,7 @@ impl Renderer {
                     ..Default::default()
                 });
                 pass.set_bind_group(0, &self.mirror_group, &[]);
-                if sky_visible && frame.skybox {
+                if !riverlight && sky_visible && frame.skybox {
                     pass.set_pipeline(&self.sky);
                     pass.draw(0..3, 0..1);
                 }

@@ -493,7 +493,7 @@ fn reflected_air(start: vec3f, v: vec3f, n: vec3f, face: vec3f,
         && abs(start.y+frame.camera_position.y-frame.water_plane)<.75 {
         let mirror_uv = screen+(frame.view*vec4f(face-n,0.)).xy*vec2f(.48,-.48);
         if edge_distance(mirror_uv)>0. {
-            let mirror = textureSampleLevel(reflection,reflection_sampler,mirror_uv,0.);
+            let mirror = mirror_return(start,ray,mirror_uv,sky);
             let coverage = (1.-weight)*mirror.a;
             if coverage>0. {
                 radiance = (radiance*weight+mirror.rgb*coverage)/(weight+coverage);

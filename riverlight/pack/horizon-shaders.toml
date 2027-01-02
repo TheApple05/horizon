@@ -1,7 +1,7 @@
 schema = 1
 api = "0.2"
 blocks = true
-block_grid_size = [64,64,64]
+block_grid_size = [160,96,160]
 id = "riverlight"
 name = "Riverlight"
 version = "0.1.0"
@@ -29,8 +29,8 @@ translucent_coverage = "pack"
 translucent_surface = true
 surface_material = true
 surface_albedo = true
-files = ["light.wgsl", "air.wgsl", "aerial.wgsl", "visibility.wgsl", "dome.wgsl", "optics.wgsl", "bank.wgsl", "hidden.wgsl", "water.wgsl", "rock.wgsl", "wetfilm.wgsl", "leaves.wgsl"]
-reads = ["wave_phase","lamp_field","bank_previous","daylight"]
+files = ["light.wgsl", "air.wgsl", "aerial.wgsl", "visibility.wgsl", "dome.wgsl", "optics.wgsl", "bank.wgsl", "hidden.wgsl", "riverlight_mirror_depth.wgsl", "water.wgsl", "rock.wgsl", "estuary.wgsl", "wetfilm.wgsl", "leaves.wgsl"]
+reads = ["wave_phase","lamp_field","bank_previous","daylight","ground_grid"]
 
 [vertex]
 file = "wind.wgsl"
@@ -50,6 +50,19 @@ file = "weather.wgsl"
 [entity]
 file = "entity.wgsl"
 files = ["light.wgsl", "visibility.wgsl"]
+
+[[resource]]
+name = "ground_grid"
+size = [112,3584]
+format = "rgba16float"
+keep = "view"
+
+[[before_world]]
+file = "ground_grid.wgsl"
+dispatch = [112,112,1]
+workgroup = [8,8,1]
+writes = ["ground_grid"]
+name = "Riverbed coverage and terrain normals"
 
 [[resource]]
 name = "daylight"
@@ -238,7 +251,7 @@ biomes = ["pale_garden"]
 [[materials]]
 id = 1
 blocks = ["oak_leaves", "birch_leaves", "spruce_leaves", "jungle_leaves", "dark_oak_leaves", "pale_oak_leaves", "acacia_leaves", "cherry_leaves", "mangrove_leaves", "azalea_leaves", "flowering_azalea_leaves"]
-sprites = ["block/*_leaves", "block/ms_*_leaves_*", "block/mangrove_roots"]
+sprites = ["block/*_leaves", "block/ms_*_leaves_*", "block/mangrove_roots", "block/ms_birch_spray", "block/ms_birch_frond", "block/ms_birch_lace", "block/ms_birch_tails", "block/ms_oak_spray", "block/ms_oak_spread", "block/ms_oak_lace"]
 
 [[materials]]
 id = 2

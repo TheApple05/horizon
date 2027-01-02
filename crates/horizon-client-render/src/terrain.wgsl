@@ -36,7 +36,7 @@ struct Globals {
     // the views reach it, else 0 (`rotated_grid`), w: log2(y) for `rotated_grid` and `sample_nearest`.
     filtering: vec4<f32>,
     // HDR output: z 1 with it on, which nothing here reads; w: apply the no-pack HDR gain;
-    // HDR_WRITE_LIGHT independently keeps float alpha as coverage. y is unused.
+    // HDR_WRITE_LIGHT keeps float alpha as coverage. y selects Riverlight depth in the mirror.
     // x: not HDR's: the sprite sampler's anisotropy (1 unless Texture Filtering is Anisotropic).
     hdr_light: vec4<f32>,
     // What `hdr_written` reads (hdr_light.wgsl): the display's headroom, the look and debug.
@@ -1079,7 +1079,11 @@ struct TerrainMsaa {
 @fragment fn fs_solid_mirror(wire: TerrainWire) -> @location(0) vec4<f32> {
     let in = from_wire(wire);
     if in.height < globals.fog_ends.w { discard; }
-    return solid_color(in);
+    let color = solid_color(in);
+    // Fragment position.w is reciprocal clip w. Its sign distinguishes
+    // terrain depth from the public coverage format and from clear sky (0).
+    if globals.hdr_light.y != 0.0 { return vec4(color.rgb, -wire.clip.w); }
+    return color;
 }
 fn solid_color(in: TerrainOut) -> vec4<f32> {
     let s = solid_uncut(in);

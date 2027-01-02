@@ -8,7 +8,19 @@ fn material(input: MaterialInput) -> Surface {
     let pixel = max(length(dpdx(p)),length(dpdy(p)));
     let blade_span = fwidth(input.uv.y);
     let plant = (input.material>=1u && input.material<=3u) || (input.material>=7u && input.material<=9u);
-    let shade = visibility(p,input.normal,input.light.y,plant,input.fluid==1u)*cloud_visibility(p);
+    let land=input.material==4u || input.material==5u || (input.material>=10u && input.material<=12u);
+    var base=input.normal;
+    var bed=0.;
+    if land && input.fluid==0u {
+        let field=ground_sample(p);
+        let agreement=dot(field.xyz,input.normal);
+        // softness connected terrain. Back-facing and unsupported overhangs
+        // retain their own face normal instead of folding through the bank.
+        let softness=.86*smoothstep(.04,.52,agreement);
+        base=normalize(mix(input.normal,field.xyz,softness));
+        bed=smoothstep(.625,.992,field.w);
+    }
+    let shade = visibility(p,base,input.light.y,plant,input.fluid==1u)*cloud_visibility(p);
     if input.fluid==1u { return water(input,shade); }
     let lamp = block_light_color(p);
     var torch = local_light(input.light.x) * mix(vec3f(1.),lamp.rgb,clamp(lamp.a,0.,1.));
@@ -34,7 +46,7 @@ fn material(input: MaterialInput) -> Surface {
     let b = cross(input.normal,t)*input.tangent.w;
     let xy = map.rg*2.-1.;
     let z = sqrt(max(.02,1.-dot(xy,xy)));
-    var n = input.normal;
+    var n = base;
     if USE_NORMALS && block_pbr_maps() { n = normalize(n*z+t*xy.x+b*xy.y); }
     var ao = input.ao*mix(1.,map.b,.62);
     var color = input.albedo.rgb*input.tint.rgb;
@@ -45,6 +57,13 @@ fn material(input: MaterialInput) -> Surface {
         n = stone.normal;
         gloss = stone.gloss;
         ao = stone.ao*input.ao;
+    }
+    if bed>.001 {
+        let deposits=riverbed(input,base,input.normal,bed,Rock(color,n,ao,gloss));
+        color=deposits.color;
+        n=deposits.normal;
+        ao=deposits.ao;
+        gloss=deposits.gloss;
     }
     let porosity = select(spec.b*255./64.,.35,spec.b>.25);
     let film = wet_film(input,color,gloss,n);
@@ -64,7 +83,7 @@ fn material(input: MaterialInput) -> Surface {
     let mask = .25*max(0.,nl)/((nv*(1.-k)+k)*(max(0.,nl)*(1.-k)+k));
     let metal = spec.g>=230./255.;
     let dry_f0 = select(vec3f(max(.025,spec.g)),color,metal);
-    let f0 = mix(dry_f0,vec3f(.02037),film.coverage);
+    let f0 = mix(mix(dry_f0,vec3f(.02037),film.coverage),vec3f(.0056),bed);
     let fres = f0+(1.-f0)*pow(1.-saturate(dot(v,h)),5.);
     let diffuse = select(color,vec3f(0.),metal);
     let solar = direct_light()*shade*(diffuse*max(0.,nl) + fres*ggx*mask);
@@ -100,7 +119,7 @@ fn material(input: MaterialInput) -> Surface {
         }
     }
     set_surface(n,gloss,0.);
-    let reflectance = select(mix(spec.g,.02037,film.coverage),spec.g,metal);
+    let reflectance = mix(select(mix(spec.g,.02037,film.coverage),spec.g,metal),.0056,bed);
     set_surface_material(reflectance,porosity,max(source,glow),input.material);
     set_surface_albedo(diffuse,input.light.xy,ao);
     return Surface(vec4f(lit,alpha));

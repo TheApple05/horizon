@@ -10,12 +10,13 @@ use wgpu::util::DeviceExt;
 const GAINS: [f32; 4] = [1.6, 2.4, 2.8, 4.0];
 
 const TERRAIN_VERTEX: &str = r#"
+override TEST_W: f32 = 1.0;
 override TEST_TIER: u32 = 0u;
 override TEST_OVERLAY: u32 = 0u;
 @vertex fn test_vertex(@builtin(vertex_index) i: u32) -> TerrainWire {
     let p = vec2(f32((i << 1u) & 2u), f32(i & 2u));
     var o: TerrainOut;
-    o.clip = vec4(p * 2.0 - 1.0, 0.0, 1.0);
+    o.clip = vec4(p * 2.0 - 1.0, 0.0, 1.0) * TEST_W;
     o.uv = vec2(0.5);
     o.local = vec3(p.x, 0.0, p.y);
     // Its brightest channel is 1, as on a top face in full light, so a lifted texel has no
@@ -931,6 +932,43 @@ fn float_plain_fragments_keep_rgb_and_write_only_coverage() {
         }
     }
     eprintln!("plain float GPU ran {cases} colour/coverage comparisons");
+}
+
+/// The same distant bank is fully fogged in a conventional mirror. In Riverlight
+/// its linear colour and reciprocal clip w must survive the half-float attachment.
+#[test]
+fn riverlight_mirror_keeps_unfogged_terrain_and_signed_reciprocal_w() {
+    let _gpu = crate::gfx::test_gpu::lock();
+    let Some((_, device, queue)) = crate::gfx::test_gpu::optional_device() else {
+        return;
+    };
+    for riverlight in [false, true] {
+        let mut globals = super::super::Globals {
+            fog_color: [0.2, 0.3, 0.4, 1.0],
+            fog: [0.0, 100.0, 0.0, 100.0],
+            misc: [128.0, 1.0, 0.0, 0.0],
+            filtering: [0.0, 1.0, 0.0, 0.0],
+            ..bytemuck::Zeroable::zeroed()
+        };
+        if riverlight {
+            globals.fog_color[3] = 0.0;
+            globals.hdr_light[1] = 1.0;
+        }
+        let mut draw = Draw::new(&device, &queue, true, &globals, 255);
+        draw.raw = true;
+        draw.constants = vec![("FRAME_LINEAR", 1.0), ("TEST_W", 128.0)];
+        let pixel = draw.render(true, "fs_solid_mirror", 0, 0, [0.0; 4]);
+        let expected: [f32; 3] = if riverlight {
+            [160.0 / 255.0, 100.0 / 255.0, 35.0 / 255.0]
+        } else {
+            [0.2, 0.3, 0.4]
+        };
+        for (value, gamma) in pixel.iter().zip(expected) {
+            assert!((value - gamma.powf(2.2)).abs() < 0.002, "{pixel:?}");
+        }
+        let alpha = if riverlight { -1.0 / 128.0 } else { 1.0 };
+        assert!((pixel[3] - alpha).abs() < 0.00001, "{pixel:?}");
+    }
 }
 
 #[test]

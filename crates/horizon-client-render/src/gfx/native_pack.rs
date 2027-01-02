@@ -74,6 +74,8 @@ pub(super) fn checked<T>(device: &wgpu::Device, create: impl FnOnce() -> T) -> R
 pub struct NativePack {
     pub frame: NativeFrame,
     pub(super) blades: Option<Box<super::riverlight::Blades>>,
+    /// Riverlight's depth-aware terrain mirror. Other packs keep coverage in alpha.
+    pub(super) riverlight_mirror_depth: bool,
     pub sky: Option<NativeSky>,
     pub material: Option<NativeMaterial>,
     pub entity: Option<NativeEntity>,
@@ -878,6 +880,16 @@ impl NativePack {
             displacement.is_none() && shadow.as_ref().is_some_and(|s| !s.moving);
         let pack = Self {
             blades: blades.map(|settings| super::riverlight::Blades::new(device, settings)),
+            riverlight_mirror_depth: frame.reflects
+                && terrain.linear
+                && format == wgpu::TextureFormat::Rgba16Float
+                && report.manifest.id == "riverlight"
+                && report.manifest.material.as_ref().is_some_and(|stage| {
+                    stage
+                        .files
+                        .iter()
+                        .any(|f| f == "riverlight_mirror_depth.wgsl")
+                }),
             traces: report.manifest.ray_tracing.is_some(),
             looks: terrain.looks.is_some(),
             jitter: match &report.manifest.jitter {
@@ -2416,6 +2428,7 @@ reads = ["hits"]
         )
         .unwrap();
         assert!(pack.material.is_some() && pack.blades.is_some());
+        assert!(pack.riverlight_mirror_depth);
         assert!(pack.shadow.is_some() && pack.sky.is_some());
         device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
     }
