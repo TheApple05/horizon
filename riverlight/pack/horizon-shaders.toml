@@ -29,8 +29,8 @@ translucent_coverage = "pack"
 translucent_surface = true
 surface_material = true
 surface_albedo = true
-files = ["light.wgsl", "air.wgsl", "aerial.wgsl", "visibility.wgsl", "optics.wgsl", "bank.wgsl", "hidden.wgsl", "water.wgsl", "rock.wgsl"]
-reads = ["wave_phase","lamp_field","bank_previous"]
+files = ["light.wgsl", "air.wgsl", "aerial.wgsl", "visibility.wgsl", "dome.wgsl", "optics.wgsl", "bank.wgsl", "hidden.wgsl", "water.wgsl", "rock.wgsl", "wetfilm.wgsl", "leaves.wgsl"]
+reads = ["wave_phase","lamp_field","bank_previous","daylight"]
 
 [vertex]
 file = "wind.wgsl"
@@ -50,6 +50,20 @@ file = "weather.wgsl"
 [entity]
 file = "entity.wgsl"
 files = ["light.wgsl", "visibility.wgsl"]
+
+[[resource]]
+name = "daylight"
+buffer = 96
+element = "vec4<f32>"
+keep = "view"
+
+[[before_world]]
+file = "daylight.wgsl"
+files = ["light.wgsl", "air.wgsl"]
+dispatch = [96,1,1]
+workgroup = [96,1,1]
+writes = ["daylight"]
+name = "Skylight integration"
 
 [[resource]]
 name = "light_cells"
@@ -223,11 +237,13 @@ biomes = ["pale_garden"]
 
 [[materials]]
 id = 1
+blocks = ["oak_leaves", "birch_leaves", "spruce_leaves", "jungle_leaves", "dark_oak_leaves", "pale_oak_leaves", "acacia_leaves", "cherry_leaves", "mangrove_leaves", "azalea_leaves", "flowering_azalea_leaves"]
 sprites = ["block/*_leaves", "block/ms_*_leaves_*", "block/mangrove_roots"]
 
 [[materials]]
 id = 2
-sprites = ["block/short_grass", "block/fern", "block/tall_grass_*", "block/large_fern_*", "block/*_bush", "block/ms_tuft_*", "block/ms_fern_*", "block/ms_short_grass_*", "block/rl_bramble_cane", "block/rl_hazel_wand", "block/rl_fern_frond", "block/rl_bent_grass", "block/rl_woodrush", "block/rl_thatch", "block/rl_wild_rye", "block/rl_bramble_scrub", "block/rl_soft_shrub", "block/rl_bank_tussocks", "block/rl_willowherb", "block/rl_fescue", "block/rl_sedge", "block/rl_wisp", "block/rl_dry_weeds", "block/rl_grasslets", "block/rl_clover", "block/rl_meadowsweet", "block/rl_heath"]
+blocks = ["short_grass", "fern", "bush", "dead_bush", "short_dry_grass", "tall_dry_grass", "tall_grass:half=lower", "large_fern:half=lower", "wheat", "carrots", "potatoes", "beetroots", "sweet_berry_bush", "sunflower:half=lower", "lilac:half=lower", "rose_bush:half=lower", "peony:half=lower"]
+sprites = ["block/short_grass", "block/fern", "block/tall_grass_bottom", "block/large_fern_bottom", "block/*_bush", "block/ms_tuft_*", "block/ms_fern_*", "block/ms_short_grass_*", "block/rl_bramble_cane", "block/rl_hazel_wand", "block/rl_fern_frond", "block/rl_bent_grass", "block/rl_woodrush", "block/rl_thatch", "block/rl_wild_rye", "block/rl_bramble_scrub", "block/rl_soft_shrub", "block/rl_bank_tussocks", "block/rl_willowherb", "block/rl_fescue", "block/rl_sedge", "block/rl_wisp", "block/rl_dry_weeds", "block/rl_grasslets", "block/rl_clover", "block/rl_meadowsweet", "block/rl_heath"]
 
 [[materials]]
 id = 3
@@ -563,3 +579,124 @@ name = "Sun path rotation"
 type = "choice"
 default = "-35"
 values = ["-45","-35","-28","-20","-12","0","12","20","28","35","45"]
+
+[[materials]]
+id = 7
+blocks = ["tall_grass:half=upper", "large_fern:half=upper", "vine", "cave_vines", "cave_vines_plant", "weeping_vines", "twisting_vines", "hanging_roots", "sunflower:half=upper", "lilac:half=upper", "rose_bush:half=upper", "peony:half=upper"]
+sprites = ["block/tall_grass_top","block/large_fern_top"]
+
+[[materials]]
+id = 8
+blocks = ["seagrass", "tall_seagrass:half=lower", "tall_seagrass:half=upper", "kelp", "kelp_plant"]
+sprites = ["block/seagrass","block/tall_seagrass_*","block/kelp","block/kelp_plant"]
+
+[[materials]]
+id = 9
+blocks = ["dandelion", "poppy", "blue_orchid", "allium", "azure_bluet", "red_tulip", "orange_tulip", "white_tulip", "pink_tulip", "oxeye_daisy", "cornflower", "lily_of_the_valley", "wither_rose", "wildflowers", "spore_blossom", "small_dripleaf", "big_dripleaf"]
+
+# Keep wet_rock as the first sprite tag (bit 0).
+[[tags]]
+id = "wet_rock"
+sprites = ["block/stone"]
+
+[[materials]]
+id = 10
+sprites = [
+    "block/grass_block_top", "block/grass_block_side", "block/grass_block_side_overlay",
+    "block/grass_block_snow", "block/mycelium_top", "block/mycelium_side", "block/podzol_top",
+    "block/podzol_side", "block/moss_block", "block/pale_moss_block",
+]
+blocks = [
+    "grass_block", "mycelium", "podzol", "moss_block", "moss_carpet", "pale_moss_block",
+    "pale_moss_carpet",
+]
+
+[[materials]]
+id = 11
+sprites = [
+    "block/dirt", "block/rooted_dirt", "block/mud", "block/packed_mud", "block/sand",
+    "block/red_sand", "block/clay", "block/dirt_path_top", "block/dirt_path_side",
+    "block/farmland", "block/farmland_moist", "block/soul_sand", "block/soul_soil",
+]
+blocks = [
+    "dirt", "coarse_dirt", "rooted_dirt", "mud", "packed_mud", "red_sand", "dirt_path",
+    "farmland", "soul_sand", "soul_soil", "sand", "gravel", "clay",
+]
+
+[[materials]]
+id = 12
+blocks = [
+    "tuff", "mossy_cobblestone", "deepslate", "cobbled_deepslate", "calcite", "smooth_basalt",
+    "basalt", "sandstone", "red_sandstone", "blackstone", "netherrack", "end_stone", "bricks",
+    "stone_bricks", "mossy_stone_bricks", "cracked_stone_bricks", "chiseled_stone_bricks",
+    "deepslate_bricks", "cracked_deepslate_bricks", "deepslate_tiles", "cracked_deepslate_tiles",
+    "polished_deepslate", "chiseled_deepslate", "tuff_bricks", "polished_tuff", "chiseled_tuff",
+    "chiseled_tuff_bricks", "smooth_stone", "polished_andesite", "polished_granite",
+    "polished_diorite", "stone_brick_slab", "stone_brick_stairs", "stone_brick_wall",
+    "mossy_stone_brick_slab", "mossy_stone_brick_stairs", "mossy_stone_brick_wall",
+    "deepslate_brick_slab", "deepslate_brick_stairs", "deepslate_brick_wall",
+    "deepslate_tile_slab", "deepslate_tile_stairs", "deepslate_tile_wall",
+    "polished_deepslate_slab", "polished_deepslate_stairs", "polished_deepslate_wall",
+    "tuff_slab", "tuff_stairs", "tuff_wall", "polished_tuff_slab", "polished_tuff_stairs",
+    "polished_tuff_wall", "tuff_brick_slab", "tuff_brick_stairs", "tuff_brick_wall",
+    "smooth_stone_slab", "andesite_slab", "andesite_stairs", "andesite_wall", "diorite_slab",
+    "diorite_stairs", "diorite_wall", "granite_slab", "granite_stairs", "granite_wall",
+    "polished_andesite_slab", "polished_andesite_stairs", "polished_diorite_slab",
+    "polished_diorite_stairs", "polished_granite_slab", "polished_granite_stairs",
+    "chiseled_quartz_block", "quartz_block", "quartz_bricks", "quartz_pillar", "quartz_slab",
+    "quartz_stairs", "smooth_quartz", "smooth_quartz_slab", "smooth_quartz_stairs", "granite",
+    "andesite", "diorite", "cobblestone", "cobblestone_stairs", "cobblestone_slab",
+    "cobblestone_wall",
+]
+
+[[materials]]
+id = 13
+sprites = [
+    "block/ms_birch_lower", "block/ms_birch_aged", "block/ms_oak_lower", "block/ms_oak_limb",
+]
+blocks = [
+    "oak_log", "spruce_log", "jungle_log", "dark_oak_log", "pale_oak_log", "acacia_log",
+    "cherry_log", "mangrove_log", "oak_wood", "spruce_wood", "jungle_wood", "dark_oak_wood",
+    "pale_oak_wood", "acacia_wood", "cherry_wood", "mangrove_wood", "crimson_stem",
+    "warped_stem", "birch_log", "birch_wood",
+]
+
+[[materials]]
+id = 14
+blocks = [
+    "oak_planks", "birch_planks", "spruce_planks", "jungle_planks", "dark_oak_planks",
+    "pale_oak_planks", "acacia_planks", "cherry_planks", "mangrove_planks", "bamboo_planks",
+    "crimson_planks", "warped_planks", "oak_slab", "oak_stairs", "oak_fence", "oak_fence_gate",
+    "spruce_slab", "spruce_stairs", "spruce_fence", "spruce_fence_gate", "birch_slab",
+    "birch_stairs", "birch_fence", "birch_fence_gate", "jungle_slab", "jungle_stairs",
+    "jungle_fence", "jungle_fence_gate", "acacia_slab", "acacia_stairs", "acacia_fence",
+    "acacia_fence_gate", "dark_oak_slab", "dark_oak_stairs", "dark_oak_fence",
+    "dark_oak_fence_gate", "mangrove_slab", "mangrove_stairs", "mangrove_fence",
+    "mangrove_fence_gate", "cherry_slab", "cherry_stairs", "cherry_fence", "cherry_fence_gate",
+    "pale_oak_slab", "pale_oak_stairs", "pale_oak_fence", "pale_oak_fence_gate", "bamboo_slab",
+    "bamboo_stairs", "bamboo_fence", "bamboo_fence_gate", "crimson_slab", "crimson_stairs",
+    "crimson_fence", "crimson_fence_gate", "warped_slab", "warped_stairs", "warped_fence",
+    "warped_fence_gate", "barrel", "crafting_table", "stripped_oak_log", "stripped_oak_wood",
+    "stripped_spruce_log", "stripped_spruce_wood", "stripped_birch_log", "stripped_birch_wood",
+    "stripped_jungle_log", "stripped_jungle_wood", "stripped_acacia_log", "stripped_acacia_wood",
+    "stripped_dark_oak_log", "stripped_dark_oak_wood", "stripped_mangrove_log",
+    "stripped_mangrove_wood", "stripped_cherry_log", "stripped_cherry_wood",
+    "stripped_pale_oak_log", "stripped_pale_oak_wood", "stripped_bamboo_block",
+    "stripped_crimson_stem", "stripped_crimson_hyphae", "stripped_warped_stem",
+    "stripped_warped_hyphae", "bookshelf", "chiseled_bookshelf", "oak_door", "oak_trapdoor",
+    "spruce_door", "spruce_trapdoor", "birch_door", "birch_trapdoor", "jungle_door",
+    "jungle_trapdoor", "acacia_door", "acacia_trapdoor", "dark_oak_door", "dark_oak_trapdoor",
+    "pale_oak_door", "pale_oak_trapdoor", "mangrove_door", "mangrove_trapdoor", "cherry_door",
+    "cherry_trapdoor", "bamboo_door", "bamboo_trapdoor", "crimson_door", "crimson_trapdoor",
+    "warped_door", "warped_trapdoor",
+]
+
+[[materials]]
+id = 15
+blocks = [
+    "leaf_litter", "pink_petals", "gold_ore", "iron_ore", "lapis_ore", "diamond_ore",
+    "emerald_ore", "copper_ore", "redstone_ore:lit=false", "coal_ore", "deepslate_gold_ore",
+    "deepslate_iron_ore", "deepslate_lapis_ore", "deepslate_diamond_ore",
+    "deepslate_emerald_ore", "deepslate_copper_ore", "deepslate_redstone_ore:lit=false",
+    "deepslate_coal_ore",
+]

@@ -6,60 +6,10 @@ override LANTERN_GLARE: f32 = 1.;
 fn material(input: MaterialInput) -> Surface {
     let p = input.position;
     let pixel = max(length(dpdx(p)),length(dpdy(p)));
-    let plant = input.material>=1u && input.material<=3u;
+    let blade_span = fwidth(input.uv.y);
+    let plant = (input.material>=1u && input.material<=3u) || (input.material>=7u && input.material<=9u);
     let shade = visibility(p,input.normal,input.light.y,plant,input.fluid==1u)*cloud_visibility(p);
     if input.fluid==1u { return water(input,shade); }
-    let blade = input.material==3u;
-    var map = vec4f(.5,.5,1.,1.);
-    // The indexed blade draw supplies procedural albedo, AO and roughness.
-    var spec = vec4f(1.-input.displaced,.035,0.,0.);
-    if !blade {
-        map = block_normal_map(input.uv);
-        spec = block_specular_map(input.uv);
-    }
-
-    let t = input.tangent.xyz;
-    let b = cross(input.normal,t)*input.tangent.w;
-    let xy = map.rg*2.-1.;
-    let z = sqrt(max(.02,1.-dot(xy,xy)));
-    var n = input.normal;
-    if blade {
-        n = normalize(n);
-        if dot(n,p)>0. { n = -n; }
-    }
-    if !blade && USE_NORMALS && block_pbr_maps() { n = normalize(n*z+t*xy.x+b*xy.y); }
-    var ao = input.ao*mix(1.,map.b,.62);
-    var color = select(input.albedo.rgb,vec3f(1.),blade)*input.tint.rgb;
-    var gloss = spec.r;
-    if input.material==4u || input.material==5u {
-        let stone = outcrop(input,pixel);
-        color = mix(color,stone.color,.84);
-        n = stone.normal;
-        gloss = stone.gloss;
-        ao = stone.ao*input.ao;
-    }
-    let wet = frame.wetness * smoothstep(.74,1.,input.light.y) * saturate(n.y+.25);
-    let porosity = select(spec.b*255./64.,.35,spec.b>.25);
-    color *= 1.-wet*(.1+.38*porosity);
-    gloss = mix(gloss,.92,wet*(1.-.5*porosity));
-    let v = normalize(-p);
-    let l = frame.light_direction;
-    let h = normalize(l+v+vec3f(.000001));
-    let nl = dot(n,l);
-    let nv = max(.001,dot(n,v));
-    let nh = max(0.,dot(n,h));
-    let a = max(.045,(1.-gloss)*(1.-gloss));
-    let d = 1.+nh*nh*(a*a-1.);
-    let ggx = a*a/max(.0000001,d*d);
-    let k = .5*a;
-    let mask = .25*max(0.,nl)/((nv*(1.-k)+k)*(max(0.,nl)*(1.-k)+k));
-    let metal = spec.g>=230./255.;
-    let f0 = select(vec3f(max(.025,spec.g)),color,metal);
-    let fres = f0+(1.-f0)*pow(1.-saturate(dot(v,h)),5.);
-    let back = select(0.,max(0.,-nl)*(.32+.5*pow(max(0.,dot(-v,l)),4.))*THIN_LEAF_LIGHT,plant);
-    let diffuse = select(color,vec3f(0.),metal);
-    let solar = direct_light()*shade*(diffuse*(max(0.,nl)+back) + fres*ggx*mask);
-    let sky_irradiance = sky_light() * (.58+.42*n.y) * (input.light.y*input.light.y);
     let lamp = block_light_color(p);
     var torch = local_light(input.light.x) * mix(vec3f(1.),lamp.rgb,clamp(lamp.a,0.,1.));
     let cell = vec3i(floor(p+input.normal*.08+frame.camera_fraction))+vec3i(16);
@@ -76,12 +26,60 @@ fn material(input: MaterialInput) -> Surface {
         let tint = mix(vec3f(1.,.44,.144),vec3f(1.,.59,.277),input.light.x);
         torch = max(torch,tint*(squared*(.25+1.26*squared)));
     }
+    if plant { return foliage(input,shade,max(torch,input.colored_light),blade_span); }
+
+    let map = block_normal_map(input.uv);
+    let spec = block_specular_map(input.uv);
+    let t = input.tangent.xyz;
+    let b = cross(input.normal,t)*input.tangent.w;
+    let xy = map.rg*2.-1.;
+    let z = sqrt(max(.02,1.-dot(xy,xy)));
+    var n = input.normal;
+    if USE_NORMALS && block_pbr_maps() { n = normalize(n*z+t*xy.x+b*xy.y); }
+    var ao = input.ao*mix(1.,map.b,.62);
+    var color = input.albedo.rgb*input.tint.rgb;
+    var gloss = spec.r;
+    if input.material==4u || input.material==5u {
+        let stone = outcrop(input,pixel);
+        color = mix(color,stone.color,.84);
+        n = stone.normal;
+        gloss = stone.gloss;
+        ao = stone.ao*input.ao;
+    }
+    let porosity = select(spec.b*255./64.,.35,spec.b>.25);
+    let film = wet_film(input,color,gloss,n);
+    color = film.albedo;
+    gloss = film.gloss;
+    n = film.normal;
+    let v = normalize(-p);
+    let l = frame.light_direction;
+    let h = normalize(l+v+vec3f(.000001));
+    let nl = dot(n,l);
+    let nv = max(.001,dot(n,v));
+    let nh = max(0.,dot(n,h));
+    let a = max(.045,(1.-gloss)*(1.-gloss));
+    let d = 1.+nh*nh*(a*a-1.);
+    let ggx = a*a/max(.0000001,d*d);
+    let k = .5*a;
+    let mask = .25*max(0.,nl)/((nv*(1.-k)+k)*(max(0.,nl)*(1.-k)+k));
+    let metal = spec.g>=230./255.;
+    let dry_f0 = select(vec3f(max(.025,spec.g)),color,metal);
+    let f0 = mix(dry_f0,vec3f(.02037),film.coverage);
+    let fres = f0+(1.-f0)*pow(1.-saturate(dot(v,h)),5.);
+    let diffuse = select(color,vec3f(0.),metal);
+    let solar = direct_light()*shade*(diffuse*max(0.,nl) + fres*ggx*mask);
+    let sky = input.light.y;
+    let open = sky*sky;
+    let day = smoothstep(-.09,.12,frame.sun_direction.y);
+    let forest = select(0.,day*smoothstep(.06,.48,sky),input.material==13u);
+    let access = mix(open*(.60+.40*open),sky*(.77+.23*sky),forest);
+    let sky_irradiance = directional_ambient(n,forest,access);
     let ambient = diffuse*(sky_irradiance+max(torch,input.colored_light)+vec3f(.012))*ao;
     let glow = select(spec.a,0.,spec.a>=.999);
     let source = select(0.,input.emission,input.light_source_whole || max(color.r,max(color.b,color.g))>=input.light_source_threshold);
     let radiance = color*max(glow,source)*3.2*LANTERN_GLARE;
     let sheen = sky_light()*input.light.y*gloss*gloss*(f0+(1.-f0)*pow(1.-nv,5.));
-    var alpha = select(input.albedo.a,1.,blade);
+    var alpha = input.albedo.a;
     var lit = ambient+solar+radiance+sheen;
     if input.material==6u && input.translucent {
         let q = fract(p + frame.camera_fraction);
@@ -101,8 +99,9 @@ fn material(input: MaterialInput) -> Surface {
             alpha = mix(alpha,1.,bar);
         }
     }
-    set_surface(n,gloss,select(0.,1.,plant));
-    set_surface_material(spec.g,porosity,max(source,glow),input.material);
+    set_surface(n,gloss,0.);
+    let reflectance = select(mix(spec.g,.02037,film.coverage),spec.g,metal);
+    set_surface_material(reflectance,porosity,max(source,glow),input.material);
     set_surface_albedo(diffuse,input.light.xy,ao);
     return Surface(vec4f(lit,alpha));
 }

@@ -40,7 +40,7 @@ fn contact_hit(pixel: vec2f, origin: vec3f, v: vec3f, n: vec3f, tangent: vec3f,
     if r2>1.44 || r2<.00000225 || incidence<=.019 { return hit; }
     let mat = surface_at(px);
     if !mat.present { return hit; }
-    let plant = mat.id>=1u && mat.id<=3u;
+    let plant = (mat.id>=1u && mat.id<=3u) || (mat.id>=7u && mat.id<=9u);
     let width = select(.38,select(.034,.055,mat.id==1u),plant);
     let run = max(1.e-6,dot(delta,tangent));
     let span = contact_arc(c,s,limit,dot(delta,v),run,width+min(.045,1.3*footprint));
@@ -52,7 +52,7 @@ fn contact_hit(pixel: vec2f, origin: vec3f, v: vec3f, n: vec3f, tangent: vec3f,
 fn return_light(h: Contact, p: vec3f, sky: vec3f, sun: vec3f) -> vec3f {
     let delta = (frame.view_inverse*vec4f(h.travel,0.)).xyz;
     let n = h.normal;
-    let thin = h.id>=1u && h.id<=3u;
+    let thin = (h.id>=1u && h.id<=3u) || (h.id>=7u && h.id<=9u);
     let gate = select(smoothstep(-.02,.22,-dot(normalize(delta),n)),.62,thin);
     if gate<.001 { return vec3f(0.); }
     let sender = albedo_at(h.pixel);

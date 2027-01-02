@@ -222,6 +222,10 @@ fn riverlight_blade(input: BladeInput, clock: f32, rain: f32, wind: f32,
         let husk = mix(vec3f(.224, .286, .087), vec3f(.69, .46, .177), mature);
         albedo = mix(albedo, husk, smoothstep(.62, .85, t));
     }
-    return blade_point(input, point, norm + lateral*(side*.47), albedo,
+    var blade = blade_point(input, point, norm + lateral*(side*.47), albedo,
         side, t, .29 + .71*smoothstep(0., .68, t), .432 + .19*straw + .18*b.w);
+    // The opaque blade sprite has uniform coverage. Encode seed heads in
+    // a separate UV interval for the kernel pattern in the material pass.
+    if seed_head { blade.uv.y -= 2.; }
+    return blade;
 }

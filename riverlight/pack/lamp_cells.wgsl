@@ -13,7 +13,7 @@ fn compute(input: ComputeInput) {
         if m>=20u && m<=22u {
             let kind = m-19u;
             bits |= ((kind&1u)<<8u | (kind>>1u)<<16u)<<i;
-        } else if b.filled && b.fluid==BLOCK_FLUID_NONE && m!=1u && m!=2u && m!=6u && m<20u {
+        } else if b.filled && b.fluid==BLOCK_FLUID_NONE && m!=1u && m!=2u && (m<6u || m>9u) && m<20u {
             bits |= 1u<<i;
         }
     }
