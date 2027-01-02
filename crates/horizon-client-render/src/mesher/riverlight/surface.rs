@@ -37,7 +37,13 @@ fn gradient(mask: u8, a: u8, b: u8) -> f32 {
     (mask & a).count_ones() as f32 - (mask & b).count_ones() as f32
 }
 
-pub(super) fn edge_extension(below: u8) -> Vec3 {
+pub(super) fn edge_extension(mask: u8) -> Vec3 {
+    // An unsupported overhang pins the land vertex in corner(). Its
+    // adjacent source water must share that lock (Surface.java).
+    let below = mask & DOWN;
+    if (mask >> 4) & !below != 0 {
+        return Vec3::ZERO;
+    }
     let offset = |a, b| 0.375 * -gradient(below, a, b).clamp(-1.0, 1.0);
     Vec3::new(offset(WEST, EAST), 0.0, offset(NORTH, SOUTH))
 }
@@ -190,6 +196,15 @@ mod tests {
         assert!(toe.x > 0.28 && toe.y > 0.28);
         assert_eq!(corner(0x87, 0, h), Vec3::ZERO);
         assert_eq!(edge_extension(0x05), -Vec3::X * 0.375);
+    }
+
+    #[test]
+    fn a_bank_overhang_pins_both_the_terrain_and_the_water_sheet() {
+        // West soil, east water. Moving one upper block east leaves it
+        // unsupported. The same lock must hold for both sides of the seam.
+        assert_eq!(edge_extension(0x15), -Vec3::X * 0.375);
+        assert_eq!(corner(0x25, 0x0a, seed([8, 5, 8])), Vec3::ZERO);
+        assert_eq!(edge_extension(0x25), Vec3::ZERO);
     }
 
     #[test]

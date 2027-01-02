@@ -244,7 +244,7 @@ impl Landscape {
                 let node = cell + IVec3::new(rel.x as i32, 1, rel.z as i32);
                 match self.stencil(pad, node) {
                     Some((mask, water)) if ((mask & 15) | water) == 15 && mask & 15 != 0 => {
-                        surface::edge_extension(mask & 15)
+                        surface::edge_extension(mask)
                     }
                     _ => Vec3::ZERO,
                 }
