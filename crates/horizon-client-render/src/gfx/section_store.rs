@@ -95,6 +95,11 @@ impl Renderer {
                 mesh,
             );
         }
+        // before_mesh released the prior section and its patches. A failed
+        // upload must leave neither floating grass nor stale patches.
+        if section.is_some() && !mesh.blades.is_empty() {
+            self.riverlight_patches.insert(key, mesh.blades.clone());
+        }
         let drawn = section.is_some() || facts.empty;
         if drawn {
             self.upload_retries.uploaded(key);
@@ -506,6 +511,9 @@ impl Renderer {
         lists.draw(pass, indirect, base, first, count, pulled);
     }
     pub(super) fn release_section(&mut self, key: SectionKey) {
+        if !self.riverlight_patches.is_empty() {
+            self.riverlight_patches.remove(&key);
+        }
         if let Some(s) = self.sections.remove(key) {
             self.release_mesh(s);
         }
@@ -978,7 +986,9 @@ impl Renderer {
         self.newest_upload = None;
         self.newest_lod_fade = None;
         self.block_entity_revision = next_block_entity_revision();
+        self.riverlight_patches.clear();
         self.light_blocks.clear();
+        self.riverlight_patches.shrink_to_fit();
         self.light_blocks.shrink_to_fit();
         self.light_revision += 1;
         self.sections.clear();
@@ -1399,6 +1409,9 @@ impl Renderer {
                     self.block_entity_section_revisions.remove(&key);
                     self.block_entity_marks.get_mut().sections.remove(&key);
                 }
+                if !self.riverlight_patches.is_empty() {
+                    self.riverlight_patches.remove(&key);
+                }
                 if self.light_blocks.remove(&key).is_some() {
                     self.light_revision += 1;
                 }
@@ -1447,6 +1460,7 @@ impl Renderer {
             self.block_entity_revision = next_block_entity_revision();
         }
         let before = self.light_blocks.len();
+        self.riverlight_patches.retain(|key, _| kept(key));
         self.light_blocks.retain(|key, _| kept(key));
         self.light_revision += (before - self.light_blocks.len()) as u64;
         self.section_uploaded
@@ -1509,6 +1523,7 @@ impl Renderer {
         self.block_entity_section_revisions.shrink_to_fit();
         self.block_entity_membership_revisions.shrink_to_fit();
         self.section_uploaded.shrink_to_fit();
+        self.riverlight_patches.shrink_to_fit();
         self.light_blocks.shrink_to_fit();
         self.occlusion.shrink_to_fit();
         if let Some(gpu) = &mut self.gpu_culling {

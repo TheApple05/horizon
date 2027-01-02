@@ -49,7 +49,7 @@ struct HorizonMaterialOut {
     // fragment finds it).
     @location(12) base: vec3<f32>,
     @location(13) displaced: f32,
-    @location(14) @interpolate(flat) normal: vec3<f32>,@lit_varying@
+    @location(14) @normal_interp@normal: vec3<f32>,@lit_varying@
 }@lit_fn@
 // `slot`: the look address of the quad (`horizon_look`).
 fn horizon_material_vertex(position: vec3<f32>, uv: vec2<f32>, layer: u32, color: vec4<f32>,
@@ -161,7 +161,7 @@ fn horizon_block_sample(uv: vec2<f32>, layer: u32, lod: f32) -> vec4<f32> {
     }
 }
 fn horizon_material_color(in: HorizonMaterialOut, translucent: bool) -> vec4<f32> {
-    let albedo = horizon_terrain_sprite(in.uv, in.layer & 0x7fffu);
+    @material_albedo@
     horizon_block_layer = in.layer & 0x7fffu;
     // The mip level of this point in the texture: its texels, as the sampler would pick.
     let texels = in.uv * horizon_block_size();
@@ -174,7 +174,7 @@ fn horizon_material_color(in: HorizonMaterialOut, translucent: bool) -> vec4<f32
     let tint = select(in.tint.rgb, unpack4x8unorm(in.look_tint).rgb, code != 0u);
     let horizon_shaded = vec4(horizon_line_in(in.tint.rgb), 1.0);
     // `[displacement]`'s grid hands down its face's normal: its relief is the pack's to shade.
-    let normal = select(horizon_material_normal(in.position), in.normal,
+    let normal = select(horizon_material_normal(in.position), @material_normal@,
         dot(in.normal, in.normal) > 0.5);
     horizon_material_face_normal = normal;
 @surface_reset@
@@ -743,6 +743,7 @@ fn shader_source(
         (vertex, displaced, shaded, light, lit),
         linear,
         SurfaceTargets::default(),
+        false,
     )
 }
 
@@ -755,6 +756,7 @@ fn shader_source_with(
     (vertex, displaced, shaded, light, lit): Inputs,
     linear: bool,
     targets: SurfaceTargets,
+    blades: bool,
 ) -> String {
     let shaded = |text: &str| {
         let text = horizon_shader_api::stages::shaded_entries(text, shaded);
@@ -766,6 +768,29 @@ fn shader_source_with(
     // The LabPBR maps in the frame's group, read by the prelude's `block_normal_map` and its
     // kin, and by a tracing stage's `hit_normal_map`.
     let pbr = horizon_shader_api::stages::PBR_MAPS_TERRAIN;
+    // The renderer's blade triangles carry their own colour and smooth per-vertex normals.
+    // The shader override lets the driver eliminate the sprite read on their pipeline.
+    let entries = if blades {
+        ENTRIES
+            .replace("@normal_interp@", "")
+            .replace(
+                "@material_albedo@",
+                "var albedo = vec4(1.0);
+    if !horizon_blade_geometry { albedo = horizon_terrain_sprite(in.uv, in.layer & 0x7fffu); }",
+            )
+            .replace(
+                "@material_normal@",
+                "select(in.normal, normalize(in.normal), horizon_blade_geometry)",
+            )
+    } else {
+        ENTRIES
+            .replace("@normal_interp@", "@interpolate(flat) ")
+            .replace(
+                "@material_albedo@",
+                "let albedo = horizon_terrain_sprite(in.uv, in.layer & 0x7fffu);",
+            )
+            .replace("@material_normal@", "in.normal")
+    };
     format!(
         "{source}\n// Horizon's terrain (terrain.wgsl)\n{}{}{}{}{}{}{}{pbr}{}{}",
         vanilla_terrain(),
@@ -787,7 +812,7 @@ fn shader_source_with(
         layer_table("horizon_sprite_tags", tags),
         layer_table("horizon_sprite_material", materials),
         section_corner(),
-        surface_marks(&shaded(ENTRIES), targets),
+        surface_marks(&shaded(&entries), targets),
         super::displace::RELIEF,
         if displaced {
             lit_marks(&(super::displace::GRID.to_owned() + DISPLACED_ENTRIES), lit)
@@ -838,7 +863,7 @@ fn mesh_shader_source_with(
     invariant: bool,
     targets: SurfaceTargets,
 ) -> String {
-    let mut base = shader_source_with(source, tags, materials, inputs, linear, targets);
+    let mut base = shader_source_with(source, tags, materials, inputs, linear, targets, false);
     if !invariant {
         base = base.replacen(
             "@builtin(position) @invariant clip: vec4<f32>,",
@@ -866,6 +891,7 @@ fn module(
         inputs,
         linear,
         SurfaceTargets::default(),
+        None,
     )
 }
 
@@ -877,7 +903,20 @@ fn module_with(
     inputs: Inputs,
     linear: bool,
     targets: SurfaceTargets,
+    blades: Option<super::riverlight::Settings>,
 ) -> Result<naga::Module, String> {
-    let text = shader_source_with(source, tags, materials, inputs, linear, targets);
+    let mut text = shader_source_with(
+        source,
+        tags,
+        materials,
+        inputs,
+        linear,
+        targets,
+        blades.is_some(),
+    );
+    if let Some(settings) = blades {
+        text.push_str("\noverride horizon_blade_geometry: bool = false;\n");
+        settings.append(&mut text, false);
+    }
     naga::front::wgsl::parse_str(&text).map_err(|e| format!("{file}: {}", e.emit_to_string(&text)))
 }

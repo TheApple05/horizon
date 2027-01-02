@@ -198,8 +198,19 @@ impl Renderer {
             .values()
             .map(|s| s.animated_layers.len() * size_of::<u16>())
             .sum();
+        let patches = self.riverlight_patches.capacity()
+            * (size_of::<SectionKey>() + size_of::<Vec<crate::mesher::BladePatch>>() + 1)
+            + self
+                .riverlight_patches
+                .values()
+                .map(Vec::capacity)
+                .sum::<usize>()
+                * size_of::<crate::mesher::BladePatch>();
         [
-            ("resident_sections", self.sections.heap_bytes() + animated),
+            (
+                "resident_sections",
+                self.sections.heap_bytes() + animated + patches,
+            ),
             ("far_tiles", self.lods.heap_bytes()),
             ("block_entities", lists(&self.block_entities)),
             (

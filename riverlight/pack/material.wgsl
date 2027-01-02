@@ -17,18 +17,28 @@ fn material(input: MaterialInput) -> Surface {
     let p = input.position;
     let pixel = max(length(dpdx(p)),length(dpdy(p)));
     let shade = visibility(p,input.normal,input.light.y)*cloud_visibility(p);
-    let map = block_normal_map(input.uv);
-    let spec = block_specular_map(input.uv);
     if input.fluid==1u { return water(input,shade); }
+    let blade = input.material==3u;
+    var map = vec4f(.5,.5,1.,1.);
+    // The indexed blade draw supplies procedural albedo, AO and roughness.
+    var spec = vec4f(1.-input.displaced,.035,0.,0.);
+    if !blade {
+        map = block_normal_map(input.uv);
+        spec = block_specular_map(input.uv);
+    }
 
     let t = input.tangent.xyz;
     let b = cross(input.normal,t)*input.tangent.w;
     let xy = map.rg*2.-1.;
     let z = sqrt(max(.02,1.-dot(xy,xy)));
     var n = input.normal;
-    if USE_NORMALS && block_pbr_maps() { n = normalize(n*z+t*xy.x+b*xy.y); }
+    if blade {
+        n = normalize(n);
+        if dot(n,p)>0. { n = -n; }
+    }
+    if !blade && USE_NORMALS && block_pbr_maps() { n = normalize(n*z+t*xy.x+b*xy.y); }
     var ao = input.ao*mix(1.,map.b,.62);
-    var color = input.albedo.rgb*input.tint.rgb;
+    var color = select(input.albedo.rgb,vec3f(1.),blade)*input.tint.rgb;
     var gloss = spec.r;
     if input.material==4u || input.material==5u {
         let stone = outcrop(input,pixel);
@@ -75,7 +85,7 @@ fn material(input: MaterialInput) -> Surface {
     let source = select(0.,input.emission,input.light_source_whole || max(color.r,max(color.b,color.g))>=input.light_source_threshold);
     let radiance = color*max(glow,source)*3.2*LANTERN_GLARE;
     let sheen = sky_light()*input.light.y*gloss*gloss*(f0+(1.-f0)*pow(1.-nv,5.));
-    var alpha = input.albedo.a;
+    var alpha = select(input.albedo.a,1.,blade);
     var lit = ambient+solar+radiance+sheen;
     if input.material==6u && input.translucent {
         let q = fract(p + frame.camera_fraction);
@@ -87,7 +97,8 @@ fn material(input: MaterialInput) -> Surface {
             let gap = min(edge,1.-edge)-thickness;
             let width = max(.00001,pixel);
             let bar = 1.-smoothstep(-.5*width,.5*width,min(gap.x,gap.y));
-            let stain = cloud_field((p.xy+frame.camera_position.xy)*.125).b;
+            let local = p.xy+frame.camera_fraction.xy+vec2f(frame.camera_block.xy & vec2i(7));
+            let stain = cloud_field(local*.125).b;
             let oxide = mix(vec3f(.038,.030,.023),vec3f(.155,.093,.041),stain*.65);
             let metal_color = oxide*(sky_irradiance+torch+direct_light()*max(0.,nl)*shade);
             lit = mix(lit,metal_color,bar);

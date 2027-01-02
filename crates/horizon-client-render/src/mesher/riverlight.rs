@@ -1,6 +1,7 @@
 //! Optional Riverlight geometry. All state belongs to the loaded pack and all
 //! vertices belong to the worker's section. No registration, networking,
 //! collision, block updates or save data are involved.
+pub(crate) mod blades;
 mod cover;
 mod grove;
 mod surface;
@@ -54,6 +55,15 @@ impl Kind {
     fn ground(self) -> bool {
         matches!(self, Self::Rock | Self::Soil | Self::Meadow | Self::Sand)
     }
+}
+
+/// Coordinates and appearance of the block just baked by the base mesher.
+pub(super) struct BakedBlock {
+    pub cell: [i32; 3],
+    pub world: [i32; 3],
+    pub id: u32,
+    pub distant: bool,
+    pub tint: Option<u32>,
 }
 
 pub(crate) struct Landscape {
@@ -243,7 +253,6 @@ impl Landscape {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn shape(
         &self,
         mesher: &Mesher<'_>,
@@ -251,12 +260,15 @@ impl Landscape {
         center: &Chunk,
         out: &mut SectionMesh,
         start: [usize; 2],
-        pos: [i32; 3],
-        world: [i32; 3],
-        id: u32,
-        distant: bool,
-        tint: Option<u32>,
+        block: BakedBlock,
     ) {
+        let BakedBlock {
+            cell,
+            world,
+            id,
+            distant,
+            tint,
+        } = block;
         let kind = self.kinds[id as usize];
         if kind == Kind::Fixed || out.solid.len() == start[0] && out.translucent.len() == start[1] {
             return;
@@ -264,7 +276,7 @@ impl Landscape {
         let site = Site {
             landscape: self,
             pad,
-            cell: IVec3::from_array(pos),
+            cell: IVec3::from_array(cell),
             origin: IVec3::from_array(world),
             random: seed(world),
             mesher,
@@ -278,9 +290,12 @@ impl Landscape {
             k if k.ground() && self.settings.landforms => {
                 let mut offsets = [None; 8];
                 let mut top = None;
+                let mut shoulders = [None; 4];
+                let sample_sides = k == Kind::Meadow && self.settings.blades && !distant;
                 for group in [&mut out.solid[start[0]..], &mut out.translucent[start[1]..]] {
-                    for quad in group.chunks_exact_mut(4) {
+                    for quad in group.as_chunks_mut::<4>().0 {
                         let mut up = true;
+                        let mut corners = 0u8;
                         for v in &mut *quad {
                             let p = Vec3::from_array(v.pos);
                             let d = p - site.cell.as_vec3();
@@ -290,6 +305,7 @@ impl Landscape {
                             }
                             up &= d.y == 1.0;
                             let slot = (d.x + 2.0 * d.z + 4.0 * d.y) as usize;
+                            corners |= 1 << slot;
                             let delta = offsets[slot]
                                 .get_or_insert_with(|| site.displacement(d.as_ivec3()));
                             v.pos = (p + *delta).to_array();
@@ -299,6 +315,19 @@ impl Landscape {
                                 std::array::from_fn(|i| Vec3::from_array(quad[i].pos));
                             let original = vertices.map(|p| p.round());
                             top = Some((vertices, original));
+                        } else if sample_sides {
+                            // One host per full side even with an overlay.
+                            // The original corner order retains its diagonal.
+                            let side = match corners {
+                                0x55 => 0,
+                                0xaa => 1,
+                                0x33 => 2,
+                                0xcc => 3,
+                                _ => continue,
+                            };
+                            shoulders[side].get_or_insert_with(|| {
+                                std::array::from_fn(|i| Vec3::from_array(quad[i].pos))
+                            });
                         }
                     }
                 }
@@ -312,7 +341,7 @@ impl Landscape {
                             Kind::Open | Kind::Water | Kind::Herb { .. }
                         )
                     {
-                        site.cover(out, vertices, kind, tint.unwrap_or(0x87ae58));
+                        site.cover(out, vertices, kind, tint.unwrap_or(0x87ae58), &shoulders);
                     }
                 }
             }

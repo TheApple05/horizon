@@ -21,6 +21,7 @@ pub mod packed;
 mod pane;
 pub mod part_tables;
 pub(crate) mod riverlight;
+pub(crate) use riverlight::blades::{BLADE_BUCKETS, BladeInstance, BladePatch, MAX_BLADES};
 mod sides;
 use crate::connected::{Pick, TileLayer};
 use crate::{
@@ -120,6 +121,8 @@ pub struct SectionMesh {
     /// Blocks that give off light (world position, state id), for the colour of block light
     /// Horizon's shader packs read (`gfx::block_light`).
     pub lights: Vec<([i32; 3], u32)>,
+    /// Riverlight grass hosts. The renderer expands these into instanced blades nearby.
+    pub(crate) blades: Vec<BladePatch>,
     /// Sprite layers emitted while building this mesh. Kept distinct before
     /// upload so the renderer does not rescan every terrain vertex.
     pub sprite_layers: Vec<u16>,
@@ -155,6 +158,7 @@ impl Default for SectionMesh {
             visibility: ALL_VISIBLE,
             block_entities: Vec::new(),
             lights: Vec::new(),
+            blades: Vec::new(),
             sprite_layers: Vec::new(),
             bounds: None,
             keep: false,
@@ -815,15 +819,17 @@ impl Mesher<'_> {
                             center,
                             &mut out,
                             start,
-                            [x, y, z],
-                            [world.x, world.y, world.z],
-                            id,
-                            drop_small_plants,
-                            tint0.flatten().or_else(|| {
-                                landscape
-                                    .needs_grass_tint(id)
-                                    .then(|| tints.get(Resolver::Grass, x, y, z))
-                            }),
+                            riverlight::BakedBlock {
+                                cell: [x, y, z],
+                                world: [world.x, world.y, world.z],
+                                id,
+                                distant: drop_small_plants,
+                                tint: tint0.flatten().or_else(|| {
+                                    landscape
+                                        .needs_grass_tint(id)
+                                        .then(|| tints.get(Resolver::Grass, x, y, z))
+                                }),
+                            },
                         );
                     }
                     if self.looks {

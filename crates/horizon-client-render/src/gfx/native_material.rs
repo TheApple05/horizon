@@ -108,6 +108,8 @@ pub struct MaterialMeshPipelines {
 /// renderer's instanced draws and, where they run, its flat ones.
 pub struct MaterialPipelines {
     pub solid: wgpu::RenderPipeline,
+    pub blades: Option<wgpu::RenderPipeline>,
+    pub blades_msaa: Option<wgpu::RenderPipeline>,
     pub translucent: wgpu::RenderPipeline,
     pub flat: Option<(wgpu::RenderPipeline, wgpu::RenderPipeline)>,
     /// `solid` and the flat solid pipeline at four samples, for 4x MSAA; none with

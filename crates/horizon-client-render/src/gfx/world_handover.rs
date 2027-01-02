@@ -122,6 +122,7 @@ impl Renderer {
             section_uploaded,
             newest_upload,
             newest_lod_fade,
+            riverlight_patches,
             light_blocks,
             light_revision,
             ray_scene,

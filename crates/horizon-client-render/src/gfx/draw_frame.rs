@@ -319,6 +319,12 @@ impl Renderer {
         // still switch GPU culling off.
         let radius = (frame.detail_distance / 16.0) as i32;
         let displaced = self.executor.is_some_and(|c| c.displacement);
+        // Blade patches need the CPU walk's complete section list even without a shadow pass.
+        let blade_pack = self
+            .external
+            .as_deref()
+            .and_then(|p| (p as &dyn std::any::Any).downcast_ref::<native_pack::NativePack>())
+            .is_some_and(|p| p.blades.is_some());
         // A warped world is culled on the CPU, whose tests bend each box (`Frustum::warped`);
         // GPU culling's boxes stay flat.
         let eligible = self.mesh_terrain.is_none()
@@ -329,6 +335,7 @@ impl Renderer {
             && shadow_view.is_none()
             && mirror_plane.is_none()
             && !displaced
+            && !blade_pack
             && !gpu_culling::looks_lose_base_vertex(
                 &self.info,
                 self.terrain_encoding.looks.terrain,
@@ -592,6 +599,29 @@ impl Renderer {
             }
         }
         let listed = visible.len() + visible_lods.len();
+        if !frame.title
+            && blade_pack
+            && let Some(pack) = self.external.as_deref_mut().and_then(|p| {
+                (p as &mut dyn std::any::Any).downcast_mut::<native_pack::NativePack>()
+            })
+            && let Some(blades) = &mut pack.blades
+            && !blades.prepare(
+                &self.device,
+                &self.queue,
+                &self.riverlight_patches,
+                Frusta(view, mirror),
+                &visible,
+                &shadow_visible,
+            )
+        {
+            return self.abandon_frame(frame_targets::Abandoned::grown(
+                encoder,
+                copies,
+                surface_frame,
+                fg_frames,
+                backstop,
+            ));
+        }
         let shadow_lod_base = listed;
         let shadow_base = listed + shadow_lods.len();
         let viewed = shadow_base + shadow_visible.len();

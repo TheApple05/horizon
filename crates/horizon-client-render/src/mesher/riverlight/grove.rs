@@ -241,7 +241,7 @@ impl Site<'_> {
         });
         let mut sprig = None;
         for group in [&mut out.solid[start[0]..], &mut out.translucent[start[1]..]] {
-            for quad in group.chunks_exact_mut(4) {
+            for quad in group.as_chunks_mut::<4>().0 {
                 for v in &mut *quad {
                     let p = Vec3::from_array(v.pos);
                     // The pack's folded crown cards extend past the block

@@ -93,6 +93,16 @@ impl SectionMesh {
     /// boundary when shader packs with vertex displacement (e.g. waving foliage, water) are active.
     pub const BOUNDS_PAD: f32 = 0.5;
 
+    fn bounds_padding(&self) -> glam::Vec3 {
+        // A seed head can extend 0.75 blocks from its root under wind.
+        // Include the basal offset and lateral width in both culling paths.
+        glam::Vec3::splat(if self.blades.is_empty() {
+            Self::BOUNDS_PAD
+        } else {
+            0.8
+        })
+    }
+
     /// Retain geometry capacity after an upload, but none of its old contents.
     pub fn clear(&mut self) {
         self.solid.clear();
@@ -113,6 +123,7 @@ impl SectionMesh {
         self.merge = false;
         self.block_entities.clear();
         self.lights.clear();
+        self.blades.clear();
         self.sprite_layers.clear();
         self.sides = Sides::default();
         self.visibility = ALL_VISIBLE;
@@ -135,6 +146,7 @@ impl SectionMesh {
             + self.solid_tints.capacity() * std::mem::size_of::<u32>()
             + self.solid_greedy.capacity() * std::mem::size_of::<[u8; 2]>()
             + self.block_entities.capacity() * std::mem::size_of::<([i32; 3], u32)>()
+            + self.blades.capacity() * std::mem::size_of::<BladePatch>()
             + self.lights.capacity() * std::mem::size_of::<([i32; 3], u32)>()
             + self.sprite_layers.capacity() * std::mem::size_of::<u16>()
     }
@@ -242,7 +254,7 @@ impl SectionMesh {
             min = min.min(p);
             max = max.max(p);
         }
-        let pad = glam::Vec3::splat(Self::BOUNDS_PAD);
+        let pad = self.bounds_padding();
         [min - pad, max + pad]
     }
 
@@ -810,7 +822,7 @@ impl SectionMesh {
             min = min.min(p);
             max = max.max(p);
         }
-        let pad = glam::Vec3::splat(Self::BOUNDS_PAD);
+        let pad = self.bounds_padding();
         Some([glam::Vec3::from(min) - pad, glam::Vec3::from(max) + pad])
     }
 }

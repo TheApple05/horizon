@@ -1035,6 +1035,17 @@ impl Renderer {
                 pass.set_bind_group(0, &self.group, &[]);
                 n.draw_displaced(&mut pass, m);
             }
+            if !pack_draws_terrain
+                && let Some(pack) = native.and_then(|n| {
+                    (n as &dyn std::any::Any).downcast_ref::<native_pack::NativePack>()
+                })
+                && pack.blades.is_some()
+            {
+                pass.stage(self.own_timing.as_mut(), "Riverlight blades");
+                pass.set_bind_group(0, &self.group, &[]);
+                pack.draw_blades(&mut pass, msaa.is_some());
+                pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
+            }
             if let Some(msaa) = msaa {
                 drop(pass);
                 msaa.resolve(

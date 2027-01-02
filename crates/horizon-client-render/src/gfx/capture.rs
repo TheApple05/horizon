@@ -87,6 +87,7 @@ fn copy(mesh: &SectionMesh) -> SectionMesh {
         translucent_looks: mesh.translucent_looks.clone(),
         visibility: mesh.visibility,
         block_entities: mesh.block_entities.clone(),
+        blades: mesh.blades.clone(),
         lights: mesh.lights.clone(),
         sprite_layers: mesh.sprite_layers.clone(),
         bounds: mesh.bounds,
@@ -266,6 +267,8 @@ struct MeshRecord {
     sides: Sides,
     visibility: u64,
     block_entities: Vec<([i32; 3], u32)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    blades: Vec<crate::mesher::BladePatch>,
     lights: Vec<([i32; 3], u32)>,
     sprite_layers: Vec<u16>,
     bounds: Option<[[f32; 3]; 2]>,
@@ -294,6 +297,7 @@ fn write_meshes<'m>(
             sides: mesh.sides,
             visibility: mesh.visibility,
             block_entities: mesh.block_entities.clone(),
+            blades: mesh.blades.clone(),
             lights: mesh.lights.clone(),
             sprite_layers: mesh.sprite_layers.clone(),
             bounds: mesh
@@ -337,6 +341,7 @@ pub fn read_meshes(
                 translucent,
                 visibility: record.visibility,
                 block_entities: record.block_entities,
+                blades: record.blades,
                 lights: record.lights,
                 sprite_layers: record.sprite_layers,
                 bounds: record

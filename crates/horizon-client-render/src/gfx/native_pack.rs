@@ -73,6 +73,7 @@ pub(super) fn checked<T>(device: &wgpu::Device, create: impl FnOnce() -> T) -> R
 
 pub struct NativePack {
     pub frame: NativeFrame,
+    pub(super) blades: Option<Box<super::riverlight::Blades>>,
     pub sky: Option<NativeSky>,
     pub material: Option<NativeMaterial>,
     pub entity: Option<NativeEntity>,
@@ -522,6 +523,8 @@ impl NativePack {
         let kept =
             super::native_post::kept::Signature::of(&report, constants, terrain.sprite_textures);
         let textures = super::native_post::pack_textures(device, queue, &report, terrain);
+        let blades = super::riverlight::Settings::for_pack(&report.manifest.id, constants)
+            .filter(|_| report.manifest.material.is_some());
         check_cancelled(cancel)?;
         // `[shadow]`, unless its option is off, at the size its options pick.
         let chosen = report
@@ -653,6 +656,7 @@ impl NativePack {
                     vertex,
                     constants,
                     grid,
+                    blades,
                 )?;
                 shadow.entities = option_on(constants, s.entities_option.as_ref());
                 shadow.moving |= report.shadow_animated;
@@ -772,6 +776,7 @@ impl NativePack {
                     displaced.as_ref(),
                     kept,
                     targets,
+                    blades,
                 )
             })
             .transpose()?;
@@ -869,6 +874,7 @@ impl NativePack {
         frame.shadow_keepable =
             displacement.is_none() && shadow.as_ref().is_some_and(|s| !s.moving);
         let pack = Self {
+            blades: blades.map(|settings| super::riverlight::Blades::new(device, settings)),
             traces: report.manifest.ray_tracing.is_some(),
             looks: terrain.looks.is_some(),
             jitter: match &report.manifest.jitter {
@@ -2343,6 +2349,148 @@ reads = ["hits"]
             layout: globals,
             entries: &entries,
         })
+    }
+
+    /// Draw a procedural patch without binding the terrain page or its quad looks.
+    /// The world and shadow passes both use the renderer's real frame bind groups.
+    #[test]
+    fn riverlight_draws_indexed_patches_into_the_world_and_shadow_map() {
+        let _gpu = crate::gfx::test_gpu::lock();
+        let Some((adapter, device, queue)) = full_device() else {
+            return;
+        };
+        if device.limits().max_sampled_textures_per_shader_stage < 19 {
+            crate::gfx::test_gpu::skip_or_fail(format_args!("native material texture limit"));
+            return;
+        }
+        let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let (globals, empty) = terrain_layouts(&device);
+        let entities = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: None,
+            entries: &super::super::entity_binding_entries(),
+        });
+        let retained = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: None,
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            }],
+        });
+        let rgba = wgpu::TextureFormat::Rgba8Unorm;
+        let depth_format = wgpu::TextureFormat::Depth32Float;
+        let looks = adapter
+            .get_downlevel_capabilities()
+            .flags
+            .contains(wgpu::DownlevelFlags::VERTEX_STORAGE)
+            .then(|| super::super::looks::layout(&device));
+        let supports_msaa = adapter.get_info().backend != wgpu::Backend::Gl
+            && [rgba, depth_format].into_iter().all(|format| {
+                adapter
+                    .get_texture_format_features(format)
+                    .flags
+                    .contains(wgpu::TextureFormatFeatureFlags::MULTISAMPLE_X4)
+            });
+        let shape = TerrainShape {
+            entities: &entities,
+            retained_entities: &retained,
+            msaa: supports_msaa,
+            looks: looks.as_ref(),
+            ..terrain_shape(&globals, &empty)
+        };
+        let manifest = "schema = 1\nid = \"riverlight\"\nname = \"Test\"\nversion = \"1\"\napi = \"0.2\"\n\
+            [material]\nfile = \"material.wgsl\"\n[vertex]\nfile = \"vertex.wgsl\"\n[shadow]\nresolution = 256\n";
+        let files = [
+            (MANIFEST, manifest),
+            ("material.wgsl", "fn material(m: MaterialInput) -> Surface { return Surface(m.tint); }"),
+            ("vertex.wgsl", "fn vertex(v: VertexInput) -> vec3f { return v.position + frame.camera_fraction*0.; }"),
+        ].map(|(n,t)| (n.to_owned(), t.as_bytes().to_vec())).into();
+        let report = check(&Pack::from_files(files).unwrap()).unwrap();
+        let (mut pack, _) =
+            NativePack::new(&device, &queue, &shape, report, &[], Default::default()).unwrap();
+        pack.blades.as_mut().unwrap().test_patch(&device, &queue);
+        let sampled = wgpu::TextureUsages::TEXTURE_BINDING;
+        let array =
+            test_texture(&device, rgba, 2, sampled).create_view(&wgpu::TextureViewDescriptor {
+                dimension: Some(wgpu::TextureViewDimension::D2Array),
+                ..Default::default()
+            });
+        let plain = test_texture(&device, rgba, 1, sampled).create_view(&Default::default());
+        let sampler = device.create_sampler(&Default::default());
+        let uniform = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: 16384,
+            usage: wgpu::BufferUsages::UNIFORM,
+            mapped_at_creation: false,
+        });
+        let terrain = terrain_group(&device, &globals, &uniform, &sampler, &plain, &array);
+        let mut encoder = device.create_command_encoder(&Default::default());
+        let shadow = pack.shadow.as_ref().unwrap();
+        assert!(shadow.moving);
+        {
+            let mut pass = pack
+                .frame
+                .shadow_map
+                .begin(&mut encoder, "blade shadow test", None);
+            pass.set_bind_group(0, &terrain, &[]);
+            pack.blades.as_ref().unwrap().draw(
+                &mut pass,
+                shadow.blades.as_ref().unwrap(),
+                &shadow.group,
+                true,
+            );
+        }
+        let pipelines = pack.terrain().unwrap().0;
+        assert!(pipelines.blades.is_some());
+        assert_eq!(pipelines.blades_msaa.is_some(), supports_msaa);
+        for samples in [1, 4].into_iter().filter(|s| *s == 1 || supports_msaa) {
+            let target = |format| {
+                device
+                    .create_texture(&wgpu::TextureDescriptor {
+                        label: None,
+                        size: wgpu::Extent3d {
+                            width: 4,
+                            height: 4,
+                            depth_or_array_layers: 1,
+                        },
+                        mip_level_count: 1,
+                        sample_count: samples,
+                        dimension: wgpu::TextureDimension::D2,
+                        format,
+                        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                        view_formats: &[],
+                        texture_binding_view_dimension: None,
+                    })
+                    .create_view(&Default::default())
+            };
+            let (color, depth) = (target(rgba), target(depth_format));
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &color,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: Default::default(),
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &depth,
+                    depth_ops: Some(Default::default()),
+                    stencil_ops: None,
+                }),
+                ..Default::default()
+            });
+            pass.set_bind_group(0, &terrain, &[]);
+            pack.draw_blades(&mut pass, samples == 4);
+        }
+        queue.submit([encoder.finish()]);
+        device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        if let Some(error) = pollster::block_on(scope.pop()) {
+            panic!("{error}");
+        }
     }
 
     /// A pack whose terrain takes the quads' looks (`TerrainShape::looks`): its material,

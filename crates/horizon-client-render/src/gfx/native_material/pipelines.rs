@@ -13,6 +13,7 @@ impl NativeMaterial {
         displaced: Option<&DisplacedShape<'_>>,
         kept: Option<StageReads>,
         targets: SurfaceTargets,
+        blades: Option<super::riverlight::Settings>,
     ) -> Result<Self, String> {
         let writes_surface = writes_surface(&stage.source, targets);
         let writes_albedo = targets.albedo;
@@ -27,7 +28,15 @@ impl NativeMaterial {
                 targets,
             );
             let terrain = (shape, displaced, constants);
-            Self::pipelines(device, terrain, (stage, source), group, flags, linear)
+            Self::pipelines(
+                device,
+                terrain,
+                (stage, source),
+                group,
+                flags,
+                linear,
+                blades,
+            )
         };
         let limits = device.limits();
         if let Some(why) = (kept.as_ref()).and_then(|k| k.over(frame, &terrain_entries(), &limits))
@@ -131,6 +140,7 @@ impl NativeMaterial {
             SurfaceTargets,
         ),
         linear: bool,
+        blades: Option<super::riverlight::Settings>,
     ) -> Result<MaterialPipelines, String> {
         let source = &(source.to_owned() + super::looks::wgsl(shape.looks.is_some()));
         let inputs = (
@@ -148,6 +158,7 @@ impl NativeMaterial {
             inputs,
             linear_frame,
             targets,
+            blades,
         )?;
         let mut constants = present_constants(&module, constants);
         let sprite_names = [
@@ -175,18 +186,18 @@ impl NativeMaterial {
             constants.push(("horizon_displace_cells", f64::from(d.cells)));
             constants.push(("horizon_displace_steps", f64::from(u8::from(d.steps))));
         }
-        let (solid, translucent, flat, msaa, displaced, depth, plain) =
+        let (solid, translucent, flat, msaa, displaced, depth, plain, blade, blades_msaa) =
             super::native_pack::checked(device, || {
                 let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
                     label: Some(&super::dx12_compiler::module_label(&stage.label)),
                     source: wgpu::ShaderSource::Naga(std::borrow::Cow::Owned(module)),
                 });
-                let layout = |flat: Option<&wgpu::BindGroupLayout>| {
+                let layout = |flat: Option<&wgpu::BindGroupLayout>, looks: bool| {
                     let mut groups: [Option<&wgpu::BindGroupLayout>; GROUP as usize + 1] =
                         Default::default();
                     groups[0] = Some(shape.globals);
                     groups[1] = flat;
-                    groups[super::looks::GROUP as usize] = shape.looks;
+                    groups[super::looks::GROUP as usize] = shape.looks.filter(|_| looks);
                     groups[GROUP as usize] = Some(frame_group);
                     device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                         label: Some("Native shader pack terrain"),
@@ -215,6 +226,10 @@ impl NativeMaterial {
                                 samples: u32,
                                 depth: Depth| {
                     let mut constants = constants.clone();
+                    let blade = vertex == super::riverlight::VERTEX;
+                    if blades.is_some() {
+                        constants.push(("horizon_blade_geometry", f64::from(u8::from(blade))));
+                    }
                     if staged {
                         let translucent = fragment == "horizon_material_fs_translucent";
                         constants.push((
@@ -261,7 +276,7 @@ impl NativeMaterial {
                             buffers,
                         },
                         primitive: wgpu::PrimitiveState {
-                            cull_mode: Some(wgpu::Face::Back),
+                            cull_mode: (!blade).then_some(wgpu::Face::Back),
                             ..Default::default()
                         },
                         depth_stencil: Some(wgpu::DepthStencilState {
@@ -298,11 +313,26 @@ impl NativeMaterial {
                     })
                 };
                 let blend = Some(wgpu::BlendState::ALPHA_BLENDING);
-                let instanced = layout(None);
+                let instanced = layout(None, true);
+                let blade_layout = blades.map(|_| layout(None, false));
+                let blade_with = |fragment, samples| {
+                    blade_layout.as_ref().map(|layout| {
+                        pipeline(
+                            layout,
+                            super::riverlight::VERTEX,
+                            &[Some(super::riverlight::layout())],
+                            fragment,
+                            None,
+                            samples,
+                            Depth::Write,
+                        )
+                    })
+                };
+                let blade = blade_with("horizon_blade_fs", 1);
                 let buffers = [Some(vertices.clone()), Some(instances.clone())];
                 // With flat draws' page groups the solid draws read the page themselves
                 // (`SECTION_CORNER`), in either layout of the solid quads, as the renderer's do.
-                let paged = shape.flat.map(|group| layout(Some(group)));
+                let paged = shape.flat.map(|group| layout(Some(group), true));
                 let origins = [None, Some(instances)];
                 // The solid draws' pipeline, single-sampled or 4x MSAA's (`horizon_material_fs_msaa`).
                 // Under `coverage = engine`, the solid draws go through a depth pre-pass
@@ -384,7 +414,12 @@ impl NativeMaterial {
                         prepass.then(|| msaa_with("horizon_material_fs_depth_msaa", Depth::Write));
                     let plain =
                         prepass.then(|| msaa_with("horizon_material_fs_msaa", Depth::Write));
-                    (colour, depth, plain)
+                    (
+                        colour,
+                        depth,
+                        plain,
+                        blade_with("horizon_material_fs_msaa", samples),
+                    )
                 });
                 let msaa_internal = pollster::block_on(msaa_internal.pop());
                 let msaa = match msaa_internal.or(pollster::block_on(msaa_scope.pop())) {
@@ -397,14 +432,14 @@ impl NativeMaterial {
                     }
                     None => msaa,
                 };
-                let (msaa, msaa_depth, msaa_plain) = msaa
-                    .map_or((None, None, None), |(shaded, depth, plain)| {
-                        (Some(shaded), depth, plain)
+                let (msaa, msaa_depth, msaa_plain, blades_msaa) = msaa
+                    .map_or((None, None, None, None), |(shaded, depth, plain, blade)| {
+                        (Some(shaded), depth, plain, blade)
                     });
                 // The grid's corners come from its group 1, not from vertex buffers.
                 let displaced = displaced.map(|d| {
                     pipeline(
-                        &layout(Some(d.layout)),
+                        &layout(Some(d.layout), true),
                         "horizon_material_vs_displaced",
                         &[],
                         "horizon_material_fs_displaced",
@@ -428,7 +463,17 @@ impl NativeMaterial {
                     }),
                     msaa: msaa_plain,
                 });
-                (solid, translucent, flat, msaa, displaced, depth, plain)
+                (
+                    solid,
+                    translucent,
+                    flat,
+                    msaa,
+                    displaced,
+                    depth,
+                    plain,
+                    blade,
+                    blades_msaa,
+                )
             })
             .map_err(|e| format!("{}: {e}", stage.file))?;
         let mesh = Self::mesh_pipelines(
@@ -447,6 +492,8 @@ impl NativeMaterial {
         );
         Ok(MaterialPipelines {
             solid,
+            blades: blade,
+            blades_msaa,
             translucent,
             flat,
             msaa,

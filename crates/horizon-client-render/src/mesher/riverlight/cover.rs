@@ -60,7 +60,7 @@ fn patch_at(x: i32, z: i32) -> (f32, f32) {
     (patch, field(a * 0.134, b * 0.134, 0x4365a321))
 }
 
-fn sample([a, b, c, d]: [Vec3; 4], u: f32, v: f32) -> Vec3 {
+pub(super) fn sample([a, b, c, d]: [Vec3; 4], u: f32, v: f32) -> Vec3 {
     if u >= v {
         a * (1.0 - u) + b * (u - v) + c * v
     } else {
@@ -75,27 +75,6 @@ fn unit(h: u32) -> f32 {
 fn direction(angle: f32) -> Vec3 {
     let (s, c) = angle.sin_cos();
     Vec3::new(c, 0.0, s)
-}
-
-// The dry-surface exposure curve and tile hash used by SectionGrass.
-// Horizon can rotate the top quad, so choose the unsigned Y projection.
-fn blade_coverage([a, b, c, d]: [Vec3; 4]) -> f32 {
-    let n = (c - a).cross(b - d);
-    if n.y.abs() <= 0.0001 {
-        return 0.;
-    }
-    let upright = n.y.abs() / n.length();
-    1. - cubic((0.78 - upright) / 0.37)
-}
-
-fn blade_seed(IVec3 { x, y, z }: IVec3, tile: u32) -> u32 {
-    let mut h = (x as u32).wrapping_mul(0x7b0baf13)
-        ^ (y as u32).wrapping_mul(0x503b832d)
-        ^ (z as u32).wrapping_mul(0x80e8d793)
-        ^ tile.wrapping_mul(0x1af1786d);
-    h = (h ^ (h >> 16)).wrapping_mul(0x6da5940f);
-    h = (h ^ (h >> 15)).wrapping_mul(0x963c1e49);
-    h ^ (h >> 16)
 }
 
 // Height at a world-space XZ within the projected triangles. Reject an
@@ -122,6 +101,14 @@ fn unfolded([a, b, c, d]: [Vec3; 4]) -> bool {
     let m = (c - a).cross(d - a);
     let dot = n.dot(m);
     dot > 1.0e-7 && dot * dot > 0.09 * n.length_squared() * m.length_squared()
+}
+
+struct Frond {
+    species: usize,
+    angle: f32,
+    length: f32,
+    lean: f32,
+    fold: bool,
 }
 
 impl Site<'_> {
@@ -164,7 +151,7 @@ impl Site<'_> {
         let [a, b, _, d] = original;
         let axes = [b - a, d - a];
         for group in [&mut out.solid[start[0]..], &mut out.translucent[start[1]..]] {
-            for quad in group.chunks_exact_mut(4) {
+            for quad in group.as_chunks_mut::<4>().0 {
                 if cards
                     .binary_search(&(quad[0].layer & !super::OPAQUE_LAYER))
                     .is_err()
@@ -180,7 +167,14 @@ impl Site<'_> {
         }
     }
 
-    pub(super) fn cover(&self, out: &mut SectionMesh, top: [Vec3; 4], kind: Kind, tint: u32) {
+    pub(super) fn cover(
+        &self,
+        out: &mut SectionMesh,
+        top: [Vec3; 4],
+        kind: Kind,
+        tint: u32,
+        shoulders: &[Option<[Vec3; 4]>; 4],
+    ) {
         let light = self.light(IVec3::Y);
         let sky = light & 0xf0;
         let bank = [IVec3::X, IVec3::NEG_X, IVec3::Z, IVec3::NEG_Z]
@@ -217,11 +211,7 @@ impl Site<'_> {
                 return;
             }
         }
-        if submerged
-            || sky < 40
-            || light >> 8 > 112
-            || !matches!(self.at(IVec3::Y * 2), Kind::Open | Kind::Herb { .. })
-        {
+        if submerged || sky < 40 || light >> 8 > 112 {
             return;
         }
         if [IVec3::X, IVec3::NEG_X, IVec3::Z, IVec3::NEG_Z]
@@ -232,13 +222,28 @@ impl Site<'_> {
         }
 
         let cfg = &self.landscape.settings;
+        if cfg.blades
+            && kind == Kind::Meadow
+            && let Some(layer) = self.landscape.blade
+        {
+            self.blades(out, top, bank, layer, light, None);
+            if !bank {
+                for (side, face) in shoulders.iter().enumerate() {
+                    if let Some(face) = face {
+                        self.blades(out, *face, false, layer, light, Some(side));
+                    }
+                }
+            }
+        }
+        if !cfg.understorey || !matches!(self.at(IVec3::Y * 2), Kind::Open | Kind::Herb { .. }) {
+            return;
+        }
         let (patch, species) = patch_at(self.origin.x, self.origin.z);
         let lush = bank || sky < 192 || patch > 0.61;
         let shade = ((1.0 - f32::from(sky) / 240.) * 3.65).clamp(0., 1.);
         let chance = 0.084 + patch * 0.68 + shade * 0.13 + if bank { 0.14 } else { 0.0 };
         // The Java understorey avoids lamp-lit builds.
-        if cfg.understorey
-            && light >> 8 < 96
+        if light >> 8 < 96
             && sky >= 48
             && self.at(IVec3::Y) == Kind::Open
             && unit(mix(h ^ 0x9e3779b9)) < chance.min(0.95)
@@ -271,92 +276,39 @@ impl Site<'_> {
                     out,
                     top,
                     root,
-                    i,
-                    theta,
-                    length,
-                    lean,
-                    j < 2 && (i < 3 || lush),
+                    Frond {
+                        species: i,
+                        angle: theta,
+                        length,
+                        lean,
+                        fold: j < 2 && (i < 3 || lush),
+                    },
                     light,
                     tint,
                 );
             }
-        }
-        if !cfg.blades || kind != Kind::Meadow {
-            return;
-        }
-        let Some(layer) = self.landscape.blade else {
-            if let Some(layer) = self.landscape.grass {
-                let paint = Paint {
-                    layer,
-                    light,
-                    tint,
-                    opaque: false,
-                };
-                let width = direction(angle) * 0.17;
-                let top = root + Vec3::Y * 0.24;
-                self.sheet(
-                    out,
-                    [root - width, root + width, top + width, top - width],
-                    paint,
-                );
-            }
-            return;
-        };
-        let fraction = if bank { 1.0 } else { blade_coverage(top) };
-        // A stable prefix per density. U encodes candidate rank in the
-        // horizontally uniform blade texture. Both faces, the main draw
-        // and the shadow pass therefore select the same blades.
-        let count = (fraction * if lush { 24.0 } else { 16.0 }).round() as u32;
-        for i in 0..count {
-            let rng = blade_seed(self.origin, i);
-            let base = sample(top, 0.07 + unit(rng) * 0.86, 0.07 + unit(rng >> 16) * 0.86)
-                - Vec3::Y * 0.025;
-            let height = (0.095 + 0.135 * unit(rng.rotate_left(6))) * if lush { 1.27 } else { 1.0 };
-            let d = direction(angle + GOLDEN * i as f32);
-            let width = d.cross(Vec3::Y) * (height * 0.078);
-            let tip =
-                base + Vec3::Y * height + d * (height * (0.17 + 0.46 * unit(rng.rotate_left(12))));
-            let paint = Paint {
-                layer,
-                light,
-                tint,
-                opaque: false,
-            };
-            let rank = (i as f32 + 0.5) / count as f32;
-            let slot = (rank * 128.0).floor();
-            let left = (slot + 0.25) / 128.0;
-            let right = (slot + 0.75) / 128.0;
-            self.sheet_uv(
-                out,
-                [
-                    base - width,
-                    base + width,
-                    tip + width * 0.09,
-                    tip - width * 0.09,
-                ],
-                [[left, 1.], [right, 1.], [right, 0.], [left, 0.]],
-                paint,
-            );
         }
     }
 
     // Riverlight plants are rooted strips, split along a single UV rib for
     // broad species. Sink both sides through the deformed ground and share
     // the rib in both wind and shadow passes.
-    #[allow(clippy::too_many_arguments)]
     fn spray(
         &self,
         out: &mut SectionMesh,
         top: [Vec3; 4],
         root: Vec3,
-        species: usize,
-        angle: f32,
-        length: f32,
-        lean: f32,
-        fold: bool,
+        frond: Frond,
         light: u16,
         tint: u32,
     ) {
+        let Frond {
+            species,
+            angle,
+            length,
+            lean,
+            fold,
+        } = frond;
         let (_, ratio, rib) = PLANTS[species];
         let authored = self.landscape.plants[species];
         let fallback = if species == 2 {

@@ -562,6 +562,7 @@ impl ShadowMap {
 /// stages' own group 3 also holds the map being drawn).
 pub struct NativeShadow {
     pub solid: wgpu::RenderPipeline,
+    pub(super) blades: Option<wgpu::RenderPipeline>,
     pub flat: Option<wgpu::RenderPipeline>,
     /// The translucent terrain's draws into the translucent map and the colour, instanced and
     /// flat.
@@ -771,6 +772,7 @@ impl NativeShadow {
         vertex: Option<&horizon_shader_api::check::CheckedStage>,
         constants: &[(String, f64)],
         grid: Option<ShadowGrid<'_>>,
+        blades: Option<super::riverlight::Settings>,
     ) -> Result<Self, String> {
         let text = shader_source(
             &(shadow_solid(shape.sprite_materials, solid_materials)
@@ -782,7 +784,10 @@ impl NativeShadow {
         );
         // The vertex stage's call (`DISPLACE_PACK`) passes `shaded_tint` where its input has it.
         let shaded = vertex.is_some_and(horizon_shader_api::check::CheckedStage::shaded_tint);
-        let text = horizon_shader_api::stages::shaded_entries(&text, shaded);
+        let mut text = horizon_shader_api::stages::shaded_entries(&text, shaded);
+        if let Some(settings) = blades {
+            settings.append(&mut text, true);
+        }
         let staged = vertex.is_some();
         let module = naga::front::wgsl::parse_str(&text)
             .map_err(|e| format!("shadow pass: {}", e.emit_to_string(&text)))?;
@@ -807,7 +812,7 @@ impl NativeShadow {
                 ("horizon_displace_steps", f64::from(u8::from(g.steps))),
             ]);
         }
-        let (solid, flat, translucent, flat_translucent, (entity, static_entity), displaced, group) =
+        let (solid, flat, translucent, flat_translucent, entities, displaced, group, blades) =
             super::native_pack::checked(device, || {
                 let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
                     label: Some("Native shader pack shadow"),
@@ -856,12 +861,12 @@ impl NativeShadow {
                     layout: &frame_layout,
                     entries: &group_entries,
                 });
-                let layout = |flat: Option<&wgpu::BindGroupLayout>| {
+                let layout = |flat: Option<&wgpu::BindGroupLayout>, looks: bool| {
                     let mut groups: [Option<&wgpu::BindGroupLayout>; GROUP as usize + 1] =
                         Default::default();
                     groups[0] = Some(shape.globals);
                     groups[1] = flat;
-                    groups[super::looks::GROUP as usize] = shape.looks;
+                    groups[super::looks::GROUP as usize] = shape.looks.filter(|_| looks);
                     groups[GROUP as usize] = Some(&frame_layout);
                     device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                         label: Some("Native shader pack shadow"),
@@ -959,8 +964,16 @@ impl NativeShadow {
                     };
                     pipeline_with(layout, vertex, buffers, fragment)
                 };
-                let instanced = layout(None);
-                let flat_layout = shape.flat.map(|group| layout(Some(group)));
+                let instanced = layout(None, true);
+                let flat_layout = shape.flat.map(|group| layout(Some(group), true));
+                let blades = blades.map(|_| {
+                    pipeline_with(
+                        &layout(None, false),
+                        super::riverlight::VERTEX,
+                        &[Some(super::riverlight::layout())],
+                        "horizon_blade_fs",
+                    )
+                });
                 // With flat draws' page groups the solid draws read the page themselves
                 // (`SECTION_CORNER`), in either layout of the solid quads, as the renderer's do.
                 let solid = match &flat_layout {
@@ -1009,7 +1022,7 @@ impl NativeShadow {
                 // The grid's corners come from its group 1, not from vertex buffers.
                 let displaced = grid.as_ref().map(|g| {
                     pipeline_with(
-                        &layout(Some(g.layout)),
+                        &layout(Some(g.layout), true),
                         "horizon_shadow_vs_displaced",
                         &[],
                         "horizon_shadow_fs_displaced",
@@ -1023,9 +1036,11 @@ impl NativeShadow {
                     (entity, static_entity),
                     displaced,
                     group,
+                    blades,
                 )
             })
             .map_err(|e| format!("shadow pass: {e}"))?;
+        let (entity, static_entity) = entities;
         Ok(Self {
             solid,
             flat,
@@ -1035,7 +1050,8 @@ impl NativeShadow {
             static_entity,
             group,
             displaced,
-            moving: vertex.is_some(),
+            moving: vertex.is_some() || blades.is_some(),
+            blades,
             entities: true,
         })
     }
@@ -1198,6 +1214,11 @@ impl super::native_pack::NativePack {
         {
             d.draw(&mut pass, picks, pipeline);
         }
+        // A moving patch is part of the solid depth, including the copy for translucent shadows.
+        if let (Some(blades), Some(pipeline)) = (&self.blades, &shadow.blades) {
+            pass.set_bind_group(0, lists.group, &[]);
+            blades.draw(&mut pass, pipeline, &shadow.group, true);
+        }
         drop(pass);
         if keep && let Some(terrain) = &map.terrain {
             ShadowMap::copy(encoder, &map.depth, terrain);
@@ -1293,6 +1314,28 @@ mod tests {
             drawn,
             ShadowKey::of(Some(scene), true, view, false, [0, 6, 2])
         ));
+    }
+
+    #[test]
+    fn riverlight_shadow_ribbons_validate_without_terrain_bindings() {
+        let mut text = shader_source(
+            &(shadow_solid(&[], &[]) + crate::gfx::looks::NO_LOOK_WGSL),
+            None,
+            &[],
+            None,
+            None,
+        );
+        crate::gfx::riverlight::Settings::for_pack("riverlight", &[])
+            .unwrap()
+            .append(&mut text, true);
+        let module = naga::front::wgsl::parse_str(&text)
+            .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&text)));
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::all(),
+        )
+        .validate(&module)
+        .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&text)));
     }
 
     #[test]

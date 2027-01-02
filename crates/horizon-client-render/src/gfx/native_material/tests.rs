@@ -32,6 +32,35 @@ fn the_fade_in_keeps_the_sections_visibility() {
 }
 
 #[test]
+fn riverlight_ribbons_validate_with_world_coordinates_and_a_surface_target() {
+    let material = stage(
+        "override gain: f32 = 1.0;
+        fn material(input: MaterialInput) -> Surface {
+            let world = frame.camera_fraction + vec3<f32>(frame.camera_block);
+            set_surface(input.normal, 1.0 - input.displaced, world.x);
+            return Surface(input.tint * gain);
+        }",
+    );
+    let source = material.source + crate::gfx::looks::NO_LOOK_WGSL;
+    let module = module_with(
+        (&source, &material.file),
+        &[],
+        &[(7, 3)],
+        (false, false, false, false, false),
+        true,
+        SurfaceTargets::default(),
+        crate::gfx::riverlight::Settings::for_pack("riverlight", &[]),
+    )
+    .unwrap();
+    naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::all(),
+    )
+    .validate(&module)
+    .unwrap();
+}
+
+#[test]
 fn the_terrain_takes_a_prefix_and_validates_with_a_pack() {
     let terrain = vanilla_terrain();
     for name in [

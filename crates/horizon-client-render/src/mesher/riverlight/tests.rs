@@ -1,6 +1,6 @@
 use super::*;
 use crate::graphics::LeafCullingMode;
-use crate::mesher::{MeshScratch, TerrainSource, UV_STEPS, source_tests};
+use crate::mesher::{MeshScratch, TerrainSource, source_tests};
 use horizon_core::biome::BiomeZoom;
 use horizon_world::block_render::FaceVisibility;
 
@@ -68,19 +68,16 @@ fn opt_in_faces_keep_their_light_and_owner_after_edits_and_pack_removal() {
     let original = run(&render, &chunk, SectionMesh::default());
     render.riverlight = Some(terrain);
     let shaped = run(&render, &chunk, SectionMesh::default());
-    let blade = shaped
-        .solid
-        .iter()
-        .filter(|v| v.layer == 7)
-        .collect::<Vec<_>>();
-    assert!(!blade.is_empty());
-    assert!(
-        blade
-            .iter()
-            .all(|v| v.light == 0x30f0 && v.pos.iter().all(|p| p.is_finite()))
-    );
-    assert!(blade.iter().any(|v| v.uv[1] == UV_STEPS as u16));
-    assert!(blade.iter().any(|v| v.uv[1] == 0));
+    assert_eq!(original.blades.len(), 0);
+    assert_eq!(shaped.blades.len(), 1);
+    assert!(!shaped.solid.iter().any(|v| v.layer == 7));
+    assert!(shaped.sprite_layers.contains(&7));
+    let patches = shaped.blades.clone();
+    let (_, count, blade) = patches[0].instance([-15., -5., -6.], 1.).unwrap();
+    assert!(count > 0);
+    assert_eq!(blade.material[0], 7);
+    assert_eq!(blade.corners[2][3], 0x30f0 as f32);
+    assert!(blade.corners.iter().flatten().all(|c| c.is_finite()));
     assert_eq!(shaped.solid_looks.len() * 4, shaped.solid.len());
     assert_eq!(shaped.solid_sources.len() * 4, shaped.solid.len());
     assert!(
@@ -94,14 +91,41 @@ fn opt_in_faces_keep_their_light_and_owner_after_edits_and_pack_removal() {
     let before = bytemuck::cast_slice::<_, u8>(&shaped.solid).to_vec();
     chunk.set(15, 4, 6, 0);
     let empty = run(&render, &chunk, shaped);
+    assert!(empty.blades.is_empty());
     assert!(empty.solid.is_empty() && empty.solid_sources.is_empty());
     chunk.set(15, 4, 6, 1);
     let rebuilt = run(&render, &chunk, empty);
+    assert_eq!(rebuilt.blades, patches);
     assert_eq!(bytemuck::cast_slice::<_, u8>(&rebuilt.solid), before);
+    // A neighbouring water source changes this same host into 16 bank
+    // patches. The samples either side of a tile edge must remain identical.
+    render.riverlight.as_mut().unwrap().kinds[2] = Kind::Water;
+    chunk.set(14, 4, 6, 2);
+    let bank = run(&render, &chunk, rebuilt);
+    assert_eq!(bank.blades.len(), 16);
+    let points = bank
+        .blades
+        .iter()
+        .map(|p| {
+            let (_, _, instance) = p.instance([-15., -5., -6.], 1.).unwrap();
+            instance.corners.map(|[x, y, z, _]| Vec3::new(x, y, z))
+        })
+        .collect::<Vec<_>>();
+    for (tile, [a, b, c, d]) in points.iter().copied().enumerate() {
+        assert!((c - a).cross(b - d).y > 0.);
+        if tile % 4 != 3 {
+            assert_eq!([b, c], [points[tile + 1][0], points[tile + 1][3]]);
+        }
+        if tile < 12 {
+            assert_eq!([d, c], [points[tile + 4][0], points[tile + 4][1]]);
+        }
+    }
+    chunk.set(14, 4, 6, 0);
     std::fs::remove_file(&marker).unwrap();
     render.riverlight = load();
     assert!(render.riverlight.is_none());
-    let vanilla = run(&render, &chunk, rebuilt);
+    let vanilla = run(&render, &chunk, bank);
+    assert!(vanilla.blades.is_empty());
     assert_eq!(
         bytemuck::cast_slice::<_, u8>(&vanilla.solid),
         bytemuck::cast_slice::<_, u8>(&original.solid)

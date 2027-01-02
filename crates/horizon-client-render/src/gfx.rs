@@ -776,6 +776,7 @@ mod deferred;
 mod native_shadow;
 mod native_sky;
 mod occlusion;
+mod riverlight;
 pub use occlusion::Occlusion;
 mod oit;
 mod oit_features;
@@ -1742,6 +1743,8 @@ pub struct Renderer {
     /// Changes whenever `block_entities` does (unique across renderers).
     block_entity_revision: u64,
     /// The light sources of each section and their revision, for `block_light`.
+    // Instanced ground cover has the same lifetime as its supporting mesh.
+    riverlight_patches: FxHashMap<SectionKey, Vec<crate::mesher::BladePatch>>,
     light_blocks: block_light::SectionLights,
     light_revision: u64,
     /// VisGraph face connectivity per meshed section (cave culling).
@@ -2707,6 +2710,7 @@ impl Renderer {
             newest_upload: None,
             newest_lod_fade: None,
             block_entity_revision: next_block_entity_revision(),
+            riverlight_patches: Default::default(),
             light_blocks: Default::default(),
             light_revision: 0,
             occlusion: occlusion::Occlusion::new(crate::chunk::MIN_Y, crate::chunk::HEIGHT / 16),
