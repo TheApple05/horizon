@@ -11,7 +11,7 @@ import stat
 import struct
 import tomllib
 from tempfile import TemporaryDirectory
-from zipfile import BadZipFile, ZipFile
+from zipfile import BadZipFile, ZipFile, ZipInfo
 import zlib
 
 
@@ -61,16 +61,23 @@ def blade():
 def write_resources(source, output):
     check_digest(source, MATERIALS_SHA, MATERIALS)
     with ZipFile(source) as original, ZipFile(output, "x") as pack:
+        def add(name, data):
+            # Make receipts independent of the install time and host OS.
+            item = ZipInfo(name, (1980, 1, 1, 0, 0, 0))
+            item.create_system = 3
+            item.external_attr = (0o40755 << 16) | 0x10 if name.endswith("/") else 0o100644 << 16
+            pack.writestr(item, data)
+
         # Only the pinned archive is accepted. Preserve all maps, animation metadata,
         # model files, block states, particle definitions and namespace paths.
         for name in original.namelist():
             if name != "pack.mcmeta":
-                pack.writestr(name, original.read(name))
+                add(name, original.read(name))
         meta = json.loads(original.read("pack.mcmeta"))
         meta["pack"].update(min_format=PACK_FORMAT, max_format=PACK_FORMAT)
-        pack.writestr("pack.mcmeta", json.dumps(meta))
-        pack.writestr("assets/riverlight/geometry.json", '{"version":1}\n')
-        pack.writestr("assets/riverlight/textures/block/blade.png", blade())
+        add("pack.mcmeta", json.dumps(meta))
+        add("assets/riverlight/geometry.json", '{"version":1}\n')
+        add("assets/riverlight/textures/block/blade.png", blade())
 
 
 def reject_link(path):

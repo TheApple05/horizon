@@ -70,6 +70,15 @@ class InstallTests(unittest.TestCase):
         pins.start()
         self.addCleanup(pins.stop)
 
+    def test_resources_are_reproducible_across_install_times(self):
+        with patch("time.time", return_value=1_600_000_000):
+            install.run("install", self.game, self.complete)
+        first = (self.game / install.RESOURCE).read_bytes()
+        install.run("uninstall", self.game)
+        with patch("time.time", return_value=1_700_000_000):
+            install.run("install", self.game, self.complete)
+        self.assertEqual((self.game / install.RESOURCE).read_bytes(), first)
+
     def test_complete_archive_round_trip(self):
         install.run("install", self.game, self.complete)
         shader = self.game / "shaderpacks/Riverlight"
