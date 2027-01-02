@@ -73,7 +73,7 @@ impl Site<'_> {
             for step in NEIGHBORS {
                 match self.at(y + step) {
                     Kind::Leaves => leaves += 1,
-                    Kind::Open => {}
+                    Kind::Open | Kind::Herb { .. } => {}
                     _ => return 0.,
                 }
             }
@@ -235,20 +235,24 @@ impl Site<'_> {
         distant: bool,
         tint: Option<u32>,
     ) {
-        let mut offsets = [None; 8];
+        let offsets: [Vec3; 8] = std::array::from_fn(|i| {
+            let i = i as i32;
+            self.crown_offset(IVec3::new(i & 1, (i >> 2) & 1, (i >> 1) & 1))
+        });
         let mut sprig = None;
         for group in [&mut out.solid[start[0]..], &mut out.translucent[start[1]..]] {
             for quad in group.chunks_exact_mut(4) {
                 for v in &mut *quad {
                     let p = Vec3::from_array(v.pos);
-                    let d = p - self.cell.as_vec3();
-                    if !d.to_array().iter().all(|c| *c == 0.0 || *c == 1.0) {
-                        continue;
-                    }
-                    let slot = (d.x + 2.0 * d.z + 4.0 * d.y) as usize;
-                    let delta =
-                        offsets[slot].get_or_insert_with(|| self.crown_offset(d.as_ivec3()));
-                    v.pos = (p + *delta).to_array();
+                    // The pack's folded crown cards extend past the block
+                    // frame. Both windings must bend with the same field.
+                    let d = (p - self.cell.as_vec3()).clamp(Vec3::ZERO, Vec3::ONE);
+                    let plane = |i: usize| {
+                        offsets[i]
+                            .lerp(offsets[i + 1], d.x)
+                            .lerp(offsets[i + 2].lerp(offsets[i + 3], d.x), d.z)
+                    };
+                    v.pos = (p + plane(0).lerp(plane(4), d.y)).to_array();
                 }
                 if !distant && sprig.is_none() && self.random & 1 != 0 {
                     let [a, b, c, d] = std::array::from_fn(|i| Vec3::from_array(quad[i].pos));
@@ -295,7 +299,7 @@ impl Site<'_> {
         for i in 0..8 {
             let d = IVec3::new(i & 1, (i >> 2) & 1, (i >> 1) & 1);
             match self.at(corner + d - IVec3::ONE) {
-                Kind::Open => {}
+                Kind::Open | Kind::Herb { .. } => {}
                 Kind::Leaves => {
                     gradient += d.as_vec3() * 2. - Vec3::ONE;
                     count += 1;

@@ -153,18 +153,36 @@ mod tests {
 
     #[test]
     fn overhangs_steps_and_waterline_stay_bounded_and_share_exact_chunk_edges() {
+        // The displacement envelope and named fixtures are from
+        // Riverlight's landforms/test/SurfaceChecks.java.
         for mask in 0..=255u8 {
             for wet in 0..=255u8 {
                 if mask & wet != 0 {
                     continue;
                 }
-                for h in [0, u32::MAX, seed([-177, 47, 503])] {
+                for i in 0..40 {
+                    let h = if i < 32 {
+                        seed([i * 307, -i * 13, -i * 173])
+                    } else {
+                        ((i & 1) as u32 * 1023)
+                            | (((i >> 1 & 1) as u32 * 1023) << 10)
+                            | (((i >> 2 & 1) as u32 * 1023) << 20)
+                    };
                     let offset = corner(mask, wet, h);
-                    assert!(offset.abs().max_element() < 0.5);
+                    assert!(offset.abs().max_element() < 0.375);
                     assert_eq!((offset + Vec3::splat(16.0)) - Vec3::splat(16.0), offset);
+                    if wet & DOWN != 0 && (mask | wet != 255 || wet & UP == 0) {
+                        assert!(offset.y > -0.08);
+                    }
                 }
             }
         }
+        let bank = corner(0xaa, 5, seed([-89, 63, 826]));
+        assert!(bank.x < -0.25 && bank.y > 0.);
+        let overhang = corner(0xa0, 0, seed([-89, 66, 826]));
+        assert!(overhang.x > 0.21 && overhang.y > 0.21);
+        assert_eq!(corner(0xa0, 5, seed([-89, 66, 826])), Vec3::ZERO);
+        assert_eq!(corner(0xa5, 0, seed([-89, 66, 826])), Vec3::ZERO);
         let h = seed([0, -1, 0]);
         let shoulder = corner(0x05, 0, h);
         let toe = corner(0x5f, 0, h);
@@ -172,5 +190,39 @@ mod tests {
         assert!(toe.x > 0.28 && toe.y > 0.28);
         assert_eq!(corner(0x87, 0, h), Vec3::ZERO);
         assert_eq!(edge_extension(0x05), -Vec3::X * 0.375);
+    }
+
+    #[test]
+    fn extending_the_water_sheet_under_a_bank_never_inverts_a_triangle() {
+        // Exhaust every land/source-water neighborhood of the middle
+        // cell and every combination of pinned corners, on both diagonals.
+        for cells in 0..512_u16 {
+            if cells & 16 != 0 {
+                continue;
+            }
+            for pinned in 0..16 {
+                let points: [Vec3; 4] = std::array::from_fn(|i| {
+                    let (x, z) = (i & 1, i >> 1);
+                    let shift = x + 3 * z;
+                    let below = (((cells >> shift) & 3) | ((cells >> (shift + 1)) & 12)) as u8;
+                    let base = Vec3::new(x as f32, 0., z as f32);
+                    if pinned & (1 << i) != 0 {
+                        base
+                    } else {
+                        base + edge_extension(below)
+                    }
+                });
+                for i in 0..4 {
+                    let a = points[i ^ 1] - points[i];
+                    let b = points[i ^ 2] - points[i];
+                    let area = a.x * b.z - a.z * b.x;
+                    let signed = if matches!(i, 1 | 2) { -area } else { area };
+                    assert!(
+                        signed > 0.05,
+                        "folded liquid surface for {cells} / {pinned}"
+                    );
+                }
+            }
+        }
     }
 }

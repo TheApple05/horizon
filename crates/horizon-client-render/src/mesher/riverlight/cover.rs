@@ -77,6 +77,27 @@ fn direction(angle: f32) -> Vec3 {
     Vec3::new(c, 0.0, s)
 }
 
+// The dry-surface exposure curve and tile hash used by SectionGrass.
+// Horizon can rotate the top quad, so choose the unsigned Y projection.
+fn blade_coverage([a, b, c, d]: [Vec3; 4]) -> f32 {
+    let n = (c - a).cross(b - d);
+    if n.y.abs() <= 0.0001 {
+        return 0.;
+    }
+    let upright = n.y.abs() / n.length();
+    1. - cubic((0.78 - upright) / 0.37)
+}
+
+fn blade_seed(IVec3 { x, y, z }: IVec3, tile: u32) -> u32 {
+    let mut h = (x as u32).wrapping_mul(0x7b0baf13)
+        ^ (y as u32).wrapping_mul(0x503b832d)
+        ^ (z as u32).wrapping_mul(0x80e8d793)
+        ^ tile.wrapping_mul(0x1af1786d);
+    h = (h ^ (h >> 16)).wrapping_mul(0x6da5940f);
+    h = (h ^ (h >> 15)).wrapping_mul(0x963c1e49);
+    h ^ (h >> 16)
+}
+
 // Height at a world-space XZ within the projected triangles. Reject an
 // overturned or degenerate triangle instead of anchoring a plant to air.
 fn contact([a, b, c, d]: [Vec3; 4], p: Vec3) -> Option<f32> {
@@ -104,6 +125,29 @@ fn unfolded([a, b, c, d]: [Vec3; 4]) -> bool {
 }
 
 impl Site<'_> {
+    // Sample the same lattice displacement on both halves of a two-block
+    // plant. The lower of the two possible face diagonals keeps the base
+    // seated even when a pack rotates the soil model at random.
+    pub(super) fn anchor(&self, out: &mut SectionMesh, start: [usize; 2], upper: bool) {
+        let base = if upper { IVec3::NEG_Y } else { IVec3::ZERO };
+        if !self.at(base - IVec3::Y).ground() {
+            return;
+        }
+        let first = [IVec3::ZERO, IVec3::X, IVec3::X + IVec3::Z, IVec3::Z]
+            .map(|d| self.displacement(d + base));
+        let other = [first[1], first[0], first[3], first[2]];
+        for group in [&mut out.solid[start[0]..], &mut out.translucent[start[1]..]] {
+            for v in group {
+                let p = Vec3::from_array(v.pos);
+                let d = (p - self.cell.as_vec3()).clamp(Vec3::ZERO, Vec3::ONE);
+                let a = sample(first, d.x, d.z);
+                let b = sample(other, 1. - d.x, d.z);
+                let delta = if a.y < b.y { a } else { b };
+                v.pos = (p + delta).to_array();
+            }
+        }
+    }
+
     // RiverlightMaterials attaches tuft and flower cards to its grass block
     // models. Submit those same cards, moved with the actual face diagonal.
     pub(super) fn seat_cards(
@@ -173,7 +217,17 @@ impl Site<'_> {
                 return;
             }
         }
-        if submerged || sky < 48 || self.at(IVec3::Y * 2) != Kind::Open {
+        if submerged
+            || sky < 40
+            || light >> 8 > 112
+            || !matches!(self.at(IVec3::Y * 2), Kind::Open | Kind::Herb { .. })
+        {
+            return;
+        }
+        if [IVec3::X, IVec3::NEG_X, IVec3::Z, IVec3::NEG_Z]
+            .into_iter()
+            .any(|d| self.at(IVec3::Y + d) == Kind::Fixed)
+        {
             return;
         }
 
@@ -182,7 +236,13 @@ impl Site<'_> {
         let lush = bank || sky < 192 || patch > 0.61;
         let shade = ((1.0 - f32::from(sky) / 240.) * 3.65).clamp(0., 1.);
         let chance = 0.084 + patch * 0.68 + shade * 0.13 + if bank { 0.14 } else { 0.0 };
-        if cfg.understorey && unit(mix(h ^ 0x9e3779b9)) < chance.min(0.95) {
+        // The Java understorey avoids lamp-lit builds.
+        if cfg.understorey
+            && light >> 8 < 96
+            && sky >= 48
+            && self.at(IVec3::Y) == Kind::Open
+            && unit(mix(h ^ 0x9e3779b9)) < chance.min(0.95)
+        {
             let plants = if bank {
                 [9, 12, 4, if h & 3 == 0 { 10 } else { 17 }]
             } else if shade > 0.5 && species > 0.59 {
@@ -242,9 +302,10 @@ impl Site<'_> {
             }
             return;
         };
-        let count = if lush { 6 } else { 4 };
+        let fraction = if bank { 1.0 } else { blade_coverage(top) };
+        let count = (fraction * if lush { 6.0 } else { 4.0 }).round() as u32;
         for i in 0..count {
-            let rng = mix(h.wrapping_add(i).wrapping_add(0x4124acc9));
+            let rng = blade_seed(self.origin, i);
             let base = sample(top, 0.07 + unit(rng) * 0.86, 0.07 + unit(rng >> 16) * 0.86)
                 - Vec3::Y * 0.025;
             let height = (0.095 + 0.135 * unit(rng.rotate_left(6))) * if lush { 1.27 } else { 1.0 };

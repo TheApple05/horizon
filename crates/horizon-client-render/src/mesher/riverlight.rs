@@ -46,6 +46,7 @@ enum Kind {
     Meadow,
     Sand,
     Leaves,
+    Herb { upper: bool },
     Stem { bark: u16, end: u16 },
 }
 
@@ -87,11 +88,16 @@ impl Landscape {
             log::warn!("Riverlight: invalid or oversized geometry.json");
             return None;
         };
+        if !settings.landforms && !settings.grove {
+            return None;
+        }
         let mut layer = |name: &str| {
-            sprites
-                .try_insert_limited(name, 4 << 20)
-                .ok()
-                .and_then(|id| u16::try_from(id).ok())
+            let id = if sprites.layers.contains_key(name) {
+                sprites.try_insert(name)
+            } else {
+                sprites.try_insert_limited(name, 4 << 20)
+            };
+            id.ok().and_then(|id| u16::try_from(id).ok())
         };
         let mut kinds = vec![Kind::Fixed; registry.len()];
         for (id, kind) in kinds.iter_mut().enumerate() {
@@ -110,6 +116,13 @@ impl Landscape {
                     Kind::Soil
                 }
                 "sand" | "red_sand" | "gravel" | "clay" => Kind::Sand,
+                "short_grass" | "tall_grass" | "fern" | "large_fern" | "bush"
+                | "short_dry_grass" | "tall_dry_grass" | "firefly_bush" | "wildflowers"
+                | "pink_petals" | "leaf_litter" | "red_mushroom" | "brown_mushroom" | "poppy"
+                | "dandelion" | "cornflower" | "oxeye_daisy" | "peony" | "rose_bush"
+                | "sunflower" | "lilac" | "sweet_berry_bush" => Kind::Herb {
+                    upper: property("half") == Some("upper"),
+                },
                 "stone" | "andesite" | "diorite" | "granite" | "tuff" | "deepslate"
                 | "sandstone" => Kind::Rock,
                 _ if settings.grove
@@ -185,7 +198,7 @@ impl Landscape {
         self.kinds[pad.blocks[pi(p.x, p.y, p.z)] as usize]
     }
 
-    // Walls, player builds, plants, snow and moving fluids pin every corner
+    // Walls, structural blocks, snow and moving fluids pin every corner
     // they touch. In particular waterlogged blocks never get turned into land.
     fn stencil(&self, pad: &Padded, corner: IVec3) -> Option<(u8, u8)> {
         let mut solid = 0;
@@ -193,7 +206,7 @@ impl Landscape {
         for i in 0..8 {
             let p = corner - IVec3::ONE + IVec3::new(i & 1, (i >> 2) & 1, (i >> 1) & 1);
             match self.kind(pad, p) {
-                Kind::Open => {}
+                Kind::Open | Kind::Herb { .. } => {}
                 Kind::Water => water |= 1 << i,
                 k if k.ground() => solid |= 1 << i,
                 _ => return None,
@@ -257,6 +270,7 @@ impl Landscape {
             mesher,
         };
         match kind {
+            Kind::Herb { upper } if self.settings.landforms => site.anchor(out, start, upper),
             Kind::Leaves => site.crown(out, start, distant, tint),
             Kind::Stem { bark, end } if site.is_tree(center, kind) => {
                 site.stem(out, start, bark, end, distant)
@@ -276,16 +290,8 @@ impl Landscape {
                             }
                             up &= d.y == 1.0;
                             let slot = (d.x + 2.0 * d.z + 4.0 * d.y) as usize;
-                            let delta = offsets[slot].get_or_insert_with(|| {
-                                let Some((mask, water)) = self.stencil(pad, p.as_ivec3()) else {
-                                    return Vec3::ZERO;
-                                };
-                                surface::corner(
-                                    mask,
-                                    water,
-                                    seed((site.origin + d.as_ivec3()).to_array()),
-                                )
-                            });
+                            let delta = offsets[slot]
+                                .get_or_insert_with(|| site.displacement(d.as_ivec3()));
                             v.pos = (p + *delta).to_array();
                         }
                         if up && top.is_none() {
@@ -300,7 +306,12 @@ impl Landscape {
                     if k == Kind::Meadow {
                         site.seat_cards(out, start, original, vertices);
                     }
-                    if !distant && matches!(site.at(IVec3::Y), Kind::Open | Kind::Water) {
+                    if !distant
+                        && matches!(
+                            site.at(IVec3::Y),
+                            Kind::Open | Kind::Water | Kind::Herb { .. }
+                        )
+                    {
                         site.cover(out, vertices, kind, tint.unwrap_or(0x87ae58));
                     }
                 }
@@ -322,6 +333,13 @@ struct Site<'a> {
 const UV: [[f32; 2]; 4] = [[0., 1.], [1., 1.], [1., 0.], [0., 0.]];
 
 impl Site<'_> {
+    fn displacement(&self, offset: IVec3) -> Vec3 {
+        let Some((mask, water)) = self.landscape.stencil(self.pad, self.cell + offset) else {
+            return Vec3::ZERO;
+        };
+        surface::corner(mask, water, seed((self.origin + offset).to_array()))
+    }
+
     fn at(&self, offset: IVec3) -> Kind {
         self.landscape.kind(self.pad, self.cell + offset)
     }
