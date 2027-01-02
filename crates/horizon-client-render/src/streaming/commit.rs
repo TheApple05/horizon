@@ -106,14 +106,7 @@ impl Streaming {
             self.set_alias(world.chunks.alias().clone());
         }
         let mut hz_laps = crate::spans::laps();
-        world.mesh_reads_two_above = self
-            .shared
-            .context
-            .read()
-            .unwrap()
-            .render
-            .connected
-            .reads_two_above();
+        world.update_mesh_reads(&self.shared.context.read().unwrap().render);
         if self.paused {
             return PlanStep::Ready(StreamingUpdate {
                 uploads: Vec::new(),

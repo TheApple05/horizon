@@ -199,6 +199,8 @@ pub struct World {
     pub watched: Vec<bool>,
     /// The mesher reads blocks two above a face ([`crate::connected::ConnectedTextures::reads_two_above`]).
     pub mesh_reads_two_above: bool,
+    /// Riverlight's sediment filter samples beyond the ordinary AO border.
+    pub(crate) mesh_reads_riverbed: bool,
     /// Writes of watched states: position, previous and new state.
     pub watched_writes: Vec<((i32, i32, i32), u32, u32)>,
     /// `ChunkAccess.inhabitedTime` of resident chunks: ticks a player spent
@@ -454,6 +456,7 @@ impl World {
             block_names: FxHashMap::default(),
             watched: Vec::new(),
             mesh_reads_two_above: false,
+            mesh_reads_riverbed: false,
             watched_writes: Vec::new(),
             inhabited: FxHashMap::default(),
             game_time: 0,
@@ -986,6 +989,11 @@ impl World {
             self.mark_sections_dirty(x, y, z, min_y, sections);
         }
     }
+    pub(crate) fn update_mesh_reads(&mut self, assets: &crate::assets::RenderAssets) {
+        self.mesh_reads_two_above = assets.connected.reads_two_above();
+        self.mesh_reads_riverbed = assets.riverlight.as_ref().is_some_and(|l| l.landforms());
+    }
+
     fn mark_sections_dirty(&mut self, x: i32, y: i32, z: i32, min_y: i32, sections: i32) {
         // The mesher reads a 3x3x3 neighbourhood for AO, so a write marks
         // the sections it can reach: this section, the one above/below
@@ -997,7 +1005,13 @@ impl World {
         let record_immediate = self.player_edit_depth > 0;
         // A neighbour across an aliased edge is marked at its stored chunk, where its mesh is.
         let alias = self.chunks.alias().clone();
-        let below = i32::from(self.mesh_reads_two_above);
+        // A filtered corner at c samples [c-3,c+2] in X and Z and
+        // [c-9,c+7] in Y. A write at local Y 7 reaches both neighbours.
+        let (border, below, above) = if self.mesh_reads_riverbed {
+            (3, 7, 7)
+        } else {
+            (1, i32::from(self.mesh_reads_two_above), 15)
+        };
         let mark = |dirty: &mut DirtySections, immediate: &mut DirtySections, bx: i32, bz: i32| {
             let (bx, bz) = alias.block(bx, bz);
             let mut insert = |section: (i32, i32, i32)| {
@@ -1010,48 +1024,44 @@ impl World {
             if local_y <= below && sy > 0 {
                 insert((bx >> 4, sy - 1, bz >> 4));
             }
-            if local_y == 15 && sy + 1 < sections {
+            if local_y >= above && sy + 1 < sections {
                 insert((bx >> 4, sy + 1, bz >> 4));
             }
         };
-        let (bx, bz) = (x & 15, z & 15);
+        let neighbour = |p: i32| {
+            let local = p & 15;
+            if local < border {
+                Some(p.wrapping_sub(border))
+            } else if local >= 16 - border {
+                Some(p.wrapping_add(border))
+            } else {
+                None
+            }
+        };
+        let (nx, nz) = (neighbour(x), neighbour(z));
         mark(&mut self.dirty_sections, &mut self.immediate_sections, x, z);
-        if bx == 0 {
+        if let Some(bx) = nx {
             mark(
                 &mut self.dirty_sections,
                 &mut self.immediate_sections,
-                x - 1,
-                z,
-            );
-        } else if bx == 15 {
-            mark(
-                &mut self.dirty_sections,
-                &mut self.immediate_sections,
-                x + 1,
+                bx,
                 z,
             );
         }
-        if bz == 0 {
+        if let Some(bz) = nz {
             mark(
                 &mut self.dirty_sections,
                 &mut self.immediate_sections,
                 x,
-                z - 1,
-            );
-        } else if bz == 15 {
-            mark(
-                &mut self.dirty_sections,
-                &mut self.immediate_sections,
-                x,
-                z + 1,
+                bz,
             );
         }
-        if (bx == 0 || bx == 15) && (bz == 0 || bz == 15) {
+        if let (Some(bx), Some(bz)) = (nx, nz) {
             mark(
                 &mut self.dirty_sections,
                 &mut self.immediate_sections,
-                if bx == 0 { x - 1 } else { x + 1 },
-                if bz == 0 { z - 1 } else { z + 1 },
+                bx,
+                bz,
             );
         }
     }
@@ -1941,6 +1951,28 @@ mod tests {
         world.dirty_sections.clear();
         world.set(3, MIN_Y + 17, 3, BlockStateId(1)).unwrap();
         assert!(world.dirty_sections.contains(&(0, 0, 0)));
+    }
+
+    #[test]
+    fn riverlight_sediment_edits_refresh_every_corner_but_only_while_active() {
+        let mut world = World::new(BlockStateId(0), 0);
+        world.mesh_reads_riverbed = true;
+        for (x, z, dx, dz) in [(2, 13, -1, 1), (13, 2, 1, -1)] {
+            world.dirty_sections.clear();
+            world.mark_sections_dirty(x, MIN_Y + 23, z, MIN_Y, 3);
+            assert_eq!(world.dirty_sections.len(), 12);
+            for sy in 0..3 {
+                assert!(world.dirty_sections.contains(&(dx, sy, dz)));
+            }
+        }
+        world.dirty_sections.clear();
+        world.mark_sections_dirty(3, MIN_Y + 24, 12, MIN_Y, 3);
+        assert_eq!(world.dirty_sections.len(), 2);
+        assert!(!world.dirty_sections.contains(&(0, 0, 0)));
+        world.mesh_reads_riverbed = false;
+        world.dirty_sections.clear();
+        world.mark_sections_dirty(2, MIN_Y + 23, 13, MIN_Y, 3);
+        assert_eq!(world.dirty_sections.len(), 1);
     }
 
     #[test]
