@@ -6,14 +6,26 @@ Work is based on Horizon `833aa39ae9668407adead26a92284818d1b135c1` and Angais/R
 
 | Component | Implemented in this branch | Open before parity |
 | --- | --- | --- |
-| Shaders | 20 native stages, four wave bands, Fresnel reflection and refraction, projected caustics, screen and mirror rays, hidden bank history, precipitation, daylight and moonlight, sky lookup, clouds, LabPBR, rock relief, filtered shadows, atmospheric scattering, temporal resolve, film, sRGB dither and five-scale bloom | Compare matched frames. Daylight probes, reflected terrain coverage, underwater views, material effects and temporal response still need work. The native mirror and hidden bank do not carry the same data as Iris’s light camera. |
-| Materials | Pinned release conversion, original maps, textures, models, block states and metadata, plus two Horizon entries | Verify atlas allocation and in-game resolution, model variants, animated materials and resource reload. |
-| Landforms | Eight-cell corner patterns and shared vertices, waterline extension, grounded stones, native 32³ light field with up to 63 fixtures | Detailed surface subdivisions, smoothed beds, snow, adaptive transitions, partial-block lamp occlusion and indirect transport require further work. |
+| Shaders | 21 native stages, four wave bands, Fresnel reflection and refraction, projected caustics, screen and mirror rays, hidden bank history, precipitation, daylight and moonlight, sky lookup, clouds, six directional daylight moments, two-sided foliage, wet films, LabPBR, rock relief, filtered shadows, atmospheric scattering, temporal resolve, film, sRGB dither and five-scale bloom | Compare matched frames. Indoor bounce, reflected terrain coverage, underwater views, material effects and temporal response still need work. The native mirror and hidden bank do not carry the same data as Iris’s light camera. |
+| Materials | Pinned release conversion, original maps, textures, models, block states and metadata, plus two Horizon entries | Check additional hardware, model variants, animated materials and resource reload. |
+| Landforms | Eight-cell corner patterns and shared vertices, waterline extension and overhang locks, 5×5 filtered bed heights, grounded stones, native 32³ light field with up to 63 fixtures | Detailed surface subdivisions, analytic bed normals and visibility, snow, adaptive transitions, partial-block lamp occlusion and indirect transport require further work. |
 | Grove | Trunk rings and branches, bark, canopy and leaf cards | Tree eligibility, crown structures, species, stumps, snow, long-distance transitions and edit refresh require comparison. |
 | Understorey | Eighteen sprite layers, habitat selection, fitted roots and folded foliage | Check coverage, species distribution, biome gating, cliffs, distant appearance and movement. |
 | Blades | Indexed, instanced ribbons on terrain patches with density and distance controls, wind, rain, slope exposure and a separate shadow draw | Compare coverage at transitions, wind phase, shoreline reflections and shadow edges. The planar reflection pass only draws solid terrain. |
 
 No profile is certified visually equivalent. The field and frame effects use Horizon's own renderer interfaces. Preserving the source controls and texture bytes does not establish the same picture.
+
+## Runs on this branch
+
+| Run | What it established |
+| --- | --- |
+| [Horizon self-check](https://github.com/TheApple05/horizon/actions/runs/53247187336) | All 11 jobs passed on the renderer revision below. |
+| [Windows shader tools and installer](https://github.com/TheApple05/horizon/actions/runs/53246765201/job/164894525495) | 252 shader tests passed, 8 daily tests ignored and 6 installer tests passed. The packaged shader and loose files matched. |
+| [Required Vulkan adapter on Linux](https://github.com/TheApple05/horizon/actions/runs/53246765201/job/164894525722) | 46 tests passed and 2 stock tests were ignored. Coverage includes the full pipeline, visible and occluded sky, waterline locks, shared bed vertices and remeshing after edits. The adapter runs in software. |
+
+The Windows shader job and local pack at `862a38e275f80de0e857f1292967964d2d938f16` produced shader SHA-256 `f0cd6dfaa7ba785a7fa02fa09c1d6501176a562705192c4eced64d890c9f0bee`. The local converted material ZIP has SHA-256 `f319cffb414fa92d2016f0df0f29e82b0c8acaffe611d1371a44eedccc422899`.
+
+A development run with the earlier 20-stage pack on a GeForce RTX 3090 rendered a copied world in native 1920×1080 Vulkan. The River profile loaded 1,456 layers each of block colour and LabPBR maps at 512 px. After the terrain meshes rebuilt, two camera angles drew 232 and 185 sections with 2,037 resident. The client was capped at 30 FPS for this functional check. These numbers describe loaded geometry only. The original Java scene and its performance remain unmeasured.
 
 ## What is checked
 

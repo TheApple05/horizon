@@ -1,12 +1,14 @@
 # Riverlight for Horizon
 
-An experimental Windows port of [Angais’ Riverlight 1.0](https://github.com/Angais/Riverlight-Shaders/releases/tag/v1.0.0). The client builds riverbanks and trees in Rust, then grows curved grass on the GPU. A 20-stage WGSL pack uses Angais’s original wave spectrum and material data. The Java mods stay out of the Horizon game directory.
+An experimental Windows port of [Angais’ Riverlight 1.0](https://github.com/Angais/Riverlight-Shaders/releases/tag/v1.0.0). The client builds riverbanks and trees in Rust, then grows curved grass on the GPU. A 21-stage WGSL pack uses Angais’s original wave spectrum and material data. The Java mods stay out of the Horizon game directory.
 
 **Development build.** Visual parity, runtime stability and a 20× speedup have not been demonstrated. The target compares the complete Java setup to the complete Horizon setup, at matched quality. See [coverage and verification](STATUS.md).
 
 ## Try the Windows build
 
 Use a separate Horizon game directory with a copy of your test world. This branch needs its own game binary for the terrain features and full-size shader lookup textures. Follow [Horizon’s native client guide](../docs/native-client.md) to prepare your own Minecraft 26.4.1 resources. For source builds use the workspace Rust toolchain and Python 3.11 or later.
+
+[Windows artifacts](https://github.com/TheApple05/horizon/actions/runs/53246765201) are retained for three days after successful builds. If using the artifacts, download `riverlight-windows-x64` and `horizon-shader-windows-x64` while signed in to GitHub. Extract their executables into `target\fast` in a checkout of the matching revision. Skip the Cargo build below. Run the installer with the matching shader sources to install both packs. The shader archive by itself does not include the matching block resource pack.
 
 From the repository root in PowerShell, with the [official complete ZIP](https://github.com/Angais/Riverlight-Shaders/releases/download/v1.0.0/Riverlight-Complete-1.0.zip) in Downloads, run the following commands.
 
