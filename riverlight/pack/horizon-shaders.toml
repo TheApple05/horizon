@@ -1,0 +1,458 @@
+schema = 1
+api = "0.2"
+blocks = true
+block_grid_size = [64,64,64]
+id = "riverlight"
+name = "Riverlight"
+version = "0.1.0"
+description = "Riverlight for Horizon · Native water optics, atmospheric scattering, LabPBR materials and wind."
+authors = ["Angais", "TheApple05"]
+
+[frame]
+blend = "linear"
+fog = "pack"
+jitter = "TEMPORAL_AA"
+
+[sky]
+file = "sky.wgsl"
+files = ["light.wgsl", "air.wgsl"]
+sun = false
+moon = false
+stars = false
+clouds = false
+sun_path_rotation = -35.0
+sun_path_rotation_option = "sunPathRotation"
+
+[material]
+file = "material.wgsl"
+translucent_coverage = "pack"
+files = ["light.wgsl", "air.wgsl", "visibility.wgsl", "water.wgsl", "rock.wgsl"]
+reads = ["wave_phase","lamp_field"]
+
+[vertex]
+file = "wind.wgsl"
+
+[shadow]
+resolution = 2048
+distance = 80.0
+resolution_option = "shadowMapResolution"
+distance_option = "shadowDistance"
+
+[reflection]
+scale = 1.0
+
+[weather]
+file = "weather.wgsl"
+
+[entity]
+file = "entity.wgsl"
+files = ["light.wgsl", "visibility.wgsl"]
+
+[[resource]]
+name = "fixtures"
+buffer = 256
+element = "u32"
+keep = "view"
+
+[[resource]]
+name = "lamp_field"
+size = [32,1024]
+format = "rgba16float"
+keep = "view"
+
+[[before_world]]
+file = "lamps.wgsl"
+dispatch = [128,1,1]
+workgroup = [128,1,1]
+writes = ["fixtures"]
+name = "Fixture list"
+
+[[before_world]]
+file = "irradiance.wgsl"
+dispatch = [32,32,32]
+workgroup = [4,4,4]
+reads = ["fixtures"]
+writes = ["lamp_field"]
+name = "Lamp visibility"
+
+[[resource]]
+name = "wave_phase"
+format = "rgba16float"
+size = [258,258]
+keep = "view"
+
+[[before_world]]
+file = "phase.wgsl"
+name = "Wave spectrum"
+dispatch = [258,258,1]
+workgroup = [8,8,1]
+writes = ["wave_phase"]
+
+[[post]]
+file = "media.wgsl"
+files = ["light.wgsl"]
+name = "Aerial perspective and indirect light"
+
+[[resource]]
+name = "river_history"
+format = "rgba16float"
+scale = 1.0
+keep = "view"
+
+[[post]]
+file = "temporal.wgsl"
+name = "Temporal resolve"
+output = "river_history"
+reads = ["river_history_previous"]
+
+[[post]]
+file = "bloom.wgsl"
+name = "Bloom and lens glare"
+reads = ["river_history"]
+
+[tonemap]
+file = "film.wgsl"
+name = "Riverlight film"
+
+[[materials]]
+id = 1
+sprites = ["block/*_leaves", "block/ms_*_leaves_*", "block/mangrove_roots"]
+
+[[materials]]
+id = 2
+sprites = ["block/short_grass", "block/fern", "block/tall_grass_*", "block/large_fern_*", "block/*_bush", "block/ms_tuft_*", "block/ms_fern_*", "block/ms_short_grass_*", "block/rl_bramble_cane", "block/rl_hazel_wand", "block/rl_fern_frond", "block/rl_bent_grass", "block/rl_woodrush", "block/rl_thatch", "block/rl_wild_rye", "block/rl_bramble_scrub", "block/rl_soft_shrub", "block/rl_bank_tussocks", "block/rl_willowherb", "block/rl_fescue", "block/rl_sedge", "block/rl_wisp", "block/rl_dry_weeds", "block/rl_grasslets", "block/rl_clover", "block/rl_meadowsweet", "block/rl_heath"]
+
+[[materials]]
+id = 3
+sprites = ["riverlight:block/blade"]
+
+[[materials]]
+id = 4
+sprites = ["block/stone", "block/andesite", "block/tuff", "block/deepslate", "block/granite", "block/diorite"]
+
+[[materials]]
+id = 5
+sprites = ["block/gravel", "block/coarse_dirt"]
+
+[[materials]]
+id = 6
+sprites = ["block/glass", "block/*_stained_glass"]
+
+[[materials]]
+id = 20
+blocks = ["torch","wall_torch","lantern","glowstone","shroomlight","jack_o_lantern"]
+
+[[materials]]
+id = 21
+blocks = ["soul_torch","soul_wall_torch","soul_lantern"]
+
+[[materials]]
+id = 22
+blocks = ["sea_lantern","end_rod","ochre_froglight","verdant_froglight","pearlescent_froglight"]
+
+[[lights]]
+blocks = ["soul_*"]
+color = [0.38,0.81,1.0]
+
+[[lights]]
+blocks = ["sea_lantern", "*froglight", "end_rod", "beacon"]
+color = [0.82,0.97,1.0]
+
+[[lights]]
+blocks = ["torch", "wall_torch", "lantern", "campfire", "fire", "lava", "glowstone"]
+color = [1.0,0.65,0.37]
+
+[[particle_lights]]
+particles = ["firefly"]
+color = [0.88,1.0,0.36]
+reach = 2.0
+
+[[textures]]
+id = "rl_sky"
+file = "textures/sky.png"
+wrap = "repeat"
+
+[[textures]]
+id = "rl_sky_scattering"
+file = "textures/sky_scattering.png"
+wrap = "clamp"
+
+[[textures]]
+id = "rl_spectrum"
+file = "textures/spectrum.png"
+wrap = "clamp"
+
+[[textures]]
+id = "rl_waves"
+file = "textures/waves.png"
+wrap = "repeat"
+
+[[textures]]
+id = "rl_crag"
+file = "textures/crag.png"
+wrap = "clamp"
+
+[[textures]]
+id = "rl_strata"
+file = "textures/strata.png"
+wrap = "clamp"
+
+[[textures]]
+id = "rl_strata_n"
+file = "textures/strata_n.png"
+wrap = "clamp"
+
+[[pages]]
+id = "main"
+name = "Riverlight"
+items = ["page:daylight","page:materials","page:water","page:camera"]
+
+[[pages]]
+id = "daylight"
+name = "Daylight"
+items = ["shadowMapResolution","shadowDistance","sunPathRotation","SUN_INTENSITY","NIGHT_LIGHT","SUN_RADIUS","CLOUD_STEPS","CLOUD_SHADOWS","SHADOW_SAMPLES","AIR_SAMPLES","CONTACT_SAMPLES","INDIRECT_SAMPLES","BOUNCED_LIGHT","HAND_LIGHT"]
+
+[[pages]]
+id = "materials"
+name = "Materials"
+items = ["BLADE_DENSITY","WIND_SPEED","THIN_LEAF_LIGHT","RELIEF_STEPS","RELIEF_SCALE","USE_NORMALS","WINDOW_FRAMES","LANTERN_GLARE"]
+
+[[pages]]
+id = "water"
+name = "Water"
+items = ["MS_WATER_QUALITY","RIPPLE_STRENGTH"]
+
+[[pages]]
+id = "camera"
+name = "Camera"
+items = ["EXPOSURE","COLOR_STRENGTH","SHARPEN","BLOOM_STRENGTH","TEMPORAL_AA"]
+
+[[options]]
+id = "SUN_INTENSITY"
+name = "Sun intensity"
+type = "float"
+default = 1.0
+min = 0.6
+max = 1.6
+step = 0.05
+
+[[options]]
+id = "NIGHT_LIGHT"
+name = "Night light"
+type = "float"
+default = 1.0
+min = 0.6
+max = 2.0
+step = 0.05
+
+[[options]]
+id = "SUN_RADIUS"
+name = "Sun radius"
+type = "float"
+default = 1.0
+min = 0.0
+max = 2.0
+step = 0.25
+
+[[options]]
+id = "CLOUD_STEPS"
+name = "Cloud steps"
+type = "int"
+default = 14
+min = 0
+max = 32
+
+[[options]]
+id = "CLOUD_SHADOWS"
+name = "Cloud shadows"
+type = "bool"
+default = true
+
+[[options]]
+id = "SHADOW_SAMPLES"
+name = "Shadow samples"
+type = "int"
+default = 10
+min = 4
+max = 24
+
+[[options]]
+id = "AIR_SAMPLES"
+name = "Air samples"
+type = "int"
+default = 8
+min = 0
+max = 18
+
+[[options]]
+id = "CONTACT_SAMPLES"
+name = "Contact samples"
+type = "int"
+default = 8
+min = 0
+max = 16
+
+[[options]]
+id = "INDIRECT_SAMPLES"
+name = "Indirect samples"
+type = "int"
+default = 4
+min = 0
+max = 16
+
+[[options]]
+id = "BOUNCED_LIGHT"
+name = "Bounced light"
+type = "bool"
+default = true
+
+[[options]]
+id = "HAND_LIGHT"
+name = "Hand light"
+type = "bool"
+default = true
+
+[[options]]
+id = "BLADE_DENSITY"
+name = "Blade density"
+type = "float"
+default = 0.75
+min = 0.0
+max = 3.0
+step = 0.25
+
+[[options]]
+id = "RIPPLE_STRENGTH"
+name = "Ripple strength"
+type = "float"
+default = 1.0
+min = 0.0
+max = 2.0
+step = 0.1
+
+[[options]]
+id = "MS_WATER_QUALITY"
+name = "Water quality"
+type = "int"
+default = 1
+min = 0
+max = 2
+
+[[options]]
+id = "WIND_SPEED"
+name = "Wind speed"
+type = "float"
+default = 1.0
+min = 0.0
+max = 2.0
+step = 0.25
+
+[[options]]
+id = "THIN_LEAF_LIGHT"
+name = "Thin leaf light"
+type = "float"
+default = 1.0
+min = 0.0
+max = 1.5
+step = 0.05
+
+[[options]]
+id = "RELIEF_STEPS"
+name = "Relief steps"
+type = "int"
+default = 6
+min = 0
+max = 24
+
+[[options]]
+id = "RELIEF_SCALE"
+name = "Relief scale"
+type = "float"
+default = 1.0
+min = 0.5
+max = 1.5
+step = 0.25
+
+[[options]]
+id = "USE_NORMALS"
+name = "Use normals"
+type = "bool"
+default = true
+
+[[options]]
+id = "WINDOW_FRAMES"
+name = "Window frames"
+type = "bool"
+default = true
+
+[[options]]
+id = "LANTERN_GLARE"
+name = "Lantern glare"
+type = "float"
+default = 1.0
+min = 0.35
+max = 1.3
+step = 0.05
+
+[[options]]
+id = "EXPOSURE"
+name = "Exposure"
+type = "float"
+default = 1.0
+min = 0.6
+max = 1.5
+step = 0.1
+
+[[options]]
+id = "COLOR_STRENGTH"
+name = "Color strength"
+type = "float"
+default = 1.0
+min = 0.75
+max = 1.2
+step = 0.05
+
+[[options]]
+id = "SHARPEN"
+name = "Sharpen"
+type = "float"
+default = 0.28
+min = 0.0
+max = 0.7
+step = 0.02
+
+[[options]]
+id = "BLOOM_STRENGTH"
+name = "Bloom strength"
+type = "float"
+default = 0.055
+min = 0.0
+max = 0.2
+step = 0.005
+
+[[options]]
+id = "TEMPORAL_AA"
+name = "Temporal AA"
+type = "bool"
+default = true
+
+[[options]]
+id = "shadowMapResolution"
+name = "Shadow map resolution"
+type = "choice"
+default = "2048"
+values = ["1536","2048","3072","4096","6144"]
+
+[[options]]
+id = "shadowDistance"
+name = "Shadow distance"
+type = "choice"
+default = "80"
+values = ["64","80","96","112","144","176"]
+
+[[options]]
+id = "sunPathRotation"
+name = "Sun path rotation"
+type = "choice"
+default = "-35"
+values = ["-45","-35","-28","-20","-12","0","12","20","28","35","45"]

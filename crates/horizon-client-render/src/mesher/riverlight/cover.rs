@@ -303,7 +303,10 @@ impl Site<'_> {
             return;
         };
         let fraction = if bank { 1.0 } else { blade_coverage(top) };
-        let count = (fraction * if lush { 6.0 } else { 4.0 }).round() as u32;
+        // A stable prefix per density. U encodes candidate rank in the
+        // horizontally uniform blade texture. Both faces, the main draw
+        // and the shadow pass therefore select the same blades.
+        let count = (fraction * if lush { 24.0 } else { 16.0 }).round() as u32;
         for i in 0..count {
             let rng = blade_seed(self.origin, i);
             let base = sample(top, 0.07 + unit(rng) * 0.86, 0.07 + unit(rng >> 16) * 0.86)
@@ -319,7 +322,11 @@ impl Site<'_> {
                 tint,
                 opaque: false,
             };
-            self.sheet(
+            let rank = (i as f32 + 0.5) / count as f32;
+            let slot = (rank * 128.0).floor();
+            let left = (slot + 0.25) / 128.0;
+            let right = (slot + 0.75) / 128.0;
+            self.sheet_uv(
                 out,
                 [
                     base - width,
@@ -327,6 +334,7 @@ impl Site<'_> {
                     tip + width * 0.09,
                     tip - width * 0.09,
                 ],
+                [[left, 1.], [right, 1.], [right, 0.], [left, 0.]],
                 paint,
             );
         }

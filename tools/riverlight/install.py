@@ -9,6 +9,7 @@ from pathlib import Path
 import shutil
 import stat
 import struct
+import tomllib
 from tempfile import TemporaryDirectory
 from zipfile import BadZipFile, ZipFile
 import zlib
@@ -190,21 +191,77 @@ def run(action, game, archive=None):
         move_packs(stage, game)
 
 
+# Order and values from Angais/Riverlight-Shaders v1.0.0, shaders.properties.
+PROFILE_KEYS = (
+    "INDIRECT_SAMPLES", "BLADE_DENSITY", "shadowMapResolution", "shadowDistance",
+    "CLOUD_STEPS", "MS_WATER_QUALITY", "SHADOW_SAMPLES", "CONTACT_SAMPLES",
+    "AIR_SAMPLES", "RELIEF_STEPS", "TEMPORAL_AA", "BOUNCED_LIGHT",
+)
+PROFILES = {
+    "fast":   (0, 0.5, 1536, 64, 8, 0, 6, 4, 4, 0, 1, 0),
+    "river":  (4, 0.75, 2048, 80, 14, 1, 10, 8, 8, 6, 1, 1),
+    "cinema": (12, 1.5, 3072, 112, 22, 2, 16, 12, 12, 16, 1, 1),
+    "still":  (16, 2.0, 4096, 144, 32, 2, 24, 16, 18, 24, 1, 1),
+}
+
+
+def profile_values(manifest, name):
+    options = {o["id"]: o for o in manifest["options"]}
+    result = {}
+    for key, value in zip(PROFILE_KEYS, PROFILES[name], strict=True):
+        option = options[key]
+        # Horizon stores numeric choices by index, not by the displayed value.
+        if option["type"] == "choice":
+            value = option["values"].index(str(value))
+        elif not option.get("min", 0) <= value <= option.get("max", 1):
+            raise ValueError(f"{key} out of range for this version")
+        result[key] = value
+    return result
+
+
+def set_profile(game, name):
+    game = game.resolve(strict=True)
+    run("verify", game)
+    manifest = tomllib.loads((game / SHADER / "horizon-shaders.toml").read_text("utf-8"))
+    values = profile_values(manifest, name)
+    folder = game / SHADER.parent / ".horizon-options"
+    folder.mkdir(exist_ok=True)
+    reject_link(folder)
+    target = folder / "riverlight.txt"
+    saved = []
+    if os.path.lexists(target):
+        reject_link(target)
+        if target.stat().st_size > 1024 * 1024:
+            raise ValueError("Unexpectedly large settings file")
+        saved = target.read_text("utf-8").splitlines()
+    lines = [line for line in saved if line.partition("=")[0].strip() not in values]
+    lines.extend(f"{key}={value}" for key, value in values.items())
+    with TemporaryDirectory(dir=folder, prefix=".riverlight-") as tmp:
+        new = Path(tmp) / "options"
+        new.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        new.replace(target)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="action", required=True)
-    for action in ("install", "verify", "uninstall"):
+    for action in ("install", "verify", "uninstall", "profile"):
         cmd = sub.add_parser(action)
         cmd.add_argument(
             "--game-dir", type=Path, required=True, help="Horizon folder containing options.txt"
         )
+        if action == "profile":
+            cmd.add_argument("name", choices=PROFILES)
         if action == "install":
             cmd.add_argument(
                 "--archive", type=Path, help="Path to the official Riverlight-Complete-1.0.zip"
             )
     args = parser.parse_args()
     try:
-        run(args.action, args.game_dir, getattr(args, "archive", None))
+        if args.action == "profile":
+            set_profile(args.game_dir, args.name)
+        else:
+            run(args.action, args.game_dir, getattr(args, "archive", None))
     except (OSError, ValueError, KeyError, BadZipFile) as error:
         parser.error(str(error))
     print(f"Riverlight {args.action} succeeded in {args.game_dir.resolve()}")

@@ -1,3 +1,13 @@
+# Riverlight for Horizon
+
+A native Rust and WGSL project exploring how far Horizon can take a river scene. The same client builds the riverbank, grows the trees and runs the wave spectrum on the GPU.
+
+[**Build and install on Windows**](riverlight/README.md) · [Rendering code](riverlight/pack) · [Landscape mesher](crates/horizon-client-render/src/mesher/riverlight.rs) · [Coverage and testing](riverlight/STATUS.md)
+
+> Experimental community fork. Visual parity and performance are still being measured. Credit to [Angais](https://github.com/Angais/Riverlight-Shaders) for Riverlight.
+
+---
+
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/media/readme/title-dark.png">

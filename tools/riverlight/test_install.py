@@ -125,6 +125,23 @@ class InstallTests(unittest.TestCase):
         self.assertEqual(existing.read_bytes(), b"existing")
         self.assertFalse((self.game / "shaderpacks").exists())
 
+    def test_profiles_keep_other_options_and_encode_choices_as_indices(self):
+        real = Path(__file__).resolve().parents[2] / "riverlight/pack/horizon-shaders.toml"
+        (self.pack / "horizon-shaders.toml").write_bytes(real.read_bytes())
+        install.run("install", self.game, self.complete)
+        path = self.game / "shaderpacks/.horizon-options/riverlight.txt"
+        path.parent.mkdir()
+        path.write_text("EXPOSURE=1.2\nBOUNCED_LIGHT=0\n")
+        for i, name in enumerate(("fast", "river", "cinema", "still")):
+            install.set_profile(self.game, name)
+            lines = path.read_text().splitlines()
+            values = dict(line.split("=") for line in lines)
+            self.assertEqual(len(lines), len(values))
+            self.assertEqual(values["shadowMapResolution"], str(i))
+            self.assertEqual(values["shadowDistance"], str((0, 1, 3, 4)[i]))
+            self.assertEqual(values["BOUNCED_LIGHT"], str(int(i > 0)))
+            self.assertEqual(values["EXPOSURE"], "1.2")
+
     def test_reject_install_within_shader_source(self):
         with self.assertRaisesRegex(ValueError, "outside"):
             install.run("install", self.pack / "passes", self.complete)
