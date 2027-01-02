@@ -1,26 +1,39 @@
 //! Seed, spine, fluting and branch layout from Riverlight Grove's TreeForm
 //! (Angais ce76e9c). All height parameters are relative to the same root.
-use super::{IVec3, Kind, Site, Vec3, mix};
+use super::{IVec3, Vec3, mix};
 use std::f32::consts::{FRAC_PI_2, TAU};
 
 const GOLDEN: f32 = 2.399_963_1;
-const MAX_HEIGHT: i32 = 40;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Species {
+pub(in crate::mesher::riverlight) enum Species {
     Birch,
     Oak,
     Spruce,
+    Jungle,
     Other,
 }
 
-pub(in crate::mesher::riverlight) struct Tree {
+impl Species {
+    pub(in crate::mesher::riverlight) fn from_name(name: &str) -> Self {
+        match name {
+            "birch_log" | "birch_leaves" => Self::Birch,
+            "oak_log" | "oak_leaves" => Self::Oak,
+            "spruce_log" | "spruce_leaves" => Self::Spruce,
+            "jungle_log" | "jungle_leaves" => Self::Jungle,
+            _ => Self::Other,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Tree {
     pub(super) level: i32,
     pub(super) height: i32,
     pub(super) species: Species,
     pub(super) seed: u32,
     pub(super) phase: f32,
-    width: f32,
+    pub(super) width: f32,
     lean: Vec3,
     bend: Vec3,
 }
@@ -30,7 +43,7 @@ pub(super) fn direction(angle: f32) -> Vec3 {
     Vec3::new(x, 0., z)
 }
 
-fn smooth(x: f32) -> f32 {
+pub(super) fn smooth(x: f32) -> f32 {
     let t = x.clamp(0., 1.);
     t * t * (3. - 2. * t)
 }
@@ -43,61 +56,6 @@ fn random(seed: u32, i: u32) -> f32 {
     unit(seed.wrapping_add(i.wrapping_mul(0x9e37_79b9)))
 }
 
-impl Site<'_> {
-    // The full stem is available in the immutable centre chunk even when
-    // the root and the leader are meshed by different workers.
-    pub(in crate::mesher::riverlight) fn tree(
-        &self,
-        center: &super::super::Chunk,
-        stem: Kind,
-    ) -> Option<Tree> {
-        let end = |direction: i32| {
-            (1..=MAX_HEIGHT).find_map(|distance| {
-                let y = self.origin.y.saturating_add(distance * direction);
-                let state = center.get(self.cell.x, y, self.cell.z) as usize;
-                let kind = if self.mesher.hidden_states.get(state) == Some(&true) {
-                    Kind::Fixed
-                } else {
-                    self.landscape
-                        .kinds
-                        .get(state)
-                        .copied()
-                        .unwrap_or(Kind::Fixed)
-                };
-                (kind != stem).then_some((distance, kind))
-            })
-        };
-        let (above, Kind::Leaves) = end(1)? else {
-            return None;
-        };
-        let (below, soil) = end(-1)?;
-        // If only the middle of a long post can see both ends, changing
-        // it alone would open seams against the unchanged end segments.
-        if !soil.ground() || below - 1 + above > MAX_HEIGHT {
-            return None;
-        }
-        let Kind::Stem { bark, .. } = stem else {
-            return None;
-        };
-        let species = if self.landscape.birch[0] == Some(bark) {
-            Species::Birch
-        } else if self.landscape.oak[0] == Some(bark) {
-            Species::Oak
-        } else if self.landscape.sprigs.spruce == Some(bark) {
-            Species::Spruce
-        } else {
-            Species::Other
-        };
-        let level = below - 1;
-        Some(Tree::new(
-            self.origin - IVec3::Y * level,
-            level,
-            level + above,
-            species,
-        ))
-    }
-}
-
 impl Tree {
     pub(super) fn new(root: IVec3, level: i32, height: i32, species: Species) -> Self {
         let seed = mix(mix((root.x as u32).wrapping_mul(0x2269_ae5d))
@@ -108,7 +66,7 @@ impl Tree {
             Species::Birch => (0.207, 1.),
             Species::Spruce => (0.242, 0.32),
             Species::Oak => (0.248, 1.),
-            Species::Other => (0.274, 0.58),
+            Species::Jungle | Species::Other => (0.274, 0.58),
         };
         let width = base + 0.048 * random(seed, 1) + 0.009 * (height - 4).min(6) as f32;
         let lean = direction(phase)
@@ -138,7 +96,7 @@ impl Tree {
         let k = smooth((h - 0.3) * 0.5)
             * match self.species {
                 Species::Spruce => 0.24,
-                Species::Other => 0.61,
+                Species::Jungle | Species::Other => 0.61,
                 _ => 1.,
             };
         let kick = Vec3::new(
@@ -158,6 +116,46 @@ impl Tree {
             0.31 * f + 0.61 * smooth((f - 0.44) / 0.6)
         };
         self.width * (1.07 + butt - taper)
+    }
+
+    // TreeForm.crown is evaluated in the same root coordinates by both
+    // the leaf block and the arm seeking it, even across a chunk boundary.
+    pub(super) fn crown(&self, p: IVec3) -> Vec3 {
+        let key = (p.x * 167 + p.y * 607 + p.z * 131) as u32;
+        let rng = |salt: u32| self.random(key.wrapping_add(salt)) - 0.5;
+        let dx = p.x as f32;
+        let dz = p.z as f32;
+        let h = p.y as f32;
+        let height = self.height as f32;
+        let distance = (dx * dx + dz * dz).sqrt();
+        let angle = dz.atan2(dx);
+        let axis = self.drift((h + 0.5).min(height));
+        let phase = self.phase;
+        if self.species == Species::Spruce {
+            let outer = smooth(distance * 0.71);
+            let reach = distance * (1.01 + 0.059 * (3. * angle + phase).sin()) + 0.07 * outer;
+            let turn = 0.087 * (phase + h * 1.27).sin() + 0.128 * rng(42);
+            let rise = 0.19 + 0.26 * smooth((h - 1.) / height) - 0.32 * outer + 0.23 * rng(37);
+            return axis * 0.8 + direction(angle + turn) * reach + Vec3::Y * (h + 0.5 + rise);
+        }
+        let fringe = smooth((distance - 0.3) * 0.5);
+        let twist = (self.random(16) - 0.5) * 0.84
+            + 0.12 * (angle * 3. + phase).sin()
+            + (h - height + 1.5) * (0.08 + 0.059 * (phase * 2.).cos());
+        let wobble = 0.13 * (angle * 3. + phase).sin() + 0.092 * (angle * 5. - 0.62 * phase).sin();
+        let (width, extent, hang, up) = match self.species {
+            Species::Birch => (1.21, 2.8, 0.78, 1.84),
+            Species::Jungle => (1.28, 2.65, 0.24, 0.56),
+            _ => (1.14, 2.65, 0.49, 0.89),
+        };
+        let scale = width + wobble + 0.13 * rng(41);
+        let reach = (distance * scale).min(extent + wobble * 1.14) + 0.14 * fringe;
+        let droop = hang * fringe * (0.78 + 0.46 * (phase - angle * 2.).sin());
+        let rise = up * (height / 6.).min(1.);
+        let y = h + 0.5 + rise - droop + rng(37) * (0.61 + 0.72 * fringe) + wobble * 0.67;
+        axis * 0.82
+            + direction(angle + twist) * reach
+            + Vec3::new(0.29 * rng(29), y, 0.29 * rng(33))
     }
 
     // Resolve the departure heights in tree space before selecting this

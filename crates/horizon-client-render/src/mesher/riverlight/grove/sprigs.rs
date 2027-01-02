@@ -1,7 +1,7 @@
 //! A botanical scan folds about its stem. The anchor is measured in
 //! texture space for each Riverlight plate (Sprigs.java, Angais ce76e9c).
 use super::form::{Species, direction, unit};
-use super::{IVec3, Paint, SectionMesh, Site, Vec3, seed};
+use super::{Paint, SectionMesh, Site, Vec3};
 use std::f32::consts::FRAC_PI_2;
 
 #[derive(Default)]
@@ -10,7 +10,8 @@ pub(in crate::mesher::riverlight) struct Sprigs {
     oak: [Option<u16>; 3],
     birch_crown: [Option<u16>; 3],
     oak_crown: [Option<u16>; 4],
-    pub(super) spruce: Option<u16>,
+    spruce_crown: [Option<u16>; 2],
+    jungle_crown: [Option<u16>; 2],
 }
 
 impl Sprigs {
@@ -41,6 +42,16 @@ impl Sprigs {
                 "minecraft:block/ms_birch_leaves_d",
             ]
             .map(&mut layer),
+            spruce_crown: [
+                "minecraft:block/ms_spruce_leaves_a",
+                "minecraft:block/ms_spruce_leaves_b",
+            ]
+            .map(&mut layer),
+            jungle_crown: [
+                "minecraft:block/ms_jungle_leaves_a",
+                "minecraft:block/ms_jungle_leaves_b",
+            ]
+            .map(&mut layer),
             oak_crown: [
                 "minecraft:block/ms_oak_leaves_a",
                 "minecraft:block/ms_oak_leaves_b",
@@ -48,7 +59,6 @@ impl Sprigs {
                 "minecraft:block/ms_oak_leaves_d",
             ]
             .map(&mut layer),
-            spruce: layer("minecraft:block/spruce_log"),
         }
     }
 
@@ -58,18 +68,14 @@ impl Sprigs {
             Some(Species::Birch)
         } else if self.oak_crown.contains(&id) || self.oak.contains(&id) {
             Some(Species::Oak)
+        } else if self.spruce_crown.contains(&id) {
+            Some(Species::Spruce)
+        } else if self.jungle_crown.contains(&id) {
+            Some(Species::Jungle)
         } else {
             None
         }
     }
-}
-
-// Each folded model and the arm seeking it evaluate the same centre,
-// including when the leaf is across a section boundary.
-pub(super) fn shift(world: IVec3) -> Vec3 {
-    let key = seed(world.to_array());
-    let rng = |salt: u32| unit(key.wrapping_add(salt)) - 0.5;
-    super::snap(Vec3::new(0.29 * rng(29), 0.61 * rng(37), 0.29 * rng(33)))
 }
 
 struct Plate {

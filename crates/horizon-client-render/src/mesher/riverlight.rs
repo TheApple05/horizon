@@ -48,9 +48,19 @@ enum Kind {
     Soil,
     Meadow,
     Sand,
-    Leaves,
-    Herb { upper: bool },
-    Stem { bark: u16, end: u16 },
+    Leaves(grove::Species),
+    Herb {
+        upper: bool,
+    },
+    Stem {
+        bark: u16,
+        end: u16,
+        species: grove::Species,
+    },
+    OakLimb {
+        bark: u16,
+        end: u16,
+    },
 }
 
 impl Kind {
@@ -76,8 +86,10 @@ pub(crate) struct Landscape {
     fern: Option<u16>,
     plants: [Option<u16>; cover::PLANTS.len()],
     stones: [Option<u16>; 9],
-    birch: [Option<u16>; 3],
-    oak: [Option<u16>; 3],
+    birch_lower: Option<u16>,
+    birch_aged: Option<u16>,
+    oak_lower: Option<u16>,
+    oak_limb: Option<u16>,
     sprigs: grove::Sprigs,
     meadow_cards: Box<[u16]>,
 }
@@ -147,15 +159,22 @@ impl Landscape {
                     && property("persistent") == Some("false")
                     && property("waterlogged") != Some("true") =>
                 {
-                    Kind::Leaves
+                    Kind::Leaves(grove::Species::from_name(name))
                 }
                 "oak_log" | "birch_log" | "spruce_log" | "acacia_log" | "jungle_log"
                 | "dark_oak_log" | "cherry_log" | "pale_oak_log"
-                    if settings.grove && property("axis") == Some("y") =>
+                    if settings.grove && (property("axis") == Some("y") || name == "oak_log") =>
                 {
                     let base = format!("minecraft:block/{name}");
                     match (layer(&base), layer(&format!("{base}_top"))) {
-                        (Some(bark), Some(end)) => Kind::Stem { bark, end },
+                        (Some(bark), Some(end)) if property("axis") != Some("y") => {
+                            Kind::OakLimb { bark, end }
+                        }
+                        (Some(bark), Some(end)) => Kind::Stem {
+                            bark,
+                            end,
+                            species: grove::Species::from_name(name),
+                        },
                         _ => Kind::Fixed,
                     }
                 }
@@ -175,18 +194,10 @@ impl Landscape {
             fern: layer("minecraft:block/fern"),
             plants,
             stones,
-            birch: [
-                "minecraft:block/birch_log",
-                "minecraft:block/ms_birch_lower",
-                "minecraft:block/ms_birch_aged",
-            ]
-            .map(&mut layer),
-            oak: [
-                "minecraft:block/oak_log",
-                "minecraft:block/ms_oak_lower",
-                "minecraft:block/ms_oak_limb",
-            ]
-            .map(&mut layer),
+            birch_lower: layer("minecraft:block/ms_birch_lower"),
+            birch_aged: layer("minecraft:block/ms_birch_aged"),
+            oak_lower: layer("minecraft:block/ms_oak_lower"),
+            oak_limb: layer("minecraft:block/ms_oak_limb"),
             sprigs: grove::Sprigs::load(&mut layer, settings.grove),
             meadow_cards: Box::default(),
             settings,
@@ -291,11 +302,9 @@ impl Landscape {
         };
         match kind {
             Kind::Herb { upper } if self.landforms() => site.anchor(out, start, upper, sediment),
-            Kind::Leaves => site.crown(out, start, distant, tint),
-            Kind::Stem { bark, end } => {
-                if let Some(tree) = site.tree(sediment.center(), kind) {
-                    site.stem(out, start, bark, end, distant, tree)
-                }
+            Kind::Leaves(_) => site.crown(out, start, distant, tint, &mut sediment.forest),
+            Kind::Stem { .. } | Kind::OakLimb { .. } => {
+                site.wood(out, start, kind, distant, &mut sediment.forest)
             }
             k if k.ground() && self.landforms() => {
                 let mut offsets = [None; 8];

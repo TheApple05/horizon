@@ -1,11 +1,15 @@
 //! Each log owns a continuous section of a deterministic stem and its
 //! branches. Both workers compute the same rings on a section boundary.
 //! Keep a square foot where the full block occluded the supporting ground.
+mod forest;
 mod form;
 mod limbs;
+mod oak;
 mod sprigs;
 use super::{IVec3, Kind, OPAQUE_LAYER, Paint, SectionMesh, Site, UV, Vec3, mix, seed};
-use form::{Species, Tree, direction};
+pub(super) use forest::Forest;
+pub(super) use form::Species;
+use form::{Tree, direction};
 pub(super) use sprigs::Sprigs;
 
 const NEIGHBORS: [IVec3; 4] = [IVec3::X, IVec3::Z, IVec3::NEG_X, IVec3::NEG_Z];
@@ -56,27 +60,31 @@ impl Tree {
         });
         Ring { center, points }
     }
-}
 
-impl Site<'_> {
     // Only the two incident blocks and their shared halo decide whether
     // a joint meets a full cube. An occluded block must stay closed.
-    fn square_joint(&self, offset: IVec3, stem: Kind) -> bool {
-        if self.at(offset - IVec3::Y) != stem
-            || (self.at(offset) != stem && self.at(offset) != Kind::Leaves)
+    fn square_joint(&self, offset: IVec3, stem: Kind, at: impl Fn(IVec3) -> Kind) -> bool {
+        if at(offset - IVec3::Y) != stem
+            || (at(offset) != stem && !matches!(at(offset), Kind::Leaves(_)))
         {
             return true;
         }
         [offset - IVec3::Y, offset].into_iter().any(|p| {
             NEIGHBORS.into_iter().any(|step| {
-                !matches!(
-                    self.at(p + step),
-                    Kind::Open | Kind::Herb { .. } | Kind::Leaves
-                )
+                let neighbor = at(p + step);
+                let level = self.level + p.y;
+                !(matches!(neighbor, Kind::Open | Kind::Herb { .. } | Kind::Leaves(_))
+                    || (level <= 1 && neighbor.ground())
+                    || (level >= 2
+                        && self.height >= 6
+                        && self.species == Species::Oak
+                        && neighbor.oak()))
             })
         })
     }
+}
 
+impl Site<'_> {
     fn band(
         &self,
         out: &mut SectionMesh,
@@ -106,21 +114,17 @@ impl Site<'_> {
         }
     }
 
-    pub(super) fn stem(
+    pub(super) fn wood(
         &self,
         out: &mut SectionMesh,
         start: [usize; 2],
-        bark: u16,
-        end: u16,
+        stem: Kind,
         distant: bool,
-        tree: Tree,
+        forest: &mut Forest<'_>,
     ) {
-        let stem = Kind::Stem { bark, end };
-        let bottom = self.square_joint(IVec3::ZERO, stem);
-        let top = self.square_joint(IVec3::Y, stem);
-        if bottom && top {
+        let (Kind::Stem { bark, end, .. } | Kind::OakLimb { bark, end }) = stem else {
             return;
-        }
+        };
         // Custom models, server resource overrides and translucent
         // remappings should not lose their hand-authored faces.
         if out.translucent.len() != start[1]
@@ -131,24 +135,49 @@ impl Site<'_> {
         {
             return;
         }
+        let reset = |out: &mut SectionMesh| {
+            // The caller assigns provenance after all replacement faces.
+            out.solid.truncate(start[0]);
+            out.solid_tints.truncate(start[0] / 4);
+            out.solid_looks.truncate(start[0] / 4);
+        };
+        forest.begin(self.origin.y - self.cell.y);
+        let Some(tree) = forest.stem(&self.landscape.kinds, self.origin) else {
+            if stem.oak()
+                && let Some(segment) = forest.limb(&self.landscape.kinds, self.origin)
+            {
+                reset(out);
+                self.oak_limb(out, segment, bark, distant, forest);
+            }
+            return;
+        };
+        let bottom = tree.square_joint(IVec3::ZERO, stem, |d| self.at(d));
+        let top = tree.square_joint(IVec3::Y, stem, |d| self.at(d));
+        if bottom && top {
+            return;
+        }
         let cell = self.cell.as_vec3();
         let a = tree.ring(cell, 0., bottom);
         let b = tree.ring(cell, 1., top);
-        // The caller assigns provenance once all quads have been emitted.
-        out.solid.truncate(start[0]);
-        out.solid_tints.truncate(start[0] / 4);
-        out.solid_looks.truncate(start[0] / 4);
+        reset(out);
+        if tree.level <= 1 {
+            self.reveal_soil(out);
+        }
         let rooted = tree.level == 0;
         let (trunk, limb) = match tree.species {
-            Species::Birch if rooted => (self.landscape.birch[1], None),
+            Species::Birch if rooted => (self.landscape.birch_lower, None),
             Species::Birch => {
-                let aged = self.landscape.birch[2];
+                let aged = self.landscape.birch_aged;
                 let use_aged = tree.level == 1 || tree.random(600 + tree.level as u32) > 0.34;
                 (if use_aged { aged } else { None }, aged)
             }
             Species::Oak => (
-                if rooted { self.landscape.oak[1] } else { None },
-                self.landscape.oak[2],
+                if rooted {
+                    self.landscape.oak_lower
+                } else {
+                    None
+                },
+                self.landscape.oak_limb,
             ),
             _ => (None, None),
         };
@@ -166,6 +195,7 @@ impl Site<'_> {
             if distant {
                 self.band(out, &a, &foot, [0.997, 0.58], paint, shift);
             } else {
+                self.roots(out, &tree, paint);
                 let skirt = tree.ring(cell, 0.108, false);
                 self.band(out, &a, &skirt, [0.997, 0.755], paint, shift);
                 self.band(out, &skirt, &foot, [0.755, 0.58], paint, shift);
@@ -182,26 +212,44 @@ impl Site<'_> {
             if top {
                 self.quad(out, [2, 14, 10, 6].map(|i| b.points[i]), UV, cap);
             } else {
-                for i in (0..SIDES).step_by(2) {
-                    let point = |j: usize| b.points[j % SIDES];
-                    let uv = |j: usize| {
-                        let v = direction(STEP * (j % SIDES) as f32);
-                        [0.5 + 0.48 * v.x, 0.5 + 0.48 * v.z]
-                    };
-                    self.quad(
-                        out,
-                        [b.center, point(i + 2), point(i + 1), point(i)],
-                        [[0.5, 0.5], uv(i + 2), uv(i + 1), uv(i)],
-                        cap,
-                    );
+                // Follow the lifted crown with the entire last trunk ring.
+                // A flat saw cut here would leave the treetop unsupported.
+                let mut apex = tree.height;
+                if tree.species == Species::Spruce {
+                    for step in 2..=3 {
+                        if forest.at(&self.landscape.kinds, self.origin + IVec3::Y * step)
+                            != Kind::Leaves(Species::Spruce)
+                        {
+                            break;
+                        }
+                        apex += 1;
+                    }
                 }
+                let tip = if apex > tree.height {
+                    tree.crown(IVec3::Y * apex)
+                } else {
+                    let h = apex as f32
+                        + match tree.species {
+                            Species::Birch => 1.95,
+                            Species::Spruce => 0.88,
+                            _ => 1.08,
+                        };
+                    tree.drift(h) + Vec3::Y * h
+                };
+                let center = cell + CENTER + snap(tip - Vec3::Y * tree.level as f32);
+                let points = std::array::from_fn(|i| center + direction(STEP * i as f32) * 0.004);
+                let leader = Ring { center, points };
+                self.band(out, &b, &leader, [0.997, 0.003], paint, shift);
+                self.quad(out, [2, 14, 10, 6].map(|i| leader.points[i]), UV, cap);
             }
         }
-        if !distant && !top {
+        if !top {
             self.boughs(
                 out,
                 &tree,
                 [a.center, b.center],
+                forest,
+                distant,
                 Paint {
                     layer: limb.unwrap_or(bark),
                     ..paint
@@ -216,6 +264,7 @@ impl Site<'_> {
         start: [usize; 2],
         distant: bool,
         tint: Option<u32>,
+        forest: &mut Forest<'_>,
     ) {
         // Riverlight's leaves are folded scans, not cube faces. Transform
         // every plate about the same centre to keep its folded ribs intact.
@@ -225,34 +274,31 @@ impl Site<'_> {
             .or_else(|| out.translucent.get(start[1]))
             .and_then(|v| self.landscape.sprigs.crown(v.layer & !OPAQUE_LAYER));
         if let Some(species) = species {
+            forest.begin(self.origin.y - self.cell.y);
             let center = self.cell.as_vec3() + Vec3::splat(0.5);
-            let target = center + sprigs::shift(self.origin);
-            let exposed = self.at(IVec3::NEG_Y) == Kind::Open;
-            let height = if !exposed {
-                1.
-            } else if species == Species::Birch {
-                1.135
+            let host = forest.host(&self.landscape.kinds, self.origin, species);
+            let (target, scale) = if let Some(host) = host {
+                let d = self.origin - host.root;
+                let reach = Vec3::new(d.x as f32, 0., d.z as f32).length();
+                let fringe = form::smooth((reach - 0.5) / 1.7);
+                let width = 1.01 + 0.045 * fringe;
+                let stretch = match species {
+                    Species::Birch => 0.135,
+                    Species::Spruce => -0.1,
+                    _ => 0.05,
+                };
+                let shift = snap(host.tree.crown(d) - d.as_vec3());
+                (
+                    self.cell.as_vec3() + CENTER + shift,
+                    Vec3::new(width, 1. + stretch * fringe, width),
+                )
             } else {
-                1.05
+                (center, Vec3::ONE)
             };
-            let scale = Vec3::new(1.055, height, 1.055);
             for group in [&mut out.solid[start[0]..], &mut out.translucent[start[1]..]] {
                 for v in group {
                     v.pos = (target + (Vec3::from_array(v.pos) - center) * scale).to_array();
                 }
-            }
-            if !distant && exposed && self.random & 3 == 0 {
-                let root = target - Vec3::Y * 0.21;
-                let from = target
-                    - direction(self.random as f32 * (std::f32::consts::TAU / u32::MAX as f32))
-                        * 0.35;
-                self.spray(
-                    out,
-                    species,
-                    [from, root],
-                    self.random,
-                    self.light(IVec3::NEG_Y),
-                );
             }
             return;
         }
@@ -321,7 +367,7 @@ impl Site<'_> {
             let d = IVec3::new(i & 1, (i >> 2) & 1, (i >> 1) & 1);
             match self.at(corner + d - IVec3::ONE) {
                 Kind::Open | Kind::Herb { .. } => {}
-                Kind::Leaves => {
+                Kind::Leaves(_) => {
                     gradient += d.as_vec3() * 2. - Vec3::ONE;
                     count += 1;
                 }

@@ -1,7 +1,7 @@
 //! Bent, tapered limbs. Adjacent bands share a transported cross-section
 //! and sample the same width of bark at their joint (TreeForm, GroveRenderer).
-use super::form::{Species, Tree, direction, unit};
-use super::{IVec3, Kind, Paint, SectionMesh, Site, Vec3, mix};
+use super::form::{Species, Tree, direction, smooth, unit};
+use super::{Forest, IVec3, Kind, Paint, SectionMesh, Site, Vec3, mix, snap};
 use std::f32::consts::TAU;
 
 struct Section {
@@ -80,8 +80,25 @@ fn sweep<const N: usize>(
     Some(previous.p)
 }
 
+// BirchFork.relax redistributes the sharpest part of a thick elbow
+// along its chord. A thin shoot can still turn freely.
+fn relax(a: Vec3, b: Vec3, c: Vec3, radius: f32) -> Vec3 {
+    let left = b - a;
+    let right = c - b;
+    let x = left.length();
+    let y = right.length();
+    let bend = smooth((0.92 - left.dot(right) / (x * y).max(1e-8)) / 0.42)
+        * smooth((radius - 0.035) / 0.025);
+    if bend < 0.001 || x + y < 1e-8 {
+        return b;
+    }
+    let change = a.lerp(c, x / (x + y)) - b;
+    let limit = (0.18 * x.min(y)).min(0.17);
+    b + change * (0.4 * bend).min(limit / change.length().max(1e-8))
+}
+
 impl Site<'_> {
-    fn branch<const N: usize>(
+    pub(super) fn branch<const N: usize>(
         &self,
         out: &mut SectionMesh,
         points: [Vec3; N],
@@ -111,60 +128,70 @@ impl Site<'_> {
         }
     }
 
-    fn clear(&self, p: Vec3) -> bool {
+    fn clear(&self, p: Vec3, forest: &Forest<'_>) -> bool {
         let d = p.floor().as_ivec3() - self.cell;
-        if d.abs().max_element() > 2 {
-            return false;
-        }
-        if d.x == 0 && d.z == 0 && matches!(self.at(d), Kind::Stem { .. }) {
+        let k = forest.at(&self.landscape.kinds, self.origin + d);
+        if d.x == 0 && d.z == 0 && matches!(k, Kind::Stem { .. }) {
             return true;
         }
-        matches!(self.at(d), Kind::Open | Kind::Leaves | Kind::Herb { .. })
+        matches!(k, Kind::Open | Kind::Leaves(_) | Kind::Herb { .. })
     }
 
-    fn target(&self, tree: &Tree, v: f32, angle: f32) -> Option<IVec3> {
+    fn target(&self, tree: &Tree, v: f32, angle: f32, forest: &mut Forest<'_>) -> Option<IVec3> {
         let layer = if tree.species == Species::Spruce {
             tree.level
         } else {
-            tree.height - 3 + (3.01 * v).floor() as i32
+            (tree.height - 3 + (3.01 * v).floor() as i32).max(2)
         };
         let ring = if layer < tree.height - 1 { 2.38 } else { 1.12 };
-        let rise = (layer - tree.level).clamp(0, 2);
+        let rise = (layer - tree.level).clamp(-2, 2);
         for radius in [ring, 1.] {
             for turn in [0., 0.43, -0.43, 0.81] {
                 let offset = (direction(angle + turn) * radius).round().as_ivec3();
                 let d = offset + IVec3::Y * rise;
-                if self.at(d) == Kind::Leaves {
-                    return Some(d);
-                }
-                if rise < 2 && self.at(d + IVec3::Y) == Kind::Leaves {
-                    return Some(d + IVec3::Y);
+                for step in [d, d + IVec3::Y] {
+                    if step.y <= 2
+                        && self.at(step) == Kind::Leaves(tree.species)
+                        && forest
+                            .host(&self.landscape.kinds, self.origin + step, tree.species)
+                            .is_some_and(|h| h.root == self.origin - IVec3::Y * tree.level)
+                    {
+                        return Some(step);
+                    }
                 }
             }
         }
         None
     }
 
-    pub(super) fn boughs(&self, out: &mut SectionMesh, tree: &Tree, axis: [Vec3; 2], wood: Paint) {
+    pub(super) fn boughs(
+        &self,
+        out: &mut SectionMesh,
+        tree: &Tree,
+        axis: [Vec3; 2],
+        forest: &mut Forest<'_>,
+        distant: bool,
+        wood: Paint,
+    ) {
         let birch = tree.species == Species::Birch;
         let spruce = tree.species == Species::Spruce;
         // Don't let two rays fan back onto the same available leaf.
-        // 5x5 positions on each of three levels fit in one stack mask.
+        // 5x5 positions on each of five levels fit in one stack mask.
         let mut occupied = 0_u128;
         tree.arms(|s, h, v, angle| {
-            let Some(target) = self.target(tree, v, angle) else {
+            let Some(target) = self.target(tree, v, angle, forest) else {
                 return;
             };
-            let bit = 1_u128 << (target.y * 25 + (target.z + 2) * 5 + target.x + 2);
+            let bit = 1_u128 << ((target.y + 2) * 25 + (target.z + 2) * 5 + target.x + 2);
             if occupied & bit != 0 {
                 return;
             }
             let key = mix(tree.seed.wrapping_add(s * 3));
             let light = self.light(target);
             let base = axis[0].lerp(axis[1], h);
-            let end = (self.cell + target).as_vec3()
-                + Vec3::splat(0.5)
-                + super::sprigs::shift(self.origin + target);
+            let d = target + IVec3::Y * tree.level;
+            let end =
+                (self.cell + target).as_vec3() + super::CENTER + snap(tree.crown(d) - d.as_vec3());
             let run = end - base;
             let horizontal = Vec3::new(run.x, 0., run.z);
             if horizontal.length_squared() < 0.25 {
@@ -173,12 +200,30 @@ impl Site<'_> {
             let outward = horizontal.normalize();
             let side = outward.cross(Vec3::Y);
             let span = horizontal.length();
+            if distant {
+                let r = if spruce {
+                    0.013 + 0.022 * span
+                } else {
+                    0.372 * tree.radius(tree.level as f32 + h)
+                };
+                if self.clear(base.lerp(end, 0.5), forest) {
+                    occupied |= bit;
+                    self.branch(
+                        out,
+                        [base, end],
+                        [r, r * 0.17],
+                        key,
+                        Paint { light, ..wood },
+                    );
+                }
+                return;
+            }
             if spruce {
                 let age = 1. - v;
                 let arc = (span * (0.037 + 0.103 * age + 0.065 * tree.random(s + 6))).min(0.44);
                 let bend = (tree.random(s + 5) - 0.5) * 0.24 * span;
                 let knee = base.lerp(end, 0.625) + side * bend - Vec3::Y * arc;
-                if self.clear(knee) {
+                if self.clear(knee, forest) {
                     occupied |= bit;
                     let r = 0.013 + 0.022 * span;
                     self.branch(
@@ -191,19 +236,37 @@ impl Site<'_> {
                 }
                 return;
             }
+            let air = if birch {
+                smooth((span - 1.08) / 1.42)
+            } else {
+                0.
+            };
+            let exposure =
+                air * ((angle - tree.phase).sin() * 0.77 + (tree.random(s + 94) - 0.5) * 0.51);
             let curve = if tree.random(s + 2) > 0.5 { 1. } else { -1. }
                 * (0.112 + 0.155 * tree.random(s + 23))
-                * (span * 0.51).min(1.);
+                * (span * 0.51).min(1.)
+                * (1. + 0.29 * air);
             let radius = tree.radius(tree.level as f32 + h);
-            let reach = (radius + 0.37).max(0.38 * span).min(span * 0.58);
-            let rise = (0.16 + 0.273 * run.y + 0.18 * tree.random(s + 19))
-                .min((reach - 0.67 * radius) * 1.21);
-            let shoulder = base + outward * reach + Vec3::Y * rise + side * curve;
+            let reach = (radius + 0.37)
+                .max((0.38 - 0.061 * exposure) * span)
+                .min(span * 0.58);
+            let rise = (0.16 + 0.273 * run.y + 0.18 * tree.random(s + 19) + 0.30 * exposure)
+                .min((reach - 0.67 * radius) * (1.21 + 0.40 * exposure));
+            let mut shoulder = base + outward * reach + Vec3::Y * rise + side * curve;
             let bend = (0.067 + tree.random(s + 3) * 0.27).min(0.23 * (end - shoulder).length());
-            let elbow = shoulder.lerp(end, 0.54)
-                + Vec3::Y * bend
-                + side * (0.55 * curve + (tree.random(s + 4) - 0.5) * 0.34);
-            if !self.clear(shoulder) || !self.clear(elbow) {
+            let mut elbow = shoulder.lerp(end, 0.54)
+                + Vec3::Y * (bend + air * (tree.random(s + 101) - 0.51) * 0.35)
+                + side
+                    * ((0.55 - 0.42 * air) * curve
+                        + (tree.random(s + 4) - 0.5) * (0.34 + 0.23 * air));
+            if air > 0. {
+                let turn = if tree.random(s + 100) > 0.64 { -1. } else { 1. }
+                    * (0.109 + 0.129 * tree.random(s + 96));
+                elbow += side.cross(run).normalize_or_zero()
+                    * (turn * air * smooth((run.y - 1.42) / 1.38));
+            }
+            if !self.clear(shoulder, forest) || !self.clear(elbow, forest) {
                 return;
             }
             occupied |= bit;
@@ -212,6 +275,15 @@ impl Site<'_> {
                     * (1. - 0.5 * v)
                     * (0.76 + 0.56 * tree.random(s + 5)),
             );
+            if birch && r > 0.035 {
+                let collar = base + outward * (radius + 0.17) + Vec3::Y * 0.088;
+                let b = relax(collar, shoulder, elbow, r);
+                let c = relax(b, elbow, end, r);
+                if self.clear(b, forest) && self.clear(c, forest) {
+                    shoulder = b;
+                    elbow = c;
+                }
+            }
             let shade = if birch { 0.76 } else { 0.82 } + 0.11 * tree.random(s + 6);
             let paint = Paint {
                 light,
@@ -225,28 +297,70 @@ impl Site<'_> {
                 key,
                 paint,
             );
-            let sign = if key & 1 == 0 { 1. } else { -1. };
-            let fork = end
-                + side * (sign * (0.37 + 0.49 * tree.random(s + 8)))
-                + outward * 0.28
-                + Vec3::Y
-                    * if birch {
-                        -0.32 - 0.48 * tree.random(s + 13)
-                    } else {
-                        0.15
-                    };
-            let knee = elbow.lerp(fork, 0.5) + Vec3::Y * 0.225 + side * (sign * 0.154);
             self.spray(out, tree.species, [elbow, end], key, light);
-            if r > 0.035 && self.clear(knee) && self.clear(fork) {
-                let twig = key.wrapping_add(1);
+            let reach = end - (self.cell.as_vec3() + super::CENTER);
+            let reach = Vec3::new(reach.x, 0., reach.z).length();
+            let drape = if birch {
+                smooth((reach - 1.42) / 1.16) * (0.36 + 0.46 * tree.random(s + 32))
+            } else {
+                0.
+            };
+            let count = if birch && tree.random(s + 7) > 0.24 {
+                3
+            } else {
+                2
+            };
+            for j in 0..count {
+                let sign = if ((s - 211) / 47 + j) & 1 == 0 {
+                    -1.
+                } else {
+                    1.
+                };
+                let (from, extension, thickness) = match j {
+                    0 => (shoulder, -0.14, 0.43 - 0.039 * air),
+                    1 => (elbow, 0.28 + drape * 0.18, 0.27 - 0.034 * air),
+                    _ => (
+                        end.lerp(elbow, 0.24),
+                        0.75 + drape * 0.23,
+                        0.18 - 0.025 * air,
+                    ),
+                };
+                let dy = if j == 0 {
+                    0.25 + tree.random(s + 11) * 0.53
+                } else if birch {
+                    -0.32 - 0.48 * tree.random(s + j + 12) - drape * tree.random(s + j + 33)
+                } else {
+                    0.15
+                };
+                let fork = end
+                    + side * (sign * (0.37 + 0.49 * tree.random(s + 8 + j)))
+                    + outward * extension
+                    + Vec3::Y * dy;
+                let bow = Vec3::Y * (0.225 + drape * 0.09)
+                    + side * (sign * (0.154 + air * if j == 0 { 0.104 } else { 0.025 }));
+                let knee = from.lerp(fork, 0.5) + bow;
+                if !self.clear(knee, forest) || !self.clear(fork, forest) {
+                    continue;
+                }
+                let twig = mix(tree.seed.wrapping_add(s * 3 + j));
+                let width = r * thickness;
                 self.branch(
                     out,
-                    [elbow, knee, fork],
-                    [r * 0.31, r * 0.17, 0.0046],
+                    [from, knee, fork],
+                    [width, width * 0.55, width * 0.15],
                     twig,
                     paint,
                 );
-                self.spray(out, tree.species, [knee, fork], twig, light);
+                let fringe = if birch {
+                    j > 0 && (drape > 0.05 || tree.random(s + j + 43) > 0.72)
+                } else {
+                    tree.species == Species::Oak
+                        && reach > 1.77
+                        && (j > 0 || tree.random(s + j + 43) > 0.38)
+                };
+                if fringe {
+                    self.spray(out, tree.species, [knee, fork], twig, light);
+                }
             }
         });
     }

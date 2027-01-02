@@ -21,6 +21,7 @@ pub(crate) struct Sediment<'a> {
     region: &'a [[Option<&'a Chunk>; 3]; 3],
     hidden: &'a [bool],
     columns: Vec<Option<Column>>,
+    pub(super) forest: super::grove::Forest<'a>,
 }
 
 impl<'a> Sediment<'a> {
@@ -29,11 +30,8 @@ impl<'a> Sediment<'a> {
             region,
             hidden,
             columns: Vec::new(),
+            forest: super::grove::Forest::new(region, hidden),
         }
-    }
-
-    pub(super) fn center(&self) -> &'a Chunk {
-        self.region[1][1].expect("centre chunk")
     }
 
     fn chunk(&self, p: IVec3) -> Option<&'a Chunk> {
