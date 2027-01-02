@@ -51,6 +51,10 @@ enum Kind {
     Leaves(grove::Species),
     Herb {
         upper: bool,
+        joint: bool,
+    },
+    Aquatic {
+        upper: bool,
     },
     Stem {
         bark: u16,
@@ -64,6 +68,10 @@ enum Kind {
 }
 
 impl Kind {
+    fn source_water(self) -> bool {
+        matches!(self, Self::Water | Self::Aquatic { .. })
+    }
+
     fn ground(self) -> bool {
         matches!(self, Self::Rock | Self::Soil | Self::Meadow | Self::Sand)
     }
@@ -140,6 +148,11 @@ impl Landscape {
             *kind = match name {
                 "air" | "cave_air" | "void_air" => Kind::Open,
                 "water" if property("level") == Some("0") => Kind::Water,
+                // Only these two aquatic plants join the bed. Flowing water
+                // and waterlogged structures must still pin the lattice.
+                "seagrass" | "tall_seagrass" => Kind::Aquatic {
+                    upper: property("half") == Some("upper"),
+                },
                 "grass_block" | "moss_block" => Kind::Meadow,
                 "dirt" | "coarse_dirt" | "rooted_dirt" | "podzol" | "mud" | "mycelium" => {
                     Kind::Soil
@@ -149,8 +162,9 @@ impl Landscape {
                 | "short_dry_grass" | "tall_dry_grass" | "firefly_bush" | "wildflowers"
                 | "pink_petals" | "leaf_litter" | "red_mushroom" | "brown_mushroom" | "poppy"
                 | "dandelion" | "cornflower" | "oxeye_daisy" | "peony" | "rose_bush"
-                | "sunflower" | "lilac" | "sweet_berry_bush" => Kind::Herb {
+                | "sunflower" | "lilac" | "sweet_berry_bush" | "sugar_cane" => Kind::Herb {
                     upper: property("half") == Some("upper"),
+                    joint: name == "sugar_cane" || property("half") == Some("lower"),
                 },
                 "stone" | "andesite" | "diorite" | "granite" | "tuff" | "deepslate"
                 | "sandstone" => Kind::Rock,
@@ -236,7 +250,7 @@ impl Landscape {
             let p = corner - IVec3::ONE + IVec3::new(i & 1, (i >> 2) & 1, (i >> 1) & 1);
             match self.kind(pad, p) {
                 Kind::Open | Kind::Herb { .. } => {}
-                Kind::Water => water |= 1 << i,
+                k if k.source_water() => water |= 1 << i,
                 k if k.ground() => solid |= 1 << i,
                 _ => return None,
             }
@@ -248,7 +262,7 @@ impl Landscape {
     // sides of a double-sided sheet share the exact same new corner.
     pub(super) fn water(&self, pad: &Padded, pos: [i32; 3], vertices: &mut [TerrainVertex]) {
         let cell = IVec3::from_array(pos);
-        if !self.landforms() || self.kind(pad, cell) != Kind::Water {
+        if !self.landforms() || !self.kind(pad, cell).source_water() {
             return;
         }
         let mut shifts = [None; 4];
@@ -301,7 +315,15 @@ impl Landscape {
             mesher,
         };
         match kind {
-            Kind::Herb { upper } if self.landforms() => site.anchor(out, start, upper, sediment),
+            Kind::Herb {
+                upper: false,
+                joint,
+            } if self.landforms() => {
+                site.anchor(out, start, cover::Anchor::Dry { joint }, sediment)
+            }
+            Kind::Aquatic { upper } if self.landforms() => {
+                site.anchor(out, start, cover::Anchor::Wet { upper }, sediment)
+            }
             Kind::Leaves(_) => site.crown(out, start, distant, tint, &mut sediment.forest),
             Kind::Stem { .. } | Kind::OakLimb { .. } => {
                 site.wood(out, start, kind, distant, &mut sediment.forest)
@@ -357,7 +379,7 @@ impl Landscape {
                     if !distant
                         && matches!(
                             site.at(IVec3::Y),
-                            Kind::Open | Kind::Water | Kind::Herb { .. }
+                            Kind::Open | Kind::Water | Kind::Aquatic { .. } | Kind::Herb { .. }
                         )
                     {
                         site.cover(out, vertices, kind, tint.unwrap_or(0x87ae58), &shoulders);

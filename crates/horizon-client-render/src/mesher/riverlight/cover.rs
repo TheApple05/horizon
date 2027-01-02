@@ -111,32 +111,69 @@ struct Frond {
     fold: bool,
 }
 
+// SectionMesh.anchorAquatic follows the bed with both halves. In contrast,
+// PlantAnchor.model tapers the lower dry stem to zero at its first joint.
+#[derive(Clone, Copy)]
+pub(super) enum Anchor {
+    Dry { joint: bool },
+    Wet { upper: bool },
+}
+
+impl Anchor {
+    fn shift(self, corners: [Vec3; 4], d: Vec3) -> Vec3 {
+        let [a, b, c, e] = corners;
+        match self {
+            Self::Dry { joint } => {
+                let strength = if joint { 1. - d.y } else { 1. };
+                let u = d.x.clamp(0.035, 0.965);
+                let v = d.z.clamp(0.035, 0.965);
+                // The lower diagonal seats the stem even on a rotated model.
+                let forward = sample(corners, u, v);
+                let reverse = sample([b, a, e, c], 1. - u, v);
+                let delta = if forward.y < reverse.y {
+                    forward
+                } else {
+                    reverse
+                };
+                delta * strength
+            }
+            Self::Wet { .. } => {
+                let embed = (0.155 * (a.y + c.y - b.y - e.y).abs()).min(0.082);
+                a.lerp(b, d.x).lerp(e.lerp(c, d.x), d.z) - Vec3::Y * embed
+            }
+        }
+    }
+}
+
 impl Site<'_> {
-    // Sample the same lattice displacement on both halves of a two-block
-    // plant. The lower of the two possible face diagonals keeps the base
-    // seated even when a pack rotates the soil model at random.
     pub(super) fn anchor(
         &self,
         out: &mut SectionMesh,
         start: [usize; 2],
-        upper: bool,
+        anchor: Anchor,
         sediment: &mut Sediment<'_>,
     ) {
-        let base = if upper { IVec3::NEG_Y } else { IVec3::ZERO };
+        let base = if matches!(anchor, Anchor::Wet { upper: true }) {
+            // Require a real lower half. Every root corner then touches
+            // source water, including across a section boundary. Never
+            // sample a dry cliff's extra row below the two-cell padding.
+            if self.at(IVec3::NEG_Y) != (Kind::Aquatic { upper: false }) {
+                return;
+            }
+            IVec3::NEG_Y
+        } else {
+            IVec3::ZERO
+        };
         if !self.at(base - IVec3::Y).ground() {
             return;
         }
         let first = [IVec3::ZERO, IVec3::X, IVec3::X + IVec3::Z, IVec3::Z]
             .map(|d| self.displacement(d + base, sediment));
-        let other = [first[1], first[0], first[3], first[2]];
         for group in [&mut out.solid[start[0]..], &mut out.translucent[start[1]..]] {
             for v in group {
                 let p = Vec3::from_array(v.pos);
                 let d = (p - self.cell.as_vec3()).clamp(Vec3::ZERO, Vec3::ONE);
-                let a = sample(first, d.x, d.z);
-                let b = sample(other, 1. - d.x, d.z);
-                let delta = if a.y < b.y { a } else { b };
-                v.pos = (p + delta).to_array();
+                v.pos = (p + anchor.shift(first, d)).to_array();
             }
         }
     }
@@ -186,12 +223,12 @@ impl Site<'_> {
         let bank = [IVec3::X, IVec3::NEG_X, IVec3::Z, IVec3::NEG_Z]
             .into_iter()
             .any(|offset| {
-                self.at(offset) == Kind::Water || self.at(offset + IVec3::Y) == Kind::Water
+                self.at(offset).source_water() || self.at(offset + IVec3::Y).source_water()
             });
         let h = self.random;
         let angle = TAU * unit(h);
         let root = sample(top, 0.20 + 0.60 * unit(h), 0.20 + 0.60 * unit(h >> 16));
-        let submerged = self.at(IVec3::Y) == Kind::Water;
+        let submerged = self.at(IVec3::Y).source_water();
         if matches!(kind, Kind::Rock | Kind::Sand) {
             let plate = if submerged {
                 6
@@ -401,6 +438,25 @@ impl Site<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn jointed_stems_keep_their_seams_on_a_slope() {
+        let slope = [
+            Vec3::Y * 0.25,
+            Vec3::Y * 0.125,
+            Vec3::Y * 0.25,
+            Vec3::Y * 0.125,
+        ];
+        let foot = Vec3::new(0.5, 0., 0.5);
+        let joint = foot + Vec3::Y;
+        let root = Anchor::Dry { joint: true };
+        assert_eq!(root.shift(slope, joint), Vec3::ZERO);
+        assert_eq!(root.shift(slope, foot), Vec3::Y * 0.125);
+        let top = Anchor::Wet { upper: true }.shift(slope, foot);
+        assert_eq!(Anchor::Wet { upper: false }.shift(slope, joint), top);
+        // Bilinear saddle at the centre minus the original root embed.
+        assert!((top.y - 0.14875).abs() < 1.0e-6);
+    }
 
     #[test]
     fn roots_follow_folded_triangles_without_floating_over_the_diagonal() {

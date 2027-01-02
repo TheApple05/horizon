@@ -56,7 +56,7 @@ impl<'a> Sediment<'a> {
         for d in 1..=7 {
             match self.kind(kinds, chunk, p + IVec3::Y * d)? {
                 Kind::Open => return Some(d),
-                Kind::Water => {}
+                k if k.source_water() => {}
                 _ => return None,
             }
         }
@@ -67,7 +67,7 @@ impl<'a> Sediment<'a> {
         let chunk = self.chunk(p)?;
         for d in 0..10 {
             match self.kind(kinds, chunk, p - IVec3::Y * (d + 1))? {
-                Kind::Water => {}
+                k if k.source_water() => {}
                 k if k.ground() => return Some(-d as f32),
                 // A known obstruction drops out of the weighted average.
                 // Missing chunk data instead aborts the entire fit via '?'.
@@ -223,6 +223,36 @@ mod tests {
             assert_eq!(y, Some(expected / 1024.0));
             assert_eq!(b.fit(KINDS, IVec3::new(0, 16, 8), 15, delta), y);
         }
+    }
+
+    #[test]
+    fn replacing_water_with_tall_seagrass_keeps_the_same_bed_across_sections() {
+        let [west, mut east] = river(0);
+        let mut kinds = KINDS.to_vec();
+        kinds.extend([
+            Kind::Aquatic { upper: false },
+            Kind::Aquatic { upper: true },
+        ]);
+        let measure = |column: &Chunk| {
+            let mut region = [[None; 3]; 3];
+            region[1] = [Some(&west), Some(column), None];
+            let mut bed = Sediment::new(&region, &[]);
+            let p = IVec3::new(0, 15, 8);
+            (
+                bed.depth(&kinds, p),
+                bed.read(&kinds, p + IVec3::Y * 5),
+                bed.fit(&kinds, p, 0x5f, Vec3::new(-0.25, 0.3125, 0.)),
+            )
+        };
+        let open = measure(&east);
+        assert_eq!(open.0, Some(5));
+        assert_eq!(open.1, Some(-5.));
+        assert!(open.2.is_some());
+        east.set(0, 15, 8, 4);
+        east.set(0, 16, 8, 5);
+        assert_eq!(measure(&east), open);
+        east.set(0, 16, 8, 3);
+        assert_eq!(measure(&east).0, None);
     }
 
     #[test]

@@ -131,3 +131,52 @@ fn opt_in_faces_keep_their_light_and_owner_after_edits_and_pack_removal() {
         bytemuck::cast_slice::<_, u8>(&original.solid)
     );
 }
+
+#[test]
+fn bend_clay_face_stays_sloped_under_seagrass() {
+    let (_fixture, assets, _render, _tables, _biomes) = source_tests::fixture();
+    let temp = tempfile::tempdir().unwrap();
+    let folder = temp.path().join("assets/riverlight");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("geometry.json"), b"{}").unwrap();
+    let resource = ResourceRoot::directory(temp.path().to_path_buf());
+    let mut terrain = Landscape::load(
+        &resource,
+        &assets.registry,
+        &mut Sprites::new(resource.source().clone()),
+    )
+    .unwrap();
+    terrain.kinds = vec![
+        Kind::Open,
+        Kind::Soil,
+        Kind::Water,
+        Kind::Aquatic { upper: false },
+        Kind::Aquatic { upper: true },
+        Kind::Fixed,
+    ]
+    .into_boxed_slice();
+    // Saved bend at (-565,61,68). The west column is two cells deep,
+    // the east column one. Roots occupy just the north-west quarter.
+    let mut chunk = Chunk::with_layout(-36, 4, crate::chunk::ColumnLayout::new(48, 32).unwrap());
+    for x in 10..=11 {
+        for z in 3..=4 {
+            chunk.set(x, 60, z, 1);
+            chunk.set(x, 61, z, if x == 10 { 2 } else { 1 });
+            chunk.set(x, 62, z, 2);
+        }
+    }
+    let masks = |column: &Chunk| {
+        let mut region = [[None; 3]; 3];
+        region[1][1] = Some(column);
+        let pad = Padded::new(&region, 0);
+        [13, 14].map(|y| terrain.stencil(&pad, IVec3::new(11, y, 4)))
+    };
+    let expected = [Some((0xaf, 0x50)), Some((0x0a, 0xf5))];
+    assert_eq!(masks(&chunk), expected);
+    chunk.set(10, 61, 3, 3);
+    assert_eq!(masks(&chunk), expected);
+    chunk.set(10, 62, 3, 4);
+    assert_eq!(masks(&chunk), expected);
+    chunk.set(10, 61, 3, 5);
+    assert_eq!(masks(&chunk), [None, None]);
+}
