@@ -474,9 +474,60 @@ pub fn decode_png(bytes: &[u8]) -> Result<Image, String> {
 /// height is `depth` slices of equal height, and its width, slice height and bytes are within
 /// `MAX_TEXTURE_3D_SIZE` and `MAX_TEXTURE_3D_BYTES`.
 pub fn texture_3d(bytes: &[u8], depth: u32) -> Result<Image, String> {
+    texture_3d_within(bytes, depth, crate::manifest::MAX_TEXTURE_3D_BYTES)
+}
+
+fn texture_3d_within(bytes: &[u8], depth: u32, remaining: u64) -> Result<Image, String> {
     use crate::manifest::{MAX_TEXTURE_3D_BYTES, MAX_TEXTURE_3D_SIZE};
     let max = MAX_TEXTURE_3D_SIZE;
-    decode_png_within(bytes, [max, max * depth], MAX_TEXTURE_3D_BYTES, depth)
+    if !(1..=max).contains(&depth) {
+        return Err(format!("texture depth must be between 1 and {max}"));
+    }
+    decode_png_within(
+        bytes,
+        [max, max * depth],
+        remaining.min(MAX_TEXTURE_3D_BYTES),
+        depth,
+    )
+}
+
+/// Count each binding, including a PNG named twice. Check the remaining budget against
+/// the header before allocating its pixel buffer, for stacked and flat images alike.
+fn pack_texture(
+    bytes: &[u8],
+    file: &str,
+    depth: u32,
+    remaining: &mut u64,
+) -> Result<Image, String> {
+    let image = if depth > 1 {
+        texture_3d_within(bytes, depth, *remaining)
+    } else {
+        let max = if crate::package::is_atlas(file) {
+            crate::manifest::MAX_ATLAS_SIZE
+        } else {
+            crate::manifest::MAX_TEXTURE_SIZE
+        };
+        decode_png_within(bytes, [max, max], *remaining, 1)
+    }?;
+    *remaining -= image.rgba.len() as u64;
+    Ok(image)
+}
+
+#[test]
+fn all_png_bindings_share_one_decoded_budget() {
+    let mut bytes = Vec::new();
+    let mut encoder = png::Encoder::new(&mut bytes, 1, 2);
+    encoder.set_color(png::ColorType::Rgb);
+    let mut writer = encoder.write_header().unwrap();
+    writer.write_image_data(&[1, 2, 3, 4, 5, 6]).unwrap();
+    writer.finish().unwrap();
+    let mut remaining = 24;
+    pack_texture(&bytes, "textures/a.png", 1, &mut remaining).unwrap();
+    pack_texture(&bytes, "b.png", 1, &mut remaining).unwrap();
+    pack_texture(&bytes, "c.png", 2, &mut remaining).unwrap();
+    assert!(pack_texture(&bytes, "textures/a.png", 1, &mut remaining).is_err());
+    assert!(pack_texture(&bytes, "b.png", 1, &mut remaining).is_err());
+    assert!(pack_texture(&bytes, "c.png", 2, &mut remaining).is_err());
 }
 
 /// `decode_png` of an image at most `max_width`×`max_height` and `max_bytes` of RGBA8, its height
@@ -512,7 +563,10 @@ fn decode_png_within(
     let data = &buffer[..frame.buffer_size()];
     let pixels = (width * height) as usize;
     let rgba = match frame.color_type {
-        png::ColorType::Rgba => data.to_vec(),
+        png::ColorType::Rgba => {
+            buffer.truncate(frame.buffer_size());
+            buffer
+        }
         png::ColorType::Rgb => data
             .chunks(3)
             .flat_map(|c| [c[0], c[1], c[2], 255])
@@ -667,18 +721,14 @@ fn check_pack(
         }
     }
     let mut textures = Vec::new();
+    let mut remaining = crate::manifest::MAX_PNG_BYTES;
     for t in &m.textures {
         let TextureSource::File { file, depth } = &t.source else {
             textures.push((t.clone(), None));
             continue;
         };
         let bytes = pack.source_bytes(file).unwrap_or_default();
-        let decoded = if *depth > 1 {
-            texture_3d(bytes, *depth)
-        } else {
-            decode_png(bytes)
-        };
-        match decoded {
+        match pack_texture(bytes, file, *depth, &mut remaining) {
             Ok(image) => textures.push((t.clone(), Some(image))),
             Err(e) => problems.push(problem(file, e)),
         }

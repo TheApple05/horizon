@@ -242,6 +242,9 @@ pub const MAX_MATERIALS: usize = 1024;
 /// `[[textures]]` a pack may declare, and the side of the largest.
 pub const MAX_TEXTURES: usize = 8;
 pub const MAX_TEXTURE_SIZE: u32 = 2048;
+/// A 2D PNG under `textures/` may spend more of the existing eight-texture RGBA8 budget.
+pub const MAX_ATLAS_SIZE: u32 = 4096;
+pub const MAX_PNG_BYTES: u64 = 128 << 20;
 /// A `[[textures]]` entry with `depth`: its width, slice height and depth are each at most this.
 pub const MAX_TEXTURE_3D_SIZE: u32 = 256;
 /// And its texels, RGBA8, at most this many bytes.

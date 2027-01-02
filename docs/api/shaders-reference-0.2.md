@@ -1154,7 +1154,8 @@ Each `[[options]]` entry sets the WGSL `override` of the same name when the pipe
 - The device: each pass binds the earlier `output`s beside the frame's textures, so a device's sampled textures a
   stage can refuse a chain the check passes (sixteen `output`s and the final pass take 23 where a device may give
   16); the game then refuses the pack with the device's error.
-- 256 KiB per WGSL file, 8 MiB per pack, besides 64 MiB of `[[resource]]` files.
+- 256 KiB per WGSL file, 8 MiB per pack, plus 64 MiB of `[[resource]]` files and 80 MiB of PNGs under `textures/`.
+- A 2D PNG under `textures/` may use 32 MiB and 4096 pixels per side. All PNG bindings together may use 128 MiB of decoded RGBA8.
 - Per stage: 24000 naga expressions over all its functions, 64 texture reads (samples,
   gathers and loads, the prelude's included).
 - The stage limits count the written shader. `horizon-shader check` also estimates work per pack function after

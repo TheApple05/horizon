@@ -13,7 +13,7 @@ use crate::kept::{
 use crate::manifest::{
     API, MAX_GPU_MS, MAX_OPTIONS, MAX_POST_PASSES, MAX_POST_TARGETS, POST_TARGET_BUDGET,
 };
-use crate::package::{MAX_DATA, MAX_TOTAL, MAX_WGSL};
+use crate::package::{MAX_ATLAS_FILE, MAX_ATLAS_TOTAL, MAX_DATA, MAX_TOTAL, MAX_WGSL};
 use crate::stages::{
     GROUP, KEPT_BINDING, MOTION_BINDING, POST_PBR_NORMALS_BINDING, POST_PBR_SPECULAR_BINDING,
     RAY_ENTITY_RETAINED_BINDING, RAY_ENTITY_STORE_BINDING, RAY_LIGHTS_BINDING, RAY_LOOKS_BINDING,
@@ -913,7 +913,8 @@ translucent fragment writes all colours together. Solid casters only write depth
          - The device: each pass binds the earlier `output`s beside the frame's textures, so a device's sampled textures a\n  \
          stage can refuse a chain the check passes (sixteen `output`s and the final pass take 23 where a device may give\n  \
          16); the game then refuses the pack with the device's error.\n\
-         - {} KiB per WGSL file, {} MiB per pack, besides {} MiB of `[[resource]]` files.\n\
+         - {} KiB per WGSL file, {} MiB per pack, plus {} MiB of `[[resource]]` files and {} MiB of PNGs under `textures/`.\n\
+         - A 2D PNG under `textures/` may use {} MiB and {} pixels per side. All PNG bindings together may use {} MiB of decoded RGBA8.\n\
          - Per stage: {MAX_EXPRESSIONS} naga expressions over all its functions, {MAX_TEXTURE_READS} texture reads (samples,\n  \
          gathers and loads, the prelude's included).\n\
          - The stage limits count the written shader. `horizon-shader check` also estimates work per pack function after\n  \
@@ -952,7 +953,11 @@ translucent fragment writes all colours together. Solid casters only write depth
          in each branch.\n",
         MAX_WGSL >> 10,
         MAX_TOTAL >> 20,
-        MAX_DATA >> 20
+        MAX_DATA >> 20,
+        MAX_ATLAS_TOTAL >> 20,
+        MAX_ATLAS_FILE >> 20,
+        crate::manifest::MAX_ATLAS_SIZE,
+        crate::manifest::MAX_PNG_BYTES >> 20
     );
     out
 }

@@ -1,5 +1,5 @@
 //! A `.hshader`'s limits hold while it is read, before anything is kept: the registry reads every
-//! submitted package, so a small zip must not make it hold more than the pack's 8 MiB.
+//! submitted package, so a small zip must stay within each file budget as it inflates.
 use horizon_shader_api::{
     MANIFEST, Pack,
     package::{MAX_DATA, MAX_TOTAL},
@@ -43,6 +43,43 @@ fn a_package_over_the_total_is_refused_while_it_is_read() {
     let refused = Pack::read(&path).unwrap_err();
     assert_eq!(refused, format!("the pack is over {} MiB", MAX_TOTAL >> 20));
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_large_authored_texture_survives_folder_and_archive_checks() {
+    let dir = scratch("atlas");
+    let folder = dir.join("pack");
+    std::fs::create_dir_all(folder.join("textures")).unwrap();
+    std::fs::write(
+        folder.join(MANIFEST),
+        "schema = 1\nid = \"atlas_test\"\nname = \"Atlas\"\nversion = \"1.0\"\napi = \"0.2\"\n\
+         [sky]\nfile = \"sky.wgsl\"\n[[textures]]\nid = \"lut\"\nfile = \"textures/lut.png\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        folder.join("sky.wgsl"),
+        "fn sky(input: SkyInput) -> vec4<f32> { return textureLoad(lut, vec2<i32>(0), 0); }",
+    )
+    .unwrap();
+    let mut png = Vec::new();
+    let mut encoder = png::Encoder::new(&mut png, 4096, 65);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_compression(png::Compression::NoCompression);
+    let mut writer = encoder.write_header().unwrap();
+    let pixels = vec![147; 4096 * 65 * 4];
+    writer.write_image_data(&pixels).unwrap();
+    writer.finish().unwrap();
+    assert!(png.len() > 1 << 20);
+    std::fs::write(folder.join("textures/lut.png"), png).unwrap();
+    let pack = Pack::read(&folder).unwrap();
+    let archive = dir.join("atlas.hshader");
+    std::fs::write(&archive, pack.package().unwrap()).unwrap();
+    assert_eq!(Pack::declared(&archive).unwrap().id, "atlas_test");
+    let checked = horizon_shader_api::check(&Pack::read(&archive).unwrap()).unwrap();
+    let image = checked.textures[0].1.as_ref().unwrap();
+    assert_eq!((image.width, image.height), (4096, 65));
+    assert_eq!(image.rgba, pixels);
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]

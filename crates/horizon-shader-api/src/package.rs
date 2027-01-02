@@ -19,6 +19,9 @@ pub const MAX_TOTAL: u64 = 8 << 20;
 /// Bytes of the `[[resource]]` files (`.bin`) of a pack together, beside `MAX_TOTAL` for the
 /// rest: room for the noise volumes, star catalogues and lookup tables a pack ships whole.
 pub const MAX_DATA: u64 = 64 << 20;
+/// PNGs under `textures/` have their own budget, so authored atlases need not displace WGSL.
+pub const MAX_ATLAS_FILE: u64 = 32 << 20;
+pub const MAX_ATLAS_TOTAL: u64 = 80 << 20;
 /// Files in a `.hshader`.
 const MAX_ENTRIES: usize = 512;
 /// Subfolder nesting depth inside a pack folder (also stops symlink loops).
@@ -73,27 +76,65 @@ fn is_data(name: &str) -> bool {
     name.ends_with(".bin")
 }
 
-/// What a pack's files add up to so far: its data files and the rest, each against its cap.
+pub(crate) fn is_atlas(name: &str) -> bool {
+    name.starts_with("textures/") && name.ends_with(".png")
+}
+
+fn file_limit(name: &str) -> u64 {
+    if is_data(name) {
+        MAX_DATA
+    } else if is_atlas(name) {
+        MAX_ATLAS_FILE
+    } else if name.ends_with(".wgsl") {
+        MAX_WGSL
+    } else {
+        MAX_OTHER
+    }
+}
+
+/// Files read so far. Check each budget while reading, including for a ZIP with no manifest.
 #[derive(Default)]
 struct Totals {
     data: u64,
+    atlases: u64,
     rest: u64,
 }
 
 impl Totals {
     /// The bytes `name` may still take: its own cap, or what is left of its total's.
     fn room(&self, name: &str) -> u64 {
-        if is_data(name) {
+        let remaining = if is_data(name) {
             MAX_DATA - self.data
+        } else if is_atlas(name) {
+            MAX_ATLAS_TOTAL - self.atlases
         } else {
-            MAX_OTHER.max(MAX_WGSL).min(MAX_TOTAL - self.rest)
+            MAX_TOTAL - self.rest
+        };
+        file_limit(name).min(remaining)
+    }
+
+    /// Read no more than the remaining budget plus one byte to distinguish an exact fit.
+    fn read(&mut self, name: &str, reader: impl Read) -> Result<Vec<u8>, String> {
+        let mut bytes = Vec::new();
+        reader
+            .take(self.room(name) + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|e| format!("{name}: {e}"))?;
+        let size = bytes.len() as u64;
+        let max = file_limit(name);
+        if !is_data(name) && size > max {
+            return Err(format!("{name} is over {} KiB", max >> 10));
         }
+        self.add(name, size)?;
+        Ok(bytes)
     }
 
     /// Counts `size` bytes of `name`; why the pack is over a cap, if it is.
     fn add(&mut self, name: &str, size: u64) -> Result<(), String> {
         let (total, max, what) = if is_data(name) {
             (&mut self.data, MAX_DATA, "its .bin files are")
+        } else if is_atlas(name) {
+            (&mut self.atlases, MAX_ATLAS_TOTAL, "its textures/ PNGs are")
         } else {
             (&mut self.rest, MAX_TOTAL, "the pack is")
         };
@@ -103,6 +144,19 @@ impl Totals {
         }
         Ok(())
     }
+}
+
+#[test]
+fn atlas_reads_stop_at_the_shared_limit_even_with_room_in_other_budgets() {
+    let mut totals = Totals::default();
+    totals.add("textures/a.png", 32 << 20).unwrap();
+    totals.add("textures/b.png", 32 << 20).unwrap();
+    totals.add("textures/c.png", (16 << 20) - 2).unwrap();
+    totals.read("textures/d.png", &[1, 2][..]).unwrap();
+    let mut input = &[3, 4][..];
+    let error = totals.read("textures/e.png", &mut input).unwrap_err();
+    assert_eq!(error, "its textures/ PNGs are over 80 MiB");
+    assert_eq!(input, &[4]);
 }
 
 /// Every file of the `.hshader` at `path`, by its path in the package.
@@ -119,23 +173,12 @@ fn read_zip(path: &Path) -> Result<BTreeMap<String, Vec<u8>>, String> {
     let mut totals = Totals::default();
     let mut files = BTreeMap::new();
     for i in 0..zip.len() {
-        let mut entry = zip.by_index(i).map_err(|e| e.to_string())?;
+        let entry = zip.by_index(i).map_err(|e| e.to_string())?;
         if entry.is_dir() {
             continue;
         }
         let name = entry.name().map_err(|e| e.to_string())?.into_owned();
-        let room = totals.room(&name);
-        let mut bytes = Vec::new();
-        (&mut entry)
-            .take(room + 1)
-            .read_to_end(&mut bytes)
-            .map_err(|e| format!("{name}: {e}"))?;
-        let size = bytes.len() as u64;
-        let per_file = MAX_OTHER.max(MAX_WGSL);
-        if !is_data(&name) && size > per_file {
-            return Err(format!("{name} is over {} KiB", per_file >> 10));
-        }
-        totals.add(&name, size)?;
+        let bytes = totals.read(&name, entry)?;
         if files.insert(name.clone(), bytes).is_some() {
             return Err(format!("{name} is in the package twice"));
         }
@@ -270,13 +313,7 @@ impl Pack {
             if !plain_path(name) {
                 return Err(format!("{name:?} is not a plain path"));
             }
-            let max = if name.ends_with(".wgsl") {
-                MAX_WGSL
-            } else if is_data(name) {
-                MAX_DATA
-            } else {
-                MAX_OTHER
-            };
+            let max = file_limit(name);
             if bytes.len() as u64 > max {
                 return Err(format!("{name} is over {} KiB", max >> 10));
             }
@@ -341,7 +378,7 @@ impl Pack {
                 || EXTRAS.contains(&name.as_str())
                 || manifest.textures.iter().any(|t| t.file() == Some(name))
             {
-                MAX_OTHER
+                file_limit(name)
             } else if manifest
                 .kept
                 .resources
@@ -432,8 +469,7 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
         .collect()
 }
 
-/// A folder's files, refused once they add up to more than [`MAX_TOTAL`], their `.bin` files
-/// to more than [`MAX_DATA`] (`totals` so far), or they nest deeper than [`MAX_DEPTH`] levels.
+/// A folder's files, subject to the same size limits as a ZIP, plus [`MAX_DEPTH`].
 fn read_dir(
     dir: &Path,
     prefix: &str,
@@ -456,16 +492,11 @@ fn read_dir(
         if path.is_dir() {
             read_dir(&path, &format!("{rel}/"), files, totals, depth + 1)?;
         } else {
-            let size = entry.metadata().map_err(|e| format!("{rel}: {e}"))?.len();
-            let max = if is_data(&rel) { MAX_DATA } else { MAX_TOTAL };
-            if size > max {
-                return Err(format!("{rel} is over {} MiB", max >> 20));
-            }
-            totals.add(&rel, size)?;
             if files.len() >= MAX_ENTRIES {
                 return Err(format!("over {MAX_ENTRIES} files in the package"));
             }
-            let bytes = std::fs::read(&path).map_err(|e| format!("{rel}: {e}"))?;
+            let file = std::fs::File::open(&path).map_err(|e| format!("{rel}: {e}"))?;
+            let bytes = totals.read(&rel, file)?;
             files.insert(rel, bytes);
         }
     }

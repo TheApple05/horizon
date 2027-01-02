@@ -187,8 +187,12 @@ so a parallax effect fades out where the geometry took over.
 
 An option's `override` has the type of its kind: `bool`, `f32`, `i32`, or `u32` for a choice (the index of the
 value). The pack holds only the manifest, the `.wgsl` files it names (each used, UTF-8, 256 KiB at most),
-`README.md`, `LICENSE` (`.md`, `.txt`) and `icon.png`, under plain paths, 8 MiB in all, and the `.bin` files its
-`[[resource]]` entries name, 64 MiB more. A folder may nest at most 16 subfolder levels (a `.hshader` has no such
+`README.md`, `LICENSE` (`.md`, `.txt`), `icon.png` and the PNGs its `[[textures]]` entries name, under plain paths.
+The pack has 8 MiB for these files, plus a separate 64 MiB for `.bin` files named by `[[resource]]`.
+For larger 2D textures, use paths such as `textures/atlas.png`. PNGs under `textures/` have their own
+80 MiB budget, up to 32 MiB per file and 4096 pixels per side for 2D images. Other 2D PNGs keep the
+1 MiB and 2048-pixel limits. All bound PNGs together may use 128 MiB of decoded RGBA8, counting each
+binding even when several read the same file. A folder may nest at most 16 subfolder levels (a `.hshader` has no such
 limit). A `.hshader` is built the same way every time (files in path order, fixed dates), so a pack's SHA-256
 depends only on its files.
 
