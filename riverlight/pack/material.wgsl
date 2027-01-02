@@ -19,7 +19,7 @@ fn material(input: MaterialInput) -> Surface {
     let shade = visibility(p,input.normal,input.light.y)*cloud_visibility(p);
     let map = block_normal_map(input.uv);
     let spec = block_specular_map(input.uv);
-    if input.fluid==1u { return water(input,pixel,shade); }
+    if input.fluid==1u { return water(input,shade); }
 
     let t = input.tangent.xyz;
     let b = cross(input.normal,t)*input.tangent.w;

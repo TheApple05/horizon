@@ -26,7 +26,8 @@ sun_path_rotation_option = "sunPathRotation"
 [material]
 file = "material.wgsl"
 translucent_coverage = "pack"
-files = ["light.wgsl", "air.wgsl", "visibility.wgsl", "water.wgsl", "rock.wgsl"]
+translucent_surface = true
+files = ["light.wgsl", "air.wgsl", "visibility.wgsl", "optics.wgsl", "water.wgsl", "rock.wgsl"]
 reads = ["wave_phase","lamp_field"]
 
 [vertex]
@@ -90,7 +91,7 @@ writes = ["wave_phase"]
 
 [[post]]
 file = "media.wgsl"
-files = ["light.wgsl"]
+files = ["light.wgsl", "optics.wgsl"]
 name = "Aerial perspective and indirect light"
 
 [[resource]]
@@ -113,6 +114,42 @@ reads = ["river_history"]
 [tonemap]
 file = "film.wgsl"
 name = "Riverlight film"
+
+[[biomes]]
+key = 1
+biomes = ["swamp"]
+
+[[biomes]]
+key = 2
+biomes = ["mangrove_swamp"]
+
+[[biomes]]
+key = 3
+biomes = ["frozen_ocean","deep_frozen_ocean","frozen_river"]
+
+[[biomes]]
+key = 4
+biomes = ["cold_ocean","deep_cold_ocean","snowy_beach","snowy_taiga"]
+
+[[biomes]]
+key = 5
+biomes = ["warm_ocean"]
+
+[[biomes]]
+key = 6
+biomes = ["lukewarm_ocean","deep_lukewarm_ocean"]
+
+[[biomes]]
+key = 7
+biomes = ["meadow"]
+
+[[biomes]]
+key = 8
+biomes = ["cherry_grove"]
+
+[[biomes]]
+key = 9
+biomes = ["pale_garden"]
 
 [[materials]]
 id = 1

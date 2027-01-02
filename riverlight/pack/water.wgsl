@@ -3,15 +3,6 @@ override RIPPLE_STRENGTH: f32 = 1.;
 override MS_WATER_QUALITY: i32 = 1;
 override SUN_RADIUS: f32 = 1.;
 
-fn fresnel(mu: f32, eta: f32) -> f32 {
-    let cos2 = 1.-eta*eta*(1.-mu*mu);
-    if cos2 <= 0. { return 1.; }
-    let mt = sqrt(cos2);
-    let s = (eta*mu-mt)/max(.000001,eta*mu+mt);
-    let p = (mu-eta*mt)/max(.000001,mu+eta*mt);
-    return .5*(s*s+p*p);
-}
-
 fn packet(p: vec2f, tile: vec2f, span: f32, speed: vec2f, fall: f32) -> vec2f {
     let rate = speed-vec2f(0.,round(fall/span));
     let whole = (floor(frame.time)*(rate%3600.))%3600.;
@@ -20,7 +11,7 @@ fn packet(p: vec2f, tile: vec2f, span: f32, speed: vec2f, fall: f32) -> vec2f {
     return textureSampleLevel(wave_phase,rl_spectrum_sampler,(tile*129.+sub)/258.,0.).xy;
 }
 
-fn spectrum(p: vec2f, pixel: f32, side: f32) -> vec3f {
+fn spectrum(p: vec2f, pixel: f32, side: f32, storm: f32) -> vec3f {
     let axis = normalize(mix(vec2f(.72134607,.69257480),vec2f(1.,0.),side));
     let basis = mat2x2f(axis,vec2f(-axis.y,axis.x));
     let q = basis*p;
@@ -33,7 +24,7 @@ fn spectrum(p: vec2f, pixel: f32, side: f32) -> vec3f {
     if MS_WATER_QUALITY == 0 { w.w = 0.; }
     w *= smoothstep(vec4f(.004),vec4f(.03),w);
     let rms = vec4f(.0065,.0165,.0245,.0155);
-    let amplitude = RIPPLE_STRENGTH+.55*side+frame.rain*.30;
+    let amplitude = RIPPLE_STRENGTH+.55*side+storm;
     let variance = (.000036+.5*dot(rms*rms,1.-w*w))*amplitude*amplitude;
     let fall = 3.315*3600.*side;
     var v = w.x*packet(q,vec2f(0.),20.48,vec2f(2.,8.),fall);
@@ -74,7 +65,7 @@ fn trace_water(origin: vec3f, ray: vec3f, max_path: f32, count: i32) -> vec3f {
         let separation = length(sample_pos)-length(scene);
         if separation >= 0. {
             if separation > (hi-lo)*1.65+.16 { break; }
-            for(var j=0; j<4; j++) {
+            for(var j=0; j<3+2*MS_WATER_QUALITY; j++) {
                 let t = (lo+hi)*.5;
                 let p = origin+ray*t;
                 if length(p) >= length(opaque_point(project(p).xy)) { hi=t; }
@@ -88,96 +79,125 @@ fn trace_water(origin: vec3f, ray: vec3f, max_path: f32, count: i32) -> vec3f {
     return vec3f(0.);
 }
 
-fn rain_slope(coord: vec2f, pixel: f32) -> vec2f {
-    if frame.rain <= 0. || pixel > .13 { return vec2f(0.); }
-    let p = coord*2.1;
-    let noise = cloud_field((floor(p)+.5)/512.);
-    let age = fract(frame.time*1.68+noise.x);
-    let q = fract(p)-mix(vec2f(.22),vec2f(.78),noise.yz);
-    let r = length(q);
-    let phase = r-age*.42;
-    let strength = exp(-phase*phase*340.) * sin(phase*80.) * (1.-age);
-    return q/max(r,.0001)*strength*.056*frame.rain*(1.-smoothstep(.04,.13,pixel))
-        * (1.-smoothstep(.18,.23,r));
+// Two dispersive capillary-gravity packets per rain cell. Event phases
+// advance by an integer number of cycles across the one-hour wrap.
+fn rain_drop(p: vec2f, cells: f32, rate: f32, k: f32, storm: f32, pixel: f32) -> vec3f {
+    let grid = p*cells;
+    let random = cloud_field((floor(grid)+.5)/512.).rgb;
+    let freq = rate*(.8+.05*floor(8.99*random.y));
+    let cycle = (frame.time%3600.)*freq+random.x;
+    let epoch = floor(cycle)%18.;
+    let seed = fract(random+random.x*vec3f(7.71,29.27,4.13)+epoch*vec3f(.618,.414,.271));
+    let age = fract(cycle);
+    let t = age/freq;
+    let offset = (fract(grid)-.5+(seed.yz-.5)*.36)/cells;
+    let r = max(.0001,length(offset));
+    let tension = .0000728*k*k;
+    let omega = sqrt((9.81+tension)*k);
+    let speed = (9.81+3.*tension)/(2.*omega);
+    let ring = r-speed*t;
+    let sigma = .009+.018*t;
+    let envelope = exp(-.5*ring*ring/(sigma*sigma)-.000002*k*k*t)
+        *smoothstep(0.,.065,age)*(1.-smoothstep(.56,1.,age))*smoothstep(0.,.18,storm-seed.x*.82);
+    let amplitude = (.00068+.00042*seed.z)*envelope*inverseSqrt(1.+r/.011)*exp(-.04167*k*k*pixel*pixel);
+    let phase = k*r-omega*t;
+    let slope = amplitude*(-k*sin(phase)-cos(phase)*ring/(sigma*sigma));
+    return vec3f(offset*(slope/r),slope*slope);
 }
 
-fn water(input: MaterialInput, pixel: f32, sun: f32) -> Surface {
+fn water(input: MaterialInput, sun: f32) -> Surface {
     let world = input.position+frame.camera_position;
-    let side = 1.-smoothstep(.02,.72,abs(input.normal.y));
-    let across = select(vec3f(1.,0.,0.),vec3f(0.,0.,1.),abs(input.normal.x)>.65);
-    let vertical = vec3f(dot(world,across),world.y,0.);
-    let coord = mix(world.xz,vertical.xy,side);
-    let band = spectrum(coord,pixel,side);
-    var s = band.xy + rain_slope(world.xz,pixel)*(1.-side);
-    var foam = 0.;
+    let g = input.normal;
+    let side = 1.-smoothstep(.25,.85,abs(g.y));
+    let tangent = normalize(select(vec3f(g.z,0.,-g.x),vec3f(g.y,-g.x,0.),abs(g.y)>.75));
+    let bitangent = cross(tangent,g)*select(-1.,sign(g.y),abs(g.y)>.75);
+    let coord = mix(world.xz,vec2f(dot(world,tangent),world.y),side);
+    let v = normalize(-input.position);
+    let facing = abs(dot(v,g));
+    let pixel = 2.*length(input.position)/(frame.resolution.y*abs(frame.projection[1].y)*max(facing,.032));
+    let storm = frame.rain*smoothstep(.86,.99,input.light.y);
+    let band = spectrum(coord,pixel,side,storm);
+    var s = band.xy;
+    var variance = band.z;
+    var spray = 0.;
+    if frame.precipitation==1u && storm>.02 && pixel<.05 && side<.2 {
+        let turn = mat2x2f(.28,.96,-.96,.28);
+        let p = coord+s*.021;
+        let a = rain_drop(p,2.15,2.3,226.,storm,pixel);
+        let b = rain_drop(turn*p+.75,2.8,2.9,306.,storm,pixel);
+        s += a.xy+b.xy*turn;
+        spray = saturate(8.*(a.z+b.z));
+        variance += spray*.00035;
+    }
+    var bubbles = 0.;
     if side > .01 {
         let sheet = textureSampleLevel(rl_waves,rl_waves_sampler,coord*vec2f(.86,.16)+vec2f(0.,frame.time*(1910./3600.)),0.);
         let fine = coord*vec2f(1.76,.29)+vec2f(0.,frame.time*(3195./3600.));
         let froth = textureSampleLevel(rl_waves,rl_waves_sampler,fine+.05*(sheet.rg-.5),0.);
-        s.x += (sheet.r-.5)*1.24*side/(1.+8.*pixel);
+        let flow = side/(1.+8.*pixel);
+        s.x += (sheet.r-.5)*1.24*flow;
         s.y *= 1.-.59*side;
-        foam = smoothstep(.5,.82,froth.b*.6+sheet.b*.4)*side;
+        bubbles = smoothstep(.34,.76,sheet.b*.68+froth.b*.32)*(.50+sheet.a)*flow;
+        variance += side*.0015;
     }
-    let v = normalize(-input.position);
-    let perturb = mix(vec3f(s.x,0.,s.y),across*s.x+vec3f(0.,s.y,0.),side);
-    let under = frame.eye_in == 1u;
-    let n = normalize(input.normal-select(perturb,-perturb,under));
+    let perturb = tangent*s.x+bitangent*s.y;
+    let n = normalize(g-perturb*min(1.,.74*facing/max(.0001,dot(v,perturb))));
     let mu = saturate(dot(n,v));
-    let eta = select(1./1.333,1.333,under);
+    let under = frame.eye_in==1u;
+    let eta = select(AIR_WATER,IOR,under);
     let f = fresnel(mu,eta);
     let reflected = reflect(-v,n);
     let bent = refract(-v,n,eta);
-    let path = clamp(length(opaque_point(input.screen)-input.position),.001,48.);
-    let steps = 6 + 5*MS_WATER_QUALITY;
-    var refraction = vec3f(input.screen,path);
-    if f<1. {
-        let hit = trace_water(input.position,bent,min(36.,path*2.5+.4),steps);
-        if hit.z>0. && length(opaque_point(hit.xy))>length(input.position) { refraction = hit; }
-    }
-    let picture = textureSampleLevel(opaque_color,reflection_sampler,refraction.xy,0.).rgb;
     let tint = pow(max(vec3f(0.),input.tint.rgb),vec3f(1./2.2));
-    let tropic = smoothstep(.50,.82,tint.g)*smoothstep(.50,.80,tint.b);
-    let peat = (1.-smoothstep(-.05,.11,tint.b-tint.g))*(1.-smoothstep(.52,.74,tint.b));
-    let cold = (1.-smoothstep(.33,.455,tint.g))*smoothstep(.59,.77,tint.b);
-    var absorb = mix(vec3f(.227,.069,.054),vec3f(.223,.048,.025),tropic);
-    absorb = mix(mix(absorb,vec3f(.225,.055,.037),cold),vec3f(.276,.326,.619),peat);
-    var scatter = mix(vec3f(.051,.065,.075),vec3f(.031,.042,.052),tropic);
-    scatter = mix(mix(scatter,vec3f(.041,.052,.062),cold),vec3f(.166,.166,.155),peat);
-    let extinction = absorb+scatter;
-    let light = frame.light_direction;
-    let down = saturate(light.y);
-    let x = max(.001,1.+.79*.79-1.58*dot(bent,light));
-    let phase = (1.-.79*.79)/(12.56637*x*sqrt(x));
-    let lighting = sky_light()*input.light.y*input.light.y + local_light(input.light.x);
-    let source = lighting*.32 + direct_light()*(phase*sun*down*3.14159265);
-    let trans = exp(-extinction*select(refraction.z,0.,under));
-    let bed = opaque_point(refraction.xy) + frame.camera_position;
-    let d = max(0.,world.y-bed.y);
-    let caustic_uv = bed.xz-light.xz*d*.75;
+    let m = water_medium(tint,input.light.y,input.light.x,sun);
+    let steps = vec3i(8,26,42)[MS_WATER_QUALITY];
+    set_surface(n,1.,.5);
+
+    if under {
+        let hit = trace_water(input.position,reflected,80.,steps);
+        var scene = vec3f(0.);
+        var distance_m = 80.;
+        if hit.z>0. {
+            scene = textureSampleLevel(opaque_color,reflection_sampler,hit.xy,0.).rgb;
+            distance_m = hit.z;
+        }
+        let inside_color = water_path(scene,m,distance_m,0.,max(0.,-reflected.y*distance_m),reflected);
+        if f>=1. { return Surface(vec4f(inside_color,1.)); }
+        let through = trace_water(input.position,bent,64.,steps);
+        var air = atmosphere(bent)*input.light.y*input.light.y;
+        if through.z>0. { air = textureSampleLevel(opaque_color,reflection_sampler,through.xy,0.).rgb; }
+        return Surface(vec4f(mix(air*IOR*IOR,inside_color,f),1.));
+    }
+
+    let front = opaque_point(input.screen);
+    let path = clamp(length(front-input.position),.001,48.);
+    let hit_bed = trace_water(input.position,bent,min(36.,path*2.5+.4),steps);
+    let accepted = hit_bed.z>0. && length(opaque_point(hit_bed.xy))>length(input.position);
+    let refraction = select(vec3f(input.screen,path),hit_bed,accepted);
+    let picture = textureSampleLevel(opaque_color,reflection_sampler,refraction.xy,0.).rgb;
+    let bed = opaque_point(refraction.xy)+frame.camera_position;
+    let d = clamp(world.y-bed.y,0.,refraction.z);
+    let light = refracted_light();
+    let caustic_uv = bed.xz-light.xz*(d/light.y);
     let focus = packet(caustic_uv,vec2f(1.,0.),6.4,vec2f(7.,24.),0.);
     let spread = packet(caustic_uv+focus*d,vec2f(0.,1.),1.84,vec2f(23.,84.),0.);
     let caustic = clamp(1.+dot(focus,spread)*650.*d,.25,2.8);
-    let transmitted = picture*trans*mix(1.,caustic,sun*exp(-.55*d)*down)
-        + (1.-trans)*source*scatter/extinction;
+    let ballistic = m.beam_fraction*exp(-PHASE_G*m.scatter*(d/light.y));
+    let transmitted = water_path(picture*mix(vec3f(1.),vec3f(caustic),ballistic),m,refraction.z,0.,d,bent)*AIR_WATER*AIR_WATER;
     var reflected_color = atmosphere(reflected) * (input.light.y*input.light.y);
-    if frame.has_reflection==1u && abs(world.y-frame.water_plane)<.75 && !under {
+    if frame.has_reflection==1u && abs(world.y-frame.water_plane)<.75 {
         let mirror_uv = input.screen+(frame.view*vec4f(perturb,0.)).xy*vec2f(.48,-.48);
         let mirror = textureSampleLevel(reflection,reflection_sampler,mirror_uv,0.);
         reflected_color = mix(reflected_color,mirror.rgb,mirror.a);
     }
-    if MS_WATER_QUALITY>0 || under {
-        let hit = trace_water(input.position,reflected,48.,steps+3);
-        if hit.z>0. {
-            let edge = min(hit.xy,1.-hit.xy);
-            let weight = smoothstep(0.,.055,min(edge.x,edge.y));
-            reflected_color = mix(reflected_color,textureSampleLevel(opaque_color,reflection_sampler,hit.xy,0.).rgb,weight);
-        }
+    let hit = trace_water(input.position,reflected,48.,steps);
+    if hit.z>0. {
+        let edge = min(hit.xy,1.-hit.xy);
+        let weight = smoothstep(0.,.055,min(edge.x,edge.y));
+        reflected_color = mix(reflected_color,textureSampleLevel(opaque_color,reflection_sampler,hit.xy,0.).rgb,weight);
     }
-    let half_dir = normalize(v+light+vec3f(.000001));
-    let nh = max(.001,dot(n,half_dir));
-    let variance = max(.000001,2.*band.z + pow(.0046505*SUN_RADIUS,2.)/8.);
-    let lobe = exp((nh*nh-1.)/(variance*nh*nh))/(variance*nh*nh*nh*nh);
-    let glint = min(4096.,lobe*fresnel(saturate(dot(v,half_dir)),1./1.333)/(4.*max(.03,mu)));
-    let result = mix(transmitted,reflected_color,f) + direct_light()*sun*glint*smoothstep(0.,.045,dot(n,light));
-    return Surface(vec4f(mix(result,lighting,foam),1.));
+    let result = mix(transmitted,reflected_color,f)+glitter(v,n,variance,sun,.0046505*SUN_RADIUS);
+    let foam = m.sky+direct_light()*(sun*max(dot(g,frame.light_direction),0.));
+    let aeration = saturate(.19*spray+.17*bubbles);
+    return Surface(vec4f(mix(result,foam*.72,aeration),1.));
 }
