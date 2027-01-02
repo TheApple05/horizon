@@ -1,0 +1,109 @@
+use super::*;
+use crate::graphics::LeafCullingMode;
+use crate::mesher::{MeshScratch, TerrainSource, UV_STEPS, source_tests};
+use horizon_core::biome::BiomeZoom;
+use horizon_world::block_render::FaceVisibility;
+
+#[test]
+fn opt_in_faces_keep_their_light_and_owner_after_edits_and_pack_removal() {
+    let (_fixture, assets, mut render, tables, biomes) = source_tests::fixture();
+    let temp = tempfile::tempdir().unwrap();
+    let resource = ResourceRoot::directory(temp.path().to_path_buf());
+    let load = || {
+        Landscape::load(
+            &resource,
+            &assets.registry,
+            &mut Sprites::new(resource.source().clone()),
+        )
+    };
+    assert!(load().is_none());
+    let folder = temp.path().join("assets/riverlight");
+    std::fs::create_dir_all(&folder).unwrap();
+    let marker = folder.join("geometry.json");
+    std::fs::write(&marker, b"{").unwrap();
+    assert!(load().is_none());
+    std::fs::write(&marker, br#"{"understorey":false}"#).unwrap();
+    let mut terrain = load().unwrap();
+    // Substitute one fixture face for the grass block. The other part stays
+    // an extended quad, as a resource pack can supply on that same block.
+    terrain.kinds[1] = Kind::Meadow;
+    terrain.blade = Some(7);
+    for (variant, model) in render.model_catalog.models_mut() {
+        if variant.model == "fixture:block/low" {
+            model.faces[0].quad.positions =
+                [[0., 1., 0.], [0., 1., 1.], [1., 1., 1.], [1., 1., 0.]];
+        }
+    }
+    let mut chunk = Chunk::with_layout(-1, 0, crate::chunk::ColumnLayout::new(0, 16).unwrap());
+    chunk.set(15, 4, 6, 1);
+    std::sync::Arc::make_mut(&mut chunk.sections[0]).light =
+        crate::chunk::Light::full(&[0xf3; 4096]);
+    let run = |render: &super::super::RenderAssets, column: &Chunk, old| {
+        let mut mesher = Mesher {
+            hidden_states: &[],
+            part_tables: Default::default(),
+            model_data: &[],
+            nether_shading: false,
+            shader_pack_lighting: false,
+            separate_ao: false,
+            shader_pack: true,
+            looks: true,
+            assets: &assets,
+            render,
+            tables: &tables,
+            biomes: &biomes,
+            visibility: FaceVisibility::empty(),
+            zoom: BiomeZoom::new(0),
+            blend_radius: 0,
+            smooth_lighting: false,
+            cutout_leaves: true,
+            opaque_ice: false,
+            translucent_layers: &[],
+            leaf_culling: LeafCullingMode::Off,
+        };
+        let mut region = [[None; 3]; 3];
+        region[1][1] = Some(column);
+        mesher.mesh_reusing(&region, 0, old, &mut MeshScratch::default())
+    };
+    let original = run(&render, &chunk, SectionMesh::default());
+    render.riverlight = Some(terrain);
+    let shaped = run(&render, &chunk, SectionMesh::default());
+    let blade = shaped
+        .solid
+        .iter()
+        .filter(|v| v.layer == 7)
+        .collect::<Vec<_>>();
+    assert!(!blade.is_empty());
+    assert!(
+        blade
+            .iter()
+            .all(|v| v.light == 0x30f0 && v.pos.iter().all(|p| p.is_finite()))
+    );
+    assert!(blade.iter().any(|v| v.uv[1] == UV_STEPS as u16));
+    assert!(blade.iter().any(|v| v.uv[1] == 0));
+    assert_eq!(shaped.solid_looks.len() * 4, shaped.solid.len());
+    assert_eq!(shaped.solid_sources.len() * 4, shaped.solid.len());
+    assert!(
+        shaped
+            .solid_sources
+            .iter()
+            .all(|s| *s == TerrainSource::new(1, [15, 4, 6], 0, false))
+    );
+    assert_eq!(shaped.visibility, original.visibility);
+    assert_eq!(shaped.lights, original.lights);
+    let before = bytemuck::cast_slice::<_, u8>(&shaped.solid).to_vec();
+    chunk.set(15, 4, 6, 0);
+    let empty = run(&render, &chunk, shaped);
+    assert!(empty.solid.is_empty() && empty.solid_sources.is_empty());
+    chunk.set(15, 4, 6, 1);
+    let rebuilt = run(&render, &chunk, empty);
+    assert_eq!(bytemuck::cast_slice::<_, u8>(&rebuilt.solid), before);
+    std::fs::remove_file(&marker).unwrap();
+    render.riverlight = load();
+    assert!(render.riverlight.is_none());
+    let vanilla = run(&render, &chunk, rebuilt);
+    assert_eq!(
+        bytemuck::cast_slice::<_, u8>(&vanilla.solid),
+        bytemuck::cast_slice::<_, u8>(&original.solid)
+    );
+}

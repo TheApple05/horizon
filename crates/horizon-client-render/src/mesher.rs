@@ -20,6 +20,7 @@ pub mod narrow;
 pub mod packed;
 mod pane;
 pub mod part_tables;
+pub(crate) mod riverlight;
 mod sides;
 use crate::connected::{Pick, TileLayer};
 use crate::{
@@ -572,6 +573,9 @@ impl Mesher<'_> {
                                 &mut out,
                                 [x, y, z],
                             );
+                            if let Some(landscape) = &self.render.riverlight {
+                                landscape.water(pad, [x, y, z], &mut out.translucent[start[1]..]);
+                            }
                             if self.looks {
                                 out.mark_owners(start, [x, y, z]);
                             }
@@ -803,6 +807,24 @@ impl Mesher<'_> {
                                 side.map(|(_, side)| side),
                             );
                         }
+                    }
+                    if let Some(landscape) = &self.render.riverlight {
+                        landscape.shape(
+                            self,
+                            pad,
+                            center,
+                            &mut out,
+                            start,
+                            [x, y, z],
+                            [world.x, world.y, world.z],
+                            id,
+                            drop_small_plants,
+                            tint0.flatten().or_else(|| {
+                                landscape
+                                    .needs_grass_tint(id)
+                                    .then(|| tints.get(Resolver::Grass, x, y, z))
+                            }),
+                        );
                     }
                     if self.looks {
                         out.mark_owners(start, [x, y, z]);

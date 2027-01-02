@@ -194,6 +194,7 @@ fn world_with(ctm: bool) -> World {
         connected,
         fusion: Default::default(),
         better_grass: None,
+        riverlight: None,
         mod_animations: Default::default(),
         mod_pipelines: Default::default(),
         generation: 1,

@@ -110,6 +110,7 @@ pub struct RenderAssets {
     /// Fusion connected textures (empty without Fusion's connecting textures and models).
     pub fusion: crate::fusion::FusionTextures,
     pub(crate) better_grass: Option<crate::better_grass::BetterGrass>,
+    pub(crate) riverlight: Option<crate::mesher::riverlight::Landscape>,
     /// Resource pack light palettes, shared with the renderer for this load.
     pub lightmaps: Option<Arc<dyn crate::pack_hooks::Lightmaps>>,
     /// The keyframe animations mods and packs ship (`neoforge/animations/entity`), by id.
@@ -554,6 +555,11 @@ impl RenderAssets {
         let better_grass = draws
             .then(|| crate::better_grass::BetterGrass::load(root, registry, &mut sprites))
             .transpose()?;
+        let riverlight = if draws {
+            crate::mesher::riverlight::Landscape::load(root, registry, &mut sprites)
+        } else {
+            None
+        };
         // After the connected tiles: a tile identical to a block shares its layer, and the
         // overlays skip shared layers.
         if draws {
@@ -591,6 +597,7 @@ impl RenderAssets {
             connected,
             fusion,
             better_grass,
+            riverlight,
             lightmaps: if draws {
                 crate::pack_hooks::formats().lightmaps(root.source())
             } else {

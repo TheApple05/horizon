@@ -35,6 +35,7 @@ fn render_assets(catalog: crate::models::StateModels) -> RenderAssets {
         connected: Default::default(),
         fusion: Default::default(),
         better_grass: None,
+        riverlight: None,
         lightmaps: None,
         mod_animations: Default::default(),
         mod_pipelines: Default::default(),
