@@ -6,7 +6,8 @@ override LANTERN_GLARE: f32 = 1.;
 fn material(input: MaterialInput) -> Surface {
     let p = input.position;
     let pixel = max(length(dpdx(p)),length(dpdy(p)));
-    let shade = visibility(p,input.normal,input.light.y)*cloud_visibility(p);
+    let plant = input.material>=1u && input.material<=3u;
+    let shade = visibility(p,input.normal,input.light.y,plant,input.fluid==1u)*cloud_visibility(p);
     if input.fluid==1u { return water(input,shade); }
     let blade = input.material==3u;
     var map = vec4f(.5,.5,1.,1.);
@@ -37,7 +38,6 @@ fn material(input: MaterialInput) -> Surface {
         gloss = stone.gloss;
         ao = stone.ao*input.ao;
     }
-    let plant = input.material>=1u && input.material<=3u;
     let wet = frame.wetness * smoothstep(.74,1.,input.light.y) * saturate(n.y+.25);
     let porosity = select(spec.b*255./64.,.35,spec.b>.25);
     color *= 1.-wet*(.1+.38*porosity);
@@ -102,5 +102,7 @@ fn material(input: MaterialInput) -> Surface {
         }
     }
     set_surface(n,gloss,select(0.,1.,plant));
+    set_surface_material(spec.g,porosity,max(source,glow),input.material);
+    set_surface_albedo(diffuse,input.light.xy,ao);
     return Surface(vec4f(lit,alpha));
 }

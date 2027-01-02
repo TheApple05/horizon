@@ -1,9 +1,11 @@
-override SUN_RADIUS: f32 = 1.;
-
+// Riverlight 1.0 lib/sky.glsl. Each green texel stores the red value
+// of the next vertical slice of the 512-square weather lattice.
 fn volume_noise(p: vec3f) -> f32 {
     let tile = floor(p);
     let f = smoothstep(vec3f(0.),vec3f(1.),fract(p));
-    let data = cloud_field((tile.xz + vec2f(37.,149.)*tile.y + f.xz + .5)/512.);
+    let coordinate = tile.xz+vec2f(37.,149.)*tile.y;
+    let lattice = coordinate-512.*floor(coordinate/512.);
+    let data = cloud_field((lattice+f.xz+.5)/512.);
     return mix(data.r,data.g,f.y);
 }
 
@@ -24,13 +26,13 @@ fn celestial(ray: vec3f) -> vec3f {
     let angle = max(0.,1.-dot(ray,sun));
     let pixel = 2./max(1.,abs(frame.projection[1].y)*frame.resolution.y);
     let edge = clamp(pixel*218.,.009,.72);
-    let r2 = angle*92500./max(.00001,SUN_RADIUS*SUN_RADIUS);
+    let r2 = angle*92500.;
     let limb = .47+.53*sqrt(max(0.,1.-r2));
-    let disc = select(0.,(1.-smoothstep(1.-edge,1.+edge,r2))*limb,SUN_RADIUS>0.);
+    let disc = (1.-smoothstep(1.-edge,1.+edge,r2))*limb;
     let glow = .00067/(.00015+angle)+.0032/(.0025+angle);
     let sunrise = smoothstep(0.,.163,sun.y);
     let sun_rgb = mix(vec3f(1.,.174,.025),vec3f(1.,.942,.828),smoothstep(-.013,.361,sun.y));
-    var radiance = sun_rgb * smoothstep(-.05,.01,sun.y) * SUN_INTENSITY
+    var radiance = sun_rgb * smoothstep(-.009,.014,sun.y)
         * (disc*mix(3.3,73.,sunrise)+glow*mix(.062,1.,sunrise));
     let night = 1.-smoothstep(-.22,-.031,sun.y);
     if night>0. {
@@ -64,40 +66,111 @@ fn celestial(ray: vec3f) -> vec3f {
     return radiance*smoothstep(-.002,.001,ray.y)*(1.-frame.rain);
 }
 
+const CLOUD_FOLD = mat3x3f(1.,.5,0., -.45,1.,.28, 0.,-.5,1.);
+const CLOUD_CURL = mat3x3f(.75,.5,-.5, -.31,.84,.46, .75,-.25,.75);
+
+fn cloud_mass(p: vec3f, erosion: f32, fair: f32) -> f32 {
+    var shape = cloud_shape(p)+erosion;
+    let threshold = select(vec2f(-.169,-.103),vec2f(-.206,-.139),CLOUD_STEPS>=22);
+    if shape<mix(threshold.x,threshold.y,fair) { return 0.; }
+    shape += mix(.205,.13,fair)*(volume_noise(p/32.)-.5);
+    let drift = frame.time*(512./3600.);
+    shape += mix(.106,.068,fair)*(volume_noise(CLOUD_FOLD*p/16.+vec3f(0.,0.,drift))-.5);
+    if CLOUD_STEPS>=22 {
+        shape += .072*(volume_noise(CLOUD_CURL*p/8.+vec3f(drift,0.,0.))-.5);
+    }
+    return smoothstep(mix(-.012,-.003,fair),mix(.126,.179,fair),shape);
+}
+
+fn cloud_occluder(p: vec3f, moisture: f32) -> f32 {
+    let shape = cloud_shape(p)+moisture+.206*(volume_noise(p/32.)-.5);
+    return smoothstep(-.014,.138,shape);
+}
+
+// Resolve the rim close to the scattering point and carry both light lobes
+// through the coarser density field on the path towards the sun or moon.
+fn sun_visibility(p: vec3f, light: vec3f, density: f32, fair: f32, moisture: f32) -> f32 {
+    var optical = .39*density;
+    if CLOUD_STEPS>=14 {
+        optical += .84*cloud_occluder(p+light*14.,moisture);
+        optical += 1.37*cloud_occluder(p+light*43.,moisture);
+        let reach = 1.-smoothstep(.74,1.,fair);
+        if reach>0. {
+            optical += 2.*reach*cloud_occluder(p+light*104.,moisture);
+            if CLOUD_STEPS>=22 {
+                optical += 1.54*reach*cloud_occluder(p+light*206.,moisture);
+            }
+        }
+    } else {
+        optical += 1.32*cloud_occluder(p+light*23.,moisture);
+        optical += 2.04*cloud_occluder(p+light*85.,moisture);
+    }
+    let lobes = mix(vec2f(1.75,.134),vec2f(.205,.89),fair);
+    let extinction = mix(vec2f(3.17,.48),vec2f(2.12,1.08),fair);
+    return dot(lobes,exp2(-optical*extinction));
+}
+
+// SkyInput gives a direction. Undo terrain.wgsl's view_ray to recover the
+// same fixed pixel centre as gl_FragCoord, measured from the bottom left.
+fn cloud_jitter(ray: vec3f) -> f32 {
+    let clip = frame.projection*(frame.view*vec4f(ray,0.));
+    let pixel = floor((.5*clip.xy/max(clip.w,1.e-7)+.5)*frame.resolution)+.5;
+    return fract(52.982*fract(dot(pixel,vec2f(.06711056,.00583715))));
+}
+
+fn cloud_erosion(p: vec3f, elevation: f32, fair: f32) -> f32 {
+    let folded = CLOUD_FOLD*p;
+    let erosion = .086*(volume_noise(folded/16.)-.5)
+        +.060*(volume_noise(CLOUD_CURL*p/8.)-.5)
+        +.044*(volume_noise(p/4.)-.5)
+        +.026*(volume_noise(folded/2.)-.5);
+    return erosion*(1.-.43*fair)*smoothstep(.06,.285,elevation)*(1.-.31*elevation);
+}
+
+fn march_clouds(background: vec3f, air: vec3f, ray: vec3f, layer: CloudLayer) -> vec3f {
+    if layer.fade<=0. { return background; }
+    let fair = layer.fair;
+    let distance_m = layer.finish-layer.start;
+    // Integrate by physical distance. A grazing ray spans up to seven layer
+    // thicknesses, for up to 224 samples on the 32-step original profile.
+    let steps = clamp(distance_m/layer.depth,1.,mix(7.,4.3,fair))*f32(CLOUD_STEPS);
+    let step_m = distance_m/steps;
+    var p = layer.base+layer.view*(layer.start+(.40+.20*cloud_jitter(ray))*step_m);
+    let erosion = cloud_erosion(layer.base+layer.view*840.,abs(ray.y),fair);
+    let noon = smoothstep(.299,.637,frame.sun_direction.y);
+    let rim_day = smoothstep(-.098,.096,frame.sun_direction.y);
+    let rim_color = (1.-fair)*vec3f(2.40,2.19,1.64)*(1.-.876*noon)*(1.-frame.rain);
+    let extinction = mix(.108,.065,fair)*step_m;
+    var transmission = 1.;
+    var scattered = vec3f(0.);
+    for(var i=0;i<224;i++) {
+        if i>=i32(steps) { break; }
+        let mass = cloud_mass(p,erosion+layer.moisture,fair);
+        if mass>.003 {
+            let visibility = sun_visibility(p,layer.light,mass,fair,layer.moisture);
+            let height = saturate(p.y/CLOUD_DEPTH);
+            var source = layer.ambient*(.736+height*mix(.991,.67,fair))+layer.direct*visibility;
+            let rim = max(0.,visibility-.59)*(1.-mass)*rim_day;
+            source += rim_color*rim;
+            let alpha = 1.-exp2(-extinction*mass);
+            scattered += source*(transmission*alpha);
+            transmission *= 1.-alpha;
+            if transmission<.018 { break; }
+        }
+        p += layer.view*step_m;
+    }
+    let integrated = background*transmission+mix(air*(1.-transmission),scattered,layer.haze);
+    return mix(background,integrated,layer.fade);
+}
+
 fn sky(input: SkyInput) -> vec4f {
     let ray = input.direction;
     if frame.dimension==-1 { return vec4f(dimension_sky(ray),1.); }
     if frame.dimension==1 { return vec4f(dimension_sky(ray)+.66*stars(ray),1.); }
-    let light = frame.sun_direction;
-    let behind = atmosphere(ray) + celestial(ray);
-    if CLOUD_STEPS == 0 || abs(ray.y)<.001 { return vec4f(behind,1.); }
-    let heights = (vec2f(448.,571.)-frame.camera_position.y) / ray.y;
-    let begin = max(0.,min(heights.x,heights.y));
-    let end = min(13000.,max(heights.x,heights.y));
-    if begin>=end { return vec4f(behind,1.); }
-    let step_m = (end-begin)/f32(CLOUD_STEPS);
-    let glow = pow(max(0.,dot(ray,light)),24.);
-    let ambient = sky_light();
-    let lit = direct_light()*(.63+1.7*glow);
-    var transmission = 1.;
-    var radiation = vec3f(0.);
-    for(var k=0; k<32; k++) {
-        if k>=CLOUD_STEPS { break; }
-        let p = ray * (begin + (f32(k)+.5)*step_m);
-        let y = (p.y + frame.camera_position.y - 448.)/123.;
-        let uv = weather_uv(p.xz);
-        let field = cloud_field(uv);
-        let boundary = .49 + .45*pow(abs(2.*y-1.),2.) - .24*frame.rain;
-        if field.b+.2 < boundary { continue; }
-        let volume = volume_noise(vec3f(uv.x*256.,y*3.84,uv.y*256.));
-        let density = smoothstep(-.075,.16,field.b + .29*(volume-.5)-boundary);
-        let opacity = 1. - exp(-density*.065*step_m);
-        let sunward = cloud_field(uv + light.xz*(.012*(1.-y))).b;
-        let source = ambient*(.53+.67*y) + lit*exp(-4.*max(0.,sunward-boundary)*(1.-y));
-        radiation += transmission * opacity * source;
-        transmission *= 1.-opacity;
-        if transmission < .001 { break; }
-    }
-    let haze = smoothstep(3300.,13000.,begin);
-    return vec4f(mix(radiation + transmission*behind,behind,haze),1.);
+    let air = atmosphere(ray);
+    let bodies = celestial(ray);
+    if CLOUD_STEPS<=0 { return vec4f(air+bodies,1.); }
+    let origin = cloud_origin();
+    let background = ice_veil(air,ray,origin)+bodies;
+    return vec4f(march_clouds(background,air,ray,cloud_layer(ray,origin)),1.);
 }

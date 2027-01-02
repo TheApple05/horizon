@@ -6,14 +6,21 @@ Work is based on Horizon `833aa39ae9668407adead26a92284818d1b135c1` and Angais/R
 
 | Component | Implemented in this branch | Open before parity |
 | --- | --- | --- |
-| Shaders | Native WGSL, 258² four-band spectrum compute, Fresnel and refraction, mirror and screen-space tracing, precipitation, daylight and moonlight, sky lookup, volumetric clouds, LabPBR, rock relief, shadow filtering, ambient light, surface and air passes, temporal history, film and bloom | Compare matched frames. Original daylight probes, river history, caustic transport, underwater and dimension-specific rendering, material effects and temporal response still differ. |
+| Shaders | 14 native stages, four wave bands, Fresnel reflection and refraction, projected caustics, screen and mirror rays, hidden bank history, precipitation, daylight and moonlight, sky lookup, clouds, LabPBR, rock relief, filtered shadows, atmospheric scattering, temporal resolve, film and bloom | Compare matched frames. Daylight probes, reflected terrain coverage, underwater views, material effects and temporal response still need work. The native mirror and hidden bank do not carry the same data as Iris’s light camera. |
 | Materials | Pinned release conversion, original maps, textures, models, block states and metadata, plus two Horizon entries | Verify atlas allocation and in-game resolution, model variants, animated materials and resource reload. |
 | Landforms | Eight-cell corner patterns and shared vertices, waterline extension, grounded stones, native 32³ light field with up to 63 fixtures | Detailed surface subdivisions, smoothed beds, snow, adaptive transitions, partial-block lamp occlusion and indirect transport require further work. |
 | Grove | Trunk rings and branches, bark, canopy and leaf cards | Tree eligibility, crown structures, species, stumps, snow, long-distance transitions and edit refresh require comparison. |
 | Understorey | Eighteen sprite layers, habitat selection, fitted roots and folded foliage | Check coverage, species distribution, biome gating, cliffs, distant appearance and movement. |
-| Blades | Deterministic mesh candidates, density control, slope exposure, wind and wet droop | The mesh path has far fewer candidates than the original GPU renderer. Dense instancing, curved segments, distance transitions and matched shadows are unfinished. |
+| Blades | Indexed, instanced ribbons on terrain patches with density and distance controls, wind, rain, slope exposure and a separate shadow draw | Compare coverage at transitions, wind phase, shoreline reflections and shadow edges. The planar reflection pass only draws solid terrain. |
 
 No profile is certified visually equivalent. The field and frame effects use Horizon's own renderer interfaces. Preserving the source controls and texture bytes does not establish the same picture.
+
+## What is checked
+
+- All 29 controls on the four original shader screens are present. Each profile writes the same 12 values as the corresponding original preset. The choice values are stored by index in Horizon.
+- The shader API and installer tests cover file limits, conversion, saved choices and rejection of changed input. The shader checker also validates a separate archive round trip.
+- The renderer tests exercise shared bank vertices, waterline extensions, trunk rings, roots, growth curves, block edits, pack removal, indexed blade draws and shadow draws. A separate test asks the graphics backend to build the full pack with the original textures.
+- A valid pack can still exceed the cost estimates for a stage. Check the warnings on your GPU. Neither a static cost estimate nor a successful pipeline compilation measures a rendered frame.
 
 ## Acceptance
 
@@ -27,8 +34,9 @@ No profile is certified visually equivalent. The field and frame effects use Hor
 ```powershell
 python -B tools/riverlight/test_install.py
 cargo test --locked -p horizon-shader-api --lib --test it
-cargo test --locked -p horizon-client-render --lib mesher::riverlight
+$env:HORIZON_GPU_TESTS_REQUIRE_ADAPTER = '1'
+cargo test --locked -p horizon-client-render --lib riverlight -- --nocapture
 cargo run --locked -p horizon-shader-api --bin horizon-shader -- check riverlight/pack --json
 ```
 
-Respect the local build and capture queue when running on shared hardware.
+Use a complete checkout for the renderer test. The adapter requirement turns a missing GPU into a failure. The [Windows and Vulkan jobs](https://github.com/TheApple05/horizon/actions/workflows/riverlight.yml?query=branch%3Ariverlight) use separate runners for the game, shader tools and Mesa software Vulkan.

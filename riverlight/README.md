@@ -1,12 +1,12 @@
 # Riverlight for Horizon
 
-An experimental Windows port of [Angais’ Riverlight 1.0](https://github.com/Angais/Riverlight-Shaders/releases/tag/v1.0.0). The client meshes riverbanks and foliage in Rust. The native WGSL pack uses the original wave spectrum and material data. The Java mods stay out of the Horizon game directory.
+An experimental Windows port of [Angais’ Riverlight 1.0](https://github.com/Angais/Riverlight-Shaders/releases/tag/v1.0.0). The client builds riverbanks and trees in Rust, then grows curved grass on the GPU. A 14-stage WGSL pack uses Angais’s original wave spectrum and material data. The Java mods stay out of the Horizon game directory.
 
 **Development build.** Visual parity, runtime stability and a 20× speedup have not been demonstrated. The target compares the complete Java setup to the complete Horizon setup, at matched quality. See [coverage and verification](STATUS.md).
 
 ## Try the Windows build
 
-Use a separate Horizon game directory with a copy of your test world. This branch needs its own game binary for the terrain features and full-size atlases. Follow [Horizon’s native client guide](../docs/native-client.md) to prepare your own Minecraft 26.4.1 resources. For source builds use the workspace Rust toolchain and Python 3.11 or later.
+Use a separate Horizon game directory with a copy of your test world. This branch needs its own game binary for the terrain features and full-size shader lookup textures. Follow [Horizon’s native client guide](../docs/native-client.md) to prepare your own Minecraft 26.4.1 resources. For source builds use the workspace Rust toolchain and Python 3.11 or later.
 
 From the repository root in PowerShell, with the [official complete ZIP](https://github.com/Angais/Riverlight-Shaders/releases/download/v1.0.0/Riverlight-Complete-1.0.zip) in Downloads, run the following commands.
 
@@ -20,7 +20,22 @@ $env:HORIZON_HDR_FRAME = 'float'
 .\target\fast\horizon-client.exe --game-dir $game --resources "$PWD\.local\horizon-client\26.4.1"
 ```
 
-In Resource Packs enable **Riverlight-Materials.zip** above other block textures. In Shader Packs select **Riverlight**. Start at 12–16 chunks on **River**. Check the log for shader refusals before comparing screenshots. The pack and the resource pack are independent switches. Disable both for stock rendering.
+In Resource Packs enable **Riverlight-Materials.zip** above other block textures. In Shader Packs select **Riverlight**. Start at 12 chunks on **River**. The two packs are independent switches. Disable both to return to the stock look.
+
+### Check the texture resolution
+
+Several original block textures are 512 × 512. Horizon can resize block colours and LabPBR maps independently to fit its budgets. For a 24 GiB test GPU, start with the following settings in the test directory’s `horizon-graphics.txt` while the game is closed. Replace existing keys if present. These are memory ceilings, and the actual allocation depends on your other resource packs.
+
+```text
+textureBudgetMiB:4096
+pbrBudgetMiB:4096
+resolutionScale:100
+dynamicResolution:false
+upscaling:native
+frameGeneration:off
+```
+
+Look for `shader pack riverlight 0.1.0`, `block sprites` and `LabPBR maps` in the client log. Check that the loaded sizes match the source. A refused shader, a reduced atlas or a missing resource pack invalidates a quality comparison.
 
 The installer only accepts the pinned release. It checks the original textures, preserves map bytes and animation metadata, updates the resource format to 104.0 and adds a geometry marker and a blade sprite. It leaves the game settings alone. With the separate original materials archive at `riverlight/inputs/RiverlightMaterials-1.0.zip`, the archive argument may be omitted.
 

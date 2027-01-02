@@ -1,7 +1,6 @@
 // Riverlight optics. Distances are metres. Air and water IOR 1.000 / 1.333.
 override RIPPLE_STRENGTH: f32 = 1.;
 override MS_WATER_QUALITY: i32 = 1;
-override SUN_RADIUS: f32 = 1.;
 const WAVE_FRAME = mat2x2f(.72134607,.69257480,-.69257480,.72134607);
 const SOLAR_RADIUS = .0046505;
 
@@ -430,7 +429,8 @@ fn water_environment(ray: vec3f, sky: f32) -> vec3f {
             if weight>=1. { return scene; }
         }
     }
-    return mix(atmosphere(ray)*(.002+.998*smoothstep(.08,.86,sky)),scene,weight);
+    let environment = reflected_sky(ray);
+    return mix(environment*(.002+.998*smoothstep(.08,.86,sky)),scene,weight);
 }
 
 // The normal quality preset samples the reflected cone at its intersection.
@@ -468,7 +468,7 @@ fn reflected_air(start: vec3f, v: vec3f, n: vec3f, face: vec3f,
         let gap = length((water_uv(at)-hit.xy)*frame.resolution);
         let blocked = select(smoothstep(3.,9.,gap),1.,hit.z<.001);
         if blocked>0. {
-            history = hidden_bank(start,ray);
+            history = hidden_bank(start,ray,sky);
             history.a *= blocked;
             if history.a>=.999 { return history.rgb; }
         }
@@ -478,6 +478,7 @@ fn reflected_air(start: vec3f, v: vec3f, n: vec3f, face: vec3f,
     if hit.z>.001 {
         radiance = water_scene(hit.xy);
         if MS_WATER_QUALITY==1 { radiance = angular_filter(hit,radiance,n,v,variance); }
+        if frame.dimension==0 { radiance = aerial(radiance,start,ray,hit.w,0.,sky,false); }
         weight = hit.z;
     }
     if history.a>0. {
@@ -679,6 +680,7 @@ fn water(input: MaterialInput, sun: f32) -> Surface {
         if f>=1. { return Surface(vec4f(inside_color,1.)); }
         let through = trace_water(input.position,bent,input.screen,false,false);
         var air = water_scene(through.xy);
+        if through.z>0. && frame.dimension==0 { air = aerial(air,input.position,bent,through.w,0.,input.light.y,false); }
         if through.z<.999 { air = mix(water_environment(bent,input.light.y),air,through.z); }
         return Surface(vec4f(mix(air*IOR*IOR,inside_color,f),1.));
     }
@@ -693,7 +695,7 @@ fn water(input: MaterialInput, sun: f32) -> Surface {
     let beam = max(m.beam_fraction.g,sun)*smoothstep(-.09,.12,frame.sun_direction.y)*(1.-side);
     let transmitted = water_bed(input.position,bent,g,input.screen,front,pixel,m,beam,side);
     let reflected = reflected_patch(input.position,v,n,g,input.screen,input.light.y,variance,mu);
-    let result = transmitted*(1.-reflected.a)+reflected.rgb+glitter(v,n,variance,sun,SOLAR_RADIUS*SUN_RADIUS);
+    let result = transmitted*(1.-reflected.a)+reflected.rgb+glitter(v,n,variance,sun,SOLAR_RADIUS);
     let foam = m.sky+direct_light()*(sun*max(dot(g,frame.light_direction),0.));
     let aeration = saturate(.19*spray+.17*bubbles);
     return Surface(vec4f(mix(result,foam*.72,aeration),1.));

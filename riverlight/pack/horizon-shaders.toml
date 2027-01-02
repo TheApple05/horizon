@@ -27,7 +27,9 @@ sun_path_rotation_option = "sunPathRotation"
 file = "material.wgsl"
 translucent_coverage = "pack"
 translucent_surface = true
-files = ["light.wgsl", "air.wgsl", "visibility.wgsl", "optics.wgsl", "bank.wgsl", "hidden.wgsl", "water.wgsl", "rock.wgsl"]
+surface_material = true
+surface_albedo = true
+files = ["light.wgsl", "air.wgsl", "aerial.wgsl", "visibility.wgsl", "optics.wgsl", "bank.wgsl", "hidden.wgsl", "water.wgsl", "rock.wgsl"]
 reads = ["wave_phase","lamp_field","bank_previous"]
 
 [vertex]
@@ -121,7 +123,7 @@ writes = ["bank"]
 
 [[post]]
 file = "media.wgsl"
-files = ["light.wgsl", "air.wgsl", "aerial.wgsl", "optics.wgsl"]
+files = ["light.wgsl", "air.wgsl", "aerial.wgsl", "optics.wgsl", "contact.wgsl"]
 name = "Aerial perspective and indirect light"
 
 [[resource]]

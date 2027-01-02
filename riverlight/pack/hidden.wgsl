@@ -1,6 +1,6 @@
 // Resolve a distant bank hidden by foreground geometry. Intersect in
 // reciprocal view depth and reject samples that have no nearer occluder.
-fn hidden_bank(start: vec3f, ray: vec3f) -> vec4f {
+fn hidden_bank(start: vec3f, ray: vec3f, sky: f32) -> vec4f {
     let dim = vec2f(textureDimensions(bank_previous));
     let r = frame.projection*(frame.view*vec4f(ray,0.));
     if r.w<=.1 { return vec4f(0.); }
@@ -25,7 +25,9 @@ fn hidden_bank(start: vec3f, ray: vec3f) -> vec4f {
             if !inside(vec3f(uv,1.)) { break; }
             let foreground = frame.view*vec4f(opaque_point(uv),1.);
             if -foreground.z>depth*.83 { break; }
-            return vec4f(bank_light(entry),1.-smoothstep(29.,59.,f32(bank_age(entry))));
+            let distance_m = (depth-p.w)/r.w;
+            let light = aerial(bank_light(entry),start,ray,distance_m,0.,sky,false);
+            return vec4f(light,1.-smoothstep(29.,59.,f32(bank_age(entry))));
         }
         z = depth;
     }

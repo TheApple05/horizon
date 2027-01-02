@@ -1,8 +1,3 @@
-override AIR_SAMPLES: i32 = 8;
-override CONTACT_SAMPLES: i32 = 8;
-override INDIRECT_SAMPLES: i32 = 4;
-override BOUNCED_LIGHT: bool = true;
-
 // Biome families from Riverlight's depthtransfer.glsl. The forward interface
 // uses the block tint, while a submerged camera needs the biome at the eye.
 fn submerged_tint() -> vec3f {
@@ -37,27 +32,38 @@ fn post(input: PostInput) -> vec4f {
     var color = input.color.rgb;
     let s = surface_at(vec2i(input.uv*frame.resolution));
     if s.present && dist<96. {
-        var bounce = vec3f(0.);
-        var contact = 0.;
-        var axis = vec2f(1.,0.);
-        let count = max(CONTACT_SAMPLES,select(0,INDIRECT_SAMPLES,BOUNCED_LIGHT));
-        for(var i=0;i<count;i++) {
-            let radius = min(64.,.48*frame.resolution.y/dist)*sqrt((f32(i)+.25)/f32(count));
-            let uv = input.uv+radius*axis/frame.resolution;
-            axis = mat2x2f(-.73736888,.67549029,-.67549029,-.73736888)*axis;
-            let dir = view_position(uv-jitter,max(depth_at(uv),.0000001))-p;
-            let r = length(dir);
-            let facing = max(0.,dot(s.normal,dir)/max(.0001,r)-.08);
-            if i<CONTACT_SAMPLES {
-                contact += facing*(1.-smoothstep(.06,.86,r));
+        let contact = nearby(p,s.normal,input.uv*frame.resolution);
+        let surface = albedo_at(vec2i(input.uv*frame.resolution));
+        let diffuse = surface.albedo*surface.ao;
+        color *= mix(contact.a,1.,s.emission);
+        color += diffuse*contact.rgb;
+        if BOUNCED_LIGHT && INDIRECT_SAMPLES>0 {
+            // The light-view albedo and emitter normals used by Iris are
+            // unavailable here. Use a separate screen-space far annulus.
+            var bounce = vec3f(0.);
+            var axis = vec2f(1.,0.);
+            for(var i=0;i<16;i++) {
+                if i>=INDIRECT_SAMPLES { break; }
+                let radius = sqrt(mix(1.44,16.,(f32(i)+.5)/f32(max(1,INDIRECT_SAMPLES))));
+                let uv = input.uv+radius*axis*(.5*abs(frame.projection[1].y)*frame.resolution.y/dist)/frame.resolution;
+                axis = mat2x2f(-.73736888,.67549029,-.67549029,-.73736888)*axis;
+                if any(uv<=vec2f(0.)) || any(uv>=vec2f(1.)) { continue; }
+                let depth = depth_at(uv);
+                if depth<=0. { continue; }
+                let delta = view_position(uv-jitter,depth)-p;
+                let r2 = dot(delta,delta);
+                if r2<=1.44 || r2>36. { continue; }
+                let dir = delta*inverseSqrt(r2);
+                let receiver = max(0.,dot(s.normal,dir));
+                if receiver<=0. { continue; }
+                let hit = surface_at(vec2i(uv*frame.resolution));
+                if !hit.present { continue; }
+                let sender = max(0.,-dot(hit.normal,dir));
+                let incoming = textureLoad(scene_color,vec2i(uv*frame.resolution),0).rgb;
+                bounce += min(incoming,vec3f(3.))*(receiver*sender/(1.+r2));
             }
-            if BOUNCED_LIGHT && i<INDIRECT_SAMPLES {
-                let incoming = textureSampleLevel(scene_color,linear_sampler,uv,0.).rgb;
-                bounce += min(incoming,vec3f(3.))*(facing/(1.+r*r));
-            }
+            color += diffuse*bounce*(.48/f32(max(1,INDIRECT_SAMPLES)));
         }
-        color *= 1.-.78*contact/max(1.,f32(CONTACT_SAMPLES));
-        color += bounce*sqrt(max(vec3f(0.),color))*(.48/max(1.,f32(INDIRECT_SAMPLES)));
     }
     if frame.eye_in == 1u {
         let front = translucent_surface_at(vec2i(input.uv*frame.resolution));
@@ -66,5 +72,5 @@ fn post(input: PostInput) -> vec4f {
     }
     let pattern = fract(dot(input.uv*frame.resolution,vec2f(.06711056,.00583715)));
     let seed = fract(52.982*pattern+.375*f32(frame.frame_index&7u));
-    return vec4f(aerial(color,p,dist,seed),1.);
+    return vec4f(aerial(color,vec3f(0.),p/dist,dist,seed,frame.eye_light_smooth.y,true),1.);
 }

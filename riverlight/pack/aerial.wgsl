@@ -1,3 +1,5 @@
+override AIR_SAMPLES: i32 = 8;
+
 // Angais, Riverlight 1.0 lib/aerial.glsl. Integrate the low valley
 // layer separately from the much taller aerosol and molecular layers.
 fn layer_mean(h: f32, dy: f32, height: f32) -> f32 {
@@ -26,14 +28,19 @@ fn lower_sky(horizon: vec3f, ray: vec3f) -> vec3f {
     return mix(horizon,ground,weight*(.46-.28*frame.rain));
 }
 
-fn terrain_limit(color: vec3f, ray: vec3f, xz: f32, height: f32, access: f32) -> vec3f {
+fn terrain_limit(color: vec3f, ray: vec3f, xz: f32, height: f32, access: f32, primary: bool) -> vec3f {
     let range_m = max(1.,frame.fog_render.y);
     let remaining = range_m-xz;
     if remaining>=68. || access<=.001 { return color; }
     let band = min(.34*range_m,clamp(range_m*(.21-.061*smoothstep(10.,92.,height)),26.,68.));
     let t = 1.-smoothstep(0.,max(1.,band),remaining);
     if t<=0. { return color; }
-    let horizon = lower_sky(atmosphere(ray),ray);
+    var limit = atmosphere(ray);
+    if primary && CLOUD_STEPS>0 && remaining<22. && ray.y>.055 {
+        let cover = (1.-smoothstep(7.,22.,remaining))*smoothstep(.055,.12,ray.y);
+        limit = mix(limit,reflected_weather(ray,limit),cover);
+    }
+    let horizon = lower_sky(limit,ray);
     let a = max(color,vec3f(0.))+.001;
     let b = max(horizon,vec3f(0.))+.001;
     return max(vec3f(0.),a*exp2(log2(b/a)*(access*t*t))-.001);
@@ -72,8 +79,8 @@ fn shaft_visibility(ray: vec3f, d: f32, seed: f32, h: f32, background: f32,
     return saturate((lit+max(0.,mass-(1.-previous))*access)/mass);
 }
 
-fn aerial(color: vec3f, p: vec3f, d: f32, seed: f32) -> vec3f {
-    let ray = p/d;
+fn aerial(color: vec3f, origin: vec3f, ray: vec3f, d: f32, seed: f32, sky: f32, primary: bool) -> vec3f {
+    let p = ray*d;
     if frame.dimension!=0 {
         let end = frame.dimension==1;
         let visibility = exp2(-select(.027,.0044,end)*max(d-select(2.,3.,end),0.))
@@ -81,10 +88,10 @@ fn aerial(color: vec3f, p: vec3f, d: f32, seed: f32) -> vec3f {
         return mix(dimension_sky(ray),color,visibility);
     }
     if d<.32 { return color; }
-    let h = frame.camera_position.y-64.;
+    let h = frame.camera_position.y+origin.y-64.;
     let y = frame.sun_direction.y;
     let golden = (1.-smoothstep(.24,.64,y))*smoothstep(-.09,.12,y);
-    let access = smoothstep(10.,205.,240.*frame.eye_light_smooth.y);
+    let access = smoothstep(10.,205.,240.*sky);
     let exposed = mix(.11,1.,access);
     let rain = frame.rain*access;
     let wet = max(rain,.18*frame.wetness*access);
@@ -106,9 +113,11 @@ fn aerial(color: vec3f, p: vec3f, d: f32, seed: f32) -> vec3f {
     let direct = direct_light()*(1.-smoothstep(.33,.96,frame.rain));
     var visibility = access;
     if dot(direct,vec3f(.2126,.7152,.0722))>.0001 {
-        visibility = shaft_visibility(ray,d,seed,h,aerosol+molecular.g/d,mist,access,1.-transmission.g)
-            *cloud_visibility(p*.5);
+        if primary {
+            visibility = shaft_visibility(ray,d,seed,h,aerosol+molecular.g/d,mist,access,1.-transmission.g);
+        }
+        visibility *= cloud_visibility(origin+p*.5);
     }
     let source = (diffuse*(molecular+particles+moisture)+phase*direct*visibility)/max(tau,vec3f(1e-8));
-    return terrain_limit(mix(source,color,transmission),ray,length(p.xz),h+p.y,access);
+    return terrain_limit(mix(source,color,transmission),ray,length(origin.xz+p.xz),h+p.y,access,primary);
 }
