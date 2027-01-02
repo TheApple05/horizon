@@ -278,7 +278,7 @@ impl Site<'_> {
                     0.15 + 0.27 * variant
                 };
                 let length = length * if matches!(i, 15..=17) { 0.55 } else { 1.0 };
-                self.spray(
+                self.understorey_spray(
                     out,
                     top,
                     root,
@@ -299,7 +299,7 @@ impl Site<'_> {
     // Riverlight plants are rooted strips, split along a single UV rib for
     // broad species. Sink both sides through the deformed ground and share
     // the rib in both wind and shadow passes.
-    fn spray(
+    fn understorey_spray(
         &self,
         out: &mut SectionMesh,
         top: [Vec3; 4],
