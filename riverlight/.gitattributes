@@ -1,0 +1,4 @@
+# The native pack and its installation receipt are hashed byte for byte.
+pack/*.wgsl text eol=lf
+pack/*.toml text eol=lf
+pack/textures/*.png binary

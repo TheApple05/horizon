@@ -4,6 +4,8 @@ on:
     branches: [riverlight]
     paths:
       - 'riverlight/pack/**'
+      - 'riverlight/.gitattributes'
+      - 'tools/riverlight/**'
       - 'crates/horizon-shader-api/**'
       - 'crates/horizon-client-render/**'
       - '.github/workflows/riverlight.yml'
@@ -38,7 +40,13 @@ jobs:
         run: |
           target/debug/horizon-shader.exe pack riverlight/pack --out Riverlight.hshader
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          target/debug/horizon-shader.exe check Riverlight.hshader
+          $checks = target/debug/horizon-shader.exe check riverlight/pack Riverlight.hshader --json | ConvertFrom-Json
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $archive = (Get-FileHash Riverlight.hshader -Algorithm SHA256).Hash
+          if ($checks.Count -ne 2 -or $checks[0].sha256 -ne $archive -or $checks[1].sha256 -ne $archive) {
+            throw 'Packaged shader differs from the source tree'
+          }
+          $checks[0].warnings | Format-Table -Wrap
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: riverlight-shader
@@ -46,8 +54,6 @@ jobs:
           if-no-files-found: error
           retention-days: 3
       - run: python -B -m unittest discover -s tools/riverlight
-      - if: hashFiles('riverlight/pack/horizon-shaders.toml') != ''
-        run: target/debug/horizon-shader.exe check riverlight/pack
   renderer:
     if: github.repository == 'TheApple05/horizon' && (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[windows]') || contains(github.event.head_commit.message, '[vulkan]'))
     runs-on: ubuntu-24.04
